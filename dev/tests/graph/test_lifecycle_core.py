@@ -207,3 +207,63 @@ def test_monitor_uses_run_level_timeout(tmp_path, monkeypatch):
     assert r2["status"] == "failed"
     assert r2["failure_class"] == "platform_timeout"
     assert "pg:12345" in env["fake"].terminated
+
+
+# ---- Ticket #21：重启不是 agent 失败 ----------------------------------------
+
+def test_process_exit_143_without_shutdown_marker_is_agent_failure(tmp_path, monkeypatch):
+    """无停机标记时，SIGTERM(143) 仍是 agent 失败，不能被洗成 system_restart。"""
+    env = make_env(tmp_path, monkeypatch)
+    rid = _mk_run(env, status="running")
+    env["orch"].pump(env["db_path"], rid, "process_exit", {"exit_code": 143})
+    r = _get(env, rid)
+    assert r["status"] == "failed"
+    assert r["failure_class"] == "agent_exit_143"
+
+
+def test_process_exit_130_without_shutdown_marker_is_agent_failure(tmp_path, monkeypatch):
+    """无停机标记时，SIGINT(130) 同样是 agent 失败。"""
+    env = make_env(tmp_path, monkeypatch)
+    rid = _mk_run(env, status="running")
+    env["orch"].pump(env["db_path"], rid, "process_exit", {"exit_code": 130})
+    r = _get(env, rid)
+    assert r["status"] == "failed"
+    assert r["failure_class"] == "agent_exit_130"
+
+
+def test_explicit_failure_class_wins_even_during_shutdown(tmp_path, monkeypatch):
+    """显式 failure_class 优先：停机窗口内的 143 仍按 platform_timeout 失败。"""
+    from anvil import shutdown as shutdown_service
+
+    env = make_env(tmp_path, monkeypatch)
+    rid = _mk_run(env, status="running")
+    shutdown_service.begin_shutdown()
+    env["orch"].pump(env["db_path"], rid, "process_exit",
+                     {"exit_code": 143, "failure_class": "platform_timeout"})
+    r = _get(env, rid)
+    assert r["status"] == "failed"
+    assert r["failure_class"] == "platform_timeout"
+
+
+def test_clean_shutdown_suspends_instead_of_failing(tmp_path, monkeypatch):
+    """干净停机：process_exit 让路，活跃 run 由 suspend_active 转 suspended/system_restart。"""
+    from anvil import shutdown as shutdown_service
+
+    env = make_env(tmp_path, monkeypatch)
+    rid = _mk_run(env, status="running", sid="pg:12345")
+    shutdown_service.begin_shutdown()
+    env["orch"].pump(env["db_path"], rid, "process_exit", {"exit_code": 143})
+    # 停机标记下不把进程退出判死，保持 running 等 suspend_active 统一挂起。
+    assert _get(env, rid)["status"] == "running"
+
+    conn = open_conn(env["db_path"])
+    try:
+        runs_service.suspend_active(conn)
+    finally:
+        conn.close()
+
+    r = _get(env, rid)
+    assert r["status"] == "suspended"
+    assert r["suspend_kind"] == "system_restart"
+    assert r["failure_class"] is None
+    assert r["ended_at"] is None

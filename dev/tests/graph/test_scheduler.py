@@ -803,3 +803,36 @@ def test_rsi_dispatch_creates_reflection_run(tmp_path, monkeypatch):
     runs = _runs(env)
     assert any(r["origin"] == "rsi_reflect" and r["role_slug"] == "dev"
                for r in runs)
+
+
+# ---- Ticket #21：重启不是 agent 失败 ----------------------------------------
+
+def test_monitor_skips_while_shutting_down(tmp_path, monkeypatch):
+    """停机标记生效后 monitor 早退：不把已死进程判失败、不消耗恢复预算。"""
+    from datetime import datetime, timedelta, timezone
+
+    from anvil import shutdown as shutdown_service
+    from anvil.services import runs as runs_service
+
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    run = runs_service.create_run(conn, "dev", task_id=None)
+    old = (datetime.now(timezone.utc)
+           - timedelta(seconds=config.RUN_DEAD_GRACE_SECONDS + 60)).isoformat()
+    conn.execute(
+        "UPDATE runs SET status='running', native_session_id='pg:12345', "
+        "started_at=?, timeout_seconds=3600, recovery_count=0 WHERE id=?",
+        (old, run["id"]))
+    conn.commit()
+    env["fake"].alive = False
+    env["fake"].exit_code = 143
+
+    sched = Scheduler(env["db_path"], env["orch"])
+    sched.begin_shutdown()
+    sched._monitor(conn)
+    r = runs_service.get_run(conn, run["id"])
+    conn.close()
+
+    assert r["status"] == "running"      # 未被 process_exit 判死
+    assert r["failure_class"] is None
+    assert r["recovery_count"] == 0      # 未消耗失败/恢复预算
