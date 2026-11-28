@@ -23,6 +23,7 @@ from langgraph.types import interrupt
 
 from .. import config
 from .. import config as app_config
+from .. import shutdown as shutdown_service
 from ..db import open_conn
 from ..platform import factory
 from ..services import (
@@ -1175,6 +1176,11 @@ def process_exit_node(state: dict, config) -> dict:
                     "`anvil sandbox self-check --force`，再重试该任务/步骤。")}),
                 now=now_iso())
             conn.commit()
+            return {}
+        # 干净停机：不把正在退出的进程归因为 agent 失败（143/130 也不再是 system_restart
+        # 特判）。活跃 run 由 suspend_active 统一转 suspended/system_restart；显式
+        # failure_class（如 platform_timeout）仍然优先，在上面/下面按失败处理。
+        if shutdown_service.is_shutting_down() and not payload_failure:
             return {}
         # 挂起：若该角色最后 @提及了某个角色（等待响应），则保持 running，等 @回来再 resume。
         if _waiting_for_reply(

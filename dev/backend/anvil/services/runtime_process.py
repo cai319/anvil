@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from .. import config
+from .. import shutdown as shutdown_service
 from ..db import open_conn
 from ..sandbox.ports import SpawnRequest
 from ..util import decode_child_output, jdumps, now_iso
@@ -69,6 +70,7 @@ class RuntimeProcessMixin:
 
     def shutdown(self) -> None:
         # 停机路径：不触发 on_exit（否则会把 run 标 failed/abandoned，与 suspend 语义冲突）
+        shutdown_service.begin_shutdown()
         self._shutting_down = True
         self._stop.set()
         for r in list(self._roles.values()):

@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from . import config
+from . import shutdown as shutdown_service
 from .api import (
     actions, agent_inbox, board, check_jobs, event_log, events, feature_flags, findings, governance, inbox, knowledge_repos, memory, poc_jobs, reminders, roles, runs, runtimes, rsi, runtime_proposals, sandbox, tasks, templates, tooling, workflow, workspaces,
 )
@@ -73,6 +74,10 @@ def _pump_role_exit(db_path: str, orchestrator, role: str, code: int,
     继续投递，不能在这里被连带判失败。
     """
     if not run_id:
+        return
+    # 干净停机期间 reader 的退出泵让路：活跃 run 由 suspend_active 统一挂起，
+    # 不写 failed/agent_exit_143，也不消耗失败预算。显式 failure_class 仍优先。
+    if shutdown_service.is_shutting_down() and not failure_class:
         return
     c = open_conn(db_path)
     try:
@@ -317,6 +322,8 @@ def create_app(cfg: dict | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        # 新实例启动：清除上一实例（同进程测试）的停机标记。
+        shutdown_service.reset_shutdown()
         # 启动自愈（P0-3）：上一实例崩溃遗留的 running/projecting run → suspended（可 @mention 续跑）
         _conn = open_conn(path)
         try:
@@ -336,6 +343,9 @@ def create_app(cfg: dict | None = None) -> FastAPI:
         if eval_worker:
             eval_worker.start()
         yield
+        # 干净停机最前面打标记：在停止 worker/scheduler 前让 monitor/reader 让路，
+        # 避免把正常停机退出误判成 agent 失败。
+        shutdown_service.begin_shutdown()
         if eval_worker:
             eval_worker.stop()
         if sandbox_job_worker:

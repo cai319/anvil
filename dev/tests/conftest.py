@@ -55,9 +55,12 @@ def _isolate_data_dirs(tmp_path, monkeypatch):
 def _reset_feature_flags():
     """功能开关是进程级 config；每个用例前后恢复启动默认值，避免跨用例泄漏。"""
     from anvil.services import features as feature_service
+    from anvil import shutdown as shutdown_service
     feature_service.reset_runtime()
+    shutdown_service.reset_shutdown()
     yield
     feature_service.reset_runtime()
+    shutdown_service.reset_shutdown()
 
 
 @pytest.fixture
