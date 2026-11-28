@@ -53,6 +53,8 @@ class Scheduler:
         self.interval = interval if interval is not None else config.SCHEDULER_INTERVAL
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # 后端重启后的首个 tick 执行一次启动恢复（步骤/非步骤 system_restart run）。
+        self._startup_recovered = False
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -228,6 +230,16 @@ class Scheduler:
             return
         self._backup_daily()
         conn = open_conn(self.db_path)
+        try:
+            # 启动恢复先于常规阶段：否则 advance 里的看门狗会先按 600s 规则唤醒
+            # system_restart 的挂起 run，绕过恢复上限计数。
+            self._resume_restarted_runs_once(conn)
+        except Exception:  # noqa: BLE001 —— 启动恢复失败不阻断本轮调度
+            logger.exception("scheduler startup recovery failed")
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
         try:
             for domain, phases in self._phase_domains(conn):
                 for name, phase in phases:
@@ -737,6 +749,7 @@ class Scheduler:
             """SELECT s.workflow_id, s.step_id, s.role_slug, s.run_id, s.last_nudge_at,
                       s.nudge_count, r.status AS run_status,
                       r.slice_key AS run_slice_key, r.suspend_kind AS run_suspend_kind,
+                      r.recovery_exhausted AS run_recovery_exhausted,
                       w.task_id AS task_id,
                       (SELECT MAX(a.created_at) FROM activities a WHERE a.run_id=s.run_id) AS last_act,
                       s.started_at
@@ -772,6 +785,10 @@ class Scheduler:
                 continue
             if rs != "suspended":
                 continue  # 仍在运行/投影中
+            # 重启恢复已达上限（environment + recovery_exhausted）：等人工处理，
+            # 看门狗不得再自动 resume，否则会绕过上限形成无限重启循环。
+            if int(r["run_recovery_exhausted"] or 0):
+                continue
             # 等待人类决策不是“卡住”：保持挂起，human 回复后由 mention 端点唤醒。
             # suspend_kind=waiting_human 是权威分类；即使 @human 提醒已被别的活动
             # 隐藏，也不得走自动恢复。
@@ -861,6 +878,134 @@ class Scheduler:
         base = max(1.0, float(config.AUTO_RECOVER_BACKOFF_SECONDS))
         cap = max(base, float(config.AUTO_RECOVER_MAX_BACKOFF_SECONDS))
         return min(cap, base * (2 ** max(0, int(attempt) - 1)))
+
+    def _resume_restarted_runs_once(self, conn) -> None:
+        """启动后的第一个 tick 执行一次重启恢复（新 Scheduler 实例 = 一次重启）。"""
+        if self._startup_recovered:
+            return
+        self._resume_restarted_runs(conn)
+        # 成功后才置位：瞬态失败下个 tick 仍会重试启动恢复。
+        self._startup_recovered = True
+
+    @staticmethod
+    def _role_busy_or_queued(conn, role: str, run_id: str) -> bool:
+        """该角色是否已在执行/排队别的 run（同一角色串行，重启恢复不得叠跑）。"""
+        if conn.execute(
+                "SELECT 1 FROM runs WHERE role_slug=? AND id<>? "
+                "AND status IN ('created','projecting','running') LIMIT 1",
+                (role, run_id)).fetchone():
+            return True
+        mgr = daemon_service.get_manager()
+        if mgr is not None and getattr(mgr, "enabled", False):
+            try:
+                st = mgr.status(role)
+            except Exception:  # noqa: BLE001
+                st = {}
+            if st.get("switching") or (
+                    st.get("alive") and (st.get("status") == "busy"
+                                         or int(st.get("queue_len") or 0) > 0)):
+                return True
+        return False
+
+    def _exhaust_restart_recovery(self, conn, run: dict) -> None:
+        """连续重启自动恢复超限：转 environment 并写系统通知，不标 failed。"""
+        max_attempts = max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS))
+        conn.execute(
+            "UPDATE runs SET suspend_kind=?, recovery_exhausted=1 "
+            "WHERE id=? AND status='suspended'",
+            (runs_service.SUSPEND_ENVIRONMENT, run["id"]))
+        ledger.emit(
+            conn, "run.recovery_exhausted",
+            task_id=run.get("task_id"), workflow_id=run.get("workflow_id"),
+            step_id=run.get("step_id"), slice_key=run.get("slice_key"),
+            run_id=run["id"], actor_type="system", actor="scheduler",
+            payload={
+                "reason": "system_restart_max_attempts",
+                "attempts": int(run.get("recovery_count") or 0),
+                "max_attempts": max_attempts,
+                "body": (f"后端重启后的自动恢复已达上限（{max_attempts} 次），"
+                         "该 run 已转为 environment 等待人工处理；未被标记为失败。"),
+            },
+            mirror_activity=True, activity_kind="comment",
+            activity_role="system")
+        conn.commit()
+
+    def _resume_restarted_runs(self, conn) -> None:
+        """恢复 `suspended/system_restart` 的步骤与非步骤 run，不等 STEP_NUDGE_SECONDS。
+
+        跳过仍在等待 human 的 run（沿用 ``waiting_for_human`` 语义）和角色忙/排队的 run；
+        每次实际 resume 令 ``runs.recovery_count`` +1，沿用 3 次上限与指数退避。
+        超限转 environment 并写系统通知（不标 failed），避免无限重启循环。
+        """
+        if not config.RUN_AUTO_RECOVER_ENABLED:
+            return
+        max_attempts = max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS))
+        rows = conn.execute(
+            "SELECT r.* FROM runs r LEFT JOIN tasks t ON t.id=r.task_id "
+            "WHERE r.status='suspended' AND r.suspend_kind=? "
+            "AND (t.id IS NULL OR (t.status NOT IN ('done','closed') "
+            "AND t.archived_at IS NULL)) "
+            "ORDER BY r.started_at",
+            (runs_service.SUSPEND_SYSTEM_RESTART,)).fetchall()
+        resumed_roles: set[str] = set()
+        now_dt = datetime.now(timezone.utc)
+        for raw in rows:
+            run = dict(raw)
+            run_id = run["id"]
+            role = run["role_slug"]
+            attempts = int(run.get("recovery_count") or 0) + 1
+            # 步骤 run 必须仍与 running step 绑定；孤立的旧 run 交给 reap 路径处理。
+            if run.get("step_id"):
+                step = conn.execute(
+                    "SELECT status, run_id FROM workflow_steps "
+                    "WHERE workflow_id=? AND step_id=?",
+                    (run.get("workflow_id"), run["step_id"])).fetchone()
+                if (step is None or step["status"] != "running"
+                        or step["run_id"] != run_id):
+                    continue
+            if not runs_service.suspended_auto_recoverable(conn, run):
+                continue
+            # 上限优先于角色忙判断：已达上限的 run 不该再等角色空闲。
+            if attempts > max_attempts:
+                self._exhaust_restart_recovery(conn, run)
+                continue
+            if role in resumed_roles or self._role_busy_or_queued(
+                    conn, role, run_id):
+                continue
+            # 首次恢复立即执行；后续恢复沿用指数退避（以 started_at 为上次尝试时间）。
+            if attempts >= 2:
+                last = run.get("ended_at") or run.get("started_at")
+                if last:
+                    try:
+                        last_dt = datetime.fromisoformat(last)
+                        if last_dt.tzinfo is None:
+                            last_dt = last_dt.replace(tzinfo=timezone.utc)
+                        if (now_dt - last_dt).total_seconds() < (
+                                self._run_recovery_backoff(attempts)):
+                            continue
+                    except (ValueError, TypeError):
+                        pass
+            dispatch_service.append_wake_note(
+                conn, run_id,
+                f"[后端重启自动恢复 #{attempts}] 服务已重启，本次运行已自动恢复。"
+                "请先检查已完成的现场，再继续未完成的工作；不要重复提交已完成内容。",
+                once_marker=f"restart-recovery {run_id} #{attempts}")
+            conn.commit()
+            if not self._pump(run_id, "resume"):
+                continue
+            conn.execute(
+                "UPDATE runs SET recovery_count=recovery_count+1 WHERE id=?",
+                (run_id,))
+            ledger.emit(
+                conn, "run.restart_recovery",
+                task_id=run.get("task_id"), workflow_id=run.get("workflow_id"),
+                step_id=run.get("step_id"), slice_key=run.get("slice_key"),
+                run_id=run_id, actor_type="system", actor="scheduler",
+                payload={"attempt": attempts,
+                         "suspend_kind": runs_service.SUSPEND_SYSTEM_RESTART},
+                mirror_activity=True, activity_kind="run", activity_role=role)
+            resumed_roles.add(role)
+            conn.commit()
 
     def _recover_failed_runs(self, conn) -> None:
         """普通任务/回复/派遣 run 失败后的自恢复：有限次 + 指数退避 + 新上下文。"""
