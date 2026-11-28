@@ -188,17 +188,21 @@ _ALL_SLOTS = object()
 
 
 def context_key(task_id: str | None, slice_key: str | None = None,
-                origin: str | None = None, stage: str | None = None) -> str:
+                origin: str | None = None, stage: str | None = None,
+                slice_id: str | None = None) -> str:
     """上下文槽 key：task 级 / slice 级 / __global__ / RSI 反思独立槽。
 
-    stage 是可选维度，用于同一 (task, slice) 下按阶段隔离会话槽；不传
-    stage 时输出与旧键逐字节一致（扩展步骤，不改变现有行为）。
+    ``slice_id`` 是 per-slice 上下文的 identity（``workflow_steps.step_id``）。
+    传入时优先用它作为 key 的 slice 段；不传时退回旧的 ``slice_key``（cycle 级），
+    因此旧调用逐字节兼容。stage 是可选维度，用于同一 (task, slice) 下按阶段
+    隔离会话槽。
     """
     if origin == "rsi_reflect":
         return RSI_REFLECT_TASK_KEY
     if not task_id:
         return GLOBAL_TASK_KEY
-    key = f"{task_id}{CONTEXT_SEP}{slice_key}" if slice_key else str(task_id)
+    component = str(slice_id or "").strip() or slice_key
+    key = f"{task_id}{CONTEXT_SEP}{component}" if component else str(task_id)
     stage_text = str(stage or "").strip()
     return f"{key}{CONTEXT_STAGE_SEP}{stage_text}" if stage_text else key
 
@@ -345,7 +349,8 @@ class _Queued:
     run_id: str | None
     task_id: str | None
     spec: _SpawnSpec
-    slice_key: str | None = None
+    slice_key: str | None = None        # cycle key（inbox/时间线/决策作用域）
+    slice_id: str | None = None         # per-slice 上下文 identity（step_id）
     stage: str | None = None
     priority: int = 100
     # 入队时 run.wake_note 的快照；写 stdin 成功后按它做 CAS 清除，
@@ -398,8 +403,13 @@ class _Role:
     current_task_id: str | None = None
     current_step_id: str | None = None
     last_task_id: str | None = None
-    last_slice_key: str | None = None
+    last_slice_key: str | None = None   # cycle key
+    last_slice_id: str | None = None    # per-slice context identity (step_id)
     last_step_id: str | None = None
+    # 当前加载槽所属的 cycle / slice（step_id）；上下文 key 的 slice 段是
+    # per-slice identity，时间线/inbox/知识按 cycle_key 过滤。
+    current_slice_key: str | None = None
+    current_slice_id: str | None = None
     # 当前进程加载的上下文槽（task_key 或 __global__）；None = 尚未加载。
     context_key: str | None = None
     loaded_spec: _SpawnSpec | None = None

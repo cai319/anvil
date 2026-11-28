@@ -32,13 +32,13 @@ def aggregate_status(statuses: list[str]) -> str:
 
 
 def _context_key(task_id: str, row: sqlite3.Row | dict) -> str:
-    """当前实际生效的上下文槽 key（旧模型按 cycle 隔离，平铺步骤按 task）。
+    """该 slice 的 per-slice 上下文 key：``task::slice::<step_id>``。
 
-    per-slice 上下文是后续 ticket 的目标；这里暴露旧 workflow 真实使用的槽，
-    避免读模型与运行时不一致。
+    每个 ``workflow_steps`` 行都是一个 slice（含非 loop 的平铺步骤），首次执行
+    时创建独立上下文槽。stage 是可选维度，存在时追加并保持可解析。
     """
-    slice_key = str(row["slice_key"] or "").strip()
-    key = f"{task_id}::slice::{slice_key}" if slice_key else str(task_id)
+    step_id = str(row["step_id"] or "").strip()
+    key = f"{task_id}::slice::{step_id}" if step_id else str(task_id)
     stage = str(row["stage"] or "").strip()
     return f"{key}::stage::{stage}" if stage else key
 

@@ -11,7 +11,7 @@ from . import leases, ledger, reviews
 from .workflow_common import (
     RUN_ACTIVE, STEP_DONE, _assert_current_run, _assert_delegations_done,
     _step_activity, close_step_delegations, get_workflow,
-    workflow_lifecycle_lock,
+    record_slice_completion, workflow_lifecycle_lock,
 )
 from .workflow_definition import _loop_spec
 from .workflow_review import _finalize_if_done
@@ -889,6 +889,9 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     # 最终验证门提交：引擎在 final 代码上重跑锁定检查（绿跑）。
     _maybe_create_green_checks(conn, wf, step, role, commit=False)
     conn.commit()
+    if not step["gate"]:
+        # 提交即通过：slice 完成，压缩本 cycle 的进度供后续 slice 种子化。
+        record_slice_completion(conn, wf, step, role)
     _finalize_if_done(conn, wid)
     return get_workflow(conn, wid)  # type: ignore[return-value]
 

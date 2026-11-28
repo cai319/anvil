@@ -285,7 +285,8 @@ def _run_workspace_path(conn: sqlite3.Connection, run: dict, role: dict,
         from ..services import daemon as daemon_service
         # 同一 task 的 workspace 在 slice 间共享；优先精确槽，再回退同 task 任意槽。
         target_key = daemon_service.context_key(
-        run["task_id"], run.get("slice_key"), origin=run.get("origin"))
+            run["task_id"], run.get("slice_key"), origin=run.get("origin"),
+            slice_id=str(run.get("step_id") or "").strip() or None)
         row = conn.execute(
             "SELECT workspace_path FROM role_task_sessions "
             "WHERE role_slug=? AND task_key=?",
@@ -967,7 +968,9 @@ def spawn_node(state: dict, config) -> dict:
                     conn, run["role_slug"], executable=exe, args_new=args_new,
                     args_resume=args_resume, ctx=pctx, cwd=cwd, env=env, prompt=prompt,
                     run_id=run_id, task_id=run.get("task_id"),
-                    slice_key=run.get("slice_key"), stage=run.get("stage"),
+                    slice_key=run.get("slice_key"),
+                    slice_id=str(run.get("step_id") or "").strip() or None,
+                    stage=run.get("stage"),
                     priority=_delivery_priority(conn, run),
                     model_pool=model_pool, context_window_floor=window_floor,
                     runtime_id=runtime_id, workspace_path=ws_path,

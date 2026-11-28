@@ -1264,7 +1264,9 @@ def _wake_mentioned_role(conn, request: Request, task: dict, target: str,
         return_key = decision.get("current_context_key")
         if step_run:
             from ..services import daemon as daemon_service
-            return_key = daemon_service.context_key(target_task_id, target_slice)
+            return_key = daemon_service.context_key(
+                target_task_id, target_slice,
+                slice_id=str(step_run.get("step_id") or "").strip() or None)
         try:
             services.dispatch.record_context_return(
                 conn, switched_run_id=run["id"],

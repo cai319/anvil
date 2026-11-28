@@ -99,6 +99,7 @@ class ContextEngineMixin:
 
     def reset_session(self, role: str, cic: bool = False,
                       task_id=_ALL_SLOTS, slice_key: str | None = None,
+                      slice_id: str | None = None,
                       all_slices: bool = False) -> None:
         """清空上下文槽并释放进程；下一次唤醒新建上下文。
 
@@ -112,7 +113,7 @@ class ContextEngineMixin:
         角色自主决定“换新上下文，但保留必要交接”的场景。
         """
         clear_all = task_id is _ALL_SLOTS
-        key = None if clear_all else context_key(task_id, slice_key)
+        key = None if clear_all else context_key(task_id, slice_key, slice_id=slice_id)
         r = self._roles.get(role)
         if r is not None:
             with r.lock:
@@ -124,7 +125,8 @@ class ContextEngineMixin:
                 else:
                     r.queue = [
                         q for q in r.queue
-                        if context_key(q.task_id, q.slice_key) != key]
+                        if context_key(q.task_id, q.slice_key,
+                                       slice_id=q.slice_id) != key]
                 active = clear_all or (
                     task_id_of(r.context_key) == task_id if all_slices
                     else r.context_key == key)
@@ -199,6 +201,7 @@ class ContextEngineMixin:
     def mark_needs_fresh_context(self, role: str, note: str = "fresh context required",
                                  task_id=_ALL_SLOTS,
                                  slice_key: str | None = None,
+                                 slice_id: str | None = None,
                                  all_slices: bool = False) -> None:
         """标记上下文槽下次唤醒使用全新 CIC 会话（不杀进程、不清排队消息）。
 
@@ -215,7 +218,7 @@ class ContextEngineMixin:
                 key = None
                 active = task_id_of(r.context_key) == task_id
             else:
-                key = context_key(task_id, slice_key)
+                key = context_key(task_id, slice_key, slice_id=slice_id)
                 active = r.context_key == key
             if active:
                 r.session_id = None
@@ -272,15 +275,22 @@ class ContextEngineMixin:
             if r.last_active else now)
         task_id, slice_key = context_parts(key)
         stage = stage_of(key)
+        # per-slice identity（step_id）与所属 cycle 分别落列，便于按 cycle 查询；
+        # 旧槽没有 cycle 列时退化为 slice 段本身（旧语义即 cycle）。
+        slice_id = r.current_slice_id or slice_key
+        cycle_key = r.current_slice_key or slice_key
         conn.execute(
             """INSERT INTO role_task_sessions
-                   (role_slug, task_key, task_id, slice_key, stage, session_id, runtime_id,
+                   (role_slug, task_key, task_id, slice_key, slice_id, cycle_key,
+                    stage, session_id, runtime_id,
                     cwd, workspace_path, model_id, status, context_tokens,
                     last_seen_activity_id, last_active_at, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(role_slug, task_key) DO UPDATE SET
                    task_id=excluded.task_id,
                    slice_key=excluded.slice_key,
+                   slice_id=excluded.slice_id,
+                   cycle_key=excluded.cycle_key,
                    stage=excluded.stage,
                    session_id=excluded.session_id,
                    runtime_id=COALESCE(excluded.runtime_id, role_task_sessions.runtime_id),
@@ -296,7 +306,8 @@ class ContextEngineMixin:
                        ELSE role_task_sessions.last_seen_activity_id END,
                    last_active_at=excluded.last_active_at,
                    updated_at=excluded.updated_at""",
-            (r.role, key, task_id, slice_key, stage, r.session_id or "",
+            (r.role, key, task_id, slice_key, slice_id, cycle_key,
+             stage, r.session_id or "",
              spec.runtime_id if spec else None,
              spec.cwd if spec else None, spec.workspace_path if spec else None,
              r.model_id, slot_status, int(r.context_tokens or 0),
@@ -389,6 +400,9 @@ class ContextEngineMixin:
         r.context_key = None
         r.last_task_id = None
         r.last_slice_key = None
+        r.last_slice_id = None
+        r.current_slice_key = None
+        r.current_slice_id = None
         r.loaded_spec = None
         r.session_id = None
         r.context_tokens = 0
@@ -462,14 +476,16 @@ class ContextEngineMixin:
         return _hard_limit_for(self._context_window(r))
 
     def _context_hint(self, r: _Role, task_id: str | None,
-                      slice_key: str | None = None) -> str:
+                      slice_key: str | None = None,
+                      slice_id: str | None = None) -> str:
         """给角色的会话决策提示：只在切换任务/切片或上下文占用较高时出现。"""
         tokens = int(r.context_tokens or 0)
         active_window = self._active_context_window(r)
         window = self._context_window(r)
         threshold = self._cic_threshold(r)
-        last_context = context_key(r.last_task_id, r.last_slice_key)
-        current_context = context_key(task_id, slice_key)
+        last_context = context_key(r.last_task_id, r.last_slice_key,
+                                   slice_id=r.last_slice_id)
+        current_context = context_key(task_id, slice_key, slice_id=slice_id)
         changed = bool(r.last_task_id and task_id and last_context != current_context)
         high = tokens >= self._hint_threshold(r)
         payload = int(r.payload_chars or 0)
@@ -654,7 +670,7 @@ class ContextEngineMixin:
             from . import memory as memory_service
             snap = memory_service.consolidate_context(
                 conn, r.role, r.current_task_id, trigger, r.current_run_id,
-                slice_key=slice_key_of(r.context_key))
+                slice_key=r.current_slice_key)
             if snap:
                 self._log(r.role,
                           f"[anvil] knowledge snapshot saved: {snap.get('path')}")
@@ -705,7 +721,7 @@ class ContextEngineMixin:
                             from . import tasks as tasks_service
                             if tasks_service.waiting_for_human(
                                     conn, task_id, r.role,
-                                    slice_key_of(r.context_key)):
+                                    r.current_slice_key):
                                 kind = runs_service.SUSPEND_WAITING_HUMAN
                         except Exception:  # noqa: BLE001 —— 分类失败退回 idle
                             pass
