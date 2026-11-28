@@ -2148,6 +2148,65 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   font-size: 10px;
   color: var(--amber);
 }
+.decision-card {
+  margin-top: 8px;
+  border: 1px solid var(--amber);
+  border-radius: 8px;
+  background: var(--surface, var(--bg-soft));
+  color: var(--text);
+  padding: 8px 10px;
+}
+.dc-head {
+  font-weight: 600;
+  font-size: var(--fs-hint);
+  margin-bottom: 6px;
+}
+.dc-question + .dc-question {
+  margin-top: 8px;
+}
+.dc-text {
+  font-size: var(--fs-hint);
+  margin-bottom: 4px;
+}
+.dc-options {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.dc-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-soft);
+  padding: 4px 10px;
+  font-size: var(--fs-hint);
+}
+.dc-option strong {
+  color: var(--accent);
+}
+.dc-option.is-rec {
+  border-color: var(--amber);
+}
+.dc-rec {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--amber);
+}
+.dc-why {
+  margin-top: 4px;
+  font-size: var(--fs-hint);
+  color: var(--muted);
+}
+.dc-meta {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.dc-meta code {
+  color: var(--text);
+}
 .cq-option.is-active .cq-rec {
   color: var(--ink-900);
 }

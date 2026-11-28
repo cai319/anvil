@@ -17,6 +17,8 @@ import { WorkflowSummary } from "../components/WorkflowSummary";
 import { WorkflowWeightDialog } from "../components/WorkflowWeightDialog";
 import { IntentBriefCard } from "../components/IntentBriefCard";
 import { ClarifyQuestions, parseClarifyQuestions } from "../components/ClarifyQuestions";
+import { DecisionCard } from "../components/DecisionCard";
+import { parseDecisionCard, stripLeadingMention } from "../decisionCard";
 import { DraftParticipants } from "../components/DraftParticipants";
 import {
   ChannelKnowledgePanel, KNOWLEDGE_MODE_LABEL, KnowledgeRepoPanel,
@@ -91,7 +93,7 @@ function renderMentionText(text: string, tokens: Map<string, string>): ReactNode
 function describe(
   ev: TimelineEvent,
   nameFor: (slug: string) => string = (slug) => slug,
-): { text: string; runStatus?: string; mention?: string } {
+): { text: string; runStatus?: string; mention?: string; decisionId?: string } {
   const p = ev.payload;
   switch (ev.kind) {
     case "comment":
@@ -99,18 +101,11 @@ function describe(
     case "mention": {
       const target = String(p.target ?? "human");
       const raw = String(p.message ?? "");
-      // 正文可能以昵称或 slug 开头；两者都尝试去掉，避免标签与正文重复。
-      let body = raw;
-      for (const token of [nameFor(target), target]) {
-        if (!token) continue;
-        const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const re = new RegExp(`^@\\s*${escaped}\\s*[，,:：]?\\s*`, "i");
-        if (re.test(body)) {
-          body = body.replace(re, "");
-          break;
-        }
-      }
-      return { text: body, mention: target };
+      // 正文可能以昵称或 slug 开头；优先匹配更长的显示名，并检查边界。
+      const body = stripLeadingMention(raw, [nameFor(target), target]);
+      const decisionId = typeof p.decision_id === "string" && p.decision_id
+        ? p.decision_id : undefined;
+      return { text: body, mention: target, decisionId };
     }
     case "submit":
       return { text: "提交了评审" + (p.summary ? `：${p.summary}` : "") };
@@ -1487,6 +1482,8 @@ export function TaskDetail({ id }: { id: string }) {
             {visibleTimeline.map((ev) => {
               const d = describe(ev, displayNameFor);
               const clarifyParsed = d.mention ? parseClarifyQuestions(d.text) : null;
+              const decisionCard = d.decisionId
+                ? parseDecisionCard(d.text, d.decisionId) : null;
               const p = ev.payload as Record<string, unknown>;
               const noteBody = ev.kind === "comment" ? String(p.body ?? "") : "";
               const noteAuthor = typeof p.author === "string" && p.author ? p.author : null;
@@ -1495,8 +1492,9 @@ export function TaskDetail({ id }: { id: string }) {
                 && (noteAuthor !== null || noteBody.startsWith("系统备注"));
               const noteStep = typeof p.for_step === "string" ? p.for_step : null;
               const role = ev.role ?? (isSystemNote ? "system" : "human");
+              // 决策消息由 DecisionCard 呈现，避免同一问题块重复渲染两套卡。
               const showClarify = Boolean(
-                clarifyParsed && clarifyParsed.questions.length > 0
+                !decisionCard && clarifyParsed && clarifyParsed.questions.length > 0
                 && (role === "cindy" || role === (task?.planner || "cindy")));
               const isHuman = role === "human";
               const systemLabel = SYSTEM_SENDERS[role];
@@ -1573,7 +1571,10 @@ export function TaskDetail({ id }: { id: string }) {
                             @{displayNameFor(d.mention)}
                           </span>{" "}
                           {renderMentionText(
-                            clarifyParsed ? clarifyParsed.text : d.text, roleTokens)}
+                            decisionCard
+                              ? decisionCard.text
+                              : clarifyParsed ? clarifyParsed.text : d.text,
+                            roleTokens)}
                         </>
                       ) : (
                         renderMentionText(noteText, roleTokens)
@@ -1589,6 +1590,7 @@ export function TaskDetail({ id }: { id: string }) {
                         onAnswered={() => { void refresh(); }}
                       />
                     )}
+                    {decisionCard && <DecisionCard card={decisionCard} />}
                   </div>
                 </div>
               );

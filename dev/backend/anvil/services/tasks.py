@@ -1642,6 +1642,7 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
             (wf_id,)).fetchall())
     conn.execute("DELETE FROM gate_packets WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM decisions WHERE task_id=?", (tid,))
+    conn.execute("DELETE FROM decision_requests WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM workflow_dossiers WHERE task_id=?", (tid,))
     for wf_id in workflow_ids:
         conn.execute("DELETE FROM workflow_steps WHERE workflow_id=?", (wf_id,))
@@ -1761,12 +1762,20 @@ def context_note(conn: sqlite3.Connection, tid: str, role: str, body: str,
 
 
 def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
-            message: str, slice_key: str | None = None) -> dict:
-    """向目标（如 `human`）发起 @提及，用于人工确认点（HITL）的通知。"""
+            message: str, slice_key: str | None = None,
+            decision_id: str | None = None) -> dict:
+    """向目标（如 `human`）发起 @提及，用于人工确认点（HITL）的通知。
+
+    ``decision_id`` 仅用于 slice 级决策请求：时间线 payload 带上它，UI 据此
+    渲染问题卡并显示精确的决策编号。
+    """
+    payload: dict = {"target": target, "message": message}
+    if decision_id:
+        payload["decision_id"] = decision_id
     ledger.emit(
         conn, "message.mention", task_id=tid, slice_key=slice_key,
         actor_type="human" if role == "human" else "role", actor=role,
-        payload={"target": target, "message": message},
+        payload=payload,
         mirror_activity=True, activity_kind="mention", activity_role=role,
     )
     conn.commit()
