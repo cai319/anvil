@@ -857,18 +857,140 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
     return expanded
 
 
+# 交付 loop 启发式（issue #29）：body 逻辑步骤的语义分类只用于识别
+# 「平级全局 dev/test loop」这一反模式，不限制 body 形状，也不要求固定阶段。
+# 分类以 id/title/role 的常见措辞为信号；识别不了时归为 other，保持放行。
+_DECIDE_HINTS = (
+    "decide", "decision", "approv", "signoff", "sign-off", "gate",
+    "决策", "裁定", "审批", "放行",
+)
+_VERIFY_HINTS = (
+    "test", "verify", "verification", "check", "qa", "valid", "review",
+    "audit", "inspect", "assess", "测试", "验证", "校验", "复核", "检查",
+    "审查", "审计",
+)
+_FIX_HINTS = (
+    "fix", "repair", "remediat", "rework", "修复", "返工", "补证",
+)
+_IMPLEMENT_HINTS = (
+    "implement", "impl", "build", "dev", "code", "develop", "write",
+    "deliver", "scope", "design", "create", "setup", "add", "refactor",
+    "实现", "开发", "编码", "编写", "交付", "设计", "搭建", "重构",
+)
+
+
+def _loop_step_phase(spec: dict) -> str:
+    text = " ".join(
+        str(spec.get(key) or "")
+        for key in ("id", "title", "role", "role_slug")
+    ).lower()
+    if any(hint in text for hint in _DECIDE_HINTS):
+        return "decide"
+    if any(hint in text for hint in _VERIFY_HINTS):
+        return "verify"
+    if any(hint in text for hint in _FIX_HINTS):
+        return "fix"
+    if any(hint in text for hint in _IMPLEMENT_HINTS):
+        return "implement"
+    return "other"
+
+
+def _loop_cycle_signature(loop: dict) -> set[str]:
+    """cycles 的粗粒度签名：显式 key 集合，或 artifact 引用。
+
+    显式列表按 key 比较；同一 artifact 引用视为同一循环域（内容未展开前
+    无法逐项比较）。用于发现两个平级 loop 是否覆盖同一批 cycle。
+    """
+    raw = loop.get("cycles")
+    if isinstance(raw, dict):
+        ref = str(raw.get("artifact") or raw.get("draft")
+                  or raw.get("from") or "").strip()
+        return {f"artifact:{ref}"} if ref else set()
+    signature: set[str] = set()
+    for item in raw or []:
+        if isinstance(item, dict):
+            key = item.get("key") or item.get("id")
+        elif isinstance(item, str):
+            key = item
+        else:
+            continue
+        key = str(key or "").strip()
+        if key:
+            signature.add(key)
+    return signature
+
+
+def _validate_delivery_loop_planning(steps: list[dict]) -> None:
+    """拒绝把同一批 cycle 的实现与验证拆成平级全局 loop。
+
+    允许：一个交付 loop（body 内含实现 + 验证 + 决策），验证跨 sub-module 时
+    在 verify step 下嵌套 loop，或交付完成后声明依赖交付 loop 的集成 loop。
+    拒绝：两个顶层 loop 覆盖同一循环域，其中一个只做验证而另一个做实现——
+    这会退化成「全局 dev loop + 全局 test loop」，测试不再在 slice 内完成。
+    """
+    loops: list[dict] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        loop = step.get("loop")
+        if not isinstance(loop, dict) or step.get("loop_expanded"):
+            continue
+        body = loop.get("body")
+        if not isinstance(body, list) or not body:
+            # 空 body/cycles 由展开校验给出更具体的错误。
+            continue
+        phases = [
+            _loop_step_phase(spec)
+            for spec in body if isinstance(spec, dict)
+        ]
+        if not phases:
+            continue
+        loops.append({
+            "id": str(step.get("id") or ""),
+            "cycles": _loop_cycle_signature(loop),
+            "has_implement": "implement" in phases,
+            "verify_only": (
+                "verify" in phases
+                and all(phase in ("verify", "fix", "decide") for phase in phases)
+            ),
+        })
+    for index, first in enumerate(loops):
+        for second in loops[index + 1:]:
+            if not (first["cycles"] & second["cycles"]):
+                continue
+            split = (
+                (first["has_implement"] and second["verify_only"])
+                or (second["has_implement"] and first["verify_only"])
+            )
+            if not split:
+                continue
+            raise ConflictError(
+                f"workflow declares sibling loops {first['id']!r} and "
+                f"{second['id']!r} over the same cycles but splits implementation "
+                "from verification into separate global loops. Plan one delivery "
+                "loop instead: cycles = sub-issues (or a task-split artifact), with "
+                "implement, verify/test, fix and decide inside each cycle body so "
+                "testing happens in the same slice; nest a verification loop under "
+                "the verify step when it spans sub-modules; put an optional final "
+                "integration loop after delivery and declare depends_on on the "
+                "delivery loop."
+            )
+
+
 def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
                       task_id: str | None = None) -> dict:
     """把 definition 中的多个/嵌套 loop-mode step 展开为 header + slices。幂等。
 
     每个顶层 loop-mode step 独立展开；body 里的 loop 递归展开，因此一个
-    workflow 可以同时有交付 loop、验证 loop 和集成 loop。
+    workflow 可以同时有交付 loop、验证 loop 和集成 loop。展开前先校验规划
+    启发式（拒绝平级全局 dev/test loop）。
     """
     if not isinstance(definition, dict):
         return definition
     steps = definition.get("steps")
     if not isinstance(steps, list):
         return definition
+    _validate_delivery_loop_planning(steps)
     pending = [
         step for step in steps
         if isinstance(step, dict) and isinstance(step.get("loop"), dict)
