@@ -636,9 +636,18 @@ def _cycles_from_artifact(conn: sqlite3.Connection, ref: str, *,
     return cycles
 
 
+# 嵌套 loop 的最大层数（顶层 loop 记为第 1 层）。超过上限直接拒绝，避免
+# 展开规模失控和递归栈问题。
+MAX_LOOP_DEPTH = 3
+
+
 def _loop_body_specs(conn: sqlite3.Connection, loop: dict,
                      loop_id: str) -> tuple[dict[str, dict], list[str]]:
-    """校验 loop.body：非空、id 唯一、角色合法、依赖可解析且无环。"""
+    """校验 loop.body 的一层：非空、id 唯一、角色合法、依赖可解析且无环。
+
+    body step 自身也可以声明 loop（嵌套 loop）；它的 body/角色由递归展开时
+    继续校验，这一层只校验 id 与依赖关系。
+    """
     from . import roles as roles_service
 
     body = loop.get("body")
@@ -659,27 +668,27 @@ def _loop_body_specs(conn: sqlite3.Connection, loop: dict,
                 "(letters/digits/_/-, max 64 chars)")
         if bid in raw:
             raise ConflictError(f"loop {loop_id}: duplicate body step id {bid!r}")
-        if isinstance(spec.get("loop"), dict):
+        if "loop" in spec and not isinstance(spec.get("loop"), dict):
             raise ConflictError(
-                f"loop {loop_id}: body step {bid}: nested loops are not "
-                "supported yet (#26)")
-        kind = str(spec.get("kind") or "task")
-        if kind not in ("task", "decision"):
-            raise ConflictError(
-                f"loop {loop_id}: body step {bid}: kind must be task or decision")
-        role = str(spec.get("role") or spec.get("role_slug") or "").strip()
-        if not role:
-            raise ConflictError(
-                f"loop {loop_id}: body step {bid}: role is required")
-        role_row = roles_service.get(conn, role)
-        if role_row is None or not role_row.get("enabled", True):
-            raise ConflictError(
-                f"loop {loop_id}: body step {bid}: role {role!r} is unknown "
-                "or disabled")
-        if roles_service.is_onboarding(conn, role):
-            raise ConflictError(
-                f"loop {loop_id}: body step {bid}: onboarding assistant "
-                "cannot execute steps")
+                f"loop {loop_id}: body step {bid}: loop must be an object")
+        if not isinstance(spec.get("loop"), dict):
+            kind = str(spec.get("kind") or "task")
+            if kind not in ("task", "decision"):
+                raise ConflictError(
+                    f"loop {loop_id}: body step {bid}: kind must be task or decision")
+            role = str(spec.get("role") or spec.get("role_slug") or "").strip()
+            if not role:
+                raise ConflictError(
+                    f"loop {loop_id}: body step {bid}: role is required")
+            role_row = roles_service.get(conn, role)
+            if role_row is None or not role_row.get("enabled", True):
+                raise ConflictError(
+                    f"loop {loop_id}: body step {bid}: role {role!r} is unknown "
+                    "or disabled")
+            if roles_service.is_onboarding(conn, role):
+                raise ConflictError(
+                    f"loop {loop_id}: body step {bid}: onboarding assistant "
+                    "cannot execute steps")
         raw[bid] = spec
         order.append(bid)
     for bid in order:
@@ -689,6 +698,16 @@ def _loop_body_specs(conn: sqlite3.Connection, loop: dict,
                 raise ConflictError(
                     f"loop {loop_id}: body step {bid}: unknown body "
                     f"dependency {dep!r}")
+        for target in _as_list(raw[bid].get("on_reject")):
+            target = str(target).strip()
+            if target not in raw:
+                raise ConflictError(
+                    f"loop {loop_id}: body step {bid}: unknown on_reject "
+                    f"target {target!r}")
+            if isinstance(raw[target].get("loop"), dict):
+                raise ConflictError(
+                    f"loop {loop_id}: body step {bid}: on_reject target "
+                    f"{target} cannot be a nested loop")
     state: dict[str, int] = {}
 
     def visit(bid: str, stack: list[str]) -> None:
@@ -708,16 +727,27 @@ def _loop_body_specs(conn: sqlite3.Connection, loop: dict,
     return raw, order
 
 
-def _expand_loop_step(conn: sqlite3.Connection, step: dict, *,
+def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
+                      loop_id: str, parent_slice_id: str | None,
+                      external_deps: list[str], depth: int,
                       task_id: str | None) -> list[dict]:
-    """把一个 loop-mode step 展开为 header + cycles × body 个 slice。"""
+    """递归展开一个 loop-mode step 为 header + cycles × body 行。
+
+    ``loop_id`` 是该 loop 的完整坐标：顶层 loop 就是 step id，嵌套 loop 是
+    ``<外层 loop>.<cycle>.<body step>``。body step 若自己声明 loop，则在同一个
+    cycle 下递归展开，``parent_slice_id`` 指向外层 loop header。
+    """
     loop = step.get("loop")
-    loop_id = str(step.get("id") or "").strip()
     if not isinstance(loop, dict):
         raise ConflictError(f"loop step {loop_id or '?'}: loop must be an object")
     if not loop_id:
         raise ConflictError("loop-mode step is missing an id")
-    if not SLICE_ID_RE.match(loop_id):
+    if depth > MAX_LOOP_DEPTH:
+        raise ConflictError(
+            f"loop {loop_id}: nesting depth exceeds {MAX_LOOP_DEPTH} levels; "
+            "flatten the plan or split it into separate workflows")
+    # 顶层 loop id 必须可单独命名；嵌套 id 是带点的完整坐标。
+    if depth == 1 and not SLICE_ID_RE.match(loop_id):
         raise ConflictError(
             f"loop step id {loop_id!r} is invalid "
             "(letters/digits/_/-, max 64 chars)")
@@ -725,12 +755,9 @@ def _expand_loop_step(conn: sqlite3.Connection, step: dict, *,
     if concurrency not in ("serial", "parallel"):
         raise ConflictError(
             f"loop {loop_id}: concurrency must be serial or parallel")
-    if concurrency == "parallel":
-        raise ConflictError(
-            f"loop {loop_id}: parallel cycles are not supported yet; use serial")
     cycles = _loop_cycle_specs(conn, loop, task_id=task_id)
     body, body_order = _loop_body_specs(conn, loop, loop_id)
-    external_deps = [str(dep) for dep in _as_list(step.get("depends_on"))]
+    external_deps = [str(dep) for dep in external_deps]
     title = str(step.get("title") or loop_id)
 
     successors: dict[str, list[str]] = {bid: [] for bid in body_order}
@@ -739,10 +766,11 @@ def _expand_loop_step(conn: sqlite3.Connection, step: dict, *,
             successors[str(dep).strip()].append(bid)
     terminals = [bid for bid in body_order if not successors[bid]]
 
-    def slice_id(cycle_key: str, body_id: str) -> str:
+    def coord(cycle_key: str, body_id: str) -> str:
+        # 平铺 body step 的 slice 与嵌套 loop header 使用同一坐标格式。
         return f"{loop_id}.{cycle_key}.{body_id}"
 
-    expanded: list[dict] = [{
+    header = {
         "id": loop_id,
         "title": title,
         "role": "",
@@ -755,11 +783,13 @@ def _expand_loop_step(conn: sqlite3.Connection, step: dict, *,
         "slice_kind": "loop_header",
         "loop_id": loop_id,
         "loop_header_id": loop_id,
-        "cycle_key": None,
-        "body_step_id": None,
-        "parent_slice_id": None,
+        # 嵌套 header 记录它在外层哪个 cycle / body step 下。
+        "cycle_key": step.get("cycle_key"),
+        "body_step_id": step.get("body_step_id"),
+        "parent_slice_id": parent_slice_id,
         "slice_index": None,
-    }]
+    }
+    expanded: list[dict] = [header]
 
     previous_cycle_key: str | None = None
     previous_terminals: list[str] = []
@@ -768,42 +798,60 @@ def _expand_loop_step(conn: sqlite3.Connection, step: dict, *,
         cycle_title = cycle.get("title")
         for index, bid in enumerate(body_order):
             spec = body[bid]
-            deps = [slice_id(ckey, str(dep).strip())
+            label = str(spec.get("title") or bid)
+            deps = [coord(ckey, str(dep).strip())
                     for dep in _as_list(spec.get("depends_on"))]
             if not deps:
-                if previous_cycle_key is None:
+                if previous_cycle_key is None or concurrency == "parallel":
+                    # 并行 cycle 不串联：每个 cycle 的根只等外部依赖。
                     deps = list(external_deps)
                 else:
-                    deps = [slice_id(previous_cycle_key, terminal)
+                    deps = [coord(previous_cycle_key, terminal)
                             for terminal in previous_terminals]
-            on_reject = [slice_id(ckey, str(target).strip())
-                         for target in _as_list(spec.get("on_reject"))]
-            label = str(spec.get("title") or bid)
             # 「loop · cycle · body」：cycle 段用于 UI 迭代分组标题。
             title_parts = [title, cycle_title or ckey, label]
-            expanded.append({
-                "id": slice_id(ckey, bid),
-                "title": " · ".join(title_parts),
-                "role": str(spec.get("role") or spec.get("role_slug") or ""),
-                "kind": str(spec.get("kind") or "task"),
-                "depends_on": deps,
-                "instructions": str(
-                    spec.get("instructions") or spec.get("description") or ""),
-                "acceptance": spec.get("acceptance") or [],
-                "gate": bool(spec.get("gate")),
-                "reviewer": spec.get("reviewer"),
-                "contract": spec.get("contract"),
-                "on_reject": on_reject,
-                "max_rework": spec.get("max_rework", 2),
-                "evidence_required": spec.get("evidence_required"),
-                "slice_kind": "loop_body",
-                "loop_id": loop_id,
-                "loop_header_id": loop_id,
-                "cycle_key": ckey,
-                "body_step_id": bid,
-                "parent_slice_id": None,
-                "slice_index": index,
-            })
+            if isinstance(spec.get("loop"), dict):
+                nested_id = coord(ckey, bid)
+                nested_step = {
+                    **{k: v for k, v in spec.items()
+                       if k not in ("id", "title", "depends_on")},
+                    "id": nested_id,
+                    "title": " · ".join(title_parts),
+                    "depends_on": deps,
+                    "cycle_key": ckey,
+                    "body_step_id": bid,
+                }
+                expanded.extend(_expand_loop_node(
+                    conn, nested_step, loop_id=nested_id,
+                    parent_slice_id=loop_id, external_deps=deps,
+                    depth=depth + 1, task_id=task_id))
+            else:
+                on_reject = [coord(ckey, str(target).strip())
+                             for target in _as_list(spec.get("on_reject"))]
+                expanded.append({
+                    "id": coord(ckey, bid),
+                    "title": " · ".join(title_parts),
+                    "role": str(spec.get("role") or spec.get("role_slug") or ""),
+                    "kind": str(spec.get("kind") or "task"),
+                    "depends_on": deps,
+                    "instructions": str(
+                        spec.get("instructions") or spec.get("description") or ""),
+                    "acceptance": spec.get("acceptance") or [],
+                    "gate": bool(spec.get("gate")),
+                    "reviewer": spec.get("reviewer"),
+                    "contract": spec.get("contract"),
+                    "on_reject": on_reject,
+                    "max_rework": spec.get("max_rework", 2),
+                    "evidence_required": spec.get("evidence_required"),
+                    "slice_kind": "loop_body",
+                    "loop_id": loop_id,
+                    "loop_header_id": loop_id,
+                    "cycle_key": ckey,
+                    "body_step_id": bid,
+                    # 嵌套 slice 挂在所属嵌套 header 下；顶层保持 None 兼容。
+                    "parent_slice_id": loop_id if depth > 1 else None,
+                    "slice_index": index,
+                })
         previous_cycle_key = ckey
         previous_terminals = terminals
     return expanded
@@ -811,9 +859,10 @@ def _expand_loop_step(conn: sqlite3.Connection, step: dict, *,
 
 def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
                       task_id: str | None = None) -> dict:
-    """把 definition 中的 loop-mode step 展开为 header + slices。幂等。
+    """把 definition 中的多个/嵌套 loop-mode step 展开为 header + slices。幂等。
 
-    本 ticket 只支持单个 loop；多个/嵌套 loop 留给 #26。
+    每个顶层 loop-mode step 独立展开；body 里的 loop 递归展开，因此一个
+    workflow 可以同时有交付 loop、验证 loop 和集成 loop。
     """
     if not isinstance(definition, dict):
         return definition
@@ -827,15 +876,15 @@ def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
     ]
     if not pending:
         return definition
-    if len(pending) > 1:
-        raise ConflictError(
-            "workflow declares multiple loop-mode steps; only a single loop "
-            "is supported in this ticket (multiple/nested loops arrive in #26)")
     expanded: list[dict] = []
     for step in steps:
         if (isinstance(step, dict) and isinstance(step.get("loop"), dict)
                 and not step.get("loop_expanded")):
-            expanded.extend(_expand_loop_step(conn, step, task_id=task_id))
+            expanded.extend(_expand_loop_node(
+                conn, step, loop_id=str(step.get("id") or "").strip(),
+                parent_slice_id=None,
+                external_deps=[str(dep) for dep in _as_list(step.get("depends_on"))],
+                depth=1, task_id=task_id))
         else:
             expanded.append(step)
     out = dict(definition)
@@ -1827,6 +1876,21 @@ def _phase_role(loop: dict, phase: str, default: str = "") -> str:
     return default
 
 
+def _collect_loop_roles(loop: dict, roles: set[str]) -> None:
+    """收集 loop body（含嵌套 body）里可执行步骤的角色；loop-mode 子步骤递归。"""
+    for body_step in loop.get("body") or []:
+        if not isinstance(body_step, dict):
+            continue
+        nested = body_step.get("loop")
+        if isinstance(nested, dict):
+            _collect_loop_roles(nested, roles)
+            continue
+        body_role = str(body_step.get("role")
+                        or body_step.get("role_slug") or "").strip()
+        if body_role:
+            roles.add(body_role)
+
+
 def _workflow_roles(definition: dict) -> set[str]:
     """Collect every role that can take part in a workflow definition."""
     roles: set[str] = set()
@@ -1835,15 +1899,10 @@ def _workflow_roles(definition: dict) -> set[str]:
             role = str(step.get("role") or step.get("role_slug") or "").strip()
             if role:
                 roles.add(role)
-            # step 级 loop：body 的逻辑步骤角色也参与（header 本身不执行）。
+            # step 级 loop：body（含嵌套）的逻辑步骤角色也参与（header 本身不执行）。
             loop = step.get("loop")
             if isinstance(loop, dict):
-                for body_step in loop.get("body") or []:
-                    if isinstance(body_step, dict):
-                        body_role = str(body_step.get("role")
-                                        or body_step.get("role_slug") or "").strip()
-                        if body_role:
-                            roles.add(body_role)
+                _collect_loop_roles(loop, roles)
     loop = definition.get("loop")
     if isinstance(loop, dict):
         execute = _phase_role(loop, "execute")

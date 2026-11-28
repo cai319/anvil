@@ -396,10 +396,13 @@ class WorkflowCycleOut(BaseModel):
 
 class WorkflowLoopOut(BaseModel):
     loop_id: str
+    parent_loop_id: str | None = None
+    depth: int = 0
     status: str = "pending"
     cycles: list[str] = Field(default_factory=list)
     body: list[str] = Field(default_factory=list)
     concurrency: Literal["serial", "parallel"] = "serial"
+    # 嵌套 loop：外层 loop 的计数覆盖整棵子树。
     slice_count: int = 0
     done_count: int = 0
     pending_decision_count: int = 0

@@ -320,6 +320,8 @@ async def test_loop_rows_aggregate_without_treating_header_as_slice(client, app)
     assert [c["cycle_key"] for c in body["cycles"]] == ["a", "b"]
     assert body["loops"] == [{
         "loop_id": "L1",
+        "parent_loop_id": None,
+        "depth": 0,
         "status": "running",
         "cycles": ["a", "b"],
         "body": ["implement", "test"],

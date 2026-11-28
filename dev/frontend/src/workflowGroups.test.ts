@@ -57,6 +57,38 @@ describe("loop-mode rows", () => {
     expect(loops[0].currentProgress).toBe("1/2");
   });
 
+  it("nests a loop under its parent loop header", () => {
+    const steps = [
+      step({ step_id: "deliver", slice_kind: "loop_header", loop_id: "deliver" }),
+      step({
+        step_id: "deliver.c1.implement", slice_kind: "loop_body",
+        loop_id: "deliver", loop_header_id: "deliver", cycle_key: "c1",
+        body_step_id: "implement", title: "交付循环 · c1 · 实现",
+      }),
+      step({
+        step_id: "deliver.c1.verify", slice_kind: "loop_header",
+        loop_id: "deliver.c1.verify", parent_slice_id: "deliver",
+        cycle_key: "c1", body_step_id: "verify",
+      }),
+      step({
+        step_id: "deliver.c1.verify.m1.check", slice_kind: "loop_body",
+        loop_id: "deliver.c1.verify", loop_header_id: "deliver.c1.verify",
+        parent_slice_id: "deliver.c1.verify", cycle_key: "m1",
+        body_step_id: "check", title: "验证循环 · m1 · 检查",
+      }),
+    ];
+    const loops = summarizeLoops(steps);
+    const byId = new Map(loops.map((loop) => [loop.sourceStepId, loop]));
+    expect(byId.get("deliver")?.depth).toBe(0);
+    expect(byId.get("deliver")?.parentSourceStepId).toBeNull();
+    expect(byId.get("deliver.c1.verify")?.depth).toBe(1);
+    expect(byId.get("deliver.c1.verify")?.parentSourceStepId).toBe("deliver");
+    // 父 loop 先渲染，嵌套 loop 紧随其后。
+    expect(loops.map((loop) => loop.sourceStepId)).toEqual([
+      "deliver", "deliver.c1.verify",
+    ]);
+  });
+
   it("keeps legacy source_step_id grouping", () => {
     const steps = [
       step({ step_id: "P1.a.execute", source_step_id: "P1", slice_key: "a",
