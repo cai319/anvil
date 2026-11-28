@@ -125,6 +125,14 @@ def create(conn: sqlite3.Connection, *, task_id: str, workflow_id: str,
     return get(conn, rid)  # type: ignore[return-value]
 
 
+_SELECT = (
+    "SELECT d.*, s.role_slug AS role_slug, s.title AS slice_title "
+    "FROM decision_requests d "
+    "LEFT JOIN workflow_steps s ON s.workflow_id=d.workflow_id "
+    "AND s.step_id=d.slice_id "
+)
+
+
 def _payload(row: sqlite3.Row) -> dict:
     d = dict(row)
     try:
@@ -142,6 +150,8 @@ def _payload(row: sqlite3.Row) -> dict:
         "workflow_id": d["workflow_id"],
         "execution_no": int(d["execution_no"] or 1),
         "slice_id": d["slice_id"],
+        "role_slug": d.get("role_slug"),
+        "slice_title": d.get("slice_title"),
         "parent_slice_id": d.get("parent_slice_id"),
         "cycle_key": d.get("cycle_key"),
         "loop_id": d.get("loop_id"),
@@ -158,7 +168,7 @@ def _payload(row: sqlite3.Row) -> dict:
 
 def get(conn: sqlite3.Connection, decision_id: str) -> dict | None:
     row = conn.execute(
-        "SELECT * FROM decision_requests WHERE id=?", (decision_id,)).fetchone()
+        _SELECT + "WHERE d.id=?", (decision_id,)).fetchone()
     return _payload(row) if row is not None else None
 
 
@@ -167,13 +177,25 @@ def list_for_task(conn: sqlite3.Connection, task_id: str,
     """按创建时间倒序列出该任务的决策（可选 state 过滤）。"""
     if state:
         rows = conn.execute(
-            "SELECT * FROM decision_requests WHERE task_id=? AND state=? "
-            "ORDER BY created_at DESC, rowid DESC", (task_id, state)).fetchall()
+            _SELECT + "WHERE d.task_id=? AND d.state=? "
+            "ORDER BY d.created_at DESC, d.rowid DESC", (task_id, state)).fetchall()
     else:
         rows = conn.execute(
-            "SELECT * FROM decision_requests WHERE task_id=? "
-            "ORDER BY created_at DESC, rowid DESC", (task_id,)).fetchall()
+            _SELECT + "WHERE d.task_id=? "
+            "ORDER BY d.created_at DESC, d.rowid DESC", (task_id,)).fetchall()
     return [_payload(row) for row in rows]
+
+
+def list_pending(conn: sqlite3.Connection, *, active_only: bool = True) -> list[dict]:
+    """所有 pending 决策（收件箱用），默认只含活跃任务。"""
+    sql = (_SELECT
+           + "JOIN tasks t ON t.id=d.task_id "
+           + "WHERE d.state='pending' ")
+    if active_only:
+        sql += ("AND t.status NOT IN ('done','closed') "
+                "AND t.archived_at IS NULL ")
+    sql += "ORDER BY d.created_at DESC, d.rowid DESC"
+    return [_payload(row) for row in conn.execute(sql).fetchall()]
 
 
 def pending_for_workflow(conn: sqlite3.Connection, workflow_id: str) -> dict[str, str]:
@@ -182,3 +204,87 @@ def pending_for_workflow(conn: sqlite3.Connection, workflow_id: str) -> dict[str
         "SELECT id, slice_id FROM decision_requests "
         "WHERE workflow_id=? AND state='pending'", (workflow_id,)).fetchall()
     return {str(row["slice_id"]): str(row["id"]) for row in rows}
+
+
+def pending_for_slice(conn: sqlite3.Connection, workflow_id: str | None,
+                      slice_id: str | None) -> dict | None:
+    """该 slice 当前的 pending 决策；没有则 None。调度/提交据此阻塞。"""
+    if not workflow_id or not slice_id:
+        return None
+    row = conn.execute(
+        _SELECT + "WHERE d.workflow_id=? AND d.slice_id=? AND d.state='pending' "
+        "ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1",
+        (workflow_id, slice_id)).fetchone()
+    return _payload(row) if row is not None else None
+
+
+def pending_for_run(conn: sqlite3.Connection, run: dict | None) -> dict | None:
+    """run 绑定的 slice 是否有 pending 决策（run 需带 workflow_id/step_id）。"""
+    if not run:
+        return None
+    return pending_for_slice(
+        conn, run.get("workflow_id"), run.get("step_id"))
+
+
+def blocked_for_slice(conn: sqlite3.Connection, workflow_id: str | None,
+                      slice_id: str | None) -> str | None:
+    """若该 slice 有 pending 决策，返回阻塞说明；否则 None。"""
+    pending = pending_for_slice(conn, workflow_id, slice_id)
+    if pending is None:
+        return None
+    return (
+        f"pending_decision: slice {slice_id} is waiting for human answer "
+        f"(decision {pending['id']}); submit/decide is blocked until answered")
+
+
+def pending_for_role(conn: sqlite3.Connection, task_id: str,
+                     role: str) -> list[dict]:
+    """该任务中 role 负责的 slice 的 pending 决策（创建时间倒序）。"""
+    rows = conn.execute(
+        _SELECT + "WHERE d.task_id=? AND d.state='pending' AND s.role_slug=? "
+        "ORDER BY d.created_at DESC, d.rowid DESC", (task_id, role)).fetchall()
+    return [_payload(row) for row in rows]
+
+
+def answer(conn: sqlite3.Connection, decision_id: str, *,
+           answered_by: str = "human", answer_data: Any = None) -> dict:
+    """把 pending 决策标为 answered，记录答复人/时间/答复内容。
+
+    只允许 pending → answered；其它状态抛 :class:`InvalidQuestions`（沿用同一
+    契约错误类型，由 API 映射为 400/409）。
+    """
+    item = get(conn, decision_id)
+    if item is None:
+        raise LookupError(decision_id)
+    if item["state"] != "pending":
+        raise InvalidQuestions(
+            f"decision {decision_id} is {item['state']}, not pending")
+    now = now_iso()
+    payload = answer_data if answer_data is not None else {"text": ""}
+    cur = conn.execute(
+        "UPDATE decision_requests SET state='answered', answer_json=?, "
+        "answered_by=?, answered_at=? WHERE id=? AND state='pending'",
+        (jdumps(payload), answered_by, now, decision_id))
+    if cur.rowcount != 1:
+        raise InvalidQuestions(f"decision {decision_id} is no longer pending")
+    conn.commit()
+    return get(conn, decision_id)  # type: ignore[return-value]
+
+
+def cancel_for_slice(conn: sqlite3.Connection, workflow_id: str,
+                     slice_id: str, *, reason: str = "slice_closed") -> int:
+    """slice rework/close/archive 时取消其 pending 决策。"""
+    cur = conn.execute(
+        "UPDATE decision_requests SET state='cancelled' "
+        "WHERE workflow_id=? AND slice_id=? AND state='pending'",
+        (workflow_id, slice_id))
+    return cur.rowcount or 0
+
+
+def cancel_for_task(conn: sqlite3.Connection, task_id: str, *,
+                    reason: str = "task_closed") -> int:
+    """任务 close/archive 时取消其所有 pending 决策。"""
+    cur = conn.execute(
+        "UPDATE decision_requests SET state='cancelled' "
+        "WHERE task_id=? AND state='pending'", (task_id,))
+    return cur.rowcount or 0

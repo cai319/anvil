@@ -26,7 +26,7 @@ from .services import daemon as daemon_service
 from .services import dispatch as dispatch_service
 from .services import (governance, knowledge_completion, knowledge_harvest, leases,
                        ledger, runs as runs_service, sandbox as sandbox_service,
-                       tasks as tasks_service)
+                       slice_decisions, tasks as tasks_service)
 from .services import wake as wake_service
 from .services import workflow as workflow_service
 from .util import ConflictError, now_iso
@@ -465,6 +465,12 @@ class Scheduler:
                 f"step {req['step_id']} is {step['status'] if step else 'missing'}")
             conn.commit()
             return
+        # 该 slice 有 pending 决策：不唤醒、不重启；human 答复后由 mention 端点驱动。
+        if slice_decisions.pending_for_slice(
+                conn, req["workflow_id"], req["step_id"]):
+            wake_service.mark(conn, req_id, "skipped", "pending decision")
+            conn.commit()
+            return
         if step["status"] == "pending":
             # 新 run 由 advance 创建，续跑头会带上 child task 等待状态。
             wake_service.mark(conn, req_id, "done", "step pending; advance")
@@ -508,7 +514,7 @@ class Scheduler:
         if run["status"] == "running":
             self._retry_or_persist_note(conn, req, run, marker)
             return
-        # 等待人类决策的 suspended run 不自动 resume。
+        # 旧 workflow 的 role+slice_key 等待（#10 迁移前保留最小兼容）。
         if tasks_service.waiting_for_human(
                 conn, wf["task_id"], req["role_slug"], req.get("slice_key")):
             wake_service.mark(conn, req_id, "skipped", "waiting for human")
@@ -766,6 +772,11 @@ class Scheduler:
                     conn, r["run_id"], r["role_slug"],
                     workflow_id=r["workflow_id"], step_id=r["step_id"]):
                 continue
+            # slice 有 pending 决策：不是“卡住”，保持挂起，human 答复后由 mention
+            # 端点唤醒；也不得在此重置/advance，兄弟 slice 仍各自判断。
+            if slice_decisions.pending_for_slice(
+                    conn, r["workflow_id"], r["step_id"]):
+                continue
             # run 丢失/已结束但步骤仍 running：重置为 pending，让 advance 重新启动
             if rs is None or rs == "completed":
                 step_row = conn.execute(
@@ -962,6 +973,10 @@ class Scheduler:
                     (run.get("workflow_id"), run["step_id"])).fetchone()
                 if (step is None or step["status"] != "running"
                         or step["run_id"] != run_id):
+                    continue
+                # 该 slice 在等人工决策：重启恢复不得绕过 HITL。
+                if slice_decisions.pending_for_slice(
+                        conn, run.get("workflow_id"), run["step_id"]):
                     continue
             if not runs_service.suspended_auto_recoverable(conn, run):
                 continue

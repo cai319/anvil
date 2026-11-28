@@ -19,6 +19,7 @@ def collect(conn: sqlite3.Connection) -> dict:
     items.extend(_reviews(conn))
     items.extend(_delegations(conn))
     items.extend(_mentions(conn))
+    items.extend(_slice_decisions(conn))
     items.extend(_drafts(conn))
     items.extend(_lessons(conn))
     items.extend(_proposals(conn))
@@ -107,6 +108,10 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
     ).fetchall()
     latest: dict[tuple[str, str], sqlite3.Row] = {}
     for r in rows:
+        # slice 级决策由 _slice_decisions 专门列条目；同一 mention 不参与普通
+        # @human 提醒的「最新一条」判定。
+        if jloads(r["payload_json"], {}).get("decision_id"):
+            continue
         latest[(r["task_id"], r["role_slug"] or "")] = r
     out = []
     for (tid, _sender), r in latest.items():
@@ -313,6 +318,41 @@ def _action_cards(conn: sqlite3.Connection) -> list[dict]:
             "detail": f"by {c['role_slug']} · 任务 {c['task_id']}"
                       + (f" · {c['reason'][:50]}" if c.get("reason") else ""),
             "task_id": c["task_id"], "created_at": c["created_at"],
+        })
+    return out
+
+
+def _slice_decisions(conn: sqlite3.Connection) -> list[dict]:
+    """Slice 级 pending 决策：按 slice 列条目，meta 带 cycle/loop 供分组。
+
+    与正式 gate/decision packet 同列一个收件箱；答复或取消后不再出现。
+    """
+    from . import slice_decisions as decision_service
+
+    out = []
+    for d in decision_service.list_pending(conn):
+        questions = d.get("questions") or []
+        first = questions[0].get("text") if questions else ""
+        detail = first or f"{d.get('role_slug') or '角色'} 已在该块发起人工决策，等待你答复"
+        out.append({
+            "id": f"slice_decision:{d['id']}",
+            "kind": "slice_decision",
+            "title": f"待决策：{d.get('slice_title') or d['slice_id']}",
+            "detail": detail,
+            "task_id": d["task_id"],
+            "created_at": d["created_at"],
+            "meta": {
+                "decision_id": d["id"],
+                "workflow_id": d["workflow_id"],
+                "slice_id": d["slice_id"],
+                "cycle_key": d.get("cycle_key"),
+                "loop_id": d.get("loop_id"),
+                # 分组键：loop 聚合优先，否则按 cycle。
+                "group": d.get("loop_id") or d.get("cycle_key") or d["slice_id"],
+                "role_slug": d.get("role_slug"),
+                "question_count": len(questions),
+                "state": d["state"],
+            },
         })
     return out
 

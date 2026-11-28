@@ -28,6 +28,25 @@ export interface DecisionCardView {
   generic: boolean;
 }
 
+export type DecisionState = "pending" | "answered" | "superseded" | "cancelled";
+
+const STATE_LABELS: Record<DecisionState, string> = {
+  pending: "等待答复",
+  answered: "已答复",
+  superseded: "已被新请求取代",
+  cancelled: "已取消",
+};
+
+/** 决策状态中文标签；未知/缺失按 pending 处理。 */
+export function decisionStateLabel(state?: string | null): string {
+  return STATE_LABELS[(state as DecisionState) || "pending"] ?? STATE_LABELS.pending;
+}
+
+/** 只有 pending 的决策卡可以继续答复；已答复/取代/取消都只读。 */
+export function canAnswerDecision(state?: string | null): boolean {
+  return !state || state === "pending";
+}
+
 const BLOCK_RE = /```anvil-questions\s*\n?([\s\S]*?)```/i;
 const MIN_QUESTIONS = 1;
 const MAX_QUESTIONS = 3;

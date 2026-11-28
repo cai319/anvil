@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { parseDecisionCard, stripLeadingMention } from "./decisionCard";
+import {
+  canAnswerDecision, decisionStateLabel, parseDecisionCard, stripLeadingMention,
+} from "./decisionCard";
 
 const block = (payload: unknown) =>
   "```anvil-questions\n" + JSON.stringify(payload) + "\n```";
@@ -60,6 +62,26 @@ describe("parseDecisionCard", () => {
     const card = parseDecisionCard("正文\n```anvil-questions\n{oops}\n```", "D-4");
     expect(card.generic).toBe(true);
     expect(card.text).toBe("正文");
+  });
+});
+
+describe("decision state mapping", () => {
+  it("labels every decision state", () => {
+    expect(decisionStateLabel("pending")).toBe("等待答复");
+    expect(decisionStateLabel("answered")).toBe("已答复");
+    expect(decisionStateLabel("superseded")).toBe("已被新请求取代");
+    expect(decisionStateLabel("cancelled")).toBe("已取消");
+    // 未知/缺失按 pending 处理，避免旧数据渲染成空白。
+    expect(decisionStateLabel(undefined)).toBe("等待答复");
+    expect(decisionStateLabel("weird")).toBe("等待答复");
+  });
+
+  it("only pending decisions are answerable", () => {
+    expect(canAnswerDecision(undefined)).toBe(true);
+    expect(canAnswerDecision("pending")).toBe(true);
+    expect(canAnswerDecision("answered")).toBe(false);
+    expect(canAnswerDecision("superseded")).toBe(false);
+    expect(canAnswerDecision("cancelled")).toBe(false);
   });
 });
 

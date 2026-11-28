@@ -400,10 +400,26 @@ SUSPEND_SYSTEM_RESTART = "system_restart"
 SUSPEND_IDLE = "idle"
 
 
+def _slice_has_pending_decision(conn: sqlite3.Connection, run: dict) -> bool:
+    """slice 级 pending 决策优先于旧的 role+slice_key 判断。"""
+    workflow_id = run.get("workflow_id")
+    step_id = run.get("step_id")
+    if not workflow_id or not step_id:
+        return False
+    try:
+        from . import slice_decisions
+        return slice_decisions.pending_for_slice(
+            conn, workflow_id, step_id) is not None
+    except Exception:  # noqa: BLE001 —— 查询失败不影响分类
+        return False
+
+
 def suspend_kind_for(conn: sqlite3.Connection, run: dict) -> str:
     """挂起原因分类：等人回复 / 环境 / 系统重启 / 空闲等待。"""
     if str(run.get("suspend_kind") or ""):
         return str(run["suspend_kind"])
+    if _slice_has_pending_decision(conn, run):
+        return SUSPEND_WAITING_HUMAN
     task_id = run.get("task_id")
     role = run.get("role_slug")
     if task_id and role:
@@ -422,6 +438,8 @@ def suspended_auto_recoverable(conn: sqlite3.Connection, run: dict) -> bool:
     ``waiting_human`` 必须由 human 的回复/评审推动，绝不能走自动恢复；
     environment/system_restart/idle 可在环境修复或外部事件后恢复。
     """
+    if _slice_has_pending_decision(conn, run):
+        return False
     kind = suspend_kind_for(conn, run)
     if kind == SUSPEND_WAITING_HUMAN:
         return False

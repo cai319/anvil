@@ -2207,6 +2207,49 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
 .dc-meta code {
   color: var(--text);
 }
+.dc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dc-state {
+  font-size: 10px;
+  font-weight: 500;
+  border-radius: 999px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.dc-state-pending { color: var(--amber); border-color: var(--amber); }
+.dc-state-answered { color: var(--green, #2e7d32); border-color: currentColor; }
+.dc-state-superseded,
+.dc-state-cancelled { color: var(--muted); }
+.dc-option {
+  cursor: pointer;
+}
+.dc-option:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+.dc-option.is-picked {
+  border-color: var(--accent);
+  background: var(--surface, var(--bg-soft));
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.dc-answer-input {
+  width: 100%;
+  margin-top: 6px;
+  min-height: 48px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-soft);
+  color: var(--text);
+  padding: 6px 8px;
+  font-size: var(--fs-hint);
+}
+.dc-send {
+  margin-top: 6px;
+}
 .cq-option.is-active .cq-rec {
   color: var(--ink-900);
 }
