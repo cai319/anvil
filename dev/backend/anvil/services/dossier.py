@@ -36,6 +36,8 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
     for row in conn.execute(
             "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid", (wid,)):
         d = dict(row)
+        if str(d.get("slice_kind") or "") == "loop_header":
+            continue  # 聚合节点不是 slice/步骤，不进入执行档案
         d["depends_on"] = jloads(d.pop("depends_on_json", "[]"), [])
         d["acceptance"] = jloads(d.pop("acceptance_json", "[]"), [])
         d["evidence"] = jloads(d.pop("evidence_json", "[]"), [])

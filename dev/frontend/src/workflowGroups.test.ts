@@ -3,6 +3,7 @@ import type { WorkflowStep } from "./api/client";
 import {
   groupSliceLoops,
   isDynamicStep,
+  isLoopHeader,
   loopKeyOf,
   summarizeLoops,
 } from "./workflowGroups";
@@ -105,5 +106,13 @@ describe("loop-mode rows", () => {
 
     const groups = groupSliceLoops(steps);
     expect(groups.map((g) => g.key)).toEqual(["P1::a"]);
+  });
+
+  it("detects loop headers for exclusion from counts and lists", () => {
+    expect(isLoopHeader(step({ step_id: "deliver", slice_kind: "loop_header" }))).toBe(true);
+    expect(isLoopHeader(step({
+      step_id: "deliver.c1.implement", slice_kind: "loop_body",
+    }))).toBe(false);
+    expect(isLoopHeader(step({ step_id: "plain" }))).toBe(false);
   });
 });

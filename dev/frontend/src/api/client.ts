@@ -1888,6 +1888,13 @@ export interface InboxDraftMeta {
   waiting_seconds?: number;
   deadline_at?: string | null;
   recommendation?: PacketRecommendation;
+  // slice-level decision metadata
+  decision_id?: string;
+  slice_id?: string;
+  cycle_key?: string | null;
+  loop_id?: string | null;
+  group?: string;
+  question_count?: number;
   task_title?: string;
   // finding board metadata
   finding_pending?: number;
@@ -1906,7 +1913,7 @@ export interface InboxDraftMeta {
 
 export interface InboxItem {
   id: string;
-  kind: "review" | "delegation" | "mention" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job";
+  kind: "review" | "delegation" | "mention" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job" | "slice_decision";
   title: string;
   detail: string;
   task_id: string | null;

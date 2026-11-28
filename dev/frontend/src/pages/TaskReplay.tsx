@@ -12,7 +12,7 @@ import { PageHeader } from "../components/ui";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
 import { formatClock, formatDateTime, formatDuration, secondsBetween } from "../time";
-import { STATUS_META } from "../workflowGroups";
+import { STATUS_META, isLoopHeader } from "../workflowGroups";
 import { METRIC_TIPS } from "../metricsHelp";
 import { runStatusShortLabel } from "../statusVocabulary";
 
@@ -182,9 +182,14 @@ export function TaskReplay({ id }: { id: string }) {
     });
   }, [cursor, playing, events.length]);
 
+  const replaySteps = useMemo(
+    () => (workflow?.steps || []).filter((s) => !isLoopHeader(s)),
+    [workflow],
+  );
+
   const stepStates = useMemo(() => {
     const map = new Map<string, WorkflowStepStatus>();
-    for (const s of workflow?.steps || []) map.set(s.step_id, "pending");
+    for (const s of replaySteps) map.set(s.step_id, "pending");
     for (const ev of events.slice(0, cursor)) {
       if (ev.kind !== "step") continue;
       const sid = String(ev.payload.step ?? "");
@@ -192,13 +197,13 @@ export function TaskReplay({ id }: { id: string }) {
       map.set(sid, stepStatus(String(ev.payload.status ?? "")));
     }
     return map;
-  }, [workflow, events, cursor]);
+  }, [replaySteps, events, cursor]);
 
   const visible = events.slice(0, cursor);
   const doneCount = [...stepStates.values()].filter(
     (s) => s === "approved" || s === "skipped").length;
-  const progress = workflow?.steps.length
-    ? Math.round((doneCount / workflow.steps.length) * 100) : 0;
+  const progress = replaySteps.length
+    ? Math.round((doneCount / replaySteps.length) * 100) : 0;
   const playbackTime = current?.ts || task?.created_at || null;
   const tokenExec = metrics?.tokens.total_tokens
     ?? ((metrics?.tokens.input_tokens ?? 0) + (metrics?.tokens.output_tokens ?? 0));
@@ -356,10 +361,10 @@ export function TaskReplay({ id }: { id: string }) {
               </div>
               <div className="replay-progress">
                 <span><i style={{ width: `${progress}%` }} /></span>
-                <strong>{doneCount}/{workflow.steps.length}</strong>
+                <strong>{doneCount}/{replaySteps.length}</strong>
               </div>
               <div className="replay-steps">
-                {workflow.steps.map((s) => {
+                {replaySteps.map((s) => {
                   const status = stepStates.get(s.step_id) || "pending";
                   const meta = STATUS_META[status];
                   return (

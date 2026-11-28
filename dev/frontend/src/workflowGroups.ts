@@ -64,6 +64,11 @@ export function isDoneStatus(status: WorkflowStep["status"]): boolean {
   return status === "approved" || status === "skipped";
 }
 
+/** loop header 是聚合节点，不是 slice/步骤；展示与计数时应排除。 */
+export function isLoopHeader(step: WorkflowStep): boolean {
+  return step.slice_kind === "loop_header";
+}
+
 /**
  * 属于 loop 展开、应在图谱里折叠成“循环节点”的步骤：
  * - 旧 plan_slices 运行期展开带 source_step_id；

@@ -30,6 +30,7 @@ const KIND_LABEL: Record<InboxItem["kind"], string> = {
   proposal: "提案",
   gate: "审核门",
   decision: "决策",
+  slice_decision: "待决策",
   action: "操作申请",
   finding: "问题板",
   rsi_candidate: "角色演化",
@@ -46,6 +47,7 @@ const KIND_COLOR: Record<InboxItem["kind"], string> = {
   proposal: "#854d0e",
   gate: "#92400e",
   decision: "#0f766e",
+  slice_decision: "#c2410c",
   action: "#be185d",
   finding: "#a16207",
   rsi_candidate: "#0369a1",
@@ -65,6 +67,7 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "proposal", label: "提案" },
   { key: "gate", label: "审核门" },
   { key: "decision", label: "决策" },
+  { key: "slice_decision", label: "待决策" },
   { key: "action", label: "操作申请" },
   { key: "finding", label: "问题板" },
   { key: "rsi_candidate", label: "角色演化" },
@@ -323,6 +326,17 @@ export function Inbox() {
       case "mention":
         return (
           <a className="small button-like" href={`/tasks/${it.task_id}`}>去回复（会话上下文在任务详情）</a>
+        );
+      case "slice_decision":
+        return (
+          <>
+            {it.meta?.group && (
+              <span className="muted small">分组：{it.meta.group}</span>
+            )}
+            {it.task_id && (
+              <a className="small button-like" href={`/tasks/${it.task_id}`}>去答复</a>
+            )}
+          </>
         );
       case "draft": {
         const isRoleSuggestion = it.meta?.draft_kind === "role_suggestion";

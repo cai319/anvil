@@ -106,23 +106,28 @@ def create(conn: sqlite3.Connection, *, task_id: str, workflow_id: str,
     """新建一条 pending 决策，并把同 slice 的旧 pending 置为 superseded。"""
     rid = new_id()
     now = now_iso()
-    try:
-        conn.execute(
-            "UPDATE decision_requests SET state='superseded', superseded_by=? "
-            "WHERE workflow_id=? AND slice_id=? AND state='pending'",
-            (rid, workflow_id, slice_id))
-        conn.execute(
-            "INSERT INTO decision_requests (id, task_id, workflow_id, execution_no, "
-            "slice_id, parent_slice_id, cycle_key, loop_id, run_id, questions_json, "
-            "state, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (rid, task_id, workflow_id, int(execution_no or 1), slice_id,
-             parent_slice_id, cycle_key, loop_id, run_id, jdumps(questions),
-             "pending", now))
-        conn.commit()
-    except sqlite3.IntegrityError as exc:  # 并发下仍应只有一个 pending
-        conn.rollback()
-        raise InvalidQuestions("a pending decision already exists for this slice") from exc
-    return get(conn, rid)  # type: ignore[return-value]
+    # 并发创建时，部分唯一索引可能先被另一个事务占用；重试一轮即可把它 supersede。
+    for attempt in range(3):
+        try:
+            conn.execute(
+                "UPDATE decision_requests SET state='superseded', superseded_by=? "
+                "WHERE workflow_id=? AND slice_id=? AND state='pending'",
+                (rid, workflow_id, slice_id))
+            conn.execute(
+                "INSERT INTO decision_requests (id, task_id, workflow_id, execution_no, "
+                "slice_id, parent_slice_id, cycle_key, loop_id, run_id, questions_json, "
+                "state, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (rid, task_id, workflow_id, int(execution_no or 1), slice_id,
+                 parent_slice_id, cycle_key, loop_id, run_id, jdumps(questions),
+                 "pending", now))
+            conn.commit()
+            return get(conn, rid)  # type: ignore[return-value]
+        except sqlite3.IntegrityError as exc:  # 并发下仍应只有一个 pending
+            conn.rollback()
+            if attempt == 2:
+                raise InvalidQuestions(
+                    "a pending decision already exists for this slice") from exc
+    raise AssertionError("unreachable")
 
 
 _SELECT = (
