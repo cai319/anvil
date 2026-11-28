@@ -943,6 +943,8 @@ class DecisionRequestOut(BaseModel):
     workflow_id: str
     execution_no: int = 1
     slice_id: str
+    role_slug: str | None = None
+    slice_title: str | None = None
     parent_slice_id: str | None = None
     cycle_key: str | None = None
     loop_id: str | None = None

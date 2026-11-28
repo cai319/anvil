@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { api, isOnboardingRole, type BoardDraft, type ClarificationState, type Delegation, type FindingSummary, type Role, type Run, type Task, type TaskChild, type TaskDispatch, type TaskLeases, type TaskRoleState, type TimelineEvent, type Workflow, type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics, type WorkflowStep, type WorkflowTemplate } from "../api/client";
+import { api, isOnboardingRole, type BoardDraft, type ClarificationState, type Delegation, type FindingSummary, type Role, type Run, type Task, type TaskChild, type TaskDispatch, type TaskLeases, type TaskRoleState, type TimelineEvent, type Workflow, type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics, type WorkflowStep, type WorkflowTemplate, type TaskDecision } from "../api/client";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { UNBOUND_CHANNEL_VIEW } from "../channelView";
 import { RoleSessions } from "./RoleSessions";
@@ -242,6 +242,7 @@ export function TaskDetail({ id }: { id: string }) {
   const [seedTemplates, setSeedTemplates] = useState<WorkflowTemplate[]>([]);
   const [seedId, setSeedId] = useState("");
   const [roleStates, setRoleStates] = useState<Record<string, TaskRoleState>>({});
+  const [decisions, setDecisions] = useState<TaskDecision[]>([]);
   const [busy, setBusy] = useState(false);
   const { slugs: liveSlugs, runtimes: roleRuntimes } = useRoleRuntimes(task);
   const panel = usePanelLayout({ storageKey: "task" });
@@ -340,12 +341,14 @@ export function TaskDetail({ id }: { id: string }) {
 
   const refresh = () =>
     Promise.all([api.getTask(id), api.getTaskTimeline(id), api.listTaskRuns(id),
-      api.getClarification(id).catch(() => null)])
-      .then(([t, tl, runs, clar]) => {
+      api.getClarification(id).catch(() => null),
+      api.listTaskDecisions(id).catch(() => [])])
+      .then(([t, tl, runs, clar, decs]) => {
         setTask(t);
         setTimeline(tl);
         setRuns(runs);
         setClarification(clar);
+        setDecisions(decs);
         const active = new Set([
           "created", "projecting", "running", "submitted", "reviewing", "suspended",
         ]);
@@ -712,6 +715,18 @@ export function TaskDetail({ id }: { id: string }) {
     } finally {
       setBusy(false);
     }
+  };
+
+  // Slice 级决策：按 decision_id 映射状态与目标角色；答复带 decision_id 精确路由。
+  const decisionsById = useMemo(
+    () => Object.fromEntries(decisions.map((d) => [d.id, d])),
+    [decisions],
+  );
+  const answerDecision = (decisionId: string, answer: unknown, message: string) => {
+    const decision = decisionsById[decisionId];
+    const target = decision?.role_slug;
+    if (!target) return;
+    void act(() => api.answerDecision(id, target, decisionId, message, answer));
   };
 
   const assignableRoles = roles.filter((r) => !r.deleted && !isOnboardingRole(r));
@@ -1590,7 +1605,19 @@ export function TaskDetail({ id }: { id: string }) {
                         onAnswered={() => { void refresh(); }}
                       />
                     )}
-                    {decisionCard && <DecisionCard card={decisionCard} />}
+                    {decisionCard && (() => {
+                      const record = decisionsById[decisionCard.decisionId];
+                      return (
+                        <DecisionCard
+                          card={decisionCard}
+                          state={record?.state}
+                          onAnswer={record?.state === "pending" && record?.role_slug
+                            ? (answer, message) =>
+                              answerDecision(decisionCard.decisionId, answer, message)
+                            : undefined}
+                        />
+                      );
+                    })()}
                   </div>
                 </div>
               );

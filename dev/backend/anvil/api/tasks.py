@@ -1322,6 +1322,94 @@ def _decision_coordinates(conn, tid: str, auth: Auth) -> dict:
     }
 
 
+def _answer_payload(answer, message: str):
+    """答复内容：显式 ``answer`` 优先，否则把自由文本作为答复记录。"""
+    if answer is not None:
+        return answer
+    return {"text": message}
+
+
+def _route_decision_answer(conn, *, task_id: str, sender: str, target: str,
+                           reply_to: str | None, message: str,
+                           answer) -> dict | None:
+    """human 的回复落到 slice 级 pending 决策；非 human 永不清除。
+
+    - 带 ``reply_to``：精确答复该决策（必须属于本任务且仍 pending）。
+    - 自由文本 @角色：仅当该角色在本任务恰好只有一条 pending 时自动匹配；
+      多条时必须点卡答复，避免误答。
+    """
+    if sender != "human" or target in ("human", "workflow", "system"):
+        return None
+    payload = _answer_payload(answer, message)
+    if reply_to:
+        decision = slice_decisions.get(conn, reply_to)
+        if decision is None or decision["task_id"] != task_id:
+            raise HTTPException(status_code=404, detail="decision not found")
+        if decision["state"] != "pending":
+            raise HTTPException(
+                status_code=409,
+                detail=f"decision {reply_to} is {decision['state']}, not pending")
+        return slice_decisions.answer(
+            conn, reply_to, answered_by="human", answer_data=payload)
+    pending = slice_decisions.pending_for_role(conn, task_id, target)
+    if len(pending) == 1:
+        return slice_decisions.answer(
+            conn, pending[0]["id"], answered_by="human", answer_data=payload)
+    return None
+
+
+def _wake_answered_decision(conn, request: Request, decision: dict,
+                            message: str) -> None:
+    """答复后精确唤醒该决策 slice 的 run，不经过上下文路由。"""
+    from ..services import dispatch as dispatch_service
+    from ..services import runs as runs_service
+
+    orch = getattr(request.app.state, "orchestrator", None)
+    run = None
+    if decision.get("run_id"):
+        run = conn.execute(
+            "SELECT * FROM runs WHERE id=?", (decision["run_id"],)).fetchone()
+    if run is None:
+        run = conn.execute(
+            "SELECT * FROM runs WHERE workflow_id=? AND step_id=? "
+            "ORDER BY started_at DESC LIMIT 1",
+            (decision.get("workflow_id"), decision.get("slice_id"))).fetchone()
+    role = decision.get("role_slug")
+    if run is None and role:
+        created = runs_service.create_run(
+            conn, role, decision["task_id"],
+            slice_key=decision.get("cycle_key"), origin="mention")
+        run = conn.execute(
+            "SELECT * FROM runs WHERE id=?", (created["id"],)).fetchone()
+    if run is None:
+        return
+    note = f"人工答复决策 {decision['id']}：\n{message}"
+    status = str(run["status"] or "")
+    if status in ("suspended", "created", "projecting"):
+        try:
+            dispatch_service.append_wake_note(
+                conn, run["id"], note,
+                once_marker=f"decision-answer {decision['id']}")
+        except Exception:  # noqa: BLE001 —— 投递失败不阻断答复落库
+            pass
+        conn.commit()
+        if orch:
+            try:
+                orch.pump(request.app.state.db_path, run["id"],
+                          "resume" if status == "suspended" else "wake", {})
+            except Exception:  # noqa: BLE001
+                pass
+    elif status == "running":
+        # 仍在运行：作为一次性消息送达，避免重复 resume。
+        try:
+            dispatch_service.append_wake_note(
+                conn, run["id"], note,
+                once_marker=f"decision-answer {decision['id']}")
+            conn.commit()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 @router.post("/{tid}/mention", response_model=TaskOut)
 def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     """@提及某角色，注入注意事项/上下文；@的是角色时唤醒该角色（raft inbox：@ 即拉入）。"""
@@ -1338,6 +1426,13 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     explicit_slice = str(body.get("slice_key") or "").strip() or None
     if explicit_slice:
         source_ctx = {**source_ctx, "slice_key": explicit_slice}
+    sender = auth.role or "human"
+    answered = None
+    if not body.get("decision"):
+        answered = _route_decision_answer(
+            conn, task_id=tid, sender=sender, target=target,
+            reply_to=str(body.get("reply_to") or "").strip() or None,
+            message=message, answer=body.get("answer"))
     decision_id: str | None = None
     if body.get("decision"):
         # 契约：decision 只能由非 human 角色发给 human；问题块非法直接 400。
@@ -1359,7 +1454,9 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         decision_id = created["id"]
     result = services.tasks.mention(
         conn, tid, auth.role or "human", target, message,
-        slice_key=source_ctx["slice_key"], decision_id=decision_id)
+        slice_key=(answered.get("cycle_key") if answered else source_ctx["slice_key"]),
+        decision_id=decision_id,
+        reply_to=answered["id"] if answered else None)
     # 只有 Cindy 主动发给 human 的结构化问题才消耗澄清轮次；human 的追问、
     # 补充和修正不计数，避免同一轮内多次交互被重复计费。
     if target == "human" and auth.role and auth.role != "human":
@@ -1425,7 +1522,7 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                         "task", {"id": tid, "kind": "plan", "planner": target})
                 except Exception:  # noqa: BLE001 —— 规划失败不阻断已记录的 mention
                     pass
-        else:
+        elif answered is None:
             _wake_mentioned_role(
                 conn, request, task, target, message,
                 auth.role or "human", wf,
@@ -1433,6 +1530,9 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                 source_run_id=source_ctx["run_id"],
                 source_step_id=source_ctx["step_id"],
                 explicit_mode=body.get("context_mode"))
+    if answered is not None:
+        # 精确唤醒该决策所在 slice 的 run；不经过上下文路由，避免唤醒别的 slice。
+        _wake_answered_decision(conn, request, answered, message)
     events.publish("task", {"id": tid, "kind": "mention", "target": target})
     return result
 

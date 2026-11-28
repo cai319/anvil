@@ -62,6 +62,7 @@ def derive_task_role_state(
     runtime: dict[str, Any],
     related_task_ids: set[str] | list[str],
     has_context: bool,
+    pending_decision: bool = False,
 ) -> dict[str, Any]:
     """返回 {state, queued, working_here, busy_elsewhere}。状态优先级与前端一致。"""
     signal = _workflow_signal(steps, role, slice_key)
@@ -85,7 +86,10 @@ def derive_task_role_state(
     run_failed = run_status == "failed"
     run_waiting = run_status in ("submitted", "reviewing")
     failed = run_failed or signal["failed"] or signal["rejected"]
-    waiting_human = task_in_review or run_waiting or signal["submitted"]
+    # 等待人工只在「角色当前/最新 slice 有 pending 决策」时成立；角色在别的
+    # slice 活跃时 working_here 优先级更高，会显示 working。
+    waiting_human = (task_in_review or run_waiting or signal["submitted"]
+                     or pending_decision)
     all_done = task_done or claim_status == "approved" or signal["all_done"]
     released = claim_status == "released"
     pending = claim_status == "pending" or (
@@ -197,8 +201,8 @@ def task_role_states(conn, task_id: str, manager=None, *,
         d["target_task_id"] for d in dispatches if d.get("target_task_id"))
 
     runs = [dict(r) for r in conn.execute(
-        "SELECT id, role_slug, status, started_at, slice_key FROM runs WHERE task_id=?",
-        (task_id,)).fetchall()]
+        "SELECT id, role_slug, status, started_at, slice_key, workflow_id, step_id "
+        "FROM runs WHERE task_id=?", (task_id,)).fetchall()]
     claims = {c["role_slug"]: c["status"] for c in (task.get("role_claims") or [])}
     roles = list(dict.fromkeys([
         *(task.get("assignees") or []),
@@ -235,10 +239,11 @@ def task_role_states(conn, task_id: str, manager=None, *,
             wf_slice = chosen.get("slice_key")
 
         run_status = None
+        latest_run = None
         current_run_id = runtime.get("current_run_id")
         if current_run_id and runtime.get("current_task_id") == task_id:
-            match = next((r for r in runs if r["id"] == current_run_id), None)
-            run_status = match["status"] if match else None
+            latest_run = next((r for r in runs if r["id"] == current_run_id), None)
+            run_status = latest_run["status"] if latest_run else None
         if run_status is None:
             candidates = [
                 r for r in runs if r.get("role_slug") == role
@@ -248,7 +253,25 @@ def task_role_states(conn, task_id: str, manager=None, *,
                 candidates = [r for r in runs if r.get("role_slug") == role]
             candidates.sort(
                 key=lambda r: str(r.get("started_at") or ""), reverse=True)
-            run_status = candidates[0]["status"] if candidates else None
+            latest_run = candidates[0] if candidates else None
+            run_status = latest_run["status"] if latest_run else None
+        # 最新 run 绑定的 slice 若在等人工决策 → waiting_human；最新 run 在别的
+        # slice 上则沿用该 run 的状态（活动时显示 working）。这里以角色在该任务
+        # 的全局最新 run 为准，不受上下文槽聚焦的 slice 影响。
+        pending_run = None
+        if current_run_id and runtime.get("current_task_id") == task_id:
+            pending_run = next((r for r in runs if r["id"] == current_run_id), None)
+        if pending_run is None:
+            role_runs = sorted(
+                (r for r in runs if r.get("role_slug") == role),
+                key=lambda r: str(r.get("started_at") or ""), reverse=True)
+            pending_run = role_runs[0] if role_runs else None
+        pending_decision = False
+        if pending_run and pending_run.get("workflow_id") and pending_run.get("step_id"):
+            from . import slice_decisions
+            pending_decision = slice_decisions.pending_for_slice(
+                conn, pending_run.get("workflow_id"), pending_run.get("step_id")
+            ) is not None
 
         return_pending = any(
             d.get("target_role") == role
@@ -266,6 +289,7 @@ def task_role_states(conn, task_id: str, manager=None, *,
             runtime=runtime,
             related_task_ids=related,
             has_context=has_context,
+            pending_decision=pending_decision,
         )
         out.append({"role_slug": role, **derived})
     return out
