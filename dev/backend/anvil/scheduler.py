@@ -515,8 +515,11 @@ class Scheduler:
             self._retry_or_persist_note(conn, req, run, marker)
             return
         # 旧 workflow 的 role+slice_key 等待（#10 迁移前保留最小兼容）。
+        # 新 slice 级决策优先，且等待只作用于当前 slice / 本次 execution。
         if tasks_service.waiting_for_human(
-                conn, wf["task_id"], req["role_slug"], req.get("slice_key")):
+                conn, wf["task_id"], req["role_slug"], req.get("slice_key"),
+                step_id=req.get("step_id"),
+                since=run["started_at"] if run is not None else None):
             wake_service.mark(conn, req_id, "skipped", "waiting for human")
             conn.commit()
             return
@@ -566,7 +569,8 @@ class Scheduler:
                 self._retry_or_persist_note(conn, req, run, marker)
                 return
             if tasks_service.waiting_for_human(
-                    conn, req["task_id"], role, req.get("slice_key")):
+                    conn, req["task_id"], role, run.get("slice_key"),
+                    step_id=run.get("step_id"), since=run.get("started_at")):
                 wake_service.mark(conn, req_id, "skipped", "waiting for human")
                 conn.commit()
                 return
@@ -645,9 +649,12 @@ class Scheduler:
 
     @staticmethod
     def _waiting_for_human(conn, task_id: str, role: str,
-                           slice_key: str | None = None) -> bool:
+                           slice_key: str | None = None, *,
+                           step_id: str | None = None,
+                           since: str | None = None) -> bool:
         """角色最后一条 @ 是 @human 且之后没有人类回复 → 合法 HITL 等待，不自动重试。"""
-        return tasks_service.waiting_for_human(conn, task_id, role, slice_key)
+        return tasks_service.waiting_for_human(
+            conn, task_id, role, slice_key, step_id=step_id, since=since)
 
     @staticmethod
     def _waiting_for_busy_role(conn, task_id: str, role: str,
@@ -805,7 +812,9 @@ class Scheduler:
             # 隐藏，也不得走自动恢复。
             if not runs_service.suspended_auto_recoverable(conn, {
                 "task_id": r["task_id"], "role_slug": r["role_slug"],
+                "workflow_id": r["workflow_id"], "step_id": r["step_id"],
                 "slice_key": r["run_slice_key"],
+                "started_at": r["started_at"],
                 "suspend_kind": r["run_suspend_kind"],
             }):
                 continue
@@ -1084,7 +1093,9 @@ class Scheduler:
             if conn.execute(q + " LIMIT 1", params).fetchone():
                 continue
             # 等 human 的 HITL 场景不自动重试。
-            if self._waiting_for_human(conn, task_id, role, slice_key):
+            if self._waiting_for_human(
+                    conn, task_id, role, slice_key,
+                    step_id=run.get("step_id"), since=run.get("started_at")):
                 continue
             last = run.get("ended_at") or run.get("started_at")
             if last:

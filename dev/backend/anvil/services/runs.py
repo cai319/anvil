@@ -414,21 +414,44 @@ def _slice_has_pending_decision(conn: sqlite3.Connection, run: dict) -> bool:
         return False
 
 
-def suspend_kind_for(conn: sqlite3.Connection, run: dict) -> str:
-    """挂起原因分类：等人回复 / 环境 / 系统重启 / 空闲等待。"""
-    if str(run.get("suspend_kind") or ""):
-        return str(run["suspend_kind"])
-    if _slice_has_pending_decision(conn, run):
-        return SUSPEND_WAITING_HUMAN
+def _legacy_waiting_for_human(conn: sqlite3.Connection, run: dict) -> bool:
+    """旧 role+cycle 等待，按 slice/本次 execution 收窄（新决策路径优先）。"""
     task_id = run.get("task_id")
     role = run.get("role_slug")
-    if task_id and role:
-        try:
-            if tasks_service.waiting_for_human(
-                    conn, task_id, role, run.get("slice_key")):
-                return SUSPEND_WAITING_HUMAN
-        except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
-            pass
+    if not task_id or not role:
+        return False
+    try:
+        return tasks_service.waiting_for_human(
+            conn, task_id, role, run.get("slice_key"),
+            step_id=run.get("step_id"), since=run.get("started_at"))
+    except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
+        return False
+
+
+def suspend_kind_for(conn: sqlite3.Connection, run: dict) -> str:
+    """挂起原因分类：等人回复 / 环境 / 系统重启 / 空闲等待。
+
+    ``waiting_human`` 是旧分类，可能因 human 已回复或新一次 execution 取代而失效；
+    遇到显式 ``waiting_human`` 时重新校验，避免陈旧分类永久阻塞。新 slice 级
+    ``decision_requests`` 始终优先。
+    """
+    explicit = str(run.get("suspend_kind") or "")
+    if explicit == SUSPEND_WAITING_HUMAN:
+        if _slice_has_pending_decision(conn, run):
+            return SUSPEND_WAITING_HUMAN
+        if _legacy_waiting_for_human(conn, run):
+            return SUSPEND_WAITING_HUMAN
+        # 只有在具备 task/role 上下文、能确认等待已消失时才降级；上下文不足
+        # （例如只传 suspend_kind 的分类调用）保持原分类，避免误自动恢复。
+        if run.get("task_id") and run.get("role_slug"):
+            return SUSPEND_IDLE
+        return SUSPEND_WAITING_HUMAN
+    if explicit:
+        return explicit
+    if _slice_has_pending_decision(conn, run):
+        return SUSPEND_WAITING_HUMAN
+    if _legacy_waiting_for_human(conn, run):
+        return SUSPEND_WAITING_HUMAN
     return SUSPEND_IDLE
 
 
@@ -440,16 +463,10 @@ def suspended_auto_recoverable(conn: sqlite3.Connection, run: dict) -> bool:
     """
     if _slice_has_pending_decision(conn, run):
         return False
-    kind = suspend_kind_for(conn, run)
-    if kind == SUSPEND_WAITING_HUMAN:
+    if suspend_kind_for(conn, run) == SUSPEND_WAITING_HUMAN:
         return False
-    if run.get("task_id") and run.get("role_slug"):
-        try:
-            if tasks_service.waiting_for_human(
-                    conn, run["task_id"], run["role_slug"], run.get("slice_key")):
-                return False
-        except Exception:  # noqa: BLE001
-            pass
+    if _legacy_waiting_for_human(conn, run):
+        return False
     return True
 
 

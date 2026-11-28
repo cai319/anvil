@@ -354,8 +354,8 @@ def _return_state(conn: sqlite3.Connection, row: dict) -> tuple[bool | None, str
     if not run_id or not context_key:
         return False, "no_return_run"
     run = conn.execute(
-        "SELECT task_id, role_slug, slice_key, status, step_id, native_session_id "
-        "FROM runs WHERE id=?", (run_id,)).fetchone()
+        "SELECT task_id, role_slug, slice_key, status, step_id, workflow_id, "
+        "started_at, native_session_id FROM runs WHERE id=?", (run_id,)).fetchone()
     if run is None:
         return False, "return_run_missing"
     if run["status"] in ("completed", "failed", "abandoned",
@@ -364,8 +364,13 @@ def _return_state(conn: sqlite3.Connection, row: dict) -> tuple[bool | None, str
     if run["status"] != "suspended":
         return None, "return_run_busy"
     # 原 run 正在等人类确认时不能被派遣回切 resume，否则会绕过 HITL。
+    # 新 slice 级 pending 决策优先；旧 role+cycle 等待按当前 slice/execution 收窄。
+    from . import slice_decisions as decision_service
+    if decision_service.pending_for_run(conn, dict(run)):
+        return False, "return_run_waiting_human"
     if tasks_service.waiting_for_human(
-            conn, run["task_id"], run["role_slug"], run["slice_key"]):
+            conn, run["task_id"], run["role_slug"], run["slice_key"],
+            step_id=run["step_id"], since=run["started_at"]):
         return False, "return_run_waiting_human"
     sid = str(run["native_session_id"] or "")
     if sid and not sid.startswith("rs:"):
@@ -850,8 +855,12 @@ def _context_return_valid(conn: sqlite3.Connection, ret: sqlite3.Row,
         (ret["role_slug"], ret_key)).fetchone()
     if slot is None:
         return False
+    from . import slice_decisions as decision_service
+    if decision_service.pending_for_run(conn, dict(ret)):
+        return False
     if tasks_service.waiting_for_human(
-            conn, ret["task_id"], ret["role_slug"], ret["slice_key"]):
+            conn, ret["task_id"], ret["role_slug"], ret["slice_key"],
+            step_id=ret["step_id"], since=ret["started_at"]):
         return False
     return True
 
@@ -921,8 +930,8 @@ def resolve_context_returns(conn: sqlite3.Connection, pump) -> int:
         entries = kept
 
         ret = conn.execute(
-            "SELECT id, task_id, role_slug, slice_key, status, step_id, "
-            "native_session_id FROM runs WHERE id=?", (ret_id,)).fetchone()
+            "SELECT id, task_id, role_slug, slice_key, status, step_id, workflow_id, "
+            "started_at, native_session_id FROM runs WHERE id=?", (ret_id,)).fetchone()
         if ret is None or ret["status"] in (
                 "completed", "failed", "abandoned", "submitted", "reviewing"):
             for run in entries:
