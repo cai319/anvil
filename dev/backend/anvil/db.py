@@ -1379,6 +1379,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_decision_verdicts_v1(conn)
     _migrate_stage_slot_v1(conn)
     _migrate_slice_cycle_v1(conn)
+    _migrate_role_slice_context_v1(conn)
     _migrate_check_ledger_v1(conn)
     _migrate_runtime_canary_v162(conn)
     conn.commit()
@@ -3335,6 +3336,29 @@ def _migrate_slice_cycle_v1(conn: sqlite3.Connection) -> None:
         "   AND w2.cycle_key = workflow_steps.cycle_key"
         "   AND w2.rowid < workflow_steps.rowid) "
         "WHERE slice_index IS NULL")
+    conn.commit()
+
+
+def _migrate_role_slice_context_v1(conn: sqlite3.Connection) -> None:
+    """Per-slice 上下文（issue #24）：角色上下文槽增加 slice/cycle 查询列。
+
+    ``role_task_sessions.task_key`` 仍是唯一槽 key（opaque）。新代码把 key 的
+    slice 段写成 ``workflow_steps.step_id``（per-slice），并显式记录 ``slice_id``
+    与 ``cycle_key``。旧行的 slice 段语义是 cycle，因此回填 ``cycle_key=slice_key``；
+    ``slice_id`` 留空表示 legacy（旧 per-cycle 上下文不破坏性迁移）。
+    """
+    if _setting(conn, "schema.role_slice_context_v1"):
+        return
+    for spec in (
+        "slice_id TEXT",     # workflow_steps.step_id；NULL = 旧 per-cycle 槽
+        "cycle_key TEXT",    # 所属 cycle（旧 per-cycle 槽回填为 key 的 slice 段）
+        "loop_id TEXT",      # 所属 loop（后续 ticket 填充）
+    ):
+        _add_column(conn, "role_task_sessions", spec)
+    conn.execute(
+        "UPDATE role_task_sessions SET cycle_key = slice_key "
+        "WHERE cycle_key IS NULL AND slice_key IS NOT NULL")
+    _set_setting(conn, "schema.role_slice_context_v1", "1")
     conn.commit()
 
 

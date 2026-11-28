@@ -106,7 +106,8 @@ async def test_flat_workflow_exposes_one_slice_per_step(client, app):
         assert s["slice_index"] == 0
         assert s["status"] == "pending"
         assert s["run_id"] is None
-        assert s["context_key"] == "T-FLAT"   # 无 slice_key 时走 task 级上下文
+        # 平铺步骤也是独立 slice：拥有自己的上下文槽（不再回退到 task 级）。
+        assert s["context_key"] == f"T-FLAT::slice::{step_id}"
         assert s["pending_decision_id"] is None
 
     cycles = {c["cycle_key"]: c for c in body["cycles"]}
@@ -137,7 +138,8 @@ async def test_sliced_workflow_groups_steps_into_cycles(client, app):
         assert slice_["cycle_key"] in ("A", "B")
         assert slice_["body_step_id"] == slice_["step_id"]
         assert slice_["slice_kind"] == "plain"
-        assert slice_["context_key"].endswith(f"::slice::{slice_['cycle_key']}")
+        # per-slice 上下文：key 用 step_id（slice 行），而不是 cycle。
+        assert slice_["context_key"] == f"T-SLICED::slice::{slice_['step_id']}"
     # 旧数据尚未展开 loop 行；读模型保留空数组供后续 ticket 填充。
     assert body["loops"] == []
 
@@ -161,8 +163,9 @@ async def test_scheduler_advance_is_visible_in_read_model(client, app):
     by_step = {s["step_id"]: s for s in body["slices"]}
     assert by_step["S1"]["status"] == "running"
     assert by_step["S1"]["run_id"]
-    assert by_step["S1"]["context_key"] == "T-SCHED"
+    assert by_step["S1"]["context_key"] == "T-SCHED::slice::S1"
     assert by_step["S2"]["status"] == "pending"
+    assert by_step["S2"]["context_key"] == "T-SCHED::slice::S2"
     cycles = {c["cycle_key"]: c for c in body["cycles"]}
     assert cycles["S1"]["status"] == "running"
     assert cycles["S1"]["done_count"] == 0
@@ -266,8 +269,8 @@ async def test_backfill_is_idempotent_and_legacy_rows_are_readable(client, app):
     assert cycles["A"]["slice_count"] == 2
     assert cycles["a"]["slice_count"] == 2
     assert cycles["S9"]["slice_count"] == 1
-    assert body["slices"][0]["context_key"] == "T-LEGACY::slice::A"
-    assert body["slices"][-1]["context_key"] == "T-LEGACY"
+    assert body["slices"][0]["context_key"] == "T-LEGACY::slice::A.scope"
+    assert body["slices"][-1]["context_key"] == "T-LEGACY::slice::S9"
 
 
 async def test_slices_unknown_workflow_returns_404(client):
@@ -325,3 +328,40 @@ async def test_loop_rows_aggregate_without_treating_header_as_slice(client, app)
         "done_count": 1,
         "pending_decision_count": 0,
     }]
+
+
+async def test_slice_completion_writes_cycle_summary(client, app):
+    """slice 完成（提交即通过）时，把该 cycle 的进度压缩为可种子化的摘要。"""
+    await _seed(client)
+    await _task(client, "T-SUM")
+    wf = _create_workflow(app, "T-SUM", SLICED)
+
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE workflow_steps SET status='running' "
+            "WHERE workflow_id=? AND step_id='A.scope'", (wf["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = await client.post(
+        f"/api/v1/workflows/{wf['id']}/steps/A.scope/submit",
+        headers=auth_headers("lead"),
+        json={"summary": "范围与验收基线已确认"})
+    assert r.status_code == 200, r.text
+    step = next(s for s in r.json()["steps"] if s["step_id"] == "A.scope")
+    assert step["status"] == "approved"
+
+    conn = open_conn(app.state.db_path)
+    try:
+        row = conn.execute(
+            "SELECT content, slice_key FROM notes WHERE task_id='T-SUM' "
+            "AND kind='task_snapshot' AND slice_key='A' "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1").fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    assert row["slice_key"] == "A"
+    assert "A.scope" in row["content"]
+    assert "范围与验收基线已确认" in row["content"]

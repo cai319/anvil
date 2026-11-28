@@ -18,6 +18,7 @@ class DeliveryQueueMixin:
                            prompt: str, run_id: str | None = None,
                            task_id: str | None = None,
                            slice_key: str | None = None,
+                           slice_id: str | None = None,
                            stage: str | None = None,
                            priority: int = 100,
                            model_pool: list[str] | None = None,
@@ -47,7 +48,8 @@ class DeliveryQueueMixin:
         with r.lock:
             self._deliver_locked(conn, r, _Queued(
                 text=prompt, run_id=run_id, task_id=task_id, spec=spec,
-                slice_key=slice_key, stage=stage, priority=priority,
+                slice_key=slice_key, slice_id=slice_id, stage=stage,
+                priority=priority,
                 wake_note=self._run_wake_note(conn, run_id)))
             queued = any(item.run_id == run_id for item in r.queue) if run_id else bool(r.queue)
             run_status = None
@@ -74,6 +76,7 @@ class DeliveryQueueMixin:
 
     def deliver(self, conn, role: str, prompt: str, run_id: str | None = None,
                 task_id: str | None = None, slice_key: str | None = None,
+                slice_id: str | None = None,
                 stage: str | None = None, priority: int = 100) -> bool:
         """向已存在的常驻进程投递消息（无进程返回 False，由调用方走 spawn 路径）。"""
         r = self._roles.get(role)
@@ -84,7 +87,8 @@ class DeliveryQueueMixin:
                 executable="", args_new=[], args_resume=[], ctx={}, cwd="", env={})
             self._deliver_locked(conn, r, _Queued(
                 text=prompt, run_id=run_id, task_id=task_id, spec=spec,
-                slice_key=slice_key, stage=stage, priority=priority,
+                slice_key=slice_key, slice_id=slice_id, stage=stage,
+                priority=priority,
                 wake_note=self._run_wake_note(conn, run_id)))
             return True
 
@@ -224,6 +228,7 @@ class DeliveryQueueMixin:
                     queued.text = item.text
                     queued.spec = item.spec
                     queued.slice_key = item.slice_key
+                    queued.slice_id = item.slice_id
                     queued.stage = item.stage
                     queued.task_id = item.task_id
                     queued.wake_note = item.wake_note
@@ -305,7 +310,8 @@ class DeliveryQueueMixin:
             if not self._run_dispatchable(conn, item.run_id):
                 self._queue_drop(conn, r, item, "run is terminal or not dispatchable")
                 continue
-            target_key = context_key(item.task_id, item.slice_key, stage=item.stage)
+            target_key = context_key(item.task_id, item.slice_key,
+                                     stage=item.stage, slice_id=item.slice_id)
             same_context = (
                 r.proc is not None
                 and r.proc.poll() is None
@@ -348,7 +354,8 @@ class DeliveryQueueMixin:
 
     def _switch_context_locked(self, conn, r: _Role, item: _Queued) -> bool:
         """在 turn 边界切换任务上下文：保存当前槽 → 重开进程 → 恢复目标槽。"""
-        target_key = context_key(item.task_id, item.slice_key, stage=item.stage)
+        target_key = context_key(item.task_id, item.slice_key,
+                                 stage=item.stage, slice_id=item.slice_id)
         # 1) 保存当前上下文
         if r.context_key:
             self._slot_persist(r, status="idle", conn=conn)
@@ -359,6 +366,39 @@ class DeliveryQueueMixin:
             return self._switch_context_inner(conn, r, item, target_key)
         finally:
             r.switching = False
+
+    def _seed_slot_from_legacy_cycle(self, conn, r: _Role, item: _Queued,
+                                     target_key: str):
+        """旧 per-cycle 槽 → 新 per-slice 槽的非破坏性种子化。
+
+        旧槽保留（不删除、不清 session）；新槽只继承 workspace/cwd/model 等
+        稳定投影，不直接复用旧 native session（否则同一 cycle 的多个 slice
+        会共享一份对话）。知识/摘要由 CIC 按 cycle 注入。
+        """
+        legacy_key = context_key(item.task_id, item.slice_key, stage=item.stage)
+        legacy = self._slot_load(conn, r.role, legacy_key)
+        if legacy is None:
+            return None
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO role_task_sessions "
+            "(role_slug, task_key, task_id, slice_key, cycle_key, slice_id, "
+            " session_id, runtime_id, cwd, workspace_path, model_id, status, "
+            " context_tokens, last_seen_activity_id, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,'',?,?,?,?, 'idle', 0, 0, ?,?) "
+            "ON CONFLICT(role_slug, task_key) DO NOTHING",
+            (r.role, target_key, item.task_id, item.slice_id, item.slice_key,
+             item.slice_id, legacy["runtime_id"], legacy["cwd"],
+             legacy["workspace_path"], legacy["model_id"], now, now))
+        conn.commit()
+        self._audit_session(
+            conn, r.role, item.task_id, "context.legacy_seeded",
+            {"legacy_key": legacy_key, "target_key": target_key,
+             "cycle_key": item.slice_key, "slice_id": item.slice_id})
+        self._log(
+            r.role,
+            f"[anvil] seed per-slice context {target_key} from legacy {legacy_key}")
+        return self._slot_load(conn, r.role, target_key)
 
     def _switch_context_inner(self, conn, r: _Role, item: _Queued,
                               target_key: str) -> bool:
@@ -380,7 +420,12 @@ class DeliveryQueueMixin:
                 self._slot_persist(r, status="idle", conn=conn)
         # 3) 加载目标槽
         row = self._slot_load(conn, r.role, target_key)
+        if row is None and item.slice_id and item.slice_key \
+                and item.slice_id != item.slice_key:
+            row = self._seed_slot_from_legacy_cycle(conn, r, item, target_key)
         r.context_key = target_key
+        r.current_slice_id = item.slice_id
+        r.current_slice_key = item.slice_key
         r.loaded_spec = item.spec
         r.slot_seen_activity = int(row["last_seen_activity_id"] or 0) if row else 0
         r.model_id = (row["model_id"] if row else None)
@@ -409,7 +454,7 @@ class DeliveryQueueMixin:
                 from . import memory as memory_service
                 memory_service.consolidate_context(
                     conn, r.role, item.task_id, rotate_reason, None,
-                    slice_key=context_parts(target_key)[1])
+                    slice_key=item.slice_key)
             except Exception:  # noqa: BLE001 —— 快照失败不阻断恢复
                 self._log(r.role, f"[anvil] knowledge snapshot failed ({rotate_reason})")
         r.session_id = row["session_id"] if resume else None
@@ -419,9 +464,10 @@ class DeliveryQueueMixin:
             # 否则首个无 usage 的 synthetic/API 事件会再次触发硬阈值轮换，形成死循环。
             r.context_tokens = 0
         if resume:
-            target_task_id, target_slice_key = context_parts(target_key)
+            target_task_id = context_parts(target_key)[0]
+            # 交接按 cycle 过滤：上下文 identity 是 step_id，但时间线/inbox 属于 cycle。
             r.handoff_pending = self._slot_handoff(
-                conn, r.role, target_task_id, target_slice_key, r.slot_seen_activity)
+                conn, r.role, target_task_id, item.slice_key, r.slot_seen_activity)
         self._log(
             r.role,
             f"[anvil] context switch → {target_key} "
@@ -506,9 +552,12 @@ class DeliveryQueueMixin:
             r.model_pool = list(spec.model_pool)
         if spec.context_window_floor:
             r.context_window_floor = spec.context_window_floor
-        # 上下文已按任务切换；_context_hint 不应再提示“任务已切换，建议重置”。
+        # 上下文已按任务/切片切换；_context_hint 不应再提示“任务已切换，建议重置”。
         r.last_task_id = item.task_id
         r.last_slice_key = item.slice_key
+        r.last_slice_id = item.slice_id
+        r.current_slice_id = item.slice_id
+        r.current_slice_key = item.slice_key
         task_prefix = (
             f"当前任务 ID：{item.task_id}\n"
             "（环境变量 ANVIL_TASK_ID 可能已过期，请以此为准）\n\n"
@@ -523,7 +572,8 @@ class DeliveryQueueMixin:
             r.cic_pending = False
         else:
             prefix = (r.handoff_pending
-                      + self._context_hint(r, item.task_id, item.slice_key)
+                      + self._context_hint(r, item.task_id, item.slice_key,
+                                           slice_id=item.slice_id)
                       + task_prefix)
         r.handoff_pending = ""
         # 入队时的 text 只是快照；真正写 stdin 前重算一遍，纳入排队期间新增的

@@ -316,7 +316,11 @@ def test_reap_dead_persistent_run(tmp_path, monkeypatch):
         @staticmethod
         def status(role):
             return {"alive": False}
-        def mark_needs_fresh_context(self, role, note="", task_id=None, slice_key=None, all_slices=False):
+        @staticmethod
+        def clear_current(role, run_id):
+            return True
+        def mark_needs_fresh_context(self, role, note="", task_id=None, slice_key=None,
+                                     slice_id=None, all_slices=False):
             self.fresh.append(role)
 
     mgr = _Mgr()

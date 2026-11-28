@@ -22,6 +22,28 @@ RUN_ACTIVE = ("created", "projecting", "running")
 STEP_DONE = ("approved", "skipped")
 
 
+def cycle_key_of(step: dict) -> str:
+    """slice 所属 cycle：显式 cycle_key → 兼容 slice_key → 平铺步骤自成一 cycle。"""
+    return str(step.get("cycle_key") or step.get("slice_key") or step.get("step_id") or "")
+
+
+def record_slice_completion(conn: sqlite3.Connection, wf: dict, step: dict,
+                            role: str) -> None:
+    """slice 完成（approved/skipped）后把 cycle 进度压缩成摘要。
+
+    必须在事务提交后调用（write_note 会提交）；失败只记日志，不影响流程。
+    """
+    try:
+        from . import memory as memory_service
+        memory_service.record_cycle_summary(
+            conn, task_id=wf.get("task_id"), workflow_id=wf.get("id"),
+            cycle_key=cycle_key_of(step), role=role or step.get("role_slug") or "system",
+            trigger="slice-approved")
+    except Exception:  # noqa: BLE001 —— 摘要失败不阻断步骤推进
+        logger.exception("record cycle summary failed workflow=%s step=%s",
+                         wf.get("id"), step.get("step_id"))
+
+
 def _assert_current_run(step: dict, run_id: str | None) -> None:
     """旧 run 在步骤重派后不能继续提交/决策；run_id 为空时保留测试/旧客户端兼容。"""
     current = str(step.get("run_id") or "")

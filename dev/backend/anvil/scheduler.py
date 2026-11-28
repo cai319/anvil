@@ -989,7 +989,8 @@ class Scheduler:
             return
         pm = factory.get_platform()[0]
         rows = conn.execute(
-            "SELECT id, task_id, slice_key, native_session_id, started_at, timeout_seconds "
+            "SELECT id, task_id, slice_key, step_id, native_session_id, started_at, "
+            "timeout_seconds "
             "FROM runs WHERE status='running' AND native_session_id IS NOT NULL"
         ).fetchall()
         for r in rows:
@@ -1033,7 +1034,8 @@ class Scheduler:
                     # 避免自动恢复后的新会话对历史一无所知。
                     mgr.reset_session(  # type: ignore[union-attr]
                         role, cic=True, task_id=r["task_id"],
-                        slice_key=r["slice_key"])
+                        slice_key=r["slice_key"],
+                        slice_id=str(r["step_id"] or "").strip() or None)
                     self._pump(r["id"], "process_exit", {
                         "exit_code": 1, "failure_class": "platform_timeout",
                         "observed_started_at": r["started_at"],
@@ -1184,7 +1186,8 @@ class Scheduler:
         if mgr is None or not getattr(mgr, "enabled", False):
             return
         rows = conn.execute(
-            "SELECT r.id, r.role_slug, r.task_id, r.slice_key, rs.updated_at FROM runs r "
+            "SELECT r.id, r.role_slug, r.task_id, r.slice_key, r.step_id, rs.updated_at "
+            "FROM runs r "
             "JOIN role_sessions rs ON rs.role_slug=r.role_slug "
             "WHERE r.status='running' AND r.native_session_id LIKE 'rs:%'"
         ).fetchall()
@@ -1222,7 +1225,8 @@ class Scheduler:
                 try:
                     mgr.mark_needs_fresh_context(
                         row["role_slug"], "run reaped: dead role process",
-                        task_id=row["task_id"], slice_key=row["slice_key"])
+                        task_id=row["task_id"], slice_key=row["slice_key"],
+                        slice_id=str(row["step_id"] or "").strip() or None)
                 except Exception:  # noqa: BLE001
                     pass
             from .services import runs as runs_service

@@ -720,6 +720,56 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
     return {**note, "chars": len(content), "trigger": safe_trigger}
 
 
+def record_cycle_summary(conn: sqlite3.Connection, task_id: str | None,
+                         workflow_id: str | None, cycle_key: str | None,
+                         role: str, *, trigger: str = "slice-approved") -> dict | None:
+    """把一个 cycle 的已完成 slice 压缩成可种子化的 cycle 摘要（issue #24）。
+
+    slice 完成时调用：确定性路径 + replace，重复完成同一 cycle 只更新同一份摘要。
+    摘要以 ``task_snapshot`` 写入并带 ``slice_key=cycle_key``，新 slice 的 CIC
+    会按 cycle 注入它（以及工作流进度块）完成种子化。
+    """
+    cycle = str(cycle_key or "").strip()
+    if not task_id or not workflow_id or not cycle:
+        return None
+    rows = conn.execute(
+        "SELECT step_id, title, role_slug, status, summary, feedback "
+        "FROM workflow_steps WHERE workflow_id=? "
+        "AND COALESCE(NULLIF(cycle_key,''), NULLIF(slice_key,''), step_id)=? "
+        "ORDER BY COALESCE(slice_index, 0), rowid",
+        (workflow_id, cycle)).fetchall()
+    done = [r for r in rows if str(r["status"] or "") in ("approved", "skipped")]
+    if not done:
+        return None
+    task = conn.execute(
+        "SELECT title, tags_json, repo FROM tasks WHERE id=?", (task_id,)).fetchone()
+    task_tags = [str(t) for t in jloads(task["tags_json"], [])] if task else []
+    safe_task = knowledge_service.task_path_segment(task_id)
+    safe_cycle = re.sub(r"[^A-Za-z0-9_-]", "_", cycle)[:64]
+    lines = [
+        "# Cycle 摘要",
+        f"- 任务：{task['title'] if task else task_id}（{task_id}）",
+        f"- Cycle：{cycle}",
+        f"- 完成：{len(done)}/{len(rows)} slice",
+        "",
+        "## 已完成的 slice",
+    ]
+    for r in rows:
+        line = f"- [{r['status']}] {r['step_id']} {r['title']}（{r['role_slug']}）"
+        if r["summary"]:
+            line += f"：{str(r['summary'])[:400]}"
+        if r["feedback"]:
+            line += f"；反馈：{str(r['feedback'])[:200]}"
+        lines.append(line)
+    content = "\n".join(lines)[:12000]
+    return write_note(
+        conn, role, f"knowledge/{safe_task}/cycle-{safe_cycle}-summary.md",
+        content, kind="task_snapshot", scope="task", task_id=task_id,
+        slice_key=cycle, tags=[*task_tags, "cycle-summary"],
+        repo=task["repo"] if task else None, mode="replace",
+        source="consolidate")
+
+
 def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
                      *, task_id: str | None = None) -> dict:
     """组装投影上下文：MEMORY + 可复用知识 + 共享经验。

@@ -8,7 +8,7 @@ from . import dossier, leases, ledger, reviews
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done, _mention,
     _step_activity, _transitive_downstream, get_workflow, logger,
-    workflow_lifecycle_lock,
+    record_slice_completion, workflow_lifecycle_lock,
 )
 
 
@@ -169,6 +169,7 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             )
             leases.release(conn, step.get("lease_id"), commit=False)
             conn.commit()
+            record_slice_completion(conn, wf, step, step.get("role_slug") or role or "system")
             _finalize_if_done(conn, wid)
             return get_workflow(conn, wid)  # type: ignore[return-value]
 
@@ -498,6 +499,8 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         conn.rollback()
         raise
 
+    if approve:
+        record_slice_completion(conn, wf, step, step.get("role_slug") or "system")
     if not approve:
         for target in targets:
             target_step = by_id.get(target) or {}

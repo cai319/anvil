@@ -72,9 +72,21 @@ def _return_point(conn: sqlite3.Connection, target_role: str) -> tuple[str | Non
     slice_key = current.get("slice_key")
     if not run_id and task_id:
         # 进程空闲释放后 current_run_id 为空：找该上下文最近一个 suspended run。
+        # 上下文 key 的 slice 段现在是 per-slice identity（step_id），而 runs 用
+        # (step_id, cycle slice_key) 记录；优先按槽的显式列定位。
+        slot = conn.execute(
+            "SELECT slice_id, cycle_key FROM role_task_sessions "
+            "WHERE role_slug=? AND task_key=?",
+            (target_role, context_key)).fetchone() if context_key else None
         q = ("SELECT id FROM runs WHERE task_id=? AND role_slug=? AND status='suspended'")
         params: list = [task_id, target_role]
-        if slice_key:
+        if slot is not None and slot["slice_id"]:
+            q += " AND step_id=?"
+            params.append(slot["slice_id"])
+        elif slot is not None and slot["cycle_key"]:
+            q += " AND slice_key=?"
+            params.append(slot["cycle_key"])
+        elif slice_key:
             q += " AND slice_key=?"
             params.append(slice_key)
         else:
@@ -768,12 +780,14 @@ def rearm_context_return(conn: sqlite3.Connection, run_id: str) -> bool:
 
 def _context_for_run(conn: sqlite3.Connection, run_id: str) -> str | None:
     row = conn.execute(
-        "SELECT task_id, slice_key, stage FROM runs WHERE id=?", (run_id,)).fetchone()
+        "SELECT task_id, slice_key, step_id, stage FROM runs WHERE id=?",
+        (run_id,)).fetchone()
     if row is None or not row["task_id"]:
         return None
     from . import daemon as daemon_service
     return daemon_service.context_key(
-        row["task_id"], row["slice_key"], stage=row["stage"])
+        row["task_id"], row["slice_key"], stage=row["stage"],
+        slice_id=str(row["step_id"] or "").strip() or None)
 
 
 def _context_return_note(conn: sqlite3.Connection, run: dict) -> str:
