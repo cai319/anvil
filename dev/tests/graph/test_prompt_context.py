@@ -88,6 +88,25 @@ def test_protocols_require_human_readable_messages():
         assert needle in render.HUMAN_COMMUNICATION_PROTOCOL
 
 
+def test_protocol_blocks_do_not_double_blank_lines():
+    """协议块拼接：块自带尾部换行，分隔符不应再叠加出多余空行。
+
+    回归：以前用 ``block + "\\n\\n" + next`` 会产生 ``\\n\\n\\n``，在提示词里多出
+    一整行空白；统一改为单个换行分隔。
+    """
+    for protocol in (render.PROTOCOL, render.STEP_PROTOCOL,
+                     render.REPLY_PROTOCOL, render.FINDING_PROTOCOL,
+                     render.PLANNING_PROTOCOL):
+        assert "\n\n\n" not in protocol
+
+
+def test_human_protocol_documents_slice_decision_flag():
+    """角色必须知道用 ``--decision`` 在 slice 上请求人工决策。"""
+    assert "--decision" in render.HUMAN_COMMUNICATION_PROTOCOL
+    assert "anvil-questions" in render.HUMAN_COMMUNICATION_PROTOCOL
+    assert "--decision" in render.STEP_PROTOCOL
+
+
 def test_await_review_notifies_human_with_task_title(tmp_path, monkeypatch):
     """普通任务提交进入评审时，@human 通知要带任务名和明确的评审动作。"""
     db_path = str(tmp_path / "g.db")

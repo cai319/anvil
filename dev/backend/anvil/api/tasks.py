@@ -10,12 +10,12 @@ from fastapi.responses import JSONResponse
 from .. import config, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import (
-    ClaimIn, CommentIn, DelegationOut, DepIn, ReviewIn, SubmitIn, TaskChildOut,
-    TaskChildrenOut, TaskDispatchOut, TaskIn, TaskKnowledgeOut, TaskOut,
-    TaskPatch, TaskRoleStatesBatchOut, TaskRoleStatesOut, SubagentRecordOut,
-    TimelineEventOut,
+    ClaimIn, CommentIn, DecisionRequestOut, DelegationOut, DepIn, ReviewIn,
+    SubmitIn, TaskChildOut, TaskChildrenOut, TaskDispatchOut, TaskIn,
+    TaskKnowledgeOut, TaskOut, TaskPatch, TaskRoleStatesBatchOut,
+    TaskRoleStatesOut, SubagentRecordOut, TimelineEventOut,
 )
-from ..services import knowledge_quality, ledger, repo_catalog
+from ..services import knowledge_quality, ledger, repo_catalog, slice_decisions
 from ..services.tasks import ConflictError
 from ..util import jdumps, now_iso
 from . import access, events
@@ -1280,6 +1280,48 @@ def _wake_mentioned_role(conn, request: Request, task: dict, target: str,
             pass
 
 
+def _decision_coordinates(conn, tid: str, auth: Auth) -> dict:
+    """从调用者的 slice run 推导决策坐标；没有 slice 上下文时拒绝。
+
+    ``--decision`` 只能由 slice run 里的非 human 角色发起：workflow_id / step_id
+    取自 run，execution_no 取自 workflow，cycle_key / loop_id 取自 step 行。
+    """
+    if not auth.run_id:
+        raise HTTPException(
+            status_code=400,
+            detail="decision requires a slice run context (run has no step)")
+    run = conn.execute(
+        "SELECT task_id, workflow_id, step_id FROM runs WHERE id=?",
+        (auth.run_id,)).fetchone()
+    if run is None or run["task_id"] != tid:
+        raise HTTPException(status_code=400, detail="decision run does not match task")
+    workflow_id = str(run["workflow_id"] or "").strip()
+    slice_id = str(run["step_id"] or "").strip()
+    if not workflow_id or not slice_id:
+        raise HTTPException(
+            status_code=400,
+            detail="decision requires a workflow slice run (missing workflow/step)")
+    wf = conn.execute(
+        "SELECT task_id, execution_no FROM workflows WHERE id=?",
+        (workflow_id,)).fetchone()
+    if wf is None or wf["task_id"] != tid:
+        raise HTTPException(status_code=400, detail="decision workflow not found")
+    step = conn.execute(
+        "SELECT cycle_key, slice_key, loop_id, parent_slice_id FROM workflow_steps "
+        "WHERE workflow_id=? AND step_id=?", (workflow_id, slice_id)).fetchone()
+    if step is None:
+        raise HTTPException(status_code=400, detail="decision slice not found")
+    return {
+        "workflow_id": workflow_id,
+        "execution_no": int(wf["execution_no"] or 1),
+        "slice_id": slice_id,
+        "parent_slice_id": step["parent_slice_id"],
+        "cycle_key": str(step["cycle_key"] or step["slice_key"] or slice_id),
+        "loop_id": step["loop_id"],
+        "run_id": auth.run_id,
+    }
+
+
 @router.post("/{tid}/mention", response_model=TaskOut)
 def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     """@提及某角色，注入注意事项/上下文；@的是角色时唤醒该角色（raft inbox：@ 即拉入）。"""
@@ -1296,9 +1338,28 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     explicit_slice = str(body.get("slice_key") or "").strip() or None
     if explicit_slice:
         source_ctx = {**source_ctx, "slice_key": explicit_slice}
+    decision_id: str | None = None
+    if body.get("decision"):
+        # 契约：decision 只能由非 human 角色发给 human；问题块非法直接 400。
+        sender = auth.role or "human"
+        if sender == "human":
+            raise HTTPException(
+                status_code=400,
+                detail="only a role run can request a human decision")
+        if target != "human":
+            raise HTTPException(
+                status_code=400, detail="decision target must be human")
+        coordinates = _decision_coordinates(conn, tid, auth)
+        try:
+            questions = slice_decisions.extract_question_block(message)
+        except slice_decisions.InvalidQuestions as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        created = slice_decisions.create(
+            conn, task_id=tid, actor=sender, questions=questions, **coordinates)
+        decision_id = created["id"]
     result = services.tasks.mention(
         conn, tid, auth.role or "human", target, message,
-        slice_key=source_ctx["slice_key"])
+        slice_key=source_ctx["slice_key"], decision_id=decision_id)
     # 只有 Cindy 主动发给 human 的结构化问题才消耗澄清轮次；human 的追问、
     # 补充和修正不计数，避免同一轮内多次交互被重复计费。
     if target == "human" and auth.role and auth.role != "human":
@@ -1376,6 +1437,16 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     return result
 
 
+@router.get("/{tid}/decisions", response_model=list[DecisionRequestOut])
+def list_decisions(tid: str, state: str | None = Query(default=None),
+                   conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """Slice 级决策请求：pending / answered / superseded / cancelled。"""
+    access.assert_task_read(conn, auth, tid)
+    if state is not None and state not in slice_decisions.STATES:
+        raise HTTPException(status_code=400, detail="invalid decision state")
+    return slice_decisions.list_for_task(conn, tid, state=state)
+
+
 def _held_response(conn, tid: str, auth: Auth, body: dict):
     """Held Draft（简化版）：Agent 发送时若基于旧版本，返回 409 + 期间新内容。
 
@@ -1409,15 +1480,26 @@ def _held_response(conn, tid: str, auth: Auth, body: dict):
 
 
 def _strip_leading_mention(conn, message: str, target: str) -> str:
-    """消息开头的 @target / @显示名 去掉（时间线用独立标签展示，避免重复）。"""
-    names = [target]
+    """消息开头的 @target / @显示名 去掉（时间线用独立标签展示，避免重复）。
+
+    显示名通常比 slug 长（如 slug=qa1、显示名=QA1 审核角色），必须先匹配更长的
+    名字，否则 slug 会截断显示名。名字后必须是边界（结尾/空白/标点），
+    避免 ``@human`` 误吃 ``@humanity`` 的前缀。
+    """
     row = conn.execute("SELECT display_name FROM roles WHERE slug=?", (target,)).fetchone()
+    names = [target]
     if row and row["display_name"]:
-        names.append(row["display_name"])
-    for name in names:
-        m = re.match(rf"^@\s*{re.escape(name)}\s*[，,:：]?\s*", message, flags=re.IGNORECASE)
-        if m:
-            return message[m.end():]
+        names.append(str(row["display_name"]))
+    # 去重、按长度降序：最长匹配优先。
+    ordered = sorted({name for name in names if name}, key=len, reverse=True)
+    for name in ordered:
+        pattern = (
+            rf"^@\s*{re.escape(name)}"
+            rf"(?=$|[\s，,。；;：:、!！?？）)\]】])"
+            rf"\s*(?:[，,。；;：:、!！?？]\s*)?")
+        match = re.match(pattern, message, flags=re.IGNORECASE)
+        if match:
+            return message[match.end():]
     return message
 
 

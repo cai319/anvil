@@ -44,6 +44,9 @@ HUMAN_COMMUNICATION_PROTOCOL = (
     "· 自包含：不写“见上文/同上/之前那条”，把关键背景、当前状态和影响直接写出来。\n"
     "· 需要决策时给出：选项、各自后果、你的推荐、人类最少要做的一个动作；"
     "并说明批准/驳回后下一步由谁做什么。\n"
+    "· slice 决策：`anvil task mention $ANVIL_TASK_ID --to human "
+    "--decision \"…\"`；附 `anvil-questions`（1-3 题、2-4 选项、"
+    "recommend ∈ keys），无块=通用卡。\n"
     "· 涉及交付件时按「交付件清单」写性质/内容简介/绝对路径；没有就写“本次无具体交付件”。\n"
     "· 一个决策点只发一条整合后的消息（进展、问题、请求写在一起），不要连发碎片；"
     "长度以人类一分钟能读完为准。\n"
@@ -208,9 +211,9 @@ PROTOCOL = (
     "再 @对方认领。\n"
     "只有需要人类决策（评审）时，系统会 @human 通知自然人；其余事务由角色间 @提及自行协商。\n"
     "只修改 scope 范围内的文件，越界的提交会被拒绝。"
-) + ("\n\n" + COLLABORATION_PROTOCOL + "\n\n" + DELEGATION_PROTOCOL + "\n\n"
-     + DISPATCH_PROTOCOL + "\n\n"
-     + DELIVERABLE_MANIFEST + "\n\n" + HUMAN_COMMUNICATION_PROTOCOL + "\n\n"
+) + ("\n\n" + COLLABORATION_PROTOCOL + "\n" + DELEGATION_PROTOCOL + "\n"
+     + DISPATCH_PROTOCOL + "\n"
+     + DELIVERABLE_MANIFEST + "\n" + HUMAN_COMMUNICATION_PROTOCOL + "\n"
      + ATTACHMENT_BUDGET)
 
 # v1.50 RSI 反思：一次性 no-task run，只读证据，严格 JSON 输出。
@@ -246,8 +249,8 @@ REPLY_PROTOCOL = (
     "如果当前任务仍有 running 步骤，回复后按系统回切提示回到步骤继续，"
     "不要停留在回复模式。\n"
     "回复后结束进程；如果需要对方处理后给你回执，你会在被 @ 时再次唤醒。"
-) + ("\n\n" + REPLY_DELEGATION_PROTOCOL + "\n\n" + DISPATCH_PROTOCOL
-     + "\n\n" + DELIVERABLE_MANIFEST + "\n\n" + HUMAN_COMMUNICATION_PROTOCOL)
+) + ("\n\n" + REPLY_DELEGATION_PROTOCOL + "\n" + DISPATCH_PROTOCOL
+     + "\n" + DELIVERABLE_MANIFEST + "\n" + HUMAN_COMMUNICATION_PROTOCOL)
 
 # 工作流步骤协议：角色执行一个 workflow step（不是整个 task）。
 STEP_PROTOCOL = (
@@ -327,9 +330,9 @@ STEP_PROTOCOL = (
     "文件证据只能使用 repo 或 agent home 内的相对路径。"
     "不要调用 `anvil task submit` 或 `anvil task claim`。\n"
     "只修改本步骤范围内的文件；越界提交会被拒绝。"
-) + ("\n\n" + COLLABORATION_PROTOCOL + "\n\n" + DELEGATION_PROTOCOL + "\n\n"
-     + DISPATCH_PROTOCOL + "\n\n"
-     + DELIVERABLE_MANIFEST + "\n\n" + HUMAN_COMMUNICATION_PROTOCOL + "\n\n"
+) + ("\n\n" + COLLABORATION_PROTOCOL + "\n" + DELEGATION_PROTOCOL + "\n"
+     + DISPATCH_PROTOCOL + "\n"
+     + DELIVERABLE_MANIFEST + "\n" + HUMAN_COMMUNICATION_PROTOCOL + "\n"
      + ATTACHMENT_BUDGET)
 
 # 问题板（Issue Board）：reviewer 在任务内填写结构化安全 findings。
@@ -358,8 +361,8 @@ FINDING_PROTOCOL = FINDING_WRITE_PROTOCOL + (
     "· 完成问题板后，任务会进入 human 最终评审；human 可能退回并要求你与其他角色复评，"
     "此时更新/补证并重新提交，再 complete。\n"
     "· 本 run 只做问题板工作：不要 claim/submit 普通任务，也不要修改 workflow 结构。"
-) + ("\n\n" + DELIVERABLE_MANIFEST + "\n\n" + HUMAN_COMMUNICATION_PROTOCOL
-     + "\n\n" + ATTACHMENT_BUDGET)
+) + ("\n\n" + DELIVERABLE_MANIFEST + "\n" + HUMAN_COMMUNICATION_PROTOCOL
+     + "\n" + ATTACHMENT_BUDGET)
 
 # 工作流步骤里的 reviewer：只记录本步骤发现，不允许提前收口。
 # 注意：本片段只以 STEP_PROTOCOL + STEP_FINDING_PROTOCOL 组合注入；

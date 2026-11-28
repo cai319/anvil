@@ -196,6 +196,8 @@ TASK_EPILOG = """\b
   note <id> --for-step <step> "正文"    系统备注：带入未来步骤上下文，不唤醒
   mention <id> --to <role> "正文"       @提及并唤醒；自动复用/切换切片上下文
           [--slice S] [--context-mode auto|reuse|switch|dispatch]
+          [--decision]                  在 slice 上请求人工决策（--to human）
+                                        可附 anvil-questions 块；无块=通用回复卡
   clarify <id> --file <brief.json>      更新规划前澄清简报草稿（不确认、不跳过）
   dispatch <id> --to <role> "正文"      创建来源 task 下的派遣子任务（不阻塞，submit 即 done）
           [--slice S] [--context-mode dispatch] [--acceptance "a;b"]
@@ -216,6 +218,7 @@ TASK_EPILOG = """\b
   anvil task comment $ANVIL_TASK_ID "已完成接口联调"
   anvil task mention $ANVIL_TASK_ID --to tester "请复跑回归"        # 同切片复核：复用上下文
   anvil task mention $ANVIL_TASK_ID --to developer --slice A "A 模块异常，请复核"
+  anvil task mention $ANVIL_TASK_ID --to human --decision "请确认方案"  # slice 级人工决策
   anvil task clarify $ANVIL_TASK_ID --file brief.json           # 规划前澄清：更新简报草稿
   anvil task dispatch $ANVIL_TASK_ID --to developer --slice A \\
     -m "修复另一个领域的缓存问题" --acceptance "问题复现;修复完成"
@@ -824,6 +827,11 @@ def task_cmd(
         help="mention/dispatch：auto|reuse|switch|dispatch（默认 auto；"
              "显式覆盖自动路由）",
         rich_help_panel="执行 / 协作"),
+    decision: bool = typer.Option(
+        False, "--decision",
+        help="mention：在当前 slice 上请求人工决策（必须 --to human；"
+             "可附 anvil-questions 块，无块生成通用回复卡）",
+        rich_help_panel="执行 / 协作"),
     summary: str = typer.Option(
         None, "--summary",
         help="submit：摘要（结论 + 交付件清单；让非技术读者看懂；涉及交付件时"
@@ -1028,6 +1036,8 @@ def task_cmd(
             payload["slice_key"] = slice_key.strip()
         if context_mode:
             payload["context_mode"] = context_mode.strip()
+        if decision:
+            payload["decision"] = True
         if expect_activity:
             payload["expect_activity_id"] = expect_activity
         if force:

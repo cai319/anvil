@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import sqlite3
 
+from . import slice_decisions
+
 STEP_DONE = ("approved", "skipped")
 
 # 聚合优先级：失败/驳回/进行中/待审核优先于“全部完成”。
@@ -43,7 +45,8 @@ def _context_key(task_id: str, row: sqlite3.Row | dict) -> str:
     return f"{key}::stage::{stage}" if stage else key
 
 
-def _slice_payload(task_id: str, row: sqlite3.Row, fallback_index: int) -> dict:
+def _slice_payload(task_id: str, row: sqlite3.Row, fallback_index: int,
+                   pending_decision_id: str | None = None) -> dict:
     d = dict(row)
     step_id = str(d["step_id"])
     cycle_key = str(d.get("cycle_key") or d.get("slice_key") or step_id)
@@ -65,8 +68,7 @@ def _slice_payload(task_id: str, row: sqlite3.Row, fallback_index: int) -> dict:
         "status": str(d.get("status") or "pending"),
         "run_id": d.get("run_id"),
         "context_key": _context_key(task_id, d),
-        # 占位：slice 级决策请求由后续 ticket 写入。
-        "pending_decision_id": None,
+        "pending_decision_id": pending_decision_id,
         "updated_at": d.get("updated_at"),
     }
 
@@ -81,6 +83,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
     rows = conn.execute(
         "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid",
         (wid,)).fetchall()
+    pending = slice_decisions.pending_for_workflow(conn, wid)
 
     slices: list[dict] = []
     cycle_order: list[str] = []
@@ -92,7 +95,9 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             continue
         cycle_key = str(row["cycle_key"] or row["slice_key"] or row["step_id"])
         fallback_index = fallback_counters.get(cycle_key, 0)
-        item = _slice_payload(task_id, row, fallback_index)
+        item = _slice_payload(
+            task_id, row, fallback_index,
+            pending_decision_id=pending.get(str(row["step_id"])))
         if row["slice_index"] is None:
             fallback_counters[cycle_key] = fallback_index + 1
         slices.append(item)
@@ -114,7 +119,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "status": aggregate_status(statuses),
             "slice_count": len(items),
             "done_count": done,
-            "pending_decision_count": 0,
+            "pending_decision_count": sum(
+                1 for item in items if item["pending_decision_id"]),
         })
 
     loops: list[dict] = []
@@ -140,7 +146,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "concurrency": "serial",
             "slice_count": len(items),
             "done_count": sum(1 for status in statuses if status in STEP_DONE),
-            "pending_decision_count": 0,
+            "pending_decision_count": sum(
+                1 for item in items if item["pending_decision_id"]),
         })
 
     return {

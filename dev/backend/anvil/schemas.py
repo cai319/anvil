@@ -927,6 +927,27 @@ class TimelineEventOut(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class DecisionRequestOut(BaseModel):
+    """Slice 级人工决策请求；questions 为空表示通用回复卡。"""
+
+    id: str
+    task_id: str
+    workflow_id: str
+    execution_no: int = 1
+    slice_id: str
+    parent_slice_id: str | None = None
+    cycle_key: str | None = None
+    loop_id: str | None = None
+    run_id: str | None = None
+    questions: list[dict[str, Any]] = Field(default_factory=list)
+    state: Literal["pending", "answered", "superseded", "cancelled"] = "pending"
+    answer: Any = None
+    answered_by: str | None = None
+    created_at: str
+    answered_at: str | None = None
+    superseded_by: str | None = None
+
+
 class LeaseRecordOut(BaseModel):
     model_config = ConfigDict(extra="allow")
 
