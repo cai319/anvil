@@ -9,6 +9,7 @@ import { formatClock, formatDateTime } from "../time";
 import { useRoleRuntimes } from "../useRoleRuntimes";
 import { usePanelLayout } from "../usePanelLayout";
 import { STATUS_META, displayStepMeta, isDynamicStep, stepWaitingWake, summarizeLoops, type LoopSummary } from "../workflowGroups";
+import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../sliceModel";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { TaskHeader } from "../components/TaskHeader";
 import { SubtasksPanel } from "../components/SubtasksPanel";
@@ -132,7 +133,7 @@ function describe(
       const label: Record<string, string> = {
         running: "开始执行",
         submitted: "已提交（等待人工审核）",
-        planned: "切片计划已提交",
+        planned: "循环计划已提交",
         approved: "已通过",
         rework: "决策打回，返工中",
         rework_exhausted: "重做次数耗尽，需人工介入",
@@ -666,7 +667,7 @@ export function TaskDetail({ id }: { id: string }) {
     const display = roles.find((r) => r.slug === slug)?.display_name ?? slug;
     let detail = state.detail;
     if (state.key === "working" && ctxHere?.slice_key) {
-      detail += ` · 切片 ${ctxHere.slice_key}`;
+      detail += ` · ${CYCLE_TERM} ${ctxHere.slice_key}`;
     } else if (state.key === "queued" && state.queued > 0) {
       detail += ` · 本任务/子任务待处理 ${state.queued} 条`;
     }
@@ -1019,27 +1020,28 @@ export function TaskDetail({ id }: { id: string }) {
     return (
       <details key={`loop-${loop.sourceStepId}`} className="wf-loop-list">
         <summary className="wf-loop-summary">
-          <span className="wf-loop-mark"><Icon name="refresh" size={12} /> 切片循环</span>
+          <span className="wf-loop-mark"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
           <span className={`status tone-${meta.tone}`}>{meta.label}</span>
           <span className="muted">
-            {loop.totalSlices} 片 · {loop.totalSteps} 步 · 已完成 {loop.doneSlices}/{loop.totalSlices} 片
+            {loop.totalSlices} 个{CYCLE_TERM} · {loop.totalSteps} 个{SLICE_TERM}
+            · 已完成 {loop.doneSlices}/{loop.totalSlices} 个{CYCLE_TERM}
           </span>
           {loop.currentGroup && (
             <span className="muted">
-              当前 {loop.currentGroup.title} · {loop.currentPhase}（{loop.currentProgress}）
+              当前{CYCLE_TERM} {loop.currentGroup.title} · {loop.currentPhase}（{loop.currentProgress}）
             </span>
           )}
         </summary>
         <div className="wf-slice-list">
-          {loop.groups.map((g) => (
+          {loop.groups.map((g, index) => (
             <details key={g.key} className="wf-slice-item">
               <summary className="wf-slice-item-summary">
                 <i className="wf-slice-dot" style={{
                   background: stepWaitingWake(g.active, suspendedStepIds)
                     ? "var(--status-gray)" : STATUS_META[g.status].color,
                 }} />
-                <span className="wf-slice-name" title={g.title}>{g.title}</span>
-                <span className="muted">{g.done}/{g.total} · {g.phase}</span>
+                <span className="wf-slice-name" title={g.title}>{index + 1}. {g.title}</span>
+                <span className="muted">{g.done}/{g.total} {SLICE_TERM} · {g.phase}</span>
               </summary>
               <div className="wf-steps">{g.steps.map(renderStepRow)}</div>
             </details>
@@ -1338,8 +1340,8 @@ export function TaskDetail({ id }: { id: string }) {
                   </div>
                   {d.tree?.loop && (
                     <div className="muted">
-                      动态切片：切片计划步骤由执行角色运行时盘点项目后产出；
-                      {"服务端按 loop 模板为每片生成 execute -> verify -> fix -> verify2 -> decide 小闭环。"}
+                      动态循环：循环计划步骤由执行角色运行时盘点项目后产出；
+                      {"服务端按 loop 模板为每个迭代生成 execute -> verify -> fix -> verify2 -> decide 小闭环（每行是一个块）。"}
                     </div>
                   )}
                   {d.kind === "workflow" && <DraftParticipants draftId={d.id} />}
@@ -1358,7 +1360,7 @@ export function TaskDetail({ id }: { id: string }) {
                       {d.tree.steps.map((s, i) => (
                         <li key={s.id ?? i}>
                           {s.id ? `${s.id} ` : ""}{s.title}{" -> "}{s.role ?? "未指派"}
-                          {s.kind === "plan_slices" ? "（切片计划）" : ""}
+                          {s.kind === "plan_slices" ? "（循环计划）" : ""}
                           {s.depends_on?.length ? `（依赖 ${s.depends_on.join("、")}）` : ""}
                         </li>
                       ))}

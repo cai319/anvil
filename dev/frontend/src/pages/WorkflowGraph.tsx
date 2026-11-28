@@ -7,6 +7,7 @@ import {
   summarizeLoops,
   type LoopSummary,
 } from "../workflowGroups";
+import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../sliceModel";
 import { Icon } from "../components/Icon";
 import { formatDateTime } from "../time";
 
@@ -15,8 +16,8 @@ import { formatDateTime } from "../time";
  *
  * 图谱只表达 workflow 的逻辑与架构：
  * - 静态步骤按依赖分层；
- * - 运行期切片的每个小闭环折叠成一个「切片循环」节点，
- *   节点上实时显示当前片 / 阶段 / 完成计数，不展开全部步骤。
+ * - 运行期每个 cycle 的小闭环折叠成一个「循环」节点，
+ *   节点上实时显示当前迭代 / 块 / 完成计数，不展开全部步骤。
  */
 
 const NODE_W = 240;
@@ -64,7 +65,7 @@ function buildVisualModel(workflow: Workflow): VisualNode[] {
   }
   for (const loop of summarizeLoops(workflow.steps)) {
     const deps = new Set<string>([`step:${loop.sourceStepId}`]);
-    // 旁路验证节点回链到某个切片时，把它作为循环节点的上游画出来。
+    // 旁路验证节点回链到某个迭代时，把它作为循环节点的上游画出来。
     for (const step of workflow.steps) {
       if (step.source_step_id !== loop.sourceStepId) continue;
       for (const depId of step.depends_on) {
@@ -117,7 +118,7 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
   const selectedNode = visualNodes.find((n) => n.id === selected) ?? null;
   const selectedStep = selectedNode?.kind === "step" ? selectedNode.step : null;
   const selectedLoop = selectedNode?.kind === "loop" ? selectedNode.loop : null;
-  // 点击循环节点默认展开“当前片”；也可以在切片列表里切换查看任意一片。
+  // 点击循环节点默认展开“当前迭代”；也可以在迭代列表里切换查看任意一个。
   const activeGroup = selectedLoop
     ? (selectedLoop.groups.find((g) => g.key === selectedSliceKey)
       ?? selectedLoop.currentGroup
@@ -260,7 +261,7 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
           </span>
         ))}
         <span className="wf-legend-item">
-          <i style={{ background: "#60a5fa" }} /> <Icon name="refresh" size={12} /> = 切片循环（不展开每步）
+          <i style={{ background: "#60a5fa" }} /> <Icon name="refresh" size={12} /> = {LOOP_TERM}（不展开每块）
         </span>
         <span className="wf-legend-item">
           <i style={{ background: "#fb923c" }} /> 虚线 = 决策打回重做
@@ -315,7 +316,7 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
               const loop = node.loop;
               const meta = stepWaitingWake(loop.currentStep, suspendedStepIds)
                 ? WAITING_WAKE_META : STATUS_META[loop.status];
-              // 进度条表达“当前这一片的闭环进度”；整体片数/步骤数在标题里。
+              // 进度条表达“当前迭代的闭环进度”；整体迭代数/块数在标题里。
               const pct = loop.currentGroup
                 ? Math.round((loop.currentGroup.done
                     / Math.max(1, loop.currentGroup.total)) * 100)
@@ -330,19 +331,20 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
                   style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H,
                     borderColor: meta.color, background: meta.bg }}
                   onClick={() => setSelected(selected === node.id ? null : node.id)}
-                  title={`切片循环 · ${meta.label} · ${loop.totalSlices} 片 / ${loop.totalSteps} 步`}
+                  title={`${LOOP_TERM} · ${meta.label} · ${loop.totalSlices} 个${CYCLE_TERM} / ${loop.totalSteps} 个${SLICE_TERM}`}
                 >
                   <span className="wf-node-top">
-                    <span className="wf-node-id mono"><Icon name="refresh" size={12} /> 切片循环</span>
+                    <span className="wf-node-id mono"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
                     <span className="wf-node-status" style={{ color: meta.color }}>{meta.label}</span>
                   </span>
                   <span className="wf-node-title">
-                    {loop.totalSlices} 片 · {loop.totalSteps} 步 · 完成 {loop.doneSlices}/{loop.totalSlices}
+                    {loop.totalSlices} 个{CYCLE_TERM} · {loop.totalSteps} 个{SLICE_TERM}
+                    {" "}· 完成 {loop.doneSlices}/{loop.totalSlices}
                   </span>
                   <span className="wf-node-role wf-loop-current" title={current}>{current}</span>
                   <span className="wf-loop-progress"
                     title={loop.currentGroup
-                      ? `本片进度 ${loop.currentGroup.done}/${loop.currentGroup.total} · 总计 ${loop.doneSteps}/${loop.totalSteps}`
+                      ? `本${CYCLE_TERM}进度 ${loop.currentGroup.done}/${loop.currentGroup.total} · 总计 ${loop.doneSteps}/${loop.totalSteps}`
                       : `全部完成 ${loop.doneSteps}/${loop.totalSteps}`}>
                     <i style={{ width: `${pct}%`, background: meta.color }} />
                   </span>
@@ -371,7 +373,7 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
                     </span>
                   )}
                   {s.evidence_required && <span className="wf-node-gate is-evidence">证据</span>}
-                  {s.kind === "plan_slices" && <span className="wf-node-gate">切片计划</span>}
+                  {s.kind === "plan_slices" && <span className="wf-node-gate">{LOOP_TERM}计划</span>}
                   <span className="wf-node-status" style={{ color: meta.color }}>{meta.label}</span>
                 </span>
                 <span className={`wf-node-title ${nodeTitleClass(s.title)}`} title={s.title}>
@@ -395,22 +397,22 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
       {selectedLoop && activeGroup && (
         <div className="wf-detail card">
           <div className="wf-detail-head">
-            <strong><Icon name="refresh" size={12} /> 切片循环 · {activeGroup.title}</strong>
+            <strong><Icon name="refresh" size={12} /> {LOOP_TERM} · {activeGroup.title}</strong>
             <span className="muted">
-              第 {selectedLoop.groups.findIndex((g) => g.key === activeGroup.key) + 1}/{selectedLoop.totalSlices} 片
-              {" · "}本片 {activeGroup.done}/{activeGroup.total}
+              第 {selectedLoop.groups.findIndex((g) => g.key === activeGroup.key) + 1}/{selectedLoop.totalSlices} 个{CYCLE_TERM}
+              {" · "}本{CYCLE_TERM} {activeGroup.done}/{activeGroup.total} {SLICE_TERM}
             </span>
             <span className="status" style={{ color: activeGroupMeta.color }}>
               {activeGroupMeta.label}
             </span>
           </div>
           <div className="muted">
-            整体进度：{selectedLoop.doneSlices}/{selectedLoop.totalSlices} 片，
-            {" "}{selectedLoop.doneSteps}/{selectedLoop.totalSteps} 步
+            整体进度：{selectedLoop.doneSlices}/{selectedLoop.totalSlices} 个{CYCLE_TERM}，
+            {" "}{selectedLoop.doneSteps}/{selectedLoop.totalSteps} 个{SLICE_TERM}
           </div>
           {selectedLoop.currentGroup && selectedLoop.currentGroup.key !== activeGroup.key && (
             <button className="small" onClick={() => setSelectedSliceKey(selectedLoop.currentGroup!.key)}>
-              回到当前片：{selectedLoop.currentGroup.title}
+              回到当前{CYCLE_TERM}：{selectedLoop.currentGroup.title}
             </button>
           )}
 
@@ -443,7 +445,7 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
                       <span className="wf-flow-phase-count">{phase.done}/{phase.total}</span>
                     </div>
                     <div className="wf-flow-phase-role">{roleName(phase.roleSlug)}</div>
-                    {phase.total > 1 && <div className="wf-flow-phase-sub">{phase.total} 步</div>}
+                    {phase.total > 1 && <div className="wf-flow-phase-sub">{phase.total} {SLICE_TERM}</div>}
                     {isCurrent && <span className="wf-flow-current">当前</span>}
                   </div>
                 </Fragment>
@@ -480,7 +482,7 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
           )}
 
           <details open className="wf-slice-steps">
-            <summary>本片步骤（{activeGroup.done}/{activeGroup.total}）</summary>
+            <summary>本{CYCLE_TERM}的{SLICE_TERM}（{activeGroup.done}/{activeGroup.total}）</summary>
             <div className="wf-slice-step-list">
               {activeGroup.steps.map((s) => {
                 const meta = displayStepMeta(s, suspendedStepIds);
@@ -510,7 +512,7 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
           </details>
 
           <details className="wf-slice-details">
-            <summary>切换切片（{selectedLoop.totalSlices}）</summary>
+            <summary>切换{CYCLE_TERM}（{selectedLoop.totalSlices}）</summary>
             <div className="wf-slice-list">
               {selectedLoop.groups.map((g, idx) => (
                 <div
@@ -527,14 +529,14 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
                         ? WAITING_WAKE_META.color : STATUS_META[g.status].color,
                     }} />
                     <span className="wf-slice-name" title={g.title}>{idx + 1}. {g.title}</span>
-                    <span className="muted">{g.done}/{g.total}</span>
+                    <span className="muted">{g.done}/{g.total} {SLICE_TERM}</span>
                     <span className="muted">{g.phase}</span>
                   </button>
                   {onOpenRoleContext && (g.current?.role_slug || g.roleSlug) && (
                     <button
                       type="button"
                       className="small wf-slice-context"
-                      title="查看该切片对应角色执行上下文"
+                      title={`查看该${CYCLE_TERM}对应角色执行上下文`}
                       onClick={() => onOpenRoleContext(
                         g.current?.role_slug || g.roleSlug,
                         g.sliceKey,
@@ -548,7 +550,7 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
           </details>
 
           <div className="wf-loop-phases">
-            决策打回时 fix/verify2 重做，通过后进入下一片。
+            决策打回时 fix/verify2 重做，通过后进入下一{CYCLE_TERM}。
           </div>
         </div>
       )}
@@ -572,15 +574,15 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
           )}
           {selectedStep.kind === "plan_slices" && (
             <div className="muted">
-              切片计划步骤：由该角色盘点项目并产出切片；服务端按 loop 模板为每片生成
-              {"execute -> verify -> fix -> verify2 -> decide 闭环。"}
+              {LOOP_TERM}计划步骤：由该角色盘点项目并产出{CYCLE_TERM}；服务端按 loop 模板为每个{CYCLE_TERM}生成
+              {"execute -> verify -> fix -> verify2 -> decide 闭环，每行是一个"}{SLICE_TERM}{"。"}
             </div>
           )}
           {selectedStep.kind === "decision" && (
             <div className="muted">
               决策步骤（{selectedStep.decision_authority === "human" ? "人工"
                 : selectedStep.decision_authority === "joint" ? "联合" : "AI"}）：
-              通过后解锁下一片；打回 fix/verify2 重做
+              通过后解锁下一{CYCLE_TERM}；打回 fix/verify2 重做
               {typeof selectedStep.rework_count === "number"
                 ? `（已重做 ${selectedStep.rework_count}/${selectedStep.max_rework ?? 0}）` : ""}
             </div>

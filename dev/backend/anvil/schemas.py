@@ -355,6 +355,56 @@ class WorkflowStepOut(BaseModel):
     lease_fence: int | None = None
 
 
+class WorkflowSliceOut(BaseModel):
+    """一个 slice（workflow_steps 行）；不含多个逻辑 step。"""
+
+    step_id: str
+    title: str | None = None
+    role_slug: str | None = None
+    cycle_key: str | None = None
+    loop_id: str | None = None
+    loop_header_id: str | None = None
+    body_step_id: str | None = None
+    parent_slice_id: str | None = None
+    slice_kind: Literal["plain", "loop_body", "loop_header"] = "plain"
+    slice_index: int = 0
+    status: str = "pending"
+    run_id: str | None = None
+    context_key: str | None = None
+    # 占位：slice 级 pending 决策由后续 ticket 接入。
+    pending_decision_id: str | None = None
+    updated_at: str | None = None
+
+
+class WorkflowCycleOut(BaseModel):
+    cycle_key: str
+    title: str | None = None
+    loop_id: str | None = None
+    status: str = "pending"
+    slice_count: int = 0
+    done_count: int = 0
+    pending_decision_count: int = 0
+
+
+class WorkflowLoopOut(BaseModel):
+    loop_id: str
+    status: str = "pending"
+    cycles: list[str] = Field(default_factory=list)
+    body: list[str] = Field(default_factory=list)
+    concurrency: Literal["serial", "parallel"] = "serial"
+    slice_count: int = 0
+    done_count: int = 0
+    pending_decision_count: int = 0
+
+
+class WorkflowSlicesOut(BaseModel):
+    workflow_id: str
+    task_id: str
+    loops: list[WorkflowLoopOut] = Field(default_factory=list)
+    cycles: list[WorkflowCycleOut] = Field(default_factory=list)
+    slices: list[WorkflowSliceOut] = Field(default_factory=list)
+
+
 class WorkflowOut(BaseModel):
     @model_validator(mode="before")
     @classmethod

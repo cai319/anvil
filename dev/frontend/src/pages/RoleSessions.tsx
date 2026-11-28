@@ -11,6 +11,7 @@ import { HEADER_ONLY_RUN_LOG_HINT, isHeaderOnlyRunLog } from "../runLog";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
 import { runStatusLabel } from "../statusVocabulary";
+import { CYCLE_TERM } from "../sliceModel";
 
 /** 任务详情「子任务」页签：每个参与角色当前的会话状态 + 执行日志 + 历史上下文。 */
 
@@ -257,11 +258,11 @@ export function RoleSessions({
         const isOpen = runOpen || ctxOpen;
         let detail = state.detail;
         if (state.key === "working" && ctxHere?.slice_key) {
-          detail += ` · 切片 ${ctxHere.slice_key}`;
+          detail += ` · ${CYCLE_TERM} ${ctxHere.slice_key}`;
         } else if (state.key === "idle" && ctxHere?.last_active_at) {
           detail += ` · ${formatShort(ctxHere.last_active_at)}`;
         } else if (state.key === "queued" && queuedHere > 0) {
-          detail += ` · 当前切片 ${wfSlice ?? "task 级"} ${queuedHere} 条`;
+          detail += ` · 当前${CYCLE_TERM} ${wfSlice ?? "task 级"} ${queuedHere} 条`;
         }
         return (
           <div key={slug} className={`rs-row-wrap ${focus?.role === slug ? "is-focused" : ""}`}>
@@ -304,7 +305,7 @@ export function RoleSessions({
             {claim?.summary && <div className="rs-summary muted">提交摘要：{claim.summary}</div>}
             {ctxList.length > 1 && (
               <div className="rs-summary muted">
-                切片上下文：
+                {CYCLE_TERM}上下文：
                 {ctxList.map((c) => (
                   <span key={c.context_key || c.slice_key || "task"} className="chip"
                     style={{ marginLeft: 6 }}>

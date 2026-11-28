@@ -40,7 +40,7 @@ const STEP_LABEL: Record<string, string> = {
   running: "开始执行",
   submitted: "提交待审",
   approved: "通过",
-  planned: "切片完成",
+  planned: "循环计划完成",
   retrying: "自动重试",
   rework: "打回返工",
   rework_exhausted: "返工耗尽",
