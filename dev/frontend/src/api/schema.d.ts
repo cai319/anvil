@@ -7969,6 +7969,23 @@ export interface components {
             source_step_id?: string | null;
             /** Slice Key */
             slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
+            /** Loop Id */
+            loop_id?: string | null;
+            /** Loop Header Id */
+            loop_header_id?: string | null;
+            /** Body Step Id */
+            body_step_id?: string | null;
+            /** Parent Slice Id */
+            parent_slice_id?: string | null;
+            /**
+             * Slice Kind
+             * @default plain
+             */
+            slice_kind: "plain" | "loop_body" | "loop_header";
+            /** Slice Index */
+            slice_index?: number | null;
             /** Plan Json */
             plan_json?: string | null;
             /** Decision Authority */

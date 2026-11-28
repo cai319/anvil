@@ -53,18 +53,25 @@ function buildVisualModel(workflow: Workflow): VisualNode[] {
   const visualId = (stepId: string): string => {
     const s = stepById.get(stepId);
     if (!s) return `step:${stepId}`;
+    // loop-mode：header 与 body 都归属同一个循环节点。
+    if (s.loop_id) return `loop:${s.loop_id}`;
     return isDynamicStep(s) ? `loop:${s.source_step_id}` : `step:${s.step_id}`;
   };
 
   const nodes: VisualNode[] = [];
   for (const step of workflow.steps) {
+    // loop header 是聚合节点，不在图谱里画成独立块。
+    if (step.slice_kind === "loop_header") continue;
     if (isDynamicStep(step)) continue;
     const id = `step:${step.step_id}`;
     const deps = [...new Set(step.depends_on.map(visualId))].filter((d) => d !== id);
     nodes.push({ id, kind: "step", step, deps });
   }
   for (const loop of summarizeLoops(workflow.steps)) {
-    const deps = new Set<string>([`step:${loop.sourceStepId}`]);
+    const selfId = `loop:${loop.sourceStepId}`;
+    const sourceVisual = visualId(loop.sourceStepId);
+    const deps = new Set<string>(
+      sourceVisual && sourceVisual !== selfId ? [sourceVisual] : []);
     // 旁路验证节点回链到某个迭代时，把它作为循环节点的上游画出来。
     for (const step of workflow.steps) {
       if (step.source_step_id !== loop.sourceStepId) continue;

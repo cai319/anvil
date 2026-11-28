@@ -727,15 +727,20 @@ def enforce_plan_shape(conn: sqlite3.Connection, task_id: str, tree: dict) -> No
     has_plan_slices = any(
         str(step.get("kind") or "") == "plan_slices"
         for step in steps if isinstance(step, dict))
+    # step 级 loop 是 loop 模式的新写法（issue #25），与 plan_slices+loop 模板同类。
+    has_step_loop = any(
+        isinstance(step.get("loop"), dict)
+        for step in steps if isinstance(step, dict))
     has_loop = isinstance(tree.get("loop"), dict)
-    if shape == "flat" and (has_plan_slices or has_loop):
+    if shape == "flat" and (has_plan_slices or has_loop or has_step_loop):
         raise ConflictError(
             "confirmed plan_shape=flat; submit flat steps without "
             "plan_slices/loop")
-    if shape == "slices" and not (has_plan_slices and has_loop):
+    if shape == "slices" and not (
+            has_step_loop or (has_plan_slices and has_loop)):
         raise ConflictError(
-            "confirmed plan_shape=slices; submit a plan_slices step plus "
-            "a loop template")
+            "confirmed plan_shape=slices; submit a step-level loop or "
+            "a plan_slices step plus a loop template")
 
 
 def _question_block_questions(message: str) -> list[Any] | None:

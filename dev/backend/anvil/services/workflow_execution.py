@@ -11,7 +11,7 @@ from . import leases, ledger, reviews
 from .workflow_common import (
     RUN_ACTIVE, STEP_DONE, _assert_current_run, _assert_delegations_done,
     _step_activity, close_step_delegations, get_workflow,
-    record_slice_completion, workflow_lifecycle_lock,
+    reconcile_loop_headers, record_slice_completion, workflow_lifecycle_lock,
 )
 from .workflow_definition import _loop_spec
 from .workflow_review import _finalize_if_done
@@ -367,6 +367,9 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
     wf = get_workflow(conn, wid)
     if not wf or wf["status"] != "running":
         return {"started": [], "done": wf is not None and wf["status"] == "done"}
+    # loop header 是聚合节点：先按 slice 状态收口，再让依赖它的下游步骤可派发。
+    if reconcile_loop_headers(conn, wid):
+        wf = get_workflow(conn, wid)
     steps = wf["steps"]
     by_id = {s["step_id"]: s for s in steps}
     task = conn.execute("SELECT * FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()

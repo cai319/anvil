@@ -127,6 +127,37 @@ def _assert_delegations_done(conn: sqlite3.Connection, wf: dict, step_id: str) -
             f"delegations not all done: {pending[0]['id']} is still open")
 
 
+def reconcile_loop_headers(conn: sqlite3.Connection, wid: str,
+                           now: str | None = None) -> list[str]:
+    """把已全部完成 slice 的 loop header 聚合为完成。
+
+    header 是 DAG 聚合节点，不执行、不派发；它的完成只由该 loop 的 slice 状态
+    聚合而来。返回本轮新标记完成的 header step_id 列表。
+    """
+    now = now or now_iso()
+    approved: list[str] = []
+    headers = conn.execute(
+        "SELECT step_id FROM workflow_steps WHERE workflow_id=? "
+        "AND slice_kind='loop_header' AND status NOT IN ('approved','skipped')",
+        (wid,)).fetchall()
+    for header in headers:
+        slices = conn.execute(
+            "SELECT status FROM workflow_steps WHERE workflow_id=? "
+            "AND loop_header_id=? AND slice_kind='loop_body'",
+            (wid, header["step_id"])).fetchall()
+        if not slices:
+            continue
+        if all(str(row["status"]) in STEP_DONE for row in slices):
+            cur = conn.execute(
+                "UPDATE workflow_steps SET status='approved', ended_at=?, updated_at=? "
+                "WHERE workflow_id=? AND step_id=? "
+                "AND status NOT IN ('approved','skipped')",
+                (now, now, wid, header["step_id"]))
+            if cur.rowcount:
+                approved.append(header["step_id"])
+    return approved
+
+
 def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
     r = conn.execute("SELECT * FROM workflows WHERE id=?", (wid,)).fetchone()
     if not r:
