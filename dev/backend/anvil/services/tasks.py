@@ -1767,11 +1767,13 @@ def context_note(conn: sqlite3.Connection, tid: str, role: str, body: str,
 def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             message: str, slice_key: str | None = None,
             decision_id: str | None = None,
-            reply_to: str | None = None) -> dict:
+            reply_to: str | None = None,
+            step_id: str | None = None) -> dict:
     """向目标（如 `human`）发起 @提及，用于人工确认点（HITL）的通知。
 
     ``decision_id`` 仅用于 slice 级决策请求：时间线 payload 带上它，UI 据此
     渲染问题卡并显示精确的决策编号。``reply_to`` 标记 human 的答复指向哪条决策。
+    ``step_id`` 是发送方所在的 slice；旧调用不传时保持 cycle 级时间线。
     """
     payload: dict = {"target": target, "message": message}
     if decision_id:
@@ -1780,6 +1782,7 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
         payload["reply_to"] = reply_to
     ledger.emit(
         conn, "message.mention", task_id=tid, slice_key=slice_key,
+        step_id=step_id,
         actor_type="human" if role == "human" else "role", actor=role,
         payload=payload,
         mirror_activity=True, activity_kind="mention", activity_role=role,
@@ -1824,25 +1827,52 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
 
 
 def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
-                      role: str, slice_key: str | None = None) -> bool:
-    """该角色最后一条 @ 是 @human 且之后没有人类回复 → 合法 HITL 等待。"""
+                      role: str, slice_key: str | None = None, *,
+                      step_id: str | None = None,
+                      since: str | None = None) -> bool:
+    """该角色最后一条 @ 是 @human 且之后没有人类回复 → 合法 HITL 等待。
+
+    这是 slice 级决策（``decision_requests``）之前的 legacy 回退，带三个收窄条件：
+
+    - ``step_id``：只作用于该 slice（``workflow_steps.step_id``）。没有 step 坐标
+      的旧事件仍按 ``slice_key``（旧 cycle）归属，避免跨 cycle 误判。
+    - ``since``：只考虑该时间点（通常是当前 run 的 ``started_at``）之后的提及；
+      已被新一次执行取代的旧等待等价于取消。
+    - 带 ``decision_id`` 的提及由新决策路径的状态决定（pending 阻塞、answered/
+      cancelled 放行），不进入旧启发式；新路径优先。
+    """
     if not task_id:
         return False
     timeline = []
     for event in timeline_events(conn, task_id):
+        if since:
+            ts = str(event.get("ts") or "")
+            if ts and ts < since:
+                continue
+        event_step = event.get("step_id")
         value = event.get("slice_key")
-        if slice_key:
-            if value in (None, slice_key):
-                timeline.append(event)
-        elif value is None:
-            timeline.append(event)
+        if step_id:
+            if event_step not in (None, step_id):
+                continue
+            # 没有 step 坐标的旧事件按 cycle 归属过滤。
+            if event_step is None and slice_key and value not in (None, slice_key):
+                continue
+        elif slice_key:
+            if value not in (None, slice_key):
+                continue
+        elif value is not None:
+            continue
+        timeline.append(event)
     own = [i for i, event in enumerate(timeline)
            if event["kind"] == "mention" and event["role"] == role]
     if not own:
         return False
     last = own[-1]
-    target = (timeline[last].get("payload") or {}).get("target")
-    if target != "human":
+    payload = timeline[last].get("payload") or {}
+    # 新 slice 级决策路径优先：决策提及不参与旧启发式。
+    if payload.get("decision_id"):
+        return False
+    if payload.get("target") != "human":
         return False
     # 人类评论/mention 都视为已回应；保持与旧看门狗行为一致。
     return not any(e["role"] == "human" for e in timeline[last + 1:])

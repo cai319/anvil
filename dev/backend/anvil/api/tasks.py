@@ -1452,11 +1452,19 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         created = slice_decisions.create(
             conn, task_id=tid, actor=sender, questions=questions, **coordinates)
         decision_id = created["id"]
+    # 时间线带上发送方 slice 坐标，旧 role+cycle 等待据此收窄到当前 slice。
+    if answered is not None:
+        mention_step_id = answered.get("slice_id")
+    elif decision_id is not None:
+        mention_step_id = created["slice_id"]
+    else:
+        mention_step_id = source_ctx.get("step_id")
     result = services.tasks.mention(
         conn, tid, auth.role or "human", target, message,
         slice_key=(answered.get("cycle_key") if answered else source_ctx["slice_key"]),
         decision_id=decision_id,
-        reply_to=answered["id"] if answered else None)
+        reply_to=answered["id"] if answered else None,
+        step_id=mention_step_id)
     # 只有 Cindy 主动发给 human 的结构化问题才消耗澄清轮次；human 的追问、
     # 补充和修正不计数，避免同一轮内多次交互被重复计费。
     if target == "human" and auth.role and auth.role != "human":

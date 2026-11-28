@@ -715,16 +715,20 @@ class ContextEngineMixin:
                         from_statuses=("running",))
                 else:
                     # 分类挂起：等人回复（不自动恢复）与其它空闲/系统原因分开。
+                    # 新 slice 级 pending 决策优先；旧 role+cycle 等待按当前
+                    # slice/execution 收窄，避免陈旧分类或兄弟 slice 误伤。
                     kind = runs_service.SUSPEND_IDLE
                     if task_id:
                         try:
-                            from . import tasks as tasks_service
-                            if tasks_service.waiting_for_human(
-                                    conn, task_id, r.role,
-                                    r.current_slice_key):
-                                kind = runs_service.SUSPEND_WAITING_HUMAN
+                            run_row = conn.execute(
+                                "SELECT * FROM runs WHERE id=?", (run_id,)
+                            ).fetchone()
+                            if run_row is not None:
+                                probe = dict(run_row)
+                                probe["suspend_kind"] = None
+                                kind = runs_service.suspend_kind_for(conn, probe)
                         except Exception:  # noqa: BLE001 —— 分类失败退回 idle
-                            pass
+                            kind = runs_service.SUSPEND_IDLE
                     runs_service.set_status(
                         conn, run_id, "suspended", from_statuses=("running",),
                         suspend_kind=kind)
