@@ -7,7 +7,7 @@ from fnmatch import fnmatch
 
 from .. import config
 from ..util import ConflictError, jdumps, jloads, now_iso
-from . import leases, ledger, reviews
+from . import leases, ledger, reviews, slice_decisions
 from .workflow_common import (
     RUN_ACTIVE, STEP_DONE, _assert_current_run, _assert_delegations_done,
     _step_activity, close_step_delegations, get_workflow,
@@ -722,6 +722,9 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     step = next((s for s in wf["steps"] if s["step_id"] == step_id), None)
     if step is None:
         raise LookupError(step_id)
+    blocked = slice_decisions.blocked_for_slice(conn, wid, step_id)
+    if blocked:
+        raise ConflictError(blocked)
     _assert_current_run(step, run_id)
     _assert_delegations_done(conn, wf, step_id)
     leases.assert_step(conn, step, run_id)
@@ -947,6 +950,8 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
                     "last_nudge_at=NULL, lease_id=NULL, fence_token=0, updated_at=? "
                     "WHERE workflow_id=? AND step_id=?",
                     (now, wid, tid))
+                slice_decisions.cancel_for_slice(
+                    conn, wid, tid, reason="slice_rework")
                 conn.execute(
                     "UPDATE gate_packets SET status='superseded' "
                     "WHERE workflow_id=? AND step_id=? "
@@ -959,6 +964,7 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
             "nudge_count=0, last_nudge_at=NULL, lease_id=NULL, fence_token=0, "
             "updated_at=? WHERE workflow_id=? AND step_id=?",
             (now, wid, step_id))
+        slice_decisions.cancel_for_slice(conn, wid, step_id, reason="slice_rework")
         if step and step.get("kind") == "decision":
             conn.execute(
                 "UPDATE workflow_steps SET rework_count=0 "

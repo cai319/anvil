@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 
 from ..util import ConflictError, jdumps, jloads, now_iso
-from . import dossier, leases, ledger, reviews
+from . import dossier, leases, ledger, reviews, slice_decisions
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done, _mention,
     _step_activity, _transitive_downstream, get_workflow, logger,
@@ -57,6 +57,9 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         step = next((s for s in wf["steps"] if s["step_id"] == step_id), None)
         if step is None:
             raise LookupError(step_id)
+        blocked = slice_decisions.blocked_for_slice(conn, wid, step_id)
+        if blocked:
+            raise ConflictError(blocked)
         _assert_current_run(step, run_id)
         _assert_delegations_done(conn, wf, step_id)
         if step["status"] == "running":
@@ -224,6 +227,8 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 "lease_id=NULL, fence_token=0, updated_at=? "
                 "WHERE workflow_id=? AND step_id=?",
                 (note, now, wid, tid))
+            slice_decisions.cancel_for_slice(
+                conn, wid, tid, reason="slice_rework")
             leases.release(conn, target.get("lease_id"), commit=False)
             target_role = target.get("role_slug") or ""
             if target_role:
@@ -241,6 +246,8 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             "ended_at=NULL, summary=NULL, feedback=?, rework_count=?, updated_at=?, "
             "lease_id=NULL, fence_token=0 WHERE workflow_id=? AND step_id=?",
             (note, count, now, wid, step_id))
+        slice_decisions.cancel_for_slice(
+            conn, wid, step_id, reason="slice_rework")
         _step_activity(conn, wf["task_id"], step["role_slug"], step, "rework", note,
                        extra={"rework_count": count})
         reviews.record_decision(

@@ -18,7 +18,7 @@ from .. import config
 from ..util import (ConflictError, jdumps, jloads, new_id, now_iso, read_text_file,
                     validate_component_id)
 from . import (governance, knowledge, knowledge_binding, ledger, repo_catalog,
-               task_workspace, wake as wake_service, workspace)
+               slice_decisions, task_workspace, wake as wake_service, workspace)
 
 LEASE_SECONDS = 1800  # design §5.5 租期 30 分钟
 TERMINAL_TASK_STATUSES = ("done", "closed")
@@ -1332,6 +1332,7 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
             (now, row["id"]))
     from . import knowledge_harvest  # 惰性导入，避免 services 循环
     knowledge_harvest.remove_task_reminder(conn, tid)
+    slice_decisions.cancel_for_task(conn, tid, reason="task_closed")
     _audit(conn, role, tid, "cancel")
     conn.commit()
     return get(conn, tid)  # type: ignore[return-value]
@@ -1396,6 +1397,7 @@ def archive(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict
         (now, now, tid))
     if cur.rowcount != 1:
         raise ConflictError(f"task {tid} state changed; refresh before archiving")
+    slice_decisions.cancel_for_task(conn, tid, reason="task_archived")
     _audit(conn, role, tid, "archive")
     try:
         from . import sandbox as sandbox_service
@@ -1438,6 +1440,7 @@ def archive_completed(conn: sqlite3.Connection, workspace_id: str | None = None,
             "UPDATE tasks SET archived_at=?, updated_at=? WHERE id=?",
             (now, now, tid),
         )
+        slice_decisions.cancel_for_task(conn, tid, reason="task_archived")
         _audit(conn, role, tid, "archive")
         try:
             from . import sandbox as sandbox_service
@@ -1763,15 +1766,18 @@ def context_note(conn: sqlite3.Connection, tid: str, role: str, body: str,
 
 def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             message: str, slice_key: str | None = None,
-            decision_id: str | None = None) -> dict:
+            decision_id: str | None = None,
+            reply_to: str | None = None) -> dict:
     """向目标（如 `human`）发起 @提及，用于人工确认点（HITL）的通知。
 
     ``decision_id`` 仅用于 slice 级决策请求：时间线 payload 带上它，UI 据此
-    渲染问题卡并显示精确的决策编号。
+    渲染问题卡并显示精确的决策编号。``reply_to`` 标记 human 的答复指向哪条决策。
     """
     payload: dict = {"target": target, "message": message}
     if decision_id:
         payload["decision_id"] = decision_id
+    if reply_to:
+        payload["reply_to"] = reply_to
     ledger.emit(
         conn, "message.mention", task_id=tid, slice_key=slice_key,
         actor_type="human" if role == "human" else "role", actor=role,

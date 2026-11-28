@@ -32,6 +32,31 @@ export type TaskStatus = Schemas["TaskStatus"];
 
 export type Task = Required<Schemas["TaskOut"]>;
 
+/** Slice 级人工决策（GET /tasks/{id}/decisions）。 */
+export interface TaskDecision {
+  id: string;
+  task_id: string;
+  workflow_id: string;
+  execution_no: number;
+  slice_id: string;
+  role_slug?: string | null;
+  slice_title?: string | null;
+  cycle_key?: string | null;
+  loop_id?: string | null;
+  questions: Array<{
+    id?: string;
+    text: string;
+    options: Array<{ key: string; text: string }>;
+    recommend?: string;
+    why?: string;
+  }>;
+  state: "pending" | "answered" | "superseded" | "cancelled";
+  answer?: unknown;
+  answered_by?: string | null;
+  created_at: string;
+  answered_at?: string | null;
+}
+
 export type Delegation = Required<Schemas["DelegationOut"]>;
 
 export type TaskChild = Required<Omit<Schemas["TaskChildOut"], "raw">> & {
@@ -693,6 +718,19 @@ export const api = {
     req("POST", `/tasks/${id}/comment`, { body }, role).then((r) => json<Task>(r)),
   mentionTask: (id: string, target: string, message: string, role?: string): Promise<Task> =>
     req("POST", `/tasks/${id}/mention`, { target, message }, role).then((r) => json<Task>(r)),
+  listTaskDecisions: (id: string): Promise<TaskDecision[]> =>
+    authFetch(`${BASE}/tasks/${id}/decisions`).then((r) => json<TaskDecision[]>(r)),
+  answerDecision: (
+    id: string,
+    target: string,
+    decisionId: string,
+    message: string,
+    answer?: unknown,
+  ): Promise<Task> =>
+    req("POST", `/tasks/${id}/mention`, {
+      target, message, reply_to: decisionId,
+      ...(answer === undefined ? {} : { answer }),
+    }).then((r) => json<Task>(r)),
   createDispatch: (
     id: string,
     payload: {
