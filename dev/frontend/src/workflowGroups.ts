@@ -64,9 +64,23 @@ export function isDoneStatus(status: WorkflowStep["status"]): boolean {
   return status === "approved" || status === "skipped";
 }
 
-/** 运行期 loop 展开的步骤带 source_step_id / slice_key（slice_key 现在即 cycle key）。 */
+/**
+ * 属于 loop 展开、应在图谱里折叠成“循环节点”的步骤：
+ * - 旧 plan_slices 运行期展开带 source_step_id；
+ * - 新 step 级 loop 展开带 slice_kind=loop_body（header 不折叠，也不单独展示）。
+ */
 export function isDynamicStep(step: WorkflowStep): boolean {
-  return Boolean(step.source_step_id);
+  return Boolean(step.source_step_id) || step.slice_kind === "loop_body";
+}
+
+/** loop 聚合键：旧动态切片用 source_step_id，新 loop-mode 用 loop_id。 */
+export function loopKeyOf(step: WorkflowStep): string {
+  return step.source_step_id || step.loop_id || "";
+}
+
+/** 该步骤所属 cycle：新字段 cycle_key，兼容旧 slice_key。 */
+export function cycleKeyOf(step: WorkflowStep): string {
+  return step.cycle_key || step.slice_key || "";
 }
 
 /** 该步骤是否允许角色使用运行时只读子代理（subagent_hint）。 */
@@ -118,19 +132,23 @@ export interface LoopGroup {
   roleSlug: string;
 }
 
-/** 按 source_step_id + slice_key 把动态步骤聚合成“一片”。 */
+/** 按 loop + cycle 把动态步骤聚合成“一片”。 */
 export function groupSliceLoops(steps: WorkflowStep[]): LoopGroup[] {
   const groups = new Map<string, WorkflowStep[]>();
   for (const step of steps) {
     if (!isDynamicStep(step)) continue;
-    const key = `${step.source_step_id}::${step.slice_key ?? ""}`;
+    const key = `${loopKeyOf(step)}::${cycleKeyOf(step)}`;
     const list = groups.get(key);
     if (list) list.push(step);
     else groups.set(key, [step]);
   }
   return [...groups.entries()].map(([key, groupSteps]) => {
     const first = groupSteps[0];
-    const title = (first.title || "").split(" · ")[0] || first.slice_key || first.step_id;
+    const titleParts = (first.title || "").split(" · ");
+    // loop-mode 标题形如「loop · cycle · body」，cycle 名在中间；旧动态切片取前缀。
+    const title = (first.slice_kind === "loop_body"
+      ? (titleParts[1] || cycleKeyOf(first))
+      : titleParts[0]) || cycleKeyOf(first) || first.step_id;
     const active =
       groupSteps.find((s) =>
         s.status === "running" || s.status === "submitted"
@@ -141,8 +159,8 @@ export function groupSliceLoops(steps: WorkflowStep[]): LoopGroup[] {
       ?? null;
     return {
       key,
-      sourceStepId: first.source_step_id || "",
-      sliceKey: first.slice_key || "",
+      sourceStepId: loopKeyOf(first),
+      sliceKey: cycleKeyOf(first),
       title,
       steps: groupSteps,
       total: groupSteps.length,
@@ -230,12 +248,12 @@ export interface LoopSummary {
   currentProgress: string;
 }
 
-/** 每个 plan_slices 步骤对应一个循环；图谱里只画一个循环节点。 */
+/** 每个 loop（旧 plan_slices 或新 loop-mode）对应一个循环节点。 */
 export function summarizeLoops(steps: WorkflowStep[]): LoopSummary[] {
   const bySource = new Map<string, WorkflowStep[]>();
   for (const step of steps) {
     if (!isDynamicStep(step)) continue;
-    const source = step.source_step_id || "";
+    const source = loopKeyOf(step);
     const list = bySource.get(source);
     if (list) list.push(step);
     else bySource.set(source, [step]);

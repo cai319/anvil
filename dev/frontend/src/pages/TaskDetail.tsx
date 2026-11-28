@@ -2012,6 +2012,15 @@ export function TaskDetail({ id }: { id: string }) {
                   const loopBySource = new Map(loops.map((l) => [l.sourceStepId, l]));
                   const rendered = new Set<string>();
                   const rows = displayWorkflow.steps.flatMap((st) => {
+                    // loop header 是聚合节点：原位渲染循环层级，不单独画成块。
+                    if (st.slice_kind === "loop_header") {
+                      const loop = loopBySource.get(st.step_id);
+                      if (loop && !rendered.has(loop.sourceStepId)) {
+                        rendered.add(loop.sourceStepId);
+                        return [renderLoopList(loop)];
+                      }
+                      return [];
+                    }
                     if (isDynamicStep(st)) return [];
                     const row = renderStepRow(st);
                     const loop = loopBySource.get(st.step_id);

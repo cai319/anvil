@@ -361,6 +361,13 @@ def normalize_definition(conn: sqlite3.Connection, definition: dict) -> dict:
     return normalize_definition_payload(definition)
 
 
+def _has_step_loop(definition: dict) -> bool:
+    """definition 是否含 step 级 loop（与顶层 plan_slices+loop 模板不同）。"""
+    steps = definition.get("steps") or definition.get("children") or []
+    return any(isinstance(step, dict) and isinstance(step.get("loop"), dict)
+               for step in steps)
+
+
 def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
                 task_id: str | None = None,
                 workflow_id: str | None = None):
@@ -518,11 +525,13 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
         plan.append((sid, role, kind, reviewer or "", gate, on_reject, max_rework, meta))
 
     # 大型多角色工作流必须有决策点，不能退化成一条纯串行链。
+    # loop-mode step 已按 cycles × body 组织，不在该规则范围内。
     roles = {str(s.get("role") or s.get("role_slug") or "") for s in raw.values()}
     roles.discard("")
     decisions = [s for s in raw.values()
                  if str(s.get("kind") or "task") in ("decision", "plan_slices")]
-    if len(raw) >= 6 and len(roles) >= 2 and not decisions:
+    has_loop_step = any(isinstance(s.get("loop"), dict) for s in raw.values())
+    if len(raw) >= 6 and len(roles) >= 2 and not decisions and not has_loop_step:
         raise ConflictError(
             f"workflow is a flat serial chain ({len(raw)} steps, {len(roles)} roles, "
             "no decision step). Large multi-role workflows must be organized as per-slice "
@@ -531,6 +540,307 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
             "previous decide. Use a `plan_slices` step + `loop` template (runtime "
             "slicing), a `slices` definition (static slicing), or add kind=decision steps.")
     return raw, plan
+
+
+# ---- step 级 loop 展开（issue #25） -------------------------------------
+#
+# loop 是 step 的规划模式，不是 workflow 级容器：一个 step 声明 body（逻辑步骤
+# 序列）与 cycles 来源，创建时展开为 1 个 loop header + 每 cycle × body step 一个
+# slice。header 只做聚合，不执行、不分配上下文。
+
+
+def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
+                      task_id: str | None) -> list[dict]:
+    """解析 loop.cycles：显式列表或任务拆分 artifact 引用。"""
+    raw = loop.get("cycles")
+    if isinstance(raw, dict):
+        ref = str(raw.get("artifact") or raw.get("draft")
+                  or raw.get("from") or "").strip()
+        if not ref:
+            raise ConflictError(
+                'loop.cycles artifact reference requires `artifact` '
+                '(a task-split draft id or "latest")')
+        return _cycles_from_artifact(conn, ref, task_id=task_id)
+    if not isinstance(raw, list) or not raw:
+        raise ConflictError(
+            "loop.cycles must be a non-empty list or an artifact reference "
+            '(e.g. {"artifact": "<draft_id>"} or {"artifact": "latest"})')
+    cycles: list[dict] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw):
+        title: str | None = None
+        if isinstance(item, dict):
+            key = str(item.get("key") or item.get("id") or "").strip()
+            title = str(item.get("title") or "").strip() or None
+        elif isinstance(item, str):
+            key = item.strip()
+        else:
+            raise ConflictError(
+                f"loop.cycles[{index}] must be a string or object")
+        if not key:
+            raise ConflictError(f"loop.cycles[{index}] is missing a cycle key")
+        if not SLICE_ID_RE.match(key):
+            raise ConflictError(
+                f"loop.cycles[{index}] invalid cycle key {key!r}: "
+                "use letters/digits/_/-, max 64 chars")
+        if key in seen:
+            raise ConflictError(f"loop.cycles duplicate cycle key {key!r}")
+        seen.add(key)
+        cycles.append({"key": key, "title": title})
+    return cycles
+
+
+def _cycles_from_artifact(conn: sqlite3.Connection, ref: str, *,
+                          task_id: str | None) -> list[dict]:
+    """从任务拆分 artifact（board draft tree）解析 cycles。
+
+    artifact 引用可以是 draft id，或 ``latest``（该任务最新草案）。tree 的每个
+    child 是一个 cycle（子 issue）。找不到或为空时给出可操作的错误。
+    """
+    row = None
+    if task_id:
+        if ref in ("latest", "task_split"):
+            row = conn.execute(
+                "SELECT id, tree_json FROM board_drafts WHERE source_task=? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (task_id,)).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT id, tree_json FROM board_drafts "
+                "WHERE id=? AND source_task=?", (ref, task_id)).fetchone()
+    if row is None:
+        raise ConflictError(
+            f"loop.cycles artifact {ref!r} not found for this task; pass an "
+            "approved task-split draft id (or \"latest\") or an explicit cycles list")
+    tree = jloads(row["tree_json"] or "{}", {})
+    children = tree.get("children") if isinstance(tree, dict) else None
+    cycles: list[dict] = []
+    for child in children or []:
+        if not isinstance(child, dict):
+            continue
+        key = str(child.get("id") or "").strip()
+        if not key:
+            continue
+        if not SLICE_ID_RE.match(key):
+            raise ConflictError(
+                f"loop.cycles artifact {ref!r} has invalid cycle key {key!r}")
+        cycles.append({"key": key,
+                       "title": str(child.get("title") or "").strip() or None})
+    if not cycles:
+        raise ConflictError(
+            f"loop.cycles artifact {ref!r} has no child cycles (empty split)")
+    keys = [cycle["key"] for cycle in cycles]
+    if len(keys) != len(set(keys)):
+        raise ConflictError(
+            f"loop.cycles artifact {ref!r} has duplicate cycle keys")
+    return cycles
+
+
+def _loop_body_specs(conn: sqlite3.Connection, loop: dict,
+                     loop_id: str) -> tuple[dict[str, dict], list[str]]:
+    """校验 loop.body：非空、id 唯一、角色合法、依赖可解析且无环。"""
+    from . import roles as roles_service
+
+    body = loop.get("body")
+    if not isinstance(body, list) or not body:
+        raise ConflictError(
+            f"loop {loop_id}: body must be a non-empty list of logical steps")
+    raw: dict[str, dict] = {}
+    order: list[str] = []
+    for index, spec in enumerate(body):
+        if not isinstance(spec, dict):
+            raise ConflictError(f"loop {loop_id}: body[{index}] must be an object")
+        bid = str(spec.get("id") or "").strip()
+        if not bid:
+            raise ConflictError(f"loop {loop_id}: body[{index}] is missing a step id")
+        if not SLICE_ID_RE.match(bid):
+            raise ConflictError(
+                f"loop {loop_id}: body step id {bid!r} is invalid "
+                "(letters/digits/_/-, max 64 chars)")
+        if bid in raw:
+            raise ConflictError(f"loop {loop_id}: duplicate body step id {bid!r}")
+        if isinstance(spec.get("loop"), dict):
+            raise ConflictError(
+                f"loop {loop_id}: body step {bid}: nested loops are not "
+                "supported yet (#26)")
+        kind = str(spec.get("kind") or "task")
+        if kind not in ("task", "decision"):
+            raise ConflictError(
+                f"loop {loop_id}: body step {bid}: kind must be task or decision")
+        role = str(spec.get("role") or spec.get("role_slug") or "").strip()
+        if not role:
+            raise ConflictError(
+                f"loop {loop_id}: body step {bid}: role is required")
+        role_row = roles_service.get(conn, role)
+        if role_row is None or not role_row.get("enabled", True):
+            raise ConflictError(
+                f"loop {loop_id}: body step {bid}: role {role!r} is unknown "
+                "or disabled")
+        if roles_service.is_onboarding(conn, role):
+            raise ConflictError(
+                f"loop {loop_id}: body step {bid}: onboarding assistant "
+                "cannot execute steps")
+        raw[bid] = spec
+        order.append(bid)
+    for bid in order:
+        for dep in _as_list(raw[bid].get("depends_on")):
+            dep = str(dep).strip()
+            if dep not in raw:
+                raise ConflictError(
+                    f"loop {loop_id}: body step {bid}: unknown body "
+                    f"dependency {dep!r}")
+    state: dict[str, int] = {}
+
+    def visit(bid: str, stack: list[str]) -> None:
+        if state.get(bid) == 1:
+            raise ConflictError(
+                f"loop {loop_id}: body dependency cycle: "
+                + " -> ".join(stack + [bid]))
+        if state.get(bid) == 2:
+            return
+        state[bid] = 1
+        for dep in _as_list(raw[bid].get("depends_on")):
+            visit(str(dep).strip(), stack + [bid])
+        state[bid] = 2
+
+    for bid in order:
+        visit(bid, [])
+    return raw, order
+
+
+def _expand_loop_step(conn: sqlite3.Connection, step: dict, *,
+                      task_id: str | None) -> list[dict]:
+    """把一个 loop-mode step 展开为 header + cycles × body 个 slice。"""
+    loop = step.get("loop")
+    loop_id = str(step.get("id") or "").strip()
+    if not isinstance(loop, dict):
+        raise ConflictError(f"loop step {loop_id or '?'}: loop must be an object")
+    if not loop_id:
+        raise ConflictError("loop-mode step is missing an id")
+    if not SLICE_ID_RE.match(loop_id):
+        raise ConflictError(
+            f"loop step id {loop_id!r} is invalid "
+            "(letters/digits/_/-, max 64 chars)")
+    concurrency = str(loop.get("concurrency") or "serial").strip()
+    if concurrency not in ("serial", "parallel"):
+        raise ConflictError(
+            f"loop {loop_id}: concurrency must be serial or parallel")
+    if concurrency == "parallel":
+        raise ConflictError(
+            f"loop {loop_id}: parallel cycles are not supported yet; use serial")
+    cycles = _loop_cycle_specs(conn, loop, task_id=task_id)
+    body, body_order = _loop_body_specs(conn, loop, loop_id)
+    external_deps = [str(dep) for dep in _as_list(step.get("depends_on"))]
+    title = str(step.get("title") or loop_id)
+
+    successors: dict[str, list[str]] = {bid: [] for bid in body_order}
+    for bid in body_order:
+        for dep in _as_list(body[bid].get("depends_on")):
+            successors[str(dep).strip()].append(bid)
+    terminals = [bid for bid in body_order if not successors[bid]]
+
+    def slice_id(cycle_key: str, body_id: str) -> str:
+        return f"{loop_id}.{cycle_key}.{body_id}"
+
+    expanded: list[dict] = [{
+        "id": loop_id,
+        "title": title,
+        "role": "",
+        "kind": "task",
+        "depends_on": external_deps,
+        "instructions": str(step.get("instructions") or ""),
+        # 保留 loop 规格供审计/重展开识别；loop_expanded 保证幂等。
+        "loop": loop,
+        "loop_expanded": True,
+        "slice_kind": "loop_header",
+        "loop_id": loop_id,
+        "loop_header_id": loop_id,
+        "cycle_key": None,
+        "body_step_id": None,
+        "parent_slice_id": None,
+        "slice_index": None,
+    }]
+
+    previous_cycle_key: str | None = None
+    previous_terminals: list[str] = []
+    for cycle in cycles:
+        ckey = cycle["key"]
+        cycle_title = cycle.get("title")
+        for index, bid in enumerate(body_order):
+            spec = body[bid]
+            deps = [slice_id(ckey, str(dep).strip())
+                    for dep in _as_list(spec.get("depends_on"))]
+            if not deps:
+                if previous_cycle_key is None:
+                    deps = list(external_deps)
+                else:
+                    deps = [slice_id(previous_cycle_key, terminal)
+                            for terminal in previous_terminals]
+            on_reject = [slice_id(ckey, str(target).strip())
+                         for target in _as_list(spec.get("on_reject"))]
+            label = str(spec.get("title") or bid)
+            # 「loop · cycle · body」：cycle 段用于 UI 迭代分组标题。
+            title_parts = [title, cycle_title or ckey, label]
+            expanded.append({
+                "id": slice_id(ckey, bid),
+                "title": " · ".join(title_parts),
+                "role": str(spec.get("role") or spec.get("role_slug") or ""),
+                "kind": str(spec.get("kind") or "task"),
+                "depends_on": deps,
+                "instructions": str(
+                    spec.get("instructions") or spec.get("description") or ""),
+                "acceptance": spec.get("acceptance") or [],
+                "gate": bool(spec.get("gate")),
+                "reviewer": spec.get("reviewer"),
+                "contract": spec.get("contract"),
+                "on_reject": on_reject,
+                "max_rework": spec.get("max_rework", 2),
+                "evidence_required": spec.get("evidence_required"),
+                "slice_kind": "loop_body",
+                "loop_id": loop_id,
+                "loop_header_id": loop_id,
+                "cycle_key": ckey,
+                "body_step_id": bid,
+                "parent_slice_id": None,
+                "slice_index": index,
+            })
+        previous_cycle_key = ckey
+        previous_terminals = terminals
+    return expanded
+
+
+def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
+                      task_id: str | None = None) -> dict:
+    """把 definition 中的 loop-mode step 展开为 header + slices。幂等。
+
+    本 ticket 只支持单个 loop；多个/嵌套 loop 留给 #26。
+    """
+    if not isinstance(definition, dict):
+        return definition
+    steps = definition.get("steps")
+    if not isinstance(steps, list):
+        return definition
+    pending = [
+        step for step in steps
+        if isinstance(step, dict) and isinstance(step.get("loop"), dict)
+        and not step.get("loop_expanded")
+    ]
+    if not pending:
+        return definition
+    if len(pending) > 1:
+        raise ConflictError(
+            "workflow declares multiple loop-mode steps; only a single loop "
+            "is supported in this ticket (multiple/nested loops arrive in #26)")
+    expanded: list[dict] = []
+    for step in steps:
+        if (isinstance(step, dict) and isinstance(step.get("loop"), dict)
+                and not step.get("loop_expanded")):
+            expanded.extend(_expand_loop_step(conn, step, task_id=task_id))
+        else:
+            expanded.append(step)
+    out = dict(definition)
+    out["steps"] = expanded
+    return out
 
 
 LOOP_PHASES = ("execute", "verify", "fix", "verify2", "decide")
@@ -1525,6 +1835,15 @@ def _workflow_roles(definition: dict) -> set[str]:
             role = str(step.get("role") or step.get("role_slug") or "").strip()
             if role:
                 roles.add(role)
+            # step 级 loop：body 的逻辑步骤角色也参与（header 本身不执行）。
+            loop = step.get("loop")
+            if isinstance(loop, dict):
+                for body_step in loop.get("body") or []:
+                    if isinstance(body_step, dict):
+                        body_role = str(body_step.get("role")
+                                        or body_step.get("role_slug") or "").strip()
+                        if body_role:
+                            roles.add(body_role)
     loop = definition.get("loop")
     if isinstance(loop, dict):
         execute = _phase_role(loop, "execute")
@@ -1662,7 +1981,8 @@ def validate_role_coverage(conn: sqlite3.Connection, task_id: str | None,
     if not task_id:
         return
     _validate_issue_board(conn, task_id, definition)
-    if not (definition.get("loop") or definition.get("slices")):
+    if not (definition.get("loop") or definition.get("slices")
+            or _has_step_loop(definition)):
         return
     assignees = [
         row["role_slug"] for row in conn.execute(
@@ -1696,6 +2016,7 @@ def validate_definition(conn: sqlite3.Connection, definition: dict, *,
     loop 阶段都必须显式带 subagent_hint，禁止静默省略。
     """
     definition = normalize_definition(conn, definition)
+    definition = expand_step_loops(conn, definition, task_id=task_id)
     steps = definition.get("steps") or definition.get("children") or []
     if not steps:
         raise ConflictError("workflow has no steps")
@@ -1846,6 +2167,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
             "task is terminal; reopen it before creating a new workflow")
 
     definition = normalize_definition(conn, definition)
+    definition = expand_step_loops(conn, definition, task_id=task_id)
     steps = definition.get("steps") or definition.get("children") or []
     if not steps:
         raise ConflictError("workflow has no steps")
@@ -1928,8 +2250,10 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
             "depends_on_json, acceptance_json, gate, reviewer, contract, kind, on_reject_json, "
             "max_rework, rework_count, decision_authority, risk_level, reversible, escalate_json, "
             "decision_question, decision_options_json, evidence_required, scope_paths_json, "
-            "subagent_hint, slice_key, stage, source_step_id, status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "subagent_hint, slice_key, stage, source_step_id, cycle_key, slice_kind, "
+            "body_step_id, loop_id, loop_header_id, parent_slice_id, slice_index, "
+            "status, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, sid, str(s.get("title") or sid), role,
              str(s.get("instructions") or s.get("description") or ""),
              jdumps(s.get("depends_on") or []), jdumps(s.get("acceptance") or []),
@@ -1940,7 +2264,10 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
              jdumps(meta["decision_options"]),
              1 if (meta["evidence_required"] or (weight == "strict" and kind == "task")) else 0,
              jdumps(meta["scope_paths"]), meta["subagent_hint"], s.get("slice_key"),
-             s.get("stage"), s.get("source_step_id"), "pending", now),
+             s.get("stage"), s.get("source_step_id"),
+             s.get("cycle_key"), str(s.get("slice_kind") or "plain"),
+             s.get("body_step_id"), s.get("loop_id"), s.get("loop_header_id"),
+             s.get("parent_slice_id"), s.get("slice_index"), "pending", now),
         )
     from . import tasks as tasks_service
     if not tasks_service.transition_task(

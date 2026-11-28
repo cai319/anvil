@@ -8,7 +8,7 @@ from . import dossier, leases, ledger, reviews
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done, _mention,
     _step_activity, _transitive_downstream, get_workflow, logger,
-    record_slice_completion, workflow_lifecycle_lock,
+    reconcile_loop_headers, record_slice_completion, workflow_lifecycle_lock,
 )
 
 
@@ -903,6 +903,9 @@ def _finalize_if_done(conn: sqlite3.Connection, wid: str) -> None:
             if wf is None or wf["status"] != "running":
                 conn.commit()
                 return
+            # loop header 由 slice 状态聚合收口，之后才能判定 workflow 全部完成。
+            if reconcile_loop_headers(conn, wid):
+                wf = get_workflow(conn, wid)
             if not all(s["status"] in STEP_DONE for s in wf["steps"]):
                 conn.commit()
                 return

@@ -13,8 +13,10 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff }: {
   metrics: WorkflowMetrics | null;
   diff: WorkflowGraphResponse | null;
 }) {
-  const total = workflow.steps.length;
-  const approved = workflow.steps.filter((s) => s.status === "approved").length;
+  // loop header 是聚合节点，不计入块进度。
+  const blocks = workflow.steps.filter((s) => s.slice_kind !== "loop_header");
+  const total = blocks.length;
+  const approved = blocks.filter((s) => s.status === "approved").length;
   const percent = total ? Math.round((approved / total) * 100) : 0;
   const stateLabel = workflow.status === "done"
     ? (taskStatus === "done" ? "已完成" : "已完成 · 等待最终评审")
@@ -23,7 +25,7 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff }: {
   const counts = (Object.keys(STATUS_META) as WorkflowStep["status"][])
     .map((status) => ({
       status,
-      count: workflow.steps.filter((s) => s.status === status).length,
+      count: blocks.filter((s) => s.status === status).length,
     }))
     .filter(({ status, count }) => count > 0 && status !== "approved");
   const feedbackRules = workflow.definition?.feedback_rules ?? [];

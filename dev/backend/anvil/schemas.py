@@ -326,6 +326,14 @@ class WorkflowStepOut(BaseModel):
     source_step_id: str | None = None
     slice_key: str | None = None
     stage: str | None = None
+    # slice/cycle/loop 读模型（issue #25）：loop-mode 展开后的行坐标。
+    cycle_key: str | None = None
+    loop_id: str | None = None
+    loop_header_id: str | None = None
+    body_step_id: str | None = None
+    parent_slice_id: str | None = None
+    slice_kind: Literal["plain", "loop_body", "loop_header"] = "plain"
+    slice_index: int | None = None
     plan_json: str | None = None
     decision_authority: Literal["ai", "human", "joint", ""] | None = None
     risk_level: str | None = None
