@@ -169,7 +169,11 @@ def _task_size_block(task: dict) -> str:
         "审计", "安全", "渗透", "代码审查", "review", "audit", "security"))
     if wide_scope or audit_like:
         parts.append(
-            "- 规模提示：scope 较宽或审计/审查类任务，必须用 plan_slices + loop 组织："
+            "- 规模提示：scope 较宽或审计/审查类任务，必须组织为可迭代的交付 loop："
+            "优先把交付 step 规划成 step-level loop（cycles = sub-issues 或任务拆分 artifact，"
+            "每个 cycle body 含实现+验证+决策，测试在 slice 内立即完成；验证跨 sub-module 时"
+            "嵌套 loop；可选集成 loop 用 depends_on 指向交付 loop）。"
+            "切片必须由执行角色在运行时盘点后才确定时，用 plan_slices + loop 模板组织："
             "由执行角色在运行时盘点项目后切片，服务端按 loop 模板为每片生成"
             "execute → verify → fix → verify2 → decide 小闭环。不要由规划者预先切分。")
     return "\n".join(parts)
