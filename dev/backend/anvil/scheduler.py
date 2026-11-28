@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import config
+from . import shutdown as shutdown_service
 from .api.events import publish
 from .db import open_conn
 from .platform import factory
@@ -59,13 +60,18 @@ class Scheduler:
         self._thread = threading.Thread(target=self._run, daemon=True, name="anvil-scheduler")
         self._thread.start()
 
-    def stop(self) -> None:
+    def begin_shutdown(self) -> None:
+        """干净停机：先打进程级标记，再让调度循环停止派发/巡检。"""
+        shutdown_service.begin_shutdown()
         self._stop.set()
+
+    def stop(self) -> None:
+        self.begin_shutdown()
         if self._thread:
             self._thread.join(timeout=5)
 
     def _run(self) -> None:
-        while not self._stop.is_set():
+        while not self._stop.is_set() and not shutdown_service.is_shutting_down():
             try:
                 self.tick_once()
             except Exception:  # noqa: BLE001 —— 单轮异常不终止循环
@@ -217,6 +223,9 @@ class Scheduler:
         runtime_signals.scan(conn)
 
     def tick_once(self) -> None:
+        # 停机后不再推进任何阶段：避免 monitor/恢复在关闭窗口把正常退出判失败。
+        if self._stop.is_set() or shutdown_service.is_shutting_down():
+            return
         self._backup_daily()
         conn = open_conn(self.db_path)
         try:
@@ -975,6 +984,9 @@ class Scheduler:
             self._pump(r["id"], "wake")
 
     def _monitor(self, conn) -> None:
+        # 干净停机早退：活跃 run 由 suspend_active 统一挂起，不判失败。
+        if self._stop.is_set() or shutdown_service.is_shutting_down():
+            return
         pm = factory.get_platform()[0]
         rows = conn.execute(
             "SELECT id, task_id, slice_key, native_session_id, started_at, timeout_seconds "

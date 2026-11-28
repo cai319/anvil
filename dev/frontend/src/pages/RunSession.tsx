@@ -93,7 +93,9 @@ export function RunSession({ id }: { id: string }) {
                 ? "等待人工回复（不自动恢复）"
                 : run.suspend_kind === "environment"
                   ? "环境异常（修复后可恢复）"
-                  : "系统挂起（可恢复）"}
+                  : run.suspend_kind === "system_restart"
+                    ? "后端重启（自动恢复）"
+                    : "系统挂起（可恢复）"}
             </span>
           )}
         </div>

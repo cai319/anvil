@@ -245,3 +245,63 @@ def test_threshold_rotation_breaker_fails_after_limit(tmp_path):
         assert r["failure_class"] == "context_rotation_loop"
     finally:
         check.close()
+
+
+# ---- Ticket #21：重启不是 agent 失败 ----------------------------------------
+
+def test_suspend_active_marks_system_restart_without_budget(conn, monkeypatch):
+    """干净停机挂起：system_restart、无失败归因/结束时间、不消耗恢复预算。"""
+    _mk_run(conn, rid="R1", status="running", sid="pg:111")
+    conn.execute("UPDATE runs SET recovery_count=2 WHERE id='R1'")
+    conn.commit()
+    monkeypatch.setattr(
+        "anvil.platform.factory.get_platform",
+        lambda: (type("PM", (), {"terminate": staticmethod(lambda s: None),
+                                  "probe": staticmethod(lambda s: type("P", (), {"alive": True})())})(),),
+    )
+    assert runs_service.suspend_active(conn) == 1
+    r = runs_service.get_run(conn, "R1")
+    assert r["status"] == "suspended"
+    assert r["suspend_kind"] == runs_service.SUSPEND_SYSTEM_RESTART
+    assert r["failure_class"] is None
+    assert r["ended_at"] is None
+    assert r["recovery_count"] == 2  # 重启不是失败，不消费预算
+
+
+def test_heal_stale_runs_marks_system_restart(conn, monkeypatch):
+    """崩溃遗留的活跃 run 启动自愈为 system_restart（可自动恢复）。"""
+    _mk_run(conn, rid="R1", status="running", sid="pg:111")
+    monkeypatch.setattr(
+        "anvil.platform.factory.get_platform",
+        lambda: (type("PM", (), {"terminate": staticmethod(lambda s: None),
+                                  "probe": staticmethod(lambda s: type("P", (), {"alive": False})())})(),),
+    )
+    assert runs_service.heal_stale_runs(conn)["healed"] == 1
+    r = runs_service.get_run(conn, "R1")
+    assert r["status"] == "suspended"
+    assert r["suspend_kind"] == runs_service.SUSPEND_SYSTEM_RESTART
+    assert r["failure_class"] is None
+    assert r["ended_at"] is None
+
+
+def test_pump_role_exit_skips_during_shutdown(tmp_path):
+    """停机期间 reader 泵出的 process_exit 不得把 run 判死。"""
+    from anvil import shutdown as shutdown_service
+    from anvil.main import _pump_role_exit
+
+    db_path = str(tmp_path / "shutdown.db")
+    conn = connect(db_path)
+    _mk_run(conn, rid="R1", status="running")
+    conn.close()
+
+    class _Orch:
+        def __init__(self):
+            self.pumped = []
+
+        def pump(self, db_path, run_id, event, payload):
+            self.pumped.append((run_id, event, payload))
+
+    orch = _Orch()
+    shutdown_service.begin_shutdown()
+    _pump_role_exit(db_path, orch, "qa-role", 143, "R1")
+    assert orch.pumped == []
