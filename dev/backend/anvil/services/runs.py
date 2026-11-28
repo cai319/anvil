@@ -441,7 +441,11 @@ def suspend_kind_for(conn: sqlite3.Connection, run: dict) -> str:
             return SUSPEND_WAITING_HUMAN
         if _legacy_waiting_for_human(conn, run):
             return SUSPEND_WAITING_HUMAN
-        return SUSPEND_IDLE
+        # 只有在具备 task/role 上下文、能确认等待已消失时才降级；上下文不足
+        # （例如只传 suspend_kind 的分类调用）保持原分类，避免误自动恢复。
+        if run.get("task_id") and run.get("role_slug"):
+            return SUSPEND_IDLE
+        return SUSPEND_WAITING_HUMAN
     if explicit:
         return explicit
     if _slice_has_pending_decision(conn, run):
