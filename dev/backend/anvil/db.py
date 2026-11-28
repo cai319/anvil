@@ -534,6 +534,34 @@ CREATE INDEX IF NOT EXISTS idx_decisions_task
 CREATE INDEX IF NOT EXISTS idx_decisions_packet
     ON decisions(packet_id);
 
+-- Slice 级人工决策请求（issue #27）：一个 slice（workflow_steps.step_id）同时
+-- 最多一条 pending；新请求取代旧请求。答复路由/阻塞由后续 ticket 接入。
+CREATE TABLE IF NOT EXISTS decision_requests (
+    id              TEXT PRIMARY KEY,
+    task_id         TEXT NOT NULL,
+    workflow_id     TEXT NOT NULL,
+    execution_no    INTEGER NOT NULL DEFAULT 1,
+    slice_id        TEXT NOT NULL,
+    parent_slice_id TEXT,
+    cycle_key       TEXT,
+    loop_id         TEXT,
+    run_id          TEXT,
+    questions_json  TEXT NOT NULL DEFAULT '[]',   -- 空数组 = 通用回复卡
+    state           TEXT NOT NULL DEFAULT 'pending',
+    -- pending|answered|superseded|cancelled
+    answer_json     TEXT,
+    answered_by     TEXT,
+    created_at      TEXT NOT NULL,
+    answered_at     TEXT,
+    superseded_by   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_decision_requests_task
+    ON decision_requests(task_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_decision_requests_slice
+    ON decision_requests(workflow_id, slice_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_decision_requests_pending
+    ON decision_requests(workflow_id, slice_id) WHERE state='pending';
+
 -- 终态执行档案（planned vs actual、决策、证据、指标、token），不可变快照。
 CREATE TABLE IF NOT EXISTS workflow_dossiers (
     workflow_id       TEXT PRIMARY KEY,

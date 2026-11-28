@@ -1,0 +1,184 @@
+"""Slice 级人工决策请求（issue #27）。
+
+领域术语见 GLOSSARY：一个 slice 就是一行 ``workflow_steps``（step_id）。
+角色在自己的 slice run 里用 ``anvil task mention --to human --decision`` 发起
+决策请求；API 从 run/step 填坐标，本模块负责严格校验 ``anvil-questions``、
+落库并维护「一个 slice 同时最多一条 pending」的不变量。
+
+本 ticket 只做创建 + 读取：答复路由、阻塞与收件箱由 #28 接入。
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from typing import Any
+
+from ..util import jdumps, new_id, now_iso
+
+QUESTION_BLOCK_RE = re.compile(
+    r"```anvil-questions\s*\n?(.*?)```", re.IGNORECASE | re.DOTALL)
+
+STATES = ("pending", "answered", "superseded", "cancelled")
+MIN_QUESTIONS, MAX_QUESTIONS = 1, 3
+MIN_OPTIONS, MAX_OPTIONS = 2, 4
+
+
+class InvalidQuestions(ValueError):
+    """``anvil-questions`` 块存在但不符合契约。"""
+
+
+def has_question_block(message: str) -> bool:
+    return QUESTION_BLOCK_RE.search(message or "") is not None
+
+
+def extract_question_block(message: str) -> list[Any]:
+    """解析并严格校验消息里的 ``anvil-questions`` 块。
+
+    无块返回 ``[]``（通用回复卡）；有块但不合法抛 :class:`InvalidQuestions`。
+    """
+    match = QUESTION_BLOCK_RE.search(message or "")
+    if match is None:
+        return []
+    try:
+        payload = json.loads(match.group(1).strip())
+    except (TypeError, ValueError) as exc:
+        raise InvalidQuestions("anvil-questions block is not valid JSON") from exc
+    questions = payload.get("questions") if isinstance(payload, dict) else None
+    if not isinstance(questions, list):
+        raise InvalidQuestions("anvil-questions must contain a questions list")
+    return validate_questions(questions)
+
+
+def validate_questions(questions: list[Any]) -> list[dict]:
+    """1–3 题；每题 2–4 个唯一选项；recommend 必须是选项 key。"""
+    if not MIN_QUESTIONS <= len(questions) <= MAX_QUESTIONS:
+        raise InvalidQuestions(
+            f"expected {MIN_QUESTIONS}-{MAX_QUESTIONS} questions, got {len(questions)}")
+    normalized: list[dict] = []
+    for index, question in enumerate(questions):
+        if not isinstance(question, dict):
+            raise InvalidQuestions(f"question {index + 1} must be an object")
+        text = str(question.get("text") or "").strip()
+        if not text:
+            raise InvalidQuestions(f"question {index + 1} is missing text")
+        options = question.get("options")
+        if not isinstance(options, list) or not MIN_OPTIONS <= len(options) <= MAX_OPTIONS:
+            raise InvalidQuestions(
+                f"question {index + 1} must have {MIN_OPTIONS}-{MAX_OPTIONS} options")
+        keys: list[str] = []
+        normalized_options: list[dict] = []
+        for option in options:
+            if not isinstance(option, dict):
+                raise InvalidQuestions(f"question {index + 1} has a malformed option")
+            key = str(option.get("key") or "").strip()
+            label = str(option.get("text") or "").strip()
+            if not key or not label:
+                raise InvalidQuestions(
+                    f"question {index + 1} option needs key and text")
+            if key in keys:
+                raise InvalidQuestions(
+                    f"question {index + 1} has duplicate option key {key!r}")
+            keys.append(key)
+            normalized_options.append({"key": key, "text": label})
+        recommend = str(question.get("recommend") or "").strip()
+        if not recommend:
+            raise InvalidQuestions(
+                f"question {index + 1} is missing recommend")
+        if recommend not in keys:
+            raise InvalidQuestions(
+                f"question {index + 1} recommend {recommend!r} is not an option key")
+        normalized.append({
+            "id": str(question.get("id") or f"q{index + 1}"),
+            "text": text,
+            "options": normalized_options,
+            "recommend": recommend,
+            "why": str(question.get("why") or "").strip(),
+        })
+    return normalized
+
+
+def create(conn: sqlite3.Connection, *, task_id: str, workflow_id: str,
+           execution_no: int, slice_id: str, cycle_key: str | None,
+           loop_id: str | None, run_id: str | None,
+           parent_slice_id: str | None = None,
+           questions: list[dict], actor: str) -> dict:
+    """新建一条 pending 决策，并把同 slice 的旧 pending 置为 superseded。"""
+    rid = new_id()
+    now = now_iso()
+    try:
+        conn.execute(
+            "UPDATE decision_requests SET state='superseded', superseded_by=? "
+            "WHERE workflow_id=? AND slice_id=? AND state='pending'",
+            (rid, workflow_id, slice_id))
+        conn.execute(
+            "INSERT INTO decision_requests (id, task_id, workflow_id, execution_no, "
+            "slice_id, parent_slice_id, cycle_key, loop_id, run_id, questions_json, "
+            "state, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (rid, task_id, workflow_id, int(execution_no or 1), slice_id,
+             parent_slice_id, cycle_key, loop_id, run_id, jdumps(questions),
+             "pending", now))
+        conn.commit()
+    except sqlite3.IntegrityError as exc:  # 并发下仍应只有一个 pending
+        conn.rollback()
+        raise InvalidQuestions("a pending decision already exists for this slice") from exc
+    return get(conn, rid)  # type: ignore[return-value]
+
+
+def _payload(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    try:
+        questions = json.loads(d.pop("questions_json") or "[]")
+    except ValueError:
+        questions = []
+    raw_answer = d.pop("answer_json", None)
+    try:
+        answer = json.loads(raw_answer) if raw_answer else None
+    except ValueError:
+        answer = None
+    return {
+        "id": d["id"],
+        "task_id": d["task_id"],
+        "workflow_id": d["workflow_id"],
+        "execution_no": int(d["execution_no"] or 1),
+        "slice_id": d["slice_id"],
+        "parent_slice_id": d.get("parent_slice_id"),
+        "cycle_key": d.get("cycle_key"),
+        "loop_id": d.get("loop_id"),
+        "run_id": d.get("run_id"),
+        "questions": questions,
+        "state": d["state"],
+        "answer": answer,
+        "answered_by": d.get("answered_by"),
+        "created_at": d["created_at"],
+        "answered_at": d.get("answered_at"),
+        "superseded_by": d.get("superseded_by"),
+    }
+
+
+def get(conn: sqlite3.Connection, decision_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM decision_requests WHERE id=?", (decision_id,)).fetchone()
+    return _payload(row) if row is not None else None
+
+
+def list_for_task(conn: sqlite3.Connection, task_id: str,
+                  state: str | None = None) -> list[dict]:
+    """按创建时间倒序列出该任务的决策（可选 state 过滤）。"""
+    if state:
+        rows = conn.execute(
+            "SELECT * FROM decision_requests WHERE task_id=? AND state=? "
+            "ORDER BY created_at DESC, rowid DESC", (task_id, state)).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM decision_requests WHERE task_id=? "
+            "ORDER BY created_at DESC, rowid DESC", (task_id,)).fetchall()
+    return [_payload(row) for row in rows]
+
+
+def pending_for_workflow(conn: sqlite3.Connection, workflow_id: str) -> dict[str, str]:
+    """``slice_id -> decision_id`` 的 pending 映射（读模型用）。"""
+    rows = conn.execute(
+        "SELECT id, slice_id FROM decision_requests "
+        "WHERE workflow_id=? AND state='pending'", (workflow_id,)).fetchall()
+    return {str(row["slice_id"]): str(row["id"]) for row in rows}
