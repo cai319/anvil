@@ -3,9 +3,10 @@
 领域术语：
 
 - **slice**：``workflow_steps`` 的一行，即界面上的一个块；
-- **cycle**：同一 ``slice_key`` 的一组 slice（loop 的一次迭代）；
-- **loop**：step 的规划模式，聚合多个 cycle；当前旧数据尚未产生 loop 行，
-  读模型仍保留 ``loops`` 数组以便后续 ticket 扩展。
+- **cycle**：同一个 loop 内、同一 ``cycle_key`` 的一组 slice（loop 的一次迭代）；
+- **loop**：step 的规划模式，聚合多个 cycle。一个 workflow 可以有多个 loop，
+  且 loop body 可以再声明 loop（嵌套）；读模型用 ``parent_loop_id``/``depth``
+  暴露层级，外层 loop 的状态与计数覆盖嵌套子树。
 
 本模块只读；不改变调度或执行行为。``pending_decision_*`` 是为 slice 级决策
 （后续 ticket）预留的占位，当前恒为空/0。
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from ..util import jloads
 from . import slice_decisions
 
 STEP_DONE = ("approved", "skipped")
@@ -73,35 +75,81 @@ def _slice_payload(task_id: str, row: sqlite3.Row, fallback_index: int,
     }
 
 
+def _loop_specs_by_id(definition: dict) -> dict[str, dict]:
+    """从 workflow definition 里取每个 loop header 的 body 与并发声明。
+
+    loop header 行保留原始 ``loop`` 规格（含嵌套）。读模型据此展示 body 与
+    concurrency；旧数据没有 loop 规格时回退到行推断。
+    """
+    out: dict[str, dict] = {}
+    steps = definition.get("steps") or definition.get("children") or []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        loop = step.get("loop")
+        if not isinstance(loop, dict):
+            continue
+        loop_id = str(step.get("id") or step.get("step_id") or "").strip()
+        if not loop_id:
+            continue
+        body = [str(item.get("id") or "").strip()
+                for item in loop.get("body") or [] if isinstance(item, dict)]
+        concurrency = str(loop.get("concurrency") or "serial").strip()
+        out[loop_id] = {
+            "body": [item for item in body if item],
+            "concurrency": "parallel" if concurrency == "parallel" else "serial",
+        }
+    return out
+
+
 def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
-    """返回 ``{workflow_id, task_id, loops, cycles, slices}``；workflow 不存在返回 None。"""
+    """返回 ``{workflow_id, task_id, loops, cycles, slices}``；workflow 不存在返回 None。
+
+    loops 按 ``loop_id`` 分组并暴露 ``parent_loop_id``/``depth``；外层 loop 的
+    slice/done 计数与状态覆盖嵌套子树，便于 UI 聚合展示。
+    """
     wf = conn.execute(
-        "SELECT id, task_id FROM workflows WHERE id=?", (wid,)).fetchone()
+        "SELECT id, task_id, definition_json FROM workflows WHERE id=?",
+        (wid,)).fetchone()
     if wf is None:
         return None
     task_id = str(wf["task_id"])
+    definition = jloads(wf["definition_json"] or "{}", {})
+    loop_specs = _loop_specs_by_id(definition)
     rows = conn.execute(
         "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid",
         (wid,)).fetchall()
     pending = slice_decisions.pending_for_workflow(conn, wid)
 
     slices: list[dict] = []
-    cycle_order: list[str] = []
-    cycle_slices: dict[str, list[dict]] = {}
+    header_rows: dict[str, dict] = {}
+    loop_order: list[str] = []
+    seen_loops: set[str] = set()
+    cycle_order: list[tuple[str | None, str]] = []
+    cycle_slices: dict[tuple[str | None, str], list[dict]] = {}
     fallback_counters: dict[str, int] = {}
     for row in rows:
+        step_id = str(row["step_id"])
+        row_loop_id = str(row["loop_id"]) if row["loop_id"] else None
         # loop header 是 DAG 聚合节点，不是 slice：不执行、不分配上下文。
         if str(row["slice_kind"] or "") == "loop_header":
+            header_rows[step_id] = dict(row)
+            if step_id not in seen_loops:
+                seen_loops.add(step_id)
+                loop_order.append(step_id)
             continue
-        cycle_key = str(row["cycle_key"] or row["slice_key"] or row["step_id"])
+        cycle_key = str(row["cycle_key"] or row["slice_key"] or step_id)
         fallback_index = fallback_counters.get(cycle_key, 0)
         item = _slice_payload(
             task_id, row, fallback_index,
-            pending_decision_id=pending.get(str(row["step_id"])))
+            pending_decision_id=pending.get(step_id))
         if row["slice_index"] is None:
             fallback_counters[cycle_key] = fallback_index + 1
         slices.append(item)
-        key = item["cycle_key"]
+        if row_loop_id and row_loop_id not in seen_loops:
+            seen_loops.add(row_loop_id)
+            loop_order.append(row_loop_id)
+        key = (row_loop_id, item["cycle_key"])
         if key not in cycle_slices:
             cycle_slices[key] = []
             cycle_order.append(key)
@@ -113,9 +161,9 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         statuses = [item["status"] for item in items]
         done = sum(1 for status in statuses if status in STEP_DONE)
         cycles.append({
-            "cycle_key": key,
+            "cycle_key": key[1],
             "title": next((item["title"] for item in items if item["title"]), None),
-            "loop_id": next((item["loop_id"] for item in items if item["loop_id"]), None),
+            "loop_id": key[0],
             "status": aggregate_status(statuses),
             "slice_count": len(items),
             "done_count": done,
@@ -123,31 +171,64 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
                 1 for item in items if item["pending_decision_id"]),
         })
 
-    loops: list[dict] = []
-    loop_slices: dict[str, list[dict]] = {}
+    # loop 层级：嵌套 header 的 parent_slice_id 指向外层 loop header。
+    parent_of: dict[str, str | None] = {}
+    for loop_id in loop_order:
+        header = header_rows.get(loop_id) or {}
+        parent = str(header.get("parent_slice_id") or "")
+        parent_of[loop_id] = parent if parent in seen_loops else None
+    children: dict[str, list[str]] = {}
+    for loop_id, parent in parent_of.items():
+        if parent:
+            children.setdefault(parent, []).append(loop_id)
+
+    def depth_of(loop_id: str, guard: int = 0) -> int:
+        parent = parent_of.get(loop_id)
+        if not parent or guard > len(loop_order):
+            return 0
+        return 1 + depth_of(parent, guard + 1)
+
+    own_slices: dict[str, list[dict]] = {}
     for item in slices:
         loop_id = item["loop_id"]
         if loop_id:
-            loop_slices.setdefault(str(loop_id), []).append(item)
-    for loop_id, items in loop_slices.items():
-        statuses = [item["status"] for item in items]
+            own_slices.setdefault(str(loop_id), []).append(item)
+
+    def subtree(loop_id: str) -> list[dict]:
+        out = list(own_slices.get(loop_id, []))
+        for child in children.get(loop_id, []):
+            out.extend(subtree(child))
+        return out
+
+    loops: list[dict] = []
+    ordered = sorted(loop_order, key=lambda lid: (depth_of(lid), loop_order.index(lid)))
+    for loop_id in ordered:
+        members = subtree(loop_id)
+        statuses = [item["status"] for item in members]
+        own = own_slices.get(loop_id, [])
         loop_cycles: list[str] = []
-        body: list[str] = []
-        for item in items:
+        for item in own:
             if item["cycle_key"] not in loop_cycles:
                 loop_cycles.append(item["cycle_key"])
-            if item["body_step_id"] and item["body_step_id"] not in body:
-                body.append(item["body_step_id"])
+        spec = loop_specs.get(loop_id) or {}
+        body: list[str] = list(spec.get("body") or [])
+        if not body:
+            for item in own:
+                body_step = item["body_step_id"]
+                if body_step and body_step not in body:
+                    body.append(body_step)
         loops.append({
             "loop_id": loop_id,
-            "status": aggregate_status(statuses),
+            "parent_loop_id": parent_of.get(loop_id),
+            "depth": depth_of(loop_id),
+            "status": aggregate_status(statuses) if statuses else "pending",
             "cycles": loop_cycles,
             "body": body,
-            "concurrency": "serial",
-            "slice_count": len(items),
+            "concurrency": spec.get("concurrency", "serial"),
+            "slice_count": len(members),
             "done_count": sum(1 for status in statuses if status in STEP_DONE),
             "pending_decision_count": sum(
-                1 for item in items if item["pending_decision_id"]),
+                1 for item in members if item["pending_decision_id"]),
         })
 
     return {

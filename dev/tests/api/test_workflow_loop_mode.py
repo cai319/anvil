@@ -135,6 +135,8 @@ async def test_loop_step_expands_to_header_and_slices(client, app):
     # loops：1 个，聚合 3 个 cycle 与 body 逻辑步骤。
     assert body["loops"] == [{
         "loop_id": "deliver",
+        "parent_loop_id": None,
+        "depth": 0,
         "status": "pending",
         "cycles": ["c1", "c2", "c3"],
         "body": ["implement", "test"],
@@ -245,7 +247,7 @@ async def test_loop_rejects_unknown_body_dependency(client, app):
         _create_workflow(app, "T-LOOP-DEP", bad)
 
 
-async def test_multiple_loops_are_rejected_for_single_loop_ticket(client, app):
+async def test_multiple_loops_expand_independently(client, app):
     await _seed(client)
     await _task(client, "T-LOOP-MULTI")
     multi = {"steps": [
@@ -254,20 +256,34 @@ async def test_multiple_loops_are_rejected_for_single_loop_ticket(client, app):
         {"id": "L2", "title": "循环二", "loop": {
             "cycles": ["b"], "body": [{"id": "y", "role": "tester"}]}},
     ]}
-    with pytest.raises(ConflictError, match="multiple|single loop"):
-        _create_workflow(app, "T-LOOP-MULTI", multi)
+    wf = _create_workflow(app, "T-LOOP-MULTI", multi)
+    r = await client.get(f"/api/v1/workflows/{wf['id']}/slices",
+                         headers=auth_headers())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [s["step_id"] for s in body["slices"]] == ["L1.a.x", "L2.b.y"]
+    assert [loop["loop_id"] for loop in body["loops"]] == ["L1", "L2"]
 
 
-async def test_loop_rejects_parallel_cycles_for_now(client, app):
+async def test_loop_accepts_declared_parallel_cycles(client, app):
     await _seed(client)
     await _task(client, "T-LOOP-PAR")
-    bad = {"steps": [{
+    definition = {"steps": [{
         "id": "L", "title": "并行循环",
-        "loop": {"concurrency": "parallel", "cycles": ["c1"], "body": [
+        "loop": {"concurrency": "parallel", "cycles": ["c1", "c2"], "body": [
             {"id": "implement", "role": "developer"}]},
     }]}
-    with pytest.raises(ConflictError, match="parallel"):
-        _create_workflow(app, "T-LOOP-PAR", bad)
+    wf = _create_workflow(app, "T-LOOP-PAR", definition)
+    r = await client.get(f"/api/v1/workflows/{wf['id']}/slices",
+                         headers=auth_headers())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["loops"][0]["concurrency"] == "parallel"
+    # 并行 cycle 不串联：cycle 2 的根 slice 不依赖 cycle 1 的终止 slice。
+    wf_r = await client.get(f"/api/v1/workflows/{wf['id']}", headers=auth_headers())
+    steps = {s["step_id"]: s for s in wf_r.json()["steps"]}
+    assert steps["L.c1.implement"]["depends_on"] == []
+    assert steps["L.c2.implement"]["depends_on"] == []
 
 
 async def test_loop_cycles_can_come_from_task_split_artifact(client, app):
