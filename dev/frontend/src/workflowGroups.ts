@@ -234,6 +234,10 @@ export function slicePhases(group: LoopGroup): SlicePhase[] {
 
 export interface LoopSummary {
   sourceStepId: string;
+  /** 嵌套 loop 的父 loop；顶层为 null。 */
+  parentSourceStepId: string | null;
+  /** 嵌套层级：顶层 loop 为 0。 */
+  depth: number;
   groups: LoopGroup[];
   totalSlices: number;
   doneSlices: number;
@@ -258,7 +262,11 @@ export function summarizeLoops(steps: WorkflowStep[]): LoopSummary[] {
     if (list) list.push(step);
     else bySource.set(source, [step]);
   }
-  return [...bySource.entries()].map(([sourceStepId, sourceSteps]) => {
+  const headerById = new Map<string, WorkflowStep>();
+  for (const step of steps) {
+    if (step.slice_kind === "loop_header") headerById.set(step.step_id, step);
+  }
+  const summaries = [...bySource.entries()].map(([sourceStepId, sourceSteps]) => {
     const groups = groupSliceLoops(sourceSteps);
     const currentGroup =
       groups.find((g) => g.status === "running" || g.status === "rejected")
@@ -268,6 +276,8 @@ export function summarizeLoops(steps: WorkflowStep[]): LoopSummary[] {
     const currentStep = currentGroup?.current ?? null;
     return {
       sourceStepId,
+      parentSourceStepId: null as string | null,
+      depth: 0,
       groups,
       totalSlices: groups.length,
       doneSlices: groups.filter((g) => g.status === "approved").length,
@@ -281,4 +291,29 @@ export function summarizeLoops(steps: WorkflowStep[]): LoopSummary[] {
       currentProgress: currentGroup ? `${currentGroup.done}/${currentGroup.total}` : "0/0",
     };
   });
+  // 嵌套 loop：header 的 parent_slice_id 指向外层 loop header。
+  const known = new Set(summaries.map((s) => s.sourceStepId));
+  const parentOf = new Map<string, string | null>();
+  for (const summary of summaries) {
+    const parent = headerById.get(summary.sourceStepId)?.parent_slice_id ?? null;
+    parentOf.set(summary.sourceStepId, parent && known.has(parent) ? parent : null);
+  }
+  const depthOf = (source: string): number => {
+    let depth = 0;
+    let cur = parentOf.get(source) ?? null;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      depth += 1;
+      cur = parentOf.get(cur) ?? null;
+    }
+    return depth;
+  };
+  return summaries
+    .map((summary) => ({
+      ...summary,
+      parentSourceStepId: parentOf.get(summary.sourceStepId) ?? null,
+      depth: depthOf(summary.sourceStepId),
+    }))
+    .sort((a, b) => a.depth - b.depth);
 }

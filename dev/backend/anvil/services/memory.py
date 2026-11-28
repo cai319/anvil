@@ -722,22 +722,31 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
 
 def record_cycle_summary(conn: sqlite3.Connection, task_id: str | None,
                          workflow_id: str | None, cycle_key: str | None,
-                         role: str, *, trigger: str = "slice-approved") -> dict | None:
+                         role: str, *, trigger: str = "slice-approved",
+                         loop_id: str | None = None) -> dict | None:
     """把一个 cycle 的已完成 slice 压缩成可种子化的 cycle 摘要（issue #24）。
 
     slice 完成时调用：确定性路径 + replace，重复完成同一 cycle 只更新同一份摘要。
     摘要以 ``task_snapshot`` 写入并带 ``slice_key=cycle_key``，新 slice 的 CIC
     会按 cycle 注入它（以及工作流进度块）完成种子化。
+
+    多个/嵌套 loop 里不同 loop 可能出现同名 cycle；``loop_id`` 用于把摘要限定
+    在所属 loop，避免不同 loop 的进度互相覆盖。
     """
     cycle = str(cycle_key or "").strip()
     if not task_id or not workflow_id or not cycle:
         return None
-    rows = conn.execute(
+    loop = str(loop_id or "").strip()
+    sql = (
         "SELECT step_id, title, role_slug, status, summary, feedback "
         "FROM workflow_steps WHERE workflow_id=? "
-        "AND COALESCE(NULLIF(cycle_key,''), NULLIF(slice_key,''), step_id)=? "
-        "ORDER BY COALESCE(slice_index, 0), rowid",
-        (workflow_id, cycle)).fetchall()
+        "AND COALESCE(NULLIF(cycle_key,''), NULLIF(slice_key,''), step_id)=?")
+    params: list = [workflow_id, cycle]
+    if loop:
+        sql += " AND COALESCE(loop_id,'')=?"
+        params.append(loop)
+    sql += " ORDER BY COALESCE(slice_index, 0), rowid"
+    rows = conn.execute(sql, params).fetchall()
     done = [r for r in rows if str(r["status"] or "") in ("approved", "skipped")]
     if not done:
         return None
@@ -746,6 +755,7 @@ def record_cycle_summary(conn: sqlite3.Connection, task_id: str | None,
     task_tags = [str(t) for t in jloads(task["tags_json"], [])] if task else []
     safe_task = knowledge_service.task_path_segment(task_id)
     safe_cycle = re.sub(r"[^A-Za-z0-9_-]", "_", cycle)[:64]
+    safe_loop = re.sub(r"[^A-Za-z0-9_-]", "_", loop)[:64] if loop else ""
     lines = [
         "# Cycle 摘要",
         f"- 任务：{task['title'] if task else task_id}（{task_id}）",
@@ -762,8 +772,9 @@ def record_cycle_summary(conn: sqlite3.Connection, task_id: str | None,
             line += f"；反馈：{str(r['feedback'])[:200]}"
         lines.append(line)
     content = "\n".join(lines)[:12000]
+    suffix = f"{safe_loop}-{safe_cycle}" if safe_loop else safe_cycle
     return write_note(
-        conn, role, f"knowledge/{safe_task}/cycle-{safe_cycle}-summary.md",
+        conn, role, f"knowledge/{safe_task}/cycle-{suffix}-summary.md",
         content, kind="task_snapshot", scope="task", task_id=task_id,
         slice_key=cycle, tags=[*task_tags, "cycle-summary"],
         repo=task["repo"] if task else None, mode="replace",

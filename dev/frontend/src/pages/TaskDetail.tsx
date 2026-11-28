@@ -1028,7 +1028,8 @@ export function TaskDetail({ id }: { id: string }) {
       ? { label: "等待唤醒", tone: "gray" as const }
       : { label: STATUS_META[loop.status].label, tone: STATUS_META[loop.status].tone };
     return (
-      <details key={`loop-${loop.sourceStepId}`} className="wf-loop-list">
+      <details key={`loop-${loop.sourceStepId}`} className="wf-loop-list"
+        style={loop.depth ? { marginLeft: loop.depth * 16 } : undefined}>
         <summary className="wf-loop-summary">
           <span className="wf-loop-mark"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
           <span className={`status tone-${meta.tone}`}>{meta.label}</span>

@@ -38,7 +38,7 @@ def record_slice_completion(conn: sqlite3.Connection, wf: dict, step: dict,
         memory_service.record_cycle_summary(
             conn, task_id=wf.get("task_id"), workflow_id=wf.get("id"),
             cycle_key=cycle_key_of(step), role=role or step.get("role_slug") or "system",
-            trigger="slice-approved")
+            trigger="slice-approved", loop_id=step.get("loop_id"))
     except Exception:  # noqa: BLE001 —— 摘要失败不阻断步骤推进
         logger.exception("record cycle summary failed workflow=%s step=%s",
                          wf.get("id"), step.get("step_id"))
@@ -131,30 +131,42 @@ def reconcile_loop_headers(conn: sqlite3.Connection, wid: str,
                            now: str | None = None) -> list[str]:
     """把已全部完成 slice 的 loop header 聚合为完成。
 
-    header 是 DAG 聚合节点，不执行、不派发；它的完成只由该 loop 的 slice 状态
-    聚合而来。返回本轮新标记完成的 header step_id 列表。
+    header 是 DAG 聚合节点，不执行、不派发；它的完成由该 loop 的直接 slice
+    与直接子 loop header 聚合而来。嵌套 loop 由内向外收口，因此重复扫描到
+    稳定为止。返回本轮新标记完成的 header step_id 列表。
     """
     now = now or now_iso()
     approved: list[str] = []
-    headers = conn.execute(
-        "SELECT step_id FROM workflow_steps WHERE workflow_id=? "
-        "AND slice_kind='loop_header' AND status NOT IN ('approved','skipped')",
-        (wid,)).fetchall()
-    for header in headers:
-        slices = conn.execute(
-            "SELECT status FROM workflow_steps WHERE workflow_id=? "
-            "AND loop_header_id=? AND slice_kind='loop_body'",
-            (wid, header["step_id"])).fetchall()
-        if not slices:
-            continue
-        if all(str(row["status"]) in STEP_DONE for row in slices):
-            cur = conn.execute(
-                "UPDATE workflow_steps SET status='approved', ended_at=?, updated_at=? "
-                "WHERE workflow_id=? AND step_id=? "
-                "AND status NOT IN ('approved','skipped')",
-                (now, now, wid, header["step_id"]))
-            if cur.rowcount:
-                approved.append(header["step_id"])
+    while True:
+        changed = False
+        headers = conn.execute(
+            "SELECT step_id FROM workflow_steps WHERE workflow_id=? "
+            "AND slice_kind='loop_header' AND status NOT IN ('approved','skipped')",
+            (wid,)).fetchall()
+        for header in headers:
+            slices = conn.execute(
+                "SELECT status FROM workflow_steps WHERE workflow_id=? "
+                "AND loop_header_id=? AND slice_kind='loop_body'",
+                (wid, header["step_id"])).fetchall()
+            # 嵌套 loop header 是外层 loop 的直接聚合子节点。
+            children = conn.execute(
+                "SELECT status FROM workflow_steps WHERE workflow_id=? "
+                "AND parent_slice_id=? AND slice_kind='loop_header'",
+                (wid, header["step_id"])).fetchall()
+            members = [str(row["status"]) for row in (*slices, *children)]
+            if not members:
+                continue
+            if all(status in STEP_DONE for status in members):
+                cur = conn.execute(
+                    "UPDATE workflow_steps SET status='approved', ended_at=?, updated_at=? "
+                    "WHERE workflow_id=? AND step_id=? "
+                    "AND status NOT IN ('approved','skipped')",
+                    (now, now, wid, header["step_id"]))
+                if cur.rowcount:
+                    approved.append(header["step_id"])
+                    changed = True
+        if not changed:
+            break
     return approved
 
 
