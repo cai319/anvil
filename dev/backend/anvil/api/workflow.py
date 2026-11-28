@@ -8,7 +8,7 @@ from ..deps import Auth, get_auth, get_db, require_human
 from ..workflow_payload import normalize_affected_steps
 from ..schemas import (
     TaskLeasesOut, WorkflowGraphOut, WorkflowHistoryOut, WorkflowMetricsOut,
-    WorkflowOut,
+    WorkflowOut, WorkflowSlicesOut,
 )
 from ..sandbox.errors import QuotaExceeded
 from ..services.tasks import ConflictError
@@ -18,6 +18,7 @@ from ..services import leases as lease_service
 from ..services import metrics as metrics_service
 from ..services import replay as replay_service
 from ..services import reviews as review_service
+from ..services import slices as slices_service
 from ..services import weights as weight_service
 from . import access, events
 
@@ -66,6 +67,19 @@ def get_workflow(wid: str, conn=Depends(get_db),
     wf = _assert_workflow_task(conn, wid, auth)
     wf["dispatch"] = services.workflow.explain_dispatch(conn, wf)
     return _attach_pending_revision(conn, wf)
+
+
+@router.get("/workflows/{wid}/slices", response_model=WorkflowSlicesOut)
+def get_slices(wid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """Slice/cycle 只读模型：每行 step 一个 slice，slice_key 分组为 cycle。
+
+    契约保持可扩展；loop 与 pending 决策字段供后续 ticket 填充。
+    """
+    _assert_workflow_task(conn, wid, auth)
+    payload = slices_service.read_model(conn, wid)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="workflow not found")
+    return payload
 
 
 @router.get("/workflows/{wid}/metrics", response_model=WorkflowMetricsOut)

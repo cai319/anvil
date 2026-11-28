@@ -92,7 +92,7 @@ function TemplateNode({ data, selected }: NodeProps) {
       <div className="wft-node-top">
         <span className="wft-node-id mono">{step.id}</span>
         {kind === "decision" && <span className="wft-node-kind">决策</span>}
-        {kind === "plan_slices" && <span className="wft-node-kind">切片循环</span>}
+        {kind === "plan_slices" && <span className="wft-node-kind">循环</span>}
         {step.gate && <span className="wft-node-gate">审核门</span>}
       </div>
       <strong className="wft-node-title" title={step.title}>{step.title || "未命名步骤"}</strong>
@@ -1189,7 +1189,7 @@ function TemplateInspector({ definition, selectedStep, selectedEdge, selectedLoo
               }}>
                 <option value="task">普通步骤</option>
                 <option value="decision">决策（可配置打回边）</option>
-                <option value="plan_slices">切片计划</option>
+                <option value="plan_slices">循环计划</option>
               </select>
             </div>
             <div className="field"><span>Meeple</span>
@@ -1303,7 +1303,7 @@ function TemplateInspector({ definition, selectedStep, selectedEdge, selectedLoo
             );
           })()}
           {selectedStep.kind === "plan_slices" && !selectedLoop && (
-            <p className="wft-inline-warning">切片计划还没有 loop 模板；请用顶部「+ 循环」添加。</p>
+            <p className="wft-inline-warning">循环计划还没有 loop 模板；请用顶部「+ 循环」添加。</p>
           )}
         </section>
       ) : (

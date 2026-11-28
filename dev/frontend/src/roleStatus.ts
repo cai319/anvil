@@ -182,7 +182,7 @@ function statusByKey(
     case "released":
       return make("released", "已释放", "gray", "已释放任务认领", base);
     case "return_pending":
-      return make("return_pending", "等待回切", "orange", "等待派遣任务回切原切片", base);
+      return make("return_pending", "等待回切", "orange", "等待派遣任务回切原迭代", base);
     case "idle":
       return make("idle", "空闲", "green", "空闲 · 本任务上下文已保留", base);
     case "todo":

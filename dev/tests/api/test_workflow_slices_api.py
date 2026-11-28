@@ -1,0 +1,327 @@
+"""Slice/cycle 读模型 API（issue #23）。
+
+每个 ``workflow_steps`` 行是一个 slice；同一 ``slice_key`` 的行归为一个 cycle。
+本文件只通过 HTTP 读模型 + scheduler 推进接缝观察行为，迁移回填用 DB 接缝重跑。
+"""
+from __future__ import annotations
+
+import pytest
+
+pytest.importorskip("anvil.main")
+
+from anvil.db import init_schema, open_conn  # noqa: E402
+from anvil.scheduler import Scheduler  # noqa: E402
+from anvil.services import workflow as wf_service  # noqa: E402
+from anvil.util import now_iso  # noqa: E402
+from tests.conftest import (  # noqa: E402
+    auth_headers, role_payload, runtime_payload, task_payload,
+)
+
+FLAT = {
+    "steps": [
+        {"id": "S1", "title": "需求基线", "role": "pm", "depends_on": []},
+        {"id": "S2", "title": "实现", "role": "developer", "depends_on": ["S1"]},
+    ],
+}
+
+SLICED = {
+    "slices": [
+        {
+            "id": "A",
+            "title": "认证模块",
+            "execute_role": "auditor",
+            "verify_role": "reviewer",
+            "fix_role": "developer",
+            "decision_role": "lead",
+        },
+        {
+            "id": "B",
+            "title": "支付模块",
+            "execute_role": "auditor",
+            "verify_role": "reviewer",
+            "fix_role": "developer",
+            "decision_role": "lead",
+        },
+    ],
+}
+
+
+class _Orch:
+    def pump(self, *args, **kwargs):
+        pass
+
+    def resume_review(self, *args, **kwargs):
+        return False
+
+
+async def _seed(client):
+    await client.post("/api/v1/runtimes", json=runtime_payload(),
+                      headers=auth_headers())
+    for slug in ("pm", "developer", "lead", "auditor", "reviewer"):
+        await client.post("/api/v1/roles", json=role_payload(slug),
+                          headers=auth_headers())
+
+
+async def _task(client, tid: str) -> None:
+    r = await client.post("/api/v1/tasks", json=task_payload(id=tid),
+                          headers=auth_headers())
+    assert r.status_code in (200, 201), r.text
+
+
+def _create_workflow(app, tid: str, definition: dict) -> dict:
+    conn = open_conn(app.state.db_path)
+    try:
+        wf = wf_service.create_workflow(conn, tid, definition)
+        conn.commit()
+        return wf
+    finally:
+        conn.close()
+
+
+async def _slices(client, wid: str) -> dict:
+    r = await client.get(f"/api/v1/workflows/{wid}/slices",
+                         headers=auth_headers())
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_flat_workflow_exposes_one_slice_per_step(client, app):
+    await _seed(client)
+    await _task(client, "T-FLAT")
+    wf = _create_workflow(app, "T-FLAT", FLAT)
+
+    body = await _slices(client, wf["id"])
+
+    assert body["workflow_id"] == wf["id"]
+    assert [s["step_id"] for s in body["slices"]] == ["S1", "S2"]
+    by_step = {s["step_id"]: s for s in body["slices"]}
+    for step_id in ("S1", "S2"):
+        s = by_step[step_id]
+        assert s["slice_kind"] == "plain"
+        assert s["cycle_key"] == step_id      # 无 slice_key 的平铺步骤自成一个 cycle
+        assert s["body_step_id"] == step_id
+        assert s["parent_slice_id"] is None
+        assert s["loop_id"] is None
+        assert s["loop_header_id"] is None
+        assert s["slice_index"] == 0
+        assert s["status"] == "pending"
+        assert s["run_id"] is None
+        assert s["context_key"] == "T-FLAT"   # 无 slice_key 时走 task 级上下文
+        assert s["pending_decision_id"] is None
+
+    cycles = {c["cycle_key"]: c for c in body["cycles"]}
+    assert set(cycles) == {"S1", "S2"}
+    for cycle in cycles.values():
+        assert cycle["slice_count"] == 1
+        assert cycle["done_count"] == 0
+        assert cycle["pending_decision_count"] == 0
+        assert cycle["status"] == "pending"
+
+    assert body["loops"] == []
+
+
+async def test_sliced_workflow_groups_steps_into_cycles(client, app):
+    await _seed(client)
+    await _task(client, "T-SLICED")
+    wf = _create_workflow(app, "T-SLICED", SLICED)
+
+    body = await _slices(client, wf["id"])
+
+    assert [s["step_id"] for s in body["slices"]] == [
+        "A.scope", "A.execute", "A.verify", "A.fix", "A.verify2", "A.decide",
+        "B.scope", "B.execute", "B.verify", "B.fix", "B.verify2", "B.decide",
+    ]
+    assert [c["cycle_key"] for c in body["cycles"]] == ["A", "B"]
+    assert {c["slice_count"] for c in body["cycles"]} == {6}
+    for slice_ in body["slices"]:
+        assert slice_["cycle_key"] in ("A", "B")
+        assert slice_["body_step_id"] == slice_["step_id"]
+        assert slice_["slice_kind"] == "plain"
+        assert slice_["context_key"].endswith(f"::slice::{slice_['cycle_key']}")
+    # 旧数据尚未展开 loop 行；读模型保留空数组供后续 ticket 填充。
+    assert body["loops"] == []
+
+
+def _scheduler_advance(app) -> None:
+    conn = open_conn(app.state.db_path)
+    try:
+        Scheduler(app.state.db_path, _Orch())._advance_workflows(conn)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_scheduler_advance_is_visible_in_read_model(client, app):
+    await _seed(client)
+    await _task(client, "T-SCHED")
+    wf = _create_workflow(app, "T-SCHED", FLAT)
+
+    _scheduler_advance(app)
+    body = await _slices(client, wf["id"])
+    by_step = {s["step_id"]: s for s in body["slices"]}
+    assert by_step["S1"]["status"] == "running"
+    assert by_step["S1"]["run_id"]
+    assert by_step["S1"]["context_key"] == "T-SCHED"
+    assert by_step["S2"]["status"] == "pending"
+    cycles = {c["cycle_key"]: c for c in body["cycles"]}
+    assert cycles["S1"]["status"] == "running"
+    assert cycles["S1"]["done_count"] == 0
+
+    # 人工评审通过后（调度器/评审写入的状态），下一轮推进 S2。
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE workflow_steps SET status='approved' "
+            "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+    _scheduler_advance(app)
+
+    body = await _slices(client, wf["id"])
+    by_step = {s["step_id"]: s for s in body["slices"]}
+    assert by_step["S1"]["status"] == "approved"
+    assert by_step["S2"]["status"] == "running"
+    cycles = {c["cycle_key"]: c for c in body["cycles"]}
+    assert cycles["S1"]["status"] == "approved"
+    assert cycles["S1"]["done_count"] == 1
+    assert cycles["S2"]["status"] == "running"
+
+
+def _seed_legacy_rows(app) -> None:
+    now = now_iso()
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+            "VALUES ('T-LEGACY','legacy','in_progress',?,?)", (now, now))
+        conn.execute(
+            "INSERT INTO workflows (id,task_id,definition_json,status,created_at,updated_at) "
+            "VALUES ('W-LEGACY','T-LEGACY','{}','running',?,?)", (now, now))
+        rows = (
+            # static slice：同一 slice_key 两行
+            ("A.scope", "dev", "A", None),
+            ("A.verify", "qa", "A", None),
+            # 旧 plan_slices 动态展开：plan_step_id + slice_key
+            ("P1.a.execute", "dev", "a", "P1"),
+            ("P1.a.verify", "qa", "a", "P1"),
+            # 平铺步骤：无 slice_key
+            ("S9", "dev", None, None),
+        )
+        for step_id, role, slice_key, source_step_id in rows:
+            conn.execute(
+                "INSERT INTO workflow_steps "
+                "(workflow_id,step_id,title,role_slug,status,slice_key,"
+                " source_step_id,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                ("W-LEGACY", step_id, step_id, role, "pending",
+                 slice_key, source_step_id, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _slice_columns(app) -> list[tuple]:
+    conn = open_conn(app.state.db_path)
+    try:
+        return [tuple(row) for row in conn.execute(
+            "SELECT step_id, cycle_key, slice_kind, body_step_id, parent_slice_id, "
+            "loop_id, loop_header_id, slice_index FROM workflow_steps "
+            "WHERE workflow_id='W-LEGACY' ORDER BY rowid")]
+    finally:
+        conn.close()
+
+
+async def test_backfill_is_idempotent_and_legacy_rows_are_readable(client, app):
+    _seed_legacy_rows(app)
+
+    conn = open_conn(app.state.db_path)
+    try:
+        init_schema(conn)
+    finally:
+        conn.close()
+    first = _slice_columns(app)
+
+    assert first == [
+        ("A.scope", "A", "plain", "A.scope", None, None, None, 0),
+        ("A.verify", "A", "plain", "A.verify", None, None, None, 1),
+        ("P1.a.execute", "a", "plain", "P1.a.execute", None, None, None, 0),
+        ("P1.a.verify", "a", "plain", "P1.a.verify", None, None, None, 1),
+        ("S9", "S9", "plain", "S9", None, None, None, 0),
+    ]
+
+    # 再跑一次迁移不得改变已回填的值。
+    conn = open_conn(app.state.db_path)
+    try:
+        init_schema(conn)
+    finally:
+        conn.close()
+    assert _slice_columns(app) == first
+
+    body = await _slices(client, "W-LEGACY")
+    assert [s["step_id"] for s in body["slices"]] == [
+        "A.scope", "A.verify", "P1.a.execute", "P1.a.verify", "S9",
+    ]
+    assert [c["cycle_key"] for c in body["cycles"]] == ["A", "a", "S9"]
+    cycles = {c["cycle_key"]: c for c in body["cycles"]}
+    assert cycles["A"]["slice_count"] == 2
+    assert cycles["a"]["slice_count"] == 2
+    assert cycles["S9"]["slice_count"] == 1
+    assert body["slices"][0]["context_key"] == "T-LEGACY::slice::A"
+    assert body["slices"][-1]["context_key"] == "T-LEGACY"
+
+
+async def test_slices_unknown_workflow_returns_404(client):
+    r = await client.get("/api/v1/workflows/no-such-wf/slices",
+                         headers=auth_headers())
+    assert r.status_code == 404
+
+
+def _seed_loop_rows(app) -> None:
+    now = now_iso()
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+            "VALUES ('T-LOOP','loop','in_progress',?,?)", (now, now))
+        conn.execute(
+            "INSERT INTO workflows (id,task_id,definition_json,status,created_at,updated_at) "
+            "VALUES ('W-LOOP','T-LOOP','{}','running',?,?)", (now, now))
+        rows = (
+            # loop header：聚合节点，不进入 slices。
+            ("L1", "lead", "L1", "L1", "L1", "loop_header", "pending"),
+            ("L1.a.implement", "dev", "a", "L1", "implement", "loop_body", "approved"),
+            ("L1.a.test", "qa", "a", "L1", "test", "loop_body", "running"),
+            ("L1.b.implement", "dev", "b", "L1", "implement", "loop_body", "pending"),
+        )
+        for step_id, role, cycle_key, loop_id, body_id, kind, status in rows:
+            conn.execute(
+                "INSERT INTO workflow_steps "
+                "(workflow_id,step_id,title,role_slug,status,cycle_key,slice_key,"
+                " loop_id,loop_header_id,body_step_id,slice_kind,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("W-LOOP", step_id, step_id, role, status, cycle_key, cycle_key,
+                 loop_id, loop_id, body_id, kind, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_loop_rows_aggregate_without_treating_header_as_slice(client, app):
+    _seed_loop_rows(app)
+
+    body = await _slices(client, "W-LOOP")
+
+    assert [s["step_id"] for s in body["slices"]] == [
+        "L1.a.implement", "L1.a.test", "L1.b.implement",
+    ]
+    assert [c["cycle_key"] for c in body["cycles"]] == ["a", "b"]
+    assert body["loops"] == [{
+        "loop_id": "L1",
+        "status": "running",
+        "cycles": ["a", "b"],
+        "body": ["implement", "test"],
+        "concurrency": "serial",
+        "slice_count": 3,
+        "done_count": 1,
+        "pending_decision_count": 0,
+    }]

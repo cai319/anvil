@@ -264,7 +264,14 @@ CREATE TABLE IF NOT EXISTS workflow_steps (
     rework_count     INTEGER NOT NULL DEFAULT 0,
     feedback         TEXT,                           -- 最近决策/评审反馈
     source_step_id   TEXT,                           -- 动态切片：生成该步骤的 plan_slices 步骤
-    slice_key        TEXT,                           -- 动态切片：所属切片 id
+    slice_key        TEXT,                           -- 兼容：旧语义的切片 id；读模型重解释为 cycle
+    cycle_key        TEXT,                           -- 读模型：所属 cycle（同 slice_key 分组）
+    slice_kind       TEXT NOT NULL DEFAULT 'plain',  -- plain|loop_body|loop_header
+    body_step_id     TEXT,                           -- loop body 内的逻辑步骤 id；旧行=step_id
+    parent_slice_id  TEXT,                           -- 嵌套 loop：外层 slice 行
+    loop_id          TEXT,                           -- 所属 loop（step 级规划模式）
+    loop_header_id   TEXT,                           -- loop 聚合节点
+    slice_index      INTEGER,                        -- 同一 cycle 内的顺序
     plan_json        TEXT,                           -- plan_slices：切片计划原文
     slice_spec_json  TEXT,                           -- scope：结构化切片 spec（验收项/seam/stub）
     slice_lock_json  TEXT,                           -- scope：锁定集合（路径/配置/签名/基线）
@@ -1371,6 +1378,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_slice_replan_v1(conn)
     _migrate_decision_verdicts_v1(conn)
     _migrate_stage_slot_v1(conn)
+    _migrate_slice_cycle_v1(conn)
     _migrate_check_ledger_v1(conn)
     _migrate_runtime_canary_v162(conn)
     conn.commit()
@@ -3288,6 +3296,45 @@ def _migrate_stage_slot_v1(conn: sqlite3.Connection) -> None:
                 "AND kind='decision' AND step_id LIKE '%.decide' "
                 "AND COALESCE(stage,'')=''", (row["id"],))
     _set_setting(conn, "schema.stage_slot_v1", "1")
+    conn.commit()
+
+
+def _migrate_slice_cycle_v1(conn: sqlite3.Connection) -> None:
+    """v1.62：slice/cycle 读模型列与旧数据回填。幂等。
+
+    领域模型：``workflow_steps`` 的每一行是一个 slice；同一 ``slice_key`` 的行
+    组成一个 cycle。``cycle_key`` 是显式列，``slice_key`` 保留兼容；无 slice_key
+    的平铺步骤自成一个 cycle（cycle_key=step_id）。
+    """
+    for ddl in (
+        "cycle_key TEXT",
+        "slice_kind TEXT NOT NULL DEFAULT 'plain'",
+        "body_step_id TEXT",
+        "parent_slice_id TEXT",
+        "loop_id TEXT",
+        "loop_header_id TEXT",
+        "slice_index INTEGER",
+    ):
+        _add_column(conn, "workflow_steps", ddl)
+    # 旧行回填。只用 NULL/空值条件，重复执行不覆盖已写入的新模型数据。
+    conn.execute(
+        "UPDATE workflow_steps SET cycle_key = "
+        "COALESCE(NULLIF(slice_key,''), step_id) "
+        "WHERE cycle_key IS NULL OR cycle_key=''")
+    conn.execute(
+        "UPDATE workflow_steps SET body_step_id = step_id "
+        "WHERE body_step_id IS NULL OR body_step_id=''")
+    conn.execute(
+        "UPDATE workflow_steps SET slice_kind = 'plain' "
+        "WHERE slice_kind IS NULL OR slice_kind=''")
+    # slice_index 按 (workflow, cycle) 内的行序（rowid）回填。
+    conn.execute(
+        "UPDATE workflow_steps SET slice_index = ("
+        " SELECT COUNT(*) FROM workflow_steps w2"
+        " WHERE w2.workflow_id = workflow_steps.workflow_id"
+        "   AND w2.cycle_key = workflow_steps.cycle_key"
+        "   AND w2.rowid < workflow_steps.rowid) "
+        "WHERE slice_index IS NULL")
     conn.commit()
 
 

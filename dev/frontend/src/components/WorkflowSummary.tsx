@@ -2,6 +2,7 @@ import type {
   Task, Workflow, WorkflowGraphResponse, WorkflowMetrics, WorkflowStep,
 } from "../api/client";
 import { STATUS_META } from "../workflowGroups";
+import { SLICE_TERM } from "../sliceModel";
 import { formatDuration } from "../time";
 import { Icon } from "./Icon";
 import { WEIGHT_META } from "./WorkflowWeightDialog";
@@ -78,7 +79,7 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff }: {
             ).toLocaleString("en-US")}
           </span>
           {metrics.steps.generated_slices > 0 && (
-            <span>切片 {metrics.steps.generated_slices} 步</span>
+            <span>{SLICE_TERM} {metrics.steps.generated_slices} 个</span>
           )}
           {diff && (
             <details className="wf-diff">

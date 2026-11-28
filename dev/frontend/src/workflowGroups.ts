@@ -64,7 +64,7 @@ export function isDoneStatus(status: WorkflowStep["status"]): boolean {
   return status === "approved" || status === "skipped";
 }
 
-/** 运行期切片生成的步骤带 source_step_id / slice_key。 */
+/** 运行期 loop 展开的步骤带 source_step_id / slice_key（slice_key 现在即 cycle key）。 */
 export function isDynamicStep(step: WorkflowStep): boolean {
   return Boolean(step.source_step_id);
 }

@@ -50,6 +50,56 @@ acceptance、base_branch），且任务尚未产生 workflow 时，`clarificatio
 简报字段 `plan_shape`：`flat`（扁平静态步骤）、`slices`（plan_slices + loop）、
 `auto`（由 Cindy 按 scope/审计启发式决定）。human 在简报卡确认。
 
+## 工作流模型（slice / cycle / loop）
+
+### 工作流（Workflow）
+
+step / loop 的 DAG 容器，属于一个 Task；执行时每个 DAG 节点落成
+`workflow_steps` 行。工作流不是工作空间，账本仍由 Task / 子任务承担。
+
+### 步骤（Step）
+
+规划与执行单元。非 loop 的 step 只产生 1 个 slice；loop-mode step 按
+cycles × body steps 展开为多个 slice（展开由后续实现落地）。
+
+### Slice（块）
+
+一次执行中的一个**块**，等价于一行 `workflow_steps`。slice 不包含多个逻辑
+step；非 loop step 是 1 个 slice。每个 slice 是独立可观察、可阻塞、可获得独立
+上下文的最小单元。code/API 中的 `slice_kind` 区分 `plain | loop_body | loop_header`。
+
+避免说法：把 `slice_key` 分组叫作 slice。
+
+### Cycle（迭代）
+
+loop 的一次迭代（如一个 sub-issue），是同一 `slice_key` / `cycle_key` 下的一组
+slice。UI 中作为**分组**展示，进度由组内 slice 状态聚合。
+
+兼容说明：`workflow_steps.slice_key` 是旧字段名，语义即 cycle key；新代码、API、
+UI 使用 `cycle_key`。无 `slice_key` 的平铺步骤自成一个 cycle（`cycle_key = step_id`）。
+
+### Loop（循环）
+
+step 的规划模式：body 是逻辑步骤序列，按 cycles 重复。loop 不是独立实体，
+不拥有 slice；它把多个 cycle 聚合起来。一个 workflow 可以有多个 loop，也可嵌套。
+UI 中 loop 是**聚合**节点。
+
+### Loop header（循环表头）
+
+loop 的 DAG 聚合节点，不是 slice：不执行、不分配上下文，状态由所属 slice 聚合。
+旧数据尚未产生 loop header 行时，读模型返回空 `loops`。
+
+### Slice/Cycle 读模型（Slice Read Model）
+
+`GET /workflows/{wid}/slices` 返回 `{loops, cycles, slices}`：slice 带
+`step_id/cycle_key/loop_id/loop_header_id/body_step_id/parent_slice_id/slice_kind/
+status/run_id/context_key/pending_decision_id`；cycle/loop 带状态与计数。
+`pending_decision_*` 是 slice 级人工决策的占位，当前恒为空/0。上下文 key 在该
+阶段仍反映旧 workflow 实际使用的槽（cycle 级或 task 级），per-slice 上下文由后续
+ticket 切换。
+
+决策见本地 ADR-0007（`docs/adr/`，不随仓库发布）。
+
 ## 流程强度
 
 ### 流程强度（Workflow Weight）
