@@ -31,6 +31,9 @@ import {
   childFromDelegation, childFromDispatch, childState,
 } from "../components/ChildTaskCard";
 import { WEIGHT_META } from "../components/WorkflowWeightDialog";
+import {
+  delegationBlockLabel, delegationTimelineText,
+} from "../delegationObservability";
 import { Icon } from "../components/Icon";
 import { confirmDialog, promptDialog } from "../components/dialogs";
 import { GateReviewDrawer } from "../components/GateReviewDrawer";
@@ -142,6 +145,10 @@ function describe(
           + `${label[status] ?? status}${summary}`,
       };
     }
+    case "delegation":
+      return {
+        text: delegationTimelineText(p as Parameters<typeof delegationTimelineText>[0]),
+      };
     case "decision": {
       const decision = String(p.decision ?? "");
       const label: Record<string, string> = {
@@ -547,6 +554,7 @@ export function TaskDetail({ id }: { id: string }) {
   const filteredTimeline = timeline.filter((ev) => {
     if (tlKind === "all") return true;
     if (tlKind === "dialog") return ev.kind === "comment" || ev.kind === "mention";
+    if (tlKind === "step") return ev.kind === "step" || ev.kind === "delegation";
     return ev.kind === tlKind;
   });
   const visibleTimeline = filteredTimeline.slice(-tlLimit);
@@ -981,6 +989,12 @@ export function TaskDetail({ id }: { id: string }) {
             <span className={`status tone-${tone}`}>{label}</span>
           </div>
           {st.depends_on?.length > 0 && <div className="muted wf-deps">依赖：{st.depends_on.join("、")}</div>}
+          {(st.blocked_by ?? []).map((b) => (
+            <div key={b.task_id} className="muted wf-deps wf-blocked-delegation"
+              title={b.lineage || undefined}>
+              {delegationBlockLabel(b)}
+            </div>
+          ))}
           {st.contract && <div className="muted wf-deps">契约：{st.contract}</div>}
           {st.failure_reason && <div className="muted wf-deps">失败归因：{st.failure_reason}</div>}
           {st.lease_holder && (

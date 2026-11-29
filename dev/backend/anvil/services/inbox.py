@@ -18,6 +18,7 @@ def collect(conn: sqlite3.Connection) -> dict:
     items: list[dict] = []
     items.extend(_reviews(conn))
     items.extend(_delegations(conn))
+    items.extend(_delegation_requests(conn))
     items.extend(_mentions(conn))
     items.extend(_slice_decisions(conn))
     items.extend(_drafts(conn))
@@ -88,6 +89,57 @@ def _delegations(conn: sqlite3.Connection) -> list[dict]:
                      "reason": r["reason"],
                      "assignee": r["assignee"],
                      "created_by": r["created_by"]},
+        })
+    return out
+
+
+def _delegation_requests(conn: sqlite3.Connection) -> list[dict]:
+    """待创建的结构化委派请求：PM 已登记意图，父 step 角色尚未消费（#37）。
+
+    请求不是 delegation，不写 tasks 行；这里把它显示成待办，避免「已经
+    发起委派」与「父 step 还没创建」之间出现黑箱。
+    """
+    from . import delegation_lineage
+
+    out = []
+    rows = conn.execute(
+        """SELECT r.*, t.title AS task_title, ws.title AS parent_step_title
+             FROM delegation_requests r
+             JOIN tasks t ON t.id=r.task_id
+             LEFT JOIN workflow_steps ws
+               ON ws.workflow_id=r.workflow_id AND ws.step_id=r.parent_step_id
+            WHERE r.status='pending' AND t.status NOT IN ('done','closed')
+            ORDER BY r.created_at"""
+    ).fetchall()
+    for r in rows:
+        lineage = delegation_lineage.lineage_label(
+            r["artifact_step_id"], r["blocking_step_id"])
+        step = r["parent_step_title"] or r["parent_step_id"] or "-"
+        title = r["title"] or f"修复 {r['artifact_step_id'] or '产物'}"
+        detail = f"父步骤 {step} · 待 {r['assignee']} 创建"
+        if lineage:
+            detail += f" · {lineage}"
+        out.append({
+            "id": f"delegation_request:{r['id']}",
+            "kind": "delegation_request",
+            "title": f"待创建委派：{title}",
+            "detail": detail,
+            "task_id": r["task_id"],
+            "created_at": r["created_at"],
+            "meta": {
+                "request_id": r["id"],
+                "status": r["status"],
+                "workflow_id": r["workflow_id"],
+                "parent_step_id": r["parent_step_id"],
+                "step_title": r["parent_step_title"],
+                "assignee": r["assignee"],
+                "artifact_step_id": r["artifact_step_id"],
+                "blocking_step_id": r["blocking_step_id"],
+                "lineage": lineage,
+                "reason": r["reason"],
+                "requested_by": r["requested_by"],
+                "due_at": r["due_at"],
+            },
         })
     return out
 

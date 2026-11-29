@@ -70,6 +70,27 @@ def _delegation_create_command(step: dict, body: TaskIn) -> str:
     return " ".join(args)
 
 
+def _record_delegation_block(conn, step, actor: str | None, reason: str,
+                             body: TaskIn) -> None:
+    """记录一次被拒绝的委派创建尝试，供 #37 create-blocked 指标查询。"""
+    try:
+        ledger.emit(
+            conn, "delegation.create_blocked",
+            task_id=body.parent_id, workflow_id=step["workflow_id"],
+            step_id=step["step_id"],
+            actor_type="role" if actor and actor != "human" else "system",
+            actor=actor or "anonymous",
+            payload={
+                "reason": reason,
+                "artifact_step_id": body.artifact_step_id,
+                "blocking_step_id": body.blocking_step_id,
+                "assignee": body.assignee,
+            })
+        conn.commit()
+    except Exception:  # noqa: BLE001 —— 可观测性失败不能改变原始拒绝结果
+        conn.rollback()
+
+
 def _resume_after_review(request: Request, conn, tid: str, approve: bool) -> None:
     """任务 review 成功后恢复运行图的人审 interrupt。"""
     orch = getattr(request.app.state, "orchestrator", None)
@@ -129,6 +150,7 @@ def create_task(body: TaskIn, conn=Depends(get_db),
         # 谁委派谁创建：只有父 step 角色能建委派，PM/planner/human 不能代建。
         # 非委派者必须拿到父 step 角色 + 可直接执行的命令，而不是泛泛的拒绝。
         if auth.role != step["role_slug"]:
+            _record_delegation_block(conn, step, auth.role, "not_parent_role", body)
             raise HTTPException(
                 status_code=403,
                 detail=(
@@ -139,6 +161,8 @@ def create_task(body: TaskIn, conn=Depends(get_db),
             )
         # 创建窗口：父 step 仍 pending/running 时可建；submitted/approved 已收口。
         if step["status"] not in ("pending", "running"):
+            _record_delegation_block(
+                conn, step, auth.role, "window_closed", body)
             if step["status"] in ("submitted", "approved"):
                 detail = (
                     f"parent step {step['step_id']} is {step['status']}: the "
