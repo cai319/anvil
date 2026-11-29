@@ -135,6 +135,11 @@ anvil init
 
 > Windows 优先使用原生 `claude.exe`，不要用 `claude.cmd`（`cmd.exe` 可能破坏 UTF-8 中文参数）。
 > 若运行时显示 `missing`，把运行时目录加入 PATH，重新打开终端后再执行 `anvil init`。
+>
+> **Windows 支持状态**：standard 档目前只有 Job Object 的进程树/进程数/Job 内存限制，
+> 没有文件写范围、敏感文件读拒绝或网络隔离；只适合可信本地模式。strict（WSL2 +
+> bubblewrap）代码已实现，但 Windows 真机 live 作业验收未完成；打包版还需确认
+> sandbox launcher 在冻结 exe 下可用。未完成 QA 前不要把 Windows 实例用于不可信代码。
 
 ### 2.4 停止
 
@@ -798,12 +803,14 @@ anvil init
   `ANVIL_TOKEN_FILE` 或 `data/auth-token` 自动读取。
 - 人类 secret 不会注入 Agent 子进程环境；Agent 只持有绑定角色/任务的运行级 session
   token，不能调用审批、删除、运行时/MCP 配置等 HITL 端点。
-- **执行沙箱（v1.60）**：角色执行默认进入 OS 沙箱。standard 档限制工作区写范围、
+- **执行沙箱（v1.60）**：角色执行默认进入 OS 沙箱。macOS standard 档限制工作区写范围、
   资源上限与进程树，并在能力允许时拒绝读取 human token、数据库、备份、其他任务/
   角色数据；strict 档（PoC/动态验证）一次性运行、默认断网、只读源码快照。
   standard 档网络不限制，不可信代码必须进 strict。检查作业（`anvil check`）走
-  standard 档且默认 `network=none`，需要联网时按 ADR-0003 人工批准。Windows standard 的写范围/读拒绝
-  依赖 AppContainer/受限令牌，不可用时界面显示能力缺口；`ANVIL_SANDBOX=host-unsafe`
+  standard 档且默认 `network=none`，需要联网时按 ADR-0003 人工批准。
+  **Windows standard 当前只提供 Job Object 的进程树/进程数/Job 内存上限；**
+  AppContainer/受限令牌的文件写范围与读拒绝尚未实现，因此 Windows standard 只能作为
+  可信本地模式的资源隔离，不是文件/网络安全边界。`ANVIL_SANDBOX=host-unsafe`
   显式关闭沙箱并常驻警示（见 [v1.60.0 发布说明](docs/v1.60.0-release.md)）。
 - Web/API 响应带 `X-Frame-Options: DENY` 与 `Content-Security-Policy: frame-ancestors 'none'`。
 - 运行时/MCP 的注册、探测与 health，以及角色创建、workspace 合并等操作只接受自然人身份。

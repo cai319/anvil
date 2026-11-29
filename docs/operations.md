@@ -67,6 +67,10 @@ diff 上限初始为 400 行占位，试点阶段一按 P90 重算；时长上�
 
 - 目录：`data/sandbox/instances`（角色实例/探针）、`data/sandbox/jobs`（严格档作业）、
   `data/sandbox/probes`（MCP 探针临时 home）。这些目录都不应提交到 Git。
+- **Windows standard**：命名 Job Object 提供进程树回收、进程数上限（256）与 Job
+  内存上限（4096 MiB）。**文件写范围、敏感文件读拒绝、网络限制当前未实现**；
+  AppContainer/受限令牌的写/读隔离仍是 pending。standard 只能视为可信本地模式的
+  资源隔离，不是安全边界；不可信代码必须使用 strict。
 - **macOS/Linux 严格档**：安装 Docker Desktop/OrbStack/Podman 并启动。首次 PoC 会按
   `backend/anvil/sandbox/images/toolchain.Dockerfile` 本地构建
   `anvil-toolchain:1.60.0` 并缓存；删除该镜像可在下次作业时重建。
@@ -76,6 +80,9 @@ diff 上限初始为 400 行占位，试点阶段一按 P90 重算；时长上�
   默认发行版安装 bubblewrap/工具链、创建专用用户 `anvil-sbx`、写
   `/etc/anvil-sandbox/provisioned.json`。该操作记审计；不要手工改脚本中的用户/目录。
   Ubuntu 24.04 的 unprivileged userns 限制会由准备脚本安装 AppArmor bwrap profile。
+  代码路径已实现，但 **Windows 真机 live WSL2 作业验收尚未完成**；未验证前不要宣称
+  Windows strict 已可用于生产。打包版还需确认 `anvil-sandbox-launcher`/Job Object
+  在冻结 exe 下可启动。
 - **清理**：任务归档/删除时会取消活跃作业并删除其作业目录（保留 DB 元数据/evidence/
   sha256）；调度器每日清理过期作业（默认 180 天）与实例目录（默认 7 天）。手工清理
   只应删除终态作业目录；不要删除 `data/sandbox` 根或 DB 行。

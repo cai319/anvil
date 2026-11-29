@@ -705,8 +705,19 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 - v1.60 默认 `ANVIL_SANDBOX=enforce`。底座缺失时 standard 档会降级 Host 并显示能力
   横幅；需要完全关闭沙箱时显式设置 `ANVIL_SANDBOX=host-unsafe`（审计 + 常驻警示，
   仅排障用）。
-- Windows standard 若显示「写范围未强制」，说明 AppContainer/受限令牌不可用；不要
-  把不可信代码放在 standard 档执行，改用严格档 PoC。
+- **Windows standard 当前只提供 Job Object 的进程树/进程数/Job 内存上限**；
+  文件写范围、敏感文件读拒绝和网络限制尚未实现。界面显示「写范围未强制」是当前
+  能力缺口，不是临时故障；不要依赖 standard 执行不可信代码，改用严格档 PoC。
+
+### Windows 打包版角色无法启动 / Job launcher 失败
+
+- 检查 `%TEMP%\anvil-sandbox-launcher.log` 是否有 `pywin32 unavailable` 或
+  `job setup failed`；安装 `pywin32`（或后端 `windows` extra）后重启。
+- 打包版由 PyInstaller 生成；若日志显示 launcher 未执行/反复启动 server，说明冻结
+  exe 的 `python -m anvil.sandbox.launcher` 路径不可用。这是已知的打包版风险，需
+  改用专用 launcher exe 或在 Windows QA 机验证修复前不要升级生产 Windows 实例。
+- Job Object 建立失败会降级为普通子进程：没有进程树/内存/进程数限制，也没有
+  Windows 资源采样。此时应停止角色执行，不要假定 standard 档仍有资源隔离。
 
 ### 沙箱 HOME 重定向后 Claude/Codex 登录态丢失
 
