@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from .. import config, services
 from ..deps import Auth, get_db, require_human
 from ..schemas import RuntimeIn, RuntimeOut
+from ..services import compat as compat_service
 
 router = APIRouter()
 
@@ -70,6 +71,12 @@ def set_default_runtime(body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=404, detail="runtime not found")
     services.utility.set_default_runtime_id(conn, rid)
     return {"id": rid, "runtime": rt}
+
+
+@router.get("/compatibility")
+def runtime_compatibility(conn=Depends(get_db)):
+    """Runtime × CLI version × OS/backend compatibility matrix + release gate."""
+    return compat_service.matrix(conn)
 
 
 @router.get("/{rid}", response_model=RuntimeOut)

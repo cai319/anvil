@@ -907,8 +907,8 @@ def rsi_cmd(
                      "可用动作: show/observations/trigger/retro/candidates/eval。")
 
 
-@app.command("runtime", help="运行时部件改进提案（RIP/RTP）。",
-             short_help="运行时提案：propose/evidence/list/show/export")
+@app.command("runtime", help="运行时提案与兼容性矩阵。",
+             short_help="运行时：matrix/propose/evidence/list/show/export")
 def runtime_cmd(
     action: str = typer.Argument("proposals"),
     proposal_id: str = typer.Argument(None),
@@ -922,8 +922,10 @@ def runtime_cmd(
     status: str = typer.Option(None, "--status"),
     json_out: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
-    """anvil runtime <propose|evidence|proposals|show|export>"""
-    if action == "proposals":
+    """anvil runtime <matrix|propose|evidence|proposals|show|export>"""
+    if action == "matrix":
+        _emit(_call("GET", "/api/v1/runtimes/compatibility"), json_out)
+    elif action == "proposals":
         _emit(_call("GET", "/api/v1/runtime-proposals",
                     params={"status": status} if status else None), json_out)
     elif action == "show":
@@ -963,7 +965,7 @@ def runtime_cmd(
         _emit(_call("POST", f"/api/v1/runtime-proposals/{proposal_id}/export"), json_out)
     else:
         _usage_error(f"unknown runtime action: {action}",
-                     "可用动作: propose/evidence/proposals/show/export。")
+                     "可用动作: matrix/propose/evidence/proposals/show/export。")
 
 
 @app.command("whoami")

@@ -111,7 +111,7 @@ anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与�
 | `anvil note write` | 写入角色笔记（实践门控） |
 | `anvil role ...` | 角色：list/propose/expand/export/import；思考强度走 Web/API |
 | `anvil rsi ...` | 角色 RSI：show/observations/trigger/retro/candidates/eval |
-| `anvil runtime ...` | 运行时改进提案：propose/evidence/proposals/show/export |
+| `anvil runtime ...` | 运行时兼容矩阵 + 改进提案：matrix/propose/evidence/proposals/show/export |
 | `anvil poc ...` | 受控 PoC/动态验证：template/run/list/show/logs/artifacts/cancel |
 | `anvil sandbox ...` | 执行沙箱：status/self-check/provision（Windows WSL2） |
 | `anvil workspace ...` | 频道与频道知识卡 |
@@ -579,6 +579,7 @@ anvil rsi eval --suite <suite-id> --version <candidate-version> [--baseline <n>]
 ## 9.2 运行时改进提案：`anvil runtime`
 
 ```bash
+anvil runtime matrix [--json]            # 兼容性矩阵 + 发布门禁
 anvil runtime proposals [--status draft|open|triaged|accepted|implemented|verified|closed]
 anvil runtime propose --type skill --component <key> --title "..." \
   --summary-file symptom.md --proposed-file change.md --evidence-file evidence.json \
@@ -590,6 +591,9 @@ anvil runtime export <RTP-id>            # human
 
 规则：
 
+- `runtime matrix` 由 `runtime_canaries` 自动生成：runtime × CLI 版本 × OS/沙箱后端；
+  `missing`（无记录）、`stale`（当前版本无记录）、`failed`（当前版本无成功）都会让
+  `gate.ok=false`；不要手工维护兼容性数据，先运行沙箱自检刷新 canary。
 - 组件类型：skill / mcp_server / runtime_yaml / feature_flag / tool_preset / model /
   environment / harness_part；禁止 eval/security/anvil-source/role-config。
 - Agent 只能创建 draft、追加 evidence；`open→triaged→accepted→implemented→verified→closed`

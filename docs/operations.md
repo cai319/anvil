@@ -171,6 +171,44 @@ cd C:\path\to\aliceAgent\dev\dist\anvil-dist
 - Agent 运行时会反向调用 `anvil`，所以要把 `anvil-dist` 目录加入 PATH（或在 Agent 的 shell 中可用），否则角色无法认领/提交任务；
 - 打包后的前端已内嵌，无需 Node.js。
 
+### 打包版蓝绿升级
+
+1. 停后端，确认没有 Agent 子进程；
+2. 准备新版本 `anvil-dist`（并行安装到另一个目录）；
+3. 运行升级助手（先备份数据、换目录、再迁移）：
+
+```bash
+dev/scripts/upgrade_dist.sh <新 anvil-dist> <当前 anvil-dist> [data-dir]
+```
+
+助手会备份 `data/` 到 `data/backups/upgrade-<UTC>.tgz`，把旧目录保留为
+`<当前 anvil-dist>.pre-upgrade-<UTC>`，并执行 `anvil upgrade --migrate`；迁移失败
+自动恢复旧目录。成功后启动新 `anvil-server`，检查 UI、`anvil upgrade --doctor`
+与 `anvil runtime matrix`，确认无误再删除旧目录。
+
+回滚：停新后端，把旧目录移回原位置，并按「数据库 schema 升级与回滚」恢复
+`anvil-pre-upgrade-*.db`（如迁移已写入）。
+
+### 容器化升级
+
+数据卷必须在镜像之外，升级不覆盖 `/data`：
+
+```bash
+# 1) 一次性迁移 job（新镜像）
+docker run --rm -v anvil-data:/data -e ANVIL_DATA_DIR=/data \
+  <registry>/anvil:<new-version> anvil upgrade --migrate
+
+# 2) 启动新版本，保留旧容器用于回滚
+docker run -d --name anvil-new -p 7317:7317 -v anvil-data:/data \
+  <registry>/anvil:<new-version>
+curl -fsS http://127.0.0.1:7317/api/v1/control/freeze
+
+# 3) 通过后停旧容器；失败则停新容器，恢复迁移前备份并启动旧镜像
+```
+
+容器健康检查使用 `/api/v1/control/freeze`（只读、无需 token）；迁移 job 失败时
+不要启动新镜像。
+
 ---
 
 ## 数据备份、迁移与重置
@@ -218,6 +256,10 @@ workflow、缺失/禁用 runtime、旧 per-cycle 上下文槽。对账只报告�
 治理页「运行态对账」展示同一份结果；清理过期 token、放弃陈旧 run、终止陈旧
 workflow、清理旧上下文槽必须由 human 明确确认，并写 `reconcile.repair` 审计。
 缺失/禁用 runtime 只报告，需先补装/启用运行时。
+
+发布前检查运行时兼容性：`anvil runtime matrix --json`。`gate.ok=false` 时按
+`missing/stale/failed` 刷新对应 runtime 的沙箱 canary；矩阵只来自 canary 数据，
+不手工维护。
 
 `--check` 发现待迁移或版本过高时返回 3。回滚：停后端，把对应的
 `anvil-pre-upgrade-*.db` 复制回 `data/anvil.db`，删除同目录的 `anvil.db-wal` /

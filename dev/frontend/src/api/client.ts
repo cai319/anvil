@@ -855,6 +855,20 @@ export const api = {
 
   // runtimes
   listRuntimes: (): Promise<Runtime[]> => authFetch(`${BASE}/runtimes`).then((r) => json<Runtime[]>(r)),
+  getRuntimeCompatibility: (): Promise<{
+    generated_at: string;
+    runtimes: {
+      runtime_id: string; display_name: string; enabled: boolean;
+      runtime_status: string; detected_version: string | null;
+      capabilities: Record<string, unknown>;
+      compatibility: "ok" | "missing" | "stale" | "failed";
+      canaries: {
+        cli_version: string; os: string; sandbox_backend: string;
+        ok: number; skipped: number; checked_at: string; detail: string | null;
+      }[];
+    }[];
+    gate: { ok: boolean; missing: string[]; stale: string[]; failed: string[] };
+  }> => authFetch(`${BASE}/runtimes/compatibility`).then((r) => json(r)),
   discoverRuntimes: (): Promise<Runtime[]> =>
     req("POST", "/runtimes/discover").then((r) => json<Runtime[]>(r)),
   getDefaultRuntime: (): Promise<{ id: string; runtime: Runtime | null }> =>

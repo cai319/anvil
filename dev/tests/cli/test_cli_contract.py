@@ -83,6 +83,8 @@ CONTRACT = {
         ["task", "artifact-sync", "T-0001", "--parent-step", "S3",
          "--assignee", "developer", "--artifact-step", "S2", "--ttl", "3600"],
         "POST", f"{API}/tasks"),
+    "runtime matrix": (["runtime", "matrix", "--json"], "GET",
+                       f"{API}/runtimes/compatibility"),
     "finding list": (["finding", "list"], "GET", f"{API}/tasks/T-0001/findings"),
     "finding show": (["finding", "show", "F-1"], "GET",
                      f"{API}/tasks/T-0001/findings/F-1"),

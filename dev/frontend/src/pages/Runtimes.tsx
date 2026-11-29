@@ -66,6 +66,8 @@ interface EditorState {
 
 export function Runtimes() {
   const [runtimes, setRuntimes] = useState<Runtime[]>([]);
+  const [compat, setCompat] = useState<
+    Awaited<ReturnType<typeof api.getRuntimeCompatibility>> | null>(null);
   const [defaultId, setDefaultId] = useState<string | null>(null);
   const [defaultAvailable, setDefaultAvailable] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +83,11 @@ export function Runtimes() {
     } catch (e) {
       setError(String(e));
       return;
+    }
+    try {
+      setCompat(await api.getRuntimeCompatibility());
+    } catch {
+      setCompat(null);  // 旧后端没有矩阵接口；不阻断列表
     }
     // 旧后端没有 /runtimes/default；不要让这个 404 阻断运行时列表与扫描。
     try {
@@ -263,6 +270,53 @@ export function Runtimes() {
         </tbody>
       </table>
       </div>
+
+      {compat && (
+        <section className="governance-limits" style={{ marginTop: 18 }}>
+          <div className="governance-panel-head">
+            <h2>兼容性矩阵 / 发布门禁</h2>
+            <span className={compat.gate.ok ? "muted" : "error"}>
+              {compat.gate.ok ? "通过" : "未通过"}
+            </span>
+          </div>
+          <div className="table-scroll">
+            <table className="board">
+              <thead>
+                <tr><th>运行时</th><th>检测版本</th><th>兼容性</th><th>最近 canary</th></tr>
+              </thead>
+              <tbody>
+                {compat.runtimes.map((r) => {
+                  const latest = r.canaries[0];
+                  return (
+                    <tr key={r.runtime_id}>
+                      <td>{r.display_name}</td>
+                      <td>{r.detected_version ?? "—"}</td>
+                      <td>
+                        <span className={`status status-${r.compatibility === "ok" ? "ready" : "unhealthy"}`}>
+                          {r.compatibility}
+                        </span>
+                      </td>
+                      <td className="muted">
+                        {latest
+                          ? `${latest.cli_version} · ${latest.os} / ${latest.sandbox_backend} · `
+                            + (latest.ok ? "ok" : "failed")
+                          : "无记录"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {!compat.gate.ok && (
+            <p className="error">
+              缺失：{compat.gate.missing.join("、") || "—"} ·
+              陈旧：{compat.gate.stale.join("、") || "—"} ·
+              失败：{compat.gate.failed.join("、") || "—"}
+            </p>
+          )}
+        </section>
+      )}
 
       {editor && (
         <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setEditor(null)}>
