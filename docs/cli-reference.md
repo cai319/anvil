@@ -124,6 +124,7 @@ anvil task comment <id> "正文"                 # 也可 --message
 anvil task note <id> --for-step <step-id> "正文"  # 系统备注：带入未来步骤上下文，不唤醒
 anvil task mention <id> --to <role|human> "正文"  # 也可 --message
   [--slice <slice-key>] [--context-mode auto|reuse|switch|dispatch]
+  [--decision] [--reply-to <decision-id>]
 anvil task clarify <id> --file <brief.json>      # 更新规划前澄清简报草稿（不确认/不跳过）
 anvil task dispatch <id> --to <role> "正文" [--slice <slice-key>] \
   [--acceptance "验收1;验收2"] [--scope-paths src/a,src/b] \
@@ -148,6 +149,14 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   slice 切回该槽；`--context-mode` 可显式覆盖（`reuse/switch/dispatch`）。
 - `--slice` 标记来源切片；跨 task/跨切片的请求会通过一次性 wake_note 带入目标
   上下文，避免只 resume 旧 prompt 而看不到新消息。
+- **slice 级人工决策（v1.63.0）**：角色在 slice run 里用
+  `anvil task mention <id> --to human --decision "..."` 发起（可附 `anvil-questions`
+  块；非法块 400；无块生成通用回复卡）。human 用
+  `anvil task mention <id> --to <role> --reply-to <decision-id> "答复"` 精确答复；
+  不传 `--reply-to` 时只在唯一 pending 时自动匹配。pending 只阻塞该 slice 及其
+  `depends_on` 后继；agent/system mention 不清除；同一 slice 新决策 supersede 旧决策。
+  查询：`GET /api/v1/tasks/{tid}/decisions`；slice/cycle/loop 读模型：
+  `GET /api/v1/workflows/{wid}/slices`。
 - **规划前澄清**：只有 Cindy 的首次规划阶段会触发。Cindy 用
   `anvil task clarify <id> --file brief.json` 更新简报草稿，再用
   `anvil task mention <id> --to human` 通知。`--file` 只接受任务简报 JSON，

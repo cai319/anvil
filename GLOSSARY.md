@@ -47,8 +47,9 @@ acceptance、base_branch），且任务尚未产生 workflow 时，`clarificatio
 
 ### 计划形态（Plan Shape）
 
-简报字段 `plan_shape`：`flat`（扁平静态步骤）、`slices`（plan_slices + loop）、
-`auto`（由 Cindy 按 scope/审计启发式决定）。human 在简报卡确认。
+简报字段 `plan_shape`：`flat`（扁平静态步骤）、`slices`（legacy `plan_slices + loop`；
+v1.63.0 起新规划优先 step 级 loop）、`auto`（由 Cindy 按 scope/审计启发式决定）。
+human 在简报卡确认。
 
 ## 工作流模型（slice / cycle / loop）
 
@@ -60,7 +61,7 @@ step / loop 的 DAG 容器，属于一个 Task；执行时每个 DAG 节点落�
 ### 步骤（Step）
 
 规划与执行单元。非 loop 的 step 只产生 1 个 slice；loop-mode step 按
-cycles × body steps 展开为多个 slice（展开由后续实现落地）。
+cycles × body steps 展开为多个 slice。
 
 ### Slice（块）
 
@@ -94,9 +95,46 @@ loop 的 DAG 聚合节点，不是 slice：不执行、不分配上下文，状�
 `GET /workflows/{wid}/slices` 返回 `{loops, cycles, slices}`：slice 带
 `step_id/cycle_key/loop_id/loop_header_id/body_step_id/parent_slice_id/slice_kind/
 status/run_id/context_key/pending_decision_id`；cycle/loop 带状态与计数。
-`pending_decision_*` 是 slice 级人工决策的占位，当前恒为空/0。上下文 key 在该
-阶段仍反映旧 workflow 实际使用的槽（cycle 级或 task 级），per-slice 上下文由后续
-ticket 切换。
+`pending_decision_id` 是该 slice 当前 pending 的人工决策；`context_key` 是
+per-slice 上下文 key（`task::slice::<step_id>`）。cycle/loop 的 pending 计数是
+其 slice 的聚合。
+
+### Per-slice 上下文（Slice Context）
+
+每个 slice 首次执行时创建独立上下文，key 为 `task::slice::<step_id>`；角色在
+slice 间切换时保存/恢复，旧 per-cycle 槽按需种子化。上下文包含 task-wide 知识 +
+cycle/loop 摘要 + 该 slice 自己的对话。
+
+避免说法：把 cycle 级上下文槽当作 per-slice 上下文。
+
+### 人工决策请求（Human Decision Request）
+
+角色在 slice run 里通过 `anvil task mention --to human --decision` 发起、挂在
+**一个 slice** 上的结构化人工决策；可附 `anvil-questions` 块（无块=通用回复卡）。
+状态 `pending | answered | superseded | cancelled`；一个 slice 同时最多一条
+pending，新请求 supersede 旧请求。pending 只阻塞该 slice 及其 `depends_on` 后继，
+不阻塞其他 slice/cycle/loop，也不是角色级等待。human 用
+`--reply-to <decision_id>` 精确答复；自由文本仅在唯一 pending 时自动匹配；
+agent/system mention 永不清除。正式 gate/decision packet 是另一概念。
+
+避免说法：把任何 `@human` 都叫决策请求；把 role + `slice_key` 的旧等待当作
+slice 级决策。
+
+### 交付循环（Delivery Loop）
+
+loop 的默认规划形态：cycles = sub-issues；每个 slice 的 body 至少含实现、
+验证/测试、决策，测试在 slice 内立即发生。不要把 dev/test 规划成两个平级全局
+loop。
+
+### 嵌套验证循环（Nested Verification Loop）
+
+verify/test step 自身再声明 loop，cycles = 该 slice 触及的 sub-modules；每个
+子 slice 独立上下文，是父 slice 下的嵌套 loop。
+
+### 集成循环（Integration Loop）
+
+所有交付 slice 完成后可选的独立 loop，`depends_on` 交付 loop；用于跨 slice 的
+集成/回归验证。
 
 决策见本地 ADR-0007（`docs/adr/`，不随仓库发布）。
 
@@ -170,6 +208,12 @@ agent 提交的说明与 agent 上下文里的运行输出不算验收证据。�
 
 ## 运行与门禁
 
+### 系统重启挂起（System Restart Suspend）
+
+后端重启/停机时，运行中的 run 转为 `suspended/system_restart`，不是 agent 失败；
+启动后自动恢复（`recovery_count` 上限 3，超限转 `environment` 并通知）。无停机标记的
+单进程 SIGTERM 仍按 agent 失败（`agent_exit_143`）。
+
 ### 规划门禁（Clarification Gate）
 
 服务端规则：`clarification_status in (in_progress, stale)` 时，拒绝创建
@@ -199,6 +243,9 @@ workflow_revision 审批；已批准但未消费的 `authorize` 建议还要求�
 跳过、board 草案批准/驳回、任务关闭/归档，以及失败事件已解决时，对应提醒自动隐藏。
 任务进入 `in_review` 后，最终评审/问题板条目是唯一收件箱待办；`@human` 消息仍保留在
 任务时间线，但不再单独生成 mention 条目。
+
+slice 级人工决策是独立条目（见「人工决策请求」），按 slice 进入 inbox，不依赖
+`@human` reminder 生命周期。
 
 ## 界面与工具治理
 

@@ -315,6 +315,16 @@ def test_task_mention_accepts_message_option(mock_backend):
 
 
 @pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+def test_task_mention_reply_to_payload(mock_backend):
+    """--reply-to 必须映射到 reply_to，用于答复 slice 级人工决策。"""
+    r = _run(["task", "mention", "T-0001", "--to", "qa-role",
+              "--reply-to", "dec-1", "同意"], mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    assert _Handler.bodies[-1] == {
+        "target": "qa-role", "message": "同意", "reply_to": "dec-1"}
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
 def test_task_create_issue_board_flag(mock_backend):
     """--issue-board 必须映射为 issue_board_enabled，而不是被静默忽略。"""
     r = _run(["task", "create", "安全审计", "--issue-board"], mock_backend)

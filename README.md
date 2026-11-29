@@ -31,6 +31,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **规划前澄清**：Cindy 首次规划前分轮提问（每轮 1–3 问，Cindy 主动提问最多 10 轮，第 10 轮后收束；human 的追问与修正不消耗轮次），产出可确认的任务简报；未确认或过期时服务端拒绝 workflow / workflow_revision 草案。已有 workflow、已执行、非 `todo` 任务不进入澄清。
 - **任务与工作流**：任务板、认领/租约、多角色协作；Cindy 规划 workflow，人类批准后按依赖执行。角色建议必须先于 workflow 审批解决：pending 建议阻塞审批，`authorize` 建议批准后由 planner 创建/绑定角色，完成前审批保持锁定。
 - **切片闭环**：`plan_slices + loop`。Cindy 定义 loop 的角色/阶段；运行期切片只决定粒度与轮数，不能覆盖角色。
+- **Slice/Cycle/Loop 与 slice 级决策（v1.63.0）**：slice = 一个 step 实例/块；cycle = loop 的一次迭代（原 `slice_key` 分组）；loop = step 的规划模式，支持多个/嵌套 loop。每个 slice 独立上下文；角色用 `anvil task mention --to human --decision` 发起 slice 级决策，human 用 `--reply-to <decision_id>` 答复；pending 只阻塞该 slice 及其依赖后继。`GET /workflows/{wid}/slices` 查看 slice/cycle/loop，`GET /tasks/{tid}/decisions` 查询决策。后端重启不再把运行中 run 判成 agent 失败，自动恢复有上限。
 - **引擎执行验收检查（v1.62）**：切片 scope 用结构化 spec 声明验收项（test / command / file_assert / manual），引擎在 base 上跑红、在 verify 上跑绿；只有断言失败算合法红，导入/收集、超时、信号等 harness 错误不消耗 fix 预算。锁定集合固定测试文件、运行器配置、测试依赖组与 stub 签名，execute 不能改考题；decide 逐项记录 `met / unmet / n.a.`，存在 `unknown` 不允许通过；manual 占比超过 30% 时该片判权归 human。
 - **记忆与知识**：`PRINCIPLES.md`（耐久准则）+ 角色经验卡 + FTS5 + 分层知识作用域
   （频道 / 主题知识库 / 任务级知识库 / 角色 / 共享）；知识卡模板、审批、版本、过期/复核/冲突检测；
@@ -184,6 +185,7 @@ anvil init
   流程强度（`light | standard | strict`）与计划形态（`flat | slices | auto`）。
   流程强度与计划形态在简报卡确认，影响本次 workflow；工作流页只保留「高级：调整流程强度」；
 - 大型任务用 `plan_slices + loop`：切片计划步骤只产出“这一片做什么、多少轮”，不写角色；
+  v1.63.0 起新规划优先使用 step 级 loop（见 [docs/v1.63.0-release.md](docs/v1.63.0-release.md)）；`plan_slices + loop` 作为 legacy 兼容继续可用；
 - 任务绑定的**每个角色**都必须出现在静态步骤或 loop 阶段中；
 - 执行角色需要调整 loop 结构时，执行：
 

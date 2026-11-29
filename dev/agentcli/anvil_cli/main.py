@@ -198,6 +198,7 @@ TASK_EPILOG = """\b
           [--slice S] [--context-mode auto|reuse|switch|dispatch]
           [--decision]                  在 slice 上请求人工决策（--to human）
                                         可附 anvil-questions 块；无块=通用回复卡
+          [--reply-to <decision-id>]    答复该 slice 的待决策（human）
   clarify <id> --file <brief.json>      更新规划前澄清简报草稿（不确认、不跳过）
   dispatch <id> --to <role> "正文"      创建来源 task 下的派遣子任务（不阻塞，submit 即 done）
           [--slice S] [--context-mode dispatch] [--acceptance "a;b"]
@@ -219,11 +220,15 @@ TASK_EPILOG = """\b
   anvil task mention $ANVIL_TASK_ID --to tester "请复跑回归"        # 同切片复核：复用上下文
   anvil task mention $ANVIL_TASK_ID --to developer --slice A "A 模块异常，请复核"
   anvil task mention $ANVIL_TASK_ID --to human --decision "请确认方案"  # slice 级人工决策
+  anvil task mention $ANVIL_TASK_ID --to developer --reply-to <decision-id> "同意方案"
+    # 答复 slice 级人工决策；不带 --reply-to 时仅在唯一 pending 时自动匹配
   anvil task clarify $ANVIL_TASK_ID --file brief.json           # 规划前澄清：更新简报草稿
   anvil task dispatch $ANVIL_TASK_ID --to developer --slice A \\
     -m "修复另一个领域的缓存问题" --acceptance "问题复现;修复完成"
 
 提示: 工作流任务先看 `anvil step show <workflow-id>`；步骤操作不要用 task claim/submit。
+提示: 系统备注用 anvil task note；@角色用 anvil task mention。
+提示: 委派只用于父 step 内拆工；派遣只用于弱相关、不阻塞来源 workflow 的独立任务。
 任务已有 assignees 时，assign 只追加新角色，并先自动提交提案 @human；批准后重试即可。
 @human / submit 摘要要面向非技术读者：先写结论与需要人类做什么，给选项/推荐/下一步；
 涉及交付件时列性质、内容简介与绝对路径，没有交付件就写「本次无具体交付件」。
@@ -832,6 +837,11 @@ def task_cmd(
         help="mention：在当前 slice 上请求人工决策（必须 --to human；"
              "可附 anvil-questions 块，无块生成通用回复卡）",
         rich_help_panel="执行 / 协作"),
+    reply_to: str = typer.Option(
+        None, "--reply-to",
+        help="mention：答复某条 slice 级人工决策的 decision_id（human 可用；"
+             "不传时仅在唯一 pending 时自动匹配）",
+        rich_help_panel="执行 / 协作"),
     summary: str = typer.Option(
         None, "--summary",
         help="submit：摘要（结论 + 交付件清单；让非技术读者看懂；涉及交付件时"
@@ -1038,6 +1048,8 @@ def task_cmd(
             payload["context_mode"] = context_mode.strip()
         if decision:
             payload["decision"] = True
+        if reply_to:
+            payload["reply_to"] = reply_to.strip()
         if expect_activity:
             payload["expect_activity_id"] = expect_activity
         if force:
