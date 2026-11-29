@@ -6,6 +6,7 @@ import { SLICE_TERM } from "../sliceModel";
 import { formatDuration } from "../time";
 import { Icon } from "./Icon";
 import { WEIGHT_META } from "./WorkflowWeightDialog";
+import { delegationMetricItems } from "../delegationObservability";
 
 export function WorkflowSummary({ workflow, taskStatus, metrics, diff }: {
   workflow: Workflow;
@@ -83,6 +84,9 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff }: {
           {metrics.steps.generated_slices > 0 && (
             <span>{SLICE_TERM} {metrics.steps.generated_slices} 个</span>
           )}
+          {delegationMetricItems(metrics.delegations ?? {}).map((m) => (
+            <span key={m.key} title={m.title}>{m.label} {m.value}</span>
+          ))}
           {diff && (
             <details className="wf-diff">
               <summary>

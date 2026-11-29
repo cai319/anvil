@@ -1283,6 +1283,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/delegation-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Delegation Requests
+         * @description 结构化委派请求列表：PM 发起的 pending 请求对任务参与者可见。
+         */
+        get: operations["list_delegation_requests_api_v1_tasks__tid__delegation_requests_get"];
+        put?: never;
+        /**
+         * Create Delegation Request
+         * @description PM/协调者登记结构化委派请求：不创建 tasks 行，只唤醒父 step 角色。
+         */
+        post: operations["create_delegation_request_api_v1_tasks__tid__delegation_requests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/delegation/accept": {
         parameters: {
             query?: never;
@@ -1651,6 +1675,26 @@ export interface paths {
          *     工作，来源 task 只保留软关联，不阻塞、不共享对话。
          */
         post: operations["create_dispatch_api_v1_tasks__tid__dispatches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/delegation-requests/{rid}/consume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Consume Delegation Request
+         * @description 父 step 角色消费请求并创建 delegation（谁委派谁创建）。
+         */
+        post: operations["consume_delegation_request_api_v1_delegation_requests__rid__consume_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6097,6 +6141,86 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * DelegationRequestIn
+         * @description 结构化委派请求：不创建 tasks 行，只唤醒父 step 角色。
+         */
+        DelegationRequestIn: {
+            /** Parent Step Id */
+            parent_step_id: string;
+            /** Assignee */
+            assignee: string;
+            /** Artifact Step Id */
+            artifact_step_id?: string | null;
+            /** Blocking Step Id */
+            blocking_step_id?: string | null;
+            /** Scope Paths */
+            scope_paths?: string[];
+            /** Acceptance */
+            acceptance?: string[];
+            /** Title */
+            title?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Ttl */
+            ttl?: number | null;
+        };
+        /** DelegationRequestOut */
+        DelegationRequestOut: {
+            /** Id */
+            id: string;
+            /** Task Id */
+            task_id: string;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Parent Step Id */
+            parent_step_id: string;
+            /** Assignee */
+            assignee: string;
+            /** Artifact Step Id */
+            artifact_step_id?: string | null;
+            /** Blocking Step Id */
+            blocking_step_id?: string | null;
+            /** Artifact Step Title */
+            artifact_step_title?: string | null;
+            /** Blocking Step Title */
+            blocking_step_title?: string | null;
+            /** Lineage */
+            lineage?: string | null;
+            /** Scope Paths */
+            scope_paths?: string[];
+            /** Acceptance */
+            acceptance?: string[];
+            /** Title */
+            title?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Ttl Seconds */
+            ttl_seconds?: number | null;
+            /** Due At */
+            due_at?: string | null;
+            /** Requested By */
+            requested_by?: string | null;
+            /**
+             * Status
+             * @default pending
+             */
+            status: string;
+            /** Created Task Id */
+            created_task_id?: string | null;
+            /** Consumed At */
+            consumed_at?: string | null;
+            /** Consumed By */
+            consumed_by?: string | null;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+        };
         /** DepIn */
         DepIn: {
             /** Depends On */
@@ -7335,6 +7459,28 @@ export interface components {
          * @enum {string}
          */
         RuntimeStatus: "ready" | "unverified" | "unhealthy" | "missing";
+        /**
+         * StepDelegationBlockOut
+         * @description 父 step 卡片上的阻塞委派：谁在修哪个产物、阻塞哪个步骤（#37）。
+         */
+        StepDelegationBlockOut: {
+            /** Task Id */
+            task_id: string;
+            /** Title */
+            title?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Assignee */
+            assignee?: string | null;
+            /** Artifact Step Id */
+            artifact_step_id?: string | null;
+            /** Artifact Step Title */
+            artifact_step_title?: string | null;
+            /** Blocking Step Id */
+            blocking_step_id?: string | null;
+            /** Lineage */
+            lineage?: string | null;
+        };
         /** SubagentRecordOut */
         SubagentRecordOut: {
             /** Id */
@@ -7637,6 +7783,12 @@ export interface components {
             parent_id?: string | null;
             /** Parent Step Id */
             parent_step_id?: string | null;
+            /** Artifact Step Id */
+            artifact_step_id?: string | null;
+            /** Blocking Step Id */
+            blocking_step_id?: string | null;
+            /** Reason */
+            reason?: string | null;
             /** Due At */
             due_at?: string | null;
             /** Depends On */
@@ -7880,6 +8032,12 @@ export interface components {
             parent_id?: string | null;
             /** Parent Step Id */
             parent_step_id?: string | null;
+            /** Artifact Step Id */
+            artifact_step_id?: string | null;
+            /** Blocking Step Id */
+            blocking_step_id?: string | null;
+            /** Reason */
+            reason?: string | null;
             /** Source Task Id */
             source_task_id?: string | null;
             /** Source Slice Key */
@@ -8359,6 +8517,71 @@ export interface components {
              */
             rework_rate: number;
         };
+        /** WorkflowMetricsDelegationRequestsOut */
+        WorkflowMetricsDelegationRequestsOut: {
+            /**
+             * Pending
+             * @default 0
+             */
+            pending: number;
+            /**
+             * Consumed
+             * @default 0
+             */
+            consumed: number;
+            /**
+             * Cancelled
+             * @default 0
+             */
+            cancelled: number;
+        };
+        /**
+         * WorkflowMetricsDelegationsOut
+         * @description 委派/产物可观测性指标（#37）。
+         */
+        WorkflowMetricsDelegationsOut: {
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+            /**
+             * Post Approval Artifact Sync
+             * @default 0
+             */
+            post_approval_artifact_sync: number;
+            /**
+             * Create Blocked
+             * @default 0
+             */
+            create_blocked: number;
+            requests?: components["schemas"]["WorkflowMetricsDelegationRequestsOut"];
+            /**
+             * Starvation Seconds
+             * @default 0
+             */
+            starvation_seconds: number;
+            /**
+             * Max Starvation Seconds
+             * @default 0
+             */
+            max_starvation_seconds: number;
+            /**
+             * Request Create Latency Seconds
+             * @default 0
+             */
+            request_create_latency_seconds: number;
+            /**
+             * Avg Request Create Seconds
+             * @default 0
+             */
+            avg_request_create_seconds: number;
+            /**
+             * Max Request Create Seconds
+             * @default 0
+             */
+            max_request_create_seconds: number;
+        };
         /** WorkflowMetricsEvidenceOut */
         WorkflowMetricsEvidenceOut: {
             /**
@@ -8416,6 +8639,7 @@ export interface components {
             decisions?: components["schemas"]["WorkflowMetricsDecisionsOut"];
             waiting?: components["schemas"]["WorkflowMetricsWaitingOut"];
             evidence?: components["schemas"]["WorkflowMetricsEvidenceOut"];
+            delegations?: components["schemas"]["WorkflowMetricsDelegationsOut"];
             stage_slot?: components["schemas"]["WorkflowMetricsStageSlotOut"];
             tokens?: components["schemas"]["WorkflowMetricsTokensOut"];
         };
@@ -8818,6 +9042,8 @@ export interface components {
             artifact_verification?: {
                 [key: string]: unknown;
             } | null;
+            /** Blocked By */
+            blocked_by?: components["schemas"]["StepDelegationBlockOut"][];
             /** Diff Stats */
             diff_stats?: {
                 [key: string]: unknown;
@@ -12008,6 +12234,80 @@ export interface operations {
             };
         };
     };
+    list_delegation_requests_api_v1_tasks__tid__delegation_requests_get: {
+        parameters: {
+            query?: {
+                status?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DelegationRequestOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_delegation_request_api_v1_tasks__tid__delegation_requests_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DelegationRequestIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DelegationRequestOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     accept_delegation_api_v1_tasks__tid__delegation_accept_post: {
         parameters: {
             query?: never;
@@ -12745,6 +13045,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    consume_delegation_request_api_v1_delegation_requests__rid__consume_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                rid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskOut"];
                 };
             };
             /** @description Validation Error */

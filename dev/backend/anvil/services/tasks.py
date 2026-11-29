@@ -233,6 +233,29 @@ def create(conn: sqlite3.Connection, *, id: str | None = None, title: str,
             "workspace_id": workspace_id, "parent_id": parent_id,
             "workspace_path": ws.get("path") or "",
         }, commit=False)
+    # #37 可观测性：委派创建写入父任务时间线，带 artifact/blocking 血缘与原因。
+    if type == "delegation" or artifact_step_id or blocking_step_id:
+        actor = str(created_by or "")
+        actor_role = actor[len("agent:"):] if actor.startswith("agent:") else ""
+        ledger.emit(
+            conn, "delegation.created", task_id=parent_id or tid,
+            workflow_id=parent_wf_id, step_id=parent_step_id,
+            actor_type="role" if actor_role else "system",
+            actor=actor_role or "human",
+            payload={
+                "delegation_id": tid,
+                "title": title,
+                "assignee": assignee,
+                "artifact_step_id": artifact_step_id,
+                "blocking_step_id": blocking_step_id,
+                "lineage": delegation_lineage.lineage_label(
+                    artifact_step_id, blocking_step_id),
+                "reason": reason,
+                "created_by": created_by,
+            },
+            mirror_activity=True, activity_kind="delegation",
+            activity_role=actor_role or ledger.ACTIVITY_ROLE_NULL,
+        )
     if commit:
         conn.commit()
     repo_catalog.invalidate_catalog()

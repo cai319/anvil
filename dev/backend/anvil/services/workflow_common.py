@@ -217,8 +217,41 @@ def list_for_task(conn: sqlite3.Connection, task_id: str) -> list[dict]:
     return out
 
 
+def _blocked_by_map(conn: sqlite3.Connection, wid: str) -> dict[str, list[dict]]:
+    """仍阻塞各 step 的委派工单，一次性按 parent_step_id 分组（#37）。
+
+    只取当前 workflow/execution 下的委派；done/closed 视为已解除，派遣不阻塞。
+    """
+    from . import delegation_lineage
+
+    rows = conn.execute(
+        """SELECT t.parent_step_id, t.id, t.title, t.status, t.assignee,
+                  t.artifact_step_id, t.blocking_step_id,
+                  aws.title AS artifact_step_title
+             FROM tasks t
+             LEFT JOIN workflow_steps aws
+               ON aws.workflow_id=? AND aws.step_id=t.artifact_step_id
+            WHERE t.parent_step_id IS NOT NULL
+              AND t.parent_id=(SELECT task_id FROM workflows WHERE id=?)
+              AND COALESCE(t.type,'') NOT IN ('dispatch','dispatched')
+              AND t.status NOT IN ('done','closed')
+              AND (t.parent_workflow_id IS NULL OR t.parent_workflow_id=?)
+            ORDER BY t.created_at, t.id""",
+        (wid, wid, wid)).fetchall()
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        d = dict(r)
+        step_id = str(d.pop("parent_step_id"))
+        d["task_id"] = d.pop("id")
+        d["lineage"] = delegation_lineage.lineage_label(
+            d.get("artifact_step_id"), d.get("blocking_step_id"))
+        out.setdefault(step_id, []).append(d)
+    return out
+
+
 def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
     out = []
+    blocked_by = _blocked_by_map(conn, wid)
     for r in conn.execute(
             "SELECT s.*, l.holder AS lease_holder, l.expires_at AS lease_expires_at, "
             "l.fence AS lease_fence FROM workflow_steps s "
@@ -247,6 +280,7 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
         d["artifact"] = jloads(d.get("artifact_json") or "{}", {}) or None
         d["artifact_verification"] = (
             jloads(d.get("artifact_verify_json") or "{}", {}) or None)
+        d["blocked_by"] = blocked_by.get(str(d.get("step_id")), [])
         out.append(d)
     return out
 

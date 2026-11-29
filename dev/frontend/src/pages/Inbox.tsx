@@ -24,6 +24,7 @@ import {
 const KIND_LABEL: Record<InboxItem["kind"], string> = {
   review: "评审",
   delegation: "委派验收",
+  delegation_request: "待创建委派",
   mention: "@我",
   draft: "草案",
   lesson: "经验",
@@ -41,6 +42,7 @@ const KIND_LABEL: Record<InboxItem["kind"], string> = {
 const KIND_COLOR: Record<InboxItem["kind"], string> = {
   review: "#b91c1c",
   delegation: "#0369a1",
+  delegation_request: "#0e7490",
   mention: "#1d4ed8",
   draft: "#6b21a8",
   lesson: "#166534",
@@ -61,6 +63,7 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "all", label: "全部" },
   { key: "review", label: "评审" },
   { key: "delegation", label: "委派验收" },
+  { key: "delegation_request", label: "待创建委派" },
   { key: "mention", label: "@我" },
   { key: "draft", label: "草案" },
   { key: "lesson", label: "经验" },
@@ -531,6 +534,25 @@ export function Inbox() {
           </div>
           {it.kind !== "lesson" && (
             <div className="muted inbox-detail" title={it.detail}>{it.detail}</div>
+          )}
+          {it.kind === "delegation_request" && (
+            <div className="inbox-lesson-meta">
+              <span className="inbox-meta-chip">状态 {it.meta?.status ?? "pending"}</span>
+              {it.meta?.lineage && (
+                <>
+                  <span className="inbox-meta-sep">·</span>
+                  <span className="inbox-meta-muted">{it.meta.lineage}</span>
+                </>
+              )}
+              {it.meta?.reason && (
+                <>
+                  <span className="inbox-meta-sep">·</span>
+                  <span className="inbox-meta-muted" title={it.meta.reason}>
+                    {it.meta.reason}
+                  </span>
+                </>
+              )}
+            </div>
           )}
           {(it.meta?.role_suggestion_blockers?.length ?? 0) > 0 && (
             <div className="inbox-blocker">

@@ -142,6 +142,8 @@ class TaskIn(BaseModel):
     blocking_step_id: str | None = None
     reason: str | None = None
     due_at: str | None = None
+    template: Literal["artifact-sync"] | None = None
+    ttl: int | None = None
     depends_on: list[str] = Field(default_factory=list)
     knowledge_repos: list[str | KnowledgeRepoIn] | None = None
     issue_board_enabled: bool = False
@@ -305,6 +307,19 @@ class PendingRevisionOut(BaseModel):
     created_by: str | None = None
 
 
+class StepDelegationBlockOut(BaseModel):
+    """父 step 卡片上的阻塞委派：谁在修哪个产物、阻塞哪个步骤（#37）。"""
+
+    task_id: str
+    title: str | None = None
+    status: str | None = None
+    assignee: str | None = None
+    artifact_step_id: str | None = None
+    artifact_step_title: str | None = None
+    blocking_step_id: str | None = None
+    lineage: str | None = None
+
+
 class WorkflowStepOut(BaseModel):
     workflow_id: str
     step_id: str
@@ -355,6 +370,8 @@ class WorkflowStepOut(BaseModel):
     # #33 设计步骤产物门禁：artifact spec 与最近一次共享分支校验结果。
     artifact: dict | None = None
     artifact_verification: dict | None = None
+    # #37 可观测性：仍阻塞本 step 的委派（含 artifact 血缘）。
+    blocked_by: list[StepDelegationBlockOut] = Field(default_factory=list)
     diff_stats: dict = Field(default_factory=dict)
     lease_id: str | None = None
     fence_token: int = 0
@@ -515,6 +532,27 @@ class WorkflowMetricsStageSlotOut(BaseModel):
     by_role: dict[str, int] = Field(default_factory=dict)
 
 
+class WorkflowMetricsDelegationRequestsOut(BaseModel):
+    pending: int = 0
+    consumed: int = 0
+    cancelled: int = 0
+
+
+class WorkflowMetricsDelegationsOut(BaseModel):
+    """委派/产物可观测性指标（#37）。"""
+
+    total: int = 0
+    post_approval_artifact_sync: int = 0
+    create_blocked: int = 0
+    requests: WorkflowMetricsDelegationRequestsOut = Field(
+        default_factory=WorkflowMetricsDelegationRequestsOut)
+    starvation_seconds: float = 0.0
+    max_starvation_seconds: float = 0.0
+    request_create_latency_seconds: float = 0.0
+    avg_request_create_seconds: float = 0.0
+    max_request_create_seconds: float = 0.0
+
+
 class WorkflowMetricsOut(BaseModel):
     workflow_id: str
     task_id: str
@@ -534,6 +572,8 @@ class WorkflowMetricsOut(BaseModel):
         default_factory=WorkflowMetricsWaitingOut)
     evidence: WorkflowMetricsEvidenceOut = Field(
         default_factory=WorkflowMetricsEvidenceOut)
+    delegations: WorkflowMetricsDelegationsOut = Field(
+        default_factory=WorkflowMetricsDelegationsOut)
     stage_slot: WorkflowMetricsStageSlotOut = Field(
         default_factory=WorkflowMetricsStageSlotOut)
     tokens: WorkflowMetricsTokensOut = Field(default_factory=WorkflowMetricsTokensOut)
@@ -1122,6 +1162,7 @@ class DelegationRequestIn(BaseModel):
     description: str | None = None
     reason: str | None = None
     ttl: int | None = None
+    template: Literal["artifact-sync"] | None = None
 
 
 class DelegationRequestOut(BaseModel):

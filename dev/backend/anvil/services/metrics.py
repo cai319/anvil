@@ -226,6 +226,66 @@ def stage_slot_stats(conn: sqlite3.Connection,
     }
 
 
+def _delegation_metrics(conn: sqlite3.Connection, wf: dict,
+                        steps: list[dict]) -> dict:
+    """委派/产物可观测性（#37）。
+
+    - post_approval_artifact_sync：委派的 artifact_step 已通过（产物已落盘但仍需同步）。
+    - create_blocked：父 step 角色/创建窗口拒绝的创建尝试（events 账本）。
+    - starvation_seconds：当前 pending 委派请求的等待时长合计。
+    - request→create latency：已消费请求从登记到创建委派的耗时。
+    """
+    step_status = {str(s["step_id"]): s["status"] for s in steps}
+    rows = conn.execute(
+        "SELECT status, artifact_step_id FROM tasks "
+        "WHERE parent_id=? "
+        "AND COALESCE(type,'') NOT IN ('dispatch','dispatched') "
+        "AND (parent_workflow_id IS NULL OR parent_workflow_id=?)",
+        (wf["task_id"], wf["id"])).fetchall()
+    total = len(rows)
+    artifact_sync = sum(
+        1 for r in rows
+        if r["artifact_step_id"]
+        and step_status.get(str(r["artifact_step_id"])) in ("approved", "skipped"))
+    blocked = conn.execute(
+        "SELECT COUNT(*) AS n FROM events "
+        "WHERE event_type='delegation.create_blocked' AND workflow_id=?",
+        (wf["id"],)).fetchone()["n"]
+    requests = {"pending": 0, "consumed": 0, "cancelled": 0}
+    starvation = 0.0
+    max_starvation = 0.0
+    latency_total = 0.0
+    latency_max = 0.0
+    latency_count = 0
+    now = datetime.now(timezone.utc).isoformat()
+    for r in conn.execute(
+            "SELECT status, created_at, consumed_at FROM delegation_requests "
+            "WHERE workflow_id=?", (wf["id"],)).fetchall():
+        status = str(r["status"] or "pending")
+        requests[status] = requests.get(status, 0) + 1
+        if status == "pending":
+            age = _seconds(r["created_at"], now)
+            starvation += age
+            max_starvation = max(max_starvation, age)
+        elif status == "consumed" and r["consumed_at"]:
+            latency = _seconds(r["created_at"], r["consumed_at"])
+            latency_total += latency
+            latency_max = max(latency_max, latency)
+            latency_count += 1
+    return {
+        "total": total,
+        "post_approval_artifact_sync": artifact_sync,
+        "create_blocked": int(blocked or 0),
+        "requests": requests,
+        "starvation_seconds": round(starvation, 1),
+        "max_starvation_seconds": round(max_starvation, 1),
+        "request_create_latency_seconds": round(latency_total, 1),
+        "avg_request_create_seconds": (
+            round(latency_total / latency_count, 1) if latency_count else 0.0),
+        "max_request_create_seconds": round(latency_max, 1),
+    }
+
+
 def compute(conn: sqlite3.Connection, wid: str) -> dict:
     wf = _workflow(conn, wid)
     if wf is None:
@@ -333,6 +393,7 @@ def compute(conn: sqlite3.Connection, wid: str) -> dict:
             "active_seconds": round(active_seconds, 1),
         },
         "evidence": {"packets": evidence},
+        "delegations": _delegation_metrics(conn, wf, steps),
         "stage_slot": stage_slot_stats(conn, wid),
         "tokens": _usage(conn, wid, wf["task_id"]),
     }
