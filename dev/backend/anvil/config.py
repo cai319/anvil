@@ -200,6 +200,9 @@ DELIVERY_QUEUE_AGING_STEP = int(
 STARVATION_ALERT_SECONDS = float(
     _env("ANVIL_STARVATION_ALERT_SECONDS", "120"))
 
+# 运行态对账：超过该时长的 running/suspended run 或 running workflow 视为陈旧。
+RECONCILE_STALE_HOURS = float(_env("ANVIL_RECONCILE_STALE_HOURS", "24"))
+
 # Cleaner：本地检查角色 MEMORY.md 体积（零 token），超限时给该角色排一次自修剪提醒（每天至多一次）。
 CLEANER_ENABLED = _env("ANVIL_CLEANER", "1") != "0"
 CLEANER_MAX_BYTES = int(_env("ANVIL_CLEANER_MAX_BYTES", "12000"))

@@ -40,7 +40,7 @@ pip install --force-reinstall <anvil-cli-wheel-or-sdist>
 anvil upgrade --check [--json]    # 当前/期望版本、是否待迁移；待迁移或版本过高退出 3
 anvil upgrade --backup [--json]   # 在线备份，输出备份路径
 anvil upgrade --migrate [--json]  # 先备份再应用幂等迁移；失败回滚并非零退出
-anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录自检
+anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与运行态对账
 ```
 
 规则：

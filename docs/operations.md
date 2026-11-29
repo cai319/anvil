@@ -212,6 +212,10 @@ anvil upgrade --migrate
 anvil upgrade --doctor
 ```
 
+`--doctor` 还会做只读运行态对账：过期角色 token、超过
+`ANVIL_RECONCILE_STALE_HOURS`（默认 24）的 running/suspended run 或 running
+workflow、缺失/禁用 runtime、旧 per-cycle 上下文槽。对账只报告，不改运行态。
+
 `--check` 发现待迁移或版本过高时返回 3。回滚：停后端，把对应的
 `anvil-pre-upgrade-*.db` 复制回 `data/anvil.db`，删除同目录的 `anvil.db-wal` /
 `anvil.db-shm`，再用旧版本启动。回滚前先确认备份文件可打开：

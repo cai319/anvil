@@ -113,6 +113,28 @@ def test_doctor_reports_integrity_and_version(tmp_path):
     assert payload["current_version"] == db.SCHEMA_VERSION
 
 
+def test_doctor_reports_reconciliation_issues(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    path = _new_db(tmp_path)
+    old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, status, started_at) "
+            "VALUES ('R-old','worker','running',?)", (old,))
+        conn.commit()
+    finally:
+        conn.close()
+    result = _invoke("--doctor", "--db", str(path), "--json")
+    assert result.exit_code == 3, _output(result)
+    payload = json.loads(result.output)
+    assert payload["ok"] is False
+    assert payload["reconciliation"]["counts"]["stale_runs"] == 1
+    assert any(c["name"] == "reconciliation" and not c["ok"]
+               for c in payload["checks"])
+
+
 def test_actions_are_mutually_exclusive(tmp_path):
     path = _new_db(tmp_path)
     result = _invoke("--check", "--backup", "--db", str(path))

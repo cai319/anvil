@@ -707,6 +707,7 @@ def upgrade_cmd(
         checks: list[dict] = []
         integrity = None
         current = None
+        reconciliation = None
         if not path.exists():
             checks.append({"name": "database", "ok": False,
                            "detail": f"missing: {path}"})
@@ -728,6 +729,23 @@ def upgrade_cmd(
                 checks.append({
                     "name": "schema", "ok": not pending and not newer,
                     "detail": f"current={current} expected={expected}"})
+                try:
+                    from anvil.services import reconcile as reconcile_service
+                    conn = sqlite3.connect(str(path))
+                    conn.row_factory = sqlite3.Row
+                    try:
+                        reconciliation = reconcile_service.report(conn)
+                    finally:
+                        conn.close()
+                    counts = reconciliation["counts"]
+                    detail = ", ".join(
+                        f"{k}={v}" for k, v in counts.items() if v)
+                    checks.append({
+                        "name": "reconciliation", "ok": reconciliation["ok"],
+                        "detail": detail or "clean"})
+                except Exception as exc:  # noqa: BLE001 —— 报告而非崩溃
+                    checks.append({"name": "reconciliation", "ok": False,
+                                   "detail": str(exc)})
             except Exception as exc:  # noqa: BLE001 —— 报告而非崩溃
                 checks.append({"name": "database", "ok": False,
                                "detail": str(exc)})
@@ -743,6 +761,7 @@ def upgrade_cmd(
             "integrity": integrity, "current_version": current,
             "expected_version": db_module.SCHEMA_VERSION,
             "backups_dir": str(backups), "checks": checks,
+            "reconciliation": reconciliation,
         }
         lines = [f"{c['name']}: {'ok' if c['ok'] else 'FAIL'} · {c['detail']}"
                  for c in checks]
