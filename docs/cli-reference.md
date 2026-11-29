@@ -629,7 +629,7 @@ anvil workflow ledger <workflow-id> [--json]
 只读输出该工作流的检查台账与指标：`N_total`、`N_qualified`、有效红占比、
 harness 错误红占比、可机械化占比（按 test / command / file_assert / manual 分列）、
 假通过输入、人工返工、human authority 片占比、replan 次数与弱化次数。
-指标定义与阈值见 `GLOSSARY.md` 与本地 ADR；`--json` 输出原始报告。
+指标定义与阈值见本地术语表（`GLOSSARY.md`，不随仓库发布）与本地 ADR；`--json` 输出原始报告。
 
 ## 10. 其他命令
 

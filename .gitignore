@@ -32,6 +32,7 @@ log/
 
 # Local-only planning / design / ADR / internal docs (not published)
 /CLAUDE.md
+/GLOSSARY.md
 /docs/agents/
 /docs/adr/
 /docs/superpowers/

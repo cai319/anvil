@@ -2,7 +2,7 @@
 
 Anvil 是本地运行的多 Agent 编排服务；产品功能、安装（含 Windows）、使用与运维以根 [README](../README.md) 为准。
 
-> 内部规划、设计、ADR、实现状态与问题分析文档仅本地保留，不随仓库发布；v1.51 的
+> 内部规划、设计、ADR、实现状态、问题分析与术语表文档仅本地保留，不随仓库发布；v1.51 的
 > 澄清、角色门禁、工具治理与大厅性能设计稿在 `docs/superpowers/`，ADR 在 `docs/adr/`，
 > 均已加入 `.gitignore`。
 
@@ -112,6 +112,6 @@ Windows 安装、运行时发现和 `claude.exe` 注意事项见根 README 的�
 - 产品、安装、使用与运维：根 [README](../README.md)
 - CLI：[docs/cli-reference.md](../docs/cli-reference.md)
 - 问题板：[docs/issue-board.md](../docs/issue-board.md)
-- 术语：[GLOSSARY.md](../GLOSSARY.md)
+- 术语：本地 `GLOSSARY.md`（开发者契约，不随仓库发布）
 - 变更记录：`docs/v*-release.md`；最新 [v1.63.0](../docs/v1.63.0-release.md)
 - 测试说明：[tests/README.md](tests/README.md)

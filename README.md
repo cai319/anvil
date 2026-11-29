@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **地址**：`http://127.0.0.1:7317`（仅回环）
 - **当前版本**：v1.63.0（slice/cycle/loop 模型、per-slice 上下文、slice 级人工决策与重启韧性；v1.62.1 修复角色运行时临时目录被沙箱拒绝）
 
-> 内部架构、设计、ADR 与实现状态文档仅本地保留，不随仓库发布。
+> 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
 ## 目录
 
@@ -816,10 +816,9 @@ anvil init
 
 > 内部规划、设计、ADR、实现状态与问题分析文档仅本地保留，不随仓库发布
 > （`.gitignore` 已排除 `docs/adr/`、`docs/superpowers/`、`docs/design/` 等）；
-> 发布说明、CLI 参考、GLOSSARY、运维、故障排查与问题板文档随仓库发布。
+> 发布说明、CLI 参考、运维、故障排查与问题板文档随仓库发布；GLOSSARY 是本地开发者契约，不随仓库发布。
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
-- [GLOSSARY.md](GLOSSARY.md)：领域术语（任务简报、澄清、角色建议门禁、思考强度等）
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
 - [docs/v1.63.0-release.md](docs/v1.63.0-release.md)：v1.63.0 slice/cycle/loop 模型、per-slice 上下文、slice 级人工决策与重启韧性
 - [docs/v1.62.1-release.md](docs/v1.62.1-release.md)：v1.62.1 修复角色运行时临时目录与宿主会话环境（Claude Code EPERM）
