@@ -74,6 +74,15 @@ CONTRACT = {
                                 f"{API}/tasks/T-0001/delegation-requests"),
     "task delegation-consume": (["task", "delegation-consume", "DR-1"], "POST",
                                f"{API}/delegation-requests/DR-1/consume"),
+    "task delegation-request template": (
+        ["task", "delegation-request", "T-0001", "--parent-step", "S3",
+         "--assignee", "developer", "--artifact-step", "S2",
+         "--template", "artifact-sync"], "POST",
+        f"{API}/tasks/T-0001/delegation-requests"),
+    "task artifact-sync": (
+        ["task", "artifact-sync", "T-0001", "--parent-step", "S3",
+         "--assignee", "developer", "--artifact-step", "S2", "--ttl", "3600"],
+        "POST", f"{API}/tasks"),
     "finding list": (["finding", "list"], "GET", f"{API}/tasks/T-0001/findings"),
     "finding show": (["finding", "show", "F-1"], "GET",
                      f"{API}/tasks/T-0001/findings/F-1"),
@@ -176,6 +185,34 @@ def test_content_file_accepts_windows_encodings(mock_backend, tmp_path, encoding
              mock_backend)
     assert r.returncode == EXIT["ok"], r.stderr
     assert _Handler.bodies[-1]["content"] == "中文内容：权限不足\n"
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+def test_artifact_sync_cli_sends_template_payload(mock_backend):
+    """artifact-sync 由父 step 角色直接创建：payload 带模板与血缘字段。"""
+    r = _run(["task", "artifact-sync", "T-0001", "--parent-step", "S3",
+              "--assignee", "developer", "--artifact-step", "S2",
+              "--ttl", "3600"], mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    body = _Handler.bodies[-1]
+    assert body["template"] == "artifact-sync"
+    assert body["parent_id"] == "T-0001"
+    assert body["parent_step_id"] == "S3"
+    assert body["artifact_step_id"] == "S2"
+    assert body["assignee"] == "developer"
+    assert body["ttl"] == 3600
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+def test_delegation_request_cli_passes_template(mock_backend):
+    """PM 结构化请求引用同一模板字段，不创建 task。"""
+    r = _run(["task", "delegation-request", "T-0001", "--parent-step", "S3",
+              "--assignee", "developer", "--artifact-step", "S2",
+              "--template", "artifact-sync"], mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    body = _Handler.bodies[-1]
+    assert body["template"] == "artifact-sync"
+    assert body["artifact_step_id"] == "S2"
 
 
 @pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")

@@ -142,6 +142,8 @@ class TaskIn(BaseModel):
     blocking_step_id: str | None = None
     reason: str | None = None
     due_at: str | None = None
+    template: Literal["artifact-sync"] | None = None
+    ttl: int | None = None
     depends_on: list[str] = Field(default_factory=list)
     knowledge_repos: list[str | KnowledgeRepoIn] | None = None
     issue_board_enabled: bool = False
@@ -1122,6 +1124,7 @@ class DelegationRequestIn(BaseModel):
     description: str | None = None
     reason: str | None = None
     ttl: int | None = None
+    template: Literal["artifact-sync"] | None = None
 
 
 class DelegationRequestOut(BaseModel):
