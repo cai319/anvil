@@ -233,7 +233,7 @@ def _blocked_by_map(conn: sqlite3.Connection, wid: str) -> dict[str, list[dict]]
                ON aws.workflow_id=? AND aws.step_id=t.artifact_step_id
             WHERE t.parent_step_id IS NOT NULL
               AND t.parent_id=(SELECT task_id FROM workflows WHERE id=?)
-              AND COALESCE(t.type,'') NOT IN ('dispatch','dispatched')
+              AND t.type='delegation'
               AND t.status NOT IN ('done','closed')
               AND (t.parent_workflow_id IS NULL OR t.parent_workflow_id=?)
             ORDER BY t.created_at, t.id""",

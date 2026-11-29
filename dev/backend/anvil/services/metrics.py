@@ -232,14 +232,13 @@ def _delegation_metrics(conn: sqlite3.Connection, wf: dict,
 
     - post_approval_artifact_sync：委派的 artifact_step 已通过（产物已落盘但仍需同步）。
     - create_blocked：父 step 角色/创建窗口拒绝的创建尝试（events 账本）。
-    - starvation_seconds：当前 pending 委派请求的等待时长合计。
+    - starvation_seconds：仍被治理闸门阻塞的委派累计等待秒数（task_starvation）。
     - request→create latency：已消费请求从登记到创建委派的耗时。
     """
     step_status = {str(s["step_id"]): s["status"] for s in steps}
     rows = conn.execute(
         "SELECT status, artifact_step_id FROM tasks "
-        "WHERE parent_id=? "
-        "AND COALESCE(type,'') NOT IN ('dispatch','dispatched') "
+        "WHERE parent_id=? AND type='delegation' "
         "AND (parent_workflow_id IS NULL OR parent_workflow_id=?)",
         (wf["task_id"], wf["id"])).fetchall()
     total = len(rows)
@@ -259,15 +258,21 @@ def _delegation_metrics(conn: sqlite3.Connection, wf: dict,
     latency_count = 0
     now = datetime.now(timezone.utc).isoformat()
     for r in conn.execute(
+            "SELECT s.first_seen_at FROM task_starvation s "
+            "JOIN tasks t ON t.id=s.task_id "
+            "WHERE t.parent_id=? AND t.type='delegation' "
+            "AND t.status NOT IN ('done','closed') "
+            "AND (t.parent_workflow_id IS NULL OR t.parent_workflow_id=?)",
+            (wf["task_id"], wf["id"])).fetchall():
+        age = _seconds(r["first_seen_at"], now)
+        starvation += age
+        max_starvation = max(max_starvation, age)
+    for r in conn.execute(
             "SELECT status, created_at, consumed_at FROM delegation_requests "
             "WHERE workflow_id=?", (wf["id"],)).fetchall():
         status = str(r["status"] or "pending")
         requests[status] = requests.get(status, 0) + 1
-        if status == "pending":
-            age = _seconds(r["created_at"], now)
-            starvation += age
-            max_starvation = max(max_starvation, age)
-        elif status == "consumed" and r["consumed_at"]:
+        if status == "consumed" and r["consumed_at"]:
             latency = _seconds(r["created_at"], r["consumed_at"])
             latency_total += latency
             latency_max = max(latency_max, latency)

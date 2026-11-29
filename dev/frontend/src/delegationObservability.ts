@@ -84,7 +84,7 @@ export function delegationMetricItems(
     },
     {
       key: "starvation", label: "委派饥饿", value: formatDuration(starvation),
-      title: `pending 委派请求累计等待；最长 ${formatDuration(maxStarvation)}`,
+      title: `被治理闸门阻塞的委派累计等待；最长 ${formatDuration(maxStarvation)}`,
     },
     {
       key: "latency", label: "请求→创建", value: formatDuration(latency),

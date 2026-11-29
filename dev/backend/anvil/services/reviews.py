@@ -315,11 +315,30 @@ def latest_packet(conn: sqlite3.Connection, workflow_id: str, step_id: str) -> d
 
 
 def set_packet_artifact(conn: sqlite3.Connection, packet_id: str,
-                        bundle: dict) -> None:
-    """刷新评审包冻结的 artifact spec + 校验快照（审批复验时用）。"""
+                        bundle: dict, *, evidence_entry: dict | None = None) -> None:
+    """刷新评审包冻结的 artifact spec + 校验快照（审批复验时用）。
+
+    复验会改变结论（失败→成功），因此同一 `id` 的 engine artifact evidence
+    也要替换，不能让评审包继续展示旧的失败证据。
+    """
+    if evidence_entry is None:
+        conn.execute(
+            "UPDATE gate_packets SET artifact_json=? WHERE id=?",
+            (jdumps(bundle), packet_id))
+        return
+    row = conn.execute(
+        "SELECT evidence_json FROM gate_packets WHERE id=?", (packet_id,)
+    ).fetchone()
+    if row is None:
+        return
+    entries = jloads(row["evidence_json"] or "[]", [])
+    marker = evidence_entry.get("id")
+    entries = [e for e in entries if e.get("id") != marker]
+    entries.append(evidence_entry)
     conn.execute(
-        "UPDATE gate_packets SET artifact_json=? WHERE id=?",
-        (jdumps(bundle), packet_id))
+        "UPDATE gate_packets SET artifact_json=?, evidence_json=?, "
+        "evidence_digest=? WHERE id=?",
+        (jdumps(bundle), jdumps(entries), _digest(entries), packet_id))
 
 
 def decisions_for_step(conn: sqlite3.Connection, workflow_id: str, step_id: str) -> list[dict]:

@@ -15,7 +15,7 @@ from anvil import config
 from anvil.db import connect
 from anvil.services import reviews
 from anvil.services import workflow as wf_service
-from anvil.util import ConflictError, now_iso
+from anvil.util import ConflictError, jdumps, now_iso
 
 REPO = "design-repo"
 
@@ -69,7 +69,7 @@ def _repo_with_stale_branch(tmp_path: Path) -> tuple[Path, str, str]:
 
 
 def test_gate_blocks_approval_when_shared_branch_is_stale(tmp_path):
-    _repo, _old, new = _repo_with_stale_branch(tmp_path)
+    repo, _old, new = _repo_with_stale_branch(tmp_path)
     conn = connect(str(tmp_path / "a.db"))
     _task(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [{
@@ -94,6 +94,24 @@ def test_gate_blocks_approval_when_shared_branch_is_stale(tmp_path):
     step = next(s for s in wf["steps"] if s["step_id"] == "S1")
     assert step["status"] == "submitted"
     assert step["artifact_verification"]["ok"] is False
+    packet = reviews.latest_packet(conn, wf["id"], "S1")
+    old_evidence = next(
+        e for e in packet["evidence"] if e["id"] == "engine:artifact")
+    assert old_evidence["label"].startswith("共享分支产物校验失败")
+
+    # 修好共享分支后再审批：步骤通过，评审包里的 artifact evidence 同步刷新，
+    # 不能继续展示上一次的失败结论。
+    _commit(repo, "design/v1.1", {"docs/design.md": new}, "v1.1")
+    wf = wf_service.review_step(conn, wf["id"], "S1", True, "通过")
+    step = next(s for s in wf["steps"] if s["step_id"] == "S1")
+    assert step["status"] == "approved"
+    packet = reviews.latest_packet(conn, wf["id"], "S1")
+    evidence = next(
+        e for e in packet["evidence"] if e["id"] == "engine:artifact")
+    assert evidence["label"].startswith("共享分支产物校验通过")
+    assert "artifact_gate_failed" not in evidence["label"]
+    assert packet["evidence_digest"] == hashlib.sha256(
+        jdumps(packet["evidence"]).encode("utf-8")).hexdigest()
 
 
 def _repo_with_v11() -> tuple[str, str]:

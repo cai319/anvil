@@ -241,6 +241,23 @@ def _backdate_request(app, request_id: str, seconds: int) -> None:
         conn.close()
 
 
+def _mark_starved(app, task_id: str, seconds: int) -> None:
+    """模拟治理闸门已阻塞该委派 N 秒（等价于 starvation.record 的持久行）。"""
+    from datetime import datetime, timedelta, timezone
+
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        old = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
+        conn.execute(
+            "INSERT OR REPLACE INTO task_starvation "
+            "(task_id, reason, first_seen_at, last_seen_at, alerted_at) "
+            "VALUES (?,?,?,?,NULL)",
+            (task_id, "designer: concurrency limit", old, old))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 async def test_metrics_expose_delegation_observability(client, app):
     await _seed(client)
     wid = await _workflow(client, app)
@@ -272,11 +289,15 @@ async def test_metrics_expose_delegation_observability(client, app):
         headers=_reviewer_headers(app))
     assert consumed.status_code == 200, consumed.text
 
-    # 遗留一个已饥饿 90s 的 pending 请求（S4 无 artifact 血缘）。
+    # 一条委派被治理闸门阻塞 90s；starvation_seconds 应来自 task_starvation，
+    # 而不是 pending 请求的年龄。
+    _mark_starved(app, direct["id"], 90)
+
+    # 遗留一个 pending 请求（S4 无 artifact 血缘），只计入 requests.pending。
     pending = (await _create_request(
         client, app, parent_step_id="S4", assignee="developer",
         artifact_step_id=None, blocking_step_id=None, title="补交 S4 材料")).json()
-    _backdate_request(app, pending["id"], 90)
+    _backdate_request(app, pending["id"], 90)  # 只影响 pending 计数，不影响 starvation
 
     metrics = (await client.get(
         f"{API}/workflows/{wid}/metrics", headers=auth_headers())).json()

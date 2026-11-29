@@ -143,7 +143,9 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                     reviews.set_packet_artifact(
                         conn, packet["id"],
                         artifact_gate.bundle(
-                            step.get("artifact"), artifact_verify))
+                            step.get("artifact"), artifact_verify),
+                        evidence_entry=artifact_gate.evidence_entry(
+                            artifact_verify))
                 if not artifact_verify["ok"]:
                     conn.commit()
                     raise ConflictError(
@@ -487,7 +489,9 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                     reviews.set_packet_artifact(
                         conn, packet["id"],
                         artifact_gate.bundle(
-                            step.get("artifact"), artifact_verify))
+                            step.get("artifact"), artifact_verify),
+                        evidence_entry=artifact_gate.evidence_entry(
+                            artifact_verify))
                 if not artifact_verify["ok"]:
                     conn.commit()
                     raise ConflictError(

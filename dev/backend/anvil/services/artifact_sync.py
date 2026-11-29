@@ -19,7 +19,6 @@ DEFAULT_ACCEPTANCE = [
     "提交共享分支 commit 与文件 sha256 指纹作为证据",
     "仅同步 design/evidence 产物；不改 AC、不修改源码",
 ]
-CONSTRAINTS = ("不改 AC", "不修改源码")
 
 
 def _scope_path(path: str) -> str:

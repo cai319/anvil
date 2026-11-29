@@ -107,11 +107,23 @@ pip install --force-reinstall <anvil-cli-wheel-or-sdist>
 anvil task list [--type T] [--tag T] [--parent <id>] [--json]
 anvil task show <id> [--json]
 anvil task delegations <id> [--json]          # 父任务下的委派工单与父 step 状态
+anvil task delegation-requests <id> [--json]  # 结构化委派请求（pending/consumed）
+anvil task delegation-request <id> --parent-step <step-id> --assignee <role>
+  [--artifact-step <step-id>] [--blocking-step <step-id>]
+  [--acceptance "验收1;验收2"] [--scope-paths design/,evidence/] [--ttl 3600]
+  [--template artifact-sync] [--reason "..."]  # PM 登记请求，不建 task
+anvil task delegation-consume <request-id>     # 父 step 角色消费请求并创建委派
+anvil task artifact-sync <id> --parent-step <step-id> --assignee <role>
+  --artifact-step <step-id> [--blocking-step <step-id>]
+  [--scope-paths design/,evidence/] [--ttl 86400] [--reason "..."]
+                                                # 父 step 角色直接建标准同步委派
 anvil task create --title "..." [--description "..."] [--assignee <role>]
                  [--assignees a,b] [--parent <id>] [--parent-step <step-id>]
                  [--workspace <id>] [--repo <name>] [--base-branch <branch>]
                  [--acceptance "验收1;验收2"] [--scope-paths src/a,src/b]
                  [--due-at 2026-12-01T18:00:00+08:00]
+                 [--artifact-step <step-id>] [--blocking-step <step-id>]
+                 [--reason "..."] [--template artifact-sync] [--ttl 3600]
                  [--knowledge-repos a,b] [--tags a,b] [--type T]
                  [--plan-first] [--planner <role>] [--issue-board]
 anvil task assign <id> --assignees a,b
@@ -183,6 +195,16 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   `--parent <父任务> --parent-step <步骤ID>`，写清目标/输入/输出/验收/scope/owner/TTL；
   父 step 在委派 done/closed 前不能 submit/decide；提交/验收/打回/取消会主动唤醒父 step
   或负责人。负责人不能验收自己的产出；父任务最终评审仍由 human 完成。
+- **谁委派谁创建**：只有父 step 角色能创建委派，`created_by` 固定为
+  `agent:<父 step 角色>`；PM/planner/human 不能代建。父 step 为 `pending|running`
+  时可创建，`submitted|approved` 时拒绝并提示 reopen 或走 artifact-sync。
+  PM 用 `task delegation-request` 登记结构化请求（不建 task 行），父 step 角色用
+  `task delegation-consume <request-id>` 消费后创建；请求会唤醒父 step 角色。
+- **artifact-sync 模板**：`task artifact-sync` 由父 step 角色一条命令创建标准同步委派，
+  默认 scope 仅 `design/`、`evidence/`，验收含共享分支 commit + 文件 sha256，
+  不得改 AC/源码，默认 TTL 24h；PM 请求可带 `--template artifact-sync` 引用同一模板。
+  设计/契约 step 的 `artifact` 规格（branch/commit/files.sha256）在提交与审批时由引擎
+  校验共享分支；不匹配时非门步骤拒绝提交，门步骤拒绝 approve。
 - **派遣子任务**：只有“与本切片弱相关、本 step 不依赖其结果、需要另一角色独立上下文、
   结果不要求本 step 等待”才用 `task dispatch`。派遣不阻塞父 step，submit 即 done；
   回切只在原切片仍 running 时尝试。同 task 同 slice 的复核/澄清用 `mention`，不要派遣。

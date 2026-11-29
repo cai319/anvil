@@ -190,6 +190,9 @@ async def test_pm_cannot_directly_create_template_delegation(client, app):
         f"{API}/tasks", json=DIRECT_BODY, headers=_pm_headers(app))
     assert r.status_code == 403, r.text
     assert "only the parent step role 'reviewer'" in r.text
+    # 指路命令必须保留 artifact 血缘与模板，父 step 角色执行后才是同一个委派。
+    assert "--artifact-step S2" in r.text
+    assert "--template artifact-sync" in r.text
     assert _task_rows(app) == 0
 
 

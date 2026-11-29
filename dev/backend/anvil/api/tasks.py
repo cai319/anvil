@@ -67,6 +67,18 @@ def _delegation_create_command(step: dict, body: TaskIn) -> str:
         args += ["--description", shlex.quote(body.description)]
     if body.due_at:
         args += ["--due-at", shlex.quote(body.due_at)]
+    # 委派血缘与模板必须随指路命令一起带过去，否则父 step 角色执行后
+    # 会创建一个缺少 artifact/blocking/reason/template 的不同委派。
+    if body.artifact_step_id:
+        args += ["--artifact-step", shlex.quote(body.artifact_step_id)]
+    if body.blocking_step_id:
+        args += ["--blocking-step", shlex.quote(body.blocking_step_id)]
+    if body.reason:
+        args += ["--reason", shlex.quote(body.reason)]
+    if body.template:
+        args += ["--template", shlex.quote(body.template)]
+    if body.ttl is not None:
+        args += ["--ttl", str(body.ttl)]
     return " ".join(args)
 
 
