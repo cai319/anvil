@@ -1076,6 +1076,18 @@ def expected_schema_version() -> int:
     return SCHEMA_VERSION
 
 
+def backup_database(path: str | Path) -> Path:
+    """显式在线备份（CLI `anvil upgrade --backup`）；数据库必须已存在。"""
+    target = Path(path)
+    if not target.exists():
+        raise FileNotFoundError(str(target))
+    conn = _raw_connect(str(target))
+    try:
+        return _backup_database(conn, target)
+    finally:
+        conn.close()
+
+
 def _backup_database(conn: sqlite3.Connection, path: Path) -> Path:
     """迁移前在线备份；备份失败则拒绝迁移。"""
     backups = path.parent / "backups"

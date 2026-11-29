@@ -8,6 +8,7 @@ import codecs
 import json
 import locale
 import os
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
@@ -569,6 +570,184 @@ def _emit(data: Any, as_json: bool) -> None:
         typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
     else:
         typer.echo(data)
+
+
+# ---- upgrade -------------------------------------------------------------
+
+
+def _upgrade_backend():
+    try:
+        from anvil import config as backend_config
+        from anvil import db as db_module
+    except ImportError:
+        _usage_error(
+            "anvil upgrade 需要后端 anvil 包",
+            "在安装了后端的 Python 环境中运行（如 dev/.venv），"
+            "或设置 ANVIL_SQLITE_PATH 指向数据库。")
+    return db_module, backend_config
+
+
+def _upgrade_db_path(explicit: str | None, backend_config) -> Path:
+    raw = (explicit or os.environ.get("ANVIL_SQLITE_PATH")
+           or str(backend_config.SQLITE_PATH))
+    return Path(raw).expanduser()
+
+
+def _upgrade_read_version(db_module, path: Path) -> int | None:
+    if not path.exists():
+        return None
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    try:
+        return db_module.schema_version(conn)
+    finally:
+        conn.close()
+
+
+def _upgrade_emit(payload: dict, as_json: bool, lines: list[str]) -> None:
+    if as_json:
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        for line in lines:
+            typer.echo(line)
+
+
+@app.command(
+    "upgrade",
+    help="本地 schema 检查、备份、迁移与自检（不依赖后端已启动）。",
+    epilog="""\b
+示例:
+  anvil upgrade --check
+  anvil upgrade --backup
+  anvil upgrade --migrate
+  anvil upgrade --doctor --json
+""",
+)
+def upgrade_cmd(
+    check: bool = typer.Option(False, "--check", help="检查版本与待迁移状态"),
+    backup: bool = typer.Option(False, "--backup", help="在线备份数据库"),
+    migrate: bool = typer.Option(False, "--migrate", help="备份并应用迁移"),
+    doctor: bool = typer.Option(False, "--doctor", help="完整性/版本/备份目录自检"),
+    db: str = typer.Option(None, "--db", help="数据库路径；默认 ANVIL_SQLITE_PATH"),
+    json_out: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    actions = [check, backup, migrate, doctor]
+    if sum(bool(x) for x in actions) > 1:
+        _usage_error(
+            "upgrade 一次只能选择一个动作",
+            "例如 `anvil upgrade --check` 或 `anvil upgrade --migrate`。")
+    if not any(actions):
+        check = True
+    db_module, backend_config = _upgrade_backend()
+    path = _upgrade_db_path(db, backend_config)
+
+    if check:
+        try:
+            current = _upgrade_read_version(db_module, path)
+        except Exception as exc:  # noqa: BLE001 —— 本地库损坏/不可读
+            typer.echo(f"error: 读取 schema 版本失败: {exc}", err=True)
+            raise typer.Exit(1)
+        expected = db_module.SCHEMA_VERSION
+        newer = current is not None and current > expected
+        pending = current is None or current < expected
+        payload = {
+            "command": "check", "db": str(path), "exists": path.exists(),
+            "current_version": current, "expected_version": expected,
+            "pending": pending, "newer": newer,
+            "ok": not pending and not newer,
+        }
+        lines = [
+            f"database: {path}",
+            f"schema: current={current if current is not None else 'missing'} "
+            f"expected={expected}",
+            "status: "
+            + ("newer than this build" if newer else
+               "migration pending" if pending else "up to date"),
+        ]
+        _upgrade_emit(payload, json_out, lines)
+        raise typer.Exit(0 if payload["ok"] else 3)
+
+    if backup:
+        if not path.exists():
+            _usage_error("数据库不存在", f"检查路径: {path}")
+        try:
+            target = db_module.backup_database(path)
+        except Exception as exc:  # noqa: BLE001 —— 备份失败必须显式失败
+            typer.echo(f"error: 备份失败: {exc}", err=True)
+            raise typer.Exit(1)
+        _upgrade_emit(
+            {"command": "backup", "db": str(path), "backup": str(target), "ok": True},
+            json_out, [f"backup: {target}"])
+        return
+
+    if migrate:
+        if not path.exists():
+            _usage_error("数据库不存在", f"检查路径: {path}")
+        before = _upgrade_read_version(db_module, path)
+        try:
+            conn = db_module.connect(str(path))
+            try:
+                current = db_module.schema_version(conn)
+            finally:
+                conn.close()
+        except db_module.SchemaVersionError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(3)
+        except Exception as exc:  # noqa: BLE001 —— 迁移失败已回滚
+            typer.echo(f"error: 迁移失败: {exc}", err=True)
+            raise typer.Exit(1)
+        _upgrade_emit(
+            {"command": "migrate", "db": str(path), "before": before,
+             "current_version": current, "ok": True},
+            json_out, [f"schema: {before if before is not None else 'missing'} "
+                       f"-> {current}"])
+        return
+
+    if doctor:
+        checks: list[dict] = []
+        integrity = None
+        current = None
+        if not path.exists():
+            checks.append({"name": "database", "ok": False,
+                           "detail": f"missing: {path}"})
+        else:
+            try:
+                conn = sqlite3.connect(str(path))
+                try:
+                    integrity = str(conn.execute(
+                        "PRAGMA integrity_check").fetchone()[0])
+                finally:
+                    conn.close()
+                current = _upgrade_read_version(db_module, path)
+                checks.append({
+                    "name": "integrity", "ok": integrity == "ok",
+                    "detail": integrity})
+                expected = db_module.SCHEMA_VERSION
+                pending = current is None or current < expected
+                newer = current is not None and current > expected
+                checks.append({
+                    "name": "schema", "ok": not pending and not newer,
+                    "detail": f"current={current} expected={expected}"})
+            except Exception as exc:  # noqa: BLE001 —— 报告而非崩溃
+                checks.append({"name": "database", "ok": False,
+                               "detail": str(exc)})
+        backups = path.parent / "backups"
+        writable = os.access(
+            backups if backups.exists() else path.parent, os.W_OK)
+        checks.append({
+            "name": "backups", "ok": writable,
+            "detail": str(backups)})
+        ok = all(c["ok"] for c in checks)
+        payload = {
+            "command": "doctor", "db": str(path), "ok": ok,
+            "integrity": integrity, "current_version": current,
+            "expected_version": db_module.SCHEMA_VERSION,
+            "backups_dir": str(backups), "checks": checks,
+        }
+        lines = [f"{c['name']}: {'ok' if c['ok'] else 'FAIL'} · {c['detail']}"
+                 for c in checks]
+        _upgrade_emit(payload, json_out, lines)
+        raise typer.Exit(0 if ok else 3)
 
 
 # ---- self ---------------------------------------------------------------
