@@ -352,6 +352,9 @@ class WorkflowStepOut(BaseModel):
     scope_paths: list[str] = Field(default_factory=list)
     slice_lock: dict | None = None
     slice_replan: dict | None = None
+    # #33 设计步骤产物门禁：artifact spec 与最近一次共享分支校验结果。
+    artifact: dict | None = None
+    artifact_verification: dict | None = None
     diff_stats: dict = Field(default_factory=dict)
     lease_id: str | None = None
     fence_token: int = 0

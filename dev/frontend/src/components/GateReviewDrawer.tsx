@@ -101,6 +101,9 @@ export function GateReviewDrawer({
   const planReview = packet?.plan_review && (packet.plan_review.slices?.length ?? 0) > 0
     ? packet.plan_review
     : null;
+  // 设计/契约步骤的共享分支产物（branch canonical + 文件指纹）。
+  const artifactSpec = packet?.artifact?.spec ?? null;
+  const artifactVerification = packet?.artifact?.verification ?? null;
   const reworkChoices = useMemo(() => {
     if (!step || isDecision) return step?.on_reject ?? [];
     return [...new Set([step.step_id, ...(step.depends_on ?? [])])];
@@ -254,6 +257,75 @@ export function GateReviewDrawer({
                   </p>
                 )}
               </div>
+
+              {artifactSpec && (
+                <section className="gate-section">
+                  <h4>
+                    产物落盘（共享分支 canonical）
+                    <span className={`badge ${artifactVerification?.ok ? "badge-done" : "gate-stale"}`}>
+                      {artifactVerification?.ok ? "指纹匹配" : "未匹配"}
+                    </span>
+                  </h4>
+                  <div className="gate-upstream">
+                    <span className="muted">分支</span>
+                    <span className="mono">{artifactSpec.branch}</span>
+                    <span className="muted">commit</span>
+                    <span className="mono">
+                      {artifactVerification?.commit || artifactSpec.commit || "—"}
+                    </span>
+                    {artifactVerification?.expected_commit && (
+                      <>
+                        <span className="muted">期望 commit</span>
+                        <span className="mono">{artifactVerification.expected_commit}</span>
+                      </>
+                    )}
+                  </div>
+                  {artifactSpec.files.length > 0 && (
+                    <table className="gate-plan-table">
+                      <thead>
+                        <tr>
+                          <th>required file</th>
+                          <th>期望 sha256</th>
+                          <th>实际 sha256</th>
+                          <th>状态</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {artifactSpec.files.map((file) => {
+                          const checked = artifactVerification?.files?.find(
+                            (f) => f.path === file.path);
+                          return (
+                            <tr key={file.path}>
+                              <td className="mono">{file.path}</td>
+                              <td className="mono muted" title={file.sha256}>
+                                {file.sha256.slice(0, 12)}…
+                              </td>
+                              <td className="mono muted"
+                                title={checked?.actual_sha256 ?? ""}>
+                                {checked?.actual_sha256
+                                  ? `${checked.actual_sha256.slice(0, 12)}…`
+                                  : "缺失"}
+                              </td>
+                              <td>
+                                {checked?.ok
+                                  ? <span className="badge badge-done">匹配</span>
+                                  : <span className="badge gate-stale">不匹配</span>}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                  {(artifactVerification?.errors?.length ?? 0) > 0 && (
+                    <div className="gate-tags">
+                      {artifactVerification!.errors.map((err) => (
+                        <span key={err} className="badge gate-risk">{err}</span>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
 
               <section className="gate-section">
                 <h4>证据 <span className="muted">{packet.evidence.length}</span></h4>

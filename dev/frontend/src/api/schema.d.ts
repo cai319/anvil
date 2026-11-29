@@ -8806,6 +8806,14 @@ export interface components {
             slice_replan?: {
                 [key: string]: unknown;
             } | null;
+            /** Artifact */
+            artifact?: {
+                [key: string]: unknown;
+            } | null;
+            /** Artifact Verification */
+            artifact_verification?: {
+                [key: string]: unknown;
+            } | null;
             /** Diff Stats */
             diff_stats?: {
                 [key: string]: unknown;

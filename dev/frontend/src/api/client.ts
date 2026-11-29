@@ -2011,6 +2011,42 @@ export interface PlanReview {
   blocking: string[];
 }
 
+export interface ArtifactFileSpec {
+  path: string;
+  sha256: string;
+}
+
+export interface ArtifactSpec {
+  branch: string;
+  commit?: string | null;
+  files: ArtifactFileSpec[];
+}
+
+export interface ArtifactFileFingerprint {
+  path: string;
+  expected_sha256: string;
+  actual_sha256?: string | null;
+  ok: boolean;
+}
+
+export interface ArtifactVerification {
+  ok: boolean;
+  status: string;
+  canonical_root?: string;
+  branch?: string | null;
+  commit?: string | null;
+  expected_commit?: string | null;
+  repo?: string | null;
+  files: ArtifactFileFingerprint[];
+  errors: string[];
+  checked_at?: string | null;
+}
+
+export interface ArtifactBundle {
+  spec?: ArtifactSpec | null;
+  verification?: ArtifactVerification | null;
+}
+
 export interface ReviewPacket {
   id: string;
   task_id: string;
@@ -2029,6 +2065,7 @@ export interface ReviewPacket {
   risks: string[];
   recommendation: PacketRecommendation;
   plan_review?: PlanReview | null;
+  artifact?: ArtifactBundle | null;
   evidence_digest?: string | null;
   sla_seconds?: number | null;
   deadline_at?: string | null;
@@ -2065,6 +2102,8 @@ export interface StepPacketResponse {
 
 export type WorkflowStep = Required<Schemas["WorkflowStepOut"]> & {
   role_slug: string;
+  artifact?: ArtifactSpec | null;
+  artifact_verification?: ArtifactVerification | null;
 };
 
 export type Workflow = Required<Omit<Schemas["WorkflowOut"], "steps">> & {
