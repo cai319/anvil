@@ -666,6 +666,7 @@ dd { margin: 0; }
 .delegation-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; margin-top: 4px;
   color: var(--text-on-paper-muted); }
 .delegation-acceptance, .delegation-result { font-size: 12px; margin-top: 4px; }
+.delegation-blocked { font-size: 12px; margin-top: 4px; color: var(--danger, #c0392b); }
 .delegation-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px;
   font-size: 12px; }
 .delegation-actions a { color: var(--cyan); }

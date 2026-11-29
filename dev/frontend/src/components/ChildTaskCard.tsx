@@ -20,6 +20,7 @@ export function childState(c: TaskChild): ChildState {
     return { label: c.relation_type === "delegation" ? "已取消" : "已终止", cls: "closed" };
   if (c.status === "in_review")
     return { label: c.relation_type === "delegation" ? "待验收" : "待评审", cls: "in_review" };
+  if (c.blocked_reason) return { label: "被治理阻塞", cls: "closed" };
   if (c.run_status === "failed" || c.run_status === "abandoned")
     return { label: "异常", cls: "closed" };
   if (c.run_status === "running") return { label: "进行中", cls: "in_progress" };
@@ -64,6 +65,8 @@ export function childFromDelegation(d: Delegation): TaskChild {
     return_pending: false,
     return_context_key: null,
     returned_at: null,
+    blocked_reason: null,
+    blocked_since: null,
     created_at: d.created_at,
     updated_at: d.updated_at,
     raw: d,
@@ -106,6 +109,8 @@ export function childFromDispatch(d: TaskDispatch): TaskChild {
     return_pending: d.status === "return_ready" || d.status === "returning",
     return_context_key: d.return_context_key,
     returned_at: d.returned_at,
+    blocked_reason: null,
+    blocked_since: null,
     created_at: d.created_at,
     updated_at: d.updated_at,
     raw: d,
@@ -210,6 +215,11 @@ export function ChildTaskCard({ c, onChanged }: { c: TaskChild; onChanged: () =>
       )}
       {c.submitted_summary && (
         <div className="delegation-result">结果：{c.submitted_summary}</div>
+      )}
+      {c.blocked_reason && (
+        <div className="delegation-blocked" title={c.blocked_reason}>
+          被治理阻塞：{c.blocked_reason}
+        </div>
       )}
       {!isDelegation && c.return_context_key && (
         <div className="muted mono" title="完成后回切的上下文">回切：{c.return_context_key}</div>

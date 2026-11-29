@@ -189,6 +189,17 @@ RUN_PHASE_STALL_SECONDS = float(_env("ANVIL_RUN_PHASE_STALL_SECONDS", "60"))
 BACKUP_ENABLED = _env("ANVIL_BACKUP", "1") != "0"
 BACKUP_KEEP_DAYS = int(_env("ANVIL_BACKUP_KEEP_DAYS", "7"))
 
+# 投递队列老化：排队超过 N 秒的消息逐步提升优先级，避免持续到来的
+# return/delegation 把普通步骤长期压住（0 关闭老化）。
+DELIVERY_QUEUE_AGING_SECONDS = float(
+    _env("ANVIL_DELIVERY_QUEUE_AGING_SECONDS", "120"))
+DELIVERY_QUEUE_AGING_STEP = int(
+    _env("ANVIL_DELIVERY_QUEUE_AGING_STEP", "10"))
+
+# 委派被治理闸门阻塞超过该阈值后，升级为可见 inbox/mention 告警。
+STARVATION_ALERT_SECONDS = float(
+    _env("ANVIL_STARVATION_ALERT_SECONDS", "120"))
+
 # Cleaner：本地检查角色 MEMORY.md 体积（零 token），超限时给该角色排一次自修剪提醒（每天至多一次）。
 CLEANER_ENABLED = _env("ANVIL_CLEANER", "1") != "0"
 CLEANER_MAX_BYTES = int(_env("ANVIL_CLEANER_MAX_BYTES", "12000"))
