@@ -277,6 +277,8 @@ CREATE TABLE IF NOT EXISTS workflow_steps (
     slice_lock_json  TEXT,                           -- scope：锁定集合（路径/配置/签名/基线）
     slice_replan_json TEXT,                          -- scope：replan 次数/原因/新旧 spec 哈希
     diff_stats_json  TEXT NOT NULL DEFAULT '{}',     -- 提交时 git numstat 增删行数（v1.62 #13）
+    artifact_json    TEXT NOT NULL DEFAULT '{}',     -- 设计步骤产物 spec（branch/files/sha256/commit）
+    artifact_verify_json TEXT NOT NULL DEFAULT '{}', -- 最近一次共享分支产物校验结果
     decision_authority TEXT NOT NULL DEFAULT '',     -- 空=派生；ai|human|joint
     risk_level       TEXT NOT NULL DEFAULT 'normal', -- normal|high|critical
     reversible       INTEGER NOT NULL DEFAULT 1,
@@ -492,6 +494,7 @@ CREATE TABLE IF NOT EXISTS gate_packets (
     risks_json         TEXT NOT NULL DEFAULT '[]',
     recommendation_json TEXT NOT NULL DEFAULT '{}',
     plan_review_json   TEXT NOT NULL DEFAULT '{}',
+    artifact_json      TEXT NOT NULL DEFAULT '{}',
     evidence_digest    TEXT,
     sla_seconds        INTEGER,
     deadline_at        TEXT,
@@ -1410,6 +1413,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_role_slice_context_v1(conn)
     _migrate_check_ledger_v1(conn)
     _migrate_runtime_canary_v162(conn)
+    _migrate_artifact_gate_v1(conn)
     conn.commit()
 
 
@@ -3475,4 +3479,21 @@ def _migrate_runtime_canary_v162(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_runtime_canaries_runtime "
         "ON runtime_canaries(runtime_id, checked_at DESC)")
     _set_setting(conn, "schema.runtime_canary_v162", "1")
+    conn.commit()
+
+
+def _migrate_artifact_gate_v1(conn: sqlite3.Connection) -> None:
+    """#33 设计步骤产物门禁：共享分支 canonical + 文件指纹。幂等、只增列。
+
+    - workflow_steps.artifact_json：步骤声明的 artifact spec。
+    - workflow_steps.artifact_verify_json：最近一次共享分支校验结果。
+    - gate_packets.artifact_json：评审包冻结的 spec + 校验快照。
+    """
+    _add_column(conn, "workflow_steps",
+                "artifact_json TEXT NOT NULL DEFAULT '{}'")
+    _add_column(conn, "workflow_steps",
+                "artifact_verify_json TEXT NOT NULL DEFAULT '{}'")
+    _add_column(conn, "gate_packets",
+                "artifact_json TEXT NOT NULL DEFAULT '{}'")
+    _set_setting(conn, "schema.artifact_gate_v1", "1")
     conn.commit()

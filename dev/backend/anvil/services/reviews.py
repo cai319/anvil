@@ -309,9 +309,17 @@ def latest_packet(conn: sqlite3.Connection, workflow_id: str, step_id: str) -> d
     for key in ("options_json", "acceptance_json", "evidence_json", "upstream_json",
                 "risks_json"):
         d[key[:-5]] = jloads(d.pop(key), [])
-    for key in ("recommendation_json", "plan_review_json"):
+    for key in ("recommendation_json", "plan_review_json", "artifact_json"):
         d[key[:-5]] = jloads(d.pop(key), {})
     return d
+
+
+def set_packet_artifact(conn: sqlite3.Connection, packet_id: str,
+                        bundle: dict) -> None:
+    """刷新评审包冻结的 artifact spec + 校验快照（审批复验时用）。"""
+    conn.execute(
+        "UPDATE gate_packets SET artifact_json=? WHERE id=?",
+        (jdumps(bundle), packet_id))
 
 
 def decisions_for_step(conn: sqlite3.Connection, workflow_id: str, step_id: str) -> list[dict]:
@@ -388,6 +396,10 @@ def ensure_packet(conn: sqlite3.Connection, wf: dict, step: dict,
         plan_review = (current or {}).get("plan_review") or {}
     packet_id = new_id()
     now = now_iso()
+    artifact_bundle = {
+        "spec": step.get("artifact"),
+        "verification": step.get("artifact_verification"),
+    }
     previous_recommendation = {}
     if current and current["status"] in ("pending_human", "pending_ai"):
         previous_recommendation = current.get("recommendation") or {}
@@ -397,15 +409,17 @@ def ensure_packet(conn: sqlite3.Connection, wf: dict, step: dict,
     conn.execute(
         "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, step_id, kind, "
         "revision, status, authority, question, options_json, acceptance_json, evidence_json, "
-        "upstream_json, risks_json, recommendation_json, plan_review_json, evidence_digest, "
+        "upstream_json, risks_json, recommendation_json, plan_review_json, artifact_json, "
+        "evidence_digest, "
         "sla_seconds, deadline_at, created_by, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (packet_id, wf["task_id"], wf["id"], int(wf.get("execution_no") or 1),
          step["step_id"], "gate" if step.get("gate") else "decision", revision,
          "pending_human" if authority in ("human", "joint") else "pending_ai",
          authority, _question(step), jdumps(_options(step)),
          jdumps(_acceptance(conn, wf, step, evidence)), jdumps(evidence), jdumps(upstream),
          jdumps(risks), jdumps(previous_recommendation), jdumps(plan_review),
+         jdumps(artifact_bundle),
          _digest(evidence), 24 * 3600, _deadline(), created_by, now),
     )
     # A forced refresh supersedes a packet that is still pending; the human has

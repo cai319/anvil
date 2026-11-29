@@ -243,6 +243,10 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
         d["slice_lock"] = jloads(d.get("slice_lock_json") or "{}", {}) or None
         d["slice_replan"] = jloads(d.get("slice_replan_json") or "{}", {}) or None
         d["diff_stats"] = jloads(d.get("diff_stats_json") or "{}", {}) or {}
+        # 设计步骤产物门禁：spec 与最近一次共享分支校验结果。
+        d["artifact"] = jloads(d.get("artifact_json") or "{}", {}) or None
+        d["artifact_verification"] = (
+            jloads(d.get("artifact_verify_json") or "{}", {}) or None)
         out.append(d)
     return out
 

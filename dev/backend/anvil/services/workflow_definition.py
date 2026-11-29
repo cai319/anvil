@@ -456,6 +456,13 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
         scope_paths = s.get("scope_paths") or []
         if not isinstance(scope_paths, list):
             raise ConflictError(f"step {sid}: scope_paths must be a list")
+        # 设计/契约步骤可声明 artifact spec（共享分支 canonical + 文件指纹）。
+        from . import artifact_gate
+        try:
+            artifact_spec = artifact_gate.parse_spec(
+                s.get("artifact"), where=f"step {sid}")
+        except artifact_gate.ArtifactSpecError as exc:
+            raise ConflictError(str(exc)) from exc
         meta = {
             "decision_authority": authority,
             "risk_level": risk_level,
@@ -465,6 +472,7 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
             "decision_options": options,
             "evidence_required": 1 if s.get("evidence_required") else 0,
             "scope_paths": [str(x) for x in scope_paths],
+            "artifact": artifact_spec,
             "subagent_hint": _effective_hint(
                 conn, role, s.get("subagent_hint"), where=f"step {sid}",
                 task_id=task_id, workflow_id=workflow_id),
@@ -2431,10 +2439,10 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
             "depends_on_json, acceptance_json, gate, reviewer, contract, kind, on_reject_json, "
             "max_rework, rework_count, decision_authority, risk_level, reversible, escalate_json, "
             "decision_question, decision_options_json, evidence_required, scope_paths_json, "
-            "subagent_hint, slice_key, stage, source_step_id, cycle_key, slice_kind, "
+            "subagent_hint, artifact_json, slice_key, stage, source_step_id, cycle_key, slice_kind, "
             "body_step_id, loop_id, loop_header_id, parent_slice_id, slice_index, "
             "status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, sid, str(s.get("title") or sid), role,
              str(s.get("instructions") or s.get("description") or ""),
              jdumps(s.get("depends_on") or []), jdumps(s.get("acceptance") or []),
@@ -2444,7 +2452,8 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
              jdumps(meta["escalate"]), meta["decision_question"],
              jdumps(meta["decision_options"]),
              1 if (meta["evidence_required"] or (weight == "strict" and kind == "task")) else 0,
-             jdumps(meta["scope_paths"]), meta["subagent_hint"], s.get("slice_key"),
+             jdumps(meta["scope_paths"]), meta["subagent_hint"],
+             jdumps(meta["artifact"] or {}), s.get("slice_key"),
              s.get("stage"), s.get("source_step_id"),
              s.get("cycle_key"), str(s.get("slice_kind") or "plain"),
              s.get("body_step_id"), s.get("loop_id"), s.get("loop_header_id"),

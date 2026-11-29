@@ -51,6 +51,23 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
             contracts_block += "上游契约：\n" + "\n".join(f"- {c}" for c in dep_contracts) + "\n"
         if contract:
             contracts_block += f"本步骤契约：\n{contract}\n"
+    artifact_spec = step.get("artifact") or {}
+    artifact_block = ""
+    if artifact_spec:
+        artifact_lines = [
+            f"- 共享分支：{artifact_spec.get('branch')}"
+            "（canonical 交付根；任务工作区只是工作副本）"
+        ]
+        if artifact_spec.get("commit"):
+            artifact_lines.append(f"- 期望 commit：{artifact_spec['commit']}")
+        for item in artifact_spec.get("files") or []:
+            artifact_lines.append(
+                f"- 必需文件：{item.get('path')}（sha256 {item.get('sha256')}）")
+        artifact_block = (
+            "\n## 产物落盘要求（共享分支 canonical）\n"
+            "设计/契约产物必须提交并推送到下列共享分支；任务工作区的改动不算交付。"
+            "提交/审批时引擎会校验分支、commit 与文件 sha256，缺失或不匹配会阻止通过。\n"
+            + "\n".join(artifact_lines) + "\n")
     title = (task or {}).get("title") or ""
     desc = (task or {}).get("description") or ""
     mention_cmd = (f"anvil task mention {task['id']} --to cindy"
@@ -64,7 +81,8 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
         f"验收标准：\n{acceptance}\n\n"
         f"任务背景：\n{desc}\n\n"
         f"步骤说明：\n{step['instructions'] or '（无额外说明，按标题与验收标准执行）'}\n"
-        f"{contracts_block}\n"
+        f"{contracts_block}"
+        f"{artifact_block}\n"
     )
     feedback = (step.get("feedback") or "").strip()
     feedback_block = ""
@@ -745,6 +763,20 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     if step.get("evidence_required") and not normalized:
         raise ConflictError(
             f"evidence_required: step {step_id} requires at least one evidence item")
+    # #33 产物落盘门禁：设计/契约步骤按共享分支校验 branch/commit/文件指纹。
+    # 提交前完成校验（失败即不落库），门步骤记录证据后进入人工审核再复验。
+    task_row = conn.execute(
+        "SELECT * FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
+    artifact_spec = step.get("artifact")
+    artifact_verify = None
+    artifact_evidence: list = []
+    if artifact_spec:
+        from . import artifact_gate
+        artifact_verify = artifact_gate.verify_spec(
+            artifact_spec, task=dict(task_row) if task_row else {})
+        artifact_evidence = [artifact_gate.evidence_entry(artifact_verify)]
+        if not step["gate"] and not artifact_verify["ok"]:
+            raise ConflictError(artifact_gate.failure_message(artifact_verify))
     parsed_spec = None
     slice_spec_json = None
     replan = step.get("slice_replan") or {}
@@ -834,8 +866,6 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
                     raise ConflictError(f"lock_violation: {exc}") from exc
     # v1.62 #13：提交时记录本次改动的 git numstat（不信任自报数量）。
     from . import run_caps
-    task_row = conn.execute(
-        "SELECT base_branch FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
     diff_stats = run_caps.collect_numstat(
         conn, wf["task_id"], role, changed, run_id=step.get("run_id"),
         base_branch=(task_row["base_branch"] if task_row else None))
@@ -844,10 +874,12 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     # 把已结束步骤写回 submitted（形成 orphan run / 重复 packet）。
     cur = conn.execute(
         "UPDATE workflow_steps SET status='submitted', summary=?, evidence_json=?, "
+        "artifact_verify_json=COALESCE(?, artifact_verify_json), "
         "slice_spec_json=COALESCE(?, slice_spec_json), "
         "slice_lock_json=COALESCE(?, slice_lock_json), diff_stats_json=?, updated_at=? "
         "WHERE workflow_id=? AND step_id=? AND status='running'",
         (summary, jdumps(normalized or step.get("evidence") or []),
+         jdumps(artifact_verify) if artifact_verify is not None else None,
          slice_spec_json, slice_lock_json, jdumps(diff_stats), now, wid, step_id),
     )
     if cur.rowcount != 1:
@@ -862,8 +894,11 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
         _step_activity(conn, wf["task_id"], role, step, "submitted", summary)
         conn.execute("UPDATE workflows SET updated_at=? WHERE id=?", (now, wid))
         # 运行期可能已生成过空包；提交时必须用最终证据强制刷新。
+        packet_evidence = list(normalized or step.get("evidence") or [])
+        packet_evidence.extend(artifact_evidence)
         reviews.ensure_packet(conn, wf, {
-            **step, "summary": summary, "evidence": normalized or step.get("evidence") or [],
+            **step, "summary": summary, "evidence": packet_evidence,
+            "artifact_verification": artifact_verify,
             "diff_stats": diff_stats, "status": "submitted"},
             created_by=role, force=True)
     else:
