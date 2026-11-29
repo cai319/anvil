@@ -1848,6 +1848,18 @@ export interface RoleSuggestionOutcome {
 }
 
 export interface InboxDraftMeta {
+  // 待创建委派请求（#37）
+  request_id?: string;
+  status?: string;
+  parent_step_id?: string;
+  step_title?: string | null;
+  assignee?: string | null;
+  artifact_step_id?: string | null;
+  blocking_step_id?: string | null;
+  lineage?: string | null;
+  reason?: string | null;
+  requested_by?: string | null;
+  due_at?: string | null;
   // PoC 审批
   job_id?: string;
   finding_id?: string | null;
@@ -1913,7 +1925,7 @@ export interface InboxDraftMeta {
 
 export interface InboxItem {
   id: string;
-  kind: "review" | "delegation" | "mention" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job" | "slice_decision";
+  kind: "review" | "delegation" | "delegation_request" | "mention" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job" | "slice_decision";
   title: string;
   detail: string;
   task_id: string | null;
