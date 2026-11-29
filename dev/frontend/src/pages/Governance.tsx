@@ -58,6 +58,9 @@ export function Governance() {
   const [tokens, setTokens] = useState<TokenSummary | null>(null);
   const [sandbox, setSandbox] = useState<SandboxStatus | null>(null);
   const [selfCheck, setSelfCheck] = useState<SandboxSelfCheck | null>(null);
+  const [reconcile, setReconcile] = useState<
+    Awaited<ReturnType<typeof api.getReconcile>> | null>(null);
+  const [repairing, setRepairing] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [provisioning, setProvisioning] = useState(false);
   const [provisionLog, setProvisionLog] = useState<string | null>(null);
@@ -70,14 +73,15 @@ export function Governance() {
 
   const refresh = async () => {
     try {
-      const [f, b, a, t, s] = await Promise.all([
+      const [f, b, a, t, s, r] = await Promise.all([
         api.getFreeze(), api.getBudget(), api.listAudit(), api.getTokens(),
-        api.getSandboxStatus(),
+        api.getSandboxStatus(), api.getReconcile(),
       ]);
       setFrozen(f.frozen);
       setAudit(a as AuditRow[]);
       setTokens(t as TokenSummary);
       setSandbox(s);
+      setReconcile(r);
       const bb = b as BudgetInfo;
       setLimits({
         max_parallel_system: bb.max_parallel_system ?? 6,
@@ -119,6 +123,24 @@ export function Governance() {
       setFrozen(r.frozen);
     } catch (e) {
       setError(String(e));
+    }
+  };
+
+  const repair = async (action: string, label: string) => {
+    const ok = await confirmDialog({
+      title: `执行对账修复：${label}？`,
+      message: "这是人工授权操作，会修改运行态并写入审计。只应清理已确认陈旧/过期的条目。",
+      confirmLabel: "执行修复",
+    });
+    if (!ok) return;
+    setRepairing(action);
+    try {
+      await api.repairReconcile(action);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setRepairing(null);
     }
   };
 
@@ -276,6 +298,61 @@ export function Governance() {
           </>
         ) : (
           <p className="muted">加载中…</p>
+        )}
+      </section>
+
+      <section className="governance-limits">
+        <div className="governance-panel-head">
+          <h2>运行态对账</h2>
+          <span className={reconcile?.ok ? "muted" : "error"}>
+            {reconcile ? (reconcile.ok ? "无异常" : "有待处理项") : "加载中…"}
+          </span>
+        </div>
+        {reconcile && (
+          <>
+            <p className="muted">
+              过期角色 token {reconcile.counts.expired_role_tokens ?? 0} ·
+              陈旧 run {reconcile.counts.stale_runs ?? 0} ·
+              陈旧 workflow {reconcile.counts.stale_workflows ?? 0} ·
+              旧上下文槽 {reconcile.counts.legacy_context_slots ?? 0} ·
+              缺失/禁用 runtime {reconcile.counts.missing_or_disabled_runtimes ?? 0}
+            </p>
+            <div className="toolbar">
+              <button
+                disabled={repairing !== null
+                  || (reconcile.counts.expired_role_tokens ?? 0) === 0}
+                onClick={() => repair("expired_tokens", "过期角色 token")}
+              >
+                {repairing === "expired_tokens" ? "处理中…" : "清理过期 token"}
+              </button>
+              <button
+                disabled={repairing !== null
+                  || (reconcile.counts.stale_runs ?? 0) === 0}
+                onClick={() => repair("stale_runs", "陈旧 run")}
+              >
+                {repairing === "stale_runs" ? "处理中…" : "放弃陈旧 run"}
+              </button>
+              <button
+                disabled={repairing !== null
+                  || (reconcile.counts.stale_workflows ?? 0) === 0}
+                onClick={() => repair("stale_workflows", "陈旧 workflow")}
+              >
+                {repairing === "stale_workflows" ? "处理中…" : "终止陈旧 workflow"}
+              </button>
+              <button
+                disabled={repairing !== null
+                  || (reconcile.counts.legacy_context_slots ?? 0) === 0}
+                onClick={() => repair("legacy_context_slots", "旧上下文槽")}
+              >
+                {repairing === "legacy_context_slots" ? "处理中…" : "清理旧上下文槽"}
+              </button>
+            </div>
+            {(reconcile.counts.missing_or_disabled_runtimes ?? 0) > 0 && (
+              <p className="error">
+                缺失/禁用 runtime 只报告：请先补装/启用运行时，再重新对账。
+              </p>
+            )}
+          </>
         )}
       </section>
 

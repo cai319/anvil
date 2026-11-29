@@ -965,6 +965,19 @@ export const api = {
   },
 
   // governance
+  getReconcile: (): Promise<{
+    ok: boolean;
+    counts: Record<string, number>;
+    expired_role_tokens: { role_slug: string; expires_at: string }[];
+    stale_runs: { run_id: string; role_slug: string; task_id: string | null; status: string; started_at: string }[];
+    stale_workflows: { workflow_id: string; task_id: string; status: string; updated_at: string }[];
+    missing_or_disabled_runtimes: { role_slug: string; task_key: string; runtime_id: string; runtime_status: string | null; runtime_enabled: number | null }[];
+  }> => authFetch(`${BASE}/system/reconcile`).then((r) => json(r)),
+  repairReconcile: (action: string): Promise<{
+    action: string; changed: number;
+    before: { counts: Record<string, number> };
+    after: { counts: Record<string, number> };
+  }> => req("POST", "/system/reconcile/repair", { action }).then((r) => json(r)),
   getFreeze: (): Promise<{ frozen: boolean }> => authFetch(`${BASE}/control/freeze`).then((r) => json(r)),
   freezeAll: (): Promise<{ frozen: boolean }> => req("POST", "/control/freeze-all").then((r) => json(r)),
   resumeAll: (): Promise<{ frozen: boolean }> => req("POST", "/control/resume-all").then((r) => json(r)),

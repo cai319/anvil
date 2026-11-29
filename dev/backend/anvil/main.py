@@ -25,7 +25,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from . import config
 from . import shutdown as shutdown_service
 from .api import (
-    actions, agent_inbox, board, check_jobs, event_log, events, feature_flags, findings, governance, inbox, knowledge_repos, memory, poc_jobs, reminders, roles, runs, runtimes, rsi, runtime_proposals, sandbox, tasks, templates, tooling, workflow, workspaces,
+    actions, agent_inbox, board, check_jobs, event_log, events, feature_flags, findings, governance, inbox, knowledge_repos, memory, poc_jobs, reminders, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
 )
 from .db import connect, open_conn
 from .deps import token_is_valid
@@ -397,6 +397,7 @@ def create_app(cfg: dict | None = None) -> FastAPI:
     app.include_router(knowledge_repos.router, prefix="/api/v1/knowledge", tags=["knowledge-repos"])
     app.include_router(workspaces.router, prefix="/api/v1", tags=["workspaces"])
     app.include_router(governance.router, prefix="/api/v1", tags=["governance"])
+    app.include_router(system.router, prefix="/api/v1", tags=["system"])
     app.include_router(feature_flags.router, prefix="/api/v1/features", tags=["features"])
     app.include_router(runs.router, prefix="/api/v1", tags=["runs"])
     app.include_router(sandbox.router, prefix="/api/v1", tags=["sandbox"])

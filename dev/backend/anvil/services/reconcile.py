@@ -10,6 +10,11 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from .. import config
+from ..util import now_iso
+from . import ledger
+
+REPAIR_ACTIONS = (
+    "expired_tokens", "stale_runs", "stale_workflows", "legacy_context_slots")
 
 
 def _parse(value) -> datetime | None:
@@ -95,4 +100,53 @@ def report(conn: sqlite3.Connection, *, now: str | None = None,
         "stale_runs": stale_runs,
         "stale_workflows": stale_workflows,
         "missing_or_disabled_runtimes": missing_runtimes,
+    }
+
+
+def repair(conn: sqlite3.Connection, action: str, *, actor: str = "human",
+           now: str | None = None) -> dict:
+    """执行一个明确授权的修复动作；写审计并返回修复前后对账。"""
+    if action not in REPAIR_ACTIONS:
+        raise ValueError(f"unknown reconcile action: {action!r}")
+    stamp = now or now_iso()
+    before = report(conn, now=stamp)
+    changed = 0
+
+    if action == "expired_tokens":
+        cur = conn.execute(
+            "DELETE FROM sessions WHERE role_slug IS NOT NULL "
+            "AND role_slug != 'human' AND expires_at IS NOT NULL "
+            "AND expires_at < ?", (stamp,))
+        changed = int(cur.rowcount or 0)
+    elif action == "stale_runs":
+        from . import runs as runs_service
+        for row in before["stale_runs"]:
+            if runs_service.set_status(
+                    conn, row["run_id"], "abandoned", ended_at=stamp,
+                    failure_class="stale_reconcile",
+                    failure_message="abandoned by runtime reconciliation"):
+                changed += 1
+    elif action == "stale_workflows":
+        from . import workflow as workflow_service
+        for row in before["stale_workflows"]:
+            workflow_service._terminate_running_workflow(
+                conn, row["workflow_id"], "reconcile_stale", stamp)
+            changed += 1
+    elif action == "legacy_context_slots":
+        cur = conn.execute(
+            "DELETE FROM role_task_sessions "
+            "WHERE slice_id IS NULL AND slice_key IS NOT NULL")
+        changed = int(cur.rowcount or 0)
+
+    ledger.emit_audit(
+        conn, role_slug=actor, task_id=None, action="reconcile.repair",
+        payload={"action": action, "changed": changed, "at": stamp},
+        now=stamp)
+    conn.commit()
+    after = report(conn, now=stamp)
+    return {
+        "action": action,
+        "changed": changed,
+        "before": before,
+        "after": after,
     }

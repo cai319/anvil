@@ -215,6 +215,9 @@ anvil upgrade --doctor
 `--doctor` 还会做只读运行态对账：过期角色 token、超过
 `ANVIL_RECONCILE_STALE_HOURS`（默认 24）的 running/suspended run 或 running
 workflow、缺失/禁用 runtime、旧 per-cycle 上下文槽。对账只报告，不改运行态。
+治理页「运行态对账」展示同一份结果；清理过期 token、放弃陈旧 run、终止陈旧
+workflow、清理旧上下文槽必须由 human 明确确认，并写 `reconcile.repair` 审计。
+缺失/禁用 runtime 只报告，需先补装/启用运行时。
 
 `--check` 发现待迁移或版本过高时返回 3。回滚：停后端，把对应的
 `anvil-pre-upgrade-*.db` 复制回 `data/anvil.db`，删除同目录的 `anvil.db-wal` /
