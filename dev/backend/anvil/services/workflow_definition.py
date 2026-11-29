@@ -851,6 +851,9 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
                     "on_reject": on_reject,
                     "max_rework": spec.get("max_rework", 2),
                     "evidence_required": spec.get("evidence_required"),
+                    # 设计/契约 body step 的 artifact spec 对该 loop 的每个 cycle
+                    # slice 生效；不复制会在展开时被静默丢弃（#33）。
+                    "artifact": spec.get("artifact"),
                     "slice_kind": "loop_body",
                     "loop_id": loop_id,
                     "loop_header_id": loop_id,

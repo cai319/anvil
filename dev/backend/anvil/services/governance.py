@@ -212,6 +212,10 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
     from . import reminders as reminders_service  # 惰性导入避免循环
     fired = reminders_service.fire_due_reminders(conn)
 
+    # 父 workflow 已收口 / 任务已终态的 pending 委派请求无法再消费，统一取消。
+    from . import delegation_requests as delegation_requests_service
+    delegation_requests_service.cancel_stale(conn, now=now)
+
     # 扫 todo → wake eligible agent。依赖感知：只派发「所有 depends_on 均已 done/closed」的任务
     # （下游等上游完成才开工）。有显式绑定角色的按角色派发；无角色的自动挑 eligible agent。
     woken = 0

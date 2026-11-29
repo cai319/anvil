@@ -155,6 +155,38 @@ def test_gate_passes_when_branch_commit_and_fingerprint_match(tmp_path):
     assert verification["files"][0]["expected_sha256"] == _sha(new)
 
 
+def test_loop_body_artifact_spec_propagates_to_each_cycle(tmp_path):
+    """loop body 里的设计 step 每个 cycle 都是独立 slice，artifact spec 不能被丢弃。"""
+    new, commit = _repo_with_v11()
+    conn = connect(str(tmp_path / "loop.db"))
+    _task(conn)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO roles (slug,display_name,home_path,definition_json,"
+        "created_at,updated_at,enabled) VALUES (?,?,?,?,?,?,1)",
+        ("designer", "Designer", str(tmp_path / "designer"), "{}", now, now))
+    conn.commit()
+    spec = {
+        "branch": "design/v1.1",
+        "commit": commit,
+        "files": [{"path": "docs/design.md", "sha256": _sha(new)}],
+    }
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [{
+        "id": "L", "title": "设计循环", "loop": {
+            "cycles": ["c1", "c2"],
+            "body": [{
+                "id": "D", "title": "设计定稿", "role": "designer",
+                "gate": True, "artifact": spec,
+            }],
+        },
+    }]})
+    steps = {s["step_id"]: s for s in wf["steps"]}
+    assert steps["L"]["artifact"] is None
+    for sid in ("L.c1.D", "L.c2.D"):
+        assert steps[sid]["artifact"]["branch"] == "design/v1.1"
+        assert steps[sid]["artifact"]["files"][0]["path"] == "docs/design.md"
+
+
 def test_legacy_step_without_artifact_spec_is_unaffected(tmp_path):
     conn = connect(str(tmp_path / "legacy.db"))
     _task(conn)

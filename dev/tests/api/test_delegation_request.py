@@ -9,6 +9,7 @@ import sqlite3
 
 import pytest
 
+from anvil.services import delegation_requests
 from tests.conftest import (
     API, auth_headers, human_headers, role_payload, runtime_payload, task_payload,
 )
@@ -80,6 +81,15 @@ def _set_step(app, wid: str, step_id: str, status: str) -> None:
         conn.execute(
             "UPDATE workflow_steps SET status=? WHERE workflow_id=? AND step_id=?",
             (status, wid, step_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _set_workflow_status(app, wid: str, status: str) -> None:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute("UPDATE workflows SET status=? WHERE id=?", (status, wid))
         conn.commit()
     finally:
         conn.close()
@@ -275,6 +285,32 @@ async def test_lineage_requires_parent_step(client, app):
         headers=auth_headers("pm"))
     assert r.status_code == 422, r.text
     assert "require parent_step_id" in r.text
+
+
+async def test_pending_request_cancelled_when_workflow_closes(client, app):
+    """父 workflow 收口后请求已无法消费；必须转 cancelled，不能长期占 inbox。"""
+    await _seed(client)
+    wid = await _workflow(client, app)
+    req = (await _create_request(client, app)).json()
+
+    _set_workflow_status(app, wid, "done")
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        assert delegation_requests.cancel_stale(conn) == 1
+        conn.commit()
+    finally:
+        conn.close()
+
+    listed = await client.get(
+        f"{API}/tasks/T-WF/delegation-requests", headers=_pm_headers(app))
+    row = next(x for x in listed.json() if x["id"] == req["id"])
+    assert row["status"] == "cancelled"
+
+    consumed = await client.post(
+        f"{API}/delegation-requests/{req['id']}/consume",
+        headers=_reviewer_headers(app))
+    assert consumed.status_code == 409
+    assert "cancelled" in consumed.text
 
 
 async def test_direct_creation_persists_lineage(client, app):

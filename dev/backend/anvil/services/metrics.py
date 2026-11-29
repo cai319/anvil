@@ -235,17 +235,27 @@ def _delegation_metrics(conn: sqlite3.Connection, wf: dict,
     - starvation_seconds：仍被治理闸门阻塞的委派累计等待秒数（task_starvation）。
     - request→create latency：已消费请求从登记到创建委派的耗时。
     """
-    step_status = {str(s["step_id"]): s["status"] for s in steps}
+    step_meta = {
+        str(s["step_id"]): (s["status"], s.get("ended_at")) for s in steps
+    }
     rows = conn.execute(
-        "SELECT status, artifact_step_id FROM tasks "
+        "SELECT status, artifact_step_id, created_at FROM tasks "
         "WHERE parent_id=? AND type='delegation' "
         "AND (parent_workflow_id IS NULL OR parent_workflow_id=?)",
         (wf["task_id"], wf["id"])).fetchall()
     total = len(rows)
-    artifact_sync = sum(
-        1 for r in rows
-        if r["artifact_step_id"]
-        and step_status.get(str(r["artifact_step_id"])) in ("approved", "skipped"))
+
+    def _created_post_approval(row) -> bool:
+        status, ended_at = step_meta.get(str(row["artifact_step_id"] or ""), (None, None))
+        if status not in ("approved", "skipped"):
+            return False
+        ended = _parse(ended_at)
+        if ended is None:
+            return True  # 旧数据没有 ended_at：按 artifact 已通过处理
+        created = _parse(row["created_at"])
+        return created is not None and created >= ended
+
+    artifact_sync = sum(1 for r in rows if r["artifact_step_id"] and _created_post_approval(r))
     blocked = conn.execute(
         "SELECT COUNT(*) AS n FROM events "
         "WHERE event_type='delegation.create_blocked' AND workflow_id=?",

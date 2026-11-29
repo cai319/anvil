@@ -86,6 +86,22 @@ def list_requests(conn: sqlite3.Connection, task_id: str,
     return [_row(conn, r) for r in conn.execute(sql, params).fetchall()]
 
 
+def cancel_stale(conn: sqlite3.Connection, *, now: str | None = None) -> int:
+    """取消父 workflow 已收口 / 任务已终态的 pending 请求。
+
+    这类请求已无法被父 step 角色消费（consume 会拒绝），不能长期留在 inbox
+    或 pending 指标里；状态由本函数单写。
+    """
+    stamp = now or now_iso()
+    cur = conn.execute(
+        "UPDATE delegation_requests SET status='cancelled', updated_at=? "
+        "WHERE status='pending' AND ("
+        "  workflow_id IN (SELECT id FROM workflows WHERE status!='running') "
+        "  OR task_id IN (SELECT id FROM tasks WHERE status IN ('done','closed'))"
+        ")", (stamp,))
+    return int(cur.rowcount or 0)
+
+
 def create_request(
     conn: sqlite3.Connection,
     *,

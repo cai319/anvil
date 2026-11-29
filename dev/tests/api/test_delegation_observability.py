@@ -75,12 +75,19 @@ async def _workflow(client, app, step_status: str = "running") -> str:
     return wid
 
 
-def _set_step(app, wid: str, step_id: str, status: str) -> None:
+def _set_step(app, wid: str, step_id: str, status: str,
+              ended_at: str | None = None) -> None:
     conn = sqlite3.connect(app.state.db_path)
     try:
-        conn.execute(
-            "UPDATE workflow_steps SET status=? WHERE workflow_id=? AND step_id=?",
-            (status, wid, step_id))
+        if ended_at is None:
+            conn.execute(
+                "UPDATE workflow_steps SET status=? WHERE workflow_id=? AND step_id=?",
+                (status, wid, step_id))
+        else:
+            conn.execute(
+                "UPDATE workflow_steps SET status=?, ended_at=? "
+                "WHERE workflow_id=? AND step_id=?",
+                (status, ended_at, wid, step_id))
         conn.commit()
     finally:
         conn.close()
@@ -256,6 +263,25 @@ def _mark_starved(app, task_id: str, seconds: int) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+async def test_post_approval_metric_excludes_preapproval_delegation(client, app):
+    """委派在 artifact step 通过前创建，不应算 post-approval artifact-sync。"""
+    from datetime import datetime, timezone
+
+    await _seed(client)
+    wid = await _workflow(client, app)
+    _set_step(app, wid, "S2", "running")
+    child = await _create_delegation(client, app)
+    _set_step(app, wid, "S2", "approved",
+              ended_at=datetime.now(timezone.utc).isoformat())
+
+    metrics = (await client.get(
+        f"{API}/workflows/{wid}/metrics", headers=auth_headers())).json()
+    d = metrics["delegations"]
+    assert d["total"] == 1
+    assert d["post_approval_artifact_sync"] == 0
+    assert child["artifact_step_id"] == "S2"
 
 
 async def test_metrics_expose_delegation_observability(client, app):
