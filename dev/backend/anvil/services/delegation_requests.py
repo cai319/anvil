@@ -11,7 +11,10 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
-from . import delegation_lineage, roles as roles_service, tasks as tasks_service
+from . import (
+    artifact_sync, delegation_lineage, roles as roles_service,
+    tasks as tasks_service,
+)
 from . import wake as wake_service
 
 
@@ -98,6 +101,7 @@ def create_request(
     reason: str | None = None,
     ttl: int | None = None,
     requested_by: str | None = None,
+    template: str | None = None,
     commit: bool = True,
 ) -> dict:
     task = tasks_service.get(conn, task_id)
@@ -123,8 +127,21 @@ def create_request(
     if role_row is None or not role_row.get("enabled", True):
         raise LookupError(f"delegate role not found or disabled: {assignee}")
 
+    if template and template != artifact_sync.TEMPLATE_NAME:
+        raise ConflictError(f"unknown delegation template: {template!r}")
+    if template == artifact_sync.TEMPLATE_NAME:
+        if not artifact_step_id:
+            raise ConflictError(
+                "artifact-sync template requires artifact_step_id")
+        resolved = artifact_sync.resolve(
+            scope_paths=scope_paths, acceptance=acceptance, ttl=ttl)
+        scope_paths = resolved["scope_paths"]
+        acceptance = resolved["acceptance"]
+        ttl = resolved["ttl"]
+        due_at = resolved["due_at"]
+    else:
+        due_at = _due_at(ttl)
     rid = new_id()
-    due_at = _due_at(ttl)
     now = now_iso()
     conn.execute(
         "INSERT INTO delegation_requests (id, task_id, workflow_id, "

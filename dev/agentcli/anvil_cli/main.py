@@ -190,8 +190,14 @@ TASK_EPILOG = """\b
   delegation-requests <id>              查看结构化委派请求（PM 发起，pending）
   delegation-request <id> --parent-step S3 --assignee r --artifact-step S2
          [--blocking-step S3] [--acceptance "a;b"] [--scope-paths p] [--ttl 3600]
-         [--reason "…"]                 登记委派请求（不建 task，只唤醒父 step 角色）
+         [--template artifact-sync] [--reason "…"]
+                                        登记委派请求（不建 task，只唤醒父 step 角色）
   delegation-consume <request-id>       父 step 角色消费请求并创建委派
+  artifact-sync <id> --parent-step S3 --assignee r --artifact-step S2
+         [--blocking-step S3] [--scope-paths design/,evidence/] [--ttl 86400]
+         [--reason "…"]                 父 step 角色直接创建标准 artifact-sync 委派
+                                        （默认仅 design/evidence、sha256/commit 证据、
+                                          不改 AC/源码、负责人不能自验收）
   assign <id> --assignees a,b           追加角色；已有 Roster 时自动提案 @human
   reviewers <id> --assignees a,b        指定问题板 reviewer（planner/onboarding/human）
   claim | unclaim <id>                  认领/释放（工作流步骤不要 claim）
@@ -223,6 +229,12 @@ TASK_EPILOG = """\b
     --assignee developer --artifact-step S2 --blocking-step S3 \\
     --reason "S2 approved 但共享分支仍是旧版" --ttl 3600
   anvil task delegation-consume <request-id>       # 父 step 角色一条命令创建委派
+  anvil task artifact-sync $ANVIL_TASK_ID --parent-step S3 \\
+    --assignee developer --artifact-step S2 \\
+    --reason "S2 产物需同步到共享分支" --ttl 86400  # 父 step 角色直接创建标准模板委派
+  anvil task delegation-request $ANVIL_TASK_ID --parent-step S3 \\
+    --assignee developer --artifact-step S2 --template artifact-sync
+    # PM 结构化请求引用同一模板；父 step 角色 delegation-consume 后落同样字段
   anvil task delegation-accept <子任务ID>
   anvil task delegation-reject <子任务ID> --feedback "缺少命令输出"
   anvil task reviewers $ANVIL_TASK_ID --assignees auditor
@@ -831,7 +843,12 @@ def task_cmd(
         rich_help_panel="查询 / 创建"),
     ttl: int = typer.Option(
         None, "--ttl",
-        help="delegation-request：委派截止秒数（转成 due_at）",
+        help="artifact-sync/delegation-request：委派截止秒数（转成 due_at；"
+             "artifact-sync 默认 86400）",
+        rich_help_panel="查询 / 创建"),
+    template: str = typer.Option(
+        None, "--template",
+        help="create/delegation-request/artifact-sync：委派模板（artifact-sync）",
         rich_help_panel="查询 / 创建"),
     title: str = typer.Option(None, "--title", help="create：任务标题",
                               rich_help_panel="查询 / 创建"),
@@ -909,13 +926,13 @@ def task_cmd(
     json_out: bool = typer.Option(False, "--json", help="输出 JSON",
                                   rich_help_panel="输出"),
 ):
-    """anvil task <list|show|delegations|create|assign|reviewers|claim|unclaim|heartbeat|submit|comment|mention|clarify|dispatch|delegation-requests|delegation-request|delegation-consume|delegation-accept|delegation-reject|cancel|reopen|delete|block|archive|unarchive|knowledge-list|knowledge-write|knowledge-delete> …"""
+    """anvil task <list|show|delegations|create|assign|reviewers|claim|unclaim|heartbeat|submit|comment|mention|clarify|dispatch|delegation-requests|delegation-request|delegation-consume|artifact-sync|delegation-accept|delegation-reject|cancel|reopen|delete|block|archive|unarchive|knowledge-list|knowledge-write|knowledge-delete> …"""
     tid = target or DEFAULT_TASK
     needs_target = {"show", "delegations", "delegation-list", "note",
                     "claim", "unclaim", "heartbeat", "submit", "comment", "mention",
                     "dispatch", "delegation-accept", "delegation-reject",
                     "delegation-requests", "delegation-request",
-                    "delegation-consume",
+                    "delegation-consume", "artifact-sync",
                     "cancel", "reopen", "delete", "block", "assign", "reviewers",
                     "archive", "unarchive", "knowledge-list", "knowledge-write",
                     "knowledge-delete", "clarify"}
@@ -970,8 +987,48 @@ def task_cmd(
             p["reason"] = reason.strip()
         if ttl is not None:
             p["ttl"] = int(ttl)
+        if template:
+            p["template"] = template.strip()
         method, path, payload = (
             "POST", f"/api/v1/tasks/{tid}/delegation-requests", p)
+    elif action == "artifact-sync":
+        # 父 step 角色直接创建：一条命令套用标准模板；PM 不得代建。
+        if not parent_step:
+            _usage_error(
+                "task artifact-sync 需要 --parent-step <step>",
+                "例如 `anvil task artifact-sync $ANVIL_TASK_ID --parent-step S3 "
+                "--assignee developer --artifact-step S2`。")
+        if not assignee:
+            _usage_error(
+                "task artifact-sync 需要 --assignee <role>",
+                "模板默认只同步 design/evidence 产物；负责人不能自验收。")
+        if not artifact_step:
+            _usage_error(
+                "task artifact-sync 需要 --artifact-step <step>",
+                "例如 `--artifact-step S2`：声明要同步哪个步骤的产物。")
+        p = {
+            "title": title or f"同步 {artifact_step.strip()} 产物",
+            "template": "artifact-sync",
+            "parent_id": tid,
+            "parent_step_id": parent_step.strip(),
+            "assignee": assignee.strip(),
+            "artifact_step_id": artifact_step.strip(),
+        }
+        if blocking_step:
+            p["blocking_step_id"] = blocking_step.strip()
+        if acceptance:
+            p["acceptance"] = [x.strip() for x in acceptance.split(";") if x.strip()]
+        if scope_paths:
+            p["scope_paths"] = [x.strip() for x in scope_paths.split(",") if x.strip()]
+        if ttl is not None:
+            p["ttl"] = int(ttl)
+        if description:
+            p["description"] = description.strip()
+        if reason:
+            p["reason"] = reason.strip()
+        if AGENT_SLUG:
+            p["created_by"] = f"agent:{AGENT_SLUG}"
+        method, path, payload = "POST", "/api/v1/tasks", p
     elif action == "delegation-consume":
         # target 是请求 id；父 step 角色一条命令创建委派。
         method, path, payload = (
@@ -998,6 +1055,10 @@ def task_cmd(
             p["blocking_step_id"] = blocking_step.strip()
         if reason:
             p["reason"] = reason.strip()
+        if template:
+            p["template"] = template.strip()
+        if ttl is not None:
+            p["ttl"] = int(ttl)
         if tags:
             p["tags"] = [x.strip() for x in tags.split(",") if x.strip()]
         if repo:
@@ -1194,7 +1255,9 @@ def task_cmd(
         _usage_error(
             f"unknown task action: {action}",
             "可用动作: list/show/create/assign/reviewers/claim/unclaim/heartbeat/"
-            "submit/comment/mention/dispatch/cancel/reopen/delete/block/archive/unarchive/"
+            "submit/comment/mention/dispatch/delegation-requests/delegation-request/"
+            "delegation-consume/artifact-sync/delegation-accept/delegation-reject/"
+            "cancel/reopen/delete/block/archive/unarchive/"
             "knowledge-list/knowledge-write/knowledge-delete。运行 `anvil task -h` 查看示例。")
     result = _call(method, path, payload, params)
     if action == "assign" and isinstance(result, dict) \

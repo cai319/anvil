@@ -18,7 +18,7 @@ from ..schemas import (
     TimelineEventOut,
 )
 from ..services import (
-    delegation_lineage, delegation_requests, knowledge_quality, ledger,
+    artifact_sync, delegation_lineage, delegation_requests, knowledge_quality, ledger,
     repo_catalog, slice_decisions,
 )
 from ..services.tasks import ConflictError
@@ -167,6 +167,25 @@ def create_task(body: TaskIn, conn=Depends(get_db),
             if role_row is None or not role_row.get("enabled", True):
                 raise HTTPException(
                     status_code=404, detail=f"delegate role not found or disabled: {slug}")
+        if body.template == artifact_sync.TEMPLATE_NAME:
+            if not body.artifact_step_id:
+                raise HTTPException(
+                    status_code=422,
+                    detail="artifact-sync template requires artifact_step_id")
+            if not body.assignee:
+                raise HTTPException(
+                    status_code=422,
+                    detail="artifact-sync template requires a single assignee")
+            try:
+                resolved = artifact_sync.resolve(
+                    scope_paths=body.scope_paths,
+                    acceptance=body.acceptance,
+                    ttl=body.ttl, due_at=body.due_at)
+            except ConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            body.scope_paths = resolved["scope_paths"]
+            body.acceptance = resolved["acceptance"]
+            body.due_at = resolved["due_at"]
         try:
             lineage = delegation_lineage.validate_lineage(
                 conn, task_id=body.parent_id, parent_step_id=body.parent_step_id,
@@ -1040,7 +1059,8 @@ def create_delegation_request(
             blocking_step_id=body.blocking_step_id,
             scope_paths=body.scope_paths, acceptance=body.acceptance,
             title=body.title, description=body.description,
-            reason=body.reason, ttl=body.ttl, requested_by=auth.role)
+            reason=body.reason, ttl=body.ttl, requested_by=auth.role,
+            template=body.template)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ConflictError as exc:
