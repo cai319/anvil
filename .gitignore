@@ -82,5 +82,8 @@ log/
 /docs/demo/live-demo/
 /docs/demo/assets/
 
-# Keep tracked recovery evidence and the published demo HTML; do not add broad
-# /recovered/ or /docs/demo/ ignores without explicit file exceptions.
+# Recovered artifacts are unrelated to Anvil functionality; keep local only.
+/recovered/
+
+# Keep the published demo HTML tracked; do not add broad /docs/demo/ ignores
+# without explicit file exceptions.
