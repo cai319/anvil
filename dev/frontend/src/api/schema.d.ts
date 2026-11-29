@@ -7640,6 +7640,10 @@ export interface components {
             return_context_key?: string | null;
             /** Returned At */
             returned_at?: string | null;
+            /** Blocked Reason */
+            blocked_reason?: string | null;
+            /** Blocked Since */
+            blocked_since?: string | null;
             /** Created At */
             created_at?: string | null;
             /** Updated At */

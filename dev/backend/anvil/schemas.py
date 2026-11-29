@@ -1314,6 +1314,8 @@ class TaskChildOut(BaseModel):
     return_pending: bool = False
     return_context_key: str | None = None
     returned_at: str | None = None
+    blocked_reason: str | None = None
+    blocked_since: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
     raw: dict[str, Any] = Field(default_factory=dict)

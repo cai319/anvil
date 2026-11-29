@@ -369,6 +369,39 @@ def test_migration_v2_adds_note_slice_and_inbox_scope(tmp_path, monkeypatch):
         conn.close()
 
 
+def test_delivery_priority_blocking_delegation_between_step_and_findings(
+        tmp_path, monkeypatch):
+    """阻塞父 step 的委派子任务交付必须高于 findings/mention，低于普通 step。"""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    conn = connect(str(tmp_path / "t.db"))
+    try:
+        from anvil.graph import nodes as graph_nodes
+
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+            "VALUES ('P1','parent','in_progress',?,?)", (now, now))
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,type,parent_id,parent_step_id,"
+            "assignee,created_at,updated_at) "
+            "VALUES ('D1','delegated','todo','delegation','P1','S1','designer',?,?)",
+            (now, now))
+        conn.commit()
+        row = {"id": "R-D", "task_id": "D1", "step_id": None, "origin": None,
+               "prompt": None, "wake_note": None, "dispatch_id": None}
+        priority = graph_nodes._delivery_priority(conn, row)
+        assert priority == 30
+        assert 20 < priority < 40  # step < delegation < findings
+        assert priority < 50     # and above mention
+
+        # 已结束/解除的委派不再阻塞父 step，不应占用高优先级。
+        conn.execute("UPDATE tasks SET status='done' WHERE id='D1'")
+        conn.commit()
+        assert graph_nodes._delivery_priority(conn, row) == 100
+    finally:
+        conn.close()
+
+
 def test_delivery_priority_wires_return_step_findings_mention(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
     conn = connect(str(tmp_path / "t.db"))

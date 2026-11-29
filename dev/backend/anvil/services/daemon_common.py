@@ -353,6 +353,8 @@ class _Queued:
     slice_id: str | None = None         # per-slice 上下文 identity（step_id）
     stage: str | None = None
     priority: int = 100
+    # 入队时刻：队列按等待时长老化，避免高优先级消息永久压住普通步骤。
+    enqueued_at: float = field(default_factory=time.time)
     # 入队时 run.wake_note 的快照；写 stdin 成功后按它做 CAS 清除，
     # 避免把渲染后追加的新 note 一并清掉。
     wake_note: str | None = None

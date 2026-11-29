@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 
+from .. import config
 from ..db import open_conn
 from ..util import jdumps, now_iso
 from . import ledger
@@ -10,6 +11,29 @@ from .daemon_common import (
     _DeliveryError, _Queued, _Role, _SpawnSpec, clear_session, context_key,
     context_parts, frame_user_message, logger, task_id_of,
 )
+
+
+def _queue_rank(item: "_Queued", now: float) -> int:
+    """有效优先级：原始 priority 按等待时长老化（数值越小越先投递）。
+
+    老化确保持续到来的高优先级消息（return/delegation）不会把普通步骤
+    永久压在队尾；同有效优先级仍由稳定排序保持 FIFO。
+    """
+    priority = int(getattr(item, "priority", 100))
+    interval = float(config.DELIVERY_QUEUE_AGING_SECONDS or 0)
+    step = int(config.DELIVERY_QUEUE_AGING_STEP or 0)
+    if interval <= 0 or step <= 0:
+        return priority
+    enqueued = float(getattr(item, "enqueued_at", now))
+    age = max(0.0, now - enqueued)
+    boost = int(age // interval) * step
+    return max(0, priority - boost)
+
+
+def order_queue(items, *, now: float | None = None) -> list:
+    """按「优先级 + 等待时长老化」排序（稳定排序，等键保持 FIFO）。"""
+    stamp = time.time() if now is None else now
+    return sorted(items, key=lambda item: _queue_rank(item, stamp))
 
 
 class DeliveryQueueMixin:
@@ -233,13 +257,13 @@ class DeliveryQueueMixin:
                     queued.task_id = item.task_id
                     queued.wake_note = item.wake_note
                     queued.priority = min(int(queued.priority), int(item.priority))
-                    r.queue.sort(key=lambda q: int(q.priority))
+                    r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
                     if not r.busy:
                         self._flush_next_locked(conn, r)
                     return
         r.queue.append(item)
         # 稳定排序：同 priority 内保持 FIFO；return/step 可以插到普通 mention 前。
-        r.queue.sort(key=lambda q: int(q.priority))
+        r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
         if not r.busy:
             self._flush_next_locked(conn, r)
 

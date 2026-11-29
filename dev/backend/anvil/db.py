@@ -1417,6 +1417,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_delegation_request_v1(conn)
     _migrate_wake_requests_v1(conn)
     _migrate_wake_requests_v2(conn)
+    _migrate_task_starvation_v1(conn)
     _migrate_dispatch_notify_v1(conn)
     _migrate_context_return_v1(conn)
     _migrate_context_return_v2(conn)
@@ -2187,6 +2188,24 @@ def _migrate_wake_requests_v2(conn: sqlite3.Connection) -> None:
         except sqlite3.OperationalError:
             pass
     _set_setting(conn, "schema.wake_requests_v2", "1")
+    conn.commit()
+
+
+def _migrate_task_starvation_v1(conn: sqlite3.Connection) -> None:
+    """委派饥饿追踪：首次被治理闸门阻塞的时刻与原因，供阈值告警/状态展示。"""
+    if _setting(conn, "schema.task_starvation_v1"):
+        return
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS task_starvation (
+            task_id       TEXT PRIMARY KEY,
+            reason        TEXT NOT NULL DEFAULT '',
+            first_seen_at TEXT NOT NULL,
+            last_seen_at  TEXT NOT NULL,
+            alerted_at    TEXT
+        )
+        """)
+    _set_setting(conn, "schema.task_starvation_v1", "1")
     conn.commit()
 
 

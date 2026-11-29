@@ -897,30 +897,57 @@ def project_node(state: dict, config) -> dict:
         conn.close()
 
 
+# 投递优先级：数值越小越先投递。阻塞父 step 的委派插在普通 step 与
+# findings 之间，避免它在 findings/mention 后面长期排队导致父 step 饿死。
+PRIORITY_RETURN = 10
+PRIORITY_STEP = 20
+PRIORITY_BLOCKING_DELEGATION = 30
+PRIORITY_FINDINGS = 40
+PRIORITY_MENTION = 50
+PRIORITY_DEFAULT = 100
+
+
+def _is_blocking_delegation(conn: sqlite3.Connection, run: dict) -> bool:
+    """该 run 是否为仍阻塞父 step 的委派子任务（todo/in_progress 且有父 step）。"""
+    task_id = run.get("task_id")
+    if not task_id:
+        return False
+    row = conn.execute(
+        "SELECT type, status, parent_id, parent_step_id FROM tasks WHERE id=?",
+        (task_id,)).fetchone()
+    if row is None:
+        return False
+    return (str(row["type"] or "") == "delegation"
+            and bool(row["parent_id"]) and bool(row["parent_step_id"])
+            and row["status"] in ("todo", "in_progress"))
+
+
 def _delivery_priority(conn: sqlite3.Connection, run: dict) -> int:
-    """队列优先级：回切 > 步骤 > findings > mention > 默认。"""
+    """队列优先级：回切 > 步骤 > 阻塞委派 > findings > mention > 默认。"""
     run_id = run.get("id")
     if run.get("wake_note"):
         if conn.execute(
                 "SELECT 1 FROM task_dispatches WHERE return_run_id=? "
                 "AND status IN ('open','return_ready','returning') LIMIT 1",
                 (run_id,)).fetchone():
-            return 10
+            return PRIORITY_RETURN
         if conn.execute(
                 "SELECT 1 FROM runs WHERE context_return_run_id=? "
                 "AND context_return_after_turn=1 LIMIT 1",
                 (run_id,)).fetchone():
-            return 10
+            return PRIORITY_RETURN
     if run.get("step_id") or run.get("origin") == "step":
-        return 20
+        return PRIORITY_STEP
+    if _is_blocking_delegation(conn, run):
+        return PRIORITY_BLOCKING_DELEGATION
     prompt = str(run.get("prompt") or "")
     if prompt.startswith("[anvil:findings]") or run.get("origin") == "findings":
-        return 40
+        return PRIORITY_FINDINGS
     if run.get("origin") in ("mention", "dispatch") or run.get("dispatch_id"):
-        return 50
+        return PRIORITY_MENTION
     if run.get("wake_note"):
-        return 50
-    return 100
+        return PRIORITY_MENTION
+    return PRIORITY_DEFAULT
 
 
 def spawn_node(state: dict, config) -> dict:

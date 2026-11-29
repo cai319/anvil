@@ -217,6 +217,7 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
     woken = 0
     starved = 0
     if dispatch:
+        from . import starvation as starvation_service
         for t in conn.execute(
             "SELECT * FROM tasks WHERE status='todo' AND archived_at IS NULL "
             "AND NOT EXISTS ("
@@ -234,20 +235,31 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                 if not auto_ok:
                     continue
                 woke = False
+                blocked: list[str] = []
                 for role in roles:
-                    if not _claim_allowed(conn, task_dict, role):
+                    denial = _claim_denial(conn, task_dict, role)
+                    if denial is not None:
+                        blocked.append(f"{role}: {denial}")
                         continue
                     if _wake(conn, role, t["id"]):
                         woken += 1
                         woke = True
                 if not woke:
+                    reason = ("; ".join(blocked)
+                              or "assigned roles blocked by governance gates")
                     ledger.emit_audit(
                         conn, role_slug=None,
                         task_id=t["id"],
                         action="starvation",
-                        payload=jdumps({"reason": "assigned roles blocked by governance gates"}),
+                        payload=jdumps({"reason": reason}),
                         now=now)
+                    # 委派被治理闸门卡住：记录首次阻塞时刻；超阈值升级为可见告警。
+                    if str(t["type"] or "") == "delegation":
+                        starvation_service.record(conn, t["id"], reason, now)
+                        starvation_service.maybe_alert(conn, t["id"], now)
                     starved += 1
+                else:
+                    starvation_service.clear(conn, t["id"])
                 continue
             if plans_only and not config.AUTO_DISPATCH:
                 continue  # 后台调度器不自动认领无主任务（避免绕过人工派发）
@@ -264,6 +276,7 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                     payload=jdumps({"reason": "no eligible agent"}),
                     now=now)
                 starved += 1
+        starvation_service.prune(conn)
     conn.commit()
     return {"reclaimed": len(rows), "woken": woken, "starved": starved, "reminders_fired": fired}
 
@@ -391,11 +404,16 @@ def _cleaner_check(conn: sqlite3.Connection) -> int:
 
 
 def _claim_allowed(conn: sqlite3.Connection, task: dict, role: str) -> bool:
+    return _claim_denial(conn, task, role) is None
+
+
+def _claim_denial(conn: sqlite3.Connection, task: dict, role: str) -> str | None:
+    """返回治理闸门的拒绝原因（None = 允许），供饥饿告警展示具体原因。"""
     try:
         check_claim_allowed(conn, task, role)
-        return True
-    except ConflictError:
-        return False
+        return None
+    except ConflictError as exc:
+        return str(exc)
 
 
 def _pick_eligible_agent(conn: sqlite3.Connection, task: dict) -> str | None:

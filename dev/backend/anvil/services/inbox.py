@@ -27,6 +27,7 @@ def collect(conn: sqlite3.Connection) -> dict:
     items.extend(_workflow_gates(conn))
     items.extend(_workflow_decisions(conn))
     items.extend(_action_cards(conn))
+    items.extend(_blocked_delegations(conn))
     items.extend(_finding_boards(conn))
     items.extend(_rsi_candidates(conn))
     items.extend(_runtime_proposals(conn))
@@ -409,6 +410,33 @@ def _slice_decisions(conn: sqlite3.Connection) -> list[dict]:
                 "question_count": len(questions),
                 "state": d["state"],
             },
+        })
+    return out
+
+
+def _blocked_delegations(conn: sqlite3.Connection) -> list[dict]:
+    """委派被治理闸门阻塞且已超过告警阈值：可见，不只是 audit 事件。"""
+    out = []
+    rows = conn.execute(
+        """SELECT s.task_id, s.reason, s.first_seen_at, t.title, t.parent_id,
+                  t.parent_step_id, ws.title AS step_title
+             FROM task_starvation s
+             JOIN tasks t ON t.id=s.task_id
+             LEFT JOIN workflow_steps ws ON ws.workflow_id=t.parent_workflow_id
+                  AND ws.step_id=t.parent_step_id
+            WHERE t.type='delegation' AND t.status NOT IN ('done','closed')
+              AND s.alerted_at IS NOT NULL
+            ORDER BY s.first_seen_at"""
+    ).fetchall()
+    for r in rows:
+        step = r["step_title"] or r["parent_step_id"] or "-"
+        out.append({
+            "id": f"governance_block:{r['task_id']}", "kind": "governance_block",
+            "title": f"委派被治理阻塞：{r['title']}",
+            "detail": f"父步骤 {step} 等待 · {r['reason']}",
+            "task_id": r["task_id"], "created_at": r["first_seen_at"],
+            "meta": {"reason": r["reason"], "parent_id": r["parent_id"],
+                     "parent_step_id": r["parent_step_id"]},
         })
     return out
 
