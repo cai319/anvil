@@ -193,6 +193,33 @@ cd C:\path\to\aliceAgent\dev\dist\anvil-dist
 > `ANVIL_BACKUP_KEEP_DAYS`）。`data/` 已被 `.gitignore` 忽略，**不要提交到 Git**；
 > 若怀疑 token 泄漏，执行 `python dev/scripts/revoke_sessions.py --db data/anvil.db --yes`。
 
+### 数据库 schema 升级与回滚
+
+后端启动时读取数据库中的 `schema.version`：
+
+- 版本与当前构建一致：正常启动；
+- 无版本或旧版本：先把数据库在线备份到 `data/backups/anvil-pre-upgrade-<UTC>.db`，
+  再执行幂等迁移，成功后写回当前版本；
+- 迁移失败：恢复迁移前备份并拒绝启动；
+- 数据库版本高于当前构建：拒绝启动，避免旧代码写坏新 schema。
+
+手动升级（先停后端）：
+
+```bash
+anvil upgrade --check
+anvil upgrade --backup
+anvil upgrade --migrate
+anvil upgrade --doctor
+```
+
+`--check` 发现待迁移或版本过高时返回 3。回滚：停后端，把对应的
+`anvil-pre-upgrade-*.db` 复制回 `data/anvil.db`，删除同目录的 `anvil.db-wal` /
+`anvil.db-shm`，再用旧版本启动。回滚前先确认备份文件可打开：
+
+```bash
+sqlite3 data/backups/anvil-pre-upgrade-YYYYMMDDTHHMMSSZ.db "PRAGMA integrity_check;"
+```
+
 ### 迁移到另一台机器
 
 1. 复制源码（或打包产物）与数据目录；

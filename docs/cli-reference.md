@@ -31,6 +31,27 @@ pip install --force-reinstall <anvil-cli-wheel-or-sdist>
 参数错误提示（`error:` / `hint:`）在 `dev/agentcli/anvil_cli/main.py` 中维护；
 `docs/cli-reference.md` 为人工维护，新增/修改 CLI 命令时需同步更新。
 
+### 升级数据库
+
+`anvil upgrade` 是本地命令，不依赖后端已启动，但需要同一环境安装 `anvil` 后端包；
+读取 `ANVIL_SQLITE_PATH`，或由后端配置推导默认 `data/anvil.db`，也可用 `--db` 显式指定。
+
+```bash
+anvil upgrade --check [--json]    # 当前/期望版本、是否待迁移；待迁移或版本过高退出 3
+anvil upgrade --backup [--json]   # 在线备份，输出备份路径
+anvil upgrade --migrate [--json]  # 先备份再应用幂等迁移；失败回滚并非零退出
+anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录自检
+```
+
+规则：
+
+- 四个动作互斥；不传动作时默认 `--check`。
+- 数据库版本高于当前 Anvil 构建时，`--check`/`--migrate` 返回 3，后端也会拒绝启动；
+  不要用旧版本打开新库，改用匹配版本或恢复备份。
+- 启动时检测到旧库会先写 `backups/anvil-pre-upgrade-<UTC>.db`，再跑迁移；迁移失败
+  自动恢复该备份。
+- `--doctor` 默认只报告，不改运行态；`--migrate` 才写 schema。
+
 ## 1. 身份与环境
 
 | 环境变量 | 作用 |
@@ -80,6 +101,7 @@ pip install --force-reinstall <anvil-cli-wheel-or-sdist>
 | 命令 | 用途 |
 |---|---|
 | `anvil --version` | 查看 CLI 版本 |
+| `anvil upgrade ...` | 本地 schema 检查/备份/迁移/自检（不依赖后端已启动） |
 | `anvil task ...` | 任务：列表/创建/澄清/委派工单/验收/认领/评论/提交/归档/任务知识 |
 | `anvil step ...` | 工作流步骤：show/plan/submit/decide/escalate/replan/packet |
 | `anvil workflow ledger` | 工作流检查台账与指标报告（N_total、有效红、harness 比例等） |
