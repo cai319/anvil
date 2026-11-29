@@ -95,7 +95,7 @@ def _delegation_child(d: dict) -> dict:
                "failure_class": d.get("run_failure_class"),
                "failure_message": d.get("run_failure_message"),
                "suspend_kind": d.get("run_suspend_kind")}
-    return _base(
+    child = _base(
         relation_type=RELATION_DELEGATION,
         relation_id=None,
         task_id=d["id"],
@@ -122,6 +122,15 @@ def _delegation_child(d: dict) -> dict:
         returned_at=None,
         raw=d,
     )
+    child.update({
+        "artifact_step_id": d.get("artifact_step_id"),
+        "blocking_step_id": d.get("blocking_step_id"),
+        "artifact_step_title": d.get("artifact_step_title"),
+        "blocking_step_title": d.get("blocking_step_title"),
+        "lineage": d.get("lineage"),
+        "reason": d.get("reason"),
+    })
+    return child
 
 
 def _dispatch_child(conn: sqlite3.Connection, d: dict) -> dict:
@@ -164,6 +173,13 @@ def list_children(conn: sqlite3.Connection, parent_id: str) -> dict:
     delegations = tasks_service.list_delegations(conn, parent_id)
     dispatches = dispatch_service.list_dispatches(conn, parent_id)
     items = [_delegation_child(d) for d in delegations]
+    for item in items:
+        item.setdefault("artifact_step_id", None)
+        item.setdefault("blocking_step_id", None)
+        item.setdefault("artifact_step_title", None)
+        item.setdefault("blocking_step_title", None)
+        item.setdefault("lineage", None)
+        item.setdefault("reason", None)
     items.extend(_dispatch_child(conn, d) for d in dispatches)
     items.sort(key=lambda item: (item.get("created_at") or "", item["task_id"]))
     return {

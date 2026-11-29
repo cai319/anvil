@@ -6052,6 +6052,18 @@ export interface components {
             parent_step_id?: string | null;
             /** Step Title */
             step_title?: string | null;
+            /** Artifact Step Id */
+            artifact_step_id?: string | null;
+            /** Blocking Step Id */
+            blocking_step_id?: string | null;
+            /** Artifact Step Title */
+            artifact_step_title?: string | null;
+            /** Blocking Step Title */
+            blocking_step_title?: string | null;
+            /** Lineage */
+            lineage?: string | null;
+            /** Reason */
+            reason?: string | null;
             /** Created By */
             created_by?: string | null;
             /** Assignee */
@@ -7434,6 +7446,18 @@ export interface components {
             parent_step_id?: string | null;
             /** Step Title */
             step_title?: string | null;
+            /** Artifact Step Id */
+            artifact_step_id?: string | null;
+            /** Blocking Step Id */
+            blocking_step_id?: string | null;
+            /** Artifact Step Title */
+            artifact_step_title?: string | null;
+            /** Blocking Step Title */
+            blocking_step_title?: string | null;
+            /** Lineage */
+            lineage?: string | null;
+            /** Reason */
+            reason?: string | null;
             /** Due At */
             due_at?: string | null;
             /** Acceptance */

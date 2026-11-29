@@ -62,7 +62,8 @@ def _delegations(conn: sqlite3.Connection) -> list[dict]:
     out = []
     rows = conn.execute(
         """SELECT t.id, t.title, t.updated_at, t.parent_id, t.parent_step_id,
-                  t.created_by, t.assignee, ws.title AS step_title
+                  t.created_by, t.assignee, t.artifact_step_id,
+                  t.blocking_step_id, t.reason, ws.title AS step_title
              FROM tasks t
              JOIN tasks p ON p.id=t.parent_id
              LEFT JOIN workflow_steps ws ON ws.workflow_id=t.parent_workflow_id
@@ -82,6 +83,9 @@ def _delegations(conn: sqlite3.Connection) -> list[dict]:
             "meta": {"parent_id": r["parent_id"],
                      "parent_step_id": r["parent_step_id"],
                      "step_title": r["step_title"],
+                     "artifact_step_id": r["artifact_step_id"],
+                     "blocking_step_id": r["blocking_step_id"],
+                     "reason": r["reason"],
                      "assignee": r["assignee"],
                      "created_by": r["created_by"]},
         })

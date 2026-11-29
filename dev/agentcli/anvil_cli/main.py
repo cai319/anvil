@@ -185,7 +185,13 @@ TASK_EPILOG = """\b
   show <id>                             查看任务详情
   delegations <id>                      查看父任务下的委派工单与父 step 状态
   create --title "..." [--assignee r | --assignees a,b] [--issue-board]
+         [--artifact-step S2] [--blocking-step S3] [--reason "…"]
                                         创建任务或委派工单（--parent/--parent-step）
+  delegation-requests <id>              查看结构化委派请求（PM 发起，pending）
+  delegation-request <id> --parent-step S3 --assignee r --artifact-step S2
+         [--blocking-step S3] [--acceptance "a;b"] [--scope-paths p] [--ttl 3600]
+         [--reason "…"]                 登记委派请求（不建 task，只唤醒父 step 角色）
+  delegation-consume <request-id>       父 step 角色消费请求并创建委派
   assign <id> --assignees a,b           追加角色；已有 Roster 时自动提案 @human
   reviewers <id> --assignees a,b        指定问题板 reviewer（planner/onboarding/human）
   claim | unclaim <id>                  认领/释放（工作流步骤不要 claim）
@@ -213,6 +219,10 @@ TASK_EPILOG = """\b
   anvil task create "构造 PoC" --parent $ANVIL_TASK_ID --parent-step S3 \\
     --assignee vuln-verifier --acceptance "PoC 可复现" --scope-paths poc/ \\
     --due-at 2026-12-01T18:00:00+08:00
+  anvil task delegation-request $ANVIL_TASK_ID --parent-step S3 \\
+    --assignee developer --artifact-step S2 --blocking-step S3 \\
+    --reason "S2 approved 但共享分支仍是旧版" --ttl 3600
+  anvil task delegation-consume <request-id>       # 父 step 角色一条命令创建委派
   anvil task delegation-accept <子任务ID>
   anvil task delegation-reject <子任务ID> --feedback "缺少命令输出"
   anvil task reviewers $ANVIL_TASK_ID --assignees auditor
@@ -807,6 +817,22 @@ def task_cmd(
         None, "--due-at",
         help="create：委派截止时间，ISO8601（如 2026-12-01T18:00:00+08:00）",
         rich_help_panel="查询 / 创建"),
+    artifact_step: str = typer.Option(
+        None, "--artifact-step",
+        help="create/delegation-request：被修复产物的步骤 id（如 S2）",
+        rich_help_panel="查询 / 创建"),
+    blocking_step: str = typer.Option(
+        None, "--blocking-step",
+        help="create/delegation-request：被阻塞的步骤 id（默认=父 step）",
+        rich_help_panel="查询 / 创建"),
+    reason: str = typer.Option(
+        None, "--reason",
+        help="create/delegation-request：委派原因/血缘说明",
+        rich_help_panel="查询 / 创建"),
+    ttl: int = typer.Option(
+        None, "--ttl",
+        help="delegation-request：委派截止秒数（转成 due_at）",
+        rich_help_panel="查询 / 创建"),
     title: str = typer.Option(None, "--title", help="create：任务标题",
                               rich_help_panel="查询 / 创建"),
     description: str = typer.Option(None, "--description", help="create：任务描述",
@@ -883,11 +909,13 @@ def task_cmd(
     json_out: bool = typer.Option(False, "--json", help="输出 JSON",
                                   rich_help_panel="输出"),
 ):
-    """anvil task <list|show|delegations|create|assign|reviewers|claim|unclaim|heartbeat|submit|comment|mention|clarify|dispatch|delegation-accept|delegation-reject|cancel|reopen|delete|block|archive|unarchive|knowledge-list|knowledge-write|knowledge-delete> …"""
+    """anvil task <list|show|delegations|create|assign|reviewers|claim|unclaim|heartbeat|submit|comment|mention|clarify|dispatch|delegation-requests|delegation-request|delegation-consume|delegation-accept|delegation-reject|cancel|reopen|delete|block|archive|unarchive|knowledge-list|knowledge-write|knowledge-delete> …"""
     tid = target or DEFAULT_TASK
     needs_target = {"show", "delegations", "delegation-list", "note",
                     "claim", "unclaim", "heartbeat", "submit", "comment", "mention",
                     "dispatch", "delegation-accept", "delegation-reject",
+                    "delegation-requests", "delegation-request",
+                    "delegation-consume",
                     "cancel", "reopen", "delete", "block", "assign", "reviewers",
                     "archive", "unarchive", "knowledge-list", "knowledge-write",
                     "knowledge-delete", "clarify"}
@@ -910,6 +938,44 @@ def task_cmd(
         method, path = "GET", f"/api/v1/tasks/{tid}"
     elif action in ("delegations", "delegation-list"):
         method, path = "GET", f"/api/v1/tasks/{tid}/delegations"
+    elif action in ("delegation-requests", "delegation-request-list"):
+        method, path = "GET", f"/api/v1/tasks/{tid}/delegation-requests"
+    elif action == "delegation-request":
+        if not parent_step:
+            _usage_error(
+                "task delegation-request 需要 --parent-step <step>",
+                "例如 `anvil task delegation-request $ANVIL_TASK_ID "
+                "--parent-step S3 --assignee developer --artifact-step S2`。")
+        if not assignee:
+            _usage_error(
+                "task delegation-request 需要 --assignee <role>",
+                "请求只声明目标角色；父 step 角色消费后才会创建委派。")
+        p = {
+            "parent_step_id": parent_step.strip(),
+            "assignee": assignee.strip(),
+        }
+        if artifact_step:
+            p["artifact_step_id"] = artifact_step.strip()
+        if blocking_step:
+            p["blocking_step_id"] = blocking_step.strip()
+        if acceptance:
+            p["acceptance"] = [x.strip() for x in acceptance.split(";") if x.strip()]
+        if scope_paths:
+            p["scope_paths"] = [x.strip() for x in scope_paths.split(",") if x.strip()]
+        if title:
+            p["title"] = title.strip()
+        if description:
+            p["description"] = description.strip()
+        if reason:
+            p["reason"] = reason.strip()
+        if ttl is not None:
+            p["ttl"] = int(ttl)
+        method, path, payload = (
+            "POST", f"/api/v1/tasks/{tid}/delegation-requests", p)
+    elif action == "delegation-consume":
+        # target 是请求 id；父 step 角色一条命令创建委派。
+        method, path, payload = (
+            "POST", f"/api/v1/delegation-requests/{tid}/consume", {})
     elif action == "create":
         p = {"title": title or body or "untitled"}
         if type_:
@@ -926,6 +992,12 @@ def task_cmd(
             p["scope_paths"] = [x.strip() for x in scope_paths.split(",") if x.strip()]
         if due_at:
             p["due_at"] = due_at.strip()
+        if artifact_step:
+            p["artifact_step_id"] = artifact_step.strip()
+        if blocking_step:
+            p["blocking_step_id"] = blocking_step.strip()
+        if reason:
+            p["reason"] = reason.strip()
         if tags:
             p["tags"] = [x.strip() for x in tags.split(",") if x.strip()]
         if repo:
