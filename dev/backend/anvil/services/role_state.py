@@ -245,10 +245,20 @@ def task_role_states(conn, task_id: str, manager=None, *,
             latest_run = next((r for r in runs if r["id"] == current_run_id), None)
             run_status = latest_run["status"] if latest_run else None
         if run_status is None:
-            candidates = [
+            role_runs = [
                 r for r in runs if r.get("role_slug") == role
                 and (not contexts or (r.get("slice_key") or None) == (wf_slice or None))
             ]
+            # 角色有 workflow 步骤时，步骤状态是权威事实；不要被后来的回复/mention
+            # run 覆盖（例如后端重启把一条已发出回复的 mention run 标成 failed，
+            # 会让已 approved 的角色无端显示“失败，需要处理”）。
+            step_run_ids = {
+                str(s.get("run_id")) for s in steps
+                if s.get("role_slug") == role and s.get("run_id")
+                and (not contexts or (s.get("slice_key") or None) == (wf_slice or None))
+            }
+            step_runs = [r for r in role_runs if str(r.get("id")) in step_run_ids]
+            candidates = step_runs or role_runs
             if not candidates:
                 candidates = [r for r in runs if r.get("role_slug") == role]
             candidates.sort(

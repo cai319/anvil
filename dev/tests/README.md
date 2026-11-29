@@ -24,7 +24,7 @@ source .venv/bin/activate
 pytest tests/ -q
 ```
 
-当前基线：**1266 passed / 63 skipped**。
+当前基线：**1742 passed / 73 skipped**。
 
 跳过条件：
 

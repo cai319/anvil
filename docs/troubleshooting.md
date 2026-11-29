@@ -80,7 +80,7 @@ netstat -ano | findstr :7317
 ### Q10. 测试全部 skipped
 
 venv 缺少 `langgraph`。执行 `pip install -r backend/requirements.txt`，再运行测试。
-完整基线为 **1266 passed / 63 skipped**；未设置 `ANVIL_BIN` 或
+完整基线为 **1742 passed / 73 skipped**；未设置 `ANVIL_BIN` 或
 `ANVIL_COLLAB_EVAL_CMD` 时，CLI 契约与模型评测用例会增加跳过数。
 
 ### Q11. 修改了任务但 Agent 看不到最新配置
@@ -271,8 +271,9 @@ legacy 控制台 I/O 的 `PYTHONLEGACYWINDOWSSTDIO`。
    只写一条**非阻塞 comment**，不产生待回复的 `@human`；
 4. 重跑时步骤提示会带“上次失败原因”，帮助 agent 避免重复踩坑；
 5. 人工确认点（评审、gate、审批、决策僵局）不受影响，仍走 HITL；
-   角色最后一条 @ 是 @human 且人类尚未回复时，看门狗不会自动重试/重排队，
-   human 回复后由 mention 端点唤醒。
+   角色最后一条 @ 是 @human 且人类尚未回复时，看门狗不会自动重试/重排队；
+   human 回复后由 mention 端点唤醒。若该角色随后收到新的 `@` 工作请求，legacy
+   等待也会解除，避免一条知会式 `@human` 永久压住后续 run。
 
 调度器每轮（默认 5 秒）还会自愈：`created` 重投、`projecting` 卡住重投、死进程回收、
 挂起步骤续跑、失败 run 重排队。可用 `ANVIL_AUTO_RECOVER=0` 关闭自动重试。

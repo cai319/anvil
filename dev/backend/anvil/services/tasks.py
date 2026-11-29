@@ -1917,8 +1917,16 @@ def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
         return False
     if payload.get("target") != "human":
         return False
+    after = timeline[last + 1:]
     # 人类评论/mention 都视为已回应；保持与旧看门狗行为一致。
-    return not any(e["role"] == "human" for e in timeline[last + 1:])
+    if any(e["role"] == "human" for e in after):
+        return False
+    # @human 之后又有角色 @ 回本角色：这是新的工作请求，不是单纯等人工。
+    # 否则一条“无异议不用回复”的知会会永久压住后续 mention run 的自动恢复。
+    if any(e["kind"] == "mention"
+           and (e.get("payload") or {}).get("target") == role for e in after):
+        return False
+    return True
 
 
 def timeline_events(conn: sqlite3.Connection, tid: str) -> list[dict]:

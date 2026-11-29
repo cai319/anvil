@@ -109,3 +109,36 @@ def test_task_role_states_loader_uses_runtime_and_claim(tmp_path):
         assert row["working_here"] is True
     finally:
         conn.close()
+
+
+def test_task_role_states_prefers_step_run_over_later_failed_mention(tmp_path):
+    """步骤状态是权威：后来的 mention run 失败不能让已 approved 的角色显示失败。"""
+    from anvil.db import connect
+    from anvil.services import role_state as role_state_service
+    from anvil.services import tasks as tasks_service
+    from anvil.services import workflow as workflow_service
+
+    conn = connect(str(tmp_path / "s2.db"))
+    try:
+        task = tasks_service.create(
+            conn, title="T", assignee="dev", assignees=["dev"])
+        wf = workflow_service.create_workflow(
+            conn, task["id"], {"steps": [{"id": "S1", "title": "x", "role": "dev"}]})
+        conn.execute(
+            "UPDATE workflow_steps SET status='approved', run_id='R-STEP' "
+            "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
+            "VALUES ('R-STEP','dev',?,'completed','2026-01-01T00:00:00+00:00')",
+            (task["id"],))
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+            "failure_class) VALUES ('R-MENTION','dev',?,'failed',"
+            "'2026-01-02T00:00:00+00:00','agent_exit_143')", (task["id"],))
+        conn.commit()
+
+        rows = role_state_service.task_role_states(conn, task["id"], None)
+        row = next(r for r in rows if r["role_slug"] == "dev")
+        assert row["state"] == "done"
+    finally:
+        conn.close()

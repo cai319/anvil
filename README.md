@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.64.0（schema 版本/备份/upgrade、运行时兼容矩阵、运行态对账；包含 v1.63 slice/cycle/loop 与 hardening 能力）
+- **当前版本**：v1.64.1（v1.64.0 schema/备份/upgrade、运行时兼容矩阵、运行态对账；v1.64.1 修复 HITL 等待解除与角色状态步骤优先；包含 v1.63 slice/cycle/loop 与 hardening 能力）
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -36,6 +36,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **Slice/Cycle/Loop 与 slice 级决策（v1.63.0）**：slice = 一个 step 实例/块；cycle = loop 的一次迭代（原 `slice_key` 分组）；loop = step 的规划模式，支持多个/嵌套 loop。每个 slice 独立上下文；角色用 `anvil task mention --to human --decision` 发起 slice 级决策，human 用 `--reply-to <decision_id>` 答复；pending 只阻塞该 slice 及其依赖后继。`GET /workflows/{wid}/slices` 查看 slice/cycle/loop，`GET /tasks/{tid}/decisions` 查询决策。后端重启不再把运行中 run 判成 agent 失败，自动恢复有上限。
 - **引擎执行验收检查（v1.62）**：切片 scope 用结构化 spec 声明验收项（test / command / file_assert / manual），引擎在 base 上跑红、在 verify 上跑绿；只有断言失败算合法红，导入/收集、超时、信号等 harness 错误不消耗 fix 预算。锁定集合固定测试文件、运行器配置、测试依赖组与 stub 签名，execute 不能改考题；decide 逐项记录 `met / unmet / n.a.`，存在 `unknown` 不允许通过；manual 占比超过 30% 时该片判权归 human。
 - **升级与运行时可靠性（v1.64.0）**：数据库记录 `schema.version`，旧库迁移前自动备份、失败恢复；`anvil upgrade --check|--backup|--migrate|--doctor` 本地完成升级与自检。`anvil runtime matrix` 汇总 runtime × CLI 版本 × OS/沙箱后端的 canary 矩阵与发布门禁；治理页「运行态对账」展示过期 token、陈旧 run/workflow、缺失 runtime、旧上下文槽，并由 human 明确授权修复。打包版提供蓝绿升级脚本与容器升级 runbook。
+- **HITL 等待与角色状态修复（v1.64.1）**：知会式 `@human` 之后若角色又收到新的 `@` 工作请求，legacy 等待自动解除，不再压住后续 run；角色状态优先采用 workflow 步骤 run，避免已 approved 的步骤被后来失败的 mention run 误显示为失败。
 - **记忆与知识**：`PRINCIPLES.md`（耐久准则）+ 角色经验卡 + FTS5 + 分层知识作用域
   （频道 / 主题知识库 / 任务级知识库 / 角色 / 共享）；知识卡模板、审批、版本、过期/复核/冲突检测；
   角色知识必须经过“成功实践 + 提炼”门控。任务起始上下文以角色画像与能力为主，历史知识按
@@ -294,8 +295,8 @@ planner 才创建/绑定角色，完成前 workflow 审批保持锁定。
   - 等其它角色（run=`suspended`）：5 秒 tick 只续租和做健康检查；对方仍有活跃 run
     或正忙时不唤醒等待方；对方空闲/失联超过 `ANVIL_STEP_NUDGE_SECONDS` 才唤醒等待方
     检查 inbox/重新询问。
-  - 等 human（run=`suspended`）：`_waiting_for_human` 命中后不自动重试，human 回复后
-    由 mention 端点唤醒。
+  - 等 human（run=`suspended`）：`_waiting_for_human` 命中后不自动重试；human 回复，
+    或该角色收到新的 `@` 工作请求后，由 mention 端点唤醒/解除等待。
   - 等模型/工具返回（run=`running`、进程 busy）：5 秒 tick 只做 liveness 检查；
     超过 run 级 timeout（默认 3600 秒）才重置会话并进入自动恢复。
   - 等待期间任务/角色租约会自动续租，不会因为 30 分钟没 heartbeat 被判失联。
@@ -631,14 +632,16 @@ cd dev
 pytest tests/ -q
 ```
 
-当前基线：**1550 passed + 64 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
-`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.62.1 修复角色运行时临时目录与
-宿主会话环境；v1.62.0 覆盖引擎执行验收检查与
-切片契约锁定（红/绿校验、合法红与 harness 分类、锁定集合、plan 门禁与覆盖矩阵、
-逐项判定与 manual 比例、replan 弱化检测、检查台账、diff/时长运行上限）；
-v1.60.2 修复下拉居中、澄清问题送达提示与轮次口径；v1.60.1 修复角色下拉与 PoC
-实时日志；v1.60.0 覆盖执行沙箱与受控 PoC；v1.51.1 覆盖新增的澄清、角色思考强度、
-角色建议门禁、收件箱提醒生命周期、功能开关默认恢复、工具治理与大厅性能。
+当前基线：**1742 passed + 73 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
+`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.64.1 修复 HITL 等待解除与
+角色状态步骤优先；v1.64.0 覆盖 schema/upgrade、运行时兼容矩阵与运行态对账；
+v1.63.0 覆盖 slice/cycle/loop、per-slice 上下文与 slice 级人工决策；v1.62.1 修复
+角色运行时临时目录与宿主会话环境；v1.62.0 覆盖引擎执行验收检查与切片契约锁定
+（红/绿校验、合法红与 harness 分类、锁定集合、plan 门禁与覆盖矩阵、逐项判定与
+manual 比例、replan 弱化检测、检查台账、diff/时长运行上限）；v1.60.2 修复下拉居中、
+澄清问题送达提示与轮次口径；v1.60.1 修复角色下拉与 PoC 实时日志；v1.60.0 覆盖执行
+沙箱与受控 PoC；v1.51.1 覆盖新增的澄清、角色思考强度、角色建议门禁、收件箱提醒
+生命周期、功能开关默认恢复、工具治理与大厅性能。
 
 CLI 契约测试需要安装 `anvil` 并指定可执行文件：
 
@@ -830,6 +833,7 @@ anvil init
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [docs/v1.64.1-release.md](docs/v1.64.1-release.md)：v1.64.1 修复 HITL 等待解除与角色状态步骤优先
 - [docs/v1.64.0-release.md](docs/v1.64.0-release.md)：v1.64.0 schema/upgrade、运行时兼容矩阵、运行态对账与打包升级
 - [docs/v1.63.0-release.md](docs/v1.63.0-release.md)：v1.63.0 slice/cycle/loop 模型、per-slice 上下文、slice 级人工决策与重启韧性
 - [docs/v1.62.1-release.md](docs/v1.62.1-release.md)：v1.62.1 修复角色运行时临时目录与宿主会话环境（Claude Code EPERM）
