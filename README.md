@@ -1,5 +1,7 @@
 # Anvil · 本地多 Agent 编排系统
 
+> 作者 / 维护者：ikaruga 00818083
+
 Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已安装的 CLI Agent（Claude Code、Codex CLI、Gemini CLI 等）抽象成长期存在的**角色**；Cindy 先澄清意图、再规划工作流，角色执行步骤，人类在关键节点审批。数据、记忆和日志都留在本机。
 
 - **后端**：FastAPI + SQLite（WAL）+ 文件系统

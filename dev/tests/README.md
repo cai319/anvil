@@ -1,5 +1,7 @@
 # Anvil 测试说明
 
+> 作者 / 维护者：ikaruga 00818083
+
 Anvil 的测试覆盖后端服务、FastAPI 集成、LangGraph/调度、CLI 契约与模型评测。
 默认不依赖真实 Agent 模型；只有显式配置环境变量时才运行外部评测。
 

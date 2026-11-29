@@ -2,6 +2,7 @@
   "name": "anvil-frontend",
   "private": true,
   "version": "1.63.0",
+  "author": "ikaruga 00818083",
   "type": "module",
   "scripts": {
     "dev": "vite",
