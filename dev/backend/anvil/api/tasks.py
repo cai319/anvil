@@ -110,6 +110,10 @@ def create_task(body: TaskIn, conn=Depends(get_db),
                 status_code=403,
                 detail="agent is not a participant of the parent task",
             )
+    if (body.artifact_step_id or body.blocking_step_id) and not body.parent_step_id:
+        raise HTTPException(
+            status_code=422,
+            detail="artifact_step_id/blocking_step_id require parent_step_id")
     if body.parent_step_id:
         if not body.parent_id:
             raise HTTPException(

@@ -264,6 +264,19 @@ async def test_blocking_requires_artifact(client, app):
     assert "requires artifact_step_id" in r.text
 
 
+async def test_lineage_requires_parent_step(client, app):
+    """没有父 step 的普通任务不能携带委派血缘。"""
+    await _seed(client)
+    r = await client.post(
+        f"{API}/tasks", json={
+            "title": "无父 step 血缘", "parent_id": "T-WF",
+            "artifact_step_id": "S2", "blocking_step_id": "S3",
+        },
+        headers=auth_headers("pm"))
+    assert r.status_code == 422, r.text
+    assert "require parent_step_id" in r.text
+
+
 async def test_direct_creation_persists_lineage(client, app):
     """父 step 角色直接建委派也要校验并落血缘（TaskIn 路径）。"""
     await _seed(client)
