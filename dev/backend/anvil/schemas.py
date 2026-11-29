@@ -138,6 +138,9 @@ class TaskIn(BaseModel):
     created_by: str | None = None
     parent_id: str | None = None
     parent_step_id: str | None = None
+    artifact_step_id: str | None = None
+    blocking_step_id: str | None = None
+    reason: str | None = None
     due_at: str | None = None
     depends_on: list[str] = Field(default_factory=list)
     knowledge_repos: list[str | KnowledgeRepoIn] | None = None
@@ -634,6 +637,9 @@ class TaskOut(BaseModel):
     created_by: str | None = None
     parent_id: str | None = None
     parent_step_id: str | None = None
+    artifact_step_id: str | None = None
+    blocking_step_id: str | None = None
+    reason: str | None = None
     source_task_id: str | None = None
     source_slice_key: str | None = None
     source_step_id: str | None = None
@@ -1101,6 +1107,47 @@ class RoleRuntimeStatusOut(BaseModel):
     contexts: list[RoleTaskContextOut] = Field(default_factory=list)
 
 
+class DelegationRequestIn(BaseModel):
+    """结构化委派请求：不创建 tasks 行，只唤醒父 step 角色。"""
+    parent_step_id: str
+    assignee: str
+    artifact_step_id: str | None = None
+    blocking_step_id: str | None = None
+    scope_paths: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    title: str | None = None
+    description: str | None = None
+    reason: str | None = None
+    ttl: int | None = None
+
+
+class DelegationRequestOut(BaseModel):
+    id: str
+    task_id: str
+    workflow_id: str | None = None
+    parent_step_id: str
+    assignee: str
+    artifact_step_id: str | None = None
+    blocking_step_id: str | None = None
+    artifact_step_title: str | None = None
+    blocking_step_title: str | None = None
+    lineage: str | None = None
+    scope_paths: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    title: str | None = None
+    description: str | None = None
+    reason: str | None = None
+    ttl_seconds: int | None = None
+    due_at: str | None = None
+    requested_by: str | None = None
+    status: str = "pending"
+    created_task_id: str | None = None
+    consumed_at: str | None = None
+    consumed_by: str | None = None
+    created_at: str
+    updated_at: str
+
+
 class DelegationOut(BaseModel):
     """委派工单：声明前端/CLI 使用的稳定字段；其余 task 列透传。"""
     model_config = ConfigDict(extra="allow")
@@ -1112,6 +1159,12 @@ class DelegationOut(BaseModel):
     parent_id: str | None = None
     parent_step_id: str | None = None
     step_title: str | None = None
+    artifact_step_id: str | None = None
+    blocking_step_id: str | None = None
+    artifact_step_title: str | None = None
+    blocking_step_title: str | None = None
+    lineage: str | None = None
+    reason: str | None = None
     created_by: str | None = None
     assignee: str | None = None
     assignees: list[str] = Field(default_factory=list)
@@ -1196,6 +1249,12 @@ class TaskChildOut(BaseModel):
     created_by: str | None = None
     parent_step_id: str | None = None
     step_title: str | None = None
+    artifact_step_id: str | None = None
+    blocking_step_id: str | None = None
+    artifact_step_title: str | None = None
+    blocking_step_title: str | None = None
+    lineage: str | None = None
+    reason: str | None = None
     due_at: str | None = None
     acceptance: list[str] = Field(default_factory=list)
     scope_paths: list[str] = Field(default_factory=list)

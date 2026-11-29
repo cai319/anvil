@@ -386,6 +386,8 @@ def create_app(cfg: dict | None = None) -> FastAPI:
     app.include_router(runtimes.router, prefix="/api/v1/runtimes", tags=["runtimes"])
     app.include_router(roles.router, prefix="/api/v1", tags=["roles"])
     app.include_router(tasks.router, prefix="/api/v1/tasks", tags=["tasks"])
+    app.include_router(
+        tasks.delegation_request_router, prefix="/api/v1", tags=["tasks"])
     app.include_router(findings.router, prefix="/api/v1", tags=["findings"])
     app.include_router(inbox.router, prefix="/api/v1", tags=["inbox"])
     app.include_router(agent_inbox.router, prefix="/api/v1", tags=["agent-inbox"])

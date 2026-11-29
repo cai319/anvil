@@ -43,6 +43,12 @@ export function childFromDelegation(d: Delegation): TaskChild {
     created_by: d.created_by,
     parent_step_id: d.parent_step_id,
     step_title: d.step_title,
+    artifact_step_id: d.artifact_step_id,
+    blocking_step_id: d.blocking_step_id,
+    artifact_step_title: d.artifact_step_title,
+    blocking_step_title: d.blocking_step_title,
+    lineage: d.lineage,
+    reason: d.reason,
     due_at: d.due_at,
     acceptance: d.acceptance ?? [],
     scope_paths: d.scope_paths ?? [],
@@ -79,6 +85,12 @@ export function childFromDispatch(d: TaskDispatch): TaskChild {
       : null,
     parent_step_id: d.source_step_id,
     step_title: null,
+    artifact_step_id: null,
+    blocking_step_id: null,
+    artifact_step_title: null,
+    blocking_step_title: null,
+    lineage: null,
+    reason: null,
     due_at: null,
     acceptance: [],
     scope_paths: [],
@@ -184,6 +196,12 @@ export function ChildTaskCard({ c, onChanged }: { c: TaskChild; onChanged: () =>
         )}
         {c.created_at && <span className="muted">{formatClock(c.created_at)}</span>}
       </div>
+      {isDelegation && c.lineage && (
+        <div className="muted wf-deps">
+          血缘：{c.lineage}
+          {c.reason ? ` · ${c.reason}` : ""}
+        </div>
+      )}
       {c.acceptance?.length > 0 && (
         <div className="delegation-acceptance">验收：{c.acceptance.join("；")}</div>
       )}

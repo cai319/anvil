@@ -17,8 +17,9 @@ from pathlib import Path
 from .. import config
 from ..util import (ConflictError, jdumps, jloads, new_id, now_iso, read_text_file,
                     validate_component_id)
-from . import (governance, knowledge, knowledge_binding, ledger, repo_catalog,
-               slice_decisions, task_workspace, wake as wake_service, workspace)
+from . import (delegation_lineage, governance, knowledge, knowledge_binding,
+               ledger, repo_catalog, slice_decisions, task_workspace,
+               wake as wake_service, workspace)
 
 LEASE_SECONDS = 1800  # design §5.5 租期 30 分钟
 TERMINAL_TASK_STATUSES = ("done", "closed")
@@ -120,6 +121,9 @@ def create(conn: sqlite3.Connection, *, id: str | None = None, title: str,
            plan_seed: dict | None = None,
            created_by: str | None = None, parent_id: str | None = None,
            parent_step_id: str | None = None, due_at: str | None = None,
+           artifact_step_id: str | None = None,
+           blocking_step_id: str | None = None,
+           reason: str | None = None,
            depends_on: list[str] | None = None,
            knowledge_repos: list | None = None,
            knowledge_repos_source: str = "human",
@@ -190,13 +194,15 @@ def create(conn: sqlite3.Connection, *, id: str | None = None, title: str,
                               base_branch, scope_paths_json, description, acceptance_json,
                               assignee, plan_first, planner, plan_seed_json, created_by, parent_id,
                               parent_step_id, parent_workflow_id, parent_execution_no, due_at,
+                              artifact_step_id, blocking_step_id, reason,
                               created_at, updated_at, issue_board_enabled)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (tid, title, type, "todo", priority, jdumps(tags), repo, workspace_id, base_branch,
          jdumps(scope_paths or []), description, jdumps(acceptance or []),
          assignee, int(plan_first or board_enabled), planner,
          jdumps(plan_seed) if plan_seed else None,
          created_by, parent_id, parent_step_id, parent_wf_id, parent_exec_no, due_at,
+         artifact_step_id, blocking_step_id, reason,
          now, now, int(board_enabled)),
     )
     if board_enabled:
@@ -350,6 +356,8 @@ def list_delegations(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
     rows = conn.execute(
         """SELECT t.*,
                   ws.title AS step_title,
+                  aws.title AS artifact_step_title,
+                  bws.title AS blocking_step_title,
                   r.id AS run_id, r.status AS run_status,
                   r.failure_class AS run_failure_class,
                   r.failure_message AS run_failure_message,
@@ -368,6 +376,16 @@ def list_delegations(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
               AND ws.workflow_id=(
                   SELECT w.id FROM workflows w WHERE w.task_id=t.parent_id
                   ORDER BY w.created_at DESC, w.rowid DESC LIMIT 1)
+             LEFT JOIN workflow_steps aws
+               ON aws.step_id=t.artifact_step_id
+              AND aws.workflow_id=(
+                  SELECT w.id FROM workflows w WHERE w.task_id=t.parent_id
+                  ORDER BY w.created_at DESC, w.rowid DESC LIMIT 1)
+             LEFT JOIN workflow_steps bws
+               ON bws.step_id=t.blocking_step_id
+              AND bws.workflow_id=(
+                  SELECT w.id FROM workflows w WHERE w.task_id=t.parent_id
+                  ORDER BY w.created_at DESC, w.rowid DESC LIMIT 1)
              LEFT JOIN runs r
                ON r.id=(SELECT x.id FROM runs x WHERE x.task_id=t.id
                         ORDER BY x.started_at DESC, x.rowid DESC LIMIT 1)
@@ -383,6 +401,8 @@ def list_delegations(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
         d["assignees"] = [x["role_slug"] for x in conn.execute(
             "SELECT role_slug FROM task_assignees WHERE task_id=? ORDER BY joined_at",
             (d["id"],))]
+        d["lineage"] = delegation_lineage.lineage_label(
+            d.get("artifact_step_id"), d.get("blocking_step_id"))
         out.append(d)
     return out
 

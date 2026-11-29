@@ -63,6 +63,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_by       TEXT,
     parent_id        TEXT,
     parent_step_id   TEXT,                          -- 委派工单：父任务下的 workflow step
+    artifact_step_id TEXT,                          -- 委派血缘：被修复产物的来源步骤
+    blocking_step_id TEXT,                          -- 委派血缘：等待该交付的步骤
+    reason           TEXT,                          -- 委派原因（血缘说明）
     due_at           TEXT,                          -- 委派工单截止时间（展示/后续告警）
     review_rejected_at TEXT,                        -- 最终评审驳回后等待返工；阻止自动回弹
     -- DEPRECATED: 旧版美元成本字段，仅保留兼容；不再写入/展示。Token 见 token_usage。
@@ -93,6 +96,34 @@ CREATE TABLE IF NOT EXISTS task_deps (
     depends_on TEXT NOT NULL,
     PRIMARY KEY (task_id, depends_on)
 );
+
+-- 结构化委派请求：PM/协调者登记意图，只唤醒父 step 角色；
+-- 父 step 角色消费后才创建 tasks 行（谁委派谁创建）。
+CREATE TABLE IF NOT EXISTS delegation_requests (
+    id                TEXT PRIMARY KEY,
+    task_id           TEXT NOT NULL,
+    workflow_id       TEXT,
+    parent_step_id    TEXT NOT NULL,
+    assignee          TEXT NOT NULL,
+    artifact_step_id  TEXT,
+    blocking_step_id  TEXT,
+    scope_paths_json  TEXT NOT NULL DEFAULT '[]',
+    acceptance_json   TEXT NOT NULL DEFAULT '[]',
+    title             TEXT,
+    description       TEXT,
+    reason            TEXT,
+    ttl_seconds       INTEGER,
+    due_at            TEXT,
+    requested_by      TEXT NOT NULL,
+    status            TEXT NOT NULL DEFAULT 'pending',  -- pending|consumed|cancelled
+    created_task_id   TEXT,
+    consumed_at       TEXT,
+    consumed_by       TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_delegation_requests_task
+    ON delegation_requests(task_id, status, created_at);
 
 CREATE TABLE IF NOT EXISTS task_assignees (
     task_id   TEXT NOT NULL,
@@ -1380,6 +1411,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_run_recovery_v1(conn)
     _migrate_dispatch_child_v1(conn)
     _migrate_delegation_scope_v1(conn)
+    _migrate_delegation_request_v1(conn)
     _migrate_wake_requests_v1(conn)
     _migrate_wake_requests_v2(conn)
     _migrate_dispatch_notify_v1(conn)
@@ -2164,6 +2196,48 @@ def _migrate_delegation_scope_v1(conn: sqlite3.Connection) -> None:
         except sqlite3.OperationalError:
             pass
     _set_setting(conn, "schema.delegation_scope_v1", "1")
+    conn.commit()
+
+
+def _migrate_delegation_request_v1(conn: sqlite3.Connection) -> None:
+    """结构化委派请求 + 工单血缘（#35）：请求表 + tasks 血缘列。"""
+    if _setting(conn, "schema.delegation_request_v1"):
+        return
+    for spec in ("artifact_step_id TEXT", "blocking_step_id TEXT", "reason TEXT"):
+        try:
+            conn.execute(f"ALTER TABLE tasks ADD COLUMN {spec}")
+        except sqlite3.OperationalError:
+            pass
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS delegation_requests (
+            id                TEXT PRIMARY KEY,
+            task_id           TEXT NOT NULL,
+            workflow_id       TEXT,
+            parent_step_id    TEXT NOT NULL,
+            assignee          TEXT NOT NULL,
+            artifact_step_id  TEXT,
+            blocking_step_id  TEXT,
+            scope_paths_json  TEXT NOT NULL DEFAULT '[]',
+            acceptance_json   TEXT NOT NULL DEFAULT '[]',
+            title             TEXT,
+            description       TEXT,
+            reason            TEXT,
+            ttl_seconds       INTEGER,
+            due_at            TEXT,
+            requested_by      TEXT NOT NULL,
+            status            TEXT NOT NULL DEFAULT 'pending',
+            created_task_id   TEXT,
+            consumed_at       TEXT,
+            consumed_by       TEXT,
+            created_at        TEXT NOT NULL,
+            updated_at        TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_delegation_requests_task
+            ON delegation_requests(task_id, status, created_at);
+        """
+    )
+    _set_setting(conn, "schema.delegation_request_v1", "1")
     conn.commit()
 
 

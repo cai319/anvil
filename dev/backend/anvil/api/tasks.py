@@ -11,17 +11,23 @@ from fastapi.responses import JSONResponse
 from .. import config, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import (
-    ClaimIn, CommentIn, DecisionRequestOut, DelegationOut, DepIn, ReviewIn,
-    SubmitIn, TaskChildOut, TaskChildrenOut, TaskDispatchOut, TaskIn,
-    TaskKnowledgeOut, TaskOut, TaskPatch, TaskRoleStatesBatchOut,
-    TaskRoleStatesOut, SubagentRecordOut, TimelineEventOut,
+    ClaimIn, CommentIn, DecisionRequestOut, DelegationOut, DelegationRequestIn,
+    DelegationRequestOut, DepIn, ReviewIn, SubmitIn, TaskChildOut,
+    TaskChildrenOut, TaskDispatchOut, TaskIn, TaskKnowledgeOut, TaskOut,
+    TaskPatch, TaskRoleStatesBatchOut, TaskRoleStatesOut, SubagentRecordOut,
+    TimelineEventOut,
 )
-from ..services import knowledge_quality, ledger, repo_catalog, slice_decisions
+from ..services import (
+    delegation_lineage, delegation_requests, knowledge_quality, ledger,
+    repo_catalog, slice_decisions,
+)
 from ..services.tasks import ConflictError
 from ..util import jdumps, now_iso
 from . import access, events
 
 router = APIRouter()
+# 请求消费端点挂在 /api/v1 下，父 step 角色只需请求 id 即可一条命令创建委派。
+delegation_request_router = APIRouter()
 
 
 def _assert_session_task(conn, auth: Auth, tid: str) -> None:
@@ -157,6 +163,16 @@ def create_task(body: TaskIn, conn=Depends(get_db),
             if role_row is None or not role_row.get("enabled", True):
                 raise HTTPException(
                     status_code=404, detail=f"delegate role not found or disabled: {slug}")
+        try:
+            lineage = delegation_lineage.validate_lineage(
+                conn, task_id=body.parent_id, parent_step_id=body.parent_step_id,
+                artifact_step_id=body.artifact_step_id,
+                blocking_step_id=body.blocking_step_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        body.blocking_step_id = lineage["blocking_step_id"]
         if not body.type:
             body.type = "delegation"
     if auth.role and not body.parent_step_id:
@@ -173,6 +189,8 @@ def create_task(body: TaskIn, conn=Depends(get_db),
         plan_first=body.plan_first, planner=body.planner, plan_seed=body.plan_seed,
         created_by=body.created_by,
         parent_id=body.parent_id, parent_step_id=body.parent_step_id,
+        artifact_step_id=body.artifact_step_id,
+        blocking_step_id=body.blocking_step_id, reason=body.reason,
         due_at=body.due_at,
         depends_on=body.depends_on,
         knowledge_repos=repos or None,
@@ -987,6 +1005,59 @@ def list_delegations(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_au
         return services.tasks.list_delegations(conn, tid)
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
+
+
+@router.get("/{tid}/delegation-requests",
+            response_model=list[DelegationRequestOut])
+def list_delegation_requests(
+    tid: str, status: str | None = Query(None),
+    conn=Depends(get_db), auth: Auth = Depends(get_auth),
+):
+    """结构化委派请求列表：PM 发起的 pending 请求对任务参与者可见。"""
+    _assert_session_task(conn, auth, tid)
+    try:
+        return delegation_requests.list_requests(conn, tid, status=status)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="task not found")
+
+
+@router.post("/{tid}/delegation-requests", status_code=201,
+             response_model=DelegationRequestOut)
+def create_delegation_request(
+    tid: str, body: DelegationRequestIn,
+    conn=Depends(get_db), auth: Auth = Depends(get_auth),
+):
+    """PM/协调者登记结构化委派请求：不创建 tasks 行，只唤醒父 step 角色。"""
+    _assert_session_task(conn, auth, tid)
+    try:
+        return delegation_requests.create_request(
+            conn, task_id=tid, parent_step_id=body.parent_step_id,
+            assignee=body.assignee, artifact_step_id=body.artifact_step_id,
+            blocking_step_id=body.blocking_step_id,
+            scope_paths=body.scope_paths, acceptance=body.acceptance,
+            title=body.title, description=body.description,
+            reason=body.reason, ttl=body.ttl, requested_by=auth.role)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@delegation_request_router.post(
+    "/delegation-requests/{rid}/consume", response_model=TaskOut)
+def consume_delegation_request(
+    rid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth),
+):
+    """父 step 角色消费请求并创建 delegation（谁委派谁创建）。"""
+    try:
+        return delegation_requests.consume_request(
+            conn, rid, actor=auth.role)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="delegation request not found")
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _delegation_actor(task: dict, auth: Auth) -> str:
