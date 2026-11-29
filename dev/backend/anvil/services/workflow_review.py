@@ -131,6 +131,24 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             conn.commit()
             return get_workflow(conn, wid)  # type: ignore[return-value]
 
+        if approve:
+            # #33 decision 步骤也可能声明产物 spec：通过前按共享分支复验。
+            from . import artifact_gate
+            artifact_verify = artifact_gate.verification_for_step(
+                conn, wf, step)
+            if artifact_verify is not None:
+                artifact_gate.apply_verification(
+                    conn, wid, step_id, artifact_verify)
+                if packet:
+                    reviews.set_packet_artifact(
+                        conn, packet["id"],
+                        artifact_gate.bundle(
+                            step.get("artifact"), artifact_verify))
+                if not artifact_verify["ok"]:
+                    conn.commit()
+                    raise ConflictError(
+                        artifact_gate.failure_message(artifact_verify))
+
         if step["run_id"]:
             # 直接 UPDATE，避免 runs.set_status 内部 commit 打断 BEGIN IMMEDIATE。
             run_row = conn.execute(
@@ -456,6 +474,24 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         latest = reviews.latest_packet(conn, wid, step_id)
         if packet_id and (latest is None or latest["id"] != packet_id):
             raise ConflictError("packet_superseded: refresh the review packet")
+        if approve:
+            # #33 审批时按共享分支复验产物：分支/commit/指纹不匹配则阻止通过，
+            # 并把本次复验结果作为证据记录进步骤与评审包。
+            from . import artifact_gate
+            artifact_verify = artifact_gate.verification_for_step(
+                conn, wf, step)
+            if artifact_verify is not None:
+                artifact_gate.apply_verification(
+                    conn, wid, step_id, artifact_verify)
+                if packet:
+                    reviews.set_packet_artifact(
+                        conn, packet["id"],
+                        artifact_gate.bundle(
+                            step.get("artifact"), artifact_verify))
+                if not artifact_verify["ok"]:
+                    conn.commit()
+                    raise ConflictError(
+                        artifact_gate.failure_message(artifact_verify))
         if approve and reviews.packet_has_stale_evidence(packet) \
                 and not acknowledge_stale and not override_reason:
             raise ConflictError(
