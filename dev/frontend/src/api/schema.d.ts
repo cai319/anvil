@@ -1374,6 +1374,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Decisions
+         * @description Slice 级决策请求：pending / answered / superseded / cancelled。
+         */
+        get: operations["list_decisions_api_v1_tasks__tid__decisions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/plan": {
         parameters: {
             query?: never;
@@ -1533,6 +1553,46 @@ export interface paths {
          */
         put: operations["edit_clarification_brief_api_v1_tasks__tid__clarification_brief_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/clarification/workspace-brief": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Workspace Brief
+         * @description human 只读查看工作区 brief.json；不写 DB、不自动导入。
+         */
+        get: operations["preview_workspace_brief_api_v1_tasks__tid__clarification_workspace_brief_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/clarification/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Workspace Brief
+         * @description human 查看后导入为草稿；必须显式 reviewed=true，导入后仍需结构化确认。
+         */
+        post: operations["import_workspace_brief_api_v1_tasks__tid__clarification_import_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2024,6 +2084,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workflows/{wid}/slices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Slices
+         * @description Slice/cycle 只读模型：每行 step 一个 slice，slice_key 分组为 cycle。
+         *
+         *     契约保持可扩展；loop 与 pending 决策字段供后续 ticket 填充。
+         */
+        get: operations["get_slices_api_v1_workflows__wid__slices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows/{wid}/metrics": {
         parameters: {
             query?: never;
@@ -2033,6 +2115,43 @@ export interface paths {
         };
         /** Get Metrics */
         get: operations["get_metrics_api_v1_workflows__wid__metrics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/check-ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Check Ledger
+         * @description 结构化检查台账与 GLOSSARY 指标报告（N_total / 有效红 / 可机械化等）。
+         */
+        get: operations["get_check_ledger_api_v1_workflows__wid__check_ledger_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/check-ledger/rows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Check Ledger Rows */
+        get: operations["get_check_ledger_rows_api_v1_workflows__wid__check_ledger_rows_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2330,6 +2449,28 @@ export interface paths {
          * @description AI decider escalates a decision to a human with a reason/triggers.
          */
         post: operations["escalate_step_api_v1_workflows__wid__steps__sid__escalate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/steps/{sid}/replan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replan Step
+         * @description 显式 replan：重开切片 scope，记录原因与新旧 spec 哈希。
+         *
+         *     弱化 diff 或第二次 replan 需要由 human 身份批准；旧红/绿证据作废。
+         */
+        post: operations["replan_step_api_v1_workflows__wid__steps__sid__replan_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3862,6 +4003,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{rid}/sandbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Run Sandbox
+         * @description 该 run 的沙箱实例/能力/峰值/退出原因；前端运行详情卡片使用。
+         */
+        get: operations["run_sandbox_api_v1_runs__rid__sandbox_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs/{rid}/timeline": {
         parameters: {
             query?: never;
@@ -4016,6 +4177,388 @@ export interface paths {
         get: operations["context_manifest_api_v1_runs__rid__context_manifest_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandbox/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sandbox Status */
+        get: operations["sandbox_status_api_v1_sandbox_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandbox/self-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sandbox Self Check
+         * @description 真实金丝雀；``{"force": true}`` 忽略缓存重跑（修复环境后使用）。
+         */
+        post: operations["sandbox_self_check_api_v1_sandbox_self_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sandbox/provision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sandbox Provision
+         * @description Windows WSL 一次性准备；必须显式 consent=true。
+         */
+        post: operations["sandbox_provision_api_v1_sandbox_provision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/poc-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Poc Jobs */
+        get: operations["list_poc_jobs_api_v1_poc_jobs_get"];
+        put?: never;
+        /** Create Poc Job */
+        post: operations["create_poc_job_api_v1_poc_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/poc-jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Poc Job */
+        get: operations["get_poc_job_api_v1_poc_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/poc-jobs/{job_id}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Poc Job Log */
+        get: operations["get_poc_job_log_api_v1_poc_jobs__job_id__log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/poc-jobs/{job_id}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Poc Job Evidence */
+        get: operations["get_poc_job_evidence_api_v1_poc_jobs__job_id__evidence_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/poc-jobs/{job_id}/artifacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Poc Job Artifacts */
+        get: operations["list_poc_job_artifacts_api_v1_poc_jobs__job_id__artifacts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/poc-jobs/{job_id}/artifacts/{rel_path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Poc Job Artifact */
+        get: operations["download_poc_job_artifact_api_v1_poc_jobs__job_id__artifacts__rel_path__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/poc-jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Poc Job */
+        post: operations["cancel_poc_job_api_v1_poc_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/poc-jobs/{job_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve Poc Job */
+        post: operations["approve_poc_job_api_v1_poc_jobs__job_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/poc-jobs/{job_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reject Poc Job */
+        post: operations["reject_poc_job_api_v1_poc_jobs__job_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/check-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Check Jobs */
+        get: operations["list_check_jobs_api_v1_check_jobs_get"];
+        put?: never;
+        /** Create Check Job */
+        post: operations["create_check_job_api_v1_check_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/check-jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Check Job */
+        get: operations["get_check_job_api_v1_check_jobs__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/check-jobs/{job_id}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Check Job Log */
+        get: operations["get_check_job_log_api_v1_check_jobs__job_id__log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/check-jobs/{job_id}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Check Job Evidence */
+        get: operations["get_check_job_evidence_api_v1_check_jobs__job_id__evidence_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/check-jobs/{job_id}/result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Check Job Result */
+        get: operations["get_check_job_result_api_v1_check_jobs__job_id__result_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/check-jobs/{job_id}/artifacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Check Job Artifacts */
+        get: operations["list_check_job_artifacts_api_v1_check_jobs__job_id__artifacts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/check-jobs/{job_id}/artifacts/{rel_path}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Check Job Artifact */
+        get: operations["download_check_job_artifact_api_v1_check_jobs__job_id__artifacts__rel_path__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/check-jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Check Job */
+        post: operations["cancel_check_job_api_v1_check_jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/check-jobs/{job_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve Check Job */
+        post: operations["approve_check_job_api_v1_check_jobs__job_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/check-jobs/{job_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reject Check Job */
+        post: operations["reject_check_job_api_v1_check_jobs__job_id__reject_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5441,6 +5984,57 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * DecisionRequestOut
+         * @description Slice 级人工决策请求；questions 为空表示通用回复卡。
+         */
+        DecisionRequestOut: {
+            /** Id */
+            id: string;
+            /** Task Id */
+            task_id: string;
+            /** Workflow Id */
+            workflow_id: string;
+            /**
+             * Execution No
+             * @default 1
+             */
+            execution_no: number;
+            /** Slice Id */
+            slice_id: string;
+            /** Role Slug */
+            role_slug?: string | null;
+            /** Slice Title */
+            slice_title?: string | null;
+            /** Parent Slice Id */
+            parent_slice_id?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
+            /** Loop Id */
+            loop_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Questions */
+            questions?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * State
+             * @default pending
+             * @enum {string}
+             */
+            state: "pending" | "answered" | "superseded" | "cancelled";
+            /** Answer */
+            answer?: unknown;
+            /** Answered By */
+            answered_by?: string | null;
+            /** Created At */
+            created_at: string;
+            /** Answered At */
+            answered_at?: string | null;
+            /** Superseded By */
+            superseded_by?: string | null;
+        };
+        /**
          * DelegationOut
          * @description 委派工单：声明前端/CLI 使用的稳定字段；其余 task 列透传。
          */
@@ -5722,6 +6316,10 @@ export interface components {
             poc_status: string;
             /** Poc */
             poc: string;
+            /** Verification */
+            verification?: {
+                [key: string]: unknown;
+            } | null;
             /** Fix Priority */
             fix_priority: string;
             /** Fix Suggestion */
@@ -6573,6 +7171,8 @@ export interface components {
             worktree_path?: string | null;
             /** Native Session Id */
             native_session_id?: string | null;
+            /** Sandbox Instance Id */
+            sandbox_instance_id?: string | null;
             /** Log Path */
             log_path?: string | null;
             /** Prompt */
@@ -7479,6 +8079,35 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** WorkflowCycleOut */
+        WorkflowCycleOut: {
+            /** Cycle Key */
+            cycle_key: string;
+            /** Title */
+            title?: string | null;
+            /** Loop Id */
+            loop_id?: string | null;
+            /**
+             * Status
+             * @default pending
+             */
+            status: string;
+            /**
+             * Slice Count
+             * @default 0
+             */
+            slice_count: number;
+            /**
+             * Done Count
+             * @default 0
+             */
+            done_count: number;
+            /**
+             * Pending Decision Count
+             * @default 0
+             */
+            pending_decision_count: number;
+        };
         /**
          * WorkflowDefinitionOut
          * @description 定义 JSON 的稳定子集；其余字段（slices/loop 等）原样透传。
@@ -7612,6 +8241,48 @@ export interface components {
             approved_count?: number | null;
             metrics?: components["schemas"]["WorkflowMetricsOut"] | null;
         };
+        /** WorkflowLoopOut */
+        WorkflowLoopOut: {
+            /** Loop Id */
+            loop_id: string;
+            /** Parent Loop Id */
+            parent_loop_id?: string | null;
+            /**
+             * Depth
+             * @default 0
+             */
+            depth: number;
+            /**
+             * Status
+             * @default pending
+             */
+            status: string;
+            /** Cycles */
+            cycles?: string[];
+            /** Body */
+            body?: string[];
+            /**
+             * Concurrency
+             * @default serial
+             * @enum {string}
+             */
+            concurrency: "serial" | "parallel";
+            /**
+             * Slice Count
+             * @default 0
+             */
+            slice_count: number;
+            /**
+             * Done Count
+             * @default 0
+             */
+            done_count: number;
+            /**
+             * Pending Decision Count
+             * @default 0
+             */
+            pending_decision_count: number;
+        };
         /** WorkflowMetricsDecisionsOut */
         WorkflowMetricsDecisionsOut: {
             /**
@@ -7717,7 +8388,30 @@ export interface components {
             decisions?: components["schemas"]["WorkflowMetricsDecisionsOut"];
             waiting?: components["schemas"]["WorkflowMetricsWaitingOut"];
             evidence?: components["schemas"]["WorkflowMetricsEvidenceOut"];
+            stage_slot?: components["schemas"]["WorkflowMetricsStageSlotOut"];
             tokens?: components["schemas"]["WorkflowMetricsTokensOut"];
+        };
+        /** WorkflowMetricsStageSlotOut */
+        WorkflowMetricsStageSlotOut: {
+            /**
+             * Decide Steps
+             * @default 0
+             */
+            decide_steps: number;
+            /**
+             * Runs
+             * @default 0
+             */
+            runs: number;
+            /**
+             * Workflows
+             * @default 0
+             */
+            workflows: number;
+            /** By Role */
+            by_role?: {
+                [key: string]: number;
+            };
         };
         /** WorkflowMetricsStepsOut */
         WorkflowMetricsStepsOut: {
@@ -7905,6 +8599,65 @@ export interface components {
             } | null;
             pending_revision?: components["schemas"]["PendingRevisionOut"] | null;
         };
+        /**
+         * WorkflowSliceOut
+         * @description 一个 slice（workflow_steps 行）；不含多个逻辑 step。
+         */
+        WorkflowSliceOut: {
+            /** Step Id */
+            step_id: string;
+            /** Title */
+            title?: string | null;
+            /** Role Slug */
+            role_slug?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
+            /** Loop Id */
+            loop_id?: string | null;
+            /** Loop Header Id */
+            loop_header_id?: string | null;
+            /** Body Step Id */
+            body_step_id?: string | null;
+            /** Parent Slice Id */
+            parent_slice_id?: string | null;
+            /**
+             * Slice Kind
+             * @default plain
+             * @enum {string}
+             */
+            slice_kind: "plain" | "loop_body" | "loop_header";
+            /**
+             * Slice Index
+             * @default 0
+             */
+            slice_index: number;
+            /**
+             * Status
+             * @default pending
+             */
+            status: string;
+            /** Run Id */
+            run_id?: string | null;
+            /** Context Key */
+            context_key?: string | null;
+            /** Pending Decision Id */
+            pending_decision_id?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+        };
+        /** WorkflowSlicesOut */
+        WorkflowSlicesOut: {
+            /** Workflow Id */
+            workflow_id: string;
+            /** Task Id */
+            task_id: string;
+            /** Loops */
+            loops?: components["schemas"]["WorkflowLoopOut"][];
+            /** Cycles */
+            cycles?: components["schemas"]["WorkflowCycleOut"][];
+            /** Slices */
+            slices?: components["schemas"]["WorkflowSliceOut"][];
+        };
         /** WorkflowStepOut */
         WorkflowStepOut: {
             /** Workflow Id */
@@ -7969,6 +8722,8 @@ export interface components {
             source_step_id?: string | null;
             /** Slice Key */
             slice_key?: string | null;
+            /** Stage */
+            stage?: string | null;
             /** Cycle Key */
             cycle_key?: string | null;
             /** Loop Id */
@@ -7982,6 +8737,7 @@ export interface components {
             /**
              * Slice Kind
              * @default plain
+             * @enum {string}
              */
             slice_kind: "plain" | "loop_body" | "loop_header";
             /** Slice Index */
@@ -8018,6 +8774,18 @@ export interface components {
             submitted_at?: string | null;
             /** Scope Paths */
             scope_paths?: string[];
+            /** Slice Lock */
+            slice_lock?: {
+                [key: string]: unknown;
+            } | null;
+            /** Slice Replan */
+            slice_replan?: {
+                [key: string]: unknown;
+            } | null;
+            /** Diff Stats */
+            diff_stats?: {
+                [key: string]: unknown;
+            };
             /** Lease Id */
             lease_id?: string | null;
             /**
@@ -11396,6 +12164,42 @@ export interface operations {
             };
         };
     };
+    list_decisions_api_v1_tasks__tid__decisions_get: {
+        parameters: {
+            query?: {
+                state?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionRequestOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     plan_task_api_v1_tasks__tid__plan_post: {
         parameters: {
             query?: never;
@@ -11659,6 +12463,80 @@ export interface operations {
         };
     };
     edit_clarification_brief_api_v1_tasks__tid__clarification_brief_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_workspace_brief_api_v1_tasks__tid__clarification_workspace_brief_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_workspace_brief_api_v1_tasks__tid__clarification_import_post: {
         parameters: {
             query?: never;
             header?: {
@@ -12861,6 +13739,40 @@ export interface operations {
             };
         };
     };
+    get_slices_api_v1_workflows__wid__slices_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowSlicesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_metrics_api_v1_workflows__wid__metrics_get: {
         parameters: {
             query?: never;
@@ -12882,6 +13794,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowMetricsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_check_ledger_api_v1_workflows__wid__check_ledger_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_check_ledger_rows_api_v1_workflows__wid__check_ledger_rows_get: {
+        parameters: {
+            query?: {
+                record_type?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -13533,6 +14515,47 @@ export interface operations {
         };
     };
     escalate_step_api_v1_workflows__wid__steps__sid__escalate_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    replan_step_api_v1_workflows__wid__steps__sid__replan_post: {
         parameters: {
             query?: never;
             header?: {
@@ -17314,6 +18337,40 @@ export interface operations {
             };
         };
     };
+    run_sandbox_api_v1_runs__rid__sandbox_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                rid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     run_timeline_api_v1_runs__rid__timeline_get: {
         parameters: {
             query?: never;
@@ -17578,6 +18635,867 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ContextManifestOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sandbox_status_api_v1_sandbox_status_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sandbox_self_check_api_v1_sandbox_self_check_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sandbox_provision_api_v1_sandbox_provision_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_poc_jobs_api_v1_poc_jobs_get: {
+        parameters: {
+            query?: {
+                task_id?: string | null;
+                finding_id?: string | null;
+                status?: string | null;
+                limit?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_poc_job_api_v1_poc_jobs_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_poc_job_api_v1_poc_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_poc_job_log_api_v1_poc_jobs__job_id__log_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_poc_job_evidence_api_v1_poc_jobs__job_id__evidence_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_poc_job_artifacts_api_v1_poc_jobs__job_id__artifacts_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_poc_job_artifact_api_v1_poc_jobs__job_id__artifacts__rel_path__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+                rel_path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_poc_job_api_v1_poc_jobs__job_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_poc_job_api_v1_poc_jobs__job_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_poc_job_api_v1_poc_jobs__job_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_check_jobs_api_v1_check_jobs_get: {
+        parameters: {
+            query?: {
+                task_id?: string | null;
+                status?: string | null;
+                limit?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_check_job_api_v1_check_jobs_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_check_job_api_v1_check_jobs__job_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_check_job_log_api_v1_check_jobs__job_id__log_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_check_job_evidence_api_v1_check_jobs__job_id__evidence_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_check_job_result_api_v1_check_jobs__job_id__result_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_check_job_artifacts_api_v1_check_jobs__job_id__artifacts_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_check_job_artifact_api_v1_check_jobs__job_id__artifacts__rel_path__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+                rel_path: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_check_job_api_v1_check_jobs__job_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_check_job_api_v1_check_jobs__job_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_check_job_api_v1_check_jobs__job_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

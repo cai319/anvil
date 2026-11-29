@@ -6,7 +6,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.62.1（v1.62 引擎执行验收检查与切片契约锁定；v1.62.1 修复从 agent shell 启动时角色运行时临时目录被沙箱拒绝的问题）
+- **当前版本**：v1.63.0（slice/cycle/loop 模型、per-slice 上下文、slice 级人工决策与重启韧性；v1.62.1 修复角色运行时临时目录被沙箱拒绝）
 
 > 内部架构、设计、ADR 与实现状态文档仅本地保留，不随仓库发布。
 
@@ -819,6 +819,7 @@ anvil init
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
 - [GLOSSARY.md](GLOSSARY.md)：领域术语（任务简报、澄清、角色建议门禁、思考强度等）
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [docs/v1.63.0-release.md](docs/v1.63.0-release.md)：v1.63.0 slice/cycle/loop 模型、per-slice 上下文、slice 级人工决策与重启韧性
 - [docs/v1.62.1-release.md](docs/v1.62.1-release.md)：v1.62.1 修复角色运行时临时目录与宿主会话环境（Claude Code EPERM）
 - [docs/v1.62.0-release.md](docs/v1.62.0-release.md)：v1.62.0 引擎执行验收检查、切片契约锁定、plan 门禁、逐项判定、replan 与运行上限
 - [docs/v1.60.2-release.md](docs/v1.60.2-release.md)：v1.60.2 修复下拉菜单居中、澄清问题送达提示与澄清轮次口径
