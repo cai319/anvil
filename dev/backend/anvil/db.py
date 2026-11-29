@@ -8,9 +8,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+SCHEMA_VERSION_KEY = "schema.version"
+
+
+class SchemaVersionError(RuntimeError):
+    """数据库 schema 版本高于当前代码可理解的版本。"""
+
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -1049,6 +1060,74 @@ FTS_SCHEMA = (
 )
 
 
+def schema_version(conn: sqlite3.Connection) -> int | None:
+    """读取当前数据库 schema 版本；旧库没有版本键时返回 None。"""
+    raw = _setting(conn, SCHEMA_VERSION_KEY)
+    if raw is None:
+        return None
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError) as exc:
+        raise SchemaVersionError(
+            f"invalid {SCHEMA_VERSION_KEY} value: {raw!r}") from exc
+
+
+def expected_schema_version() -> int:
+    return SCHEMA_VERSION
+
+
+def _backup_database(conn: sqlite3.Connection, path: Path) -> Path:
+    """迁移前在线备份；备份失败则拒绝迁移。"""
+    backups = path.parent / "backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    try:
+        backups.chmod(0o700)
+    except OSError:
+        pass
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    target = backups / f"anvil-pre-upgrade-{stamp}.db"
+    dst = sqlite3.connect(str(target))
+    try:
+        conn.backup(dst)
+    finally:
+        dst.close()
+    try:
+        target.chmod(0o600)
+    except OSError:
+        pass
+    return target
+
+
+def _remove_db_files(path: Path) -> None:
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            Path(f"{path}{suffix}").unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _restore_database(path: Path, backup: Path) -> None:
+    # 先复制到临时文件再原子替换，避免恢复过程中再次失败把原库删掉。
+    for suffix in ("-wal", "-shm"):
+        try:
+            Path(f"{path}{suffix}").unlink()
+        except FileNotFoundError:
+            pass
+    tmp = path.with_name(f".{path.name}.restore")
+    try:
+        shutil.copy2(backup, tmp)
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
 def _raw_connect(path: str) -> sqlite3.Connection:
     # 每请求独立连接，但 FastAPI 同步依赖的 setup 与端点可能跑在不同线程池 worker，
     # 同一请求内跨线程顺序使用（无并发），需 check_same_thread=False 避免误报。
@@ -1062,16 +1141,55 @@ def _raw_connect(path: str) -> sqlite3.Connection:
 
 
 def connect(path: str) -> sqlite3.Connection:
-    """建库（含建表）。仅在 create_app 时调用一次，建表后即关。"""
+    """建库/升级（含建表）。仅在 create_app 时调用一次，建表后即关。
+
+    - 数据库版本高于代码版本：启动前拒绝，不执行任何 schema 写入。
+    - 无版本/旧版本：先在线备份，再跑幂等迁移，成功后写回当前版本。
+    - 迁移失败：恢复迁移前备份并拒绝启动。
+    """
+    target = None if path == ":memory:" else Path(path)
+    existed = bool(
+        target is not None and target.exists() and target.stat().st_size > 0)
     conn = _raw_connect(path)
-    init_schema(conn)
-    if path != ":memory:":
+    backup: Path | None = None
+    try:
+        current = schema_version(conn)
+        if current is not None and current > SCHEMA_VERSION:
+            raise SchemaVersionError(
+                f"database schema version {current} is newer than this "
+                f"Anvil build ({SCHEMA_VERSION}); upgrade Anvil or use a "
+                "matching database backup")
+        pending = current is None or current < SCHEMA_VERSION
+        if pending and existed and target is not None:
+            backup = _backup_database(conn, target)
         try:
-            from pathlib import Path
-            Path(path).chmod(0o600)
-        except OSError:
+            init_schema(conn)
+            if pending:
+                _set_setting(conn, SCHEMA_VERSION_KEY, str(SCHEMA_VERSION))
+                conn.commit()
+        except BaseException:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            conn.close()
+            if backup is not None and target is not None:
+                _restore_database(target, backup)
+            elif target is not None and not existed:
+                _remove_db_files(target)
+            raise
+        if target is not None:
+            try:
+                target.chmod(0o600)
+            except OSError:
+                pass
+        return conn
+    except BaseException:
+        try:
+            conn.close()
+        except sqlite3.Error:
             pass
-    return conn
+        raise
 
 
 def open_conn(path: str) -> sqlite3.Connection:
