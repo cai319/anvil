@@ -1470,3 +1470,94 @@ class LessonIn(BaseModel):
 
 class InstructionIn(BaseModel):
     content: str
+
+
+class ReconcileExpiredTokenOut(BaseModel):
+    role_slug: str
+    expires_at: str
+
+
+class ReconcileRunOut(BaseModel):
+    run_id: str
+    role_slug: str | None = None
+    task_id: str | None = None
+    status: str
+    started_at: str | None = None
+
+
+class ReconcileWorkflowOut(BaseModel):
+    workflow_id: str
+    task_id: str
+    status: str
+    updated_at: str | None = None
+
+
+class ReconcileRuntimeRefOut(BaseModel):
+    role_slug: str
+    task_key: str
+    runtime_id: str
+    runtime_status: str | None = None
+    runtime_enabled: int | None = None
+
+
+class ReconcileCountsOut(BaseModel):
+    expired_role_tokens: int = 0
+    stale_runs: int = 0
+    stale_workflows: int = 0
+    missing_or_disabled_runtimes: int = 0
+    legacy_context_slots: int = 0
+
+
+class ReconcileReportOut(BaseModel):
+    ok: bool
+    stale_hours: float
+    checked_at: str
+    counts: ReconcileCountsOut
+    expired_role_tokens: list[ReconcileExpiredTokenOut] = Field(default_factory=list)
+    stale_runs: list[ReconcileRunOut] = Field(default_factory=list)
+    stale_workflows: list[ReconcileWorkflowOut] = Field(default_factory=list)
+    missing_or_disabled_runtimes: list[ReconcileRuntimeRefOut] = Field(
+        default_factory=list)
+
+
+class ReconcileRepairOut(BaseModel):
+    action: str
+    changed: int
+    before: ReconcileReportOut
+    after: ReconcileReportOut
+
+
+class RuntimeCanaryOut(BaseModel):
+    runtime_id: str | None = None
+    cli_version: str
+    policy_digest: str | None = None
+    os: str
+    sandbox_backend: str
+    ok: int
+    skipped: int = 0
+    detail: str | None = None
+    checked_at: str
+
+
+class RuntimeCompatibilityItemOut(BaseModel):
+    runtime_id: str
+    display_name: str
+    enabled: bool
+    runtime_status: str | None = None
+    detected_version: str | None = None
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+    compatibility: Literal["ok", "missing", "stale", "failed"]
+    canaries: list[RuntimeCanaryOut] = Field(default_factory=list)
+
+
+class RuntimeCompatibilityGateOut(BaseModel):
+    ok: bool
+    missing: list[str] = Field(default_factory=list)
+    stale: list[str] = Field(default_factory=list)
+    failed: list[str] = Field(default_factory=list)
+
+
+class RuntimeCompatibilityMatrixOut(BaseModel):
+    generated_at: str
+    runtimes: list[RuntimeCompatibilityItemOut] = Field(default_factory=list)
+    gate: RuntimeCompatibilityGateOut

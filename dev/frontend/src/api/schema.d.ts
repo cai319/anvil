@@ -60,6 +60,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runtimes/compatibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Runtime Compatibility
+         * @description Runtime × CLI version × OS/backend compatibility matrix + release gate.
+         */
+        get: operations["runtime_compatibility_api_v1_runtimes_compatibility_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runtimes/{rid}": {
         parameters: {
             query?: never;
@@ -3964,6 +3984,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Reconcile
+         * @description Read-only runtime reconciliation report (doctor/status page).
+         */
+        get: operations["get_reconcile_api_v1_system_reconcile_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/reconcile/repair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Repair Reconcile
+         * @description Human-authorized repair of one reconciliation category; writes audit.
+         */
+        post: operations["repair_reconcile_api_v1_system_reconcile_repair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/features": {
         parameters: {
             query?: never;
@@ -6926,6 +6986,105 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** ReconcileCountsOut */
+        ReconcileCountsOut: {
+            /**
+             * Expired Role Tokens
+             * @default 0
+             */
+            expired_role_tokens: number;
+            /**
+             * Stale Runs
+             * @default 0
+             */
+            stale_runs: number;
+            /**
+             * Stale Workflows
+             * @default 0
+             */
+            stale_workflows: number;
+            /**
+             * Missing Or Disabled Runtimes
+             * @default 0
+             */
+            missing_or_disabled_runtimes: number;
+            /**
+             * Legacy Context Slots
+             * @default 0
+             */
+            legacy_context_slots: number;
+        };
+        /** ReconcileExpiredTokenOut */
+        ReconcileExpiredTokenOut: {
+            /** Role Slug */
+            role_slug: string;
+            /** Expires At */
+            expires_at: string;
+        };
+        /** ReconcileRepairOut */
+        ReconcileRepairOut: {
+            /** Action */
+            action: string;
+            /** Changed */
+            changed: number;
+            before: components["schemas"]["ReconcileReportOut"];
+            after: components["schemas"]["ReconcileReportOut"];
+        };
+        /** ReconcileReportOut */
+        ReconcileReportOut: {
+            /** Ok */
+            ok: boolean;
+            /** Stale Hours */
+            stale_hours: number;
+            /** Checked At */
+            checked_at: string;
+            counts: components["schemas"]["ReconcileCountsOut"];
+            /** Expired Role Tokens */
+            expired_role_tokens?: components["schemas"]["ReconcileExpiredTokenOut"][];
+            /** Stale Runs */
+            stale_runs?: components["schemas"]["ReconcileRunOut"][];
+            /** Stale Workflows */
+            stale_workflows?: components["schemas"]["ReconcileWorkflowOut"][];
+            /** Missing Or Disabled Runtimes */
+            missing_or_disabled_runtimes?: components["schemas"]["ReconcileRuntimeRefOut"][];
+        };
+        /** ReconcileRunOut */
+        ReconcileRunOut: {
+            /** Run Id */
+            run_id: string;
+            /** Role Slug */
+            role_slug?: string | null;
+            /** Task Id */
+            task_id?: string | null;
+            /** Status */
+            status: string;
+            /** Started At */
+            started_at?: string | null;
+        };
+        /** ReconcileRuntimeRefOut */
+        ReconcileRuntimeRefOut: {
+            /** Role Slug */
+            role_slug: string;
+            /** Task Key */
+            task_key: string;
+            /** Runtime Id */
+            runtime_id: string;
+            /** Runtime Status */
+            runtime_status?: string | null;
+            /** Runtime Enabled */
+            runtime_enabled?: number | null;
+        };
+        /** ReconcileWorkflowOut */
+        ReconcileWorkflowOut: {
+            /** Workflow Id */
+            workflow_id: string;
+            /** Task Id */
+            task_id: string;
+            /** Status */
+            status: string;
+            /** Updated At */
+            updated_at?: string | null;
+        };
         /** RetroIn */
         RetroIn: {
             /** Task Id */
@@ -7388,6 +7547,73 @@ export interface components {
          * @enum {string}
          */
         RunStatus: "created" | "projecting" | "running" | "submitted" | "reviewing" | "suspended" | "completed" | "failed" | "abandoned";
+        /** RuntimeCanaryOut */
+        RuntimeCanaryOut: {
+            /** Runtime Id */
+            runtime_id?: string | null;
+            /** Cli Version */
+            cli_version: string;
+            /** Policy Digest */
+            policy_digest?: string | null;
+            /** Os */
+            os: string;
+            /** Sandbox Backend */
+            sandbox_backend: string;
+            /** Ok */
+            ok: number;
+            /**
+             * Skipped
+             * @default 0
+             */
+            skipped: number;
+            /** Detail */
+            detail?: string | null;
+            /** Checked At */
+            checked_at: string;
+        };
+        /** RuntimeCompatibilityGateOut */
+        RuntimeCompatibilityGateOut: {
+            /** Ok */
+            ok: boolean;
+            /** Missing */
+            missing?: string[];
+            /** Stale */
+            stale?: string[];
+            /** Failed */
+            failed?: string[];
+        };
+        /** RuntimeCompatibilityItemOut */
+        RuntimeCompatibilityItemOut: {
+            /** Runtime Id */
+            runtime_id: string;
+            /** Display Name */
+            display_name: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Runtime Status */
+            runtime_status?: string | null;
+            /** Detected Version */
+            detected_version?: string | null;
+            /** Capabilities */
+            capabilities?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Compatibility
+             * @enum {string}
+             */
+            compatibility: "ok" | "missing" | "stale" | "failed";
+            /** Canaries */
+            canaries?: components["schemas"]["RuntimeCanaryOut"][];
+        };
+        /** RuntimeCompatibilityMatrixOut */
+        RuntimeCompatibilityMatrixOut: {
+            /** Generated At */
+            generated_at: string;
+            /** Runtimes */
+            runtimes?: components["schemas"]["RuntimeCompatibilityItemOut"][];
+            gate: components["schemas"]["RuntimeCompatibilityGateOut"];
+        };
         /** RuntimeIn */
         RuntimeIn: {
             /** Id */
@@ -9422,6 +9648,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    runtime_compatibility_api_v1_runtimes_compatibility_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeCompatibilityMatrixOut"];
                 };
             };
         };
@@ -18456,6 +18702,64 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_reconcile_api_v1_system_reconcile_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconcileReportOut"];
+                };
+            };
+        };
+    };
+    repair_reconcile_api_v1_system_reconcile_repair_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconcileRepairOut"];
                 };
             };
             /** @description Validation Error */

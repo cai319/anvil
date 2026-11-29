@@ -285,8 +285,8 @@ export function Runtimes() {
                 <tr><th>运行时</th><th>检测版本</th><th>兼容性</th><th>最近 canary</th></tr>
               </thead>
               <tbody>
-                {compat.runtimes.map((r) => {
-                  const latest = r.canaries[0];
+                {(compat.runtimes ?? []).map((r) => {
+                  const latest = r.canaries?.[0];
                   return (
                     <tr key={r.runtime_id}>
                       <td>{r.display_name}</td>
@@ -310,9 +310,9 @@ export function Runtimes() {
           </div>
           {!compat.gate.ok && (
             <p className="error">
-              缺失：{compat.gate.missing.join("、") || "—"} ·
-              陈旧：{compat.gate.stale.join("、") || "—"} ·
-              失败：{compat.gate.failed.join("、") || "—"}
+              缺失：{(compat.gate.missing ?? []).join("、") || "—"} ·
+              陈旧：{(compat.gate.stale ?? []).join("、") || "—"} ·
+              失败：{(compat.gate.failed ?? []).join("、") || "—"}
             </p>
           )}
         </section>

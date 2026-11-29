@@ -610,6 +610,39 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 
 ---
 
+## 升级、schema 与运行态对账（v1.64）
+
+### `anvil upgrade --check` 返回 3
+
+- `pending=true`：数据库需要迁移，运行 `anvil upgrade --migrate`（会先备份）。
+- `newer=true`：数据库版本高于当前 Anvil 构建；不要用旧版本打开新库。改用匹配版本，
+  或按 `docs/operations.md` 恢复迁移前备份。
+
+### 迁移失败 / 启动被拒绝
+
+迁移失败会恢复 `data/backups/anvil-pre-upgrade-<UTC>.db` 并拒绝启动。确认备份文件存在后，
+停后端，把备份复制回 `anvil.db`，删除 `anvil.db-wal` / `anvil.db-shm`，再用旧版本启动。
+不要手工删除 `schema.version` 试图绕过版本守卫。
+
+### `anvil upgrade --doctor` 报 reconciliation 问题
+
+- 过期角色 token / 陈旧 run/workflow / 旧上下文槽：在治理页「运行态对账」确认后执行修复；
+  修复是 human 授权动作并写审计。
+- 缺失/禁用 runtime：只报告，不自动修复；先补装/启用运行时，再跑
+  `anvil sandbox self-check` 刷新 canary。
+- 修复前先备份 `data/`；不要批量清理仍在使用的 run 或上下文槽。
+
+### `anvil runtime matrix` 的 gate 不通过
+
+`missing` 表示没有 canary；`stale` 表示当前 CLI 版本没有 canary；`failed` 表示当前版本
+canary 失败。先运行 `anvil sandbox self-check`，检查 runtime 路径/版本/登录态，再重新
+生成矩阵；不要手工写 `runtime_canaries`。
+
+### 打包版蓝绿升级被拒绝
+
+`dev/scripts/upgrade_dist.sh` 检测到 7317 仍有响应时会拒绝执行。先停旧后端，确认没有
+Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备份。
+
 ## 工作流步骤一直 running / 委派不唤醒 / subagent 显示中断
 
 **步骤 running 但 nudge_count 一直是 0**
