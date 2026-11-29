@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -39,6 +40,28 @@ def _pump_after_submit(request: Request, conn, tid: str) -> None:
             orch.pump(request.app.state.db_path, active["id"], "submit", {})
         except Exception:  # noqa: BLE001 —— 图失败不影响已成功的 task 变更，靠 reconcile 自愈
             pass
+
+
+def _delegation_create_command(step: dict, body: TaskIn) -> str:
+    """给父 step 角色生成一条可直接执行的委派创建命令（谁委派谁创建）。"""
+    args = ["anvil", "task", "create", shlex.quote(body.title or "untitled")]
+    args += ["--parent", shlex.quote(body.parent_id or "$ANVIL_TASK_ID")]
+    args += ["--parent-step", shlex.quote(step["step_id"])]
+    if body.assignee:
+        args += ["--assignee", shlex.quote(body.assignee)]
+    if body.assignees:
+        args += ["--assignees", shlex.quote(",".join(body.assignees))]
+    if not body.assignee and not body.assignees:
+        args += ["--assignee", shlex.quote("<目标角色>")]
+    if body.acceptance:
+        args += ["--acceptance", shlex.quote("; ".join(body.acceptance))]
+    if body.scope_paths:
+        args += ["--scope-paths", shlex.quote(",".join(body.scope_paths))]
+    if body.description:
+        args += ["--description", shlex.quote(body.description)]
+    if body.due_at:
+        args += ["--due-at", shlex.quote(body.due_at)]
+    return " ".join(args)
 
 
 def _resume_after_review(request: Request, conn, tid: str, approve: bool) -> None:
@@ -93,18 +116,36 @@ def create_task(body: TaskIn, conn=Depends(get_db),
             (body.parent_id, body.parent_step_id)).fetchone()
         if step is None:
             raise HTTPException(status_code=404, detail="parent step not found")
-        if step["status"] != "running":
-            raise HTTPException(
-                status_code=409,
-                detail=f"parent step {body.parent_step_id} is {step['status']}, expected running")
-        if is_real_agent and auth.role != step["role_slug"]:
+        # 谁委派谁创建：只有父 step 角色能建委派，PM/planner/human 不能代建。
+        # 非委派者必须拿到父 step 角色 + 可直接执行的命令，而不是泛泛的拒绝。
+        if auth.role != step["role_slug"]:
             raise HTTPException(
                 status_code=403,
-                detail="only the parent step's role can create a delegation",
+                detail=(
+                    f"only the parent step role '{step['role_slug']}' can create "
+                    f"a delegation for step {step['step_id']}; ask "
+                    f"agent:{step['role_slug']} to run: "
+                    f"{_delegation_create_command(step, body)}"),
             )
+        # 创建窗口：父 step 仍 pending/running 时可建；submitted/approved 已收口。
+        if step["status"] not in ("pending", "running"):
+            if step["status"] in ("submitted", "approved"):
+                detail = (
+                    f"parent step {step['step_id']} is {step['status']}: the "
+                    "delegation creation window has closed (已过创建窗口); "
+                    "reopen the step or use the artifact-sync path to land "
+                    "the artifact")
+            else:
+                detail = (
+                    f"parent step {step['step_id']} is {step['status']}: a "
+                    "delegation can only be created while the step is "
+                    "pending or running")
+            raise HTTPException(status_code=409, detail=detail)
+        # created_by 固定为父 step 角色，不随请求体或调用身份漂移。
+        body.created_by = f"agent:{step['role_slug']}"
         target_roles = ([body.assignee] if body.assignee else []) + list(
             body.assignees or [])
-        if is_real_agent and step["role_slug"] in target_roles:
+        if step["role_slug"] in target_roles:
             raise HTTPException(
                 status_code=409,
                 detail=("cannot delegate to the current step's own role: "
@@ -118,7 +159,7 @@ def create_task(body: TaskIn, conn=Depends(get_db),
                     status_code=404, detail=f"delegate role not found or disabled: {slug}")
         if not body.type:
             body.type = "delegation"
-    if auth.role:
+    if auth.role and not body.parent_step_id:
         body.created_by = ("human" if auth.role == "human" else f"agent:{auth.role}")
     repos = [r.model_dump() if hasattr(r, "model_dump") else r
              for r in (body.knowledge_repos or [])]
