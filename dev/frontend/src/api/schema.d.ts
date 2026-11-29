@@ -6166,6 +6166,8 @@ export interface components {
             reason?: string | null;
             /** Ttl */
             ttl?: number | null;
+            /** Template */
+            template?: "artifact-sync" | null;
         };
         /** DelegationRequestOut */
         DelegationRequestOut: {
@@ -7791,6 +7793,10 @@ export interface components {
             reason?: string | null;
             /** Due At */
             due_at?: string | null;
+            /** Template */
+            template?: "artifact-sync" | null;
+            /** Ttl */
+            ttl?: number | null;
             /** Depends On */
             depends_on?: string[];
             /** Knowledge Repos */
