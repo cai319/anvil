@@ -219,6 +219,12 @@ TASK_EPILOG = """\b
   knowledge-list <id>                   任务共享知识
   knowledge-write <id> --title --tldr --kind   写任务知识（知识收割者仅 proposed）
   knowledge-delete <id> --id <kid>      删除任务知识（human）
+  deliverable add <id> --title --path|--url [--kind] [--description]
+                                        显式登记最终交付件（页面可见、human 可打开）
+  deliverable list <id>                 列出自动聚合 + 显式登记交付件
+  deliverable update <id> --id <did> [--title/--description/--path/--url/--kind]
+                                        修正显式交付件
+  deliverable remove <id> --id <did>    删除显式交付件（自动聚合条目只读）
 
 示例:
   anvil task create "修复登录超时" --assignee developer --workspace W-1
@@ -248,6 +254,10 @@ TASK_EPILOG = """\b
   anvil task clarify $ANVIL_TASK_ID --file brief.json           # 规划前澄清：更新简报草稿
   anvil task dispatch $ANVIL_TASK_ID --to developer --slice A \\
     -m "修复另一个领域的缓存问题" --acceptance "问题复现;修复完成"
+  anvil task deliverable add $ANVIL_TASK_ID --title "最终报告" \\
+    --description "结论与风险" --path docs/report.md
+  anvil task deliverable add $ANVIL_TASK_ID --title "外部文档" \\
+    --url https://example.com/doc --kind url
 
 提示: 工作流任务先看 `anvil step show <workflow-id>`；步骤操作不要用 task claim/submit。
 提示: 系统备注用 anvil task note；@角色用 anvil task mention。
@@ -1210,15 +1220,25 @@ def task_cmd(
                              rich_help_panel="任务知识"),
     fields: str = typer.Option(None, "--fields", help="knowledge-write：字段 JSON",
                                rich_help_panel="任务知识"),
-    knowledge_id: str = typer.Option(None, "--id", help="knowledge-delete：知识 id",
+    knowledge_id: str = typer.Option(None, "--id",
+                                     help="knowledge-delete：知识 id；deliverable update/remove：交付件 id",
                                      rich_help_panel="任务知识"),
+    deliverable_path: str = typer.Option(
+        None, "--path", help="deliverable add/update：文件或产物路径",
+        rich_help_panel="交付件"),
+    deliverable_url: str = typer.Option(
+        None, "--url", help="deliverable add/update：URL（kind=url）",
+        rich_help_panel="交付件"),
+    task_opt: str = typer.Option(
+        None, "--task", help="deliverable：任务 id（默认位置参数或 $ANVIL_TASK_ID）",
+        rich_help_panel="交付件"),
     include_subtasks: bool = typer.Option(False, "--include-subtasks",
                                          help="knowledge-list：包含直接子任务知识",
                                          rich_help_panel="任务知识"),
     json_out: bool = typer.Option(False, "--json", help="输出 JSON",
                                   rich_help_panel="输出"),
 ):
-    """anvil task <list|show|delegations|create|assign|reviewers|claim|unclaim|heartbeat|submit|comment|mention|clarify|dispatch|delegation-requests|delegation-request|delegation-consume|artifact-sync|delegation-accept|delegation-reject|cancel|reopen|delete|block|archive|unarchive|knowledge-list|knowledge-write|knowledge-delete> …"""
+    """anvil task <list|show|delegations|create|assign|reviewers|claim|unclaim|heartbeat|submit|comment|mention|clarify|dispatch|delegation-requests|delegation-request|delegation-consume|artifact-sync|delegation-accept|delegation-reject|cancel|reopen|delete|block|archive|unarchive|knowledge-list|knowledge-write|knowledge-delete|deliverable> …"""
     tid = target or DEFAULT_TASK
     needs_target = {"show", "delegations", "delegation-list", "note",
                     "claim", "unclaim", "heartbeat", "submit", "comment", "mention",
@@ -1543,6 +1563,62 @@ def task_cmd(
                 "task knowledge-delete 需要 --id <knowledge-id>",
                 "先 `anvil task knowledge-list <task-id>` 找到 id，再删除。")
         method, path, payload = "DELETE", f"/api/v1/tasks/{tid}/knowledge/{knowledge_id}", None
+    elif action == "deliverable":
+        sub = (target or "").strip().lower()
+        dl_tid = (body or task_opt or DEFAULT_TASK or "").strip()
+        if not dl_tid:
+            _usage_error(
+                "task deliverable 需要任务 id",
+                "传入 <task-id> 位置参数、`--task <id>` 或设置 ANVIL_TASK_ID。")
+        base = f"/api/v1/tasks/{dl_tid}/deliverables"
+        if sub == "list":
+            method, path = "GET", base
+        elif sub == "add":
+            ref = (deliverable_url or deliverable_path or "").strip()
+            if not (title and ref):
+                _usage_error(
+                    "task deliverable add 需要 --title 与 --path/--url",
+                    "例如 `anvil task deliverable add $ANVIL_TASK_ID "
+                    "--title \"最终报告\" --path docs/report.md`。")
+            dl_kind = (kind or ("url" if deliverable_url else "file")).strip().lower()
+            payload = {"kind": dl_kind, "title": title.strip(), "ref": ref}
+            if description is not None:
+                payload["description"] = description.strip()
+            method, path = "POST", base
+        elif sub == "update":
+            if not knowledge_id:
+                _usage_error(
+                    "task deliverable update 需要 --id <deliverable-id>",
+                    "先 `anvil task deliverable list <task-id>` 找到 id。")
+            patch: dict = {}
+            if title is not None:
+                patch["title"] = title.strip()
+            if description is not None:
+                patch["description"] = description.strip()
+            if deliverable_url:
+                patch["kind"] = "url"
+                patch["ref"] = deliverable_url.strip()
+            elif deliverable_path:
+                patch["ref"] = deliverable_path.strip()
+            if kind is not None:
+                patch["kind"] = kind.strip().lower()
+            if not patch:
+                _usage_error(
+                    "task deliverable update 没有要修改的字段",
+                    "至少提供 --title/--description/--path/--url/--kind 之一。")
+            method, path, payload = "PATCH", f"{base}/{knowledge_id}", patch
+        elif sub in ("remove", "delete"):
+            if not knowledge_id:
+                _usage_error(
+                    "task deliverable remove 需要 --id <deliverable-id>",
+                    "先 `anvil task deliverable list <task-id>` 找到 id。")
+            method, path, payload = "DELETE", f"{base}/{knowledge_id}", None
+        else:
+            _usage_error(
+                f"unknown deliverable action: {sub or '(missing)'}",
+                "可用动作: add/list/update/remove。例如 "
+                "`anvil task deliverable add $ANVIL_TASK_ID --title \"报告\" "
+                "--path docs/report.md`。")
     else:
         _usage_error(
             f"unknown task action: {action}",
@@ -1550,7 +1626,8 @@ def task_cmd(
             "submit/comment/mention/dispatch/delegation-requests/delegation-request/"
             "delegation-consume/artifact-sync/delegation-accept/delegation-reject/"
             "cancel/reopen/delete/block/archive/unarchive/"
-            "knowledge-list/knowledge-write/knowledge-delete。运行 `anvil task -h` 查看示例。")
+            "knowledge-list/knowledge-write/knowledge-delete/deliverable。"
+            "运行 `anvil task -h` 查看示例。")
     result = _call(method, path, payload, params)
     if action == "assign" and isinstance(result, dict) \
             and result.get("status") == "pending_review":

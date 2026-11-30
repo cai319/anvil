@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { parseTaskTab } from "./taskTab";
 import {
-  deliverableFileUrl, deliverableKindLabel, toDeliverablesView,
+  deliverableFileUrl, deliverableKindLabel, deliverableOriginLabel,
+  toDeliverablesView,
 } from "./deliverablesView";
 
 describe("parseTaskTab", () => {
@@ -81,5 +82,45 @@ describe("toDeliverablesView", () => {
   it("builds encoded file endpoint urls", () => {
     expect(deliverableFileUrl("T 1", "a/b")).toBe(
       "/api/v1/tasks/T%201/deliverables/a%2Fb/file");
+  });
+});
+
+describe("explicit deliverables", () => {
+  it("marks explicit entries editable and auto entries read-only", () => {
+    const view = toDeliverablesView({
+      items: [
+        { id: "a", kind: "file", ref: "work/a", title: "自动", origin: "auto" },
+        { id: "b", kind: "file", ref: "work/b", title: "人工",
+          origin: "explicit", created_by: "human" },
+      ],
+    }, "T1");
+    expect(view.items[0]).toMatchObject({ origin: "auto", editable: false });
+    expect(view.items[1]).toMatchObject({
+      origin: "explicit", editable: true, createdBy: "human",
+    });
+    expect(deliverableOriginLabel("explicit")).toBe("人工登记");
+    expect(deliverableOriginLabel("auto")).toBe("自动聚合");
+  });
+
+  it("defaults missing origin to read-only auto entries", () => {
+    const view = toDeliverablesView({
+      items: [{ id: "a", kind: "file", ref: "work/a", title: "历史条目" }],
+    });
+    expect(view.items[0]).toMatchObject({ origin: "auto", editable: false });
+  });
+
+  it("lets the explicit entry win when the same normalized key appears twice", () => {
+    const view = toDeliverablesView({
+      items: [
+        { id: "auto", kind: "file", ref: "work/x.txt", title: "自动",
+          origin: "auto" },
+        { id: "exp", kind: "file", ref: "./work/x.txt", title: "人工",
+          origin: "explicit" },
+      ],
+    });
+    expect(view.items).toHaveLength(1);
+    expect(view.items[0].id).toBe("exp");
+    expect(view.items[0].title).toBe("人工");
+    expect(view.items[0].editable).toBe(true);
   });
 });

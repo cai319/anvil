@@ -233,7 +233,8 @@ def test_step_prompt_includes_knowledge_hint(conn, tmp_path, monkeypatch):
     assert "漏洞模式 1" in prompt
     assert "JWT algorithm confusion" in prompt
     assert "anvil knowledge search" in prompt
-    assert len(prompt) < 8000
+    # 交付件显式登记要求并入共享 manifest（#109），步骤 prompt 基线随之 +62 字符。
+    assert len(prompt) < 8200
 
 
 def test_non_step_prompt_uses_compact_knowledge_hint(conn, tmp_path, monkeypatch):
