@@ -341,5 +341,3 @@ describe("refactor cycle phases in the slices read model", () => {
     ]);
   });
 });
-  });
-});
