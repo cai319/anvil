@@ -1871,6 +1871,19 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
     return out
 
 
+def last_mention_index(timeline: list[dict], role: str) -> int | None:
+    """该角色在时间线中最后一条 @提及的下标；没有则 None。
+
+    调度器、graph 节点与 HITL 判断都需要「角色最后一条 @」来区分是否仍在
+    等待响应，统一在这里倒序扫描，避免各处重复实现。
+    """
+    for index in range(len(timeline) - 1, -1, -1):
+        event = timeline[index]
+        if event.get("kind") == "mention" and event.get("role") == role:
+            return index
+    return None
+
+
 def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
                       role: str, slice_key: str | None = None, *,
                       step_id: str | None = None,
@@ -1908,11 +1921,9 @@ def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
         elif value is not None:
             continue
         timeline.append(event)
-    own = [i for i, event in enumerate(timeline)
-           if event["kind"] == "mention" and event["role"] == role]
-    if not own:
+    last = last_mention_index(timeline, role)
+    if last is None:
         return False
-    last = own[-1]
     payload = timeline[last].get("payload") or {}
     # 新 slice 级决策路径优先：决策提及不参与旧启发式。
     if payload.get("decision_id"):
