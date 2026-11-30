@@ -223,7 +223,9 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
             )}
           </dd>
           <dt>ID</dt>
-          <dd className="mono side-id-value" title={task.id}>{task.id}</dd>
+          <dd className="side-id-value" title={task.id}>
+            <span className="mono">{task.id}</span>
+          </dd>
           {task.archived_at && (
             <>
               <dt>归档</dt>
