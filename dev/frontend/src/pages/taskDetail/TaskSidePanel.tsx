@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { RoleAvatar } from "../../components/RoleAvatar";
 import { Icon } from "../../components/Icon";
 import {
@@ -8,6 +9,20 @@ import { TASK_STATUS_META } from "../../statusVocabulary";
 import { UNBOUND_CHANNEL_VIEW } from "../../channelView";
 import { TaskIssueBoardPanel } from "./TaskIssueBoardPanel";
 import type { TaskDetailModel } from "./useTaskDetailData";
+
+function SideSection({
+  title, meta, children,
+}: { title: string; meta?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="side-section">
+      <header className="side-section-head">
+        <h3 className="side-section-title">{title}</h3>
+        {meta && <span className="side-section-meta">{meta}</span>}
+      </header>
+      {children}
+    </section>
+  );
+}
 
 export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
   const task = model.task;
@@ -46,6 +61,13 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
     </span>
   );
 
+  const lead = task.assignee
+    ? roles.find((role) => role.slug === task.assignee)
+    : undefined;
+  const acceptance = task.acceptance ?? [];
+  const scope = task.scope_paths ?? [];
+  const tags = task.tags ?? [];
+
   return (
     <aside className="task-side">
       <div className="pane-head">
@@ -60,107 +82,157 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
           <Icon name="panel-right" />
         </button>
       </div>
-      <dl className="task-meta">
-        <dt>状态</dt>
-        <dd><span className={`status status-${task.status}`}>{TASK_STATUS_META[task.status].label}</span></dd>
-        <dt>领队</dt>
-        <dd>
-          {task.assignee
-            ? renderRoleLive(roleLiveFor(task.assignee))
-            : (task.assignees?.length ? "待认领" : "未指派")}
-        </dd>
-        <dt>频道</dt>
-        <dd>
-          {task.workspace ? (
-            <a href={`/channels?channel=${encodeURIComponent(task.workspace.id)}&tab=knowledge`}>
-              {task.workspace.name}
-            </a>
-          ) : task.workspace_id ? (
-            <span className="mono">{task.workspace_id}</span>
-          ) : (
-            <a href={`/channels?channel=${UNBOUND_CHANNEL_VIEW}`}># 无主题</a>
-          )}
-        </dd>
-        <dt>类型</dt><dd>{task.type ?? "—"}</dd>
-        <dt>标签</dt><dd>{task.tags?.length ? task.tags.join(", ") : "—"}</dd>
-        <dt>知识主题</dt>
-        <dd>
-          <span className="mono">{task.repo || "临时知识空间"}</span>
-          {task.knowledge_mode && (
-            <span className="muted">
-              {" "}· {KNOWLEDGE_MODE_LABEL[task.knowledge_mode] ?? task.knowledge_mode}
-            </span>
-          )}
-        </dd>
-        <dt>任务工作空间</dt>
-        <dd>
-          {task.task_workspace?.path ? (
-            <span className="mono" title={task.task_workspace.path}>
-              {task.task_workspace.path.split("/task-workspaces/").pop()}
-            </span>
-          ) : "—"}
-          {task.source_repo && (
-            <span className="muted"> · Git 来源 {task.source_repo}</span>
-          )}
-        </dd>
-        {task.archived_at && (
-          <>
-            <dt>归档</dt>
-            <dd><a href="/archive">{task.archived_at.slice(0, 10)} · 查看归档</a></dd>
-          </>
-        )}
-        <dt>ID</dt><dd className="mono">{task.id}</dd>
-      </dl>
 
-      <KnowledgeRepoPanel task={task} onChanged={refresh} />
-      <ChannelKnowledgePanel task={task} onChanged={refresh} />
-      <TaskKnowledgePanel task={task} />
-
-      <TaskIssueBoardPanel model={model} />
-
-      {task.description && (
-        <>
-          <h3 className="side-h">描述</h3>
-          <div ref={descRef} className={`side-desc ${descOpen ? "expanded" : ""}`}>
-            {task.description}
+      <div className="side-overview">
+        <div className="side-overview-main">
+          <span className={`status status-${task.status}`}>
+            {TASK_STATUS_META[task.status].label}
+          </span>
+          <span className="side-overview-lead">
+            {task.assignee ? (
+              <>
+                <RoleAvatar
+                  slug={task.assignee}
+                  name={lead?.display_name ?? task.assignee}
+                  avatar={lead?.avatar}
+                  color={lead?.avatar_color}
+                  size={18}
+                />
+                <span className="mono">@{task.assignee}</span>
+              </>
+            ) : (
+              <span className="muted">
+                {task.assignees?.length ? "待认领" : "未指派"}
+              </span>
+            )}
+          </span>
+          <span className="side-overview-channel">
+            {task.workspace ? (
+              <a href={`/channels?channel=${encodeURIComponent(task.workspace.id)}&tab=knowledge`}>
+                {task.workspace.name}
+              </a>
+            ) : task.workspace_id ? (
+              <span className="mono">{task.workspace_id}</span>
+            ) : (
+              <a href={`/channels?channel=${UNBOUND_CHANNEL_VIEW}`}># 无主题</a>
+            )}
+          </span>
+        </div>
+        {(task.type || tags.length > 0) && (
+          <div className="side-overview-meta">
+            {task.type && (
+              <span className="side-overview-chip">类型 {task.type}</span>
+            )}
+            {tags.map((tag) => (
+              <span key={tag} className="side-overview-chip">#{tag}</span>
+            ))}
           </div>
-          {(descOpen || descOverflow) && (
-            <button type="button" className="small side-desc-toggle"
-              onClick={() => setDescOpen((v) => !v)}>
-              {descOpen ? "收起描述" : "展开全文"}
-            </button>
-          )}
-        </>
-      )}
+        )}
+      </div>
 
-      <h3 className="side-h">参与角色</h3>
-      <ul className="side-list side-roles">
-        {liveSlugs.length === 0 && <li className="muted">（未指派角色）</li>}
-        {liveSlugs.map((slug) => {
-          const live = roleLiveFor(slug);
-          return (
-            <li key={slug} className="side-role">
-              {renderRoleLive(live)}
-              <div className="side-role-detail muted">{live.detail}</div>
-              {live.claim?.summary && (
-                <div className="side-role-summary muted">{live.claim.summary}</div>
+      <SideSection title="任务内容">
+        {task.description && (
+          <div className="side-content-block">
+            <div className="side-subhead-row">
+              <span className="side-subhead">描述</span>
+              {(descOpen || descOverflow) && (
+                <button
+                  type="button"
+                  className="side-link"
+                  onClick={() => setDescOpen((value) => !value)}
+                >
+                  {descOpen ? "收起" : "展开全文"}
+                </button>
               )}
-            </li>
-          );
-        })}
-      </ul>
+            </div>
+            <div ref={descRef} className={`side-desc ${descOpen ? "expanded" : ""}`}>
+              {task.description}
+            </div>
+          </div>
+        )}
+        <div className="side-content-block">
+          <div className="side-subhead-row">
+            <span className="side-subhead">验收标准</span>
+            <span className="side-count">{acceptance.length}</span>
+          </div>
+          <ul className="side-list">
+            {acceptance.length === 0 && <li className="muted">（无）</li>}
+            {acceptance.map((item, index) => <li key={index}>{item}</li>)}
+          </ul>
+        </div>
+        <div className="side-content-block">
+          <div className="side-subhead-row">
+            <span className="side-subhead">作用域</span>
+            <span className="side-count">{scope.length}</span>
+          </div>
+          <ul className="side-list">
+            {scope.length === 0 && <li className="muted">（未限制）</li>}
+            {scope.map((path, index) => <li key={index} className="mono">{path}</li>)}
+          </ul>
+        </div>
+      </SideSection>
 
-      <h3 className="side-h">验收标准</h3>
-      <ul className="side-list">
-        {(task.acceptance ?? []).length === 0 && <li className="muted">（无）</li>}
-        {(task.acceptance ?? []).map((a, i) => <li key={i}>{a}</li>)}
-      </ul>
+      <SideSection title="协作" meta={`${liveSlugs.length} 个角色`}>
+        <TaskIssueBoardPanel model={model} />
+        <div className="side-content-block">
+          <div className="side-subhead-row">
+            <span className="side-subhead">参与角色</span>
+          </div>
+          <ul className="side-list side-roles">
+            {liveSlugs.length === 0 && <li className="muted">（未指派角色）</li>}
+            {liveSlugs.map((slug) => {
+              const live = roleLiveFor(slug);
+              return (
+                <li key={slug} className="side-role">
+                  {renderRoleLive(live)}
+                  <div className="side-role-detail muted">{live.detail}</div>
+                  {live.claim?.summary && (
+                    <div className="side-role-summary muted">{live.claim.summary}</div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </SideSection>
 
-      <h3 className="side-h">作用域 scope</h3>
-      <ul className="side-list">
-        {(task.scope_paths ?? []).length === 0 && <li className="muted">（未限制）</li>}
-        {(task.scope_paths ?? []).map((p, i) => <li key={i} className="mono">{p}</li>)}
-      </ul>
+      <SideSection title="知识" meta="主题 · 频道 · 任务">
+        <KnowledgeRepoPanel task={task} onChanged={refresh} />
+        <ChannelKnowledgePanel task={task} onChanged={refresh} />
+        <TaskKnowledgePanel task={task} />
+      </SideSection>
+
+      <SideSection title="元数据">
+        <dl className="task-meta side-meta">
+          <dt>知识主题</dt>
+          <dd>
+            <span className="mono">{task.repo || "临时知识空间"}</span>
+            {task.knowledge_mode && (
+              <span className="muted">
+                {" "}· {KNOWLEDGE_MODE_LABEL[task.knowledge_mode] ?? task.knowledge_mode}
+              </span>
+            )}
+          </dd>
+          <dt>工作空间</dt>
+          <dd>
+            {task.task_workspace?.path ? (
+              <span className="mono" title={task.task_workspace.path}>
+                {task.task_workspace.path.split("/task-workspaces/").pop()}
+              </span>
+            ) : "—"}
+            {task.source_repo && (
+              <span className="muted"> · Git 来源 {task.source_repo}</span>
+            )}
+          </dd>
+          <dt>ID</dt><dd className="mono">{task.id}</dd>
+          {task.archived_at && (
+            <>
+              <dt>归档</dt>
+              <dd><a href="/archive">{task.archived_at.slice(0, 10)} · 查看归档</a></dd>
+            </>
+          )}
+        </dl>
+      </SideSection>
     </aside>
   );
 }
