@@ -143,7 +143,7 @@ async def test_mention_continues_clarification(client, seeded):
                for x in clarify_runs)
 
 
-async def test_cindy_question_mention_consumes_round(client, seeded):
+async def test_cindy_mentions_consume_rounds(client, seeded):
     tid = await _create_task(client)
     await _dispatch(client, tid)
     marker = '```anvil-questions\n{"questions":[{"text":"范围？"}]}\n```'
@@ -155,14 +155,14 @@ async def test_cindy_question_mention_consumes_round(client, seeded):
         f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
     assert state["round"] == 1
 
-    # 普通对话不计数；再发一批问题才进入第 2 轮。
+    # 任意 planner→human mention 都计轮，不再只数结构化问题批次。
     r = await client.post(
         f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
         json={"target": "human", "message": "补充说明，不提问"})
     assert r.status_code == 200, r.text
     state = (await client.get(
         f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
-    assert state["round"] == 1
+    assert state["round"] == 2
 
     r = await client.post(
         f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
@@ -170,7 +170,7 @@ async def test_cindy_question_mention_consumes_round(client, seeded):
     assert r.status_code == 200, r.text
     state = (await client.get(
         f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
-    assert state["round"] == 2
+    assert state["round"] == 3
 
 
 async def test_confirm_starts_planner_with_brief(client, seeded):

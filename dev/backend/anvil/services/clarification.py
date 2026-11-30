@@ -744,7 +744,7 @@ def enforce_plan_shape(conn: sqlite3.Connection, task_id: str, tree: dict) -> No
 
 
 def _question_block_questions(message: str) -> list[Any] | None:
-    """解析消息里的结构化问题块；无效或为空返回 None。"""
+    """解析消息里的结构化问题块；无块、无效或为空返回 None。"""
     match = QUESTION_BLOCK_RE.search(message or "")
     if match is None:
         return None
@@ -756,22 +756,30 @@ def _question_block_questions(message: str) -> list[Any] | None:
     return questions if isinstance(questions, list) and questions else None
 
 
-def count_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
-    """按实际消息统计 Cindy 主动发出的 grill 问题批次。
+def _has_malformed_question_block(message: str) -> bool:
+    """消息带 anvil-questions 块，但块不是合法 JSON / 没有非空 questions。"""
+    if QUESTION_BLOCK_RE.search(message or "") is None:
+        return False
+    return _question_block_questions(message) is None
 
-    只数本轮澄清（最近一次 clarification.started 之后）中 planner/onboarding
-    发给 human、且带合法 anvil-questions 块的消息；human 的追问与修正不计数。
-    """
+
+def _rounds_any_mention() -> bool:
+    """澄清轮次统计方式：任意 mention 计轮（默认）还是旧的问题批次计轮。"""
+    return bool(getattr(config, "CLARIFY_ROUNDS_ANY_MENTION", True))
+
+
+def _mention_rows(conn: sqlite3.Connection, task: dict) -> list[Any]:
+    """本轮澄清（最近一次 clarification.started 之后）planner→human 的 mention。"""
     started = conn.execute(
         "SELECT ts FROM events WHERE task_id=? AND event_type='clarification.started' "
         "ORDER BY ts DESC LIMIT 1", (task["id"],)).fetchone()
     since = str(started["ts"]) if started else ""
     planner = str(task.get("planner") or "cindy")
     rows = conn.execute(
-        "SELECT role_slug, payload_json, created_at FROM activities "
+        "SELECT id, role_slug, run_id, payload_json, created_at FROM activities "
         "WHERE task_id=? AND kind='mention' AND created_at>=? "
         "ORDER BY created_at, id", (task["id"], since)).fetchall()
-    count = 0
+    out: list[Any] = []
     for row in rows:
         role = str(row["role_slug"] or "")
         if role != planner and not roles_service.is_onboarding(conn, role):
@@ -782,14 +790,37 @@ def count_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
             continue
         if not isinstance(payload, dict) or payload.get("target") != "human":
             continue
-        message = str(payload.get("message") or "")
-        if _question_block_questions(message) is not None:
+        out.append((row, str(payload.get("message") or "")))
+    return out
+
+
+def count_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
+    """统计 Cindy 主动推进入澄清的轮次。
+
+    - 默认（``CLARIFY_ROUNDS_ANY_MENTION``）：任意 planner/onboarding→human
+      mention 计一轮；同一回合（同 ``run_id``）的多条按最近序号去重，只计一轮。
+    - 关闭开关：回退旧规则，只数带合法 ``anvil-questions`` 块的问题批次。
+    human 的追问与修正始终不计数。
+    """
+    any_mention = _rounds_any_mention()
+    count = 0
+    seen_turns: set[str] = set()
+    for row, message in _mention_rows(conn, task):
+        if any_mention:
+            run_id = row["run_id"]
+            # 同一 run 视为同一回合；旧数据/直连调用没有 run_id 时各自成一轮。
+            turn = f"run:{run_id}" if run_id else f"mention:{row['id']}"
+            if turn in seen_turns:
+                continue
+            seen_turns.add(turn)
+            count += 1
+        elif _question_block_questions(message) is not None:
             count += 1
     return min(count, MAX_ROUNDS)
 
 
 def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
-    """把 tasks.clarification_round 校准为实际问题批次数（兼容旧数据/升级）。"""
+    """把 tasks.clarification_round 校准为实际轮次（兼容旧数据/升级）。"""
     current = int(task.get("clarification_round") or 0)
     if str(task.get("clarification_status") or "none") != "in_progress":
         return current
@@ -804,10 +835,15 @@ def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
 
 
 def record_question_round(conn: sqlite3.Connection, task_id: str, *,
-                          actor: str) -> int:
-    """mention 落库后校准轮次；只有实际新增问题批次时才写事件。"""
+                          actor: str, message: str | None = None) -> int:
+    """mention 落库后校准轮次；实际新增轮次时才写事件。
+
+    新规则下，若本轮 mention 携带的问题块格式错误，追加一条系统提醒，
+    避免格式问题被静默忽略（仍按任意 mention 计轮）。
+    """
     task = _require_task(conn, task_id)
     current = int(task.get("clarification_round") or 0)
+    status = str(task.get("clarification_status") or "none")
     round_no = sync_question_rounds(conn, task)
     if round_no > current:
         ledger.emit(
@@ -815,6 +851,12 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
             actor_type="role", actor=actor,
             payload={"round": round_no, "max_rounds": MAX_ROUNDS})
         conn.commit()
+    if (status == "in_progress" and _rounds_any_mention()
+            and message is not None and _has_malformed_question_block(message)):
+        tasks_service.context_note(
+            conn, task_id, "system",
+            "Cindy 的 anvil-questions 问题块格式无效，本轮仍计入澄清轮次；"
+            "请检查是否为合法 JSON 且包含非空 questions 列表。")
     return round_no
 
 
@@ -876,11 +918,14 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     if not isinstance(brief, dict):
         brief = None
 
+    any_mention = _rounds_any_mention()
     prompt = CLARIFY_MARKER + "\n" + CLARIFY_PROTOCOL
     prompt += (
         "\n\n## 当前澄清状态\n"
-        f"- 已提出的 grill 问题轮次：{round_no}/{MAX_ROUNDS}\n"
-        f"- 本轮如提出新一批问题，将记为第 {min(round_no + 1, MAX_ROUNDS)} 轮\n"
+        f"- 已消耗的澄清轮次：{round_no}/{MAX_ROUNDS}\n"
+        f"- 本轮再次向 human 发送 mention，将记为第 "
+        f"{min(round_no + 1, MAX_ROUNDS)} 轮\n"
+        f"- 轮次统计：{'任意 mention 计轮（同一回合多条只计一轮）' if any_mention else '仅合法问题批次计轮'}\n"
         f"- must_conclude：{'true' if must_conclude else 'false'}\n")
     if brief:
         prompt += ("\n## 当前简报草稿（在此基础上修正，不要丢失已确认内容）\n"
@@ -901,6 +946,11 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
         prompt += (
             "\n\n## 本轮强制收束\n已达 grill 问题上限：不再开新问题。"
             "写最终简报并用 anvil task mention 请求 human 确认。\n")
+    elif any_mention:
+        prompt += (
+            "\n\n## 本轮要求\n先更新简报草稿，再用 anvil task mention 通知 human；"
+            "然后结束回合。human 的追问/修正不消耗轮次；但你每次向 human 发送 "
+            "mention 都计一轮（同一回合多条只计一轮），请把这一轮要说的合并到一条消息里。\n")
     else:
         prompt += (
             "\n\n## 本轮要求\n先更新简报草稿，再用 anvil task mention 通知 human；"

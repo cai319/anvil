@@ -19,7 +19,7 @@
 ```anvil-questions
 {"questions":[{"id":"q1","text":"问题","options":[{"key":"A","text":"选项A"},{"key":"B","text":"选项B"},{"key":"C","text":"选项C"}],"recommend":"A","why":"推荐理由"}]}
 ```
-规则：1-3 个问题；每题 2-3 个选项；recommend 必须是某个 option key；收束轮不再提问时不要输出该块；块内必须是合法 JSON。
+规则：1-3 个问题；每题 2-4 个选项；recommend 必须是某个 option key；收束轮不再提问时不要输出该块；块内必须是合法 JSON。
 ## 收束
 - 当简报足够完整、没有阻塞性开放问题时，停止提问，写最终草稿并请求确认。
 - 收到 must_conclude=true 时：本轮不再开新问题，只做总结、写最终简报、请求确认。
