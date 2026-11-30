@@ -1284,13 +1284,11 @@ def _waiting_for_reply(conn: sqlite3.Connection, task_id: str | None,
     tl = [e for e in tasks_service.timeline(conn, task_id)
           if _timeline_in_scope(e, slice_key)]
     # 只看该角色自己发出的最后一条 @提及；系统/工作流通知（role=workflow）不算等待响应。
-    own = [i for i, e in enumerate(tl)
-           if e["kind"] == "mention" and e["role"] == role_slug]
-    if not own:
-        return False
     # 对方已经 @ 回来 = 不再等待。只看「最后一次自己 @」之后的回复；
     # 历史上有过 @ 不代表现在仍在等（否则任何一次 mention 都会让 run 永久 running）。
-    last = own[-1]
+    last = tasks_service.last_mention_index(tl, role_slug)
+    if last is None:
+        return False
     return not any(
         e["kind"] == "mention" and e["role"] != role_slug
         and (e.get("payload") or {}).get("target") == role_slug

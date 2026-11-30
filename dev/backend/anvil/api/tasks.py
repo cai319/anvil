@@ -1,7 +1,6 @@
 """Task endpoints: CRUD + manual assign + agent-side transitions (§3.1/§10)."""
 from __future__ import annotations
 
-import os
 import re
 import shlex
 
@@ -793,9 +792,7 @@ def reopen_task(tid: str, request: Request, conn=Depends(get_db),
                         st = {}
                     if st.get("switching"):
                         continue
-                    if st.get("alive") and (
-                            st.get("status") == "busy"
-                            or int(st.get("queue_len") or 0) > 0):
+                    if daemon_service.is_busy_or_queued(st):
                         continue
                 try:
                     orch.pump(request.app.state.db_path, item["run_id"], "resume", {})
@@ -1866,7 +1863,7 @@ def plan_task(tid: str, request: Request, conn=Depends(get_db),
     if not planner:
         # plan_first 任务未显式设置 planner：回退到 onboarding 助理（Cindy），
         # 与 /dispatch 的选择逻辑保持一致；回退结果落库，后续按钮不再禁用。
-        if os.environ.get("ANVIL_ONBOARDING", "1") != "0":
+        if config.onboarding_enabled():
             planner = services.roles.ensure_onboarding(conn)["slug"]
             conn.execute(
                 "UPDATE tasks SET planner=?, updated_at=? WHERE id=?",
@@ -1924,7 +1921,7 @@ def dispatch_task(tid: str, request: Request, conn=Depends(get_db),
         return {"mode": "pending_review", "draft_id": pending["id"],
                 "draft_kind": pending["kind"] or "tasks"}
 
-    onboarding_enabled = os.environ.get("ANVIL_ONBOARDING", "1") != "0"
+    onboarding_enabled = config.onboarding_enabled()
     running_workflow = conn.execute(
         "SELECT 1 FROM workflows WHERE task_id=? AND status='running' LIMIT 1", (tid,)
     ).fetchone()
