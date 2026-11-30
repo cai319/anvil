@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from ..util import jloads
+from ..util import jloads, seconds_since
 from . import memory as memory_service
 
 # 系统伪发送者：workflow 引擎/系统通知不是真实 Agent 角色。
@@ -446,18 +446,15 @@ def _workflow_gates(conn: sqlite3.Connection) -> list[dict]:
     from . import workflow as workflow_service
 
     from . import reviews as review_service
-    from datetime import datetime, timezone
 
     out = []
     for r in workflow_service.gates(conn):
         packet = review_service.latest_packet(conn, r["workflow_id"], r["step_id"])
         waiting = 0
         if packet and packet.get("created_at"):
-            try:
-                start = datetime.fromisoformat(str(packet["created_at"]))
-                waiting = max(0, int((datetime.now(timezone.utc) - start).total_seconds()))
-            except (TypeError, ValueError):
-                waiting = 0
+            elapsed = seconds_since(packet["created_at"])
+            if elapsed is not None:
+                waiting = max(0, int(elapsed))
         question = (packet or {}).get("question") or ""
         out.append({
             "id": f"gate:{r['workflow_id']}:{r['step_id']}", "kind": "gate",
@@ -482,17 +479,14 @@ def _workflow_gates(conn: sqlite3.Connection) -> list[dict]:
 def _workflow_decisions(conn: sqlite3.Connection) -> list[dict]:
     """Decision steps waiting for a human (human or joint authority)."""
     from . import reviews as review_service
-    from datetime import datetime, timezone
 
     out = []
     for p in review_service.human_decision_items(conn):
         waiting = 0
         if p.get("created_at"):
-            try:
-                start = datetime.fromisoformat(str(p["created_at"]))
-                waiting = max(0, int((datetime.now(timezone.utc) - start).total_seconds()))
-            except (TypeError, ValueError):
-                waiting = 0
+            elapsed = seconds_since(p["created_at"])
+            if elapsed is not None:
+                waiting = max(0, int(elapsed))
         recommendation = p.get("recommendation") or {}
         detail = p.get("question") or f"{p.get('role_slug')} 的决策等待人工确认"
         if recommendation.get("decision"):

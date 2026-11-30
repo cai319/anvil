@@ -292,6 +292,10 @@ KNOWLEDGE_LLM_CLEANING_ENABLED = _env(
     "ANVIL_KNOWLEDGE_LLM_CLEANING", "0") == "1"
 # v1.51 Cindy 规划前澄清：首次规划阶段先澄清再规划；默认开启。
 CINDY_CLARIFICATION_ENABLED = _env("ANVIL_CINDY_CLARIFICATION", "1") != "0"
+# 澄清轮次统计：默认任意 planner→human mention 都计一轮（同一回合去重）；
+# 关闭后回退旧规则——只统计带合法 anvil-questions 块的问题批次。
+CLARIFY_ROUNDS_ANY_MENTION = _env(
+    "ANVIL_CLARIFY_ROUNDS_ANY_MENTION", "1") != "0"
 
 # v1.50 角色 RSI：默认全关，按角色试点后开启（见 docs/v1.50-role-rsi.md）。
 ROLE_RSI_ENABLED = _env("ANVIL_ROLE_RSI", "0") == "1"
