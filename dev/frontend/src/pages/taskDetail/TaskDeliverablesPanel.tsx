@@ -83,9 +83,6 @@ export function TaskDeliverablesPanel({
 
       {!view.empty && (
         <div className="deliverables-stats">
-          <div className="deliverable-stat">
-            <strong>{view.count}</strong><span>总计</span>
-          </div>
           {(["file", "artifact", "url"] as const).map((kind) => (
             <div key={kind} className={`deliverable-stat is-${kind}`}>
               <strong>{counts[kind] ?? 0}</strong>

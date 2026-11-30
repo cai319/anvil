@@ -3793,8 +3793,7 @@ select:not([multiple]) {
    components.css 在 @layer legacy 内；本文件的 .side-desc / .side-list li /
    h3 等无 layer 规则会按 cascade layer 优先级覆盖它（与选择器权重无关）。
    侧栏的字号统一在这里用更高特异性的无 layer 规则锁定。 */
-.task-side .side-section-title { font-size: 12px; }
-.task-side .side-section-meta { font-size: 11px; }
+.task-side .side-section-title { font-size: 12px; font-weight: 700; }
 .task-side .side-props dt { font-size: 11.5px; }
 .task-side .side-props dd { font-size: 13px; }
 .task-side .side-props-meta dt,
@@ -3803,17 +3802,50 @@ select:not([multiple]) {
 .task-side .side-count { font-size: 10.5px; }
 .task-side .side-desc,
 .task-side .side-p,
-.task-side .side-block .side-list,
-.task-side .side-block .side-list li { font-size: 13px; }
+.task-side .side-list,
+.task-side .side-list li { font-size: 13px; }
 .task-side .side-desc { line-height: 1.6; }
-.task-side .side-section .side-h { font-size: 11.5px; }
+.task-side .side-section .side-h {
+  /* base.css 的 h3 无 layer，会盖掉组件层里的字号、字重与段落间距。 */
+  margin: 14px 0 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.task-side .side-section-body > .side-h:first-child { margin-top: 0; }
 .task-side .side-block-title { font-size: 11.5px; }
 .task-side .side-status-line { font-size: 12.5px; }
 .task-side .side-hint { font-size: 12px; }
-.task-side .side-link { font-size: 12px; }
+.task-side .side-link {
+  /* 全局 button 的无 layer 高度/内边距会把文字链接撑成普通按钮。 */
+  min-height: 24px;
+  padding: 0 2px;
+  font-size: 12px;
+}
+.task-side .repo-chip-actions button {
+  min-height: 0;
+  padding: 1px 5px;
+  font-size: var(--fs-hint);
+}
 .task-side .side-role-name { font-size: 12px; }
-.task-side .side-role-state { font-size: 9.5px; }
+.task-side .side-role-state { padding: 1px 6px; font-size: 9.5px; }
 .task-side .side-role-detail,
 .task-side .side-role-summary { font-size: 11.5px; }
-.task-side .side-tag,
-.task-side .side-chips .chip { font-size: 10.5px; }
+.task-side .side-tag { font-size: 10.5px; }
+/* .chip 的高度/内边距在无 layer 的全局类型表里；侧栏里改用紧凑 chip。 */
+.task-side .side-chips .chip,
+.task-side .side-role .chip {
+  height: auto;
+  padding: 1px 6px;
+  font-size: 10.5px;
+}
+.task-side .side-role .chip { font-size: 9.5px; }
+
+/* ── 任务详情：交付件面板（必须无 layer）─────────────────────
+   base.css 的 h2/h3 无 layer，会盖掉 components.css 里的面板字号与间距。 */
+.deliverables-title h2 { margin: 2px 0 4px; }
+.deliverable-group-title { font-size: var(--fs-h3); font-weight: 700; }
+.deliverable-title-row .chip {
+  height: auto;
+  padding: 1px 6px;
+  font-size: var(--fs-hint);
+}

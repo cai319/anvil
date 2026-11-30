@@ -1171,12 +1171,6 @@ select { height: 34px; }
   font-weight: 700;
   letter-spacing: 0.01em;
 }
-.side-section-meta {
-  margin-left: auto;
-  color: var(--text-on-paper-muted);
-  font-size: 11px;
-  white-space: nowrap;
-}
 .side-block { margin-top: 12px; }
 .side-block:first-of-type { margin-top: 0; }
 .side-subhead-row {
@@ -1280,7 +1274,6 @@ select { height: 34px; }
   flex-wrap: wrap;
   margin-top: 1px;
   padding-top: 8px;
-  border-top: 1px dashed var(--paper-2);
 }
 .side-link {
   min-height: 24px;

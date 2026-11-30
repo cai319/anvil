@@ -10,11 +10,10 @@ import { TaskIssueBoardPanel } from "./TaskIssueBoardPanel";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
 function SideSection({
-  icon, title, meta, children,
+  icon, title, children,
 }: {
   icon: IconName;
   title: string;
-  meta?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -22,7 +21,6 @@ function SideSection({
       <header className="side-section-head">
         <Icon name={icon} size={14} className="side-section-icon" />
         <h3 className="side-section-title">{title}</h3>
-        {meta && <span className="side-section-meta">{meta}</span>}
       </header>
       <div className="side-section-body">{children}</div>
     </section>
@@ -102,7 +100,7 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
         </dd>
       </dl>
 
-      <SideSection icon="file-text" title="任务内容" meta={`${acceptance.length} 项验收`}>
+      <SideSection icon="file-text" title="任务内容">
         {task.description && (
           <div className="side-block">
             <div className="side-subhead-row">
@@ -144,11 +142,12 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
         </div>
       </SideSection>
 
-      <SideSection icon="users" title="协作" meta={`${liveSlugs.length} 个角色`}>
+      <SideSection icon="users" title="协作">
         <TaskIssueBoardPanel model={model} />
         <div className="side-block">
           <div className="side-subhead-row">
             <span className="side-subhead">参与角色</span>
+            <span className="side-count">{liveSlugs.length}</span>
           </div>
           <ul className="side-roles">
             {liveSlugs.length === 0 && <li className="muted">（未指派角色）</li>}
@@ -194,7 +193,7 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
         </div>
       </SideSection>
 
-      <SideSection icon="book" title="知识" meta="主题 · 频道 · 任务">
+      <SideSection icon="book" title="知识">
         <KnowledgeRepoPanel task={task} onChanged={refresh} />
         <ChannelKnowledgePanel task={task} onChanged={refresh} />
         <TaskKnowledgePanel task={task} />
@@ -202,7 +201,7 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
 
       <SideSection icon="hash" title="元数据">
         <dl className="side-props side-props-meta">
-          <dt>知识主题</dt>
+          <dt>知识库</dt>
           <dd>
             <span className="mono">{task.repo || "临时知识空间"}</span>
             {task.knowledge_mode && (

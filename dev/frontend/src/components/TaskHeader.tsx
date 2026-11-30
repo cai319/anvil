@@ -4,6 +4,9 @@ import { DISPATCH_STATUS_META, TASK_STATUS_META } from "../statusVocabulary";
 import { Icon } from "./Icon";
 
 export function TaskHeader({ task }: { task: Task }) {
+  const assignees = task.assignees ?? [];
+  // assignee 通常也在 assignees 里；重复渲染会让领队名字出现两次。
+  const rosterHasLead = Boolean(task.assignee && assignees.includes(task.assignee));
   return (
     <div className="session-head">
       <div className="session-title">
@@ -40,11 +43,11 @@ export function TaskHeader({ task }: { task: Task }) {
             <Icon name="hash" /> 未归属频道
           </a>
         )}
-        {task.assignee && (
+        {task.assignee && !rosterHasLead && (
           <span className="session-meta-item"><Icon name="user" /> {task.assignee}</span>
         )}
-        {task.assignees?.length > 0 ? (
-          <span className="session-meta-item"><Icon name="users" /> {task.assignees.join("、")}</span>
+        {assignees.length > 0 ? (
+          <span className="session-meta-item"><Icon name="users" /> {assignees.join("、")}</span>
         ) : !task.assignee ? (
           <span className="muted">未指派</span>
         ) : null}
