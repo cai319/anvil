@@ -442,6 +442,8 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                                     ? `交付：${c.delivers.join("；")}` : "",
                                   c.acceptance?.length
                                     ? `验收：${c.acceptance.join("；")}` : "",
+                                  c.blocked_by?.length
+                                    ? `阻塞：${c.blocked_by.join("、")}` : "",
                                 ].filter(Boolean);
                                 return (
                                   <li key={c.key ?? c.id ?? ci}>

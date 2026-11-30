@@ -112,6 +112,7 @@ def _cycle_specs(loop: dict) -> dict[str, dict]:
             "delivers": _text_list(item.get("delivers")),
             "acceptance": _text_list(item.get("acceptance")),
             "entry": _text_list(item.get("entry")),
+            # cycle 间阻塞关系（T14）：只列出同 loop 内更早的 cycle key。
             "blocked_by": _text_list(item.get("blocked_by")),
         }
     return specs

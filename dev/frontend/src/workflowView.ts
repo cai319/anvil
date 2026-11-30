@@ -81,8 +81,9 @@ export interface WorkflowViewCycle {
   /** 审批/读模型：cycle 交付物与验收（schema_version=2）。 */
   delivers?: string[];
   acceptance?: string[];
-  /** T15/T16：cycle 入口准则与阻塞关系，与 slice 细化准则一起展示。 */
+  /** T15/T16：cycle 入口准则，与 slice 细化准则一起展示。 */
   entry?: string[];
+  /** cycle 间阻塞关系（T14）：同 loop 内更早的 cycle key。 */
   blocked_by?: string[];
   slices: WorkflowViewSlice[];
 }

@@ -923,6 +923,73 @@ def _optional_entry_list(value: Any) -> list[str]:
     return []
 
 
+def _cycle_blocked_by(value: Any, *, where: str) -> list[str]:
+    """解析 cycle.blocked_by：只允许非空 cycle key 字符串列表。
+
+    引用关系（未知/自依赖/前向/环）在整组 cycles 解析完后统一校验，因此这里
+    只做形状校验并带字段路径报错。
+    """
+    if not isinstance(value, list):
+        raise ConflictError(
+            f"{where} must be a list of cycle keys (earlier cycles in the "
+            f"same loop), got {type(value).__name__}")
+    out: list[str] = []
+    for index, item in enumerate(value):
+        key = item.strip() if isinstance(item, str) else ""
+        if not key:
+            raise ConflictError(
+                f"{where}[{index}] must be a non-empty cycle key string")
+        out.append(key)
+    return out
+
+
+def _validate_cycle_blocked_by(cycles: list[dict], *, where: str) -> None:
+    """校验 cycle.blocked_by 只能引用同 loop 内更早的 cycle，且无重复/环。
+
+    ``blocked_by`` 允许为空列表：显式“无阻塞”会覆盖隐式串行链。
+    """
+    index_of = {str(cycle["key"]): pos for pos, cycle in enumerate(cycles)}
+    for pos, cycle in enumerate(cycles):
+        blockers = cycle.get("blocked_by")
+        if blockers is None:
+            continue
+        seen: set[str] = set()
+        for dep in blockers:
+            field = f"{where}[{pos}].blocked_by"
+            if dep in seen:
+                raise ConflictError(
+                    f"{field} duplicate cycle key {dep!r}")
+            seen.add(dep)
+            if dep == cycle["key"]:
+                raise ConflictError(
+                    f"{field} references cycle {dep!r} itself; a cycle cannot "
+                    "block itself")
+            if dep not in index_of:
+                raise ConflictError(
+                    f"{field} references unknown cycle {dep!r}; blocked_by may "
+                    "only name cycles in the same loop")
+            if index_of[dep] >= pos:
+                raise ConflictError(
+                    f"{field} references cycle {dep!r}; blocked_by may only "
+                    "reference an earlier cycle in the same loop")
+    # 防御性环检测：即使引用顺序规则被放宽，也不能让调度依赖成环。
+    state: dict[str, int] = {}
+
+    def visit(key: str, stack: list[str]) -> None:
+        if state.get(key) == 1:
+            raise ConflictError(
+                f"{where} blocked_by cycle: " + " -> ".join(stack + [key]))
+        if state.get(key) == 2:
+            return
+        state[key] = 1
+        for dep in cycles[index_of[key]].get("blocked_by") or []:
+            visit(dep, stack + [key])
+        state[key] = 2
+
+    for cycle in cycles:
+        visit(str(cycle["key"]), [])
+
+
 def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
                       task_id: str | None, strict: bool = False,
                       where: str = "loop.cycles") -> list[dict]:
@@ -952,7 +1019,7 @@ def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
         delivers: list[str] = []
         acceptance: list[str] = []
         entry: list[str] = []
-        blocked_by: list[str] = []
+        blocked_by: list[str] | None = None
         if isinstance(item, dict):
             key = str(item.get("key") or item.get("id") or "").strip()
             title = str(item.get("title") or "").strip() or None
@@ -966,10 +1033,13 @@ def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
             else:
                 delivers = _optional_text_list(item.get("delivers"))
                 acceptance = _optional_text_list(item.get("acceptance"))
-            # T15：cycle 级迭代准则与阻塞关系随 cycle 规格透传（blocked_by 的
-            # 合法性校验属于 T14，这里只解析/落库，不改变校验行为）。
+            # T15：cycle 级迭代准则随 cycle 规格透传。
             entry = _optional_entry_list(item.get("entry"))
-            blocked_by = _optional_text_list(item.get("blocked_by"))
+            # T14：blocked_by 形状与 DAG 合法性校验。
+            if item.get("blocked_by") is not None:
+                blocked_by = _cycle_blocked_by(
+                    item.get("blocked_by"),
+                    where=f"{where}[{index}].blocked_by")
         elif isinstance(item, str):
             if strict:
                 raise ConflictError(
@@ -992,6 +1062,7 @@ def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
         cycles.append({"key": key, "title": title,
                        "delivers": delivers, "acceptance": acceptance,
                        "entry": entry, "blocked_by": blocked_by})
+    _validate_cycle_blocked_by(cycles, where=where)
     return cycles
 
 
@@ -1202,21 +1273,31 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
 
     previous_cycle_key: str | None = None
     previous_terminals: list[str] = []
+    terminals_by_cycle: dict[str, list[str]] = {}
     for cycle in cycles:
         ckey = cycle["key"]
         cycle_title = cycle.get("title")
+        blockers = cycle.get("blocked_by")
+        if blockers is not None:
+            # 显式 blocked_by 覆盖隐式串行链：根 slice 等待每个阻塞 cycle 的
+            # 终止 slice；空列表表示该 cycle 独立，只等 loop 外部依赖。
+            cycle_root_deps = [coord(blocker, terminal)
+                               for blocker in blockers
+                               for terminal in terminals_by_cycle[blocker]]
+        elif previous_cycle_key is None or concurrency == "parallel":
+            # 未写 blocked_by 且并行/首个 cycle：根只等外部依赖。
+            cycle_root_deps = list(external_deps)
+        else:
+            # 未写 blocked_by 的串行默认：根等待前一个声明 cycle 的终止 slice。
+            cycle_root_deps = [coord(previous_cycle_key, terminal)
+                               for terminal in previous_terminals]
         for index, bid in enumerate(body_order):
             spec = body[bid]
             label = str(spec.get("title") or bid)
             deps = [coord(ckey, str(dep).strip())
                     for dep in _as_list(spec.get("depends_on"))]
             if not deps:
-                if previous_cycle_key is None or concurrency == "parallel":
-                    # 并行 cycle 不串联：每个 cycle 的根只等外部依赖。
-                    deps = list(external_deps)
-                else:
-                    deps = [coord(previous_cycle_key, terminal)
-                            for terminal in previous_terminals]
+                deps = list(cycle_root_deps)
             # 「loop · cycle · body」：cycle 段用于 UI 迭代分组标题。
             title_parts = [title, cycle_title or ckey, label]
             if isinstance(spec.get("loop"), dict):
@@ -1286,6 +1367,7 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
                     "parent_slice_id": loop_id if depth > 1 else None,
                     "slice_index": index,
                 })
+        terminals_by_cycle[ckey] = terminals
         previous_cycle_key = ckey
         previous_terminals = terminals
     return expanded
