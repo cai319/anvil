@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "anvil-cli"
-version = "1.68.1"
+version = "1.68.2"
 authors = [{ name = "ikaruga 00818083" }]
 description = "Anvil CLI (Typer)"
 requires-python = ">=3.11"
