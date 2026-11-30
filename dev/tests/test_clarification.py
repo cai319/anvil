@@ -81,6 +81,15 @@ def _brief(**overrides) -> dict:
     return brief
 
 
+def _confirm_legacy_brief(conn, tid: str = "T1", plan_shape: str = "slices") -> None:
+    """模拟升级前已确认的旧简报：直接落库，绕过新写入校验。"""
+    brief = _brief(plan_shape=plan_shape, plan_shape_rationale="旧版切片闭环")
+    conn.execute(
+        "UPDATE tasks SET clarification_status='confirmed', intent_brief_json=? "
+        "WHERE id=?", (json.dumps(brief, ensure_ascii=False), tid))
+    conn.commit()
+
+
 @pytest.fixture
 def conn(tmp_path):
     c = connect(str(tmp_path / "c.db"))
@@ -360,11 +369,41 @@ def test_confirmed_weight_overrides_draft_tree(conn):
             conn, "T1", {**tree, "loop": {"execute": {"role": "dev"}}})
 
 
-def test_plan_shape_slices_requires_loop(conn):
+def test_new_writes_reject_legacy_slices_shape(conn):
+    """新写入只接受 flat/loop/auto；slices 只是历史只读值。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    with pytest.raises(ValueError):
+        clarification.save_draft(
+            conn, "T1", _brief(plan_shape="slices"), actor="cindy")
+    clarification.save_draft(conn, "T1", _brief(), actor="cindy")
+    with pytest.raises(ValueError):
+        clarification.confirm(conn, "T1", plan_shape="slices", actor="human")
+
+
+def test_plan_shape_loop_is_accepted(conn):
     _task(conn)
     clarification.start(conn, "T1")
     clarification.save_draft(conn, "T1", _brief(), actor="cindy")
-    clarification.confirm(conn, "T1", plan_shape="slices", actor="human")
+    state = clarification.confirm(conn, "T1", plan_shape="loop", actor="human")
+    assert state["plan_shape"] == "loop"
+    assert state["brief"]["plan_shape"] == "loop"
+
+
+def test_legacy_slices_maps_to_loop_on_read(conn):
+    """旧简报的 slices 在读取时呈现为 loop，且仍可继续规划。"""
+    _task(conn)
+    _confirm_legacy_brief(conn, "T1", "slices")
+    state = clarification.get_state(conn, "T1")
+    assert state["plan_shape"] == "loop"
+    assert state["brief"]["plan_shape"] == "loop"
+    assert state["ready"] is True
+
+
+def test_legacy_slices_brief_requires_plan_slices_and_loop(conn):
+    """旧简报仍走 plan_slices + 顶层 loop 的旧规划路径。"""
+    _task(conn)
+    _confirm_legacy_brief(conn, "T1", "slices")
     flat = {"steps": [{"id": "S1", "title": "实现", "role": "dev"}]}
     with pytest.raises(ConflictError):
         clarification.enforce_plan_shape(conn, "T1", flat)
@@ -374,6 +413,17 @@ def test_plan_shape_slices_requires_loop(conn):
         "loop": {"execute": {"role": "dev"}},
     }
     clarification.enforce_plan_shape(conn, "T1", sliced)
+
+
+def test_loop_shape_does_not_demand_legacy_structure(conn):
+    """新 loop 形态不强制旧 plan_slices 结构（结构化校验留待后续）。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    clarification.save_draft(conn, "T1", _brief(), actor="cindy")
+    clarification.confirm(conn, "T1", plan_shape="loop", actor="human")
+    tree = {"steps": [{"id": "L1", "title": "交付循环", "role": "dev",
+                       "loop": {"kind": "delivery"}}]}
+    clarification.enforce_plan_shape(conn, "T1", tree)
 
 
 def test_plan_shape_auto_allows_any(conn):

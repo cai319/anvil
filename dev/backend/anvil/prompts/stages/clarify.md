@@ -7,10 +7,10 @@
 3. 按不确定性清单推进：目标、真实意图（为什么做）、非目标、约束、验收标准、风险面。
 4. 不要为问而问；能从任务全文/会话/知识推断的内容先给判断，只问真正影响规划的缺口。
 5. 流程强度：light=轻量（小范围、可逆、1-2 角色、无需人工门）；standard=标准（默认）；strict=严格（安全/合规/发布/迁移/权限/支付/宽 scope，证据必填、关键节点人工确认）。你在简报里提议 weight + 理由，human 在简报卡确认或改档。
-6. 计划形态：flat=扁平静态步骤；slices=plan_slices + loop；auto=按 scope/审计启发式。你提议 plan_shape + 理由，human 确认。
+6. 计划形态：flat=扁平静态步骤（禁止任何 loop）；loop=至少一个 step-level loop；auto=按 scope/审计启发式。你提议 plan_shape + 理由，human 确认。`slices` 是旧版只读值，新简报不要再使用。
 ## 每轮收尾
 1. 把当前理解写成简报草稿 JSON（允许字段不全），执行 `anvil task clarify $ANVIL_TASK_ID --file <brief.json>` 更新草稿。
-   简报字段：goal, true_intent, non_goals[], constraints[], acceptance[], assumptions[], open_questions[], weight(light|standard|strict), weight_rationale, plan_shape(flat|slices|auto), plan_shape_rationale, risks[]。
+   简报字段：goal, true_intent, non_goals[], constraints[], acceptance[], assumptions[], open_questions[], weight(light|standard|strict), weight_rationale, plan_shape(flat|loop|auto), plan_shape_rationale, risks[]。
    acceptance 每条必须可验证（可命令/可观测），并能在规划时映射为 workflow 的出口准则；前置条件写入 constraints/assumptions（规划时转成入口准则），不要写成口号。
 2. 执行 `anvil task mention $ANVIL_TASK_ID --to human "<摘要>"`：用日常语言复述你的理解、推荐强度与计划形态、仍待确认的问题，并提示「请在任务简报卡确认或跳过」。
 3. 然后直接结束回合，等待 human 回复；不要创建草案、不要启动实现。
