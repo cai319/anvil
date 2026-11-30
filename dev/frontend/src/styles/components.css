@@ -1359,31 +1359,17 @@ select { height: 34px; }
 }
 .side-props-meta dt { font-size: 11px; }
 .side-props-meta dd { font-size: 11px; overflow-wrap: anywhere; }
-.side-id {
-  margin-top: 8px;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  color: var(--text-on-paper-muted);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  min-height: 18px;
-}
-.side-id:hover:not(:disabled) {
-  background: none;
-  box-shadow: none;
-  transform: none;
-  color: var(--link-on-paper);
-  text-decoration: underline;
-}
 .side-props-meta dd.mono {
   font-size: 10.5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.side-props-meta dd.side-id-value {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
 }
 
 /* ===== 角色工坊 ===== */
