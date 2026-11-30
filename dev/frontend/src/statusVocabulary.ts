@@ -1,6 +1,6 @@
 import type { RunStatus, Task } from "./api/client";
 
-export interface StatusMeta {
+interface StatusMeta {
   label: string;
   tone: "todo" | "in_progress" | "in_review" | "done" | "closed";
 }
@@ -13,7 +13,7 @@ export const TASK_STATUS_META: Record<Task["status"], StatusMeta> = {
   closed: { label: "已终止", tone: "closed" },
 };
 
-export const RUN_STATUS_META: Record<RunStatus, StatusMeta> = {
+const RUN_STATUS_META: Record<RunStatus, StatusMeta> = {
   created: { label: "已创建", tone: "todo" },
   projecting: { label: "准备中", tone: "in_progress" },
   running: { label: "运行中", tone: "in_progress" },
@@ -26,7 +26,7 @@ export const RUN_STATUS_META: Record<RunStatus, StatusMeta> = {
 };
 
 /** 回放/时间线用的短标签（与常规语气标签区分）。 */
-export const RUN_STATUS_SHORT_LABEL: Record<RunStatus, string> = {
+const RUN_STATUS_SHORT_LABEL: Record<RunStatus, string> = {
   created: "创建",
   projecting: "准备",
   running: "运行",
@@ -47,16 +47,8 @@ export const DISPATCH_STATUS_META: Record<string, StatusMeta> = {
   cancelled: { label: "已取消", tone: "closed" },
 };
 
-export function taskStatusLabel(status: string): string {
-  return TASK_STATUS_META[status as Task["status"]]?.label ?? status;
-}
-
 export function runStatusLabel(status: string): string {
   return RUN_STATUS_META[status as RunStatus]?.label ?? status;
-}
-
-export function dispatchStatusLabel(status: string): string {
-  return DISPATCH_STATUS_META[status]?.label ?? status;
 }
 
 export function runStatusShortLabel(status: string): string {

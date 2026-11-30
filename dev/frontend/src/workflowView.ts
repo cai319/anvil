@@ -17,7 +17,7 @@ import {
 } from "./sliceModel";
 import { isDynamicStep, isLoopHeader, summarizeLoops } from "./workflowGroups";
 
-export interface WorkflowViewSlice {
+interface WorkflowViewSlice {
   step_id: string;
   title: string | null;
   role_slug: string | null;
@@ -48,7 +48,7 @@ const LOOP_KIND_LABELS: Record<LoopKind, string> = {
 };
 
 /** 归一化后端 loop.kind；旧 workflow 没有该字段时返回 null。 */
-export function loopKindOf(value: unknown): LoopKind | null {
+function loopKindOf(value: unknown): LoopKind | null {
   const kind = text(value);
   return LOOP_KINDS.has(kind as LoopKind) ? (kind as LoopKind) : null;
 }
@@ -59,7 +59,7 @@ export function loopKindLabel(kind: unknown): string {
   return LOOP_KINDS.has(value) ? LOOP_KIND_LABELS[value] : "";
 }
 
-export interface WorkflowViewCycle {
+interface WorkflowViewCycle {
   cycle_key: string;
   title: string | null;
   loop_id: string | null;
@@ -73,7 +73,7 @@ export interface WorkflowViewCycle {
   slices: WorkflowViewSlice[];
 }
 
-export interface WorkflowViewLoop {
+interface WorkflowViewLoop {
   loop_id: string;
   kind: LoopKind | null;
   parent_loop_id: string | null;
@@ -102,7 +102,7 @@ export function concurrencyLabel(value: WorkflowViewLoop["concurrency"]): string
   return value === "parallel" ? "并行" : "串行";
 }
 
-export interface LoopConcurrencyEntry {
+interface LoopConcurrencyEntry {
   loop_id: string;
   concurrency: WorkflowViewLoop["concurrency"];
   label: string;
@@ -120,7 +120,7 @@ export function loopConcurrencyEntries(view: WorkflowView): LoopConcurrencyEntry
 }
 
 /** 读模型入参：字段放宽，兼容旧版/部分负载。 */
-export interface WorkflowSlicesSliceInput {
+interface WorkflowSlicesSliceInput {
   step_id: string;
   title?: string | null;
   role_slug?: string | null;
@@ -137,7 +137,7 @@ export interface WorkflowSlicesSliceInput {
   pending_decision_id?: string | null;
 }
 
-export interface WorkflowSlicesCycleInput {
+interface WorkflowSlicesCycleInput {
   cycle_key?: string | null;
   title?: string | null;
   loop_id?: string | null;
@@ -149,7 +149,7 @@ export interface WorkflowSlicesCycleInput {
   acceptance?: string[] | null;
 }
 
-export interface WorkflowSlicesLoopInput {
+interface WorkflowSlicesLoopInput {
   loop_id: string;
   kind?: string | null;
   parent_loop_id?: string | null;
@@ -163,7 +163,7 @@ export interface WorkflowSlicesLoopInput {
   pending_decision_count?: number | null;
 }
 
-export interface WorkflowSlicesInput {
+interface WorkflowSlicesInput {
   workflow_id?: string | null;
   task_id?: string | null;
   loops?: ReadonlyArray<WorkflowSlicesLoopInput> | null;

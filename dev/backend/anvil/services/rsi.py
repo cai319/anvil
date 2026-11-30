@@ -407,20 +407,6 @@ def soak_check(conn: sqlite3.Connection, role: str, version: int, *,
             "current": current, "baseline": baseline}
 
 
-def evolving_state(conn: sqlite3.Connection, role: str) -> dict:
-    if not enabled():
-        return {"state": None, "run_id": None}
-    row = conn.execute(
-        "SELECT id FROM runs WHERE role_slug=? AND origin='rsi_reflect' "
-        "AND status IN ("
-        + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES) + ") "
-        "ORDER BY started_at DESC LIMIT 1",
-        (role, *run_status.ACTIVE_RUN_STATUSES)).fetchone()
-    if row is None:
-        return {"state": None, "run_id": None}
-    return {"state": "evolving", "run_id": str(row["id"])}
-
-
 def _active_version(conn: sqlite3.Connection, role: str) -> int | None:
     row = conn.execute(
         "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "

@@ -70,20 +70,3 @@ def list_for_run(conn: sqlite3.Connection, run_id: str, *,
     return out
 
 
-def latest_for_task(conn: sqlite3.Connection, task_id: str, *,
-                    role_slug: str | None = None, limit: int = 20) -> list[dict]:
-    sql = "SELECT * FROM context_manifests WHERE task_id=?"
-    params: list = [task_id]
-    if role_slug:
-        sql += " AND role_slug=?"
-        params.append(role_slug)
-    sql += " ORDER BY id DESC LIMIT ?"
-    params.append(max(1, min(200, int(limit or 20))))
-    rows = conn.execute(sql, params).fetchall()
-    out = []
-    for row in rows:
-        d = dict(row)
-        d["blocks"] = jloads(d.pop("blocks_json", "[]"), [])
-        d["omitted"] = jloads(d.pop("omitted_json", "[]"), [])
-        out.append(prefer_cycle_key(d))
-    return out

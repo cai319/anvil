@@ -32,7 +32,7 @@ export interface SliceView {
   updated_at?: string | null;
 }
 
-export interface CycleView {
+interface CycleView {
   cycle_key: string;
   title: string | null;
   loop_id: string | null;
@@ -43,7 +43,7 @@ export interface CycleView {
   slices: SliceView[];
 }
 
-export interface LoopView {
+interface LoopView {
   loop_id: string;
   status: string;
   cycles: string[];
@@ -55,7 +55,7 @@ export interface LoopView {
   slices: SliceView[];
 }
 
-export interface SlicesResponse {
+interface SlicesResponse {
   workflow_id: string;
   task_id: string;
   loops: LoopView[];
@@ -87,7 +87,7 @@ export function sliceCycleKey(slice: Pick<SliceView, "step_id" | "cycle_key" | "
   return text(slice.cycle_key) || text(slice.slice_key) || slice.step_id;
 }
 
-export function sliceBodyStepId(slice: Pick<SliceView, "step_id" | "body_step_id">): string {
+function sliceBodyStepId(slice: Pick<SliceView, "step_id" | "body_step_id">): string {
   return text(slice.body_step_id) || slice.step_id;
 }
 

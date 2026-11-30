@@ -28,10 +28,6 @@ class InvalidQuestions(ValueError):
     """``anvil-questions`` 块存在但不符合契约。"""
 
 
-def has_question_block(message: str) -> bool:
-    return QUESTION_BLOCK_RE.search(message or "") is not None
-
-
 def extract_question_block(message: str) -> list[Any]:
     """解析并严格校验消息里的 ``anvil-questions`` 块。
 

@@ -190,14 +190,6 @@ def _row_dict(row) -> dict:
     return d
 
 
-def latest_for_kind(conn: sqlite3.Connection, slug: str, kind: str) -> dict | None:
-    row = conn.execute(
-        "SELECT * FROM role_versions WHERE slug=? AND kind=? "
-        "AND status != 'deleted' ORDER BY version DESC LIMIT 1",
-        (slug, kind)).fetchone()
-    return _row_dict(row) if row else None
-
-
 def snapshot(conn: sqlite3.Connection, slug: str, *, kind: str,
              source: str, status: str = "archived",
              files: list[str] | None = None,
@@ -944,32 +936,3 @@ def purge_versions(conn: sqlite3.Connection, slug: str, versions: list[int], *,
             "skipped": skipped}
 
 
-def gc(conn: sqlite3.Connection, slug: str, *, dry_run: bool = True) -> dict:
-    """Delete CAS blobs not referenced by any non-deleted version manifest."""
-    referenced: set[str] = set()
-    for row in conn.execute(
-            "SELECT space_manifest_path FROM role_versions "
-            "WHERE slug=? AND status != 'deleted'", (slug,)).fetchall():
-        path = row["space_manifest_path"]
-        if not path:
-            continue
-        try:
-            manifest = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        for item in manifest.get("files", []):
-            if item.get("stored_sha256"):
-                referenced.add(item["stored_sha256"])
-    orphans = []
-    cas = cas_dir(slug)
-    if cas.is_dir():
-        for path in cas.iterdir():
-            if not path.is_file() or path.suffix != ".z":
-                continue
-            if path.stem not in referenced:
-                orphans.append(path)
-    if not dry_run:
-        for path in orphans:
-            path.unlink(missing_ok=True)
-    return {"dry_run": dry_run, "orphans": [p.name for p in orphans],
-            "deleted": 0 if dry_run else len(orphans)}

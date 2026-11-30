@@ -99,11 +99,6 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     return get_run(conn, rid)  # type: ignore[return-value]
 
 
-def start_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = None) -> dict:
-    """兼容旧调用点：等价于 create_run。"""
-    return create_run(conn, role_slug, task_id)
-
-
 def get_run(conn: sqlite3.Connection, rid: str) -> dict | None:
     r = conn.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
     return prefer_cycle_key(r) if r else None

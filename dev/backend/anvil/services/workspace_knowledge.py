@@ -776,19 +776,3 @@ def harvest_from_task(conn: sqlite3.Connection, workspace_id: str, task_id: str,
     )
 
 
-def export_files(conn: sqlite3.Connection, workspace_id: str | None = None) -> dict:
-    """把 DB 中的频道知识卡导出为文件（文件真相）；用于迁移/修复。"""
-    sql = "SELECT * FROM workspace_knowledge"
-    params: list = []
-    if workspace_id:
-        sql += " WHERE workspace_id=?"
-        params.append(workspace_id)
-    rows = conn.execute(sql, params).fetchall()
-    written = 0
-    for row in rows:
-        card = _row(row)
-        if card is None:
-            continue
-        _write_card_file(card, card.get("status"))
-        written += 1
-    return {"exported": written}
