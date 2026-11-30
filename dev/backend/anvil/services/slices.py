@@ -20,6 +20,9 @@ from . import slice_decisions
 
 STEP_DONE = ("approved", "skipped")
 
+# loop kind 的公开词表；读侧只透传已知值，避免历史/脏数据让响应校验失败。
+LOOP_KINDS = ("delivery", "verification", "integration", "refactor")
+
 # 聚合优先级：失败/驳回/进行中/待审核优先于“全部完成”。
 _STATUS_PRIORITY = ("failed", "rejected", "running", "submitted")
 
@@ -95,9 +98,12 @@ def _loop_specs_by_id(definition: dict) -> dict[str, dict]:
         body = [str(item.get("id") or "").strip()
                 for item in loop.get("body") or [] if isinstance(item, dict)]
         concurrency = str(loop.get("concurrency") or "serial").strip()
+        raw_kind = str(loop.get("kind") or "").strip()
+        kind = raw_kind if raw_kind in LOOP_KINDS else None
         out[loop_id] = {
             "body": [item for item in body if item],
             "concurrency": "parallel" if concurrency == "parallel" else "serial",
+            "kind": kind,
         }
     return out
 
@@ -219,6 +225,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
                     body.append(body_step)
         loops.append({
             "loop_id": loop_id,
+            "kind": spec.get("kind"),
             "parent_loop_id": parent_of.get(loop_id),
             "depth": depth_of(loop_id),
             "status": aggregate_status(statuses) if statuses else "pending",
