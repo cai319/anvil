@@ -913,6 +913,25 @@ def _optional_text_list(value: Any) -> list[str]:
     return [str(item).strip() for item in value if str(item).strip()]
 
 
+def _optional_entry_list(value: Any) -> list[str]:
+    """cycle 级 entry：宽容解析（字符串 / 字符串列表 / text|criterion 对象）。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for item in value:
+            if isinstance(item, dict):
+                text = str(item.get("text") or item.get("criterion") or "").strip()
+            else:
+                text = str(item or "").strip()
+            if text:
+                out.append(text)
+        return out
+    return []
+
+
 def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
                       task_id: str | None, strict: bool = False,
                       where: str = "loop.cycles") -> list[dict]:
@@ -941,6 +960,8 @@ def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
         title: str | None = None
         delivers: list[str] = []
         acceptance: list[str] = []
+        entry: list[str] = []
+        blocked_by: list[str] = []
         if isinstance(item, dict):
             key = str(item.get("key") or item.get("id") or "").strip()
             title = str(item.get("title") or "").strip() or None
@@ -954,6 +975,10 @@ def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
             else:
                 delivers = _optional_text_list(item.get("delivers"))
                 acceptance = _optional_text_list(item.get("acceptance"))
+            # T15：cycle 级迭代准则与阻塞关系随 cycle 规格透传（blocked_by 的
+            # 合法性校验属于 T14，这里只解析/落库，不改变校验行为）。
+            entry = _optional_entry_list(item.get("entry"))
+            blocked_by = _optional_text_list(item.get("blocked_by"))
         elif isinstance(item, str):
             if strict:
                 raise ConflictError(
@@ -974,7 +999,8 @@ def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
             raise ConflictError(f"{where} duplicate cycle key {key!r}")
         seen.add(key)
         cycles.append({"key": key, "title": title,
-                       "delivers": delivers, "acceptance": acceptance})
+                       "delivers": delivers, "acceptance": acceptance,
+                       "entry": entry, "blocked_by": blocked_by})
     return cycles
 
 
@@ -1220,17 +1246,37 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
             else:
                 on_reject = [coord(ckey, str(target).strip())
                              for target in _as_list(spec.get("on_reject"))]
+                # T15：该 slice 所属 cycle 的迭代要求（loop 级 + cycle 级）注入指令，
+                # 并把完整 cycle 规格落库；不并入 slice 的 acceptance。
+                phase = _loop_step_phase(spec)
+                cycle_spec = {
+                    "key": ckey,
+                    "title": cycle_title,
+                    "delivers": list(cycle.get("delivers") or []),
+                    "acceptance": list(cycle.get("acceptance") or []),
+                    "entry": list(cycle.get("entry") or []),
+                    "phase": phase,
+                    "blocked_by": list(cycle.get("blocked_by") or []),
+                }
+                requirements = _cycle_requirements_block(
+                    loop,
+                    cycle_entry=list(cycle.get("entry") or []),
+                    cycle_acceptance=list(cycle.get("acceptance") or []),
+                    phase=phase)
+                instructions = _inject_cycle_requirements(
+                    str(spec.get("instructions") or spec.get("description") or ""),
+                    requirements)
                 expanded.append({
                     "id": coord(ckey, bid),
                     "title": " · ".join(title_parts),
                     "role": str(spec.get("role") or spec.get("role_slug") or ""),
                     "kind": str(spec.get("kind") or "task"),
                     "depends_on": deps,
-                    "instructions": str(
-                        spec.get("instructions") or spec.get("description") or ""),
+                    "instructions": instructions,
                     "acceptance": spec.get("acceptance") or [],
                     "entry": _entry_list(
                         spec.get("entry"), where=f"loop body {bid}"),
+                    "cycle_spec": cycle_spec,
                     "gate": bool(spec.get("gate")),
                     "reviewer": spec.get("reviewer"),
                     "contract": spec.get("contract"),
@@ -1646,6 +1692,51 @@ def _apply_entry(instructions, entry) -> str:
     if not items or ENTRY_HEADER in text:
         return text
     block = _entry_block(items)
+    return block + ("\n\n" + text if text else "")
+
+
+# ---- 迭代准则注入（issue #72 / T15） ---------------------------------------
+#
+# loop.entry/acceptance 是整轮共同要求，cycle.entry/acceptance 是该 cycle 的要求。
+# 二者注入该 cycle 下每个 slice 的指令里，作为「迭代要求（cycle）」区块，并要求
+# slice 结合自身阶段细化自己的准则；绝不把它们逐字复制成 slice 验收。
+CYCLE_REQUIREMENTS_HEADER = "## 迭代要求（cycle）"
+
+
+def _cycle_requirements_block(loop: dict, *, cycle_entry: list[str],
+                              cycle_acceptance: list[str],
+                              phase: str) -> str:
+    loop_entry = _optional_entry_list(loop.get("entry"))
+    loop_acceptance = _optional_text_list(loop.get("acceptance"))
+    if not (loop_entry or loop_acceptance or cycle_entry or cycle_acceptance):
+        return ""
+    lines = [
+        CYCLE_REQUIREMENTS_HEADER,
+        "",
+        "以下为所属 cycle 的整体迭代要求（loop 级与 cycle 级），对本 cycle 下每个 "
+        f"slice 都成立。请结合本 slice 所处阶段（{phase or 'task'}）细化出该 slice "
+        "自己的入口准则与验收标准，不要把下列要求逐字照抄为 slice 验收。",
+    ]
+
+    def section(title: str, items: list[str]) -> None:
+        if not items:
+            return
+        lines.append("")
+        lines.append(title)
+        lines.extend(f"- {text}" for text in items)
+
+    section("Loop 入口准则：", loop_entry)
+    section("Loop 验收要求：", loop_acceptance)
+    section("Cycle 入口准则：", cycle_entry)
+    section("Cycle 验收要求：", cycle_acceptance)
+    return "\n".join(lines)
+
+
+def _inject_cycle_requirements(instructions, block: str) -> str:
+    """把迭代要求区块前置到 slice 指令；幂等。"""
+    text = str(instructions or "").strip()
+    if not block or CYCLE_REQUIREMENTS_HEADER in text:
+        return text
     return block + ("\n\n" + text if text else "")
 
 
@@ -3058,8 +3149,8 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
             "decision_question, decision_options_json, evidence_required, scope_paths_json, "
             "subagent_hint, artifact_json, slice_key, stage, source_step_id, cycle_key, slice_kind, "
             "body_step_id, loop_id, loop_header_id, parent_slice_id, slice_index, "
-            "status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "cycle_spec_json, status, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, sid, str(s.get("title") or sid), role,
              _apply_entry(
                  str(s.get("instructions") or s.get("description") or ""),
@@ -3076,7 +3167,8 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
              s.get("stage"), s.get("source_step_id"),
              s.get("cycle_key"), str(s.get("slice_kind") or "plain"),
              s.get("body_step_id"), s.get("loop_id"), s.get("loop_header_id"),
-             s.get("parent_slice_id"), s.get("slice_index"), "pending", now),
+             s.get("parent_slice_id"), s.get("slice_index"),
+             jdumps(s.get("cycle_spec") or {}), "pending", now),
         )
     from . import tasks as tasks_service
     if not tasks_service.transition_task(

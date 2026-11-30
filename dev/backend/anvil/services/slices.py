@@ -75,6 +75,8 @@ def _slice_payload(task_id: str, row: sqlite3.Row, fallback_index: int,
         "context_key": _context_key(task_id, d),
         "pending_decision_id": pending_decision_id,
         "updated_at": d.get("updated_at"),
+        # T15：loop body 行保存的所属 cycle 规格（含迭代准则/阶段/阻塞）。
+        "cycle_spec": jloads(d.get("cycle_spec_json") or "{}", {}) or None,
     }
 
 
@@ -105,6 +107,8 @@ def _cycle_specs(loop: dict) -> dict[str, dict]:
             "title": str(item.get("title") or "").strip() or None,
             "delivers": _text_list(item.get("delivers")),
             "acceptance": _text_list(item.get("acceptance")),
+            "entry": _text_list(item.get("entry")),
+            "blocked_by": _text_list(item.get("blocked_by")),
         }
     return specs
 
@@ -200,9 +204,13 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         statuses = [item["status"] for item in items]
         done = sum(1 for status in statuses if status in STEP_DONE)
         spec = (loop_specs.get(key[0]) or {}).get("cycle_specs", {}).get(key[1]) or {}
+        # 持久化的 cycle 规格优先用于补齐（artifact 引用的 cycles 在定义里没有
+        # delivers/acceptance，展开时已写入每行 cycle_spec_json）。
+        row_spec = next(
+            (item["cycle_spec"] for item in items if item.get("cycle_spec")), {}) or {}
         cycles.append({
             "cycle_key": key[1],
-            "title": spec.get("title")
+            "title": spec.get("title") or row_spec.get("title")
             or next((item["title"] for item in items if item["title"]), None),
             "loop_id": key[0],
             "status": aggregate_status(statuses),
@@ -210,8 +218,12 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "done_count": done,
             "pending_decision_count": sum(
                 1 for item in items if item["pending_decision_id"]),
-            "delivers": list(spec.get("delivers") or []),
-            "acceptance": list(spec.get("acceptance") or []),
+            "delivers": list(spec.get("delivers") or row_spec.get("delivers") or []),
+            "acceptance": list(
+                spec.get("acceptance") or row_spec.get("acceptance") or []),
+            "entry": list(spec.get("entry") or row_spec.get("entry") or []),
+            "blocked_by": list(
+                row_spec.get("blocked_by") or spec.get("blocked_by") or []),
         })
 
     # loop 层级：嵌套 header 的 parent_slice_id 指向外层 loop header。
