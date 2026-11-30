@@ -51,6 +51,30 @@ REPOS_DIR = Path(_env("ANVIL_REPOS_DIR", str(DATA_DIR / "repos"))).expanduser()
 # 任务数据存储（与知识库完全分开）。task_workspaces 表 + 每任务目录。
 TASK_WORKSPACES_DIR = Path(
     _env("ANVIL_TASK_WORKSPACES_DIR", str(DATA_DIR / "task-workspaces"))).expanduser()
+
+
+def task_workspaces_root() -> Path:
+    """任务工作空间根目录：显式 env 优先，否则从当前 DATA_DIR 派生。
+
+    测试会 monkeypatch ``config.DATA_DIR``，所以调用时读取，而不是复用导入期
+    冻结的模块级常量。环境变量名与解析只在这里出现一处。
+    """
+    env = _env("ANVIL_TASK_WORKSPACES_DIR", "")
+    if env:
+        return Path(env).expanduser()
+    return Path(DATA_DIR) / "task-workspaces"
+
+
+def onboarding_enabled() -> bool:
+    """``ANVIL_ONBOARDING=0`` 关闭 onboarding；调用时读取，便于运行时/测试切换。"""
+    return _env("ANVIL_ONBOARDING", "1") != "0"
+
+
+def test_auth_enabled() -> bool:
+    """``ANVIL_TEST_AUTH=1`` 开启测试鉴权旁路；调用时读取。"""
+    return _env("ANVIL_TEST_AUTH", "0") == "1"
+
+
 # 主题知识库（跨任务）与 Channel 知识库的文件根目录。
 KNOWLEDGE_REPOS_DIR = Path(
     _env("ANVIL_KNOWLEDGE_REPOS_DIR", str(DATA_DIR / "knowledge-repos"))).expanduser()
