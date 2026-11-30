@@ -5,7 +5,7 @@ import re
 import shlex
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from .. import config, services
 from ..deps import Auth, get_auth, get_db, require_human
@@ -17,8 +17,8 @@ from ..schemas import (
     TimelineEventOut,
 )
 from ..services import (
-    artifact_sync, delegation_lineage, delegation_requests, knowledge_quality, ledger,
-    repo_catalog, slice_decisions,
+    artifact_sync, delegation_lineage, delegation_requests, deliverables, knowledge_quality,
+    ledger, repo_catalog, slice_decisions,
 )
 from ..public_contract import strip_deprecated_cycle_fields
 from ..services.tasks import ConflictError
@@ -529,6 +529,34 @@ def get_task(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
         raise HTTPException(status_code=404, detail="task not found")
     access.assert_task_read(conn, auth, tid)
     return t
+
+
+@router.get("/{tid}/deliverables")
+def get_task_deliverables(tid: str, conn=Depends(get_db),
+                          auth: Auth = Depends(get_auth)):
+    """任务交付件读模型：聚合当前执行步骤证据里的 file/artifact/url。"""
+    access.assert_task_read(conn, auth, tid)
+    if services.tasks.get(conn, tid) is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    return deliverables.read_model(conn, tid)
+
+
+@router.get("/{tid}/deliverables/{did}/file")
+def get_task_deliverable_file(tid: str, did: str, conn=Depends(get_db),
+                              auth: Auth = Depends(get_auth)):
+    """鉴权打开 file 类交付件；路径必须落在任务工作区/repo/agent 允许根内。"""
+    access.assert_task_read(conn, auth, tid)
+    if services.tasks.get(conn, tid) is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    try:
+        path = deliverables.resolve_file(conn, tid, did)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="deliverable file not found")
+    except deliverables.DeliverablePathError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except LookupError:
+        raise HTTPException(status_code=404, detail="deliverable not found")
+    return FileResponse(path)
 
 
 @router.get("/{tid}/knowledge/explain")

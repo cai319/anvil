@@ -7,6 +7,7 @@ import { GateReviewDrawer } from "../components/GateReviewDrawer";
 import { WorkflowWeightDialog } from "../components/WorkflowWeightDialog";
 import { TaskDetailHeader } from "./taskDetail/TaskDetailHeader";
 import { TaskChatPanel } from "./taskDetail/TaskChatPanel";
+import { TaskDeliverablesPanel } from "./taskDetail/TaskDeliverablesPanel";
 import { TaskWorkflowPanel } from "./taskDetail/TaskWorkflowPanel";
 import { useTaskDetailData } from "./taskDetail/useTaskDetailData";
 
@@ -38,6 +39,13 @@ export function TaskDetail({ id }: { id: string }) {
       )}
       {tab === "chat" && <TaskChatPanel model={model} />}
       {tab === "workflow" && <TaskWorkflowPanel model={model} />}
+      {tab === "deliverables" && (
+        <TaskDeliverablesPanel
+          taskId={id}
+          deliverables={model.deliverables}
+          onRefresh={() => { void model.refreshDeliverables(); }}
+        />
+      )}
       {tab === "subtasks" && (
         <SubtasksPanel items={model.children} onChanged={() => { void model.refreshChildren(); }} />
       )}

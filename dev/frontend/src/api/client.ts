@@ -581,6 +581,15 @@ export const api = {
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.blob();
   },
+  getTaskDeliverables: (taskId: string): Promise<TaskDeliverables> =>
+    authFetch(`${BASE}/tasks/${taskId}/deliverables`)
+      .then((r) => json<TaskDeliverables>(r)),
+  openDeliverableFile: async (taskId: string, deliverableId: string): Promise<Blob> => {
+    const res = await authFetch(
+      `${BASE}/tasks/${taskId}/deliverables/${encodeURIComponent(deliverableId)}/file`);
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.blob();
+  },
   setTaskWorkflowWeight: (taskId: string, weight: WorkflowWeight, reason?: string): Promise<TaskWeightResult> =>
     req("POST", `/tasks/${taskId}/workflow-weight`, { weight, reason }).then((r) => json<TaskWeightResult>(r)),
   clearTaskWorkflowWeight: (taskId: string): Promise<TaskWeightResult> =>
@@ -2168,6 +2177,26 @@ export interface WorkflowDossier {
 export type TaskLeases = Required<Schemas["TaskLeasesOut"]>;
 
 export type TaskWeightResult = Required<Schemas["TaskWeightOut"]>;
+
+export interface DeliverableItem {
+  id: string;
+  kind: "file" | "artifact" | "url" | string;
+  ref: string;
+  title: string;
+  description: string;
+  source: string;
+  step_id?: string | null;
+  step_title?: string | null;
+  role?: string | null;
+  openable: boolean;
+}
+
+export interface TaskDeliverables {
+  task_id: string;
+  count: number;
+  items: DeliverableItem[];
+  by_kind: Record<string, number>;
+}
 
 type ClarificationStatus =
   | "none" | "in_progress" | "confirmed" | "skipped" | "stale";
