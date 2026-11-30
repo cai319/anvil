@@ -105,6 +105,8 @@ def _cycle_specs(loop: dict) -> dict[str, dict]:
             "title": str(item.get("title") or "").strip() or None,
             "delivers": _text_list(item.get("delivers")),
             "acceptance": _text_list(item.get("acceptance")),
+            # cycle 间阻塞关系（T14）：只列出同 loop 内更早的 cycle key。
+            "blocked_by": _text_list(item.get("blocked_by")),
         }
     return specs
 
@@ -212,6 +214,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
                 1 for item in items if item["pending_decision_id"]),
             "delivers": list(spec.get("delivers") or []),
             "acceptance": list(spec.get("acceptance") or []),
+            "blocked_by": list(spec.get("blocked_by") or []),
         })
 
     # loop 层级：嵌套 header 的 parent_slice_id 指向外层 loop header。

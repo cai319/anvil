@@ -434,6 +434,8 @@ class WorkflowCycleOut(BaseModel):
     # 审批/读模型：cycle 交付物与验收（schema_version=2 必填）。
     delivers: list[str] = Field(default_factory=list)
     acceptance: list[str] = Field(default_factory=list)
+    # cycle 间阻塞关系（T14）：同 loop 内更早的 cycle key。
+    blocked_by: list[str] = Field(default_factory=list)
 
 
 class WorkflowLoopOut(BaseModel):

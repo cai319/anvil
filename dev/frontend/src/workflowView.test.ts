@@ -43,6 +43,7 @@ describe("toWorkflowView with a slices read model", () => {
         {
           cycle_key: "c2", title: "支付", loop_id: "L1", status: "pending",
           slice_count: 2, done_count: 0, pending_decision_count: 0,
+          blocked_by: ["c1"],
         },
       ],
       slices: [
@@ -92,6 +93,9 @@ describe("toWorkflowView with a slices read model", () => {
     ]);
     expect(view.loops[0].cycles[0].delivers).toEqual(["登录可选单点"]);
     expect(view.loops[0].cycles[0].acceptance).toEqual(["刷新后登录态保持"]);
+    // T14：读模型里的 cycle 阻塞关系原样进入视图模型。
+    expect(view.loops[0].cycles[0].blocked_by).toEqual([]);
+    expect(view.loops[0].cycles[1].blocked_by).toEqual(["c1"]);
     expect(view.standalone.map((s) => s.step_id)).toEqual(["scope"]);
   });
 });

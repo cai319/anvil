@@ -8550,6 +8550,8 @@ export interface components {
             delivers?: string[];
             /** Acceptance */
             acceptance?: string[];
+            /** Blocked By */
+            blocked_by?: string[];
         };
         /**
          * WorkflowDefinitionOut

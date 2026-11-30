@@ -70,6 +70,8 @@ export interface WorkflowViewCycle {
   /** 审批/读模型：cycle 交付物与验收（schema_version=2）。 */
   delivers?: string[];
   acceptance?: string[];
+  /** cycle 间阻塞关系（T14）：同 loop 内更早的 cycle key。 */
+  blocked_by?: string[];
   slices: WorkflowViewSlice[];
 }
 
@@ -147,6 +149,7 @@ export interface WorkflowSlicesCycleInput {
   pending_decision_count?: number | null;
   delivers?: string[] | null;
   acceptance?: string[] | null;
+  blocked_by?: string[] | null;
 }
 
 export interface WorkflowSlicesLoopInput {
@@ -313,6 +316,7 @@ function viewFromSlices(
         || pendingDecisionCount(cycleSlices),
       delivers: (cycle.delivers ?? []).map(text).filter(Boolean),
       acceptance: (cycle.acceptance ?? []).map(text).filter(Boolean),
+      blocked_by: (cycle.blocked_by ?? []).map(text).filter(Boolean),
       slices: cycleSlices,
     };
   });

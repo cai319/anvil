@@ -2393,6 +2393,7 @@ export interface BoardDraft {
           title?: string;
           delivers?: string[];
           acceptance?: string[];
+          blocked_by?: string[];
         })[];
         concurrency?: string;
       } | null;
