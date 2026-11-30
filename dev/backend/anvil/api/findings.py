@@ -337,9 +337,57 @@ def delete_finding(tid: str, fid: str, conn=Depends(get_db),
     return None
 
 
+_STEP_TERMINAL = ("approved", "skipped", "failed")
+
+
+def _maybe_wake_board_reviewers(request: Request, conn, tid: str,
+                                task: dict, summary: dict) -> None:
+    """后启用问题板后，按 workflow 所处阶段决定是否立即唤醒 reviewer。
+
+    - 结果评审阶段（in_review/done）：立即唤醒整理问题；
+    - workflow 运行中：reviewer 还有 pending/running/submitted 对应步骤时，
+      交给该步骤处理（步骤协议会注入 finding 写入）；对应步骤已过或不存在时
+      立即唤醒；
+    - todo/closed：不触发，保持创建任务流程与人工回退/重开路径。
+    """
+    if not task.get("issue_board_enabled"):
+        return
+    if summary.get("total", 0) > 0 or summary["board"].get("status") == "completed":
+        return
+    status = str(task.get("status") or "")
+    if status in ("todo", "closed"):
+        return
+    wf = conn.execute(
+        "SELECT id, status FROM workflows WHERE task_id=? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (tid,)).fetchone()
+    running = status == "in_progress" and wf is not None and wf["status"] == "running"
+    roles = list(summary.get("reviewers") or [])
+    for role in roles:
+        if running:
+            steps = conn.execute(
+                "SELECT status FROM workflow_steps WHERE workflow_id=? AND role_slug=?",
+                (wf["id"], role)).fetchall()
+            if steps and any(r["status"] not in _STEP_TERMINAL for r in steps):
+                continue  # 还有该角色的处理环节；等步骤自己处理 findings
+        # 结果评审/已过环节/没有对应步骤：立即唤醒 reviewer。
+        if services.runs.find_active_run(conn, tid, role, slice_key=None):
+            continue
+        run = services.runs.create_run(
+            conn, role, tid,
+            prompt=("[anvil:findings] 问题板已启用，请检查任务产出并整理 findings。\n"
+                    "逐条用 anvil finding add/update/submit 记录；完成后执行 "
+                    "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。"))
+        orch = getattr(request.app.state, "orchestrator", None)
+        if orch:
+            try:
+                orch.pump(request.app.state.db_path, run["id"], "wake", {})
+            except Exception:  # noqa: BLE001
+                pass
+
+
 @router.post("/tasks/{tid}/reviewers")
-def set_reviewers(tid: str, body: ReviewersIn, conn=Depends(get_db),
-                  auth: Auth = Depends(get_auth)):
+def set_reviewers(tid: str, body: ReviewersIn, request: Request,
+                  conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     access.assert_task_read(conn, auth, tid)
     task = services.tasks.get(conn, tid)
     if task is None:
@@ -351,6 +399,7 @@ def set_reviewers(tid: str, body: ReviewersIn, conn=Depends(get_db),
             conn, tid, body.roles, by=auth.role or "human", source=source)
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
+    _maybe_wake_board_reviewers(request, conn, tid, task, result)
     _publish_finding(tid, "reviewers")
     return result
 

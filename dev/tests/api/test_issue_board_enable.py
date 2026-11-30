@@ -133,6 +133,10 @@ async def test_enable_on_done_task_starts_cindy_reviewer_planning(client, app):
     setr = await _cindy_sets_reviewers(client, app, "T-EN-DONE", ["auditor"])
     assert setr.status_code == 200, setr.text
     assert setr.json()["reviewers"] == ["auditor"]
+    # 结果评审阶段（done）应自动唤醒 reviewer 整理问题。
+    assert any(r["role_slug"] == "auditor"
+               and str(r["prompt"]).startswith("[anvil:findings]")
+               for r in _runs(app, "T-EN-DONE"))
 
     reviewer = _agent_headers(app, "auditor", "auditor-enable-token")
     created = await client.post(f"{API}/tasks/T-EN-DONE/findings",
@@ -163,11 +167,42 @@ async def test_enable_allowed_while_workflow_running(client, app):
 
     covered = await _cindy_sets_reviewers(client, app, "T-EN-WF", ["auditor"])
     assert covered.status_code == 200, covered.text
+    # auditor 的 S2 还未完成：等该步骤处理 findings，不立即 wake。
+    assert not any(r["role_slug"] == "auditor"
+                   and str(r["prompt"]).startswith("[anvil:findings]")
+                   for r in _runs(app, "T-EN-WF"))
 
     # 复用现有 reviewer 校验：运行中 workflow 必须覆盖 reviewer。
     uncovered = await _cindy_sets_reviewers(client, app, "T-EN-WF", ["ops"])
     assert uncovered.status_code == 409, uncovered.text
     assert "workflow" in uncovered.text
+
+
+async def test_enable_wakes_reviewer_whose_step_already_passed(client, app):
+    app.state.orchestrator = None
+    await _seed_roles(client)
+    await _create(client, "T-EN-PASSED", assignees=["auditor"])
+    conn = open_conn(app.state.db_path)
+    try:
+        wf = wf_service.create_workflow(conn, "T-EN-PASSED", {"steps": [
+            {"id": "S1", "title": "审核", "role": "auditor"},
+        ]})
+        conn.execute(
+            "UPDATE workflow_steps SET status='approved' "
+            "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+
+    enabled = await client.post(
+        f"{API}/tasks/T-EN-PASSED/issue-board/enable", headers=human_headers())
+    assert enabled.status_code == 200, enabled.text
+    setr = await _cindy_sets_reviewers(client, app, "T-EN-PASSED", ["auditor"])
+    assert setr.status_code == 200, setr.text
+    # 对应步骤已过：立即唤醒 reviewer 补 findings。
+    assert any(r["role_slug"] == "auditor"
+               and str(r["prompt"]).startswith("[anvil:findings]")
+               for r in _runs(app, "T-EN-PASSED"))
 
 
 async def test_enable_leaves_reviewers_to_cindy_and_is_idempotent(client, app):
@@ -192,6 +227,9 @@ async def test_enable_leaves_reviewers_to_cindy_and_is_idempotent(client, app):
 
     setr = await _cindy_sets_reviewers(client, app, "T-EN-ATOMIC", ["auditor"])
     assert setr.status_code == 200, setr.text
+    # todo 规划期不自动派 findings（创建任务流程）。
+    assert not any(str(r["prompt"]).startswith("[anvil:findings]")
+                   for r in _runs(app, "T-EN-ATOMIC"))
     settled = await client.post(
         f"{API}/tasks/T-EN-ATOMIC/issue-board/enable", headers=human_headers())
     assert settled.status_code == 200, settled.text
