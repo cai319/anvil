@@ -4,6 +4,8 @@ import {
   concurrencyLabel,
   loopConcurrencyEntries,
   loopKindLabel,
+  missingCriteriaSlices,
+  sliceCriteriaRows,
   toWorkflowView,
 } from "./workflowView";
 
@@ -236,5 +238,59 @@ describe("toWorkflowView fallback for old responses", () => {
       "deliver.c1.implement", "deliver.c1.test",
     ]);
     expect(view.standalone.map((s) => s.step_id)).toEqual(["plain"]);
+  });
+});
+
+describe("slice refined criteria and cycle requirements", () => {
+  it("maps criteria per slice and pairs them with cycle requirements", () => {
+    const view = toWorkflowView({
+      workflow_id: "W10",
+      task_id: "T10",
+      loops: [{
+        loop_id: "L1", kind: "delivery", cycles: ["c1"],
+        body: ["implement", "verify"], concurrency: "serial",
+      }],
+      cycles: [{
+        cycle_key: "c1", title: "单标签筛选", loop_id: "L1", status: "running",
+        slice_count: 2, done_count: 0, pending_decision_count: 0,
+        entry: ["频道页可正常加载"],
+        acceptance: ["选中后列表即时收窄"],
+        blocked_by: [],
+      }],
+      slices: [
+        {
+          step_id: "L1.c1.implement", cycle_key: "c1", loop_id: "L1",
+          body_step_id: "implement", slice_kind: "loop_body", status: "running",
+          criteria: {
+            present: true, entry: ["频道页可正常加载"],
+            acceptance: ["选中标签后列表即时收窄"], invalid: false, warning: null,
+          },
+        },
+        {
+          step_id: "L1.c1.verify", cycle_key: "c1", loop_id: "L1",
+          body_step_id: "verify", slice_kind: "loop_body", status: "pending",
+          criteria: {
+            present: false, entry: [], acceptance: [], invalid: false,
+            warning: "尚未记录细化准则",
+          },
+        },
+      ],
+    }, { id: "W10", task_id: "T10", steps: [] });
+
+    const cycle = view.loops[0].cycles[0];
+    expect(cycle.entry).toEqual(["频道页可正常加载"]);
+    expect(cycle.acceptance).toEqual(["选中后列表即时收窄"]);
+    expect(cycle.slices[0].criteria).toMatchObject({
+      present: true, acceptance: ["选中标签后列表即时收窄"],
+    });
+
+    const rows = sliceCriteriaRows(view);
+    expect(rows.map((r) => r.slice_step_id))
+      .toEqual(["L1.c1.implement", "L1.c1.verify"]);
+    expect(rows[0].cycle_acceptance).toEqual(["选中后列表即时收窄"]);
+    expect(rows[0].criteria?.present).toBe(true);
+
+    expect(missingCriteriaSlices(view).map((r) => r.slice_step_id))
+      .toEqual(["L1.c1.verify"]);
   });
 });

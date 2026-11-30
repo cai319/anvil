@@ -1729,6 +1729,16 @@ def _cycle_requirements_block(loop: dict, *, cycle_entry: list[str],
     section("Loop 验收要求：", loop_acceptance)
     section("Cycle 入口准则：", cycle_entry)
     section("Cycle 验收要求：", cycle_acceptance)
+    # T16：把细化结果记录成结构化 comment，供读模型/看板解析；缺失只提醒。
+    lines.extend([
+        "",
+        "首轮请用一条 `anvil task comment` 记录本 slice 细化后的准则"
+        "（系统解析后与 cycle 要求一起在看板展示；缺失只提醒，不阻断提交）：",
+        "",
+        "```anvil-slice-criteria",
+        '{"entry":["..."],"acceptance":["..."]}',
+        "```",
+    ])
     return "\n".join(lines)
 
 
