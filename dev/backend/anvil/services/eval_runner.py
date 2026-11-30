@@ -336,16 +336,16 @@ class ReplayRunner:
             "session_token": "",
         }
         invocation = definition.get("invocation") or {}
-        args = [render.render_template(str(a), ctx)
-                for a in invocation.get("args", [])]
+        args, _, rendered_env = render.render_invocation(
+            invocation, ctx, default_cwd=str(workspace))
         timeout = float(self.timeout or invocation.get("timeout_seconds") or 900)
         timeout = min(timeout, float(
             (item.get("verifier") or {}).get("timeout_seconds") or timeout))
         env = {k: v for k, v in base_env.items()}
-        for key, value in (invocation.get("env") or {}).items():
+        for key, value in rendered_env.items():
             if str(key).startswith("ANVIL_"):
                 continue  # never expose endpoint/token/eval key to the role
-            env[str(key)] = render.render_template(str(value), ctx)
+            env[str(key)] = value
         env.update(self.env_extra)
         env["ANVIL_EVAL_MODE"] = "1"
         try:
