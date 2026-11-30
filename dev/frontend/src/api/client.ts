@@ -1698,16 +1698,11 @@ export interface KnowledgeHit {
   last_hit_at?: string | null;
 }
 
-export type RunStatus =
-  | "created"
-  | "projecting"
-  | "running"
-  | "submitted"
-  | "reviewing"
-  | "completed"
-  | "failed"
-  | "abandoned"
-  | "suspended";
+/** 运行状态：由后端 OpenAPI（RunStatus）派生。 */
+export type RunStatus = Schemas["RunStatus"];
+
+/** workflow step 状态：由后端 OpenAPI（WorkflowStepStatus）派生。 */
+export type WorkflowStepStatus = Schemas["WorkflowStepStatus"];
 
 export type Run = Required<Schemas["RunOut"]>;
 
@@ -1941,7 +1936,10 @@ export interface InboxItem {
   meta?: InboxDraftMeta;
 }
 
-export type DecisionAuthority = "ai" | "human" | "joint";
+/** 决策权限：由后端 OpenAPI 派生；空字符串表示「按步骤派生」。 */
+export type DecisionAuthority = NonNullable<
+  Schemas["WorkflowStepOut"]["decision_authority"]
+>;
 
 export interface ReviewEvidence {
   id: string;
@@ -2148,7 +2146,8 @@ export interface WorkflowSlices {
   slices: WorkflowSlice[];
 }
 
-export type WorkflowWeight = "light" | "standard" | "strict";
+/** 任务流程强度：由后端 OpenAPI（WorkflowOut.weight）派生。 */
+export type WorkflowWeight = NonNullable<Schemas["WorkflowOut"]["weight"]>;
 
 export type WorkflowMetrics = Required<
   Omit<Schemas["WorkflowMetricsOut"],
@@ -2190,14 +2189,7 @@ export type LeaseRecord = Required<Schemas["LeaseRecordOut"]>;
 export type TaskLeaseStep = Required<Schemas["TaskLeaseStepOut"]>;
 export type TaskLeases = Required<Schemas["TaskLeasesOut"]>;
 
-export interface TaskWeightResult {
-  task_id: string;
-  weight: WorkflowWeight | null;
-  requires_restart: boolean;
-  running_workflow_id: string | null;
-  running_execution_no: number | null;
-  running_weight: WorkflowWeight | null;
-}
+export type TaskWeightResult = Required<Schemas["TaskWeightOut"]>;
 
 export type ClarificationStatus =
   | "none" | "in_progress" | "confirmed" | "skipped" | "stale";

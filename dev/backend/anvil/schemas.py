@@ -29,6 +29,21 @@ class RunStatus(str, Enum):
     abandoned = "abandoned"
 
 
+class WorkflowStepStatus(str, Enum):
+    """workflow_steps.status 的公开词表（见 db.py 列注释）。
+
+    ``rejected`` 仅为历史打回态保留读兼容，新写入不再产生。
+    """
+
+    pending = "pending"
+    running = "running"
+    submitted = "submitted"
+    approved = "approved"
+    rejected = "rejected"
+    failed = "failed"
+    skipped = "skipped"
+
+
 class RuntimeStatus(str, Enum):
     ready = "ready"
     unverified = "unverified"
@@ -375,7 +390,7 @@ class WorkflowStepOut(BaseModel):
     diff_stats: dict = Field(default_factory=dict)
     lease_id: str | None = None
     fence_token: int = 0
-    status: str
+    status: WorkflowStepStatus
     run_id: str | None = None
     summary: str | None = None
     started_at: str | None = None
@@ -641,6 +656,17 @@ class WorkflowHistoryOut(BaseModel):
     step_count: int = 0
     approved_count: int | None = None
     metrics: WorkflowMetricsOut | None = None
+
+
+class TaskWeightOut(BaseModel):
+    """任务级流程强度覆盖（POST/DELETE /tasks/{tid}/workflow-weight）。"""
+
+    task_id: str
+    weight: Literal["light", "standard", "strict"] | None = None
+    requires_restart: bool = False
+    running_workflow_id: str | None = None
+    running_execution_no: int | None = None
+    running_weight: Literal["light", "standard", "strict"] | None = None
 
 
 class TaskOut(BaseModel):

@@ -7,8 +7,8 @@ from .. import services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..workflow_payload import normalize_affected_steps
 from ..schemas import (
-    TaskLeasesOut, WorkflowGraphOut, WorkflowHistoryOut, WorkflowMetricsOut,
-    WorkflowOut, WorkflowSlicesOut,
+    TaskLeasesOut, TaskWeightOut, WorkflowGraphOut, WorkflowHistoryOut,
+    WorkflowMetricsOut, WorkflowOut, WorkflowSlicesOut,
 )
 from ..sandbox.errors import QuotaExceeded
 from ..services.tasks import ConflictError
@@ -270,7 +270,7 @@ def restart_workflow(tid: str, body: dict, conn=Depends(get_db),
     return new_wf
 
 
-@router.post("/tasks/{tid}/workflow-weight")
+@router.post("/tasks/{tid}/workflow-weight", response_model=TaskWeightOut)
 def set_workflow_weight(tid: str, body: dict, conn=Depends(get_db),
                         auth: Auth = Depends(require_human)):
     try:
@@ -282,7 +282,7 @@ def set_workflow_weight(tid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
 
 
-@router.delete("/tasks/{tid}/workflow-weight")
+@router.delete("/tasks/{tid}/workflow-weight", response_model=TaskWeightOut)
 def clear_workflow_weight(tid: str, conn=Depends(get_db),
                           auth: Auth = Depends(require_human)):
     try:

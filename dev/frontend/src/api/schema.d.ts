@@ -8415,6 +8415,27 @@ export interface components {
          * @enum {string}
          */
         TaskStatus: "todo" | "in_progress" | "in_review" | "done" | "closed";
+        /**
+         * TaskWeightOut
+         * @description 任务级流程强度覆盖（POST/DELETE /tasks/{tid}/workflow-weight）。
+         */
+        TaskWeightOut: {
+            /** Task Id */
+            task_id: string;
+            /** Weight */
+            weight?: ("light" | "standard" | "strict") | null;
+            /**
+             * Requires Restart
+             * @default false
+             */
+            requires_restart: boolean;
+            /** Running Workflow Id */
+            running_workflow_id?: string | null;
+            /** Running Execution No */
+            running_execution_no?: number | null;
+            /** Running Weight */
+            running_weight?: ("light" | "standard" | "strict") | null;
+        };
         /** TaskWorkspaceOut */
         TaskWorkspaceOut: {
             /** Source Repo */
@@ -9287,8 +9308,7 @@ export interface components {
              * @default 0
              */
             fence_token: number;
-            /** Status */
-            status: string;
+            status: components["schemas"]["WorkflowStepStatus"];
             /** Run Id */
             run_id?: string | null;
             /** Summary */
@@ -9306,6 +9326,14 @@ export interface components {
             /** Lease Fence */
             lease_fence?: number | null;
         };
+        /**
+         * WorkflowStepStatus
+         * @description workflow_steps.status 的公开词表（见 db.py 列注释）。
+         *
+         *     ``rejected`` 仅为历史打回态保留读兼容，新写入不再产生。
+         * @enum {string}
+         */
+        WorkflowStepStatus: "pending" | "running" | "submitted" | "approved" | "rejected" | "failed" | "skipped";
         /** WorkspaceKnowledgeOut */
         WorkspaceKnowledgeOut: {
             /** Id */
@@ -12067,7 +12095,10 @@ export interface operations {
     get_task_knowledge_repos_api_v1_tasks__tid__knowledge_repos_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
             path: {
                 tid: string;
             };
@@ -14856,7 +14887,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TaskWeightOut"];
                 };
             };
             /** @description Validation Error */
@@ -14890,7 +14921,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TaskWeightOut"];
                 };
             };
             /** @description Validation Error */
@@ -17555,7 +17586,10 @@ export interface operations {
     get_workspace_api_v1_workspaces__ws_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
             path: {
                 ws_id: string;
             };
@@ -21683,7 +21717,10 @@ export interface operations {
                 q?: string | null;
                 status?: string | null;
             };
-            header?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
