@@ -222,7 +222,6 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
               <span className="muted"> · Git 来源 {task.source_repo}</span>
             )}
           </dd>
-          <dt>ID</dt><dd className="mono" title={task.id}>{task.id}</dd>
           {task.archived_at && (
             <>
               <dt>归档</dt>
@@ -230,6 +229,14 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
             </>
           )}
         </dl>
+        <button
+          type="button"
+          className="side-id"
+          title={`点击复制完整 ID：${task.id}`}
+          onClick={() => { void navigator.clipboard?.writeText(task.id).catch(() => {}); }}
+        >
+          ID {task.id.slice(0, 8)}…{task.id.slice(-4)} · 复制
+        </button>
       </SideSection>
     </aside>
   );
