@@ -60,6 +60,7 @@ export function TaskDetail({ id }: { id: string }) {
         <GateReviewDrawer
           wid={model.workflow.id}
           sid={model.reviewStep.step_id}
+          taskId={id}
           onClose={() => model.setReviewStep(null)}
           onDone={(wf) => { model.setWorkflow(wf); model.refreshWorkflow(); }}
         />
