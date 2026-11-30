@@ -57,6 +57,21 @@ def test_reopen_is_idempotent_and_creates_no_backup(tmp_path):
         (tmp_path / "backups").glob("anvil-pre-upgrade-*.db"))
 
 
+def test_deprecated_columns_and_tables_are_kept(tmp_path):
+    """T40：死列/死表只停止读写并标 DEPRECATED，不做破坏性迁移。"""
+    conn = db.connect(str(tmp_path / "deprecated.db"))
+    try:
+        task_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)")}
+        assert {"cost_budget_usd", "cost_used_usd"} <= task_cols
+        packet_cols = {r["name"] for r in conn.execute("PRAGMA table_info(gate_packets)")}
+        assert "sla_notified_at" in packet_cols
+        tables = {r["name"] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "role_principles" in tables
+    finally:
+        conn.close()
+
+
 def test_legacy_database_without_version_is_migrated_and_backed_up(tmp_path):
     path = tmp_path / "legacy.db"
     db.connect(str(path)).close()

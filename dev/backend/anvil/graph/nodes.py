@@ -243,24 +243,6 @@ def _task_workspace_path(conn: sqlite3.Connection, run: dict) -> str:
     return task_workspace_service.resolve_for_task(conn, task_id, create=True)
 
 
-def _workspace_path(run: dict, role: dict, conn: sqlite3.Connection | None = None) -> str:
-    """执行目录优先级：run worktree → task workspace → 角色 home。"""
-    if conn is not None and run.get("task_id"):
-        task = tasks_service.get(conn, run["task_id"])
-        if task and task.get("type") in ("dispatch", "dispatched") and task.get("parent_id"):
-            shared = _task_workspace_path(conn, run)
-            if shared:
-                return shared
-    wt = run.get("worktree_path")
-    if wt and Path(wt).exists():
-        return wt
-    if conn is not None:
-        tw = _task_workspace_path(conn, run)
-        if tw:
-            return tw
-    return role.get("home_path") or str(config.AGENTS_DIR / run["role_slug"])
-
-
 def _run_workspace_path(conn: sqlite3.Connection, run: dict, role: dict,
                         effective: dict) -> str:
     """常驻运行：同一 (role, task) 复用第一次确定的 workspace/cwd。

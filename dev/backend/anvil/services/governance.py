@@ -91,15 +91,6 @@ def _active_run_rows(conn: sqlite3.Connection):
     ).fetchall()
 
 
-def _active_pairs(conn: sqlite3.Connection) -> set[tuple[str, str | None]]:
-    """活跃工作单元 (role, task)：以 run 为准；空闲 claim 不占并发额度。"""
-    pairs: set[tuple[str, str | None]] = set()
-    for r in _active_run_rows(conn):
-        if r["role_slug"]:
-            pairs.add((r["role_slug"], r["task_id"]))
-    return pairs
-
-
 def _active_count(conn: sqlite3.Connection, runtime_id: str | None = None) -> int:
     rows = _active_run_rows(conn)
     if runtime_id is None:

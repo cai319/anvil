@@ -9,7 +9,7 @@ import { subscribeEvents, type AnvilEvent } from "./api/client";
  * - 轮询作为半开连接/漏事件的兜底（仅页面可见时执行）；
  * - 重连成功后服务端会发一条合成的 `connected` 事件，强制补拉一次。
  */
-export interface LiveRefreshOptions {
+interface LiveRefreshOptions {
   /** 只响应这些 topic；省略表示全部。 */
   topics?: readonly string[];
   /** 自定义匹配（优先于 topics）。 */

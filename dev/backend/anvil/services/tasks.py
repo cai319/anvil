@@ -20,7 +20,7 @@ from ..util import (ConflictError, jdumps, jloads, new_id, now_iso, read_text_fi
                     validate_component_id)
 from . import (delegation_lineage, governance, knowledge, knowledge_binding,
                ledger, repo_catalog, slice_decisions, task_workspace,
-               wake as wake_service, workspace)
+               wake as wake_service)
 
 LEASE_SECONDS = 1800  # design §5.5 租期 30 分钟
 TERMINAL_TASK_STATUSES = ("done", "closed")
@@ -418,7 +418,7 @@ def list_delegations(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
             ORDER BY t.created_at, t.id""", (parent_id,)).fetchall()
     out: list[dict] = []
     for row in rows:
-        d = dict(row)
+        d = prefer_cycle_key(row)
         d["tags"] = jloads(d.pop("tags_json", "[]"), [])
         d["scope_paths"] = jloads(d.pop("scope_paths_json", "[]"), [])
         d["acceptance"] = jloads(d.pop("acceptance_json", "[]"), [])
@@ -2059,16 +2059,6 @@ def _notify_delegator(conn: sqlite3.Connection, t: dict, actor: str | None) -> b
                       "先 `anvil task show` 查看产出，再执行 delegation-accept 或 "
                       "delegation-reject；处理完继续父步骤。"))
     return True
-
-
-def _assert_channel_member(conn: sqlite3.Connection, t: dict, role: str) -> None:
-    """B 多频道认领守卫：任务有 workspace_id 时，角色须是 write/admin 成员。"""
-    wid = t.get("workspace_id")
-    if not wid:
-        return
-    access = workspace.member_access(conn, wid, role)
-    if access not in ("write", "admin"):
-        raise ConflictError(f"role {role} is not a write member of workspace {wid}")
 
 
 def _audit(conn: sqlite3.Connection, role: str | None, task_id: str, action: str, payload: dict | None = None) -> None:

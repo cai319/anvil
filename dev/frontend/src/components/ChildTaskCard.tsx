@@ -6,7 +6,7 @@ import { DISPATCH_STATUS_META } from "../statusVocabulary";
 import { formatClock, formatDateTime } from "../time";
 import { confirmDialog, promptDialog } from "./dialogs";
 
-export type ChildState = {
+type ChildState = {
   label: string;
   cls: "todo" | "in_progress" | "in_review" | "done" | "closed";
 };

@@ -27,7 +27,9 @@ class SubagentTrackerMixin:
             generation = int(r.proc_generation or 0)
             session_id = r.session_id
             step_id = r.current_step_id
-            slice_key = slice_key_of(r.context_key) if r.current_task_id else None
+            # 上下文 key 的 slice 段现在就是 cycle identity（wire format 不变）；
+            # 记录以 cycle_key 为主、slice_key 为兼容别名。
+            cycle_key = slice_key_of(r.context_key) if r.current_task_id else None
         if not run_id:
             return
         parent_tool_use_id = str(ev.get("parent_tool_use_id") or "") or None
@@ -56,7 +58,8 @@ class SubagentTrackerMixin:
                     "proc_generation": generation,
                     "native_session_id": session_id,
                     "parent_tool_use_id": parent_tool_use_id,
-                    "slice_key": slice_key,
+                    "cycle_key": cycle_key,
+                    "slice_key": cycle_key,
                     "step_id": step_id,
                 }
                 if self._subagent_terminal(run_id, tool_id):

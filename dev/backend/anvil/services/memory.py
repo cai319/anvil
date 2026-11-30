@@ -604,16 +604,6 @@ def migrate_memory_file(conn: sqlite3.Connection, role: str, *,
     }
 
 
-def read_memory_file(role: str, max_chars: int = 4000) -> str:
-    """读角色 MEMORY.md（尾部 max_chars）；仅保留给 legacy/清理逻辑。"""
-    p = config.AGENTS_DIR / role / "MEMORY.md"
-    try:
-        text = read_text_file(p)
-    except OSError:
-        return ""
-    return text[-max_chars:] if len(text) > max_chars else text
-
-
 def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None,
                         trigger: str, run_id: str | None = None,
                         slice_key: str | None = None) -> dict | None:
@@ -1148,8 +1138,6 @@ def shared_lessons(conn: sqlite3.Connection, tags: list[str] | None = None,
     return out
 
 
-
-
 def _safe_repo(repo: str) -> str:
     """repo 名称来自 API/Agent，限制为单段安全字符，避免路径穿越。"""
     from ..util import safe_component
@@ -1175,14 +1163,6 @@ def _append_lesson_file(repo: str, content: str, tags: list[str], source_task: s
     source = f" (source: {source_task})" if source_task else ""
     with open(target, "a", encoding="utf-8") as fh:
         fh.write(f"\n- {content} {tag_text}{source}\n")
-
-
-def list_shared_lesson_lines(repo: str = "shared") -> list[str]:
-    p = _lesson_path(repo)
-    try:
-        return [ln for ln in read_text_file(p).splitlines() if ln.strip()]
-    except OSError:
-        return []
 
 
 # ---- proposals（角色演化审批，§9） ----------------------------------------
@@ -1316,17 +1296,6 @@ def _read_home_file(role: str, rel_path: str) -> str:
         return read_text_file(target)
     except OSError:
         return ""
-
-
-def _append_to_home_file(role: str, rel_path: str, content: str) -> None:
-    """追加写文件（文件是真相）；失败不吞 OSError，直接抛出。"""
-    home = (config.AGENTS_DIR / role).resolve()
-    target = (home / rel_path).resolve()
-    if not target.is_relative_to(home):
-        raise ValueError("path escapes role home")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with open(target, "a", encoding="utf-8") as fh:
-        fh.write("\n" + content + "\n")
 
 
 def _replace_home_file(role: str, rel_path: str, content: str) -> None:

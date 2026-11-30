@@ -15,7 +15,6 @@ import sqlite3
 from .. import config, run_status
 from ..util import ConflictError, now_iso
 from . import clarification as clarification_service
-from . import repo_catalog
 from . import roles as roles_service
 from . import runs as runs_service
 from . import runtime as runtime_service
@@ -177,63 +176,6 @@ def _task_size_block(task: dict) -> str:
             "切片必须由执行角色在运行时盘点后才确定时，用 plan_slices + loop 模板组织："
             "由执行角色在运行时盘点项目后切片，服务端按 loop 模板为每片生成"
             "execute → verify → fix → verify2 → decide 小闭环。不要由规划者预先切分。")
-    return "\n".join(parts)
-
-
-def _task_knowledge_block(conn: sqlite3.Connection, task: dict) -> str:
-    parts: list[str] = []
-    if task.get("repo"):
-        parts.append(f"- 执行 repo：{task['repo']}")
-    if task.get("workspace_id"):
-        try:
-            ws = conn.execute(
-                "SELECT name, repo, description FROM workspaces WHERE id=?",
-                (task["workspace_id"],)).fetchone()
-        except sqlite3.Error:
-            ws = None
-        if ws is not None:
-            parts.append(f"- 频道：{ws['name'] or task['workspace_id']}"
-                         + (f"（repo={ws['repo']}）" if ws["repo"] else ""))
-            if ws["description"]:
-                parts.append(f"- 频道描述：{str(ws['description'])[:300]}")
-    if task.get("base_branch"):
-        parts.append(f"- base_branch：{task['base_branch']}")
-    if task.get("tags"):
-        parts.append("- 当前 tags：" + "、".join(str(x) for x in task["tags"]))
-    else:
-        parts.append("- 当前 tags：（空，请根据任务内容生成 2-6 个）")
-    bindings = task.get("knowledge_repos") or []
-    if bindings:
-        applied = [b["repo"] for b in bindings if b.get("status") == "applied"]
-        suggested = [b["repo"] for b in bindings if b.get("status") == "suggested"]
-        if applied:
-            parts.append("- 已自动绑定知识仓库：" + "、".join(applied))
-        if suggested:
-            parts.append("- 待确认建议：" + "、".join(suggested))
-    if task.get("parent_id"):
-        parent = tasks_service.get(conn, task["parent_id"]) or {}
-        parts.append(f"- 父任务：{parent.get('title') or task['parent_id']}"
-                     + (f"（repo={parent['repo']}）" if parent.get("repo") else ""))
-    if task.get("description"):
-        parts.append("- 任务描述（截断）：" + str(task["description"])[:1200])
-    try:
-        from . import task_knowledge as task_knowledge_service
-        from . import workspace_knowledge as workspace_knowledge_service
-        channel_knowledge = workspace_knowledge_service.render_for_task(
-            conn, task, budget_chars=config.CHANNEL_KNOWLEDGE_PLANNING_CHARS)
-        if channel_knowledge:
-            parts.append("\n" + channel_knowledge)
-        if task.get("id"):
-            task_shared = task_knowledge_service.render_for_task(
-                conn, task["id"], budget_chars=1200)
-            if task_shared:
-                parts.append("\n" + task_shared)
-    except Exception:  # noqa: BLE001 —— 知识注入失败不阻断规划
-        pass
-    catalog = repo_catalog.build_catalog(conn, exclude_task_id=task.get("id"))
-    rendered = repo_catalog.render_catalog_for_prompt(catalog)
-    if rendered:
-        parts.append("\n知识仓库目录（只能从这里选择；shared 不是候选）：\n" + rendered)
     return "\n".join(parts)
 
 

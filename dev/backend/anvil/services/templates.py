@@ -1256,28 +1256,3 @@ def import_draft(conn: sqlite3.Connection, draft_id: str,
     )
 
 
-def draft_to_editor(conn: sqlite3.Connection, draft_id: str) -> dict:
-    from . import board as board_service
-    draft = board_service.get_draft(conn, draft_id)
-    if draft is None:
-        raise LookupError(draft_id)
-    if (draft.get("kind") or "tasks") != "workflow":
-        raise ConflictError("draft is not a workflow draft")
-    task = tasks_service.get(conn, draft.get("source_task")) if draft.get("source_task") else {}
-    # 用临时转换得到 Meeple 映射；不落库。
-    # 转换会创建模板，因此这里复用一个轻量转换：构造模板后立即给出草稿视图，
-    # 前端保存草案时通过 PATCH 回到原草案。
-    converted = import_definition(
-        conn, draft.get("tree") or {}, source_kind="import_draft",
-        source_ref={"draft_id": draft_id, "task_id": draft.get("source_task")},
-        name=f"{(task or {}).get('title') or draft.get('goal') or '工作流'} · 草案",
-        created_by="human",
-    )
-    return {
-        "draft": draft,
-        "task": task,
-        "template": converted,
-        "definition": (converted.get("draft") or {}).get("definition") or {},
-        "layout": (converted.get("draft") or {}).get("layout") or {},
-        "role_mapping": {},
-    }

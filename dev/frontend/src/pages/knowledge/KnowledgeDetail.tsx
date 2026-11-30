@@ -88,7 +88,7 @@ export function KnowledgeFieldList({ kind, fields }: {
   );
 }
 
-export function KnowledgeQualityDetail({ quality }: {
+function KnowledgeQualityDetail({ quality }: {
   quality?: QualityReport | null;
 }) {
   if (!quality) return null;
