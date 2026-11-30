@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("anvil.main")
 from anvil.db import open_conn
-from anvil.services import task_workspace
+from anvil.services import deliverables, task_workspace
 from anvil.util import now_iso
 from tests.conftest import (
     API, auth_headers, human_headers, role_payload, runtime_payload, task_payload,
@@ -248,3 +248,23 @@ async def test_explicit_file_opens_via_authenticated_file_endpoint(client, app):
         f"{API}/tasks/{tid}/deliverables/{did}/file", headers=auth_headers())
     assert res.status_code == 200, res.text
     assert res.content == b"explicit deliverables"
+
+
+@pytest.mark.asyncio
+async def test_explicit_deliverables_are_capped_at_category_level(client, app):
+    """按属性分类登记；超过上限拒绝逐文件堆叠。"""
+    tid = "T-DEL-CAP"
+    await _seed_task(client, tid)
+    conn = open_conn(app.state.db_path)
+    try:
+        for index in range(deliverables.MAX_EXPLICIT_DELIVERABLES):
+            deliverables.create_explicit(
+                conn, tid, kind="artifact", title=f"类别 {index}",
+                ref=f"category-{index}", description="类别入口")
+    finally:
+        conn.close()
+
+    resp = await client.post(f"{API}/tasks/{tid}/deliverables", headers=auth_headers(), json={
+        "kind": "artifact", "title": "再来一个文件", "ref": "category-extra"})
+    assert resp.status_code == 422, resp.text
+    assert "按属性分类" in resp.text

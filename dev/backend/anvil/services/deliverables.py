@@ -29,6 +29,8 @@ EXPLICIT_KINDS = ("file", "artifact", "url", "note")
 _KIND_SET = frozenset(DELIVERABLE_KINDS)
 _EXPLICIT_KIND_SET = frozenset(EXPLICIT_KINDS)
 EXPLICIT_SOURCE = "显式登记"
+# 显式登记按属性分类，不逐文件；50 条已足够覆盖常见类别，超过视为登记粒度过细。
+MAX_EXPLICIT_DELIVERABLES = 50
 
 
 class DeliverablePathError(ValueError):
@@ -273,6 +275,13 @@ def create_explicit(conn: sqlite3.Connection, tid: str, *, kind: str, title: str
                     created_by: str | None = None) -> dict:
     kind = _check_explicit_kind(kind)
     ref = _check_ref(kind, ref)
+    count = conn.execute(
+        "SELECT COUNT(*) FROM task_deliverables WHERE task_id=?", (tid,)
+    ).fetchone()[0]
+    if count >= MAX_EXPLICIT_DELIVERABLES:
+        raise ValueError(
+            f"每个任务最多登记 {MAX_EXPLICIT_DELIVERABLES} 条显式交付件；"
+            "请按属性分类（项目源码/设计文档/问题清单/测试/产物/证据等），不要逐文件登记")
     _check_duplicate(conn, tid, kind, ref)
     did = f"dlv_{uuid.uuid4().hex[:16]}"
     now = now_iso()

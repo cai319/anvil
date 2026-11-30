@@ -254,6 +254,7 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   自动化测试、构建产物、验证证据、配置等），每类只登记 1 条；`--kind artifact`
   的 `--path` 指向目录或类别清单，`--description` 写范围、文件数与索引。只有独立可
   评审的单文件（最终报告、发布包）才单列；一个软件开发任务不应出现成百上千条交付件。
+  每个任务最多 50 条显式交付件，超过返回 422。
 - **已有 Roster 时 `assign` 只追加新角色**：首次调用会创建/更新角色追加提案并
   @human（返回 202 / `pending_review`）；human 反馈或批准后重新执行同一命令即可。
   批准只授权 planner，角色仍由 planner 创建/绑定，不会替换已有 assignees。
