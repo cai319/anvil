@@ -418,7 +418,7 @@ def list_delegations(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
             ORDER BY t.created_at, t.id""", (parent_id,)).fetchall()
     out: list[dict] = []
     for row in rows:
-        d = dict(row)
+        d = prefer_cycle_key(row)
         d["tags"] = jloads(d.pop("tags_json", "[]"), [])
         d["scope_paths"] = jloads(d.pop("scope_paths_json", "[]"), [])
         d["acceptance"] = jloads(d.pop("acceptance_json", "[]"), [])

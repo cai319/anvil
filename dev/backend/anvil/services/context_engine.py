@@ -862,7 +862,11 @@ class ContextEngineMixin:
                 dclause = "d.source_task_id=?"
                 dparams: list = [task_id]
                 if slice_key:
-                    dclause += " AND (d.source_slice_key=? OR d.source_slice_key IS NULL)"
+                    # 读取优先 cycle_key，旧行回退 slice_key（T44 migrate）。
+                    dclause += (" AND (COALESCE(NULLIF(d.source_cycle_key,''), "
+                                "d.source_slice_key)=? "
+                                "OR (COALESCE(NULLIF(d.source_cycle_key,''), "
+                                "d.source_slice_key) IS NULL))")
                     dparams.append(slice_key)
                 drows = conn.execute(
                     "SELECT d.target_task_id, d.target_role, d.status, d.returned_at, "
