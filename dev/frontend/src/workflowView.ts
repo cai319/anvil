@@ -65,6 +65,27 @@ export interface WorkflowView {
   source: "slices" | "steps";
 }
 
+export function concurrencyLabel(value: WorkflowViewLoop["concurrency"]): string {
+  return value === "parallel" ? "并行" : "串行";
+}
+
+export interface LoopConcurrencyEntry {
+  loop_id: string;
+  concurrency: WorkflowViewLoop["concurrency"];
+  label: string;
+  parallel: boolean;
+}
+
+/** 工作流页用：逐 loop 暴露后端声明的并发方式（并行 cycle 可同时推进）。 */
+export function loopConcurrencyEntries(view: WorkflowView): LoopConcurrencyEntry[] {
+  return view.loops.map((loop) => ({
+    loop_id: loop.loop_id,
+    concurrency: loop.concurrency,
+    label: concurrencyLabel(loop.concurrency),
+    parallel: loop.concurrency === "parallel",
+  }));
+}
+
 /** 读模型入参：字段放宽，兼容旧版/部分负载。 */
 export interface WorkflowSlicesSliceInput {
   step_id: string;

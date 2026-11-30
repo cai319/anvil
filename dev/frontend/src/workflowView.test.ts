@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { WorkflowStep } from "./api/client";
-import { toWorkflowView } from "./workflowView";
+import {
+  concurrencyLabel,
+  loopConcurrencyEntries,
+  toWorkflowView,
+} from "./workflowView";
 
 function step(o: Partial<WorkflowStep> & { step_id: string }): WorkflowStep {
   return {
@@ -85,6 +89,54 @@ describe("toWorkflowView with a slices read model", () => {
       "L1.c1.implement", "L1.c1.test",
     ]);
     expect(view.standalone.map((s) => s.step_id)).toEqual(["scope"]);
+  });
+});
+
+describe("loop concurrency for the workflow page", () => {
+  it("surfaces the backend's parallel/serial declaration per loop", () => {
+    const view = toWorkflowView({
+      workflow_id: "W2",
+      task_id: "T2",
+      loops: [
+        { loop_id: "L1", concurrency: "parallel", cycles: ["c1", "c2"] },
+        { loop_id: "L2", concurrency: "serial" },
+      ],
+      cycles: [],
+      slices: [],
+    }, { id: "W2", task_id: "T2", steps: [] });
+
+    expect(loopConcurrencyEntries(view)).toEqual([
+      { loop_id: "L1", concurrency: "parallel", label: "并行", parallel: true },
+      { loop_id: "L2", concurrency: "serial", label: "串行", parallel: false },
+    ]);
+    expect(concurrencyLabel("parallel")).toBe("并行");
+    expect(concurrencyLabel("serial")).toBe("串行");
+  });
+
+  it("reports serial loops for the steps fallback", () => {
+    const view = toWorkflowView(
+      { workflow_id: "W3", task_id: "T3", slices: [] },
+      {
+        id: "W3",
+        task_id: "T3",
+        steps: [
+          step({ step_id: "deliver", slice_kind: "loop_header", loop_id: "deliver" }),
+          step({
+            step_id: "deliver.c1.implement", slice_kind: "loop_body",
+            loop_id: "deliver", cycle_key: "c1", body_step_id: "implement",
+          }),
+          step({
+            step_id: "deliver.c2.implement", slice_kind: "loop_body",
+            loop_id: "deliver", cycle_key: "c2", body_step_id: "implement",
+          }),
+        ],
+      },
+    );
+
+    expect(view.source).toBe("steps");
+    expect(loopConcurrencyEntries(view)).toEqual([
+      { loop_id: "deliver", concurrency: "serial", label: "串行", parallel: false },
+    ]);
   });
 });
 

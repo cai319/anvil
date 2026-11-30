@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { api, isOnboardingRole, type BoardDraft, type ClarificationState, type Delegation, type FindingSummary, type Role, type Run, type Task, type TaskChild, type TaskDispatch, type TaskLeases, type TaskRoleState, type TimelineEvent, type Workflow, type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics, type WorkflowStep, type WorkflowTemplate, type TaskDecision } from "../api/client";
+import { api, isOnboardingRole, type BoardDraft, type ClarificationState, type Delegation, type FindingSummary, type Role, type Run, type Task, type TaskChild, type TaskDispatch, type TaskLeases, type TaskRoleState, type TimelineEvent, type Workflow, type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics, type WorkflowSlices, type WorkflowStep, type WorkflowTemplate, type TaskDecision } from "../api/client";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { UNBOUND_CHANNEL_VIEW } from "../channelView";
 import { RoleSessions } from "./RoleSessions";
@@ -10,6 +10,7 @@ import { useRoleRuntimes } from "../useRoleRuntimes";
 import { usePanelLayout } from "../usePanelLayout";
 import { STATUS_META, displayStepMeta, isDynamicStep, stepWaitingWake, summarizeLoops, type LoopSummary } from "../workflowGroups";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../sliceModel";
+import { loopConcurrencyEntries, toWorkflowView } from "../workflowView";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { TaskHeader } from "../components/TaskHeader";
 import { SubtasksPanel } from "../components/SubtasksPanel";
@@ -232,6 +233,7 @@ export function TaskDetail({ id }: { id: string }) {
   const [workflowLoaded, setWorkflowLoaded] = useState(false);
   const [workflowError, setWorkflowError] = useState<string | null>(null);
   const [workflowMetrics, setWorkflowMetrics] = useState<WorkflowMetrics | null>(null);
+  const [workflowSlices, setWorkflowSlices] = useState<WorkflowSlices | null>(null);
   const [graphDiff, setGraphDiff] = useState<WorkflowGraphResponse | null>(null);
   const [taskLeases, setTaskLeases] = useState<TaskLeases | null>(null);
   const workflowReqRef = useRef(0);
@@ -256,6 +258,17 @@ export function TaskDetail({ id }: { id: string }) {
 
   const displayWorkflow = viewingWorkflow ?? workflow;
   const isViewingHistory = Boolean(viewingWorkflow);
+  // 工作流页直接消费 slices 读模型；读模型为空时 toWorkflowView 回退到 workflow.steps。
+  const workflowView = useMemo(() => {
+    if (!displayWorkflow) return null;
+    const slices = workflowSlices?.workflow_id === displayWorkflow.id ? workflowSlices : null;
+    return toWorkflowView(slices, displayWorkflow);
+  }, [workflowSlices, displayWorkflow]);
+  const loopConcurrency = useMemo(
+    () => new Map((workflowView ? loopConcurrencyEntries(workflowView) : [])
+      .map((entry) => [entry.loop_id, entry])),
+    [workflowView],
+  );
 
   const refreshWorkflow = () => {
     const req = ++workflowReqRef.current;
@@ -300,6 +313,7 @@ export function TaskDetail({ id }: { id: string }) {
     if (!displayWorkflow) {
       setWorkflowMetrics(null);
       setGraphDiff(null);
+      setWorkflowSlices(null);
       return;
     }
     let alive = true;
@@ -309,6 +323,9 @@ export function TaskDetail({ id }: { id: string }) {
     api.getWorkflowGraph(displayWorkflow.id, "diff")
       .then((d) => alive && setGraphDiff(d))
       .catch(() => alive && setGraphDiff(null));
+    api.getWorkflowSlices(displayWorkflow.id)
+      .then((s) => alive && setWorkflowSlices(s))
+      .catch(() => alive && setWorkflowSlices(null));
     return () => { alive = false; };
   }, [displayWorkflow?.id, displayWorkflow?.updated_at]);
 
@@ -1047,6 +1064,16 @@ export function TaskDetail({ id }: { id: string }) {
         <summary className="wf-loop-summary">
           <span className="wf-loop-mark"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
           <span className={`status tone-${meta.tone}`}>{meta.label}</span>
+          {loopConcurrency.get(loop.sourceStepId) && (
+            <span
+              className={`chip wf-loop-concurrency is-${loopConcurrency.get(loop.sourceStepId)!.concurrency}`}
+              title={loopConcurrency.get(loop.sourceStepId)!.parallel
+                ? "该循环内未阻塞的 cycle 可同时推进"
+                : "该循环内 cycle 按依赖串行推进"}
+            >
+              {loopConcurrency.get(loop.sourceStepId)!.label}
+            </span>
+          )}
           <span className="muted">
             {loop.totalSlices} 个{CYCLE_TERM} · {loop.totalSteps} 个{SLICE_TERM}
             · 已完成 {loop.doneSlices}/{loop.totalSlices} 个{CYCLE_TERM}
@@ -1929,7 +1956,7 @@ export function TaskDetail({ id }: { id: string }) {
           {displayWorkflow && (
             <>
               <WorkflowSummary workflow={displayWorkflow} taskStatus={task.status}
-                metrics={workflowMetrics} diff={graphDiff} />
+                metrics={workflowMetrics} diff={graphDiff} view={workflowView} />
               {!isViewingHistory && taskLeases && (
                 <details className="wf-leases">
                   <summary>
@@ -2037,6 +2064,7 @@ export function TaskDetail({ id }: { id: string }) {
               {wfView === "graph" ? (
                 <WorkflowGraph
                   workflow={displayWorkflow}
+                  view={workflowView}
                   roles={roles}
                   suspendedStepIds={suspendedStepIds}
                   busy={busy}
