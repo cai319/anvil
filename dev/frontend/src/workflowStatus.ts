@@ -1,9 +1,9 @@
 /**
  * 工作流状态词表（issue #89）。
  *
- * 后端 ``WorkflowOut.status`` 声明了 ``failed``，但没有任何写入方：真正表达
- * 「已终止」的只有 ``terminated``。这里把它派生为不含 ``failed`` 的 UI 类型，
- * 并把历史/未知值统一兜底到 ``terminated``，避免界面出现不存在的失败态。
+ * 后端公开 schema 只有 running/done/terminated（issue #81 移除了从未写入的
+ * ``failed``）。历史 ``failed`` 行由后端读取时别名到 ``terminated``；前端仍
+ * 兜底历史/未知值到 ``terminated``，避免界面出现不存在的失败态。
  */
 import type { Task, WorkflowStatus } from "./api/client";
 

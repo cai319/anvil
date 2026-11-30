@@ -1185,6 +1185,11 @@ def connect(path: str) -> sqlite3.Connection:
             backup = _backup_database(conn, target)
         try:
             init_schema(conn)
+            legacy_failed = count_legacy_failed_workflows(conn)
+            if legacy_failed:
+                logger.warning(
+                    "found %d workflow row(s) with non-existent status='failed'; "
+                    "reads alias them to 'terminated' (no rewrite)", legacy_failed)
             if pending:
                 _set_setting(conn, SCHEMA_VERSION_KEY, str(SCHEMA_VERSION))
                 conn.commit()
@@ -1216,6 +1221,18 @@ def connect(path: str) -> sqlite3.Connection:
 def open_conn(path: str) -> sqlite3.Connection:
     """每请求独立连接（不重建表）。避免跨线程共享同一个 connection。"""
     return _raw_connect(path)
+
+
+def count_legacy_failed_workflows(conn: sqlite3.Connection) -> int:
+    """启动预检：统计仍是历史 `failed` 的 workflow 行。
+
+    `failed` 从来不是 workflow 的真实状态（列注释只有 running|done|terminated）。
+    历史脏数据不重写，由 ``workflow_payload`` 在读取时别名到 `terminated`；
+    这里只计数并告警，便于运维发现旧库。
+    """
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM workflows WHERE status='failed'").fetchone()
+    return int(row["n"]) if row else 0
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
