@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+import type { WorkflowStep } from "./api/client";
+import { toWorkflowView } from "./workflowView";
+
+function step(o: Partial<WorkflowStep> & { step_id: string }): WorkflowStep {
+  return {
+    status: "pending",
+    title: o.step_id,
+    depends_on: [],
+    acceptance: [],
+    ...o,
+  } as unknown as WorkflowStep;
+}
+
+describe("toWorkflowView with a slices read model", () => {
+  it("groups slices into cycles and loops and exposes parallel concurrency", () => {
+    const view = toWorkflowView({
+      workflow_id: "W1",
+      task_id: "T1",
+      loops: [{
+        loop_id: "L1",
+        parent_loop_id: null,
+        depth: 0,
+        status: "running",
+        cycles: ["c1", "c2"],
+        body: ["implement", "test"],
+        concurrency: "parallel",
+        slice_count: 4,
+        done_count: 1,
+        pending_decision_count: 0,
+      }],
+      cycles: [
+        {
+          cycle_key: "c1", title: "认证", loop_id: "L1", status: "running",
+          slice_count: 2, done_count: 1, pending_decision_count: 0,
+        },
+        {
+          cycle_key: "c2", title: "支付", loop_id: "L1", status: "pending",
+          slice_count: 2, done_count: 0, pending_decision_count: 0,
+        },
+      ],
+      slices: [
+        {
+          step_id: "L1.c1.implement", cycle_key: "c1", loop_id: "L1",
+          body_step_id: "implement", slice_kind: "loop_body", status: "approved",
+        },
+        {
+          step_id: "L1.c1.test", cycle_key: "c1", loop_id: "L1",
+          body_step_id: "test", slice_kind: "loop_body", status: "running",
+        },
+        {
+          step_id: "L1.c2.implement", cycle_key: "c2", loop_id: "L1",
+          body_step_id: "implement", slice_kind: "loop_body", status: "pending",
+        },
+        {
+          step_id: "L1.c2.test", cycle_key: "c2", loop_id: "L1",
+          body_step_id: "test", slice_kind: "loop_body", status: "pending",
+        },
+        {
+          step_id: "scope", cycle_key: "scope", slice_kind: "plain",
+          status: "approved",
+        },
+      ],
+    }, { id: "W1", task_id: "T1", steps: [] });
+
+    expect(view.source).toBe("slices");
+    expect(view.loops).toHaveLength(1);
+    expect(view.loops[0]).toMatchObject({
+      loop_id: "L1",
+      concurrency: "parallel",
+      status: "running",
+      slice_count: 4,
+      done_count: 1,
+      body: ["implement", "test"],
+    });
+    expect(view.loops[0].cycles.map((c) => c.cycle_key)).toEqual(["c1", "c2"]);
+    expect(view.loops[0].cycles[0]).toMatchObject({
+      cycle_key: "c1",
+      title: "认证",
+      status: "running",
+      slice_count: 2,
+      done_count: 1,
+    });
+    expect(view.loops[0].cycles[0].slices.map((s) => s.step_id)).toEqual([
+      "L1.c1.implement", "L1.c1.test",
+    ]);
+    expect(view.standalone.map((s) => s.step_id)).toEqual(["scope"]);
+  });
+});
+
+describe("toWorkflowView fallback for old responses", () => {
+  it("groups workflow.steps when the slices read model is empty", () => {
+    const workflow = {
+      id: "W9",
+      task_id: "T9",
+      steps: [
+        step({ step_id: "deliver", slice_kind: "loop_header", loop_id: "deliver" }),
+        step({
+          step_id: "deliver.c1.implement", slice_kind: "loop_body",
+          loop_id: "deliver", cycle_key: "c1", body_step_id: "implement",
+          title: "交付循环 · c1 · 实现", status: "approved",
+        }),
+        step({
+          step_id: "deliver.c1.test", slice_kind: "loop_body",
+          loop_id: "deliver", cycle_key: "c1", body_step_id: "test",
+          title: "交付循环 · c1 · 验证", status: "running",
+        }),
+        step({
+          step_id: "deliver.c2.implement", slice_kind: "loop_body",
+          loop_id: "deliver", cycle_key: "c2", body_step_id: "implement",
+          title: "交付循环 · c2 · 实现",
+        }),
+        step({ step_id: "plain", title: "收尾" }),
+      ],
+    };
+
+    const view = toWorkflowView(
+      { workflow_id: "W9", task_id: "T9", slices: [] },
+      workflow,
+    );
+
+    expect(view.source).toBe("steps");
+    expect(view.loops.map((loop) => loop.loop_id)).toEqual(["deliver"]);
+    expect(view.loops[0].concurrency).toBe("serial");
+    expect(view.loops[0].cycles.map((c) => c.cycle_key)).toEqual(["c1", "c2"]);
+    expect(view.loops[0].cycles[0].slices.map((s) => s.step_id)).toEqual([
+      "deliver.c1.implement", "deliver.c1.test",
+    ]);
+    expect(view.standalone.map((s) => s.step_id)).toEqual(["plain"]);
+  });
+});
