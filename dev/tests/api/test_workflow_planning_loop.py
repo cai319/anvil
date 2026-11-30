@@ -241,8 +241,8 @@ async def test_empty_loop_body_is_rejected_with_clear_error(client, app):
         _create_workflow(app, "T-PLAN-EMPTY-BODY", bad)
 
 
-async def test_planner_draft_validates_delivery_loop_with_slices_shape(client, app):
-    """plan_shape=slices 允许 step-level loop，但反模式仍被规划校验拒绝。"""
+async def test_planner_draft_validates_delivery_loop_with_loop_shape(client, app):
+    """plan_shape=loop 允许 step-level loop，但反模式仍被规划校验拒绝。"""
     await _seed(client)
     await _task(client, "T-PLAN-DRAFT")
     conn = open_conn(app.state.db_path)
@@ -258,7 +258,7 @@ async def test_planner_draft_validates_delivery_loop_with_slices_shape(client, a
             "open_questions": [],
             "weight": "standard",
             "weight_rationale": "常规交付",
-            "plan_shape": "slices",
+            "plan_shape": "loop",
             "plan_shape_rationale": "需要按子 issue 迭代",
             "risks": [],
         }, actor="cindy")

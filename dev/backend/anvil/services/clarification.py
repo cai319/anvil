@@ -727,36 +727,55 @@ def apply_confirmed_weight(conn: sqlite3.Connection, task_id: str,
 def enforce_plan_shape(conn: sqlite3.Connection, task_id: str, tree: dict) -> None:
     """按已确认简报的 plan_shape 校验 workflow 结构。
 
-    - flat：不允许 plan_slices 步骤或 loop 模板；
-    - loop / auto：本层暂不约束（step-level loop 结构校验在后续任务）；
-    - slices（历史只读）：仍按旧路径要求 plan_slices 步骤 + 顶层 loop 模板。
+    - flat：禁止任何 loop（step-level 与顶层 loop 模板都算）；
+    - loop：要求至少一个 step-level loop；
+    - auto：不约束；
+    - slices（历史只读）：豁免新规则，仍按旧路径要求 plan_slices 步骤 +
+      顶层 loop 模板。
     读取的是落库原始值，因此旧简报的 slices 不会被读侧映射丢失。
-    在 normalize_definition 之后调用，检查服务端展开后的实际结构。
+    create/update/approve 三个入口都在 normalize_definition 之后调用，
+    检查服务端展开后的实际结构。
     """
     brief = confirmed_brief(conn, task_id)
     if not brief:
         return
     shape = str(brief.get("plan_shape") or "auto").strip().lower()
-    if shape in ("auto", "loop"):
-        return
     steps = tree.get("steps") or tree.get("children") or []
-    has_plan_slices = any(
-        str(step.get("kind") or "") == "plan_slices"
-        for step in steps if isinstance(step, dict))
-    # step 级 loop 是 loop 模式的新写法（issue #25），与 plan_slices+loop 模板同类。
+    # step 级 loop 是 loop 模式的新写法（issue #25）；顶层 loop 只属于 legacy
+    # plan_slices 模板或旧结构。
     has_step_loop = any(
         isinstance(step.get("loop"), dict)
         for step in steps if isinstance(step, dict))
-    has_loop = isinstance(tree.get("loop"), dict)
-    if shape == "flat" and (has_plan_slices or has_loop or has_step_loop):
-        raise ConflictError(
-            "confirmed plan_shape=flat; submit flat steps without "
-            "plan_slices/loop")
-    if shape == "slices" and not (
-            has_step_loop or (has_plan_slices and has_loop)):
-        raise ConflictError(
-            "confirmed plan_shape=slices; submit a step-level loop or "
-            "a plan_slices step plus a loop template")
+    has_top_loop = isinstance(tree.get("loop"), dict)
+    if shape == "auto":
+        return
+    if shape == "flat":
+        found = []
+        if has_step_loop:
+            found.append("step-level loop")
+        if has_top_loop:
+            found.append("top-level loop")
+        if found:
+            raise ConflictError(
+                "confirmed plan_shape=flat; flat plans allow no loop, but the "
+                f"draft declares {' and '.join(found)}. Remove all loops to stay "
+                "flat, or confirm plan_shape=loop/auto first")
+        return
+    if shape == "loop":
+        if not has_step_loop:
+            raise ConflictError(
+                "confirmed plan_shape=loop; loop plans require at least one "
+                "step-level loop (`loop` on a step). Add a step-level loop, or "
+                "confirm plan_shape=flat/auto first")
+        return
+    if shape == "slices":
+        has_plan_slices = any(
+            str(step.get("kind") or "") == "plan_slices"
+            for step in steps if isinstance(step, dict))
+        if not (has_step_loop or (has_plan_slices and has_top_loop)):
+            raise ConflictError(
+                "confirmed plan_shape=slices; legacy plans require a step-level "
+                "loop or a plan_slices step plus a top-level loop template")
 
 
 def _question_block_questions(message: str) -> list[Any] | None:
