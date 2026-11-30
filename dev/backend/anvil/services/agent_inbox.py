@@ -10,23 +10,31 @@ import sqlite3
 from ..util import jloads, now_iso
 
 
-def _slice_value(slice_key: str | None) -> str:
-    """'' = task-wide；其它 = 切片 key。"""
-    return str(slice_key or "")
+def _cycle_value(cycle_key: str | None) -> str:
+    """'' = task-wide；其它 = cycle key。"""
+    return str(cycle_key or "")
 
 
-def _activity_scope(slice_key: str | None) -> tuple[str, list]:
-    if slice_key:
-        return ("AND (slice_key=? OR slice_key IS NULL)", [slice_key])
-    return ("AND slice_key IS NULL", [])
+def _effective_cycle(cycle_key: str | None, slice_key: str | None) -> str | None:
+    """输入归一：cycle_key 优先，未显式给出时退回旧 slice_key。"""
+    return cycle_key if cycle_key is not None else slice_key
+
+
+def _activity_scope(cycle_key: str | None) -> tuple[str, list]:
+    # 行内读取优先 cycle_key，缺失时回退 slice_key（旧数据兼容）。
+    if cycle_key:
+        return ("AND (COALESCE(cycle_key, slice_key)=? OR slice_key IS NULL)", [cycle_key])
+    return ("AND COALESCE(cycle_key, slice_key) IS NULL", [])
 
 
 def _cursor(conn: sqlite3.Connection, role: str, task_id: str,
-            slice_key: str | None = None) -> int:
+            slice_key: str | None = None, *,
+            cycle_key: str | None = None) -> int:
+    effective = _effective_cycle(cycle_key, slice_key)
     row = conn.execute(
         "SELECT last_activity_id FROM role_inbox_cursors "
-        "WHERE role_slug=? AND task_id=? AND slice_key=?",
-        (role, task_id, _slice_value(slice_key)),
+        "WHERE role_slug=? AND task_id=? AND COALESCE(cycle_key, slice_key)=?",
+        (role, task_id, _cycle_value(effective)),
     ).fetchone()
     return int(row["last_activity_id"]) if row else 0
 
@@ -44,10 +52,12 @@ def _text(row) -> str:
 
 
 def items(conn: sqlite3.Connection, role: str, task_id: str, limit: int = 30,
-          slice_key: str | None = None) -> list[dict]:
-    """cursor 之后、非自己发出的评论/@/步骤事件（按当前切片过滤）。"""
-    cur = _cursor(conn, role, task_id, slice_key)
-    scope, scope_params = _activity_scope(slice_key)
+          slice_key: str | None = None, *,
+          cycle_key: str | None = None) -> list[dict]:
+    """cursor 之后、非自己发出的评论/@/步骤事件（按当前 cycle 过滤）。"""
+    effective = _effective_cycle(cycle_key, slice_key)
+    cur = _cursor(conn, role, task_id, cycle_key=effective)
+    scope, scope_params = _activity_scope(effective)
     rows = conn.execute(
         """SELECT id, role_slug, kind, payload_json, created_at
              FROM activities
@@ -68,9 +78,11 @@ def items(conn: sqlite3.Connection, role: str, task_id: str, limit: int = 30,
 
 
 def unread_count(conn: sqlite3.Connection, role: str, task_id: str,
-                 slice_key: str | None = None) -> int:
-    cur = _cursor(conn, role, task_id, slice_key)
-    scope, scope_params = _activity_scope(slice_key)
+                 slice_key: str | None = None, *,
+                 cycle_key: str | None = None) -> int:
+    effective = _effective_cycle(cycle_key, slice_key)
+    cur = _cursor(conn, role, task_id, cycle_key=effective)
+    scope, scope_params = _activity_scope(effective)
     row = conn.execute(
         """SELECT COUNT(*) AS n FROM activities
             WHERE task_id=? AND id>? AND (role_slug IS NULL OR role_slug<>?)
@@ -86,15 +98,19 @@ def unread_count(conn: sqlite3.Connection, role: str, task_id: str,
 
 
 def commit(conn: sqlite3.Connection, role: str, task_id: str, up_to: int,
-           slice_key: str | None = None) -> int:
-    """提交 cursor（只前进不回退）；切片与 task-wide 各自独立。"""
-    cur = max(_cursor(conn, role, task_id, slice_key), int(up_to))
+           slice_key: str | None = None, *,
+           cycle_key: str | None = None) -> int:
+    """提交 cursor（只前进不回退）；cycle 与 task-wide 各自独立。"""
+    effective = _effective_cycle(cycle_key, slice_key)
+    value = _cycle_value(effective)
+    cur = max(_cursor(conn, role, task_id, cycle_key=effective), int(up_to))
     conn.execute(
         "INSERT INTO role_inbox_cursors "
-        "(role_slug, task_id, slice_key, last_activity_id, updated_at) "
-        "VALUES (?,?,?,?,?) ON CONFLICT(role_slug, task_id, slice_key) DO UPDATE SET "
+        "(role_slug, task_id, slice_key, cycle_key, last_activity_id, updated_at) "
+        "VALUES (?,?,?,?,?,?) ON CONFLICT(role_slug, task_id, slice_key) DO UPDATE SET "
+        "cycle_key=excluded.cycle_key, "
         "last_activity_id=excluded.last_activity_id, updated_at=excluded.updated_at",
-        (role, task_id, _slice_value(slice_key), cur, now_iso()),
+        (role, task_id, value, value, cur, now_iso()),
     )
     conn.commit()
     return cur

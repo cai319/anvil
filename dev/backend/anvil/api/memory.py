@@ -5,7 +5,7 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from .. import config, services
+from .. import config, run_status, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..services import ledger
 from ..services import proposals as proposals_service
@@ -14,6 +14,7 @@ from ..services import rsi as rsi_service
 from ..services import tokens as tokens_service
 from ..services import wake as wake_service
 from . import access
+from ..public_contract import strip_deprecated_cycle_fields
 from ..schemas import InstructionIn, LessonIn, MemoryAppendIn, NoteWriteIn, ProposalIn
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import events
@@ -161,11 +162,12 @@ def reset_my_session(body: dict, request: Request, conn=Depends(get_db),
     try:
         services.memory.consolidate_context(
             conn, role, task_id, "self-reset", run["id"],
-            slice_key=run.get("slice_key"))
+            slice_key=run.get("cycle_key") or run.get("slice_key"))
     except Exception:  # noqa: BLE001 —— 快照失败不阻断 reset
         pass
     mgr.reset_session(
-        role, cic=True, task_id=task_id, slice_key=run.get("slice_key"))
+        role, cic=True, task_id=task_id,
+        slice_key=run.get("cycle_key") or run.get("slice_key"))
     services.runs.set_native_session(conn, run["id"], None)
     services.runs.set_status(conn, run["id"], "created")
     ledger.emit_audit(
@@ -270,7 +272,9 @@ def write_note(body: NoteWriteIn, conn=Depends(get_db), auth: Auth = Depends(get
         raise HTTPException(status_code=422, detail=f"invalid note kind: {body.kind}")
     if scope not in services.knowledge.NOTE_SCOPES:
         raise HTTPException(status_code=422, detail=f"invalid note scope: {scope}")
-    slice_key = body.slice_key
+    # migrate（#102）：优先 cycle_key；旧 slice_key 继续作为别名。
+    slice_key = (body.cycle_key if body.cycle_key is not None
+                 else body.slice_key)
     if slice_key is None and scope == "task" and auth.run_id:
         run = conn.execute(
             "SELECT task_id, slice_key FROM runs WHERE id=?", (auth.run_id,)).fetchone()
@@ -285,7 +289,7 @@ def write_note(body: NoteWriteIn, conn=Depends(get_db), auth: Auth = Depends(get
         force=(not is_real_agent) or (body.force and not is_real_agent),
     )
     try:
-        return services.memory.write_note(
+        note = services.memory.write_note(
             conn, role, body.path, body.content,
             kind=body.kind, scope=scope, task_id=task_id, slice_key=slice_key,
             source_task=body.source_task, tags=body.tags, repo=body.repo,
@@ -298,6 +302,7 @@ def write_note(body: NoteWriteIn, conn=Depends(get_db), auth: Auth = Depends(get
             fields=body.fields)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    return strip_deprecated_cycle_fields(note)
 
 
 def _knowledge_role(conn, auth: Auth, requested: str | None) -> str:
@@ -372,7 +377,8 @@ def _update_role_note(conn, role_slug: str, note_id: str, body: dict,
         task_id=row["task_id"], source_task=row["source_task"],
         tags=body.get("tags", jloads(row["tags_json"], [])),
         repo=row["repo"], module=row["module"],
-        slice_key=row["slice_key"] if "slice_key" in row.keys() else None,
+        slice_key=((row["cycle_key"] if "cycle_key" in row.keys() else None)
+                   or (row["slice_key"] if "slice_key" in row.keys() else None)),
         confidence=row["confidence"] or 0.5, mode="replace", source=source,
         practice_task_id=row["practice_task_id"],
         practice_run_id=row["practice_run_id"], outcome=row["outcome"],
@@ -579,7 +585,7 @@ def request_role_knowledge_completion(
         or task.get("assignee") == role_slug)
     active = conn.execute(
         "SELECT status FROM runs WHERE task_id=? AND role_slug=? "
-        "AND status IN ('created','projecting','running','submitted','reviewing','suspended') "
+        f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)}) "
         "ORDER BY started_at DESC LIMIT 1",
         (context_task, role_slug)).fetchone() if task is not None else None
     hitl_blocked = bool(active and active["status"] in ("submitted", "reviewing"))
@@ -801,7 +807,7 @@ def request_lesson_completion(lid: str, request: Request, conn=Depends(get_db),
         or task.get("assignee") == role)
     active = conn.execute(
         "SELECT status FROM runs WHERE task_id=? AND role_slug=? "
-        "AND status IN ('created','projecting','running','submitted','reviewing','suspended') "
+        f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)}) "
         "ORDER BY started_at DESC LIMIT 1",
         (source_task, role)).fetchone() if (task is not None and role_bound) else None
     hitl_blocked = bool(active and active["status"] in ("submitted", "reviewing"))

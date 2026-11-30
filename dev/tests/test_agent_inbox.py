@@ -1,6 +1,8 @@
 """Agent Inbox 拉模式：check 不推进 cursor、commit 前进、at-least-once、排除自己消息。"""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from anvil.db import connect
@@ -64,3 +66,74 @@ def test_slice_scoped_inbox_does_not_leak_or_advance_other_slice(conn):
     assert agent_inbox.unread_count(conn, "developer", "T1", slice_key="A") == 0
     assert agent_inbox.unread_count(conn, "developer", "T1", slice_key="B") == 2
     assert agent_inbox.unread_count(conn, "developer", "T1") == 1
+
+
+def _activity(conn, text, *, cycle_key=None, slice_key=None):
+    cur = conn.execute(
+        "INSERT INTO activities "
+        "(task_id, role_slug, kind, payload_json, created_at, slice_key, cycle_key) "
+        "VALUES ('T1','pm','comment',?,?,?,?)",
+        (json.dumps({"body": text}), now_iso(), slice_key, cycle_key),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def test_cycle_scoped_inbox_prefers_cycle_key_and_reads_legacy_rows(conn):
+    """T42：scope 参数用 cycle_key；旧行只有 slice_key 时仍可读。"""
+    _activity(conn, "A-new", cycle_key="A", slice_key="A")
+    _activity(conn, "A-legacy", slice_key="A")          # 升级前只有 slice_key
+    _activity(conn, "B-only", cycle_key="B", slice_key="B")
+    _activity(conn, "task-wide")
+
+    texts = [i["text"] for i in agent_inbox.items(
+        conn, "developer", "T1", cycle_key="A")]
+    assert "A-new" in texts
+    assert "A-legacy" in texts
+    assert "task-wide" in texts
+    assert "B-only" not in texts
+
+    # 旧调用点仍可用 slice_key 表达同一个 scope。
+    legacy = [i["text"] for i in agent_inbox.items(
+        conn, "developer", "T1", slice_key="A")]
+    assert legacy == texts
+
+    # 同时传两者时 cycle_key 优先（不回退到 slice_key）。
+    preferred = [i["text"] for i in agent_inbox.items(
+        conn, "developer", "T1", cycle_key="A", slice_key="B")]
+    assert "B-only" not in preferred
+    assert "A-new" in preferred
+
+
+def test_commit_cycle_key_dual_writes_cursor(conn):
+    _activity(conn, "A-1", cycle_key="A", slice_key="A")
+    items = agent_inbox.items(conn, "developer", "T1", cycle_key="A")
+    agent_inbox.commit(conn, "developer", "T1", items[-1]["id"], cycle_key="A")
+
+    row = conn.execute(
+        "SELECT slice_key, cycle_key, last_activity_id FROM role_inbox_cursors "
+        "WHERE role_slug='developer' AND task_id='T1' "
+        "AND COALESCE(cycle_key, slice_key)='A'").fetchone()
+    assert row is not None
+    assert row["slice_key"] == "A"
+    assert row["cycle_key"] == "A"
+    assert agent_inbox.unread_count(
+        conn, "developer", "T1", cycle_key="A") == 0
+
+
+def test_cursor_read_falls_back_to_legacy_slice_key(conn):
+    """升级前写入的 cursor 只有 slice_key，读取仍按 cycle scope 生效。"""
+    aid = _activity(conn, "A-seen", cycle_key="A", slice_key="A")
+    conn.execute(
+        "INSERT INTO role_inbox_cursors "
+        "(role_slug, task_id, slice_key, last_activity_id, updated_at) "
+        "VALUES ('developer','T1','A',?,?)",
+        (aid, now_iso()),
+    )
+    conn.commit()
+    _activity(conn, "B-unseen", cycle_key="B", slice_key="B")
+
+    assert agent_inbox.unread_count(
+        conn, "developer", "T1", cycle_key="A") == 0
+    assert agent_inbox.unread_count(
+        conn, "developer", "T1", cycle_key="B") == 1

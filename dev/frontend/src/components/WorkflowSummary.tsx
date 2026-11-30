@@ -2,27 +2,34 @@ import type {
   Task, Workflow, WorkflowGraphResponse, WorkflowMetrics, WorkflowStep,
 } from "../api/client";
 import { STATUS_META } from "../workflowGroups";
-import { SLICE_TERM } from "../sliceModel";
+import { LOOP_TERM, SLICE_TERM } from "../sliceModel";
+import {
+  loopConcurrencyEntries,
+  missingCriteriaSlices,
+  sliceCriteriaRows,
+  type WorkflowView,
+} from "../workflowView";
+import { workflowStatusLabel } from "../workflowStatus";
 import { formatDuration } from "../time";
 import { Icon } from "./Icon";
 import { WEIGHT_META } from "./WorkflowWeightDialog";
 import { delegationMetricItems } from "../delegationObservability";
 
-export function WorkflowSummary({ workflow, taskStatus, metrics, diff }: {
+export function WorkflowSummary({ workflow, taskStatus, metrics, diff, view }: {
   workflow: Workflow;
   taskStatus: Task["status"];
   metrics: WorkflowMetrics | null;
   diff: WorkflowGraphResponse | null;
+  view?: WorkflowView | null;
 }) {
   // loop header 是聚合节点，不计入块进度。
   const blocks = workflow.steps.filter((s) => s.slice_kind !== "loop_header");
   const total = blocks.length;
   const approved = blocks.filter((s) => s.status === "approved").length;
   const percent = total ? Math.round((approved / total) * 100) : 0;
-  const stateLabel = workflow.status === "done"
-    ? (taskStatus === "done" ? "已完成" : "已完成 · 等待最终评审")
-    : workflow.status === "running" ? "推进中"
-      : workflow.status === "terminated" ? "已终止 · 历史执行" : "已失败";
+  const stateLabel = workflowStatusLabel(workflow.status, taskStatus);
+  const loopConcurrency = view ? loopConcurrencyEntries(view) : [];
+  const parallelLoops = loopConcurrency.filter((entry) => entry.parallel);
   const counts = (Object.keys(STATUS_META) as WorkflowStep["status"][])
     .map((status) => ({
       status,
@@ -31,6 +38,9 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff }: {
     .filter(({ status, count }) => count > 0 && status !== "approved");
   const feedbackRules = workflow.definition?.feedback_rules ?? [];
   const verification = workflow.definition?.verification ?? [];
+  // T16：slice 细化准则与 cycle 要求一起在看板展示；缺失仅提醒、不阻断。
+  const criteriaRows = view ? sliceCriteriaRows(view) : [];
+  const missingCriteria = view ? missingCriteriaSlices(view) : [];
 
   return (
     <div className={`wf-summary is-${workflow.status}`}>
@@ -46,6 +56,18 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff }: {
             title={workflow.weight_reason || WEIGHT_META[workflow.weight].hint}>
             {WEIGHT_META[workflow.weight].label}
             <small>{workflow.weight_source === "human" ? "人工" : ""}</small>
+          </span>
+        )}
+        {loopConcurrency.length > 0 && (
+          <span className="chip wf-summary-loops" title={`${LOOP_TERM}及其并发方式来自 slices 读模型`}>
+            {LOOP_TERM} {loopConcurrency.length}
+            {parallelLoops.length > 0 && ` · 并行 ${parallelLoops.length}`}
+          </span>
+        )}
+        {missingCriteria.length > 0 && (
+          <span className="chip wf-summary-criteria-missing"
+            title="这些 slice 尚未用 anvil-slice-criteria 记录细化准则；仅提醒，不阻断提交">
+            准则缺失 {missingCriteria.length}
           </span>
         )}
         <div className="wf-summary-progress">
@@ -133,6 +155,44 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff }: {
                 ))}
               </div>
             )}
+          </div>
+        </details>
+      )}
+      {criteriaRows.length > 0 && (
+        <details className="wf-summary-criteria">
+          <summary>
+            <Icon className="wf-summary-chevron" name="chevron-right" size={12} />
+            迭代准则与 slice 细化
+            <span className="muted">缺失 {missingCriteria.length}</span>
+          </summary>
+          <div className="wf-criteria-list">
+            {criteriaRows.map((row) => (
+              <div key={`${row.cycle_key}:${row.slice_step_id}`} className="wf-criteria-row">
+                <div className="muted">
+                  {row.cycle_title || row.cycle_key || "未分组"} · {row.slice_step_id}
+                  {row.slice_title ? ` ${row.slice_title}` : ""}
+                  {row.slice_role ? ` · ${row.slice_role}` : ""}
+                </div>
+                {row.cycle_entry.length > 0 && (
+                  <div className="muted">Cycle 入口：{row.cycle_entry.join("；")}</div>
+                )}
+                {row.cycle_acceptance.length > 0 && (
+                  <div className="muted">Cycle 验收：{row.cycle_acceptance.join("；")}</div>
+                )}
+                {row.criteria?.present ? (
+                  <>
+                    {row.criteria.entry.length > 0 && (
+                      <div>入口：{row.criteria.entry.join("；")}</div>
+                    )}
+                    {row.criteria.acceptance.length > 0 && (
+                      <div>验收：{row.criteria.acceptance.join("；")}</div>
+                    )}
+                  </>
+                ) : (
+                  <div className="muted">{row.criteria?.warning || "（无准则记录）"}</div>
+                )}
+              </div>
+            ))}
           </div>
         </details>
       )}

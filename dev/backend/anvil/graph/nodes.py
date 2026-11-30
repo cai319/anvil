@@ -23,6 +23,7 @@ from langgraph.types import interrupt
 
 from .. import config
 from .. import config as app_config
+from .. import run_status
 from .. import shutdown as shutdown_service
 from ..db import open_conn
 from ..platform import factory
@@ -221,8 +222,7 @@ def _render_persistent(conn: sqlite3.Connection, run: dict, task: dict | None,
         "agent_slug": run["role_slug"],
         "session_token": "",  # daemon 注入角色级令牌
     }
-    cwd = render.render_template(str(inv.get("cwd") or workspace_path), ctx)
-    env = {k: render.render_template(str(v), ctx) for k, v in (inv.get("env") or {}).items()}
+    _, cwd, env = render.render_invocation(inv, ctx, default_cwd=workspace_path)
     env.update(_workspace_env(run["role_slug"], workspace_path))
     return (
         executable,
@@ -241,24 +241,6 @@ def _task_workspace_path(conn: sqlite3.Connection, run: dict) -> str:
     from ..services import task_workspace as task_workspace_service
     # 派遣子任务与来源 task 共享 workspace/cwd，保证回切时 --resume 不因 cwd 变化轮换。
     return task_workspace_service.resolve_for_task(conn, task_id, create=True)
-
-
-def _workspace_path(run: dict, role: dict, conn: sqlite3.Connection | None = None) -> str:
-    """执行目录优先级：run worktree → task workspace → 角色 home。"""
-    if conn is not None and run.get("task_id"):
-        task = tasks_service.get(conn, run["task_id"])
-        if task and task.get("type") in ("dispatch", "dispatched") and task.get("parent_id"):
-            shared = _task_workspace_path(conn, run)
-            if shared:
-                return shared
-    wt = run.get("worktree_path")
-    if wt and Path(wt).exists():
-        return wt
-    if conn is not None:
-        tw = _task_workspace_path(conn, run)
-        if tw:
-            return tw
-    return role.get("home_path") or str(config.AGENTS_DIR / run["role_slug"])
 
 
 def _run_workspace_path(conn: sqlite3.Connection, run: dict, role: dict,
@@ -598,18 +580,19 @@ def _prompt_for_run(conn: sqlite3.Connection, run: dict, task: dict | None) -> s
         return _with_wake_note(run, "\n\n".join(p for p in parts if p))
     if kind == "clarify":
         # 澄清 run：只澄清、不规划；协议已在 run prompt 里，不能再拼通用 PROTOCOL。
+        # 会话时间线由上下文包（冷唤醒）或 CIC（回退路径）提供一次，run prompt
+        # 不再重复拼 transcript，避免同一消息出现两份。warm 增量留给后续 ticket。
         from ..services import clarification as clarification_service
         body = prompt[len(clarification_service.CLARIFY_MARKER):].strip()
-        base = _prompt(task, _conversation_transcript(
-            conn, run.get("task_id"), task_wide=True), body, protocol=None)
+        base = _prompt(task, extra=body, protocol=None)
         hint = _knowledge_hint(conn, run, task)
         return _with_wake_note(run, "\n\n".join(p for p in (base, hint) if p))
     if kind == "planning":
         # 规划 run（Cindy / planner）：不能因为任务已有 workflow 就被误判为回复。
+        # 时间线只由上下文包 / CIC 注入一次，这里不再重复拼 transcript。
         from ..services import planning as planning_service
         body = prompt[len(planning_service.PLAN_MARKER):].strip()
-        base = _prompt(task, _conversation_transcript(
-            conn, run.get("task_id"), task_wide=True), body, protocol=None)
+        base = _prompt(task, extra=body, protocol=None)
         hint = _knowledge_hint(conn, run, task)
         return _with_wake_note(run, "\n\n".join(p for p in (base, hint) if p))
     if kind == "reply":
@@ -676,9 +659,7 @@ def _render_invocation(conn: sqlite3.Connection, run: dict, task: dict | None,
     }
     inv = definition.get("invocation") or {}
     timeout = float(inv.get("timeout_seconds") or 3600)  # run 级超时冻结值（P0-2 单一真相）
-    args = [render.render_template(str(a), ctx) for a in inv.get("args", [])]
-    cwd = render.render_template(str(inv.get("cwd") or workspace_path), ctx)
-    env = {k: render.render_template(str(v), ctx) for k, v in (inv.get("env") or {}).items()}
+    args, cwd, env = render.render_invocation(inv, ctx, default_cwd=workspace_path)
     env.update(_workspace_env(run["role_slug"], workspace_path))
     return executable, args, cwd, env, timeout
 
@@ -809,7 +790,9 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
         knowledge_repos=ctx.get("knowledge_repos"),
         prompt=(((str(run.get("wake_note") or "").strip() + "\n\n")
                  if run.get("wake_note") else "") + (run.get("prompt") or "")),
-        protocol=_projection_protocol(conn, run, effective),
+        # 工作区 CLAUDE.md 只写稳定角色/任务契约；阶段协议由上下文包在唤醒时
+        # 注入一次，不再在投影里重复一份（冷包含协议，warm 包只给增量）。
+        protocol="",
     )
     _project_catalog(conn, effective, workspace_path, run["role_slug"])
     if app_config.CONTEXT_MANIFEST_ENABLED:
@@ -837,8 +820,7 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
             {"name": "task", "layer": "L1", "kind": "task",
              "scope": "task", "source_ids": [task.get("id")] if task else [],
              "chars": len(str((task or {}).get("description") or ""))},
-            {"name": "protocol", "layer": "L0", "kind": "protocol",
-             "chars": len(_protocol_for_run(conn, run))},
+            # 阶段协议不在投影里（由上下文包注入），manifest 不再记 protocol 块。
         ]
         try:
             context_manifest_service.record(
@@ -1149,6 +1131,11 @@ def _clear_terminal_role_state(run: dict, run_id: str) -> None:
         logger.exception("clear terminal role state failed run=%s", run_id)
 
 
+# process_exit 只允许从「进程实际可执行」的非终态迁移到 failed/abandoned；
+# 用 CAS 防止退出写覆盖并发提交（submitted/reviewing）或人工释放（abandoned）。
+# 已终态/已提交/挂起在上面已提前让路，这里再兜住读后写之间的竞争窗口。
+
+
 def process_exit_node(state: dict, config) -> dict:
     run_id, conn = _ctx(config)
     try:
@@ -1193,9 +1180,11 @@ def process_exit_node(state: dict, config) -> dict:
         if payload_failure == "runtime_env_error":
             message = str(payload.get("failure_message")
                           or "运行时环境不可用；修复后重试该 run。")
-            runs_service.set_status(
-                conn, run_id, "failed", ended_at=now_iso(),
-                failure_class="runtime_env_error", failure_message=message)
+            if not runs_service.set_status(
+                    conn, run_id, "failed", ended_at=now_iso(),
+                    failure_class="runtime_env_error", failure_message=message,
+                    from_statuses=run_status.EXECUTING_RUN_STATUSES):
+                return {}
             _clear_terminal_role_state(run, run_id)
             ledger.emit_activity(
                 conn, task_id=run.get("task_id"), role_slug="system",
@@ -1221,13 +1210,19 @@ def process_exit_node(state: dict, config) -> dict:
         # 失败分类（P0-4）：优先用泵入的分类（如 platform_timeout），否则按退出码归因。
         if exit_code not in (None, 0):
             failure_class = payload_failure or f"agent_exit_{exit_code}"
-            runs_service.set_status(
+            terminal_set = runs_service.set_status(
                 conn, run_id, "failed", ended_at=now_iso(),
                 failure_class=failure_class,
-                failure_message=payload.get("failure_message"))
+                failure_message=payload.get("failure_message"),
+                from_statuses=run_status.EXECUTING_RUN_STATUSES)
         else:
-            runs_service.set_status(conn, run_id, "abandoned", ended_at=now_iso())
-        _clear_terminal_role_state(run, run_id)
+            terminal_set = runs_service.set_status(
+                conn, run_id, "abandoned", ended_at=now_iso(),
+                from_statuses=run_status.EXECUTING_RUN_STATUSES)
+        # CAS 失败说明 run 已被并发写者（提交/评审/人工释放）接管；
+        # 不要清理不属于本次退出终态的角色状态。
+        if terminal_set:
+            _clear_terminal_role_state(run, run_id)
         return {}
     finally:
         conn.close()
@@ -1270,13 +1265,11 @@ def _waiting_for_reply(conn: sqlite3.Connection, task_id: str | None,
     tl = [e for e in tasks_service.timeline(conn, task_id)
           if _timeline_in_scope(e, slice_key)]
     # 只看该角色自己发出的最后一条 @提及；系统/工作流通知（role=workflow）不算等待响应。
-    own = [i for i, e in enumerate(tl)
-           if e["kind"] == "mention" and e["role"] == role_slug]
-    if not own:
-        return False
     # 对方已经 @ 回来 = 不再等待。只看「最后一次自己 @」之后的回复；
     # 历史上有过 @ 不代表现在仍在等（否则任何一次 mention 都会让 run 永久 running）。
-    last = own[-1]
+    last = tasks_service.last_mention_index(tl, role_slug)
+    if last is None:
+        return False
     return not any(
         e["kind"] == "mention" and e["role"] != role_slug
         and (e.get("payload") or {}).get("target") == role_slug

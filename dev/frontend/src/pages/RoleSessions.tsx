@@ -160,7 +160,7 @@ export function RoleSessions({
     if (!focus || focusAppliedRef.current === focus || !runsLoaded) return;
     const candidate = runs
       .filter((r) => r.role_slug === focus.role
-        && (r.slice_key ?? null) === (focus.sliceKey ?? null))
+        && (r.cycle_key ?? null) === (focus.sliceKey ?? null))
       .sort((a, b) => String(b.started_at ?? "").localeCompare(String(a.started_at ?? "")))[0];
     if (candidate) {
       setExpanded(candidate.id);
@@ -201,7 +201,8 @@ export function RoleSessions({
         // 同一 task 多切片时，优先展示角色当前切片对应的 run，而不是最后一个 step run。
         const sliceRun = runs
           .filter((r) => r.role_slug === slug
-            && (r.slice_key ?? null) === (rt?.context_slice_key ?? null))
+            && (r.cycle_key ?? null)
+              === (rt?.context_cycle_key ?? null))
           .sort((a, b) => (b.started_at ?? "").localeCompare(a.started_at ?? ""))[0];
         // 优先展示角色此刻真正执行的 run；排队/尚未投递的新 run 只有启动头。
         const currentRun = rt?.current_run_id && rt.current_task_id === task.id
@@ -213,18 +214,20 @@ export function RoleSessions({
           || latestByRole.get(slug);
         const ctxList = (rt?.contexts ?? []).filter((c) => c.task_id === task.id);
         const focusCtx = focus?.role === slug
-          ? ctxList.find((c) => (c.slice_key ?? null) === (focus.sliceKey ?? null))
+          ? ctxList.find((c) => (c.cycle_key ?? null) === (focus.sliceKey ?? null))
           : undefined;
         const ctxHere = focusCtx ?? ctxList.find(
           (c) => c.context_key && rt?.context_key && c.context_key === rt.context_key,
         ) ?? ctxList.find(
-          (c) => (c.slice_key ?? null) === (rt?.context_slice_key ?? null),
+          (c) => (c.cycle_key ?? null)
+            === (rt?.context_cycle_key ?? null),
         ) ?? ctxList[0];
         const wfSlice = ctxList.length
-          ? (ctxHere?.slice_key ?? rt?.context_slice_key ?? null)
+          ? (ctxHere?.cycle_key ?? rt?.context_cycle_key ?? null)
           : undefined;
         const queueCtx = rt?.queue_contexts?.find(
-          (q) => q.task_id === task.id && (q.slice_key ?? null) === (wfSlice ?? null));
+          (q) => q.task_id === task.id
+            && (q.cycle_key ?? null) === (wfSlice ?? null));
         const queueInfo = rt?.queue_tasks?.find((q) => q.id === task.id);
         const queuedHere = queueCtx?.count ?? queueInfo?.count ?? 0;
         const returnPending = dispatches.some(
@@ -257,8 +260,9 @@ export function RoleSessions({
         const ctxOpen = expandedCtx === slug;
         const isOpen = runOpen || ctxOpen;
         let detail = state.detail;
-        if (state.key === "working" && ctxHere?.slice_key) {
-          detail += ` · ${CYCLE_TERM} ${ctxHere.slice_key}`;
+        const ctxCycle = ctxHere?.cycle_key ?? null;
+        if (state.key === "working" && ctxCycle) {
+          detail += ` · ${CYCLE_TERM} ${ctxCycle}`;
         } else if (state.key === "idle" && ctxHere?.last_active_at) {
           detail += ` · ${formatShort(ctxHere.last_active_at)}`;
         } else if (state.key === "queued" && queuedHere > 0) {
@@ -307,9 +311,9 @@ export function RoleSessions({
               <div className="rs-summary muted">
                 {CYCLE_TERM}上下文：
                 {ctxList.map((c) => (
-                  <span key={c.context_key || c.slice_key || "task"} className="chip"
+                  <span key={c.context_key || c.cycle_key || "task"} className="chip"
                     style={{ marginLeft: 6 }}>
-                    {c.slice_key || "task 级"}
+                    {c.cycle_key || "task 级"}
                     {c.has_session ? " · 已保留" : " · 无会话"}
                     {c.context_key && c.context_key === rt?.context_key ? " · 当前" : ""}
                   </span>
@@ -331,8 +335,8 @@ export function RoleSessions({
                 ) : (
                   <ul className="rs-timeline">
                     {ctxList.map((c) => (
-                      <li key={c.context_key || c.slice_key || "task"}>
-                        <span className="mono">{c.slice_key || "task 级"}</span>
+                      <li key={c.context_key || c.cycle_key || "task"}>
+                        <span className="mono">{c.cycle_key || "task 级"}</span>
                         <span className="muted">
                           {" · "}{c.has_session ? "已保留会话" : "无 session"}
                           {c.cwd ? ` · ${c.cwd}` : ""}

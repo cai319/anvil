@@ -220,9 +220,3 @@ def remove_member(conn: sqlite3.Connection, workspace_id: str, role_slug: str) -
     return cur.rowcount > 0
 
 
-def member_access(conn: sqlite3.Connection, workspace_id: str, role_slug: str) -> str | None:
-    r = conn.execute(
-        "SELECT access FROM workspace_members WHERE workspace_id=? AND role_slug=?",
-        (workspace_id, role_slug),
-    ).fetchone()
-    return r["access"] if r else None

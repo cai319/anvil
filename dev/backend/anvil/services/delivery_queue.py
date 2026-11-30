@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from .. import config
+from .. import config, run_status
 from ..db import open_conn
 from ..util import jdumps, now_iso
 from . import ledger
@@ -97,24 +97,6 @@ class DeliveryQueueMixin:
                 "run_status": run_status,
                 "error": delivery_error,
             }
-
-    def deliver(self, conn, role: str, prompt: str, run_id: str | None = None,
-                task_id: str | None = None, slice_key: str | None = None,
-                slice_id: str | None = None,
-                stage: str | None = None, priority: int = 100) -> bool:
-        """向已存在的常驻进程投递消息（无进程返回 False，由调用方走 spawn 路径）。"""
-        r = self._roles.get(role)
-        if r is None or r.proc is None or r.proc.poll() is not None:
-            return False
-        with r.lock:
-            spec = r.loaded_spec or _SpawnSpec(
-                executable="", args_new=[], args_resume=[], ctx={}, cwd="", env={})
-            self._deliver_locked(conn, r, _Queued(
-                text=prompt, run_id=run_id, task_id=task_id, spec=spec,
-                slice_key=slice_key, slice_id=slice_id, stage=stage,
-                priority=priority,
-                wake_note=self._run_wake_note(conn, run_id)))
-            return True
 
     def cancel_task(self, role: str, task_id: str) -> bool:
         """任务删除：丢弃该任务的消息、删除其上下文槽。
@@ -313,7 +295,7 @@ class DeliveryQueueMixin:
             runs_service.set_status(
                 conn, item.run_id, "failed", ended_at=now_iso(),
                 failure_class="delivery_error",
-                from_statuses=runs_service.ACTIVE_RUN_STATUSES,
+                from_statuses=run_status.ACTIVE_RUN_STATUSES,
             )
         self._audit_session(
             conn, r.role, item.task_id, "queue.delivery_failed",
@@ -589,11 +571,52 @@ class DeliveryQueueMixin:
         if item.slice_key:
             task_prefix += (f"当前切片：{item.slice_key}\n"
                             "（本切片的会话上下文与其他切片隔离）\n\n")
+        packet_text = None
+        rendered_note = self._run_wake_note(conn, item.run_id) if item.run_id else None
         if r.cic_pending:
-            prefix = self._build_cic(
-                conn, r.role, item.task_id, run_id=item.run_id,
-                slice_key=item.slice_key) + "\n\n" + task_prefix
-            r.cic_pending = False
+            # 规划/澄清冷唤醒：由上下文装配器产出唯一一个上下文包，替代
+            # “CIC + run prompt” 的双份注入。
+            stage = None
+            if item.run_id and getattr(config, "CONTEXT_ASSEMBLER_V2", True):
+                from . import context_assembler
+                stage = context_assembler.packet_stage_for_run(conn, item.run_id)
+            if stage:
+                packet = context_assembler.build_wake_packet(
+                    conn, run_id=item.run_id, role=r.role,
+                    task_id=item.task_id, stage=stage, warm=False,
+                    slice_key=item.slice_key, wake_note=rendered_note)
+                context_assembler.record_packet(conn, packet)
+                conn.commit()
+                packet_text = packet.render()
+                r.cic_pending = False
+            else:
+                prefix = self._build_cic(
+                    conn, r.role, item.task_id, run_id=item.run_id,
+                    slice_key=item.slice_key) + "\n\n" + task_prefix
+                r.cic_pending = False
+        elif item.run_id:
+            # warm 唤醒：native session 已存在且 cic_pending=false，只投递增量
+            # （wake note / 新未读 / 简报-workflow 状态），不重复完整上下文包。
+            from . import context_assembler
+            stage = None
+            if getattr(config, "CONTEXT_ASSEMBLER_V2", True):
+                stage = context_assembler.packet_stage_for_run(conn, item.run_id)
+            row = conn.execute(
+                "SELECT native_session_id FROM runs WHERE id=?",
+                (item.run_id,)).fetchone()
+            if stage and row is not None and row["native_session_id"]:
+                packet = context_assembler.build_wake_packet(
+                    conn, run_id=item.run_id, role=r.role,
+                    task_id=item.task_id, stage=stage, warm=True,
+                    slice_key=item.slice_key, wake_note=rendered_note)
+                context_assembler.record_packet(conn, packet)
+                conn.commit()
+                packet_text = packet.render()
+            else:
+                prefix = (r.handoff_pending
+                          + self._context_hint(r, item.task_id, item.slice_key,
+                                               slice_id=item.slice_id)
+                          + task_prefix)
         else:
             prefix = (r.handoff_pending
                       + self._context_hint(r, item.task_id, item.slice_key,
@@ -601,28 +624,31 @@ class DeliveryQueueMixin:
                       + task_prefix)
         r.handoff_pending = ""
         # 入队时的 text 只是快照；真正写 stdin 前重算一遍，纳入排队期间新增的
-        # wake_note / 未读 / continuation 头。渲染失败退回快照，并保留 wake_note
-        # 供下一次投递消费（at-least-once）。
-        rendered_ok = not item.run_id
-        rendered_note = self._run_wake_note(conn, item.run_id) if item.run_id else None
-        text = prefix + item.text
-        if item.run_id:
-            if self.on_render is None:
-                # 没有重渲染回调：入队快照就是权威内容（仍做未读块刷新）。
-                rendered_ok = True
-            else:
-                try:
-                    rendered = self.on_render(item.run_id)
-                except Exception as exc:  # noqa: BLE001
-                    self._audit_session(
-                        conn, r.role, item.task_id, "delivery.render_failed",
-                        {"run_id": item.run_id, "error": str(exc)[:300]})
-                    rendered = None
-                if rendered:
-                    text = prefix + rendered
+        # wake_note / 未读 / continuation 头。渲染失败退回快照（快照已含入队时的
+        # wake_note，投递后即消费）；排队期间追加的新 note 仍保留给下一次投递。
+        if packet_text is not None:
+            text = packet_text
+            rendered_ok = True
+        else:
+            rendered_ok = not item.run_id
+            text = prefix + item.text
+            if item.run_id:
+                if self.on_render is None:
+                    # 没有重渲染回调：入队快照就是权威内容（仍做未读块刷新）。
                     rendered_ok = True
-        if self.on_render is None or not rendered_ok:
-            text = self._refresh_unread_block(conn, r, item, text)
+                else:
+                    try:
+                        rendered = self.on_render(item.run_id)
+                    except Exception as exc:  # noqa: BLE001
+                        self._audit_session(
+                            conn, r.role, item.task_id, "delivery.render_failed",
+                            {"run_id": item.run_id, "error": str(exc)[:300]})
+                        rendered = None
+                    if rendered:
+                        text = prefix + rendered
+                        rendered_ok = True
+            if self.on_render is None or not rendered_ok:
+                text = self._refresh_unread_block(conn, r, item, text)
 
         # 排队期间被标记 suspended/created 的 run，真正投递时恢复 running。
         # 已 running 的排队 run 不重复写；状态迁移必须走 set_status 以写 ledger。
@@ -671,16 +697,25 @@ class DeliveryQueueMixin:
                 r.proc.stdin.flush()
                 r.slot_seen_activity = seen
                 self._slot_persist(r, status="busy", conn=conn)
-                if item.run_id and rendered_ok:
-                    # wake_note 是“投递即消费”的一次性 continuation；渲染失败时
-                    # 快照可能没包含它，保守保留。按入队/渲染时读到的原文做 CAS，
-                    # 不清掉渲染后追加的新 note。
-                    expected = rendered_note if self.on_render is not None else item.wake_note
-                    conn.execute(
-                        "UPDATE runs SET wake_note=NULL WHERE id=? "
-                        "AND COALESCE(wake_note,'')=COALESCE(?,'')",
-                        (item.run_id, expected))
-                    conn.commit()
+                if item.run_id:
+                    # wake_note 是“投递即消费”的一次性 continuation。按写前读到的
+                    # 原文 CAS，不清掉渲染后追加的新 note。渲染失败退回入队快照时，
+                    # 快照已包含入队时的 note，也必须消费它，否则下一次唤醒会重复投递。
+                    if packet_text is not None or self.on_render is None or rendered_ok:
+                        expected = (
+                            rendered_note
+                            if (self.on_render is not None or packet_text is not None)
+                            else item.wake_note)
+                        consume = True
+                    else:
+                        expected = item.wake_note
+                        consume = bool(item.wake_note and item.wake_note in item.text)
+                    if consume:
+                        conn.execute(
+                            "UPDATE runs SET wake_note=NULL WHERE id=? "
+                            "AND COALESCE(wake_note,'')=COALESCE(?,'')",
+                            (item.run_id, expected))
+                        conn.commit()
             else:
                 raise _DeliveryError("role process is not writable")
         except (BrokenPipeError, OSError, _DeliveryError) as exc:

@@ -2157,9 +2157,9 @@ export interface paths {
         };
         /**
          * Get Slices
-         * @description Slice/cycle 只读模型：每行 step 一个 slice，slice_key 分组为 cycle。
+         * @description Slice/cycle 只读模型：每行 step 一个 slice，cycle_key 分组为 cycle。
          *
-         *     契约保持可扩展；loop 与 pending 决策字段供后续 ticket 填充。
+         *     契约保持可扩展；loop、cycle 规格与 pending 决策字段由 read_model 填充。
          */
         get: operations["get_slices_api_v1_workflows__wid__slices_get"];
         put?: never;
@@ -6053,10 +6053,12 @@ export interface components {
             role_slug: string;
             /** Task Id */
             task_id?: string | null;
-            /** Slice Key */
-            slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Kind */
             kind: string;
+            /** Stage */
+            stage?: string | null;
             /**
              * Budget Chars
              * @default 0
@@ -6845,6 +6847,8 @@ export interface components {
             task_id?: string | null;
             /** Slice Key */
             slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Source Task */
             source_task?: string | null;
             /** Tags */
@@ -7242,8 +7246,8 @@ export interface components {
         RoleQueueContextOut: {
             /** Task Id */
             task_id?: string | null;
-            /** Slice Key */
-            slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /**
              * Count
              * @default 0
@@ -7261,8 +7265,8 @@ export interface components {
             run_id?: string | null;
             /** Task Id */
             task_id?: string | null;
-            /** Slice Key */
-            slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
         };
         /** RoleQueueTaskOut */
         RoleQueueTaskOut: {
@@ -7314,12 +7318,12 @@ export interface components {
             current_run_id?: string | null;
             /** Current Step Id */
             current_step_id?: string | null;
-            /** Current Slice Key */
-            current_slice_key?: string | null;
+            /** Current Cycle Key */
+            current_cycle_key?: string | null;
             /** Context Task Id */
             context_task_id?: string | null;
-            /** Context Slice Key */
-            context_slice_key?: string | null;
+            /** Context Cycle Key */
+            context_cycle_key?: string | null;
             /** Context Key */
             context_key?: string | null;
             /**
@@ -7421,8 +7425,8 @@ export interface components {
             context_key?: string | null;
             /** Task Id */
             task_id?: string | null;
-            /** Slice Key */
-            slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Slice Title */
             slice_title?: string | null;
             /** Task Title */
@@ -7500,8 +7504,8 @@ export interface components {
              * @default 0
              */
             context_rotation_count: number;
-            /** Slice Key */
-            slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Wake Note */
             wake_note?: string | null;
             /** Dispatch Id */
@@ -7688,6 +7692,28 @@ export interface components {
          */
         RuntimeStatus: "ready" | "unverified" | "unhealthy" | "missing";
         /**
+         * SliceCriteriaOut
+         * @description slice 首轮结构化 comment 里细化出的准则；缺失只提醒，不阻断提交。
+         */
+        SliceCriteriaOut: {
+            /**
+             * Present
+             * @default false
+             */
+            present: boolean;
+            /** Entry */
+            entry?: string[];
+            /** Acceptance */
+            acceptance?: string[];
+            /**
+             * Invalid
+             * @default false
+             */
+            invalid: boolean;
+            /** Warning */
+            warning?: string | null;
+        };
+        /**
          * StepDelegationBlockOut
          * @description 父 step 卡片上的阻塞委派：谁在修哪个产物、阻塞哪个步骤（#37）。
          */
@@ -7750,8 +7776,8 @@ export interface components {
             native_session_id?: string | null;
             /** Parent Tool Use Id */
             parent_tool_use_id?: string | null;
-            /** Slice Key */
-            slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Step Id */
             step_id?: string | null;
             /** Interrupt Reason */
@@ -7918,8 +7944,8 @@ export interface components {
             source_workflow_id?: string | null;
             /** Source Step Id */
             source_step_id?: string | null;
-            /** Source Slice Key */
-            source_slice_key?: string | null;
+            /** Source Cycle Key */
+            source_cycle_key?: string | null;
             /** Requester Run Id */
             requester_run_id?: string | null;
             /** Requested By */
@@ -8272,8 +8298,8 @@ export interface components {
             reason?: string | null;
             /** Source Task Id */
             source_task_id?: string | null;
-            /** Source Slice Key */
-            source_slice_key?: string | null;
+            /** Source Cycle Key */
+            source_cycle_key?: string | null;
             /** Source Step Id */
             source_step_id?: string | null;
             /** Source Workflow Id */
@@ -8415,6 +8441,27 @@ export interface components {
          * @enum {string}
          */
         TaskStatus: "todo" | "in_progress" | "in_review" | "done" | "closed";
+        /**
+         * TaskWeightOut
+         * @description 任务级流程强度覆盖（POST/DELETE /tasks/{tid}/workflow-weight）。
+         */
+        TaskWeightOut: {
+            /** Task Id */
+            task_id: string;
+            /** Weight */
+            weight?: ("light" | "standard" | "strict") | null;
+            /**
+             * Requires Restart
+             * @default false
+             */
+            requires_restart: boolean;
+            /** Running Workflow Id */
+            running_workflow_id?: string | null;
+            /** Running Execution No */
+            running_execution_no?: number | null;
+            /** Running Weight */
+            running_weight?: ("light" | "standard" | "strict") | null;
+        };
         /** TaskWorkspaceOut */
         TaskWorkspaceOut: {
             /** Source Repo */
@@ -8446,8 +8493,8 @@ export interface components {
             workflow_id?: string | null;
             /** Step Id */
             step_id?: string | null;
-            /** Slice Key */
-            slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Execution No */
             execution_no?: number | null;
             /** Payload */
@@ -8525,6 +8572,16 @@ export interface components {
              * @default 0
              */
             pending_decision_count: number;
+            /** Delivers */
+            delivers?: string[];
+            /** Acceptance */
+            acceptance?: string[];
+            /** Entry */
+            entry?: string[];
+            /** Blocked By */
+            blocked_by?: string[];
+            /** Phase */
+            phase?: ("expand" | "migrate" | "contract") | null;
         };
         /**
          * WorkflowDefinitionOut
@@ -8581,8 +8638,8 @@ export interface components {
             status?: string | null;
             /** Run Id */
             run_id?: string | null;
-            /** Slice Key */
-            slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Source Step Id */
             source_step_id?: string | null;
             /**
@@ -8663,6 +8720,8 @@ export interface components {
         WorkflowLoopOut: {
             /** Loop Id */
             loop_id: string;
+            /** Kind */
+            kind?: ("delivery" | "verification" | "integration" | "refactor") | null;
             /** Parent Loop Id */
             parent_loop_id?: string | null;
             /**
@@ -9040,7 +9099,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "running" | "done" | "failed" | "terminated";
+            status: "running" | "done" | "terminated";
             /** Created By */
             created_by?: string | null;
             /** Created At */
@@ -9128,6 +9187,11 @@ export interface components {
             pending_decision_id?: string | null;
             /** Updated At */
             updated_at?: string | null;
+            /** Cycle Spec */
+            cycle_spec?: {
+                [key: string]: unknown;
+            } | null;
+            criteria?: components["schemas"]["SliceCriteriaOut"] | null;
         };
         /** WorkflowSlicesOut */
         WorkflowSlicesOut: {
@@ -9204,8 +9268,6 @@ export interface components {
             feedback?: string | null;
             /** Source Step Id */
             source_step_id?: string | null;
-            /** Slice Key */
-            slice_key?: string | null;
             /** Stage */
             stage?: string | null;
             /** Cycle Key */
@@ -9287,8 +9349,7 @@ export interface components {
              * @default 0
              */
             fence_token: number;
-            /** Status */
-            status: string;
+            status: components["schemas"]["WorkflowStepStatus"];
             /** Run Id */
             run_id?: string | null;
             /** Summary */
@@ -9306,6 +9367,14 @@ export interface components {
             /** Lease Fence */
             lease_fence?: number | null;
         };
+        /**
+         * WorkflowStepStatus
+         * @description workflow_steps.status 的公开词表（见 db.py 列注释）。
+         *
+         *     ``rejected`` 仅为历史打回态保留读兼容，新写入不再产生。
+         * @enum {string}
+         */
+        WorkflowStepStatus: "pending" | "running" | "submitted" | "approved" | "rejected" | "failed" | "skipped";
         /** WorkspaceKnowledgeOut */
         WorkspaceKnowledgeOut: {
             /** Id */
@@ -12067,7 +12136,10 @@ export interface operations {
     get_task_knowledge_repos_api_v1_tasks__tid__knowledge_repos_get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
             path: {
                 tid: string;
             };
@@ -14050,6 +14122,7 @@ export interface operations {
                 task_id?: string | null;
                 limit?: number;
                 slice_key?: string | null;
+                cycle_key?: string | null;
                 task_wide?: boolean;
             };
             header?: {
@@ -14856,7 +14929,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TaskWeightOut"];
                 };
             };
             /** @description Validation Error */
@@ -14890,7 +14963,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TaskWeightOut"];
                 };
             };
             /** @description Validation Error */
@@ -17555,7 +17628,10 @@ export interface operations {
     get_workspace_api_v1_workspaces__ws_id__get: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
             path: {
                 ws_id: string;
             };
@@ -21683,7 +21759,10 @@ export interface operations {
                 q?: string | null;
                 status?: string | null;
             };
-            header?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };

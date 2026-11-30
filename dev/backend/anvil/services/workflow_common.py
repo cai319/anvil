@@ -7,16 +7,14 @@ import threading
 import time
 from contextlib import contextmanager
 
-from .. import config
+from .. import config, run_status
+from ..db import prefer_cycle_key
 from ..util import ConflictError, jloads, now_iso
 from ..workflow_payload import normalize_weight, normalize_workflow_payload
 from . import leases, ledger
 
 # 保持原有 logger 名称，拆分不改变日志通道。
 logger = logging.getLogger("anvil.services.workflow")
-
-
-RUN_ACTIVE = ("created", "projecting", "running")
 
 
 STEP_DONE = ("approved", "skipped")
@@ -257,7 +255,7 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
             "l.fence AS lease_fence FROM workflow_steps s "
             "LEFT JOIN leases l ON l.id=s.lease_id "
             "WHERE s.workflow_id=? ORDER BY s.rowid", (wid,)):
-        d = dict(r)
+        d = prefer_cycle_key(r)
         d["workflow_id"] = wid
         d["depends_on"] = jloads(d.get("depends_on_json") or "[]", [])
         d["acceptance"] = jloads(d.get("acceptance_json") or "[]", [])
@@ -273,6 +271,7 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
         d["escalate"] = jloads(d.get("escalate_json") or "[]", [])
         d["scope_paths"] = jloads(d.get("scope_paths_json") or "[]", [])
         d["slice_spec"] = jloads(d.get("slice_spec_json") or "{}", {}) or None
+        d["cycle_spec"] = jloads(d.get("cycle_spec_json") or "{}", {}) or None
         d["slice_lock"] = jloads(d.get("slice_lock_json") or "{}", {}) or None
         d["slice_replan"] = jloads(d.get("slice_replan_json") or "{}", {}) or None
         d["diff_stats"] = jloads(d.get("diff_stats_json") or "{}", {}) or {}
@@ -423,8 +422,8 @@ def _close_child_task_rows(conn: sqlite3.Connection, ids: list[str], now: str) -
             (now, tid))
         conn.execute(
             "UPDATE runs SET status='abandoned', ended_at=? WHERE task_id=? "
-            "AND status IN ('created','projecting','running','suspended',"
-            "'submitted','reviewing')", (now, tid))
+            f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
+            (now, tid))
 
 
 def close_step_delegations(conn: sqlite3.Connection, wid: str, step_id: str,

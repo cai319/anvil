@@ -8,6 +8,12 @@ import {
   type LoopSummary,
 } from "../workflowGroups";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../sliceModel";
+import {
+  loopConcurrencyEntries,
+  loopKindLabel,
+  type LoopKind,
+  type WorkflowView,
+} from "../workflowView";
 import { Icon } from "../components/Icon";
 import { formatDateTime } from "../time";
 
@@ -111,8 +117,10 @@ function computeLayers(nodes: VisualNode[]): Map<string, number> {
   return layers;
 }
 
-export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspendedStepIds, onOpenReview, onRetry, onOpenRoleContext }: {
+export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, suspendedStepIds, onOpenReview, onRetry, onOpenRoleContext }: {
   workflow: Workflow;
+  /** slices 读模型视图；为空时回退到 workflow.steps。 */
+  view?: WorkflowView | null;
   roles: Role[];
   busy: boolean;
   readOnly?: boolean;
@@ -124,6 +132,23 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedSliceKey, setSelectedSliceKey] = useState<string | null>(null);
   const visualNodes = useMemo(() => buildVisualModel(workflow), [workflow]);
+  // 并发方式来自 slices 读模型；为空时回退为串行。
+  const loopConcurrency = useMemo(
+    () => new Map((view ? loopConcurrencyEntries(view) : [])
+      .map((entry) => [entry.loop_id, entry])),
+    [view],
+  );
+  // 循环类型来自 slices 读模型；旧 workflow 缺失时为 null，不渲染标签。
+  const loopKinds = useMemo(
+    () => new Map<string, LoopKind | null>(
+      (view ? view.loops : []).map((loop) => [loop.loop_id, loop.kind]),
+    ),
+    [view],
+  );
+  const parallelLoops = useMemo(
+    () => [...loopConcurrency.values()].filter((entry) => entry.parallel),
+    [loopConcurrency],
+  );
   const selectedNode = visualNodes.find((n) => n.id === selected) ?? null;
   const selectedStep = selectedNode?.kind === "step" ? selectedNode.step : null;
   const selectedLoop = selectedNode?.kind === "loop" ? selectedNode.loop : null;
@@ -323,6 +348,8 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
             if (!p) return null;
             if (node.kind === "loop") {
               const loop = node.loop;
+              const concurrency = loopConcurrency.get(loop.sourceStepId);
+              const kindLabel = loopKindLabel(loopKinds.get(loop.sourceStepId));
               const meta = stepWaitingWake(loop.currentStep, suspendedStepIds)
                 ? WAITING_WAKE_META : STATUS_META[loop.status];
               // 进度条表达“当前迭代的闭环进度”；整体迭代数/块数在标题里。
@@ -340,10 +367,23 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
                   style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H,
                     borderColor: meta.color, background: meta.bg }}
                   onClick={() => setSelected(selected === node.id ? null : node.id)}
-                  title={`${LOOP_TERM} · ${meta.label} · ${loop.totalSlices} 个${CYCLE_TERM} / ${loop.totalSteps} 个${SLICE_TERM}`}
+                  title={`${LOOP_TERM}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${loop.totalSlices} 个${CYCLE_TERM} / ${loop.totalSteps} 个${SLICE_TERM}`}
                 >
                   <span className="wf-node-top">
                     <span className="wf-node-id mono"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
+                    {kindLabel && (
+                      <span className="wf-node-kind" title={`循环类型：${kindLabel}`}>
+                        {kindLabel}
+                      </span>
+                    )}
+                    {concurrency && (
+                      <span
+                        className={`wf-node-concurrency is-${concurrency.concurrency}`}
+                        title={concurrency.parallel
+                          ? `后端声明该${LOOP_TERM}内 cycle 可并行：未阻塞的 cycle 可同时推进`
+                          : `后端声明该${LOOP_TERM}内 cycle 串行推进`}
+                      >{concurrency.label}</span>
+                    )}
                     <span className="wf-node-status" style={{ color: meta.color }}>{meta.label}</span>
                   </span>
                   <span className="wf-node-title">
@@ -396,6 +436,13 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
         </div>
       </div>
 
+      {parallelLoops.length > 0 && (
+        <p className="muted wf-concurrency-note">
+          并行{LOOP_TERM}：{parallelLoops.map((entry) => entry.loop_id).join("、")}
+          （后端声明未阻塞的{CYCLE_TERM}可同时推进）
+        </p>
+      )}
+
       {parallelLayers.length > 0 && (
         <p className="muted wf-parallel-note">
           可并行阶段：{parallelLayers.map((l) => `第 ${l + 1} 列`).join("、")}（同一列的步骤可同时执行）
@@ -406,7 +453,12 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
       {selectedLoop && activeGroup && (
         <div className="wf-detail card">
           <div className="wf-detail-head">
-            <strong><Icon name="refresh" size={12} /> {LOOP_TERM} · {activeGroup.title}</strong>
+            <strong>
+              <Icon name="refresh" size={12} /> {LOOP_TERM}
+              {loopKindLabel(loopKinds.get(selectedLoop.sourceStepId))
+                ? ` · ${loopKindLabel(loopKinds.get(selectedLoop.sourceStepId))}` : ""}
+              {" · "}{activeGroup.title}
+            </strong>
             <span className="muted">
               第 {selectedLoop.groups.findIndex((g) => g.key === activeGroup.key) + 1}/{selectedLoop.totalSlices} 个{CYCLE_TERM}
               {" · "}本{CYCLE_TERM} {activeGroup.done}/{activeGroup.total} {SLICE_TERM}
@@ -625,7 +677,8 @@ export function WorkflowGraph({ workflow, roles, busy, readOnly = false, suspend
             {onOpenRoleContext && (
               <button className="small"
                 onClick={() => onOpenRoleContext(
-                  selectedStep.role_slug, selectedStep.slice_key ?? null,
+                  selectedStep.role_slug,
+                  selectedStep.cycle_key ?? null,
                   selectedStep.run_id ?? null)}>查看角色上下文</button>
             )}
             {selectedStep.run_id && <a href={`/runs/${selectedStep.run_id}`}>查看会话</a>}

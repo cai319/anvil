@@ -1,7 +1,6 @@
 """Task endpoints: CRUD + manual assign + agent-side transitions (§3.1/§10)."""
 from __future__ import annotations
 
-import os
 import re
 import shlex
 
@@ -21,6 +20,7 @@ from ..services import (
     artifact_sync, delegation_lineage, delegation_requests, knowledge_quality, ledger,
     repo_catalog, slice_decisions,
 )
+from ..public_contract import strip_deprecated_cycle_fields
 from ..services.tasks import ConflictError
 from ..util import jdumps, now_iso
 from . import access, events
@@ -437,14 +437,15 @@ def task_status_summary(task_ids: str = Query(default=""), conn=Depends(get_db),
     if workflow_ids:
         wf_placeholders = ",".join("?" for _ in workflow_ids)
         for row in conn.execute(
-                f"SELECT workflow_id, step_id, role_slug, status, slice_key, "
+                f"SELECT workflow_id, step_id, role_slug, status, "
+                f"COALESCE(NULLIF(cycle_key,''), slice_key) AS cycle_key, "
                 f"recovery_count, next_retry_at FROM workflow_steps "
                 f"WHERE workflow_id IN ({wf_placeholders}) ORDER BY rowid",
                 workflow_ids,
         ).fetchall():
             steps_by_workflow[row["workflow_id"]].append({
                 key: row[key] for key in (
-                    "step_id", "role_slug", "status", "slice_key",
+                    "step_id", "role_slug", "status", "cycle_key",
                     "recovery_count", "next_retry_at")
             })
     run_rows = conn.execute(
@@ -793,9 +794,7 @@ def reopen_task(tid: str, request: Request, conn=Depends(get_db),
                         st = {}
                     if st.get("switching"):
                         continue
-                    if st.get("alive") and (
-                            st.get("status") == "busy"
-                            or int(st.get("queue_len") or 0) > 0):
+                    if daemon_service.is_busy_or_queued(st):
                         continue
                 try:
                     orch.pump(request.app.state.db_path, item["run_id"], "resume", {})
@@ -883,10 +882,12 @@ def _knowledge_repo_payload(conn, task: dict) -> dict:
 
 
 @router.get("/{tid}/knowledge-repos")
-def get_task_knowledge_repos(tid: str, conn=Depends(get_db)):
+def get_task_knowledge_repos(tid: str, conn=Depends(get_db),
+                             auth: Auth = Depends(get_auth)):
     task = services.tasks.get(conn, tid)
     if task is None:
         raise HTTPException(status_code=404, detail="task not found")
+    access.assert_task_read(conn, auth, tid)
     return _knowledge_repo_payload(conn, task)
 
 
@@ -1061,7 +1062,7 @@ def list_delegations(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_au
     """父任务下的委派工单（含旧子任务），供「委派」页签/step 详情使用。"""
     _assert_session_task(conn, auth, tid)
     try:
-        return services.tasks.list_delegations(conn, tid)
+        return strip_deprecated_cycle_fields(services.tasks.list_delegations(conn, tid))
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
 
@@ -1171,16 +1172,13 @@ def _auth_run_context(conn, auth: Auth, tid: str) -> dict:
     if auth.test_bypass or not auth.run_id:
         return empty
     row = conn.execute(
-        "SELECT task_id, slice_key, step_id FROM runs WHERE id=?",
+        "SELECT task_id, slice_key, cycle_key, step_id FROM runs WHERE id=?",
         (auth.run_id,)).fetchone()
     if row is None or row["task_id"] != tid:
         return empty
-    return {"run_id": auth.run_id, "slice_key": row["slice_key"],
+    return {"run_id": auth.run_id,
+            "slice_key": row["cycle_key"] or row["slice_key"],
             "step_id": row["step_id"]}
-
-
-def _auth_slice_key(conn, auth: Auth, tid: str) -> str | None:
-    return _auth_run_context(conn, auth, tid)["slice_key"]
 
 
 @router.post("/{tid}/note", response_model=TaskOut)
@@ -1215,10 +1213,12 @@ def comment_task(tid: str, body: CommentIn, conn=Depends(get_db), auth: Auth = D
     held = _held_response(conn, tid, auth, body.model_dump())
     if held is not None:
         return held
+    ctx = _auth_run_context(conn, auth, tid)
     try:
         result = services.tasks.comment(
             conn, tid, auth.role or "human", body.body,
-            slice_key=_auth_slice_key(conn, auth, tid))
+            slice_key=ctx["slice_key"], step_id=ctx["step_id"],
+            run_id=ctx["run_id"])
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
     events.publish("task", {"id": tid, "kind": "comment"})
@@ -1595,7 +1595,9 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     target = str(body.get("target") or "human")
     message = _strip_leading_mention(conn, str(body.get("message") or ""), target)
     source_ctx = _auth_run_context(conn, auth, tid)
-    explicit_slice = str(body.get("slice_key") or "").strip() or None
+    # migrate（#102）：优先 cycle_key；旧 slice_key 继续作为别名。
+    explicit_slice = str(
+        body.get("cycle_key") or body.get("slice_key") or "").strip() or None
     if explicit_slice:
         source_ctx = {**source_ctx, "slice_key": explicit_slice}
     sender = auth.role or "human"
@@ -1636,12 +1638,13 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         slice_key=(answered.get("cycle_key") if answered else source_ctx["slice_key"]),
         decision_id=decision_id,
         reply_to=answered["id"] if answered else None,
-        step_id=mention_step_id)
-    # 只有 Cindy 主动发给 human 的结构化问题才消耗澄清轮次；human 的追问、
-    # 补充和修正不计数，避免同一轮内多次交互被重复计费。
+        step_id=mention_step_id,
+        run_id=source_ctx["run_id"])
+    # 澄清 in_progress 期间，任意 planner/onboarding→human mention 都消耗一轮；
+    # 同一回合多条按 run_id 去重。human 的追问/补充/修正不计数。
     if target == "human" and auth.role and auth.role != "human":
         services.clarification.record_question_round(
-            conn, tid, actor=auth.role)
+            conn, tid, actor=auth.role, message=message)
     # workflow/system 是系统伪发送者，不是真实角色；即使历史数据里有同名 role 行，
     # 也不允许通过 @ 唤醒它。
     pseudo_targets = {"workflow", "system"}
@@ -1863,7 +1866,7 @@ def plan_task(tid: str, request: Request, conn=Depends(get_db),
     if not planner:
         # plan_first 任务未显式设置 planner：回退到 onboarding 助理（Cindy），
         # 与 /dispatch 的选择逻辑保持一致；回退结果落库，后续按钮不再禁用。
-        if os.environ.get("ANVIL_ONBOARDING", "1") != "0":
+        if config.onboarding_enabled():
             planner = services.roles.ensure_onboarding(conn)["slug"]
             conn.execute(
                 "UPDATE tasks SET planner=?, updated_at=? WHERE id=?",
@@ -1921,7 +1924,7 @@ def dispatch_task(tid: str, request: Request, conn=Depends(get_db),
         return {"mode": "pending_review", "draft_id": pending["id"],
                 "draft_kind": pending["kind"] or "tasks"}
 
-    onboarding_enabled = os.environ.get("ANVIL_ONBOARDING", "1") != "0"
+    onboarding_enabled = config.onboarding_enabled()
     running_workflow = conn.execute(
         "SELECT 1 FROM workflows WHERE task_id=? AND status='running' LIMIT 1", (tid,)
     ).fetchone()
@@ -2210,16 +2213,19 @@ def create_dispatch(tid: str, body: dict, request: Request, conn=Depends(get_db)
     if not target_role or not message:
         raise HTTPException(status_code=422, detail="target_role and message are required")
     source_run_id = body.get("source_run_id") or auth.run_id
-    source_slice_key = str(body.get("slice_key") or "").strip() or None
+    # migrate（#102）：优先 cycle_key；旧 slice_key 继续作为别名。
+    source_slice_key = str(
+        body.get("cycle_key") or body.get("slice_key") or "").strip() or None
     source_step_id = str(body.get("source_step_id") or "").strip() or None
     if source_run_id:
         run = conn.execute(
-            "SELECT task_id, slice_key, step_id FROM runs WHERE id=?",
+            "SELECT task_id, slice_key, cycle_key, step_id FROM runs WHERE id=?",
             (source_run_id,)).fetchone()
         if run is None or run["task_id"] != tid:
             source_run_id = None
         else:
-            source_slice_key = source_slice_key or run["slice_key"]
+            source_slice_key = (
+                source_slice_key or run["cycle_key"] or run["slice_key"])
             source_step_id = source_step_id or run["step_id"]
     requester = ("human" if auth.role in (None, "human") or auth.test_bypass
                  else auth.role)
@@ -2247,10 +2253,11 @@ def create_dispatch(tid: str, body: dict, request: Request, conn=Depends(get_db)
         except Exception:  # noqa: BLE001
             pass
     events.publish("task", {"id": tid, "kind": "dispatch"})
-    return result
+    return strip_deprecated_cycle_fields(result)
 
 
 @router.get("/{tid}/dispatches", response_model=list[TaskDispatchOut])
 def list_dispatches(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     _assert_session_task(conn, auth, tid)
-    return services.dispatch.list_dispatches(conn, tid)
+    return strip_deprecated_cycle_fields(
+        services.dispatch.list_dispatches(conn, tid))

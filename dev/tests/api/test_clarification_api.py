@@ -143,7 +143,7 @@ async def test_mention_continues_clarification(client, seeded):
                for x in clarify_runs)
 
 
-async def test_cindy_question_mention_consumes_round(client, seeded):
+async def test_cindy_mentions_consume_rounds(client, seeded):
     tid = await _create_task(client)
     await _dispatch(client, tid)
     marker = '```anvil-questions\n{"questions":[{"text":"范围？"}]}\n```'
@@ -155,14 +155,14 @@ async def test_cindy_question_mention_consumes_round(client, seeded):
         f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
     assert state["round"] == 1
 
-    # 普通对话不计数；再发一批问题才进入第 2 轮。
+    # 任意 planner→human mention 都计轮，不再只数结构化问题批次。
     r = await client.post(
         f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
         json={"target": "human", "message": "补充说明，不提问"})
     assert r.status_code == 200, r.text
     state = (await client.get(
         f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
-    assert state["round"] == 1
+    assert state["round"] == 2
 
     r = await client.post(
         f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
@@ -170,7 +170,7 @@ async def test_cindy_question_mention_consumes_round(client, seeded):
     assert r.status_code == 200, r.text
     state = (await client.get(
         f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
-    assert state["round"] == 2
+    assert state["round"] == 3
 
 
 async def test_confirm_starts_planner_with_brief(client, seeded):
@@ -188,7 +188,12 @@ async def test_confirm_starts_planner_with_brief(client, seeded):
     body = confirm.json()
     assert body["clarification"]["status"] == "confirmed"
     assert "[anvil:plan]" in body["run"]["prompt"]
-    assert "已确认任务简报" in body["run"]["prompt"]
+    # 简报不再冻结进 run prompt：由上下文装配器冷唤醒时实时读取。
+    assert "已确认任务简报" not in body["run"]["prompt"]
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["status"] == "confirmed"
+    assert state["brief"]["goal"] == "实现登录"
 
     task = (await client.get(
         f"{API}/tasks/{tid}", headers=auth_headers())).json()
@@ -317,3 +322,54 @@ async def test_confirmed_weight_normalizes_workflow_draft(client, seeded):
         })
     assert draft.status_code == 201, draft.text
     assert draft.json()["tree"]["weight"] == "light"
+
+
+async def test_confirm_rejects_legacy_slices_shape(client, seeded):
+    tid = await _create_task(client, "T-SHAPE")
+    await _dispatch(client, tid)
+    await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})
+    resp = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"plan_shape": "slices"})
+    assert resp.status_code == 422, resp.text
+    assert "plan_shape" in resp.text
+
+
+async def test_confirm_accepts_loop_shape(client, seeded):
+    tid = await _create_task(client, "T-LOOP")
+    await _dispatch(client, tid)
+    await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})
+    resp = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"plan_shape": "loop", "acknowledge_open_questions": True})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["clarification"]["plan_shape"] == "loop"
+
+
+async def test_legacy_slices_brief_reads_as_loop(client, seeded, app):
+    import json
+
+    from anvil.db import open_conn
+
+    tid = await _create_task(client, "T-LEGACY")
+    await _dispatch(client, tid)
+    conn = open_conn(app.state.db_path)
+    try:
+        brief = _brief()
+        brief["plan_shape"] = "slices"
+        conn.execute(
+            "UPDATE tasks SET clarification_status='confirmed', "
+            "intent_brief_json=? WHERE id=?",
+            (json.dumps(brief, ensure_ascii=False), tid))
+        conn.commit()
+    finally:
+        conn.close()
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["plan_shape"] == "loop"
+    assert state["brief"]["plan_shape"] == "loop"
+    assert state["ready"] is True

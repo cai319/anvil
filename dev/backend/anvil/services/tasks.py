@@ -14,12 +14,13 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config
+from .. import config, run_status
+from ..db import prefer_cycle_key
 from ..util import (ConflictError, jdumps, jloads, new_id, now_iso, read_text_file,
                     validate_component_id)
 from . import (delegation_lineage, governance, knowledge, knowledge_binding,
                ledger, repo_catalog, slice_decisions, task_workspace,
-               wake as wake_service, workspace)
+               wake as wake_service)
 
 LEASE_SECONDS = 1800  # design §5.5 租期 30 分钟
 TERMINAL_TASK_STATUSES = ("done", "closed")
@@ -417,7 +418,7 @@ def list_delegations(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
             ORDER BY t.created_at, t.id""", (parent_id,)).fetchall()
     out: list[dict] = []
     for row in rows:
-        d = dict(row)
+        d = prefer_cycle_key(row)
         d["tags"] = jloads(d.pop("tags_json", "[]"), [])
         d["scope_paths"] = jloads(d.pop("scope_paths_json", "[]"), [])
         d["acceptance"] = jloads(d.pop("acceptance_json", "[]"), [])
@@ -514,7 +515,7 @@ def planning_conflict(conn: sqlite3.Connection, task: dict | None) -> str | None
     planner = str(task.get("planner") or "")
     rows = conn.execute(
         "SELECT role_slug FROM runs WHERE task_id=? "
-        "AND status NOT IN ('completed','failed','abandoned')",
+        f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
         (task["id"],)).fetchall()
     for row in rows:
         role = str(row["role_slug"] or "")
@@ -638,7 +639,7 @@ def update(conn: sqlite3.Connection, tid: str, **fields) -> dict | None:
 def _active_run_for_role(conn: sqlite3.Connection, tid: str, role: str):
     return conn.execute(
         "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
-        "AND status NOT IN ('completed','failed','abandoned') "
+        f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)}) "
         "ORDER BY started_at DESC LIMIT 1",
         (tid, role),
     ).fetchone()
@@ -650,11 +651,13 @@ def _complete_runs(conn: sqlite3.Connection, tid: str, role: str | None = None) 
     if role:
         rows = conn.execute(
             "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
-            "AND status NOT IN ('completed','failed','abandoned')", (tid, role)
+            f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
+            (tid, role)
         ).fetchall()
     else:
         rows = conn.execute(
-            "SELECT id FROM runs WHERE task_id=? AND status NOT IN ('completed','failed','abandoned')",
+            "SELECT id FROM runs WHERE task_id=? AND status NOT IN "
+            f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
             (tid,),
         ).fetchall()
     for r in rows:
@@ -749,15 +752,12 @@ def claim(conn: sqlite3.Connection, tid: str, role: str, paths: list[str] | None
     return get(conn, tid)  # type: ignore[return-value]
 
 
-_EXECUTING_RUN_STATUSES = ("created", "projecting", "running")
-
-
 def _executing_roles(conn: sqlite3.Connection, tid: str) -> set[str]:
     """本任务上仍在执行的角色的 run；这些角色不能立即释放 claim。"""
     rows = conn.execute(
         "SELECT DISTINCT role_slug FROM runs WHERE task_id=? "
-        f"AND status IN ({','.join('?' for _ in _EXECUTING_RUN_STATUSES)})",
-        (tid, *_EXECUTING_RUN_STATUSES),
+        f"AND status IN ({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
+        (tid, *run_status.EXECUTING_RUN_STATUSES),
     ).fetchall()
     return {r["role_slug"] for r in rows if r["role_slug"]}
 
@@ -768,8 +768,8 @@ def _executing_claimed_roles(conn: sqlite3.Connection, tid: str) -> set[str]:
         "SELECT DISTINCT c.role_slug FROM task_role_claims c "
         "JOIN runs r ON r.task_id=c.task_id AND r.role_slug=c.role_slug "
         "WHERE c.task_id=? AND c.status IN ('working','submitted','approved') "
-        f"AND r.status IN ({','.join('?' for _ in _EXECUTING_RUN_STATUSES)})",
-        (tid, *_EXECUTING_RUN_STATUSES),
+        f"AND r.status IN ({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
+        (tid, *run_status.EXECUTING_RUN_STATUSES),
     ).fetchall()
     return {r["role_slug"] for r in rows if r["role_slug"]}
 
@@ -1356,8 +1356,8 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
             (now_iso(), cid))
         conn.execute(
             "UPDATE runs SET status='abandoned', ended_at=? WHERE task_id=? "
-            "AND status IN ('created','projecting','running','suspended',"
-            "'submitted','reviewing')", (now_iso(), cid))
+            f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
+            (now_iso(), cid))
     # closed 是失败/终止，不是成功完成：派遣任务不再自动回切。
     now = now_iso()
     target_dispatch = conn.execute(
@@ -1768,9 +1768,13 @@ def add_dep(conn: sqlite3.Connection, tid: str, depends_on: list[str]) -> dict:
 
 
 def comment(conn: sqlite3.Connection, tid: str, role: str, body: str,
-            slice_key: str | None = None) -> dict:
+            slice_key: str | None = None,
+            step_id: str | None = None,
+            run_id: str | None = None) -> dict:
+    """记录一条评论；工作步骤内的评论带上 step/run 坐标，供 slice 准则解析。"""
     ledger.emit(
         conn, "message.comment", task_id=tid, slice_key=slice_key,
+        step_id=step_id, run_id=run_id,
         actor_type="human" if role == "human" else "role", actor=role,
         payload={"body": body}, mirror_activity=True, activity_kind="comment",
         activity_role=role,
@@ -1811,12 +1815,14 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             message: str, slice_key: str | None = None,
             decision_id: str | None = None,
             reply_to: str | None = None,
-            step_id: str | None = None) -> dict:
+            step_id: str | None = None,
+            run_id: str | None = None) -> dict:
     """向目标（如 `human`）发起 @提及，用于人工确认点（HITL）的通知。
 
     ``decision_id`` 仅用于 slice 级决策请求：时间线 payload 带上它，UI 据此
     渲染问题卡并显示精确的决策编号。``reply_to`` 标记 human 的答复指向哪条决策。
     ``step_id`` 是发送方所在的 slice；旧调用不传时保持 cycle 级时间线。
+    ``run_id`` 标识发送方所在的回合，用于同一回合多条 mention 的轮次去重。
     """
     payload: dict = {"target": target, "message": message}
     if decision_id:
@@ -1825,7 +1831,7 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
         payload["reply_to"] = reply_to
     ledger.emit(
         conn, "message.mention", task_id=tid, slice_key=slice_key,
-        step_id=step_id,
+        step_id=step_id, run_id=run_id,
         actor_type="human" if role == "human" else "role", actor=role,
         payload=payload,
         mirror_activity=True, activity_kind="mention", activity_role=role,
@@ -1855,18 +1861,33 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
     out: list[dict] = []
     for r in conn.execute(
         "SELECT id, role_slug, task_id, NULL AS run_id, action AS kind, payload_json, created_at, "
-        "NULL AS event_id, NULL AS workflow_id, NULL AS step_id, NULL AS slice_key, NULL AS execution_no "
+        "NULL AS event_id, NULL AS workflow_id, NULL AS step_id, NULL AS slice_key, "
+        "NULL AS cycle_key, NULL AS execution_no "
         "FROM audit WHERE task_id=? ORDER BY created_at, id", (tid,)
     ).fetchall():
         out.append(_timeline_row("audit", r))
     for r in conn.execute(
         "SELECT id, role_slug, task_id, run_id, kind, payload_json, created_at, "
-        "event_id, workflow_id, step_id, slice_key, execution_no "
+        "event_id, workflow_id, step_id, slice_key, "
+        "COALESCE(cycle_key, slice_key) AS cycle_key, execution_no "
         "FROM activities WHERE task_id=? ORDER BY created_at, id", (tid,)
     ).fetchall():
         out.append(_timeline_row("activity", r))
     out.sort(key=lambda x: (x["ts"], x["key"]))
     return out
+
+
+def last_mention_index(timeline: list[dict], role: str) -> int | None:
+    """该角色在时间线中最后一条 @提及的下标；没有则 None。
+
+    调度器、graph 节点与 HITL 判断都需要「角色最后一条 @」来区分是否仍在
+    等待响应，统一在这里倒序扫描，避免各处重复实现。
+    """
+    for index in range(len(timeline) - 1, -1, -1):
+        event = timeline[index]
+        if event.get("kind") == "mention" and event.get("role") == role:
+            return index
+    return None
 
 
 def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
@@ -1906,11 +1927,9 @@ def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
         elif value is not None:
             continue
         timeline.append(event)
-    own = [i for i, event in enumerate(timeline)
-           if event["kind"] == "mention" and event["role"] == role]
-    if not own:
+    last = last_mention_index(timeline, role)
+    if last is None:
         return False
-    last = own[-1]
     payload = timeline[last].get("payload") or {}
     # 新 slice 级决策路径优先：决策提及不参与旧启发式。
     if payload.get("decision_id"):
@@ -1946,6 +1965,7 @@ def _timeline_row(src: str, r) -> dict:
         "workflow_id": r["workflow_id"],
         "step_id": r["step_id"],
         "slice_key": r["slice_key"],
+        "cycle_key": r["cycle_key"],
         "execution_no": r["execution_no"],
         "payload": jloads(r["payload_json"], {}),
     }
@@ -2039,16 +2059,6 @@ def _notify_delegator(conn: sqlite3.Connection, t: dict, actor: str | None) -> b
                       "先 `anvil task show` 查看产出，再执行 delegation-accept 或 "
                       "delegation-reject；处理完继续父步骤。"))
     return True
-
-
-def _assert_channel_member(conn: sqlite3.Connection, t: dict, role: str) -> None:
-    """B 多频道认领守卫：任务有 workspace_id 时，角色须是 write/admin 成员。"""
-    wid = t.get("workspace_id")
-    if not wid:
-        return
-    access = workspace.member_access(conn, wid, role)
-    if access not in ("write", "admin"):
-        raise ConflictError(f"role {role} is not a write member of workspace {wid}")
 
 
 def _audit(conn: sqlite3.Connection, role: str | None, task_id: str, action: str, payload: dict | None = None) -> None:
@@ -2165,4 +2175,4 @@ def _row(r) -> dict:
     d["intent_brief"] = jloads(d.pop("intent_brief_json", None), None)
     if "issue_board_enabled" in d:
         d["issue_board_enabled"] = bool(d["issue_board_enabled"])
-    return d
+    return prefer_cycle_key(d)

@@ -5,11 +5,11 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
 
-from .. import config
+from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import leases, ledger, reviews, slice_decisions
 from .workflow_common import (
-    RUN_ACTIVE, STEP_DONE, _assert_current_run, _assert_delegations_done,
+    STEP_DONE, _assert_current_run, _assert_delegations_done,
     _step_activity, close_step_delegations, get_workflow,
     reconcile_loop_headers, record_slice_completion, workflow_lifecycle_lock,
 )
@@ -136,7 +136,37 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
         )
 
     if step.get("kind") == "plan_slices":
-        loop = (workflow.get("definition") or {}).get("loop") or {}
+        loop = (workflow.get("definition") or {}).get("loop")
+        if not isinstance(loop, dict):
+            # 新模型（T21）：盘点步骤产出运行时 cycles，供后续 step-level loop
+            # 通过 `cycles.from_step` 消费；不再套用顶层 loop 模板。
+            producer_block = (
+                "\n## 盘点与 cycles 职责\n"
+                "你负责基于对项目的实际理解（目录结构、模块边界、依赖关系、风险面）"
+                "把工作拆成若干可独立验收的 cycles（迭代单元）。先盘点项目并用 "
+                "`anvil task comment` 发布盘点结论；本步骤只做盘点与拆分，不执行"
+                "具体工作。\n"
+                "写好后执行：\n"
+                f"`anvil step plan {workflow['id']} {step['step_id']} --file <cycles.json>`\n"
+                "JSON 格式：{\"rationale\":\"盘点依据\",\"cycles\":[{\"key\":\"auth\","
+                "\"title\":\"认证模块\",\"delivers\":[\"用户可完成登录\"],"
+                "\"acceptance\":[\"认证用例通过\"],\"entry\":[\"依赖已就绪\"],"
+                "\"blocked_by\":[]}]}。\n"
+                "规则：\n"
+                "- 每个 cycle 必须写非空 `delivers` 与 `acceptance`；\n"
+                "- `blocked_by` 只能引用更早的 cycle key，未阻塞的 cycle 可并行；\n"
+                "- 最多 50 个 cycles；\n"
+                "- cycles 只描述迭代单元，**不得指定角色或 loop 阶段**（不要写 "
+                "role/execute_role/verify_role/decide 等），角色由 workflow 中"
+                "消费这些 cycles 的 step-level loop 定义；\n"
+                "- 服务端会把 cycles 存到本步骤，供后续 loop 通过 "
+                "`cycles.from_step` 引用；\n"
+                "- 项目为空或没有可拆分范围时，提交空 cycles 并在 "
+                "`no_cycles_reason` 中说明原因；\n"
+                "- 不要调用 `anvil step submit` / `anvil task submit` / "
+                "`anvil task claim`。\n"
+            )
+            return base + producer_block + feedback_block + recovery_block
         phase_lines: list[str] = []
         for phase, label in (
             ("scope", "切片范围（可选）"), ("execute", "执行"), ("verify", "验证"),
@@ -337,7 +367,7 @@ def explain_dispatch(conn: sqlite3.Connection, wf: dict) -> dict:
                 reasons.append(f"role_busy_step={busy['step_id']}:{busy['status']}")
             run = conn.execute(
                 "SELECT id, status, task_id, step_id FROM runs WHERE role_slug=? "
-                "AND status IN ('created','projecting','running') "
+                f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) "
                 "ORDER BY started_at DESC LIMIT 1", (role,)).fetchone()
             if run:
                 reasons.append(
@@ -471,8 +501,9 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         ).fetchone():
             continue
         if conn.execute(
-            "SELECT 1 FROM runs WHERE role_slug=? AND status IN (?,?,?)",
-            (role, *RUN_ACTIVE),
+            "SELECT 1 FROM runs WHERE role_slug=? AND status IN "
+            f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
+            (role, *run_status.EXECUTING_RUN_STATUSES),
         ).fetchone():
             continue
         # 运行时环境门禁：不可用组合不派发。检查读金丝雀缓存，缓存缺失/键变化时

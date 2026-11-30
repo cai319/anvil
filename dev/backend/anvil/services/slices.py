@@ -8,17 +8,24 @@
   且 loop body 可以再声明 loop（嵌套）；读模型用 ``parent_loop_id``/``depth``
   暴露层级，外层 loop 的状态与计数覆盖嵌套子树。
 
-本模块只读；不改变调度或执行行为。``pending_decision_*`` 是为 slice 级决策
-（后续 ticket）预留的占位，当前恒为空/0。
+本模块只读；不改变调度或执行行为。``pending_decision_*`` 来自 slice 级人工
+决策请求，按 slice 聚合展示。
 """
 from __future__ import annotations
 
 import sqlite3
 
 from ..util import jloads
+from . import slice_criteria
 from . import slice_decisions
 
 STEP_DONE = ("approved", "skipped")
+
+# loop kind 的公开词表；读侧只透传已知值，避免历史/脏数据让响应校验失败。
+LOOP_KINDS = ("delivery", "verification", "integration", "refactor")
+
+# refactor loop 的 cycle 阶段词表；同样只透传已知值。
+REFACTOR_CYCLE_PHASES = ("expand", "migrate", "contract")
 
 # 聚合优先级：失败/驳回/进行中/待审核优先于“全部完成”。
 _STATUS_PRIORITY = ("failed", "rejected", "running", "submitted")
@@ -48,7 +55,8 @@ def _context_key(task_id: str, row: sqlite3.Row | dict) -> str:
 
 
 def _slice_payload(task_id: str, row: sqlite3.Row, fallback_index: int,
-                   pending_decision_id: str | None = None) -> dict:
+                   pending_decision_id: str | None = None,
+                   criteria: dict | None = None) -> dict:
     d = dict(row)
     step_id = str(d["step_id"])
     cycle_key = str(d.get("cycle_key") or d.get("slice_key") or step_id)
@@ -72,14 +80,56 @@ def _slice_payload(task_id: str, row: sqlite3.Row, fallback_index: int,
         "context_key": _context_key(task_id, d),
         "pending_decision_id": pending_decision_id,
         "updated_at": d.get("updated_at"),
+        # T15：loop body 行保存的所属 cycle 规格（含迭代准则/阶段/阻塞）。
+        "cycle_spec": jloads(d.get("cycle_spec_json") or "{}", {}) or None,
+        # T16：slice 首轮结构化 comment 里细化后的 entry/acceptance；缺失只提醒。
+        "criteria": criteria,
     }
 
 
-def _loop_specs_by_id(definition: dict) -> dict[str, dict]:
-    """从 workflow definition 里取每个 loop header 的 body 与并发声明。
+def _text_list(value) -> list[str]:
+    """宽容量表解析：非列表回退为空，过滤空串。"""
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
 
-    loop header 行保留原始 ``loop`` 规格（含嵌套）。读模型据此展示 body 与
-    concurrency；旧数据没有 loop 规格时回退到行推断。
+
+def _cycle_specs(loop: dict) -> dict[str, dict]:
+    """从 loop.cycles 里取每个 cycle 的交付物/验收（schema_version=2）。
+
+    旧定义是字符串 cycles 或 artifact 引用，没有逐 cycle 规格，返回空映射；
+    该 cycle 的 delivers/acceptance 在读模型里回退为 []。
+    """
+    raw = loop.get("cycles")
+    specs: dict[str, dict] = {}
+    if not isinstance(raw, list):
+        return specs
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or item.get("id") or "").strip()
+        if not key:
+            continue
+        raw_phase = str(item.get("phase") or "").strip()
+        specs[key] = {
+            "title": str(item.get("title") or "").strip() or None,
+            "delivers": _text_list(item.get("delivers")),
+            "acceptance": _text_list(item.get("acceptance")),
+            "entry": _text_list(item.get("entry")),
+            # cycle 间阻塞关系（T14）：只列出同 loop 内更早的 cycle key。
+            "blocked_by": _text_list(item.get("blocked_by")),
+            # refactor 阶段（expand/migrate/contract）；其他 kind 或脏值时置空。
+            "phase": raw_phase if raw_phase in REFACTOR_CYCLE_PHASES else None,
+        }
+    return specs
+
+
+def _loop_specs_by_id(definition: dict) -> dict[str, dict]:
+    """从 workflow definition 里取每个 loop header 的 body、并发与 cycle 规格。
+
+    loop header 行保留原始 ``loop`` 规格（含嵌套）。读模型据此展示 body、
+    concurrency 以及每个 cycle 的 delivers/acceptance；旧数据没有 loop 规格时
+    回退到行推断。
     """
     out: dict[str, dict] = {}
     steps = definition.get("steps") or definition.get("children") or []
@@ -95,9 +145,13 @@ def _loop_specs_by_id(definition: dict) -> dict[str, dict]:
         body = [str(item.get("id") or "").strip()
                 for item in loop.get("body") or [] if isinstance(item, dict)]
         concurrency = str(loop.get("concurrency") or "serial").strip()
+        raw_kind = str(loop.get("kind") or "").strip()
+        kind = raw_kind if raw_kind in LOOP_KINDS else None
         out[loop_id] = {
             "body": [item for item in body if item],
             "concurrency": "parallel" if concurrency == "parallel" else "serial",
+            "kind": kind,
+            "cycle_specs": _cycle_specs(loop),
         }
     return out
 
@@ -120,6 +174,14 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid",
         (wid,)).fetchall()
     pending = slice_decisions.pending_for_workflow(conn, wid)
+    # T16：每个 slice（含平铺步骤）都可记录自己的细化准则；完整构建时
+    # 平铺步骤按 flat 阶段提示，loop slice 另配 cycle 要求。
+    criteria_by_step = slice_criteria.for_slices(
+        conn, task_id,
+        {str(r["step_id"]): str(r["role_slug"] or "")
+         for r in rows
+         if str(r["slice_kind"] or "") != "loop_header"},
+    )
 
     slices: list[dict] = []
     header_rows: dict[str, dict] = {}
@@ -142,7 +204,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         fallback_index = fallback_counters.get(cycle_key, 0)
         item = _slice_payload(
             task_id, row, fallback_index,
-            pending_decision_id=pending.get(step_id))
+            pending_decision_id=pending.get(step_id),
+            criteria=criteria_by_step.get(step_id))
         if row["slice_index"] is None:
             fallback_counters[cycle_key] = fallback_index + 1
         slices.append(item)
@@ -160,15 +223,29 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         items = cycle_slices[key]
         statuses = [item["status"] for item in items]
         done = sum(1 for status in statuses if status in STEP_DONE)
+        spec = (loop_specs.get(key[0]) or {}).get("cycle_specs", {}).get(key[1]) or {}
+        # 持久化的 cycle 规格优先用于补齐（artifact 引用的 cycles 在定义里没有
+        # delivers/acceptance，展开时已写入每行 cycle_spec_json）。
+        row_spec = next(
+            (item["cycle_spec"] for item in items if item.get("cycle_spec")), {}) or {}
         cycles.append({
             "cycle_key": key[1],
-            "title": next((item["title"] for item in items if item["title"]), None),
+            "title": spec.get("title") or row_spec.get("title")
+            or next((item["title"] for item in items if item["title"]), None),
             "loop_id": key[0],
             "status": aggregate_status(statuses),
             "slice_count": len(items),
             "done_count": done,
             "pending_decision_count": sum(
                 1 for item in items if item["pending_decision_id"]),
+            "delivers": list(spec.get("delivers") or row_spec.get("delivers") or []),
+            "acceptance": list(
+                spec.get("acceptance") or row_spec.get("acceptance") or []),
+            "entry": list(spec.get("entry") or row_spec.get("entry") or []),
+            "blocked_by": list(
+                row_spec.get("blocked_by") or spec.get("blocked_by") or []),
+            # 只从 definition 的 cycle 规格取阶段；行上的 phase 是 body step 阶段。
+            "phase": spec.get("phase"),
         })
 
     # loop 层级：嵌套 header 的 parent_slice_id 指向外层 loop header。
@@ -219,6 +296,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
                     body.append(body_step)
         loops.append({
             "loop_id": loop_id,
+            "kind": spec.get("kind"),
             "parent_loop_id": parent_of.get(loop_id),
             "depth": depth_of(loop_id),
             "status": aggregate_status(statuses) if statuses else "pending",

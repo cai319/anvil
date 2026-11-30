@@ -7,6 +7,7 @@ import {
   type Workflow,
   type WorkflowHistoryItem,
   type WorkflowMetrics,
+  type WorkflowStepStatus,
 } from "../api/client";
 import { PageHeader } from "../components/ui";
 import { RoleAvatar } from "../components/RoleAvatar";
@@ -59,8 +60,6 @@ function stepStatus(status: string): WorkflowStepStatus {
   if (status in STATUS_META) return status as WorkflowStepStatus;
   return "pending";
 }
-
-type WorkflowStepStatus = "pending" | "running" | "submitted" | "approved" | "rejected" | "failed" | "skipped";
 
 function nameOf(ev: TimelineEvent, roleNames: Map<string, string>): string {
   const slug = ev.role || "system";

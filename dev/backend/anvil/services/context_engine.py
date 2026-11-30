@@ -6,8 +6,8 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .. import config
-from ..db import open_conn
+from .. import config, run_status
+from ..db import open_conn, prefer_cycle_sql
 from ..util import jdumps, jloads, now_iso
 from . import ledger
 from .daemon_common import (
@@ -352,11 +352,15 @@ class ContextEngineMixin:
 
     @staticmethod
     def _activity_scope(task_id: str, slice_key: str | None) -> tuple[str, tuple]:
-        """Task-wide comments are visible to every slice; other slices are not."""
+        """Task-wide comments are visible to every slice; other slices are not.
+
+        读取优先 ``cycle_key``（#100 / T43），旧行缺列时回退兼容 ``slice_key``。
+        """
+        expr = prefer_cycle_sql("slice_key")
         if slice_key:
-            return ("task_id=? AND (slice_key=? OR slice_key IS NULL)",
+            return (f"task_id=? AND ({expr}=? OR {expr} IS NULL)",
                     (task_id, slice_key))
-        return ("task_id=? AND slice_key IS NULL", (task_id,))
+        return (f"task_id=? AND {expr} IS NULL", (task_id,))
 
     def _slot_handoff(self, conn, role: str, task_id: str | None,
                       slice_key: str | None, since_id: int) -> str:
@@ -783,7 +787,7 @@ class ContextEngineMixin:
                     if run_id:
                         conn.execute(
                             "UPDATE runs SET context_rotation_count=0 WHERE id=? "
-                            "AND status NOT IN ('completed','failed','abandoned')",
+                            f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
                             (run_id,))
                         conn.commit()
                     self._flush_next_locked(conn, r)
@@ -791,15 +795,15 @@ class ContextEngineMixin:
         finally:
             conn.close()
 
-    def _build_cic(self, conn, role: str, task_id: str | None,
-                   run_id: str | None = None,
-                   slice_key: str | None = None) -> str:
-        """Constructed Initial Context：任务知识 + 可复用知识 + 最近消息/动作。
+    def _context_blocks(self, conn, role: str, task_id: str | None,
+                        slice_key: str | None = None) -> list[dict]:
+        """构建 CIC 与上下文包共用的原始块（任务头、知识、时间线、准则）。
 
-        三条负规则：不宣布重置、不列未决问题清单、超过 2 小时的内容只给指针。
-        task-scoped 内容只允许当前 task_id；role-scoped 可复用知识可跨任务。
-        slice 上下文只注入本切片（及 task-wide）的原始消息；其他切片只允许
-        以蒸馏后的知识/决策进入。
+        只产出块，不做预算打包：CIC 与上下文装配器各自决定如何分节、
+        打包与记录 manifest。三条负规则：不宣布重置、不列未决问题清单、
+        超过 2 小时的内容只给指针。task-scoped 内容只允许当前 task_id；
+        role-scoped 可复用知识可跨任务；slice 上下文只注入本切片
+        （及 task-wide）的原始消息。
         """
         from . import knowledge as knowledge_service  # 惰性导入避免循环
         from . import agent_inbox
@@ -845,7 +849,9 @@ class ContextEngineMixin:
                 slice_row = conn.execute(
                     "SELECT ws.title FROM workflow_steps ws "
                     "JOIN workflows w ON w.id=ws.workflow_id "
-                    "WHERE w.task_id=? AND ws.slice_key=? LIMIT 1",
+                    "WHERE w.task_id=? AND "
+                    + prefer_cycle_sql("slice_key", qualifier="ws")
+                    + "=? LIMIT 1",
                     (task_id, slice_key)).fetchone()
                 header += "\n- 当前切片：" + slice_key
                 if slice_row and slice_row["title"]:
@@ -862,7 +868,11 @@ class ContextEngineMixin:
                 dclause = "d.source_task_id=?"
                 dparams: list = [task_id]
                 if slice_key:
-                    dclause += " AND (d.source_slice_key=? OR d.source_slice_key IS NULL)"
+                    # 读取优先 cycle_key，旧行回退 slice_key（T44 migrate）。
+                    dclause += (" AND (COALESCE(NULLIF(d.source_cycle_key,''), "
+                                "d.source_slice_key)=? "
+                                "OR (COALESCE(NULLIF(d.source_cycle_key,''), "
+                                "d.source_slice_key) IS NULL))")
                     dparams.append(slice_key)
                 drows = conn.execute(
                     "SELECT d.target_task_id, d.target_role, d.status, d.returned_at, "
@@ -966,8 +976,9 @@ class ContextEngineMixin:
                 step_params: list = [wf["id"]]
                 if slice_key:
                     # 只展示 task 级步骤与本切片；其他切片的执行细节不得串入。
-                    step_clause = (" AND (slice_key=? OR slice_key IS NULL "
-                                   "OR slice_key='' OR kind='plan_slices')")
+                    expr = prefer_cycle_sql("slice_key")
+                    step_clause = (f" AND ({expr}=? OR {expr} IS NULL "
+                                   f"OR {expr}='' OR kind='plan_slices')")
                     step_params.append(slice_key)
                 steps = conn.execute(
                     "SELECT step_id, title, role_slug, status, summary, feedback "
@@ -1129,6 +1140,15 @@ class ContextEngineMixin:
                 "scope": "role_or_task",
             })
 
+        return blocks
+
+    def _build_cic(self, conn, role: str, task_id: str | None,
+                   run_id: str | None = None,
+                   slice_key: str | None = None) -> str:
+        """Constructed Initial Context：任务知识 + 可复用知识 + 最近消息/动作。"""
+        from . import knowledge as knowledge_service
+
+        blocks = self._context_blocks(conn, role, task_id, slice_key=slice_key)
         budget_chars = max(1000, int(config.CIC_COLD_BUDGET_CHARS or 32000))
         text, manifest = knowledge_service.pack_blocks_with_manifest(
             blocks, budget_chars)
@@ -1143,3 +1163,10 @@ class ContextEngineMixin:
         except Exception:  # noqa: BLE001 —— manifest 失败不影响 CIC
             pass
         return text
+
+
+def build_context_blocks(conn, role: str, task_id: str | None,
+                         *, slice_key: str | None = None) -> list[dict]:
+    """模块级入口：上下文装配器复用同一份 CIC 块构建逻辑（知识/时间线）。"""
+    mixin = ContextEngineMixin()
+    return mixin._context_blocks(conn, role, task_id, slice_key=slice_key)

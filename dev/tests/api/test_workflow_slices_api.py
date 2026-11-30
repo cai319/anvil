@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 pytest.importorskip("anvil.main")
@@ -320,6 +322,7 @@ async def test_loop_rows_aggregate_without_treating_header_as_slice(client, app)
     assert [c["cycle_key"] for c in body["cycles"]] == ["a", "b"]
     assert body["loops"] == [{
         "loop_id": "L1",
+        "kind": None,
         "parent_loop_id": None,
         "depth": 0,
         "status": "running",
@@ -330,6 +333,73 @@ async def test_loop_rows_aggregate_without_treating_header_as_slice(client, app)
         "done_count": 1,
         "pending_decision_count": 0,
     }]
+
+
+def _seed_loop_kind_rows(app) -> None:
+    """loop header 的规格里带 kind：读模型应把它与 cycles/concurrency 一起暴露。"""
+    now = now_iso()
+    definition = {
+        "steps": [{
+            "id": "deliver",
+            "title": "交付循环",
+            "loop": {
+                "kind": "delivery",
+                "concurrency": "parallel",
+                "body": [
+                    {"id": "implement", "title": "实现"},
+                    {"id": "verify", "title": "验证"},
+                ],
+            },
+        }]
+    }
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+            "VALUES ('T-KIND','kind','in_progress',?,?)", (now, now))
+        conn.execute(
+            "INSERT INTO workflows (id,task_id,definition_json,status,created_at,updated_at) "
+            "VALUES ('W-KIND','T-KIND',?,'running',?,?)",
+            (json.dumps(definition), now, now))
+        rows = (
+            ("deliver", "lead", None, "deliver", None, "loop_header"),
+            ("deliver.c1.implement", "dev", "c1", "deliver", "implement", "loop_body"),
+            ("deliver.c1.verify", "qa", "c1", "deliver", "verify", "loop_body"),
+            ("deliver.c2.implement", "dev", "c2", "deliver", "implement", "loop_body"),
+        )
+        for step_id, role, cycle_key, loop_id, body_id, kind in rows:
+            conn.execute(
+                "INSERT INTO workflow_steps "
+                "(workflow_id,step_id,title,role_slug,status,cycle_key,slice_key,"
+                " loop_id,loop_header_id,body_step_id,slice_kind,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("W-KIND", step_id, step_id, role, "pending", cycle_key, cycle_key,
+                 loop_id, loop_id, body_id, kind, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_loop_read_model_exposes_kind_cycles_and_concurrency(client, app):
+    """#69：loop 读模型带 kind，与 cycles/body/concurrency 一起供工作流页聚合展示。"""
+    _seed_loop_kind_rows(app)
+
+    body = await _slices(client, "W-KIND")
+
+    assert body["loops"] == [{
+        "loop_id": "deliver",
+        "kind": "delivery",
+        "parent_loop_id": None,
+        "depth": 0,
+        "status": "pending",
+        "cycles": ["c1", "c2"],
+        "body": ["implement", "verify"],
+        "concurrency": "parallel",
+        "slice_count": 3,
+        "done_count": 0,
+        "pending_decision_count": 0,
+    }]
+    assert [c["cycle_key"] for c in body["cycles"]] == ["c1", "c2"]
 
 
 async def test_slice_completion_writes_cycle_summary(client, app):
@@ -367,3 +437,78 @@ async def test_slice_completion_writes_cycle_summary(client, app):
     assert row["slice_key"] == "A"
     assert "A.scope" in row["content"]
     assert "范围与验收基线已确认" in row["content"]
+
+
+LOOP_CRITERIA = {
+    "schema_version": 2,
+    "steps": [{
+        "id": "deliver",
+        "title": "交付循环",
+        "loop": {
+            "kind": "delivery",
+            "roles": {"implement": "developer", "verify": "reviewer",
+                      "fix": "developer", "decide": "pm"},
+            "entry": ["整轮迭代开始前数据可用"],
+            "acceptance": ["全部迭代完成后可演示"],
+            "cycles": [{
+                "key": "c1",
+                "title": "单标签筛选",
+                "delivers": ["用户可按单个标签筛选任务"],
+                "acceptance": ["选中后列表即时收窄"],
+                "entry": ["频道页可正常加载"],
+            }],
+        },
+    }],
+}
+
+
+def _criteria_comment(app, step_id: str, role: str, body: str) -> None:
+    now = now_iso()
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO activities (task_id, role_slug, kind, payload_json, "
+            "created_at, step_id, slice_key, cycle_key) "
+            "VALUES ('T-CRIT',?, 'comment', ?, ?, ?, 'c1', 'c1')",
+            (role, json.dumps({"body": body}, ensure_ascii=False), now, step_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_slice_criteria_exposed_and_missing_does_not_block_submit(client, app):
+    """#73：读模型暴露 slice 细化准则；缺失只提醒，提交照常成功。"""
+    await _seed(client)
+    await _task(client, "T-CRIT")
+    wf = _create_workflow(app, "T-CRIT", LOOP_CRITERIA)
+
+    # 未记录时：每个 slice 有非阻断提醒，cycle 级要求仍可见。
+    body = await _slices(client, wf["id"])
+    by_step = {s["step_id"]: s for s in body["slices"]}
+    assert by_step["deliver.c1.implement"]["criteria"]["present"] is False
+    assert by_step["deliver.c1.implement"]["criteria"]["warning"]
+    assert body["cycles"][0]["entry"] == ["频道页可正常加载"]
+
+    _criteria_comment(
+        app, "deliver.c1.implement", "developer",
+        "```anvil-slice-criteria\n"
+        '{"entry":["频道页可正常加载"],"acceptance":["选中后即时收窄"]}\n```')
+    body = await _slices(client, wf["id"])
+    by_step = {s["step_id"]: s for s in body["slices"]}
+    criteria = by_step["deliver.c1.implement"]["criteria"]
+    assert criteria["present"] is True
+    assert criteria["acceptance"] == ["选中后即时收窄"]
+
+    # 缺失准则不阻断 submit。
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE workflow_steps SET status='running' "
+            "WHERE workflow_id=? AND step_id='deliver.c1.verify'", (wf["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+    r = await client.post(
+        f"/api/v1/workflows/{wf['id']}/steps/deliver.c1.verify/submit",
+        headers=auth_headers("reviewer"), json={"summary": "验证完成"})
+    assert r.status_code == 200, r.text

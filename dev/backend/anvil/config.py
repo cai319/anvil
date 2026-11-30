@@ -51,6 +51,30 @@ REPOS_DIR = Path(_env("ANVIL_REPOS_DIR", str(DATA_DIR / "repos"))).expanduser()
 # 任务数据存储（与知识库完全分开）。task_workspaces 表 + 每任务目录。
 TASK_WORKSPACES_DIR = Path(
     _env("ANVIL_TASK_WORKSPACES_DIR", str(DATA_DIR / "task-workspaces"))).expanduser()
+
+
+def task_workspaces_root() -> Path:
+    """任务工作空间根目录：显式 env 优先，否则从当前 DATA_DIR 派生。
+
+    测试会 monkeypatch ``config.DATA_DIR``，所以调用时读取，而不是复用导入期
+    冻结的模块级常量。环境变量名与解析只在这里出现一处。
+    """
+    env = _env("ANVIL_TASK_WORKSPACES_DIR", "")
+    if env:
+        return Path(env).expanduser()
+    return Path(DATA_DIR) / "task-workspaces"
+
+
+def onboarding_enabled() -> bool:
+    """``ANVIL_ONBOARDING=0`` 关闭 onboarding；调用时读取，便于运行时/测试切换。"""
+    return _env("ANVIL_ONBOARDING", "1") != "0"
+
+
+def test_auth_enabled() -> bool:
+    """``ANVIL_TEST_AUTH=1`` 开启测试鉴权旁路；调用时读取。"""
+    return _env("ANVIL_TEST_AUTH", "0") == "1"
+
+
 # 主题知识库（跨任务）与 Channel 知识库的文件根目录。
 KNOWLEDGE_REPOS_DIR = Path(
     _env("ANVIL_KNOWLEDGE_REPOS_DIR", str(DATA_DIR / "knowledge-repos"))).expanduser()
@@ -283,7 +307,6 @@ KNOWLEDGE_REPO_CREATE_THRESHOLD = float(
     _env("ANVIL_KNOWLEDGE_REPO_CREATE_THRESHOLD", "0.5"))
 # Phase 2：任务执行经验自动草稿（proposed，人工批准）；默认开启，可在「工具」页关闭。
 EXPERIENCE_CAPTURE_ENABLED = _env("ANVIL_EXPERIENCE_CAPTURE", "1") == "1"
-EXPERIENCE_CAPTURE_LLM = _env("ANVIL_EXPERIENCE_CAPTURE_LLM", "0") == "1"
 # 任务完成后的知识收割：自动生成 when(task done) 提醒，触发 Cindy 收割任务/主题/频道知识。
 KNOWLEDGE_HARVEST_REMINDER_ENABLED = _env(
     "ANVIL_KNOWLEDGE_HARVEST_REMINDER", "1") != "0"
@@ -292,6 +315,13 @@ KNOWLEDGE_LLM_CLEANING_ENABLED = _env(
     "ANVIL_KNOWLEDGE_LLM_CLEANING", "0") == "1"
 # v1.51 Cindy 规划前澄清：首次规划阶段先澄清再规划；默认开启。
 CINDY_CLARIFICATION_ENABLED = _env("ANVIL_CINDY_CLARIFICATION", "1") != "0"
+# v1.66 规划链路总开关：关闭后子开关一并回退。注意提示词已外置为模板，
+# 完整回退到 v1.65 的 Python 字符串提示词仍需版本回滚。
+PLANNING_V2 = _env("ANVIL_PLANNING_V2", "1") != "0"
+# 澄清轮次统计：默认任意 planner→human mention 都计一轮（同一回合去重）；
+# 关闭后回退旧规则——只统计带合法 anvil-questions 块的问题批次。
+CLARIFY_ROUNDS_ANY_MENTION = PLANNING_V2 and _env(
+    "ANVIL_CLARIFY_ROUNDS_ANY_MENTION", "1") != "0"
 
 # v1.50 角色 RSI：默认全关，按角色试点后开启（见 docs/v1.50-role-rsi.md）。
 ROLE_RSI_ENABLED = _env("ANVIL_ROLE_RSI", "0") == "1"
@@ -308,18 +338,6 @@ ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS = int(
 RUNTIME_PROPOSALS_ENABLED = _env("ANVIL_RUNTIME_PROPOSALS", "1") == "1"
 RUNTIME_PROPOSAL_DETECTOR = _env("ANVIL_RUNTIME_PROPOSAL_DETECTOR", "0") == "1"
 
-# 版本存档 / 导出导入（v1.50）。
-ROLE_VERSION_COALESCE_SECONDS = int(
-    _env("ANVIL_ROLE_VERSION_COALESCE_SECONDS", "60"))
-ROLE_VERSION_KEEP_MANUAL = int(_env("ANVIL_ROLE_VERSION_KEEP_MANUAL", "30"))
-ROLE_VERSION_KEEP_RSI = int(_env("ANVIL_ROLE_VERSION_KEEP_RSI", "50"))
-ROLE_VERSION_KEEP_CANDIDATE = int(
-    _env("ANVIL_ROLE_VERSION_KEEP_CANDIDATE", "20"))
-ROLE_VERSION_REJECTED_DAYS = int(
-    _env("ANVIL_ROLE_VERSION_REJECTED_DAYS", "180"))
-ROLE_EVAL_ENCRYPT_HIDDEN = _env(
-    "ANVIL_ROLE_EVAL_ENCRYPT_HIDDEN", "0") == "1"
-
 # Phase 3：检索最低分 + 单任务上下文预算（0=关闭，按模型窗口 CIC 阈值）。
 # 基线校准：BM25/元数据重排后的分数偏低；0.05 只过滤明显噪声，保留精确关键词命中。
 KNOWLEDGE_MIN_SCORE = float(_env("ANVIL_KNOWLEDGE_MIN_SCORE", "0.05"))
@@ -334,8 +352,6 @@ KNOWLEDGE_TASKLESS_SCOPE = _env("ANVIL_KNOWLEDGE_TASKLESS_SCOPE", "all")
 
 # v1.30 频道/任务知识作用域。频道知识默认关闭，先按试点指标验证。
 CHANNEL_KNOWLEDGE_ENABLED = _env("ANVIL_CHANNEL_KNOWLEDGE", "0") == "1"
-CHANNEL_KNOWLEDGE_AGENT_AUTO_APPROVE = _env(
-    "ANVIL_CHANNEL_KNOWLEDGE_AGENT_AUTO_APPROVE", "0") == "1"
 CHANNEL_KNOWLEDGE_CIC_CHARS = int(_env("ANVIL_CHANNEL_KNOWLEDGE_CIC_CHARS", "1200"))
 CHANNEL_KNOWLEDGE_PLANNING_CHARS = int(
     _env("ANVIL_CHANNEL_KNOWLEDGE_PLANNING_CHARS", "2200"))
@@ -349,6 +365,9 @@ TASK_WORKSPACE_CLEANUP_ENABLED = _env(
     "ANVIL_TASK_WORKSPACE_CLEANUP", "1") != "0"
 DEFERRED_PROJECTION = _env("ANVIL_DEFERRED_PROJECTION", "1") != "0"
 CONTEXT_MANIFEST_ENABLED = _env("ANVIL_CONTEXT_MANIFEST", "1") != "0"
+# 单次上下文装配：规划/澄清冷唤醒改用唯一 WakePacket（关闭则回退 CIC + run prompt）。
+CONTEXT_ASSEMBLER_V2 = PLANNING_V2 and _env(
+    "ANVIL_CONTEXT_ASSEMBLER_V2", "1") != "0"
 MEMORY_PRINCIPLES_MAX_CHARS = int(
     _env("ANVIL_MEMORY_PRINCIPLES_MAX_CHARS", "2048"))
 

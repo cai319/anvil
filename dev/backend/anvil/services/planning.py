@@ -12,10 +12,9 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from .. import config
+from .. import config, run_status
 from ..util import ConflictError, now_iso
 from . import clarification as clarification_service
-from . import repo_catalog
 from . import roles as roles_service
 from . import runs as runs_service
 from . import runtime as runtime_service
@@ -66,8 +65,9 @@ def build_roster(conn: sqlite3.Connection, task_id: str,
         except (TypeError, ValueError):
             max_parallel = None
         active_runs = conn.execute(
-            "SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN (?,?,?,?,?,?)",
-            (slug, *runs_service.ACTIVE_RUN_STATUSES),
+            "SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN "
+            f"({run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)})",
+            (slug, *run_status.ACTIVE_RUN_STATUSES),
         ).fetchone()["n"]
         workspace = definition.get("workspace") or {}
         repos = workspace.get("repos") if isinstance(workspace, dict) else []
@@ -176,63 +176,6 @@ def _task_size_block(task: dict) -> str:
             "切片必须由执行角色在运行时盘点后才确定时，用 plan_slices + loop 模板组织："
             "由执行角色在运行时盘点项目后切片，服务端按 loop 模板为每片生成"
             "execute → verify → fix → verify2 → decide 小闭环。不要由规划者预先切分。")
-    return "\n".join(parts)
-
-
-def _task_knowledge_block(conn: sqlite3.Connection, task: dict) -> str:
-    parts: list[str] = []
-    if task.get("repo"):
-        parts.append(f"- 执行 repo：{task['repo']}")
-    if task.get("workspace_id"):
-        try:
-            ws = conn.execute(
-                "SELECT name, repo, description FROM workspaces WHERE id=?",
-                (task["workspace_id"],)).fetchone()
-        except sqlite3.Error:
-            ws = None
-        if ws is not None:
-            parts.append(f"- 频道：{ws['name'] or task['workspace_id']}"
-                         + (f"（repo={ws['repo']}）" if ws["repo"] else ""))
-            if ws["description"]:
-                parts.append(f"- 频道描述：{str(ws['description'])[:300]}")
-    if task.get("base_branch"):
-        parts.append(f"- base_branch：{task['base_branch']}")
-    if task.get("tags"):
-        parts.append("- 当前 tags：" + "、".join(str(x) for x in task["tags"]))
-    else:
-        parts.append("- 当前 tags：（空，请根据任务内容生成 2-6 个）")
-    bindings = task.get("knowledge_repos") or []
-    if bindings:
-        applied = [b["repo"] for b in bindings if b.get("status") == "applied"]
-        suggested = [b["repo"] for b in bindings if b.get("status") == "suggested"]
-        if applied:
-            parts.append("- 已自动绑定知识仓库：" + "、".join(applied))
-        if suggested:
-            parts.append("- 待确认建议：" + "、".join(suggested))
-    if task.get("parent_id"):
-        parent = tasks_service.get(conn, task["parent_id"]) or {}
-        parts.append(f"- 父任务：{parent.get('title') or task['parent_id']}"
-                     + (f"（repo={parent['repo']}）" if parent.get("repo") else ""))
-    if task.get("description"):
-        parts.append("- 任务描述（截断）：" + str(task["description"])[:1200])
-    try:
-        from . import task_knowledge as task_knowledge_service
-        from . import workspace_knowledge as workspace_knowledge_service
-        channel_knowledge = workspace_knowledge_service.render_for_task(
-            conn, task, budget_chars=config.CHANNEL_KNOWLEDGE_PLANNING_CHARS)
-        if channel_knowledge:
-            parts.append("\n" + channel_knowledge)
-        if task.get("id"):
-            task_shared = task_knowledge_service.render_for_task(
-                conn, task["id"], budget_chars=1200)
-            if task_shared:
-                parts.append("\n" + task_shared)
-    except Exception:  # noqa: BLE001 —— 知识注入失败不阻断规划
-        pass
-    catalog = repo_catalog.build_catalog(conn, exclude_task_id=task.get("id"))
-    rendered = repo_catalog.render_catalog_for_prompt(catalog)
-    if rendered:
-        parts.append("\n知识仓库目录（只能从这里选择；shared 不是候选）：\n" + rendered)
     return "\n".join(parts)
 
 
@@ -371,7 +314,7 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
     if replace_active:
         for row in conn.execute(
             "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
-            "AND status NOT IN ('completed','failed','abandoned')",
+            f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
             (task_id, planner),
         ).fetchall():
             runs_service.set_status(conn, row["id"], "abandoned", ended_at=now_iso())
@@ -386,43 +329,17 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
             else:
                 return existing
 
-    roster = build_roster(conn, task_id, assignees)
+    # run 只保存最小阶段输入；简报、Roster、知识、时间线、契约由上下文装配器
+    # 在每次冷唤醒时从 DB 实时读取（见 services.context_assembler）。
     prompt = (
         PLAN_MARKER + "\n"
         + PLANNING_PROTOCOL
         + "\n\n" + REVISION_PROTOCOL
-        + "\n\n## 参与角色（Roster）\n"
-        + render_roster(conn, task_id, roster)
     )
-    size_block = _task_size_block(task)
-    if size_block:
-        prompt += "\n\n## 任务规模信息（用于判断是否需要切片）\n" + size_block
-    knowledge_block = _task_knowledge_block(conn, task)
-    if knowledge_block:
-        prompt += "\n\n## 任务知识与仓库上下文\n" + knowledge_block
-    brief_block = _brief_block(task)
-    if brief_block:
-        prompt += "\n\n## 已确认任务简报（必须遵守）\n" + brief_block
-    role_authorization = _role_authorization_block(conn, task_id, assignees)
-    if role_authorization:
-        prompt += "\n\n## 已批准但未完成的角色追加（必须处理）\n" + role_authorization
-    try:
-        from . import templates as template_service
-        seed_block = template_service.render_seed_for_prompt(conn, task)
-    except Exception:  # noqa: BLE001 —— 模板种子失败不应阻断规划
-        seed_block = ""
-    if seed_block:
-        prompt += "\n\n## 工作流模板种子（建议骨架，需结合任务调整）\n" + seed_block
     if extra_constraint.strip():
         prompt += "\n\n## 规划约束（必须遵守）\n" + extra_constraint.strip()
-    try:
-        from . import workflow as workflow_service
-        wf = workflow_service.get_for_task(conn, task_id)
-    except Exception:  # noqa: BLE001 —— 摘要失败不影响规划
-        wf = None
-    if wf:
-        prompt += "\n\n## 当前 workflow（只读参考；如需调整请提交新草案）\n" + _workflow_summary(wf)
-    run = runs_service.create_run(conn, planner, task_id, prompt=prompt)
+    run = runs_service.create_run(
+        conn, planner, task_id, prompt=prompt, stage="planning")
     if orchestrator:
         try:
             orchestrator.pump(db_path, run["id"], "wake", {})

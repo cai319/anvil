@@ -325,7 +325,8 @@ async def test_plan_slices_api_expands_runtime_plan(client, seeded, app):
     assert steps["P1"]["status"] == "approved"
     assert steps["F1"]["depends_on"] == ["P1.pay.decide"]
     assert steps["P1.auth.decide"]["kind"] == "decision"
-    assert steps["P1.auth.decide"]["slice_key"] == "auth"
+    assert steps["P1.auth.decide"]["cycle_key"] == "auth"
+    assert "slice_key" not in steps["P1.auth.decide"]
 
     # 幂等：重复提交不会重复生成
     r = await client.post(f"/api/v1/workflows/{wid}/steps/P1/plan",

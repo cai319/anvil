@@ -27,7 +27,7 @@ def _row(row: sqlite3.Row | None) -> dict | None:
 
 
 def active(conn: sqlite3.Connection, resource_type: str,
-           resource_key: str) -> dict | None:
+           resource_key: str, *, commit: bool = True) -> dict | None:
     row = conn.execute(
         "SELECT * FROM leases WHERE resource_type=? AND resource_key=? "
         "AND status='active'", (resource_type, resource_key)).fetchone()
@@ -36,6 +36,10 @@ def active(conn: sqlite3.Connection, resource_type: str,
     d = dict(row)
     if d.get("expires_at") and d["expires_at"] <= now_iso():
         conn.execute("UPDATE leases SET status='expired' WHERE id=?", (d["id"],))
+        # 过期标记必须立即持久化，不依赖调用方后续是否提交：外层 lifecycle
+        # lock 的异常回滚不能把已过期的 lease 改回 active 再次发放。
+        if commit:
+            conn.commit()
         return None
     return d
 

@@ -25,9 +25,25 @@ const WEIGHT_LABEL: Record<WorkflowWeight, string> = {
 
 const SHAPE_LABEL: Record<ClarificationPlanShape, string> = {
   flat: "扁平静态步骤",
-  slices: "切片 + 闭环",
+  loop: "循环迭代",
   auto: "自动判断",
 };
+
+const SHAPE_OPTIONS: {
+  value: ClarificationPlanShape;
+  label: string;
+  hint: string;
+}[] = [
+  { value: "auto", label: "自动判断", hint: "由 Cindy 按任务范围与审计要求判断" },
+  { value: "flat", label: "扁平静态步骤", hint: "纯静态步骤，不允许任何 loop" },
+  { value: "loop", label: "循环迭代", hint: "至少包含一个 step-level loop" },
+];
+
+/** 旧后端可能仍返回只读的 slices；读侧映射为 loop。 */
+function normalizeShape(shape?: string | null): ClarificationPlanShape {
+  if (shape === "flat" || shape === "loop" || shape === "auto") return shape;
+  return "auto";
+}
 
 function listText(values?: string[]): string {
   return (values ?? []).filter(Boolean).join("；");
@@ -133,8 +149,7 @@ export function IntentBriefCard({
         || state.brief?.weight || "standard");
     }
     if (!shapeTouched.current) {
-      setPlanShape((state.plan_shape as ClarificationPlanShape)
-        || state.brief?.plan_shape || "auto");
+      setPlanShape(normalizeShape(state.plan_shape ?? state.brief?.plan_shape));
     }
   }, [state?.task_id, state?.status, state?.brief_version,
       state?.weight, state?.plan_shape]);
@@ -284,17 +299,26 @@ export function IntentBriefCard({
                     <option value="strict">严格</option>
                   </select>
                 </label>
-                <label className="field-inline" title="计划形态">
+                <label className="field-inline"
+                  title={state.brief?.plan_shape_rationale || "计划形态"}>
                   形态
                   <select className="ibc-control" value={planShape} disabled={busy}
                     onChange={(e) => {
                       shapeTouched.current = true;
                       setPlanShape(e.target.value as ClarificationPlanShape);
                     }}>
-                    <option value="auto">自动判断</option>
-                    <option value="flat">扁平静态步骤</option>
-                    <option value="slices">切片 + 闭环</option>
+                    {SHAPE_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}
+                        title={option.hint}>
+                        {option.label}
+                      </option>
+                    ))}
                   </select>
+                  {state.brief?.plan_shape_rationale && (
+                    <span className="muted" title={state.brief.plan_shape_rationale}>
+                      {state.brief.plan_shape_rationale}
+                    </span>
+                  )}
                 </label>
               </>
             ) : (

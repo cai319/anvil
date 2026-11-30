@@ -143,11 +143,6 @@ def key_parts(runtime_id: str, cli_version: str | None, policy_digest: str,
     }
 
 
-def cache_key(parts: dict[str, str]) -> str:
-    canonical = json.dumps(parts, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 def _row_to_result(row) -> dict:
     d = dict(row)
     d["ok"] = bool(d.get("ok"))

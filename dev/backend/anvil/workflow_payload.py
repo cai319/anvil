@@ -17,14 +17,15 @@ import logging
 import threading
 from typing import Any
 
+from .definition_schema import response_schema_version
+
 logger = logging.getLogger("anvil.services.workflow")
 
 _WARNED: set[str] = set()
 _WARN_LOCK = threading.Lock()
 _WARN_LIMIT = 1024
 
-_WORKFLOW_STATUSES = ("running", "done", "failed", "terminated")
-_WEIGHTS = (None, "light", "standard", "strict")
+_WORKFLOW_STATUSES = ("running", "done", "terminated")
 _DECISION_AUTHORITIES = (None, "", "ai", "human", "joint")
 
 
@@ -289,7 +290,7 @@ def _normalize_step_fields(step: dict, *, field_prefix: str,
 
 _STEP_STRING_FIELDS = (
     "workflow_id", "step_id", "title", "instructions", "role_slug", "contract",
-    "failure_reason", "last_nudge_at", "feedback", "source_step_id", "slice_key",
+    "failure_reason", "last_nudge_at", "feedback", "source_step_id", "cycle_key",
     "stage",
     "plan_json", "risk_level", "decision_question", "packet_id", "submitted_at",
     "status", "run_id", "summary", "started_at", "ended_at", "updated_at",
@@ -385,32 +386,45 @@ def normalize_definition_payload(definition: Any, *,
 
 def normalize_workflow_payload(workflow: Any, *,
                                context: str | None = None) -> dict:
-    """规范化整个 WorkflowOut 载荷。幂等。"""
+    """规范化整个 WorkflowOut 载荷。幂等。
+
+    按 definition schema 版本分流：v1/缺失走既有宽容规范化；v2 是严格写入的
+    新定义，响应层原样透传，不再做 dict→字符串收敛，也不改写未知状态。
+    """
     if not isinstance(workflow, dict):
         return workflow
     out = dict(workflow)
     ctx = context or str(out.get("id") or "-")
+    # 历史脏数据：`failed` 从来不是 workflow 的真实状态（见 db.py 列注释）。
+    # 公开 schema 已移除该值，读取时别名到 `terminated`，避免响应校验 500；
+    # 不重写 DB，保留原始行以便审计。对 v1/v2 都生效（读别名，不是形状改写）。
+    if out.get("status") == "failed":
+        _warn(ctx, "status", "failed")
+        out["status"] = "terminated"
+    legacy = response_schema_version(out) < 2
 
-    out["definition"] = normalize_definition_payload(
-        out.get("definition") or {}, context=ctx)
+    if legacy:
+        out["definition"] = normalize_definition_payload(
+            out.get("definition") or {}, context=ctx)
 
-    steps = out.get("steps")
-    if isinstance(steps, list):
-        out["steps"] = [
-            normalize_step_payload(step, field_prefix=f"steps[{i}]", context=ctx)
-            if isinstance(step, dict) else step
-            for i, step in enumerate(steps)
-        ]
+        steps = out.get("steps")
+        if isinstance(steps, list):
+            out["steps"] = [
+                normalize_step_payload(step, field_prefix=f"steps[{i}]", context=ctx)
+                if isinstance(step, dict) else step
+                for i, step in enumerate(steps)
+            ]
 
-    status = out.get("status")
-    if status not in _WORKFLOW_STATUSES:
-        _warn(ctx, "status", status)
-        out["status"] = "failed"
+        status = out.get("status")
+        if status not in _WORKFLOW_STATUSES:
+            _warn(ctx, "status", status)
+            out["status"] = "terminated"
 
     weight = out.get("weight")
-    if weight not in _WEIGHTS:
+    normalized_weight = normalize_weight(weight)
+    if normalized_weight != weight:
         _warn(ctx, "weight", weight)
-        out["weight"] = None
+    out["weight"] = normalized_weight
 
     execution_no = out.get("execution_no")
     if execution_no is not None:
@@ -451,8 +465,13 @@ def normalize_workflow_payload(workflow: Any, *,
 
 
 def normalize_weight(value: Any) -> Any:
-    """WorkflowHistoryOut.weight 的 Literal 兜底。"""
-    return value if value in _WEIGHTS else None
+    """Weight 归一化单一入口：委托给 ``services.weights.normalize``。
+
+    响应层、历史列表与权重服务共用同一实现，大小写/空白宽容，非法值收敛为
+    ``None``。延迟导入 ``services`` 包避免与 payload/服务层形成导入环。
+    """
+    from .services.weights import normalize as _normalize_weight
+    return _normalize_weight(value)
 
 
 def normalize_affected_steps(value: Any, *,

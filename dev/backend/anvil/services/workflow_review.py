@@ -501,12 +501,19 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             raise ConflictError(
                 "evidence_stale: acknowledge stale evidence or refresh the packet")
         if approve and is_plan_gate:
-            from .workflow_definition import build_plan_review
+            from .workflow_definition import (
+                build_cycle_plan_review, build_plan_review)
             plan = jloads(step.get("plan_json") or "{}", {})
-            if not isinstance(plan, dict) or not isinstance(plan.get("slices"), list):
+            if not isinstance(plan, dict):
                 raise ConflictError(
-                    "plan_gate_blocked: plan is missing a `slices` list")
-            review = build_plan_review(conn, wf, plan)
+                    "plan_gate_blocked: plan is missing a `slices` or `cycles` list")
+            if isinstance(plan.get("slices"), list):
+                review = build_plan_review(conn, wf, plan)
+            elif isinstance(plan.get("cycles"), list):
+                review = build_cycle_plan_review(conn, wf, plan["cycles"])
+            else:
+                raise ConflictError(
+                    "plan_gate_blocked: plan is missing a `slices` or `cycles` list")
             if review["blocking"]:
                 raise ConflictError(
                     "plan_gate_blocked: " + "; ".join(review["blocking"]))

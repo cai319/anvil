@@ -6,7 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .workflow_payload import normalize_weight, normalize_workflow_payload
+from .workflow_payload import normalize_workflow_payload
+from .public_contract import strip_deprecated_cycle_fields
 
 
 class TaskStatus(str, Enum):
@@ -27,6 +28,21 @@ class RunStatus(str, Enum):
     completed = "completed"
     failed = "failed"
     abandoned = "abandoned"
+
+
+class WorkflowStepStatus(str, Enum):
+    """workflow_steps.status 的公开词表（见 db.py 列注释）。
+
+    ``rejected`` 仅为历史打回态保留读兼容，新写入不再产生。
+    """
+
+    pending = "pending"
+    running = "running"
+    submitted = "submitted"
+    approved = "approved"
+    rejected = "rejected"
+    failed = "failed"
+    skipped = "skipped"
 
 
 class RuntimeStatus(str, Enum):
@@ -235,7 +251,7 @@ class RunOut(BaseModel):
     suspend_kind: str | None = None
     context_reset_count: int = 0
     context_rotation_count: int = 0
-    slice_key: str | None = None
+    cycle_key: str | None = None
     wake_note: str | None = None
     dispatch_id: str | None = None
     origin: str | None = None
@@ -342,7 +358,6 @@ class WorkflowStepOut(BaseModel):
     rework_count: int = 0
     feedback: str | None = None
     source_step_id: str | None = None
-    slice_key: str | None = None
     stage: str | None = None
     # slice/cycle/loop 读模型（issue #25）：loop-mode 展开后的行坐标。
     cycle_key: str | None = None
@@ -375,7 +390,7 @@ class WorkflowStepOut(BaseModel):
     diff_stats: dict = Field(default_factory=dict)
     lease_id: str | None = None
     fence_token: int = 0
-    status: str
+    status: WorkflowStepStatus
     run_id: str | None = None
     summary: str | None = None
     started_at: str | None = None
@@ -384,6 +399,16 @@ class WorkflowStepOut(BaseModel):
     lease_holder: str | None = None
     lease_expires_at: str | None = None
     lease_fence: int | None = None
+
+
+class SliceCriteriaOut(BaseModel):
+    """slice 首轮结构化 comment 里细化出的准则；缺失只提醒，不阻断提交。"""
+
+    present: bool = False
+    entry: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    invalid: bool = False
+    warning: str | None = None
 
 
 class WorkflowSliceOut(BaseModel):
@@ -402,9 +427,13 @@ class WorkflowSliceOut(BaseModel):
     status: str = "pending"
     run_id: str | None = None
     context_key: str | None = None
-    # 占位：slice 级 pending 决策由后续 ticket 接入。
+    # 该 slice 当前 pending 的人工决策 id。
     pending_decision_id: str | None = None
     updated_at: str | None = None
+    # T15：所属 cycle 的规格（含交付物/验收/阶段/阻塞）。
+    cycle_spec: dict | None = None
+    # T16：slice 自己细化后的入口/验收准则（缺失带非阻断 warning）。
+    criteria: SliceCriteriaOut | None = None
 
 
 class WorkflowCycleOut(BaseModel):
@@ -415,10 +444,20 @@ class WorkflowCycleOut(BaseModel):
     slice_count: int = 0
     done_count: int = 0
     pending_decision_count: int = 0
+    # 审批/读模型：cycle 交付物与验收（schema_version=2 必填）。
+    delivers: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    # T15/T16：cycle 入口准则，与 slice 细化准则一起展示。
+    entry: list[str] = Field(default_factory=list)
+    # cycle 间阻塞关系（T14）：同 loop 内更早的 cycle key。
+    blocked_by: list[str] = Field(default_factory=list)
+    # refactor loop 的阶段：expand → migrate → contract（其他 kind 为 None）。
+    phase: Literal["expand", "migrate", "contract"] | None = None
 
 
 class WorkflowLoopOut(BaseModel):
     loop_id: str
+    kind: Literal["delivery", "verification", "integration", "refactor"] | None = None
     parent_loop_id: str | None = None
     depth: int = 0
     status: str = "pending"
@@ -444,11 +483,14 @@ class WorkflowOut(BaseModel):
     @classmethod
     def _normalize_payload(cls, data):
         """兼容历史/Agent 写入的非标准形状；响应序列化不再因字段形状 500。"""
-        return normalize_workflow_payload(data) if isinstance(data, dict) else data
+        if not isinstance(data, dict):
+            return data
+        # T46 contract：公开输出只留 cycle_key（含 definition 内的旧字段）。
+        return strip_deprecated_cycle_fields(normalize_workflow_payload(data))
 
     id: str
     task_id: str
-    status: Literal["running", "done", "failed", "terminated"]
+    status: Literal["running", "done", "terminated"]
     created_by: str | None = None
     created_at: str
     approved_at: str | None = None
@@ -589,7 +631,7 @@ class WorkflowGraphNodeOut(BaseModel):
     decision_authority: str = ""
     status: str | None = None
     run_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
     source_step_id: str | None = None
     rework_count: int = 0
     origin: str
@@ -612,15 +654,7 @@ class WorkflowGraphOut(BaseModel):
 
 
 class WorkflowHistoryOut(BaseModel):
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_weight(cls, data):
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        out["weight"] = normalize_weight(out.get("weight"))
-        return out
-
+    # weight 已在 services.workflow.list_for_task 经单一入口归一化，此处不再重复。
     id: str
     task_id: str
     status: str
@@ -641,6 +675,17 @@ class WorkflowHistoryOut(BaseModel):
     step_count: int = 0
     approved_count: int | None = None
     metrics: WorkflowMetricsOut | None = None
+
+
+class TaskWeightOut(BaseModel):
+    """任务级流程强度覆盖（POST/DELETE /tasks/{tid}/workflow-weight）。"""
+
+    task_id: str
+    weight: Literal["light", "standard", "strict"] | None = None
+    requires_restart: bool = False
+    running_workflow_id: str | None = None
+    running_execution_no: int | None = None
+    running_weight: Literal["light", "standard", "strict"] | None = None
 
 
 class TaskOut(BaseModel):
@@ -684,7 +729,7 @@ class TaskOut(BaseModel):
     blocking_step_id: str | None = None
     reason: str | None = None
     source_task_id: str | None = None
-    source_slice_key: str | None = None
+    source_cycle_key: str | None = None
     source_step_id: str | None = None
     source_workflow_id: str | None = None
     requested_by: str | None = None
@@ -937,7 +982,7 @@ class SubagentRecordOut(BaseModel):
     proc_generation: int | None = None
     native_session_id: str | None = None
     parent_tool_use_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
     step_id: str | None = None
     interrupt_reason: str | None = None
 
@@ -963,8 +1008,9 @@ class ContextManifestOut(BaseModel):
     run_id: str | None = None
     role_slug: str
     task_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
     kind: str
+    stage: str | None = None
     budget_chars: int = 0
     total_chars: int = 0
     blocks: list[ContextManifestBlockOut] = Field(default_factory=list)
@@ -982,7 +1028,7 @@ class TimelineEventOut(BaseModel):
     seq: int | None = None
     workflow_id: str | None = None
     step_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
     execution_no: int | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
 
@@ -1046,7 +1092,7 @@ class TaskLeasesOut(BaseModel):
 class RoleTaskContextOut(BaseModel):
     context_key: str | None = None
     task_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
     slice_title: str | None = None
     task_title: str
     task_status: str | None = None
@@ -1062,7 +1108,7 @@ class RoleTaskContextOut(BaseModel):
 class RoleQueueItemOut(BaseModel):
     run_id: str | None = None
     task_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
 
 
 class RoleQueueTaskOut(BaseModel):
@@ -1075,7 +1121,7 @@ class RoleQueueTaskOut(BaseModel):
 
 class RoleQueueContextOut(BaseModel):
     task_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
     count: int = 0
     ahead_count: int = 0
 
@@ -1117,9 +1163,9 @@ class RoleRuntimeStatusOut(BaseModel):
     current_task_id: str | None = None
     current_run_id: str | None = None
     current_step_id: str | None = None
-    current_slice_key: str | None = None
+    current_cycle_key: str | None = None
     context_task_id: str | None = None
-    context_slice_key: str | None = None
+    context_cycle_key: str | None = None
     context_key: str | None = None
     switching: bool = False
     queue_len: int = 0
@@ -1234,7 +1280,7 @@ class TaskDispatchOut(BaseModel):
     source_task_id: str
     source_workflow_id: str | None = None
     source_step_id: str | None = None
-    source_slice_key: str | None = None
+    source_cycle_key: str | None = None
     requester_run_id: str | None = None
     requested_by: str | None = None
     target_task_id: str
@@ -1435,6 +1481,7 @@ class NoteWriteIn(BaseModel):
     scope: str | None = None
     task_id: str | None = None
     slice_key: str | None = None
+    cycle_key: str | None = None
     source_task: str | None = None
     tags: list[str] = Field(default_factory=list)
     repo: str | None = None

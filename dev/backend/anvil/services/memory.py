@@ -252,13 +252,14 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
         meta.get("module"), meta.get("confidence"), now, source,
         meta.get("content_hash"), card_title, card_tldr, jdumps(card_fields),
         practice_task_id, practice_run_id, outcome, verified_at, status,
-        jdumps(source_knowledge or []), meta.get("slice_key"),
+        jdumps(source_knowledge or []), meta.get("slice_key"), meta.get("slice_key"),
     )
     columns = (
         "id, role_slug, path, content, created_at, kind, scope, "
         "task_id, source_task, tags_json, repo, repo_id, module, confidence, updated_at, "
         "source, content_hash, title, tldr, fields_json, practice_task_id, "
-        "practice_run_id, outcome, verified_at, status, source_knowledge_json, slice_key"
+        "practice_run_id, outcome, verified_at, status, source_knowledge_json, "
+        "slice_key, cycle_key"
     )
     placeholders = ",".join("?" for _ in values)
     if _notes_path_is_unique(conn):
@@ -276,7 +277,7 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
             "practice_run_id=excluded.practice_run_id, outcome=excluded.outcome, "
             "verified_at=excluded.verified_at, status=excluded.status, "
             "source_knowledge_json=excluded.source_knowledge_json, "
-            "slice_key=excluded.slice_key",
+            "slice_key=excluded.slice_key, cycle_key=excluded.cycle_key",
             values)
     else:
         conn.execute("DELETE FROM notes WHERE role_slug=? AND path=?",
@@ -294,6 +295,7 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
         "kind": meta["kind"], "scope": meta["scope"],
         "task_id": meta.get("task_id"), "source_task": meta.get("source_task"),
         "slice_key": meta.get("slice_key"),
+        "cycle_key": meta.get("slice_key"),
         "tags": meta.get("tags") or [], "repo": meta.get("repo"),
         "repo_id": meta.get("repo_id"),
         "module": meta.get("module"), "confidence": meta.get("confidence"),
@@ -600,16 +602,6 @@ def migrate_memory_file(conn: sqlite3.Connection, role: str, *,
         **preview, "dry_run": False, "cards_created": created,
         "cards_deduped": deduped, "archive": archive_path,
     }
-
-
-def read_memory_file(role: str, max_chars: int = 4000) -> str:
-    """读角色 MEMORY.md（尾部 max_chars）；仅保留给 legacy/清理逻辑。"""
-    p = config.AGENTS_DIR / role / "MEMORY.md"
-    try:
-        text = read_text_file(p)
-    except OSError:
-        return ""
-    return text[-max_chars:] if len(text) > max_chars else text
 
 
 def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None,
@@ -1146,8 +1138,6 @@ def shared_lessons(conn: sqlite3.Connection, tags: list[str] | None = None,
     return out
 
 
-
-
 def _safe_repo(repo: str) -> str:
     """repo 名称来自 API/Agent，限制为单段安全字符，避免路径穿越。"""
     from ..util import safe_component
@@ -1173,14 +1163,6 @@ def _append_lesson_file(repo: str, content: str, tags: list[str], source_task: s
     source = f" (source: {source_task})" if source_task else ""
     with open(target, "a", encoding="utf-8") as fh:
         fh.write(f"\n- {content} {tag_text}{source}\n")
-
-
-def list_shared_lesson_lines(repo: str = "shared") -> list[str]:
-    p = _lesson_path(repo)
-    try:
-        return [ln for ln in read_text_file(p).splitlines() if ln.strip()]
-    except OSError:
-        return []
 
 
 # ---- proposals（角色演化审批，§9） ----------------------------------------
@@ -1314,17 +1296,6 @@ def _read_home_file(role: str, rel_path: str) -> str:
         return read_text_file(target)
     except OSError:
         return ""
-
-
-def _append_to_home_file(role: str, rel_path: str, content: str) -> None:
-    """追加写文件（文件是真相）；失败不吞 OSError，直接抛出。"""
-    home = (config.AGENTS_DIR / role).resolve()
-    target = (home / rel_path).resolve()
-    if not target.is_relative_to(home):
-        raise ValueError("path escapes role home")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with open(target, "a", encoding="utf-8") as fh:
-        fh.write("\n" + content + "\n")
 
 
 def _replace_home_file(role: str, rel_path: str, content: str) -> None:

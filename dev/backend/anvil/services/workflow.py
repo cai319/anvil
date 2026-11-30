@@ -19,7 +19,7 @@ from __future__ import annotations
 from .. import config  # noqa: F401
 from . import dossier, leases, ledger, reviews, weights  # noqa: F401
 from .workflow_common import (  # noqa: F401
-    RUN_ACTIVE, STEP_DONE, _steps, get_workflow, get_for_task, list_for_task,
+    STEP_DONE, _steps, get_workflow, get_for_task, list_for_task,
     _assert_current_run, _step_activity, _mention, open_delegations,
     child_task_wait_state, _assert_delegations_done, _close_child_task_rows,
     close_step_delegations, _transitive_downstream, _held_lifecycles,
@@ -36,7 +36,7 @@ from .workflow_definition import (  # noqa: F401
     _workflow_roles, _validate_issue_board, _participant_roles, _definition_roles,
     definition_roles,
     preview_participant_sync, sync_workflow_participants, validate_role_coverage,
-    validate_definition, enforce_brief_coverage,
+    validate_definition, reject_legacy_top_level_loop, enforce_brief_coverage,
     terminate_running_workflows, _terminate_running_workflow,
     _clear_restarted_slice_contexts, create_workflow, _create_workflow_locked
 )
@@ -64,13 +64,13 @@ from .workflow_review import (  # noqa: F401
 )
 
 __all__ = [
-    'RUN_ACTIVE', 'STEP_DONE', 'get_workflow', 'get_for_task', 'list_for_task',
+    'STEP_DONE', 'get_workflow', 'get_for_task', 'list_for_task',
     'open_delegations', 'child_task_wait_state', 'close_step_delegations',
     'workflow_lifecycle_lock', 'logger', 'normalize_definition', 'LOOP_PHASES',
     'LOOP_HINT_PHASES', 'SLICE_ID_RE', 'LOOP_RESERVED_IDS', 'SLICE_COLLAB_RULE',
     'apply_slice_plan', 'preview_participant_sync', 'sync_workflow_participants',
     'definition_roles', 'validate_role_coverage', 'validate_definition',
-    'enforce_brief_coverage',
+    'reject_legacy_top_level_loop', 'enforce_brief_coverage',
     'terminate_running_workflows',
     'create_workflow', 'RevisionConflict', 'preview_revision', 'apply_revision',
     'explain_dispatch', 'step_prompt', 'advance', 'resume_runs_for_task',

@@ -8,7 +8,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config
+from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import ledger
 
@@ -79,24 +79,16 @@ def runtime_of_role(conn: sqlite3.Connection, role: str) -> str | None:
 
 # 并发额度只统计真正占用进程的阶段；suspended/submitted/reviewing 都是空闲等待，
 # 不应把角色/系统额度占满（design §5.6 “同时最多几个运行”）。
-CONCURRENCY_RUN_STATUSES = ("created", "projecting", "running")
+# 集合来自 `anvil.run_status.EXECUTING_RUN_STATUSES`（单一来源，T36）。
 
 
 def _active_run_rows(conn: sqlite3.Connection):
     """当前活跃 run（正在创建/投影/运行）；空闲 claim 与挂起会话不占并发额度。"""
     return conn.execute(
-        "SELECT role_slug, task_id FROM runs WHERE status IN (?,?,?)",
-        CONCURRENCY_RUN_STATUSES,
+        "SELECT role_slug, task_id FROM runs WHERE status IN "
+        f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
+        run_status.EXECUTING_RUN_STATUSES,
     ).fetchall()
-
-
-def _active_pairs(conn: sqlite3.Connection) -> set[tuple[str, str | None]]:
-    """活跃工作单元 (role, task)：以 run 为准；空闲 claim 不占并发额度。"""
-    pairs: set[tuple[str, str | None]] = set()
-    for r in _active_run_rows(conn):
-        if r["role_slug"]:
-            pairs.add((r["role_slug"], r["task_id"]))
-    return pairs
 
 
 def _active_count(conn: sqlite3.Connection, runtime_id: str | None = None) -> int:
@@ -113,8 +105,9 @@ def _active_count(conn: sqlite3.Connection, runtime_id: str | None = None) -> in
 
 def _role_active_count(conn: sqlite3.Connection, role: str) -> int:
     row = conn.execute(
-        "SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN (?,?,?)",
-        (role, *CONCURRENCY_RUN_STATUSES),
+        "SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN "
+        f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
+        (role, *run_status.EXECUTING_RUN_STATUSES),
     ).fetchone()
     return int(row["n"])
 
@@ -160,7 +153,8 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
         from . import runs as runs_service
         for run in conn.execute(
             "SELECT id FROM runs WHERE task_id=? AND status NOT IN "
-            "('completed','failed','abandoned')", (tid,)).fetchall():
+            f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
+            (tid,)).fetchall():
             runs_service.set_status(conn, run["id"], "abandoned", ended_at=now)
         conn.execute(
             "UPDATE task_role_claims SET status='released', lease_expires_at=NULL, updated_at=? "
@@ -186,7 +180,7 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
         from . import runs as runs_service
         for run in conn.execute(
             "SELECT id FROM runs WHERE task_id=? AND role_slug=? AND status NOT IN "
-            "('completed','failed','abandoned')",
+            f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
             (c["task_id"], c["role_slug"])).fetchall():
             runs_service.set_status(conn, run["id"], "abandoned", ended_at=now)
         other = conn.execute(
@@ -298,7 +292,8 @@ def _run_liveness(conn: sqlite3.Connection, task_id: str,
     - 没有非终态 run：不续租，按原逻辑回收。
     """
     q = ("SELECT id, status, native_session_id FROM runs WHERE task_id=? "
-         "AND status NOT IN ('completed','failed','abandoned')")
+         "AND status NOT IN "
+         f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})")
     params: list = [task_id]
     if role_slug:
         q += " AND role_slug=?"
@@ -356,7 +351,8 @@ def _terminate_runs(conn: sqlite3.Connection, task_id: str, role_slug: str | Non
     from ..platform import factory  # 惰性导入避免循环
 
     q = ("SELECT native_session_id FROM runs WHERE task_id=? "
-         "AND status NOT IN ('completed','failed','abandoned')")
+         "AND status NOT IN "
+         f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})")
     params: list = [task_id]
     if role_slug:
         q += " AND role_slug=?"

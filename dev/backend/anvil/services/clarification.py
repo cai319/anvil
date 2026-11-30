@@ -18,7 +18,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .. import config
+from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import ledger, roles as roles_service, task_workspace, tasks as tasks_service, weights
 
@@ -28,7 +28,9 @@ MAX_ROUNDS = 10
 CLARIFY_MARKER = "[anvil:clarify]"
 QUESTION_BLOCK_RE = re.compile(
     r"```anvil-questions\s*\n?(.*?)```", re.IGNORECASE | re.DOTALL)
-PLAN_SHAPES = ("flat", "slices", "auto")
+PLAN_SHAPES = ("flat", "loop", "auto")
+# 升级前的 `slices` 只作为历史只读值：读侧映射为 `loop`，新写入一律拒绝。
+LEGACY_PLAN_SHAPES = ("slices",)
 LIST_FIELDS = (
     "non_goals", "constraints", "acceptance", "assumptions", "open_questions", "risks")
 TEXT_FIELDS = ("goal", "true_intent", "weight_rationale", "plan_shape_rationale")
@@ -36,9 +38,6 @@ BRIEF_KEYS = set(TEXT_FIELDS) | set(LIST_FIELDS) | {
     "weight", "plan_shape", "basis_hash", "confirmed_at", "confirmed_by"}
 BASIS_FIELDS = (
     "title", "description", "type", "repo", "scope_paths", "acceptance", "base_branch")
-ACTIVE_RUN_STATUSES = (
-    "created", "projecting", "running", "submitted", "reviewing", "suspended")
-THINKING_RUN_STATUSES = ("created", "projecting", "running")
 CONFIRM_REQUIRED_TEXT = ("goal", "true_intent")
 CONFIRM_REQUIRED_LIST = ("acceptance",)
 
@@ -71,19 +70,19 @@ def _has_pending_draft(conn: sqlite3.Connection, task_id: str) -> bool:
 
 
 def _has_active_non_clarify_run(conn: sqlite3.Connection, task_id: str) -> bool:
-    placeholders = ",".join("?" for _ in ACTIVE_RUN_STATUSES)
+    placeholders = run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)
     return conn.execute(
         f"SELECT 1 FROM runs WHERE task_id=? AND status IN ({placeholders}) "
         "AND COALESCE(origin,'') != 'clarify' LIMIT 1",
-        (task_id, *ACTIVE_RUN_STATUSES),
+        (task_id, *run_status.ACTIVE_RUN_STATUSES),
     ).fetchone() is not None
 
 
 def _has_active_run(conn: sqlite3.Connection, task_id: str) -> bool:
-    placeholders = ",".join("?" for _ in ACTIVE_RUN_STATUSES)
+    placeholders = run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)
     return conn.execute(
         f"SELECT 1 FROM runs WHERE task_id=? AND status IN ({placeholders}) LIMIT 1",
-        (task_id, *ACTIVE_RUN_STATUSES),
+        (task_id, *run_status.ACTIVE_RUN_STATUSES),
     ).fetchone() is not None
 
 
@@ -93,19 +92,19 @@ def _is_thinking(conn: sqlite3.Connection, task: dict, status: str) -> bool:
     suspended 表示已发完消息、等待 human，不算思考；failed/abandoned 也不算。
     """
     planner = str(task.get("planner") or "cindy")
-    placeholders = ",".join("?" for _ in THINKING_RUN_STATUSES)
+    placeholders = run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)
     if status == "in_progress":
         return conn.execute(
             f"SELECT 1 FROM runs WHERE task_id=? AND role_slug=? "
             f"AND origin='clarify' AND status IN ({placeholders}) LIMIT 1",
-            (task["id"], planner, *THINKING_RUN_STATUSES),
+            (task["id"], planner, *run_status.EXECUTING_RUN_STATUSES),
         ).fetchone() is not None
     if status == "confirmed":
         return conn.execute(
             f"SELECT 1 FROM runs WHERE task_id=? AND role_slug=? "
             f"AND COALESCE(origin,'') != 'clarify' "
             f"AND status IN ({placeholders}) LIMIT 1",
-            (task["id"], planner, *THINKING_RUN_STATUSES),
+            (task["id"], planner, *run_status.EXECUTING_RUN_STATUSES),
         ).fetchone() is not None
     return False
 
@@ -124,7 +123,7 @@ def _has_execution_run(conn: sqlite3.Connection, task_id: str) -> bool:
         "step_id IS NOT NULL OR workflow_id IS NOT NULL "
         "OR origin IN ('mention','dispatch') "
         "OR (origin IS NULL AND prompt IS NULL "
-        "    AND status IN ('completed','failed','abandoned'))"
+        f"    AND status IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)}))"
         ") LIMIT 1", (task_id,)
     ).fetchone() is not None
 
@@ -178,7 +177,8 @@ def basis_hash(task: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _normalize_brief(brief: dict | None, *, strict: bool) -> dict:
+def _normalize_brief(brief: dict | None, *, strict: bool,
+                     allow_legacy_shape: bool = False) -> dict:
     if brief is None:
         brief = {}
     if not isinstance(brief, dict):
@@ -207,9 +207,14 @@ def _normalize_brief(brief: dict | None, *, strict: bool) -> dict:
         out["weight"] = weight
     if brief.get("plan_shape") is not None:
         shape = str(brief["plan_shape"]).strip().lower()
-        if shape not in PLAN_SHAPES:
-            raise ValueError(f"invalid brief.plan_shape: {brief['plan_shape']!r}")
-        out["plan_shape"] = shape
+        if shape in PLAN_SHAPES:
+            out["plan_shape"] = shape
+        elif allow_legacy_shape and shape in LEGACY_PLAN_SHAPES:
+            out["plan_shape"] = shape
+        else:
+            raise ValueError(
+                f"invalid brief.plan_shape: {brief['plan_shape']!r}; expected one "
+                f"of {', '.join(PLAN_SHAPES)}")
 
     if strict:
         missing = [key for key in CONFIRM_REQUIRED_TEXT if not out.get(key)]
@@ -222,9 +227,16 @@ def _normalize_brief(brief: dict | None, *, strict: bool) -> dict:
     return out
 
 
+def _present_plan_shape(shape: Any) -> Any:
+    """读侧展示：历史 `slices` 映射为 `loop`。"""
+    value = str(shape).strip().lower() if shape is not None else None
+    return "loop" if value in LEGACY_PLAN_SHAPES else shape
+
+
 def brief_ready(brief: dict | None) -> bool:
     try:
-        _normalize_brief(brief, strict=True)
+        # 读侧兼容历史 `slices`，否则旧简报会被判成未就绪而无法继续规划。
+        _normalize_brief(brief, strict=True, allow_legacy_shape=True)
         return True
     except ValueError:
         return False
@@ -305,15 +317,18 @@ def project_brief(conn: sqlite3.Connection, task_id: str, brief: dict) -> Path:
 def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
     task = _require_task(conn, task_id)
     status = str(task.get("clarification_status") or "none")
-    brief = task.get("intent_brief")
-    if not isinstance(brief, dict):
-        brief = None
-    ready = brief_ready(brief)
+    raw_brief = task.get("intent_brief")
+    if not isinstance(raw_brief, dict):
+        raw_brief = None
+    ready = brief_ready(raw_brief)
+    brief = dict(raw_brief) if raw_brief is not None else None
+    if brief is not None and "plan_shape" in brief:
+        brief["plan_shape"] = _present_plan_shape(brief["plan_shape"])
     weight = (brief or {}).get("weight") or task.get("workflow_weight")
     weight_source = task.get("workflow_weight_source")
     if weight and not weight_source:
         weight_source = "cindy" if brief else None
-    plan_shape = (brief or {}).get("plan_shape")
+    plan_shape = _present_plan_shape((raw_brief or {}).get("plan_shape"))
     can_edit = status in ("in_progress", "stale")
     if status == "confirmed":
         can_edit = (not _has_active_run(conn, task_id)
@@ -712,39 +727,59 @@ def apply_confirmed_weight(conn: sqlite3.Connection, task_id: str,
 def enforce_plan_shape(conn: sqlite3.Connection, task_id: str, tree: dict) -> None:
     """按已确认简报的 plan_shape 校验 workflow 结构。
 
-    - flat：不允许 plan_slices 步骤或 loop 模板；
-    - slices：必须同时有 plan_slices 步骤与 loop 模板；
-    - auto：不约束。
-    在 normalize_definition 之后调用，检查服务端展开后的实际结构。
+    - flat：禁止任何 loop（step-level 与顶层 loop 模板都算）；
+    - loop：要求至少一个 step-level loop；
+    - auto：不约束；
+    - slices（历史只读）：豁免新规则，仍按旧路径要求 plan_slices 步骤 +
+      顶层 loop 模板。
+    读取的是落库原始值，因此旧简报的 slices 不会被读侧映射丢失。
+    create/update/approve 三个入口都在 normalize_definition 之后调用，
+    检查服务端展开后的实际结构。
     """
     brief = confirmed_brief(conn, task_id)
     if not brief:
         return
     shape = str(brief.get("plan_shape") or "auto").strip().lower()
-    if shape == "auto":
-        return
     steps = tree.get("steps") or tree.get("children") or []
-    has_plan_slices = any(
-        str(step.get("kind") or "") == "plan_slices"
-        for step in steps if isinstance(step, dict))
-    # step 级 loop 是 loop 模式的新写法（issue #25），与 plan_slices+loop 模板同类。
+    # step 级 loop 是 loop 模式的新写法（issue #25）；顶层 loop 只属于 legacy
+    # plan_slices 模板或旧结构。
     has_step_loop = any(
         isinstance(step.get("loop"), dict)
         for step in steps if isinstance(step, dict))
-    has_loop = isinstance(tree.get("loop"), dict)
-    if shape == "flat" and (has_plan_slices or has_loop or has_step_loop):
-        raise ConflictError(
-            "confirmed plan_shape=flat; submit flat steps without "
-            "plan_slices/loop")
-    if shape == "slices" and not (
-            has_step_loop or (has_plan_slices and has_loop)):
-        raise ConflictError(
-            "confirmed plan_shape=slices; submit a step-level loop or "
-            "a plan_slices step plus a loop template")
+    has_top_loop = isinstance(tree.get("loop"), dict)
+    if shape == "auto":
+        return
+    if shape == "flat":
+        found = []
+        if has_step_loop:
+            found.append("step-level loop")
+        if has_top_loop:
+            found.append("top-level loop")
+        if found:
+            raise ConflictError(
+                "confirmed plan_shape=flat; flat plans allow no loop, but the "
+                f"draft declares {' and '.join(found)}. Remove all loops to stay "
+                "flat, or confirm plan_shape=loop/auto first")
+        return
+    if shape == "loop":
+        if not has_step_loop:
+            raise ConflictError(
+                "confirmed plan_shape=loop; loop plans require at least one "
+                "step-level loop (`loop` on a step). Add a step-level loop, or "
+                "confirm plan_shape=flat/auto first")
+        return
+    if shape == "slices":
+        has_plan_slices = any(
+            str(step.get("kind") or "") == "plan_slices"
+            for step in steps if isinstance(step, dict))
+        if not (has_step_loop or (has_plan_slices and has_top_loop)):
+            raise ConflictError(
+                "confirmed plan_shape=slices; legacy plans require a step-level "
+                "loop or a plan_slices step plus a top-level loop template")
 
 
 def _question_block_questions(message: str) -> list[Any] | None:
-    """解析消息里的结构化问题块；无效或为空返回 None。"""
+    """解析消息里的结构化问题块；无块、无效或为空返回 None。"""
     match = QUESTION_BLOCK_RE.search(message or "")
     if match is None:
         return None
@@ -756,22 +791,30 @@ def _question_block_questions(message: str) -> list[Any] | None:
     return questions if isinstance(questions, list) and questions else None
 
 
-def count_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
-    """按实际消息统计 Cindy 主动发出的 grill 问题批次。
+def _has_malformed_question_block(message: str) -> bool:
+    """消息带 anvil-questions 块，但块不是合法 JSON / 没有非空 questions。"""
+    if QUESTION_BLOCK_RE.search(message or "") is None:
+        return False
+    return _question_block_questions(message) is None
 
-    只数本轮澄清（最近一次 clarification.started 之后）中 planner/onboarding
-    发给 human、且带合法 anvil-questions 块的消息；human 的追问与修正不计数。
-    """
+
+def _rounds_any_mention() -> bool:
+    """澄清轮次统计方式：任意 mention 计轮（默认）还是旧的问题批次计轮。"""
+    return bool(getattr(config, "CLARIFY_ROUNDS_ANY_MENTION", True))
+
+
+def _mention_rows(conn: sqlite3.Connection, task: dict) -> list[Any]:
+    """本轮澄清（最近一次 clarification.started 之后）planner→human 的 mention。"""
     started = conn.execute(
         "SELECT ts FROM events WHERE task_id=? AND event_type='clarification.started' "
         "ORDER BY ts DESC LIMIT 1", (task["id"],)).fetchone()
     since = str(started["ts"]) if started else ""
     planner = str(task.get("planner") or "cindy")
     rows = conn.execute(
-        "SELECT role_slug, payload_json, created_at FROM activities "
+        "SELECT id, role_slug, run_id, payload_json, created_at FROM activities "
         "WHERE task_id=? AND kind='mention' AND created_at>=? "
         "ORDER BY created_at, id", (task["id"], since)).fetchall()
-    count = 0
+    out: list[Any] = []
     for row in rows:
         role = str(row["role_slug"] or "")
         if role != planner and not roles_service.is_onboarding(conn, role):
@@ -782,14 +825,37 @@ def count_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
             continue
         if not isinstance(payload, dict) or payload.get("target") != "human":
             continue
-        message = str(payload.get("message") or "")
-        if _question_block_questions(message) is not None:
+        out.append((row, str(payload.get("message") or "")))
+    return out
+
+
+def count_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
+    """统计 Cindy 主动推进入澄清的轮次。
+
+    - 默认（``CLARIFY_ROUNDS_ANY_MENTION``）：任意 planner/onboarding→human
+      mention 计一轮；同一回合（同 ``run_id``）的多条按最近序号去重，只计一轮。
+    - 关闭开关：回退旧规则，只数带合法 ``anvil-questions`` 块的问题批次。
+    human 的追问与修正始终不计数。
+    """
+    any_mention = _rounds_any_mention()
+    count = 0
+    seen_turns: set[str] = set()
+    for row, message in _mention_rows(conn, task):
+        if any_mention:
+            run_id = row["run_id"]
+            # 同一 run 视为同一回合；旧数据/直连调用没有 run_id 时各自成一轮。
+            turn = f"run:{run_id}" if run_id else f"mention:{row['id']}"
+            if turn in seen_turns:
+                continue
+            seen_turns.add(turn)
+            count += 1
+        elif _question_block_questions(message) is not None:
             count += 1
     return min(count, MAX_ROUNDS)
 
 
 def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
-    """把 tasks.clarification_round 校准为实际问题批次数（兼容旧数据/升级）。"""
+    """把 tasks.clarification_round 校准为实际轮次（兼容旧数据/升级）。"""
     current = int(task.get("clarification_round") or 0)
     if str(task.get("clarification_status") or "none") != "in_progress":
         return current
@@ -804,10 +870,15 @@ def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
 
 
 def record_question_round(conn: sqlite3.Connection, task_id: str, *,
-                          actor: str) -> int:
-    """mention 落库后校准轮次；只有实际新增问题批次时才写事件。"""
+                          actor: str, message: str | None = None) -> int:
+    """mention 落库后校准轮次；实际新增轮次时才写事件。
+
+    新规则下，若本轮 mention 携带的问题块格式错误，追加一条系统提醒，
+    避免格式问题被静默忽略（仍按任意 mention 计轮）。
+    """
     task = _require_task(conn, task_id)
     current = int(task.get("clarification_round") or 0)
+    status = str(task.get("clarification_status") or "none")
     round_no = sync_question_rounds(conn, task)
     if round_no > current:
         ledger.emit(
@@ -815,6 +886,12 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
             actor_type="role", actor=actor,
             payload={"round": round_no, "max_rounds": MAX_ROUNDS})
         conn.commit()
+    if (status == "in_progress" and _rounds_any_mention()
+            and message is not None and _has_malformed_question_block(message)):
+        tasks_service.context_note(
+            conn, task_id, "system",
+            "Cindy 的 anvil-questions 问题块格式无效，本轮仍计入澄清轮次；"
+            "请检查是否为合法 JSON 且包含非空 questions 列表。")
     return round_no
 
 
@@ -846,14 +923,14 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     if replace_active:
         for row in conn.execute(
             "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
-            "AND status NOT IN ('completed','failed','abandoned')",
+            f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
             (task_id, planner),
         ).fetchall():
             runs_service.set_status(conn, row["id"], "abandoned", ended_at=now_iso())
     else:
         existing = conn.execute(
             "SELECT * FROM runs WHERE task_id=? AND role_slug=? AND origin='clarify' "
-            "AND status NOT IN ('completed','failed','abandoned') "
+            f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)}) "
             "ORDER BY started_at DESC, rowid DESC LIMIT 1",
             (task_id, planner)).fetchone()
         if existing is not None:
@@ -871,36 +948,32 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     must_conclude = round_no >= MAX_ROUNDS
     if assignees is None:
         assignees = planning_service._assignees(conn, task_id)
-    roster = planning_service.build_roster(conn, task_id, assignees)
-    brief = task.get("intent_brief")
-    if not isinstance(brief, dict):
-        brief = None
 
+    # run 只保存最小阶段输入（轮次/人回复/收束要求）；简报草稿、Roster、知识与
+    # 时间线由上下文装配器在冷唤醒时实时读取（services.context_assembler）。
+    any_mention = _rounds_any_mention()
     prompt = CLARIFY_MARKER + "\n" + CLARIFY_PROTOCOL
     prompt += (
         "\n\n## 当前澄清状态\n"
-        f"- 已提出的 grill 问题轮次：{round_no}/{MAX_ROUNDS}\n"
-        f"- 本轮如提出新一批问题，将记为第 {min(round_no + 1, MAX_ROUNDS)} 轮\n"
+        f"- 已消耗的澄清轮次：{round_no}/{MAX_ROUNDS}\n"
+        f"- 本轮再次向 human 发送 mention，将记为第 "
+        f"{min(round_no + 1, MAX_ROUNDS)} 轮\n"
+        f"- 轮次统计：{'任意 mention 计轮（同一回合多条只计一轮）' if any_mention else '仅合法问题批次计轮'}\n"
         f"- must_conclude：{'true' if must_conclude else 'false'}\n")
-    if brief:
-        prompt += ("\n## 当前简报草稿（在此基础上修正，不要丢失已确认内容）\n"
-                   + json.dumps(brief, ensure_ascii=False, indent=2))
-    else:
-        prompt += "\n## 当前简报草稿\n尚无；本轮开始建立。\n"
-    prompt += ("\n## 参与角色（Roster）\n"
-               + planning_service.render_roster(conn, task_id, roster))
     size_block = planning_service._task_size_block(task)
     if size_block:
         prompt += "\n\n## 任务规模信息（参考）\n" + size_block
-    knowledge_block = planning_service._task_knowledge_block(conn, task)
-    if knowledge_block:
-        prompt += "\n\n## 任务知识与仓库上下文\n" + knowledge_block
     if human_message and str(human_message).strip():
         prompt += "\n\n## human 本轮回复\n" + str(human_message).strip()
     if must_conclude:
         prompt += (
             "\n\n## 本轮强制收束\n已达 grill 问题上限：不再开新问题。"
             "写最终简报并用 anvil task mention 请求 human 确认。\n")
+    elif any_mention:
+        prompt += (
+            "\n\n## 本轮要求\n先更新简报草稿，再用 anvil task mention 通知 human；"
+            "然后结束回合。human 的追问/修正不消耗轮次；但你每次向 human 发送 "
+            "mention 都计一轮（同一回合多条只计一轮），请把这一轮要说的合并到一条消息里。\n")
     else:
         prompt += (
             "\n\n## 本轮要求\n先更新简报草稿，再用 anvil task mention 通知 human；"
@@ -909,7 +982,8 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     if reason:
         prompt += f"\n## 触发原因\n{reason}\n"
 
-    run = runs_service.create_run(conn, planner, task_id, prompt=prompt, origin="clarify")
+    run = runs_service.create_run(
+        conn, planner, task_id, prompt=prompt, origin="clarify", stage="clarify")
     ledger.emit(
         conn, "clarification.round_started", task_id=task_id, run_id=run["id"],
         actor_type="system", actor="system",

@@ -16,10 +16,10 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import config
+from . import config, run_status
 from . import shutdown as shutdown_service
 from .api.events import publish
-from .db import open_conn
+from .db import open_conn, prefer_cycle_sql
 from .platform import factory
 from .services import board as board_service
 from .services import daemon as daemon_service
@@ -29,21 +29,14 @@ from .services import (governance, knowledge_completion, knowledge_harvest, leas
                        slice_decisions, tasks as tasks_service)
 from .services import wake as wake_service
 from .services import workflow as workflow_service
-from .util import ConflictError, now_iso
+from .util import ConflictError, now_iso, now_utc, seconds_since
 
 logger = logging.getLogger(__name__)
 
 
 def _elapsed_seconds(started_at: str | None) -> float:
-    if not started_at:
-        return 0.0
-    try:
-        start = datetime.fromisoformat(started_at)
-        if start.tzinfo is None:
-            start = start.replace(tzinfo=timezone.utc)  # 无时区视为 UTC
-        return (datetime.now(timezone.utc) - start).total_seconds()
-    except (ValueError, TypeError):
-        return 0.0
+    elapsed = seconds_since(started_at)
+    return elapsed if elapsed is not None else 0.0
 
 
 class Scheduler:
@@ -162,8 +155,8 @@ class Scheduler:
         if not rsi_service.enabled():
             return
         active_count = conn.execute(
-            "SELECT COUNT(*) FROM runs WHERE status IN ('created','projecting',"
-            "'running','submitted','reviewing','suspended')").fetchone()[0]
+            "SELECT COUNT(*) FROM runs WHERE status IN "
+            f"({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})").fetchone()[0]
         if int(active_count) >= int(
                 getattr(config, "ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS", 2)):
             return
@@ -175,15 +168,15 @@ class Scheduler:
                 continue
             active = conn.execute(
                 "SELECT 1 FROM runs WHERE role_slug=? AND origin='rsi_reflect' "
-                "AND status IN ('created','projecting','running','submitted',"
-                "'reviewing','suspended') LIMIT 1", (role,)).fetchone()
+                f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)}) "
+                "LIMIT 1", (role,)).fetchone()
             if active is not None:
                 continue
             busy = conn.execute(
                 "SELECT 1 FROM runs WHERE role_slug=? "
                 "AND COALESCE(origin,'') != 'rsi_reflect' "
-                "AND status IN ('created','projecting','running','submitted',"
-                "'reviewing','suspended') LIMIT 1", (role,)).fetchone()
+                f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)}) "
+                "LIMIT 1", (role,)).fetchone()
             if busy is not None:
                 rsi_service.record_deferred(conn, role, reason="role_busy")
                 continue
@@ -307,7 +300,7 @@ class Scheduler:
                 backups.chmod(0o700)
             except OSError:
                 pass
-            stamp = datetime.now().strftime("%Y%m%d")
+            stamp = now_utc().strftime("%Y%m%d")
             target = backups / f"anvil-{stamp}.db"
             if not target.exists():
                 src = sqlite3.connect(self.db_path)
@@ -323,7 +316,7 @@ class Scheduler:
                     target.chmod(0o600)
                 except OSError:
                     pass
-            cutoff = datetime.now().timestamp() - config.BACKUP_KEEP_DAYS * 86400
+            cutoff = now_utc().timestamp() - config.BACKUP_KEEP_DAYS * 86400
             for old in backups.glob("anvil-*.db"):
                 try:
                     if old.stat().st_mtime < cutoff:
@@ -358,8 +351,8 @@ class Scheduler:
                 return runs_service.create_run(
                     conn, role, task_id, prompt=prompt,
                     step_id=step["step_id"], workflow_id=_wid,
-                    slice_key=step.get("slice_key"), stage=step.get("stage"),
-                    origin="step")
+                    slice_key=step.get("cycle_key") or step.get("slice_key"),
+                    stage=step.get("stage"), origin="step")
 
             try:
                 workflow_service.advance(conn, wid, starter=starter)
@@ -569,7 +562,8 @@ class Scheduler:
                 self._retry_or_persist_note(conn, req, run, marker)
                 return
             if tasks_service.waiting_for_human(
-                    conn, req["task_id"], role, run.get("slice_key"),
+                    conn, req["task_id"], role,
+                    run.get("cycle_key") or run.get("slice_key"),
                     step_id=run.get("step_id"), since=run.get("started_at")):
                 wake_service.mark(conn, req_id, "skipped", "waiting for human")
                 conn.commit()
@@ -666,11 +660,9 @@ class Scheduler:
         """
         timeline = [e for e in tasks_service.timeline(conn, task_id)
                     if Scheduler._in_slice_scope(e, slice_key)]
-        own = [i for i, e in enumerate(timeline)
-               if e["kind"] == "mention" and e["role"] == role]
-        if not own:
+        last = tasks_service.last_mention_index(timeline, role)
+        if last is None:
             return False
-        last = own[-1]
         target = (timeline[last].get("payload") or {}).get("target")
         if not target or target in ("human", role):
             return False
@@ -680,8 +672,9 @@ class Scheduler:
                for e in timeline[last + 1:]):
             return False
         if conn.execute(
-            "SELECT 1 FROM runs WHERE role_slug=? AND status IN (?,?,?) LIMIT 1",
-            (target, *workflow_service.RUN_ACTIVE),
+            "SELECT 1 FROM runs WHERE role_slug=? AND status IN "
+            f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
+            (target, *run_status.EXECUTING_RUN_STATUSES),
         ).fetchone():
             return True
         mgr = daemon_service.get_manager()
@@ -690,9 +683,7 @@ class Scheduler:
                 st = mgr.status(target)
             except Exception:  # noqa: BLE001
                 st = {}
-            if st.get("switching") or (
-                    st.get("alive") and (st.get("status") == "busy"
-                                         or int(st.get("queue_len") or 0) > 0)):
+            if st.get("switching") or daemon_service.is_busy_or_queued(st):
                 return True
         return False
 
@@ -740,7 +731,7 @@ class Scheduler:
         # 角色正在别的任务/上下文执行 turn：不要用看门狗把原切片拉回来。
         if conn.execute(
                 "SELECT 1 FROM runs WHERE role_slug=? AND id<>? "
-                "AND status IN ('created','projecting','running') LIMIT 1",
+                f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
                 (role, run_id)).fetchone():
             return True
         mgr = daemon_service.get_manager()
@@ -749,9 +740,7 @@ class Scheduler:
                 st = mgr.status(role)
             except Exception:  # noqa: BLE001
                 st = {}
-            if st.get("switching") or (
-                    st.get("alive") and (st.get("status") == "busy"
-                                         or int(st.get("queue_len") or 0) > 0)):
+            if st.get("switching") or daemon_service.is_busy_or_queued(st):
                 return True
         return False
 
@@ -759,9 +748,10 @@ class Scheduler:
         """步骤 run 挂起且长时间无活动 → 唤醒角色续跑；超过上限交给自动恢复（退避重排队）。"""
         now = datetime.now(timezone.utc)
         rows = conn.execute(
-            """SELECT s.workflow_id, s.step_id, s.role_slug, s.run_id, s.last_nudge_at,
+            f"""SELECT s.workflow_id, s.step_id, s.role_slug, s.run_id, s.last_nudge_at,
                       s.nudge_count, r.status AS run_status,
-                      r.slice_key AS run_slice_key, r.suspend_kind AS run_suspend_kind,
+                      {prefer_cycle_sql('slice_key', qualifier='r')} AS run_slice_key,
+                      r.suspend_kind AS run_suspend_kind,
                       r.recovery_exhausted AS run_recovery_exhausted,
                       w.task_id AS task_id,
                       (SELECT MAX(a.created_at) FROM activities a WHERE a.run_id=s.run_id) AS last_act,
@@ -825,19 +815,14 @@ class Scheduler:
             last = r["last_act"] or r["started_at"]
             if not last:
                 continue
-            try:
-                parsed = datetime.fromisoformat(last)
-                if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=timezone.utc)
-                elapsed = (now - parsed).total_seconds()
-            except (ValueError, TypeError):
+            elapsed = seconds_since(last, now=now)
+            if elapsed is None:
                 continue
             if elapsed < config.STEP_NUDGE_SECONDS:
                 continue
             if r["last_nudge_at"]:
-                try:
-                    since = (now - datetime.fromisoformat(r["last_nudge_at"])).total_seconds()
-                except (ValueError, TypeError):
+                since = seconds_since(r["last_nudge_at"], now=now)
+                if since is None:
                     since = config.STEP_NUDGE_SECONDS
                 if since < config.STEP_NUDGE_SECONDS:
                     continue
@@ -912,7 +897,7 @@ class Scheduler:
         """该角色是否已在执行/排队别的 run（同一角色串行，重启恢复不得叠跑）。"""
         if conn.execute(
                 "SELECT 1 FROM runs WHERE role_slug=? AND id<>? "
-                "AND status IN ('created','projecting','running') LIMIT 1",
+                f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
                 (role, run_id)).fetchone():
             return True
         mgr = daemon_service.get_manager()
@@ -921,9 +906,7 @@ class Scheduler:
                 st = mgr.status(role)
             except Exception:  # noqa: BLE001
                 st = {}
-            if st.get("switching") or (
-                    st.get("alive") and (st.get("status") == "busy"
-                                         or int(st.get("queue_len") or 0) > 0)):
+            if st.get("switching") or daemon_service.is_busy_or_queued(st):
                 return True
         return False
 
@@ -1000,15 +983,10 @@ class Scheduler:
             if attempts >= 2:
                 last = run.get("ended_at") or run.get("started_at")
                 if last:
-                    try:
-                        last_dt = datetime.fromisoformat(last)
-                        if last_dt.tzinfo is None:
-                            last_dt = last_dt.replace(tzinfo=timezone.utc)
-                        if (now_dt - last_dt).total_seconds() < (
-                                self._run_recovery_backoff(attempts)):
-                            continue
-                    except (ValueError, TypeError):
-                        pass
+                    elapsed = seconds_since(last, now=now_dt)
+                    if elapsed is not None and elapsed < (
+                            self._run_recovery_backoff(attempts)):
+                        continue
             dispatch_service.append_wake_note(
                 conn, run_id,
                 f"[后端重启自动恢复 #{attempts}] 服务已重启，本次运行已自动恢复。"
@@ -1056,7 +1034,7 @@ class Scheduler:
             run = dict(raw)
             role = run["role_slug"]
             task_id = run["task_id"]
-            slice_key = run.get("slice_key")
+            slice_key = run.get("cycle_key") or run.get("slice_key")
             attempts = int(run.get("recovery_count") or 0) + 1
             fc = str(run.get("failure_class") or "")
             # 环境错误只有在修复后（金丝雀重新通过）才允许自动恢复；否则反复重试
@@ -1086,10 +1064,10 @@ class Scheduler:
                  "AND status IN ('created','projecting','running','submitted','reviewing')")
             params: list = [role, task_id, run["id"]]
             if slice_key:
-                q += " AND slice_key=?"
+                q += f" AND {prefer_cycle_sql('slice_key')}=?"
                 params.append(slice_key)
             else:
-                q += " AND slice_key IS NULL"
+                q += f" AND {prefer_cycle_sql('slice_key')} IS NULL"
             if conn.execute(q + " LIMIT 1", params).fetchone():
                 continue
             # 等 human 的 HITL 场景不自动重试。
@@ -1099,14 +1077,9 @@ class Scheduler:
                 continue
             last = run.get("ended_at") or run.get("started_at")
             if last:
-                try:
-                    last_dt = datetime.fromisoformat(last)
-                    if last_dt.tzinfo is None:
-                        last_dt = last_dt.replace(tzinfo=timezone.utc)
-                    if (now_dt - last_dt).total_seconds() < self._run_recovery_backoff(attempts):
-                        continue
-                except (ValueError, TypeError):
-                    pass
+                elapsed = seconds_since(last, now=now_dt)
+                if elapsed is not None and elapsed < self._run_recovery_backoff(attempts):
+                    continue
             if attempts > max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS)):
                 conn.execute(
                     "UPDATE runs SET recovery_exhausted=1 WHERE id=?", (run["id"],))
@@ -1160,8 +1133,8 @@ class Scheduler:
             return
         pm = factory.get_platform()[0]
         rows = conn.execute(
-            "SELECT id, task_id, slice_key, step_id, native_session_id, started_at, "
-            "timeout_seconds "
+            "SELECT id, task_id, " + prefer_cycle_sql("slice_key") + " AS slice_key, "
+            "step_id, native_session_id, started_at, timeout_seconds "
             "FROM runs WHERE status='running' AND native_session_id IS NOT NULL"
         ).fetchall()
         for r in rows:
@@ -1323,7 +1296,7 @@ class Scheduler:
             "SELECT r.id, r.role_slug, t.status AS task_status "
             "FROM runs r JOIN tasks t ON t.id=r.task_id "
             "WHERE t.status IN ('done','closed') "
-            "AND r.status NOT IN ('completed','failed','abandoned')"
+            f"AND r.status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})"
         ).fetchall()
         changed = False
         for row in rows:
@@ -1357,7 +1330,9 @@ class Scheduler:
         if mgr is None or not getattr(mgr, "enabled", False):
             return
         rows = conn.execute(
-            "SELECT r.id, r.role_slug, r.task_id, r.slice_key, r.step_id, rs.updated_at "
+            "SELECT r.id, r.role_slug, r.task_id, "
+            + prefer_cycle_sql("slice_key", qualifier="r") + " AS slice_key, "
+            "r.step_id, rs.updated_at "
             "FROM runs r "
             "JOIN role_sessions rs ON rs.role_slug=r.role_slug "
             "WHERE r.status='running' AND r.native_session_id LIKE 'rs:%'"
@@ -1375,18 +1350,13 @@ class Scheduler:
                 continue
             # 进程活着但正忙（或在处理排队消息）→ 这个 run 可能就在队列里，不能动。
             # 活着却空闲且队列为空 → 没有任何人在处理这个 running run，按死进程回收。
-            if alive and (st.get("status") == "busy"
-                          or int(st.get("queue_len") or 0) > 0):
+            if daemon_service.is_busy_or_queued(st):
                 continue
             updated_at = row["updated_at"]
             if not updated_at:
                 continue
-            try:
-                dead_since = datetime.fromisoformat(updated_at)
-                if dead_since.tzinfo is None:
-                    dead_since = dead_since.replace(tzinfo=timezone.utc)
-                dead_for = (now - dead_since).total_seconds()
-            except (ValueError, TypeError):
+            dead_for = seconds_since(updated_at, now=now)
+            if dead_for is None:
                 continue
             if dead_for < config.RUN_DEAD_GRACE_SECONDS:
                 continue
@@ -1445,11 +1415,11 @@ class Scheduler:
         这里兜底清理历史残留与异常窗口，保证重派不被僵尸 run 阻塞。
         """
         rows = conn.execute(
-            """SELECT r.id, r.status AS run_status
+            f"""SELECT r.id, r.status AS run_status
                  FROM runs r
                  LEFT JOIN workflow_steps s
                    ON s.workflow_id=r.workflow_id AND s.step_id=r.step_id
-                WHERE r.status IN ('created','projecting','running','suspended')
+                WHERE r.status IN ({run_status.sql_list(run_status.DISPATCHABLE_RUN_STATUSES)})
                   AND r.workflow_id IS NOT NULL AND r.step_id IS NOT NULL
                   AND (s.step_id IS NULL OR s.status != 'running' OR s.run_id != r.id)"""
         ).fetchall()
@@ -1482,10 +1452,10 @@ class Scheduler:
 
     def _reconcile(self, conn) -> None:
         rows = conn.execute(
-            """SELECT r.id AS run_id, r.status AS run_status, r.role_slug AS run_role,
+            f"""SELECT r.id AS run_id, r.status AS run_status, r.role_slug AS run_role,
                       t.id AS task_id, t.status AS task_status, t.assignee AS task_assignee
                  FROM runs r JOIN tasks t ON t.id = r.task_id
-                WHERE r.status NOT IN ('completed','failed','abandoned')"""
+                WHERE r.status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})"""
         ).fetchall()
         for r in rows:
             rs, ts = r["run_status"], r["task_status"]

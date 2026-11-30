@@ -117,10 +117,6 @@ def normalize_evidence(items) -> list[dict]:
     return out
 
 
-def evidence_digest(evidence: list[dict]) -> str:
-    return _digest(evidence)
-
-
 def packet_has_stale_evidence(packet: dict | None) -> bool:
     """按当前时间重新判断证据新鲜度，不能只依赖建包时冻结的 fresh 标记。"""
     now = datetime.now(timezone.utc)

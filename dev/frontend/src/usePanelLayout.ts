@@ -5,13 +5,13 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from "react";
 
-export type PanelLayoutOptions = {
+type PanelLayoutOptions = {
   storageKey: string;
   min?: number;
   max?: number;
 };
 
-export type PanelLayout = {
+type PanelLayout = {
   width: number;
   collapsed: boolean;
   dragging: boolean;

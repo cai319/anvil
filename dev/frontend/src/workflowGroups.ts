@@ -60,7 +60,7 @@ export function displayStepMeta(
   return STATUS_META[step.status];
 }
 
-export function isDoneStatus(status: WorkflowStep["status"]): boolean {
+function isDoneStatus(status: WorkflowStep["status"]): boolean {
   return status === "approved" || status === "skipped";
 }
 
@@ -83,18 +83,18 @@ export function loopKeyOf(step: WorkflowStep): string {
   return step.source_step_id || step.loop_id || "";
 }
 
-/** 该步骤所属 cycle：新字段 cycle_key，兼容旧 slice_key。 */
-export function cycleKeyOf(step: WorkflowStep): string {
-  return step.cycle_key || step.slice_key || "";
+/** 该步骤所属 cycle。 */
+function cycleKeyOf(step: WorkflowStep): string {
+  return step.cycle_key || "";
 }
 
 /** 该步骤是否允许角色使用运行时只读子代理（subagent_hint）。 */
-export function hasSubagentHint(step: WorkflowStep): boolean {
+function hasSubagentHint(step: WorkflowStep): boolean {
   return Boolean(step.subagent_hint);
 }
 
 /** 把步骤 id 后缀映射成闭环阶段名：scope/execute/verify/fix/verify2/decide。 */
-export function phaseLabel(step: WorkflowStep): string {
+function phaseLabel(step: WorkflowStep): string {
   const suffix = step.step_id.split(".").pop() || "";
   switch (suffix) {
     case "scope": return "范围确认";
@@ -118,7 +118,7 @@ function groupStatus(steps: WorkflowStep[]): WorkflowStep["status"] {
   }
 }
 
-export interface LoopGroup {
+interface LoopGroup {
   key: string;
   sourceStepId: string;
   sliceKey: string;
@@ -180,9 +180,9 @@ export function groupSliceLoops(steps: WorkflowStep[]): LoopGroup[] {
   });
 }
 
-export type SlicePhaseKey = "scope" | "execute" | "verify" | "fix" | "verify2" | "decide";
+type SlicePhaseKey = "scope" | "execute" | "verify" | "fix" | "verify2" | "decide";
 
-export interface SlicePhase {
+interface SlicePhase {
   key: SlicePhaseKey;
   label: string;
   steps: WorkflowStep[];
