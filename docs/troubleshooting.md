@@ -80,7 +80,7 @@ netstat -ano | findstr :7317
 ### Q10. 测试全部 skipped
 
 venv 缺少 `langgraph`。执行 `pip install -r backend/requirements.txt`，再运行测试。
-完整基线为 **2104 passed / 77 skipped**；未设置 `ANVIL_BIN` 或
+完整基线为 **2105 passed / 77 skipped**；未设置 `ANVIL_BIN` 或
 `ANVIL_COLLAB_EVAL_CMD` 时，CLI 契约与模型评测用例会增加跳过数。
 
 ### Q11. 修改了任务但 Agent 看不到最新配置
@@ -608,6 +608,24 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 - 手动恢复：刷新页面（或 Cmd/Ctrl+Shift+R）。`npm run clean` 只能保证构建目录干净，
   无法让已经打开、仍持有旧 bundle 的标签页自动更新。
 - 若重载后仍 404，检查后端是否仍指向旧 `dist`，以及是否在构建完成前就刷新了页面。
+
+### Q27. Windows 上 `npm test` 报找不到 `vitest` / `vitest/config`
+
+- 原因：`vitest` 是前端 devDependency。`NODE_ENV=production`、`npm install --omit=dev`
+  或从 macOS/Linux 复制 `node_modules` 都会导致 Windows 上没有可用的 Vitest。
+- 处理：确认 Node.js **18+**、`npm config get omit` 为空；在 `dev/frontend` 删除
+  `node_modules` 后重新执行完整安装：
+
+  ```powershell
+  npm config get omit
+  Remove-Item -Recurse -Force node_modules
+  npm install --include=dev
+  npm test
+  ```
+
+- 不要跨操作系统复制 `node_modules`；Windows 的原生依赖（esbuild/rollup）与 macOS 不同。
+- `npm run rebuild` 只清理 `dist`/Vite 缓存并构建，不负责安装测试依赖；打包分发版
+  不需要 Node/npm，也不需要跑 Vitest。
 
 ---
 

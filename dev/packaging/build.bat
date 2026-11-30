@@ -4,10 +4,10 @@ cd /d "%~dp0\.."
 
 python -m venv .venv
 call .venv\Scripts\activate.bat
-pip install -r backend\requirements.txt pyinstaller
+pip install -r backend\requirements.txt pyinstaller pywin32
 
 cd frontend
-call npm install
+call npm install --include=dev
 call npm run build
 cd ..
 

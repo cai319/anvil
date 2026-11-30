@@ -8,7 +8,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r backend/requirements.txt pyinstaller
 
-(cd frontend && npm install && npm run build)
+(cd frontend && npm install --include=dev && npm run build)
 
 pyinstaller --clean --noconfirm packaging/anvil.spec
 echo "产物在 dist/anvil-dist/（anvil + anvil-server）"

@@ -90,7 +90,7 @@ pip install -e agentcli          # Agent 子进程必须能找到 anvil
 anvil --help
 
 cd frontend
-npm install
+npm install --include=dev
 npm run build
 cd ..
 
@@ -119,7 +119,7 @@ pip install pywin32             # Windows 进程管理必需
 pip install -e agentcli
 
 cd frontend
-npm install
+npm install --include=dev
 npm run build
 cd ..
 
@@ -127,6 +127,10 @@ cd backend
 python run_server.py
 ```
 
+> 前端构建与测试需要 **Node.js 18+**。`npm install` 必须安装 devDependencies
+> （`vite`、`typescript`、`vitest` 等）；不要在 `NODE_ENV=production` 下安装，或显式执行
+> `npm install --include=dev`。打包后的 Windows 分发包不需要 Node/npm。
+>
 > 升级或重新构建前端时使用 `npm run rebuild`：先清理 `dist` 与 Vite 缓存，再构建。
 > `npm run clean` 只清理项目产物，不触碰 npm 全局包缓存。
 
@@ -636,7 +640,7 @@ cd dev
 pytest tests/ -q
 ```
 
-当前基线：**2104 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
+当前基线：**2105 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
 `ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.68.0 覆盖交付件聚合/显式登记与
 问题板后启用；v1.67.0 覆盖授权/CAS/UTC 与 cycle_key 契约；v1.66.0 覆盖 Cindy 规划链路 v2；
 v1.65.0 覆盖工作流入口/出口准则与简报覆盖门禁；v1.64.1 修复 HITL 等待解除与角色状态
@@ -747,7 +751,7 @@ Remove-Item -Recurse -Force dev\dist, dev\build -ErrorAction SilentlyContinue
 
 | 现象 | 处理 |
 |---|---|
-| 打开 7317 是 404/空白 | `cd dev/frontend && npm install && npm run rebuild`，重启后端 |
+| 打开 7317 是 404/空白 | `cd dev/frontend && npm install --include=dev && npm run rebuild`，重启后端 |
 | rebuild 后旧页面点击无响应 | 旧标签页仍引用已删除的 hash chunk；刷新页面即可。新版会在懒加载失败时自动重载，连续失败会显示「重新加载」提示 |
 | `anvil init` 提示后端未启动 | 先启动 `python run_server.py` |
 | 运行时 `missing` | 检查 CLI 是否在 PATH；Windows 优先原生 `.exe`；重新扫描运行时 |

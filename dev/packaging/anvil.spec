@@ -58,6 +58,9 @@ server = Analysis(
     datas=[
         (str(ROOT / "backend" / "anvil" / "runtimes"), "anvil/runtimes"),
         (str(ROOT / "backend" / "anvil" / "sandbox" / "images"), "anvil/sandbox/images"),
+        # 提示词模板通过 importlib.resources 读取；PyInstaller 不会自动收集
+        # 包的 Markdown data，必须显式加入，否则 frozen server 启动时 PromptNotFound。
+        (str(ROOT / "backend" / "anvil" / "prompts"), "anvil/prompts"),
         (str(ROOT / "backend" / "anvil" / "tools.yaml"), "anvil"),
         (str(ROOT / "frontend" / "dist"), "frontend"),
     ],

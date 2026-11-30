@@ -149,7 +149,7 @@ cd /d <项目根>\dev
 packaging\build.bat
 ```
 
-`build.bat` 的等价手动步骤（推荐先装 `pywin32`，脚本本身未包含）：
+`build.bat` 会安装 `pywin32`（Windows 进程管理必需）并构建前端。等价手动步骤：
 
 ```powershell
 cd <项目根>\dev
@@ -164,6 +164,10 @@ cd ..
 
 pyinstaller --clean --noconfirm packaging\anvil.spec
 ```
+
+> 前端构建需要 Node.js **18+**；`npm install` 必须包含 devDependencies（Vite/TypeScript）。
+> 打包产物已包含 `frontend/dist`、`anvil/prompts`、运行时 YAML、`tools.yaml` 与沙箱镜像，
+> 安装后的机器不需要 Node/npm，也不需要 Vitest。
 
 产物：`dev\dist\anvil-dist\`（`anvil.exe`、`anvil-server.exe`、`_internal\`）。
 
