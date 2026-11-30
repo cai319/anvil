@@ -378,6 +378,43 @@ def test_subagent_records_full_runtime_attribution(tmp_path):
     conn.close()
 
 
+def test_subagent_records_prefer_run_cycle_key(tmp_path):
+    """子代理记录优先父 run 的 cycle_key，slice_key 仍双写兼容。"""
+    conn, mgr = _manager(tmp_path)
+    _seed_run(conn)
+    conn.execute("UPDATE runs SET cycle_key='cycle-new' WHERE id='R1'")
+    conn.commit()
+
+    role = mgr._role("dev")
+    role.current_run_id = "R1"
+    role.current_task_id = "T1"
+    role.current_step_id = "S1"
+    mgr._track_subagent(role, _tool_use())  # noqa: SLF001
+
+    row = open_conn(str(tmp_path / "sub.db")).execute(
+        "SELECT slice_key, cycle_key FROM run_subagents WHERE run_id='R1'").fetchone()
+    assert row["cycle_key"] == "cycle-new"
+    assert row["slice_key"] == "A"
+    conn.close()
+
+
+def test_subagent_falls_back_to_run_slice_key(tmp_path):
+    """旧 run 只有 slice_key 时，子代理记录仍能从回退补齐 cycle_key。"""
+    conn, mgr = _manager(tmp_path)
+    _seed_run(conn)  # 仅 slice_key='A'，无 cycle_key
+
+    role = mgr._role("dev")
+    role.current_run_id = "R1"
+    role.current_task_id = "T1"
+    role.current_step_id = "S1"
+    mgr._track_subagent(role, _tool_use())  # noqa: SLF001
+
+    row = open_conn(str(tmp_path / "sub.db")).execute(
+        "SELECT slice_key, cycle_key FROM run_subagents WHERE run_id='R1'").fetchone()
+    assert row["cycle_key"] == "A"
+    conn.close()
+
+
 def test_turn_end_marks_running_subagent_interrupted(tmp_path):
     conn, mgr = _manager(tmp_path)
     _seed_run(conn)

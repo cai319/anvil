@@ -12,6 +12,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from .. import config, run_status
+from ..db import prefer_cycle_key
 from ..util import ConflictError, jdumps, new_id, now_iso
 from . import context_router, ledger, roles as roles_service
 from . import runs as runs_service
@@ -23,10 +24,10 @@ class DispatchError(Exception):
     pass
 
 
-def _request_hash(source_task_id: str, source_slice_key: str | None,
+def _request_hash(source_task_id: str, source_cycle_key: str | None,
                   target_role: str, message: str) -> str:
     normalized = " ".join(str(message or "").split()).strip().lower()
-    raw = "|".join([source_task_id, source_slice_key or "", target_role, normalized])
+    raw = "|".join([source_task_id, source_cycle_key or "", target_role, normalized])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -54,14 +55,16 @@ def _dispatch_depth(conn: sqlite3.Connection, task_id: str) -> int:
 
 
 def _active_dispatch(conn: sqlite3.Connection, request_hash: str,
-                     source_task_id: str, source_slice_key: str | None,
+                     source_task_id: str, source_cycle_key: str | None,
                      target_role: str) -> dict | None:
+    # 读取优先 cycle_key，旧行回退 slice_key（expand 兼容）。
     row = conn.execute(
         "SELECT * FROM task_dispatches WHERE request_hash=? AND source_task_id=? "
-        "AND COALESCE(source_slice_key,'')=COALESCE(?,'') AND target_role=? "
+        "AND COALESCE(NULLIF(source_cycle_key,''), source_slice_key,'')=COALESCE(?,'') "
+        "AND target_role=? "
         "AND status IN ('open','return_ready','returning') LIMIT 1",
-        (request_hash, source_task_id, source_slice_key, target_role)).fetchone()
-    return dict(row) if row else None
+        (request_hash, source_task_id, source_cycle_key, target_role)).fetchone()
+    return prefer_cycle_key(row) if row else None
 
 
 def _return_point(conn: sqlite3.Connection, target_role: str) -> tuple[str | None, str | None, str | None]:
@@ -104,13 +107,22 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
                     target_role: str, message: str, requester: str,
                     title: str | None = None, acceptance: list[str] | None = None,
                     scope_paths: list[str] | None = None,
+                    source_cycle_key: str | None = None,
                     source_slice_key: str | None = None,
                     source_step_id: str | None = None,
                     source_run_id: str | None = None,
                     force: bool = False,
                     reason_code: str = "explicit",
                     reason_json: dict | None = None) -> dict:
-    """原子创建派遣子任务 + 目标 run + task_dispatches 记录（不 pump）。"""
+    """原子创建派遣子任务 + 目标 run + task_dispatches 记录（不 pump）。
+
+    来源迭代用 ``source_cycle_key`` 表达；``source_slice_key`` 保留为旧别名。
+    两者同时提供时以 cycle_key 为准，DB 双列继续双写直到 T46。
+    """
+    # 旧调用方只传 slice_key：视为 cycle_key；新调用方只传 cycle_key 时，
+    # slice 兼容列也写同一个值，保证旧读侧不丢失归属。
+    source_cycle_key = str(source_cycle_key or source_slice_key or "").strip() or None
+    source_slice_key = str(source_slice_key or source_cycle_key or "").strip() or None
     target_role = str(target_role or "").strip()
     if not target_role:
         raise DispatchError("target_role is required")
@@ -136,12 +148,12 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
     if _dispatch_depth(conn, source_task_id) >= max(0, int(config.DISPATCH_MAX_DEPTH)):
         raise DispatchError(
             f"dispatch depth limit reached ({config.DISPATCH_MAX_DEPTH})")
-    request_hash = _request_hash(source_task_id, source_slice_key, target_role, message)
+    request_hash = _request_hash(source_task_id, source_cycle_key, target_role, message)
     if not force:
         # 幂等优先：已有活跃 dispatch 时必须直接复用，不能因为此刻 frozen/满载
         # 把重复 mention 变成治理错误。
         existing = _active_dispatch(
-            conn, request_hash, source_task_id, source_slice_key, target_role)
+            conn, request_hash, source_task_id, source_cycle_key, target_role)
         if existing is not None:
             task = tasks_service.get(conn, existing["target_task_id"])
             run = runs_service.find_active_run(
@@ -200,7 +212,7 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
         "UPDATE tasks SET source_task_id=?, source_slice_key=?, source_cycle_key=?, "
         "source_step_id=?, source_workflow_id=?, requested_by=?, "
         "dispatch_reason=?, dispatch_reason_json=?, updated_at=? WHERE id=?",
-        (source_task_id, source_slice_key, source_slice_key, source_step_id,
+        (source_task_id, source_slice_key, source_cycle_key, source_step_id,
          source_workflow_id, requester, reason_code, jdumps(reason_json or {}), now, tid),
     )
     try:
@@ -212,7 +224,7 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
             " reason_code, reason_json, status, attempts, created_at, updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',0,?,?)",
             (dispatch_id, source_task_id, source_workflow_id,
-             source_step_id, source_slice_key, source_slice_key, source_run_id, requester,
+             source_step_id, source_slice_key, source_cycle_key, source_run_id, requester,
              tid, target_role, request_hash, return_context_key, return_run_id, return_step_id,
              reason_code, jdumps(reason_json or {}), now, now),
         )
@@ -220,7 +232,7 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
         # 并发重复请求：回滚本次未提交的 task/run，复用已存在的活跃 dispatch。
         conn.rollback()
         existing = _active_dispatch(
-            conn, request_hash, source_task_id, source_slice_key, target_role)
+            conn, request_hash, source_task_id, source_cycle_key, target_role)
         if existing is not None:
             task = tasks_service.get(conn, existing["target_task_id"])
             run = runs_service.find_active_run(
@@ -231,7 +243,7 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
         "[anvil:dispatch] 你收到一个派遣子任务（来源 workflow 期间临时加入的小切片）。"
         "它挂在来源任务下，不推进 workflow、不阻塞父任务；请使用本任务自己的上下文独立完成。\n\n"
         f"来源任务：{source_task_id}"
-        + (f" / 切片 {source_slice_key}" if source_slice_key else "")
+        + (f" / 切片 {source_cycle_key}" if source_cycle_key else "")
         + f"\n请求者：{requester}\n\n请求：\n{message}\n")
     if acceptance:
         prompt += "\n验收标准：\n" + "\n".join(f"- {x}" for x in acceptance)
@@ -242,11 +254,12 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
         dispatch_id=dispatch_id, origin="dispatch", commit=False)
     ledger.emit(
         conn, "dispatch.created", task_id=source_task_id,
-        slice_key=source_slice_key, step_id=source_step_id, run_id=source_run_id,
+        slice_key=source_cycle_key, step_id=source_step_id, run_id=source_run_id,
         actor_type="human" if requester == "human" else "role", actor=requester,
         payload={
             "dispatch_id": dispatch_id, "target_task_id": tid,
-            "target_role": target_role, "slice_key": source_slice_key,
+            "target_role": target_role, "slice_key": source_cycle_key,
+            "cycle_key": source_cycle_key,
             "reason_code": reason_code, "reason": reason_json or {},
         },
         mirror_activity=True, activity_kind="dispatch", activity_role=requester,
@@ -257,7 +270,7 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
     return {
         "task": tasks_service.get(conn, tid),
         "run": runs_service.get_run(conn, run["id"]),
-        "dispatch": dict(dispatch_row) if dispatch_row else None,
+        "dispatch": prefer_cycle_key(dispatch_row) if dispatch_row else None,
         "reused": False,
     }
 
@@ -311,6 +324,7 @@ def _notify_dispatch_completed(conn: sqlite3.Connection, d: dict,
     if d.get("result_notified_at"):
         return
     requester = str(d.get("requested_by") or "")
+    cycle_key = d.get("source_cycle_key") or d.get("source_slice_key")
     if requester and requester != str(d.get("target_role") or ""):
         # 失败必须向上抛：result_notified_at 只能在 mention + ledger 都成功后写，
         # 否则 scheduler 的 retry_dispatch_notifications 无法补投。
@@ -319,10 +333,10 @@ def _notify_dispatch_completed(conn: sqlite3.Connection, d: dict,
             requester if requester != "human" else "human",
             f"派遣任务 {target_task_id}「{_task_title(conn, target_task_id)}」"
             f"已完成，结果：{summary}",
-            slice_key=d.get("source_slice_key"))
+            slice_key=cycle_key)
     ledger.emit(
         conn, "dispatch.completed", task_id=d["source_task_id"],
-        slice_key=d.get("source_slice_key"), step_id=d.get("source_step_id"),
+        slice_key=cycle_key, step_id=d.get("source_step_id"),
         run_id=d.get("requester_run_id"),
         actor_type="system", actor="dispatch",
         payload={"dispatch_id": d["id"], "target_task_id": target_task_id,
@@ -407,7 +421,7 @@ def on_task_done(conn: sqlite3.Connection, target_task_id: str) -> dict | None:
         (target_task_id,)).fetchone()
     if row is None:
         return None
-    d = dict(row)
+    d = prefer_cycle_key(row)
     summary = _result_summary(conn, target_task_id)
     ok, reason = _return_state(conn, d)
     now = now_iso()
@@ -438,11 +452,12 @@ def _task_title(conn: sqlite3.Connection, task_id: str) -> str:
 
 def _return_note(conn: sqlite3.Connection, d: dict, target_task_id: str) -> str:
     summary = _result_summary(conn, target_task_id)
+    cycle_key = d.get("source_cycle_key") or d.get("source_slice_key")
     return (
         f"派遣任务 {target_task_id}「{_task_title(conn, target_task_id)}」已完成。\n"
         f"结果摘要：{summary}\n"
         f"来源任务：{d['source_task_id']}"
-        + (f" / 切片 {d['source_slice_key']}" if d.get("source_slice_key") else "")
+        + (f" / 切片 {cycle_key}" if cycle_key else "")
         + "\n请把该结果与当前切片工作合并；不要重复创建同一个派遣任务。")
 
 
@@ -1031,4 +1046,4 @@ def list_dispatches(conn: sqlite3.Connection, source_task_id: str) -> list[dict]
         "FROM task_dispatches d LEFT JOIN tasks t ON t.id=d.target_task_id "
         "WHERE d.source_task_id=? ORDER BY d.created_at DESC",
         (source_task_id,)).fetchall()
-    return [dict(r) for r in rows]
+    return [prefer_cycle_key(r) for r in rows]

@@ -323,6 +323,158 @@ async def test_api_responses_carry_both_keys(client, app):
     assert subagents.json()[0]["cycle_key"] == "cycle-api"
 
 
+# --- T44 migrate batch 3：tasks / dispatch / delegation lineage / subagents ---
+# Migrate 阶段把读取点切到 cycle_key（source_cycle_key），slice_key 只作回退；
+# 写入继续双列，公开契约保持不变直到 T46。
+
+def _seed_roles(conn, *slugs: str) -> None:
+    from anvil.util import now_iso
+
+    now = now_iso()
+    for slug in slugs:
+        conn.execute(
+            "INSERT INTO roles (slug, display_name, home_path, created_at, updated_at) "
+            "VALUES (?,?,?,?,?)", (slug, slug, f"/tmp/{slug}", now, now))
+    conn.commit()
+
+
+def _dispatch_env(conn, *, task_id: str = "T-D") -> dict:
+    from anvil.services import tasks as tasks_service
+
+    _seed_roles(conn, "dev", "qa")
+    return tasks_service.create(
+        conn, id=task_id, title="来源", assignee="dev", assignees=["dev", "qa"])
+
+
+def test_dispatch_accepts_cycle_key_and_dual_writes(tmp_path):
+    """派遣来源用 cycle_key 表达；两个列都写，旧读侧仍可读。"""
+    from anvil.services import dispatch
+
+    conn = connect(str(tmp_path / "dispatch-cycle.db"))
+    try:
+        task = _dispatch_env(conn)
+        out = dispatch.create_dispatch(
+            conn, source_task_id=task["id"], target_role="qa", message="help",
+            requester="human", source_cycle_key="cycle-z", source_step_id="s1")
+        d = out["dispatch"]
+        assert d["source_cycle_key"] == "cycle-z"
+        assert d["source_slice_key"] == "cycle-z"
+        assert out["task"]["source_cycle_key"] == "cycle-z"
+        assert out["task"]["source_slice_key"] == "cycle-z"
+        assert conn.execute(
+            "SELECT source_cycle_key FROM task_dispatches WHERE id=?",
+            (d["id"],)).fetchone()[0] == "cycle-z"
+
+        again = dispatch.create_dispatch(
+            conn, source_task_id=task["id"], target_role="qa", message="help",
+            requester="human", source_cycle_key="cycle-z", source_step_id="s1")
+        assert again["reused"] is True
+        assert again["dispatch"]["id"] == d["id"]
+    finally:
+        conn.close()
+
+
+def test_dispatch_prefers_cycle_key_over_slice_key(tmp_path):
+    from anvil.services import dispatch
+
+    conn = connect(str(tmp_path / "dispatch-prefer.db"))
+    try:
+        task = _dispatch_env(conn)
+        out = dispatch.create_dispatch(
+            conn, source_task_id=task["id"], target_role="qa", message="help",
+            requester="human", source_slice_key="slice-old",
+            source_cycle_key="cycle-new")
+        d = out["dispatch"]
+        assert d["source_cycle_key"] == "cycle-new"
+        assert d["source_slice_key"] == "slice-old"
+    finally:
+        conn.close()
+
+
+def test_dispatch_reads_legacy_slice_only_rows(tmp_path):
+    """旧行只有 source_slice_key：读取回退，幂等复用仍命中。"""
+    from anvil.services import dispatch
+
+    conn = connect(str(tmp_path / "dispatch-legacy.db"))
+    try:
+        task = _dispatch_env(conn)
+        first = dispatch.create_dispatch(
+            conn, source_task_id=task["id"], target_role="qa", message="help",
+            requester="human", source_slice_key="legacy-c", source_step_id="s1")
+        target_id = first["dispatch"]["target_task_id"]
+        # 模拟 expand 前写入、未双写的旧行。
+        conn.execute("UPDATE task_dispatches SET source_cycle_key=NULL WHERE id=?",
+                     (first["dispatch"]["id"],))
+        conn.execute("UPDATE tasks SET source_cycle_key=NULL WHERE id=?",
+                     (target_id,))
+        conn.commit()
+
+        rows = dispatch.list_dispatches(conn, task["id"])
+        assert rows[0]["source_cycle_key"] == "legacy-c"
+
+        again = dispatch.create_dispatch(
+            conn, source_task_id=task["id"], target_role="qa", message="help",
+            requester="human", source_cycle_key="legacy-c", source_step_id="s1")
+        assert again["reused"] is True
+        assert again["dispatch"]["id"] == first["dispatch"]["id"]
+        assert again["dispatch"]["source_cycle_key"] == "legacy-c"
+    finally:
+        conn.close()
+
+
+def test_list_delegations_prefers_cycle_key(tmp_path):
+    """委派工单读取优先 source_cycle_key，旧行回退 source_slice_key。"""
+    from anvil.services import tasks as tasks_service
+
+    conn = connect(str(tmp_path / "delegations.db"))
+    try:
+        _seed_roles(conn, "dev", "qa")
+        tasks_service.create(conn, id="P-DEL", title="父", assignee="dev")
+        tasks_service.create(
+            conn, id="D-OLD", title="旧委派", type="delegation",
+            parent_id="P-DEL", parent_step_id="s1", assignee="qa",
+            created_by="agent:dev")
+        tasks_service.create(
+            conn, id="D-NEW", title="新委派", type="delegation",
+            parent_id="P-DEL", parent_step_id="s1", assignee="qa",
+            created_by="agent:dev")
+        conn.execute(
+            "UPDATE tasks SET source_slice_key='legacy-c' WHERE id='D-OLD'")
+        conn.execute(
+            "UPDATE tasks SET source_slice_key='slice-old', "
+            "source_cycle_key='cycle-new' WHERE id='D-NEW'")
+        conn.commit()
+
+        rows = {r["id"]: r for r in tasks_service.list_delegations(conn, "P-DEL")}
+        assert rows["D-OLD"]["source_cycle_key"] == "legacy-c"
+        assert rows["D-NEW"]["source_cycle_key"] == "cycle-new"
+    finally:
+        conn.close()
+
+
+def test_cic_dispatch_lineage_prefers_cycle_key(tmp_path):
+    """CIC 的派遣血缘按 cycle_key 归属；旧 slice_key 不再命中。"""
+    from anvil.services import dispatch
+    from anvil.services.context_engine import build_context_blocks
+
+    conn = connect(str(tmp_path / "dispatch-cic.db"))
+    try:
+        task = _dispatch_env(conn)
+        dispatch.create_dispatch(
+            conn, source_task_id=task["id"], target_role="qa", message="help",
+            requester="human", source_slice_key="slice-old",
+            source_cycle_key="cycle-new", source_step_id="s1")
+
+        def names(cycle: str) -> list:
+            return [b.get("name") for b in build_context_blocks(
+                conn, "dev", task["id"], slice_key=cycle)]
+
+        assert "dispatches" in names("cycle-new")
+        assert "dispatches" not in names("slice-old")
+    finally:
+        conn.close()
+
+
 def test_startup_warning_reports_missing_cycle_key(tmp_path, caplog):
     conn = connect(str(tmp_path / "warn.db"))
     try:
