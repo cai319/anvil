@@ -160,7 +160,10 @@ def test_windows_backend_real_launcher_runs_from_unrelated_cwd(tmp_path):
     backend = WindowsJobBackend()
     sp = backend.spawn_persistent(req)
     try:
-        line = sp.popen.stdout.readline().decode("utf-8", "replace")
+        # communicate(timeout=...) 防止 launcher 异常时测试永久挂在 readline。
+        raw, _ = sp.popen.communicate(timeout=10)
+        line = raw.decode("utf-8", "replace").splitlines()[0]
+        assert sp.popen.returncode == 0
         assert "LAUNCHER_TARGET_OK" in line
         reported_cwd = line.split(" ", 1)[1].strip()
         assert pathlib.Path(reported_cwd).resolve() == unrelated.resolve()

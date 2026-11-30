@@ -41,6 +41,7 @@ export function useTaskDetailData(id: string) {
   }, []);
   const descRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [revisionNotice, setRevisionNotice] = useState<string | null>(null);
   const [gone, setGone] = useState(false);
   const [drafts, setDrafts] = useState<BoardDraft[]>([]);
   const [dispatchNote, setDispatchNote] = useState<string | null>(null);
@@ -402,14 +403,15 @@ export function useTaskDetailData(id: string) {
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
+    setRevisionNotice(null);
     try {
       await fn();
       await refresh();
     } catch (e) {
-      const revisionNotice = parseRevisionConflict(e);
-      if (revisionNotice) {
-        // 修订 409 说明状态已推进：显示可操作提示并刷新任务/草案/工作流。
-        setError(revisionNotice);
+      const notice = parseRevisionConflict(e);
+      if (notice) {
+        // 修订 409 是页面内可恢复的状态提示；其他错误仍走整页错误。
+        setRevisionNotice(notice);
         await Promise.all([refresh(), refreshDrafts(), refreshWorkflow()]);
       } else {
         setError(String(e));
@@ -526,6 +528,7 @@ export function useTaskDetailData(id: string) {
     blurTimerRef,
     descRef,
     error, setError,
+    revisionNotice,
     gone, setGone,
     drafts, setDrafts,
     dispatchNote, setDispatchNote,
