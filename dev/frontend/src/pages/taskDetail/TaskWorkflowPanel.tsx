@@ -5,7 +5,7 @@ import { WorkflowGraph } from "../WorkflowGraph";
 import { formatDateTime } from "../../time";
 import {
   STATUS_META, WAITING_HUMAN_META, displayStepMeta, isDynamicStep,
-  stepWaitingHuman, stepWaitingWake, summarizeLoops,
+  pendingHumanMentions, stepWaitingHuman, stepWaitingWake, summarizeLoops,
   type LoopSummary,
 } from "../../workflowGroups";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../../sliceModel";
@@ -22,7 +22,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
     id, busy, act, setBusy, setError, workflow, setWorkflow, displayWorkflow,
     isViewingHistory, workflowHistory, viewingWorkflow, setViewingWorkflow,
     workflowLoaded, workflowError, workflowMetrics, graphDiff, taskLeases,
-    workflowView, loopConcurrency,
+    workflowView, loopConcurrency, timeline,
     reserveInput, setReserveInput, dossierBusy, setDossierBusy, seedTemplates,
     seedId, setSeedId, wfView, setWfView, roles, children, runs, setReviewStep,
     setShowWeight, setRuntimeFocus, selectTab, refreshWorkflow,
@@ -38,11 +38,19 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
         && runs.some((r) => r.id === s.run_id && r.status === "suspended"))
       .map((s) => s.step_id),
   );
+  // run 已 idle 但该角色仍有未回复的 @human 时，也算等待人工。
+  const pendingHumans = pendingHumanMentions(timeline ?? []);
   const waitingHumanStepIds = new Set(
     displayedSteps
-      .filter((s) => s.status === "running" && s.run_id
-        && runs.some((r) => r.id === s.run_id && r.status === "suspended"
-          && r.suspend_kind === "waiting_human"))
+      .filter((s) => {
+        if (s.status !== "running") return false;
+        if (s.run_id && runs.some((r) => r.id === s.run_id
+          && r.status === "suspended" && r.suspend_kind === "waiting_human")) {
+          return true;
+        }
+        const askedAt = s.role_slug ? pendingHumans.get(s.role_slug) : undefined;
+        return Boolean(askedAt && askedAt >= (s.started_at ?? ""));
+      })
       .map((s) => s.step_id),
   );
 

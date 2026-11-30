@@ -66,6 +66,38 @@ export function stepWaitingHuman(
     && waitingHumanStepIds.has(step.step_id));
 }
 
+export interface HumanWaitEvent {
+  kind: string;
+  role?: string | null;
+  ts: string;
+  payload?: Record<string, unknown> | null;
+}
+
+/**
+ * 每个角色最后一条尚未被人类回复的 @human 提及时间。
+ *
+ * - 人类 comment 视为对全任务回复；
+ * - 人类 mention 只回复其 target 角色（回复 PM 不清 developer 的账）；
+ * - 后续角色之间的 mention 不清除等待，避免复核消息把待人工问题掩盖。
+ */
+export function pendingHumanMentions(
+  events: HumanWaitEvent[],
+): Map<string, string> {
+  const pending = new Map<string, string>();
+  for (const event of events) {
+    const payload = event.payload ?? {};
+    const target = typeof payload.target === "string" ? payload.target : null;
+    if (event.kind === "mention" && target === "human"
+      && event.role && event.role !== "human") {
+      pending.set(event.role, event.ts);
+    } else if (event.role === "human") {
+      if (event.kind === "comment") pending.clear();
+      else if (event.kind === "mention" && target) pending.delete(target);
+    }
+  }
+  return pending;
+}
+
 export function displayStepMeta(
   step: WorkflowStep,
   suspendedStepIds?: Set<string>,

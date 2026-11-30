@@ -173,11 +173,14 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
     out = []
     for (tid, _sender), r in latest.items():
         # 只有 role_slug='human' 的活动才算人类回应；agent/system/workflow
-        # 的评论不能替人类清掉待办。
+        # 的评论不能替人类清掉待办。人类 mention 只清它指向的发送角色——
+        # 回复 PM 不能替 developer 的问题销账。
         handled = conn.execute(
             "SELECT 1 FROM activities WHERE task_id=? AND id>? "
-            "AND role_slug='human' LIMIT 1",
-            (tid, r["aid"]),
+            "AND role_slug='human' AND (kind='comment' "
+            "OR json_extract(payload_json, '$.target')=? "
+            "OR json_extract(payload_json, '$.reply_to')=?) LIMIT 1",
+            (tid, r["aid"], r["role_slug"], r["aid"]),
         ).fetchone()
         # board draft 被批准/驳回 → 草案对应的审批提醒已处理。
         approved = conn.execute(

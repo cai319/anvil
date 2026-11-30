@@ -6,8 +6,10 @@ import {
   isDynamicStep,
   isLoopHeader,
   loopKeyOf,
+  pendingHumanMentions,
   stepWaitingHuman,
   summarizeLoops,
+  type HumanWaitEvent,
 } from "./workflowGroups";
 
 function step(o: Partial<WorkflowStep> & { step_id: string }): WorkflowStep {
@@ -116,6 +118,27 @@ describe("loop-mode rows", () => {
     expect(stepWaitingHuman(running, new Set())).toBe(false);
     expect(stepWaitingHuman(step({ step_id: "R1" }), new Set(["R1"]))).toBe(false);
     expect(WAITING_HUMAN_META.label).toBe("等待人工");
+  });
+
+  it("keeps a pending @human until that role is answered", () => {
+    const events: HumanWaitEvent[] = [
+      { kind: "mention", role: "developer", ts: "2026-01-01T01:00:00Z",
+        payload: { target: "human", message: "A/B/C?" } },
+      { kind: "mention", role: "picky-pm", ts: "2026-01-01T01:01:00Z",
+        payload: { target: "human", message: "restart?" } },
+      { kind: "mention", role: "human", ts: "2026-01-01T01:02:00Z",
+        payload: { target: "picky-pm", message: "done" } },
+      { kind: "mention", role: "picky-pm", ts: "2026-01-01T01:03:00Z",
+        payload: { target: "developer", message: "review done" } },
+    ];
+    const pending = pendingHumanMentions(events);
+    expect(pending.get("developer")).toBe("2026-01-01T01:00:00Z");
+    expect(pending.has("picky-pm")).toBe(false);
+    // 人类评论清掉全部；角色之间的 mention 不清。
+    expect(pendingHumanMentions([
+      ...events,
+      { kind: "comment", role: "human", ts: "2026-01-01T01:04:00Z" },
+    ]).size).toBe(0);
   });
 
   it("detects loop headers for exclusion from counts and lists", () => {
