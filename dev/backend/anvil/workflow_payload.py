@@ -26,7 +26,6 @@ _WARN_LOCK = threading.Lock()
 _WARN_LIMIT = 1024
 
 _WORKFLOW_STATUSES = ("running", "done", "failed", "terminated")
-_WEIGHTS = (None, "light", "standard", "strict")
 _DECISION_AUTHORITIES = (None, "", "ai", "human", "joint")
 
 
@@ -416,9 +415,10 @@ def normalize_workflow_payload(workflow: Any, *,
             out["status"] = "failed"
 
     weight = out.get("weight")
-    if weight not in _WEIGHTS:
+    normalized_weight = normalize_weight(weight)
+    if normalized_weight != weight:
         _warn(ctx, "weight", weight)
-        out["weight"] = None
+    out["weight"] = normalized_weight
 
     execution_no = out.get("execution_no")
     if execution_no is not None:
@@ -459,8 +459,13 @@ def normalize_workflow_payload(workflow: Any, *,
 
 
 def normalize_weight(value: Any) -> Any:
-    """WorkflowHistoryOut.weight 的 Literal 兜底。"""
-    return value if value in _WEIGHTS else None
+    """Weight 归一化单一入口：委托给 ``services.weights.normalize``。
+
+    响应层、历史列表与权重服务共用同一实现，大小写/空白宽容，非法值收敛为
+    ``None``。延迟导入 ``services`` 包避免与 payload/服务层形成导入环。
+    """
+    from .services.weights import normalize as _normalize_weight
+    return _normalize_weight(value)
 
 
 def normalize_affected_steps(value: Any, *,
