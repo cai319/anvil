@@ -3,8 +3,8 @@ import {
   api, type DeliverableInput, type TaskDeliverables,
 } from "../../api/client";
 import {
-  deliverableKindLabel, deliverableOriginLabel, toDeliverablesView,
-  type DeliverableViewItem,
+  deliverableKindLabel, deliverableOriginLabel, isSafeDeliverablePreview,
+  toDeliverablesView, type DeliverableViewItem,
 } from "../../deliverablesView";
 
 const FORM_KINDS = ["file", "artifact", "url", "note"] as const;
@@ -34,6 +34,10 @@ export function TaskDeliverablesPanel({
     setError(null);
     try {
       const blob = await api.openDeliverableFile(taskId, item.id);
+      if (!isSafeDeliverablePreview(blob.type)) {
+        setError("该文件类型不支持内嵌打开（可能执行脚本），请复制路径后用本地工具查看");
+        return;
+      }
       const url = URL.createObjectURL(blob);
       window.open(url, "_blank", "noopener,noreferrer");
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);

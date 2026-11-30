@@ -44,6 +44,20 @@ function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** 自动聚合的 URL 来自 agent 证据；只允许 http(s)，避免 javascript: 等协议被点开。 */
+function safeUrl(ref: string): string | null {
+  return /^https?:\/\//i.test(ref) ? ref : null;
+}
+
+/**
+ * 交付件文件可能来自不可信仓库/agent；HTML/SVG/XML 在 blob 新窗口里会继承
+ * 应用 origin 并执行脚本。这些类型不内嵌打开，提示改用本地工具。
+ */
+export function isSafeDeliverablePreview(contentType: string): boolean {
+  return !/^(text\/html|application\/xhtml\+xml|image\/svg\+xml|application\/xml|text\/xml)\b/i
+    .test(contentType);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -100,7 +114,7 @@ function normalizeItem(raw: unknown, taskId: string): DeliverableViewItem | null
     origin,
     editable: origin === "explicit",
     createdBy: text(raw.created_by),
-    url: kind === "url" ? ref : null,
+    url: kind === "url" ? safeUrl(ref) : null,
     fileHref: kind === "file" && openable ? deliverableFileUrl(taskId, id) : null,
   };
 }

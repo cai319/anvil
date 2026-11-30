@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseTaskTab } from "./taskTab";
 import {
   deliverableFileUrl, deliverableKindLabel, deliverableOriginLabel,
-  toDeliverablesView,
+  isSafeDeliverablePreview, toDeliverablesView,
 } from "./deliverablesView";
 
 describe("parseTaskTab", () => {
@@ -62,6 +62,23 @@ describe("toDeliverablesView", () => {
     const fallback = view.items[3];
     expect(fallback.title).toBe("https://example.org/x");
     expect(fallback.source).toBe("工作流证据");
+  });
+
+  it("does not make non-http(s) auto URLs clickable", () => {
+    const view = toDeliverablesView({
+      items: [{ id: "u", kind: "url", ref: "javascript:alert(1)", title: "坏链接" }],
+    });
+    expect(view.items[0].url).toBeNull();
+    expect(view.items[0].ref).toBe("javascript:alert(1)");
+  });
+
+  it("blocks active content types from inline preview", () => {
+    expect(isSafeDeliverablePreview("text/html")).toBe(false);
+    expect(isSafeDeliverablePreview("image/svg+xml")).toBe(false);
+    expect(isSafeDeliverablePreview("application/xhtml+xml")).toBe(false);
+    expect(isSafeDeliverablePreview("application/pdf")).toBe(true);
+    expect(isSafeDeliverablePreview("image/png")).toBe(true);
+    expect(isSafeDeliverablePreview("text/plain")).toBe(true);
   });
 
   it("is empty for a task without deliverables", () => {

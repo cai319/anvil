@@ -105,6 +105,7 @@ async def test_deliverables_aggregates_file_artifact_url_and_dedupes(client, app
         {"kind": "file", "ref": "work/out.txt", "label": "输出文件"},
         {"kind": "artifact", "ref": "build/pkg.whl", "label": "构建产物"},
         {"kind": "url", "ref": "https://example.com/doc", "label": "外部文档"},
+        {"kind": "url", "ref": "javascript:alert(1)", "label": "坏链接"},
         {"kind": "note", "ref": "note-1", "label": "备注不应出现"},
         {"kind": "file", "ref": "work/out.txt", "label": "重复文件"},
     ])
@@ -132,6 +133,9 @@ async def test_deliverables_aggregates_file_artifact_url_and_dedupes(client, app
     url = next(item for item in body["items"] if item["kind"] == "url")
     assert url["ref"] == "https://example.com/doc"
     assert url["openable"] is False
+    # 非 http(s) 的自动 URL 不进入读模型，避免前端渲染成可点击脚本。
+    assert all(not item["ref"].startswith("javascript:")
+               for item in body["items"])
 
 
 @pytest.mark.asyncio

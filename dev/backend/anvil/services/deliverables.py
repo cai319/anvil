@@ -112,6 +112,9 @@ def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
         ref = str(ref or "").strip()
         if not ref:
             return
+        # 自动 URL 来自 agent 证据；只接受 http(s)，避免 javascript:/data: 进入页面。
+        if kind == "url" and not ref.lower().startswith(("http://", "https://")):
+            return
         key = f"{kind}\0{_dedupe_key(kind, ref)}"
         if key in seen:
             return
