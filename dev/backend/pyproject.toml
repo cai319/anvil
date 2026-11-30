@@ -25,4 +25,4 @@ windows = ["pywin32>=306"]
 include = ["anvil*"]
 
 [tool.setuptools.package-data]
-"anvil.prompts" = ["*.md"]
+"anvil.prompts" = ["*.md", "shared/*.md"]
