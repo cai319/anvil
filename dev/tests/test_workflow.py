@@ -823,11 +823,13 @@ def test_dynamic_slice_plan_rejects_unknown_dependency(conn):
     assert _step(wf_service.get_workflow(conn, wf["id"]), "P1")["status"] == "running"
 
 
-def test_plan_slices_requires_loop_template(conn):
+def test_plan_slices_without_loop_is_producer_mode(conn):
+    """T21：没有顶层 loop 的 plan_slices 是新模型生产者，不再报错。"""
     definition = {"steps": [{"id": "P1", "title": "切片", "role": "lead",
                              "kind": "plan_slices"}]}
-    with pytest.raises(ConflictError, match="requires a top-level `loop`"):
-        wf_service.create_workflow(conn, "T1", definition)
+    wf = wf_service.create_workflow(conn, "T1", definition)
+    assert [s["step_id"] for s in wf["steps"]] == ["P1"]
+    assert "loop" not in (wf.get("definition") or {})
 
 
 def test_plan_slices_step_cannot_submit(conn):

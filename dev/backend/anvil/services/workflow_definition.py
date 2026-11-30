@@ -1797,9 +1797,9 @@ def _validate_loop(conn: sqlite3.Connection, definition: dict,
     plan_steps = [sid for sid, s in raw.items()
                   if str(s.get("kind") or "task") == "plan_slices"]
     if not loop:
-        if plan_steps:
-            raise ConflictError(
-                f"plan_slices step {plan_steps[0]} requires a top-level `loop` template")
+        # 新模型（T21）：plan_slices 是运行时 cycles 生产者，不再要求顶层 loop。
+        # 它产出的 cycles 由后续 step-level loop 通过 `cycles.from_step` 消费。
+        # 旧模型（plan_slices + 顶层 loop）仍走下面的模板校验，继续可运行。
         return
     if not isinstance(loop, dict):
         raise ConflictError("workflow loop must be an object")
@@ -2826,6 +2826,98 @@ def expand_approved_plan(conn: sqlite3.Connection, wf: dict, step: dict,
     return last_decide
 
 
+def _validate_slice_plan_payload(plan: dict) -> list:
+    """legacy 模式（plan_slices + 顶层 loop）的 slices 载荷校验。"""
+    slices = plan.get("slices")
+    if not isinstance(slices, list):
+        raise ConflictError("slice plan must contain a `slices` list")
+    if len(slices) > 100:
+        raise ConflictError("too many slices (max 100)")
+    if not slices:
+        # 空切片计划必须显式说明「确实不需要切片」，否则容易把空计划误当成完成。
+        no_slices_reason = str(
+            plan.get("no_slices_reason") or plan.get("rationale") or "").strip()
+        if not no_slices_reason:
+            raise ConflictError(
+                "slice plan must contain at least one slice; if this task "
+                "genuinely needs no slices, set `no_slices_reason` to explain why")
+    for raw in slices:
+        if isinstance(raw, dict) and "external_deps" in raw:
+            raise ConflictError(
+                "external_deps is controlled by external_nodes; "
+                "runtime slice plans must not set it")
+    return slices
+
+
+def _validate_runtime_cycles(conn: sqlite3.Connection, plan: dict, *,
+                             task_id: str | None) -> tuple[list[dict], str | None]:
+    """生产者契约：new 模式 plan_slices 提交的 cycles。
+
+    返回归一化后的 cycles 与可选的 ``no_cycles_reason``。cycle 形状与 step-level
+    loop 的 ``cycles`` 一致（key/title/delivers/acceptance/entry/blocked_by），
+    后续消费者 loop 通过 ``cycles.from_step`` 读取本步骤 ``plan_json.cycles``。
+    """
+    raw = plan.get("cycles")
+    if not isinstance(raw, list):
+        raise ConflictError(
+            "plan must contain a `cycles` list: this plan_slices step has no "
+            "top-level loop template, so it produces runtime cycles consumed by "
+            "a step-level loop via `cycles.from_step`")
+    if len(raw) > LOOP_V2_MAX_CYCLES:
+        raise ConflictError(
+            f"too many cycles ({len(raw)}); schema_version>=2 allows at most "
+            f"{LOOP_V2_MAX_CYCLES}. Split the work into more focused loops.")
+    if not raw:
+        reason = str(plan.get("no_cycles_reason")
+                     or plan.get("no_slices_reason") or "").strip()
+        if not reason:
+            raise ConflictError(
+                "plan must contain at least one cycle; if there is genuinely "
+                "nothing to plan, set `no_cycles_reason` to explain why")
+        return [], reason
+    cycles = _loop_cycle_specs(
+        conn, {"cycles": raw}, task_id=task_id, strict=True,
+        where="plan.cycles")
+    return cycles, None
+
+
+def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
+                              plan: dict, now: str) -> dict:
+    """new 模式：只校验并保存 cycles，不在此展开 step-level loop（属 T22）。"""
+    step_id = step["step_id"]
+    # 幂等：已保存过则直接返回，避免 CLI 重试覆盖。
+    if step["status"] == "approved" and step.get("plan_json"):
+        conn.commit()
+        return get_workflow(conn, wf["id"])  # type: ignore[return-value]
+    if step["status"] != "running":
+        raise ConflictError(f"step {step_id} is {step['status']}, expected running")
+
+    cycles, reason = _validate_runtime_cycles(
+        conn, plan, task_id=wf.get("task_id"))
+    stored: dict = {
+        "schema_version": 2,
+        "rationale": str(plan.get("rationale") or "").strip() or None,
+        "cycles": cycles,
+    }
+    if reason:
+        stored["no_cycles_reason"] = reason
+    summary = f"盘点产出 {len(cycles)} 个 cycles"
+    if not cycles:
+        summary = "盘点产出 0 个 cycles（已说明原因）"
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved', summary=?, plan_json=?, "
+        "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=?",
+        (summary, jdumps(stored), now, now, wf["id"], step_id))
+    _complete_plan_run(conn, wf, step, step_id, now)
+    _step_activity(
+        conn, wf["task_id"], step["role_slug"], step, "planned", summary,
+        extra={"cycle_keys": [c["key"] for c in cycles]})
+    leases.release(conn, step.get("lease_id"), commit=False)
+    conn.commit()
+    _finalize_if_done(conn, wf["id"])
+    return get_workflow(conn, wf["id"])  # type: ignore[return-value]
+
+
 def apply_slice_plan(conn: sqlite3.Connection, wid: str, step_id: str,
                      role: str | None, plan: dict, run_id: str | None = None) -> dict:
     wf = get_workflow(conn, wid)
@@ -2847,26 +2939,6 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
     """
     if not isinstance(plan, dict):
         raise ConflictError("slice plan must be an object")
-    slices = plan.get("slices")
-    if not isinstance(slices, list):
-        raise ConflictError("slice plan must contain a `slices` list")
-    if len(slices) > 100:
-        raise ConflictError("too many slices (max 100)")
-    if not slices:
-        # 空切片计划必须显式说明「确实不需要切片」，否则容易把空计划误当成完成。
-        no_slices_reason = str(
-            plan.get("no_slices_reason") or plan.get("rationale") or "").strip()
-        if not no_slices_reason:
-            raise ConflictError(
-                "slice plan must contain at least one slice; if this task "
-                "genuinely needs no slices, set `no_slices_reason` to explain why")
-
-    for raw in slices:
-        if isinstance(raw, dict) and "external_deps" in raw:
-            raise ConflictError(
-                "external_deps is controlled by external_nodes; "
-                "runtime slice plans must not set it")
-
     now = now_iso()
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -2905,8 +2977,13 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             raise ConflictError(
                 "a workflow draft or revision is pending approval; wait for it before "
                 "submitting the slice plan (loop roles are owned by the planner)")
+        # 无顶层 loop = 新模型生产者：只保存运行时 cycles，消费者 loop 由 T22 展开。
+        loop = (wf.get("definition") or {}).get("loop")
+        if not isinstance(loop, dict):
+            return _apply_runtime_cycle_plan(conn, wf, step, plan, now)
         if step["status"] != "running":
             raise ConflictError(f"step {step_id} is {step['status']}, expected running")
+        slices = _validate_slice_plan_payload(plan)
 
         # 先校验切片结构并生成步骤（也验证 enabling 的声明的下游切片存在），
         # 但只有非门禁路径才立即落库；门禁路径要等人工批准。
@@ -3162,6 +3239,37 @@ def validate_role_coverage(conn: sqlite3.Connection, task_id: str | None,
             "unneeded roles from the task before planning.")
 
 
+def reject_legacy_top_level_loop(conn: sqlite3.Connection, task_id: str | None,
+                                 definition: dict) -> None:
+    """新简报提交的工作流草案不再接受顶层 ``workflow.loop``（T21 / issue #78）。
+
+    顶层 loop 只属于 legacy ``plan_shape=slices`` 简报的 plan_slices 模板；新简报
+    （flat/loop/auto）必须用 step-level loop。没有确认简报时（模板导入、旧草案）
+    无法判断新旧，保持兼容、不做拦截。
+
+    顶层 loop 的旧 workflow 已落库，运行时读取/展开不经过本校验，继续可运行。
+    """
+    if not isinstance(definition, dict):
+        return
+    if not isinstance(definition.get("loop"), dict):
+        return
+    if not task_id:
+        return
+    from . import clarification
+
+    brief = clarification.confirmed_brief(conn, task_id)
+    if not brief:
+        return
+    shape = str(brief.get("plan_shape") or "auto").strip().lower()
+    if shape == "slices":
+        return  # legacy 只读值：旧 plan_slices + 顶层 loop 路径保留
+    raise ConflictError(
+        "new workflow drafts must not declare a top-level `loop`; top-level "
+        "loops are legacy-only (plan_shape=slices). Use a step-level loop "
+        "(`loop` on a step) whose cycles come from a plan_slices step "
+        "(`cycles.from_step`).")
+
+
 def validate_definition(conn: sqlite3.Connection, definition: dict, *,
                         require_subagent_decisions: bool = False,
                         task_id: str | None = None,
@@ -3175,6 +3283,7 @@ def validate_definition(conn: sqlite3.Connection, definition: dict, *,
     loop 阶段都必须显式带 subagent_hint，禁止静默省略。
     """
     definition = normalize_definition(conn, definition)
+    reject_legacy_top_level_loop(conn, task_id, definition)
     definition = expand_step_loops(conn, definition, task_id=task_id)
     steps = definition.get("steps") or definition.get("children") or []
     if not steps:
