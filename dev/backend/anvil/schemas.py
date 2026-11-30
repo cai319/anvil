@@ -965,6 +965,7 @@ class ContextManifestOut(BaseModel):
     task_id: str | None = None
     slice_key: str | None = None
     kind: str
+    stage: str | None = None
     budget_chars: int = 0
     total_chars: int = 0
     blocks: list[ContextManifestBlockOut] = Field(default_factory=list)

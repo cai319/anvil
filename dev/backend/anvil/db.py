@@ -694,7 +694,8 @@ CREATE TABLE IF NOT EXISTS context_manifests (
     run_id       TEXT,
     role_slug    TEXT NOT NULL,
     task_id      TEXT,
-    kind         TEXT NOT NULL,               -- cic|projection
+    kind         TEXT NOT NULL,               -- cic|projection|packet
+    stage        TEXT,                        -- planning|clarify|...（packet）
     budget_chars INTEGER NOT NULL,
     total_chars  INTEGER NOT NULL,
     blocks_json  TEXT NOT NULL DEFAULT '[]',
@@ -1540,6 +1541,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_task_workspace_v1(conn)
     _migrate_slice_context_v1(conn)
     _migrate_slice_context_v2(conn)
+    _migrate_context_packet_v1(conn)
     _migrate_context_stage_v1(conn)
     _migrate_run_recovery_v1(conn)
     _migrate_dispatch_child_v1(conn)
@@ -2063,6 +2065,18 @@ def _migrate_slice_context_v2(conn: sqlite3.Connection) -> None:
         except sqlite3.OperationalError:
             pass
     _set_setting(conn, "schema.slice_context_v2", "1")
+    conn.commit()
+
+
+def _migrate_context_packet_v1(conn: sqlite3.Connection) -> None:
+    """上下文包清单：为 context_manifests 增加 stage 列（kind=packet 时记录阶段）。
+
+    只做幂等加列，不升 SCHEMA_VERSION，不影响旧库回滚；旧行 stage 保持 NULL。
+    """
+    if _setting(conn, "schema.context_packet_v1"):
+        return
+    _add_column(conn, "context_manifests", "stage TEXT")
+    _set_setting(conn, "schema.context_packet_v1", "1")
     conn.commit()
 
 
