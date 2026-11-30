@@ -60,6 +60,9 @@ def resolve_standard_policy(*, role_sandbox: dict | None = None,
         "network": network,
         "resources": resources,
         "source": source,
+        # 环境契约版本：升级后自动让旧 canary 缓存失效。v1.68.2 起 Windows
+        # Claude Code 会从宿主凭证注入 CLAUDE_CODE_OAUTH_TOKEN。
+        "env_revision": "2026-11-30-claude-oauth-bridge",
     }
     return SandboxPolicy(
         tier=TIER_STANDARD,

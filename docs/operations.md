@@ -77,6 +77,11 @@ diff 上限初始为 400 行占位，试点阶段一按 P90 重算；时长上�
 严格档（strict）是**可选**的：普通任务派发只需要标准档运行时金丝雀通过，严格档仅用于
 PoC/动态验证；严格档未启用不会阻断普通任务派发。
 
+- Windows 上 Claude Code 的 canary/角色启动会自动从宿主
+  `%USERPROFILE%\.claude\.credentials.json`（或 `CLAUDE_CONFIG_DIR`）读取 OAuth
+  access token 并注入 `CLAUDE_CODE_OAUTH_TOKEN`；显式 `ANTHROPIC_API_KEY` /
+  `ANTHROPIC_AUTH_TOKEN` / `CLAUDE_CODE_OAUTH_TOKEN` 优先。token 会进入沙箱进程，
+  standard 档不是安全边界；不可信代码用 WSL 严格档。
 - 目录：`data/sandbox/instances`（角色实例/探针）、`data/sandbox/jobs`（严格档作业）、
   `data/sandbox/probes`（MCP 探针临时 home）。这些目录都不应提交到 Git。
 - **Windows standard**：命名 Job Object 提供进程树回收、进程数上限（256）与 Job

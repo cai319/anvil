@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -39,6 +40,48 @@ KEEP_CLAUDE_CODE = frozenset({
 
 HOST_PATH_PREFIXES = ("/Users/", "/private/", "/var/", "/tmp/")
 
+# 已有这些环境变量时不再从宿主 Claude 配置提取 token，避免覆盖显式配置。
+_CLAUDE_ENV_AUTH_KEYS = (
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+)
+
+
+def _host_claude_config_dir(env: dict[str, str]) -> Path | None:
+    raw = str(env.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    profile = str(env.get("USERPROFILE") or env.get("HOME") or "").strip()
+    if not profile:
+        return None
+    return Path(profile).expanduser() / ".claude"
+
+
+def host_claude_oauth_token(env: dict[str, str], *,
+                            windows: bool | None = None) -> str | None:
+    """读取宿主 Claude Code 的 OAuth access token（仅 Windows 文件式凭证）。
+
+    Windows 上 Claude Code 把 OAuth 登录写在
+    ``%USERPROFILE%\\.claude\\.credentials.json``（或 ``CLAUDE_CONFIG_DIR``）。
+    沙箱把 HOME/CLAUDE_CONFIG_DIR 重定向后看不到该文件，导致 canary/角色报
+    ``Not logged in``；这里只提取 token 注入 ``CLAUDE_CODE_OAUTH_TOKEN``，不复制
+    整份配置。macOS 走 Keychain，不由该函数处理。
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if not windows:
+        return None
+    cfg = _host_claude_config_dir(env)
+    if cfg is None:
+        return None
+    try:
+        payload = json.loads(
+            (cfg / ".credentials.json").read_text(encoding="utf-8"))
+        token = ((payload or {}).get("claudeAiOauth") or {}).get("accessToken")
+    except (OSError, ValueError, AttributeError):
+        return None
+    token = str(token or "").strip()
+    return token or None
+
 
 def host_session_env(env: dict[str, str]) -> list[str]:
     """返回环境里仍存在的宿主会话标记（doctor 用于检测从 agent shell 启动）。"""
@@ -61,7 +104,8 @@ def prepare_home(workspace: str | None, role_home: str | None,
     return home, tmp
 
 
-def apply_standard_env(env: dict[str, str], *, home: Path, tmp: Path) -> dict[str, str]:
+def apply_standard_env(env: dict[str, str], *, home: Path, tmp: Path,
+                       inject_claude_oauth: bool = False) -> dict[str, str]:
     """在已清洗的环境上覆盖 HOME/TMP/缓存；ANVIL_* 运行变量保持不变。"""
     out = dict(env)
     # 先剥掉宿主会话标记；再兜底剥掉仍指向宿主路径的 CLAUDE_CODE_*（模型凭证除外）。
@@ -97,4 +141,9 @@ def apply_standard_env(env: dict[str, str], *, home: Path, tmp: Path) -> dict[st
     if drive:
         out["HOMEDRIVE"] = drive
         out["HOMEPATH"] = tail
+    if inject_claude_oauth and not any(
+            str(out.get(key) or "").strip() for key in _CLAUDE_ENV_AUTH_KEYS):
+        token = host_claude_oauth_token(env)
+        if token:
+            out["CLAUDE_CODE_OAUTH_TOKEN"] = token
     return out

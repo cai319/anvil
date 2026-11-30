@@ -259,7 +259,8 @@ def _execute(conn, *, runtime_id: str, info: dict, adapter: CanaryAdapter,
         base = dict(os.environ) if env_base is None else dict(env_base)
         # 与角色进程同一契约：先剥人类认证变量，再重定向 HOME/TMP/缓存并剥宿主会话变量。
         role_env = sandbox_env.apply_standard_env(
-            scrub_agent_env(base, allow_run_token=False), home=home, tmp=tmp)
+            scrub_agent_env(base, allow_run_token=False), home=home, tmp=tmp,
+            inject_claude_oauth=runtime_id == "claude-code")
         role_env["ANVIL_SANDBOX_CANARY"] = "1"
         args = adapter.command(info["executable"], nonce=nonce)
         req = SpawnRequest(

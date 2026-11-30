@@ -154,7 +154,8 @@ class RuntimeProcessMixin:
                     root_dir or None,
                 )
                 merged_env = sandbox_env.apply_standard_env(
-                    merged_env, home=home, tmp=tmp)
+                    merged_env, home=home, tmp=tmp,
+                    inject_claude_oauth=spec.runtime_id == "claude-code")
             except Exception as exc:  # noqa: BLE001 —— 环境重定向失败不阻断启动
                 self._log(r.role, f"[anvil] sandbox env redirect failed: {exc}")
         req = SpawnRequest(

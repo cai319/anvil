@@ -89,3 +89,45 @@ def test_host_session_env_reports_markers():
         "CLAUDECODE": "1", "PATH": "/usr/bin",
     }) == ["CLAUDECODE"]
     assert env.host_session_env({"PATH": "/usr/bin"}) == []
+
+
+def test_host_claude_oauth_token_reads_windows_credentials(tmp_path):
+    profile = tmp_path / "profile"
+    cfg = profile / ".claude"
+    cfg.mkdir(parents=True)
+    (cfg / ".credentials.json").write_text(
+        '{"claudeAiOauth":{"accessToken":"host-oauth-token"}}', encoding="utf-8")
+    assert env.host_claude_oauth_token(
+        {"USERPROFILE": str(profile)}, windows=True) == "host-oauth-token"
+    # CLAUDE_CONFIG_DIR 优先于 USERPROFILE。
+    custom = tmp_path / "custom-claude"
+    custom.mkdir()
+    (custom / ".credentials.json").write_text(
+        '{"claudeAiOauth":{"accessToken":"custom-token"}}', encoding="utf-8")
+    assert env.host_claude_oauth_token(
+        {"USERPROFILE": str(profile), "CLAUDE_CONFIG_DIR": str(custom)},
+        windows=True) == "custom-token"
+    assert env.host_claude_oauth_token(
+        {"USERPROFILE": str(tmp_path / "missing")}, windows=True) is None
+    assert env.host_claude_oauth_token(
+        {"USERPROFILE": str(profile)}, windows=False) is None
+
+
+def test_apply_standard_env_injects_host_claude_token(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    tmp = tmp_path / "tmp"
+    home.mkdir(); tmp.mkdir()
+    monkeypatch.setattr(env, "host_claude_oauth_token", lambda _env: "host-token")
+    out = env.apply_standard_env(
+        {"USERPROFILE": "/host/profile", "PATH": "/usr/bin"},
+        home=home, tmp=tmp, inject_claude_oauth=True)
+    assert out["CLAUDE_CODE_OAUTH_TOKEN"] == "host-token"
+    # 显式模型凭证优先，不能被宿主文件覆盖。
+    out = env.apply_standard_env(
+        {"ANTHROPIC_API_KEY": "api-key"}, home=home, tmp=tmp,
+        inject_claude_oauth=True)
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in out
+    # 非 Claude 运行时默认不注入。
+    out = env.apply_standard_env(
+        {"USERPROFILE": "/host/profile"}, home=home, tmp=tmp)
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in out
