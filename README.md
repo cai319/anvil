@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.68.0（任务交付件页面 + 问题板后启用；包含 v1.66 模板化提示词、单次上下文包、loop v2、plan_shape/plan_slices，v1.67 授权/CAS/UTC、前端结构、死代码清理与 slice_key→cycle_key 全量迁移，以及 v1.68 交付件聚合/显式登记与后启用问题板）
+- **当前版本**：v1.68.1（Windows 源码安装 launcher 修复、严格档可选与 WSL2 provisioning、修订 409 去重与前端提示；包含 v1.68 交付件聚合/显式登记与问题板后启用，v1.67 授权/CAS/UTC、前端结构、死代码清理与 slice_key→cycle_key 全量迁移，v1.66 模板化提示词、单次上下文包与 loop v2）
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -41,6 +41,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **Cindy 规划链路 v2（v1.66.0）**：提示词外置为随包 Markdown 模板；冷唤醒使用单次上下文包（warm 只给增量，`CLAUDE.md` 只留契约，简报实时读取）；loop 新增 kind/roles、默认 body 与 3/2/6/50/200 上限；cycle 必填交付物/验收，支持 blocked_by DAG 与迭代准则；新简报使用 `plan_shape = flat/loop/auto`，`plan_slices` 降级为运行时 cycles 生产者，消费者 loop 用 `cycles.from_step` 展开；澄清任意 mention 计轮；新定义 `schema_version=2` 严格校验。开关：`ANVIL_PLANNING_V2` 及子开关。
 - **项目清障与 cycle_key 契约（v1.67.0）**：修复进程退出 CAS、读接口授权、UTC 时间、租约/wake note/reset；前端消费 slices 读模型、展示并行 cycle、拆分 TaskDetail、类型从 OpenAPI 派生；运行状态/知识卡/归一化/环境变量收敛，删除死代码；`slice_key → cycle_key` 完成 expand–migrate–contract，公开契约只留 `cycle_key`，DB 继续双写一个 release。
 - **任务交付件与问题板后启用（v1.68.0）**：每个任务新增「交付件」页签，自动聚合工作流证据、切片声明与设计产物，并支持执行角色显式登记（`anvil task deliverable add|list|update|remove`）；页面只读展示，文件经鉴权端点打开，URL 直达；最终评审收件箱/抽屉可深链到交付件页面。交付件按属性分类登记（源码/设计/问题清单/测试/产物/证据/配置，5–15 类，每任务最多 50 条），不逐文件堆叠。任务档案侧栏可在 workflow 运行中、`in_review` 或 `done` 后启用问题板；human 只负责开板，reviewer 由 Cindy 按现有角色规划，审查者独立于实现者/发现问题者；reviewer 落库后按 workflow 阶段唤醒（结果评审立即，运行中等到对应步骤，步骤已过则立即）。
+- **Windows 沙箱与修订 409 修复（v1.68.1）**：源码/pip Windows 安装改用绝对脚本路径启动 Job Object launcher，任务 cwd 不再需要 `import anvil`；冻结 exe 无独立 launcher 脚本时明确报错，不再静默起第二个 server。严格档标记为可选（普通任务派发只需标准档金丝雀），并补充 WSL2 一次性 provisioning 步骤。工作流修订 `requires_restart` 的 `blocked_by` 按 step_id 去重；前端把修订 409 渲染为可操作提示并自动刷新，任务详情不再因审批 409 整页卸载。
 - **记忆与知识**：`PRINCIPLES.md`（耐久准则）+ 角色经验卡 + FTS5 + 分层知识作用域
   （频道 / 主题知识库 / 任务级知识库 / 角色 / 共享）；知识卡模板、审批、版本、过期/复核/冲突检测；
   角色知识必须经过“成功实践 + 提炼”门控。任务起始上下文以角色画像与能力为主，历史知识按
@@ -636,8 +637,9 @@ cd dev
 pytest tests/ -q
 ```
 
-当前基线：**2104 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
-`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.68.0 覆盖交付件聚合/显式登记与
+当前基线：**2108 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
+`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.68.1 覆盖 Windows launcher 绝对
+路径/冻结报错、严格档可选与修订 blocked_by 去重；v1.68.0 覆盖交付件聚合/显式登记与
 问题板后启用；v1.67.0 覆盖授权/CAS/UTC 与 cycle_key 契约；v1.66.0 覆盖 Cindy 规划链路 v2；
 v1.65.0 覆盖工作流入口/出口准则与简报覆盖门禁；v1.64.1 修复 HITL 等待解除与角色状态
 步骤优先；v1.64.0 覆盖 schema/upgrade、运行时兼容矩阵与运行态对账；
@@ -839,6 +841,7 @@ anvil init
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [docs/v1.68.1-release.md](docs/v1.68.1-release.md)：v1.68.1 Windows launcher、严格档可选与修订 409 修复
 - [docs/v1.68.0-release.md](docs/v1.68.0-release.md)：v1.68.0 任务交付件页面、显式登记与问题板后启用
 - [docs/v1.67.0-release.md](docs/v1.67.0-release.md)：v1.67.0 项目清障、前端结构与 cycle_key 契约
 - [docs/v1.66.0-release.md](docs/v1.66.0-release.md)：v1.66.0 Cindy 规划链路 v2、loop v2 与上下文包
