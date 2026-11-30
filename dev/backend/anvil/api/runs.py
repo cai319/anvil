@@ -192,6 +192,12 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
     run = services.runs.get_run(conn, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="run not found")
+    # 已完成/已放弃的 run 不得被 reset 复活：重新执行会覆盖已交付的工作。
+    # failed 仍保留人工 restart 恢复路径（由 check_step_run_restart / 自动恢复处理）。
+    if run["status"] in ("completed", "abandoned"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"run is {run['status']}; cannot reset a finished run")
     from ..services import daemon as daemon_service
     from ..services import dispatch as dispatch_service
     from ..services import workflow as workflow_service

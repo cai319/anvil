@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hmac
-import os
 import sqlite3
 from dataclasses import dataclass
 
@@ -71,7 +70,7 @@ def _resolve_auth(request: Request, session_token: str | None,
                         task_id=row["task_id"], run_id=row["run_id"])
 
     # 测试旁路（仅测试环境用；M2 上真 session 校验时须确保生产关死 ANVIL_TEST_AUTH）。
-    test_auth = bool(getattr(request.app.state, "test_auth", False)) or os.environ.get("ANVIL_TEST_AUTH") == "1"
+    test_auth = bool(getattr(request.app.state, "test_auth", False)) or config.test_auth_enabled()
     if test_auth:
         return Auth(
             session=session_token or "test-session",
@@ -119,7 +118,7 @@ def require_human(request: Request, auth: Auth = Depends(get_auth)) -> Auth:
 
     `ANVIL_TEST_AUTH=1` 是测试专用全量旁路（默认 qa-role）；生产绝不能开启。
     """
-    test_auth = bool(getattr(request.app.state, "test_auth", False)) or os.environ.get("ANVIL_TEST_AUTH") == "1"
+    test_auth = bool(getattr(request.app.state, "test_auth", False)) or config.test_auth_enabled()
     if test_auth and auth.role == "qa-role":
         return auth
     if auth.role != "human":

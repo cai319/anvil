@@ -8,7 +8,12 @@ import {
   type LoopSummary,
 } from "../workflowGroups";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../sliceModel";
-import { loopConcurrencyEntries, type WorkflowView } from "../workflowView";
+import {
+  loopConcurrencyEntries,
+  loopKindLabel,
+  type LoopKind,
+  type WorkflowView,
+} from "../workflowView";
 import { Icon } from "../components/Icon";
 import { formatDateTime } from "../time";
 
@@ -131,6 +136,13 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
   const loopConcurrency = useMemo(
     () => new Map((view ? loopConcurrencyEntries(view) : [])
       .map((entry) => [entry.loop_id, entry])),
+    [view],
+  );
+  // 循环类型来自 slices 读模型；旧 workflow 缺失时为 null，不渲染标签。
+  const loopKinds = useMemo(
+    () => new Map<string, LoopKind | null>(
+      (view ? view.loops : []).map((loop) => [loop.loop_id, loop.kind]),
+    ),
     [view],
   );
   const parallelLoops = useMemo(
@@ -337,6 +349,7 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
             if (node.kind === "loop") {
               const loop = node.loop;
               const concurrency = loopConcurrency.get(loop.sourceStepId);
+              const kindLabel = loopKindLabel(loopKinds.get(loop.sourceStepId));
               const meta = stepWaitingWake(loop.currentStep, suspendedStepIds)
                 ? WAITING_WAKE_META : STATUS_META[loop.status];
               // 进度条表达“当前迭代的闭环进度”；整体迭代数/块数在标题里。
@@ -354,10 +367,15 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
                   style={{ left: p.x, top: p.y, width: NODE_W, height: NODE_H,
                     borderColor: meta.color, background: meta.bg }}
                   onClick={() => setSelected(selected === node.id ? null : node.id)}
-                  title={`${LOOP_TERM} · ${meta.label} · ${loop.totalSlices} 个${CYCLE_TERM} / ${loop.totalSteps} 个${SLICE_TERM}`}
+                  title={`${LOOP_TERM}${kindLabel ? ` · ${kindLabel}` : ""} · ${meta.label} · ${loop.totalSlices} 个${CYCLE_TERM} / ${loop.totalSteps} 个${SLICE_TERM}`}
                 >
                   <span className="wf-node-top">
                     <span className="wf-node-id mono"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
+                    {kindLabel && (
+                      <span className="wf-node-kind" title={`循环类型：${kindLabel}`}>
+                        {kindLabel}
+                      </span>
+                    )}
                     {concurrency && (
                       <span
                         className={`wf-node-concurrency is-${concurrency.concurrency}`}
@@ -435,7 +453,12 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
       {selectedLoop && activeGroup && (
         <div className="wf-detail card">
           <div className="wf-detail-head">
-            <strong><Icon name="refresh" size={12} /> {LOOP_TERM} · {activeGroup.title}</strong>
+            <strong>
+              <Icon name="refresh" size={12} /> {LOOP_TERM}
+              {loopKindLabel(loopKinds.get(selectedLoop.sourceStepId))
+                ? ` · ${loopKindLabel(loopKinds.get(selectedLoop.sourceStepId))}` : ""}
+              {" · "}{activeGroup.title}
+            </strong>
             <span className="muted">
               第 {selectedLoop.groups.findIndex((g) => g.key === activeGroup.key) + 1}/{selectedLoop.totalSlices} 个{CYCLE_TERM}
               {" · "}本{CYCLE_TERM} {activeGroup.done}/{activeGroup.total} {SLICE_TERM}

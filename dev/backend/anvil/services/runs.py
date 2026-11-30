@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path
 
 from .. import config, run_status
+from ..db import prefer_cycle_key
 from ..util import decode_text_file, jdumps, jloads, new_id, now_iso
 from . import ledger
 from . import roles as roles_service
@@ -72,11 +73,11 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         pass
     conn.execute(
         "INSERT INTO runs (id, role_slug, task_id, status, profile_snapshot, worktree_path, "
-        "log_path, prompt, step_id, workflow_id, slice_key, stage, dispatch_id, origin, "
+        "log_path, prompt, step_id, workflow_id, slice_key, cycle_key, stage, dispatch_id, origin, "
         "role_space_version, working_set_hash, started_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (rid, role_slug, task_id, "created", digest, str(worktree), str(log_path), prompt,
-         step_id, workflow_id, slice_key, stage, dispatch_id, origin, role_space_version,
+         step_id, workflow_id, slice_key, slice_key, stage, dispatch_id, origin, role_space_version,
          working_set_hash, now_iso()),
     )
     if commit:
@@ -105,7 +106,7 @@ def start_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = No
 
 def get_run(conn: sqlite3.Connection, rid: str) -> dict | None:
     r = conn.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
-    return dict(r) if r else None
+    return prefer_cycle_key(r) if r else None
 
 
 # Run-status category sets live in `anvil.run_status` (single source, T36).
@@ -134,7 +135,7 @@ def list_runs(conn: sqlite3.Connection, role_slug: str | None = None,
     if clauses:
         q += " WHERE " + " AND ".join(clauses)
     q += " ORDER BY started_at DESC"
-    return [dict(r) for r in conn.execute(q, params)]
+    return [prefer_cycle_key(r) for r in conn.execute(q, params)]
 
 
 _ANY_SLICE = object()
@@ -158,13 +159,13 @@ def find_active_run(conn: sqlite3.Connection, task_id: str,
         params.append(role_slug)
     if slice_key is not _ANY_SLICE:
         if slice_key is None:
-            q += " AND slice_key IS NULL"
+            q += " AND COALESCE(cycle_key, slice_key) IS NULL"
         else:
-            q += " AND slice_key=?"
+            q += " AND COALESCE(cycle_key, slice_key)=?"
             params.append(slice_key)
     q += " ORDER BY started_at DESC LIMIT 1"
     r = conn.execute(q, params).fetchone()
-    return dict(r) if r else None
+    return prefer_cycle_key(r) if r else None
 
 
 def find_running_step_run(conn: sqlite3.Connection, task_id: str,
@@ -184,13 +185,13 @@ def find_running_step_run(conn: sqlite3.Connection, task_id: str,
     params: list = [task_id, role_slug]
     if slice_key is not _ANY_SLICE:
         if slice_key is None:
-            q += " AND r.slice_key IS NULL"
+            q += " AND COALESCE(r.cycle_key, r.slice_key) IS NULL"
         else:
-            q += " AND r.slice_key=?"
+            q += " AND COALESCE(r.cycle_key, r.slice_key)=?"
             params.append(slice_key)
     q += " ORDER BY r.started_at DESC LIMIT 1"
     r = conn.execute(q, params).fetchone()
-    return dict(r) if r else None
+    return prefer_cycle_key(r) if r else None
 
 
 def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str | None = None,

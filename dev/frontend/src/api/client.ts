@@ -2385,6 +2385,17 @@ export interface BoardDraft {
       gate?: boolean;
       reviewer?: string;
       contract?: string;
+      // step-level loop（schema_version=2）：审批页展示每个 cycle 的交付物/验收。
+      loop?: {
+        cycles?: (string | {
+          key?: string;
+          id?: string;
+          title?: string;
+          delivers?: string[];
+          acceptance?: string[];
+        })[];
+        concurrency?: string;
+      } | null;
     }[];
     loop?: Record<string, unknown>;
     children?: {

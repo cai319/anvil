@@ -52,5 +52,11 @@ def test_start_planner_run_with_repo_objects_does_not_fail(conn, tmp_path):
 
     assert run["role_slug"] == "cindy"
     assert run["task_id"] == task["id"]
-    assert "gomoku(write)" in (run.get("prompt") or "")
     assert "[anvil:plan]" in (run.get("prompt") or "")
+    # Roster 不再冻结在 run prompt 里：由上下文装配器在冷唤醒时实时读取。
+    from anvil.services import context_assembler
+
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=run["id"], role="cindy", task_id=task["id"],
+        stage="planning")
+    assert "gomoku(write)" in packet.render()

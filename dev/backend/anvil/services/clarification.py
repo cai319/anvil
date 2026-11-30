@@ -910,11 +910,9 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     must_conclude = round_no >= MAX_ROUNDS
     if assignees is None:
         assignees = planning_service._assignees(conn, task_id)
-    roster = planning_service.build_roster(conn, task_id, assignees)
-    brief = task.get("intent_brief")
-    if not isinstance(brief, dict):
-        brief = None
 
+    # run 只保存最小阶段输入（轮次/人回复/收束要求）；简报草稿、Roster、知识与
+    # 时间线由上下文装配器在冷唤醒时实时读取（services.context_assembler）。
     any_mention = _rounds_any_mention()
     prompt = CLARIFY_MARKER + "\n" + CLARIFY_PROTOCOL
     prompt += (
@@ -924,19 +922,9 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
         f"{min(round_no + 1, MAX_ROUNDS)} 轮\n"
         f"- 轮次统计：{'任意 mention 计轮（同一回合多条只计一轮）' if any_mention else '仅合法问题批次计轮'}\n"
         f"- must_conclude：{'true' if must_conclude else 'false'}\n")
-    if brief:
-        prompt += ("\n## 当前简报草稿（在此基础上修正，不要丢失已确认内容）\n"
-                   + json.dumps(brief, ensure_ascii=False, indent=2))
-    else:
-        prompt += "\n## 当前简报草稿\n尚无；本轮开始建立。\n"
-    prompt += ("\n## 参与角色（Roster）\n"
-               + planning_service.render_roster(conn, task_id, roster))
     size_block = planning_service._task_size_block(task)
     if size_block:
         prompt += "\n\n## 任务规模信息（参考）\n" + size_block
-    knowledge_block = planning_service._task_knowledge_block(conn, task)
-    if knowledge_block:
-        prompt += "\n\n## 任务知识与仓库上下文\n" + knowledge_block
     if human_message and str(human_message).strip():
         prompt += "\n\n## human 本轮回复\n" + str(human_message).strip()
     if must_conclude:
@@ -956,7 +944,8 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     if reason:
         prompt += f"\n## 触发原因\n{reason}\n"
 
-    run = runs_service.create_run(conn, planner, task_id, prompt=prompt, origin="clarify")
+    run = runs_service.create_run(
+        conn, planner, task_id, prompt=prompt, origin="clarify", stage="clarify")
     ledger.emit(
         conn, "clarification.round_started", task_id=task_id, run_id=run["id"],
         actor_type="system", actor="system",

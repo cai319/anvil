@@ -9,6 +9,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from .. import config
+from ..definition_schema import definition_schema_version
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import ledger
 
@@ -193,11 +194,16 @@ def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
                     tree["template_seed"] = seed
             except (sqlite3.Error, TypeError):
                 pass
+    tree_version = (
+        definition_schema_version(tree)
+        if kind == "workflow" and isinstance(tree, dict) else None)
     did = new_id()
     conn.execute(
-        "INSERT INTO board_drafts (id, workspace_id, goal, tree_json, status, created_by, created_at, source_task, kind) "
-        "VALUES (?,?,?,?,?,?,?,?,?)",
-        (did, workspace_id, goal, jdumps(tree), "pending", created_by, now_iso(), source_task, kind),
+        "INSERT INTO board_drafts (id, workspace_id, goal, tree_json, status, created_by, "
+        "created_at, source_task, kind, tree_schema_version) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (did, workspace_id, goal, jdumps(tree), "pending", created_by, now_iso(),
+         source_task, kind, tree_version),
     )
     conn.commit()
     return get_draft(conn, did)  # type: ignore[return-value]
@@ -359,8 +365,8 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
     workflow_service.validate_role_coverage(conn, source_task, tree)
     conn.execute(
         "UPDATE board_drafts SET goal=COALESCE(?, goal), workspace_id=COALESCE(?, workspace_id), "
-        "tree_json=? WHERE id=?",
-        (goal, workspace_id, jdumps(tree), did),
+        "tree_json=?, tree_schema_version=? WHERE id=?",
+        (goal, workspace_id, jdumps(tree), definition_schema_version(tree), did),
     )
     ledger.emit_activity(
         conn, task_id=source_task,

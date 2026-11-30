@@ -3,6 +3,7 @@ import type { WorkflowStep } from "./api/client";
 import {
   concurrencyLabel,
   loopConcurrencyEntries,
+  loopKindLabel,
   toWorkflowView,
 } from "./workflowView";
 
@@ -37,6 +38,7 @@ describe("toWorkflowView with a slices read model", () => {
         {
           cycle_key: "c1", title: "认证", loop_id: "L1", status: "running",
           slice_count: 2, done_count: 1, pending_decision_count: 0,
+          delivers: ["登录可选单点"], acceptance: ["刷新后登录态保持"],
         },
         {
           cycle_key: "c2", title: "支付", loop_id: "L1", status: "pending",
@@ -88,7 +90,62 @@ describe("toWorkflowView with a slices read model", () => {
     expect(view.loops[0].cycles[0].slices.map((s) => s.step_id)).toEqual([
       "L1.c1.implement", "L1.c1.test",
     ]);
+    expect(view.loops[0].cycles[0].delivers).toEqual(["登录可选单点"]);
+    expect(view.loops[0].cycles[0].acceptance).toEqual(["刷新后登录态保持"]);
     expect(view.standalone.map((s) => s.step_id)).toEqual(["scope"]);
+  });
+});
+
+describe("loop kind in the slices read model", () => {
+  it("exposes loop kind with its cycles and child slices", () => {
+    const view = toWorkflowView({
+      workflow_id: "W4",
+      task_id: "T4",
+      loops: [{
+        loop_id: "L1",
+        kind: "delivery",
+        cycles: ["c1"],
+        body: ["implement", "verify"],
+        concurrency: "serial",
+      }],
+      cycles: [{
+        cycle_key: "c1", title: "认证", loop_id: "L1", status: "running",
+        slice_count: 2, done_count: 0, pending_decision_count: 0,
+      }],
+      slices: [
+        {
+          step_id: "L1.c1.implement", cycle_key: "c1", loop_id: "L1",
+          body_step_id: "implement", slice_kind: "loop_body", status: "running",
+        },
+        {
+          step_id: "L1.c1.verify", cycle_key: "c1", loop_id: "L1",
+          body_step_id: "verify", slice_kind: "loop_body", status: "pending",
+        },
+      ],
+    }, { id: "W4", task_id: "T4", steps: [] });
+
+    expect(view.loops[0].kind).toBe("delivery");
+    expect(view.loops[0].cycles.map((c) => c.cycle_key)).toEqual(["c1"]);
+    expect(view.loops[0].cycles[0].slices.map((s) => s.step_id)).toEqual([
+      "L1.c1.implement", "L1.c1.verify",
+    ]);
+    expect(loopKindLabel(view.loops[0].kind)).toBe("交付");
+  });
+
+  it("labels each loop kind and tolerates legacy loops without one", () => {
+    expect(loopKindLabel("delivery")).toBe("交付");
+    expect(loopKindLabel("verification")).toBe("验证");
+    expect(loopKindLabel("integration")).toBe("集成");
+    expect(loopKindLabel("refactor")).toBe("重构");
+    expect(loopKindLabel(null)).toBe("");
+    expect(loopKindLabel("unknown")).toBe("");
+
+    const legacy = toWorkflowView({
+      workflow_id: "W5", task_id: "T5",
+      loops: [{ loop_id: "L1", concurrency: "serial" }],
+      cycles: [], slices: [],
+    }, { id: "W5", task_id: "T5", steps: [] });
+    expect(legacy.loops[0].kind).toBeNull();
   });
 });
 

@@ -8546,6 +8546,10 @@ export interface components {
              * @default 0
              */
             pending_decision_count: number;
+            /** Delivers */
+            delivers?: string[];
+            /** Acceptance */
+            acceptance?: string[];
         };
         /**
          * WorkflowDefinitionOut
@@ -8684,6 +8688,8 @@ export interface components {
         WorkflowLoopOut: {
             /** Loop Id */
             loop_id: string;
+            /** Kind */
+            kind?: ("delivery" | "verification" | "integration" | "refactor") | null;
             /** Parent Loop Id */
             parent_loop_id?: string | null;
             /**

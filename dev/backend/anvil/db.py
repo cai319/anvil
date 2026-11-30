@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -17,6 +18,8 @@ from pathlib import Path
 
 SCHEMA_VERSION = 1
 SCHEMA_VERSION_KEY = "schema.version"
+
+logger = logging.getLogger(__name__)
 
 
 class SchemaVersionError(RuntimeError):
@@ -281,7 +284,9 @@ CREATE TABLE IF NOT EXISTS workflows (
     weight_source   TEXT NOT NULL DEFAULT 'default',  -- cindy|human|heuristic|default
     weight_reason   TEXT,
     definition_hash TEXT,
-    finished_at     TEXT
+    finished_at     TEXT,
+    -- definition_json 的形状版本；NULL/1 = legacy，2 = 严格 schema。
+    definition_schema_version INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS workflow_steps (
@@ -315,6 +320,7 @@ CREATE TABLE IF NOT EXISTS workflow_steps (
     loop_header_id   TEXT,                           -- loop 聚合节点
     slice_index      INTEGER,                        -- 同一 cycle 内的顺序
     plan_json        TEXT,                           -- plan_slices：切片计划原文
+    cycle_spec_json  TEXT,                           -- loop body：所属 cycle 规格（key/title/delivers/acceptance/phase/blocked_by）
     slice_spec_json  TEXT,                           -- scope：结构化切片 spec（验收项/seam/stub）
     slice_lock_json  TEXT,                           -- scope：锁定集合（路径/配置/签名/基线）
     slice_replan_json TEXT,                          -- scope：replan 次数/原因/新旧 spec 哈希
@@ -694,7 +700,8 @@ CREATE TABLE IF NOT EXISTS context_manifests (
     run_id       TEXT,
     role_slug    TEXT NOT NULL,
     task_id      TEXT,
-    kind         TEXT NOT NULL,               -- cic|projection
+    kind         TEXT NOT NULL,               -- cic|projection|packet
+    stage        TEXT,                        -- planning|clarify|...（packet）
     budget_chars INTEGER NOT NULL,
     total_chars  INTEGER NOT NULL,
     blocks_json  TEXT NOT NULL DEFAULT '[]',
@@ -757,7 +764,9 @@ CREATE TABLE IF NOT EXISTS board_drafts (
     status       TEXT NOT NULL DEFAULT 'pending',  -- pending|approved|rejected
     created_by   TEXT,
     created_at   TEXT NOT NULL,
-    decided_at   TEXT
+    decided_at   TEXT,
+    -- tree_json 的形状版本；NULL/1 = legacy，2 = 严格 schema。
+    tree_schema_version INTEGER
 );
 
 -- 可复用工作流模板：模板行保存元数据；definition/layout 放在版本行。
@@ -1463,6 +1472,14 @@ def init_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE board_drafts ADD COLUMN source_task TEXT")
     except sqlite3.OperationalError:
         pass
+    # 迁移：definition/tree 形状版本列（幂等加列，不升全局 SCHEMA_VERSION）。
+    for table, column in (
+            ("workflows", "definition_schema_version INTEGER"),
+            ("board_drafts", "tree_schema_version INTEGER")):
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+        except sqlite3.OperationalError:
+            pass
     try:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_workflows_template "
@@ -1540,6 +1557,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_task_workspace_v1(conn)
     _migrate_slice_context_v1(conn)
     _migrate_slice_context_v2(conn)
+    _migrate_context_packet_v1(conn)
     _migrate_context_stage_v1(conn)
     _migrate_run_recovery_v1(conn)
     _migrate_dispatch_child_v1(conn)
@@ -1574,10 +1592,13 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_stage_slot_v1(conn)
     _migrate_slice_cycle_v1(conn)
     _migrate_role_slice_context_v1(conn)
+    _migrate_slice_cycle_v2(conn)
     _migrate_check_ledger_v1(conn)
     _migrate_runtime_canary_v162(conn)
     _migrate_artifact_gate_v1(conn)
     conn.commit()
+    # 启动哨兵：升级/双写遗漏时发现「只有 slice_key、没有 cycle_key」的旧行。
+    warn_missing_cycle_keys(conn)
 
 
 def _setting(conn: sqlite3.Connection, key: str) -> str | None:
@@ -2063,6 +2084,18 @@ def _migrate_slice_context_v2(conn: sqlite3.Connection) -> None:
         except sqlite3.OperationalError:
             pass
     _set_setting(conn, "schema.slice_context_v2", "1")
+    conn.commit()
+
+
+def _migrate_context_packet_v1(conn: sqlite3.Connection) -> None:
+    """上下文包清单：为 context_manifests 增加 stage 列（kind=packet 时记录阶段）。
+
+    只做幂等加列，不升 SCHEMA_VERSION，不影响旧库回滚；旧行 stage 保持 NULL。
+    """
+    if _setting(conn, "schema.context_packet_v1"):
+        return
+    _add_column(conn, "context_manifests", "stage TEXT")
+    _set_setting(conn, "schema.context_packet_v1", "1")
     conn.commit()
 
 
@@ -3570,6 +3603,9 @@ def _migrate_slice_cycle_v1(conn: sqlite3.Connection) -> None:
         "loop_id TEXT",
         "loop_header_id TEXT",
         "slice_index INTEGER",
+        # T15：loop body 行保存所属 cycle 规格（迭代准则 + 阶段 + 阻塞）。
+        # 幂等加列，不升全局 SCHEMA_VERSION，回滚旧版本时列可忽略。
+        "cycle_spec_json TEXT",
     ):
         _add_column(conn, "workflow_steps", ddl)
     # 旧行回填。只用 NULL/空值条件，重复执行不覆盖已写入的新模型数据。
@@ -3615,6 +3651,123 @@ def _migrate_role_slice_context_v1(conn: sqlite3.Connection) -> None:
         "WHERE cycle_key IS NULL AND slice_key IS NOT NULL")
     _set_setting(conn, "schema.role_slice_context_v1", "1")
     conn.commit()
+
+
+# --- slice_key → cycle_key expand（issue #98 / T41）--------------------------
+# Expand 阶段：所有仍以 slice_key 为权威的表补一个兼容 cycle_key 列并回填；
+# 写路径双写，读取用 COALESCE(cycle_key, slice_key) 回退。Contract（T46）之前
+# 不删除 slice_key，也不改变公开字段名。
+_SLICE_CYCLE_COMPAT_TABLES: tuple[tuple[str, str], ...] = (
+    ("runs", "slice_key"),
+    ("activities", "slice_key"),
+    ("notes", "slice_key"),
+    ("context_manifests", "slice_key"),
+    ("role_inbox_cursors", "slice_key"),
+    ("run_subagents", "slice_key"),
+    ("tasks", "source_slice_key"),
+    ("task_dispatches", "source_slice_key"),
+    # 既有 expand 由更早的迁移负责；纳入回填与哨兵以保持单一清单。
+    ("workflow_steps", "slice_key"),
+    ("role_task_sessions", "slice_key"),
+)
+
+
+def _cycle_column(source: str) -> str:
+    """slice_key 的兼容列名；派遣/委派用 source_ 前缀的孪生列。"""
+    return "source_cycle_key" if source == "source_slice_key" else "cycle_key"
+
+
+def backfill_slice_cycle_keys(conn: sqlite3.Connection) -> dict[str, int]:
+    """把 legacy 行的 slice_key 回填到兼容 cycle_key 列（幂等，只填空值）。
+
+    返回本次实际更新的行数（按表），便于迁移/测试断言。已双写的行不会被改写。
+    """
+    counts: dict[str, int] = {}
+    for table, source in _SLICE_CYCLE_COMPAT_TABLES:
+        target = _cycle_column(source)
+        if not _has_column(conn, table, target):
+            continue
+        cur = conn.execute(
+            f"UPDATE {table} SET {target} = {source} "
+            f"WHERE ({target} IS NULL OR {target}='') "
+            f"AND {source} IS NOT NULL AND {source}<>''")
+        if cur.rowcount:
+            counts[table] = cur.rowcount
+    # 旧 subagent 行可能连 slice_key 都没有：从父 run 的 cycle_key 补齐归属。
+    if (_has_column(conn, "run_subagents", "cycle_key")
+            and _has_column(conn, "runs", "cycle_key")):
+        cur = conn.execute(
+            "UPDATE run_subagents SET cycle_key = ("
+            " SELECT r.cycle_key FROM runs r WHERE r.id = run_subagents.run_id) "
+            "WHERE (cycle_key IS NULL OR cycle_key='') "
+            "AND (slice_key IS NULL OR slice_key='') "
+            "AND COALESCE((SELECT r.cycle_key FROM runs r "
+            "              WHERE r.id = run_subagents.run_id),'')<>''")
+        if cur.rowcount:
+            counts["run_subagents"] = counts.get("run_subagents", 0) + cur.rowcount
+    conn.commit()
+    return counts
+
+
+def missing_cycle_key_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """仍只有 slice_key、缺 cycle_key 的行数（按表）。"""
+    counts: dict[str, int] = {}
+    for table, source in _SLICE_CYCLE_COMPAT_TABLES:
+        target = _cycle_column(source)
+        if not _has_column(conn, table, target):
+            continue
+        row = conn.execute(
+            f"SELECT COUNT(*) AS n FROM {table} "
+            f"WHERE {source} IS NOT NULL AND {source}<>'' "
+            f"AND ({target} IS NULL OR {target}='')").fetchone()
+        n = int(row["n"]) if row is not None else 0
+        if n:
+            counts[table] = n
+    return counts
+
+
+def warn_missing_cycle_keys(conn: sqlite3.Connection) -> dict[str, int]:
+    """启动哨兵：对未完成双写/回填的旧行告警（不阻断启动）。"""
+    counts = missing_cycle_key_counts(conn)
+    if counts:
+        detail = ", ".join(f"{table}={n}" for table, n in counts.items())
+        logger.warning(
+            "slice/cycle expand incomplete: %d table(s) have slice_key without "
+            "cycle_key: %s", len(counts), detail)
+    return counts
+
+
+def prefer_cycle_key(row) -> dict:
+    """读取回退：优先 cycle_key，缺失时退回 slice_key（兼容旧行）。"""
+    data = dict(row)
+    if "slice_key" in data and not data.get("cycle_key"):
+        data["cycle_key"] = data.get("slice_key")
+    if "source_slice_key" in data and not data.get("source_cycle_key"):
+        data["source_cycle_key"] = data.get("source_slice_key")
+    return data
+
+
+def _migrate_slice_cycle_v2(conn: sqlite3.Connection) -> None:
+    """v1.67 expand：补 cycle_key 兼容列、回填旧行、加读取回退索引。幂等。"""
+    for table, source in _SLICE_CYCLE_COMPAT_TABLES:
+        _add_column(conn, table, f"{_cycle_column(source)} TEXT")
+    for stmt in (
+        "CREATE INDEX IF NOT EXISTS idx_runs_task_role_cycle_status "
+        "ON runs(task_id, role_slug, cycle_key, status)",
+        "CREATE INDEX IF NOT EXISTS idx_notes_task_cycle "
+        "ON notes(role_slug, task_id, cycle_key)",
+        "CREATE INDEX IF NOT EXISTS idx_role_inbox_cursors_cycle "
+        "ON role_inbox_cursors(role_slug, task_id, cycle_key)",
+        "CREATE INDEX IF NOT EXISTS idx_tasks_source_cycle "
+        "ON tasks(source_task_id, source_cycle_key)",
+        "CREATE INDEX IF NOT EXISTS idx_task_dispatches_source_cycle "
+        "ON task_dispatches(source_task_id, source_cycle_key)",
+    ):
+        try:
+            conn.execute(stmt)
+        except sqlite3.OperationalError:
+            pass
+    backfill_slice_cycle_keys(conn)
 
 
 def _migrate_check_ledger_v1(conn: sqlite3.Connection) -> None:

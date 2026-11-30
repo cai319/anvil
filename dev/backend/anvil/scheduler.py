@@ -659,11 +659,9 @@ class Scheduler:
         """
         timeline = [e for e in tasks_service.timeline(conn, task_id)
                     if Scheduler._in_slice_scope(e, slice_key)]
-        own = [i for i, e in enumerate(timeline)
-               if e["kind"] == "mention" and e["role"] == role]
-        if not own:
+        last = tasks_service.last_mention_index(timeline, role)
+        if last is None:
             return False
-        last = own[-1]
         target = (timeline[last].get("payload") or {}).get("target")
         if not target or target in ("human", role):
             return False
@@ -684,9 +682,7 @@ class Scheduler:
                 st = mgr.status(target)
             except Exception:  # noqa: BLE001
                 st = {}
-            if st.get("switching") or (
-                    st.get("alive") and (st.get("status") == "busy"
-                                         or int(st.get("queue_len") or 0) > 0)):
+            if st.get("switching") or daemon_service.is_busy_or_queued(st):
                 return True
         return False
 
@@ -743,9 +739,7 @@ class Scheduler:
                 st = mgr.status(role)
             except Exception:  # noqa: BLE001
                 st = {}
-            if st.get("switching") or (
-                    st.get("alive") and (st.get("status") == "busy"
-                                         or int(st.get("queue_len") or 0) > 0)):
+            if st.get("switching") or daemon_service.is_busy_or_queued(st):
                 return True
         return False
 
@@ -910,9 +904,7 @@ class Scheduler:
                 st = mgr.status(role)
             except Exception:  # noqa: BLE001
                 st = {}
-            if st.get("switching") or (
-                    st.get("alive") and (st.get("status") == "busy"
-                                         or int(st.get("queue_len") or 0) > 0)):
+            if st.get("switching") or daemon_service.is_busy_or_queued(st):
                 return True
         return False
 
@@ -1354,8 +1346,7 @@ class Scheduler:
                 continue
             # 进程活着但正忙（或在处理排队消息）→ 这个 run 可能就在队列里，不能动。
             # 活着却空闲且队列为空 → 没有任何人在处理这个 running run，按死进程回收。
-            if alive and (st.get("status") == "busy"
-                          or int(st.get("queue_len") or 0) > 0):
+            if daemon_service.is_busy_or_queued(st):
                 continue
             updated_at = row["updated_at"]
             if not updated_at:

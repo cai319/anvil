@@ -791,15 +791,15 @@ class ContextEngineMixin:
         finally:
             conn.close()
 
-    def _build_cic(self, conn, role: str, task_id: str | None,
-                   run_id: str | None = None,
-                   slice_key: str | None = None) -> str:
-        """Constructed Initial Context：任务知识 + 可复用知识 + 最近消息/动作。
+    def _context_blocks(self, conn, role: str, task_id: str | None,
+                        slice_key: str | None = None) -> list[dict]:
+        """构建 CIC 与上下文包共用的原始块（任务头、知识、时间线、准则）。
 
-        三条负规则：不宣布重置、不列未决问题清单、超过 2 小时的内容只给指针。
-        task-scoped 内容只允许当前 task_id；role-scoped 可复用知识可跨任务。
-        slice 上下文只注入本切片（及 task-wide）的原始消息；其他切片只允许
-        以蒸馏后的知识/决策进入。
+        只产出块，不做预算打包：CIC 与上下文装配器各自决定如何分节、
+        打包与记录 manifest。三条负规则：不宣布重置、不列未决问题清单、
+        超过 2 小时的内容只给指针。task-scoped 内容只允许当前 task_id；
+        role-scoped 可复用知识可跨任务；slice 上下文只注入本切片
+        （及 task-wide）的原始消息。
         """
         from . import knowledge as knowledge_service  # 惰性导入避免循环
         from . import agent_inbox
@@ -1129,6 +1129,15 @@ class ContextEngineMixin:
                 "scope": "role_or_task",
             })
 
+        return blocks
+
+    def _build_cic(self, conn, role: str, task_id: str | None,
+                   run_id: str | None = None,
+                   slice_key: str | None = None) -> str:
+        """Constructed Initial Context：任务知识 + 可复用知识 + 最近消息/动作。"""
+        from . import knowledge as knowledge_service
+
+        blocks = self._context_blocks(conn, role, task_id, slice_key=slice_key)
         budget_chars = max(1000, int(config.CIC_COLD_BUDGET_CHARS or 32000))
         text, manifest = knowledge_service.pack_blocks_with_manifest(
             blocks, budget_chars)
@@ -1143,3 +1152,10 @@ class ContextEngineMixin:
         except Exception:  # noqa: BLE001 —— manifest 失败不影响 CIC
             pass
         return text
+
+
+def build_context_blocks(conn, role: str, task_id: str | None,
+                         *, slice_key: str | None = None) -> list[dict]:
+    """模块级入口：上下文装配器复用同一份 CIC 块构建逻辑（知识/时间线）。"""
+    mixin = ContextEngineMixin()
+    return mixin._context_blocks(conn, role, task_id, slice_key=slice_key)

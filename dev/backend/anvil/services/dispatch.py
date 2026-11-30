@@ -197,23 +197,23 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
     )
     tid = task["id"]
     conn.execute(
-        "UPDATE tasks SET source_task_id=?, source_slice_key=?, source_step_id=?, "
-        "source_workflow_id=?, requested_by=?, "
+        "UPDATE tasks SET source_task_id=?, source_slice_key=?, source_cycle_key=?, "
+        "source_step_id=?, source_workflow_id=?, requested_by=?, "
         "dispatch_reason=?, dispatch_reason_json=?, updated_at=? WHERE id=?",
-        (source_task_id, source_slice_key, source_step_id, source_workflow_id,
-         requester, reason_code, jdumps(reason_json or {}), now, tid),
+        (source_task_id, source_slice_key, source_slice_key, source_step_id,
+         source_workflow_id, requester, reason_code, jdumps(reason_json or {}), now, tid),
     )
     try:
         conn.execute(
             "INSERT INTO task_dispatches "
             "(id, source_task_id, source_workflow_id, source_step_id, source_slice_key, "
-            " requester_run_id, requested_by, target_task_id, target_role, request_hash, "
-            " return_context_key, return_run_id, return_step_id, reason_code, reason_json, "
-            " status, attempts, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',0,?,?)",
+            " source_cycle_key, requester_run_id, requested_by, target_task_id, target_role, "
+            " request_hash, return_context_key, return_run_id, return_step_id, "
+            " reason_code, reason_json, status, attempts, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',0,?,?)",
             (dispatch_id, source_task_id, source_workflow_id,
-             source_step_id, source_slice_key, source_run_id, requester, tid, target_role,
-             request_hash, return_context_key, return_run_id, return_step_id,
+             source_step_id, source_slice_key, source_slice_key, source_run_id, requester,
+             tid, target_role, request_hash, return_context_key, return_run_id, return_step_id,
              reason_code, jdumps(reason_json or {}), now, now),
         )
     except sqlite3.IntegrityError as exc:

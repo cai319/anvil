@@ -10,6 +10,7 @@ from __future__ import annotations
 import sqlite3
 
 from .. import config
+from ..db import prefer_cycle_key
 from ..util import jdumps, jloads, now_iso
 
 
@@ -32,14 +33,17 @@ def record(conn: sqlite3.Connection, *, run_id: str | None, role_slug: str,
            task_id: str | None, kind: str, budget_chars: int,
            total_chars: int, blocks: list[dict],
            omitted: list[dict] | None = None,
-           slice_key: str | None = None) -> int | None:
+           slice_key: str | None = None,
+           stage: str | None = None) -> int | None:
     if not config.CONTEXT_MANIFEST_ENABLED:
         return None
     cur = conn.execute(
         "INSERT INTO context_manifests "
-        "(run_id, role_slug, task_id, slice_key, kind, budget_chars, total_chars, "
-        " blocks_json, omitted_json, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (run_id, role_slug, task_id, slice_key, kind, int(budget_chars),
+        "(run_id, role_slug, task_id, slice_key, cycle_key, kind, stage, "
+        " budget_chars, total_chars, blocks_json, omitted_json, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (run_id, role_slug, task_id, slice_key, slice_key, kind, stage,
+         int(budget_chars),
          int(total_chars),
          jdumps([_clean_block(b) for b in (blocks or [])]),
          jdumps([_clean_block(b) for b in (omitted or [])]),
@@ -62,7 +66,7 @@ def list_for_run(conn: sqlite3.Connection, run_id: str, *,
         d = dict(row)
         d["blocks"] = jloads(d.pop("blocks_json", "[]"), [])
         d["omitted"] = jloads(d.pop("omitted_json", "[]"), [])
-        out.append(d)
+        out.append(prefer_cycle_key(d))
     return out
 
 
@@ -81,5 +85,5 @@ def latest_for_task(conn: sqlite3.Connection, task_id: str, *,
         d = dict(row)
         d["blocks"] = jloads(d.pop("blocks_json", "[]"), [])
         d["omitted"] = jloads(d.pop("omitted_json", "[]"), [])
-        out.append(d)
+        out.append(prefer_cycle_key(d))
     return out

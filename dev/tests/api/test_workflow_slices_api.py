@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 pytest.importorskip("anvil.main")
@@ -320,6 +322,7 @@ async def test_loop_rows_aggregate_without_treating_header_as_slice(client, app)
     assert [c["cycle_key"] for c in body["cycles"]] == ["a", "b"]
     assert body["loops"] == [{
         "loop_id": "L1",
+        "kind": None,
         "parent_loop_id": None,
         "depth": 0,
         "status": "running",
@@ -330,6 +333,73 @@ async def test_loop_rows_aggregate_without_treating_header_as_slice(client, app)
         "done_count": 1,
         "pending_decision_count": 0,
     }]
+
+
+def _seed_loop_kind_rows(app) -> None:
+    """loop header 的规格里带 kind：读模型应把它与 cycles/concurrency 一起暴露。"""
+    now = now_iso()
+    definition = {
+        "steps": [{
+            "id": "deliver",
+            "title": "交付循环",
+            "loop": {
+                "kind": "delivery",
+                "concurrency": "parallel",
+                "body": [
+                    {"id": "implement", "title": "实现"},
+                    {"id": "verify", "title": "验证"},
+                ],
+            },
+        }]
+    }
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+            "VALUES ('T-KIND','kind','in_progress',?,?)", (now, now))
+        conn.execute(
+            "INSERT INTO workflows (id,task_id,definition_json,status,created_at,updated_at) "
+            "VALUES ('W-KIND','T-KIND',?,'running',?,?)",
+            (json.dumps(definition), now, now))
+        rows = (
+            ("deliver", "lead", None, "deliver", None, "loop_header"),
+            ("deliver.c1.implement", "dev", "c1", "deliver", "implement", "loop_body"),
+            ("deliver.c1.verify", "qa", "c1", "deliver", "verify", "loop_body"),
+            ("deliver.c2.implement", "dev", "c2", "deliver", "implement", "loop_body"),
+        )
+        for step_id, role, cycle_key, loop_id, body_id, kind in rows:
+            conn.execute(
+                "INSERT INTO workflow_steps "
+                "(workflow_id,step_id,title,role_slug,status,cycle_key,slice_key,"
+                " loop_id,loop_header_id,body_step_id,slice_kind,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("W-KIND", step_id, step_id, role, "pending", cycle_key, cycle_key,
+                 loop_id, loop_id, body_id, kind, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_loop_read_model_exposes_kind_cycles_and_concurrency(client, app):
+    """#69：loop 读模型带 kind，与 cycles/body/concurrency 一起供工作流页聚合展示。"""
+    _seed_loop_kind_rows(app)
+
+    body = await _slices(client, "W-KIND")
+
+    assert body["loops"] == [{
+        "loop_id": "deliver",
+        "kind": "delivery",
+        "parent_loop_id": None,
+        "depth": 0,
+        "status": "pending",
+        "cycles": ["c1", "c2"],
+        "body": ["implement", "verify"],
+        "concurrency": "parallel",
+        "slice_count": 3,
+        "done_count": 0,
+        "pending_decision_count": 0,
+    }]
+    assert [c["cycle_key"] for c in body["cycles"]] == ["c1", "c2"]
 
 
 async def test_slice_completion_writes_cycle_summary(client, app):

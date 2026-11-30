@@ -5,6 +5,7 @@ import re
 import sqlite3
 
 from .. import config
+from ..definition_schema import definition_schema_version, validate_definition_shapes
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from ..workflow_payload import normalize_definition_payload
 from . import dossier, leases, ledger, reviews, weights
@@ -523,6 +524,104 @@ def _apply_loop_v2_spec(conn: sqlite3.Connection, loop: dict, *,
     return out
 
 
+# 硬上限（issue #68 / T11）：只对 schema_version>=2 生效。旧定义保持既有
+# 行为——body≥1、cycles 可为字符串、嵌套上限 MAX_LOOP_DEPTH=3。
+LOOP_V2_MAX_TOP_LEVEL = 3
+LOOP_V2_MAX_DEPTH = 2          # 顶层 loop 记为第 1 层
+LOOP_V2_BODY_MIN = 2
+LOOP_V2_BODY_MAX = 6
+LOOP_V2_MAX_CYCLES = 50
+LOOP_V2_MAX_EXPANDED_SLICES = 200
+
+
+def _v2_loop_limits(loop: dict, *, loop_id: str, depth: int) -> int | None:
+    """递归校验一个 v2 loop 的规模上限，返回展开后的切片数。
+
+    cycles 引用任务拆分 artifact 时静态无法计数，返回 None（交给运行期）。
+    错误信息带 loop 坐标与拆分建议，方便 Cindy 直接修正草案。
+    """
+    label = f"loop {loop_id}" if loop_id else "loop"
+    if depth > LOOP_V2_MAX_DEPTH:
+        raise ConflictError(
+            f"{label}: nesting depth {depth} exceeds the schema_version>=2 limit "
+            f"of {LOOP_V2_MAX_DEPTH} levels (the top-level loop counts as level 1). "
+            "Flatten the plan or split it into separate workflows.")
+
+    body = loop.get("body")
+    body_steps = body if isinstance(body, list) else []
+    if isinstance(body, list) and not (
+            LOOP_V2_BODY_MIN <= len(body) <= LOOP_V2_BODY_MAX):
+        raise ConflictError(
+            f"{label}: body has {len(body)} step(s); schema_version>=2 requires "
+            f"{LOOP_V2_BODY_MIN}–{LOOP_V2_BODY_MAX} body steps. Split the loop, "
+            "or merge related steps into one body step.")
+
+    raw_cycles = loop.get("cycles")
+    if isinstance(raw_cycles, list):
+        cycle_count: int | None = len(raw_cycles)
+        if cycle_count > LOOP_V2_MAX_CYCLES:
+            raise ConflictError(
+                f"{label}: {cycle_count} explicit cycles exceed the "
+                f"schema_version>=2 limit of {LOOP_V2_MAX_CYCLES}. Split the work "
+                "into more focused loops or separate workflows.")
+    else:
+        cycle_count = None  # artifact 引用，运行期才展开
+
+    per_cycle = 0
+    for index, spec in enumerate(body_steps):
+        nested = spec.get("loop") if isinstance(spec, dict) else None
+        if isinstance(nested, dict):
+            bid = str(spec.get("id") or f"body[{index}]").strip()
+            nested_count = _v2_loop_limits(
+                nested,
+                loop_id=f"{loop_id}.{bid}" if loop_id else bid,
+                depth=depth + 1)
+            if nested_count is None:
+                return None
+            per_cycle += nested_count
+        else:
+            per_cycle += 1
+    if cycle_count is None:
+        return None
+    return cycle_count * per_cycle
+
+
+def _validate_loop_v2_limits(definition: dict) -> None:
+    """校验 v2 定义的 loop 个数、嵌套、body、cycles 与展开切片总数上限。"""
+    steps_key = (
+        "steps" if isinstance(definition.get("steps"), list)
+        else "children" if isinstance(definition.get("children"), list)
+        else None)
+    if steps_key is None:
+        return
+    top_loops = [
+        (index, step) for index, step in enumerate(definition[steps_key])
+        if isinstance(step, dict) and isinstance(step.get("loop"), dict)
+    ]
+    if len(top_loops) > LOOP_V2_MAX_TOP_LEVEL:
+        labels = ", ".join(
+            repr(str(step.get("id") or f"{steps_key}[{index}]"))
+            for index, step in top_loops)
+        raise ConflictError(
+            f"workflow declares {len(top_loops)} top-level loops ({labels}); "
+            f"schema_version>=2 allows at most {LOOP_V2_MAX_TOP_LEVEL}. Split the "
+            "task into separate workflows, or fold related cycles into one loop.")
+
+    total = 0
+    for index, step in top_loops:
+        loop_id = str(step.get("id") or f"{steps_key}[{index}]").strip()
+        count = _v2_loop_limits(step["loop"], loop_id=loop_id, depth=1)
+        if count is None:
+            continue
+        total += count
+        if total > LOOP_V2_MAX_EXPANDED_SLICES:
+            raise ConflictError(
+                f"loop {loop_id!r} pushes the workflow's recursively expanded slice "
+                f"count above {LOOP_V2_MAX_EXPANDED_SLICES}; schema_version>=2 allows "
+                f"at most {LOOP_V2_MAX_EXPANDED_SLICES}. Split the task into smaller "
+                "workflows or reduce cycles/body steps.")
+
+
 def _apply_loop_v2_schema(conn: sqlite3.Connection, definition: dict) -> dict:
     """按 definition.schema_version 分流：仅 v2 处理 step-level loop。"""
     raw_version = definition.get("schema_version")
@@ -562,6 +661,7 @@ def _apply_loop_v2_schema(conn: sqlite3.Connection, definition: dict) -> dict:
         new_steps.append(step)
     out = dict(definition)
     out[steps_key] = new_steps
+    _validate_loop_v2_limits(out)
     return out
 
 
@@ -579,6 +679,13 @@ def normalize_definition(conn: sqlite3.Connection, definition: dict) -> dict:
     _validate_entry_shapes(definition)
     if definition.get("slices") and definition.get("loop"):
         raise ConflictError("workflow cannot use both `slices` and `loop`")
+    if definition_schema_version(definition) >= 2:
+        # v2 新写入：严格形状校验（错误带字段路径）后原样返回，绝不 legacy 收敛，
+        # 避免把非法形状悄悄改写成看似合法的字符串/列表。
+        validate_definition_shapes(definition)
+        if definition.get("slices"):
+            return _expand_slices(definition)
+        return definition
     if definition.get("steps") or definition.get("children"):
         return normalize_definition_payload(definition)
     if definition.get("slices"):
@@ -783,44 +890,117 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
 # slice。header 只做聚合，不执行、不分配上下文。
 
 
+def _cycle_text_list(value: Any, *, where: str) -> list[str]:
+    """v2 cycle 的 delivers/acceptance：必须是非空的非空字符串列表。
+
+    缺失、不是列表或全是空串都按字段路径拒绝，避免产出无法演示的迭代。
+    """
+    if not isinstance(value, list):
+        raise ConflictError(
+            f"{where} is required: a non-empty list of strings")
+    items = [str(item).strip() for item in value]
+    items = [item for item in items if item]
+    if not items:
+        raise ConflictError(
+            f"{where} is required: a non-empty list of strings")
+    return items
+
+
+def _optional_text_list(value: Any) -> list[str]:
+    """legacy cycle 可选的 delivers/acceptance：宽容解析，非法时回退为空。"""
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
+def _optional_entry_list(value: Any) -> list[str]:
+    """cycle 级 entry：宽容解析（字符串 / 字符串列表 / text|criterion 对象）。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for item in value:
+            if isinstance(item, dict):
+                text = str(item.get("text") or item.get("criterion") or "").strip()
+            else:
+                text = str(item or "").strip()
+            if text:
+                out.append(text)
+        return out
+    return []
+
+
 def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
-                      task_id: str | None) -> list[dict]:
-    """解析 loop.cycles：显式列表或任务拆分 artifact 引用。"""
+                      task_id: str | None, strict: bool = False,
+                      where: str = "loop.cycles") -> list[dict]:
+    """解析 loop.cycles：显式列表或任务拆分 artifact 引用。
+
+    ``strict=True``（schema_version=2）时每个 cycle 必须是对象，且带非空
+    ``delivers`` 与 ``acceptance``；旧定义（无 schema_version 或 =1）继续接受
+    字符串 cycles，保持只读兼容。
+    """
     raw = loop.get("cycles")
     if isinstance(raw, dict):
         ref = str(raw.get("artifact") or raw.get("draft")
                   or raw.get("from") or "").strip()
         if not ref:
             raise ConflictError(
-                'loop.cycles artifact reference requires `artifact` '
+                f'{where} artifact reference requires `artifact` '
                 '(a task-split draft id or "latest")')
         return _cycles_from_artifact(conn, ref, task_id=task_id)
     if not isinstance(raw, list) or not raw:
         raise ConflictError(
-            "loop.cycles must be a non-empty list or an artifact reference "
+            f"{where} must be a non-empty list or an artifact reference "
             '(e.g. {"artifact": "<draft_id>"} or {"artifact": "latest"})')
     cycles: list[dict] = []
     seen: set[str] = set()
     for index, item in enumerate(raw):
         title: str | None = None
+        delivers: list[str] = []
+        acceptance: list[str] = []
+        entry: list[str] = []
+        blocked_by: list[str] = []
         if isinstance(item, dict):
             key = str(item.get("key") or item.get("id") or "").strip()
             title = str(item.get("title") or "").strip() or None
+            if strict:
+                delivers = _cycle_text_list(
+                    item.get("delivers"),
+                    where=f"{where}[{index}].delivers")
+                acceptance = _cycle_text_list(
+                    item.get("acceptance"),
+                    where=f"{where}[{index}].acceptance")
+            else:
+                delivers = _optional_text_list(item.get("delivers"))
+                acceptance = _optional_text_list(item.get("acceptance"))
+            # T15：cycle 级迭代准则与阻塞关系随 cycle 规格透传（blocked_by 的
+            # 合法性校验属于 T14，这里只解析/落库，不改变校验行为）。
+            entry = _optional_entry_list(item.get("entry"))
+            blocked_by = _optional_text_list(item.get("blocked_by"))
         elif isinstance(item, str):
+            if strict:
+                raise ConflictError(
+                    f"{where}[{index}] must be an object with key, delivers and "
+                    "acceptance for schema_version 2; legacy string cycles are "
+                    "only accepted without schema_version")
             key = item.strip()
         else:
             raise ConflictError(
-                f"loop.cycles[{index}] must be a string or object")
+                f"{where}[{index}] must be a string or object")
         if not key:
-            raise ConflictError(f"loop.cycles[{index}] is missing a cycle key")
+            raise ConflictError(f"{where}[{index}] is missing a cycle key")
         if not SLICE_ID_RE.match(key):
             raise ConflictError(
-                f"loop.cycles[{index}] invalid cycle key {key!r}: "
+                f"{where}[{index}] invalid cycle key {key!r}: "
                 "use letters/digits/_/-, max 64 chars")
         if key in seen:
-            raise ConflictError(f"loop.cycles duplicate cycle key {key!r}")
+            raise ConflictError(f"{where} duplicate cycle key {key!r}")
         seen.add(key)
-        cycles.append({"key": key, "title": title})
+        cycles.append({"key": key, "title": title,
+                       "delivers": delivers, "acceptance": acceptance,
+                       "entry": entry, "blocked_by": blocked_by})
     return cycles
 
 
@@ -964,12 +1144,14 @@ def _loop_body_specs(conn: sqlite3.Connection, loop: dict,
 def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
                       loop_id: str, parent_slice_id: str | None,
                       external_deps: list[str], depth: int,
-                      task_id: str | None) -> list[dict]:
+                      task_id: str | None, strict: bool = False) -> list[dict]:
     """递归展开一个 loop-mode step 为 header + cycles × body 行。
 
     ``loop_id`` 是该 loop 的完整坐标：顶层 loop 就是 step id，嵌套 loop 是
     ``<外层 loop>.<cycle>.<body step>``。body step 若自己声明 loop，则在同一个
     cycle 下递归展开，``parent_slice_id`` 指向外层 loop header。
+
+    ``strict``（schema_version=2）要求每个 cycle 显式写非空 delivers/acceptance。
     """
     loop = step.get("loop")
     if not isinstance(loop, dict):
@@ -989,7 +1171,9 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
     if concurrency not in ("serial", "parallel"):
         raise ConflictError(
             f"loop {loop_id}: concurrency must be serial or parallel")
-    cycles = _loop_cycle_specs(conn, loop, task_id=task_id)
+    cycles = _loop_cycle_specs(
+        conn, loop, task_id=task_id, strict=strict,
+        where=f"loop {loop_id}.cycles")
     body, body_order = _loop_body_specs(conn, loop, loop_id)
     external_deps = [str(dep) for dep in external_deps]
     title = str(step.get("title") or loop_id)
@@ -1058,21 +1242,41 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
                 expanded.extend(_expand_loop_node(
                     conn, nested_step, loop_id=nested_id,
                     parent_slice_id=loop_id, external_deps=deps,
-                    depth=depth + 1, task_id=task_id))
+                    depth=depth + 1, task_id=task_id, strict=strict))
             else:
                 on_reject = [coord(ckey, str(target).strip())
                              for target in _as_list(spec.get("on_reject"))]
+                # T15：该 slice 所属 cycle 的迭代要求（loop 级 + cycle 级）注入指令，
+                # 并把完整 cycle 规格落库；不并入 slice 的 acceptance。
+                phase = _loop_step_phase(spec)
+                cycle_spec = {
+                    "key": ckey,
+                    "title": cycle_title,
+                    "delivers": list(cycle.get("delivers") or []),
+                    "acceptance": list(cycle.get("acceptance") or []),
+                    "entry": list(cycle.get("entry") or []),
+                    "phase": phase,
+                    "blocked_by": list(cycle.get("blocked_by") or []),
+                }
+                requirements = _cycle_requirements_block(
+                    loop,
+                    cycle_entry=list(cycle.get("entry") or []),
+                    cycle_acceptance=list(cycle.get("acceptance") or []),
+                    phase=phase)
+                instructions = _inject_cycle_requirements(
+                    str(spec.get("instructions") or spec.get("description") or ""),
+                    requirements)
                 expanded.append({
                     "id": coord(ckey, bid),
                     "title": " · ".join(title_parts),
                     "role": str(spec.get("role") or spec.get("role_slug") or ""),
                     "kind": str(spec.get("kind") or "task"),
                     "depends_on": deps,
-                    "instructions": str(
-                        spec.get("instructions") or spec.get("description") or ""),
+                    "instructions": instructions,
                     "acceptance": spec.get("acceptance") or [],
                     "entry": _entry_list(
                         spec.get("entry"), where=f"loop body {bid}"),
+                    "cycle_spec": cycle_spec,
                     "gate": bool(spec.get("gate")),
                     "reviewer": spec.get("reviewer"),
                     "contract": spec.get("contract"),
@@ -1216,6 +1420,17 @@ def _validate_delivery_loop_planning(steps: list[dict]) -> None:
             )
 
 
+def _is_v2_definition(definition: dict) -> bool:
+    """definition 是否声明 schema_version=2（严格循环校验只对 v2 生效）。"""
+    raw = definition.get("schema_version")
+    if raw is None or isinstance(raw, bool):
+        return False
+    try:
+        return int(raw) == 2
+    except (TypeError, ValueError):
+        return False
+
+
 def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
                       task_id: str | None = None) -> dict:
     """把 definition 中的多个/嵌套 loop-mode step 展开为 header + slices。幂等。
@@ -1223,12 +1438,22 @@ def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
     每个顶层 loop-mode step 独立展开；body 里的 loop 递归展开，因此一个
     workflow 可以同时有交付 loop、验证 loop 和集成 loop。展开前先校验规划
     启发式（拒绝平级全局 dev/test loop）。
+
+    schema_version=2 的定义在展开时要求每个 cycle 写非空 delivers/acceptance；
+    旧定义（无 schema_version 或 =1）保持字符串 cycles 兼容。
     """
     if not isinstance(definition, dict):
         return definition
-    steps = definition.get("steps")
-    if not isinstance(steps, list):
+    # `children` 是 `steps` 的兼容别名（与 _plan_steps/_apply_loop_v2_schema 同口径）；
+    # 只展开 steps 会让 children 形式的 loop 定义静默不展开。
+    if isinstance(definition.get("steps"), list):
+        steps_key = "steps"
+    elif isinstance(definition.get("children"), list):
+        steps_key = "children"
+    else:
         return definition
+    steps = definition[steps_key]
+    strict = _is_v2_definition(definition)
     _validate_delivery_loop_planning(steps)
     pending = [
         step for step in steps
@@ -1245,11 +1470,11 @@ def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
                 conn, step, loop_id=str(step.get("id") or "").strip(),
                 parent_slice_id=None,
                 external_deps=[str(dep) for dep in _as_list(step.get("depends_on"))],
-                depth=1, task_id=task_id))
+                depth=1, task_id=task_id, strict=strict))
         else:
             expanded.append(step)
     out = dict(definition)
-    out["steps"] = expanded
+    out[steps_key] = expanded
     return out
 
 
@@ -1467,6 +1692,51 @@ def _apply_entry(instructions, entry) -> str:
     if not items or ENTRY_HEADER in text:
         return text
     block = _entry_block(items)
+    return block + ("\n\n" + text if text else "")
+
+
+# ---- 迭代准则注入（issue #72 / T15） ---------------------------------------
+#
+# loop.entry/acceptance 是整轮共同要求，cycle.entry/acceptance 是该 cycle 的要求。
+# 二者注入该 cycle 下每个 slice 的指令里，作为「迭代要求（cycle）」区块，并要求
+# slice 结合自身阶段细化自己的准则；绝不把它们逐字复制成 slice 验收。
+CYCLE_REQUIREMENTS_HEADER = "## 迭代要求（cycle）"
+
+
+def _cycle_requirements_block(loop: dict, *, cycle_entry: list[str],
+                              cycle_acceptance: list[str],
+                              phase: str) -> str:
+    loop_entry = _optional_entry_list(loop.get("entry"))
+    loop_acceptance = _optional_text_list(loop.get("acceptance"))
+    if not (loop_entry or loop_acceptance or cycle_entry or cycle_acceptance):
+        return ""
+    lines = [
+        CYCLE_REQUIREMENTS_HEADER,
+        "",
+        "以下为所属 cycle 的整体迭代要求（loop 级与 cycle 级），对本 cycle 下每个 "
+        f"slice 都成立。请结合本 slice 所处阶段（{phase or 'task'}）细化出该 slice "
+        "自己的入口准则与验收标准，不要把下列要求逐字照抄为 slice 验收。",
+    ]
+
+    def section(title: str, items: list[str]) -> None:
+        if not items:
+            return
+        lines.append("")
+        lines.append(title)
+        lines.extend(f"- {text}" for text in items)
+
+    section("Loop 入口准则：", loop_entry)
+    section("Loop 验收要求：", loop_acceptance)
+    section("Cycle 入口准则：", cycle_entry)
+    section("Cycle 验收要求：", cycle_acceptance)
+    return "\n".join(lines)
+
+
+def _inject_cycle_requirements(instructions, block: str) -> str:
+    """把迭代要求区块前置到 slice 指令；幂等。"""
+    text = str(instructions or "").strip()
+    if not block or CYCLE_REQUIREMENTS_HEADER in text:
+        return text
     return block + ("\n\n" + text if text else "")
 
 
@@ -2319,6 +2589,15 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         raise ConflictError("slice plan must contain a `slices` list")
     if len(slices) > 100:
         raise ConflictError("too many slices (max 100)")
+    if not slices:
+        # 空切片计划必须显式说明「确实不需要切片」，否则容易把空计划误当成完成。
+        no_slices_reason = str(
+            plan.get("no_slices_reason") or plan.get("rationale") or "").strip()
+        if not no_slices_reason:
+            raise ConflictError(
+                "slice plan must contain at least one slice; if this task "
+                "genuinely needs no slices, set `no_slices_reason` to explain why")
+
     for raw in slices:
         if isinstance(raw, dict) and "external_deps" in raw:
             raise ConflictError(
@@ -2813,6 +3092,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     template_version = template_block.get("version") or seed_block.get("version")
     weight, weight_source, weight_reason = weights.resolve(conn, task_id, definition)
     wf_hash = weights.definition_hash(definition)
+    definition_version = definition_schema_version(definition)
 
     wid = new_id()
     now = now_iso()
@@ -2844,11 +3124,11 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
         "INSERT INTO workflows (id, task_id, definition_json, status, created_by, "
         "created_at, approved_at, updated_at, template_id, template_version, "
         "previous_workflow_id, execution_no, weight, weight_source, weight_reason, "
-        "definition_hash) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "definition_hash, definition_schema_version) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (wid, task_id, jdumps(definition), "running", created_by, now, now, now,
          template_id, template_version, previous_workflow_id, execution_no,
-         weight, weight_source, weight_reason, wf_hash),
+         weight, weight_source, weight_reason, wf_hash, definition_version),
     )
     ledger.emit(
         conn, "execution.started", task_id=task_id, workflow_id=wid,
@@ -2869,8 +3149,8 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
             "decision_question, decision_options_json, evidence_required, scope_paths_json, "
             "subagent_hint, artifact_json, slice_key, stage, source_step_id, cycle_key, slice_kind, "
             "body_step_id, loop_id, loop_header_id, parent_slice_id, slice_index, "
-            "status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "cycle_spec_json, status, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, sid, str(s.get("title") or sid), role,
              _apply_entry(
                  str(s.get("instructions") or s.get("description") or ""),
@@ -2887,7 +3167,8 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
              s.get("stage"), s.get("source_step_id"),
              s.get("cycle_key"), str(s.get("slice_kind") or "plain"),
              s.get("body_step_id"), s.get("loop_id"), s.get("loop_header_id"),
-             s.get("parent_slice_id"), s.get("slice_index"), "pending", now),
+             s.get("parent_slice_id"), s.get("slice_index"),
+             jdumps(s.get("cycle_spec") or {}), "pending", now),
         )
     from . import tasks as tasks_service
     if not tasks_service.transition_task(
