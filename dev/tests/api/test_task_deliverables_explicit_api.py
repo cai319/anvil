@@ -142,7 +142,7 @@ async def test_explicit_entry_overrides_auto_entry_by_kind_and_ref(client, app):
     # 显式说明优先，自动条目不再重复堆叠。
     assert item["title"] == "人工标题"
     assert item["description"] == "人工说明"
-    assert "人工登记" in item["source"]
+    assert "显式登记" in item["source"]
 
 
 @pytest.mark.asyncio

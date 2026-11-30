@@ -590,20 +590,6 @@ export const api = {
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.blob();
   },
-  createTaskDeliverable: (taskId: string, body: DeliverableInput): Promise<DeliverableItem> =>
-    req("POST", `/tasks/${taskId}/deliverables`, body)
-      .then((r) => json<DeliverableItem>(r)),
-  updateTaskDeliverable: (
-    taskId: string, deliverableId: string, body: DeliverableInput,
-  ): Promise<DeliverableItem> =>
-    req("PATCH",
-      `/tasks/${taskId}/deliverables/${encodeURIComponent(deliverableId)}`, body)
-      .then((r) => json<DeliverableItem>(r)),
-  deleteTaskDeliverable: async (taskId: string, deliverableId: string): Promise<void> => {
-    const res = await req(
-      "DELETE", `/tasks/${taskId}/deliverables/${encodeURIComponent(deliverableId)}`);
-    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-  },
   setTaskWorkflowWeight: (taskId: string, weight: WorkflowWeight, reason?: string): Promise<TaskWeightResult> =>
     req("POST", `/tasks/${taskId}/workflow-weight`, { weight, reason }).then((r) => json<TaskWeightResult>(r)),
   clearTaskWorkflowWeight: (taskId: string): Promise<TaskWeightResult> =>
@@ -2206,18 +2192,9 @@ export interface DeliverableItem {
   step_title?: string | null;
   role?: string | null;
   openable: boolean;
-  /** 自动聚合 vs 显式登记；显式条目可编辑。 */
+  /** 自动聚合 vs 角色显式登记。 */
   origin?: "auto" | "explicit";
-  editable?: boolean;
   created_by?: string | null;
-}
-
-export interface DeliverableInput {
-  kind?: "file" | "artifact" | "url" | "note";
-  title?: string;
-  description?: string;
-  ref?: string;
-  step_id?: string | null;
 }
 
 export interface TaskDeliverables {

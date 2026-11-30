@@ -28,7 +28,7 @@ DELIVERABLE_KINDS = ("file", "artifact", "url")
 EXPLICIT_KINDS = ("file", "artifact", "url", "note")
 _KIND_SET = frozenset(DELIVERABLE_KINDS)
 _EXPLICIT_KIND_SET = frozenset(EXPLICIT_KINDS)
-EXPLICIT_SOURCE = "人工登记"
+EXPLICIT_SOURCE = "显式登记"
 
 
 class DeliverablePathError(ValueError):

@@ -9,11 +9,8 @@ export interface DeliverableViewItem {
   description: string;
   source: string;
   role: string;
-  /** 来源：自动聚合 vs 人工/角色显式登记。 */
+  /** 来源：自动聚合 vs 角色显式登记。 */
   origin: DeliverableOrigin;
-  /** 只有显式登记条目可编辑/删除；自动聚合条目只读。 */
-  editable: boolean;
-  createdBy: string;
   /** URL 类交付件直达链接。 */
   url: string | null;
   /** file 类交付件的鉴权端点路径。 */
@@ -67,7 +64,7 @@ export function deliverableKindLabel(kind: string): string {
 }
 
 export function deliverableOriginLabel(origin: DeliverableOrigin): string {
-  return origin === "explicit" ? "人工登记" : "自动聚合";
+  return origin === "explicit" ? "显式登记" : "自动聚合";
 }
 
 /** 与服务端 _dedupe_key 对齐：URL 原样，路径折叠冗余分隔符与 "." 段。 */
@@ -112,8 +109,6 @@ function normalizeItem(raw: unknown, taskId: string): DeliverableViewItem | null
     source: text(raw.source) || text(raw.step_title) || "工作流证据",
     role: text(raw.role),
     origin,
-    editable: origin === "explicit",
-    createdBy: text(raw.created_by),
     url: kind === "url" ? safeUrl(ref) : null,
     fileHref: kind === "file" && openable ? deliverableFileUrl(taskId, id) : null,
   };

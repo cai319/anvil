@@ -103,27 +103,25 @@ describe("toDeliverablesView", () => {
 });
 
 describe("explicit deliverables", () => {
-  it("marks explicit entries editable and auto entries read-only", () => {
+  it("labels explicit and auto entries", () => {
     const view = toDeliverablesView({
       items: [
         { id: "a", kind: "file", ref: "work/a", title: "自动", origin: "auto" },
-        { id: "b", kind: "file", ref: "work/b", title: "人工",
-          origin: "explicit", created_by: "human" },
+        { id: "b", kind: "file", ref: "work/b", title: "登记",
+          origin: "explicit", created_by: "developer" },
       ],
     }, "T1");
-    expect(view.items[0]).toMatchObject({ origin: "auto", editable: false });
-    expect(view.items[1]).toMatchObject({
-      origin: "explicit", editable: true, createdBy: "human",
-    });
-    expect(deliverableOriginLabel("explicit")).toBe("人工登记");
+    expect(view.items[0]).toMatchObject({ origin: "auto" });
+    expect(view.items[1]).toMatchObject({ origin: "explicit" });
+    expect(deliverableOriginLabel("explicit")).toBe("显式登记");
     expect(deliverableOriginLabel("auto")).toBe("自动聚合");
   });
 
-  it("defaults missing origin to read-only auto entries", () => {
+  it("defaults missing origin to auto entries", () => {
     const view = toDeliverablesView({
       items: [{ id: "a", kind: "file", ref: "work/a", title: "历史条目" }],
     });
-    expect(view.items[0]).toMatchObject({ origin: "auto", editable: false });
+    expect(view.items[0]).toMatchObject({ origin: "auto" });
   });
 
   it("lets the explicit entry win when the same normalized key appears twice", () => {
@@ -131,13 +129,12 @@ describe("explicit deliverables", () => {
       items: [
         { id: "auto", kind: "file", ref: "work/x.txt", title: "自动",
           origin: "auto" },
-        { id: "exp", kind: "file", ref: "./work/x.txt", title: "人工",
+        { id: "exp", kind: "file", ref: "./work/x.txt", title: "登记",
           origin: "explicit" },
       ],
     });
     expect(view.items).toHaveLength(1);
     expect(view.items[0].id).toBe("exp");
-    expect(view.items[0].title).toBe("人工");
-    expect(view.items[0].editable).toBe(true);
+    expect(view.items[0].title).toBe("登记");
   });
 });
