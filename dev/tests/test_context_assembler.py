@@ -306,6 +306,87 @@ def test_packet_stage_detection_recognizes_step_and_reply(conn):
     assert context_assembler.packet_stage_for_run(conn, reply["id"]) == "reply"
 
 
+def test_warm_packet_is_delta_only(conn):
+    """warm 唤醒只给增量：wake note + 新未读 + 任务状态。
+
+    不含阶段协议、简报全文、Roster、知识、时间线 transcript。
+    """
+    task = _task(conn)
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        warm=True, wake_note="WAKENOTE 增量唤醒")
+    text = packet.render()
+
+    assert packet.warm is True
+    assert packet.protocol == ""
+    # 反向断言：没有任何阶段协议
+    assert render.PLANNING_PROTOCOL not in text
+    assert render.REVISION_PROTOCOL not in text
+    # 不含简报全文 / Roster / 知识 / 完整时间线
+    assert "已确认任务简报" not in text
+    assert BRIEF["goal"] not in text
+    assert BRIEF["true_intent"] not in text
+    assert "## 参与角色（Roster）" not in text
+    assert "SNAPSHOTUNIQUE" not in text
+    assert "## 最近知识快照" not in text
+    assert "## 最近 25 条消息" not in text
+    # 只含增量区块
+    assert "WAKENOTE 增量唤醒" in text
+    assert "## 未读会话" in text
+    names = {section["name"] for section in packet.sections}
+    assert names <= {"wake_note", "unread", "task_state"}
+    assert "task_state" in names
+
+
+def test_warm_packet_reports_workflow_state_without_body(conn):
+    """warm 包给出当前 workflow 状态摘要，但不带简报正文。"""
+    from anvil.services import workflow as workflow_service
+
+    task = _task(conn)
+    wf = workflow_service.create_workflow(
+        conn, task["id"],
+        {"steps": [{"id": "S1", "title": "实现 JWT 校验", "role": "dev"}]})
+    text = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        warm=True).render()
+
+    assert "任务状态" in text
+    assert str(wf["id"]) in text
+    assert "S1" in text
+    # 简报正文仍不进入 warm 包
+    assert BRIEF["goal"] not in text
+    assert "## 已确认任务简报" not in text
+
+
+def test_cold_then_warm_switch_keeps_delta_context(conn):
+    """cold → warm 切换：cold 给完整包，warm 仍保留新未读/状态/wake note。"""
+    from anvil.services import workflow as workflow_service
+
+    task = _task(conn)
+    cold_text = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning"
+    ).render()
+    assert render.PLANNING_PROTOCOL in cold_text
+    assert "已确认任务简报" in cold_text
+    assert "## 参与角色（Roster）" in cold_text
+
+    workflow_service.create_workflow(
+        conn, task["id"],
+        {"steps": [{"id": "S1", "title": "实现", "role": "dev"}]})
+    tasks_service.comment(conn, task["id"], "pm", "NEWUNREAD 新反馈")
+
+    warm = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        warm=True, wake_note="回到任务")
+    warm_text = warm.render()
+    assert warm.protocol == ""
+    assert render.PLANNING_PROTOCOL not in warm_text
+    # 关键增量不丢
+    assert "NEWUNREAD 新反馈" in warm_text
+    assert "任务状态" in warm_text
+    assert "回到任务" in warm_text
+
+
 def test_start_planner_run_packet_uses_live_brief(conn, tmp_path):
     """start_planner_run 只冻结最小阶段输入；简报由装配器实时读取。"""
     task = _task(conn)
