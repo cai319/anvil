@@ -1,7 +1,7 @@
 /**
  * Slice/cycle/loop 读模型选择器（issue #23）。
  *
- * 术语：slice = 一个块（workflow_steps 行）；cycle = 同一 slice_key 的一组块；
+ * 术语：slice = 一个块（workflow_steps 行）；cycle = 同一 cycle_key 的一组块；
  * loop = 多个 cycle 的聚合。这里只做纯数据归一化与聚合，方便 UI 与 Vitest
  * 独立验证，不依赖 React。
  */
@@ -17,8 +17,6 @@ export interface SliceView {
   title?: string | null;
   role_slug?: string | null;
   cycle_key?: string | null;
-  /** 旧字段：读模型重解释为 cycle；仅作兼容回退。 */
-  slice_key?: string | null;
   loop_id?: string | null;
   loop_header_id?: string | null;
   body_step_id?: string | null;
@@ -83,8 +81,8 @@ export function isSliceDone(status: unknown): boolean {
   return DONE_STATUSES.has(text(status));
 }
 
-export function sliceCycleKey(slice: Pick<SliceView, "step_id" | "cycle_key" | "slice_key">): string {
-  return text(slice.cycle_key) || text(slice.slice_key) || slice.step_id;
+export function sliceCycleKey(slice: Pick<SliceView, "step_id" | "cycle_key">): string {
+  return text(slice.cycle_key) || slice.step_id;
 }
 
 function sliceBodyStepId(slice: Pick<SliceView, "step_id" | "body_step_id">): string {

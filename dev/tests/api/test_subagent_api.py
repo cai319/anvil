@@ -59,7 +59,8 @@ async def test_subagent_read_endpoints(client, app):
         assert row["subagent_type"] == "Explore"
         assert row["proc_generation"] == 2
         assert row["parent_tool_use_id"] == "ptu-1"
-        assert row["slice_key"] == "A" and row["step_id"] == "S1"
+        assert row["cycle_key"] == "A" and row["step_id"] == "S1"
+        assert "slice_key" not in row
 
     filtered = await client.get(
         f"{API}/roles/dev/subagents?status=running", headers=human_headers())

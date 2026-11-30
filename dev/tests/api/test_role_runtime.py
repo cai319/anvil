@@ -46,9 +46,11 @@ async def test_role_runtime_fallback_keeps_current_slice(client, app):
     r = await client.get(f"{API}/roles/dev/runtime", headers=human_headers())
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["current_slice_key"] == "auth"
+    assert body["current_cycle_key"] == "auth"
     assert body["context_task_id"] == "T-CTX"
-    assert body["context_slice_key"] == "auth"
+    assert body["context_cycle_key"] == "auth"
+    assert "current_slice_key" not in body
+    assert "context_slice_key" not in body
     assert body["context_key"] == "T-CTX::slice::auth"
 
 

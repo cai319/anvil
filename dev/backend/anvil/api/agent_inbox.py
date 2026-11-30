@@ -61,7 +61,6 @@ def check_inbox(task_id: str | None = None, limit: int = 30,
     return {
         "task_id": task_id,
         "cycle_key": effective,
-        "slice_key": effective,  # deprecated：contract 前保留旧字段
         "cursor": services.agent_inbox._cursor(
             conn, auth.role, task_id, cycle_key=effective),
         "unread": services.agent_inbox.unread_count(
@@ -104,6 +103,5 @@ def commit_inbox(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth
     return {
         "task_id": task_id,
         "cycle_key": effective,
-        "slice_key": effective,  # deprecated：contract 前保留旧字段
         "cursor": cursor,
     }

@@ -34,7 +34,7 @@ function workflowRoleSignal(
 ): WorkflowRoleSignal {
   const steps = (workflow?.steps ?? []).filter((s) => s.role_slug === role
     && (sliceKey === undefined
-      || ((s.cycle_key ?? s.slice_key) ?? null) === (sliceKey ?? null)));
+      || (s.cycle_key ?? null) === (sliceKey ?? null)));
   return {
     hasSteps: steps.length > 0,
     failed: steps.some((s) => s.status === "failed"),

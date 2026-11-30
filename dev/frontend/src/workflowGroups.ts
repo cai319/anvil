@@ -83,9 +83,9 @@ export function loopKeyOf(step: WorkflowStep): string {
   return step.source_step_id || step.loop_id || "";
 }
 
-/** 该步骤所属 cycle：新字段 cycle_key，兼容旧 slice_key。 */
+/** 该步骤所属 cycle。 */
 function cycleKeyOf(step: WorkflowStep): string {
-  return step.cycle_key || step.slice_key || "";
+  return step.cycle_key || "";
 }
 
 /** 该步骤是否允许角色使用运行时只读子代理（subagent_hint）。 */

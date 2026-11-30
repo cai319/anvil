@@ -1,8 +1,7 @@
-"""T45（#102）rename migrate：公开 API 优先 ``cycle_key``。
+"""T45（#102）migrate + T46（#103）contract：公开 API 只用 ``cycle_key``。
 
-Expand（T41）已让公开输出携带 ``cycle_key`` 并保留 deprecated ``slice_key``。
-本文件只从 HTTP 公开边界验证 migrate 批次：请求体/查询参数接受 ``cycle_key``
-并优先于旧 ``slice_key``，同时旧字段继续可用，响应继续同时暴露两者。
+请求体/查询参数仍接受 ``cycle_key`` 并优先于旧 ``slice_key`` 别名；响应在
+contract 阶段只暴露 ``cycle_key``，旧字段不再出现在公开输出中。
 """
 from __future__ import annotations
 
@@ -59,7 +58,7 @@ async def test_create_run_prefers_cycle_key(client):
     assert r.status_code == 201, r.text
     run = r.json()
     assert run["cycle_key"] == "c1"
-    assert run["slice_key"] == "c1"
+    assert "slice_key" not in run
 
 
 async def test_create_run_cycle_key_wins_over_slice_key(client):
@@ -72,7 +71,7 @@ async def test_create_run_cycle_key_wins_over_slice_key(client):
     assert r.status_code == 201, r.text
     run = r.json()
     assert run["cycle_key"] == "new"
-    assert run["slice_key"] == "new"
+    assert "slice_key" not in run
 
 
 async def test_inbox_check_prefers_cycle_key(client, app):
@@ -88,7 +87,7 @@ async def test_inbox_check_prefers_cycle_key(client, app):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["cycle_key"] == "A"
-    assert body["slice_key"] == "A"
+    assert "slice_key" not in body
 
 
 async def test_inbox_commit_prefers_cycle_key(client, app):
@@ -104,7 +103,7 @@ async def test_inbox_commit_prefers_cycle_key(client, app):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["cycle_key"] == "A"
-    assert body["slice_key"] == "A"
+    assert "slice_key" not in body
 
 
 async def test_note_write_prefers_cycle_key(client, app):
@@ -121,7 +120,7 @@ async def test_note_write_prefers_cycle_key(client, app):
     assert r.status_code == 200, r.text
     note = r.json()
     assert note["cycle_key"] == "A"
-    assert note["slice_key"] == "A"
+    assert "slice_key" not in note
 
 
 async def test_mention_prefers_cycle_key(client, app):
@@ -159,16 +158,20 @@ async def test_dispatch_prefers_cycle_key(client, app):
     assert data["task"]["source_cycle_key"] == "A"
 
 
-def test_role_runtime_schema_exposes_cycle_keys():
-    """角色运行时/队列/上下文输出也提供 cycle_key（slice_key 保留兼容）。"""
+def test_role_runtime_schema_exposes_only_cycle_keys():
+    """角色运行时/队列/上下文输出只有 cycle_key，旧 slice 字段已移除。"""
     from anvil import schemas
 
     runtime_props = schemas.RoleRuntimeStatusOut.model_json_schema()["properties"]
     assert "current_cycle_key" in runtime_props
     assert "context_cycle_key" in runtime_props
+    assert "current_slice_key" not in runtime_props
+    assert "context_slice_key" not in runtime_props
     for model in (
         schemas.RoleTaskContextOut,
         schemas.RoleQueueItemOut,
         schemas.RoleQueueContextOut,
     ):
-        assert "cycle_key" in model.model_json_schema()["properties"], model.__name__
+        props = model.model_json_schema()["properties"]
+        assert "cycle_key" in props, model.__name__
+        assert "slice_key" not in props, model.__name__

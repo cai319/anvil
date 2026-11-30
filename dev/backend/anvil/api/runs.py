@@ -9,6 +9,7 @@ from .. import config, run_status, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..platform import factory
 from ..schemas import ContextManifestOut, RunOut, SubagentRecordOut
+from ..public_contract import strip_deprecated_cycle_fields
 from ..util import ConflictError, now_iso, now_utc
 from . import access
 
@@ -51,7 +52,7 @@ def start_run(body: dict, request: Request, conn=Depends(get_db),
             conn, task_id, role, cycle_key=cycle_key)
             if exact_cycle else services.runs.find_active_run(conn, task_id, role))
         if existing:
-            return existing
+            return strip_deprecated_cycle_fields(existing)
     run = services.runs.create_run(conn, role, task_id, cycle_key=cycle_key)
     orch = getattr(request.app.state, "orchestrator", None)
     if orch:
@@ -59,7 +60,7 @@ def start_run(body: dict, request: Request, conn=Depends(get_db),
             orch.pump(request.app.state.db_path, run["id"], "wake", {})
         except Exception:  # noqa: BLE001
             pass
-    return run
+    return strip_deprecated_cycle_fields(run)
 
 
 @router.get("/runs", response_model=list[RunOut])

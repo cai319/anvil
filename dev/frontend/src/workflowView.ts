@@ -153,8 +153,6 @@ interface WorkflowSlicesSliceInput {
   title?: string | null;
   role_slug?: string | null;
   cycle_key?: string | null;
-  /** 旧字段：读侧重解释为 cycle。 */
-  slice_key?: string | null;
   loop_id?: string | null;
   loop_header_id?: string | null;
   body_step_id?: string | null;
@@ -256,7 +254,7 @@ function toViewSlice(slice: WorkflowSlicesSliceInput): WorkflowViewSlice {
     step_id: text(slice.step_id),
     title: textOrNull(slice.title),
     role_slug: textOrNull(slice.role_slug),
-    cycle_key: text(slice.cycle_key) || text(slice.slice_key) || text(slice.step_id),
+    cycle_key: text(slice.cycle_key) || text(slice.step_id),
     loop_id: textOrNull(slice.loop_id),
     body_step_id: textOrNull(slice.body_step_id),
     slice_kind: sliceKindOf(slice),
@@ -285,7 +283,7 @@ function toViewStepSlice(step: WorkflowStep): WorkflowViewSlice {
     step_id: step.step_id,
     title: textOrNull(step.title),
     role_slug: textOrNull(step.role_slug),
-    cycle_key: text(step.cycle_key) || text(step.slice_key) || step.step_id,
+    cycle_key: text(step.cycle_key) || step.step_id,
     loop_id: textOrNull(step.loop_id),
     body_step_id: textOrNull(step.body_step_id),
     slice_kind: sliceKindOf(step),
@@ -360,7 +358,7 @@ function viewFromSlices(
   }
 
   const cycles: WorkflowViewCycle[] = (input.cycles ?? []).map((cycle) => {
-    const cycleKey = text(cycle.cycle_key) || text((cycle as { slice_key?: string }).slice_key);
+    const cycleKey = text(cycle.cycle_key);
     const loopId = textOrNull(cycle.loop_id);
     const cycleSlices = byCycle.get(cycleIdentity(loopId, cycleKey)) ?? [];
     return {

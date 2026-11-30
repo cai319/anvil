@@ -92,9 +92,9 @@ describe("loop-mode rows", () => {
 
   it("keeps legacy source_step_id grouping", () => {
     const steps = [
-      step({ step_id: "P1.a.execute", source_step_id: "P1", slice_key: "a",
+      step({ step_id: "P1.a.execute", source_step_id: "P1", cycle_key: "a",
         status: "approved", title: "切片 a · 执行" }),
-      step({ step_id: "P1.a.verify", source_step_id: "P1", slice_key: "a",
+      step({ step_id: "P1.a.verify", source_step_id: "P1", cycle_key: "a",
         status: "approved", title: "切片 a · 验证" }),
     ];
     const loops = summarizeLoops(steps);

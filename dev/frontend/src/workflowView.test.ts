@@ -245,8 +245,8 @@ describe("toWorkflowView fallback for old responses", () => {
   });
 });
 
-describe("toWorkflowView cycle_key preference (T45)", () => {
-  it("prefers cycle_key over legacy slice_key, and falls back when absent", () => {
+describe("toWorkflowView cycle_key contract (T46)", () => {
+  it("uses cycle_key and falls back to the step id when absent", () => {
     const view = toWorkflowView(
       {
         workflow_id: "W1",
@@ -254,16 +254,14 @@ describe("toWorkflowView cycle_key preference (T45)", () => {
         loops: [],
         cycles: [],
         slices: [
-          // 两个字段都在：以 cycle_key 为准。
-          { step_id: "S1", cycle_key: "new", slice_key: "old", status: "pending" },
-          // 只有旧字段：回退到 slice_key。
-          { step_id: "S2", slice_key: "legacy", status: "pending" },
+          { step_id: "S1", cycle_key: "new", status: "pending" },
+          { step_id: "S2", status: "pending" },
         ],
       },
       { id: "W1", task_id: "T1", steps: [] },
     );
 
-    expect(view.standalone.map((s) => s.cycle_key)).toEqual(["new", "legacy"]);
+    expect(view.standalone.map((s) => s.cycle_key)).toEqual(["new", "S2"]);
   });
 });
 
