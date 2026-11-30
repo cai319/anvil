@@ -180,7 +180,9 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
                         <span className="side-role-queue">待处理 {live.queued}</span>
                       )}
                     </div>
-                    <div className="side-role-detail muted">{live.detail}</div>
+                    {live.detail !== live.state.detail && (
+                      <div className="side-role-detail muted">{live.detail}</div>
+                    )}
                     {live.claim?.summary && (
                       <div className="side-role-summary muted">{live.claim.summary}</div>
                     )}
