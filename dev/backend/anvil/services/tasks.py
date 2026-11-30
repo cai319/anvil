@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import config
+from ..db import prefer_cycle_key
 from ..util import (ConflictError, jdumps, jloads, new_id, now_iso, read_text_file,
                     validate_component_id)
 from . import (delegation_lineage, governance, knowledge, knowledge_binding,
@@ -1857,13 +1858,15 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
     out: list[dict] = []
     for r in conn.execute(
         "SELECT id, role_slug, task_id, NULL AS run_id, action AS kind, payload_json, created_at, "
-        "NULL AS event_id, NULL AS workflow_id, NULL AS step_id, NULL AS slice_key, NULL AS execution_no "
+        "NULL AS event_id, NULL AS workflow_id, NULL AS step_id, NULL AS slice_key, "
+        "NULL AS cycle_key, NULL AS execution_no "
         "FROM audit WHERE task_id=? ORDER BY created_at, id", (tid,)
     ).fetchall():
         out.append(_timeline_row("audit", r))
     for r in conn.execute(
         "SELECT id, role_slug, task_id, run_id, kind, payload_json, created_at, "
-        "event_id, workflow_id, step_id, slice_key, execution_no "
+        "event_id, workflow_id, step_id, slice_key, "
+        "COALESCE(cycle_key, slice_key) AS cycle_key, execution_no "
         "FROM activities WHERE task_id=? ORDER BY created_at, id", (tid,)
     ).fetchall():
         out.append(_timeline_row("activity", r))
@@ -1959,6 +1962,7 @@ def _timeline_row(src: str, r) -> dict:
         "workflow_id": r["workflow_id"],
         "step_id": r["step_id"],
         "slice_key": r["slice_key"],
+        "cycle_key": r["cycle_key"],
         "execution_no": r["execution_no"],
         "payload": jloads(r["payload_json"], {}),
     }
@@ -2178,4 +2182,4 @@ def _row(r) -> dict:
     d["intent_brief"] = jloads(d.pop("intent_brief_json", None), None)
     if "issue_board_enabled" in d:
         d["issue_board_enabled"] = bool(d["issue_board_enabled"])
-    return d
+    return prefer_cycle_key(d)

@@ -1,0 +1,339 @@
+"""slice_key → cycle_key expand phase（issue #98，T41）.
+
+Expand 阶段只做兼容：补 cycle_key 列、回填、双写、读取回退与 API 双字段，
+不迁移调用点命名，也不删除 slice_key。这里从公开边界验证：
+
+1. 旧库/旧行可读——缺 cycle_key 的行在迁移后被回填；
+2. 新行双写——服务写路径同时落 slice_key 与 cycle_key；
+3. API 双字段——响应模型同时暴露 cycle_key 与（deprecated）slice_key；
+4. 启动哨兵——仍缺 cycle_key 的旧行会被告警。
+"""
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+from anvil import db
+from anvil.db import connect
+from anvil.services import context_manifest
+from anvil.services import ledger
+from tests.conftest import human_headers
+
+TARGET_COLUMNS = {
+    # table: (source column, compatible cycle column)
+    "runs": ("slice_key", "cycle_key"),
+    "activities": ("slice_key", "cycle_key"),
+    "notes": ("slice_key", "cycle_key"),
+    "context_manifests": ("slice_key", "cycle_key"),
+    "role_inbox_cursors": ("slice_key", "cycle_key"),
+    "run_subagents": ("slice_key", "cycle_key"),
+    "tasks": ("source_slice_key", "source_cycle_key"),
+    "task_dispatches": ("source_slice_key", "source_cycle_key"),
+    # 既有 expand 由更早的迁移负责，这里确认回填仍然成立。
+    "workflow_steps": ("slice_key", "cycle_key"),
+    "role_task_sessions": ("slice_key", "cycle_key"),
+}
+
+
+def _columns(conn, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _insert_legacy_rows(conn) -> None:
+    """模拟升级前只有 slice_key、没有 cycle_key 的旧行。"""
+    conn.execute(
+        "INSERT INTO tasks (id, title, created_at, updated_at, source_slice_key) "
+        "VALUES ('T-legacy','legacy','2026-01-01','2026-01-01','cycle-a')")
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, slice_key) "
+        "VALUES ('R-legacy','dev','T-legacy','cycle-a')")
+    conn.execute(
+        "INSERT INTO activities (task_id, kind, created_at, slice_key) "
+        "VALUES ('T-legacy','comment','2026-01-01','cycle-a')")
+    conn.execute(
+        "INSERT INTO notes (id, role_slug, path, content, created_at, slice_key) "
+        "VALUES ('N-legacy','dev','notes/a.md','body','2026-01-01','cycle-a')")
+    conn.execute(
+        "INSERT INTO context_manifests "
+        "(run_id, role_slug, task_id, kind, budget_chars, total_chars, created_at, slice_key) "
+        "VALUES ('R-legacy','dev','T-legacy','cic',100,10,'2026-01-01','cycle-a')")
+    conn.execute(
+        "INSERT INTO role_inbox_cursors "
+        "(role_slug, task_id, slice_key, last_activity_id, updated_at) "
+        "VALUES ('dev','T-legacy','cycle-a',0,'2026-01-01')")
+    conn.execute(
+        "INSERT INTO run_subagents "
+        "(id, run_id, role_slug, tool_use_id, started_at, updated_at, slice_key) "
+        "VALUES ('S-legacy','R-legacy','dev','tool-1','2026-01-01','2026-01-01','cycle-a')")
+    conn.execute(
+        "INSERT INTO task_dispatches "
+        "(id, source_task_id, target_task_id, reason_code, reason_json, "
+        " created_at, updated_at, source_slice_key) "
+        "VALUES ('D-legacy','T-legacy','T-child','manual','{}','2026-01-01','2026-01-01','cycle-a')")
+    conn.commit()
+
+
+def test_expand_adds_compatible_cycle_columns(tmp_path):
+    conn = connect(str(tmp_path / "expand.db"))
+    try:
+        for table, (_source, cycle_col) in TARGET_COLUMNS.items():
+            assert cycle_col in _columns(conn, table), f"{table} missing {cycle_col}"
+    finally:
+        conn.close()
+
+
+def test_backfill_makes_legacy_rows_readable(tmp_path):
+    conn = connect(str(tmp_path / "backfill.db"))
+    try:
+        _insert_legacy_rows(conn)
+        counts = db.backfill_slice_cycle_keys(conn)
+
+        assert counts["runs"] >= 1
+        assert counts["tasks"] >= 1
+        assert counts["task_dispatches"] >= 1
+        assert conn.execute(
+            "SELECT cycle_key FROM runs WHERE id='R-legacy'").fetchone()[0] == "cycle-a"
+        assert conn.execute(
+            "SELECT cycle_key FROM activities WHERE task_id='T-legacy'").fetchone()[0] == "cycle-a"
+        assert conn.execute(
+            "SELECT cycle_key FROM notes WHERE id='N-legacy'").fetchone()[0] == "cycle-a"
+        assert conn.execute(
+            "SELECT cycle_key FROM context_manifests WHERE run_id='R-legacy'").fetchone()[0] == "cycle-a"
+        assert conn.execute(
+            "SELECT cycle_key FROM role_inbox_cursors "
+            "WHERE role_slug='dev' AND slice_key='cycle-a'").fetchone()[0] == "cycle-a"
+        assert conn.execute(
+            "SELECT cycle_key FROM run_subagents WHERE id='S-legacy'").fetchone()[0] == "cycle-a"
+        assert conn.execute(
+            "SELECT source_cycle_key FROM tasks WHERE id='T-legacy'").fetchone()[0] == "cycle-a"
+        assert conn.execute(
+            "SELECT source_cycle_key FROM task_dispatches WHERE id='D-legacy'"
+        ).fetchone()[0] == "cycle-a"
+
+        # 回填是幂等的：再次执行不改变结果。
+        assert db.backfill_slice_cycle_keys(conn) == {}
+    finally:
+        conn.close()
+
+
+def test_backfill_fills_run_subagents_from_parent_run(tmp_path):
+    """旧 subagent 行没有 slice_key 时，从父 run 的 cycle_key 回填。"""
+    conn = connect(str(tmp_path / "subagents.db"))
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, slice_key, cycle_key) "
+            "VALUES ('R1','dev','cycle-b','cycle-b')")
+        conn.execute(
+            "INSERT INTO run_subagents "
+            "(id, run_id, role_slug, tool_use_id, started_at, updated_at) "
+            "VALUES ('S1','R1','dev','tool-1','2026-01-01','2026-01-01')")
+        conn.commit()
+
+        db.backfill_slice_cycle_keys(conn)
+        assert conn.execute(
+            "SELECT cycle_key FROM run_subagents WHERE id='S1'").fetchone()[0] == "cycle-b"
+    finally:
+        conn.close()
+
+
+def _cycle_value(conn, table: str, target: str, where: str, params=()):
+    return conn.execute(
+        f"SELECT {target} FROM {table} WHERE {where}", params).fetchone()[0]
+
+
+def test_service_writes_are_dual_written(tmp_path):
+    """新行经服务写路径同时落 slice_key 与 cycle_key。"""
+    from anvil import config  # noqa: F401 —— autouse fixture 已把目录指向 tmp
+    from anvil.services import agent_inbox, dispatch, memory
+    from anvil.services import runs as runs_service
+    from anvil.services import tasks as tasks_service
+    from anvil.util import now_iso
+
+    conn = connect(str(tmp_path / "dual.db"))
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO roles (slug, display_name, home_path, created_at, updated_at) "
+            "VALUES ('dev','Dev','/tmp/dev',?,?), ('qa','QA','/tmp/qa',?,?)",
+            (now, now, now, now))
+        task = tasks_service.create(
+            conn, id="T1", title="t", assignee="dev", assignees=["dev", "qa"])
+        conn.commit()
+
+        run = runs_service.create_run(conn, "dev", task["id"], slice_key="cycle-a")
+        assert run["cycle_key"] == "cycle-a"
+
+        ledger.emit_activity(conn, kind="comment", task_id=task["id"],
+                             role_slug="dev", slice_key="cycle-a")
+        conn.commit()
+        assert _cycle_value(
+            conn, "activities", "cycle_key", "task_id=?", (task["id"],)) == "cycle-a"
+
+        note = memory.write_note(conn, "dev", "notes/dual.md", "body",
+                                 task_id=task["id"], slice_key="cycle-a")
+        assert _cycle_value(
+            conn, "notes", "cycle_key", "id=?", (note["id"],)) == "cycle-a"
+
+        context_manifest.record(
+            conn, run_id=run["id"], role_slug="dev", task_id=task["id"],
+            kind="cic", budget_chars=100, total_chars=10, blocks=[],
+            slice_key="cycle-a")
+        assert _cycle_value(
+            conn, "context_manifests", "cycle_key", "run_id=?", (run["id"],)) == "cycle-a"
+
+        agent_inbox.commit(conn, "dev", task["id"], 1, slice_key="cycle-a")
+        assert _cycle_value(
+            conn, "role_inbox_cursors", "cycle_key",
+            "role_slug='dev' AND task_id=? AND slice_key='cycle-a'", (task["id"],)) == "cycle-a"
+
+        out = dispatch.create_dispatch(
+            conn, source_task_id=task["id"], target_role="qa", message="help",
+            requester="human", source_slice_key="cycle-a", source_step_id="s1")
+        assert out["dispatch"]["source_cycle_key"] == "cycle-a"
+        assert _cycle_value(
+            conn, "tasks", "source_cycle_key", "id=?",
+            (out["dispatch"]["target_task_id"],)) == "cycle-a"
+        assert _cycle_value(
+            conn, "task_dispatches", "source_cycle_key", "id=?",
+            (out["dispatch"]["id"],)) == "cycle-a"
+    finally:
+        conn.close()
+
+
+def test_subagent_write_is_dual_written(tmp_path):
+    """运行时 subagent 观测写入同时记录 cycle_key。"""
+    from anvil.services.daemon import DaemonManager
+
+    db_path = str(tmp_path / "subagent-dual.db")
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, slice_key, cycle_key) "
+            "VALUES ('R1','dev','cycle-a','cycle-a')")
+        conn.commit()
+    finally:
+        conn.close()
+
+    mgr = DaemonManager(db_path, enabled=False)
+    role = mgr._role("dev")
+    mgr._persist_subagent(
+        role, "R1", None,
+        {"tool_use_id": "tool-1", "tool_name": "Task", "status": "running"})
+
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT slice_key, cycle_key FROM run_subagents WHERE run_id='R1'").fetchone()
+        assert row["slice_key"] == "cycle-a"
+        assert row["cycle_key"] == "cycle-a"
+    finally:
+        conn.close()
+
+
+def test_prefer_cycle_key_falls_back_to_slice_key():
+    assert db.prefer_cycle_key({"cycle_key": None, "slice_key": "old"})["cycle_key"] == "old"
+    assert db.prefer_cycle_key(
+        {"cycle_key": "new", "slice_key": "old"})["cycle_key"] == "new"
+    assert db.prefer_cycle_key(
+        {"source_slice_key": "old"})["source_cycle_key"] == "old"
+
+
+def test_api_schemas_expose_cycle_key_and_deprecate_slice_key():
+    from anvil import schemas
+
+    for model, deprecated, added in (
+        (schemas.RunOut, "slice_key", "cycle_key"),
+        (schemas.WorkflowStepOut, "slice_key", "cycle_key"),
+        (schemas.WorkflowGraphNodeOut, "slice_key", "cycle_key"),
+        (schemas.SubagentRecordOut, "slice_key", "cycle_key"),
+        (schemas.ContextManifestOut, "slice_key", "cycle_key"),
+        (schemas.TimelineEventOut, "slice_key", "cycle_key"),
+        (schemas.TaskOut, "source_slice_key", "source_cycle_key"),
+        (schemas.TaskDispatchOut, "source_slice_key", "source_cycle_key"),
+    ):
+        props = model.model_json_schema()["properties"]
+        assert added in props, f"{model.__name__} missing {added}"
+        assert props[deprecated].get("deprecated") is True, (
+            f"{model.__name__}.{deprecated} should be marked deprecated")
+
+
+async def test_api_responses_carry_both_keys(client, app):
+    from anvil.db import open_conn
+    from anvil.services import context_manifest
+    from anvil.services import tasks as tasks_service
+    from anvil.util import now_iso
+
+    # run：POST 即返回双字段。
+    created = await client.post(
+        "/api/v1/runs",
+        json={"role_slug": "qa-role", "slice_key": "cycle-api"},
+        headers=human_headers(),
+    )
+    assert created.status_code == 201, created.text
+    run = created.json()
+    assert run["slice_key"] == "cycle-api"
+    assert run["cycle_key"] == "cycle-api"
+
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        task = tasks_service.create(
+            conn, id="T-API", title="api", assignee="qa-role")
+        conn.execute(
+            "UPDATE tasks SET source_slice_key='cycle-api', "
+            "source_cycle_key='cycle-api' WHERE id=?", (task["id"],))
+        ledger.emit_activity(
+            conn, kind="comment", task_id=task["id"], role_slug="qa-role",
+            slice_key="cycle-api")
+        context_manifest.record(
+            conn, run_id=run["id"], role_slug="qa-role", task_id=task["id"],
+            kind="cic", budget_chars=100, total_chars=10, blocks=[],
+            slice_key="cycle-api")
+        conn.execute(
+            "INSERT INTO run_subagents "
+            "(id, run_id, role_slug, tool_use_id, started_at, updated_at, "
+            " slice_key, cycle_key) "
+            "VALUES ('S-API',?,'qa-role','tool-1',?,?,'cycle-api','cycle-api')",
+            (run["id"], now, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+    task_resp = await client.get(
+        f"/api/v1/tasks/{task['id']}", headers=human_headers())
+    assert task_resp.status_code == 200, task_resp.text
+    task_json = task_resp.json()
+    assert task_json["source_slice_key"] == "cycle-api"
+    assert task_json["source_cycle_key"] == "cycle-api"
+
+    timeline = await client.get(
+        f"/api/v1/tasks/{task['id']}/timeline", headers=human_headers())
+    assert timeline.status_code == 200, timeline.text
+    assert timeline.json()[0]["cycle_key"] == "cycle-api"
+
+    manifest = await client.get(
+        f"/api/v1/runs/{run['id']}/context-manifest", headers=human_headers())
+    assert manifest.status_code == 200, manifest.text
+    assert manifest.json()[0]["cycle_key"] == "cycle-api"
+
+    subagents = await client.get(
+        f"/api/v1/runs/{run['id']}/subagents", headers=human_headers())
+    assert subagents.status_code == 200, subagents.text
+    assert subagents.json()[0]["cycle_key"] == "cycle-api"
+
+
+def test_startup_warning_reports_missing_cycle_key(tmp_path, caplog):
+    conn = connect(str(tmp_path / "warn.db"))
+    try:
+        _insert_legacy_rows(conn)
+
+        with caplog.at_level(logging.WARNING, logger="anvil.db"):
+            counts = db.warn_missing_cycle_keys(conn)
+
+        assert counts["runs"] == 1
+        assert counts["task_dispatches"] == 1
+        assert "cycle_key" in caplog.text
+        assert "runs" in caplog.text
+    finally:
+        conn.close()
