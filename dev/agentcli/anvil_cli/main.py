@@ -3207,7 +3207,7 @@ def step_packet(
 
 
 @step_app.command("plan", epilog="""\b
-plan.json 最小结构:
+plan.json 最小结构（legacy：plan_slices + 顶层 loop）:
   {"rationale":"按模块切片",
    "slices":[{"id":"auth","title":"认证模块",
               "scope_paths":["src/auth/**"],"objective":"...",
@@ -3215,29 +3215,45 @@ plan.json 最小结构:
               "execute_steps":[{"id":"static","title":"静态审计",
                                 "instructions":"..."}]}]}
 
+新模型（无顶层 loop）：盘点步骤产出运行时 cycles:
+  {"rationale":"按模块盘点",
+   "cycles":[{"key":"auth","title":"认证模块",
+              "delivers":["用户可完成登录"],
+              "acceptance":["认证用例通过"],
+              "entry":["依赖已就绪"],"blocked_by":[]}]}
+
 示例:
   anvil step plan WF-1 S1 --file plan.json
 
-规则: 切片只描述范围/粒度/轮次，不得指定角色或 loop 阶段；角色由 Cindy 的 loop 模板定义。
+规则: 切片/cycles 只描述范围/粒度/轮次，不得指定角色或 loop 阶段；角色由 Cindy 的 loop 模板定义。
 """)
 def step_plan(
     workflow_id: str = typer.Argument(..., help="工作流 ID"),
     step_id: str = typer.Argument(..., help="plan_slices 步骤 ID"),
-    file: str = typer.Option(..., "--file", help="切片计划 JSON 文件"),
+    file: str = typer.Option(..., "--file", help="切片/cycles 计划 JSON 文件"),
     json_out: bool = typer.Option(False, "--json"),
 ):
-    """提交切片计划（plan_slices 步骤）：服务端按 loop 模板生成每片小闭环。"""
+    """提交切片计划或盘点 cycles（plan_slices 步骤）。
+
+    legacy workflow 按顶层 loop 模板生成每片小闭环；新模型只保存运行时 cycles，
+    供后续 step-level loop 通过 `cycles.from_step` 消费。
+    """
     try:
         plan = json.loads(_read_text_file(file))
     except (OSError, json.JSONDecodeError) as exc:
         _usage_error(f"无法读取切片计划: {exc}",
                      "检查 --file 路径与 JSON 语法；最小结构见 `anvil step plan -h`。")
-    if not isinstance(plan, dict) or not isinstance(plan.get("slices"), list):
-        _usage_error("切片计划必须是包含 slices 数组的 JSON 对象",
+    if not isinstance(plan, dict) or not (
+            isinstance(plan.get("slices"), list)
+            or isinstance(plan.get("cycles"), list)):
+        _usage_error("切片计划必须是包含 slices 或 cycles 数组的 JSON 对象",
                      "最小结构见 `anvil step plan -h`；空项目可用 \"slices\": []。")
     out = _call("POST", f"/api/v1/workflows/{workflow_id}/steps/{step_id}/plan", plan)
     if json_out:
         _emit(out, True)
+        return
+    if isinstance(plan.get("cycles"), list):
+        typer.echo(f"盘点 cycles 已提交：{len(plan['cycles'])} 个")
         return
     generated = [s for s in out.get("steps", []) if s.get("source_step_id") == step_id]
     typer.echo(f"切片计划已提交：生成 {len(generated)} 个切片步骤")

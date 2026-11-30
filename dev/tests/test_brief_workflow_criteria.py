@@ -58,14 +58,15 @@ def _task(conn, tid: str = "T1") -> None:
     conn.commit()
 
 
-def _brief(conn, acceptance, *, deferred=None, tid: str = "T1") -> None:
+def _brief(conn, acceptance, *, deferred=None, tid: str = "T1",
+           plan_shape: str = "auto") -> None:
     brief = {
         "goal": "g",
         "true_intent": "t",
         "acceptance": list(acceptance),
         "non_goals": [],
         "weight": "standard",
-        "plan_shape": "auto",
+        "plan_shape": plan_shape,
     }
     conn.execute(
         "UPDATE tasks SET clarification_status='confirmed', intent_brief_json=? "
@@ -254,7 +255,8 @@ def test_draft_coverage_by_static_steps(conn):
 
 def test_draft_coverage_by_loop_phase(conn):
     _task(conn)
-    _brief(conn, ["执行产出可复核"])
+    # 顶层 loop 只属于 legacy plan_shape=slices 简报（T21）。
+    _brief(conn, ["执行产出可复核"], plan_shape="slices")
     tree = {
         "steps": [
             {"id": "P1", "title": "切片计划", "role": "lead",

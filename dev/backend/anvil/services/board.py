@@ -176,6 +176,8 @@ def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
             tree = clarification.apply_confirmed_weight(conn, source_task, tree)
         tree = workflow_service.normalize_definition(conn, tree)
         if source_task:
+            # 新简报不再接受顶层 loop；legacy slices 简报豁免（T21）。
+            workflow_service.reject_legacy_top_level_loop(conn, source_task, tree)
             clarification.enforce_plan_shape(conn, source_task, tree)
             workflow_service.enforce_brief_coverage(conn, source_task, tree)
         workflow_service.validate_definition(
@@ -360,6 +362,8 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
         raise ConflictError(
             "brief coverage acknowledgment is human-only; remove the marker")
     tree = workflow_service.normalize_definition(conn, tree)
+    # 新简报不再接受顶层 loop；legacy slices 简报豁免（T21）。
+    workflow_service.reject_legacy_top_level_loop(conn, source_task, tree)
     # 人工编辑同样受已确认 plan_shape 约束（创建/更新/审批三处一致）。
     from . import clarification as clarification_service
     clarification_service.enforce_plan_shape(conn, source_task, tree)
