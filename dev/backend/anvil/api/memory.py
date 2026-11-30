@@ -161,11 +161,12 @@ def reset_my_session(body: dict, request: Request, conn=Depends(get_db),
     try:
         services.memory.consolidate_context(
             conn, role, task_id, "self-reset", run["id"],
-            slice_key=run.get("slice_key"))
+            slice_key=run.get("cycle_key") or run.get("slice_key"))
     except Exception:  # noqa: BLE001 —— 快照失败不阻断 reset
         pass
     mgr.reset_session(
-        role, cic=True, task_id=task_id, slice_key=run.get("slice_key"))
+        role, cic=True, task_id=task_id,
+        slice_key=run.get("cycle_key") or run.get("slice_key"))
     services.runs.set_native_session(conn, run["id"], None)
     services.runs.set_status(conn, run["id"], "created")
     ledger.emit_audit(
@@ -270,7 +271,9 @@ def write_note(body: NoteWriteIn, conn=Depends(get_db), auth: Auth = Depends(get
         raise HTTPException(status_code=422, detail=f"invalid note kind: {body.kind}")
     if scope not in services.knowledge.NOTE_SCOPES:
         raise HTTPException(status_code=422, detail=f"invalid note scope: {scope}")
-    slice_key = body.slice_key
+    # migrate（#102）：优先 cycle_key；旧 slice_key 继续作为别名。
+    slice_key = (body.cycle_key if body.cycle_key is not None
+                 else body.slice_key)
     if slice_key is None and scope == "task" and auth.run_id:
         run = conn.execute(
             "SELECT task_id, slice_key FROM runs WHERE id=?", (auth.run_id,)).fetchone()
@@ -372,7 +375,8 @@ def _update_role_note(conn, role_slug: str, note_id: str, body: dict,
         task_id=row["task_id"], source_task=row["source_task"],
         tags=body.get("tags", jloads(row["tags_json"], [])),
         repo=row["repo"], module=row["module"],
-        slice_key=row["slice_key"] if "slice_key" in row.keys() else None,
+        slice_key=((row["cycle_key"] if "cycle_key" in row.keys() else None)
+                   or (row["slice_key"] if "slice_key" in row.keys() else None)),
         confidence=row["confidence"] or 0.5, mode="replace", source=source,
         practice_task_id=row["practice_task_id"],
         practice_run_id=row["practice_run_id"], outcome=row["outcome"],

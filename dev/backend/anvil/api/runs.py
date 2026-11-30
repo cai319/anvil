@@ -41,8 +41,16 @@ def start_run(body: dict, request: Request, conn=Depends(get_db),
         if conflict:
             raise HTTPException(status_code=409, detail=conflict)
     # 幂等：同任务/切片同角色已有活跃 run 时直接返回它（不二次 spawn；多角色可各有一 run）。
-    exact_slice = "slice_key" in body
-    slice_key = body.get("slice_key") if exact_slice else None
+    # migrate（#102）：优先 cycle_key；旧 slice_key 继续作为别名。
+    if "cycle_key" in body:
+        exact_slice = True
+        slice_key = body.get("cycle_key")
+    elif "slice_key" in body:
+        exact_slice = True
+        slice_key = body.get("slice_key")
+    else:
+        exact_slice = False
+        slice_key = None
     if task_id and role:
         existing = (services.runs.find_active_run(
             conn, task_id, role, slice_key=slice_key)
@@ -226,7 +234,8 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
         try:
             services.memory.consolidate_context(
                 conn, run["role_slug"], run.get("task_id"),
-                "run-session-reset", run_id, slice_key=run.get("slice_key"))
+                "run-session-reset", run_id,
+                slice_key=run.get("cycle_key") or run.get("slice_key"))
         except Exception:  # noqa: BLE001 —— 快照失败不阻断 reset
             pass
 
@@ -242,7 +251,7 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
             # 只清该 run 所属的 context；角色在其它任务/切片上的会话保留。
             mgr.reset_session(
                 run["role_slug"], task_id=run.get("task_id"),
-                slice_key=run.get("slice_key"),
+                slice_key=run.get("cycle_key") or run.get("slice_key"),
                 slice_id=str(run.get("step_id") or "").strip() or None)
         else:
             mgr.reset_session(run["role_slug"])
@@ -251,7 +260,8 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
         daemon_service.clear_session(
             conn, run["role_slug"], "session reset",
             task_key_value=daemon_service.context_key(
-                run.get("task_id"), run.get("slice_key"),
+                run.get("task_id"),
+                run.get("cycle_key") or run.get("slice_key"),
                 slice_id=str(run.get("step_id") or "").strip() or None))
     elif mode == "full":
         daemon_service.clear_session(conn, run["role_slug"], "full reset")

@@ -14,18 +14,22 @@ def _current_run_context(conn, auth: Auth) -> tuple[str | None, str | None]:
     if not auth.run_id:
         return None, None
     row = conn.execute(
-        "SELECT task_id, slice_key FROM runs WHERE id=?", (auth.run_id,)).fetchone()
+        "SELECT task_id, slice_key, cycle_key FROM runs WHERE id=?",
+        (auth.run_id,)).fetchone()
     if row is None:
         return None, None
-    return row["task_id"], row["slice_key"]
+    return row["task_id"], (row["cycle_key"] or row["slice_key"])
 
 
 @router.get("/me/inbox")
 def check_inbox(task_id: str | None = None, limit: int = 30,
                 slice_key: str | None = None, task_wide: bool = False,
+                cycle_key: str | None = None,
                 conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     if not auth.role or auth.role == "human":
         raise HTTPException(status_code=400, detail="agent session required")
+    if cycle_key is not None:
+        slice_key = cycle_key
     auth_task, auth_slice = _current_run_context(conn, auth)
     if auth.task_id:
         if task_id and task_id != auth.task_id:
@@ -52,6 +56,7 @@ def check_inbox(task_id: str | None = None, limit: int = 30,
     return {
         "task_id": task_id,
         "slice_key": slice_key,
+        "cycle_key": slice_key,
         "cursor": services.agent_inbox._cursor(conn, auth.role, task_id, slice_key),
         "unread": services.agent_inbox.unread_count(
             conn, auth.role, task_id, slice_key),
@@ -79,7 +84,11 @@ def commit_inbox(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth
         ).fetchone()
         task_id = row["task_id"] if row else ""
     task_wide = bool(body.get("task_wide"))
-    slice_key = body.get("slice_key")
+    # migrate（#102）：优先 cycle_key；旧 slice_key 继续作为别名。
+    if body.get("cycle_key") is not None:
+        slice_key = body.get("cycle_key")
+    else:
+        slice_key = body.get("slice_key")
     if task_wide:
         slice_key = None
     elif slice_key is None and task_id == auth_task:
@@ -90,4 +99,5 @@ def commit_inbox(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth
     access.assert_task_read(conn, auth, task_id)
     cursor = services.agent_inbox.commit(
         conn, auth.role, task_id, up_to, slice_key=slice_key)
-    return {"task_id": task_id, "slice_key": slice_key, "cursor": cursor}
+    return {"task_id": task_id, "slice_key": slice_key,
+            "cycle_key": slice_key, "cursor": cursor}

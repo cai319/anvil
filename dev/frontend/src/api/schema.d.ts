@@ -6053,10 +6053,17 @@ export interface components {
             role_slug: string;
             /** Task Id */
             task_id?: string | null;
-            /** Slice Key */
+            /**
+             * Slice Key
+             * @deprecated
+             */
             slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Kind */
             kind: string;
+            /** Stage */
+            stage?: string | null;
             /**
              * Budget Chars
              * @default 0
@@ -6845,6 +6852,8 @@ export interface components {
             task_id?: string | null;
             /** Slice Key */
             slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Source Task */
             source_task?: string | null;
             /** Tags */
@@ -7242,8 +7251,13 @@ export interface components {
         RoleQueueContextOut: {
             /** Task Id */
             task_id?: string | null;
-            /** Slice Key */
+            /**
+             * Slice Key
+             * @deprecated
+             */
             slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /**
              * Count
              * @default 0
@@ -7261,8 +7275,13 @@ export interface components {
             run_id?: string | null;
             /** Task Id */
             task_id?: string | null;
-            /** Slice Key */
+            /**
+             * Slice Key
+             * @deprecated
+             */
             slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
         };
         /** RoleQueueTaskOut */
         RoleQueueTaskOut: {
@@ -7314,12 +7333,22 @@ export interface components {
             current_run_id?: string | null;
             /** Current Step Id */
             current_step_id?: string | null;
-            /** Current Slice Key */
+            /**
+             * Current Slice Key
+             * @deprecated
+             */
             current_slice_key?: string | null;
+            /** Current Cycle Key */
+            current_cycle_key?: string | null;
             /** Context Task Id */
             context_task_id?: string | null;
-            /** Context Slice Key */
+            /**
+             * Context Slice Key
+             * @deprecated
+             */
             context_slice_key?: string | null;
+            /** Context Cycle Key */
+            context_cycle_key?: string | null;
             /** Context Key */
             context_key?: string | null;
             /**
@@ -7421,8 +7450,13 @@ export interface components {
             context_key?: string | null;
             /** Task Id */
             task_id?: string | null;
-            /** Slice Key */
+            /**
+             * Slice Key
+             * @deprecated
+             */
             slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Slice Title */
             slice_title?: string | null;
             /** Task Title */
@@ -7500,8 +7534,13 @@ export interface components {
              * @default 0
              */
             context_rotation_count: number;
-            /** Slice Key */
+            /**
+             * Slice Key
+             * @deprecated
+             */
             slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Wake Note */
             wake_note?: string | null;
             /** Dispatch Id */
@@ -7750,8 +7789,13 @@ export interface components {
             native_session_id?: string | null;
             /** Parent Tool Use Id */
             parent_tool_use_id?: string | null;
-            /** Slice Key */
+            /**
+             * Slice Key
+             * @deprecated
+             */
             slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Step Id */
             step_id?: string | null;
             /** Interrupt Reason */
@@ -7918,8 +7962,13 @@ export interface components {
             source_workflow_id?: string | null;
             /** Source Step Id */
             source_step_id?: string | null;
-            /** Source Slice Key */
+            /**
+             * Source Slice Key
+             * @deprecated
+             */
             source_slice_key?: string | null;
+            /** Source Cycle Key */
+            source_cycle_key?: string | null;
             /** Requester Run Id */
             requester_run_id?: string | null;
             /** Requested By */
@@ -8272,8 +8321,13 @@ export interface components {
             reason?: string | null;
             /** Source Task Id */
             source_task_id?: string | null;
-            /** Source Slice Key */
+            /**
+             * Source Slice Key
+             * @deprecated
+             */
             source_slice_key?: string | null;
+            /** Source Cycle Key */
+            source_cycle_key?: string | null;
             /** Source Step Id */
             source_step_id?: string | null;
             /** Source Workflow Id */
@@ -8467,8 +8521,13 @@ export interface components {
             workflow_id?: string | null;
             /** Step Id */
             step_id?: string | null;
-            /** Slice Key */
+            /**
+             * Slice Key
+             * @deprecated
+             */
             slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Execution No */
             execution_no?: number | null;
             /** Payload */
@@ -8606,8 +8665,13 @@ export interface components {
             status?: string | null;
             /** Run Id */
             run_id?: string | null;
-            /** Slice Key */
+            /**
+             * Slice Key
+             * @deprecated
+             */
             slice_key?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
             /** Source Step Id */
             source_step_id?: string | null;
             /**
@@ -9231,7 +9295,10 @@ export interface components {
             feedback?: string | null;
             /** Source Step Id */
             source_step_id?: string | null;
-            /** Slice Key */
+            /**
+             * Slice Key
+             * @deprecated
+             */
             slice_key?: string | null;
             /** Stage */
             stage?: string | null;
@@ -14088,6 +14155,7 @@ export interface operations {
                 limit?: number;
                 slice_key?: string | null;
                 task_wide?: boolean;
+                cycle_key?: string | null;
             };
             header?: {
                 "X-Anvil-Session"?: string | null;
