@@ -1149,6 +1149,12 @@ def _clear_terminal_role_state(run: dict, run_id: str) -> None:
         logger.exception("clear terminal role state failed run=%s", run_id)
 
 
+# process_exit 只允许从「进程实际可执行」的非终态迁移到 failed/abandoned；
+# 用 CAS 防止退出写覆盖并发提交（submitted/reviewing）或人工释放（abandoned）。
+# 已终态/已提交/挂起在上面已提前让路，这里再兜住读后写之间的竞争窗口。
+_PROCESS_EXIT_FROM_STATUSES = ("created", "projecting", "running")
+
+
 def process_exit_node(state: dict, config) -> dict:
     run_id, conn = _ctx(config)
     try:
@@ -1193,9 +1199,11 @@ def process_exit_node(state: dict, config) -> dict:
         if payload_failure == "runtime_env_error":
             message = str(payload.get("failure_message")
                           or "运行时环境不可用；修复后重试该 run。")
-            runs_service.set_status(
-                conn, run_id, "failed", ended_at=now_iso(),
-                failure_class="runtime_env_error", failure_message=message)
+            if not runs_service.set_status(
+                    conn, run_id, "failed", ended_at=now_iso(),
+                    failure_class="runtime_env_error", failure_message=message,
+                    from_statuses=_PROCESS_EXIT_FROM_STATUSES):
+                return {}
             _clear_terminal_role_state(run, run_id)
             ledger.emit_activity(
                 conn, task_id=run.get("task_id"), role_slug="system",
@@ -1221,13 +1229,19 @@ def process_exit_node(state: dict, config) -> dict:
         # 失败分类（P0-4）：优先用泵入的分类（如 platform_timeout），否则按退出码归因。
         if exit_code not in (None, 0):
             failure_class = payload_failure or f"agent_exit_{exit_code}"
-            runs_service.set_status(
+            terminal_set = runs_service.set_status(
                 conn, run_id, "failed", ended_at=now_iso(),
                 failure_class=failure_class,
-                failure_message=payload.get("failure_message"))
+                failure_message=payload.get("failure_message"),
+                from_statuses=_PROCESS_EXIT_FROM_STATUSES)
         else:
-            runs_service.set_status(conn, run_id, "abandoned", ended_at=now_iso())
-        _clear_terminal_role_state(run, run_id)
+            terminal_set = runs_service.set_status(
+                conn, run_id, "abandoned", ended_at=now_iso(),
+                from_statuses=_PROCESS_EXIT_FROM_STATUSES)
+        # CAS 失败说明 run 已被并发写者（提交/评审/人工释放）接管；
+        # 不要清理不属于本次退出终态的角色状态。
+        if terminal_set:
+            _clear_terminal_role_state(run, run_id)
         return {}
     finally:
         conn.close()
