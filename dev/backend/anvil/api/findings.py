@@ -390,6 +390,11 @@ def enable_issue_board(tid: str, request: Request, conn=Depends(get_db),
     planner = _late_board_planner(conn, task)
     try:
         findings_service.enable_board(conn, tid, by=auth.role or "human")
+        existing = services.runs.find_active_run(
+            conn, tid, planner, slice_key=None)
+        # 复用正在规划的同角色 run；回复/澄清 run 不能吞掉 reviewer 规划请求。
+        replace = bool(existing) and not str(existing.get("prompt") or "").startswith(
+            services.planning.PLAN_MARKER)
         services.planning.start_planner_run(
             conn,
             request.app.state.db_path,
@@ -397,6 +402,7 @@ def enable_issue_board(tid: str, request: Request, conn=Depends(get_db),
             tid,
             planner,
             extra_constraint=findings_service.LATE_BOARD_REVIEWER_CONSTRAINT,
+            replace_active=replace,
         )
         conn.commit()
     except (LookupError, ConflictError) as exc:

@@ -1103,6 +1103,13 @@ select { height: 34px; }
   border-bottom: 1.5px solid var(--paper-2);
   color: var(--text-on-paper-soft);
 }
+.side-issue-board-off {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: -2px;
+  margin-left: 4px;
+  color: var(--faint);
+}
 .task-side .side-desc,
 .task-side .side-p,
 .task-side .side-list li { color: var(--text-on-paper); }
