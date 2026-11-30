@@ -5,11 +5,11 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
 
-from .. import config
+from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import leases, ledger, reviews, slice_decisions
 from .workflow_common import (
-    RUN_ACTIVE, STEP_DONE, _assert_current_run, _assert_delegations_done,
+    STEP_DONE, _assert_current_run, _assert_delegations_done,
     _step_activity, close_step_delegations, get_workflow,
     reconcile_loop_headers, record_slice_completion, workflow_lifecycle_lock,
 )
@@ -337,7 +337,7 @@ def explain_dispatch(conn: sqlite3.Connection, wf: dict) -> dict:
                 reasons.append(f"role_busy_step={busy['step_id']}:{busy['status']}")
             run = conn.execute(
                 "SELECT id, status, task_id, step_id FROM runs WHERE role_slug=? "
-                "AND status IN ('created','projecting','running') "
+                f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) "
                 "ORDER BY started_at DESC LIMIT 1", (role,)).fetchone()
             if run:
                 reasons.append(
@@ -471,8 +471,9 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         ).fetchone():
             continue
         if conn.execute(
-            "SELECT 1 FROM runs WHERE role_slug=? AND status IN (?,?,?)",
-            (role, *RUN_ACTIVE),
+            "SELECT 1 FROM runs WHERE role_slug=? AND status IN "
+            f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
+            (role, *run_status.EXECUTING_RUN_STATUSES),
         ).fetchone():
             continue
         # 运行时环境门禁：不可用组合不派发。检查读金丝雀缓存，缓存缺失/键变化时

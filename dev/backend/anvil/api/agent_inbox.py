@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from .. import services
+from .. import run_status, services
 from ..deps import Auth, get_auth, get_db
 from . import access
 
@@ -44,7 +44,7 @@ def check_inbox(task_id: str | None = None, limit: int = 30,
         if not task_id:
             row = conn.execute(
                 "SELECT task_id FROM runs WHERE role_slug=? AND task_id IS NOT NULL "
-                "AND status IN ('created','projecting','running','suspended') "
+                f"AND status IN ({run_status.sql_list(run_status.DISPATCHABLE_RUN_STATUSES)}) "
                 "ORDER BY started_at DESC LIMIT 1", (auth.role,)
             ).fetchone()
             task_id = row["task_id"] if row else None
@@ -85,7 +85,7 @@ def commit_inbox(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth
     if not task_id:
         row = conn.execute(
             "SELECT task_id FROM runs WHERE role_slug=? AND task_id IS NOT NULL "
-            "AND status IN ('created','projecting','running','suspended') "
+            f"AND status IN ({run_status.sql_list(run_status.DISPATCHABLE_RUN_STATUSES)}) "
             "ORDER BY started_at DESC LIMIT 1", (auth.role,)
         ).fetchone()
         task_id = row["task_id"] if row else ""

@@ -320,6 +320,7 @@ CREATE TABLE IF NOT EXISTS workflow_steps (
     loop_header_id   TEXT,                           -- loop 聚合节点
     slice_index      INTEGER,                        -- 同一 cycle 内的顺序
     plan_json        TEXT,                           -- plan_slices：切片计划原文
+    cycle_spec_json  TEXT,                           -- loop body：所属 cycle 规格（key/title/delivers/acceptance/phase/blocked_by）
     slice_spec_json  TEXT,                           -- scope：结构化切片 spec（验收项/seam/stub）
     slice_lock_json  TEXT,                           -- scope：锁定集合（路径/配置/签名/基线）
     slice_replan_json TEXT,                          -- scope：replan 次数/原因/新旧 spec 哈希
@@ -1184,6 +1185,11 @@ def connect(path: str) -> sqlite3.Connection:
             backup = _backup_database(conn, target)
         try:
             init_schema(conn)
+            legacy_failed = count_legacy_failed_workflows(conn)
+            if legacy_failed:
+                logger.warning(
+                    "found %d workflow row(s) with non-existent status='failed'; "
+                    "reads alias them to 'terminated' (no rewrite)", legacy_failed)
             if pending:
                 _set_setting(conn, SCHEMA_VERSION_KEY, str(SCHEMA_VERSION))
                 conn.commit()
@@ -1215,6 +1221,18 @@ def connect(path: str) -> sqlite3.Connection:
 def open_conn(path: str) -> sqlite3.Connection:
     """每请求独立连接（不重建表）。避免跨线程共享同一个 connection。"""
     return _raw_connect(path)
+
+
+def count_legacy_failed_workflows(conn: sqlite3.Connection) -> int:
+    """启动预检：统计仍是历史 `failed` 的 workflow 行。
+
+    `failed` 从来不是 workflow 的真实状态（列注释只有 running|done|terminated）。
+    历史脏数据不重写，由 ``workflow_payload`` 在读取时别名到 `terminated`；
+    这里只计数并告警，便于运维发现旧库。
+    """
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM workflows WHERE status='failed'").fetchone()
+    return int(row["n"]) if row else 0
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
@@ -3602,6 +3620,9 @@ def _migrate_slice_cycle_v1(conn: sqlite3.Connection) -> None:
         "loop_id TEXT",
         "loop_header_id TEXT",
         "slice_index INTEGER",
+        # T15：loop body 行保存所属 cycle 规格（迭代准则 + 阶段 + 阻塞）。
+        # 幂等加列，不升全局 SCHEMA_VERSION，回滚旧版本时列可忽略。
+        "cycle_spec_json TEXT",
     ):
         _add_column(conn, "workflow_steps", ddl)
     # 旧行回填。只用 NULL/空值条件，重复执行不覆盖已写入的新模型数据。

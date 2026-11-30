@@ -14,7 +14,7 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-from .. import config
+from .. import config, run_status
 from ..db import prefer_cycle_key
 from ..util import decode_text_file, jdumps, jloads, new_id, now_iso
 from . import ledger
@@ -113,20 +113,15 @@ def get_run(conn: sqlite3.Connection, rid: str) -> dict | None:
     return prefer_cycle_key(r) if r else None
 
 
-# 活跃会话（进程可能活着）：主页「实时会话」只展示这些。
-ACTIVE_RUN_STATUSES = ("created", "projecting", "running", "submitted", "reviewing", "suspended")
-# Run 终态：进入后不得再被投递/复活（人工 reopen 必须走显式路径）。
-TERMINAL_RUN_STATUSES = ("completed", "failed", "abandoned")
-# 只有这些状态可以被角色队列投递；submitted/reviewing 是控制面 HITL 状态。
-DISPATCHABLE_RUN_STATUSES = ("created", "projecting", "running", "suspended")
+# Run-status category sets live in `anvil.run_status` (single source, T36).
 
 
 def is_terminal_status(status: str | None) -> bool:
-    return str(status or "") in TERMINAL_RUN_STATUSES
+    return str(status or "") in run_status.TERMINAL_RUN_STATUSES
 
 
 def is_dispatchable_status(status: str | None) -> bool:
-    return str(status or "") in DISPATCHABLE_RUN_STATUSES
+    return str(status or "") in run_status.DISPATCHABLE_RUN_STATUSES
 
 
 def list_runs(conn: sqlite3.Connection, role_slug: str | None = None,
@@ -167,7 +162,8 @@ def find_active_run(conn: sqlite3.Connection, task_id: str,
     cycle_key=None 只匹配 task 级 run。
     """
     scope_key = _effective_scope(slice_key, cycle_key)
-    q = "SELECT * FROM runs WHERE task_id=? AND status NOT IN ('completed','failed','abandoned')"
+    q = ("SELECT * FROM runs WHERE task_id=? AND status NOT IN "
+         f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})")
     params: list = [task_id]
     if role_slug:
         q += " AND role_slug=?"
@@ -198,7 +194,7 @@ def find_running_step_run(conn: sqlite3.Connection, task_id: str,
          "JOIN workflows w ON w.id=ws.workflow_id "
          "WHERE w.task_id=? AND ws.status='running' AND ws.run_id=r.id "
          "AND r.role_slug=? "
-         "AND r.status IN ('created','projecting','running','suspended')")
+         f"AND r.status IN ({run_status.sql_list(run_status.DISPATCHABLE_RUN_STATUSES)})")
     params: list = [task_id, role_slug]
     if scope_key is not _ANY_SLICE:
         if scope_key is None:
@@ -308,7 +304,7 @@ def note_context_rotation(conn: sqlite3.Connection, run_id: str, *,
         conn.execute("UPDATE runs SET context_rotation_count=? WHERE id=?", (count, run_id))
         if set_status(conn, run_id, "failed", ended_at=now_iso(),
                       failure_class="context_rotation_loop",
-                      from_statuses=ACTIVE_RUN_STATUSES):
+                      from_statuses=run_status.ACTIVE_RUN_STATUSES):
             ledger.emit_audit(
                 conn, role_slug=row["role_slug"],
                 task_id=row["task_id"],
@@ -339,7 +335,7 @@ def reset_run_for_redelivery(conn: sqlite3.Connection, run_id: str, *,
         conn.execute("UPDATE runs SET context_rotation_count=? WHERE id=?", (count, run_id))
         if set_status(conn, run_id, "failed", ended_at=now_iso(),
                       failure_class="context_rotation_loop",
-                      from_statuses=ACTIVE_RUN_STATUSES):
+                      from_statuses=run_status.ACTIVE_RUN_STATUSES):
             ledger.emit_audit(
                 conn, role_slug=row["role_slug"],
                 task_id=row["task_id"],
@@ -353,12 +349,12 @@ def reset_run_for_redelivery(conn: sqlite3.Connection, run_id: str, *,
     cur = conn.execute(
         "UPDATE runs SET context_rotation_count=?, native_session_id=NULL, "
         "started_at=?, ended_at=NULL WHERE id=? AND status NOT IN "
-        "('completed','failed','abandoned')",
+        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
         (count, now_iso(), run_id))
     conn.commit()
     if cur.rowcount != 1:
         return "skip"
-    if not set_status(conn, run_id, "created", from_statuses=ACTIVE_RUN_STATUSES):
+    if not set_status(conn, run_id, "created", from_statuses=run_status.ACTIVE_RUN_STATUSES):
         return "skip"
     ledger.emit_audit(
         conn, role_slug=row["role_slug"],
@@ -384,7 +380,7 @@ def register_context_overflow(conn: sqlite3.Connection, run_id: str, *,
     cur = conn.execute(
         "UPDATE runs SET context_reset_count=?, native_session_id=NULL, "
         "started_at=?, ended_at=NULL WHERE id=? AND status NOT IN "
-        "('completed','failed','abandoned')",
+        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
         (attempt, now_iso(), run_id),
     )
     conn.commit()
@@ -392,12 +388,12 @@ def register_context_overflow(conn: sqlite3.Connection, run_id: str, *,
         return "skip"
     outcome = "retry" if attempt <= max(0, int(max_retries)) else "failed"
     if outcome == "retry":
-        if not set_status(conn, run_id, "created", from_statuses=ACTIVE_RUN_STATUSES):
+        if not set_status(conn, run_id, "created", from_statuses=run_status.ACTIVE_RUN_STATUSES):
             outcome = "skip"
     else:
         if not set_status(conn, run_id, "failed", ended_at=now_iso(),
                           failure_class="context_overflow",
-                          from_statuses=ACTIVE_RUN_STATUSES):
+                          from_statuses=run_status.ACTIVE_RUN_STATUSES):
             outcome = "skip"
     ledger.emit_audit(
         conn, role_slug=row["role_slug"],
@@ -544,8 +540,8 @@ def abandon_orphan_active_runs(conn: sqlite3.Connection) -> int:
         "SELECT r.id, r.native_session_id FROM runs r "
         "LEFT JOIN roles ro ON ro.slug=r.role_slug "
         "WHERE ro.slug IS NULL AND r.status IN ("
-        + ",".join("?" * len(ACTIVE_RUN_STATUSES)) + ")",
-        ACTIVE_RUN_STATUSES,
+        + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES) + ")",
+        run_status.ACTIVE_RUN_STATUSES,
     ).fetchall()
     if not rows:
         return 0
@@ -564,7 +560,7 @@ def abandon_orphan_active_runs(conn: sqlite3.Connection) -> int:
                 pass
         if set_status(
             conn, rid, "abandoned", ended_at=now_iso(),
-            failure_class="role_missing", from_statuses=ACTIVE_RUN_STATUSES,
+            failure_class="role_missing", from_statuses=run_status.ACTIVE_RUN_STATUSES,
         ):
             abandoned += 1
     return abandoned

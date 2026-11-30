@@ -152,6 +152,160 @@ def test_packet_stage_detection_prefers_stage_column_then_marker(conn):
     assert context_assembler.packet_stage_for_run(conn, normal["id"]) is None
 
 
+def test_duplicate_named_knowledge_blocks_are_deduplicated(conn, monkeypatch):
+    """同一份知识块（按 name）在包内只出现一次。"""
+    task = _task(conn)
+    from anvil.services import context_engine
+
+    real = context_engine.build_context_blocks
+
+    def with_duplicate(conn_, role, task_id, *, slice_key=None):
+        blocks = list(real(conn_, role, task_id, slice_key=slice_key))
+        blocks.append({
+            "priority": 20, "order": 30, "cap": 4000, "min": 10,
+            "text": "## 最近知识快照（自动整理）\nDUPKNOWLEDGE 重复快照",
+            "name": "task_snapshot", "kind": "task_snapshot",
+        })
+        return blocks
+
+    monkeypatch.setattr(context_engine, "build_context_blocks", with_duplicate)
+    text = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert text.count("## 最近知识快照") == 1
+    assert "SNAPSHOTUNIQUE" in text
+    assert "DUPKNOWLEDGE" not in text
+
+
+def test_packet_knowledge_and_timeline_share_one_budget(conn):
+    """知识 + 时间线都从同一个包预算里取，不因分项下限而超出总预算。"""
+    task = tasks_service.create(
+        conn, title="预算任务", description="检查预算", repo="openssl",
+        tags=["jwt"], acceptance=["覆盖 alg=none"], assignees=["dev"])
+    conn.execute(
+        "UPDATE tasks SET clarification_status='confirmed', intent_brief_json=? "
+        "WHERE id=?", (json.dumps(BRIEF, ensure_ascii=False), task["id"]))
+    conn.commit()
+    memory.write_note(
+        conn, "dev", f"knowledge/{task['id']}/snapshot.md",
+        "SNAPSHOTHEADUNIQUE\n" + ("快照" * 3000), kind="task_snapshot",
+        scope="task", task_id=task["id"])
+    for i in range(30):
+        tasks_service.comment(conn, task["id"], "pm", f"MSG{i}:" + "长消息" * 150)
+
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        budget_chars=500)
+    assert packet.budget_chars == 500
+    packed = sum(
+        section["chars"] for section in packet.sections
+        if section["name"] in ("knowledge", "timeline"))
+    assert packed <= 500
+
+
+def test_planning_and_clarify_prompts_drop_duplicate_timeline_transcript(conn):
+    """时间线由上下文包（或 CIC）提供一次；run prompt 不再重复拼 transcript。"""
+    from anvil.graph import nodes
+
+    task = _task(conn)
+    plan_run = runs_service.create_run(
+        conn, "dev", task["id"], prompt="[anvil:plan]\n", stage="planning")
+    plan_prompt = nodes._prompt_for_run(conn, plan_run, task)
+    assert "TIMELINEUNIQUE" not in plan_prompt
+
+    clarify_run = runs_service.create_run(
+        conn, "dev", task["id"], prompt="[anvil:clarify]\n请澄清",
+        origin="clarify", stage="clarify")
+    clarify_prompt = nodes._prompt_for_run(conn, clarify_run, task)
+    assert "TIMELINEUNIQUE" not in clarify_prompt
+
+    text = context_assembler.build_wake_packet(
+        conn, run_id=plan_run["id"], role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert text.count("TIMELINEUNIQUE") == 1
+
+
+def test_step_packet_scopes_timeline_and_knowledge_to_slice(conn):
+    """步骤冷唤醒只取本切片的时间线与知识，并注入步骤协议而非规划协议。"""
+    task = _task(conn)
+    memory.write_note(
+        conn, "dev", f"knowledge/{task['id']}/slice-a.md",
+        "SLICEA-SNAPSHOT 本切片快照", kind="task_snapshot", scope="task",
+        task_id=task["id"], slice_key="A")
+    memory.write_note(
+        conn, "dev", f"knowledge/{task['id']}/slice-b.md",
+        "SLICEB-SNAPSHOT 其他切片快照", kind="task_snapshot", scope="task",
+        task_id=task["id"], slice_key="B")
+    tasks_service.comment(conn, task["id"], "pm", "SLICEA-MSG 本切片消息",
+                          slice_key="A")
+    tasks_service.comment(conn, task["id"], "pm", "SLICEB-MSG 其他切片消息",
+                          slice_key="B")
+    tasks_service.comment(conn, task["id"], "pm", "TASKWIDE-MSG 全任务消息")
+
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="step",
+        slice_key="A", prompt="## 工作流步骤 S1：实现\nSLICEA-STEP 步骤说明")
+    text = packet.render()
+
+    assert packet.protocol == render.STEP_PROTOCOL
+    assert "SLICEA-STEP 步骤说明" in text
+    assert "SLICEA-SNAPSHOT" in text
+    assert "SLICEB-SNAPSHOT" not in text
+    assert "SLICEA-MSG" in text and "TASKWIDE-MSG" in text
+    assert "SLICEB-MSG" not in text
+    assert "## 最近 25 条消息" in text
+    assert "当前切片：A" in text
+    # 步骤包不注入规划/澄清专属内容。
+    assert render.PLANNING_PROTOCOL not in text
+    assert "## 参与角色（Roster）" not in text
+    assert "已确认任务简报" not in text
+
+
+def test_reply_packet_uses_reply_protocol_without_planning(conn):
+    """回复冷唤醒只带回复协议，绝不出现规划协议。"""
+    task = _task(conn)
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="reply",
+        prompt="[anvil:reply]验收口径有歧义，请确认")
+    text = packet.render()
+
+    assert packet.protocol == render.REPLY_PROTOCOL
+    assert render.REPLY_PROTOCOL in text
+    assert render.PLANNING_PROTOCOL not in text
+    assert render.REVISION_PROTOCOL not in text
+    assert "[anvil:reply]" not in text
+    assert "验收口径有歧义，请确认" in text
+
+
+def test_step_and_reply_manifests_record_packet_stage(conn):
+    """清单可区分 clarify/plan/step/reply：kind=packet 且 stage 原样落库。"""
+    task = _task(conn)
+    for stage in ("step", "reply"):
+        packet = context_assembler.build_wake_packet(
+            conn, run_id=None, role="dev", task_id=task["id"], stage=stage,
+            slice_key="A")
+        packet_id = context_assembler.record_packet(conn, packet)
+        assert packet_id is not None
+        row = conn.execute(
+            "SELECT kind, stage, slice_key FROM context_manifests WHERE id=?",
+            (packet_id,)).fetchone()
+        assert row["kind"] == "packet"
+        assert row["stage"] == stage
+        assert row["slice_key"] == "A"
+
+
+def test_packet_stage_detection_recognizes_step_and_reply(conn):
+    task = _task(conn)
+    step = runs_service.create_run(
+        conn, "dev", task["id"], prompt="## 工作流步骤 S1：实现",
+        step_id="S1", workflow_id="W1")
+    assert context_assembler.packet_stage_for_run(conn, step["id"]) == "step"
+
+    reply = runs_service.create_run(
+        conn, "dev", task["id"], prompt="[anvil:reply]你在任务会话中被 @")
+    assert context_assembler.packet_stage_for_run(conn, reply["id"]) == "reply"
+
+
 def test_start_planner_run_packet_uses_live_brief(conn, tmp_path):
     """start_planner_run 只冻结最小阶段输入；简报由装配器实时读取。"""
     task = _task(conn)

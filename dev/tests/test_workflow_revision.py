@@ -816,3 +816,58 @@ def test_external_dep_survives_slice_rebuild(revision_env):
     steps = _steps(conn, wid)
     assert "EXT.dtfuzz" in steps["P1.pay.static"]["depends_on"]
     assert steps["EXT.dtfuzz"]["status"] == "pending"
+
+
+BRIEF_REVISION = {
+    "goal": "认证与支付",
+    "true_intent": "t",
+    "acceptance": ["认证可用"],
+    "non_goals": [],
+}
+BRIEF_PLAN = {"slices": [
+    {"id": "auth", "title": "认证", "scope_paths": ["src/auth/**"],
+     "brief_refs": ["认证可用"]},
+    {"id": "pay", "title": "支付", "scope_paths": ["src/pay/**"]},
+]}
+
+
+def _brief_revision_env(tmp_path, tid="T-BRIEF-REV"):
+    conn = connect(str(tmp_path / f"{tid}.db"))
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,clarification_status,intent_brief_json,"
+        "created_at,updated_at) VALUES (?,?, 'in_progress','confirmed',?,?,?)",
+        (tid, "rev", json.dumps(BRIEF_REVISION), now, now))
+    conn.commit()
+    wf = wf_service.create_workflow(conn, tid, WF)
+    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
+    wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", BRIEF_PLAN)
+    return conn, wf["id"]
+
+
+def test_revision_that_drops_brief_coverage_is_rejected(tmp_path):
+    """修订清空唯一切片的 brief_refs 后，已确认简报验收失去覆盖，必须拒绝。"""
+    conn, wid = _brief_revision_env(tmp_path)
+    try:
+        impact = wf_service.preview_revision(conn, wid, {
+            "update_slices": [{"id": "auth", "patch": {"brief_refs": []}}],
+        })
+        assert impact["safe"] is False
+        assert impact["classification"] == "invalid"
+        assert "brief coverage" in impact["summary"]
+        assert "认证可用" in impact["summary"]
+    finally:
+        conn.close()
+
+
+def test_revision_can_relocate_brief_coverage_by_index(tmp_path):
+    """修订可把覆盖移到另一片，按 brief_refs 序号匹配（优先于原文）。"""
+    conn, wid = _brief_revision_env(tmp_path, "T-BRIEF-IDX")
+    try:
+        impact = wf_service.preview_revision(conn, wid, {
+            "remove_slices": ["auth"],
+            "update_slices": [{"id": "pay", "patch": {"brief_refs": ["1"]}}],
+        })
+        assert impact["safe"] is True, impact
+    finally:
+        conn.close()

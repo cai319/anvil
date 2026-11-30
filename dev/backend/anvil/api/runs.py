@@ -5,7 +5,7 @@ import shutil
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from .. import config, services
+from .. import config, run_status, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..platform import factory
 from ..schemas import ContextManifestOut, RunOut, SubagentRecordOut
@@ -78,7 +78,7 @@ def list_runs(role_slug: str | None = None, task_id: str | None = None,
             raise HTTPException(status_code=403, detail="cannot list another role's runs")
         else:
             role_slug = auth.role
-    statuses = list(services.runs.ACTIVE_RUN_STATUSES) if active else None
+    statuses = list(run_status.ACTIVE_RUN_STATUSES) if active else None
     runs = services.runs.list_runs(
         conn, role_slug=role_slug, task_id=task_id, statuses=statuses)
     if active:
