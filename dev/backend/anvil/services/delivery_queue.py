@@ -98,24 +98,6 @@ class DeliveryQueueMixin:
                 "error": delivery_error,
             }
 
-    def deliver(self, conn, role: str, prompt: str, run_id: str | None = None,
-                task_id: str | None = None, slice_key: str | None = None,
-                slice_id: str | None = None,
-                stage: str | None = None, priority: int = 100) -> bool:
-        """向已存在的常驻进程投递消息（无进程返回 False，由调用方走 spawn 路径）。"""
-        r = self._roles.get(role)
-        if r is None or r.proc is None or r.proc.poll() is not None:
-            return False
-        with r.lock:
-            spec = r.loaded_spec or _SpawnSpec(
-                executable="", args_new=[], args_resume=[], ctx={}, cwd="", env={})
-            self._deliver_locked(conn, r, _Queued(
-                text=prompt, run_id=run_id, task_id=task_id, spec=spec,
-                slice_key=slice_key, slice_id=slice_id, stage=stage,
-                priority=priority,
-                wake_note=self._run_wake_note(conn, run_id)))
-            return True
-
     def cancel_task(self, role: str, task_id: str) -> bool:
         """任务删除：丢弃该任务的消息、删除其上下文槽。
 

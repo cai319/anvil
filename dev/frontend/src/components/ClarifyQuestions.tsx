@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { api } from "../api/client";
 
-export interface ClarifyQuestionOption {
+interface ClarifyQuestionOption {
   key: string;
   text: string;
 }
 
-export interface ClarifyQuestion {
+interface ClarifyQuestion {
   id?: string;
   text: string;
   options: ClarifyQuestionOption[];

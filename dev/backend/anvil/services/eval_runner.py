@@ -540,11 +540,3 @@ class EvalWorker:
             conn.close()
 
 
-def paired_eval(conn, *, role_slug: str, suite_id: str,
-                candidate_version: int, baseline_version: int,
-                replay_fn, **kw) -> dict:
-    """Run paired replay through role_eval; callers provide the item runner."""
-    return role_eval.evaluate(
-        conn, role_slug=role_slug, suite_id=suite_id,
-        candidate_version=candidate_version, baseline_version=baseline_version,
-        replay_fn=replay_fn, **kw)

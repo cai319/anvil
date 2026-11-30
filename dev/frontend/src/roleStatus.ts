@@ -3,7 +3,7 @@ import type { RoleRuntimeStatus, Task, Workflow, WorkflowStep } from "./api/clie
 /** 五色语义：橙=处理中，黄=等人工，红=需关注，绿=空闲/成功，灰=未开始/未参与/已结束。 */
 export type StatusTone = "orange" | "yellow" | "red" | "green" | "gray";
 
-export interface RoleStatus {
+interface RoleStatus {
   key: string;
   label: string;
   tone: StatusTone;
@@ -49,7 +49,7 @@ function workflowRoleSignal(
   };
 }
 
-export interface TaskRoleStateInput {
+interface TaskRoleStateInput {
   task: Task;
   role: string;
   runtime?: RoleRuntimeStatus;
@@ -203,7 +203,7 @@ function statusByKey(
   }
 }
 
-export interface ServerRoleStateInput {
+interface ServerRoleStateInput {
   state: string;
   queued: number;
   working_here: boolean;
@@ -228,7 +228,7 @@ export function roleStatusFromServer(input: ServerRoleStateInput): RoleStatus {
   );
 }
 
-export interface GlobalRoleStateInput {
+interface GlobalRoleStateInput {
   runtime?: RoleRuntimeStatus;
   latestRunStatus?: string | null;
 }

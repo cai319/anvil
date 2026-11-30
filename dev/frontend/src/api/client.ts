@@ -15,7 +15,7 @@ export interface KnowledgeRepoProfile {
   aliases?: string[];
 }
 
-export interface KnowledgeRepoScope {
+interface KnowledgeRepoScope {
   mode: "multi" | "legacy" | "shared" | "any";
   repos: string[] | null;
   repo: string | null;
@@ -26,9 +26,6 @@ export interface TaskRoleStatusSummary {
   workflow: Pick<Workflow, "id" | "status" | "steps"> | null;
   run_statuses: Record<string, { status: string; started_at: string | null }>;
 }
-
-/** 任务状态：由后端 OpenAPI（TaskStatus）生成，避免前后端词表漂移。 */
-export type TaskStatus = Schemas["TaskStatus"];
 
 export type Task = Required<Schemas["TaskOut"]>;
 
@@ -63,14 +60,12 @@ export type TaskChild = Required<Omit<Schemas["TaskChildOut"], "raw">> & {
   raw: Delegation | TaskDispatch;
 };
 
-export interface TaskChildren {
+interface TaskChildren {
   items: TaskChild[];
   counts: { total: number; delegation: number; dispatch: number };
 }
 
-export type FindingStatus = Schemas["FindingOut"]["status"];
-
-export interface FindingVerification {
+interface FindingVerification {
   status: "verified" | "pending" | "failed" | "blocked" | "none";
   job_id?: string;
   updated_at?: string;
@@ -80,7 +75,7 @@ export type Finding = Required<Schemas["FindingOut"]> & {
   verification?: FindingVerification;
 };
 
-export interface PocPhase {
+interface PocPhase {
   seq: number;
   phase: string;
   name: string;
@@ -100,14 +95,14 @@ export interface PocArtifact {
   created_at?: string | null;
 }
 
-export interface JunitSummary {
+interface JunitSummary {
   tests: number;
   failures: number;
   errors: number;
   skipped: number;
 }
 
-export interface CheckResult {
+interface CheckResult {
   run_id: string;
   check_id?: string | null;
   kind?: string | null;
@@ -171,7 +166,7 @@ export interface PocJob {
   artifacts?: PocArtifact[];
 }
 
-export type FindingInput = Partial<Omit<Finding,
+type FindingInput = Partial<Omit<Finding,
   "id" | "task_id" | "author_role" | "status" | "version" |
   "created_at" | "updated_at" | "submitted_at" | "decided_by" |
   "decided_at" | "decision_note" | "external_id" | "external_source" |
@@ -210,8 +205,6 @@ export type FindingSummary = Required<
   board: FindingBoard;
   items?: Finding[];
 };
-
-export type FindingFieldSpec = Required<Schemas["FindingFieldSpecOut"]>;
 
 export type FindingSchema = Required<Schemas["FindingSchemaOut"]>;
 
@@ -312,8 +305,6 @@ export interface RsiCandidate {
   updated_at?: string | null;
 }
 
-export type RoleTaskContext = Required<Schemas["RoleTaskContextOut"]>;
-
 export type SubagentRecord = Required<Schemas["SubagentRecordOut"]>;
 
 export type TaskRoleState = Required<Schemas["TaskRoleStateOut"]>;
@@ -352,10 +343,6 @@ export function setSessionToken(token: string): void {
   if (typeof localStorage !== "undefined") {
     localStorage.setItem("anvil-session", token.trim());
   }
-}
-
-export function clearSessionToken(): void {
-  if (typeof localStorage !== "undefined") localStorage.removeItem("anvil-session");
 }
 
 const nativeFetch = typeof window !== "undefined" ? window.fetch.bind(window) : fetch;
@@ -1476,13 +1463,6 @@ export interface Channel {
   created_at: string;
 }
 
-export interface Member {
-  workspace_id: string;
-  role_slug: string;
-  access: string;
-  joined_at: string;
-}
-
 export interface Participant {
   workspace_id: string;
   role_slug: string;
@@ -1493,7 +1473,7 @@ export type KnowledgeKind = Schemas["TaskKnowledgeOut"]["kind"];
 export type KnowledgeAuthority = Schemas["WorkspaceKnowledgeOut"]["authority"];
 export type KnowledgeStatus = Schemas["WorkspaceKnowledgeOut"]["status"];
 
-export type QualityDimensions = Required<Schemas["QualityDimensionsOut"]>;
+type QualityDimensions = Required<Schemas["QualityDimensionsOut"]>;
 
 export type QualityReport = Required<
   Omit<Schemas["QualityReportOut"], "dimensions">
@@ -1570,7 +1550,7 @@ export interface KnowledgeCardCheck {
   completeness: number;
 }
 
-export interface KnowledgeReviewItem {
+interface KnowledgeReviewItem {
   card: WorkspaceKnowledge;
   reasons: string[];
   freshness: number;
@@ -1588,7 +1568,7 @@ export type TaskKnowledge = Required<
   quality?: QualityReport | null;
 };
 
-export interface KnowledgePage<T> {
+interface KnowledgePage<T> {
   items: T[];
   total: number;
   limit: number;
@@ -1614,7 +1594,7 @@ export interface RoleKnowledgeIndex {
   total_task: number;
 }
 
-export interface ChannelKnowledgeStats {
+interface ChannelKnowledgeStats {
   workspace_id: string;
   workspace_name: string;
   approved: number;
@@ -1707,7 +1687,7 @@ export type WorkflowStepStatus = Schemas["WorkflowStepStatus"];
 
 export type Run = Required<Schemas["RunOut"]>;
 
-export interface SandboxCapabilities {
+interface SandboxCapabilities {
   backend: string;
   platform: string;
   write_scope: boolean;
@@ -1721,7 +1701,7 @@ export interface SandboxCapabilities {
   detail: string;
 }
 
-export interface SandboxInstance {
+interface SandboxInstance {
   id: string;
   scope_kind: string;
   scope_id: string;
@@ -1811,7 +1791,7 @@ export function isOnboardingRole(r: Role): boolean {
   return (r.definition as Record<string, unknown> | undefined)?.kind === "onboarding";
 }
 
-export interface RevisionImpact {
+interface RevisionImpact {
   classification: "safe_loop" | "safe_future" | "safe_external" | "requires_restart" | "stale" | "invalid";
   safe: boolean;
   summary: string;
@@ -1820,7 +1800,7 @@ export interface RevisionImpact {
   diff?: Record<string, unknown>;
 }
 
-export interface RoleSuggestionBlocker {
+interface RoleSuggestionBlocker {
   draft_id: string;
   status: "pending" | "approved";
   apply_mode: "create_bind" | "authorize";
@@ -1942,7 +1922,7 @@ export type DecisionAuthority = NonNullable<
   Schemas["WorkflowStepOut"]["decision_authority"]
 >;
 
-export interface ReviewEvidence {
+interface ReviewEvidence {
   id: string;
   kind: string;
   ref: string;
@@ -1952,7 +1932,7 @@ export interface ReviewEvidence {
   fresh: boolean;
 }
 
-export interface ReviewAcceptance {
+interface ReviewAcceptance {
   id?: string;
   kind?: string;
   criterion: string;
@@ -1961,14 +1941,14 @@ export interface ReviewAcceptance {
   evidence_refs: string[];
 }
 
-export interface ReviewUpstream {
+interface ReviewUpstream {
   step_id: string;
   title?: string | null;
   summary?: string | null;
   decision?: string | null;
 }
 
-export interface PacketRecommendation {
+interface PacketRecommendation {
   decision?: string;
   actor?: string;
   feedback?: string | null;
@@ -1978,7 +1958,7 @@ export interface PacketRecommendation {
   at?: string;
 }
 
-export interface PlanSliceRow {
+interface PlanSliceRow {
   id: string;
   title: string;
   scope_paths: string[];
@@ -1990,7 +1970,7 @@ export interface PlanSliceRow {
   execute_steps: number;
 }
 
-export interface PlanCoverageRow {
+interface PlanCoverageRow {
   acceptance: string;
   index: number;
   status: "covered" | "deferred" | "uncovered";
@@ -1999,7 +1979,7 @@ export interface PlanCoverageRow {
   deferred_reason?: string | null;
 }
 
-export interface PlanManualEstimate {
+interface PlanManualEstimate {
   total: number;
   manual: number;
   ratio: number;
@@ -2007,7 +1987,7 @@ export interface PlanManualEstimate {
   exceeds_threshold: boolean;
 }
 
-export interface PlanEnablingSlice {
+interface PlanEnablingSlice {
   slice_id: string;
   title: string;
   enables: string[];
@@ -2015,13 +1995,13 @@ export interface PlanEnablingSlice {
   checks: string[];
 }
 
-export interface PlanNonGoalConflict {
+interface PlanNonGoalConflict {
   non_goal: string;
   slice_id: string;
   scope_paths: string[];
 }
 
-export interface PlanReview {
+interface PlanReview {
   brief: { present: boolean; acceptance_count: number; non_goals: string[] };
   slices: PlanSliceRow[];
   coverage: PlanCoverageRow[];
@@ -2031,25 +2011,25 @@ export interface PlanReview {
   blocking: string[];
 }
 
-export interface ArtifactFileSpec {
+interface ArtifactFileSpec {
   path: string;
   sha256: string;
 }
 
-export interface ArtifactSpec {
+interface ArtifactSpec {
   branch: string;
   commit?: string | null;
   files: ArtifactFileSpec[];
 }
 
-export interface ArtifactFileFingerprint {
+interface ArtifactFileFingerprint {
   path: string;
   expected_sha256: string;
   actual_sha256?: string | null;
   ok: boolean;
 }
 
-export interface ArtifactVerification {
+interface ArtifactVerification {
   ok: boolean;
   status: string;
   canonical_root?: string;
@@ -2062,12 +2042,12 @@ export interface ArtifactVerification {
   checked_at?: string | null;
 }
 
-export interface ArtifactBundle {
+interface ArtifactBundle {
   spec?: ArtifactSpec | null;
   verification?: ArtifactVerification | null;
 }
 
-export interface ReviewPacket {
+interface ReviewPacket {
   id: string;
   task_id: string;
   workflow_id: string;
@@ -2135,9 +2115,9 @@ export type Workflow = Required<Omit<Schemas["WorkflowOut"], "steps" | "status">
 };
 
 /** slices 只读模型（GET /workflows/{wid}/slices）：loops/cycles/slices 三段。 */
-export type WorkflowSlice = Required<Schemas["WorkflowSliceOut"]>;
-export type WorkflowCycle = Required<Schemas["WorkflowCycleOut"]>;
-export type WorkflowLoop = Required<Schemas["WorkflowLoopOut"]>;
+type WorkflowSlice = Required<Schemas["WorkflowSliceOut"]>;
+type WorkflowCycle = Required<Schemas["WorkflowCycleOut"]>;
+type WorkflowLoop = Required<Schemas["WorkflowLoopOut"]>;
 
 export interface WorkflowSlices {
   workflow_id: string;
@@ -2164,7 +2144,7 @@ export type WorkflowMetrics = Required<
   tokens: Required<Schemas["WorkflowMetricsTokensOut"]>;
 };
 
-export type WorkflowGraphNode = Required<Schemas["WorkflowGraphNodeOut"]>;
+type WorkflowGraphNode = Required<Schemas["WorkflowGraphNodeOut"]>;
 
 export type WorkflowGraphResponse = Omit<Schemas["WorkflowGraphOut"], "nodes" | "added" | "missing" | "changed"> & {
   nodes?: WorkflowGraphNode[];
@@ -2186,13 +2166,11 @@ export interface WorkflowDossier {
   generated_at: string;
 }
 
-export type LeaseRecord = Required<Schemas["LeaseRecordOut"]>;
-export type TaskLeaseStep = Required<Schemas["TaskLeaseStepOut"]>;
 export type TaskLeases = Required<Schemas["TaskLeasesOut"]>;
 
 export type TaskWeightResult = Required<Schemas["TaskWeightOut"]>;
 
-export type ClarificationStatus =
+type ClarificationStatus =
   | "none" | "in_progress" | "confirmed" | "skipped" | "stale";
 export type ClarificationPlanShape = "flat" | "loop" | "auto";
 
@@ -2275,7 +2253,7 @@ export interface TemplateLoopPhase {
   subagent_hint?: boolean;
 }
 
-export interface TemplateLoop {
+interface TemplateLoop {
   from: string;
   scope?: TemplateLoopPhase;
   execute?: TemplateLoopPhase;
@@ -2302,7 +2280,7 @@ export interface TemplateValidationIssue {
   slot_key?: string | null;
 }
 
-export interface WorkflowTemplateVersion {
+interface WorkflowTemplateVersion {
   template_id: string;
   version: number;
   state: "draft" | "published";
@@ -2420,7 +2398,7 @@ export interface BoardDraft {
 
 export type TimelineEvent = Required<Schemas["TimelineEventOut"]>;
 
-export type ContextManifestBlock = Required<Schemas["ContextManifestBlockOut"]>;
+type ContextManifestBlock = Required<Schemas["ContextManifestBlockOut"]>;
 
 export type ContextManifest = Required<
   Omit<Schemas["ContextManifestOut"], "blocks" | "omitted">
@@ -2489,7 +2467,7 @@ export interface Proposal {
   decided_at: string | null;
 }
 
-export interface Skill {
+interface Skill {
   id: string;
   name: string;
   description: string | null;
@@ -2498,7 +2476,7 @@ export interface Skill {
   content?: string;
 }
 
-export interface McpServer {
+interface McpServer {
   id: string;
   name: string;
   description?: string | null;

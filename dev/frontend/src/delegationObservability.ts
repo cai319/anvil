@@ -1,7 +1,7 @@
 import { formatDuration } from "./time";
 
 /** 父 step 卡片上的阻塞委派条目（后端 WorkflowStepOut.blocked_by）。 */
-export interface StepDelegationBlock {
+interface StepDelegationBlock {
   task_id: string;
   title?: string | null;
   status?: string | null;
@@ -13,14 +13,14 @@ export interface StepDelegationBlock {
 }
 
 /** 时间线事件 payload（kind="delegation"）。 */
-export interface DelegationTimelinePayload {
+interface DelegationTimelinePayload {
   delegation_id?: string;
   title?: string | null;
   lineage?: string | null;
   reason?: string | null;
 }
 
-export interface DelegationMetricsView {
+interface DelegationMetricsView {
   total?: number;
   post_approval_artifact_sync?: number;
   create_blocked?: number;
@@ -32,7 +32,7 @@ export interface DelegationMetricsView {
   max_request_create_seconds?: number;
 }
 
-export interface DelegationMetricItem {
+interface DelegationMetricItem {
   key: "total" | "artifact-sync" | "blocked" | "starvation" | "latency";
   label: string;
   value: string;

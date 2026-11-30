@@ -15,7 +15,7 @@ const LESSON_STATUS_LABEL: Record<Lesson["status"], string> = {
   rejected: "已拒绝",
 };
 
-export function canonicalLessonFields(fields?: Record<string, unknown> | null) {
+function canonicalLessonFields(fields?: Record<string, unknown> | null) {
   const out = { ...(fields || {}) };
   if (!String(out.counterexamples ?? "").trim() && out.exclusions) {
     out.counterexamples = out.exclusions;

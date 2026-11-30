@@ -6,12 +6,12 @@
  * 时间线 payload。没有合法问题块时返回通用卡。
  */
 
-export interface DecisionOption {
+interface DecisionOption {
   key: string;
   text: string;
 }
 
-export interface DecisionQuestion {
+interface DecisionQuestion {
   id?: string;
   text: string;
   options: DecisionOption[];
@@ -28,7 +28,7 @@ export interface DecisionCardView {
   generic: boolean;
 }
 
-export type DecisionState = "pending" | "answered" | "superseded" | "cancelled";
+type DecisionState = "pending" | "answered" | "superseded" | "cancelled";
 
 const STATE_LABELS: Record<DecisionState, string> = {
   pending: "等待答复",

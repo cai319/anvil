@@ -18,7 +18,7 @@ import {
 import { isDynamicStep, isLoopHeader, summarizeLoops } from "./workflowGroups";
 
 /** slice 首轮结构化 comment 里细化出的准则（缺失/非法带非阻断 warning）。 */
-export interface SliceCriteriaView {
+interface SliceCriteriaView {
   present: boolean;
   entry: string[];
   acceptance: string[];
@@ -26,7 +26,7 @@ export interface SliceCriteriaView {
   warning: string | null;
 }
 
-export interface WorkflowViewSlice {
+interface WorkflowViewSlice {
   step_id: string;
   title: string | null;
   role_slug: string | null;
@@ -59,7 +59,7 @@ const LOOP_KIND_LABELS: Record<LoopKind, string> = {
 };
 
 /** 归一化后端 loop.kind；旧 workflow 没有该字段时返回 null。 */
-export function loopKindOf(value: unknown): LoopKind | null {
+function loopKindOf(value: unknown): LoopKind | null {
   const kind = text(value);
   return LOOP_KINDS.has(kind as LoopKind) ? (kind as LoopKind) : null;
 }
@@ -71,7 +71,7 @@ export function loopKindLabel(kind: unknown): string {
 }
 
 /** refactor loop 的 cycle 阶段：expand → migrate → contract。 */
-export type CyclePhase = "expand" | "migrate" | "contract";
+type CyclePhase = "expand" | "migrate" | "contract";
 
 const CYCLE_PHASES = new Set<CyclePhase>(["expand", "migrate", "contract"]);
 
@@ -81,7 +81,7 @@ export function cyclePhaseOf(value: unknown): CyclePhase | null {
   return CYCLE_PHASES.has(phase as CyclePhase) ? (phase as CyclePhase) : null;
 }
 
-export interface WorkflowViewCycle {
+interface WorkflowViewCycle {
   cycle_key: string;
   title: string | null;
   loop_id: string | null;
@@ -101,7 +101,7 @@ export interface WorkflowViewCycle {
   slices: WorkflowViewSlice[];
 }
 
-export interface WorkflowViewLoop {
+interface WorkflowViewLoop {
   loop_id: string;
   kind: LoopKind | null;
   parent_loop_id: string | null;
@@ -130,7 +130,7 @@ export function concurrencyLabel(value: WorkflowViewLoop["concurrency"]): string
   return value === "parallel" ? "并行" : "串行";
 }
 
-export interface LoopConcurrencyEntry {
+interface LoopConcurrencyEntry {
   loop_id: string;
   concurrency: WorkflowViewLoop["concurrency"];
   label: string;
@@ -148,7 +148,7 @@ export function loopConcurrencyEntries(view: WorkflowView): LoopConcurrencyEntry
 }
 
 /** 读模型入参：字段放宽，兼容旧版/部分负载。 */
-export interface WorkflowSlicesSliceInput {
+interface WorkflowSlicesSliceInput {
   step_id: string;
   title?: string | null;
   role_slug?: string | null;
@@ -173,7 +173,7 @@ export interface WorkflowSlicesSliceInput {
   } | null;
 }
 
-export interface WorkflowSlicesCycleInput {
+interface WorkflowSlicesCycleInput {
   cycle_key?: string | null;
   title?: string | null;
   loop_id?: string | null;
@@ -188,7 +188,7 @@ export interface WorkflowSlicesCycleInput {
   phase?: string | null;
 }
 
-export interface WorkflowSlicesLoopInput {
+interface WorkflowSlicesLoopInput {
   loop_id: string;
   kind?: string | null;
   parent_loop_id?: string | null;
@@ -202,7 +202,7 @@ export interface WorkflowSlicesLoopInput {
   pending_decision_count?: number | null;
 }
 
-export interface WorkflowSlicesInput {
+interface WorkflowSlicesInput {
   workflow_id?: string | null;
   task_id?: string | null;
   loops?: ReadonlyArray<WorkflowSlicesLoopInput> | null;
@@ -432,7 +432,7 @@ export function toWorkflowView(
 }
 
 /** 看板用：把每个 slice 的细化准则与所属 cycle 要求并排成一行。 */
-export interface SliceCriteriaRow {
+interface SliceCriteriaRow {
   cycle_key: string;
   cycle_title: string | null;
   cycle_entry: string[];

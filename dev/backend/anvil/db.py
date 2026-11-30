@@ -241,7 +241,8 @@ CREATE TABLE IF NOT EXISTS repo_knowledge_versions (
     PRIMARY KEY (knowledge_id, version)
 );
 
--- 角色耐久准则的 DB 镜像/审计（文件 PRINCIPLES.md 是真相）。
+-- DEPRECATED: 旧版角色耐久准则的 DB 镜像/审计（文件 PRINCIPLES.md 是真相）。
+-- 已无任何代码读写该表；保留表结构仅为兼容旧库，不再新增迁移。
 CREATE TABLE IF NOT EXISTS role_principles (
     role_slug    TEXT PRIMARY KEY,
     content      TEXT NOT NULL,
@@ -546,6 +547,7 @@ CREATE TABLE IF NOT EXISTS gate_packets (
     evidence_digest    TEXT,
     sla_seconds        INTEGER,
     deadline_at        TEXT,
+    -- DEPRECATED: 旧版 SLA 通知时间戳；已无读取/写入，保留列以兼容旧库。
     sla_notified_at    TEXT,
     created_by         TEXT,
     created_at         TEXT NOT NULL,
@@ -1079,10 +1081,6 @@ def schema_version(conn: sqlite3.Connection) -> int | None:
     except (TypeError, ValueError) as exc:
         raise SchemaVersionError(
             f"invalid {SCHEMA_VERSION_KEY} value: {raw!r}") from exc
-
-
-def expected_schema_version() -> int:
-    return SCHEMA_VERSION
 
 
 def backup_database(path: str | Path) -> Path:
@@ -1813,7 +1811,6 @@ def _migrate_channel_knowledge_harvest_v2(conn: sqlite3.Connection) -> None:
         pass
     _set_setting(conn, "schema.workspace_knowledge_harvest_v2", "1")
     conn.commit()
-
 
 
 def _migrate_finding_external_submit_v1(conn: sqlite3.Connection) -> None:
@@ -2664,8 +2661,6 @@ def _collect_repo_names(conn: sqlite3.Connection) -> set[str]:
     except Exception:  # noqa: BLE001
         pass
     return names
-
-
 
 
 def _migrate_knowledge_quality_v1(conn: sqlite3.Connection) -> None:

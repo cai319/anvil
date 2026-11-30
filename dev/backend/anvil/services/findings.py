@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from ..util import ConflictError, jloads, new_id, now_iso
+from ..util import ConflictError, new_id, now_iso
 
 RISK_TYPES: dict[str, str] = {
     "injection": "注入",
@@ -75,7 +75,6 @@ FIELD_SPECS: dict[str, dict] = {
 FIELD_ORDER = tuple(FIELD_SPECS)
 REQUIRED_FIELDS = tuple(k for k, v in FIELD_SPECS.items() if v.get("required"))
 STATUSES = ("draft", "submitted", "confirmed", "false_positive", "changes_requested")
-BOARD_STATUSES = ("in_progress", "completed")
 
 
 class FindingValidationError(ConflictError):
