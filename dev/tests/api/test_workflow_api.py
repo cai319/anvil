@@ -52,6 +52,31 @@ async def test_approve_workflow_draft_creates_workflow_not_tasks(client, seeded)
     assert tasks[0]["status"] == "in_progress"
 
 
+async def test_workflow_history_marks_waiting_human(client, seeded, app):
+    """历史执行行可区分“执行中”和“等待人工回复”。"""
+    did = await _draft(client)
+    await client.post("/api/v1/board/drafts/approve", headers=human_headers(),
+                      json={"draft_ids": [did]})
+    wid = (await client.get("/api/v1/tasks/T-WF/workflow",
+                            headers=auth_headers())).json()["id"]
+    conn = open_conn(app.state.db_path)
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, suspend_kind, "
+        "started_at, step_id, workflow_id) VALUES (?,?,?,?,?,?,?,?)",
+        ("R-WAIT", "pm", "T-WF", "suspended", "waiting_human",
+         "2026-01-01T00:00:00+00:00", "S1", wid))
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', run_id='R-WAIT' "
+        "WHERE workflow_id=? AND step_id='S1'", (wid,))
+    conn.commit()
+    conn.close()
+
+    history = await client.get("/api/v1/tasks/T-WF/workflows",
+                               headers=auth_headers())
+    assert history.status_code == 200, history.text
+    assert history.json()[0]["waiting_human_count"] == 1
+
+
 async def test_approve_workflow_draft_on_closed_task_is_rejected(client, seeded):
     did = await _draft(client)
     cancelled = await client.post(

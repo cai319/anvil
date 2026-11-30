@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api, isOnboardingRole,
   type BoardDraft, type ClarificationState, type Delegation, type FindingSummary,
-  type Role, type Run, type Task, type TaskChild, type TaskDecision, type TaskDispatch,
-  type TaskLeases, type TaskRoleState, type TimelineEvent, type Workflow,
+  type Role, type Run, type Task, type TaskChild, type TaskDecision, type TaskDeliverables,
+  type TaskDispatch, type TaskLeases, type TaskRoleState, type TimelineEvent, type Workflow,
   type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics,
   type WorkflowSlices, type WorkflowStep, type WorkflowTemplate,
 } from "../../api/client";
@@ -69,6 +69,7 @@ export function useTaskDetailData(id: string) {
   const [delegations, setDelegations] = useState<Delegation[]>([]);
   const [dispatches, setDispatches] = useState<TaskDispatch[]>([]);
   const [children, setChildren] = useState<TaskChild[]>([]);
+  const [deliverables, setDeliverables] = useState<TaskDeliverables | null>(null);
   const [plannerActive, setPlannerActive] = useState(false);
   const [planningActive, setPlanningActive] = useState(false);
   const [runs, setRuns] = useState<Run[]>([]);
@@ -183,6 +184,9 @@ export function useTaskDetailData(id: string) {
   const refreshDrafts = () =>
     api.listDrafts(id).then(setDrafts).catch(() => setDrafts([]));
 
+  const refreshDeliverables = () =>
+    api.getTaskDeliverables(id).then(setDeliverables).catch(() => setDeliverables(null));
+
   const refreshRoleStates = () =>
     api.getTaskRoleStates(id).then((res) => {
       setRoleStates(Object.fromEntries(res.roles.map((r) => [r.role_slug, r])));
@@ -264,6 +268,7 @@ export function useTaskDetailData(id: string) {
     refresh();
     refreshWorkflow();
     refreshChildren();
+    refreshDeliverables();
     refreshRoleStates();
     api.listRoles({ includeDeleted: true }).then(setRoles).catch(() => {});
     api.listWorkflowTemplates(undefined, "active").then((list) => {
@@ -275,7 +280,7 @@ export function useTaskDetailData(id: string) {
 
   useLiveRefresh(
     () => Promise.all([
-      refresh(), refreshWorkflow(), refreshChildren(),
+      refresh(), refreshWorkflow(), refreshChildren(), refreshDeliverables(),
       refreshDrafts(), refreshRoleStates(),
     ]),
     {
@@ -540,6 +545,7 @@ export function useTaskDetailData(id: string) {
     delegations, setDelegations,
     dispatches, setDispatches,
     children, setChildren,
+    deliverables, setDeliverables,
     plannerActive, setPlannerActive,
     planningActive, setPlanningActive,
     runs, setRuns,
@@ -557,6 +563,7 @@ export function useTaskDetailData(id: string) {
     loopConcurrency,
     refreshWorkflow,
     refreshChildren,
+    refreshDeliverables,
     refreshDrafts,
     refreshRoleStates,
     refresh,

@@ -806,6 +806,74 @@ export interface paths {
         patch: operations["patch_task_api_v1_tasks__tid__patch"];
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/deliverables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Task Deliverables
+         * @description 任务交付件读模型：聚合当前执行步骤证据里的 file/artifact/url。
+         */
+        get: operations["get_task_deliverables_api_v1_tasks__tid__deliverables_get"];
+        put?: never;
+        /**
+         * Create Task Deliverable
+         * @description 显式登记交付件；human 或任务参与角色可写。
+         */
+        post: operations["create_task_deliverable_api_v1_tasks__tid__deliverables_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/deliverables/{did}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Task Deliverable
+         * @description 删除显式登记交付件；自动聚合条目只读，返回 404。
+         */
+        delete: operations["delete_task_deliverable_api_v1_tasks__tid__deliverables__did__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Task Deliverable
+         * @description 修改显式登记交付件；自动聚合条目只读，返回 404。
+         */
+        patch: operations["update_task_deliverable_api_v1_tasks__tid__deliverables__did__patch"];
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/deliverables/{did}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Task Deliverable File
+         * @description 鉴权打开 file 类交付件；路径必须落在任务工作区/repo/agent 允许根内。
+         */
+        get: operations["get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/knowledge/explain": {
         parameters: {
             query?: never;
@@ -1962,6 +2030,30 @@ export interface paths {
         put?: never;
         /** Set Reviewers */
         post: operations["set_reviewers_api_v1_tasks__tid__reviewers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/issue-board/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enable Issue Board
+         * @description 后启用问题板（仅 human）：打开 board，并由 planner（Cindy）选择 reviewer。
+         *
+         *     与创建任务流程一致：human 不选 review role，Cindy 从现有角色中挑选，
+         *     且审查者必须独立于实现者/发现问题者。允许非归档任务，包括 workflow
+         *     运行中、in_review 与 done。已启用且已有 reviewer 时只是幂等打开。
+         */
+        post: operations["enable_issue_board_api_v1_tasks__tid__issue_board_enable_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6285,6 +6377,42 @@ export interface components {
             /** Updated At */
             updated_at: string;
         };
+        /**
+         * DeliverableIn
+         * @description 显式登记交付件；ref 是路径或 URL，kind=url 时必须是 http(s)。
+         */
+        DeliverableIn: {
+            /**
+             * Kind
+             * @default file
+             * @enum {string}
+             */
+            kind: "file" | "url" | "artifact" | "note";
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Ref */
+            ref: string;
+            /** Step Id */
+            step_id?: string | null;
+        };
+        /** DeliverablePatch */
+        DeliverablePatch: {
+            /** Kind */
+            kind?: ("file" | "url" | "artifact" | "note") | null;
+            /** Title */
+            title?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Ref */
+            ref?: string | null;
+            /** Step Id */
+            step_id?: string | null;
+        };
         /** DepIn */
         DepIn: {
             /** Depends On */
@@ -8714,6 +8842,11 @@ export interface components {
             step_count: number;
             /** Approved Count */
             approved_count?: number | null;
+            /**
+             * Waiting Human Count
+             * @default 0
+             */
+            waiting_human_count: number;
             metrics?: components["schemas"]["WorkflowMetricsOut"] | null;
         };
         /** WorkflowLoopOut */
@@ -11530,6 +11663,185 @@ export interface operations {
             };
         };
     };
+    get_task_deliverables_api_v1_tasks__tid__deliverables_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_task_deliverable_api_v1_tasks__tid__deliverables_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliverableIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_task_deliverable_api_v1_tasks__tid__deliverables__did__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+                did: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_task_deliverable_api_v1_tasks__tid__deliverables__did__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+                did: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliverablePatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+                did: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     explain_task_knowledge_api_v1_tasks__tid__knowledge_explain_get: {
         parameters: {
             query?: {
@@ -14028,6 +14340,40 @@ export interface operations {
                 "application/json": components["schemas"]["ReviewersIn"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    enable_issue_board_api_v1_tasks__tid__issue_board_enable_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

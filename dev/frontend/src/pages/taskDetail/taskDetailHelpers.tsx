@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { BoardDraft, TimelineEvent, WorkflowStep } from "../../api/client";
+import { parseTaskTab, type TaskTab } from "../../taskTab";
 import { stripLeadingMention } from "../../decisionCard";
 import { delegationTimelineText } from "../../delegationObservability";
 import { runStatusLabel } from "../../statusVocabulary";
@@ -146,12 +147,10 @@ export const TL_FILTERS = [
 export type TimelineFilter = (typeof TL_FILTERS)[number]["key"];
 export const DEFAULT_TL_KIND: TimelineFilter = "dialog";
 
-export type TaskTab = "chat" | "workflow" | "findings" | "subtasks" | "runtime";
+export type { TaskTab } from "../../taskTab";
 
 export function readInitialTaskRoute(): { tab: TaskTab; finding: string | null } {
   const params = new URLSearchParams(window.location.search);
-  const rawTab = params.get("tab");
-  const tab: TaskTab = rawTab === "workflow" || rawTab === "findings"
-    || rawTab === "subtasks" || rawTab === "runtime" ? rawTab : "chat";
+  const tab = parseTaskTab(params.get("tab"));
   return { tab, finding: params.get("finding") };
 }

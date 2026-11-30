@@ -6,6 +6,7 @@ import {
   type Workflow,
 } from "../api/client";
 import { formatDateTime } from "../time";
+import { taskDeliverablesHref } from "../taskTab";
 import { Icon } from "./Icon";
 
 /**
@@ -58,11 +59,14 @@ const VERDICT_MARK: Record<string, string> = {
 export function GateReviewDrawer({
   wid,
   sid,
+  taskId,
   onClose,
   onDone,
 }: {
   wid: string;
   sid: string;
+  /** 已知任务时在抽屉内提供交付件深链；缺省则不渲染。 */
+  taskId?: string | null;
   onClose: () => void;
   onDone: (workflow: Workflow) => void;
 }) {
@@ -247,6 +251,9 @@ export function GateReviewDrawer({
                     {packet.status === "pending_human" ? "等待人工" : packet.status === "pending_ai" ? "等待 AI" : "已决策"}
                   </span>
                   {stale && <span className="badge gate-stale">证据过期</span>}
+                  {taskId && (
+                    <a className="small" href={taskDeliverablesHref(taskId)}>查看交付件</a>
+                  )}
                 </div>
                 <h3>{packet.question}</h3>
                 {packet.recommendation?.decision && (

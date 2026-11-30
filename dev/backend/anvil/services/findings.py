@@ -671,11 +671,10 @@ def assert_ready_for_task_review(conn: sqlite3.Connection, task_id: str) -> None
     _ = task
 
 
-def add_reviewers(conn: sqlite3.Connection, task_id: str, roles: list[str],
-                  *, by: str = "human", source: str = "human") -> dict:
-    _enabled_task(conn, task_id)
+def _validated_reviewer_roles(conn: sqlite3.Connection, task_id: str,
+                              roles: list[str]) -> list[str]:
+    """校验 reviewer 角色（存在/启用/非 onboarding，且被运行中 workflow 覆盖）。"""
     from . import roles as roles_service
-    from . import tasks as tasks_service
     from . import workflow as workflow_service
     clean = list(dict.fromkeys(str(r).strip() for r in roles if str(r).strip()))
     if not clean:
@@ -703,6 +702,14 @@ def add_reviewers(conn: sqlite3.Connection, task_id: str, roles: list[str],
             raise ConflictError(
                 "running workflow must cover reviewer(s): " + ", ".join(missing)
                 + "; revise/replan the workflow first")
+    return clean
+
+
+def _write_reviewers(conn: sqlite3.Connection, task_id: str, clean: list[str],
+                     *, by: str, source: str, commit: bool = True) -> None:
+    from . import tasks as tasks_service
+    # add_assignees 内部会 commit；调用方若需要与其它写入同事务，可传 commit=False，
+    # 把最后的 reviewers/flag 变更留到调用方统一提交。
     tasks_service.add_assignees(conn, task_id, clean)
     now = now_iso()
     for slug in clean:
@@ -711,8 +718,56 @@ def add_reviewers(conn: sqlite3.Connection, task_id: str, roles: list[str],
             "VALUES (?,?,?,?)", (task_id, slug, source, now))
     _audit(conn, by, task_id, "finding_board.reviewers_add",
            {"roles": clean, "source": source})
-    conn.commit()
+    if commit:
+        conn.commit()
+
+
+def add_reviewers(conn: sqlite3.Connection, task_id: str, roles: list[str],
+                  *, by: str = "human", source: str = "human") -> dict:
+    _enabled_task(conn, task_id)
+    clean = _validated_reviewer_roles(conn, task_id, roles)
+    _write_reviewers(conn, task_id, clean, by=by, source=source)
     return board_summary(conn, task_id)
+
+
+# 后启用问题板时交给 planner（Cindy）选择 reviewer 的硬约束。创建任务流程里
+# Cindy 本来就在规划阶段选 reviewer；后启用沿用同一行为，只是这次只做这一步。
+LATE_BOARD_REVIEWER_CONSTRAINT = """\
+本任务由 human 在任务档案中后启用问题板。现在只做一件事：为本任务选择问题板审查角色（reviewer）并落库。
+
+- 从任务现有参与角色与系统角色中挑选审核、审计、安全、测试类角色；不要新建角色，不要提交角色建议。
+- **审查者必须独立于实现者，也必须独立于发现问题/提交 finding 的角色**；不能选负责实现或发现问题的人。
+- 若任务已有 running workflow，reviewer 必须已被该 workflow 的步骤/角色覆盖；没有完全合适的角色时，选择最接近的现有审核角色，并在给 human 的说明里标注风险，不要静默留空。
+- 如果现有角色里没有任何独立于实现者/发现问题者的可用审查角色，**不要强行绑定冲突角色**；用 `anvil task mention $ANVIL_TASK_ID --to human "缺少独立审查角色：…；建议补充…"` 说明缺口并结束，等待 human 补充角色。
+- 找到合适角色后执行 `anvil task reviewers $ANVIL_TASK_ID --assignees <slug>[,<slug>]` 落库，然后 `anvil task mention $ANVIL_TASK_ID --to human "已为问题板选择审查角色：…；理由：…"` 并结束。
+- 不要创建或修订 workflow 草案，不要 claim/start 任何步骤，不要实现任务。
+"""
+
+
+def enable_board(conn: sqlite3.Connection, task_id: str,
+                 *, by: str = "human") -> bool:
+    """后启用问题板：只打开 board，reviewer 由 planner 选择。
+
+    允许非归档任务（含 workflow 运行中、in_review、done）。不再由 human
+    指定 reviewer；调用方在同一事务中启动 planner run，失败时 rollback，
+    不会留下“已启用但没人负责选 reviewer”的状态。返回本次是否新启用。
+    """
+    task = conn.execute(
+        "SELECT id, issue_board_enabled, archived_at FROM tasks WHERE id=?",
+        (task_id,),
+    ).fetchone()
+    if task is None:
+        raise LookupError(task_id)
+    if task["archived_at"]:
+        raise ConflictError("archived task cannot enable the issue board")
+    if task["issue_board_enabled"]:
+        return False
+    conn.execute(
+        "UPDATE tasks SET issue_board_enabled=1, plan_first=1, updated_at=? "
+        "WHERE id=?", (now_iso(), task_id))
+    _audit(conn, by, task_id, "finding_board.enable",
+           {"roles": [], "reviewer_source": "planner"})
+    return True
 
 
 def remove_reviewer(conn: sqlite3.Connection, task_id: str, role: str,

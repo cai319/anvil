@@ -138,6 +138,26 @@ async def test_inbox_mention_clears_when_human_replies_to_sender(client, seeded)
     assert all(i["kind"] != "mention" for i in (await _inbox(client))["items"])
 
 
+async def test_human_mention_to_other_role_does_not_clear_pending(client, seeded):
+    """回复另一个角色不能替发送者的问题销账。"""
+    await client.post("/api/v1/roles", json=role_payload("qa"), headers=auth_headers())
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-OTHER-ROLE", assignees=["pm", "qa"]), headers=auth_headers())
+    await client.post("/api/v1/tasks/T-OTHER-ROLE/mention",
+                      json={"target": "human", "message": "PM 在等确认"},
+                      headers=auth_headers("pm"))
+    await client.post("/api/v1/tasks/T-OTHER-ROLE/mention",
+                      json={"target": "qa", "message": "另一件事"},
+                      headers=human_headers())
+    mens = [i for i in (await _inbox(client))["items"] if i["kind"] == "mention"]
+    assert len(mens) == 1 and "PM 在等确认" in mens[0]["title"]
+    # 回复 PM 本人才清掉。
+    await client.post("/api/v1/tasks/T-OTHER-ROLE/mention",
+                      json={"target": "pm", "message": "已确认"},
+                      headers=human_headers())
+    assert all(i["kind"] != "mention" for i in (await _inbox(client))["items"])
+
+
 async def test_inbox_mention_clears_on_done_task(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(id="T-DONE"), headers=auth_headers())
     await client.post("/api/v1/tasks/T-DONE/mention",

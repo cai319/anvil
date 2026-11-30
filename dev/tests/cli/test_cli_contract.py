@@ -85,6 +85,17 @@ CONTRACT = {
         "POST", f"{API}/tasks"),
     "runtime matrix": (["runtime", "matrix", "--json"], "GET",
                        f"{API}/runtimes/compatibility"),
+    "task deliverable add": (
+        ["task", "deliverable", "add", "T-0001", "--title", "报告",
+         "--path", "work/report.md"], "POST", f"{API}/tasks/T-0001/deliverables"),
+    "task deliverable list": (["task", "deliverable", "list", "T-0001"], "GET",
+                              f"{API}/tasks/T-0001/deliverables"),
+    "task deliverable update": (
+        ["task", "deliverable", "update", "T-0001", "--id", "dlv_1",
+         "--title", "新标题"], "PATCH", f"{API}/tasks/T-0001/deliverables/dlv_1"),
+    "task deliverable remove": (
+        ["task", "deliverable", "remove", "T-0001", "--id", "dlv_1"], "DELETE",
+        f"{API}/tasks/T-0001/deliverables/dlv_1"),
     "finding list": (["finding", "list"], "GET", f"{API}/tasks/T-0001/findings"),
     "finding show": (["finding", "show", "F-1"], "GET",
                      f"{API}/tasks/T-0001/findings/F-1"),

@@ -1063,6 +1063,26 @@ CREATE INDEX IF NOT EXISTS idx_task_reviewers_role
     ON task_reviewers(role_slug);
 """
 
+# 任务交付件显式登记：自动聚合仍由 evidence 读模型即时计算，这里只存人工/
+# 角色登记的条目。既有库通过 _migrate_task_deliverables_v1 幂等创建。
+TASK_DELIVERABLES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS task_deliverables (
+    id          TEXT PRIMARY KEY,
+    task_id     TEXT NOT NULL,
+    step_id     TEXT,
+    kind        TEXT NOT NULL,                  -- file|url|artifact|note
+    title       TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    ref         TEXT NOT NULL,
+    digest      TEXT,
+    created_by  TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_deliverables_task
+    ON task_deliverables(task_id, created_at);
+"""
+
 # FTS5 is M4 (memory search); create it now if the build supports it, otherwise
 # search degrades to LIKE.
 FTS_SCHEMA = (
@@ -1567,6 +1587,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_channel_knowledge_v1(conn)
     _migrate_channel_knowledge_harvest_v2(conn)
     _migrate_issue_board_v1(conn)
+    _migrate_task_deliverables_v1(conn)
     _migrate_finding_external_submit_v1(conn)
     _migrate_knowledge_hits_v1(conn)
     _migrate_task_workspace_v1(conn)
@@ -1862,6 +1883,15 @@ def _migrate_issue_board_v1(conn: sqlite3.Connection) -> None:
         pass
     conn.executescript(ISSUE_BOARD_SCHEMA)
     _set_setting(conn, "schema.issue_board_v1", "1")
+    conn.commit()
+
+
+def _migrate_task_deliverables_v1(conn: sqlite3.Connection) -> None:
+    """任务交付件显式登记表（幂等建表，不升全局 SCHEMA_VERSION）。"""
+    if _setting(conn, "schema.task_deliverables_v1"):
+        return
+    conn.executescript(TASK_DELIVERABLES_SCHEMA)
+    _set_setting(conn, "schema.task_deliverables_v1", "1")
     conn.commit()
 
 

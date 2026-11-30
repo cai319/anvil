@@ -7,6 +7,7 @@ import { GateReviewDrawer } from "../components/GateReviewDrawer";
 import { WorkflowWeightDialog } from "../components/WorkflowWeightDialog";
 import { TaskDetailHeader } from "./taskDetail/TaskDetailHeader";
 import { TaskChatPanel } from "./taskDetail/TaskChatPanel";
+import { TaskDeliverablesPanel } from "./taskDetail/TaskDeliverablesPanel";
 import { TaskWorkflowPanel } from "./taskDetail/TaskWorkflowPanel";
 import { useTaskDetailData } from "./taskDetail/useTaskDetailData";
 
@@ -28,7 +29,7 @@ export function TaskDetail({ id }: { id: string }) {
     <div className="session task-page">
       <TaskDetailHeader model={model} />
 
-      <div className={`task-tab-body ${tab === "chat" ? "is-chat" : ""} ${tab === "workflow" ? "is-workflow" : ""} ${tab === "findings" ? "is-findings" : ""}`}>
+      <div className={`task-tab-body ${tab === "chat" ? "is-chat" : ""} ${tab === "workflow" ? "is-workflow" : ""} ${tab === "findings" ? "is-findings" : ""} ${tab === "deliverables" ? "is-deliverables" : ""}`}>
       {tab === "findings" && task.issue_board_enabled && (
         <TaskFindingBoard
           taskId={id}
@@ -38,6 +39,13 @@ export function TaskDetail({ id }: { id: string }) {
       )}
       {tab === "chat" && <TaskChatPanel model={model} />}
       {tab === "workflow" && <TaskWorkflowPanel model={model} />}
+      {tab === "deliverables" && (
+        <TaskDeliverablesPanel
+          taskId={id}
+          deliverables={model.deliverables}
+          onRefresh={() => { void model.refreshDeliverables(); }}
+        />
+      )}
       {tab === "subtasks" && (
         <SubtasksPanel items={model.children} onChanged={() => { void model.refreshChildren(); }} />
       )}
@@ -52,6 +60,7 @@ export function TaskDetail({ id }: { id: string }) {
         <GateReviewDrawer
           wid={model.workflow.id}
           sid={model.reviewStep.step_id}
+          taskId={id}
           onClose={() => model.setReviewStep(null)}
           onDone={(wf) => { model.setWorkflow(wf); model.refreshWorkflow(); }}
         />

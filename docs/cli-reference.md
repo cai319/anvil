@@ -241,9 +241,20 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   `GET /board/drafts/{id}/participants` 预览；参与者与 workflow 角色以最终评审结果为准。
 - `anvil task delegations <父任务>` 查看父任务下的委派工单与父 step 状态；
   `anvil subagent list` 只读查询运行时子代理观测记录（Anvil 不调度其状态）。
-- `--issue-board` 只能由 human 在顶层任务启用；任务会强制走 Cindy 计划先行。
-  Cindy 用 `task reviewers <id> --assignees <role>` 指定审核者（必须是已存在且被
-  workflow 覆盖的角色），之后 reviewer 用 `anvil finding ...` 填写问题板。
+- `--issue-board` 由 human 在创建任务时启用；创建时任务会强制走 Cindy 计划先行。
+  任务创建后也可在任务档案侧栏后启用（workflow 运行中、`in_review`、`done` 均可，
+  归档任务拒绝）；human 只负责开板，Cindy 用 `task reviewers <id> --assignees <role>`
+  指定审核者（必须是已存在且被 running workflow 覆盖的角色），之后 reviewer 用
+  `anvil finding ...` 填写问题板。审查者必须独立于实现者与发现问题者。
+- **交付件页面**：执行角色用 `anvil task deliverable add <任务> --title ... --path|--url`
+  登记最终交付件；`list` 查看自动聚合 + 显式登记，`update/remove --id` 维护显式条目。
+  页面只读展示，文件经任务鉴权端点打开；自动聚合来自步骤证据、切片 `deliverables`
+  与设计/契约产物。
+- **交付件按属性登记，不逐文件**：先整理成 5–15 个类别（项目源码、设计文档、问题清单、
+  自动化测试、构建产物、验证证据、配置等），每类只登记 1 条；`--kind artifact`
+  的 `--path` 指向目录或类别清单，`--description` 写范围、文件数与索引。只有独立可
+  评审的单文件（最终报告、发布包）才单列；一个软件开发任务不应出现成百上千条交付件。
+  每个任务最多 50 条显式交付件，超过返回 422。
 - **已有 Roster 时 `assign` 只追加新角色**：首次调用会创建/更新角色追加提案并
   @human（返回 202 / `pending_review`）；human 反馈或批准后重新执行同一命令即可。
   批准只授权 planner，角色仍由 planner 创建/绑定，不会替换已有 assignees。
@@ -778,7 +789,7 @@ anvil action list
 ## 12. 最小自检
 
 ```bash
-anvil --version             # 预期 anvil 1.65.0
+anvil --version             # 预期 anvil 1.68.0
 anvil -h                    # 命令总览与规则
 anvil task -h               # 任务动作与示例
 anvil task clarify -h       # 规划前简报草稿
