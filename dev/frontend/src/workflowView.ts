@@ -30,6 +30,35 @@ export interface WorkflowViewSlice {
   pending_decision_id: string | null;
 }
 
+export type LoopKind =
+  | "delivery"
+  | "verification"
+  | "integration"
+  | "refactor";
+
+const LOOP_KINDS = new Set<LoopKind>([
+  "delivery", "verification", "integration", "refactor",
+]);
+
+const LOOP_KIND_LABELS: Record<LoopKind, string> = {
+  delivery: "交付",
+  verification: "验证",
+  integration: "集成",
+  refactor: "重构",
+};
+
+/** 归一化后端 loop.kind；旧 workflow 没有该字段时返回 null。 */
+export function loopKindOf(value: unknown): LoopKind | null {
+  const kind = text(value);
+  return LOOP_KINDS.has(kind as LoopKind) ? (kind as LoopKind) : null;
+}
+
+/** 循环类型的中文短标签；未知/缺失返回空串（UI 不渲染）。 */
+export function loopKindLabel(kind: unknown): string {
+  const value = text(kind) as LoopKind;
+  return LOOP_KINDS.has(value) ? LOOP_KIND_LABELS[value] : "";
+}
+
 export interface WorkflowViewCycle {
   cycle_key: string;
   title: string | null;
@@ -43,6 +72,7 @@ export interface WorkflowViewCycle {
 
 export interface WorkflowViewLoop {
   loop_id: string;
+  kind: LoopKind | null;
   parent_loop_id: string | null;
   depth: number;
   status: string;
@@ -116,6 +146,7 @@ export interface WorkflowSlicesCycleInput {
 
 export interface WorkflowSlicesLoopInput {
   loop_id: string;
+  kind?: string | null;
   parent_loop_id?: string | null;
   depth?: number;
   status?: string | null;
@@ -224,6 +255,7 @@ function viewFromSteps(workflow: WorkflowFallback): WorkflowView {
     }
     return {
       loop_id: summary.sourceStepId,
+      kind: null,
       parent_loop_id: summary.parentSourceStepId,
       depth: summary.depth,
       status: summary.status,
@@ -288,6 +320,7 @@ function viewFromSlices(
     const loopSlices = slices.filter((slice) => slice.loop_id === loopId);
     return {
       loop_id: loopId,
+      kind: loopKindOf(loop.kind),
       parent_loop_id: textOrNull(loop.parent_loop_id),
       depth: count(loop.depth),
       status: text(loop.status) || aggregateSliceStatus(loopSlices.map((s) => s.status)),

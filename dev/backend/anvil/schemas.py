@@ -434,6 +434,7 @@ class WorkflowCycleOut(BaseModel):
 
 class WorkflowLoopOut(BaseModel):
     loop_id: str
+    kind: Literal["delivery", "verification", "integration", "refactor"] | None = None
     parent_loop_id: str | None = None
     depth: int = 0
     status: str = "pending"

@@ -163,6 +163,7 @@ async def test_loop_step_expands_to_header_and_slices(client, app):
     # loops：1 个，聚合 3 个 cycle 与 body 逻辑步骤。
     assert body["loops"] == [{
         "loop_id": "deliver",
+        "kind": None,
         "parent_loop_id": None,
         "depth": 0,
         "status": "pending",
@@ -243,6 +244,7 @@ async def test_v2_default_body_expands_to_header_and_twelve_slices(client, app):
     # 读模型聚合：1 个 loop、3 个 cycle、每个 cycle 4 个 slice。
     assert body["loops"] == [{
         "loop_id": "deliver",
+        "kind": "delivery",
         "parent_loop_id": None,
         "depth": 0,
         "status": "pending",

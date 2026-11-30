@@ -8684,6 +8684,8 @@ export interface components {
         WorkflowLoopOut: {
             /** Loop Id */
             loop_id: string;
+            /** Kind */
+            kind?: ("delivery" | "verification" | "integration" | "refactor") | null;
             /** Parent Loop Id */
             parent_loop_id?: string | null;
             /**
