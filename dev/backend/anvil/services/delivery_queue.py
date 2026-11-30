@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from .. import config
+from .. import config, run_status
 from ..db import open_conn
 from ..util import jdumps, now_iso
 from . import ledger
@@ -313,7 +313,7 @@ class DeliveryQueueMixin:
             runs_service.set_status(
                 conn, item.run_id, "failed", ended_at=now_iso(),
                 failure_class="delivery_error",
-                from_statuses=runs_service.ACTIVE_RUN_STATUSES,
+                from_statuses=run_status.ACTIVE_RUN_STATUSES,
             )
         self._audit_session(
             conn, r.role, item.task_id, "queue.delivery_failed",

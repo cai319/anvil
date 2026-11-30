@@ -6,7 +6,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .. import config
+from .. import config, run_status
 from ..db import open_conn
 from ..util import jdumps, jloads, now_iso
 from . import ledger
@@ -783,7 +783,7 @@ class ContextEngineMixin:
                     if run_id:
                         conn.execute(
                             "UPDATE runs SET context_rotation_count=0 WHERE id=? "
-                            "AND status NOT IN ('completed','failed','abandoned')",
+                            f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
                             (run_id,))
                         conn.commit()
                     self._flush_next_locked(conn, r)

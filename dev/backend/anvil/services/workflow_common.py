@@ -7,16 +7,13 @@ import threading
 import time
 from contextlib import contextmanager
 
-from .. import config
+from .. import config, run_status
 from ..util import ConflictError, jloads, now_iso
 from ..workflow_payload import normalize_weight, normalize_workflow_payload
 from . import leases, ledger
 
 # 保持原有 logger 名称，拆分不改变日志通道。
 logger = logging.getLogger("anvil.services.workflow")
-
-
-RUN_ACTIVE = ("created", "projecting", "running")
 
 
 STEP_DONE = ("approved", "skipped")
@@ -423,8 +420,8 @@ def _close_child_task_rows(conn: sqlite3.Connection, ids: list[str], now: str) -
             (now, tid))
         conn.execute(
             "UPDATE runs SET status='abandoned', ended_at=? WHERE task_id=? "
-            "AND status IN ('created','projecting','running','suspended',"
-            "'submitted','reviewing')", (now, tid))
+            f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
+            (now, tid))
 
 
 def close_step_delegations(conn: sqlite3.Connection, wid: str, step_id: str,

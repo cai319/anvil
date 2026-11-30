@@ -18,7 +18,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .. import config
+from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import ledger, roles as roles_service, task_workspace, tasks as tasks_service, weights
 
@@ -36,9 +36,6 @@ BRIEF_KEYS = set(TEXT_FIELDS) | set(LIST_FIELDS) | {
     "weight", "plan_shape", "basis_hash", "confirmed_at", "confirmed_by"}
 BASIS_FIELDS = (
     "title", "description", "type", "repo", "scope_paths", "acceptance", "base_branch")
-ACTIVE_RUN_STATUSES = (
-    "created", "projecting", "running", "submitted", "reviewing", "suspended")
-THINKING_RUN_STATUSES = ("created", "projecting", "running")
 CONFIRM_REQUIRED_TEXT = ("goal", "true_intent")
 CONFIRM_REQUIRED_LIST = ("acceptance",)
 
@@ -71,19 +68,19 @@ def _has_pending_draft(conn: sqlite3.Connection, task_id: str) -> bool:
 
 
 def _has_active_non_clarify_run(conn: sqlite3.Connection, task_id: str) -> bool:
-    placeholders = ",".join("?" for _ in ACTIVE_RUN_STATUSES)
+    placeholders = run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)
     return conn.execute(
         f"SELECT 1 FROM runs WHERE task_id=? AND status IN ({placeholders}) "
         "AND COALESCE(origin,'') != 'clarify' LIMIT 1",
-        (task_id, *ACTIVE_RUN_STATUSES),
+        (task_id, *run_status.ACTIVE_RUN_STATUSES),
     ).fetchone() is not None
 
 
 def _has_active_run(conn: sqlite3.Connection, task_id: str) -> bool:
-    placeholders = ",".join("?" for _ in ACTIVE_RUN_STATUSES)
+    placeholders = run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)
     return conn.execute(
         f"SELECT 1 FROM runs WHERE task_id=? AND status IN ({placeholders}) LIMIT 1",
-        (task_id, *ACTIVE_RUN_STATUSES),
+        (task_id, *run_status.ACTIVE_RUN_STATUSES),
     ).fetchone() is not None
 
 
@@ -93,19 +90,19 @@ def _is_thinking(conn: sqlite3.Connection, task: dict, status: str) -> bool:
     suspended 表示已发完消息、等待 human，不算思考；failed/abandoned 也不算。
     """
     planner = str(task.get("planner") or "cindy")
-    placeholders = ",".join("?" for _ in THINKING_RUN_STATUSES)
+    placeholders = run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)
     if status == "in_progress":
         return conn.execute(
             f"SELECT 1 FROM runs WHERE task_id=? AND role_slug=? "
             f"AND origin='clarify' AND status IN ({placeholders}) LIMIT 1",
-            (task["id"], planner, *THINKING_RUN_STATUSES),
+            (task["id"], planner, *run_status.EXECUTING_RUN_STATUSES),
         ).fetchone() is not None
     if status == "confirmed":
         return conn.execute(
             f"SELECT 1 FROM runs WHERE task_id=? AND role_slug=? "
             f"AND COALESCE(origin,'') != 'clarify' "
             f"AND status IN ({placeholders}) LIMIT 1",
-            (task["id"], planner, *THINKING_RUN_STATUSES),
+            (task["id"], planner, *run_status.EXECUTING_RUN_STATUSES),
         ).fetchone() is not None
     return False
 
@@ -124,7 +121,7 @@ def _has_execution_run(conn: sqlite3.Connection, task_id: str) -> bool:
         "step_id IS NOT NULL OR workflow_id IS NOT NULL "
         "OR origin IN ('mention','dispatch') "
         "OR (origin IS NULL AND prompt IS NULL "
-        "    AND status IN ('completed','failed','abandoned'))"
+        f"    AND status IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)}))"
         ") LIMIT 1", (task_id,)
     ).fetchone() is not None
 
@@ -888,14 +885,14 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     if replace_active:
         for row in conn.execute(
             "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
-            "AND status NOT IN ('completed','failed','abandoned')",
+            f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
             (task_id, planner),
         ).fetchall():
             runs_service.set_status(conn, row["id"], "abandoned", ended_at=now_iso())
     else:
         existing = conn.execute(
             "SELECT * FROM runs WHERE task_id=? AND role_slug=? AND origin='clarify' "
-            "AND status NOT IN ('completed','failed','abandoned') "
+            f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)}) "
             "ORDER BY started_at DESC, rowid DESC LIMIT 1",
             (task_id, planner)).fetchone()
         if existing is not None:

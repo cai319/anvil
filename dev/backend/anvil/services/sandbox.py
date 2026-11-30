@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .. import config
+from .. import config, run_status
 from ..db import open_conn
 from ..util import jloads, now_iso
 from ..sandbox import canary as sandbox_canary
@@ -1459,13 +1459,14 @@ def _kill_breached(conn, row, reason: str, peak: str,
         from . import runs as runs_service
         run = conn.execute(
             "SELECT id, task_id FROM runs WHERE sandbox_instance_id=? "
-            "AND status IN ('created','projecting','running','suspended') "
+            "AND status IN "
+            f"({run_status.sql_list(run_status.DISPATCHABLE_RUN_STATUSES)}) "
             "ORDER BY started_at DESC LIMIT 1", (row["id"],)).fetchone()
         if run is not None:
             runs_service.set_status(
                 conn, run["id"], "failed", ended_at=now,
                 failure_class=f"sandbox_{reason}",
-                from_statuses=runs_service.ACTIVE_RUN_STATUSES)
+                from_statuses=run_status.ACTIVE_RUN_STATUSES)
     except Exception:  # noqa: BLE001
         pass
     try:
