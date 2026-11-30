@@ -12,7 +12,6 @@ Exposes `create_app(config: dict) -> FastAPI`, the contract QA's test suite
 """
 from __future__ import annotations
 
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -190,7 +189,7 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         path = request.url.path
         if path.startswith("/api/v1"):
-            test_auth = bool(getattr(request.app.state, "test_auth", False)) or os.environ.get("ANVIL_TEST_AUTH") == "1"
+            test_auth = bool(getattr(request.app.state, "test_auth", False)) or config.test_auth_enabled()
             if not test_auth:
                 host = request.client.host if request.client else ""
                 loopback = host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
@@ -234,7 +233,7 @@ def create_app(cfg: dict | None = None) -> FastAPI:
             pass
     # 人类 token：显式 env 或安装级随机 secret；Agent 子进程环境会剥离该值。
     _test_auth = (bool(cfg.get("test_auth"))
-                  or os.environ.get("ANVIL_TEST_AUTH") == "1")
+                  or config.test_auth_enabled())
     if _test_auth:
         # 测试旁路不需要落盘 token，避免污染真实 data/auth-token。
         config.AUTH_TOKEN = config.AUTH_TOKEN or "test-human-token"
@@ -247,7 +246,7 @@ def create_app(cfg: dict | None = None) -> FastAPI:
     # 历史删除遗留的孤儿 workflow/run：启动时清理，避免调度器继续推进已删除任务。
     _cleanup_orphans(_init)
     # 内置规划助理 Cindy 默认存在；创建任务/规划时也会幂等补齐。
-    if os.environ.get("ANVIL_ONBOARDING", "1") != "0":
+    if config.onboarding_enabled():
         roles_service.ensure_onboarding(_init)
     # 跨平台/迁移修复：数据库里的角色 home_path 可能来自旧系统（如 macOS → Windows）。
     roles_service.repair_home_paths(_init)
@@ -264,7 +263,7 @@ def create_app(cfg: dict | None = None) -> FastAPI:
     orchestrator = Orchestrator(graph, checkpointer)
 
     scheduler_enabled = bool(cfg.get("scheduler_enabled"))
-    test_auth = bool(cfg.get("test_auth")) or os.environ.get("ANVIL_TEST_AUTH") == "1"
+    test_auth = bool(cfg.get("test_auth")) or config.test_auth_enabled()
     if test_auth and scheduler_enabled:
         raise RuntimeError(
             "ANVIL_TEST_AUTH is test-only and must not be enabled in the production server")
