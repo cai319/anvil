@@ -26,6 +26,26 @@ export function TaskIssueBoardPanel({ model }: { model: TaskDetailModel }) {
   if (!task) return null;
   const state = issueBoardSideState(task, true);
 
+  const requestReviewers = async (openBoard: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const summary = await api.enableIssueBoard(task.id);
+      // 同步置 enabled 后再切页签，避免深链回退 effect 把 findings 弹回会话。
+      model.setTask({
+        ...task,
+        issue_board_enabled: true,
+        reviewer_roles: summary.reviewers,
+      });
+      if (openBoard) model.selectTab("findings");
+      void model.refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (state.canOpen) {
     const pending = !(task.reviewer_roles?.length);
     return (
@@ -37,44 +57,37 @@ export function TaskIssueBoardPanel({ model }: { model: TaskDetailModel }) {
             ? "已启用 · Cindy 正在选择审查角色"
             : `已启用 · 审查角色 ${task.reviewer_roles?.join("、")}`}
         </p>
-        {pending && <p className="muted">完成后刷新即可。</p>}
+        {pending && (
+          <p className="muted">完成后刷新；Cindy 没有响应时可重新请求。</p>
+        )}
+        {error && <p className="error">{error}</p>}
         <button type="button" className="small" onClick={() => model.selectTab("findings")}>
           打开问题板
         </button>
         {pending && (
-          <button
-            type="button"
-            className="small"
-            onClick={() => { void model.refresh(); }}
-          >
-            刷新
-          </button>
+          <>
+            <button
+              type="button"
+              className="small"
+              onClick={() => { void model.refresh(); }}
+            >
+              刷新
+            </button>
+            <button
+              type="button"
+              className="small"
+              disabled={busy}
+              onClick={() => { void requestReviewers(false); }}
+            >
+              {busy ? "请求中…" : "重新选择"}
+            </button>
+          </>
         )}
       </section>
     );
   }
 
   if (!state.canEnable) return null;
-
-  const enable = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const summary = await api.enableIssueBoard(task.id);
-      // 同步置 enabled 后再切页签，避免深链回退 effect 把 findings 弹回会话。
-      model.setTask({
-        ...task,
-        issue_board_enabled: true,
-        reviewer_roles: summary.reviewers,
-      });
-      model.selectTab("findings");
-      void model.refresh();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <section className="side-issue-board">
@@ -88,7 +101,7 @@ export function TaskIssueBoardPanel({ model }: { model: TaskDetailModel }) {
       <button
         type="button"
         className="small primary"
-        onClick={() => { void enable(); }}
+        onClick={() => { void requestReviewers(true); }}
         disabled={busy}
       >
         {busy ? "启用中…" : "启用问题板"}
