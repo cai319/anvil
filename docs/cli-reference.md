@@ -250,6 +250,10 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   登记最终交付件；`list` 查看自动聚合 + 显式登记，`update/remove --id` 维护显式条目。
   页面只读展示，文件经任务鉴权端点打开；自动聚合来自步骤证据、切片 `deliverables`
   与设计/契约产物。
+- **交付件按属性登记，不逐文件**：先整理成 5–15 个类别（项目源码、设计文档、问题清单、
+  自动化测试、构建产物、验证证据、配置等），每类只登记 1 条；`--kind artifact`
+  的 `--path` 指向目录或类别清单，`--description` 写范围、文件数与索引。只有独立可
+  评审的单文件（最终报告、发布包）才单列；一个软件开发任务不应出现成百上千条交付件。
 - **已有 Roster 时 `assign` 只追加新角色**：首次调用会创建/更新角色追加提案并
   @human（返回 202 / `pending_review`）；human 反馈或批准后重新执行同一命令即可。
   批准只授权 planner，角色仍由 planner 创建/绑定，不会替换已有 assignees。

@@ -254,11 +254,14 @@ TASK_EPILOG = """\b
   anvil task clarify $ANVIL_TASK_ID --file brief.json           # 规划前澄清：更新简报草稿
   anvil task dispatch $ANVIL_TASK_ID --to developer --slice A \\
     -m "修复另一个领域的缓存问题" --acceptance "问题复现;修复完成"
+  anvil task deliverable add $ANVIL_TASK_ID --title "项目源码" --kind artifact \\
+    --path web-gomoku/src --description "17 个源文件；入口 index.html；清单见 DELIVERABLES-REGISTER.md"
   anvil task deliverable add $ANVIL_TASK_ID --title "最终报告" \\
     --description "结论与风险" --path docs/report.md
   anvil task deliverable add $ANVIL_TASK_ID --title "外部文档" \\
     --url https://example.com/doc --kind url
 
+提示: 交付件按属性/类别登记（项目源码/设计文档/问题清单/测试/产物/证据），不要逐文件。
 提示: 工作流任务先看 `anvil step show <workflow-id>`；步骤操作不要用 task claim/submit。
 提示: 系统备注用 anvil task note；@角色用 anvil task mention。
 提示: 委派只用于父 step 内拆工；派遣只用于弱相关、不阻塞来源 workflow 的独立任务。
