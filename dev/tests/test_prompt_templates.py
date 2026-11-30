@@ -35,6 +35,25 @@ SHARED_TEMPLATES = {
     "finding-write": "FINDING_WRITE_PROTOCOL",
 }
 
+# T03：阶段协议外置到 stages/ 与 workflow/；搬迁后常量必须字节一致。
+STAGE_TEMPLATES = {
+    "stages/task": "PROTOCOL",
+    "stages/rsi-reflect": "RSI_REFLECT_PROTOCOL",
+    "stages/reply": "REPLY_PROTOCOL",
+    "stages/step": "STEP_PROTOCOL",
+    "stages/findings": "FINDING_PROTOCOL",
+    "stages/step-finding": "STEP_FINDING_PROTOCOL",
+    "stages/planning": "PLANNING_PROTOCOL",
+    "stages/clarify": "CLARIFY_PROTOCOL",
+    "stages/revision": "REVISION_PROTOCOL",
+}
+
+# 角色 workflow 指令（plan_confirm_execute / direct_execute）外置到 workflow/。
+WORKFLOW_TEMPLATES = {
+    "workflow/plan-confirm-execute": "plan_confirm_execute",
+    "workflow/direct-execute": "direct_execute",
+}
+
 
 def test_templates_are_importlib_resources():
     """模板必须以包资源形式存在，安装后由 importlib.resources 定位。"""
@@ -56,6 +75,43 @@ def test_shared_templates_match_render_constants():
 
     for template, constant in SHARED_TEMPLATES.items():
         assert prompt_text(f"shared/{template}") == getattr(render, constant)
+
+
+def test_stage_templates_are_packaged():
+    """阶段协议与工作流指令以 Markdown 随包发布在 stages/ 与 workflow/ 下。"""
+    stages = resources.files("anvil.prompts").joinpath("stages")
+    stage_names = {entry.name for entry in stages.iterdir()}
+    assert {
+        f"{template.split('/', 1)[1]}.md" for template in STAGE_TEMPLATES
+    } <= stage_names
+
+    workflow = resources.files("anvil.prompts").joinpath("workflow")
+    workflow_names = {entry.name for entry in workflow.iterdir()}
+    assert {
+        f"{template.split('/', 1)[1]}.md" for template in WORKFLOW_TEMPLATES
+    } <= workflow_names
+
+
+def test_stage_templates_are_sourced_into_render_constants():
+    """每个阶段模板原文都原样出现在对应 render 常量中（字节一致，无改写）。"""
+    from anvil.graph import render
+
+    for template, constant in STAGE_TEMPLATES.items():
+        text = prompt_text(template)
+        assert text, template
+        assert text in getattr(render, constant), template
+
+    for template, key in WORKFLOW_TEMPLATES.items():
+        assert prompt_text(template) == render.WORKFLOW_INSTRUCTION[key]
+
+
+def test_single_piece_stage_templates_match_constants_exactly():
+    """单段阶段协议（澄清/修订/RSI 反思）模板与常量逐字节相等。"""
+    from anvil.graph import render
+
+    assert prompt_text("stages/clarify") == render.CLARIFY_PROTOCOL
+    assert prompt_text("stages/revision") == render.REVISION_PROTOCOL
+    assert prompt_text("stages/rsi-reflect") == render.RSI_REFLECT_PROTOCOL
 
 
 def test_prompt_text_reads_packaged_template():
