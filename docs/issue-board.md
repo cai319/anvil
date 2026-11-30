@@ -6,13 +6,14 @@
 集中收集本任务排查出的**安全问题**。审核者通过 CLI 按固定字段填写 finding；自然人在页面上
 逐条确认「真实问题 / 误报」，全部确认且问题板完成后任务才能最终通过。
 
-未启用问题板的任务行为完全不变。
+任务创建后也可从任务档案侧栏后启用（workflow 运行中、`in_review`、`done` 均可，归档任务
+拒绝）：human 只负责开板，reviewer 由 planner/Cindy 选择。未启用问题板的任务行为完全不变。
 
 ## 1. 角色与权限
 
 | 动作 | 谁可以 | 入口 |
 |---|---|---|
-| 启用问题板 | 人类（创建任务 / PATCH 任务） | Web 新建任务、`POST/PATCH /tasks` |
+| 启用问题板 | 人类（创建任务 / PATCH 任务 / 后启用） | Web 新建任务、任务档案侧栏、`POST/PATCH /tasks`、`POST /tasks/{id}/issue-board/enable` |
 | 指定 reviewer | planner/Cindy、onboarding 助理、human | `POST /tasks/{id}/reviewers`、`anvil task reviewers` |
 | 创建/编辑/提交 finding | `task_reviewers`（Agent，含其 run token） | `anvil finding add/update/submit` |
 | 标记问题板完成 | `task_reviewers`（workflow 已结束） | `anvil finding complete --summary` |
@@ -23,8 +24,13 @@
 - Agent 创建子任务时不能启用问题板；启用后任务强制 `plan_first=True`，由 Cindy 规划。
   首次规划若满足条件会先进入 Cindy 澄清；未确认/过期简报无法创建 workflow 草案。
 - reviewer 必须是已存在、启用、非 onboarding 角色，且**每个** reviewer 都出现在当前
-  workflow 的角色集合中；否则 workflow 草案创建/批准会被 409 拒绝。新增 reviewer 时若已有
-  running workflow 且该角色未被覆盖，同样 409。
+  running workflow 的角色集合中；否则 workflow 草案创建/批准会被 409 拒绝。新增 reviewer
+  时若已有 running workflow 且该角色未被覆盖，同样 409。
+- 后启用问题板时，human 不选择 reviewer；planner/Cindy 从现有角色中选择，审查者必须
+  独立于实现者与发现问题者。reviewer 落库后按阶段唤醒：结果评审（`in_review`/`done`）
+  立即派 findings run；workflow 运行中若 reviewer 还有未完成步骤，则交给该步骤处理
+  （步骤协议注入 finding 写入），步骤已过或没有对应步骤时立即唤醒；`todo` 规划期不触发。
+  workflow 完成但问题板未完成、或人工退回/重开问题板时仍会自动唤醒 reviewer。
 - v1.51 起，pending `role_suggestion` 会阻止 workflow / workflow_revision 审批；
   `authorize` 建议批准后由 planner 创建/绑定角色，完成前审批保持锁定。
 
@@ -139,6 +145,7 @@ POST   /tasks/{tid}/findings/complete              reviewer
 POST   /tasks/{tid}/findings/reopen                human
 POST   /tasks/{tid}/reviewers                      planner/onboarding/human
 DELETE /tasks/{tid}/reviewers/{role}               human；不能删最后一个
+POST   /tasks/{tid}/issue-board/enable             human；后启用（Cindy 选 reviewer）
 ```
 
 submit 缺字段返回 422，`detail.missing_fields` 列出待补字段；task review 闸门返回 409。
@@ -150,6 +157,8 @@ submit 缺字段返回 422，`detail.missing_fields` 列出待补字段；task r
   `anvil task reviewers`，`anvil task create --issue-board`。详见 `docs/cli-reference.md` §5.2。
 - 前端：
   - 新建任务勾选「启用问题板（安全审计 findings）」；
+  - 任务档案侧栏提供后启用入口：已启用直接打开 findings 页签；未启用时 human 点「启用
+    问题板」，Cindy 随后选择 reviewer；reviewer 未落库前显示等待状态，可刷新或重新请求；
   - 任务详情条件显示「问题板」页签，待确认数量徽标；支持
     `/tasks/{id}?tab=findings&finding={fid}` 深链；
   - 页签内展示 board 状态、reviewer、状态/等级统计、筛选与搜索、finding 列表；
@@ -176,7 +185,9 @@ submit 缺字段返回 422，`detail.missing_fields` 列出待补字段；task r
 - `tests/test_migrations_issue_board.py`：空库 / v1.30.9 升级 / 幂等。
 - `tests/api/test_issue_board_api.py`：端到端、PoC 豁免与误报、退回重评、inbox、
   workflow 覆盖 reviewer、flag/reviewer 权限。
+- `tests/api/test_issue_board_enable.py`：后启用、Cindy 选 reviewer、按 workflow 阶段唤醒、
+  results review 立即唤醒、todo 不触发、running reviewer 未覆盖 409。
 - `tests/test_workflow.py`：workflow/问题板完成顺序无关、reviewer 必须被 workflow 覆盖。
 - `tests/cli/test_cli_contract.py`：finding 命令映射、模板字段、`--issue-board` 透传。
 - v1.51 交叉覆盖：`tests/api/test_clarification_api.py`、`tests/api/test_role_gate_api.py`；
-  全量基线 **1742 passed / 73 skipped**。
+  全量基线 **2104 passed / 77 skipped**。

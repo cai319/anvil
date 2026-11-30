@@ -102,7 +102,7 @@ anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与�
 |---|---|
 | `anvil --version` | 查看 CLI 版本 |
 | `anvil upgrade ...` | 本地 schema 检查/备份/迁移/自检（不依赖后端已启动） |
-| `anvil task ...` | 任务：列表/创建/澄清/委派工单/验收/认领/评论/提交/归档/任务知识 |
+| `anvil task ...` | 任务：列表/创建/澄清/委派工单/验收/认领/评论/提交/归档/任务知识/交付件 |
 | `anvil step ...` | 工作流步骤：show/plan/submit/decide/escalate/replan/packet |
 | `anvil workflow ledger` | 工作流检查台账与指标报告（N_total、有效红、harness 比例等） |
 | `anvil check ...` | 引擎执行的验收检查：template/run/list/show/result/logs/artifacts/cancel |
