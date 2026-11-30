@@ -523,6 +523,104 @@ def _apply_loop_v2_spec(conn: sqlite3.Connection, loop: dict, *,
     return out
 
 
+# 硬上限（issue #68 / T11）：只对 schema_version>=2 生效。旧定义保持既有
+# 行为——body≥1、cycles 可为字符串、嵌套上限 MAX_LOOP_DEPTH=3。
+LOOP_V2_MAX_TOP_LEVEL = 3
+LOOP_V2_MAX_DEPTH = 2          # 顶层 loop 记为第 1 层
+LOOP_V2_BODY_MIN = 2
+LOOP_V2_BODY_MAX = 6
+LOOP_V2_MAX_CYCLES = 50
+LOOP_V2_MAX_EXPANDED_SLICES = 200
+
+
+def _v2_loop_limits(loop: dict, *, loop_id: str, depth: int) -> int | None:
+    """递归校验一个 v2 loop 的规模上限，返回展开后的切片数。
+
+    cycles 引用任务拆分 artifact 时静态无法计数，返回 None（交给运行期）。
+    错误信息带 loop 坐标与拆分建议，方便 Cindy 直接修正草案。
+    """
+    label = f"loop {loop_id}" if loop_id else "loop"
+    if depth > LOOP_V2_MAX_DEPTH:
+        raise ConflictError(
+            f"{label}: nesting depth {depth} exceeds the schema_version>=2 limit "
+            f"of {LOOP_V2_MAX_DEPTH} levels (the top-level loop counts as level 1). "
+            "Flatten the plan or split it into separate workflows.")
+
+    body = loop.get("body")
+    body_steps = body if isinstance(body, list) else []
+    if isinstance(body, list) and not (
+            LOOP_V2_BODY_MIN <= len(body) <= LOOP_V2_BODY_MAX):
+        raise ConflictError(
+            f"{label}: body has {len(body)} step(s); schema_version>=2 requires "
+            f"{LOOP_V2_BODY_MIN}–{LOOP_V2_BODY_MAX} body steps. Split the loop, "
+            "or merge related steps into one body step.")
+
+    raw_cycles = loop.get("cycles")
+    if isinstance(raw_cycles, list):
+        cycle_count: int | None = len(raw_cycles)
+        if cycle_count > LOOP_V2_MAX_CYCLES:
+            raise ConflictError(
+                f"{label}: {cycle_count} explicit cycles exceed the "
+                f"schema_version>=2 limit of {LOOP_V2_MAX_CYCLES}. Split the work "
+                "into more focused loops or separate workflows.")
+    else:
+        cycle_count = None  # artifact 引用，运行期才展开
+
+    per_cycle = 0
+    for index, spec in enumerate(body_steps):
+        nested = spec.get("loop") if isinstance(spec, dict) else None
+        if isinstance(nested, dict):
+            bid = str(spec.get("id") or f"body[{index}]").strip()
+            nested_count = _v2_loop_limits(
+                nested,
+                loop_id=f"{loop_id}.{bid}" if loop_id else bid,
+                depth=depth + 1)
+            if nested_count is None:
+                return None
+            per_cycle += nested_count
+        else:
+            per_cycle += 1
+    if cycle_count is None:
+        return None
+    return cycle_count * per_cycle
+
+
+def _validate_loop_v2_limits(definition: dict) -> None:
+    """校验 v2 定义的 loop 个数、嵌套、body、cycles 与展开切片总数上限。"""
+    steps_key = (
+        "steps" if isinstance(definition.get("steps"), list)
+        else "children" if isinstance(definition.get("children"), list)
+        else None)
+    if steps_key is None:
+        return
+    top_loops = [
+        (index, step) for index, step in enumerate(definition[steps_key])
+        if isinstance(step, dict) and isinstance(step.get("loop"), dict)
+    ]
+    if len(top_loops) > LOOP_V2_MAX_TOP_LEVEL:
+        labels = ", ".join(
+            repr(str(step.get("id") or f"{steps_key}[{index}]"))
+            for index, step in top_loops)
+        raise ConflictError(
+            f"workflow declares {len(top_loops)} top-level loops ({labels}); "
+            f"schema_version>=2 allows at most {LOOP_V2_MAX_TOP_LEVEL}. Split the "
+            "task into separate workflows, or fold related cycles into one loop.")
+
+    total = 0
+    for index, step in top_loops:
+        loop_id = str(step.get("id") or f"{steps_key}[{index}]").strip()
+        count = _v2_loop_limits(step["loop"], loop_id=loop_id, depth=1)
+        if count is None:
+            continue
+        total += count
+        if total > LOOP_V2_MAX_EXPANDED_SLICES:
+            raise ConflictError(
+                f"loop {loop_id!r} pushes the workflow's recursively expanded slice "
+                f"count above {LOOP_V2_MAX_EXPANDED_SLICES}; schema_version>=2 allows "
+                f"at most {LOOP_V2_MAX_EXPANDED_SLICES}. Split the task into smaller "
+                "workflows or reduce cycles/body steps.")
+
+
 def _apply_loop_v2_schema(conn: sqlite3.Connection, definition: dict) -> dict:
     """按 definition.schema_version 分流：仅 v2 处理 step-level loop。"""
     raw_version = definition.get("schema_version")
@@ -562,6 +660,7 @@ def _apply_loop_v2_schema(conn: sqlite3.Connection, definition: dict) -> dict:
         new_steps.append(step)
     out = dict(definition)
     out[steps_key] = new_steps
+    _validate_loop_v2_limits(out)
     return out
 
 
