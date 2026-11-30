@@ -21,6 +21,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
     id, busy, act, setBusy, setError, workflow, setWorkflow, displayWorkflow,
     isViewingHistory, workflowHistory, viewingWorkflow, setViewingWorkflow,
     workflowLoaded, workflowError, workflowMetrics, graphDiff, taskLeases,
+    workflowView, loopConcurrency,
     reserveInput, setReserveInput, dossierBusy, setDossierBusy, seedTemplates,
     seedId, setSeedId, wfView, setWfView, roles, children, runs, setReviewStep,
     setShowWeight, setRuntimeFocus, selectTab, refreshWorkflow,
@@ -153,6 +154,16 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
         <summary className="wf-loop-summary">
           <span className="wf-loop-mark"><Icon name="refresh" size={12} /> {LOOP_TERM}</span>
           <span className={`status tone-${meta.tone}`}>{meta.label}</span>
+          {loopConcurrency.get(loop.sourceStepId) && (
+            <span
+              className={`chip wf-loop-concurrency is-${loopConcurrency.get(loop.sourceStepId)!.concurrency}`}
+              title={loopConcurrency.get(loop.sourceStepId)!.parallel
+                ? "该循环内未阻塞的 cycle 可同时推进"
+                : "该循环内 cycle 按依赖串行推进"}
+            >
+              {loopConcurrency.get(loop.sourceStepId)!.label}
+            </span>
+          )}
           <span className="muted">
             {loop.totalSlices} 个{CYCLE_TERM} · {loop.totalSteps} 个{SLICE_TERM}
             · 已完成 {loop.doneSlices}/{loop.totalSlices} 个{CYCLE_TERM}
@@ -260,7 +271,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
       {displayWorkflow && (
         <>
           <WorkflowSummary workflow={displayWorkflow} taskStatus={task.status}
-            metrics={workflowMetrics} diff={graphDiff} />
+            metrics={workflowMetrics} diff={graphDiff} view={workflowView} />
           {!isViewingHistory && taskLeases && (
             <details className="wf-leases">
               <summary>
@@ -368,6 +379,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
           {wfView === "graph" ? (
             <WorkflowGraph
               workflow={displayWorkflow}
+              view={workflowView}
               roles={roles}
               suspendedStepIds={suspendedStepIds}
               busy={busy}

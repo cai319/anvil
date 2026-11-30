@@ -2127,7 +2127,11 @@ export type WorkflowStep = Required<Schemas["WorkflowStepOut"]> & {
   artifact_verification?: ArtifactVerification | null;
 };
 
-export type Workflow = Required<Omit<Schemas["WorkflowOut"], "steps">> & {
+/** 工作流状态：后端 OpenAPI 派生，但排除没有写入方的 ``failed``（用 terminated）。 */
+export type WorkflowStatus = Exclude<Schemas["WorkflowOut"]["status"], "failed">;
+
+export type Workflow = Required<Omit<Schemas["WorkflowOut"], "steps" | "status">> & {
+  status: WorkflowStatus;
   steps: WorkflowStep[];
 };
 
