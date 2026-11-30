@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import shutil
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -10,7 +9,7 @@ from .. import config, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..platform import factory
 from ..schemas import ContextManifestOut, RunOut, SubagentRecordOut
-from ..util import ConflictError, now_iso
+from ..util import ConflictError, now_iso, now_utc
 from . import access
 
 router = APIRouter()
@@ -168,7 +167,7 @@ def _backup_home(role_slug: str) -> str | None:
         return None
     backups = config.DATA_DIR / "backups"
     backups.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = now_utc().strftime("%Y%m%d-%H%M%SZ")
     target = backups / f"{role_slug}-{stamp}"
     try:
         return shutil.make_archive(str(target), "gztar", root_dir=str(home))

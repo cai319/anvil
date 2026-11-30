@@ -29,21 +29,14 @@ from .services import (governance, knowledge_completion, knowledge_harvest, leas
                        slice_decisions, tasks as tasks_service)
 from .services import wake as wake_service
 from .services import workflow as workflow_service
-from .util import ConflictError, now_iso
+from .util import ConflictError, now_iso, now_utc, seconds_since
 
 logger = logging.getLogger(__name__)
 
 
 def _elapsed_seconds(started_at: str | None) -> float:
-    if not started_at:
-        return 0.0
-    try:
-        start = datetime.fromisoformat(started_at)
-        if start.tzinfo is None:
-            start = start.replace(tzinfo=timezone.utc)  # 无时区视为 UTC
-        return (datetime.now(timezone.utc) - start).total_seconds()
-    except (ValueError, TypeError):
-        return 0.0
+    elapsed = seconds_since(started_at)
+    return elapsed if elapsed is not None else 0.0
 
 
 class Scheduler:
@@ -307,7 +300,7 @@ class Scheduler:
                 backups.chmod(0o700)
             except OSError:
                 pass
-            stamp = datetime.now().strftime("%Y%m%d")
+            stamp = now_utc().strftime("%Y%m%d")
             target = backups / f"anvil-{stamp}.db"
             if not target.exists():
                 src = sqlite3.connect(self.db_path)
@@ -323,7 +316,7 @@ class Scheduler:
                     target.chmod(0o600)
                 except OSError:
                     pass
-            cutoff = datetime.now().timestamp() - config.BACKUP_KEEP_DAYS * 86400
+            cutoff = now_utc().timestamp() - config.BACKUP_KEEP_DAYS * 86400
             for old in backups.glob("anvil-*.db"):
                 try:
                     if old.stat().st_mtime < cutoff:
@@ -825,19 +818,14 @@ class Scheduler:
             last = r["last_act"] or r["started_at"]
             if not last:
                 continue
-            try:
-                parsed = datetime.fromisoformat(last)
-                if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=timezone.utc)
-                elapsed = (now - parsed).total_seconds()
-            except (ValueError, TypeError):
+            elapsed = seconds_since(last, now=now)
+            if elapsed is None:
                 continue
             if elapsed < config.STEP_NUDGE_SECONDS:
                 continue
             if r["last_nudge_at"]:
-                try:
-                    since = (now - datetime.fromisoformat(r["last_nudge_at"])).total_seconds()
-                except (ValueError, TypeError):
+                since = seconds_since(r["last_nudge_at"], now=now)
+                if since is None:
                     since = config.STEP_NUDGE_SECONDS
                 if since < config.STEP_NUDGE_SECONDS:
                     continue
@@ -1000,15 +988,10 @@ class Scheduler:
             if attempts >= 2:
                 last = run.get("ended_at") or run.get("started_at")
                 if last:
-                    try:
-                        last_dt = datetime.fromisoformat(last)
-                        if last_dt.tzinfo is None:
-                            last_dt = last_dt.replace(tzinfo=timezone.utc)
-                        if (now_dt - last_dt).total_seconds() < (
-                                self._run_recovery_backoff(attempts)):
-                            continue
-                    except (ValueError, TypeError):
-                        pass
+                    elapsed = seconds_since(last, now=now_dt)
+                    if elapsed is not None and elapsed < (
+                            self._run_recovery_backoff(attempts)):
+                        continue
             dispatch_service.append_wake_note(
                 conn, run_id,
                 f"[后端重启自动恢复 #{attempts}] 服务已重启，本次运行已自动恢复。"
@@ -1099,14 +1082,9 @@ class Scheduler:
                 continue
             last = run.get("ended_at") or run.get("started_at")
             if last:
-                try:
-                    last_dt = datetime.fromisoformat(last)
-                    if last_dt.tzinfo is None:
-                        last_dt = last_dt.replace(tzinfo=timezone.utc)
-                    if (now_dt - last_dt).total_seconds() < self._run_recovery_backoff(attempts):
-                        continue
-                except (ValueError, TypeError):
-                    pass
+                elapsed = seconds_since(last, now=now_dt)
+                if elapsed is not None and elapsed < self._run_recovery_backoff(attempts):
+                    continue
             if attempts > max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS)):
                 conn.execute(
                     "UPDATE runs SET recovery_exhausted=1 WHERE id=?", (run["id"],))
@@ -1381,12 +1359,8 @@ class Scheduler:
             updated_at = row["updated_at"]
             if not updated_at:
                 continue
-            try:
-                dead_since = datetime.fromisoformat(updated_at)
-                if dead_since.tzinfo is None:
-                    dead_since = dead_since.replace(tzinfo=timezone.utc)
-                dead_for = (now - dead_since).total_seconds()
-            except (ValueError, TypeError):
+            dead_for = seconds_since(updated_at, now=now)
+            if dead_for is None:
                 continue
             if dead_for < config.RUN_DEAD_GRACE_SECONDS:
                 continue
