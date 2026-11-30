@@ -188,7 +188,12 @@ async def test_confirm_starts_planner_with_brief(client, seeded):
     body = confirm.json()
     assert body["clarification"]["status"] == "confirmed"
     assert "[anvil:plan]" in body["run"]["prompt"]
-    assert "已确认任务简报" in body["run"]["prompt"]
+    # 简报不再冻结进 run prompt：由上下文装配器冷唤醒时实时读取。
+    assert "已确认任务简报" not in body["run"]["prompt"]
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["status"] == "confirmed"
+    assert state["brief"]["goal"] == "实现登录"
 
     task = (await client.get(
         f"{API}/tasks/{tid}", headers=auth_headers())).json()

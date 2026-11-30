@@ -386,43 +386,17 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
             else:
                 return existing
 
-    roster = build_roster(conn, task_id, assignees)
+    # run 只保存最小阶段输入；简报、Roster、知识、时间线、契约由上下文装配器
+    # 在每次冷唤醒时从 DB 实时读取（见 services.context_assembler）。
     prompt = (
         PLAN_MARKER + "\n"
         + PLANNING_PROTOCOL
         + "\n\n" + REVISION_PROTOCOL
-        + "\n\n## 参与角色（Roster）\n"
-        + render_roster(conn, task_id, roster)
     )
-    size_block = _task_size_block(task)
-    if size_block:
-        prompt += "\n\n## 任务规模信息（用于判断是否需要切片）\n" + size_block
-    knowledge_block = _task_knowledge_block(conn, task)
-    if knowledge_block:
-        prompt += "\n\n## 任务知识与仓库上下文\n" + knowledge_block
-    brief_block = _brief_block(task)
-    if brief_block:
-        prompt += "\n\n## 已确认任务简报（必须遵守）\n" + brief_block
-    role_authorization = _role_authorization_block(conn, task_id, assignees)
-    if role_authorization:
-        prompt += "\n\n## 已批准但未完成的角色追加（必须处理）\n" + role_authorization
-    try:
-        from . import templates as template_service
-        seed_block = template_service.render_seed_for_prompt(conn, task)
-    except Exception:  # noqa: BLE001 —— 模板种子失败不应阻断规划
-        seed_block = ""
-    if seed_block:
-        prompt += "\n\n## 工作流模板种子（建议骨架，需结合任务调整）\n" + seed_block
     if extra_constraint.strip():
         prompt += "\n\n## 规划约束（必须遵守）\n" + extra_constraint.strip()
-    try:
-        from . import workflow as workflow_service
-        wf = workflow_service.get_for_task(conn, task_id)
-    except Exception:  # noqa: BLE001 —— 摘要失败不影响规划
-        wf = None
-    if wf:
-        prompt += "\n\n## 当前 workflow（只读参考；如需调整请提交新草案）\n" + _workflow_summary(wf)
-    run = runs_service.create_run(conn, planner, task_id, prompt=prompt)
+    run = runs_service.create_run(
+        conn, planner, task_id, prompt=prompt, stage="planning")
     if orchestrator:
         try:
             orchestrator.pump(db_path, run["id"], "wake", {})

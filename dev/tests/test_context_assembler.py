@@ -1,0 +1,178 @@
+"""Context Packet：冷唤醒规划/澄清 run 的唯一输入包。
+
+外部行为（公开接缝）：
+- 规划/澄清冷唤醒只构造一个 ``WakePacket``，内含阶段协议、实时简报、
+  Roster、知识、时间线、任务契约；
+- 简报每次从 DB 实时读取，不依赖冻结在 run 里的旧副本；
+- ``context_manifests`` 记录 ``kind=packet``、stage、区块与预算。
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from anvil import config
+from anvil.db import connect
+from anvil.graph import render
+from anvil.services import context_assembler, memory, planning, roles as roles_service
+from anvil.services import runs as runs_service
+from anvil.services import tasks as tasks_service
+from anvil.util import now_iso, jloads
+
+pytest.importorskip("anvil.graph")
+
+
+BRIEF = {
+    "goal": "让审计员能快速定位 JWT 算法缺陷",
+    "true_intent": "降低误报并给出可复现 PoC",
+    "acceptance": ["覆盖 alg=none", "给出复现脚本"],
+    "constraints": ["只读，不改生产代码"],
+    "plan_shape": "loop",
+    "weight": "standard",
+}
+
+
+@pytest.fixture
+def conn(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "AGENTS_DIR", tmp_path / "agents")
+    c = connect(str(tmp_path / "packet.db"))
+    roles_service.create(c, slug="dev", display_name="Dev", definition={
+        "runtime": {"id": "claude-code"},
+        "capabilities": {"python": 0.9},
+        "responsibilities": ["实现"],
+        "concurrency": {"max_parallel": 2},
+        "workspace": {"repos": ["repo-a"]},
+    })
+    yield c
+    c.close()
+
+
+def _task(conn, *, status="confirmed"):
+    task = tasks_service.create(
+        conn, title="JWT 审计", description="检查 JWT 实现", repo="openssl",
+        tags=["jwt"], acceptance=["覆盖 alg=none", "给出复现脚本"],
+        assignees=["dev"])
+    conn.execute(
+        "UPDATE tasks SET clarification_status=?, intent_brief_json=? WHERE id=?",
+        (status, json.dumps(BRIEF, ensure_ascii=False), task["id"]))
+    conn.commit()
+    # 任务知识快照 + 会话时间线，用于验证知识与时间线各只出现一次。
+    memory.write_note(
+        conn, "dev", f"knowledge/{task['id']}/snapshot.md",
+        "SNAPSHOTUNIQUE jwt strict 口径", kind="task_snapshot",
+        scope="task", task_id=task["id"])
+    tasks_service.comment(conn, task["id"], "pm", "TIMELINEUNIQUE 请先覆盖 alg=none")
+    return tasks_service.get(conn, task["id"])
+
+
+def test_planning_packet_contains_each_section_once(conn):
+    task = _task(conn)
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning")
+    text = packet.render()
+
+    # 阶段协议来自 T03 加载器
+    assert packet.protocol == (
+        render.PLANNING_PROTOCOL + "\n\n" + render.REVISION_PROTOCOL)
+    assert render.PLANNING_PROTOCOL in text
+    # 实时简报
+    assert "已确认任务简报" in text and BRIEF["goal"] in text
+    # Roster
+    assert "## 参与角色（Roster）" in text and "dev" in text
+    # 任务契约
+    assert "## 任务契约" in text and task["id"] in text and "覆盖 alg=none" in text
+    # 知识 / 时间线各只出现一次
+    assert text.count("## 最近知识快照") == 1
+    assert "SNAPSHOTUNIQUE" in text
+    assert text.count("## 最近 25 条消息") == 1
+    assert "TIMELINEUNIQUE" in text
+
+
+def test_brief_is_read_live_from_db(conn):
+    task = _task(conn)
+    first = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning").render()
+    assert BRIEF["goal"] in first
+
+    changed = dict(BRIEF)
+    changed["goal"] = "LIVEGOAL 修改后的目标"
+    conn.execute(
+        "UPDATE tasks SET intent_brief_json=? WHERE id=?",
+        (json.dumps(changed, ensure_ascii=False), task["id"]))
+    conn.commit()
+
+    second = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning").render()
+    assert "LIVEGOAL 修改后的目标" in second
+    assert BRIEF["goal"] not in second  # 旧简报不得残留
+
+
+def test_packet_manifest_records_stage_sections_and_budget(conn):
+    task = _task(conn)
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning")
+    packet_id = context_assembler.record_packet(conn, packet)
+    assert packet_id is not None
+    row = conn.execute(
+        "SELECT * FROM context_manifests WHERE id=?", (packet_id,)).fetchone()
+    assert row["kind"] == "packet"
+    assert row["stage"] == "planning"
+    assert row["budget_chars"] > 0
+    assert row["total_chars"] > 0
+    blocks = jloads(row["blocks_json"], [])
+    names = {b["name"] for b in blocks}
+    assert {"protocol", "brief", "roster", "knowledge", "timeline",
+            "contract"} <= names
+
+
+def test_clarify_packet_uses_draft_brief_and_protocol(conn):
+    task = _task(conn, status="in_progress")
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="clarify")
+    text = packet.render()
+    assert packet.protocol == render.CLARIFY_PROTOCOL
+    assert render.CLARIFY_PROTOCOL in text
+    assert "当前简报草稿" in text and BRIEF["goal"] in text
+    assert "## 参与角色（Roster）" in text
+    assert "## 任务契约" in text
+
+
+def test_packet_stage_detection_prefers_stage_column_then_marker(conn):
+    task = _task(conn)
+    planned = runs_service.create_run(
+        conn, "dev", task["id"], prompt="[anvil:plan]\n", stage="planning")
+    assert context_assembler.packet_stage_for_run(conn, planned["id"]) == "planning"
+
+    legacy = runs_service.create_run(
+        conn, "dev", task["id"], prompt="[anvil:clarify]\n请澄清")
+    assert context_assembler.packet_stage_for_run(conn, legacy["id"]) == "clarify"
+
+    normal = runs_service.create_run(conn, "dev", task["id"], prompt="普通任务")
+    assert context_assembler.packet_stage_for_run(conn, normal["id"]) is None
+
+
+def test_start_planner_run_packet_uses_live_brief(conn, tmp_path):
+    """start_planner_run 只冻结最小阶段输入；简报由装配器实时读取。"""
+    task = _task(conn)
+    run = planning.start_planner_run(
+        conn, str(tmp_path / "plan.db"), None, task["id"], "dev",
+        assignees=["dev"])
+    assert "[anvil:plan]" in (run.get("prompt") or "")
+
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=run["id"], role="dev", task_id=task["id"], stage="planning")
+    text = packet.render()
+    assert BRIEF["goal"] in text
+    assert "## 参与角色（Roster）" in text
+
+    changed = dict(BRIEF)
+    changed["goal"] = "REPLANLIVE 新目标"
+    conn.execute(
+        "UPDATE tasks SET intent_brief_json=? WHERE id=?",
+        (json.dumps(changed, ensure_ascii=False), task["id"]))
+    conn.commit()
+    again = context_assembler.build_wake_packet(
+        conn, run_id=run["id"], role="dev", task_id=task["id"], stage="planning")
+    assert "REPLANLIVE 新目标" in again.render()
+    assert BRIEF["goal"] not in again.render()
