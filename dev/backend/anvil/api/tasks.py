@@ -1170,16 +1170,13 @@ def _auth_run_context(conn, auth: Auth, tid: str) -> dict:
     if auth.test_bypass or not auth.run_id:
         return empty
     row = conn.execute(
-        "SELECT task_id, slice_key, step_id FROM runs WHERE id=?",
+        "SELECT task_id, slice_key, cycle_key, step_id FROM runs WHERE id=?",
         (auth.run_id,)).fetchone()
     if row is None or row["task_id"] != tid:
         return empty
-    return {"run_id": auth.run_id, "slice_key": row["slice_key"],
+    return {"run_id": auth.run_id,
+            "slice_key": row["cycle_key"] or row["slice_key"],
             "step_id": row["step_id"]}
-
-
-def _auth_slice_key(conn, auth: Auth, tid: str) -> str | None:
-    return _auth_run_context(conn, auth, tid)["slice_key"]
 
 
 @router.post("/{tid}/note", response_model=TaskOut)
@@ -1214,10 +1211,12 @@ def comment_task(tid: str, body: CommentIn, conn=Depends(get_db), auth: Auth = D
     held = _held_response(conn, tid, auth, body.model_dump())
     if held is not None:
         return held
+    ctx = _auth_run_context(conn, auth, tid)
     try:
         result = services.tasks.comment(
             conn, tid, auth.role or "human", body.body,
-            slice_key=_auth_slice_key(conn, auth, tid))
+            slice_key=ctx["slice_key"], step_id=ctx["step_id"],
+            run_id=ctx["run_id"])
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
     events.publish("task", {"id": tid, "kind": "comment"})
@@ -1594,7 +1593,9 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     target = str(body.get("target") or "human")
     message = _strip_leading_mention(conn, str(body.get("message") or ""), target)
     source_ctx = _auth_run_context(conn, auth, tid)
-    explicit_slice = str(body.get("slice_key") or "").strip() or None
+    # migrate（#102）：优先 cycle_key；旧 slice_key 继续作为别名。
+    explicit_slice = str(
+        body.get("cycle_key") or body.get("slice_key") or "").strip() or None
     if explicit_slice:
         source_ctx = {**source_ctx, "slice_key": explicit_slice}
     sender = auth.role or "human"
@@ -2210,16 +2211,19 @@ def create_dispatch(tid: str, body: dict, request: Request, conn=Depends(get_db)
     if not target_role or not message:
         raise HTTPException(status_code=422, detail="target_role and message are required")
     source_run_id = body.get("source_run_id") or auth.run_id
-    source_slice_key = str(body.get("slice_key") or "").strip() or None
+    # migrate（#102）：优先 cycle_key；旧 slice_key 继续作为别名。
+    source_slice_key = str(
+        body.get("cycle_key") or body.get("slice_key") or "").strip() or None
     source_step_id = str(body.get("source_step_id") or "").strip() or None
     if source_run_id:
         run = conn.execute(
-            "SELECT task_id, slice_key, step_id FROM runs WHERE id=?",
+            "SELECT task_id, slice_key, cycle_key, step_id FROM runs WHERE id=?",
             (source_run_id,)).fetchone()
         if run is None or run["task_id"] != tid:
             source_run_id = None
         else:
-            source_slice_key = source_slice_key or run["slice_key"]
+            source_slice_key = (
+                source_slice_key or run["cycle_key"] or run["slice_key"])
             source_step_id = source_step_id or run["step_id"]
     requester = ("human" if auth.role in (None, "human") or auth.test_bypass
                  else auth.role)

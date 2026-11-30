@@ -181,7 +181,7 @@ def project_instruction(target: Path, instruction_md: str, task: dict,
             f"## 任务：{task_title}",
             task_body or "",
             f"## 当前任务知识快照\n{snapshot.strip()}" if snapshot.strip() else "",
-            "## 协议",
+            "## 协议" if protocol_text else "",
             protocol_text,
         ) if p
     )

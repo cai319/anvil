@@ -402,6 +402,16 @@ class WorkflowStepOut(BaseModel):
     lease_fence: int | None = None
 
 
+class SliceCriteriaOut(BaseModel):
+    """slice 首轮结构化 comment 里细化出的准则；缺失只提醒，不阻断提交。"""
+
+    present: bool = False
+    entry: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    invalid: bool = False
+    warning: str | None = None
+
+
 class WorkflowSliceOut(BaseModel):
     """一个 slice（workflow_steps 行）；不含多个逻辑 step。"""
 
@@ -421,6 +431,10 @@ class WorkflowSliceOut(BaseModel):
     # 占位：slice 级 pending 决策由后续 ticket 接入。
     pending_decision_id: str | None = None
     updated_at: str | None = None
+    # T15：所属 cycle 的规格（含交付物/验收/阶段/阻塞）。
+    cycle_spec: dict | None = None
+    # T16：slice 自己细化后的入口/验收准则（缺失带非阻断 warning）。
+    criteria: SliceCriteriaOut | None = None
 
 
 class WorkflowCycleOut(BaseModel):
@@ -434,6 +448,12 @@ class WorkflowCycleOut(BaseModel):
     # 审批/读模型：cycle 交付物与验收（schema_version=2 必填）。
     delivers: list[str] = Field(default_factory=list)
     acceptance: list[str] = Field(default_factory=list)
+    # T15/T16：cycle 入口准则，与 slice 细化准则一起展示。
+    entry: list[str] = Field(default_factory=list)
+    # cycle 间阻塞关系（T14）：同 loop 内更早的 cycle key。
+    blocked_by: list[str] = Field(default_factory=list)
+    # refactor loop 的阶段：expand → migrate → contract（其他 kind 为 None）。
+    phase: Literal["expand", "migrate", "contract"] | None = None
 
 
 class WorkflowLoopOut(BaseModel):
@@ -1075,7 +1095,8 @@ class TaskLeasesOut(BaseModel):
 class RoleTaskContextOut(BaseModel):
     context_key: str | None = None
     task_id: str | None = None
-    slice_key: str | None = None
+    slice_key: str | None = Field(default=None, deprecated=True)
+    cycle_key: str | None = None
     slice_title: str | None = None
     task_title: str
     task_status: str | None = None
@@ -1091,7 +1112,8 @@ class RoleTaskContextOut(BaseModel):
 class RoleQueueItemOut(BaseModel):
     run_id: str | None = None
     task_id: str | None = None
-    slice_key: str | None = None
+    slice_key: str | None = Field(default=None, deprecated=True)
+    cycle_key: str | None = None
 
 
 class RoleQueueTaskOut(BaseModel):
@@ -1104,7 +1126,8 @@ class RoleQueueTaskOut(BaseModel):
 
 class RoleQueueContextOut(BaseModel):
     task_id: str | None = None
-    slice_key: str | None = None
+    slice_key: str | None = Field(default=None, deprecated=True)
+    cycle_key: str | None = None
     count: int = 0
     ahead_count: int = 0
 
@@ -1146,9 +1169,11 @@ class RoleRuntimeStatusOut(BaseModel):
     current_task_id: str | None = None
     current_run_id: str | None = None
     current_step_id: str | None = None
-    current_slice_key: str | None = None
+    current_slice_key: str | None = Field(default=None, deprecated=True)
+    current_cycle_key: str | None = None
     context_task_id: str | None = None
-    context_slice_key: str | None = None
+    context_slice_key: str | None = Field(default=None, deprecated=True)
+    context_cycle_key: str | None = None
     context_key: str | None = None
     switching: bool = False
     queue_len: int = 0
@@ -1465,6 +1490,7 @@ class NoteWriteIn(BaseModel):
     scope: str | None = None
     task_id: str | None = None
     slice_key: str | None = None
+    cycle_key: str | None = None
     source_task: str | None = None
     tags: list[str] = Field(default_factory=list)
     repo: str | None = None

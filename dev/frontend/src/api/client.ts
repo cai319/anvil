@@ -729,6 +729,7 @@ export const api = {
       acceptance?: string[];
       scope_paths?: string[];
       slice_key?: string | null;
+      cycle_key?: string | null;
       context_mode?: "auto" | "reuse" | "switch" | "dispatch";
       force?: boolean;
     },
@@ -2365,12 +2366,16 @@ export interface BoardDraft {
       contract?: string;
       // step-level loop（schema_version=2）：审批页展示每个 cycle 的交付物/验收。
       loop?: {
+        kind?: string;
         cycles?: (string | {
           key?: string;
           id?: string;
           title?: string;
           delivers?: string[];
           acceptance?: string[];
+          blocked_by?: string[];
+          // refactor loop 的阶段：expand → migrate → contract。
+          phase?: string;
         })[];
         concurrency?: string;
       } | null;

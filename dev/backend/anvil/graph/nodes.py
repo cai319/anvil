@@ -790,7 +790,9 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
         knowledge_repos=ctx.get("knowledge_repos"),
         prompt=(((str(run.get("wake_note") or "").strip() + "\n\n")
                  if run.get("wake_note") else "") + (run.get("prompt") or "")),
-        protocol=_projection_protocol(conn, run, effective),
+        # 工作区 CLAUDE.md 只写稳定角色/任务契约；阶段协议由上下文包在唤醒时
+        # 注入一次，不再在投影里重复一份（冷包含协议，warm 包只给增量）。
+        protocol="",
     )
     _project_catalog(conn, effective, workspace_path, run["role_slug"])
     if app_config.CONTEXT_MANIFEST_ENABLED:
@@ -818,8 +820,7 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
             {"name": "task", "layer": "L1", "kind": "task",
              "scope": "task", "source_ids": [task.get("id")] if task else [],
              "chars": len(str((task or {}).get("description") or ""))},
-            {"name": "protocol", "layer": "L0", "kind": "protocol",
-             "chars": len(_protocol_for_run(conn, run))},
+            # 阶段协议不在投影里（由上下文包注入），manifest 不再记 protocol 块。
         ]
         try:
             context_manifest_service.record(
