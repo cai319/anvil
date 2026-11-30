@@ -1095,7 +1095,8 @@ class TaskLeasesOut(BaseModel):
 class RoleTaskContextOut(BaseModel):
     context_key: str | None = None
     task_id: str | None = None
-    slice_key: str | None = None
+    slice_key: str | None = Field(default=None, deprecated=True)
+    cycle_key: str | None = None
     slice_title: str | None = None
     task_title: str
     task_status: str | None = None
@@ -1111,7 +1112,8 @@ class RoleTaskContextOut(BaseModel):
 class RoleQueueItemOut(BaseModel):
     run_id: str | None = None
     task_id: str | None = None
-    slice_key: str | None = None
+    slice_key: str | None = Field(default=None, deprecated=True)
+    cycle_key: str | None = None
 
 
 class RoleQueueTaskOut(BaseModel):
@@ -1124,7 +1126,8 @@ class RoleQueueTaskOut(BaseModel):
 
 class RoleQueueContextOut(BaseModel):
     task_id: str | None = None
-    slice_key: str | None = None
+    slice_key: str | None = Field(default=None, deprecated=True)
+    cycle_key: str | None = None
     count: int = 0
     ahead_count: int = 0
 
@@ -1166,9 +1169,11 @@ class RoleRuntimeStatusOut(BaseModel):
     current_task_id: str | None = None
     current_run_id: str | None = None
     current_step_id: str | None = None
-    current_slice_key: str | None = None
+    current_slice_key: str | None = Field(default=None, deprecated=True)
+    current_cycle_key: str | None = None
     context_task_id: str | None = None
-    context_slice_key: str | None = None
+    context_slice_key: str | None = Field(default=None, deprecated=True)
+    context_cycle_key: str | None = None
     context_key: str | None = None
     switching: bool = False
     queue_len: int = 0
@@ -1485,6 +1490,7 @@ class NoteWriteIn(BaseModel):
     scope: str | None = None
     task_id: str | None = None
     slice_key: str | None = None
+    cycle_key: str | None = None
     source_task: str | None = None
     tags: list[str] = Field(default_factory=list)
     repo: str | None = None
