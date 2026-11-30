@@ -109,12 +109,9 @@ def create_draft(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth
             raise HTTPException(
                 status_code=403,
                 detail="agent draft must reference a task or workspace it participates in")
-    if access.is_agent(auth):
-        # 真实 Agent 不能伪造 created_by；测试旁路仍按声明的角色记录，覆盖审批校验链路。
-        created_by = f"agent:{auth.role}"
-    else:
-        created_by = body.get("created_by") or (
-            f"agent:{auth.role}" if auth.role and auth.role != "human" else "human")
+    # created_by 只能来自认证主体：请求体中的 created_by 不可信，忽略之。
+    created_by = ("human" if auth.role in (None, "human")
+                  else f"agent:{auth.role}")
     try:
         draft = services.board.create_draft(
             conn, goal=goal, tree=tree, created_by=created_by,

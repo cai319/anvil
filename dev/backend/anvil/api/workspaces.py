@@ -42,10 +42,12 @@ def list_workspaces(conn=Depends(get_db), auth: Auth = Depends(get_auth)):
 
 
 @router.get("/workspaces/{ws_id}")
-def get_workspace(ws_id: str, conn=Depends(get_db)):
+def get_workspace(ws_id: str, conn=Depends(get_db),
+                  auth: Auth = Depends(get_auth)):
     channel = services.workspace.get_channel(conn, ws_id)
     if channel is None:
         raise HTTPException(status_code=404, detail="workspace not found")
+    access.assert_workspace_read(conn, auth, ws_id)
     return channel
 
 
