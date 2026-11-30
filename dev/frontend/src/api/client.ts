@@ -1,4 +1,5 @@
 import type { components } from "./schema";
+import { ApiError, type RevisionImpact } from "./errors";
 
 const BASE = "/api/v1";
 
@@ -315,16 +316,24 @@ async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
     // FastAPI 的错误原因在响应体 detail 里；只显示状态码会丢失最有用的诊断信息。
     const raw = await res.text().catch(() => "");
-    let detail = raw.trim();
+    let detail: unknown = raw.trim();
+    let detailText = raw.trim();
     try {
       const parsed = JSON.parse(raw);
-      if (typeof parsed?.detail === "string") detail = parsed.detail;
-      else if (parsed?.detail != null) detail = JSON.stringify(parsed.detail);
+      if (typeof parsed?.detail === "string") {
+        detail = parsed.detail;
+        detailText = parsed.detail;
+      } else if (parsed?.detail != null) {
+        detail = parsed.detail;
+        detailText = JSON.stringify(parsed.detail);
+      }
     } catch {
       // 非 JSON 响应：保留原文
     }
-    throw new Error(
-      detail ? `${res.status} ${res.statusText}: ${detail}` : `${res.status} ${res.statusText}`,
+    throw new ApiError(
+      detailText ? `${res.status} ${res.statusText}: ${detailText}` : `${res.status} ${res.statusText}`,
+      res.status,
+      detail,
     );
   }
   return res.json() as Promise<T>;
@@ -1800,15 +1809,6 @@ export interface AnvilEvent {
 /** onboarding 助理（Cindy）是系统默认角色，不参与任务成员选择。 */
 export function isOnboardingRole(r: Role): boolean {
   return (r.definition as Record<string, unknown> | undefined)?.kind === "onboarding";
-}
-
-interface RevisionImpact {
-  classification: "safe_loop" | "safe_future" | "safe_external" | "requires_restart" | "stale" | "invalid";
-  safe: boolean;
-  summary: string;
-  affected_steps?: string[];
-  blocked_by?: { step_id?: string | null; status?: string; reason?: string }[];
-  diff?: Record<string, unknown>;
 }
 
 interface RoleSuggestionBlocker {
