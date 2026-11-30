@@ -430,6 +430,9 @@ class WorkflowCycleOut(BaseModel):
     slice_count: int = 0
     done_count: int = 0
     pending_decision_count: int = 0
+    # 审批/读模型：cycle 交付物与验收（schema_version=2 必填）。
+    delivers: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
 
 
 class WorkflowLoopOut(BaseModel):

@@ -9,6 +9,7 @@ import { RoleAvatar } from "../../components/RoleAvatar";
 import { Icon } from "../../components/Icon";
 import { confirmDialog, promptDialog } from "../../components/dialogs";
 import { formatClock } from "../../time";
+import { CYCLE_TERM } from "../../sliceModel";
 import { runStatusLabel } from "../../statusVocabulary";
 import { TaskSidePanel } from "./TaskSidePanel";
 import {
@@ -430,6 +431,29 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                           {s.id ? `${s.id} ` : ""}{s.title}{" -> "}{s.role ?? "未指派"}
                           {s.kind === "plan_slices" ? "（循环计划）" : ""}
                           {s.depends_on?.length ? `（依赖 ${s.depends_on.join("、")}）` : ""}
+                          {Array.isArray(s.loop?.cycles)
+                            && s.loop.cycles.some((c) => typeof c === "object" && c !== null) && (
+                            <ul className="draft-cycle-specs"
+                              style={{ margin: "2px 0 0", paddingLeft: 16 }}>
+                              {s.loop.cycles.map((c, ci) => {
+                                if (typeof c !== "object" || c === null) return null;
+                                const details = [
+                                  c.delivers?.length
+                                    ? `交付：${c.delivers.join("；")}` : "",
+                                  c.acceptance?.length
+                                    ? `验收：${c.acceptance.join("；")}` : "",
+                                ].filter(Boolean);
+                                return (
+                                  <li key={c.key ?? c.id ?? ci}>
+                                    {CYCLE_TERM} {c.title || c.key || c.id}
+                                    {details.length > 0 && (
+                                      <span className="muted"> · {details.join(" · ")}</span>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
                         </li>
                       ))}
                     </ul>

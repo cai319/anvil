@@ -37,6 +37,7 @@ describe("toWorkflowView with a slices read model", () => {
         {
           cycle_key: "c1", title: "认证", loop_id: "L1", status: "running",
           slice_count: 2, done_count: 1, pending_decision_count: 0,
+          delivers: ["登录可选单点"], acceptance: ["刷新后登录态保持"],
         },
         {
           cycle_key: "c2", title: "支付", loop_id: "L1", status: "pending",
@@ -88,6 +89,8 @@ describe("toWorkflowView with a slices read model", () => {
     expect(view.loops[0].cycles[0].slices.map((s) => s.step_id)).toEqual([
       "L1.c1.implement", "L1.c1.test",
     ]);
+    expect(view.loops[0].cycles[0].delivers).toEqual(["登录可选单点"]);
+    expect(view.loops[0].cycles[0].acceptance).toEqual(["刷新后登录态保持"]);
     expect(view.standalone.map((s) => s.step_id)).toEqual(["scope"]);
   });
 });

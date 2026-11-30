@@ -38,6 +38,9 @@ export interface WorkflowViewCycle {
   slice_count: number;
   done_count: number;
   pending_decision_count: number;
+  /** 审批/读模型：cycle 交付物与验收（schema_version=2）。 */
+  delivers?: string[];
+  acceptance?: string[];
   slices: WorkflowViewSlice[];
 }
 
@@ -112,6 +115,8 @@ export interface WorkflowSlicesCycleInput {
   slice_count?: number | null;
   done_count?: number | null;
   pending_decision_count?: number | null;
+  delivers?: string[] | null;
+  acceptance?: string[] | null;
 }
 
 export interface WorkflowSlicesLoopInput {
@@ -274,6 +279,8 @@ function viewFromSlices(
       done_count: count(cycle.done_count) || doneCount(cycleSlices),
       pending_decision_count: count(cycle.pending_decision_count)
         || pendingDecisionCount(cycleSlices),
+      delivers: (cycle.delivers ?? []).map(text).filter(Boolean),
+      acceptance: (cycle.acceptance ?? []).map(text).filter(Boolean),
       slices: cycleSlices,
     };
   });

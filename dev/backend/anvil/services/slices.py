@@ -75,11 +75,43 @@ def _slice_payload(task_id: str, row: sqlite3.Row, fallback_index: int,
     }
 
 
-def _loop_specs_by_id(definition: dict) -> dict[str, dict]:
-    """从 workflow definition 里取每个 loop header 的 body 与并发声明。
+def _text_list(value) -> list[str]:
+    """宽容量表解析：非列表回退为空，过滤空串。"""
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if str(item).strip()]
 
-    loop header 行保留原始 ``loop`` 规格（含嵌套）。读模型据此展示 body 与
-    concurrency；旧数据没有 loop 规格时回退到行推断。
+
+def _cycle_specs(loop: dict) -> dict[str, dict]:
+    """从 loop.cycles 里取每个 cycle 的交付物/验收（schema_version=2）。
+
+    旧定义是字符串 cycles 或 artifact 引用，没有逐 cycle 规格，返回空映射；
+    该 cycle 的 delivers/acceptance 在读模型里回退为 []。
+    """
+    raw = loop.get("cycles")
+    specs: dict[str, dict] = {}
+    if not isinstance(raw, list):
+        return specs
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or item.get("id") or "").strip()
+        if not key:
+            continue
+        specs[key] = {
+            "title": str(item.get("title") or "").strip() or None,
+            "delivers": _text_list(item.get("delivers")),
+            "acceptance": _text_list(item.get("acceptance")),
+        }
+    return specs
+
+
+def _loop_specs_by_id(definition: dict) -> dict[str, dict]:
+    """从 workflow definition 里取每个 loop header 的 body、并发与 cycle 规格。
+
+    loop header 行保留原始 ``loop`` 规格（含嵌套）。读模型据此展示 body、
+    concurrency 以及每个 cycle 的 delivers/acceptance；旧数据没有 loop 规格时
+    回退到行推断。
     """
     out: dict[str, dict] = {}
     steps = definition.get("steps") or definition.get("children") or []
@@ -98,6 +130,7 @@ def _loop_specs_by_id(definition: dict) -> dict[str, dict]:
         out[loop_id] = {
             "body": [item for item in body if item],
             "concurrency": "parallel" if concurrency == "parallel" else "serial",
+            "cycle_specs": _cycle_specs(loop),
         }
     return out
 
@@ -160,15 +193,19 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         items = cycle_slices[key]
         statuses = [item["status"] for item in items]
         done = sum(1 for status in statuses if status in STEP_DONE)
+        spec = (loop_specs.get(key[0]) or {}).get("cycle_specs", {}).get(key[1]) or {}
         cycles.append({
             "cycle_key": key[1],
-            "title": next((item["title"] for item in items if item["title"]), None),
+            "title": spec.get("title")
+            or next((item["title"] for item in items if item["title"]), None),
             "loop_id": key[0],
             "status": aggregate_status(statuses),
             "slice_count": len(items),
             "done_count": done,
             "pending_decision_count": sum(
                 1 for item in items if item["pending_decision_id"]),
+            "delivers": list(spec.get("delivers") or []),
+            "acceptance": list(spec.get("acceptance") or []),
         })
 
     # loop 层级：嵌套 header 的 parent_slice_id 指向外层 loop header。
