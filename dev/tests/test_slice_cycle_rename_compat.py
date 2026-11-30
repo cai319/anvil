@@ -11,6 +11,7 @@ Expand 阶段只做兼容：补 cycle_key 列、回填、双写、读取回退�
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -18,6 +19,7 @@ from anvil import db
 from anvil.db import connect
 from anvil.services import context_manifest
 from anvil.services import ledger
+from anvil.util import now_iso
 from tests.conftest import human_headers
 
 TARGET_COLUMNS = {
