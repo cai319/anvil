@@ -337,39 +337,9 @@ def delete_finding(tid: str, fid: str, conn=Depends(get_db),
     return None
 
 
-def _maybe_wake_board_reviewers(request: Request, conn, tid: str,
-                                task: dict, summary: dict) -> None:
-    """后启用/补 reviewer 后，非 todo 任务自动让 reviewer 填 findings。
-
-    创建任务流程里 reviewer 在 todo 规划阶段落库，不会触发；workflow 完成但
-    问题板未完成时另有 workflow_review 的自动派发，避免重复。
-    """
-    if not task.get("issue_board_enabled"):
-        return
-    if str(task.get("status") or "") not in ("in_progress", "in_review", "done"):
-        return
-    if summary.get("total", 0) > 0 or summary["board"].get("status") == "completed":
-        return
-    orch = getattr(request.app.state, "orchestrator", None)
-    for role in summary.get("reviewers") or []:
-        # 角色正在别的上下文里工作时不打断；下次落库/收口会再触发。
-        if services.runs.find_active_run(conn, tid, role, slice_key=None):
-            continue
-        run = services.runs.create_run(
-            conn, role, tid,
-            prompt=("[anvil:findings] 问题板已启用，请检查任务产出并提交 findings。\n"
-                    "逐条用 anvil finding add/update/submit 记录；完成后执行 "
-                    "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。"))
-        if orch:
-            try:
-                orch.pump(request.app.state.db_path, run["id"], "wake", {})
-            except Exception:  # noqa: BLE001
-                pass
-
-
 @router.post("/tasks/{tid}/reviewers")
-def set_reviewers(tid: str, body: ReviewersIn, request: Request,
-                  conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+def set_reviewers(tid: str, body: ReviewersIn, conn=Depends(get_db),
+                  auth: Auth = Depends(get_auth)):
     access.assert_task_read(conn, auth, tid)
     task = services.tasks.get(conn, tid)
     if task is None:
@@ -381,7 +351,6 @@ def set_reviewers(tid: str, body: ReviewersIn, request: Request,
             conn, tid, body.roles, by=auth.role or "human", source=source)
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
-    _maybe_wake_board_reviewers(request, conn, tid, task, result)
     _publish_finding(tid, "reviewers")
     return result
 

@@ -133,10 +133,6 @@ async def test_enable_on_done_task_starts_cindy_reviewer_planning(client, app):
     setr = await _cindy_sets_reviewers(client, app, "T-EN-DONE", ["auditor"])
     assert setr.status_code == 200, setr.text
     assert setr.json()["reviewers"] == ["auditor"]
-    # 已有 workflow 的任务在 reviewer 落库后自动启动 findings run。
-    assert any(r["role_slug"] == "auditor"
-               and str(r["prompt"]).startswith("[anvil:findings]")
-               for r in _runs(app, "T-EN-DONE"))
 
     reviewer = _agent_headers(app, "auditor", "auditor-enable-token")
     created = await client.post(f"{API}/tasks/T-EN-DONE/findings",
@@ -196,9 +192,6 @@ async def test_enable_leaves_reviewers_to_cindy_and_is_idempotent(client, app):
 
     setr = await _cindy_sets_reviewers(client, app, "T-EN-ATOMIC", ["auditor"])
     assert setr.status_code == 200, setr.text
-    # 尚无 workflow 的任务不自动派 findings（创建任务流程）。
-    assert not any(str(r["prompt"]).startswith("[anvil:findings]")
-                   for r in _runs(app, "T-EN-ATOMIC"))
     settled = await client.post(
         f"{API}/tasks/T-EN-ATOMIC/issue-board/enable", headers=human_headers())
     assert settled.status_code == 200, settled.text
