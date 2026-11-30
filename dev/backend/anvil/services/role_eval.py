@@ -307,6 +307,28 @@ def _attach_eval(conn: sqlite3.Connection, candidate_id: str | None,
         pass
 
 
+def record_planning_run(conn: sqlite3.Connection, *, suite_id: str,
+                        suite_digest: str, report: dict,
+                        role_slug: str = "planning") -> str:
+    """Persist an offline planning evaluation report as one eval_runs row.
+
+    Planning evaluation compares prompt variants on recorded drafts; it has no
+    role versions and no replay, so versions are fixed at 1/2 and the verdict
+    stays ``inconclusive`` (never auto-applies an RSI candidate).
+    """
+    return _insert_run(
+        conn, role_slug=role_slug, candidate_id=None,
+        baseline_version=1, candidate_version=2,
+        suite_id=suite_id, suite_digest=suite_digest or "",
+        held_in={}, held_out={},
+        diagnosis=report, integrity={"kind": "planning"},
+        cost={}, verdict="inconclusive", status="done",
+        request_json={"kind": "planning",
+                      "fixture_count": report.get("fixture_count"),
+                      "comparison": (report.get("comparison") or {}).get("checks")},
+    )
+
+
 def get_run(conn: sqlite3.Connection, run_id: str) -> dict | None:
     row = conn.execute("SELECT * FROM eval_runs WHERE id=?", (run_id,)).fetchone()
     if row is None:

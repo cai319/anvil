@@ -10,7 +10,7 @@ from .workflow_common import (
 )
 from .workflow_definition import (
     SLICE_ID_RE, _dynamic_slice_steps, _effective_hint, _participant_roles,
-    _validate_generated_deps, validate_role_coverage,
+    _validate_generated_deps, build_plan_review, validate_role_coverage,
 )
 
 
@@ -35,6 +35,29 @@ def _slice_last_step(steps: list[dict], plan_step_id: str) -> str | None:
         if step.get("step_id") == f"{plan_step_id}.{step.get('slice_key')}.decide":
             return step["step_id"]
     return steps[-1]["step_id"]
+
+
+def _definition_with_patched_acceptance(wf: dict, patched: dict[str, dict]) -> dict:
+    """把静态步骤 patch 的 acceptance 套到 definition 上，用于覆盖校验。"""
+    definition = dict(wf.get("definition") or {})
+    key = "steps" if "steps" in definition else "children"
+    raw_steps = definition.get(key)
+    if not isinstance(raw_steps, list):
+        return definition
+    steps = [dict(step) if isinstance(step, dict) else step for step in raw_steps]
+    by_id = {str(step.get("id")): step for step in steps if isinstance(step, dict)}
+    changed = False
+    for sid, fields in patched.items():
+        if "acceptance" not in fields:
+            continue
+        step = by_id.get(sid)
+        if step is None:
+            continue
+        step["acceptance"] = list(fields.get("acceptance") or [])
+        changed = True
+    if changed:
+        definition[key] = steps
+    return definition
 
 
 def _step_fields_from_patch(fields: dict) -> dict:
@@ -612,6 +635,26 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
                                "如只是想补验证节点，可改用 external_nodes",
                     "blocked_by": blocked,
                     "affected_steps": sorted({x["step_id"] for x in blocked if x["step_id"]})}
+
+    # 修订也执行简报覆盖校验：删除/改写切片验收、或 patch 静态步骤 acceptance
+    # 后，已确认简报的每条验收仍须被覆盖或显式延期。匹配优先 brief_refs 序号，
+    # 其次原文；这与 plan 审批使用同一份 build_plan_review。
+    review = build_plan_review(
+        conn, {**wf, "definition": _definition_with_patched_acceptance(wf, patched)},
+        {**plan, "slices": new_slices})
+    uncovered = [entry for entry in (review.get("coverage") or [])
+                 if entry.get("status") == "uncovered"]
+    if uncovered:
+        return {}, {
+            "classification": "invalid", "safe": False,
+            "summary": "brief coverage: revision leaves confirmed brief acceptance "
+                       "uncovered: "
+                       + "; ".join(f"#{entry['index']} {entry['acceptance']}"
+                                   for entry in uncovered)
+                       + ". Keep it covered (brief_refs index or text) or defer it "
+                         "with a reason.",
+            "blocked_by": [], "affected_steps": [],
+        }
 
     # 预览阶段校验 patch/切片后的完整依赖图与 on_reject 目标，避免批准后才失败。
     final_ids = ((set(stable_ids) | {g["id"] for g in generated})

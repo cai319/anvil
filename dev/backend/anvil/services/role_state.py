@@ -6,9 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-ACTIVE_RUN_STATUSES = (
-    "created", "projecting", "running", "submitted", "reviewing", "suspended",
-)
+from .. import run_status
 
 
 def evolving(conn, role: str) -> dict[str, Any]:
@@ -18,9 +16,10 @@ def evolving(conn, role: str) -> dict[str, Any]:
         return {"evolving": False, "run_id": None}
     row = conn.execute(
         "SELECT id FROM runs WHERE role_slug=? AND origin='rsi_reflect' "
-        "AND status IN (" + ",".join("?" * len(ACTIVE_RUN_STATUSES)) + ") "
+        "AND status IN ("
+        + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES) + ") "
         "ORDER BY started_at DESC LIMIT 1",
-        (role, *ACTIVE_RUN_STATUSES)).fetchone()
+        (role, *run_status.ACTIVE_RUN_STATUSES)).fetchone()
     if row is None:
         return {"evolving": False, "run_id": None}
     return {"evolving": True, "run_id": str(row["id"])}

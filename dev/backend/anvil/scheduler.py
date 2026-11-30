@@ -16,7 +16,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import config
+from . import config, run_status
 from . import shutdown as shutdown_service
 from .api.events import publish
 from .db import open_conn, prefer_cycle_sql
@@ -155,8 +155,8 @@ class Scheduler:
         if not rsi_service.enabled():
             return
         active_count = conn.execute(
-            "SELECT COUNT(*) FROM runs WHERE status IN ('created','projecting',"
-            "'running','submitted','reviewing','suspended')").fetchone()[0]
+            "SELECT COUNT(*) FROM runs WHERE status IN "
+            f"({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})").fetchone()[0]
         if int(active_count) >= int(
                 getattr(config, "ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS", 2)):
             return
@@ -168,15 +168,15 @@ class Scheduler:
                 continue
             active = conn.execute(
                 "SELECT 1 FROM runs WHERE role_slug=? AND origin='rsi_reflect' "
-                "AND status IN ('created','projecting','running','submitted',"
-                "'reviewing','suspended') LIMIT 1", (role,)).fetchone()
+                f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)}) "
+                "LIMIT 1", (role,)).fetchone()
             if active is not None:
                 continue
             busy = conn.execute(
                 "SELECT 1 FROM runs WHERE role_slug=? "
                 "AND COALESCE(origin,'') != 'rsi_reflect' "
-                "AND status IN ('created','projecting','running','submitted',"
-                "'reviewing','suspended') LIMIT 1", (role,)).fetchone()
+                f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)}) "
+                "LIMIT 1", (role,)).fetchone()
             if busy is not None:
                 rsi_service.record_deferred(conn, role, reason="role_busy")
                 continue
@@ -672,8 +672,9 @@ class Scheduler:
                for e in timeline[last + 1:]):
             return False
         if conn.execute(
-            "SELECT 1 FROM runs WHERE role_slug=? AND status IN (?,?,?) LIMIT 1",
-            (target, *workflow_service.RUN_ACTIVE),
+            "SELECT 1 FROM runs WHERE role_slug=? AND status IN "
+            f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
+            (target, *run_status.EXECUTING_RUN_STATUSES),
         ).fetchone():
             return True
         mgr = daemon_service.get_manager()
@@ -730,7 +731,7 @@ class Scheduler:
         # 角色正在别的任务/上下文执行 turn：不要用看门狗把原切片拉回来。
         if conn.execute(
                 "SELECT 1 FROM runs WHERE role_slug=? AND id<>? "
-                "AND status IN ('created','projecting','running') LIMIT 1",
+                f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
                 (role, run_id)).fetchone():
             return True
         mgr = daemon_service.get_manager()
@@ -896,7 +897,7 @@ class Scheduler:
         """该角色是否已在执行/排队别的 run（同一角色串行，重启恢复不得叠跑）。"""
         if conn.execute(
                 "SELECT 1 FROM runs WHERE role_slug=? AND id<>? "
-                "AND status IN ('created','projecting','running') LIMIT 1",
+                f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
                 (role, run_id)).fetchone():
             return True
         mgr = daemon_service.get_manager()
@@ -1295,7 +1296,7 @@ class Scheduler:
             "SELECT r.id, r.role_slug, t.status AS task_status "
             "FROM runs r JOIN tasks t ON t.id=r.task_id "
             "WHERE t.status IN ('done','closed') "
-            "AND r.status NOT IN ('completed','failed','abandoned')"
+            f"AND r.status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})"
         ).fetchall()
         changed = False
         for row in rows:
@@ -1414,11 +1415,11 @@ class Scheduler:
         这里兜底清理历史残留与异常窗口，保证重派不被僵尸 run 阻塞。
         """
         rows = conn.execute(
-            """SELECT r.id, r.status AS run_status
+            f"""SELECT r.id, r.status AS run_status
                  FROM runs r
                  LEFT JOIN workflow_steps s
                    ON s.workflow_id=r.workflow_id AND s.step_id=r.step_id
-                WHERE r.status IN ('created','projecting','running','suspended')
+                WHERE r.status IN ({run_status.sql_list(run_status.DISPATCHABLE_RUN_STATUSES)})
                   AND r.workflow_id IS NOT NULL AND r.step_id IS NOT NULL
                   AND (s.step_id IS NULL OR s.status != 'running' OR s.run_id != r.id)"""
         ).fetchall()
@@ -1451,10 +1452,10 @@ class Scheduler:
 
     def _reconcile(self, conn) -> None:
         rows = conn.execute(
-            """SELECT r.id AS run_id, r.status AS run_status, r.role_slug AS run_role,
+            f"""SELECT r.id AS run_id, r.status AS run_status, r.role_slug AS run_role,
                       t.id AS task_id, t.status AS task_status, t.assignee AS task_assignee
                  FROM runs r JOIN tasks t ON t.id = r.task_id
-                WHERE r.status NOT IN ('completed','failed','abandoned')"""
+                WHERE r.status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})"""
         ).fetchall()
         for r in rows:
             rs, ts = r["run_status"], r["task_status"]

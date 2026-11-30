@@ -152,6 +152,79 @@ def test_packet_stage_detection_prefers_stage_column_then_marker(conn):
     assert context_assembler.packet_stage_for_run(conn, normal["id"]) is None
 
 
+def test_duplicate_named_knowledge_blocks_are_deduplicated(conn, monkeypatch):
+    """同一份知识块（按 name）在包内只出现一次。"""
+    task = _task(conn)
+    from anvil.services import context_engine
+
+    real = context_engine.build_context_blocks
+
+    def with_duplicate(conn_, role, task_id, *, slice_key=None):
+        blocks = list(real(conn_, role, task_id, slice_key=slice_key))
+        blocks.append({
+            "priority": 20, "order": 30, "cap": 4000, "min": 10,
+            "text": "## 最近知识快照（自动整理）\nDUPKNOWLEDGE 重复快照",
+            "name": "task_snapshot", "kind": "task_snapshot",
+        })
+        return blocks
+
+    monkeypatch.setattr(context_engine, "build_context_blocks", with_duplicate)
+    text = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert text.count("## 最近知识快照") == 1
+    assert "SNAPSHOTUNIQUE" in text
+    assert "DUPKNOWLEDGE" not in text
+
+
+def test_packet_knowledge_and_timeline_share_one_budget(conn):
+    """知识 + 时间线都从同一个包预算里取，不因分项下限而超出总预算。"""
+    task = tasks_service.create(
+        conn, title="预算任务", description="检查预算", repo="openssl",
+        tags=["jwt"], acceptance=["覆盖 alg=none"], assignees=["dev"])
+    conn.execute(
+        "UPDATE tasks SET clarification_status='confirmed', intent_brief_json=? "
+        "WHERE id=?", (json.dumps(BRIEF, ensure_ascii=False), task["id"]))
+    conn.commit()
+    memory.write_note(
+        conn, "dev", f"knowledge/{task['id']}/snapshot.md",
+        "SNAPSHOTHEADUNIQUE\n" + ("快照" * 3000), kind="task_snapshot",
+        scope="task", task_id=task["id"])
+    for i in range(30):
+        tasks_service.comment(conn, task["id"], "pm", f"MSG{i}:" + "长消息" * 150)
+
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        budget_chars=500)
+    assert packet.budget_chars == 500
+    packed = sum(
+        section["chars"] for section in packet.sections
+        if section["name"] in ("knowledge", "timeline"))
+    assert packed <= 500
+
+
+def test_planning_and_clarify_prompts_drop_duplicate_timeline_transcript(conn):
+    """时间线由上下文包（或 CIC）提供一次；run prompt 不再重复拼 transcript。"""
+    from anvil.graph import nodes
+
+    task = _task(conn)
+    plan_run = runs_service.create_run(
+        conn, "dev", task["id"], prompt="[anvil:plan]\n", stage="planning")
+    plan_prompt = nodes._prompt_for_run(conn, plan_run, task)
+    assert "TIMELINEUNIQUE" not in plan_prompt
+
+    clarify_run = runs_service.create_run(
+        conn, "dev", task["id"], prompt="[anvil:clarify]\n请澄清",
+        origin="clarify", stage="clarify")
+    clarify_prompt = nodes._prompt_for_run(conn, clarify_run, task)
+    assert "TIMELINEUNIQUE" not in clarify_prompt
+
+    text = context_assembler.build_wake_packet(
+        conn, run_id=plan_run["id"], role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert text.count("TIMELINEUNIQUE") == 1
+
+
 def test_step_packet_scopes_timeline_and_knowledge_to_slice(conn):
     """步骤冷唤醒只取本切片的时间线与知识，并注入步骤协议而非规划协议。"""
     task = _task(conn)
@@ -231,6 +304,87 @@ def test_packet_stage_detection_recognizes_step_and_reply(conn):
     reply = runs_service.create_run(
         conn, "dev", task["id"], prompt="[anvil:reply]你在任务会话中被 @")
     assert context_assembler.packet_stage_for_run(conn, reply["id"]) == "reply"
+
+
+def test_warm_packet_is_delta_only(conn):
+    """warm 唤醒只给增量：wake note + 新未读 + 任务状态。
+
+    不含阶段协议、简报全文、Roster、知识、时间线 transcript。
+    """
+    task = _task(conn)
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        warm=True, wake_note="WAKENOTE 增量唤醒")
+    text = packet.render()
+
+    assert packet.warm is True
+    assert packet.protocol == ""
+    # 反向断言：没有任何阶段协议
+    assert render.PLANNING_PROTOCOL not in text
+    assert render.REVISION_PROTOCOL not in text
+    # 不含简报全文 / Roster / 知识 / 完整时间线
+    assert "已确认任务简报" not in text
+    assert BRIEF["goal"] not in text
+    assert BRIEF["true_intent"] not in text
+    assert "## 参与角色（Roster）" not in text
+    assert "SNAPSHOTUNIQUE" not in text
+    assert "## 最近知识快照" not in text
+    assert "## 最近 25 条消息" not in text
+    # 只含增量区块
+    assert "WAKENOTE 增量唤醒" in text
+    assert "## 未读会话" in text
+    names = {section["name"] for section in packet.sections}
+    assert names <= {"wake_note", "unread", "task_state"}
+    assert "task_state" in names
+
+
+def test_warm_packet_reports_workflow_state_without_body(conn):
+    """warm 包给出当前 workflow 状态摘要，但不带简报正文。"""
+    from anvil.services import workflow as workflow_service
+
+    task = _task(conn)
+    wf = workflow_service.create_workflow(
+        conn, task["id"],
+        {"steps": [{"id": "S1", "title": "实现 JWT 校验", "role": "dev"}]})
+    text = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        warm=True).render()
+
+    assert "任务状态" in text
+    assert str(wf["id"]) in text
+    assert "S1" in text
+    # 简报正文仍不进入 warm 包
+    assert BRIEF["goal"] not in text
+    assert "## 已确认任务简报" not in text
+
+
+def test_cold_then_warm_switch_keeps_delta_context(conn):
+    """cold → warm 切换：cold 给完整包，warm 仍保留新未读/状态/wake note。"""
+    from anvil.services import workflow as workflow_service
+
+    task = _task(conn)
+    cold_text = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning"
+    ).render()
+    assert render.PLANNING_PROTOCOL in cold_text
+    assert "已确认任务简报" in cold_text
+    assert "## 参与角色（Roster）" in cold_text
+
+    workflow_service.create_workflow(
+        conn, task["id"],
+        {"steps": [{"id": "S1", "title": "实现", "role": "dev"}]})
+    tasks_service.comment(conn, task["id"], "pm", "NEWUNREAD 新反馈")
+
+    warm = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        warm=True, wake_note="回到任务")
+    warm_text = warm.render()
+    assert warm.protocol == ""
+    assert render.PLANNING_PROTOCOL not in warm_text
+    # 关键增量不丢
+    assert "NEWUNREAD 新反馈" in warm_text
+    assert "任务状态" in warm_text
+    assert "回到任务" in warm_text
 
 
 def test_start_planner_run_packet_uses_live_brief(conn, tmp_path):

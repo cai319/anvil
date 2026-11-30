@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from .. import config
+from .. import config, run_status
 from ..util import ConflictError, now_iso
 from . import clarification as clarification_service
 from . import repo_catalog
@@ -66,8 +66,9 @@ def build_roster(conn: sqlite3.Connection, task_id: str,
         except (TypeError, ValueError):
             max_parallel = None
         active_runs = conn.execute(
-            "SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN (?,?,?,?,?,?)",
-            (slug, *runs_service.ACTIVE_RUN_STATUSES),
+            "SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN "
+            f"({run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)})",
+            (slug, *run_status.ACTIVE_RUN_STATUSES),
         ).fetchone()["n"]
         workspace = definition.get("workspace") or {}
         repos = workspace.get("repos") if isinstance(workspace, dict) else []
@@ -371,7 +372,7 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
     if replace_active:
         for row in conn.execute(
             "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
-            "AND status NOT IN ('completed','failed','abandoned')",
+            f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
             (task_id, planner),
         ).fetchall():
             runs_service.set_status(conn, row["id"], "abandoned", ended_at=now_iso())

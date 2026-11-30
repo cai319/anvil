@@ -10,6 +10,7 @@ import { Icon } from "../../components/Icon";
 import { confirmDialog, promptDialog } from "../../components/dialogs";
 import { formatClock } from "../../time";
 import { CYCLE_TERM } from "../../sliceModel";
+import { cyclePhaseOf } from "../../workflowView";
 import { runStatusLabel } from "../../statusVocabulary";
 import { TaskSidePanel } from "./TaskSidePanel";
 import {
@@ -431,21 +432,32 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                           {s.id ? `${s.id} ` : ""}{s.title}{" -> "}{s.role ?? "未指派"}
                           {s.kind === "plan_slices" ? "（循环计划）" : ""}
                           {s.depends_on?.length ? `（依赖 ${s.depends_on.join("、")}）` : ""}
+                          {s.loop?.kind === "refactor" && (
+                            <div className="muted" style={{ margin: "2px 0" }}>
+                              重构阶段：expand → migrate → contract
+                            </div>
+                          )}
                           {Array.isArray(s.loop?.cycles)
                             && s.loop.cycles.some((c) => typeof c === "object" && c !== null) && (
                             <ul className="draft-cycle-specs"
                               style={{ margin: "2px 0 0", paddingLeft: 16 }}>
                               {s.loop.cycles.map((c, ci) => {
                                 if (typeof c !== "object" || c === null) return null;
+                                const phase = cyclePhaseOf(c.phase);
                                 const details = [
                                   c.delivers?.length
                                     ? `交付：${c.delivers.join("；")}` : "",
                                   c.acceptance?.length
                                     ? `验收：${c.acceptance.join("；")}` : "",
+                                  c.blocked_by?.length
+                                    ? `阻塞：${c.blocked_by.join("、")}` : "",
                                 ].filter(Boolean);
                                 return (
                                   <li key={c.key ?? c.id ?? ci}>
                                     {CYCLE_TERM} {c.title || c.key || c.id}
+                                    {phase && (
+                                      <span className="muted"> · 阶段 {phase}</span>
+                                    )}
                                     {details.length > 0 && (
                                       <span className="muted"> · {details.join(" · ")}</span>
                                     )}
