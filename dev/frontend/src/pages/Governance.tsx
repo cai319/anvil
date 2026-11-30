@@ -268,10 +268,14 @@ export function Governance() {
               </p>
             )}
             <p className="muted">
-              严格档（PoC/动态验证）：
+              严格档（PoC/动态验证，可选）：
               {sandbox.strict.available
                 ? sandbox.strict.backend
                 : `未启用（${sandbox.strict.detail}）`}
+            </p>
+            <p className="muted">
+              普通任务派发只需标准档运行时金丝雀通过；严格档仅用于 PoC/动态验证，
+              未启用不会阻断普通任务派发。
             </p>
             {sandbox.substrates.wsl === true && !sandbox.strict.available && (
               <div className="toolbar">

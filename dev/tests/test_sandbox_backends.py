@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import os
+import pathlib
 import subprocess
 import sys
 import time
 
+import pytest
+
 from anvil.sandbox.backends.host import HostBackend
 from anvil.sandbox.backends.windows_job import WindowsJobBackend
+from anvil.sandbox.errors import SandboxUnavailable
 from anvil.sandbox.launcher import _parse
 from anvil.sandbox.ports import SpawnRequest
 
@@ -69,7 +73,7 @@ def test_host_backend_kills_process_group(tmp_path):
             pass
 
 
-def test_windows_backend_uses_launcher(monkeypatch):
+def test_windows_backend_uses_absolute_launcher_script(monkeypatch):
     captured: dict = {}
 
     class FakeProc:
@@ -97,19 +101,74 @@ def test_windows_backend_uses_launcher(monkeypatch):
 
     monkeypatch.setattr(
         "anvil.sandbox.backends.windows_job.subprocess.Popen", fake_popen)
+    req_env = {"PATH": "x"}
     req = SpawnRequest(
         executable="claude.exe", args=["--print", "--session-id", "sid"],
-        cwd="C:\\work", env={"PATH": "x"}, instance_id="sbi_test",
+        cwd="C:\\work", env=req_env, instance_id="sbi_test",
     )
     sp = WindowsJobBackend().spawn_persistent(req)
 
     cmd = captured["cmd"]
-    assert cmd[:3] == [sys.executable, "-m", "anvil.sandbox.launcher"]
+    # 源码/pip 安装：以绝对脚本路径启动 launcher，任务 cwd 里无需 import anvil。
+    assert cmd[0] == sys.executable
+    assert os.path.isabs(cmd[1])
+    assert cmd[1].endswith("launcher.py")
+    assert os.path.isfile(cmd[1])
+    assert "-m" not in cmd
+    assert cmd[2] == "Local\\anvil-sbx-sbi_test"
+    assert cmd[3:7] == ["--pids", "256", "--rss-mib", "4096"]
     assert cmd[-5:] == ["--", "claude.exe", "--print", "--session-id", "sid"]
+    assert captured["kwargs"]["cwd"] == "C:\\work"
     assert captured["kwargs"]["stdin"] is subprocess.PIPE
     assert captured["kwargs"]["stdout"] is subprocess.PIPE
     assert captured["kwargs"]["stderr"] is subprocess.STDOUT
     assert sp.native_handle == "Local\\anvil-sbx-sbi_test"
+    # 后端只读取 req.env，不能就地改写调用方传入的环境契约。
+    assert req.env == {"PATH": "x"}
+
+
+@pytest.mark.parametrize("attr,value", [("frozen", True), ("_MEIPASS", "/tmp/_MEI")])
+def test_windows_backend_frozen_raises_sandbox_unavailable(
+        monkeypatch, attr, value):
+    spawned: list = []
+    monkeypatch.setattr(
+        "anvil.sandbox.backends.windows_job.subprocess.Popen",
+        lambda *a, **kw: spawned.append(a))
+    monkeypatch.setattr(sys, attr, value, raising=False)
+    req = SpawnRequest(
+        executable="claude.exe", args=[], cwd="C:\\work", env={"PATH": "x"},
+    )
+    with pytest.raises(SandboxUnavailable, match="源码/Python"):
+        WindowsJobBackend().spawn_persistent(req)
+    assert spawned == []  # 冻结包不得静默启动第二个 server
+
+
+def test_windows_backend_real_launcher_runs_from_unrelated_cwd(tmp_path):
+    """回归：从任务 cwd 以绝对脚本路径真实启动 launcher，目标输出可达。"""
+    unrelated = tmp_path / "unrelated-probe"
+    unrelated.mkdir()
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    script = (
+        "import os\n"
+        "print('LAUNCHER_TARGET_OK', os.getcwd(), flush=True)\n"
+    )
+    req = SpawnRequest(
+        executable=sys.executable, args=["-c", script],
+        cwd=str(unrelated), env=env,
+    )
+    backend = WindowsJobBackend()
+    sp = backend.spawn_persistent(req)
+    try:
+        # communicate(timeout=...) 防止 launcher 异常时测试永久挂在 readline。
+        raw, _ = sp.popen.communicate(timeout=10)
+        line = raw.decode("utf-8", "replace").splitlines()[0]
+        assert sp.popen.returncode == 0
+        assert "LAUNCHER_TARGET_OK" in line
+        reported_cwd = line.split(" ", 1)[1].strip()
+        assert pathlib.Path(reported_cwd).resolve() == unrelated.resolve()
+    finally:
+        backend.kill(sp.popen, graceful=True)
 
 
 def test_launcher_parse():

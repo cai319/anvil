@@ -7,6 +7,7 @@ import {
   type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics,
   type WorkflowSlices, type WorkflowStep, type WorkflowTemplate,
 } from "../../api/client";
+import { parseRevisionConflict } from "../../api/errors";
 import { useLiveRefresh } from "../../useLiveRefresh";
 import { roleStatusFromServer, taskRoleState } from "../../roleStatus";
 import { useRoleRuntimes } from "../../useRoleRuntimes";
@@ -40,6 +41,7 @@ export function useTaskDetailData(id: string) {
   }, []);
   const descRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
+  const [revisionNotice, setRevisionNotice] = useState<string | null>(null);
   const [gone, setGone] = useState(false);
   const [drafts, setDrafts] = useState<BoardDraft[]>([]);
   const [dispatchNote, setDispatchNote] = useState<string | null>(null);
@@ -401,11 +403,19 @@ export function useTaskDetailData(id: string) {
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
+    setRevisionNotice(null);
     try {
       await fn();
       await refresh();
     } catch (e) {
-      setError(String(e));
+      const notice = parseRevisionConflict(e);
+      if (notice) {
+        // 修订 409 是页面内可恢复的状态提示；其他错误仍走整页错误。
+        setRevisionNotice(notice);
+        await Promise.all([refresh(), refreshDrafts(), refreshWorkflow()]);
+      } else {
+        setError(String(e));
+      }
     } finally {
       setBusy(false);
     }
@@ -518,6 +528,7 @@ export function useTaskDetailData(id: string) {
     blurTimerRef,
     descRef,
     error, setError,
+    revisionNotice,
     gone, setGone,
     drafts, setDrafts,
     dispatchNote, setDispatchNote,

@@ -1,12 +1,20 @@
 """Windows-only Job Object launcher.
 
-由 ``WindowsJobBackend`` 以 ``python -m anvil.sandbox.launcher`` 启动：
+由 ``WindowsJobBackend`` 以**绝对脚本路径**启动（源码/pip 安装）：
 
-    launcher <job-name> --pids N --rss-mib M -- <executable> [args...]
+    python /abs/path/to/anvil/sandbox/launcher.py <job-name> \
+        --pids N --rss-mib M -- <executable> [args...]
+
+不再使用 ``python -m anvil.sandbox.launcher``：任务 cwd 或金丝雀 probe 目录里
+通常无法 import ``anvil``，按脚本路径启动让 launcher 只依赖标准库即可运行。
+本模块只 import stdlib，保持这一约束。
 
 launcher 先把自身加入命名 Job，再启动目标 CLI 并等待；目标进程自动继承
 Job。控制器杀掉 launcher 时，Job 句柄关闭，``KILL_ON_JOB_CLOSE`` 回收整棵
 进程树。launcher 不读写 stdin/stdout，避免污染角色 CLI 的 stream-json 管道。
+
+冻结（PyInstaller）打包版没有独立脚本文件，``WindowsJobBackend`` 会直接抛出
+``SandboxUnavailable``；本文件不处理冻结启动。
 """
 from __future__ import annotations
 

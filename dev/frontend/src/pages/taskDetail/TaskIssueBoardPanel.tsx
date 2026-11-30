@@ -9,13 +9,11 @@ const REVIEWER_HINT =
   "启用后由 Cindy 根据任务角色选择审查角色（审查者独立于实现者/发现问题者）。";
 
 /**
- * 任务档案侧栏的问题板区（issue #108）。
+ * 任务档案「协作」区的问题板块（issue #108）。
  *
- * - 已启用：直接打开 findings 页签（所有可读用户）；reviewer 未落库时
- *   显示 Cindy 正在选择审查角色的等待态。
- * - 未启用：human 只负责打开问题板，reviewer 由 Cindy（planner）按创建任务
- *   流程选择；未启用状态只用标题旁的小图标提示。
- * - 非 human / 归档任务不显示启用入口（后端还会再次硬校验）。
+ * - 已启用：状态行 + 审查者 chips；主操作「打开问题板」右对齐。
+ * - Cindy 选 reviewer 期间：橙色状态点 + 次级「刷新 / 重新选择」。
+ * - 未启用：标题旁仅小盾牌图标，主操作「启用问题板」右对齐。
  * 前端目前只做 human token 登录，因此 isHuman 固定为 true。
  */
 export function TaskIssueBoardPanel({ model }: { model: TaskDetailModel }) {
@@ -25,6 +23,7 @@ export function TaskIssueBoardPanel({ model }: { model: TaskDetailModel }) {
 
   if (!task) return null;
   const state = issueBoardSideState(task, true);
+  if (!state.canOpen && !state.canEnable) return null;
 
   const requestReviewers = async (openBoard: boolean) => {
     setBusy(true);
@@ -46,66 +45,82 @@ export function TaskIssueBoardPanel({ model }: { model: TaskDetailModel }) {
     }
   };
 
-  if (state.canOpen) {
-    const pending = !(task.reviewer_roles?.length);
-    return (
-      <section className="side-issue-board">
-        <h3 className="side-h">问题板 <Hint text={REVIEWER_HINT} /></h3>
-        <p className="muted side-issue-board-pending">
-          <span className={`role-live-dot ${pending ? "orange" : "green"}`} />
-          {pending
-            ? "已启用 · Cindy 正在选择审查角色"
-            : `已启用 · 审查角色 ${task.reviewer_roles?.join("、")}`}
-        </p>
-        {pending && (
-          <p className="muted">完成后刷新；Cindy 没有响应时可重新请求。</p>
-        )}
-        {error && <p className="error">{error}</p>}
-        <button type="button" className="small" onClick={() => model.selectTab("findings")}>
-          打开问题板
-        </button>
-        {pending && (
-          <>
-            <button
-              type="button"
-              className="small"
-              onClick={() => { void model.refresh(); }}
-            >
-              刷新
-            </button>
-            <button
-              type="button"
-              className="small"
-              disabled={busy}
-              onClick={() => { void requestReviewers(false); }}
-            >
-              {busy ? "请求中…" : "重新选择"}
-            </button>
-          </>
-        )}
-      </section>
-    );
-  }
-
-  if (!state.canEnable) return null;
-
+  const reviewers = task.reviewer_roles ?? [];
+  const pending = state.canOpen && reviewers.length === 0;
   return (
     <section className="side-issue-board">
-      <h3 className="side-h">
-        问题板 <Hint text={REVIEWER_HINT} />
-        <span className="side-issue-board-off" title="未启用" aria-label="未启用">
-          <Icon name="shield" size={14} />
-        </span>
-      </h3>
-      {error && <p className="error">{error}</p>}
-      <button
-        type="button"
-        className="small primary"
-        onClick={() => { void requestReviewers(true); }}
-        disabled={busy}
-      >
-        {busy ? "启用中…" : "启用问题板"}
-      </button>
+      <header className="side-block-head">
+        <span className="side-block-title">问题板</span>
+        <Hint text={REVIEWER_HINT} />
+        {!state.canOpen && (
+          <span className="side-icon-state" title="未启用" aria-label="未启用">
+            <Icon name="shield" size={13} />
+          </span>
+        )}
+      </header>
+
+      {state.canOpen && (
+        <>
+          <div className="side-status-line">
+            <span className={`role-live-dot ${pending ? "orange" : "green"}`} />
+            <span>{pending ? "Cindy 正在选择审查角色" : "审查者"}</span>
+            {!pending && (
+              <span className="side-chips">
+                {reviewers.map((role) => (
+                  <span key={role} className="chip">{role}</span>
+                ))}
+              </span>
+            )}
+          </div>
+          {pending && (
+            <p className="side-hint">完成后刷新；Cindy 没有响应时可重新请求。</p>
+          )}
+        </>
+      )}
+
+      {error && <p className="side-hint is-error">{error}</p>}
+
+      <div className="side-actions">
+        {state.canOpen ? (
+          <>
+            {pending && (
+              <>
+                <button
+                  type="button"
+                  className="side-link"
+                  onClick={() => { void model.refresh(); }}
+                >
+                  刷新
+                </button>
+                <button
+                  type="button"
+                  className="side-link"
+                  disabled={busy}
+                  onClick={() => { void requestReviewers(false); }}
+                >
+                  {busy ? "请求中…" : "重新选择"}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="small primary"
+              onClick={() => model.selectTab("findings")}
+            >
+              打开问题板
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="small primary"
+            disabled={busy}
+            onClick={() => { void requestReviewers(true); }}
+          >
+            {busy ? "启用中…" : "启用问题板"}
+          </button>
+        )}
+      </div>
     </section>
   );
 }

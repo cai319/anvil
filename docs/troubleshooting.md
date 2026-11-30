@@ -80,7 +80,7 @@ netstat -ano | findstr :7317
 ### Q10. 测试全部 skipped
 
 venv 缺少 `langgraph`。执行 `pip install -r backend/requirements.txt`，再运行测试。
-完整基线为 **2104 passed / 77 skipped**；未设置 `ANVIL_BIN` 或
+完整基线为 **2108 passed / 77 skipped**；未设置 `ANVIL_BIN` 或
 `ANVIL_COLLAB_EVAL_CMD` 时，CLI 契约与模型评测用例会增加跳过数。
 
 ### Q11. 修改了任务但 Agent 看不到最新配置
@@ -714,9 +714,18 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 
 - 检查 `%TEMP%\anvil-sandbox-launcher.log` 是否有 `pywin32 unavailable` 或
   `job setup failed`；安装 `pywin32`（或后端 `windows` extra）后重启。
-- 打包版由 PyInstaller 生成；若日志显示 launcher 未执行/反复启动 server，说明冻结
-  exe 的 `python -m anvil.sandbox.launcher` 路径不可用。这是已知的打包版风险，需
-  改用专用 launcher exe 或在 Windows QA 机验证修复前不要升级生产 Windows 实例。
+- 源码/pip 安装（v1.68.1+）以**绝对脚本路径**启动
+  `anvil/sandbox/launcher.py`，任务 cwd 和金丝雀 probe cwd 里不再需要能
+  import `anvil`。若日志仍出现
+  `ModuleNotFoundError: No module named 'anvil'`，说明跑的是旧版本
+  （`python -m anvil.sandbox.launcher`），优先升级到 v1.68.1。
+- 旧版本临时绕过（仅限源码/Python 安装）：让后端包可被 import，例如
+  `pip install -e dev/backend`，或在启动 anvil 前把 `dev/backend` 加入
+  `PYTHONPATH`，然后重启服务。冻结包不适用这一绕过。
+- 冻结（PyInstaller）打包版没有独立的 launcher 脚本，会明确报
+  「打包版 launcher 尚未支持，请使用源码/Python 安装」，不会静默再起一个
+  server。该路径需要专用 launcher exe；在 Windows QA 机验证修复前不要升级
+  生产 Windows 实例。
 - Job Object 建立失败会降级为普通子进程：没有进程树/内存/进程数限制，也没有
   Windows 资源采样。此时应停止角色执行，不要假定 standard 档仍有资源隔离。
 

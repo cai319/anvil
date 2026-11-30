@@ -13,7 +13,7 @@ import { useTaskDetailData } from "./taskDetail/useTaskDetailData";
 
 export function TaskDetail({ id }: { id: string }) {
   const model = useTaskDetailData(id);
-  const { gone, error, task, tab } = model;
+  const { gone, error, revisionNotice, task, tab } = model;
 
   if (gone)
     return (
@@ -28,6 +28,7 @@ export function TaskDetail({ id }: { id: string }) {
   return (
     <div className="session task-page">
       <TaskDetailHeader model={model} />
+      {revisionNotice && <p className="error task-inline-error">{revisionNotice}</p>}
 
       <div className={`task-tab-body ${tab === "chat" ? "is-chat" : ""} ${tab === "workflow" ? "is-workflow" : ""} ${tab === "findings" ? "is-findings" : ""} ${tab === "deliverables" ? "is-deliverables" : ""}`}>
       {tab === "findings" && task.issue_board_enabled && (

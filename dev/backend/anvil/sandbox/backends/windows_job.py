@@ -9,12 +9,26 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
+from ..errors import SandboxUnavailable
 from ..ports import SandboxCapabilities, SandboxProcess, SandboxProbe, SpawnRequest
 
 DEFAULT_PIDS = 256
 DEFAULT_RSS_MIB = 4096
+
+# 以绝对脚本路径启动 launcher：任务 cwd/probe cwd 里不需要 import anvil，
+# 源码与 pip 安装都能工作。冻结包没有独立脚本文件，见 spawn_persistent。
+LAUNCHER_SCRIPT = Path(__file__).resolve().parent.parent / "launcher.py"
+
+FROZEN_LAUNCHER_MESSAGE = (
+    "打包版 launcher 尚未支持，请使用源码/Python 安装"
+)
+
+
+def _is_frozen() -> bool:
+    return bool(getattr(sys, "frozen", False) or getattr(sys, "_MEIPASS", None))
 
 
 class WindowsJobBackend:
@@ -30,6 +44,10 @@ class WindowsJobBackend:
         )
 
     def spawn_persistent(self, req: SpawnRequest) -> SandboxProcess:
+        if _is_frozen():
+            # 冻结包没有 anvil/sandbox/launcher.py；静默再起一个 server 会脱离
+            # 当前实例的数据库/权限，必须显式拒绝。
+            raise SandboxUnavailable(FROZEN_LAUNCHER_MESSAGE)
         job_name = f"Local\\anvil-sbx-{req.instance_id or 'adhoc'}"
         flags = 0
         if hasattr(subprocess, "CREATE_NO_WINDOW"):
@@ -37,7 +55,7 @@ class WindowsJobBackend:
         if hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
             flags |= subprocess.CREATE_NEW_PROCESS_GROUP
         cmd = [
-            sys.executable, "-m", "anvil.sandbox.launcher",
+            sys.executable, str(LAUNCHER_SCRIPT),
             job_name,
             "--pids", str(DEFAULT_PIDS),
             "--rss-mib", str(DEFAULT_RSS_MIB),

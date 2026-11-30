@@ -742,6 +742,38 @@ def test_external_node_rejects_dispatched_target(revision_env):
         b["step_id"] == "P1.pay.static" for b in impact["blocked_by"])
 
 
+def test_overlapping_external_nodes_dedupe_stale_blocked_by(revision_env):
+    """两个重叠 external node 命中同一步骤时，stale 的 blocked_by 每步只留一次。"""
+    conn, wid = revision_env
+    _add_role(conn)
+    intent = {"external_nodes": [
+        # 目标切片 pay，下游覆盖 F1。
+        {"id": "fuzz_pay", "title": "支付片下游 fuzz", "role": "fuzzer",
+         "depends_on": ["P1"], "target_slice_id": "pay",
+         "restart_scope": "downstream"},
+        # 直接目标 F1，与上一节点的下游范围重叠。
+        {"id": "fuzz_f1", "title": "最终报告 fuzz", "role": "fuzzer",
+         "depends_on": ["P1"], "target_step_id": "F1",
+         "restart_scope": "target"},
+    ]}
+    impact = wf_service.preview_revision(conn, wid, intent)
+    assert impact["safe"] is True, impact
+    assert impact["classification"] == "safe_external"
+
+    # 待审期间重叠步骤开始执行；批准时重新分类为 stale。
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', run_id='run-f1' "
+        "WHERE workflow_id=? AND step_id='F1'", (wid,))
+    conn.commit()
+    with pytest.raises(wf_service.RevisionConflict) as excinfo:
+        wf_service.apply_revision(conn, wid, intent, actor="human")
+    stale = excinfo.value.impact
+    assert stale["classification"] == "stale"
+    f1_entries = [b["step_id"] for b in stale["blocked_by"]
+                  if b.get("step_id") == "F1"]
+    assert f1_entries == ["F1"]
+
+
 def test_finalize_and_external_apply_do_not_interleave_badly(
         revision_env, monkeypatch):
     """A 已进入 BEGIN IMMEDIATE 时启动 B 的 external apply；B 必须等 A 收口后

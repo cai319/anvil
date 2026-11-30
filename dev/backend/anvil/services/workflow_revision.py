@@ -60,6 +60,23 @@ def _definition_with_patched_acceptance(wf: dict, patched: dict[str, dict]) -> d
     return definition
 
 
+def _dedupe_blocked(blocked: list[dict]) -> list[dict]:
+    """按非空 step_id 去重 blocked_by，保留首次出现顺序。
+
+    重叠旁路节点（一个覆盖下游切片、一个直接命中同一步骤）会把同一步骤
+    标记多次；对外只需每个步骤出现一次。缺少 step_id 的条目原样保留。
+    """
+    seen: set[str] = set()
+    unique: list[dict] = []
+    for entry in blocked:
+        step_id = str((entry or {}).get("step_id") or "")
+        if not step_id or step_id not in seen:
+            unique.append(entry)
+        if step_id:
+            seen.add(step_id)
+    return unique
+
+
 def _step_fields_from_patch(fields: dict) -> dict:
     allowed = {
         "title", "instructions", "acceptance", "contract", "role_slug",
@@ -244,7 +261,7 @@ def _external_revision_context(conn: sqlite3.Connection, wf: dict,
         return {}, {
             "classification": "requires_restart", "safe": False,
             "summary": "目标或下游步骤正在运行，请等它们完成后再提交旁路验证节点",
-            "blocked_by": blocked,
+            "blocked_by": _dedupe_blocked(blocked),
             "affected_steps": sorted(
                 {x["step_id"] for x in blocked if x.get("step_id")}),
         }
@@ -633,7 +650,7 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
         return {}, {"classification": "requires_restart", "safe": False,
                     "summary": "修订影响已开始/已完成的步骤，需重启或放弃；"
                                "如只是想补验证节点，可改用 external_nodes",
-                    "blocked_by": blocked,
+                    "blocked_by": _dedupe_blocked(blocked),
                     "affected_steps": sorted({x["step_id"] for x in blocked if x["step_id"]})}
 
     # 修订也执行简报覆盖校验：删除/改写切片验收、或 patch 静态步骤 acceptance
