@@ -601,8 +601,8 @@ class DeliveryQueueMixin:
                       + task_prefix)
         r.handoff_pending = ""
         # 入队时的 text 只是快照；真正写 stdin 前重算一遍，纳入排队期间新增的
-        # wake_note / 未读 / continuation 头。渲染失败退回快照，并保留 wake_note
-        # 供下一次投递消费（at-least-once）。
+        # wake_note / 未读 / continuation 头。渲染失败退回快照（快照已含入队时的
+        # wake_note，投递后即消费）；排队期间追加的新 note 仍保留给下一次投递。
         rendered_ok = not item.run_id
         rendered_note = self._run_wake_note(conn, item.run_id) if item.run_id else None
         text = prefix + item.text
@@ -671,16 +671,23 @@ class DeliveryQueueMixin:
                 r.proc.stdin.flush()
                 r.slot_seen_activity = seen
                 self._slot_persist(r, status="busy", conn=conn)
-                if item.run_id and rendered_ok:
-                    # wake_note 是“投递即消费”的一次性 continuation；渲染失败时
-                    # 快照可能没包含它，保守保留。按入队/渲染时读到的原文做 CAS，
-                    # 不清掉渲染后追加的新 note。
-                    expected = rendered_note if self.on_render is not None else item.wake_note
-                    conn.execute(
-                        "UPDATE runs SET wake_note=NULL WHERE id=? "
-                        "AND COALESCE(wake_note,'')=COALESCE(?,'')",
-                        (item.run_id, expected))
-                    conn.commit()
+                if item.run_id:
+                    # wake_note 是“投递即消费”的一次性 continuation。按写前读到的
+                    # 原文 CAS，不清掉渲染后追加的新 note。渲染失败退回入队快照时，
+                    # 快照已包含入队时的 note，也必须消费它，否则下一次唤醒会重复投递。
+                    if self.on_render is None or rendered_ok:
+                        expected = (rendered_note if self.on_render is not None
+                                    else item.wake_note)
+                        consume = True
+                    else:
+                        expected = item.wake_note
+                        consume = bool(item.wake_note and item.wake_note in item.text)
+                    if consume:
+                        conn.execute(
+                            "UPDATE runs SET wake_note=NULL WHERE id=? "
+                            "AND COALESCE(wake_note,'')=COALESCE(?,'')",
+                            (item.run_id, expected))
+                        conn.commit()
             else:
                 raise _DeliveryError("role process is not writable")
         except (BrokenPipeError, OSError, _DeliveryError) as exc:
