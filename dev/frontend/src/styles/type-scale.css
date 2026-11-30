@@ -3788,3 +3788,32 @@ select:not([multiple]) {
   padding-top: 0 !important;
   padding-bottom: 0 !important;
 }
+
+/* ── 任务档案 inspector 字号（必须无 layer）─────────────────────
+   components.css 在 @layer legacy 内；本文件的 .side-desc / .side-list li /
+   h3 等无 layer 规则会按 cascade layer 优先级覆盖它（与选择器权重无关）。
+   侧栏的字号统一在这里用更高特异性的无 layer 规则锁定。 */
+.task-side .side-section-title { font-size: 12px; }
+.task-side .side-section-meta { font-size: 11px; }
+.task-side .side-props dt { font-size: 11.5px; }
+.task-side .side-props dd { font-size: 13px; }
+.task-side .side-props-meta dt,
+.task-side .side-props-meta dd { font-size: 11px; }
+.task-side .side-subhead { font-size: 11.5px; }
+.task-side .side-count { font-size: 10.5px; }
+.task-side .side-desc,
+.task-side .side-p,
+.task-side .side-block .side-list,
+.task-side .side-block .side-list li { font-size: 13px; }
+.task-side .side-desc { line-height: 1.6; }
+.task-side .side-section .side-h { font-size: 11.5px; }
+.task-side .side-block-title { font-size: 11.5px; }
+.task-side .side-status-line { font-size: 12.5px; }
+.task-side .side-hint { font-size: 12px; }
+.task-side .side-link { font-size: 12px; }
+.task-side .side-role-name { font-size: 12px; }
+.task-side .side-role-state { font-size: 9.5px; }
+.task-side .side-role-detail,
+.task-side .side-role-summary { font-size: 11.5px; }
+.task-side .side-tag,
+.task-side .side-chips .chip { font-size: 10.5px; }
