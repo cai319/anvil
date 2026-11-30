@@ -311,7 +311,8 @@ async def test_confirmed_weight_normalizes_workflow_draft(client, seeded):
             "goal": "g", "source_task": tid, "kind": "workflow",
             "tree": {"weight": "strict", "steps": [
                 {"id": "S1", "title": "需求", "role": "pm"},
-                {"id": "S2", "title": "实现", "role": "developer"},
+                {"id": "S2", "title": "实现", "role": "developer",
+                 "acceptance": ["登录成功返回 token"]},
             ]},
         })
     assert draft.status_code == 201, draft.text

@@ -142,6 +142,12 @@ def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
         raise ConflictError(f"{kind} draft requires source_task")
     if kind == "role_suggestion":
         validate_role_suggestion_tree(conn, tree)
+    if (kind == "workflow" and str(created_by).startswith("agent:")
+            and isinstance(tree, dict)
+            and tree.get("brief_coverage_acknowledged")):
+        raise ConflictError(
+            "brief coverage acknowledgment is human-only; remove the marker and "
+            "cover the confirmed brief acceptance, or ask a human to acknowledge it")
     if kind in ("workflow", "workflow_revision") and source_task:
         from . import clarification
         clarification.assert_workflow_allowed(conn, source_task)
@@ -170,6 +176,7 @@ def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
         tree = workflow_service.normalize_definition(conn, tree)
         if source_task:
             clarification.enforce_plan_shape(conn, source_task, tree)
+            workflow_service.enforce_brief_coverage(conn, source_task, tree)
         workflow_service.validate_definition(
             conn, tree, task_id=source_task,
             require_subagent_decisions=not str(created_by).startswith("human"))
@@ -343,7 +350,11 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
     if not source_task:
         raise ConflictError("workflow draft missing source_task")
     from . import workflow as workflow_service
+    if str(by).startswith("agent:") and tree.get("brief_coverage_acknowledged"):
+        raise ConflictError(
+            "brief coverage acknowledgment is human-only; remove the marker")
     tree = workflow_service.normalize_definition(conn, tree)
+    workflow_service.enforce_brief_coverage(conn, source_task, tree)
     workflow_service.validate_definition(conn, tree, task_id=source_task)
     workflow_service.validate_role_coverage(conn, source_task, tree)
     conn.execute(
@@ -903,6 +914,10 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
                         f"workflow draft {did} 不能批准：{exc}。"
                         "请驳回草案让作者重新提交，或在草案里补全各 loop 阶段的 "
                         "subagent_hint: true/false。") from exc
+            # 审批是最后一道门：确认草案的出口准则仍覆盖已确认简报（人工可编辑草案）。
+            # 放在任何副作用之前，避免门禁失败时留下半套绑定。
+            workflow_service.enforce_brief_coverage(
+                conn, draft["source_task"], draft["tree"])
             try:
                 knowledge_binding.apply_cindy_draft(conn, draft["source_task"], draft["tree"])
             except Exception as exc:  # noqa: BLE001 —— 绑定失败不阻断审批

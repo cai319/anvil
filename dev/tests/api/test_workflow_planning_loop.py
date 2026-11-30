@@ -10,6 +10,8 @@ loop。服务端拒绝「平级全局 dev/test loop」与空 body/cycles，并�
 """
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 pytest.importorskip("anvil.main")
@@ -264,12 +266,19 @@ async def test_planner_draft_validates_delivery_loop_with_slices_shape(client, a
 
         with pytest.raises(ConflictError, match="sibling"):
             board_service.create_draft(
-                conn, "非法全局 dev/test loop", SIBLING_GLOBAL_LOOPS,
+                conn, "非法全局 dev/test loop",
+                {**SIBLING_GLOBAL_LOOPS, "deferred": [{
+                    "acceptance": "每个子 issue 有实现与验证",
+                    "reason": "本用例只验证平级全局 loop 反模式",
+                }]},
                 created_by="agent:cindy", source_task="T-PLAN-DRAFT",
                 kind="workflow")
 
+        delivery = copy.deepcopy(DELIVERY_LOOP)
+        delivery["steps"][0]["loop"]["body"][1]["acceptance"] = [
+            "每个子 issue 有实现与验证"]
         draft = board_service.create_draft(
-            conn, "交付 loop", DELIVERY_LOOP,
+            conn, "交付 loop", delivery,
             created_by="agent:cindy", source_task="T-PLAN-DRAFT",
             kind="workflow")
         assert draft["tree"]["steps"][0]["id"] == "deliver"

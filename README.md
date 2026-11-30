@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.64.1（v1.64.0 schema/备份/upgrade、运行时兼容矩阵、运行态对账；v1.64.1 修复 HITL 等待解除与角色状态步骤优先；包含 v1.63 slice/cycle/loop 与 hardening 能力）
+- **当前版本**：v1.65.0（工作流入口/出口准则与简报覆盖门禁；包含 v1.64 schema/备份/upgrade、运行时兼容矩阵、运行态对账、HITL 修复，以及 v1.63 slice/cycle/loop 与 hardening 能力）
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -36,6 +36,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **Slice/Cycle/Loop 与 slice 级决策（v1.63.0）**：slice = 一个 step 实例/块；cycle = loop 的一次迭代（原 `slice_key` 分组）；loop = step 的规划模式，支持多个/嵌套 loop。每个 slice 独立上下文；角色用 `anvil task mention --to human --decision` 发起 slice 级决策，human 用 `--reply-to <decision_id>` 答复；pending 只阻塞该 slice 及其依赖后继。`GET /workflows/{wid}/slices` 查看 slice/cycle/loop，`GET /tasks/{tid}/decisions` 查询决策。后端重启不再把运行中 run 判成 agent 失败，自动恢复有上限。
 - **引擎执行验收检查（v1.62）**：切片 scope 用结构化 spec 声明验收项（test / command / file_assert / manual），引擎在 base 上跑红、在 verify 上跑绿；只有断言失败算合法红，导入/收集、超时、信号等 harness 错误不消耗 fix 预算。锁定集合固定测试文件、运行器配置、测试依赖组与 stub 签名，execute 不能改考题；decide 逐项记录 `met / unmet / n.a.`，存在 `unknown` 不允许通过；manual 占比超过 30% 时该片判权归 human。
 - **升级与运行时可靠性（v1.64.0）**：数据库记录 `schema.version`，旧库迁移前自动备份、失败恢复；`anvil upgrade --check|--backup|--migrate|--doctor` 本地完成升级与自检。`anvil runtime matrix` 汇总 runtime × CLI 版本 × OS/沙箱后端的 canary 矩阵与发布门禁；治理页「运行态对账」展示过期 token、陈旧 run/workflow、缺失 runtime、旧上下文槽，并由 human 明确授权修复。打包版提供蓝绿升级脚本与容器升级 runbook。
+- **工作流入口/出口准则与简报覆盖（v1.65.0）**：Cindy 为每个静态步骤与 loop 阶段声明入口准则 `entry` 与出口准则 `acceptance`；阶段准则自动合并进每个生成切片，切片只能追加、不能弱化。已确认简报的验收必须在 workflow 草案层被出口准则覆盖，或在根级 `deferred` 写明理由；未覆盖的草案在创建、编辑、审批与模板直接套用时返回 409。plan gate 将 workflow 层覆盖计入矩阵（`source=workflow`），并识别根级延期与 human 明确知会。
 - **HITL 等待与角色状态修复（v1.64.1）**：知会式 `@human` 之后若角色又收到新的 `@` 工作请求，legacy 等待自动解除，不再压住后续 run；角色状态优先采用 workflow 步骤 run，避免已 approved 的步骤被后来失败的 mention run 误显示为失败。
 - **记忆与知识**：`PRINCIPLES.md`（耐久准则）+ 角色经验卡 + FTS5 + 分层知识作用域
   （频道 / 主题知识库 / 任务级知识库 / 角色 / 共享）；知识卡模板、审批、版本、过期/复核/冲突检测；
@@ -632,9 +633,10 @@ cd dev
 pytest tests/ -q
 ```
 
-当前基线：**1742 passed + 73 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
-`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.64.1 修复 HITL 等待解除与
-角色状态步骤优先；v1.64.0 覆盖 schema/upgrade、运行时兼容矩阵与运行态对账；
+当前基线：**1766 passed + 73 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
+`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.65.0 覆盖工作流入口/出口准则与
+简报覆盖门禁；v1.64.1 修复 HITL 等待解除与角色状态步骤优先；v1.64.0 覆盖
+schema/upgrade、运行时兼容矩阵与运行态对账；
 v1.63.0 覆盖 slice/cycle/loop、per-slice 上下文与 slice 级人工决策；v1.62.1 修复
 角色运行时临时目录与宿主会话环境；v1.62.0 覆盖引擎执行验收检查与切片契约锁定
 （红/绿校验、合法红与 harness 分类、锁定集合、plan 门禁与覆盖矩阵、逐项判定与
@@ -833,6 +835,7 @@ anvil init
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [docs/v1.65.0-release.md](docs/v1.65.0-release.md)：v1.65.0 工作流入口/出口准则、简报覆盖门禁与模板工作台
 - [docs/v1.64.1-release.md](docs/v1.64.1-release.md)：v1.64.1 修复 HITL 等待解除与角色状态步骤优先
 - [docs/v1.64.0-release.md](docs/v1.64.0-release.md)：v1.64.0 schema/upgrade、运行时兼容矩阵、运行态对账与打包升级
 - [docs/v1.63.0-release.md](docs/v1.63.0-release.md)：v1.63.0 slice/cycle/loop 模型、per-slice 上下文、slice 级人工决策与重启韧性

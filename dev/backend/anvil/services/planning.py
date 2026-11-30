@@ -286,7 +286,16 @@ def _brief_block(task: dict) -> str:
             ("acceptance", "验收标准"), ("assumptions", "假设"),
             ("open_questions", "开放问题"), ("risks", "风险")):
         values = brief.get(key) or []
-        if values:
+        if not values:
+            continue
+        if key == "acceptance":
+            numbered = "\n".join(
+                f"  {index}. {value}" for index, value in enumerate(values, 1))
+            lines.append(
+                "- 验收标准（必须逐条映射到 step/loop 阶段的 acceptance，"
+                "或在草案根级 deferred 写明理由；序号可直接用于 brief_refs）：\n"
+                + numbered)
+        else:
             lines.append(f"- {label}：" + "；".join(str(v) for v in values))
     if brief.get("weight"):
         lines.append(
@@ -299,6 +308,8 @@ def _brief_block(task: dict) -> str:
                if brief.get("plan_shape_rationale") else ""))
     lines.append(
         "- 规则：不得重复拷问已确认内容；遵守确认的强度与计划形态；"
+        "每个静态 step 与 loop 的每个阶段都要写 entry（入口准则）与 acceptance（出口准则）；"
+        "简报验收必须逐条覆盖或显式 deferred，运行期切片只继承阶段准则、不回看简报；"
         "若本轮 human 消息与简报冲突，不要产草案，先 `anvil task mention --to human` "
         "说明冲突并等待重新澄清。")
     return "\n".join(lines)

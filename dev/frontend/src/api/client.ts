@@ -1993,6 +1993,7 @@ export interface PlanCoverageRow {
   acceptance: string;
   index: number;
   status: "covered" | "deferred" | "uncovered";
+  source?: "slices" | "workflow" | "deferred" | "acknowledged" | null;
   slices: string[];
   deferred_reason?: string | null;
 }
@@ -2242,6 +2243,7 @@ export interface TemplateStep {
   kind?: "task" | "decision" | "plan_slices";
   depends_on?: string[];
   instructions?: string;
+  entry?: string[];
   acceptance?: string[];
   gate?: boolean;
   reviewer_slot?: string | null;
@@ -2255,6 +2257,7 @@ export interface TemplateLoopPhase {
   role_slot: string;
   title?: string;
   instructions?: string;
+  entry?: string[];
   acceptance?: string[];
   max_rework?: number;
   subagent_hint?: boolean;

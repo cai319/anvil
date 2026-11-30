@@ -156,6 +156,9 @@ def _expand_slices(definition: dict) -> dict:
         lead_role = str(raw_slice.get("lead_role") or decision_role).strip()
         slice_hint = _hint_flag(raw_slice.get("subagent_hint"), f"slice {base}")
         scope_spec = raw_slice.get("scope") if isinstance(raw_slice.get("scope"), dict) else {}
+        slice_entry = _entry_list(raw_slice.get("entry"), where=f"slice {base}")
+        slice_acceptance = _merge_unique(raw_slice.get("acceptance"))
+        slice_refs = _slice_brief_refs(raw_slice)
 
         if not execute_role:
             raise ConflictError(f"slice {base}: execute_role is required")
@@ -201,6 +204,10 @@ def _expand_slices(definition: dict) -> dict:
                 "执行角色与验证角色已确认范围可执行、可验证。",
                 "验收标准可直接用于后续 verify/decide 判定。",
             ],
+            "entry": _merge_unique(
+                _entry_list(scope_spec.get("entry"), where=f"slice {base}.scope"),
+                slice_entry),
+            "brief_refs": slice_refs,
             "subagent_hint": 1 if (
                 slice_hint or _hint_flag(scope_spec.get("subagent_hint"),
                                          f"slice {base}.scope")) else 0,
@@ -235,7 +242,11 @@ def _expand_slices(definition: dict) -> dict:
                 "instructions": str(raw_execute.get("instructions") or (
                     "按切片范围完成本步骤的产出；开始与关键节点用 `anvil task comment` "
                     "发布进展，发现问题立即 `anvil task mention` 相关角色。")),
-                "acceptance": _as_list(raw_execute.get("acceptance")),
+                "acceptance": _merge_unique(
+                    slice_acceptance, raw_execute.get("acceptance")),
+                "entry": _entry_list(
+                    raw_execute.get("entry"),
+                    where=f"slice {base}.{slug}"),
                 "contract": str(raw_execute.get("contract")
                                 or raw_slice.get("contract") or "") or None,
                 "subagent_hint": 1 if (
@@ -264,6 +275,8 @@ def _expand_slices(definition: dict) -> dict:
                 "关键结论已独立复现，或说明无法复现的原因。",
                 "发现的问题已 @ 执行角色并附定位与证据。",
             ],
+            "entry": _entry_list(
+                verify_spec.get("entry"), where=f"slice {base}.verify"),
             "subagent_hint": 1 if (slice_hint or _hint_flag(verify_spec.get("subagent_hint"), f"slice {base}.verify")) else 0,
         })
 
@@ -283,6 +296,8 @@ def _expand_slices(definition: dict) -> dict:
                 "每项修复附回归方式或复验证据。",
                 "未解决的阻塞项已 @ 决策角色并说明风险。",
             ],
+            "entry": _entry_list(
+                fix_spec.get("entry"), where=f"slice {base}.fix"),
             "subagent_hint": 1 if (slice_hint or _hint_flag(fix_spec.get("subagent_hint"), f"slice {base}.fix")) else 0,
         })
 
@@ -301,6 +316,8 @@ def _expand_slices(definition: dict) -> dict:
                 "原验证问题逐条确认关闭或仍存在，并附证据。",
                 "关键回归用例通过，未引入新问题。",
             ],
+            "entry": _entry_list(
+                verify2_spec.get("entry"), where=f"slice {base}.verify2"),
             "subagent_hint": 1 if (slice_hint or _hint_flag(verify2_spec.get("subagent_hint"), f"slice {base}.verify2")) else 0,
         })
 
@@ -329,17 +346,60 @@ def _expand_slices(definition: dict) -> dict:
                 "你是本切片的决策角色。只审阅依赖步骤的产出、证据与验收标准，"
                 "不要亲自实现。逐条给出通过/不通过结论；通过时写明放行依据与剩余风险，"
                 "打回时逐条列出必须修改的问题与复验要求。")),
-            "acceptance": _as_list(decide_spec.get("acceptance")) or [
+            "acceptance": _merge_unique(
+                slice_acceptance, decide_spec.get("acceptance")) or [
                 "逐条核对本切片验收标准并给出结论。",
                 "通过时写明放行依据与剩余风险；打回时列出可执行的返工要求。",
                 "决策结论已写入任务会话，下一片据此决定是否开工。",
             ],
+            "entry": _entry_list(
+                decide_spec.get("entry"), where=f"slice {base}.decide"),
             "subagent_hint": 1 if (slice_hint or _hint_flag(decide_spec.get("subagent_hint"), f"slice {base}.decide")) else 0,
         })
         slice_decide[base] = decide_id
         previous_decide = decide_id
 
     return {**definition, "steps": steps}
+
+
+def _validate_entry_shapes(tree: dict) -> None:
+    """入口准则只接受字符串或字符串列表；在宽容的 payload 归一之前严格拒绝。
+
+    payload 归一（`normalize_definition_payload`）会把常见形状收敛为 list[str]，
+    这会掩盖非法输入。这里在输入侧先校验原始形状，保证错误可被修正。
+    """
+
+    def check(node, where: str) -> None:
+        if not isinstance(node, dict):
+            return
+        if "entry" in node:
+            value = node["entry"]
+            if value is not None and not isinstance(value, (str, list, tuple)):
+                raise ConflictError(
+                    f"{where}: entry must be a string or a list of strings")
+            if isinstance(value, (list, tuple)):
+                for item in value:
+                    if isinstance(item, str):
+                        continue
+                    if isinstance(item, dict) and (
+                            item.get("text") or item.get("criterion")):
+                        continue
+                    raise ConflictError(
+                        f"{where}: entry must be a string or a list of strings")
+        loop = node.get("loop")
+        if isinstance(loop, dict):
+            for body_step in _as_list(loop.get("body")):
+                check(body_step, f"{where}.loop.body")
+
+    for step in _as_list(tree.get("steps") or tree.get("children")):
+        if isinstance(step, dict):
+            check(step, f"step {step.get('id') or '?'}")
+    loop = tree.get("loop")
+    if isinstance(loop, dict):
+        for phase in LOOP_HINT_PHASES:
+            spec = loop.get(phase)
+            if isinstance(spec, dict):
+                check(spec, f"workflow loop.{phase}")
 
 
 def normalize_definition(conn: sqlite3.Connection, definition: dict) -> dict:
@@ -352,6 +412,7 @@ def normalize_definition(conn: sqlite3.Connection, definition: dict) -> dict:
     """
     if not isinstance(definition, dict):
         raise ConflictError("workflow definition must be an object")
+    _validate_entry_shapes(definition)
     if definition.get("slices") and definition.get("loop"):
         raise ConflictError("workflow cannot use both `slices` and `loop`")
     if definition.get("steps") or definition.get("children"):
@@ -456,6 +517,7 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
         scope_paths = s.get("scope_paths") or []
         if not isinstance(scope_paths, list):
             raise ConflictError(f"step {sid}: scope_paths must be a list")
+        _entry_list(s.get("entry"), where=f"step {sid}")
         # 设计/契约步骤可声明 artifact spec（共享分支 canonical + 文件指纹）。
         from . import artifact_gate
         try:
@@ -822,7 +884,7 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
                 nested_id = coord(ckey, bid)
                 nested_step = {
                     **{k: v for k, v in spec.items()
-                       if k not in ("id", "title", "depends_on")},
+                       if k not in ("id", "title", "depends_on", "entry")},
                     "id": nested_id,
                     "title": " · ".join(title_parts),
                     "depends_on": deps,
@@ -845,6 +907,8 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
                     "instructions": str(
                         spec.get("instructions") or spec.get("description") or ""),
                     "acceptance": spec.get("acceptance") or [],
+                    "entry": _entry_list(
+                        spec.get("entry"), where=f"loop body {bid}"),
                     "gate": bool(spec.get("gate")),
                     "reviewer": spec.get("reviewer"),
                     "contract": spec.get("contract"),
@@ -1091,6 +1155,10 @@ def _validate_loop(conn: sqlite3.Connection, definition: dict,
         return
     if not isinstance(loop, dict):
         raise ConflictError("workflow loop must be an object")
+    for phase in LOOP_HINT_PHASES:
+        spec = loop.get(phase)
+        if isinstance(spec, dict):
+            _entry_list(spec.get("entry"), where=f"workflow loop.{phase}")
     if len(plan_steps) != 1:
         raise ConflictError(
             "workflow must contain exactly one plan_slices step when `loop` is set")
@@ -1191,6 +1259,51 @@ def _merge_unique(*groups) -> list[str]:
                 seen.add(text)
                 out.append(text)
     return out
+
+
+ENTRY_HEADER = (
+    "## 入口准则（开始前逐条确认；不满足先与相关角色确认或升级，不得带着缺失条件开工）"
+)
+
+
+def _entry_list(value, *, where: str) -> list[str]:
+    """规范化入口准则：接受字符串或字符串列表，拒绝其它形状。
+
+    入口准则是 Cindy 在设计 workflow 时写下的前置条件；运行时只作为提示与
+    自检依据，不改变调度（依赖完成等机械门仍由引擎保证）。
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        return [text] if text else []
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for item in value:
+            if isinstance(item, dict):
+                text = str(item.get("text") or item.get("criterion") or "").strip()
+            else:
+                text = str(item or "").strip()
+            if text:
+                out.append(text)
+        return out
+    raise ConflictError(f"{where}: entry must be a string or a list of strings")
+
+
+def _entry_block(entry: list[str]) -> str:
+    if not entry:
+        return ""
+    return ENTRY_HEADER + "\n" + "\n".join(f"- {text}" for text in entry)
+
+
+def _apply_entry(instructions, entry) -> str:
+    """把入口准则渲染成步骤指令的前置块；幂等（已渲染则不重复）。"""
+    text = str(instructions or "").strip()
+    items = _entry_list(entry, where="step entry")
+    if not items or ENTRY_HEADER in text:
+        return text
+    block = _entry_block(items)
+    return block + ("\n\n" + text if text else "")
 
 
 SLICE_COLLAB_RULE = (
@@ -1295,6 +1408,7 @@ def _dynamic_slice_steps(conn: sqlite3.Connection, plan_step_id: str, loop: dict
                 f"invalid slice id {slice_id!r}: use letters/digits/_/-, max 64 chars")
         title = str(raw_slice.get("title") or slice_id).strip()
         slice_acceptance = _merge_unique(raw_slice.get("acceptance"))
+        slice_entry = _entry_list(raw_slice.get("entry"), where=f"slice {slice_id}")
         # enabling 切片：在 plan 审批时显式声明，必须写明它支撑的下游切片，
         # 并由检查保证「现有测试保持通过」。运行时不得追加（修订层会拒绝）。
         enabling = bool(raw_slice.get("enabling"))
@@ -1362,6 +1476,10 @@ def _dynamic_slice_steps(conn: sqlite3.Connection, plan_step_id: str, loop: dict
                 "depends_on": _merge_unique([first_dep, *external_deps]),
                 "instructions": _join_instructions(scope_spec, context),
                 "acceptance": _merge_unique(scope_spec.get("acceptance")),
+                "entry": _merge_unique(
+                    _entry_list(scope_spec.get("entry"),
+                                where=f"slice {slice_id}.scope"),
+                    slice_entry),
                 "source_step_id": plan_step_id,
                 "slice_key": slice_id,
                 "subagent_hint": phase_hint(scope_spec),
@@ -1421,6 +1539,12 @@ def _dynamic_slice_steps(conn: sqlite3.Connection, plan_step_id: str, loop: dict
                 "instructions": _join_instructions(
                     execute_spec, context, str(raw_execute.get("instructions") or "")),
                 "acceptance": execute_acceptance,
+                "entry": _merge_unique(
+                    _entry_list(execute_spec.get("entry"),
+                                where=f"slice {slice_id}.execute"),
+                    _entry_list(raw_execute.get("entry"),
+                                where=f"slice {slice_id}.execute"),
+                    slice_entry if (not scope_spec and offset == 0) else []),
                 "contract": str(raw_execute.get("contract") or raw_slice.get("contract")
                                 or execute_spec.get("contract") or "") or None,
                 "source_step_id": plan_step_id,
@@ -1440,6 +1564,8 @@ def _dynamic_slice_steps(conn: sqlite3.Connection, plan_step_id: str, loop: dict
             "acceptance": _merge_unique(
                 verify_spec.get("acceptance"),
                 [f"本切片「{title}」验收标准已逐条核对并给出结论"]),
+            "entry": _entry_list(
+                verify_spec.get("entry"), where=f"slice {slice_id}.verify"),
             "contract": str(verify_spec.get("contract") or "") or None,
             "source_step_id": plan_step_id,
             "slice_key": slice_id,
@@ -1459,6 +1585,8 @@ def _dynamic_slice_steps(conn: sqlite3.Connection, plan_step_id: str, loop: dict
                 "acceptance": _merge_unique(
                     fix_spec.get("acceptance"),
                     ["验证提出的问题逐条有处置结论（修复/补证/误报）"]),
+                "entry": _entry_list(
+                    fix_spec.get("entry"), where=f"slice {slice_id}.fix"),
                 "contract": str(fix_spec.get("contract") or "") or None,
                 "source_step_id": plan_step_id,
                 "slice_key": slice_id,
@@ -1475,6 +1603,8 @@ def _dynamic_slice_steps(conn: sqlite3.Connection, plan_step_id: str, loop: dict
                 "acceptance": _merge_unique(
                     verify2_spec.get("acceptance"),
                     ["原验证问题逐条确认关闭或仍存在，并附证据"]),
+                "entry": _entry_list(
+                    verify2_spec.get("entry"), where=f"slice {slice_id}.verify2"),
                 "contract": str(verify2_spec.get("contract") or "") or None,
                 "source_step_id": plan_step_id,
                 "slice_key": slice_id,
@@ -1507,6 +1637,8 @@ def _dynamic_slice_steps(conn: sqlite3.Connection, plan_step_id: str, loop: dict
             "max_rework": max_rework,
             "instructions": _join_instructions(decide_spec, context),
             "acceptance": decide_acceptance,
+            "entry": _entry_list(
+                decide_spec.get("entry"), where=f"slice {slice_id}.decide"),
             "source_step_id": plan_step_id,
             "slice_key": slice_id,
             "subagent_hint": phase_hint(decide_spec),
@@ -1595,6 +1727,111 @@ def _looks_like_path(text) -> bool:
     return bool(_PATHISH_RE.search(str(text)))
 
 
+def _exit_criteria_nodes(tree: dict) -> list[dict]:
+    """收集 workflow 定义里能承接简报验收的出口准则节点。
+
+    只收真正执行并判定产出的节点：静态 task/decision 步骤、step-level loop 的
+    body 步骤（递归嵌套）、顶层 loop 模板各阶段。`plan_slices` 步骤只产出切片
+    计划，本身不算任务验收（其切片继承 loop 模板的出口准则）。
+    """
+    nodes: list[dict] = []
+
+    def walk(step) -> None:
+        if not isinstance(step, dict):
+            return
+        loop = step.get("loop")
+        if isinstance(loop, dict):
+            for body_step in _as_list(loop.get("body")):
+                walk(body_step)
+            return
+        if str(step.get("kind") or "task") == "plan_slices":
+            return
+        nodes.append(step)
+
+    for step in _as_list(tree.get("steps") or tree.get("children")):
+        walk(step)
+    loop = tree.get("loop")
+    if isinstance(loop, dict):
+        for phase in LOOP_HINT_PHASES:
+            spec = loop.get(phase)
+            if isinstance(spec, dict):
+                nodes.append(spec)
+    return nodes
+
+
+def _definition_deferred(tree: dict) -> list[dict]:
+    """草案根级的 deferred 声明：[{ref, reason}]。"""
+    out: list[dict] = []
+    for entry in _as_list(tree.get("deferred")):
+        if not isinstance(entry, dict):
+            continue
+        ref, reason = _deferred_reason(entry)
+        out.append({"ref": ref, "reason": reason})
+    return out
+
+
+def _node_covers(node: dict, text: str, index: int) -> bool:
+    normalized = _norm_text(text)
+    refs = _slice_brief_refs(node)
+    if text in refs or str(index) in refs or normalized in {_norm_text(r) for r in refs}:
+        return True
+    for raw in _as_list(node.get("acceptance")):
+        accepted = _acceptance_text(raw)
+        if accepted and (accepted == text or _norm_text(accepted) == normalized):
+            return True
+    return False
+
+
+def enforce_brief_coverage(conn: sqlite3.Connection, task_id: str, tree: dict) -> None:
+    """已确认简报的验收必须在 Cindy 的 workflow 层被覆盖或显式延期。
+
+    覆盖来源是静态步骤 / step-level loop body / 顶层 loop 阶段声明的出口准则
+    （acceptance，或 brief_refs 中的序号/原文）。运行期切片继承这些准则，因此
+    不需要切片回头引用简报。未覆盖项须在草案根级 `deferred` 写明理由。
+    """
+    from . import clarification as clarification_service
+
+    brief = clarification_service.confirmed_brief(conn, task_id)
+    if not brief:
+        return
+    if tree.get("brief_coverage_acknowledged") is True:
+        # human 在模板直接套用/草案中明确知会覆盖缺口；草案创建层拒绝 agent
+        # 自带该标记（见 board.create_draft），所以这里只信任 human 路径。
+        return
+    items: list[tuple[int, str]] = []
+    for index, raw in enumerate(_as_list(brief.get("acceptance"))):
+        text = _acceptance_text(raw)
+        if text:
+            items.append((index + 1, text))
+    if not items:
+        return
+    nodes = _exit_criteria_nodes(tree)
+    deferred = _definition_deferred(tree)
+    uncovered: list[str] = []
+    for index, text in items:
+        if any(_node_covers(node, text, index) for node in nodes):
+            continue
+        normalized = _norm_text(text)
+        match = next((entry for entry in deferred
+                      if entry["ref"] in (text, str(index))
+                      or _norm_text(entry["ref"]) == normalized), None)
+        if match is not None:
+            if not match["reason"]:
+                raise ConflictError(
+                    f"brief coverage: acceptance #{index} «{text}» is deferred "
+                    "without a reason; state why it is out of scope")
+            continue
+        uncovered.append(f"#{index} {text}")
+    if uncovered:
+        raise ConflictError(
+            "brief coverage: confirmed brief acceptance is not covered by any step or "
+            "loop phase exit criteria: " + "; ".join(uncovered)
+            + ". Map each item into a step/phase `acceptance` (verbatim, or by index "
+              "in `brief_refs`), or declare root-level `deferred` with a reason. "
+              "Runtime slices inherit their phase's exit criteria; do not push brief "
+              "references into the slice plan.")
+
+
 def _path_prefix(pattern: str) -> str:
     text = str(pattern).strip().rstrip("/")
     for token in ("/**", "/*", "*"):
@@ -1639,7 +1876,15 @@ def build_plan_review(conn: sqlite3.Connection, wf: dict, plan: dict) -> dict:
     for raw_slice in slices:
         deferred_entries.extend(
             d for d in _as_list(raw_slice.get("deferred")) if isinstance(d, dict))
+    # 草案根级 deferred 同样有效：plan gate 不能把已在 workflow 层延期的简报验收
+    # 重新判成未覆盖。
+    deferred_entries.extend(_definition_deferred(wf.get("definition") or {}))
     coverage: list[dict] = []
+    # 已确认简报的覆盖可以由 Cindy 的工作流层（静态步骤/loop 阶段）承接；
+    # 运行期切片继承这些出口准则，因此不应强迫切片逐条回引简报。
+    workflow_nodes = _exit_criteria_nodes(wf.get("definition") or {})
+    acknowledged = bool(
+        (wf.get("definition") or {}).get("brief_coverage_acknowledged"))
     for item in acceptance_items:
         text = item["text"]
         normalized = _norm_text(text)
@@ -1651,6 +1896,8 @@ def build_plan_review(conn: sqlite3.Connection, wf: dict, plan: dict) -> dict:
                     or text in accepted
                     or normalized in {_norm_text(x) for x in accepted}):
                 covering.append(str(raw_slice.get("id") or ""))
+        workflow_covered = any(
+            _node_covers(node, text, item["index"]) for node in workflow_nodes)
         deferred_reason = None
         deferred_valid = False
         for entry in deferred_entries:
@@ -1661,14 +1908,27 @@ def build_plan_review(conn: sqlite3.Connection, wf: dict, plan: dict) -> dict:
                 break
         if covering:
             status = "covered"
+            source = "slices"
+        elif workflow_covered:
+            status = "covered"
+            source = "workflow"
         elif deferred_valid:
             status = "deferred"
+            source = "deferred"
+        elif acknowledged:
+            status = "deferred"
+            source = "acknowledged"
+            deferred_reason = (
+                "human acknowledged the uncovered brief acceptance when applying "
+                "the template")
         else:
             status = "uncovered"
+            source = None
         coverage.append({
             "acceptance": text,
             "index": item["index"],
             "status": status,
+            "source": source,
             "slices": covering,
             "deferred_reason": deferred_reason,
         })
@@ -1782,7 +2042,8 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
             "stage, evidence_required, subagent_hint, status, updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, raw_step["id"], raw_step.get("title") or raw_step["id"],
-             raw_step.get("role") or "", raw_step.get("instructions") or "",
+             raw_step.get("role") or "",
+             _apply_entry(raw_step.get("instructions") or "", raw_step.get("entry")),
              jdumps(raw_step.get("depends_on") or []),
              jdumps(raw_step.get("acceptance") or []),
              1 if raw_step.get("gate") else 0,
@@ -2447,7 +2708,9 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
             "status, updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, sid, str(s.get("title") or sid), role,
-             str(s.get("instructions") or s.get("description") or ""),
+             _apply_entry(
+                 str(s.get("instructions") or s.get("description") or ""),
+                 s.get("entry")),
              jdumps(s.get("depends_on") or []), jdumps(s.get("acceptance") or []),
              gate, reviewer or None, str(s.get("contract") or "") or None,
              kind, jdumps(on_reject), max_rework, 0,

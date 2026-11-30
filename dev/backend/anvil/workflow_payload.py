@@ -263,6 +263,9 @@ def _normalize_definition_step(step: dict, *, field_prefix: str,
     if "acceptance" in out:
         out["acceptance"] = _acceptance_for_definition(
             out["acceptance"], field=f"{field_prefix}.acceptance", context=context)
+    if "entry" in out:
+        out["entry"] = _string_list(
+            out["entry"], field=f"{field_prefix}.entry", context=context)
     return out
 
 
@@ -365,6 +368,18 @@ def normalize_definition_payload(definition: Any, *,
             if isinstance(step, dict) else step
             for i, step in enumerate(steps)
         ]
+    loop = out.get("loop")
+    if isinstance(loop, dict):
+        normalized_loop = dict(loop)
+        for phase in ("scope", "execute", "verify", "fix", "verify2", "decide"):
+            spec = normalized_loop.get(phase)
+            if isinstance(spec, dict) and "entry" in spec:
+                spec = dict(spec)
+                spec["entry"] = _string_list(
+                    spec["entry"], field=f"definition.loop.{phase}.entry",
+                    context=context)
+                normalized_loop[phase] = spec
+        out["loop"] = normalized_loop
     return out
 
 

@@ -1221,7 +1221,11 @@ function TemplateInspector({ definition, selectedStep, selectedEdge, selectedLoo
             <textarea rows={4} value={selectedStep.instructions || ""}
               onChange={(e) => updateStep({ instructions: e.target.value })} />
           </div>
-          <div className="field"><span>验收（每行一条）</span>
+          <div className="field"><span>入口准则（每行一条，开始前必须满足）</span>
+            <textarea rows={2} value={(selectedStep.entry || []).join("\n")}
+              onChange={(e) => updateStep({ entry: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean) })} />
+          </div>
+          <div className="field"><span>验收（出口准则，每行一条）</span>
             <textarea rows={3} value={(selectedStep.acceptance || []).join("\n")}
               onChange={(e) => updateStep({ acceptance: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean) })} />
           </div>
@@ -1330,6 +1334,14 @@ function TemplateInspector({ definition, selectedStep, selectedEdge, selectedLoo
                 <div className="field"><span>指令</span>
                   <textarea rows={3} value={spec.instructions || ""}
                     onChange={(e) => updateLoopPhase(phase, { instructions: e.target.value })} />
+                </div>
+                <div className="field"><span>入口准则（每行一条，合并进每个切片）</span>
+                  <textarea rows={2} value={(spec.entry || []).join("\n")}
+                    onChange={(e) => updateLoopPhase(phase, { entry: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean) })} />
+                </div>
+                <div className="field"><span>验收（出口准则，每行一条，合并进每个切片）</span>
+                  <textarea rows={3} value={(spec.acceptance || []).join("\n")}
+                    onChange={(e) => updateLoopPhase(phase, { acceptance: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean) })} />
                 </div>
                 <label className="wft-check"><input type="checkbox"
                   checked={Boolean(spec.subagent_hint)}

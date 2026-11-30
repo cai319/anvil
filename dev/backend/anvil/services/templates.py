@@ -36,8 +36,8 @@ ROLE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
 ROLE_SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 STEP_FIELDS = {
     "id", "title", "kind", "role_slot", "reviewer_slot", "depends_on",
-    "instructions", "acceptance", "gate", "contract", "on_reject", "max_rework",
-    "subagent_hint",
+    "instructions", "entry", "acceptance", "gate", "contract", "on_reject",
+    "max_rework", "subagent_hint",
 }
 
 
@@ -957,6 +957,14 @@ def apply_to_task(conn: sqlite3.Connection, task_id: str, tid: str,
         task = tasks_service.get(conn, task_id) or task
     resolved = compile_definition(ver["definition"], role_mapping)
     _mark_legacy_equal_loop(resolved)
+    if acknowledge_uncovered:
+        # 明确知会覆盖缺口：标记随草案/definition 持久化，供后续审批与 plan gate
+        # 识别；agent 不能在 board.create_draft 里自带该标记。
+        resolved = dict(resolved)
+        resolved["brief_coverage_acknowledged"] = True
+    else:
+        # 已确认的意图简报是本次规划的意图源；模板直接套用同样不得静默漏项。
+        workflow_service.enforce_brief_coverage(conn, task_id, resolved)
     resolved["template"] = {
         "id": template["id"], "version": ver["version"], "name": template["name"],
         "role_mapping": role_mapping, "applied_by": actor, "applied_at": now_iso(),

@@ -456,7 +456,11 @@ export function GateReviewDrawer({
                           <span>{row.acceptance}</span>
                           <span className="muted">
                             {row.status === "covered"
-                              ? `切片 ${row.slices.join("、")}`
+                              ? row.source === "workflow"
+                                ? "工作流阶段出口准则"
+                                : row.slices.length
+                                  ? `切片 ${row.slices.join("、")}`
+                                  : "已覆盖"
                               : row.status === "deferred"
                                 ? `理由：${row.deferred_reason || "未填写"}`
                                 : "无切片覆盖"}
