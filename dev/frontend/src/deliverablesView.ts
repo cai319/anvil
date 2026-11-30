@@ -1,4 +1,6 @@
 /** 交付件读模型：分组/去重/来源/链接/空状态。纯函数，不依赖 React。 */
+export type DeliverableOrigin = "auto" | "explicit";
+
 export interface DeliverableViewItem {
   id: string;
   kind: string;
@@ -7,6 +9,11 @@ export interface DeliverableViewItem {
   description: string;
   source: string;
   role: string;
+  /** 来源：自动聚合 vs 人工/角色显式登记。 */
+  origin: DeliverableOrigin;
+  /** 只有显式登记条目可编辑/删除；自动聚合条目只读。 */
+  editable: boolean;
+  createdBy: string;
   /** URL 类交付件直达链接。 */
   url: string | null;
   /** file 类交付件的鉴权端点路径。 */
@@ -45,6 +52,30 @@ export function deliverableKindLabel(kind: string): string {
   return KIND_LABELS[kind] ?? kind;
 }
 
+export function deliverableOriginLabel(origin: DeliverableOrigin): string {
+  return origin === "explicit" ? "人工登记" : "自动聚合";
+}
+
+/** 与服务端 _dedupe_key 对齐：URL 原样，路径折叠冗余分隔符与 "." 段。 */
+function normalizeRef(kind: string, ref: string): string {
+  if (kind === "url") return ref;
+  const absolute = ref.startsWith("/");
+  const parts: string[] = [];
+  for (const part of ref.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      parts.pop();
+      continue;
+    }
+    parts.push(part);
+  }
+  return (absolute ? "/" : "") + parts.join("/");
+}
+
+function dedupeKey(kind: string, ref: string): string {
+  return `${kind}\0${normalizeRef(kind, ref)}`;
+}
+
 export function deliverableFileUrl(taskId: string, id: string): string {
   return `/api/v1/tasks/${encodeURIComponent(taskId)}`
     + `/deliverables/${encodeURIComponent(id)}/file`;
@@ -57,6 +88,7 @@ function normalizeItem(raw: unknown, taskId: string): DeliverableViewItem | null
   if (!id || !ref) return null;
   const kind = text(raw.kind) || "file";
   const openable = raw.openable === true || kind === "file";
+  const origin: DeliverableOrigin = raw.origin === "explicit" ? "explicit" : "auto";
   return {
     id,
     kind,
@@ -65,6 +97,9 @@ function normalizeItem(raw: unknown, taskId: string): DeliverableViewItem | null
     description: text(raw.description),
     source: text(raw.source) || text(raw.step_title) || "工作流证据",
     role: text(raw.role),
+    origin,
+    editable: origin === "explicit",
+    createdBy: text(raw.created_by),
     url: kind === "url" ? ref : null,
     fileHref: kind === "file" && openable ? deliverableFileUrl(taskId, id) : null,
   };
@@ -76,14 +111,19 @@ export function toDeliverablesView(payload: unknown, taskId = ""): DeliverablesV
     ? payload.items
     : [];
   const items: DeliverableViewItem[] = [];
-  const seen = new Set<string>();
+  const indexByKey = new Map<string, number>();
   for (const raw of rawItems) {
     const item = normalizeItem(raw, taskId);
     if (!item) continue;
-    const key = `${item.kind}\0${item.ref}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    items.push(item);
+    const key = dedupeKey(item.kind, item.ref);
+    const existing = indexByKey.get(key);
+    if (existing === undefined) {
+      indexByKey.set(key, items.length);
+      items.push(item);
+    } else if (item.origin === "explicit" && items[existing].origin !== "explicit") {
+      // 服务端已合并；视图模型仍对同键重复做防御，显式条目优先。
+      items[existing] = item;
+    }
   }
 
   const groups: DeliverableGroup[] = KIND_ORDER

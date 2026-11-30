@@ -2752,8 +2752,8 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 
 /* 任务交付件页签（T1）：自动聚合证据的只读列表 */
 .deliverables-panel { padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; }
-.deliverables-toolbar { display: flex; align-items: center; gap: 12px; }
-.deliverables-toolbar .small { margin-left: auto; }
+.deliverables-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.deliverables-actions { margin-left: auto; display: flex; gap: 8px; }
 .deliverables-empty { padding: 24px 0; }
 .deliverable-group-title { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
 .deliverable-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
@@ -2761,6 +2761,20 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 .deliverable-heading { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .deliverable-title { font-weight: 600; }
 .deliverable-source { font-size: 12px; color: var(--muted, #777); }
+.deliverable-source.origin-explicit { color: var(--accent, #2563eb); }
 .deliverable-desc { margin: 4px 0 0; font-size: 13px; white-space: pre-wrap; }
 .deliverable-ref-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .deliverable-ref { font-size: 12px; word-break: break-all; background: var(--code-bg, #f4f4f4); padding: 2px 6px; border-radius: 4px; }
+.deliverable-item-actions { display: flex; gap: 6px; margin-left: auto; }
+.deliverable-form { display: flex; flex-direction: column; gap: 8px; border: 1px dashed var(--border, #e3e3e3); border-radius: 8px; padding: 12px; }
+.deliverable-form-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.deliverable-form-row input { flex: 1 1 240px; }
+.deliverable-form input, .deliverable-form textarea, .deliverable-form select {
+  font: inherit; padding: 6px 8px; border: 1px solid var(--border, #e3e3e3); border-radius: 6px;
+}
+.deliverable-form textarea { resize: vertical; }
+.deliverable-form-actions { display: flex; gap: 8px; }
+@media (max-width: 640px) {
+  .deliverables-panel { padding: 12px; }
+  .deliverable-item-actions { margin-left: 0; }
+}

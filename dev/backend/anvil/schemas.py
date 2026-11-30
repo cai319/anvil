@@ -4,7 +4,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .workflow_payload import normalize_workflow_payload
 from .public_contract import strip_deprecated_cycle_fields
@@ -180,6 +180,61 @@ class TaskPatch(BaseModel):
     assignee: str | None = None
     knowledge_repos: list[str | KnowledgeRepoIn] | None = None
     issue_board_enabled: bool | None = None
+
+
+DeliverableKindLiteral = Literal["file", "url", "artifact", "note"]
+
+
+class DeliverableIn(BaseModel):
+    """显式登记交付件；ref 是路径或 URL，kind=url 时必须是 http(s)。"""
+
+    kind: DeliverableKindLiteral = "file"
+    title: str = Field(max_length=240)
+    description: str = Field(default="", max_length=2000)
+    ref: str = Field(max_length=2000)
+    step_id: str | None = Field(default=None, max_length=120)
+
+    @field_validator("title", "ref")
+    @classmethod
+    def _non_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def _strip_description(cls, value: str) -> str:
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _url_scheme(self) -> "DeliverableIn":
+        if self.kind == "url" and not self.ref.startswith(("http://", "https://")):
+            raise ValueError("url deliverable requires an http(s) ref")
+        return self
+
+
+class DeliverablePatch(BaseModel):
+    kind: DeliverableKindLiteral | None = None
+    title: str | None = Field(default=None, max_length=240)
+    description: str | None = Field(default=None, max_length=2000)
+    ref: str | None = Field(default=None, max_length=2000)
+    step_id: str | None = Field(default=None, max_length=120)
+
+    @field_validator("title", "ref")
+    @classmethod
+    def _non_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def _strip_description(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
 
 
 class TaskWorkspaceOut(BaseModel):

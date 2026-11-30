@@ -10,11 +10,11 @@ from fastapi.responses import FileResponse, JSONResponse
 from .. import config, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import (
-    ClaimIn, CommentIn, DecisionRequestOut, DelegationOut, DelegationRequestIn,
-    DelegationRequestOut, DepIn, ReviewIn, SubmitIn, TaskChildOut,
-    TaskChildrenOut, TaskDispatchOut, TaskIn, TaskKnowledgeOut, TaskOut,
-    TaskPatch, TaskRoleStatesBatchOut, TaskRoleStatesOut, SubagentRecordOut,
-    TimelineEventOut,
+    ClaimIn, CommentIn, DecisionRequestOut, DeliverableIn, DeliverablePatch,
+    DelegationOut, DelegationRequestIn, DelegationRequestOut, DepIn, ReviewIn,
+    SubmitIn, TaskChildOut, TaskChildrenOut, TaskDispatchOut, TaskIn,
+    TaskKnowledgeOut, TaskOut, TaskPatch, TaskRoleStatesBatchOut,
+    TaskRoleStatesOut, SubagentRecordOut, TimelineEventOut,
 )
 from ..services import (
     artifact_sync, delegation_lineage, delegation_requests, deliverables, knowledge_quality,
@@ -539,6 +539,57 @@ def get_task_deliverables(tid: str, conn=Depends(get_db),
     if services.tasks.get(conn, tid) is None:
         raise HTTPException(status_code=404, detail="task not found")
     return deliverables.read_model(conn, tid)
+
+
+@router.post("/{tid}/deliverables", status_code=201)
+def create_task_deliverable(tid: str, body: DeliverableIn,
+                            conn=Depends(get_db),
+                            auth: Auth = Depends(get_auth)):
+    """显式登记交付件；human 或任务参与角色可写。"""
+    access.assert_task_read(conn, auth, tid)
+    if services.tasks.get(conn, tid) is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    try:
+        return deliverables.create_explicit(
+            conn, tid, kind=body.kind, title=body.title,
+            description=body.description, ref=body.ref,
+            step_id=body.step_id, created_by=auth.role)
+    except deliverables.DeliverableConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.patch("/{tid}/deliverables/{did}")
+def update_task_deliverable(tid: str, did: str, body: DeliverablePatch,
+                            conn=Depends(get_db),
+                            auth: Auth = Depends(get_auth)):
+    """修改显式登记交付件；自动聚合条目只读，返回 404。"""
+    access.assert_task_read(conn, auth, tid)
+    if services.tasks.get(conn, tid) is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    try:
+        return deliverables.update_explicit(
+            conn, tid, did, body.model_dump(exclude_unset=True))
+    except LookupError:
+        raise HTTPException(status_code=404, detail="deliverable not found")
+    except deliverables.DeliverableConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.delete("/{tid}/deliverables/{did}", status_code=204)
+def delete_task_deliverable(tid: str, did: str, conn=Depends(get_db),
+                            auth: Auth = Depends(get_auth)):
+    """删除显式登记交付件；自动聚合条目只读，返回 404。"""
+    access.assert_task_read(conn, auth, tid)
+    if services.tasks.get(conn, tid) is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    try:
+        deliverables.delete_explicit(conn, tid, did)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="deliverable not found")
 
 
 @router.get("/{tid}/deliverables/{did}/file")
