@@ -315,9 +315,12 @@ KNOWLEDGE_LLM_CLEANING_ENABLED = _env(
     "ANVIL_KNOWLEDGE_LLM_CLEANING", "0") == "1"
 # v1.51 Cindy 规划前澄清：首次规划阶段先澄清再规划；默认开启。
 CINDY_CLARIFICATION_ENABLED = _env("ANVIL_CINDY_CLARIFICATION", "1") != "0"
+# v1.66 规划链路总开关：关闭后子开关一并回退。注意提示词已外置为模板，
+# 完整回退到 v1.65 的 Python 字符串提示词仍需版本回滚。
+PLANNING_V2 = _env("ANVIL_PLANNING_V2", "1") != "0"
 # 澄清轮次统计：默认任意 planner→human mention 都计一轮（同一回合去重）；
 # 关闭后回退旧规则——只统计带合法 anvil-questions 块的问题批次。
-CLARIFY_ROUNDS_ANY_MENTION = _env(
+CLARIFY_ROUNDS_ANY_MENTION = PLANNING_V2 and _env(
     "ANVIL_CLARIFY_ROUNDS_ANY_MENTION", "1") != "0"
 
 # v1.50 角色 RSI：默认全关，按角色试点后开启（见 docs/v1.50-role-rsi.md）。
@@ -363,7 +366,8 @@ TASK_WORKSPACE_CLEANUP_ENABLED = _env(
 DEFERRED_PROJECTION = _env("ANVIL_DEFERRED_PROJECTION", "1") != "0"
 CONTEXT_MANIFEST_ENABLED = _env("ANVIL_CONTEXT_MANIFEST", "1") != "0"
 # 单次上下文装配：规划/澄清冷唤醒改用唯一 WakePacket（关闭则回退 CIC + run prompt）。
-CONTEXT_ASSEMBLER_V2 = _env("ANVIL_CONTEXT_ASSEMBLER_V2", "1") != "0"
+CONTEXT_ASSEMBLER_V2 = PLANNING_V2 and _env(
+    "ANVIL_CONTEXT_ASSEMBLER_V2", "1") != "0"
 MEMORY_PRINCIPLES_MAX_CHARS = int(
     _env("ANVIL_MEMORY_PRINCIPLES_MAX_CHARS", "2048"))
 

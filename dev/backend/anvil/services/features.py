@@ -115,6 +115,18 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="context",
     ),
     FeatureFlag(
+        key="planning_v2",
+        attr="PLANNING_V2",
+        title="规划链路 v2",
+        summary="Cindy 使用模板化协议、单次上下文包、loop v2 与运行时切片。",
+        description=(
+            "开启后：Cindy 使用外置 Markdown 模板、冷/热唤醒上下文包、loop kind/硬上限、"
+            "plan_shape flat/loop/auto 与 plan_slices 运行时 cycles。关闭后：上下文装配与"
+            "澄清轮次回退到旧路径；提示词已外置为模板，完整回退到 v1.65 仍需版本回滚。"
+        ),
+        category="context",
+    ),
+    FeatureFlag(
         key="deferred_projection",
         attr="DEFERRED_PROJECTION",
         title="延迟投影",
