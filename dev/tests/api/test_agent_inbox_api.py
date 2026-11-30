@@ -1,10 +1,24 @@
 """Agent Inbox API：check 只读、commit 推进、定向过滤（只收 @自己 的 mention）。"""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 pytest.importorskip("anvil.main")
+from anvil.db import open_conn  # noqa: E402
+from anvil.util import now_iso  # noqa: E402
 from tests.conftest import API, auth_headers, human_headers, task_payload  # noqa: E402
+
+
+def _activity(conn, task_id, text, *, cycle_key=None, slice_key=None):
+    conn.execute(
+        "INSERT INTO activities "
+        "(task_id, role_slug, kind, payload_json, created_at, slice_key, cycle_key) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (task_id, "pm", "comment", json.dumps({"body": text}),
+         now_iso(), slice_key, cycle_key),
+    )
 
 
 async def test_me_inbox_check_and_commit(client):
@@ -58,3 +72,145 @@ async def test_inbox_resolves_task_from_active_run(client, app):
     r = await client.get(f"{API}/me/inbox", headers=auth_headers("developer"))
     assert r.status_code == 200
     assert r.json()["task_id"] == "T-IB2"
+
+
+async def test_me_inbox_scopes_by_cycle_key(client, app):
+    """T42：收件箱 scope 用 cycle_key，旧 slice_key 参数仍兼容。"""
+    await client.post(f"{API}/tasks", json=task_payload(
+        id="T-IB-CYCLE", assignees=["developer"]), headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        _activity(conn, "T-IB-CYCLE", "A-new", cycle_key="A", slice_key="A")
+        _activity(conn, "T-IB-CYCLE", "A-legacy", slice_key="A")
+        _activity(conn, "T-IB-CYCLE", "B-only", cycle_key="B", slice_key="B")
+        _activity(conn, "T-IB-CYCLE", "task-wide")
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = await client.get(
+        f"{API}/me/inbox?task_id=T-IB-CYCLE&cycle_key=A",
+        headers=auth_headers("developer"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["cycle_key"] == "A"
+    assert body["slice_key"] == "A"  # deprecated 兼容字段
+    texts = [i["text"] for i in body["items"]]
+    assert {"A-new", "A-legacy", "task-wide"} <= set(texts)
+    assert "B-only" not in texts
+    assert body["unread"] == 3
+
+    legacy = await client.get(
+        f"{API}/me/inbox?task_id=T-IB-CYCLE&slice_key=A",
+        headers=auth_headers("developer"))
+    assert legacy.json()["cycle_key"] == "A"
+    assert [i["text"] for i in legacy.json()["items"]] == texts
+
+
+async def test_me_inbox_commit_cycle_key_dual_writes_cursor(client, app):
+    await client.post(f"{API}/tasks", json=task_payload(
+        id="T-IB-COMMIT", assignees=["developer"]), headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        _activity(conn, "T-IB-COMMIT", "A-unread", cycle_key="A", slice_key="A")
+        _activity(conn, "T-IB-COMMIT", "B-unread", cycle_key="B", slice_key="B")
+        conn.commit()
+    finally:
+        conn.close()
+
+    checked = await client.get(
+        f"{API}/me/inbox?task_id=T-IB-COMMIT&cycle_key=A",
+        headers=auth_headers("developer"))
+    up_to = checked.json()["items"][-1]["id"]
+    committed = await client.post(
+        f"{API}/me/inbox/commit",
+        json={"task_id": "T-IB-COMMIT", "up_to": up_to, "cycle_key": "A"},
+        headers=auth_headers("developer"))
+    assert committed.status_code == 200, committed.text
+    body = committed.json()
+    assert body["cycle_key"] == "A"
+    assert body["slice_key"] == "A"
+    assert body["cursor"] == up_to
+
+    conn = open_conn(app.state.db_path)
+    try:
+        row = conn.execute(
+            "SELECT slice_key, cycle_key FROM role_inbox_cursors "
+            "WHERE role_slug='developer' AND task_id='T-IB-COMMIT' "
+            "AND COALESCE(cycle_key, slice_key)='A'").fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    assert row["slice_key"] == "A"
+    assert row["cycle_key"] == "A"
+
+    a_after = await client.get(
+        f"{API}/me/inbox?task_id=T-IB-COMMIT&cycle_key=A",
+        headers=auth_headers("developer"))
+    b_after = await client.get(
+        f"{API}/me/inbox?task_id=T-IB-COMMIT&cycle_key=B",
+        headers=auth_headers("developer"))
+    assert a_after.json()["unread"] == 0
+    assert b_after.json()["unread"] == 1
+
+
+async def test_bound_session_uses_run_cycle_key(client, app):
+    """运行级 token 的收件箱 scope 优先取 run.cycle_key。"""
+    await client.post(f"{API}/tasks", json=task_payload(
+        id="T-BOUND", assignees=["developer"]), headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+            " slice_key, cycle_key) "
+            "VALUES ('R-BOUND','developer','T-BOUND','suspended',?,"
+            " 'legacy-cycle','run-cycle')", (now_iso(),))
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, run_id, task_id, created_at) "
+            "VALUES ('tok-bound','developer','R-BOUND','T-BOUND',?)", (now_iso(),))
+        _activity(conn, "T-BOUND", "run-cycle-msg", slice_key="run-cycle")
+        _activity(conn, "T-BOUND", "other-cycle-msg", slice_key="legacy-cycle")
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = await client.get(
+        f"{API}/me/inbox", headers={"X-Anvil-Session": "tok-bound"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["task_id"] == "T-BOUND"
+    assert body["cycle_key"] == "run-cycle"
+    texts = [i["text"] for i in body["items"]]
+    assert "run-cycle-msg" in texts
+    assert "other-cycle-msg" not in texts
+
+
+async def test_bound_session_falls_back_to_run_slice_key(client, app):
+    """旧 run 只有 slice_key 时，绑定会话仍能按 cycle 语义定 scope。"""
+    await client.post(f"{API}/tasks", json=task_payload(
+        id="T-BOUND-LEGACY", assignees=["developer"]), headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, slice_key) "
+            "VALUES ('R-BOUND-LEGACY','developer','T-BOUND-LEGACY','suspended',?,"
+            " 'legacy-cycle')", (now_iso(),))
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, run_id, task_id, created_at) "
+            "VALUES ('tok-bound-legacy','developer','R-BOUND-LEGACY',"
+            "'T-BOUND-LEGACY',?)", (now_iso(),))
+        _activity(conn, "T-BOUND-LEGACY", "legacy-msg", slice_key="legacy-cycle")
+        _activity(conn, "T-BOUND-LEGACY", "other-msg", slice_key="other-cycle")
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = await client.get(
+        f"{API}/me/inbox", headers={"X-Anvil-Session": "tok-bound-legacy"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["cycle_key"] == "legacy-cycle"
+    assert body["slice_key"] == "legacy-cycle"
+    texts = [i["text"] for i in body["items"]]
+    assert "legacy-msg" in texts
+    assert "other-msg" not in texts
