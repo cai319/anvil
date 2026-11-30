@@ -402,6 +402,16 @@ class WorkflowStepOut(BaseModel):
     lease_fence: int | None = None
 
 
+class SliceCriteriaOut(BaseModel):
+    """slice 首轮结构化 comment 里细化出的准则；缺失只提醒，不阻断提交。"""
+
+    present: bool = False
+    entry: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    invalid: bool = False
+    warning: str | None = None
+
+
 class WorkflowSliceOut(BaseModel):
     """一个 slice（workflow_steps 行）；不含多个逻辑 step。"""
 
@@ -421,6 +431,10 @@ class WorkflowSliceOut(BaseModel):
     # 占位：slice 级 pending 决策由后续 ticket 接入。
     pending_decision_id: str | None = None
     updated_at: str | None = None
+    # T15：所属 cycle 的规格（含交付物/验收/阶段/阻塞）。
+    cycle_spec: dict | None = None
+    # T16：slice 自己细化后的入口/验收准则（缺失带非阻断 warning）。
+    criteria: SliceCriteriaOut | None = None
 
 
 class WorkflowCycleOut(BaseModel):
@@ -434,6 +448,9 @@ class WorkflowCycleOut(BaseModel):
     # 审批/读模型：cycle 交付物与验收（schema_version=2 必填）。
     delivers: list[str] = Field(default_factory=list)
     acceptance: list[str] = Field(default_factory=list)
+    # T15/T16：cycle 入口准则与阻塞关系，与 slice 细化准则一起展示。
+    entry: list[str] = Field(default_factory=list)
+    blocked_by: list[str] = Field(default_factory=list)
 
 
 class WorkflowLoopOut(BaseModel):

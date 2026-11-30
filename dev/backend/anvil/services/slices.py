@@ -16,6 +16,7 @@ from __future__ import annotations
 import sqlite3
 
 from ..util import jloads
+from . import slice_criteria
 from . import slice_decisions
 
 STEP_DONE = ("approved", "skipped")
@@ -51,7 +52,8 @@ def _context_key(task_id: str, row: sqlite3.Row | dict) -> str:
 
 
 def _slice_payload(task_id: str, row: sqlite3.Row, fallback_index: int,
-                   pending_decision_id: str | None = None) -> dict:
+                   pending_decision_id: str | None = None,
+                   criteria: dict | None = None) -> dict:
     d = dict(row)
     step_id = str(d["step_id"])
     cycle_key = str(d.get("cycle_key") or d.get("slice_key") or step_id)
@@ -77,6 +79,8 @@ def _slice_payload(task_id: str, row: sqlite3.Row, fallback_index: int,
         "updated_at": d.get("updated_at"),
         # T15：loop body 行保存的所属 cycle 规格（含迭代准则/阶段/阻塞）。
         "cycle_spec": jloads(d.get("cycle_spec_json") or "{}", {}) or None,
+        # T16：slice 首轮结构化 comment 里细化后的 entry/acceptance；缺失只提醒。
+        "criteria": criteria,
     }
 
 
@@ -163,6 +167,13 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid",
         (wid,)).fetchall()
     pending = slice_decisions.pending_for_workflow(conn, wid)
+    # T16：只对属于 loop cycle 的 slice 解析细化准则；平铺步骤没有 cycle 要求。
+    criteria_by_step = slice_criteria.for_slices(
+        conn, task_id,
+        {str(r["step_id"]): str(r["role_slug"] or "")
+         for r in rows
+         if str(r["slice_kind"] or "") != "loop_header" and r["loop_id"]},
+    )
 
     slices: list[dict] = []
     header_rows: dict[str, dict] = {}
@@ -185,7 +196,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         fallback_index = fallback_counters.get(cycle_key, 0)
         item = _slice_payload(
             task_id, row, fallback_index,
-            pending_decision_id=pending.get(step_id))
+            pending_decision_id=pending.get(step_id),
+            criteria=criteria_by_step.get(step_id) if row_loop_id else None)
         if row["slice_index"] is None:
             fallback_counters[cycle_key] = fallback_index + 1
         slices.append(item)
