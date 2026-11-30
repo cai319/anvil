@@ -5,6 +5,7 @@ import sqlite3
 
 import pytest
 
+from anvil import run_status
 from anvil.db import connect
 from anvil.services import runs as runs_service
 
@@ -152,7 +153,7 @@ def test_list_runs_active_filter(conn):
     _mk_run(conn, rid="R2", status="completed")
     _mk_run(conn, rid="R3", status="suspended")
     _mk_run(conn, rid="R4", status="failed")
-    rows = runs_service.list_runs(conn, statuses=runs_service.ACTIVE_RUN_STATUSES)
+    rows = runs_service.list_runs(conn, statuses=run_status.ACTIVE_RUN_STATUSES)
     assert {r["id"] for r in rows} == {"R1", "R3"}
 
 

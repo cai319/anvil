@@ -4,6 +4,8 @@ import {
   concurrencyLabel,
   loopConcurrencyEntries,
   loopKindLabel,
+  missingCriteriaSlices,
+  sliceCriteriaRows,
   toWorkflowView,
 } from "./workflowView";
 
@@ -43,6 +45,7 @@ describe("toWorkflowView with a slices read model", () => {
         {
           cycle_key: "c2", title: "支付", loop_id: "L1", status: "pending",
           slice_count: 2, done_count: 0, pending_decision_count: 0,
+          blocked_by: ["c1"],
         },
       ],
       slices: [
@@ -92,6 +95,9 @@ describe("toWorkflowView with a slices read model", () => {
     ]);
     expect(view.loops[0].cycles[0].delivers).toEqual(["登录可选单点"]);
     expect(view.loops[0].cycles[0].acceptance).toEqual(["刷新后登录态保持"]);
+    // T14：读模型里的 cycle 阻塞关系原样进入视图模型。
+    expect(view.loops[0].cycles[0].blocked_by).toEqual([]);
+    expect(view.loops[0].cycles[1].blocked_by).toEqual(["c1"]);
     expect(view.standalone.map((s) => s.step_id)).toEqual(["scope"]);
   });
 });
@@ -258,5 +264,102 @@ describe("toWorkflowView cycle_key preference (T45)", () => {
     );
 
     expect(view.standalone.map((s) => s.cycle_key)).toEqual(["new", "legacy"]);
+  });
+});
+
+describe("slice refined criteria and cycle requirements", () => {
+  it("maps criteria per slice and pairs them with cycle requirements", () => {
+    const view = toWorkflowView({
+      workflow_id: "W10",
+      task_id: "T10",
+      loops: [{
+        loop_id: "L1", kind: "delivery", cycles: ["c1"],
+        body: ["implement", "verify"], concurrency: "serial",
+      }],
+      cycles: [{
+        cycle_key: "c1", title: "单标签筛选", loop_id: "L1", status: "running",
+        slice_count: 2, done_count: 0, pending_decision_count: 0,
+        entry: ["频道页可正常加载"],
+        acceptance: ["选中后列表即时收窄"],
+        blocked_by: [],
+      }],
+      slices: [
+        {
+          step_id: "L1.c1.implement", cycle_key: "c1", loop_id: "L1",
+          body_step_id: "implement", slice_kind: "loop_body", status: "running",
+          criteria: {
+            present: true, entry: ["频道页可正常加载"],
+            acceptance: ["选中标签后列表即时收窄"], invalid: false, warning: null,
+          },
+        },
+        {
+          step_id: "L1.c1.verify", cycle_key: "c1", loop_id: "L1",
+          body_step_id: "verify", slice_kind: "loop_body", status: "pending",
+          criteria: {
+            present: false, entry: [], acceptance: [], invalid: false,
+            warning: "尚未记录细化准则",
+          },
+        },
+      ],
+    }, { id: "W10", task_id: "T10", steps: [] });
+
+    const cycle = view.loops[0].cycles[0];
+    expect(cycle.entry).toEqual(["频道页可正常加载"]);
+    expect(cycle.acceptance).toEqual(["选中后列表即时收窄"]);
+    expect(cycle.slices[0].criteria).toMatchObject({
+      present: true, acceptance: ["选中标签后列表即时收窄"],
+    });
+
+    const rows = sliceCriteriaRows(view);
+    expect(rows.map((r) => r.slice_step_id))
+      .toEqual(["L1.c1.implement", "L1.c1.verify"]);
+    expect(rows[0].cycle_acceptance).toEqual(["选中后列表即时收窄"]);
+    expect(rows[0].criteria?.present).toBe(true);
+
+    expect(missingCriteriaSlices(view).map((r) => r.slice_step_id))
+      .toEqual(["L1.c1.verify"]);
+  });
+});
+
+describe("refactor cycle phases in the slices read model", () => {
+  it("exposes expand → migrate → contract on cycles and null elsewhere", () => {
+    const view = toWorkflowView({
+      workflow_id: "W10",
+      task_id: "T10",
+      loops: [{
+        loop_id: "rewrite",
+        kind: "refactor",
+        cycles: ["expand", "migrate", "contract"],
+        body: ["implement", "verify"],
+        concurrency: "serial",
+      }],
+      cycles: [
+        {
+          cycle_key: "expand", title: "盘点", loop_id: "rewrite", status: "pending",
+          slice_count: 2, done_count: 0, pending_decision_count: 0,
+          phase: "expand",
+        },
+        {
+          cycle_key: "migrate", title: "迁移", loop_id: "rewrite", status: "pending",
+          slice_count: 2, done_count: 0, pending_decision_count: 0,
+          phase: "migrate",
+        },
+        {
+          cycle_key: "contract", title: "收敛", loop_id: "rewrite", status: "pending",
+          slice_count: 2, done_count: 0, pending_decision_count: 0,
+          phase: "contract",
+        },
+        {
+          cycle_key: "legacy", title: "旧值", loop_id: "rewrite", status: "pending",
+          slice_count: 1, done_count: 0, pending_decision_count: 0,
+          phase: "weird",
+        },
+      ],
+      slices: [],
+    }, { id: "W10", task_id: "T10", steps: [] });
+
+    expect(view.loops[0].cycles.map((c) => c.phase)).toEqual([
+      "expand", "migrate", "contract", null,
+    ]);
   });
 });

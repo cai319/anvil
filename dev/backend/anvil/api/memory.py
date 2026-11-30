@@ -5,7 +5,7 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from .. import config, services
+from .. import config, run_status, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..services import ledger
 from ..services import proposals as proposals_service
@@ -583,7 +583,7 @@ def request_role_knowledge_completion(
         or task.get("assignee") == role_slug)
     active = conn.execute(
         "SELECT status FROM runs WHERE task_id=? AND role_slug=? "
-        "AND status IN ('created','projecting','running','submitted','reviewing','suspended') "
+        f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)}) "
         "ORDER BY started_at DESC LIMIT 1",
         (context_task, role_slug)).fetchone() if task is not None else None
     hitl_blocked = bool(active and active["status"] in ("submitted", "reviewing"))
@@ -805,7 +805,7 @@ def request_lesson_completion(lid: str, request: Request, conn=Depends(get_db),
         or task.get("assignee") == role)
     active = conn.execute(
         "SELECT status FROM runs WHERE task_id=? AND role_slug=? "
-        "AND status IN ('created','projecting','running','submitted','reviewing','suspended') "
+        f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)}) "
         "ORDER BY started_at DESC LIMIT 1",
         (source_task, role)).fetchone() if (task is not None and role_bound) else None
     hitl_blocked = bool(active and active["status"] in ("submitted", "reviewing"))

@@ -345,8 +345,8 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                     })}>
                     <span className="wf-history-no">第 {item.execution_no} 次</span>
                     <span className={`status status-${item.status === "done" ? "done" : item.status === "running" ? "in_progress" : "closed"}`}>
-                      {item.status === "done" ? "已完成" : item.status === "running" ? "执行中"
-                        : item.status === "terminated" ? "已终止" : "失败"}
+                      {item.status === "done" ? "已完成" : item.status === "running"
+                        ? "执行中" : "已终止"}
                     </span>
                     {item.weight && (
                       <span className={`wf-weight is-${item.weight}`}>

@@ -152,6 +152,79 @@ def test_packet_stage_detection_prefers_stage_column_then_marker(conn):
     assert context_assembler.packet_stage_for_run(conn, normal["id"]) is None
 
 
+def test_duplicate_named_knowledge_blocks_are_deduplicated(conn, monkeypatch):
+    """同一份知识块（按 name）在包内只出现一次。"""
+    task = _task(conn)
+    from anvil.services import context_engine
+
+    real = context_engine.build_context_blocks
+
+    def with_duplicate(conn_, role, task_id, *, slice_key=None):
+        blocks = list(real(conn_, role, task_id, slice_key=slice_key))
+        blocks.append({
+            "priority": 20, "order": 30, "cap": 4000, "min": 10,
+            "text": "## 最近知识快照（自动整理）\nDUPKNOWLEDGE 重复快照",
+            "name": "task_snapshot", "kind": "task_snapshot",
+        })
+        return blocks
+
+    monkeypatch.setattr(context_engine, "build_context_blocks", with_duplicate)
+    text = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert text.count("## 最近知识快照") == 1
+    assert "SNAPSHOTUNIQUE" in text
+    assert "DUPKNOWLEDGE" not in text
+
+
+def test_packet_knowledge_and_timeline_share_one_budget(conn):
+    """知识 + 时间线都从同一个包预算里取，不因分项下限而超出总预算。"""
+    task = tasks_service.create(
+        conn, title="预算任务", description="检查预算", repo="openssl",
+        tags=["jwt"], acceptance=["覆盖 alg=none"], assignees=["dev"])
+    conn.execute(
+        "UPDATE tasks SET clarification_status='confirmed', intent_brief_json=? "
+        "WHERE id=?", (json.dumps(BRIEF, ensure_ascii=False), task["id"]))
+    conn.commit()
+    memory.write_note(
+        conn, "dev", f"knowledge/{task['id']}/snapshot.md",
+        "SNAPSHOTHEADUNIQUE\n" + ("快照" * 3000), kind="task_snapshot",
+        scope="task", task_id=task["id"])
+    for i in range(30):
+        tasks_service.comment(conn, task["id"], "pm", f"MSG{i}:" + "长消息" * 150)
+
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        budget_chars=500)
+    assert packet.budget_chars == 500
+    packed = sum(
+        section["chars"] for section in packet.sections
+        if section["name"] in ("knowledge", "timeline"))
+    assert packed <= 500
+
+
+def test_planning_and_clarify_prompts_drop_duplicate_timeline_transcript(conn):
+    """时间线由上下文包（或 CIC）提供一次；run prompt 不再重复拼 transcript。"""
+    from anvil.graph import nodes
+
+    task = _task(conn)
+    plan_run = runs_service.create_run(
+        conn, "dev", task["id"], prompt="[anvil:plan]\n", stage="planning")
+    plan_prompt = nodes._prompt_for_run(conn, plan_run, task)
+    assert "TIMELINEUNIQUE" not in plan_prompt
+
+    clarify_run = runs_service.create_run(
+        conn, "dev", task["id"], prompt="[anvil:clarify]\n请澄清",
+        origin="clarify", stage="clarify")
+    clarify_prompt = nodes._prompt_for_run(conn, clarify_run, task)
+    assert "TIMELINEUNIQUE" not in clarify_prompt
+
+    text = context_assembler.build_wake_packet(
+        conn, run_id=plan_run["id"], role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert text.count("TIMELINEUNIQUE") == 1
+
+
 def test_step_packet_scopes_timeline_and_knowledge_to_slice(conn):
     """步骤冷唤醒只取本切片的时间线与知识，并注入步骤协议而非规划协议。"""
     task = _task(conn)

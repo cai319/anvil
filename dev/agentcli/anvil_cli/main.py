@@ -769,6 +769,98 @@ def upgrade_cmd(
         raise typer.Exit(0 if ok else 3)
 
 
+# ---- eval ---------------------------------------------------------------
+
+
+def _planning_eval_backend():
+    try:
+        from anvil import config as backend_config
+        from anvil import db as db_module
+        from anvil.services import planning_eval as planning_eval_service
+    except ImportError:
+        _usage_error(
+            "anvil eval planning 需要后端 anvil 包",
+            "在安装了后端的 Python 环境中运行（如 dev/.venv），"
+            "或设置 ANVIL_SQLITE_PATH 指向数据库。")
+    return db_module, backend_config, planning_eval_service
+
+
+@app.command(
+    "eval",
+    help="离线规划评测：snapshot/run/metrics（不调真实模型、不写生产 workflow）。",
+    short_help="离线评测：planning snapshot|run|metrics",
+    epilog="""\b
+示例:
+  anvil eval planning snapshot --label baseline
+  anvil eval planning run --fixtures ./planning-fixtures
+  anvil eval planning metrics --json
+""",
+)
+def eval_cmd(
+    action: str = typer.Argument("planning", help="评测域；目前仅 planning"),
+    subaction: str = typer.Argument(
+        "metrics", help="snapshot|run|metrics"),
+    fixtures: str = typer.Option(
+        None, "--fixtures", help="本地脱敏 fixture 文件或目录（JSON）"),
+    suite: str = typer.Option(
+        None, "--suite", help="复用 eval_suite 的隐藏 suite id"),
+    label: str = typer.Option(
+        "baseline", "--label", help="snapshot 的标签"),
+    db: str = typer.Option(
+        None, "--db", help="数据库路径；默认 ANVIL_SQLITE_PATH"),
+    json_out: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    """anvil eval planning <snapshot|run|metrics>"""
+    if action != "planning":
+        _usage_error(
+            f"unknown eval domain: {action}",
+            "目前只支持 `anvil eval planning ...`。")
+    db_module, backend_config, planning_eval = _planning_eval_backend()
+
+    if subaction == "snapshot":
+        try:
+            meta = planning_eval.snapshot(label)
+        except planning_eval.PlanningEvalError as exc:
+            _usage_error(str(exc), "标签使用字母/数字/._-，最多 64 字符。")
+        _emit(meta, json_out)
+        return
+
+    if subaction not in ("run", "metrics"):
+        _usage_error(
+            f"unknown planning action: {subaction}",
+            "可用动作: snapshot/run/metrics。运行 `anvil eval -h`。")
+
+    path = _upgrade_db_path(db, backend_config)
+    if not path.exists():
+        _usage_error("数据库不存在", f"检查路径: {path}")
+    conn = db_module.open_conn(str(path))
+    try:
+        if subaction == "metrics":
+            _emit(planning_eval.production_metrics(conn), json_out)
+            return
+        if suite and fixtures:
+            _usage_error(
+                "run 不能同时使用 --suite 与 --fixtures",
+                "隐藏 suite 用于回放记录好的草案；本地脱敏简报用 --fixtures。")
+        try:
+            if suite:
+                cases = planning_eval.fixtures_from_suite(suite)
+            elif fixtures:
+                cases = planning_eval.load_fixtures(fixtures)
+            else:
+                cases = planning_eval.default_fixtures()
+            report = planning_eval.evaluate(conn, cases)
+        except planning_eval.PlanningEvalError as exc:
+            _usage_error(str(exc), "检查 fixture JSON 形状与 suite id。")
+        except ValueError as exc:
+            # load_suite raises ValueError for missing/corrupt suites.
+            _usage_error(f"无法加载 suite: {exc}", "检查 --suite 与 eval 目录。")
+        run_id = planning_eval.record_run(conn, report)
+        _emit({"eval_run_id": run_id, "report": report}, json_out)
+    finally:
+        conn.close()
+
+
 # ---- self ---------------------------------------------------------------
 
 

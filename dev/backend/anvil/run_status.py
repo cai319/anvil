@@ -1,11 +1,8 @@
 """Single source of run-status constants.
 
-Expand phase (T35): this module is the canonical home for the run-status
-categories. Legacy declarations in `services.runs`, `services.clarification`,
-`services.role_state`, `services.rsi`, `services.governance`, and
-`services.tasks` are intentionally left untouched; T36 migrates call sites here
-and a later contract step removes the duplicates. Until then
-`tests/test_run_status_constants.py` guards that this source matches them.
+All run-status call sites — set declarations and inline SQL status lists — use
+these categories. The legacy duplicate declarations were removed by T36 and
+`tests/test_run_status_constants.py` guards against reintroducing them.
 
 Run lifecycle (9 states): created | projecting | running | suspended |
 submitted | reviewing | completed | failed | abandoned.
