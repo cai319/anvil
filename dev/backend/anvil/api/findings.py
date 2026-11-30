@@ -355,6 +355,25 @@ def set_reviewers(tid: str, body: ReviewersIn, conn=Depends(get_db),
     return result
 
 
+@router.post("/tasks/{tid}/issue-board/enable")
+def enable_issue_board(tid: str, body: ReviewersIn, conn=Depends(get_db),
+                       auth: Auth = Depends(require_human)):
+    """后启用问题板（仅 human）：原子写入 reviewer 并打开 board。
+
+    允许非归档任务，包括 workflow 运行中、in_review 与 done。
+    """
+    task = services.tasks.get(conn, tid)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    try:
+        result = findings_service.enable_board(
+            conn, tid, body.roles, by=auth.role or "human")
+    except (LookupError, ConflictError) as exc:
+        raise _conflict(exc, not_found=True)
+    _publish_finding(tid, "enable")
+    return result
+
+
 @router.delete("/tasks/{tid}/reviewers/{role}", status_code=200)
 def remove_reviewer(tid: str, role: str, conn=Depends(get_db),
                     auth: Auth = Depends(require_human)):

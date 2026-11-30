@@ -6,6 +6,7 @@ import {
 } from "../../components/TaskKnowledgePanels";
 import { TASK_STATUS_META } from "../../statusVocabulary";
 import { UNBOUND_CHANNEL_VIEW } from "../../channelView";
+import { TaskIssueBoardPanel } from "./TaskIssueBoardPanel";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
 export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
@@ -114,6 +115,8 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
       <KnowledgeRepoPanel task={task} onChanged={refresh} />
       <ChannelKnowledgePanel task={task} onChanged={refresh} />
       <TaskKnowledgePanel task={task} />
+
+      <TaskIssueBoardPanel model={model} />
 
       {task.description && (
         <>

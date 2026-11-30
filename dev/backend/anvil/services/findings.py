@@ -671,11 +671,10 @@ def assert_ready_for_task_review(conn: sqlite3.Connection, task_id: str) -> None
     _ = task
 
 
-def add_reviewers(conn: sqlite3.Connection, task_id: str, roles: list[str],
-                  *, by: str = "human", source: str = "human") -> dict:
-    _enabled_task(conn, task_id)
+def _validated_reviewer_roles(conn: sqlite3.Connection, task_id: str,
+                              roles: list[str]) -> list[str]:
+    """校验 reviewer 角色（存在/启用/非 onboarding，且被运行中 workflow 覆盖）。"""
     from . import roles as roles_service
-    from . import tasks as tasks_service
     from . import workflow as workflow_service
     clean = list(dict.fromkeys(str(r).strip() for r in roles if str(r).strip()))
     if not clean:
@@ -703,6 +702,14 @@ def add_reviewers(conn: sqlite3.Connection, task_id: str, roles: list[str],
             raise ConflictError(
                 "running workflow must cover reviewer(s): " + ", ".join(missing)
                 + "; revise/replan the workflow first")
+    return clean
+
+
+def _write_reviewers(conn: sqlite3.Connection, task_id: str, clean: list[str],
+                     *, by: str, source: str, commit: bool = True) -> None:
+    from . import tasks as tasks_service
+    # add_assignees 内部会 commit；调用方若需要与其它写入同事务，可传 commit=False，
+    # 把最后的 reviewers/flag 变更留到调用方统一提交。
     tasks_service.add_assignees(conn, task_id, clean)
     now = now_iso()
     for slug in clean:
@@ -711,6 +718,41 @@ def add_reviewers(conn: sqlite3.Connection, task_id: str, roles: list[str],
             "VALUES (?,?,?,?)", (task_id, slug, source, now))
     _audit(conn, by, task_id, "finding_board.reviewers_add",
            {"roles": clean, "source": source})
+    if commit:
+        conn.commit()
+
+
+def add_reviewers(conn: sqlite3.Connection, task_id: str, roles: list[str],
+                  *, by: str = "human", source: str = "human") -> dict:
+    _enabled_task(conn, task_id)
+    clean = _validated_reviewer_roles(conn, task_id, roles)
+    _write_reviewers(conn, task_id, clean, by=by, source=source)
+    return board_summary(conn, task_id)
+
+
+def enable_board(conn: sqlite3.Connection, task_id: str, roles: list[str],
+                 *, by: str = "human") -> dict:
+    """后启用问题板：同一事务写入 reviewer 并置 issue_board_enabled。
+
+    允许非归档任务（含 workflow 运行中、in_review、done）。已启用任务只补
+    reviewer。reviewer 校验复用 add_reviewers，确保启用后即可写入 finding。
+    """
+    task = conn.execute(
+        "SELECT id, issue_board_enabled, archived_at FROM tasks WHERE id=?",
+        (task_id,),
+    ).fetchone()
+    if task is None:
+        raise LookupError(task_id)
+    if task["archived_at"]:
+        raise ConflictError("archived task cannot enable the issue board")
+    clean = _validated_reviewer_roles(conn, task_id, roles)
+    # add_assignees 会先 commit；reviewer 行与 flag 在最后一次 commit 中一起落库。
+    _write_reviewers(conn, task_id, clean, by=by, source="human", commit=False)
+    if not task["issue_board_enabled"]:
+        conn.execute(
+            "UPDATE tasks SET issue_board_enabled=1, plan_first=1, updated_at=? "
+            "WHERE id=?", (now_iso(), task_id))
+        _audit(conn, by, task_id, "finding_board.enable", {"roles": clean})
     conn.commit()
     return board_summary(conn, task_id)
 
