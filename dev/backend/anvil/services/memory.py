@@ -252,13 +252,14 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
         meta.get("module"), meta.get("confidence"), now, source,
         meta.get("content_hash"), card_title, card_tldr, jdumps(card_fields),
         practice_task_id, practice_run_id, outcome, verified_at, status,
-        jdumps(source_knowledge or []), meta.get("slice_key"),
+        jdumps(source_knowledge or []), meta.get("slice_key"), meta.get("slice_key"),
     )
     columns = (
         "id, role_slug, path, content, created_at, kind, scope, "
         "task_id, source_task, tags_json, repo, repo_id, module, confidence, updated_at, "
         "source, content_hash, title, tldr, fields_json, practice_task_id, "
-        "practice_run_id, outcome, verified_at, status, source_knowledge_json, slice_key"
+        "practice_run_id, outcome, verified_at, status, source_knowledge_json, "
+        "slice_key, cycle_key"
     )
     placeholders = ",".join("?" for _ in values)
     if _notes_path_is_unique(conn):
@@ -276,7 +277,7 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
             "practice_run_id=excluded.practice_run_id, outcome=excluded.outcome, "
             "verified_at=excluded.verified_at, status=excluded.status, "
             "source_knowledge_json=excluded.source_knowledge_json, "
-            "slice_key=excluded.slice_key",
+            "slice_key=excluded.slice_key, cycle_key=excluded.cycle_key",
             values)
     else:
         conn.execute("DELETE FROM notes WHERE role_slug=? AND path=?",

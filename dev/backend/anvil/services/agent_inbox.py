@@ -16,16 +16,17 @@ def _slice_value(slice_key: str | None) -> str:
 
 
 def _activity_scope(slice_key: str | None) -> tuple[str, list]:
+    # 读取优先 cycle_key，缺失时回退 slice_key（expand 兼容）。
     if slice_key:
-        return ("AND (slice_key=? OR slice_key IS NULL)", [slice_key])
-    return ("AND slice_key IS NULL", [])
+        return ("AND (COALESCE(cycle_key, slice_key)=? OR slice_key IS NULL)", [slice_key])
+    return ("AND COALESCE(cycle_key, slice_key) IS NULL", [])
 
 
 def _cursor(conn: sqlite3.Connection, role: str, task_id: str,
             slice_key: str | None = None) -> int:
     row = conn.execute(
         "SELECT last_activity_id FROM role_inbox_cursors "
-        "WHERE role_slug=? AND task_id=? AND slice_key=?",
+        "WHERE role_slug=? AND task_id=? AND COALESCE(cycle_key, slice_key)=?",
         (role, task_id, _slice_value(slice_key)),
     ).fetchone()
     return int(row["last_activity_id"]) if row else 0
@@ -91,10 +92,11 @@ def commit(conn: sqlite3.Connection, role: str, task_id: str, up_to: int,
     cur = max(_cursor(conn, role, task_id, slice_key), int(up_to))
     conn.execute(
         "INSERT INTO role_inbox_cursors "
-        "(role_slug, task_id, slice_key, last_activity_id, updated_at) "
-        "VALUES (?,?,?,?,?) ON CONFLICT(role_slug, task_id, slice_key) DO UPDATE SET "
+        "(role_slug, task_id, slice_key, cycle_key, last_activity_id, updated_at) "
+        "VALUES (?,?,?,?,?,?) ON CONFLICT(role_slug, task_id, slice_key) DO UPDATE SET "
+        "cycle_key=excluded.cycle_key, "
         "last_activity_id=excluded.last_activity_id, updated_at=excluded.updated_at",
-        (role, task_id, _slice_value(slice_key), cur, now_iso()),
+        (role, task_id, _slice_value(slice_key), _slice_value(slice_key), cur, now_iso()),
     )
     conn.commit()
     return cur

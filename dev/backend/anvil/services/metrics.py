@@ -452,6 +452,7 @@ def actual_graph(conn: sqlite3.Connection, wid: str) -> dict:
             "status": s["status"],
             "run_id": s.get("run_id"),
             "slice_key": s.get("slice_key"),
+            "cycle_key": s.get("cycle_key") or s.get("slice_key"),
             "source_step_id": s.get("source_step_id"),
             "rework_count": s.get("rework_count") or 0,
             "origin": "generated" if s.get("source_step_id") else "actual",
