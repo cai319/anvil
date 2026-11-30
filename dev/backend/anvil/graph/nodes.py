@@ -23,6 +23,7 @@ from langgraph.types import interrupt
 
 from .. import config
 from .. import config as app_config
+from .. import run_status
 from .. import shutdown as shutdown_service
 from ..db import open_conn
 from ..platform import factory
@@ -1153,7 +1154,6 @@ def _clear_terminal_role_state(run: dict, run_id: str) -> None:
 # process_exit 只允许从「进程实际可执行」的非终态迁移到 failed/abandoned；
 # 用 CAS 防止退出写覆盖并发提交（submitted/reviewing）或人工释放（abandoned）。
 # 已终态/已提交/挂起在上面已提前让路，这里再兜住读后写之间的竞争窗口。
-_PROCESS_EXIT_FROM_STATUSES = ("created", "projecting", "running")
 
 
 def process_exit_node(state: dict, config) -> dict:
@@ -1203,7 +1203,7 @@ def process_exit_node(state: dict, config) -> dict:
             if not runs_service.set_status(
                     conn, run_id, "failed", ended_at=now_iso(),
                     failure_class="runtime_env_error", failure_message=message,
-                    from_statuses=_PROCESS_EXIT_FROM_STATUSES):
+                    from_statuses=run_status.EXECUTING_RUN_STATUSES):
                 return {}
             _clear_terminal_role_state(run, run_id)
             ledger.emit_activity(
@@ -1234,11 +1234,11 @@ def process_exit_node(state: dict, config) -> dict:
                 conn, run_id, "failed", ended_at=now_iso(),
                 failure_class=failure_class,
                 failure_message=payload.get("failure_message"),
-                from_statuses=_PROCESS_EXIT_FROM_STATUSES)
+                from_statuses=run_status.EXECUTING_RUN_STATUSES)
         else:
             terminal_set = runs_service.set_status(
                 conn, run_id, "abandoned", ended_at=now_iso(),
-                from_statuses=_PROCESS_EXIT_FROM_STATUSES)
+                from_statuses=run_status.EXECUTING_RUN_STATUSES)
         # CAS 失败说明 run 已被并发写者（提交/评审/人工释放）接管；
         # 不要清理不属于本次退出终态的角色状态。
         if terminal_set:

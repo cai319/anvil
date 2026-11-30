@@ -14,7 +14,7 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config
+from .. import config, run_status
 from ..db import prefer_cycle_key
 from ..util import (ConflictError, jdumps, jloads, new_id, now_iso, read_text_file,
                     validate_component_id)
@@ -515,7 +515,7 @@ def planning_conflict(conn: sqlite3.Connection, task: dict | None) -> str | None
     planner = str(task.get("planner") or "")
     rows = conn.execute(
         "SELECT role_slug FROM runs WHERE task_id=? "
-        "AND status NOT IN ('completed','failed','abandoned')",
+        f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
         (task["id"],)).fetchall()
     for row in rows:
         role = str(row["role_slug"] or "")
@@ -639,7 +639,7 @@ def update(conn: sqlite3.Connection, tid: str, **fields) -> dict | None:
 def _active_run_for_role(conn: sqlite3.Connection, tid: str, role: str):
     return conn.execute(
         "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
-        "AND status NOT IN ('completed','failed','abandoned') "
+        f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)}) "
         "ORDER BY started_at DESC LIMIT 1",
         (tid, role),
     ).fetchone()
@@ -651,11 +651,13 @@ def _complete_runs(conn: sqlite3.Connection, tid: str, role: str | None = None) 
     if role:
         rows = conn.execute(
             "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
-            "AND status NOT IN ('completed','failed','abandoned')", (tid, role)
+            f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
+            (tid, role)
         ).fetchall()
     else:
         rows = conn.execute(
-            "SELECT id FROM runs WHERE task_id=? AND status NOT IN ('completed','failed','abandoned')",
+            "SELECT id FROM runs WHERE task_id=? AND status NOT IN "
+            f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
             (tid,),
         ).fetchall()
     for r in rows:
@@ -750,15 +752,12 @@ def claim(conn: sqlite3.Connection, tid: str, role: str, paths: list[str] | None
     return get(conn, tid)  # type: ignore[return-value]
 
 
-_EXECUTING_RUN_STATUSES = ("created", "projecting", "running")
-
-
 def _executing_roles(conn: sqlite3.Connection, tid: str) -> set[str]:
     """本任务上仍在执行的角色的 run；这些角色不能立即释放 claim。"""
     rows = conn.execute(
         "SELECT DISTINCT role_slug FROM runs WHERE task_id=? "
-        f"AND status IN ({','.join('?' for _ in _EXECUTING_RUN_STATUSES)})",
-        (tid, *_EXECUTING_RUN_STATUSES),
+        f"AND status IN ({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
+        (tid, *run_status.EXECUTING_RUN_STATUSES),
     ).fetchall()
     return {r["role_slug"] for r in rows if r["role_slug"]}
 
@@ -769,8 +768,8 @@ def _executing_claimed_roles(conn: sqlite3.Connection, tid: str) -> set[str]:
         "SELECT DISTINCT c.role_slug FROM task_role_claims c "
         "JOIN runs r ON r.task_id=c.task_id AND r.role_slug=c.role_slug "
         "WHERE c.task_id=? AND c.status IN ('working','submitted','approved') "
-        f"AND r.status IN ({','.join('?' for _ in _EXECUTING_RUN_STATUSES)})",
-        (tid, *_EXECUTING_RUN_STATUSES),
+        f"AND r.status IN ({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
+        (tid, *run_status.EXECUTING_RUN_STATUSES),
     ).fetchall()
     return {r["role_slug"] for r in rows if r["role_slug"]}
 
@@ -1357,8 +1356,8 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
             (now_iso(), cid))
         conn.execute(
             "UPDATE runs SET status='abandoned', ended_at=? WHERE task_id=? "
-            "AND status IN ('created','projecting','running','suspended',"
-            "'submitted','reviewing')", (now_iso(), cid))
+            f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
+            (now_iso(), cid))
     # closed 是失败/终止，不是成功完成：派遣任务不再自动回切。
     now = now_iso()
     target_dispatch = conn.execute(
