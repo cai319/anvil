@@ -572,6 +572,8 @@ export const api = {
     authFetch(`${BASE}/tasks/${taskId}/workflow`).then((r) => json<Workflow>(r)),
   getWorkflow: (wid: string): Promise<Workflow> =>
     authFetch(`${BASE}/workflows/${wid}`).then((r) => json<Workflow>(r)),
+  getWorkflowSlices: (wid: string): Promise<WorkflowSlices> =>
+    authFetch(`${BASE}/workflows/${wid}/slices`).then((r) => json<WorkflowSlices>(r)),
   listTaskWorkflows: (taskId: string): Promise<WorkflowHistoryItem[]> =>
     authFetch(`${BASE}/tasks/${taskId}/workflows`).then((r) => json<WorkflowHistoryItem[]>(r)),
   getWorkflowMetrics: (wid: string): Promise<WorkflowMetrics> =>
@@ -2125,9 +2127,26 @@ export type WorkflowStep = Required<Schemas["WorkflowStepOut"]> & {
   artifact_verification?: ArtifactVerification | null;
 };
 
-export type Workflow = Required<Omit<Schemas["WorkflowOut"], "steps">> & {
+/** 工作流状态：后端 OpenAPI 派生，但排除没有写入方的 ``failed``（用 terminated）。 */
+export type WorkflowStatus = Exclude<Schemas["WorkflowOut"]["status"], "failed">;
+
+export type Workflow = Required<Omit<Schemas["WorkflowOut"], "steps" | "status">> & {
+  status: WorkflowStatus;
   steps: WorkflowStep[];
 };
+
+/** slices 只读模型（GET /workflows/{wid}/slices）：loops/cycles/slices 三段。 */
+export type WorkflowSlice = Required<Schemas["WorkflowSliceOut"]>;
+export type WorkflowCycle = Required<Schemas["WorkflowCycleOut"]>;
+export type WorkflowLoop = Required<Schemas["WorkflowLoopOut"]>;
+
+export interface WorkflowSlices {
+  workflow_id: string;
+  task_id: string;
+  loops: WorkflowLoop[];
+  cycles: WorkflowCycle[];
+  slices: WorkflowSlice[];
+}
 
 export type WorkflowWeight = "light" | "standard" | "strict";
 

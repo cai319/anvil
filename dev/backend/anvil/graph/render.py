@@ -9,186 +9,35 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from ..prompts import prompt_text
 from ..util import read_text_file
 
 # 请求体/附件预算：角色自律优先（协议 + 唤醒提示），Anvil 的硬保护只是兜底。
-ATTACHMENT_BUDGET = (
-    "## 请求体/附件预算（必须遵守）\n"
-    "· 不要把大文件、整页截图或长日志直接塞进对话；优先用 grep/head/tail 或 Read 的 "
-    "offset+limit 读取片段，大产物写入磁盘后用路径引用。\n"
-    "· 图片只在必要时读取；先裁剪/压缩，同一图片不要反复读取。\n"
-    "· 会话累计附件接近预算时，唤醒提示会给出占用；先把关键结论写入 memory/notes，"
-    "再执行 `anvil self reset-context`。\n"
-)
+ATTACHMENT_BUDGET = prompt_text("shared/attachment-budget")
 
 # 交付件清单：提交 human 评审前，让自然人能按绝对路径直接打开每个具体交付件。
-DELIVERABLE_MANIFEST = (
-    "## 交付件清单（涉及具体交付件时必须遵守）\n"
-    "· 只要任务/步骤产出代码、文档、报告、测试、配置、构建产物、数据文件等具体交付件，"
-    "在提交 human 评审、给人类回复或写评审说明时，必须逐项列出「交付件清单」。\n"
-    "· 每个交付件写清三要素：**性质**（代码/文档/报告/测试/配置/产物/数据等）、"
-    "**内容简介**（一句话说明它是什么、解决什么问题）、"
-    "**绝对路径**（从根目录开始的完整路径，如 /Users/.../src/foo.py；不要只写文件名或相对路径）。\n"
-    "· 绝对路径必须真实存在且指向最终位置；提交前用 `ls -l <绝对路径>` 或 "
-    "`test -f <绝对路径>` 自检，不得编造。\n"
-    "· 没有具体交付件（纯讨论/决策/评审）时，在摘要中明确写「本次提交无具体交付件」。\n"
-    "· 证据文件仍按 CLI 的相对路径规则提交；交付件清单只用于 human 直接打开，不替代证据。\n"
-)
+DELIVERABLE_MANIFEST = prompt_text("shared/deliverable-manifest")
 
 # 面向自然人：所有可能向人类发消息的 run 都注入；协议自律优先，硬校验只兜底。
-HUMAN_COMMUNICATION_PROTOCOL = (
-    "## 面向自然人的沟通（必须遵守）\n"
-    "· 任何 @human、请求确认/评审、提交结果或解释请求，读者默认是不懂技术的自然人。\n"
-    "· 第一段先写结论和需要人类做什么，再给判断所需的最少背景；不要让人先读过程。\n"
-    "· 用平实中文；正文避免缩写、内部代号、JSON/日志/堆栈和内部 ID，必须出现时用一句话解释。\n"
-    "· 自包含：不写“见上文/同上/之前那条”，把关键背景、当前状态和影响直接写出来。\n"
-    "· 需要决策时给出：选项、各自后果、你的推荐、人类最少要做的一个动作；"
-    "并说明批准/驳回后下一步由谁做什么。\n"
-    "· slice 决策：`anvil task mention $ANVIL_TASK_ID --to human "
-    "--decision \"…\"`；附 `anvil-questions`（1-3 题、2-4 选项、"
-    "recommend ∈ keys），无块=通用卡。\n"
-    "· 涉及交付件时按「交付件清单」写性质/内容简介/绝对路径；没有就写“本次无具体交付件”。\n"
-    "· 一个决策点只发一条整合后的消息（进展、问题、请求写在一起），不要连发碎片；"
-    "长度以人类一分钟能读完为准。\n"
-    "· 决策/评审类可按「①要你做什么 → ②背景与影响 → ③选项与建议 → ④交付件 → ⑤下一步」组织。\n"
-    "· 反例：只写“已完成”“方案已产出，请确认”不合格；必须写清要人类批什么、推荐什么、下一步是什么。\n"
-)
+HUMAN_COMMUNICATION_PROTOCOL = prompt_text("shared/human-communication")
 
 # 子任务 = 委派工单：默认不建；只有跨角色/跨 turn 的强依赖才拆。
-COLLABORATION_PROTOCOL = (
-    "## 协作方式选择（先判断，再行动）\n"
-    "发现新工作/请求 W 时，按以下顺序判断，命中即停止：\n"
-    "1. 先查 workflow：W 是否已由**其他**步骤/阶段承担（当前或未来 slice 的 verify/fix/PoC/同模块步骤）？\n"
-    "   先 `anvil step show <workflow-id> --json` 查对应步骤状态。若已由其他步骤承担：\n"
-    "   · 已执行/执行中（running/submitted/approved/done，或该角色已有该 slice 的 run/上下文）：\n"
-    "     本 step 需要结果 → `anvil task mention $ANVIL_TASK_ID --to <负责角色> \"证据+期望动作\"`；\n"
-    "     不需要结果 → 同样 mention，仅知会/协调。\n"
-    "   · 尚未启动（pending 且该角色没有该 slice 的 run/上下文）：\n"
-    "     本 step 需要结果 → workflow 安排不合理：先 `anvil task comment $ANVIL_TASK_ID \"workflow 缺口：...\"` "
-    "记录，再 `anvil task mention $ANVIL_TASK_ID --to cindy \"...\"`（必要时 --to human）说明；"
-    "若确实需要另一角色独立交付，按委派规则评估是否新增委派（消息注明对应步骤尚未启动，避免重复），"
-    "并给该步骤写 `anvil task note $ANVIL_TASK_ID --for-step <步骤ID> \"该产出已由委派 <子任务ID> 处理，启动时先验收，不要重复\"`；\n"
-    "     本 step 不需要结果 → `anvil task note $ANVIL_TASK_ID --for-step <步骤ID> \"<信息>\"` "
-    "写入 task-wide 系统活动；不要 mention、不要唤醒该角色；后续 slice/step 启动时会作为未读/上下文进入其 CIC。\n"
-    "   注意：W 本来就是本 step instructions 的一部分时，不算“已由其他步骤承担”，继续第 2 步。\n"
-    "2. 本 step 的 submit/decide 是否依赖 W 的结果（blocking）？\n"
-    "   · 是 → 不能 dispatch：\n"
-    "     a. 本角色能做 → 自己做；\n"
-    "     b. 同角色、只读、可并行调查 → subagent（仅当 subagent_hint 且运行时支持；否则串行）；\n"
-    "     c. 只需另一角色评审/挑战/澄清，无独立交付物 → mention；\n"
-    "     d. 另一角色必须独立产出并被验收 → 委派。\n"
-    "   · 否 → 第 3 步。\n"
-    "3. 是否需要另一个角色参与？\n"
-    "   · 否 → 本角色顺手做或记录，不新建工作。\n"
-    "   · 是 → 第 4 步。\n"
-    "4. 是否需要独立上下文/持久 child task，且结果不要求本 step 等待？\n"
-    "   · 是 → 派遣（dispatch）。\n"
-    "   · 否 → mention（评审/知会/协调）。\n"
-    "5. 需要改 workflow/角色/顺序 → @cindy；不可逆事项 → @human。\n"
-    "四模式定位：subagent 同角色/同一 turn/只读/不建任务；mention 只发消息/无验收门；"
-    "委派是阻塞式独立交付；派遣是非阻塞、独立上下文的切片外工作。\n"
-)
+COLLABORATION_PROTOCOL = prompt_text("shared/collaboration")
 
-DELEGATION_PROTOCOL = (
-    "## 委派工单（delegation；默认不建）\n"
-    "只有以下条件全部满足时才委派：\n"
-    "a. 需要另一个 Anvil 角色的独立交付物（独立 PoC/复现/专门产物等）；\n"
-    "b. 本 step 的验收依赖该交付物，不拿到就不能 submit/decide；\n"
-    "c. workflow 未排定该产出；若已排定但对应步骤尚未启动（角色无上下文）且本 step 阻塞，"
-    "先记录 + @cindy/@human，确认后可新增委派处理（例外，避免后续重复）；\n"
-    "d. 不是本 step 自己该做的实现/修复（不要把本职工作拆给别人）；\n"
-    "e. 目标角色 ≠ 当前 step 角色（同角色委派会自锁；同角色工作留在当前 step）。\n"
-    "委派 = 在父任务/父 step 下新建阻塞 child task：另一角色独立产出并提交，派发者验收；"
-    "父 step 在委派 done/closed 前不能 submit/decide。\n"
-    "不适用：仅评审/挑战/澄清（mention）、同角色只读并行（subagent）、workflow 已排定、"
-    "非阻塞的切片外工作（dispatch）、目标是当前 step 角色。\n"
-    "建单必须写清：目标、输入、输出、验收、scope、owner、TTL、父步骤。工作流内必须："
-    "`anvil task create --title \"...\" --description \"...\" --parent $ANVIL_TASK_ID "
-    "--parent-step <步骤ID> --assignee <角色> --acceptance \"...\" --scope-paths poc/`；"
-    "然后 `anvil task mention $ANVIL_TASK_ID --to <角色> \"请认领委派...\"`。\n"
-    "目标角色忙时子任务会排队；父 step 提交前必须等委派完成。生命周期：负责人 `task submit`；"
-    "派发者 `delegation-accept` 或 "
-    "`delegation-reject --feedback`；负责人不能验收自己的产出。提交/验收/打回/取消都会主动"
-    "唤醒父 step 或负责人；父 step 休眠等待委派不算停滞。等待有上限，超时后责任回到父 step"
-    "（nudge）；此时 @human 说明并请求处理，不要空转或重复建同一张单。\n"
-    "反模式：同角色拆工、共享写状态/同一文件并行写、强耦合、频繁往返、仅因“任务复杂”而拆、"
-    "把本 step 自己该做的实现拆给别人、重复 workflow 已排定的 verify/fix/PoC。\n"
-    "Anvil 侧收尾：step failed/skipped、execution 终止、父任务 cancel 时，会关闭该 step/"
-    "execution 的 open 委派（closed + reason + audit），避免永久阻塞后续 submit/评审。\n"
-)
+DELEGATION_PROTOCOL = prompt_text("shared/delegation")
 
 # 仅有运行时 subagent 能力、且 Cindy 在 workflow step 标记 subagent_hint 时注入。
 # 通用只读调查协议；安全审计 step 额外注入 SUBAGENT_AUDIT_PROTOCOL。
-SUBAGENT_PROTOCOL = (
-    "定位：同角色、同一 turn、只读调查；不是跨角色/跨 turn 的委派。需要另一角色或持久产出时，"
-    "按协作方式选择用 mention/委派/dispatch。\n"
-    "## 运行时子代理是 turn 级（必须理解）\n"
-    "· 子代理由当前运行时进程在你的这一轮内启动和管理；turn 结束（你结束回复/挂起）时，"
-    "尚未完成的子代理会被终止，不会跨 turn 存活，也不会在完成时唤醒你。\n"
-    "· 不要以“子代理还在跑，我先结束本轮等它”为理由挂起；等待子代理必须在同一 turn 内完成。\n"
-    "· 需要跨 turn 等待的产出，改用委派工单（Anvil 管理，完成会唤醒）或写入 step evidence。\n"
-    "· Anvil 只观测子代理信息，不调度、不唤醒、不保证其完整子上下文。\n"
-    "## 条件化只读调查\n"
-    "先判断是否需要拆：\n"
-    "· 拆：验证某个问题需要跨模块追踪；需要读的文件量会撑爆你的上下文；"
-    "或多个独立问题可以并行调查。\n"
-    "· 不拆：只涉及同一文件/少量相邻文件，直接在当前上下文完成；"
-    "拆了会丢上下文、增加传递损耗。\n"
-    "拆时分派：\n"
-    "· 子代理输入必须是“单一明确问题 + 相关上下文片段”，不是整个任务；"
-    "写清要回答的问题、候选文件/符号、已知证据与输出要求。\n"
-    "· 一个子代理只回答一个问题；通常同时 2–3 个，最多 3 个。\n"
-    "· 要求子代理优先使用确定性工具：LSP/tree-sitter 符号查找与引用、调用图查询、"
-    "grep/ripgrep；让工具给候选，LLM 做判断，不要纯靠通读代码。"
-    "工具不可用时在 open_questions 标注覆盖不足。\n"
-    "· 输出必须是 JSON，不要散文："
-    '{"question":"...","conclusion":"...","confidence":0.0,'
-    '"evidence":[{"file":"...","line":123,"snippet":"...","reason":"..."}],'
-    '"open_questions":["..."]}\n'
-    "· 子代理不得写文件；父角色负责最终产出、写盘和提交。\n"
-    "父角色聚合：自己核对证据后给出最终结论，不得用多数票/平均置信度代替判断。\n"
-)
+SUBAGENT_PROTOCOL = prompt_text("shared/subagent")
 
 # 安全审计/问题板 checker 的专用子代理协议；只注入给该任务的问题板 reviewer。
-SUBAGENT_AUDIT_PROTOCOL = (
-    "## 安全审计 checker 的 condition 拆分\n"
-    "· 子代理输入是“单一 condition + 相关上下文片段”，写清 condition_id、要判定的命题、"
-    "source/sink、候选文件/调用链、已知证据。\n"
-    "· 输出 JSON："
-    '{"condition_id":"C1","verdict":"true|false|unknown","confidence":0.0,'
-    '"evidence":[{"file":"...","line":123,"snippet":"...","reason":"..."}],'
-    '"call_chain":["..."],"open_questions":["..."]}\n'
-    "父角色聚合（条件逻辑，不投票）：\n"
-    "· 所有必要条件 verdict=true → TP；\n"
-    "· 任一必要条件高置信度 false → FP；\n"
-    "· 存在 unknown → 输出“需人工”，附缺失的 condition/证据；\n"
-    "· 不得用多数票/平均置信度决定。\n"
-)
+SUBAGENT_AUDIT_PROTOCOL = prompt_text("shared/subagent-audit")
 
 # 派遣是来源 task 下的非阻塞子任务，不是顶层任务。
-DISPATCH_PROTOCOL = (
-    "## 派遣子任务（dispatch）\n"
-    "只有以下条件全部满足时才使用 dispatch：\n"
-    "· 与本切片弱相关、本 step 不依赖其结果；\n"
-    "· 需要另一个角色在独立上下文中处理；\n"
-    "· 结果不要求本 step 等待（dispatch 非阻塞、不阻塞本 step）。\n"
-    "派遣 = 在来源 task 下新建非阻塞 child task；目标角色在独立上下文处理；submit 即 done；"
-    "不推进 workflow。\n"
-    "不适用：workflow 已排定的产出（按协作方式选择 Q1 处理）、本 step 验收依赖的工作、"
-    "同 task 同切片复核/追问、一句话澄清。\n"
-    "写法：`anvil task dispatch $ANVIL_TASK_ID --to <角色> --slice <当前切片> \"请求\"`。"
-    "写清问题/目标、范围、期望产出、验收标准、证据路径；不要复制来源任务原始对话。"
-    "目标必须是本任务参与者或 workflow 步骤角色；没有合适角色 → @cindy 提议。\n"
-    "派遣后继续本 step，不要等待。回切仅在原切片仍 running 时尝试；切片结束后结果留在子任务。\n"
-)
+DISPATCH_PROTOCOL = prompt_text("shared/dispatch")
 
 # 回复 run 只讨论，不创建规划级任务；确需委派时用短版规则。
-REPLY_DELEGATION_PROTOCOL = (
-    "## 委派（回复 run 限制）\n"
-    "· 本轮只讨论；不要创建规划级任务。确需委派时，必须在消息里写清目标/输入/输出/验收/"
-    "scope/owner/TTL，并使用 `--parent $ANVIL_TASK_ID --parent-step <步骤ID>`；"
-    "规划级变更先 `@cindy` 提议。\n"
-)
+REPLY_DELEGATION_PROTOCOL = prompt_text("shared/reply-delegation")
 
 # §7.4 注入给 Agent 的协议说明（约 400 token）。
 PROTOCOL = (
@@ -337,22 +186,7 @@ STEP_PROTOCOL = (
 
 # 问题板（Issue Board）：reviewer 在任务内填写结构化安全 findings。
 # 写入规则由“步骤 run”和“问题板收口 run”共用；complete 只在收口 run 中允许。
-FINDING_WRITE_PROTOCOL = (
-    "你在处理本任务的安全问题板（Issue Board）。你是本任务的 reviewer 之一，"
-    "只有 reviewer 能写入 finding；不要用 comment 代替结构化记录。\n"
-    "## 写入方式\n"
-    "· 先运行 `anvil finding template` 查看字段/枚举模板，再把一个 finding 写成 JSON 文件，"
-    "执行 `anvil finding add --task $ANVIL_TASK_ID --file finding.json [--submit]`。\n"
-    "· 字段：title/risk_type/severity/module/function_name/file_path/line_numbers/"
-    "preconditions/reasoning_chain/risk_description/attack_path/trigger_point/"
-    "poc_status/poc/fix_priority/fix_suggestion/confidence。\n"
-    "· 除 PoC 可豁免外，submit 时全部必填。PoC 豁免时 poc_status 写 "
-    "not_verified 或 not_applicable，并在 poc 里写清原因；能构造 PoC 时必须给出可复现步骤。\n"
-    "· attack_path 要写数据流：消息/命令入口 → source 点 → 传播 → sink 点；"
-    "reasoning_chain 写完整推理链，不要只给结论。\n"
-    "· 逐条记录，不要合并多个问题；修改草稿用 `anvil finding update <id> --file ...`，"
-    "提交用 `anvil finding submit <id>`。"
-)
+FINDING_WRITE_PROTOCOL = prompt_text("shared/finding-write")
 
 FINDING_PROTOCOL = FINDING_WRITE_PROTOCOL + (
     "\n## 完成问题板\n"
