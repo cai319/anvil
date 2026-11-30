@@ -197,11 +197,11 @@ def list_for_task(conn: sqlite3.Connection, task_id: str) -> list[dict]:
                   w.finished_at,
                   COUNT(s.step_id) AS step_count,
                   SUM(CASE WHEN s.status='approved' THEN 1 ELSE 0 END) AS approved_count,
-                  SUM(CASE WHEN s.status='running' AND EXISTS (
+                  COALESCE(SUM(CASE WHEN s.status='running' AND EXISTS (
                         SELECT 1 FROM runs r
                          WHERE r.id=s.run_id AND r.status='suspended'
                            AND r.suspend_kind='waiting_human'
-                      ) THEN 1 ELSE 0 END) AS waiting_human_count
+                      ) THEN 1 ELSE 0 END), 0) AS waiting_human_count
              FROM workflows w
              LEFT JOIN workflow_steps s ON s.workflow_id = w.id
             WHERE w.task_id=?
