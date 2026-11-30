@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { RoleAvatar } from "../../components/RoleAvatar";
-import { Icon } from "../../components/Icon";
+import { Icon, type IconName } from "../../components/Icon";
 import {
   ChannelKnowledgePanel, KNOWLEDGE_MODE_LABEL, KnowledgeRepoPanel,
   TaskKnowledgePanel,
@@ -11,11 +11,17 @@ import { TaskIssueBoardPanel } from "./TaskIssueBoardPanel";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
 function SideSection({
-  title, meta, children,
-}: { title: string; meta?: ReactNode; children: ReactNode }) {
+  icon, title, meta, children,
+}: {
+  icon: IconName;
+  title: string;
+  meta?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <section className="side-section">
       <header className="side-section-head">
+        <Icon name={icon} size={14} className="side-section-icon" />
         <h3 className="side-section-title">{title}</h3>
         {meta && <span className="side-section-meta">{meta}</span>}
       </header>
@@ -31,35 +37,6 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
     roles, roleLiveFor, panel, descRef, descOpen, descOverflow, setDescOpen,
     liveSlugs, refresh,
   } = model;
-
-  /** 点灯 -> 状态徽标 -> slug 的统一呈现。 */
-  const renderRoleLive = (live: ReturnType<typeof roleLiveFor>) => (
-    <span className="role-live-chip" title={live.title}>
-      <RoleAvatar
-        slug={live.slug}
-        name={roles.find((r) => r.slug === live.slug)?.display_name ?? live.slug}
-        avatar={roles.find((r) => r.slug === live.slug)?.avatar}
-        color={roles.find((r) => r.slug === live.slug)?.avatar_color}
-        size={18}
-        tone={live.state.tone}
-      />
-      <i className={`role-live-dot ${live.state.tone}`} aria-label={live.title} />
-      <span className={`status tone-${live.state.tone} role-live-state`}>
-        {live.state.label}
-      </span>
-      {(live.rt?.active_subagents?.length ?? 0) > 0 && (
-        <span className="chip" title="运行时原生子代理，不是 Anvil 任务">
-          子代理 {live.rt?.active_subagents?.length}
-        </span>
-      )}
-      <span className="role-live-name">{live.slug}</span>
-      {live.queued > 0 && (
-        <span className="role-live-queue" title={`本任务有 ${live.queued} 条消息待处理`}>
-          待处理 {live.queued}
-        </span>
-      )}
-    </span>
-  );
 
   const lead = task.assignee
     ? roles.find((role) => role.slug === task.assignee)
@@ -83,56 +60,58 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
         </button>
       </div>
 
-      <div className="side-overview">
-        <div className="side-overview-main">
+      <dl className="side-props">
+        <dt>状态</dt>
+        <dd>
           <span className={`status status-${task.status}`}>
             {TASK_STATUS_META[task.status].label}
           </span>
-          <span className="side-overview-lead">
-            {task.assignee ? (
-              <>
-                <RoleAvatar
-                  slug={task.assignee}
-                  name={lead?.display_name ?? task.assignee}
-                  avatar={lead?.avatar}
-                  color={lead?.avatar_color}
-                  size={18}
-                />
-                <span className="mono">@{task.assignee}</span>
-              </>
-            ) : (
-              <span className="muted">
-                {task.assignees?.length ? "待认领" : "未指派"}
-              </span>
-            )}
-          </span>
-          <span className="side-overview-channel">
-            {task.workspace ? (
-              <a href={`/channels?channel=${encodeURIComponent(task.workspace.id)}&tab=knowledge`}>
-                {task.workspace.name}
-              </a>
-            ) : task.workspace_id ? (
-              <span className="mono">{task.workspace_id}</span>
-            ) : (
-              <a href={`/channels?channel=${UNBOUND_CHANNEL_VIEW}`}># 无主题</a>
-            )}
-          </span>
-        </div>
-        {(task.type || tags.length > 0) && (
-          <div className="side-overview-meta">
-            {task.type && (
-              <span className="side-overview-chip">类型 {task.type}</span>
-            )}
-            {tags.map((tag) => (
-              <span key={tag} className="side-overview-chip">#{tag}</span>
-            ))}
-          </div>
-        )}
-      </div>
+        </dd>
+        <dt>领队</dt>
+        <dd>
+          {task.assignee ? (
+            <span className="side-prop-role">
+              <RoleAvatar
+                slug={task.assignee}
+                name={lead?.display_name ?? task.assignee}
+                avatar={lead?.avatar}
+                color={lead?.avatar_color}
+                size={18}
+              />
+              <span className="mono">@{task.assignee}</span>
+            </span>
+          ) : (
+            <span className="muted">
+              {task.assignees?.length ? "待认领" : "未指派"}
+            </span>
+          )}
+        </dd>
+        <dt>频道</dt>
+        <dd>
+          {task.workspace ? (
+            <a href={`/channels?channel=${encodeURIComponent(task.workspace.id)}&tab=knowledge`}>
+              {task.workspace.name}
+            </a>
+          ) : task.workspace_id ? (
+            <span className="mono">{task.workspace_id}</span>
+          ) : (
+            <a href={`/channels?channel=${UNBOUND_CHANNEL_VIEW}`}># 无主题</a>
+          )}
+        </dd>
+        <dt>类型</dt><dd>{task.type ?? "—"}</dd>
+        <dt>标签</dt>
+        <dd>
+          {tags.length > 0 ? (
+            <span className="side-tags">
+              {tags.map((tag) => <span key={tag} className="side-tag">#{tag}</span>)}
+            </span>
+          ) : "—"}
+        </dd>
+      </dl>
 
-      <SideSection title="任务内容">
+      <SideSection icon="file-text" title="任务内容" meta={`${acceptance.length} 项验收`}>
         {task.description && (
-          <div className="side-content-block">
+          <div className="side-block">
             <div className="side-subhead-row">
               <span className="side-subhead">描述</span>
               {(descOpen || descOverflow) && (
@@ -150,7 +129,7 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
             </div>
           </div>
         )}
-        <div className="side-content-block">
+        <div className="side-block">
           <div className="side-subhead-row">
             <span className="side-subhead">验收标准</span>
             <span className="side-count">{acceptance.length}</span>
@@ -160,7 +139,7 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
             {acceptance.map((item, index) => <li key={index}>{item}</li>)}
           </ul>
         </div>
-        <div className="side-content-block">
+        <div className="side-block">
           <div className="side-subhead-row">
             <span className="side-subhead">作用域</span>
             <span className="side-count">{scope.length}</span>
@@ -172,23 +151,47 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
         </div>
       </SideSection>
 
-      <SideSection title="协作" meta={`${liveSlugs.length} 个角色`}>
+      <SideSection icon="users" title="协作" meta={`${liveSlugs.length} 个角色`}>
         <TaskIssueBoardPanel model={model} />
-        <div className="side-content-block">
+        <div className="side-block">
           <div className="side-subhead-row">
             <span className="side-subhead">参与角色</span>
           </div>
-          <ul className="side-list side-roles">
+          <ul className="side-roles">
             {liveSlugs.length === 0 && <li className="muted">（未指派角色）</li>}
             {liveSlugs.map((slug) => {
               const live = roleLiveFor(slug);
+              const role = roles.find((item) => item.slug === slug);
               return (
                 <li key={slug} className="side-role">
-                  {renderRoleLive(live)}
-                  <div className="side-role-detail muted">{live.detail}</div>
-                  {live.claim?.summary && (
-                    <div className="side-role-summary muted">{live.claim.summary}</div>
-                  )}
+                  <RoleAvatar
+                    slug={slug}
+                    name={role?.display_name ?? slug}
+                    avatar={role?.avatar}
+                    color={role?.avatar_color}
+                    size={22}
+                    tone={live.state.tone}
+                  />
+                  <div className="side-role-body">
+                    <div className="side-role-line">
+                      <span className="side-role-name">{slug}</span>
+                      <span className={`status tone-${live.state.tone} side-role-state`}>
+                        {live.state.label}
+                      </span>
+                      {(live.rt?.active_subagents?.length ?? 0) > 0 && (
+                        <span className="chip" title="运行时原生子代理，不是 Anvil 任务">
+                          子代理 {live.rt?.active_subagents?.length}
+                        </span>
+                      )}
+                      {live.queued > 0 && (
+                        <span className="side-role-queue">待处理 {live.queued}</span>
+                      )}
+                    </div>
+                    <div className="side-role-detail muted">{live.detail}</div>
+                    {live.claim?.summary && (
+                      <div className="side-role-summary muted">{live.claim.summary}</div>
+                    )}
+                  </div>
                 </li>
               );
             })}
@@ -196,14 +199,14 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
         </div>
       </SideSection>
 
-      <SideSection title="知识" meta="主题 · 频道 · 任务">
+      <SideSection icon="book" title="知识" meta="主题 · 频道 · 任务">
         <KnowledgeRepoPanel task={task} onChanged={refresh} />
         <ChannelKnowledgePanel task={task} onChanged={refresh} />
         <TaskKnowledgePanel task={task} />
       </SideSection>
 
-      <SideSection title="元数据">
-        <dl className="task-meta side-meta">
+      <SideSection icon="hash" title="元数据">
+        <dl className="side-props side-props-meta">
           <dt>知识主题</dt>
           <dd>
             <span className="mono">{task.repo || "临时知识空间"}</span>

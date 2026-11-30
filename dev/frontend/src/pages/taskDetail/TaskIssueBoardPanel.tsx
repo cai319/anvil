@@ -47,7 +47,6 @@ export function TaskIssueBoardPanel({ model }: { model: TaskDetailModel }) {
 
   const reviewers = task.reviewer_roles ?? [];
   const pending = state.canOpen && reviewers.length === 0;
-
   return (
     <section className="side-issue-board">
       <header className="side-block-head">
