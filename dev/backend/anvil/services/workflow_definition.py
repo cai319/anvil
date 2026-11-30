@@ -1226,9 +1226,15 @@ def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
     """
     if not isinstance(definition, dict):
         return definition
-    steps = definition.get("steps")
-    if not isinstance(steps, list):
+    # `children` 是 `steps` 的兼容别名（与 _plan_steps/_apply_loop_v2_schema 同口径）；
+    # 只展开 steps 会让 children 形式的 loop 定义静默不展开。
+    if isinstance(definition.get("steps"), list):
+        steps_key = "steps"
+    elif isinstance(definition.get("children"), list):
+        steps_key = "children"
+    else:
         return definition
+    steps = definition[steps_key]
     _validate_delivery_loop_planning(steps)
     pending = [
         step for step in steps
@@ -1249,7 +1255,7 @@ def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
         else:
             expanded.append(step)
     out = dict(definition)
-    out["steps"] = expanded
+    out[steps_key] = expanded
     return out
 
 

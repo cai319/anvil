@@ -299,6 +299,28 @@ async def test_v2_default_body_scheduler_advances_cycles_in_dependency_order(
     assert [c["status"] for c in body["cycles"]] == ["approved"] * 3
 
 
+async def test_v2_children_alias_expands_like_steps(client, app):
+    """T10：`children` 是 `steps` 的兼容别名，v2 loop 也必须同样展开。"""
+    await _seed(client)
+    await _task(client, "T-V2-CHILDREN")
+    definition = {**V2_DELIVERY, "children": V2_DELIVERY["steps"]}
+    definition.pop("steps")
+    wf = _create_workflow(app, "T-V2-CHILDREN", definition)
+
+    expected = [f"deliver.{cycle}.{body}" for cycle in ("c1", "c2", "c3")
+                for body in V2_BODY]
+    r = await client.get(f"/api/v1/workflows/{wf['id']}", headers=auth_headers())
+    assert r.status_code == 200, r.text
+    steps = r.json()["steps"]
+    assert [s["step_id"] for s in steps if s["slice_kind"] == "loop_header"] == [
+        "deliver"]
+    assert [s["step_id"] for s in steps if s["slice_kind"] == "loop_body"] == expected
+
+    body = await _slices(client, wf["id"])
+    assert [s["step_id"] for s in body["slices"]] == expected
+    assert body["loops"][0]["slice_count"] == 12
+
+
 async def test_loop_rejects_empty_cycles(client, app):
     await _seed(client)
     await _task(client, "T-LOOP-EMPTY")
