@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
+from ..db import prefer_cycle_sql
 from ..util import jdumps, jloads, now_iso
 
 RECORD_RUN = "run"
@@ -86,7 +87,8 @@ def _scope_step_for(conn: sqlite3.Connection, workflow_id: str | None,
     if not workflow_id or not slice_key:
         return None
     row = conn.execute(
-        "SELECT step_id FROM workflow_steps WHERE workflow_id=? AND slice_key=? "
+        "SELECT step_id FROM workflow_steps WHERE workflow_id=? AND "
+        + prefer_cycle_sql("slice_key") + "=? "
         "AND step_id LIKE '%.scope' ORDER BY rowid LIMIT 1",
         (str(workflow_id), str(slice_key))).fetchone()
     return str(row["step_id"]) if row is not None else None
@@ -97,7 +99,8 @@ def _slice_key_for_step(conn: sqlite3.Connection, workflow_id: str | None,
     if not workflow_id or not step_id:
         return None
     row = conn.execute(
-        "SELECT slice_key FROM workflow_steps WHERE workflow_id=? AND step_id=?",
+        "SELECT " + prefer_cycle_sql("slice_key") + " AS slice_key "
+        "FROM workflow_steps WHERE workflow_id=? AND step_id=?",
         (str(workflow_id), str(step_id))).fetchone()
     return str(row["slice_key"]) if row is not None and row["slice_key"] else None
 
@@ -293,7 +296,8 @@ def rows(conn: sqlite3.Connection, *, workflow_id: str | None = None,
 
 def _slices(conn: sqlite3.Connection, workflow_id: str) -> list[dict]:
     rows_ = conn.execute(
-        "SELECT step_id, slice_key, slice_spec_json, slice_lock_json "
+        "SELECT step_id, " + prefer_cycle_sql("slice_key") + " AS slice_key, "
+        "slice_spec_json, slice_lock_json "
         "FROM workflow_steps WHERE workflow_id=? AND step_id LIKE '%.scope' "
         "AND slice_spec_json IS NOT NULL ORDER BY rowid", (workflow_id,)).fetchall()
     slices: list[dict] = []
@@ -339,12 +343,13 @@ def _latest_green_runs(conn: sqlite3.Connection,
 
 def _false_pass_inputs(conn: sqlite3.Connection, workflow_id: str,
                        task_id: str | None) -> dict:
+    slice_expr = prefer_cycle_sql("slice_key", qualifier="s")
     passed = conn.execute(
-        "SELECT DISTINCT s.slice_key FROM decisions d "
+        f"SELECT DISTINCT {slice_expr} AS slice_key FROM decisions d "
         "JOIN workflow_steps s ON s.workflow_id=d.workflow_id "
         "AND s.step_id=d.step_id "
-        "WHERE d.workflow_id=? AND d.decision='approve' "
-        "AND s.kind='decision' AND s.slice_key IS NOT NULL",
+        f"WHERE d.workflow_id=? AND d.decision='approve' "
+        f"AND s.kind='decision' AND {slice_expr} IS NOT NULL",
         (workflow_id,)).fetchall()
     passed_slices = {str(row["slice_key"]) for row in passed}
 
@@ -399,8 +404,8 @@ def _human_authority(conn: sqlite3.Connection, workflow_id: str,
         if not authority:
             row = conn.execute(
                 "SELECT decision_authority FROM workflow_steps "
-                "WHERE workflow_id=? AND slice_key=? AND kind='decision' "
-                "ORDER BY rowid LIMIT 1",
+                "WHERE workflow_id=? AND " + prefer_cycle_sql("slice_key")
+                + "=? AND kind='decision' ORDER BY rowid LIMIT 1",
                 (workflow_id, item["slice_key"])).fetchone()
             authority = row["decision_authority"] if row is not None else None
         if authority == "human":

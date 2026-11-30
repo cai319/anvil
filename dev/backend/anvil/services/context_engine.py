@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config
-from ..db import open_conn
+from ..db import open_conn, prefer_cycle_sql
 from ..util import jdumps, jloads, now_iso
 from . import ledger
 from .daemon_common import (
@@ -352,11 +352,15 @@ class ContextEngineMixin:
 
     @staticmethod
     def _activity_scope(task_id: str, slice_key: str | None) -> tuple[str, tuple]:
-        """Task-wide comments are visible to every slice; other slices are not."""
+        """Task-wide comments are visible to every slice; other slices are not.
+
+        读取优先 ``cycle_key``（#100 / T43），旧行缺列时回退兼容 ``slice_key``。
+        """
+        expr = prefer_cycle_sql("slice_key")
         if slice_key:
-            return ("task_id=? AND (slice_key=? OR slice_key IS NULL)",
+            return (f"task_id=? AND ({expr}=? OR {expr} IS NULL)",
                     (task_id, slice_key))
-        return ("task_id=? AND slice_key IS NULL", (task_id,))
+        return (f"task_id=? AND {expr} IS NULL", (task_id,))
 
     def _slot_handoff(self, conn, role: str, task_id: str | None,
                       slice_key: str | None, since_id: int) -> str:
@@ -845,7 +849,9 @@ class ContextEngineMixin:
                 slice_row = conn.execute(
                     "SELECT ws.title FROM workflow_steps ws "
                     "JOIN workflows w ON w.id=ws.workflow_id "
-                    "WHERE w.task_id=? AND ws.slice_key=? LIMIT 1",
+                    "WHERE w.task_id=? AND "
+                    + prefer_cycle_sql("slice_key", qualifier="ws")
+                    + "=? LIMIT 1",
                     (task_id, slice_key)).fetchone()
                 header += "\n- 当前切片：" + slice_key
                 if slice_row and slice_row["title"]:
@@ -966,8 +972,9 @@ class ContextEngineMixin:
                 step_params: list = [wf["id"]]
                 if slice_key:
                     # 只展示 task 级步骤与本切片；其他切片的执行细节不得串入。
-                    step_clause = (" AND (slice_key=? OR slice_key IS NULL "
-                                   "OR slice_key='' OR kind='plan_slices')")
+                    expr = prefer_cycle_sql("slice_key")
+                    step_clause = (f" AND ({expr}=? OR {expr} IS NULL "
+                                   f"OR {expr}='' OR kind='plan_slices')")
                     step_params.append(slice_key)
                 steps = conn.execute(
                     "SELECT step_id, title, role_slug, status, summary, feedback "

@@ -3747,6 +3747,17 @@ def prefer_cycle_key(row) -> dict:
     return data
 
 
+def prefer_cycle_sql(column: str = "slice_key", *, qualifier: str = "") -> str:
+    """SQL 读取回退：优先 cycle_key，空值/缺失时退回兼容列（#100 / T43）。
+
+    与 :func:`prefer_cycle_key` 同一语义，供直接以 SQL 读取带 ``cycle_key``
+    的表时复用。``column`` 是可空兼容列名；``qualifier`` 用于 JOIN 中的表别名。
+    """
+    prefix = f"{qualifier}." if qualifier else ""
+    return (f"COALESCE(NULLIF({prefix}cycle_key,''), "
+            f"{prefix}{column})")
+
+
 def _migrate_slice_cycle_v2(conn: sqlite3.Connection) -> None:
     """v1.67 expand：补 cycle_key 兼容列、回填旧行、加读取回退索引。幂等。"""
     for table, source in _SLICE_CYCLE_COMPAT_TABLES:
