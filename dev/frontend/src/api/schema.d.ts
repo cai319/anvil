@@ -8546,6 +8546,10 @@ export interface components {
              * @default 0
              */
             pending_decision_count: number;
+            /** Delivers */
+            delivers?: string[];
+            /** Acceptance */
+            acceptance?: string[];
         };
         /**
          * WorkflowDefinitionOut

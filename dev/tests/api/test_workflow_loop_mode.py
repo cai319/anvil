@@ -57,9 +57,15 @@ V2_DELIVERY = {
                     "decide": "pm",
                 },
                 "cycles": [
-                    {"key": "c1", "title": "单标签筛选"},
-                    {"key": "c2", "title": "多标签筛选"},
-                    {"key": "c3", "title": "筛选持久化"},
+                    {"key": "c1", "title": "单标签筛选",
+                     "delivers": ["选中单个标签后列表收窄"],
+                     "acceptance": ["列表只显示该标签任务"]},
+                    {"key": "c2", "title": "多标签筛选",
+                     "delivers": ["可同时选中多个标签"],
+                     "acceptance": ["结果匹配任一已选标签"]},
+                    {"key": "c3", "title": "筛选持久化",
+                     "delivers": ["筛选状态写入本地"],
+                     "acceptance": ["刷新后筛选保持"]},
                 ],
             },
         }

@@ -39,8 +39,12 @@ def conn(tmp_path):
 
 def _v2_definition(kind: str, *, roles: dict | None = None,
                    body: list | None = None, **loop_extra) -> dict:
+    # schema_version=2 要求每个 cycle 写非空 delivers/acceptance（issue #70）。
+    cycles = [{"key": "c1", "title": "迭代一",
+               "delivers": ["可演示的交付物"],
+               "acceptance": ["验收标准可验证"]}]
     loop = {"kind": kind, "roles": copy.deepcopy(ROLES if roles is None else roles),
-            "cycles": ["c1"]}
+            "cycles": cycles}
     if body is not None:
         loop["body"] = copy.deepcopy(body)
     loop.update(loop_extra)
