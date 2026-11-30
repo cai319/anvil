@@ -355,23 +355,59 @@ def set_reviewers(tid: str, body: ReviewersIn, conn=Depends(get_db),
     return result
 
 
-@router.post("/tasks/{tid}/issue-board/enable")
-def enable_issue_board(tid: str, body: ReviewersIn, conn=Depends(get_db),
-                       auth: Auth = Depends(require_human)):
-    """后启用问题板（仅 human）：原子写入 reviewer 并打开 board。
+def _late_board_planner(conn, task: dict) -> str:
+    """后启用问题板的 reviewer 规划者：任务 planner，缺省/失效时回退 Cindy。"""
+    planner = str(task.get("planner") or "").strip()
+    role = services.roles.get(conn, planner) if planner else None
+    if role is None or not role.get("enabled", True):
+        planner = services.roles.ensure_onboarding(conn)["slug"]
+    if task.get("planner") != planner:
+        from ..util import now_iso
+        conn.execute(
+            "UPDATE tasks SET planner=?, updated_at=? WHERE id=?",
+            (planner, now_iso(), task["id"]))
+    return planner
 
-    允许非归档任务，包括 workflow 运行中、in_review 与 done。
+
+@router.post("/tasks/{tid}/issue-board/enable")
+def enable_issue_board(tid: str, request: Request, conn=Depends(get_db),
+                       auth: Auth = Depends(require_human)):
+    """后启用问题板（仅 human）：打开 board，并由 planner（Cindy）选择 reviewer。
+
+    与创建任务流程一致：human 不选 review role，Cindy 从现有角色中挑选，
+    且审查者必须独立于实现者/发现问题者。允许非归档任务，包括 workflow
+    运行中、in_review 与 done。已启用且已有 reviewer 时只是幂等打开。
     """
     task = services.tasks.get(conn, tid)
     if task is None:
         raise HTTPException(status_code=404, detail="task not found")
+    if task.get("archived_at"):
+        raise HTTPException(
+            status_code=409, detail="archived task cannot enable the issue board")
+    if task.get("issue_board_enabled") and findings_service.reviewer_roles(conn, tid):
+        return findings_service.board_summary(conn, tid)
+
+    planner = _late_board_planner(conn, task)
     try:
-        result = findings_service.enable_board(
-            conn, tid, body.roles, by=auth.role or "human")
+        findings_service.enable_board(conn, tid, by=auth.role or "human")
+        services.planning.start_planner_run(
+            conn,
+            request.app.state.db_path,
+            getattr(request.app.state, "orchestrator", None),
+            tid,
+            planner,
+            extra_constraint=findings_service.LATE_BOARD_REVIEWER_CONSTRAINT,
+        )
+        conn.commit()
     except (LookupError, ConflictError) as exc:
+        conn.rollback()
         raise _conflict(exc, not_found=True)
+    except Exception:
+        conn.rollback()
+        raise
     _publish_finding(tid, "enable")
-    return result
+    events.publish("task", {"id": tid, "kind": "plan", "planner": planner})
+    return findings_service.board_summary(conn, tid)
 
 
 @router.delete("/tasks/{tid}/reviewers/{role}", status_code=200)

@@ -1,57 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  defaultIssueBoardReviewers,
-  issueBoardSideState,
-  selectableReviewerRoles,
-  type ReviewerRoleFacts,
-} from "./issueBoard";
-
-function role(slug: string, over: Partial<ReviewerRoleFacts> = {}): ReviewerRoleFacts {
-  return { slug, enabled: true, deleted: false, definition: {}, ...over };
-}
-
-describe("selectableReviewerRoles", () => {
-  it("keeps enabled, non-deleted, non-onboarding roles", () => {
-    const roles = [
-      role("dev"),
-      role("disabled", { enabled: false }),
-      role("deleted", { deleted: true }),
-      role("onboarding", { definition: { kind: "onboarding" } }),
-      role("auditor"),
-    ];
-    expect(selectableReviewerRoles(roles).map((r) => r.slug)).toEqual(["dev", "auditor"]);
-  });
-});
-
-describe("defaultIssueBoardReviewers", () => {
-  it("defaults to task participants, reviewers first then assignees, de-duplicated", () => {
-    const roles = [role("dev"), role("auditor"), role("ops")];
-    expect(defaultIssueBoardReviewers(
-      { reviewer_roles: ["auditor"], assignees: ["dev", "auditor"] },
-      roles,
-    )).toEqual(["auditor", "dev"]);
-  });
-
-  it("falls back to assignees when no reviewers are stored yet", () => {
-    const roles = [role("dev"), role("auditor")];
-    expect(defaultIssueBoardReviewers(
-      { reviewer_roles: [], assignees: ["dev", "auditor"] },
-      roles,
-    )).toEqual(["dev", "auditor"]);
-  });
-
-  it("drops unknown or unselectable participants so the UI never submits them", () => {
-    const roles = [
-      role("dev"),
-      role("auditor", { enabled: false }),
-      role("onboarding", { definition: { kind: "onboarding" } }),
-    ];
-    expect(defaultIssueBoardReviewers(
-      { assignees: ["dev", "auditor", "onboarding", "ghost"] },
-      roles,
-    )).toEqual(["dev"]);
-  });
-});
+import { issueBoardSideState } from "./issueBoard";
 
 describe("issueBoardSideState", () => {
   it("lets a human enable a disabled, non-archived board", () => {

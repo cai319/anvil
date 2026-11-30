@@ -862,8 +862,8 @@ export const api = {
     req("POST", `/tasks/${taskId}/findings/reopen`, { note }).then((r) => json<FindingSummary>(r)),
   setTaskReviewers: (taskId: string, roles: string[]): Promise<FindingSummary> =>
     req("POST", `/tasks/${taskId}/reviewers`, { roles }).then((r) => json<FindingSummary>(r)),
-  enableIssueBoard: (taskId: string, roles: string[]): Promise<FindingSummary> =>
-    req("POST", `/tasks/${taskId}/issue-board/enable`, { roles })
+  enableIssueBoard: (taskId: string): Promise<FindingSummary> =>
+    req("POST", `/tasks/${taskId}/issue-board/enable`)
       .then((r) => json<FindingSummary>(r)),
   removeTaskReviewer: (taskId: string, role: string): Promise<FindingSummary> =>
     req("DELETE", `/tasks/${taskId}/reviewers/${encodeURIComponent(role)}`).then((r) => json<FindingSummary>(r)),

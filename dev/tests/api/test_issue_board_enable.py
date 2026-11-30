@@ -1,8 +1,10 @@
 """T5（issue #108）：问题板后启用。
 
-公开接缝：POST /tasks/{tid}/issue-board/enable + 后续 findings 写入。
-覆盖：done 后启用、workflow 运行中启用、审查角色原子写入、
-非 human/归档拒绝、空 reviewer 拒绝、已启用补 reviewer。
+公开接缝：POST /tasks/{tid}/issue-board/enable + 后续 reviewer 写入/findings。
+语义（按 human 反馈修订）：human 只负责打开问题板；reviewer 由 Cindy/planner
+按创建任务流程选择，审查者必须独立于实现者/发现问题者。
+覆盖：done 后启用、workflow 运行中启用、启用触发 Cindy 规划、
+已启用幂等、非 human/归档拒绝、reviewer 落库后立即写 finding。
 """
 from __future__ import annotations
 
@@ -82,23 +84,54 @@ async def _finish(client, tid: str) -> None:
     assert approved.json()["status"] == "done"
 
 
-async def test_enable_on_done_task_then_reviewer_writes_finding(client, app):
+def _runs(app, tid: str) -> list[dict]:
+    conn = open_conn(app.state.db_path)
+    try:
+        return [dict(row) for row in conn.execute(
+            "SELECT * FROM runs WHERE task_id=? ORDER BY rowid", (tid,))]
+    finally:
+        conn.close()
+
+
+async def _cindy_sets_reviewers(client, app, tid: str, roles: list[str]):
+    return await client.post(
+        f"{API}/tasks/{tid}/reviewers", json={"roles": roles},
+        headers=_agent_headers(app, "cindy", f"cindy-{tid}"))
+
+
+async def test_enable_on_done_task_starts_cindy_reviewer_planning(client, app):
+    app.state.orchestrator = None  # 测试不真的拉起 agent 进程；run 保持活跃。
     await _seed_roles(client)
     await _create(client, "T-EN-DONE", assignees=["dev"])
     await _finish(client, "T-EN-DONE")
 
     enabled = await client.post(
-        f"{API}/tasks/T-EN-DONE/issue-board/enable",
-        json={"roles": ["auditor"]}, headers=human_headers())
+        f"{API}/tasks/T-EN-DONE/issue-board/enable", headers=human_headers())
     assert enabled.status_code == 200, enabled.text
     body = enabled.json()
-    assert body["reviewers"] == ["auditor"]
+    assert body["reviewers"] == []
     assert body["board"]["status"] == "in_progress"
 
     task = (await client.get(f"{API}/tasks/T-EN-DONE", headers=human_headers())).json()
     assert task["issue_board_enabled"] is True
-    assert task["reviewer_roles"] == ["auditor"]
+    assert task["reviewer_roles"] == []
     assert task["status"] == "done"
+    assert task["planner"] == "cindy"
+
+    runs = _runs(app, "T-EN-DONE")
+    assert len(runs) == 1
+    run = runs[0]
+    assert run["role_slug"] == "cindy"
+    assert run["stage"] == "planning"
+    assert "审查角色" in run["prompt"]
+    # 发现问题的人不能审自己的问题；prompt 必须显式约束这一点。
+    assert "独立于发现问题" in run["prompt"]
+    assert "不要创建或修订 workflow 草案" in run["prompt"]
+
+    # Cindy 用同一评审角色接口落库后，reviewer 可立即写 finding。
+    setr = await _cindy_sets_reviewers(client, app, "T-EN-DONE", ["auditor"])
+    assert setr.status_code == 200, setr.text
+    assert setr.json()["reviewers"] == ["auditor"]
 
     reviewer = _agent_headers(app, "auditor", "auditor-enable-token")
     created = await client.post(f"{API}/tasks/T-EN-DONE/findings",
@@ -107,6 +140,7 @@ async def test_enable_on_done_task_then_reviewer_writes_finding(client, app):
 
 
 async def test_enable_allowed_while_workflow_running(client, app):
+    app.state.orchestrator = None  # 测试不真的拉起 agent 进程；run 保持活跃。
     await _seed_roles(client)
     await _create(client, "T-EN-WF", assignees=["dev", "auditor"])
     conn = open_conn(app.state.db_path)
@@ -121,36 +155,47 @@ async def test_enable_allowed_while_workflow_running(client, app):
         conn.close()
 
     enabled = await client.post(
-        f"{API}/tasks/T-EN-WF/issue-board/enable",
-        json={"roles": ["auditor"]}, headers=human_headers())
+        f"{API}/tasks/T-EN-WF/issue-board/enable", headers=human_headers())
     assert enabled.status_code == 200, enabled.text
+    assert enabled.json()["reviewers"] == []
+    assert len(_runs(app, "T-EN-WF")) == 1
+
+    covered = await _cindy_sets_reviewers(client, app, "T-EN-WF", ["auditor"])
+    assert covered.status_code == 200, covered.text
 
     # 复用现有 reviewer 校验：运行中 workflow 必须覆盖 reviewer。
-    uncovered = await client.post(
-        f"{API}/tasks/T-EN-WF/issue-board/enable",
-        json={"roles": ["ops"]}, headers=human_headers())
+    uncovered = await _cindy_sets_reviewers(client, app, "T-EN-WF", ["ops"])
     assert uncovered.status_code == 409, uncovered.text
     assert "workflow" in uncovered.text
 
 
-async def test_enable_requires_reviewer_and_is_atomic(client, app):
+async def test_enable_leaves_reviewers_to_cindy_and_is_idempotent(client, app):
+    app.state.orchestrator = None  # 测试不真的拉起 agent 进程；run 保持活跃。
     await _seed_roles(client)
     await _create(client, "T-EN-ATOMIC", assignees=["dev"])
 
-    empty = await client.post(
-        f"{API}/tasks/T-EN-ATOMIC/issue-board/enable",
-        json={"roles": []}, headers=human_headers())
-    assert empty.status_code == 422, empty.text
+    first = await client.post(
+        f"{API}/tasks/T-EN-ATOMIC/issue-board/enable", headers=human_headers())
+    assert first.status_code == 200, first.text
+    assert first.json()["reviewers"] == []
 
-    ghost = await client.post(
-        f"{API}/tasks/T-EN-ATOMIC/issue-board/enable",
-        json={"roles": ["dev", "ghost"]}, headers=human_headers())
-    assert ghost.status_code == 409, ghost.text
-
-    # 失败的启用不能留下“已启用但没人能填”的中间状态。
     task = (await client.get(f"{API}/tasks/T-EN-ATOMIC", headers=human_headers())).json()
-    assert task["issue_board_enabled"] is False
+    assert task["issue_board_enabled"] is True
     assert task["reviewer_roles"] == []
+
+    # 等待 Cindy 期间再次启用：复用同一个活跃 planner run，不重复规划。
+    again = await client.post(
+        f"{API}/tasks/T-EN-ATOMIC/issue-board/enable", headers=human_headers())
+    assert again.status_code == 200, again.text
+    assert len(_runs(app, "T-EN-ATOMIC")) == 1
+
+    setr = await _cindy_sets_reviewers(client, app, "T-EN-ATOMIC", ["auditor"])
+    assert setr.status_code == 200, setr.text
+    settled = await client.post(
+        f"{API}/tasks/T-EN-ATOMIC/issue-board/enable", headers=human_headers())
+    assert settled.status_code == 200, settled.text
+    assert settled.json()["reviewers"] == ["auditor"]
+    assert len(_runs(app, "T-EN-ATOMIC")) == 1
 
 
 async def test_enable_rejects_archived_task_and_non_human(client, app):
@@ -162,29 +207,14 @@ async def test_enable_rejects_archived_task_and_non_human(client, app):
     assert archived.status_code == 200, archived.text
 
     blocked = await client.post(
-        f"{API}/tasks/T-EN-ARCH/issue-board/enable",
-        json={"roles": ["auditor"]}, headers=human_headers())
+        f"{API}/tasks/T-EN-ARCH/issue-board/enable", headers=human_headers())
     assert blocked.status_code == 409, blocked.text
+    task = (await client.get(f"{API}/tasks/T-EN-ARCH", headers=human_headers())).json()
+    assert task["issue_board_enabled"] is False
+    assert _runs(app, "T-EN-ARCH") == []
 
     await _create(client, "T-EN-AGENT", assignees=["dev"])
     denied = await client.post(
         f"{API}/tasks/T-EN-AGENT/issue-board/enable",
-        json={"roles": ["auditor"]}, headers=auth_headers("dev"))
+        headers=auth_headers("dev"))
     assert denied.status_code == 403, denied.text
-
-
-async def test_enable_on_enabled_task_only_adds_reviewers(client, app):
-    await _seed_roles(client)
-    await _create(client, "T-EN-MORE", assignees=["dev", "auditor"],
-                  issue_board_enabled=True)
-    first = await client.post(
-        f"{API}/tasks/T-EN-MORE/issue-board/enable",
-        json={"roles": ["auditor"]}, headers=human_headers())
-    assert first.status_code == 200, first.text
-    assert first.json()["reviewers"] == ["auditor"]
-
-    again = await client.post(
-        f"{API}/tasks/T-EN-MORE/issue-board/enable",
-        json={"roles": ["dev"]}, headers=human_headers())
-    assert again.status_code == 200, again.text
-    assert again.json()["reviewers"] == ["auditor", "dev"]
