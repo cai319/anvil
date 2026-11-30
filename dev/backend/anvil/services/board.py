@@ -360,6 +360,9 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
         raise ConflictError(
             "brief coverage acknowledgment is human-only; remove the marker")
     tree = workflow_service.normalize_definition(conn, tree)
+    # 人工编辑同样受已确认 plan_shape 约束（创建/更新/审批三处一致）。
+    from . import clarification as clarification_service
+    clarification_service.enforce_plan_shape(conn, source_task, tree)
     workflow_service.enforce_brief_coverage(conn, source_task, tree)
     workflow_service.validate_definition(conn, tree, task_id=source_task)
     workflow_service.validate_role_coverage(conn, source_task, tree)
@@ -902,6 +905,10 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
                 raise ConflictError(
                     "task already has a running workflow; workflow replacement is not allowed. "
                     "Confirm restart_running to terminate the current execution and restart.")
+            # 审批是最后一道门：重新校验已确认 plan_shape，防止创建后人工改坏结构。
+            from . import clarification as clarification_service
+            clarification_service.enforce_plan_shape(
+                conn, draft["source_task"], draft["tree"])
             blockers = role_suggestion_blockers(
                 conn, draft["source_task"], include_unconsumed=True)
             if blockers:
