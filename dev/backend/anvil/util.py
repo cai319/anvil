@@ -22,8 +22,56 @@ _CJK_CODECS = {
 }
 
 
+def now_utc() -> datetime:
+    """当前时刻（aware UTC）；调度/收件箱/备份统一使用这一个时钟入口。"""
+    return datetime.now(timezone.utc)
+
+
 def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return now_utc().isoformat()
+
+
+def parse_utc(value: str | datetime | None) -> datetime | None:
+    """把 ISO 时间字符串/日期解析成 aware UTC。
+
+    - 空值或无法解析返回 ``None``；
+    - 无时区（legacy naive）按 UTC 解释，绝不抛 ``TypeError``；
+    - 带时区（含末尾 ``Z``）统一转换到 UTC。
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
+        if text[-1] in ("Z", "z"):
+            text = f"{text[:-1]}+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except (TypeError, ValueError):
+            return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def seconds_since(value: str | datetime | None, *,
+                  now: datetime | None = None) -> float | None:
+    """返回 ``now - value`` 的秒数（浮点）；value 无效时返回 ``None``。
+
+    ``now`` 默认取当前 UTC。naive/aware 处理与 :func:`parse_utc` 一致：legacy
+    naive 值按 UTC 解释，既不会因混用 aware/naive 抛错，也不会被调用方静默
+    吞成 0。调用方据此决定超时/回退逻辑。
+    """
+    start = parse_utc(value)
+    if start is None:
+        return None
+    current = parse_utc(now) if now is not None else now_utc()
+    if current is None:
+        return None
+    return (current - start).total_seconds()
 
 
 def new_id() -> str:

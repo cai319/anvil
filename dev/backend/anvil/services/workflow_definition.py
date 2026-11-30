@@ -402,6 +402,169 @@ def _validate_entry_shapes(tree: dict) -> None:
                 check(spec, f"workflow loop.{phase}")
 
 
+# ---- loop schema v2（issue #66）：kind / roles / 服务端默认 body ----------
+#
+# schema_version=2 的新定义里，每个 step-level loop 必须声明 kind 与 roles；
+# 省略 body 时服务端按 kind 生成默认阶段序列，并写回 definition 供审批与审计。
+# 没有 schema_version（或 =1）的旧定义完全保持原行为。
+
+LOOP_V2_KINDS = ("delivery", "verification", "integration", "refactor")
+
+# kind → 默认 body 阶段：(id, 标题, step kind, 依赖)。
+_LOOP_V2_DEFAULT_BODY: dict[str, tuple[tuple[str, str, str, tuple[str, ...]], ...]] = {
+    "delivery": (
+        ("implement", "实现", "task", ()),
+        ("verify", "验证", "task", ("implement",)),
+        ("fix", "修复", "task", ("verify",)),
+        ("decide", "决策", "decision", ("fix",)),
+    ),
+    "refactor": (
+        ("implement", "实现", "task", ()),
+        ("verify", "验证", "task", ("implement",)),
+        ("fix", "修复", "task", ("verify",)),
+        ("decide", "决策", "decision", ("fix",)),
+    ),
+    "verification": (
+        ("verify", "验证", "task", ()),
+        ("fix", "修复", "task", ("verify",)),
+    ),
+    "integration": (
+        ("verify", "验证", "task", ()),
+        ("decide", "决策", "decision", ("verify",)),
+    ),
+}
+
+# 决策步骤必须能退回重做：交付/重构退回实现，集成退回验证。
+_LOOP_V2_DEFAULT_REWORK = {
+    "delivery": ("implement",),
+    "refactor": ("implement",),
+    "integration": ("verify",),
+}
+
+# 生成默认 body 时必需的角色阶段。
+_LOOP_V2_REQUIRED_ROLES = {
+    kind: tuple(stage[0] for stage in stages)
+    for kind, stages in _LOOP_V2_DEFAULT_BODY.items()
+}
+
+
+def _default_loop_body(kind: str, roles: dict[str, str]) -> list[dict]:
+    body: list[dict] = []
+    for stage, title, step_kind, deps in _LOOP_V2_DEFAULT_BODY[kind]:
+        spec: dict = {"id": stage, "title": title, "role": roles[stage]}
+        if deps:
+            spec["depends_on"] = list(deps)
+        if step_kind == "decision":
+            spec["kind"] = "decision"
+            spec["on_reject"] = list(_LOOP_V2_DEFAULT_REWORK.get(kind, ()))
+        body.append(spec)
+    return body
+
+
+def _apply_loop_v2_spec(conn: sqlite3.Connection, loop: dict, *,
+                        where: str) -> dict:
+    """校验一个 v2 loop 的 kind/roles，并在缺 body 时生成默认阶段序列。"""
+    from . import roles as roles_service
+
+    out = dict(loop)
+    kind = str(out.get("kind") or "").strip()
+    if not kind:
+        raise ConflictError(
+            f"{where}.kind is required; expected one of " + ", ".join(LOOP_V2_KINDS))
+    if kind not in LOOP_V2_KINDS:
+        raise ConflictError(
+            f"{where}.kind {kind!r} is invalid; expected one of "
+            + ", ".join(LOOP_V2_KINDS))
+
+    raw_roles = out.get("roles")
+    if not isinstance(raw_roles, dict) or not raw_roles:
+        raise ConflictError(
+            f"{where}.roles is required: map each stage to an existing role slug")
+    roles: dict[str, str] = {}
+    for key, value in raw_roles.items():
+        role = value.strip() if isinstance(value, str) else ""
+        if not role:
+            raise ConflictError(f"{where}.roles.{key} must be a role slug string")
+        role_row = roles_service.get(conn, role)
+        if role_row is None or not role_row.get("enabled", True):
+            raise ConflictError(
+                f"{where}.roles.{key} references unknown or disabled role {role!r}")
+        if roles_service.is_onboarding(conn, role):
+            raise ConflictError(
+                f"{where}.roles.{key}: onboarding assistant {role!r} "
+                "cannot execute loop steps")
+        roles[str(key)] = role
+
+    body = out.get("body")
+    if body is None:
+        missing = [stage for stage in _LOOP_V2_REQUIRED_ROLES[kind]
+                   if stage not in roles]
+        if missing:
+            raise ConflictError(
+                f"{where}.roles is missing required stage(s) for {kind} loop: "
+                + ", ".join(f"{where}.roles.{stage}" for stage in missing))
+        body = _default_loop_body(kind, roles)
+        out["body"] = body
+
+    if isinstance(body, list):
+        new_body: list = []
+        changed = False
+        for index, spec in enumerate(body):
+            if isinstance(spec, dict) and isinstance(spec.get("loop"), dict):
+                nested = _apply_loop_v2_spec(
+                    conn, spec["loop"],
+                    where=f"{where}.body[{index}].loop")
+                if nested is not spec["loop"]:
+                    spec = {**spec, "loop": nested}
+                    changed = True
+            new_body.append(spec)
+        if changed:
+            out["body"] = new_body
+    return out
+
+
+def _apply_loop_v2_schema(conn: sqlite3.Connection, definition: dict) -> dict:
+    """按 definition.schema_version 分流：仅 v2 处理 step-level loop。"""
+    raw_version = definition.get("schema_version")
+    if raw_version is None:
+        return definition
+    if isinstance(raw_version, bool):
+        raise ConflictError(
+            f"workflow definition schema_version {raw_version!r} is not supported; "
+            "expected 2")
+    try:
+        version = int(raw_version)
+    except (TypeError, ValueError):
+        raise ConflictError(
+            f"workflow definition schema_version {raw_version!r} is not supported; "
+            "expected 2")
+    if version == 1:
+        return definition
+    if version != 2:
+        raise ConflictError(
+            f"workflow definition schema_version {raw_version!r} is not supported; "
+            "expected 2")
+
+    steps_key = (
+        "steps" if isinstance(definition.get("steps"), list)
+        else "children" if isinstance(definition.get("children"), list)
+        else None)
+    if steps_key is None:
+        return definition
+    new_steps: list = []
+    for index, step in enumerate(definition[steps_key]):
+        if isinstance(step, dict) and isinstance(step.get("loop"), dict):
+            step = {
+                **step,
+                "loop": _apply_loop_v2_spec(
+                    conn, step["loop"], where=f"{steps_key}[{index}].loop"),
+            }
+        new_steps.append(step)
+    out = dict(definition)
+    out[steps_key] = new_steps
+    return out
+
+
 def normalize_definition(conn: sqlite3.Connection, definition: dict) -> dict:
     """兼容 flat steps / 静态 slices / 动态 plan_slices+loop 三种写法。
 
@@ -412,6 +575,7 @@ def normalize_definition(conn: sqlite3.Connection, definition: dict) -> dict:
     """
     if not isinstance(definition, dict):
         raise ConflictError("workflow definition must be an object")
+    definition = _apply_loop_v2_schema(conn, definition)
     _validate_entry_shapes(definition)
     if definition.get("slices") and definition.get("loop"):
         raise ConflictError("workflow cannot use both `slices` and `loop`")
@@ -1062,9 +1226,15 @@ def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
     """
     if not isinstance(definition, dict):
         return definition
-    steps = definition.get("steps")
-    if not isinstance(steps, list):
+    # `children` 是 `steps` 的兼容别名（与 _plan_steps/_apply_loop_v2_schema 同口径）；
+    # 只展开 steps 会让 children 形式的 loop 定义静默不展开。
+    if isinstance(definition.get("steps"), list):
+        steps_key = "steps"
+    elif isinstance(definition.get("children"), list):
+        steps_key = "children"
+    else:
         return definition
+    steps = definition[steps_key]
     _validate_delivery_loop_planning(steps)
     pending = [
         step for step in steps
@@ -1085,7 +1255,7 @@ def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
         else:
             expanded.append(step)
     out = dict(definition)
-    out["steps"] = expanded
+    out[steps_key] = expanded
     return out
 
 
