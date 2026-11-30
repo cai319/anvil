@@ -452,6 +452,8 @@ class WorkflowCycleOut(BaseModel):
     entry: list[str] = Field(default_factory=list)
     # cycle 间阻塞关系（T14）：同 loop 内更早的 cycle key。
     blocked_by: list[str] = Field(default_factory=list)
+    # refactor loop 的阶段：expand → migrate → contract（其他 kind 为 None）。
+    phase: Literal["expand", "migrate", "contract"] | None = None
 
 
 class WorkflowLoopOut(BaseModel):

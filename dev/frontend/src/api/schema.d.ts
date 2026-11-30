@@ -8576,6 +8576,8 @@ export interface components {
             entry?: string[];
             /** Blocked By */
             blocked_by?: string[];
+            /** Phase */
+            phase?: "expand" | "migrate" | "contract" | null;
         };
         /**
          * WorkflowDefinitionOut
