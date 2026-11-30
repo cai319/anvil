@@ -1187,6 +1187,15 @@ def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
     """
     raw = loop.get("cycles")
     if isinstance(raw, dict):
+        from_step = str(raw.get("from_step") or "").strip()
+        if from_step:
+            # 消费者 loop（T22）：cycles 由运行时 plan_slices 步骤产出，创建时
+            # 无法静态展开，先落 loop header；生产者 plan 被接受后再展开。
+            if raw.get("artifact") or raw.get("draft") or raw.get("from"):
+                raise ConflictError(
+                    f"{where}: from_step cannot be combined with an artifact "
+                    "reference; pick one cycles source")
+            return []
         ref = str(raw.get("artifact") or raw.get("draft")
                   or raw.get("from") or "").strip()
         if not ref:
@@ -1690,6 +1699,103 @@ def _is_v2_definition(definition: dict) -> bool:
         return False
 
 
+def _consumer_from_step(loop: dict) -> str | None:
+    """loop.cycles 若是 ``{"from_step": "<plan_step>"}`` 返回生产者步骤 id。
+
+    消费者 loop（T22）：创建时只知道生产者步骤，cycles 要等运行时盘点结果。
+    """
+    if not isinstance(loop, dict):
+        return None
+    raw = loop.get("cycles")
+    if not isinstance(raw, dict):
+        return None
+    return str(raw.get("from_step") or "").strip() or None
+
+
+def _validate_consumer_loop_refs(steps: list, *,
+                                 where: str = "definition.steps") -> None:
+    """校验 ``cycles.from_step``：必须指向一个 plan_slices 生产者步骤。
+
+    - 只允许顶层 loop 消费运行时 cycles；嵌套 loop 不支持 from_step。
+    - 生产者必须存在且 kind=plan_slices。展开由「生产者 plan 被接受」事件驱动，
+      因此不强制消费者声明 depends_on；缺失时 header 仍会等生产者产出后展开。
+    - from_step 不能与 artifact 引用同时出现，也不能自引用。
+    """
+    raw: dict[str, dict] = {}
+    for step in steps:
+        if isinstance(step, dict):
+            sid = str(step.get("id") or step.get("step_id") or "").strip()
+            if sid:
+                raw[sid] = step
+
+    def walk_nested(loop: dict, nested_where: str) -> None:
+        body = loop.get("body")
+        if not isinstance(body, list):
+            return
+        for index, spec in enumerate(body):
+            if not isinstance(spec, dict) or not isinstance(spec.get("loop"), dict):
+                continue
+            if _consumer_from_step(spec["loop"]):
+                raise ConflictError(
+                    f"{nested_where}.body[{index}].loop.cycles.from_step is not "
+                    "supported on nested loops; only a top-level loop may consume "
+                    "a plan_slices step")
+            walk_nested(spec["loop"],
+                        f"{nested_where}.body[{index}].loop")
+
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        loop = step.get("loop")
+        if not isinstance(loop, dict) or step.get("loop_expanded"):
+            continue
+        walk_nested(loop, f"{where}[{index}].loop")
+        from_step = _consumer_from_step(loop)
+        if not from_step:
+            continue
+        raw_cycles = loop.get("cycles") or {}
+        if (raw_cycles.get("artifact") or raw_cycles.get("draft")
+                or raw_cycles.get("from")):
+            raise ConflictError(
+                f"{where}[{index}].loop.cycles: from_step cannot be combined "
+                "with an artifact reference; pick one cycles source")
+        sid = str(step.get("id") or step.get("step_id")
+                  or f"{where}[{index}]").strip()
+        if from_step == sid:
+            raise ConflictError(
+                f"{where}[{index}].loop.cycles.from_step cannot reference its "
+                "own loop step")
+        producer = raw.get(from_step)
+        if producer is None:
+            raise ConflictError(
+                f"{where}[{index}].loop.cycles.from_step {from_step!r} does not "
+                "name a workflow step")
+        if str(producer.get("kind") or "task") != "plan_slices":
+            raise ConflictError(
+                f"{where}[{index}].loop.cycles.from_step {from_step!r} must "
+                "reference a plan_slices step")
+
+
+def _enforce_expanded_slice_budget(definition: dict, steps: list, *,
+                                   where: str = "workflow") -> int:
+    """展开后统计 loop body slice 总数并强制 ≤200（issue #68/#79）。
+
+    ``_validate_loop_v2_limits`` 无法静态计数 artifact/from_step 引用的 cycles，
+    这里在真正展开出一行行 slice 后兜底，关闭 T11 的 artifact 预算缺口。
+    """
+    if not _is_v2_definition(definition):
+        return 0
+    total = sum(
+        1 for step in steps
+        if isinstance(step, dict) and step.get("slice_kind") == "loop_body")
+    if total > LOOP_V2_MAX_EXPANDED_SLICES:
+        raise ConflictError(
+            f"{where}: expanding loops produces {total} slices; "
+            f"schema_version>=2 allows at most {LOOP_V2_MAX_EXPANDED_SLICES}. "
+            "Split the task into smaller workflows or reduce cycles/body steps.")
+    return total
+
+
 def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
                       task_id: str | None = None) -> dict:
     """把 definition 中的多个/嵌套 loop-mode step 展开为 header + slices。幂等。
@@ -1713,6 +1819,7 @@ def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
         return definition
     steps = definition[steps_key]
     strict = _is_v2_definition(definition)
+    _validate_consumer_loop_refs(steps, where=f"definition.{steps_key}")
     _validate_delivery_loop_planning(steps)
     pending = [
         step for step in steps
@@ -1734,6 +1841,8 @@ def expand_step_loops(conn: sqlite3.Connection, definition: dict, *,
             expanded.append(step)
     out = dict(definition)
     out[steps_key] = expanded
+    _enforce_expanded_slice_budget(
+        definition, expanded, where=f"definition.{steps_key}")
     return out
 
 
@@ -2881,9 +2990,123 @@ def _validate_runtime_cycles(conn: sqlite3.Connection, plan: dict, *,
     return cycles, None
 
 
+def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
+                              rows: list[dict], now: str) -> None:
+    """把运行时展开出的 loop 行（slice + 嵌套 header）写入 workflow_steps。
+
+    列口径与创建期 loop 展开一致，保证读模型/调度器看到相同的 slice_kind、
+    cycle_key、cycle_spec_json 等字段。
+    """
+    for raw in rows:
+        sid = str(raw.get("id") or "").strip()
+        if not sid:
+            raise ConflictError("runtime loop expansion produced a step without id")
+        conn.execute(
+            "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
+            "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
+            "kind, on_reject_json, max_rework, rework_count, decision_authority, "
+            "risk_level, reversible, escalate_json, decision_question, "
+            "decision_options_json, evidence_required, scope_paths_json, "
+            "subagent_hint, artifact_json, slice_key, stage, source_step_id, "
+            "cycle_key, slice_kind, body_step_id, loop_id, loop_header_id, "
+            "parent_slice_id, slice_index, cycle_spec_json, status, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (wid, sid, str(raw.get("title") or sid),
+             str(raw.get("role") or ""),
+             _apply_entry(str(raw.get("instructions") or ""), raw.get("entry")),
+             jdumps(raw.get("depends_on") or []),
+             jdumps(raw.get("acceptance") or []),
+             1 if raw.get("gate") else 0,
+             raw.get("reviewer") or None,
+             str(raw.get("contract") or "") or None,
+             str(raw.get("kind") or "task"),
+             jdumps(raw.get("on_reject") or []),
+             int(raw.get("max_rework") or 0), 0,
+             "", "normal", 1, "[]", None, "[]",
+             1 if raw.get("evidence_required") else 0,
+             "[]", 0, jdumps(raw.get("artifact") or {}),
+             raw.get("slice_key"), raw.get("stage"), raw.get("source_step_id"),
+             raw.get("cycle_key") or raw.get("slice_key"),
+             str(raw.get("slice_kind") or "loop_body"),
+             raw.get("body_step_id"), raw.get("loop_id"), raw.get("loop_header_id"),
+             raw.get("parent_slice_id"), raw.get("slice_index"),
+             jdumps(raw.get("cycle_spec") or {}), "pending", now),
+        )
+
+
+def _expand_runtime_consumer_loops(conn: sqlite3.Connection, wf: dict,
+                                   producer_step_id: str, cycles: list[dict],
+                                   now: str) -> None:
+    """生产者的 cycles 就绪后，展开引用它的 step-level loop（T22）。
+
+    - 空盘点不能喂给消费者 loop：显式拒绝，回滚生产者 plan。
+    - 超过 50 cycles 或工作流展开后 slice 总数超过 200 时拒绝。
+    - 展开按消费者自己的 body/roles/kind 进行（默认 body 已在创建时补齐）。
+    - 幂等：已有 loop_body 行则跳过。
+    """
+    definition = wf.get("definition") or {}
+    steps = definition.get("steps") or definition.get("children") or []
+    consumers = [
+        step for step in steps
+        if isinstance(step, dict)
+        and _consumer_from_step(step.get("loop") or {}) == producer_step_id
+    ]
+    if not consumers:
+        return
+    if not cycles:
+        loop_ids = ", ".join(
+            str(step.get("id") or "?") for step in consumers)
+        raise ConflictError(
+            f"plan_slices step {producer_step_id} produced no cycles, so "
+            f"consumer loop(s) {loop_ids} have nothing to expand; an empty "
+            "inventory cannot feed a loop. Produce at least one cycle.")
+    if len(cycles) > LOOP_V2_MAX_CYCLES:
+        raise ConflictError(
+            f"plan_slices step {producer_step_id} produced {len(cycles)} cycles; "
+            f"consumer loops allow at most {LOOP_V2_MAX_CYCLES}. Split the work "
+            "into more focused cycles or loops.")
+    strict = _is_v2_definition(definition)
+    header_by_id = {s["step_id"]: s for s in wf["steps"]}
+    for step in consumers:
+        loop = step.get("loop") or {}
+        loop_id = str(step.get("id") or "").strip()
+        if not loop_id:
+            continue
+        existing = conn.execute(
+            "SELECT 1 FROM workflow_steps WHERE workflow_id=? AND loop_header_id=? "
+            "AND slice_kind='loop_body' LIMIT 1", (wf["id"], loop_id)).fetchone()
+        if existing is not None:
+            continue
+        header = header_by_id.get(loop_id) or {}
+        external_deps = [
+            str(dep) for dep in
+            (header.get("depends_on") or step.get("depends_on") or [])]
+        runtime_loop = {**loop, "cycles": cycles}
+        expanded = _expand_loop_node(
+            conn, {**step, "loop": runtime_loop}, loop_id=loop_id,
+            parent_slice_id=None, external_deps=external_deps, depth=1,
+            task_id=wf.get("task_id"), strict=strict)
+        # 顶部 header 行创建时已存在，只插入它下面的 slice / 嵌套节点。
+        new_rows = [row for row in expanded
+                    if str(row.get("id") or "") != loop_id]
+        existing_count = conn.execute(
+            "SELECT COUNT(*) AS n FROM workflow_steps WHERE workflow_id=? "
+            "AND slice_kind='loop_body'", (wf["id"],)).fetchone()["n"]
+        added = sum(1 for row in new_rows
+                    if str(row.get("slice_kind") or "") == "loop_body")
+        total = existing_count + added
+        if total > LOOP_V2_MAX_EXPANDED_SLICES:
+            raise ConflictError(
+                f"expanding consumer loop {loop_id!r} from plan_slices step "
+                f"{producer_step_id} would produce {total} slices; "
+                f"schema_version>=2 allows at most {LOOP_V2_MAX_EXPANDED_SLICES}. "
+                "Split the task into smaller workflows or reduce cycles/body steps.")
+        _insert_runtime_loop_rows(conn, wf["id"], new_rows, now)
+
+
 def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
                               plan: dict, now: str) -> dict:
-    """new 模式：只校验并保存 cycles，不在此展开 step-level loop（属 T22）。"""
+    """new 模式：校验并保存生产者 cycles，然后展开引用它的消费者 loop（T22）。"""
     step_id = step["step_id"]
     # 幂等：已保存过则直接返回，避免 CLI 重试覆盖。
     if step["status"] == "approved" and step.get("plan_json"):
@@ -2908,6 +3131,8 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
         "UPDATE workflow_steps SET status='approved', summary=?, plan_json=?, "
         "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=?",
         (summary, jdumps(stored), now, now, wf["id"], step_id))
+    # 生产者 cycles 落库后立即展开消费者 loop；任何校验失败都回滚整次提交。
+    _expand_runtime_consumer_loops(conn, wf, step_id, cycles, now)
     _complete_plan_run(conn, wf, step, step_id, now)
     _step_activity(
         conn, wf["task_id"], step["role_slug"], step, "planned", summary,
