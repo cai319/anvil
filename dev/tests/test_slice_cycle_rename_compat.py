@@ -489,3 +489,177 @@ def test_startup_warning_reports_missing_cycle_key(tmp_path, caplog):
         assert "runs" in caplog.text
     finally:
         conn.close()
+
+
+# --- T43 migrate batch 2：scheduler / ledger / decisions / context ---
+
+def _seed_workflow(conn, *, wf_id="W1", task_id="T1", step_id="S1",
+                   slice_key=None, cycle_key=None, kind="task", role="dev"):
+    """最小 workflow + step 行；slice_key/cycle_key 可故意不一致，验证读取优先级。"""
+    now = now_iso()
+    conn.execute(
+        "INSERT OR IGNORE INTO tasks (id, title, created_at, updated_at) "
+        "VALUES (?, 't', ?, ?)", (task_id, now, now))
+    conn.execute(
+        "INSERT INTO workflows (id, task_id, definition_json, created_at, updated_at) "
+        "VALUES (?, ?, '{}', ?, ?)", (wf_id, task_id, now, now))
+    conn.execute(
+        "INSERT INTO workflow_steps "
+        "(workflow_id, step_id, title, role_slug, slice_key, cycle_key, kind, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (wf_id, step_id, "slice", role, slice_key, cycle_key, kind, now))
+    conn.commit()
+
+
+class _FailedExecution:
+    status = "failed"
+    evidence = {}
+    job_id = "J1"
+
+
+def test_check_ledger_evidence_prefers_cycle_key(tmp_path):
+    """验收证据归属：step 行 cycle_key 与 slice_key 不一致时按 cycle_key 记账。"""
+    from anvil.services import check_ledger
+
+    conn = connect(str(tmp_path / "ledger-cycle.db"))
+    try:
+        _seed_workflow(conn, step_id="c1.scope",
+                       slice_key="legacy-cycle", cycle_key="cycle-new")
+        job = {"id": "J1", "task_id": "T1",
+               "spec_json": '{"lock_ref": {"workflow_id": "W1", "step_id": "c1.scope"}}'}
+        check_ledger.record_check_run(conn, job, _FailedExecution())
+        rows = check_ledger.rows(conn, workflow_id="W1", record_type="run")
+        assert rows and rows[0]["slice_key"] == "cycle-new"
+    finally:
+        conn.close()
+
+
+def test_check_ledger_evidence_falls_back_to_slice_key(tmp_path):
+    """旧行只有 slice_key 时仍能正确归属。"""
+    from anvil.services import check_ledger
+
+    conn = connect(str(tmp_path / "ledger-legacy.db"))
+    try:
+        _seed_workflow(conn, step_id="c1.scope", slice_key="legacy-cycle")
+        job = {"id": "J1", "task_id": "T1",
+               "spec_json": '{"lock_ref": {"workflow_id": "W1", "step_id": "c1.scope"}}'}
+        check_ledger.record_check_run(conn, job, _FailedExecution())
+        rows = check_ledger.rows(conn, workflow_id="W1", record_type="run")
+        assert rows and rows[0]["slice_key"] == "legacy-cycle"
+    finally:
+        conn.close()
+
+
+def test_slice_decision_reads_cycle_key_from_step(tmp_path):
+    """人工决策：decision 行没写 cycle_key 时从所属 step 的 cycle_key 回退。"""
+    from anvil.services import slice_decisions
+
+    conn = connect(str(tmp_path / "decision-cycle.db"))
+    try:
+        _seed_workflow(conn, step_id="S1",
+                       slice_key="legacy-cycle", cycle_key="cycle-new")
+        conn.execute(
+            "INSERT INTO decision_requests "
+            "(id, task_id, workflow_id, execution_no, slice_id, cycle_key, "
+            " questions_json, state, created_at) "
+            "VALUES ('D1','T1','W1',1,'S1',NULL,'[]','pending',?)", (now_iso(),))
+        conn.commit()
+
+        got = slice_decisions.get(conn, "D1")
+        assert got is not None
+        assert got["cycle_key"] == "cycle-new"
+        # 阻塞仍按 slice (step_id) 生效，范围不因 cycle 回退而变化。
+        assert slice_decisions.pending_for_slice(conn, "W1", "S1")["id"] == "D1"
+        assert slice_decisions.pending_for_slice(conn, "W1", "other") is None
+    finally:
+        conn.close()
+
+
+def test_slice_decision_prefers_row_cycle_key_over_step(tmp_path):
+    """decision 行自己的 cycle_key 优先于 step 推导值。"""
+    from anvil.services import slice_decisions
+
+    conn = connect(str(tmp_path / "decision-own.db"))
+    try:
+        _seed_workflow(conn, step_id="S1",
+                       slice_key="legacy-cycle", cycle_key="step-cycle")
+        conn.execute(
+            "INSERT INTO decision_requests "
+            "(id, task_id, workflow_id, execution_no, slice_id, cycle_key, "
+            " questions_json, state, created_at) "
+            "VALUES ('D1','T1','W1',1,'S1','own-cycle','[]','pending',?)", (now_iso(),))
+        conn.commit()
+        assert slice_decisions.get(conn, "D1")["cycle_key"] == "own-cycle"
+    finally:
+        conn.close()
+
+
+def test_context_timeline_prefers_cycle_key(tmp_path):
+    """上下文时间线按 cycle_key 过滤活动；旧行回退 slice_key。"""
+    from anvil.services.daemon import DaemonManager
+
+    db_path = str(tmp_path / "context-cycle.db")
+    conn = connect(db_path)
+    try:
+        _seed_workflow(conn, step_id="S1")
+        conn.execute(
+            "INSERT INTO activities (task_id, kind, created_at, slice_key, cycle_key) "
+            "VALUES ('T1','comment',?,'legacy-cycle','cycle-new')", (now_iso(),))
+        conn.execute(
+            "INSERT INTO activities (task_id, kind, created_at, slice_key) "
+            "VALUES ('T1','comment',?,'only-legacy')", (now_iso(),))
+        conn.commit()
+
+        mgr = DaemonManager(db_path, enabled=False)
+        assert mgr._slot_seen_activity(conn, "dev", "T1", "cycle-new") >= 1
+        assert mgr._slot_seen_activity(conn, "dev", "T1", "only-legacy") >= 2
+    finally:
+        conn.close()
+
+
+def test_scheduler_recovery_prefers_cycle_key(tmp_path):
+    """调度自动恢复：run 同时有两个键时，新 run 沿用 cycle_key。"""
+    from anvil.scheduler import Scheduler
+
+    db_path = str(tmp_path / "scheduler-cycle.db")
+    conn = connect(db_path)
+    try:
+        now = now_iso()
+        # 早于自动恢复退避窗口，但仍落在 RUN_AUTO_RECOVER_MAX_AGE_SECONDS 内。
+        old = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        conn.execute(
+            "INSERT INTO tasks (id, title, status, created_at, updated_at) "
+            "VALUES ('T1', 't', 'in_progress', ?, ?)", (now, now))
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, slice_key, cycle_key, "
+            " started_at, ended_at) "
+            "VALUES ('R-old','dev','T1','failed','legacy-cycle','cycle-new',?,?)",
+            (old, old))
+        conn.commit()
+
+        Scheduler(db_path, orchestrator=None)._recover_failed_runs(conn)
+
+        row = conn.execute(
+            "SELECT slice_key, cycle_key FROM runs WHERE recovery_of_run_id='R-old'"
+        ).fetchone()
+        assert row is not None
+        assert row["cycle_key"] == "cycle-new"
+        assert row["slice_key"] == "cycle-new"
+    finally:
+        conn.close()
+
+
+def test_startup_warning_reports_missing_cycle_key(tmp_path, caplog):
+    conn = connect(str(tmp_path / "warn.db"))
+    try:
+        _insert_legacy_rows(conn)
+
+        with caplog.at_level(logging.WARNING, logger="anvil.db"):
+            counts = db.warn_missing_cycle_keys(conn)
+
+        assert counts["runs"] == 1
+        assert counts["task_dispatches"] == 1
+        assert "cycle_key" in caplog.text
+        assert "runs" in caplog.text
+    finally:
+        conn.close()

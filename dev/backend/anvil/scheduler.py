@@ -19,7 +19,7 @@ from pathlib import Path
 from . import config, run_status
 from . import shutdown as shutdown_service
 from .api.events import publish
-from .db import open_conn
+from .db import open_conn, prefer_cycle_sql
 from .platform import factory
 from .services import board as board_service
 from .services import daemon as daemon_service
@@ -351,8 +351,8 @@ class Scheduler:
                 return runs_service.create_run(
                     conn, role, task_id, prompt=prompt,
                     step_id=step["step_id"], workflow_id=_wid,
-                    slice_key=step.get("slice_key"), stage=step.get("stage"),
-                    origin="step")
+                    slice_key=step.get("cycle_key") or step.get("slice_key"),
+                    stage=step.get("stage"), origin="step")
 
             try:
                 workflow_service.advance(conn, wid, starter=starter)
@@ -562,7 +562,8 @@ class Scheduler:
                 self._retry_or_persist_note(conn, req, run, marker)
                 return
             if tasks_service.waiting_for_human(
-                    conn, req["task_id"], role, run.get("slice_key"),
+                    conn, req["task_id"], role,
+                    run.get("cycle_key") or run.get("slice_key"),
                     step_id=run.get("step_id"), since=run.get("started_at")):
                 wake_service.mark(conn, req_id, "skipped", "waiting for human")
                 conn.commit()
@@ -747,9 +748,10 @@ class Scheduler:
         """步骤 run 挂起且长时间无活动 → 唤醒角色续跑；超过上限交给自动恢复（退避重排队）。"""
         now = datetime.now(timezone.utc)
         rows = conn.execute(
-            """SELECT s.workflow_id, s.step_id, s.role_slug, s.run_id, s.last_nudge_at,
+            f"""SELECT s.workflow_id, s.step_id, s.role_slug, s.run_id, s.last_nudge_at,
                       s.nudge_count, r.status AS run_status,
-                      r.slice_key AS run_slice_key, r.suspend_kind AS run_suspend_kind,
+                      {prefer_cycle_sql('slice_key', qualifier='r')} AS run_slice_key,
+                      r.suspend_kind AS run_suspend_kind,
                       r.recovery_exhausted AS run_recovery_exhausted,
                       w.task_id AS task_id,
                       (SELECT MAX(a.created_at) FROM activities a WHERE a.run_id=s.run_id) AS last_act,
@@ -1032,7 +1034,7 @@ class Scheduler:
             run = dict(raw)
             role = run["role_slug"]
             task_id = run["task_id"]
-            slice_key = run.get("slice_key")
+            slice_key = run.get("cycle_key") or run.get("slice_key")
             attempts = int(run.get("recovery_count") or 0) + 1
             fc = str(run.get("failure_class") or "")
             # 环境错误只有在修复后（金丝雀重新通过）才允许自动恢复；否则反复重试
@@ -1062,10 +1064,10 @@ class Scheduler:
                  "AND status IN ('created','projecting','running','submitted','reviewing')")
             params: list = [role, task_id, run["id"]]
             if slice_key:
-                q += " AND slice_key=?"
+                q += f" AND {prefer_cycle_sql('slice_key')}=?"
                 params.append(slice_key)
             else:
-                q += " AND slice_key IS NULL"
+                q += f" AND {prefer_cycle_sql('slice_key')} IS NULL"
             if conn.execute(q + " LIMIT 1", params).fetchone():
                 continue
             # 等 human 的 HITL 场景不自动重试。
@@ -1131,8 +1133,8 @@ class Scheduler:
             return
         pm = factory.get_platform()[0]
         rows = conn.execute(
-            "SELECT id, task_id, slice_key, step_id, native_session_id, started_at, "
-            "timeout_seconds "
+            "SELECT id, task_id, " + prefer_cycle_sql("slice_key") + " AS slice_key, "
+            "step_id, native_session_id, started_at, timeout_seconds "
             "FROM runs WHERE status='running' AND native_session_id IS NOT NULL"
         ).fetchall()
         for r in rows:
@@ -1328,7 +1330,9 @@ class Scheduler:
         if mgr is None or not getattr(mgr, "enabled", False):
             return
         rows = conn.execute(
-            "SELECT r.id, r.role_slug, r.task_id, r.slice_key, r.step_id, rs.updated_at "
+            "SELECT r.id, r.role_slug, r.task_id, "
+            + prefer_cycle_sql("slice_key", qualifier="r") + " AS slice_key, "
+            "r.step_id, rs.updated_at "
             "FROM runs r "
             "JOIN role_sessions rs ON rs.role_slug=r.role_slug "
             "WHERE r.status='running' AND r.native_session_id LIKE 'rs:%'"
