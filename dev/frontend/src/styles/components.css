@@ -1129,7 +1129,7 @@ select { height: 34px; }
   font-size: var(--fs-sm);
   line-height: 1.5;
 }
-.side-issue-board button { margin-top: 6px; margin-right: 6px; }
+.side-issue-board > button { margin-top: 6px; margin-right: 6px; }
 .side-issue-board-pending {
   display: flex;
   align-items: center;
