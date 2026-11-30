@@ -4,6 +4,15 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
+## 升级到 v1.65.0（工作流入口/出口准则与简报覆盖门禁）
+
+1. 停止后端并备份 `data/`；
+2. 更新代码/安装包并重启后端；本版无数据库迁移，不需要 `anvil upgrade --migrate`；
+3. 重新构建前端：`cd dev/frontend && npm run rebuild`；
+4. 已有 pending workflow 草案若未覆盖已确认简报，审批会返回 409；驳回后让 Cindy 按新
+   准则重规划，或在模板直接套用时由 human 明确 `acknowledge_uncovered`；
+5. 可运行 `anvil upgrade --doctor` 复核运行态；本版不改变 schema。
+
 ## 升级到 v1.62.1（角色运行时临时目录修复）
 
 1. 停止后端并备份 `data/`；

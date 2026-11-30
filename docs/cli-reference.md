@@ -198,7 +198,10 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   `anvil task mention <id> --to human` 通知。`--file` 只接受任务简报 JSON，
   只更新草稿，不会确认或跳过；确认/跳过是 human-only 的 Web 动作，CLI 不提供。
   任务定义材料性变更（标题/描述/验收/scope/repo/type/base_branch）会把已确认简报
-  置为 `stale`。`cindy_clarification` 默认开启。
+  置为 `stale`。`cindy_clarification` 默认开启。简报 `acceptance` 每条都要求可验证；
+  Cindy 在规划时为每个静态步骤与 loop 阶段写 `entry`（入口准则）与 `acceptance`
+  （出口准则）。已确认简报的 acceptance 必须由某个步骤/阶段的出口准则覆盖，或在
+  草案根级 `deferred` 写明理由；否则创建/编辑/审批 workflow 草案返回 409（v1.65.0）。
 - **角色建议门禁**：pending `role_suggestion` 会阻止 workflow / workflow_revision
   审批；`create_bind` 在批准时创建并绑定角色，`authorize` 只授权 planner 创建/绑定，
   完成前审批保持锁定。已有 running workflow 时，绑定未被 workflow 覆盖的角色会被拒绝。
@@ -313,7 +316,9 @@ anvil step packet <wf> <step> [--json]
       "scope_paths": ["src/auth/**"],
       "objective": "梳理认证链路并找出可复现问题",
       "instructions": "...",
+      "entry": ["本片依赖的迁移已完成"],
       "acceptance": ["..."],
+      "brief_refs": ["1"],
       "execute_steps": [
         {"id": "static", "title": "静态审计", "instructions": "..."}
       ]
@@ -333,6 +338,9 @@ anvil step packet <wf> <step> [--json]
 - `anvil step show <wf>` 还会显示待审批的增量修订（`pending_revision`）及影响摘要。
 - `plan_slices` 用 `step plan`，`decision` 用 `step decide`，普通步骤用 `step submit`。
 - 切片只描述范围/粒度/轮次，**不得指定角色或 loop 阶段**；角色由 Cindy 的 loop 模板定义。
+- loop 阶段的 `entry`（入口准则）与 `acceptance`（出口准则）会合并进每片；切片可追加
+  本片 `entry`/`acceptance`，但不能删除或弱化模板准则。切片计划不需要回看简报；简报
+  覆盖由 workflow 层承接（v1.65.0）。
 - 不是工作流任务时才用 `anvil task submit`。
 - `step submit --summary` 涉及具体交付件时，必须逐项列出**性质、内容简介与绝对路径**；
   无交付件时写「本次提交无具体交付件」。Cindy 会把这些要求的核验落到 check 环节
@@ -757,7 +765,8 @@ anvil action list
 | `slice_spec_unlockable` | spec 无法锁定（如 command 未声明断言失败退出码） | 按错误指出的验收项补 `verification.exit_code`/`cmd` |
 | `lock_scope_conflict` / `lock_violation` | execute 的 `scope_paths` 与锁定集合相交，或改动了锁定文件/签名 | 执行只填实现；范围调整走 `step replan` |
 | `verdict_unknown` / `acceptance_unmet` | decide 通过时仍有 `unknown` 或 `unmet` 验收项 | 补证据或判定；确需改口径走 `step replan` |
-| `plan_gate_blocked` | plan 评审包缺切片列表或 Brief 覆盖/ non-goals 校验未过 | 修正 `plan_json` 后重新提交 plan |
+| `plan_gate_blocked` | plan 评审包缺切片列表，或 Brief 覆盖/non-goals 校验未过（workflow 层出口准则、根级 deferred 与 human 知会已计入） | 修正 `plan_json` 后重新提交 plan |
+| `409 brief coverage ...` | 已确认简报验收未被任何步骤/loop 阶段出口准则覆盖且未 deferred（草案创建/编辑/审批/模板套用） | 在 step/loop 阶段 `acceptance` 覆盖或草案根级 `deferred`+reason；模板套用可由 human `acknowledge_uncovered` 明确越过 |
 | `replan_weakening_requires_human` | replan 删除/降级检查或改断言但无新红证据 | 由 human 批准（`--approve` 或 human 身份） |
 | `replan_limit_escalated` | 同一片已 replan 过一次 | 第二次必须由 human 批准 |
 | `429` 检查作业 | 任务检查作业队列配额已满 | 等现有作业结束/取消，或减少并发 |
@@ -769,7 +778,7 @@ anvil action list
 ## 12. 最小自检
 
 ```bash
-anvil --version             # 预期 anvil 1.62.0
+anvil --version             # 预期 anvil 1.65.0
 anvil -h                    # 命令总览与规则
 anvil task -h               # 任务动作与示例
 anvil task clarify -h       # 规划前简报草稿

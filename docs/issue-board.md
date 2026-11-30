@@ -114,7 +114,9 @@ in_progress ──reviewer complete（workflow 已结束 + 无 draft/changes_req
 4. 用 `anvil task reviewers <task-id> --assignees <role>` 指定；
 5. workflow 必须覆盖 reviewer：flat steps 优先给 reviewer 的步骤 `gate=1`；
    plan_slices/loop 内禁止 gate，由任务最终评审承担 human 审核；
-6. 不允许静默启用一个无人填写的问题板。
+6. 不允许静默启用一个无人填写的问题板；
+7. 已确认简报的 acceptance 必须在静态步骤或 loop 阶段的出口准则中覆盖，或在草案根级
+   `deferred` 写明理由；未覆盖的草案在创建/编辑/审批时返回 409（v1.65.0）。
 
 ## 5. API
 

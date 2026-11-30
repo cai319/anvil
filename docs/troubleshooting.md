@@ -784,13 +784,26 @@ verify 上跑绿，decide 逐项记录 `met / unmet / n.a.`。常见 409/失败�
   区分“检查没跑起来”和“真的没过”。manual 项补 `--verdicts-file`；
   引擎项不能手工覆盖，需要先让绿跑成功。确需改验收口径走 `step replan`。
 
+### `brief coverage`（草案创建/编辑/审批 409）
+
+- 原因：任务有已确认简报，但某条 acceptance 没有被任何静态步骤 / loop 阶段 /
+  step-level loop body 的出口准则覆盖，也没有在草案根级 `deferred` 写明理由。
+- 处理：让 Cindy 把该验收映射到 step/loop 阶段的 `acceptance`（原文或 `brief_refs`
+  序号），或在草案根级写 `deferred:[{acceptance|ref, reason}]`。模板直接套用时，
+  human 可以 `acknowledge_uncovered=true` 明确越过；agent 草案不能自带该标记。
+- 注意：切片计划不回看简报；不要要求切片角色引用简报。
+
 ### `plan_gate_blocked`
 
 - 原因：`plan_slices` 人工门开启时，评审包缺 `slices` 列表，或 Brief 覆盖矩阵校验
   未通过（有 Brief acceptance 既未被切片覆盖也未被显式 deferred，或 non-goals 与
   out-of-scope/scope_paths 冲突）。
-- 处理：补齐 `plan_json` 的切片与 `deferred` 理由，重新提交 plan；human 批准前不会
-  展开任何可执行步骤。
+- v1.65.0：覆盖来源包括 workflow 层（静态步骤 / loop 阶段的出口准则，
+  `source=workflow`）与草案根级 `deferred`；human 在模板套用时明确知会的缺口显示为
+  `source=acknowledged`。
+- 处理：补齐 `plan_json` 的切片与 `deferred` 理由，重新提交 plan；若简报应由 Cindy
+  在 workflow 层覆盖，驳回草案让其补充 step/loop 阶段的 acceptance，而不是让切片
+  回引简报。
 
 ### `replan_weakening_requires_human` / `replan_limit_escalated`
 
