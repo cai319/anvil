@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .. import config, run_status
 from ..db import prefer_cycle_key
+from ..public_contract import strip_deprecated_cycle_fields
 from ..util import decode_text_file, jdumps, jloads, new_id, now_iso
 from . import ledger
 from . import roles as roles_service
@@ -764,4 +765,4 @@ def list_subagents(conn: sqlite3.Connection, *, run_id: str | None = None,
         f"SELECT * FROM run_subagents{where} "
         "ORDER BY started_at DESC, rowid DESC LIMIT ?",
         (*params, max(1, min(int(limit or 100), 500)))).fetchall()
-    return [dict(r) for r in rows]
+    return [strip_deprecated_cycle_fields(prefer_cycle_key(r)) for r in rows]

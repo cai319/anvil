@@ -433,12 +433,11 @@ export function useTaskDetailData(id: string) {
     const ctxHere = ctxList.find(
       (c) => c.context_key && rt?.context_key && c.context_key === rt.context_key,
     ) ?? ctxList.find(
-      (c) => ((c.cycle_key ?? c.slice_key) ?? null)
-        === ((rt?.context_cycle_key ?? rt?.context_slice_key) ?? null),
+      (c) => (c.cycle_key ?? null)
+        === (rt?.context_cycle_key ?? null),
     ) ?? ctxList[0];
     const wfSlice = ctxList.length
-      ? (ctxHere?.cycle_key ?? ctxHere?.slice_key
-         ?? rt?.context_cycle_key ?? rt?.context_slice_key ?? null)
+      ? (ctxHere?.cycle_key ?? rt?.context_cycle_key ?? null)
       : undefined;
     // 优先展示角色此刻真正执行的 run；排队/尚未投递的新 run 只有启动头。
     const currentRun = rt?.current_run_id && rt.current_task_id === t.id
@@ -448,7 +447,7 @@ export function useTaskDetailData(id: string) {
       ?? runs
         .filter((r) => r.role_slug === slug
           && (ctxList.length === 0
-            || ((r.cycle_key ?? r.slice_key) ?? null) === (wfSlice ?? null)))
+            || (r.cycle_key ?? null) === (wfSlice ?? null)))
         .sort((a, b) => String(b.started_at ?? "").localeCompare(String(a.started_at ?? "")))[0]
       ?? runs
         .filter((r) => r.role_slug === slug)
@@ -485,7 +484,7 @@ export function useTaskDetailData(id: string) {
     }
     const display = roles.find((r) => r.slug === slug)?.display_name ?? slug;
     let detail = state.detail;
-    const ctxCycle = ctxHere?.cycle_key ?? ctxHere?.slice_key ?? null;
+    const ctxCycle = ctxHere?.cycle_key ?? null;
     if (state.key === "working" && ctxCycle) {
       detail += ` · ${CYCLE_TERM} ${ctxCycle}`;
     } else if (state.key === "queued" && state.queued > 0) {

@@ -37,9 +37,8 @@ describe("parseSlicesResponse", () => {
 });
 
 describe("slice selectors", () => {
-  it("uses cycle_key, then legacy slice_key, then the step itself", () => {
+  it("uses cycle_key, then the step itself", () => {
     expect(sliceCycleKey(slice({ step_id: "A.execute", cycle_key: "A" }))).toBe("A");
-    expect(sliceCycleKey(slice({ step_id: "A.execute", slice_key: "A" }))).toBe("A");
     expect(sliceCycleKey(slice({ step_id: "S1" }))).toBe("S1");
   });
 

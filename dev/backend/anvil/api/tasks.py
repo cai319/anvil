@@ -20,6 +20,7 @@ from ..services import (
     artifact_sync, delegation_lineage, delegation_requests, knowledge_quality, ledger,
     repo_catalog, slice_decisions,
 )
+from ..public_contract import strip_deprecated_cycle_fields
 from ..services.tasks import ConflictError
 from ..util import jdumps, now_iso
 from . import access, events
@@ -436,14 +437,15 @@ def task_status_summary(task_ids: str = Query(default=""), conn=Depends(get_db),
     if workflow_ids:
         wf_placeholders = ",".join("?" for _ in workflow_ids)
         for row in conn.execute(
-                f"SELECT workflow_id, step_id, role_slug, status, slice_key, "
+                f"SELECT workflow_id, step_id, role_slug, status, "
+                f"COALESCE(NULLIF(cycle_key,''), slice_key) AS cycle_key, "
                 f"recovery_count, next_retry_at FROM workflow_steps "
                 f"WHERE workflow_id IN ({wf_placeholders}) ORDER BY rowid",
                 workflow_ids,
         ).fetchall():
             steps_by_workflow[row["workflow_id"]].append({
                 key: row[key] for key in (
-                    "step_id", "role_slug", "status", "slice_key",
+                    "step_id", "role_slug", "status", "cycle_key",
                     "recovery_count", "next_retry_at")
             })
     run_rows = conn.execute(
@@ -1060,7 +1062,7 @@ def list_delegations(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_au
     """父任务下的委派工单（含旧子任务），供「委派」页签/step 详情使用。"""
     _assert_session_task(conn, auth, tid)
     try:
-        return services.tasks.list_delegations(conn, tid)
+        return strip_deprecated_cycle_fields(services.tasks.list_delegations(conn, tid))
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
 
@@ -2251,10 +2253,11 @@ def create_dispatch(tid: str, body: dict, request: Request, conn=Depends(get_db)
         except Exception:  # noqa: BLE001
             pass
     events.publish("task", {"id": tid, "kind": "dispatch"})
-    return result
+    return strip_deprecated_cycle_fields(result)
 
 
 @router.get("/{tid}/dispatches", response_model=list[TaskDispatchOut])
 def list_dispatches(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     _assert_session_task(conn, auth, tid)
-    return services.dispatch.list_dispatches(conn, tid)
+    return strip_deprecated_cycle_fields(
+        services.dispatch.list_dispatches(conn, tid))

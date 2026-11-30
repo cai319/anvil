@@ -75,3 +75,32 @@ def test_inbox_commit_slice_alias_maps_to_cycle_key(captured):
     payload = captured[-1]["body"]
     assert payload["cycle_key"] == "A"
     assert "slice_key" not in payload
+
+
+def test_inbox_check_renders_cycle_from_cycle_key_only(monkeypatch):
+    """Contract（T46）：CLI 只读 cycle_key，响应里没有旧 slice_key 也能显示迭代。"""
+    def fake_call(method, path, body=None, params=None):
+        assert path.endswith("/me/inbox")
+        return {"unread": 0, "cursor": 0, "cycle_key": "A", "items": []}
+
+    monkeypatch.setattr(cli, "_call", fake_call)
+    r = runner.invoke(cli.app, ["inbox", "check", "--task", "T1"])
+    assert r.exit_code == 0, r.output
+    assert "迭代 A" in r.output
+
+
+def test_step_show_renders_cycle_from_cycle_key_only(monkeypatch):
+    """Contract（T46）：step show 只用 cycle_key 渲染 cycle 信息。"""
+    def fake_call(method, path, body=None, params=None):
+        return {
+            "id": "WF-1", "status": "running", "updated_at": "t",
+            "steps": [{
+                "step_id": "S1", "status": "pending", "role_slug": "dev",
+                "title": "任务", "cycle_key": "A",
+            }],
+        }
+
+    monkeypatch.setattr(cli, "_call", fake_call)
+    r = runner.invoke(cli.app, ["step", "show", "WF-1"])
+    assert r.exit_code == 0, r.output
+    assert "cycle=A" in r.output

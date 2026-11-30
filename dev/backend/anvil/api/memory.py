@@ -14,6 +14,7 @@ from ..services import rsi as rsi_service
 from ..services import tokens as tokens_service
 from ..services import wake as wake_service
 from . import access
+from ..public_contract import strip_deprecated_cycle_fields
 from ..schemas import InstructionIn, LessonIn, MemoryAppendIn, NoteWriteIn, ProposalIn
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import events
@@ -288,7 +289,7 @@ def write_note(body: NoteWriteIn, conn=Depends(get_db), auth: Auth = Depends(get
         force=(not is_real_agent) or (body.force and not is_real_agent),
     )
     try:
-        return services.memory.write_note(
+        note = services.memory.write_note(
             conn, role, body.path, body.content,
             kind=body.kind, scope=scope, task_id=task_id, slice_key=slice_key,
             source_task=body.source_task, tags=body.tags, repo=body.repo,
@@ -301,6 +302,7 @@ def write_note(body: NoteWriteIn, conn=Depends(get_db), auth: Auth = Depends(get
             fields=body.fields)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    return strip_deprecated_cycle_fields(note)
 
 
 def _knowledge_role(conn, auth: Auth, requested: str | None) -> str:

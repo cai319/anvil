@@ -94,7 +94,7 @@ async def test_me_inbox_scopes_by_cycle_key(client, app):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["cycle_key"] == "A"
-    assert body["slice_key"] == "A"  # deprecated 兼容字段
+    assert "slice_key" not in body  # T46 contract：公开输出只剩 cycle_key
     texts = [i["text"] for i in body["items"]]
     assert {"A-new", "A-legacy", "task-wide"} <= set(texts)
     assert "B-only" not in texts
@@ -129,7 +129,7 @@ async def test_me_inbox_commit_cycle_key_dual_writes_cursor(client, app):
     assert committed.status_code == 200, committed.text
     body = committed.json()
     assert body["cycle_key"] == "A"
-    assert body["slice_key"] == "A"
+    assert "slice_key" not in body
     assert body["cursor"] == up_to
 
     conn = open_conn(app.state.db_path)
@@ -210,7 +210,7 @@ async def test_bound_session_falls_back_to_run_slice_key(client, app):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["cycle_key"] == "legacy-cycle"
-    assert body["slice_key"] == "legacy-cycle"
+    assert "slice_key" not in body
     texts = [i["text"] for i in body["items"]]
     assert "legacy-msg" in texts
     assert "other-msg" not in texts

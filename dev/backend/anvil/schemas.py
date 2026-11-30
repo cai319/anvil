@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .workflow_payload import normalize_workflow_payload
+from .public_contract import strip_deprecated_cycle_fields
 
 
 class TaskStatus(str, Enum):
@@ -250,7 +251,6 @@ class RunOut(BaseModel):
     suspend_kind: str | None = None
     context_reset_count: int = 0
     context_rotation_count: int = 0
-    slice_key: str | None = Field(default=None, deprecated=True)
     cycle_key: str | None = None
     wake_note: str | None = None
     dispatch_id: str | None = None
@@ -358,7 +358,6 @@ class WorkflowStepOut(BaseModel):
     rework_count: int = 0
     feedback: str | None = None
     source_step_id: str | None = None
-    slice_key: str | None = Field(default=None, deprecated=True)
     stage: str | None = None
     # slice/cycle/loop 读模型（issue #25）：loop-mode 展开后的行坐标。
     cycle_key: str | None = None
@@ -484,7 +483,10 @@ class WorkflowOut(BaseModel):
     @classmethod
     def _normalize_payload(cls, data):
         """兼容历史/Agent 写入的非标准形状；响应序列化不再因字段形状 500。"""
-        return normalize_workflow_payload(data) if isinstance(data, dict) else data
+        if not isinstance(data, dict):
+            return data
+        # T46 contract：公开输出只留 cycle_key（含 definition 内的旧字段）。
+        return strip_deprecated_cycle_fields(normalize_workflow_payload(data))
 
     id: str
     task_id: str
@@ -629,7 +631,6 @@ class WorkflowGraphNodeOut(BaseModel):
     decision_authority: str = ""
     status: str | None = None
     run_id: str | None = None
-    slice_key: str | None = Field(default=None, deprecated=True)
     cycle_key: str | None = None
     source_step_id: str | None = None
     rework_count: int = 0
@@ -728,7 +729,6 @@ class TaskOut(BaseModel):
     blocking_step_id: str | None = None
     reason: str | None = None
     source_task_id: str | None = None
-    source_slice_key: str | None = Field(default=None, deprecated=True)
     source_cycle_key: str | None = None
     source_step_id: str | None = None
     source_workflow_id: str | None = None
@@ -982,7 +982,6 @@ class SubagentRecordOut(BaseModel):
     proc_generation: int | None = None
     native_session_id: str | None = None
     parent_tool_use_id: str | None = None
-    slice_key: str | None = Field(default=None, deprecated=True)
     cycle_key: str | None = None
     step_id: str | None = None
     interrupt_reason: str | None = None
@@ -1009,7 +1008,6 @@ class ContextManifestOut(BaseModel):
     run_id: str | None = None
     role_slug: str
     task_id: str | None = None
-    slice_key: str | None = Field(default=None, deprecated=True)
     cycle_key: str | None = None
     kind: str
     stage: str | None = None
@@ -1030,7 +1028,6 @@ class TimelineEventOut(BaseModel):
     seq: int | None = None
     workflow_id: str | None = None
     step_id: str | None = None
-    slice_key: str | None = Field(default=None, deprecated=True)
     cycle_key: str | None = None
     execution_no: int | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -1095,7 +1092,6 @@ class TaskLeasesOut(BaseModel):
 class RoleTaskContextOut(BaseModel):
     context_key: str | None = None
     task_id: str | None = None
-    slice_key: str | None = Field(default=None, deprecated=True)
     cycle_key: str | None = None
     slice_title: str | None = None
     task_title: str
@@ -1112,7 +1108,6 @@ class RoleTaskContextOut(BaseModel):
 class RoleQueueItemOut(BaseModel):
     run_id: str | None = None
     task_id: str | None = None
-    slice_key: str | None = Field(default=None, deprecated=True)
     cycle_key: str | None = None
 
 
@@ -1126,7 +1121,6 @@ class RoleQueueTaskOut(BaseModel):
 
 class RoleQueueContextOut(BaseModel):
     task_id: str | None = None
-    slice_key: str | None = Field(default=None, deprecated=True)
     cycle_key: str | None = None
     count: int = 0
     ahead_count: int = 0
@@ -1169,10 +1163,8 @@ class RoleRuntimeStatusOut(BaseModel):
     current_task_id: str | None = None
     current_run_id: str | None = None
     current_step_id: str | None = None
-    current_slice_key: str | None = Field(default=None, deprecated=True)
     current_cycle_key: str | None = None
     context_task_id: str | None = None
-    context_slice_key: str | None = Field(default=None, deprecated=True)
     context_cycle_key: str | None = None
     context_key: str | None = None
     switching: bool = False
@@ -1288,7 +1280,6 @@ class TaskDispatchOut(BaseModel):
     source_task_id: str
     source_workflow_id: str | None = None
     source_step_id: str | None = None
-    source_slice_key: str | None = Field(default=None, deprecated=True)
     source_cycle_key: str | None = None
     requester_run_id: str | None = None
     requested_by: str | None = None

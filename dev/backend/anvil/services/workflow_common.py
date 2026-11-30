@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 
 from .. import config, run_status
+from ..db import prefer_cycle_key
 from ..util import ConflictError, jloads, now_iso
 from ..workflow_payload import normalize_weight, normalize_workflow_payload
 from . import leases, ledger
@@ -254,7 +255,7 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
             "l.fence AS lease_fence FROM workflow_steps s "
             "LEFT JOIN leases l ON l.id=s.lease_id "
             "WHERE s.workflow_id=? ORDER BY s.rowid", (wid,)):
-        d = dict(r)
+        d = prefer_cycle_key(r)
         d["workflow_id"] = wid
         d["depends_on"] = jloads(d.get("depends_on_json") or "[]", [])
         d["acceptance"] = jloads(d.get("acceptance_json") or "[]", [])

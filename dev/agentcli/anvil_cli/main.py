@@ -2773,7 +2773,7 @@ def inbox_check(
     if json_out:
         _emit(out, True)
         return
-    out_cycle = out.get("cycle_key") or out.get("slice_key")
+    out_cycle = out.get("cycle_key")
     scope = f" · 迭代 {out_cycle}" if out_cycle else " · task-wide"
     typer.echo(f"未读 {out['unread']} 条（cursor={out['cursor']}{scope}）")
     for it in out["items"]:
@@ -3281,7 +3281,7 @@ def step_show(
             kind = " [decision]"
         elif st.get("kind") == "plan_slices":
             kind = " [plan_slices]"
-        st_cycle = st.get("cycle_key") or st.get("slice_key")
+        st_cycle = st.get("cycle_key")
         slice_info = f" cycle={st_cycle}" if st_cycle else ""
         rework = ""
         if st.get("kind") == "decision":

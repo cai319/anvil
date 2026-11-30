@@ -728,7 +728,6 @@ export const api = {
       title?: string;
       acceptance?: string[];
       scope_paths?: string[];
-      slice_key?: string | null;
       cycle_key?: string | null;
       context_mode?: "auto" | "reuse" | "switch" | "dispatch";
       force?: boolean;

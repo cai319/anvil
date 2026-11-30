@@ -83,9 +83,9 @@ async def test_create_and_list_dispatch(client, app):
     assert target["parent_id"] == tid
     assert target["type"] == "dispatch"
     assert target["source_task_id"] == tid
-    assert target["source_slice_key"] == "A"
-    # T44：派遣来源公开 cycle_key，旧 slice_key 仍双字段共存到 T46。
+    # T46 contract：派遣来源只公开 cycle_key。
     assert target["source_cycle_key"] == "A"
+    assert "source_slice_key" not in target
     assert data["dispatch"]["source_cycle_key"] == "A"
     assert target["requested_by"] == "qa-role"
     assert data["dispatch"]["status"] == "open"

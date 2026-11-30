@@ -1,4 +1,4 @@
-"""Run API：T42 migrate 到 cycle_key（保留 slice_key 兼容与旧行回退）。"""
+"""Run API：T42 migrate 到 cycle_key，T46 contract 响应只留 cycle_key（旧行仍回退可读）。"""
 from __future__ import annotations
 
 import pytest
@@ -15,8 +15,8 @@ def _no_spawn(app):
     app.state.orchestrator = None
 
 
-async def test_start_run_accepts_cycle_key_and_returns_both(client, app):
-    """创建 run 以 cycle_key 为入口；响应与 DB 同时保留 slice_key 兼容列。"""
+async def test_start_run_accepts_cycle_key_and_returns_cycle_only(client, app):
+    """创建 run 以 cycle_key 为入口；响应只暴露 cycle_key，DB 仍双写兼容列。"""
     created = await client.post(
         f"{API}/runs",
         json={"role_slug": "qa-role", "cycle_key": "cycle-api"},
@@ -25,7 +25,7 @@ async def test_start_run_accepts_cycle_key_and_returns_both(client, app):
     assert created.status_code == 201, created.text
     run = created.json()
     assert run["cycle_key"] == "cycle-api"
-    assert run["slice_key"] == "cycle-api"
+    assert "slice_key" not in run
 
     conn = open_conn(app.state.db_path)
     try:
@@ -47,7 +47,7 @@ async def test_start_run_prefers_cycle_key_over_slice_key(client):
     assert created.status_code == 201, created.text
     body = created.json()
     assert body["cycle_key"] == "new"
-    assert body["slice_key"] == "new"
+    assert "slice_key" not in body
 
 
 async def test_start_run_cycle_key_and_slice_key_are_idempotent_together(client):
@@ -98,5 +98,5 @@ async def test_run_read_falls_back_to_slice_key_for_legacy_row(client, app):
     got = await client.get(f"{API}/runs/R-LEGACY", headers=human_headers())
     assert got.status_code == 200, got.text
     body = got.json()
-    assert body["slice_key"] == "legacy-cycle"
     assert body["cycle_key"] == "legacy-cycle"
+    assert "slice_key" not in body

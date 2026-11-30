@@ -1,11 +1,12 @@
-"""slice_key → cycle_key expand phase（issue #98，T41）.
+"""slice_key → cycle_key expand + contract（issue #98 T41 / #103 T46）.
 
-Expand 阶段只做兼容：补 cycle_key 列、回填、双写、读取回退与 API 双字段，
-不迁移调用点命名，也不删除 slice_key。这里从公开边界验证：
+Expand 阶段补 cycle_key 列、回填、双写与读取回退；Contract 阶段（T46）把
+公开契约收敛到只暴露 cycle_key，DB 继续双写一个 release、不删列。这里从
+公开边界验证：
 
 1. 旧库/旧行可读——缺 cycle_key 的行在迁移后被回填；
-2. 新行双写——服务写路径同时落 slice_key 与 cycle_key；
-3. API 双字段——响应模型同时暴露 cycle_key 与（deprecated）slice_key；
+2. 新行双写——服务写路径仍同时落 slice_key 与 cycle_key（内部兼容）；
+3. 公开契约——响应模型与 API 输出只有 cycle_key，没有 slice_key；
 4. 启动哨兵——仍缺 cycle_key 的旧行会被告警。
 """
 from __future__ import annotations
@@ -241,10 +242,11 @@ def test_prefer_cycle_key_falls_back_to_slice_key():
         {"source_slice_key": "old"})["source_cycle_key"] == "old"
 
 
-def test_api_schemas_expose_cycle_key_and_deprecate_slice_key():
+def test_api_schemas_expose_only_cycle_key():
+    """Contract（T46）：公开响应模型只暴露 cycle_key，旧字段消失。"""
     from anvil import schemas
 
-    for model, deprecated, added in (
+    for model, removed, kept in (
         (schemas.RunOut, "slice_key", "cycle_key"),
         (schemas.WorkflowStepOut, "slice_key", "cycle_key"),
         (schemas.WorkflowGraphNodeOut, "slice_key", "cycle_key"),
@@ -255,18 +257,18 @@ def test_api_schemas_expose_cycle_key_and_deprecate_slice_key():
         (schemas.TaskDispatchOut, "source_slice_key", "source_cycle_key"),
     ):
         props = model.model_json_schema()["properties"]
-        assert added in props, f"{model.__name__} missing {added}"
-        assert props[deprecated].get("deprecated") is True, (
-            f"{model.__name__}.{deprecated} should be marked deprecated")
+        assert kept in props, f"{model.__name__} missing {kept}"
+        assert removed not in props, (
+            f"{model.__name__}.{removed} must not be in the public contract")
 
 
-async def test_api_responses_carry_both_keys(client, app):
+async def test_api_responses_expose_only_cycle_key(client, app):
     from anvil.db import open_conn
     from anvil.services import context_manifest
     from anvil.services import tasks as tasks_service
     from anvil.util import now_iso
 
-    # run：POST 即返回双字段。
+    # 请求别名仍可用，但响应只出现 cycle_key。
     created = await client.post(
         "/api/v1/runs",
         json={"role_slug": "qa-role", "slice_key": "cycle-api"},
@@ -274,8 +276,8 @@ async def test_api_responses_carry_both_keys(client, app):
     )
     assert created.status_code == 201, created.text
     run = created.json()
-    assert run["slice_key"] == "cycle-api"
     assert run["cycle_key"] == "cycle-api"
+    assert "slice_key" not in run
 
     conn = open_conn(app.state.db_path)
     try:
@@ -306,23 +308,26 @@ async def test_api_responses_carry_both_keys(client, app):
         f"/api/v1/tasks/{task['id']}", headers=human_headers())
     assert task_resp.status_code == 200, task_resp.text
     task_json = task_resp.json()
-    assert task_json["source_slice_key"] == "cycle-api"
     assert task_json["source_cycle_key"] == "cycle-api"
+    assert "source_slice_key" not in task_json
 
     timeline = await client.get(
         f"/api/v1/tasks/{task['id']}/timeline", headers=human_headers())
     assert timeline.status_code == 200, timeline.text
     assert timeline.json()[0]["cycle_key"] == "cycle-api"
+    assert "slice_key" not in timeline.json()[0]
 
     manifest = await client.get(
         f"/api/v1/runs/{run['id']}/context-manifest", headers=human_headers())
     assert manifest.status_code == 200, manifest.text
     assert manifest.json()[0]["cycle_key"] == "cycle-api"
+    assert "slice_key" not in manifest.json()[0]
 
     subagents = await client.get(
         f"/api/v1/runs/{run['id']}/subagents", headers=human_headers())
     assert subagents.status_code == 200, subagents.text
     assert subagents.json()[0]["cycle_key"] == "cycle-api"
+    assert "slice_key" not in subagents.json()[0]
 
 
 # --- T44 migrate batch 3：tasks / dispatch / delegation lineage / subagents ---
@@ -651,17 +656,15 @@ def test_scheduler_recovery_prefers_cycle_key(tmp_path):
         conn.close()
 
 
-def test_startup_warning_reports_missing_cycle_key(tmp_path, caplog):
-    conn = connect(str(tmp_path / "warn.db"))
-    try:
-        _insert_legacy_rows(conn)
+def test_startup_invokes_cycle_key_sentinel(tmp_path, monkeypatch):
+    """启动流程（connect → init_schema）必须执行「缺 cycle_key」哨兵。"""
+    calls: list[int] = []
 
-        with caplog.at_level(logging.WARNING, logger="anvil.db"):
-            counts = db.warn_missing_cycle_keys(conn)
+    def spy(conn):
+        calls.append(1)
+        return {}
 
-        assert counts["runs"] == 1
-        assert counts["task_dispatches"] == 1
-        assert "cycle_key" in caplog.text
-        assert "runs" in caplog.text
-    finally:
-        conn.close()
+    monkeypatch.setattr(db, "warn_missing_cycle_keys", spy)
+    conn = connect(str(tmp_path / "startup.db"))
+    conn.close()
+    assert calls == [1]

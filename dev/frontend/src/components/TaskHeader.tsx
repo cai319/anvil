@@ -16,8 +16,8 @@ export function TaskHeader({ task }: { task: Task }) {
           <a className="chip" href={`/tasks/${task.source_task_id}`}
             title="派遣子任务的来源任务（parent_id 指向来源 task）">
             来自任务 {task.source_task_id.slice(0, 8)}
-            {(task.source_cycle_key ?? task.source_slice_key)
-              ? ` / 迭代 ${task.source_cycle_key ?? task.source_slice_key}` : ""}
+            {task.source_cycle_key
+              ? ` / 迭代 ${task.source_cycle_key}` : ""}
           </a>
         )}
         {task.dispatch_status && task.dispatch_status !== "none" && (

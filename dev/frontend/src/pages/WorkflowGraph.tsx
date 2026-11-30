@@ -678,7 +678,7 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
               <button className="small"
                 onClick={() => onOpenRoleContext(
                   selectedStep.role_slug,
-                  selectedStep.cycle_key ?? selectedStep.slice_key ?? null,
+                  selectedStep.cycle_key ?? null,
                   selectedStep.run_id ?? null)}>查看角色上下文</button>
             )}
             {selectedStep.run_id && <a href={`/runs/${selectedStep.run_id}`}>查看会话</a>}
