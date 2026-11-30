@@ -40,6 +40,34 @@ LOOP = {
     ]
 }
 
+# T10 (issue #67)：schema_version=2 的交付 loop 只写 kind/roles/cycles，省略
+# body；服务端按 T09 的默认 body（实现→验证→修复→决策）跨 cycle 展开。
+V2_DELIVERY = {
+    "schema_version": 2,
+    "steps": [
+        {
+            "id": "deliver",
+            "title": "交付循环",
+            "loop": {
+                "kind": "delivery",
+                "roles": {
+                    "implement": "developer",
+                    "verify": "tester",
+                    "fix": "developer",
+                    "decide": "pm",
+                },
+                "cycles": [
+                    {"key": "c1", "title": "单标签筛选"},
+                    {"key": "c2", "title": "多标签筛选"},
+                    {"key": "c3", "title": "筛选持久化"},
+                ],
+            },
+        }
+    ],
+}
+
+V2_BODY = ("implement", "verify", "fix", "decide")
+
 
 class _Orch:
     def pump(self, *args, **kwargs):
@@ -192,6 +220,83 @@ async def test_loop_slices_run_serially_and_header_completes(client, app):
         conn.close()
     assert header["status"] == "approved"
     assert status["status"] == "done"
+
+
+async def test_v2_default_body_expands_to_header_and_twelve_slices(client, app):
+    """T10：省略 body 的 v2 交付 loop 按 3 cycles × 4 默认阶段展开。"""
+    await _seed(client)
+    await _task(client, "T-V2-EXPAND")
+    wf = _create_workflow(app, "T-V2-EXPAND", V2_DELIVERY)
+
+    expected = [f"deliver.{cycle}.{body}" for cycle in ("c1", "c2", "c3")
+                for body in V2_BODY]
+
+    r = await client.get(f"/api/v1/workflows/{wf['id']}", headers=auth_headers())
+    assert r.status_code == 200, r.text
+    steps = r.json()["steps"]
+    assert [s["step_id"] for s in steps if s["slice_kind"] == "loop_header"] == [
+        "deliver"]
+    assert [s["step_id"] for s in steps if s["slice_kind"] == "loop_body"] == expected
+
+    body = await _slices(client, wf["id"])
+    assert [s["step_id"] for s in body["slices"]] == expected
+    # 读模型聚合：1 个 loop、3 个 cycle、每个 cycle 4 个 slice。
+    assert body["loops"] == [{
+        "loop_id": "deliver",
+        "parent_loop_id": None,
+        "depth": 0,
+        "status": "pending",
+        "cycles": ["c1", "c2", "c3"],
+        "body": list(V2_BODY),
+        "concurrency": "serial",
+        "slice_count": 12,
+        "done_count": 0,
+        "pending_decision_count": 0,
+    }]
+    assert [c["cycle_key"] for c in body["cycles"]] == ["c1", "c2", "c3"]
+    assert all(c["slice_count"] == 4 for c in body["cycles"])
+
+    # 串行 cycle：下一个 cycle 的根依赖上一个 cycle 的决策切片。
+    by_id = {s["step_id"]: s for s in steps}
+    assert by_id["deliver.c2.implement"]["depends_on"] == ["deliver.c1.decide"]
+    assert by_id["deliver.c3.implement"]["depends_on"] == ["deliver.c2.decide"]
+
+
+async def test_v2_default_body_scheduler_advances_cycles_in_dependency_order(
+        client, app):
+    """T10：调度器按依赖推进默认 body，跨 cycle 串行，决策切片也可推进。"""
+    await _seed(client)
+    await _task(client, "T-V2-RUN")
+    wf = _create_workflow(app, "T-V2-RUN", V2_DELIVERY)
+    roles = {"implement": "developer", "verify": "tester",
+             "fix": "developer", "decide": "pm"}
+
+    async def _running() -> list[str]:
+        body = await _slices(client, wf["id"])
+        return [s["step_id"] for s in body["slices"] if s["status"] == "running"]
+
+    for cycle in ("c1", "c2", "c3"):
+        for body_step in V2_BODY:
+            step_id = f"deliver.{cycle}.{body_step}"
+            _scheduler_advance(app)
+            assert await _running() == [step_id], f"expected only {step_id}"
+            if body_step == "decide":
+                r = await client.post(
+                    f"/api/v1/workflows/{wf['id']}/steps/{step_id}/decide",
+                    headers=auth_headers("pm"),
+                    json={"approve": True, "feedback": "通过"})
+            else:
+                r = await client.post(
+                    f"/api/v1/workflows/{wf['id']}/steps/{step_id}/submit",
+                    headers=auth_headers(roles[body_step]),
+                    json={"summary": f"{step_id} 完成"})
+            assert r.status_code == 200, r.text
+
+    _scheduler_advance(app)
+    body = await _slices(client, wf["id"])
+    assert body["loops"][0]["status"] == "approved"
+    assert body["loops"][0]["done_count"] == 12
+    assert [c["status"] for c in body["cycles"]] == ["approved"] * 3
 
 
 async def test_loop_rejects_empty_cycles(client, app):
