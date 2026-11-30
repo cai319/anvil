@@ -5,6 +5,7 @@ import re
 import sqlite3
 
 from .. import config
+from ..definition_schema import definition_schema_version, validate_definition_shapes
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from ..workflow_payload import normalize_definition_payload
 from . import dossier, leases, ledger, reviews, weights
@@ -579,6 +580,13 @@ def normalize_definition(conn: sqlite3.Connection, definition: dict) -> dict:
     _validate_entry_shapes(definition)
     if definition.get("slices") and definition.get("loop"):
         raise ConflictError("workflow cannot use both `slices` and `loop`")
+    if definition_schema_version(definition) >= 2:
+        # v2 新写入：严格形状校验（错误带字段路径）后原样返回，绝不 legacy 收敛，
+        # 避免把非法形状悄悄改写成看似合法的字符串/列表。
+        validate_definition_shapes(definition)
+        if definition.get("slices"):
+            return _expand_slices(definition)
+        return definition
     if definition.get("steps") or definition.get("children"):
         return normalize_definition_payload(definition)
     if definition.get("slices"):
@@ -2319,6 +2327,15 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         raise ConflictError("slice plan must contain a `slices` list")
     if len(slices) > 100:
         raise ConflictError("too many slices (max 100)")
+    if not slices:
+        # 空切片计划必须显式说明「确实不需要切片」，否则容易把空计划误当成完成。
+        no_slices_reason = str(
+            plan.get("no_slices_reason") or plan.get("rationale") or "").strip()
+        if not no_slices_reason:
+            raise ConflictError(
+                "slice plan must contain at least one slice; if this task "
+                "genuinely needs no slices, set `no_slices_reason` to explain why")
+
     for raw in slices:
         if isinstance(raw, dict) and "external_deps" in raw:
             raise ConflictError(
@@ -2813,6 +2830,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     template_version = template_block.get("version") or seed_block.get("version")
     weight, weight_source, weight_reason = weights.resolve(conn, task_id, definition)
     wf_hash = weights.definition_hash(definition)
+    definition_version = definition_schema_version(definition)
 
     wid = new_id()
     now = now_iso()
@@ -2844,11 +2862,11 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
         "INSERT INTO workflows (id, task_id, definition_json, status, created_by, "
         "created_at, approved_at, updated_at, template_id, template_version, "
         "previous_workflow_id, execution_no, weight, weight_source, weight_reason, "
-        "definition_hash) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "definition_hash, definition_schema_version) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (wid, task_id, jdumps(definition), "running", created_by, now, now, now,
          template_id, template_version, previous_workflow_id, execution_no,
-         weight, weight_source, weight_reason, wf_hash),
+         weight, weight_source, weight_reason, wf_hash, definition_version),
     )
     ledger.emit(
         conn, "execution.started", task_id=task_id, workflow_id=wid,

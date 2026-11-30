@@ -281,7 +281,9 @@ CREATE TABLE IF NOT EXISTS workflows (
     weight_source   TEXT NOT NULL DEFAULT 'default',  -- cindy|human|heuristic|default
     weight_reason   TEXT,
     definition_hash TEXT,
-    finished_at     TEXT
+    finished_at     TEXT,
+    -- definition_json 的形状版本；NULL/1 = legacy，2 = 严格 schema。
+    definition_schema_version INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS workflow_steps (
@@ -757,7 +759,9 @@ CREATE TABLE IF NOT EXISTS board_drafts (
     status       TEXT NOT NULL DEFAULT 'pending',  -- pending|approved|rejected
     created_by   TEXT,
     created_at   TEXT NOT NULL,
-    decided_at   TEXT
+    decided_at   TEXT,
+    -- tree_json 的形状版本；NULL/1 = legacy，2 = 严格 schema。
+    tree_schema_version INTEGER
 );
 
 -- 可复用工作流模板：模板行保存元数据；definition/layout 放在版本行。
@@ -1463,6 +1467,14 @@ def init_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE board_drafts ADD COLUMN source_task TEXT")
     except sqlite3.OperationalError:
         pass
+    # 迁移：definition/tree 形状版本列（幂等加列，不升全局 SCHEMA_VERSION）。
+    for table, column in (
+            ("workflows", "definition_schema_version INTEGER"),
+            ("board_drafts", "tree_schema_version INTEGER")):
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+        except sqlite3.OperationalError:
+            pass
     try:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_workflows_template "
