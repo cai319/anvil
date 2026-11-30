@@ -17,6 +17,8 @@ import logging
 import threading
 from typing import Any
 
+from .definition_schema import response_schema_version
+
 logger = logging.getLogger("anvil.services.workflow")
 
 _WARNED: set[str] = set()
@@ -385,27 +387,33 @@ def normalize_definition_payload(definition: Any, *,
 
 def normalize_workflow_payload(workflow: Any, *,
                                context: str | None = None) -> dict:
-    """规范化整个 WorkflowOut 载荷。幂等。"""
+    """规范化整个 WorkflowOut 载荷。幂等。
+
+    按 definition schema 版本分流：v1/缺失走既有宽容规范化；v2 是严格写入的
+    新定义，响应层原样透传，不再做 dict→字符串收敛，也不改写未知状态。
+    """
     if not isinstance(workflow, dict):
         return workflow
     out = dict(workflow)
     ctx = context or str(out.get("id") or "-")
+    legacy = response_schema_version(out) < 2
 
-    out["definition"] = normalize_definition_payload(
-        out.get("definition") or {}, context=ctx)
+    if legacy:
+        out["definition"] = normalize_definition_payload(
+            out.get("definition") or {}, context=ctx)
 
-    steps = out.get("steps")
-    if isinstance(steps, list):
-        out["steps"] = [
-            normalize_step_payload(step, field_prefix=f"steps[{i}]", context=ctx)
-            if isinstance(step, dict) else step
-            for i, step in enumerate(steps)
-        ]
+        steps = out.get("steps")
+        if isinstance(steps, list):
+            out["steps"] = [
+                normalize_step_payload(step, field_prefix=f"steps[{i}]", context=ctx)
+                if isinstance(step, dict) else step
+                for i, step in enumerate(steps)
+            ]
 
-    status = out.get("status")
-    if status not in _WORKFLOW_STATUSES:
-        _warn(ctx, "status", status)
-        out["status"] = "failed"
+        status = out.get("status")
+        if status not in _WORKFLOW_STATUSES:
+            _warn(ctx, "status", status)
+            out["status"] = "failed"
 
     weight = out.get("weight")
     if weight not in _WEIGHTS:
