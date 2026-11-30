@@ -437,3 +437,78 @@ async def test_slice_completion_writes_cycle_summary(client, app):
     assert row["slice_key"] == "A"
     assert "A.scope" in row["content"]
     assert "范围与验收基线已确认" in row["content"]
+
+
+LOOP_CRITERIA = {
+    "schema_version": 2,
+    "steps": [{
+        "id": "deliver",
+        "title": "交付循环",
+        "loop": {
+            "kind": "delivery",
+            "roles": {"implement": "developer", "verify": "reviewer",
+                      "fix": "developer", "decide": "pm"},
+            "entry": ["整轮迭代开始前数据可用"],
+            "acceptance": ["全部迭代完成后可演示"],
+            "cycles": [{
+                "key": "c1",
+                "title": "单标签筛选",
+                "delivers": ["用户可按单个标签筛选任务"],
+                "acceptance": ["选中后列表即时收窄"],
+                "entry": ["频道页可正常加载"],
+            }],
+        },
+    }],
+}
+
+
+def _criteria_comment(app, step_id: str, role: str, body: str) -> None:
+    now = now_iso()
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO activities (task_id, role_slug, kind, payload_json, "
+            "created_at, step_id, slice_key, cycle_key) "
+            "VALUES ('T-CRIT',?, 'comment', ?, ?, ?, 'c1', 'c1')",
+            (role, json.dumps({"body": body}, ensure_ascii=False), now, step_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_slice_criteria_exposed_and_missing_does_not_block_submit(client, app):
+    """#73：读模型暴露 slice 细化准则；缺失只提醒，提交照常成功。"""
+    await _seed(client)
+    await _task(client, "T-CRIT")
+    wf = _create_workflow(app, "T-CRIT", LOOP_CRITERIA)
+
+    # 未记录时：每个 slice 有非阻断提醒，cycle 级要求仍可见。
+    body = await _slices(client, wf["id"])
+    by_step = {s["step_id"]: s for s in body["slices"]}
+    assert by_step["deliver.c1.implement"]["criteria"]["present"] is False
+    assert by_step["deliver.c1.implement"]["criteria"]["warning"]
+    assert body["cycles"][0]["entry"] == ["频道页可正常加载"]
+
+    _criteria_comment(
+        app, "deliver.c1.implement", "developer",
+        "```anvil-slice-criteria\n"
+        '{"entry":["频道页可正常加载"],"acceptance":["选中后即时收窄"]}\n```')
+    body = await _slices(client, wf["id"])
+    by_step = {s["step_id"]: s for s in body["slices"]}
+    criteria = by_step["deliver.c1.implement"]["criteria"]
+    assert criteria["present"] is True
+    assert criteria["acceptance"] == ["选中后即时收窄"]
+
+    # 缺失准则不阻断 submit。
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE workflow_steps SET status='running' "
+            "WHERE workflow_id=? AND step_id='deliver.c1.verify'", (wf["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+    r = await client.post(
+        f"/api/v1/workflows/{wf['id']}/steps/deliver.c1.verify/submit",
+        headers=auth_headers("reviewer"), json={"summary": "验证完成"})
+    assert r.status_code == 200, r.text

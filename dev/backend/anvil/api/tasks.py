@@ -1178,10 +1178,6 @@ def _auth_run_context(conn, auth: Auth, tid: str) -> dict:
             "step_id": row["step_id"]}
 
 
-def _auth_slice_key(conn, auth: Auth, tid: str) -> str | None:
-    return _auth_run_context(conn, auth, tid)["slice_key"]
-
-
 @router.post("/{tid}/note", response_model=TaskOut)
 def context_note_task(tid: str, body: dict, conn=Depends(get_db),
                       auth: Auth = Depends(get_auth)):
@@ -1214,10 +1210,12 @@ def comment_task(tid: str, body: CommentIn, conn=Depends(get_db), auth: Auth = D
     held = _held_response(conn, tid, auth, body.model_dump())
     if held is not None:
         return held
+    ctx = _auth_run_context(conn, auth, tid)
     try:
         result = services.tasks.comment(
             conn, tid, auth.role or "human", body.body,
-            slice_key=_auth_slice_key(conn, auth, tid))
+            slice_key=ctx["slice_key"], step_id=ctx["step_id"],
+            run_id=ctx["run_id"])
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
     events.publish("task", {"id": tid, "kind": "comment"})

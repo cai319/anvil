@@ -123,6 +123,22 @@ def render_template(template: str, ctx: dict[str, str]) -> str:
     )
 
 
+def render_invocation(invocation: dict | None, ctx: dict[str, str], *,
+                      default_cwd: str = "") -> tuple[list[str], str, dict[str, str]]:
+    """渲染运行时 ``invocation`` 的 args / cwd / env（nodes 与 eval_runner 共用）。
+
+    `{{ key }}` 占位符按 ``ctx`` 展开；未配置 cwd 时回退 ``default_cwd``。
+    返回值 ``(args, cwd, env)`` 是渲染后的原始结果，调用方仍负责注入运行环境
+    变量或在 eval 模式下过滤 ``ANVIL_*``。
+    """
+    inv = invocation or {}
+    args = [render_template(str(arg), ctx) for arg in inv.get("args") or []]
+    cwd = render_template(str(inv.get("cwd") or default_cwd), ctx)
+    env = {key: render_template(str(value), ctx)
+           for key, value in (inv.get("env") or {}).items()}
+    return args, cwd, env
+
+
 def project_instruction(target: Path, instruction_md: str, task: dict,
                         system_prompt: str = "", responsibilities: list[str] | None = None,
                         workflow: str = "direct_execute", memory: str = "",

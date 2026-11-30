@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .workflow_payload import normalize_weight, normalize_workflow_payload
+from .workflow_payload import normalize_workflow_payload
 
 
 class TaskStatus(str, Enum):
@@ -402,6 +402,16 @@ class WorkflowStepOut(BaseModel):
     lease_fence: int | None = None
 
 
+class SliceCriteriaOut(BaseModel):
+    """slice 首轮结构化 comment 里细化出的准则；缺失只提醒，不阻断提交。"""
+
+    present: bool = False
+    entry: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    invalid: bool = False
+    warning: str | None = None
+
+
 class WorkflowSliceOut(BaseModel):
     """一个 slice（workflow_steps 行）；不含多个逻辑 step。"""
 
@@ -421,6 +431,10 @@ class WorkflowSliceOut(BaseModel):
     # 占位：slice 级 pending 决策由后续 ticket 接入。
     pending_decision_id: str | None = None
     updated_at: str | None = None
+    # T15：所属 cycle 的规格（含交付物/验收/阶段/阻塞）。
+    cycle_spec: dict | None = None
+    # T16：slice 自己细化后的入口/验收准则（缺失带非阻断 warning）。
+    criteria: SliceCriteriaOut | None = None
 
 
 class WorkflowCycleOut(BaseModel):
@@ -434,6 +448,12 @@ class WorkflowCycleOut(BaseModel):
     # 审批/读模型：cycle 交付物与验收（schema_version=2 必填）。
     delivers: list[str] = Field(default_factory=list)
     acceptance: list[str] = Field(default_factory=list)
+    # T15/T16：cycle 入口准则，与 slice 细化准则一起展示。
+    entry: list[str] = Field(default_factory=list)
+    # cycle 间阻塞关系（T14）：同 loop 内更早的 cycle key。
+    blocked_by: list[str] = Field(default_factory=list)
+    # refactor loop 的阶段：expand → migrate → contract（其他 kind 为 None）。
+    phase: Literal["expand", "migrate", "contract"] | None = None
 
 
 class WorkflowLoopOut(BaseModel):
@@ -633,15 +653,7 @@ class WorkflowGraphOut(BaseModel):
 
 
 class WorkflowHistoryOut(BaseModel):
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_weight(cls, data):
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        out["weight"] = normalize_weight(out.get("weight"))
-        return out
-
+    # weight 已在 services.workflow.list_for_task 经单一入口归一化，此处不再重复。
     id: str
     task_id: str
     status: str

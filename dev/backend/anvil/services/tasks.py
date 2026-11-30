@@ -1768,9 +1768,13 @@ def add_dep(conn: sqlite3.Connection, tid: str, depends_on: list[str]) -> dict:
 
 
 def comment(conn: sqlite3.Connection, tid: str, role: str, body: str,
-            slice_key: str | None = None) -> dict:
+            slice_key: str | None = None,
+            step_id: str | None = None,
+            run_id: str | None = None) -> dict:
+    """记录一条评论；工作步骤内的评论带上 step/run 坐标，供 slice 准则解析。"""
     ledger.emit(
         conn, "message.comment", task_id=tid, slice_key=slice_key,
+        step_id=step_id, run_id=run_id,
         actor_type="human" if role == "human" else "role", actor=role,
         payload={"body": body}, mirror_activity=True, activity_kind="comment",
         activity_role=role,

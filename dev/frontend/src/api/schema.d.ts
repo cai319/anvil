@@ -7688,6 +7688,28 @@ export interface components {
          */
         RuntimeStatus: "ready" | "unverified" | "unhealthy" | "missing";
         /**
+         * SliceCriteriaOut
+         * @description slice 首轮结构化 comment 里细化出的准则；缺失只提醒，不阻断提交。
+         */
+        SliceCriteriaOut: {
+            /**
+             * Present
+             * @default false
+             */
+            present: boolean;
+            /** Entry */
+            entry?: string[];
+            /** Acceptance */
+            acceptance?: string[];
+            /**
+             * Invalid
+             * @default false
+             */
+            invalid: boolean;
+            /** Warning */
+            warning?: string | null;
+        };
+        /**
          * StepDelegationBlockOut
          * @description 父 step 卡片上的阻塞委派：谁在修哪个产物、阻塞哪个步骤（#37）。
          */
@@ -8550,6 +8572,12 @@ export interface components {
             delivers?: string[];
             /** Acceptance */
             acceptance?: string[];
+            /** Entry */
+            entry?: string[];
+            /** Blocked By */
+            blocked_by?: string[];
+            /** Phase */
+            phase?: "expand" | "migrate" | "contract" | null;
         };
         /**
          * WorkflowDefinitionOut
@@ -9155,6 +9183,9 @@ export interface components {
             pending_decision_id?: string | null;
             /** Updated At */
             updated_at?: string | null;
+            /** Cycle Spec */
+            cycle_spec?: Record<string, unknown> | null;
+            criteria?: components["schemas"]["SliceCriteriaOut"] | null;
         };
         /** WorkflowSlicesOut */
         WorkflowSlicesOut: {
