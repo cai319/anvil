@@ -222,8 +222,7 @@ def _render_persistent(conn: sqlite3.Connection, run: dict, task: dict | None,
         "agent_slug": run["role_slug"],
         "session_token": "",  # daemon 注入角色级令牌
     }
-    cwd = render.render_template(str(inv.get("cwd") or workspace_path), ctx)
-    env = {k: render.render_template(str(v), ctx) for k, v in (inv.get("env") or {}).items()}
+    _, cwd, env = render.render_invocation(inv, ctx, default_cwd=workspace_path)
     env.update(_workspace_env(run["role_slug"], workspace_path))
     return (
         executable,
@@ -678,9 +677,7 @@ def _render_invocation(conn: sqlite3.Connection, run: dict, task: dict | None,
     }
     inv = definition.get("invocation") or {}
     timeout = float(inv.get("timeout_seconds") or 3600)  # run 级超时冻结值（P0-2 单一真相）
-    args = [render.render_template(str(a), ctx) for a in inv.get("args", [])]
-    cwd = render.render_template(str(inv.get("cwd") or workspace_path), ctx)
-    env = {k: render.render_template(str(v), ctx) for k, v in (inv.get("env") or {}).items()}
+    args, cwd, env = render.render_invocation(inv, ctx, default_cwd=workspace_path)
     env.update(_workspace_env(run["role_slug"], workspace_path))
     return executable, args, cwd, env, timeout
 
