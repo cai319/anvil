@@ -524,6 +524,98 @@ def _apply_loop_v2_spec(conn: sqlite3.Connection, loop: dict, *,
     return out
 
 
+# ---- loop kind 放置规则（issue #74 / T17）：只对 schema_version>=2 生效 ----
+#
+# verification 表示「在验证步骤下按子模块再迭代」，只能嵌套在交付/验证 loop 的
+# body 里；integration 表示「全部交付完成后做集成回归」，只能作为顶层 loop，
+# 且必须 depends_on 一个交付 loop header，运行期才能等齐所有交付 cycle。
+
+def _loop_kind_of(loop: dict) -> str:
+    return str(loop.get("kind") or "").strip()
+
+
+def _require_delivery_loop_dependency(step: dict, top_by_id: dict[str, dict], *,
+                                      loop_id: str, where: str) -> None:
+    deps = [str(dep).strip() for dep in _as_list(step.get("depends_on"))]
+    for dep in deps:
+        target = top_by_id.get(dep)
+        if not isinstance(target, dict):
+            continue
+        target_loop = target.get("loop")
+        if (isinstance(target_loop, dict)
+                and _loop_kind_of(target_loop) == "delivery"):
+            return
+    raise ConflictError(
+        f"{where}.kind 'integration' requires depends_on to reference a delivery "
+        f"loop header; integration loop {loop_id!r} has depends_on={deps}. "
+        "Add the delivery loop id, e.g. {\"depends_on\": [\"<delivery-loop-id>\"]}, "
+        "so integration runs after all delivery cycles.")
+
+
+def _validate_nested_loop_kinds(loop: dict, *, where: str,
+                                parent_kind: str) -> None:
+    body = loop.get("body")
+    if not isinstance(body, list):
+        return
+    for index, spec in enumerate(body):
+        if not isinstance(spec, dict):
+            continue
+        nested = spec.get("loop")
+        if not isinstance(nested, dict):
+            continue
+        nested_id = str(spec.get("id") or f"body[{index}]").strip()
+        nested_where = f"{where}.body[{index}].loop"
+        kind = _loop_kind_of(nested)
+        if kind == "integration":
+            raise ConflictError(
+                f"{nested_where}.kind 'integration' is only allowed as a top-level "
+                f"loop; nested integration loop {nested_id!r} is not allowed. Move "
+                "it to the workflow top level and depends_on the delivery loop so "
+                "it runs after all delivery cycles.")
+        if kind == "verification" and parent_kind not in ("delivery", "verification"):
+            raise ConflictError(
+                f"{nested_where}.kind 'verification' is only allowed nested inside "
+                "a delivery or verification loop body; verification loop "
+                f"{nested_id!r} sits under a {parent_kind or 'unknown'!r} loop "
+                f"({where}). Move the verification loop under the delivery loop's "
+                "verify step.")
+        _validate_nested_loop_kinds(nested, where=nested_where, parent_kind=kind)
+
+
+def _validate_loop_v2_placement(definition: dict) -> None:
+    """校验 v2 loop kind 的放置：verification 只嵌套，integration 只顶层。"""
+    steps_key = (
+        "steps" if isinstance(definition.get("steps"), list)
+        else "children" if isinstance(definition.get("children"), list)
+        else None)
+    if steps_key is None:
+        return
+    steps = definition[steps_key]
+    top_by_id = {
+        str(step.get("id") or "").strip(): step
+        for step in steps if isinstance(step, dict)
+    }
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        loop = step.get("loop")
+        if not isinstance(loop, dict):
+            continue
+        loop_id = str(step.get("id") or f"{steps_key}[{index}]").strip()
+        where = f"{steps_key}[{index}].loop"
+        kind = _loop_kind_of(loop)
+        if kind == "verification":
+            raise ConflictError(
+                f"{where}.kind 'verification' is only allowed nested inside a "
+                "delivery or verification loop body; top-level verification loop "
+                f"{loop_id!r} is not allowed. Nest it under the delivery loop's "
+                "verify step instead.")
+        if kind == "integration":
+            _require_delivery_loop_dependency(
+                step, top_by_id, loop_id=loop_id, where=where)
+        _validate_nested_loop_kinds(loop, where=where, parent_kind=kind)
+
+
 # 硬上限（issue #68 / T11）：只对 schema_version>=2 生效。旧定义保持既有
 # 行为——body≥1、cycles 可为字符串、嵌套上限 MAX_LOOP_DEPTH=3。
 LOOP_V2_MAX_TOP_LEVEL = 3
@@ -661,6 +753,7 @@ def _apply_loop_v2_schema(conn: sqlite3.Connection, definition: dict) -> dict:
         new_steps.append(step)
     out = dict(definition)
     out[steps_key] = new_steps
+    _validate_loop_v2_placement(out)
     _validate_loop_v2_limits(out)
     return out
 
