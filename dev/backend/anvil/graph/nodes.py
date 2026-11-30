@@ -222,8 +222,7 @@ def _render_persistent(conn: sqlite3.Connection, run: dict, task: dict | None,
         "agent_slug": run["role_slug"],
         "session_token": "",  # daemon 注入角色级令牌
     }
-    cwd = render.render_template(str(inv.get("cwd") or workspace_path), ctx)
-    env = {k: render.render_template(str(v), ctx) for k, v in (inv.get("env") or {}).items()}
+    _, cwd, env = render.render_invocation(inv, ctx, default_cwd=workspace_path)
     env.update(_workspace_env(run["role_slug"], workspace_path))
     return (
         executable,
@@ -678,9 +677,7 @@ def _render_invocation(conn: sqlite3.Connection, run: dict, task: dict | None,
     }
     inv = definition.get("invocation") or {}
     timeout = float(inv.get("timeout_seconds") or 3600)  # run 级超时冻结值（P0-2 单一真相）
-    args = [render.render_template(str(a), ctx) for a in inv.get("args", [])]
-    cwd = render.render_template(str(inv.get("cwd") or workspace_path), ctx)
-    env = {k: render.render_template(str(v), ctx) for k, v in (inv.get("env") or {}).items()}
+    args, cwd, env = render.render_invocation(inv, ctx, default_cwd=workspace_path)
     env.update(_workspace_env(run["role_slug"], workspace_path))
     return executable, args, cwd, env, timeout
 
@@ -811,7 +808,9 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
         knowledge_repos=ctx.get("knowledge_repos"),
         prompt=(((str(run.get("wake_note") or "").strip() + "\n\n")
                  if run.get("wake_note") else "") + (run.get("prompt") or "")),
-        protocol=_projection_protocol(conn, run, effective),
+        # 工作区 CLAUDE.md 只写稳定角色/任务契约；阶段协议由上下文包在唤醒时
+        # 注入一次，不再在投影里重复一份（冷包含协议，warm 包只给增量）。
+        protocol="",
     )
     _project_catalog(conn, effective, workspace_path, run["role_slug"])
     if app_config.CONTEXT_MANIFEST_ENABLED:
@@ -839,8 +838,7 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
             {"name": "task", "layer": "L1", "kind": "task",
              "scope": "task", "source_ids": [task.get("id")] if task else [],
              "chars": len(str((task or {}).get("description") or ""))},
-            {"name": "protocol", "layer": "L0", "kind": "protocol",
-             "chars": len(_protocol_for_run(conn, run))},
+            # 阶段协议不在投影里（由上下文包注入），manifest 不再记 protocol 块。
         ]
         try:
             context_manifest_service.record(

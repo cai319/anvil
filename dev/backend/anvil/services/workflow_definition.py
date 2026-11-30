@@ -5,7 +5,10 @@ import re
 import sqlite3
 
 from .. import config
-from ..definition_schema import definition_schema_version, validate_definition_shapes
+from ..definition_schema import (
+    definition_schema_version, entry_texts, validate_definition_shapes,
+    validate_entry,
+)
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from ..workflow_payload import normalize_definition_payload
 from . import dossier, leases, ledger, reviews, weights
@@ -374,19 +377,7 @@ def _validate_entry_shapes(tree: dict) -> None:
         if not isinstance(node, dict):
             return
         if "entry" in node:
-            value = node["entry"]
-            if value is not None and not isinstance(value, (str, list, tuple)):
-                raise ConflictError(
-                    f"{where}: entry must be a string or a list of strings")
-            if isinstance(value, (list, tuple)):
-                for item in value:
-                    if isinstance(item, str):
-                        continue
-                    if isinstance(item, dict) and (
-                            item.get("text") or item.get("criterion")):
-                        continue
-                    raise ConflictError(
-                        f"{where}: entry must be a string or a list of strings")
+            validate_entry(node["entry"], where=f"{where}: entry")
         loop = node.get("loop")
         if isinstance(loop, dict):
             for body_step in _as_list(loop.get("body")):
@@ -462,6 +453,96 @@ def _default_loop_body(kind: str, roles: dict[str, str]) -> list[dict]:
     return body
 
 
+REFACTOR_CYCLE_PHASES = ("expand", "migrate", "contract")
+
+
+def _validate_refactor_cycles(raw, *, where: str) -> None:
+    """refactor loop 必须按 expand → migrate → contract 表达。
+
+    - 恰好一个 ``phase=expand``，且是第一个 cycle；
+    - 至少一个 ``phase=migrate``；
+    - 恰好一个 ``phase=contract``，且是最后一个 cycle；
+    - contract 的直接/间接 ``blocked_by`` 必须覆盖全部 migrate cycle，保证
+      contract 只能在所有迁移完成后开始。
+
+    artifact 引用无法静态声明阶段，refactor 必须显式写 cycles。
+    """
+    if isinstance(raw, dict):
+        raise ConflictError(
+            f"{where}: refactor loops require explicit cycles with phase "
+            "expand → migrate → contract; artifact references are not supported")
+    if not isinstance(raw, list) or not raw:
+        raise ConflictError(
+            f"{where}: refactor loops require a non-empty explicit cycles list "
+            "with phase expand → migrate → contract")
+    phases: list[str] = []
+    keys: list[str] = []
+    for index, item in enumerate(raw):
+        field = f"{where}[{index}].phase"
+        if not isinstance(item, dict):
+            raise ConflictError(
+                f"{field} is required for refactor loops; expected "
+                "expand, migrate or contract")
+        phase = str(item.get("phase") or "").strip()
+        if not phase:
+            raise ConflictError(
+                f"{field} is required for refactor loops; expected "
+                "expand, migrate or contract")
+        if phase not in REFACTOR_CYCLE_PHASES:
+            raise ConflictError(
+                f"{field} {phase!r} is invalid for refactor loops; expected "
+                "expand, migrate or contract")
+        key = str(item.get("key") or item.get("id") or "").strip() or f"#{index}"
+        phases.append(phase)
+        keys.append(key)
+
+    expand_indexes = [i for i, phase in enumerate(phases) if phase == "expand"]
+    migrate_indexes = [i for i, phase in enumerate(phases) if phase == "migrate"]
+    contract_indexes = [i for i, phase in enumerate(phases) if phase == "contract"]
+
+    if len(expand_indexes) != 1:
+        raise ConflictError(
+            f"{where}: refactor loops require exactly one phase=expand cycle, "
+            f"found {len(expand_indexes)}")
+    if expand_indexes[0] != 0:
+        raise ConflictError(
+            f"{where}[{expand_indexes[0]}].phase=expand must be the first cycle "
+            "in a refactor loop")
+    if not migrate_indexes:
+        raise ConflictError(
+            f"{where}: refactor loops require at least one phase=migrate cycle "
+            "between expand and contract")
+    if len(contract_indexes) != 1:
+        raise ConflictError(
+            f"{where}: refactor loops require exactly one phase=contract cycle, "
+            f"found {len(contract_indexes)}")
+    if contract_indexes[0] != len(raw) - 1:
+        raise ConflictError(
+            f"{where}[{contract_indexes[0]}].phase=contract must be the last "
+            "cycle in a refactor loop")
+
+    blockers = {
+        key: [str(dep).strip() for dep in _as_list(item.get("blocked_by"))
+              if str(dep).strip()]
+        for key, item in zip(keys, raw)
+    }
+    contract_key = keys[contract_indexes[0]]
+    reachable: set[str] = set()
+    stack = list(blockers.get(contract_key, ()))
+    while stack:
+        dep = stack.pop()
+        if dep in reachable:
+            continue
+        reachable.add(dep)
+        stack.extend(blockers.get(dep, ()))
+    missing = [keys[i] for i in migrate_indexes if keys[i] not in reachable]
+    if missing:
+        raise ConflictError(
+            f"{where}: contract cycle {contract_key!r} must be blocked_by every "
+            "phase=migrate cycle (directly or transitively); missing: "
+            + ", ".join(missing))
+
+
 def _apply_loop_v2_spec(conn: sqlite3.Connection, loop: dict, *,
                         where: str) -> dict:
     """校验一个 v2 loop 的 kind/roles，并在缺 body 时生成默认阶段序列。"""
@@ -495,6 +576,9 @@ def _apply_loop_v2_spec(conn: sqlite3.Connection, loop: dict, *,
                 f"{where}.roles.{key}: onboarding assistant {role!r} "
                 "cannot execute loop steps")
         roles[str(key)] = role
+
+    if kind == "refactor":
+        _validate_refactor_cycles(out.get("cycles"), where=f"{where}.cycles")
 
     body = out.get("body")
     if body is None:
@@ -1025,6 +1109,73 @@ def _optional_entry_list(value: Any) -> list[str]:
     return []
 
 
+def _cycle_blocked_by(value: Any, *, where: str) -> list[str]:
+    """解析 cycle.blocked_by：只允许非空 cycle key 字符串列表。
+
+    引用关系（未知/自依赖/前向/环）在整组 cycles 解析完后统一校验，因此这里
+    只做形状校验并带字段路径报错。
+    """
+    if not isinstance(value, list):
+        raise ConflictError(
+            f"{where} must be a list of cycle keys (earlier cycles in the "
+            f"same loop), got {type(value).__name__}")
+    out: list[str] = []
+    for index, item in enumerate(value):
+        key = item.strip() if isinstance(item, str) else ""
+        if not key:
+            raise ConflictError(
+                f"{where}[{index}] must be a non-empty cycle key string")
+        out.append(key)
+    return out
+
+
+def _validate_cycle_blocked_by(cycles: list[dict], *, where: str) -> None:
+    """校验 cycle.blocked_by 只能引用同 loop 内更早的 cycle，且无重复/环。
+
+    ``blocked_by`` 允许为空列表：显式“无阻塞”会覆盖隐式串行链。
+    """
+    index_of = {str(cycle["key"]): pos for pos, cycle in enumerate(cycles)}
+    for pos, cycle in enumerate(cycles):
+        blockers = cycle.get("blocked_by")
+        if blockers is None:
+            continue
+        seen: set[str] = set()
+        for dep in blockers:
+            field = f"{where}[{pos}].blocked_by"
+            if dep in seen:
+                raise ConflictError(
+                    f"{field} duplicate cycle key {dep!r}")
+            seen.add(dep)
+            if dep == cycle["key"]:
+                raise ConflictError(
+                    f"{field} references cycle {dep!r} itself; a cycle cannot "
+                    "block itself")
+            if dep not in index_of:
+                raise ConflictError(
+                    f"{field} references unknown cycle {dep!r}; blocked_by may "
+                    "only name cycles in the same loop")
+            if index_of[dep] >= pos:
+                raise ConflictError(
+                    f"{field} references cycle {dep!r}; blocked_by may only "
+                    "reference an earlier cycle in the same loop")
+    # 防御性环检测：即使引用顺序规则被放宽，也不能让调度依赖成环。
+    state: dict[str, int] = {}
+
+    def visit(key: str, stack: list[str]) -> None:
+        if state.get(key) == 1:
+            raise ConflictError(
+                f"{where} blocked_by cycle: " + " -> ".join(stack + [key]))
+        if state.get(key) == 2:
+            return
+        state[key] = 1
+        for dep in cycles[index_of[key]].get("blocked_by") or []:
+            visit(dep, stack + [key])
+        state[key] = 2
+
+    for cycle in cycles:
+        visit(str(cycle["key"]), [])
+
+
 def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
                       task_id: str | None, strict: bool = False,
                       where: str = "loop.cycles") -> list[dict]:
@@ -1054,7 +1205,7 @@ def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
         delivers: list[str] = []
         acceptance: list[str] = []
         entry: list[str] = []
-        blocked_by: list[str] = []
+        blocked_by: list[str] | None = None
         if isinstance(item, dict):
             key = str(item.get("key") or item.get("id") or "").strip()
             title = str(item.get("title") or "").strip() or None
@@ -1068,10 +1219,13 @@ def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
             else:
                 delivers = _optional_text_list(item.get("delivers"))
                 acceptance = _optional_text_list(item.get("acceptance"))
-            # T15：cycle 级迭代准则与阻塞关系随 cycle 规格透传（blocked_by 的
-            # 合法性校验属于 T14，这里只解析/落库，不改变校验行为）。
+            # T15：cycle 级迭代准则随 cycle 规格透传。
             entry = _optional_entry_list(item.get("entry"))
-            blocked_by = _optional_text_list(item.get("blocked_by"))
+            # T14：blocked_by 形状与 DAG 合法性校验。
+            if item.get("blocked_by") is not None:
+                blocked_by = _cycle_blocked_by(
+                    item.get("blocked_by"),
+                    where=f"{where}[{index}].blocked_by")
         elif isinstance(item, str):
             if strict:
                 raise ConflictError(
@@ -1094,6 +1248,7 @@ def _loop_cycle_specs(conn: sqlite3.Connection, loop: dict, *,
         cycles.append({"key": key, "title": title,
                        "delivers": delivers, "acceptance": acceptance,
                        "entry": entry, "blocked_by": blocked_by})
+    _validate_cycle_blocked_by(cycles, where=where)
     return cycles
 
 
@@ -1304,21 +1459,31 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
 
     previous_cycle_key: str | None = None
     previous_terminals: list[str] = []
+    terminals_by_cycle: dict[str, list[str]] = {}
     for cycle in cycles:
         ckey = cycle["key"]
         cycle_title = cycle.get("title")
+        blockers = cycle.get("blocked_by")
+        if blockers is not None:
+            # 显式 blocked_by 覆盖隐式串行链：根 slice 等待每个阻塞 cycle 的
+            # 终止 slice；空列表表示该 cycle 独立，只等 loop 外部依赖。
+            cycle_root_deps = [coord(blocker, terminal)
+                               for blocker in blockers
+                               for terminal in terminals_by_cycle[blocker]]
+        elif previous_cycle_key is None or concurrency == "parallel":
+            # 未写 blocked_by 且并行/首个 cycle：根只等外部依赖。
+            cycle_root_deps = list(external_deps)
+        else:
+            # 未写 blocked_by 的串行默认：根等待前一个声明 cycle 的终止 slice。
+            cycle_root_deps = [coord(previous_cycle_key, terminal)
+                               for terminal in previous_terminals]
         for index, bid in enumerate(body_order):
             spec = body[bid]
             label = str(spec.get("title") or bid)
             deps = [coord(ckey, str(dep).strip())
                     for dep in _as_list(spec.get("depends_on"))]
             if not deps:
-                if previous_cycle_key is None or concurrency == "parallel":
-                    # 并行 cycle 不串联：每个 cycle 的根只等外部依赖。
-                    deps = list(external_deps)
-                else:
-                    deps = [coord(previous_cycle_key, terminal)
-                            for terminal in previous_terminals]
+                deps = list(cycle_root_deps)
             # 「loop · cycle · body」：cycle 段用于 UI 迭代分组标题。
             title_parts = [title, cycle_title or ckey, label]
             if isinstance(spec.get("loop"), dict):
@@ -1388,6 +1553,7 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
                     "parent_slice_id": loop_id if depth > 1 else None,
                     "slice_index": index,
                 })
+        terminals_by_cycle[ckey] = terminals
         previous_cycle_key = ckey
         previous_terminals = terminals
     return expanded
@@ -1749,27 +1915,12 @@ ENTRY_HEADER = (
 
 
 def _entry_list(value, *, where: str) -> list[str]:
-    """规范化入口准则：接受字符串或字符串列表，拒绝其它形状。
+    """规范化入口准则（委托 ``definition_schema.entry_texts``，单一实现）。
 
     入口准则是 Cindy 在设计 workflow 时写下的前置条件；运行时只作为提示与
     自检依据，不改变调度（依赖完成等机械门仍由引擎保证）。
     """
-    if value is None:
-        return []
-    if isinstance(value, str):
-        text = value.strip()
-        return [text] if text else []
-    if isinstance(value, (list, tuple)):
-        out: list[str] = []
-        for item in value:
-            if isinstance(item, dict):
-                text = str(item.get("text") or item.get("criterion") or "").strip()
-            else:
-                text = str(item or "").strip()
-            if text:
-                out.append(text)
-        return out
-    raise ConflictError(f"{where}: entry must be a string or a list of strings")
+    return entry_texts(value, where=where)
 
 
 def _entry_block(entry: list[str]) -> str:
@@ -1822,6 +1973,16 @@ def _cycle_requirements_block(loop: dict, *, cycle_entry: list[str],
     section("Loop 验收要求：", loop_acceptance)
     section("Cycle 入口准则：", cycle_entry)
     section("Cycle 验收要求：", cycle_acceptance)
+    # T16：把细化结果记录成结构化 comment，供读模型/看板解析；缺失只提醒。
+    lines.extend([
+        "",
+        "首轮请用一条 `anvil task comment` 记录本 slice 细化后的准则"
+        "（系统解析后与 cycle 要求一起在看板展示；缺失只提醒，不阻断提交）：",
+        "",
+        "```anvil-slice-criteria",
+        '{"entry":["..."],"acceptance":["..."]}',
+        "```",
+    ])
     return "\n".join(lines)
 
 

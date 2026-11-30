@@ -1158,9 +1158,9 @@ def task_cmd(
                            help="mention/dispatch：目标角色或 human（写给 human 时"
                                 "用平实、自包含的说明：诉求/背景/选项/交付件/下一步）",
                            rich_help_panel="执行 / 协作"),
-    slice_key: str = typer.Option(
-        None, "--slice",
-        help="mention/dispatch：来源切片 key；mention 用它标注请求所属切片",
+    cycle_key: str = typer.Option(
+        None, "--cycle", "--slice",
+        help="mention/dispatch：来源迭代（cycle）key；--slice 为兼容别名",
         rich_help_panel="执行 / 协作"),
     context_mode: str = typer.Option(
         None, "--context-mode",
@@ -1423,7 +1423,7 @@ def task_cmd(
         payload = {
             "target_role": to.strip(),
             "message": body_text,
-            "slice_key": (slice_key or "").strip() or None,
+            "cycle_key": (cycle_key or "").strip() or None,
         }
         if title:
             payload["title"] = title
@@ -1467,8 +1467,8 @@ def task_cmd(
                 "例如 `anvil task mention T-0001 --to tester \"请复核\"`；"
                 "@ 文本不会唤醒角色。")
         payload = {"target": to, "message": body_text}
-        if slice_key:
-            payload["slice_key"] = slice_key.strip()
+        if cycle_key:
+            payload["cycle_key"] = cycle_key.strip()
         if context_mode:
             payload["context_mode"] = context_mode.strip()
         if decision:
@@ -2756,22 +2756,25 @@ app.add_typer(inbox_app, name="inbox")
 @inbox_app.command("check")
 def inbox_check(
     task: str = typer.Option(DEFAULT_TASK, "--task", help="任务 id（默认 $ANVIL_TASK_ID）"),
-    slice_key: str = typer.Option(None, "--slice", help="只看该切片（默认取当前 run 的切片）"),
+    cycle_key: str = typer.Option(
+        None, "--cycle", "--slice",
+        help="只看该迭代（cycle）；--slice 为兼容别名（默认取当前 run 的迭代）"),
     task_wide: bool = typer.Option(False, "--task-wide", help="显式拉取整个任务的消息"),
     limit: int = typer.Option(30, "--limit"),
     json_out: bool = typer.Option(False, "--json"),
 ):
     """拉取 cursor 之后的未读消息（不推进 cursor）。"""
     params: dict = {"task_id": task, "limit": limit}
-    if slice_key:
-        params["slice_key"] = slice_key
+    if cycle_key:
+        params["cycle_key"] = cycle_key
     if task_wide:
         params["task_wide"] = "true"
     out = _call("GET", "/api/v1/me/inbox", params=params)
     if json_out:
         _emit(out, True)
         return
-    scope = f" · 切片 {out.get('slice_key')}" if out.get("slice_key") else " · task-wide"
+    out_cycle = out.get("cycle_key") or out.get("slice_key")
+    scope = f" · 迭代 {out_cycle}" if out_cycle else " · task-wide"
     typer.echo(f"未读 {out['unread']} 条（cursor={out['cursor']}{scope}）")
     for it in out["items"]:
         typer.echo(f"[{it['id']}] {it['role']} · {it['kind']}: {it['text'][:200]}")
@@ -2779,8 +2782,8 @@ def inbox_check(
         typer.echo("（无未读消息）")
     else:
         commit_extra = ""
-        if out.get("slice_key"):
-            commit_extra += f" --slice {out['slice_key']}"
+        if out_cycle:
+            commit_extra += f" --cycle {out_cycle}"
         elif task_wide:
             commit_extra += " --task-wide"
         typer.echo(f"处理完后：anvil inbox commit --task {task}{commit_extra} "
@@ -2791,14 +2794,16 @@ def inbox_check(
 def inbox_commit(
     up_to: int = typer.Option(..., "--up-to", help="已处理到的最大消息 id"),
     task: str = typer.Option(DEFAULT_TASK, "--task", help="任务 id（默认 $ANVIL_TASK_ID）"),
-    slice_key: str = typer.Option(None, "--slice", help="提交该切片的 cursor"),
+    cycle_key: str = typer.Option(
+        None, "--cycle", "--slice",
+        help="提交该迭代（cycle）的 cursor；--slice 为兼容别名"),
     task_wide: bool = typer.Option(False, "--task-wide", help="提交整个任务的 cursor"),
     json_out: bool = typer.Option(False, "--json"),
 ):
     """提交 cursor（只前进；崩溃未提交会重复投递，at-least-once）。"""
     payload: dict = {"task_id": task, "up_to": up_to}
-    if slice_key:
-        payload["slice_key"] = slice_key
+    if cycle_key:
+        payload["cycle_key"] = cycle_key
     if task_wide:
         payload["task_wide"] = True
     out = _call("POST", "/api/v1/me/inbox/commit", payload)
@@ -3276,7 +3281,8 @@ def step_show(
             kind = " [decision]"
         elif st.get("kind") == "plan_slices":
             kind = " [plan_slices]"
-        slice_info = f" slice={st['slice_key']}" if st.get("slice_key") else ""
+        st_cycle = st.get("cycle_key") or st.get("slice_key")
+        slice_info = f" cycle={st_cycle}" if st_cycle else ""
         rework = ""
         if st.get("kind") == "decision":
             rework = f" rework={st.get('rework_count', 0)}/{st.get('max_rework', 0)}"

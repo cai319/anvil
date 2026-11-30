@@ -40,16 +40,19 @@ def start_run(body: dict, request: Request, conn=Depends(get_db),
         conflict = services.tasks.planning_conflict(conn, task)
         if conflict:
             raise HTTPException(status_code=409, detail=conflict)
-    # 幂等：同任务/切片同角色已有活跃 run 时直接返回它（不二次 spawn；多角色可各有一 run）。
-    exact_slice = "slice_key" in body
-    slice_key = body.get("slice_key") if exact_slice else None
+    # 幂等：同任务/cycle 同角色已有活跃 run 时直接返回它（不二次 spawn；多角色可各有一 run）。
+    # T42：cycle_key 为权威字段；旧客户端仍可只传 slice_key。
+    exact_cycle = "cycle_key" in body or "slice_key" in body
+    cycle_key = body.get("cycle_key")
+    if cycle_key is None:
+        cycle_key = body.get("slice_key")
     if task_id and role:
         existing = (services.runs.find_active_run(
-            conn, task_id, role, slice_key=slice_key)
-            if exact_slice else services.runs.find_active_run(conn, task_id, role))
+            conn, task_id, role, cycle_key=cycle_key)
+            if exact_cycle else services.runs.find_active_run(conn, task_id, role))
         if existing:
             return existing
-    run = services.runs.create_run(conn, role, task_id, slice_key=slice_key)
+    run = services.runs.create_run(conn, role, task_id, cycle_key=cycle_key)
     orch = getattr(request.app.state, "orchestrator", None)
     if orch:
         try:
@@ -221,12 +224,14 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
         dispatch_service.clear_inbound_context_returns(conn, run_id)
     mgr = daemon_service.get_manager()
     _terminate(run)
+    # T42：run 生命周期读 cycle_key；旧行缺列时回退 slice_key。
+    run_cycle = run.get("cycle_key") or run.get("slice_key")
     if mode == "session":
         # 丢弃任务上下文前先固化知识快照（full reset 会连 notes 一起清，不需要）。
         try:
             services.memory.consolidate_context(
                 conn, run["role_slug"], run.get("task_id"),
-                "run-session-reset", run_id, slice_key=run.get("slice_key"))
+                "run-session-reset", run_id, slice_key=run_cycle)
         except Exception:  # noqa: BLE001 —— 快照失败不阻断 reset
             pass
 
@@ -242,7 +247,7 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
             # 只清该 run 所属的 context；角色在其它任务/切片上的会话保留。
             mgr.reset_session(
                 run["role_slug"], task_id=run.get("task_id"),
-                slice_key=run.get("slice_key"),
+                slice_key=run_cycle,
                 slice_id=str(run.get("step_id") or "").strip() or None)
         else:
             mgr.reset_session(run["role_slug"])
@@ -251,7 +256,7 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
         daemon_service.clear_session(
             conn, run["role_slug"], "session reset",
             task_key_value=daemon_service.context_key(
-                run.get("task_id"), run.get("slice_key"),
+                run.get("task_id"), run_cycle,
                 slice_id=str(run.get("step_id") or "").strip() or None))
     elif mode == "full":
         daemon_service.clear_session(conn, run["role_slug"], "full reset")

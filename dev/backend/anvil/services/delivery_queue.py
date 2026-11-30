@@ -612,6 +612,29 @@ class DeliveryQueueMixin:
                     conn, r.role, item.task_id, run_id=item.run_id,
                     slice_key=item.slice_key) + "\n\n" + task_prefix
                 r.cic_pending = False
+        elif item.run_id:
+            # warm 唤醒：native session 已存在且 cic_pending=false，只投递增量
+            # （wake note / 新未读 / 简报-workflow 状态），不重复完整上下文包。
+            from . import context_assembler
+            stage = None
+            if getattr(config, "CONTEXT_ASSEMBLER_V2", True):
+                stage = context_assembler.packet_stage_for_run(conn, item.run_id)
+            row = conn.execute(
+                "SELECT native_session_id FROM runs WHERE id=?",
+                (item.run_id,)).fetchone()
+            if stage and row is not None and row["native_session_id"]:
+                packet = context_assembler.build_wake_packet(
+                    conn, run_id=item.run_id, role=r.role,
+                    task_id=item.task_id, stage=stage, warm=True,
+                    slice_key=item.slice_key, wake_note=rendered_note)
+                context_assembler.record_packet(conn, packet)
+                conn.commit()
+                packet_text = packet.render()
+            else:
+                prefix = (r.handoff_pending
+                          + self._context_hint(r, item.task_id, item.slice_key,
+                                               slice_id=item.slice_id)
+                          + task_prefix)
         else:
             prefix = (r.handoff_pending
                       + self._context_hint(r, item.task_id, item.slice_key,
