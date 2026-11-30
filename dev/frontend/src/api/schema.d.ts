@@ -8550,6 +8550,8 @@ export interface components {
             delivers?: string[];
             /** Acceptance */
             acceptance?: string[];
+            /** Phase */
+            phase?: "expand" | "migrate" | "contract" | null;
         };
         /**
          * WorkflowDefinitionOut

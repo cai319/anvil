@@ -59,6 +59,17 @@ export function loopKindLabel(kind: unknown): string {
   return LOOP_KINDS.has(value) ? LOOP_KIND_LABELS[value] : "";
 }
 
+/** refactor loop 的 cycle 阶段：expand → migrate → contract。 */
+export type CyclePhase = "expand" | "migrate" | "contract";
+
+const CYCLE_PHASES = new Set<CyclePhase>(["expand", "migrate", "contract"]);
+
+/** 归一化 cycle.phase；缺失或非 refactor 值时返回 null。 */
+export function cyclePhaseOf(value: unknown): CyclePhase | null {
+  const phase = text(value);
+  return CYCLE_PHASES.has(phase as CyclePhase) ? (phase as CyclePhase) : null;
+}
+
 export interface WorkflowViewCycle {
   cycle_key: string;
   title: string | null;
@@ -70,6 +81,8 @@ export interface WorkflowViewCycle {
   /** 审批/读模型：cycle 交付物与验收（schema_version=2）。 */
   delivers?: string[];
   acceptance?: string[];
+  /** refactor 阶段；非重构 loop 为 null。 */
+  phase: CyclePhase | null;
   slices: WorkflowViewSlice[];
 }
 
@@ -147,6 +160,7 @@ export interface WorkflowSlicesCycleInput {
   pending_decision_count?: number | null;
   delivers?: string[] | null;
   acceptance?: string[] | null;
+  phase?: string | null;
 }
 
 export interface WorkflowSlicesLoopInput {
@@ -249,6 +263,7 @@ function viewFromSteps(workflow: WorkflowFallback): WorkflowView {
         slice_count: group.total,
         done_count: group.done,
         pending_decision_count: pendingDecisionCount(cycleSlices),
+        phase: null,
         slices: cycleSlices,
       };
     });
@@ -313,6 +328,7 @@ function viewFromSlices(
         || pendingDecisionCount(cycleSlices),
       delivers: (cycle.delivers ?? []).map(text).filter(Boolean),
       acceptance: (cycle.acceptance ?? []).map(text).filter(Boolean),
+      phase: cyclePhaseOf(cycle.phase),
       slices: cycleSlices,
     };
   });

@@ -23,6 +23,9 @@ STEP_DONE = ("approved", "skipped")
 # loop kind 的公开词表；读侧只透传已知值，避免历史/脏数据让响应校验失败。
 LOOP_KINDS = ("delivery", "verification", "integration", "refactor")
 
+# refactor loop 的 cycle 阶段词表；同样只透传已知值。
+REFACTOR_CYCLE_PHASES = ("expand", "migrate", "contract")
+
 # 聚合优先级：失败/驳回/进行中/待审核优先于“全部完成”。
 _STATUS_PRIORITY = ("failed", "rejected", "running", "submitted")
 
@@ -103,12 +106,15 @@ def _cycle_specs(loop: dict) -> dict[str, dict]:
         key = str(item.get("key") or item.get("id") or "").strip()
         if not key:
             continue
+        raw_phase = str(item.get("phase") or "").strip()
         specs[key] = {
             "title": str(item.get("title") or "").strip() or None,
             "delivers": _text_list(item.get("delivers")),
             "acceptance": _text_list(item.get("acceptance")),
             "entry": _text_list(item.get("entry")),
             "blocked_by": _text_list(item.get("blocked_by")),
+            # refactor 阶段（expand/migrate/contract）；其他 kind 或脏值时置空。
+            "phase": raw_phase if raw_phase in REFACTOR_CYCLE_PHASES else None,
         }
     return specs
 
@@ -224,6 +230,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "entry": list(spec.get("entry") or row_spec.get("entry") or []),
             "blocked_by": list(
                 row_spec.get("blocked_by") or spec.get("blocked_by") or []),
+            # 只从 definition 的 cycle 规格取阶段；行上的 phase 是 body step 阶段。
+            "phase": spec.get("phase"),
         })
 
     # loop 层级：嵌套 header 的 parent_slice_id 指向外层 loop header。

@@ -434,6 +434,8 @@ class WorkflowCycleOut(BaseModel):
     # 审批/读模型：cycle 交付物与验收（schema_version=2 必填）。
     delivers: list[str] = Field(default_factory=list)
     acceptance: list[str] = Field(default_factory=list)
+    # refactor loop 的阶段：expand → migrate → contract（其他 kind 为 None）。
+    phase: Literal["expand", "migrate", "contract"] | None = None
 
 
 class WorkflowLoopOut(BaseModel):

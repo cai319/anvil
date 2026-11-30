@@ -462,6 +462,96 @@ def _default_loop_body(kind: str, roles: dict[str, str]) -> list[dict]:
     return body
 
 
+REFACTOR_CYCLE_PHASES = ("expand", "migrate", "contract")
+
+
+def _validate_refactor_cycles(raw, *, where: str) -> None:
+    """refactor loop 必须按 expand → migrate → contract 表达。
+
+    - 恰好一个 ``phase=expand``，且是第一个 cycle；
+    - 至少一个 ``phase=migrate``；
+    - 恰好一个 ``phase=contract``，且是最后一个 cycle；
+    - contract 的直接/间接 ``blocked_by`` 必须覆盖全部 migrate cycle，保证
+      contract 只能在所有迁移完成后开始。
+
+    artifact 引用无法静态声明阶段，refactor 必须显式写 cycles。
+    """
+    if isinstance(raw, dict):
+        raise ConflictError(
+            f"{where}: refactor loops require explicit cycles with phase "
+            "expand → migrate → contract; artifact references are not supported")
+    if not isinstance(raw, list) or not raw:
+        raise ConflictError(
+            f"{where}: refactor loops require a non-empty explicit cycles list "
+            "with phase expand → migrate → contract")
+    phases: list[str] = []
+    keys: list[str] = []
+    for index, item in enumerate(raw):
+        field = f"{where}[{index}].phase"
+        if not isinstance(item, dict):
+            raise ConflictError(
+                f"{field} is required for refactor loops; expected "
+                "expand, migrate or contract")
+        phase = str(item.get("phase") or "").strip()
+        if not phase:
+            raise ConflictError(
+                f"{field} is required for refactor loops; expected "
+                "expand, migrate or contract")
+        if phase not in REFACTOR_CYCLE_PHASES:
+            raise ConflictError(
+                f"{field} {phase!r} is invalid for refactor loops; expected "
+                "expand, migrate or contract")
+        key = str(item.get("key") or item.get("id") or "").strip() or f"#{index}"
+        phases.append(phase)
+        keys.append(key)
+
+    expand_indexes = [i for i, phase in enumerate(phases) if phase == "expand"]
+    migrate_indexes = [i for i, phase in enumerate(phases) if phase == "migrate"]
+    contract_indexes = [i for i, phase in enumerate(phases) if phase == "contract"]
+
+    if len(expand_indexes) != 1:
+        raise ConflictError(
+            f"{where}: refactor loops require exactly one phase=expand cycle, "
+            f"found {len(expand_indexes)}")
+    if expand_indexes[0] != 0:
+        raise ConflictError(
+            f"{where}[{expand_indexes[0]}].phase=expand must be the first cycle "
+            "in a refactor loop")
+    if not migrate_indexes:
+        raise ConflictError(
+            f"{where}: refactor loops require at least one phase=migrate cycle "
+            "between expand and contract")
+    if len(contract_indexes) != 1:
+        raise ConflictError(
+            f"{where}: refactor loops require exactly one phase=contract cycle, "
+            f"found {len(contract_indexes)}")
+    if contract_indexes[0] != len(raw) - 1:
+        raise ConflictError(
+            f"{where}[{contract_indexes[0]}].phase=contract must be the last "
+            "cycle in a refactor loop")
+
+    blockers = {
+        key: [str(dep).strip() for dep in _as_list(item.get("blocked_by"))
+              if str(dep).strip()]
+        for key, item in zip(keys, raw)
+    }
+    contract_key = keys[contract_indexes[0]]
+    reachable: set[str] = set()
+    stack = list(blockers.get(contract_key, ()))
+    while stack:
+        dep = stack.pop()
+        if dep in reachable:
+            continue
+        reachable.add(dep)
+        stack.extend(blockers.get(dep, ()))
+    missing = [keys[i] for i in migrate_indexes if keys[i] not in reachable]
+    if missing:
+        raise ConflictError(
+            f"{where}: contract cycle {contract_key!r} must be blocked_by every "
+            "phase=migrate cycle (directly or transitively); missing: "
+            + ", ".join(missing))
+
+
 def _apply_loop_v2_spec(conn: sqlite3.Connection, loop: dict, *,
                         where: str) -> dict:
     """校验一个 v2 loop 的 kind/roles，并在缺 body 时生成默认阶段序列。"""
@@ -495,6 +585,9 @@ def _apply_loop_v2_spec(conn: sqlite3.Connection, loop: dict, *,
                 f"{where}.roles.{key}: onboarding assistant {role!r} "
                 "cannot execute loop steps")
         roles[str(key)] = role
+
+    if kind == "refactor":
+        _validate_refactor_cycles(out.get("cycles"), where=f"{where}.cycles")
 
     body = out.get("body")
     if body is None:

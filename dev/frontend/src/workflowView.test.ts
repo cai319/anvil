@@ -238,3 +238,46 @@ describe("toWorkflowView fallback for old responses", () => {
     expect(view.standalone.map((s) => s.step_id)).toEqual(["plain"]);
   });
 });
+
+describe("refactor cycle phases in the slices read model", () => {
+  it("exposes expand → migrate → contract on cycles and null elsewhere", () => {
+    const view = toWorkflowView({
+      workflow_id: "W10",
+      task_id: "T10",
+      loops: [{
+        loop_id: "rewrite",
+        kind: "refactor",
+        cycles: ["expand", "migrate", "contract"],
+        body: ["implement", "verify"],
+        concurrency: "serial",
+      }],
+      cycles: [
+        {
+          cycle_key: "expand", title: "盘点", loop_id: "rewrite", status: "pending",
+          slice_count: 2, done_count: 0, pending_decision_count: 0,
+          phase: "expand",
+        },
+        {
+          cycle_key: "migrate", title: "迁移", loop_id: "rewrite", status: "pending",
+          slice_count: 2, done_count: 0, pending_decision_count: 0,
+          phase: "migrate",
+        },
+        {
+          cycle_key: "contract", title: "收敛", loop_id: "rewrite", status: "pending",
+          slice_count: 2, done_count: 0, pending_decision_count: 0,
+          phase: "contract",
+        },
+        {
+          cycle_key: "legacy", title: "旧值", loop_id: "rewrite", status: "pending",
+          slice_count: 1, done_count: 0, pending_decision_count: 0,
+          phase: "weird",
+        },
+      ],
+      slices: [],
+    }, { id: "W10", task_id: "T10", steps: [] });
+
+    expect(view.loops[0].cycles.map((c) => c.phase)).toEqual([
+      "expand", "migrate", "contract", null,
+    ]);
+  });
+});
