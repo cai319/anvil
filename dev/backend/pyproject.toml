@@ -23,3 +23,6 @@ windows = ["pywin32>=306"]
 
 [tool.setuptools.packages.find]
 include = ["anvil*"]
+
+[tool.setuptools.package-data]
+"anvil.prompts" = ["*.md"]
