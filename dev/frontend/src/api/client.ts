@@ -2125,8 +2125,8 @@ export type WorkflowStep = Required<Schemas["WorkflowStepOut"]> & {
   artifact_verification?: ArtifactVerification | null;
 };
 
-/** 工作流状态：后端 OpenAPI 派生，但排除没有写入方的 ``failed``（用 terminated）。 */
-export type WorkflowStatus = Exclude<Schemas["WorkflowOut"]["status"], "failed">;
+/** 工作流状态：后端公开 schema 只有 running/done/terminated（历史 failed 读取时归一）。 */
+export type WorkflowStatus = Schemas["WorkflowOut"]["status"];
 
 export type Workflow = Required<Omit<Schemas["WorkflowOut"], "steps" | "status">> & {
   status: WorkflowStatus;

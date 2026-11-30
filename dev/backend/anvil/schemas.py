@@ -468,7 +468,7 @@ class WorkflowOut(BaseModel):
 
     id: str
     task_id: str
-    status: Literal["running", "done", "failed", "terminated"]
+    status: Literal["running", "done", "terminated"]
     created_by: str | None = None
     created_at: str
     approved_at: str | None = None

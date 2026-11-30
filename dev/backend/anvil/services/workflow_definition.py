@@ -2113,11 +2113,21 @@ def _definition_deferred(tree: dict) -> list[dict]:
     return out
 
 
-def _node_covers(node: dict, text: str, index: int) -> bool:
-    normalized = _norm_text(text)
+def _refs_cover_brief(node: dict, text: str, index: int) -> bool:
+    """`brief_refs` 覆盖判定：序号优先，其次原文（忽略空白/大小写）。"""
     refs = _slice_brief_refs(node)
-    if text in refs or str(index) in refs or normalized in {_norm_text(r) for r in refs}:
+    if str(index) in refs:
         return True
+    if text in refs:
+        return True
+    normalized = _norm_text(text)
+    return any(_norm_text(ref) == normalized for ref in refs)
+
+
+def _node_covers(node: dict, text: str, index: int) -> bool:
+    if _refs_cover_brief(node, text, index):
+        return True
+    normalized = _norm_text(text)
     for raw in _as_list(node.get("acceptance")):
         accepted = _acceptance_text(raw)
         if accepted and (accepted == text or _norm_text(accepted) == normalized):
@@ -2233,9 +2243,8 @@ def build_plan_review(conn: sqlite3.Connection, wf: dict, plan: dict) -> dict:
         normalized = _norm_text(text)
         covering: list[str] = []
         for raw_slice in slices:
-            refs = _slice_brief_refs(raw_slice)
             accepted = _slice_acceptance_texts(raw_slice)
-            if (text in refs or str(item["index"]) in refs
+            if (_refs_cover_brief(raw_slice, text, item["index"])
                     or text in accepted
                     or normalized in {_norm_text(x) for x in accepted}):
                 covering.append(str(raw_slice.get("id") or ""))

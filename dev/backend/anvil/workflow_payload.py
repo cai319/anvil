@@ -25,7 +25,7 @@ _WARNED: set[str] = set()
 _WARN_LOCK = threading.Lock()
 _WARN_LIMIT = 1024
 
-_WORKFLOW_STATUSES = ("running", "done", "failed", "terminated")
+_WORKFLOW_STATUSES = ("running", "done", "terminated")
 _WEIGHTS = (None, "light", "standard", "strict")
 _DECISION_AUTHORITIES = (None, "", "ai", "human", "joint")
 
@@ -396,6 +396,12 @@ def normalize_workflow_payload(workflow: Any, *,
         return workflow
     out = dict(workflow)
     ctx = context or str(out.get("id") or "-")
+    # 历史脏数据：`failed` 从来不是 workflow 的真实状态（见 db.py 列注释）。
+    # 公开 schema 已移除该值，读取时别名到 `terminated`，避免响应校验 500；
+    # 不重写 DB，保留原始行以便审计。对 v1/v2 都生效（读别名，不是形状改写）。
+    if out.get("status") == "failed":
+        _warn(ctx, "status", "failed")
+        out["status"] = "terminated"
     legacy = response_schema_version(out) < 2
 
     if legacy:
@@ -413,7 +419,7 @@ def normalize_workflow_payload(workflow: Any, *,
         status = out.get("status")
         if status not in _WORKFLOW_STATUSES:
             _warn(ctx, "status", status)
-            out["status"] = "failed"
+            out["status"] = "terminated"
 
     weight = out.get("weight")
     if weight not in _WEIGHTS:
