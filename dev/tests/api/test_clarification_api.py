@@ -322,3 +322,54 @@ async def test_confirmed_weight_normalizes_workflow_draft(client, seeded):
         })
     assert draft.status_code == 201, draft.text
     assert draft.json()["tree"]["weight"] == "light"
+
+
+async def test_confirm_rejects_legacy_slices_shape(client, seeded):
+    tid = await _create_task(client, "T-SHAPE")
+    await _dispatch(client, tid)
+    await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})
+    resp = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"plan_shape": "slices"})
+    assert resp.status_code == 422, resp.text
+    assert "plan_shape" in resp.text
+
+
+async def test_confirm_accepts_loop_shape(client, seeded):
+    tid = await _create_task(client, "T-LOOP")
+    await _dispatch(client, tid)
+    await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})
+    resp = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"plan_shape": "loop", "acknowledge_open_questions": True})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["clarification"]["plan_shape"] == "loop"
+
+
+async def test_legacy_slices_brief_reads_as_loop(client, seeded, app):
+    import json
+
+    from anvil.db import open_conn
+
+    tid = await _create_task(client, "T-LEGACY")
+    await _dispatch(client, tid)
+    conn = open_conn(app.state.db_path)
+    try:
+        brief = _brief()
+        brief["plan_shape"] = "slices"
+        conn.execute(
+            "UPDATE tasks SET clarification_status='confirmed', "
+            "intent_brief_json=? WHERE id=?",
+            (json.dumps(brief, ensure_ascii=False), tid))
+        conn.commit()
+    finally:
+        conn.close()
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["plan_shape"] == "loop"
+    assert state["brief"]["plan_shape"] == "loop"
+    assert state["ready"] is True

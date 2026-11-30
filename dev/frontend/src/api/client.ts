@@ -2194,7 +2194,7 @@ export type TaskWeightResult = Required<Schemas["TaskWeightOut"]>;
 
 export type ClarificationStatus =
   | "none" | "in_progress" | "confirmed" | "skipped" | "stale";
-export type ClarificationPlanShape = "flat" | "slices" | "auto";
+export type ClarificationPlanShape = "flat" | "loop" | "auto";
 
 export interface IntentBrief {
   goal?: string;

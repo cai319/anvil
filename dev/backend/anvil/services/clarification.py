@@ -28,7 +28,9 @@ MAX_ROUNDS = 10
 CLARIFY_MARKER = "[anvil:clarify]"
 QUESTION_BLOCK_RE = re.compile(
     r"```anvil-questions\s*\n?(.*?)```", re.IGNORECASE | re.DOTALL)
-PLAN_SHAPES = ("flat", "slices", "auto")
+PLAN_SHAPES = ("flat", "loop", "auto")
+# 升级前的 `slices` 只作为历史只读值：读侧映射为 `loop`，新写入一律拒绝。
+LEGACY_PLAN_SHAPES = ("slices",)
 LIST_FIELDS = (
     "non_goals", "constraints", "acceptance", "assumptions", "open_questions", "risks")
 TEXT_FIELDS = ("goal", "true_intent", "weight_rationale", "plan_shape_rationale")
@@ -175,7 +177,8 @@ def basis_hash(task: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _normalize_brief(brief: dict | None, *, strict: bool) -> dict:
+def _normalize_brief(brief: dict | None, *, strict: bool,
+                     allow_legacy_shape: bool = False) -> dict:
     if brief is None:
         brief = {}
     if not isinstance(brief, dict):
@@ -204,9 +207,14 @@ def _normalize_brief(brief: dict | None, *, strict: bool) -> dict:
         out["weight"] = weight
     if brief.get("plan_shape") is not None:
         shape = str(brief["plan_shape"]).strip().lower()
-        if shape not in PLAN_SHAPES:
-            raise ValueError(f"invalid brief.plan_shape: {brief['plan_shape']!r}")
-        out["plan_shape"] = shape
+        if shape in PLAN_SHAPES:
+            out["plan_shape"] = shape
+        elif allow_legacy_shape and shape in LEGACY_PLAN_SHAPES:
+            out["plan_shape"] = shape
+        else:
+            raise ValueError(
+                f"invalid brief.plan_shape: {brief['plan_shape']!r}; expected one "
+                f"of {', '.join(PLAN_SHAPES)}")
 
     if strict:
         missing = [key for key in CONFIRM_REQUIRED_TEXT if not out.get(key)]
@@ -219,9 +227,16 @@ def _normalize_brief(brief: dict | None, *, strict: bool) -> dict:
     return out
 
 
+def _present_plan_shape(shape: Any) -> Any:
+    """读侧展示：历史 `slices` 映射为 `loop`。"""
+    value = str(shape).strip().lower() if shape is not None else None
+    return "loop" if value in LEGACY_PLAN_SHAPES else shape
+
+
 def brief_ready(brief: dict | None) -> bool:
     try:
-        _normalize_brief(brief, strict=True)
+        # 读侧兼容历史 `slices`，否则旧简报会被判成未就绪而无法继续规划。
+        _normalize_brief(brief, strict=True, allow_legacy_shape=True)
         return True
     except ValueError:
         return False
@@ -302,15 +317,18 @@ def project_brief(conn: sqlite3.Connection, task_id: str, brief: dict) -> Path:
 def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
     task = _require_task(conn, task_id)
     status = str(task.get("clarification_status") or "none")
-    brief = task.get("intent_brief")
-    if not isinstance(brief, dict):
-        brief = None
-    ready = brief_ready(brief)
+    raw_brief = task.get("intent_brief")
+    if not isinstance(raw_brief, dict):
+        raw_brief = None
+    ready = brief_ready(raw_brief)
+    brief = dict(raw_brief) if raw_brief is not None else None
+    if brief is not None and "plan_shape" in brief:
+        brief["plan_shape"] = _present_plan_shape(brief["plan_shape"])
     weight = (brief or {}).get("weight") or task.get("workflow_weight")
     weight_source = task.get("workflow_weight_source")
     if weight and not weight_source:
         weight_source = "cindy" if brief else None
-    plan_shape = (brief or {}).get("plan_shape")
+    plan_shape = _present_plan_shape((raw_brief or {}).get("plan_shape"))
     can_edit = status in ("in_progress", "stale")
     if status == "confirmed":
         can_edit = (not _has_active_run(conn, task_id)
@@ -710,15 +728,16 @@ def enforce_plan_shape(conn: sqlite3.Connection, task_id: str, tree: dict) -> No
     """按已确认简报的 plan_shape 校验 workflow 结构。
 
     - flat：不允许 plan_slices 步骤或 loop 模板；
-    - slices：必须同时有 plan_slices 步骤与 loop 模板；
-    - auto：不约束。
+    - loop / auto：本层暂不约束（step-level loop 结构校验在后续任务）；
+    - slices（历史只读）：仍按旧路径要求 plan_slices 步骤 + 顶层 loop 模板。
+    读取的是落库原始值，因此旧简报的 slices 不会被读侧映射丢失。
     在 normalize_definition 之后调用，检查服务端展开后的实际结构。
     """
     brief = confirmed_brief(conn, task_id)
     if not brief:
         return
     shape = str(brief.get("plan_shape") or "auto").strip().lower()
-    if shape == "auto":
+    if shape in ("auto", "loop"):
         return
     steps = tree.get("steps") or tree.get("children") or []
     has_plan_slices = any(
