@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import config
+from . import config, run_status
 from . import shutdown as shutdown_service
 from .api import (
     actions, agent_inbox, board, check_jobs, event_log, events, feature_flags, findings, governance, inbox, knowledge_repos, memory, poc_jobs, reminders, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
@@ -82,7 +82,7 @@ def _pump_role_exit(db_path: str, orchestrator, role: str, code: int,
     try:
         row = c.execute(
             "SELECT id, started_at FROM runs WHERE id=? AND role_slug=? "
-            "AND status IN ('created','projecting','running')",
+            f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)})",
             (run_id, role),
         ).fetchone()
     finally:

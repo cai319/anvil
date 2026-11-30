@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .workflow_payload import normalize_weight, normalize_workflow_payload
+from .workflow_payload import normalize_workflow_payload
 
 
 class TaskStatus(str, Enum):
@@ -485,7 +485,7 @@ class WorkflowOut(BaseModel):
 
     id: str
     task_id: str
-    status: Literal["running", "done", "failed", "terminated"]
+    status: Literal["running", "done", "terminated"]
     created_by: str | None = None
     created_at: str
     approved_at: str | None = None
@@ -650,15 +650,7 @@ class WorkflowGraphOut(BaseModel):
 
 
 class WorkflowHistoryOut(BaseModel):
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_weight(cls, data):
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        out["weight"] = normalize_weight(out.get("weight"))
-        return out
-
+    # weight 已在 services.workflow.list_for_task 经单一入口归一化，此处不再重复。
     id: str
     task_id: str
     status: str

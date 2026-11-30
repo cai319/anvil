@@ -13,7 +13,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config
+from .. import config, run_status
 from ..util import now_iso
 from . import ledger
 from . import rsi_operators
@@ -45,7 +45,6 @@ def redact(text: str, limit: int = 1200) -> str:
     value = _HOME_RE.sub("~", value)
     return value[:max(0, int(limit))]
 
-ACTIVE_RUN_STATUSES = ("created", "projecting", "running", "submitted", "reviewing", "suspended")
 EXCLUDED_ROLES = {"human", "system", "workflow"}
 SEVERE_TRIGGERS = {"step_failure", "rework", "review_reject"}
 
@@ -348,8 +347,9 @@ def preempt(conn: sqlite3.Connection, role: str, *, reason: str = "task wake") -
         return {"preempted": 0, "run_ids": []}
     rows = conn.execute(
         "SELECT id FROM runs WHERE role_slug=? AND origin='rsi_reflect' "
-        "AND status IN (" + ",".join("?" * len(ACTIVE_RUN_STATUSES)) + ")",
-        (role, *ACTIVE_RUN_STATUSES)).fetchall()
+        "AND status IN ("
+        + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES) + ")",
+        (role, *run_status.ACTIVE_RUN_STATUSES)).fetchall()
     now = now_iso()
     ids: list[str] = []
     for row in rows:
@@ -412,9 +412,10 @@ def evolving_state(conn: sqlite3.Connection, role: str) -> dict:
         return {"state": None, "run_id": None}
     row = conn.execute(
         "SELECT id FROM runs WHERE role_slug=? AND origin='rsi_reflect' "
-        "AND status IN (" + ",".join("?" * len(ACTIVE_RUN_STATUSES)) + ") "
+        "AND status IN ("
+        + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES) + ") "
         "ORDER BY started_at DESC LIMIT 1",
-        (role, *ACTIVE_RUN_STATUSES)).fetchone()
+        (role, *run_status.ACTIVE_RUN_STATUSES)).fetchone()
     if row is None:
         return {"state": None, "run_id": None}
     return {"state": "evolving", "run_id": str(row["id"])}
@@ -1092,7 +1093,8 @@ def reap_reflections(conn: sqlite3.Connection, *, limit: int = 10) -> list[dict]
         return []
     rows = conn.execute(
         "SELECT * FROM runs WHERE origin='rsi_reflect' AND status IN "
-        "('completed','failed','abandoned') ORDER BY COALESCE(ended_at, started_at) "
+        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)}) "
+        "ORDER BY COALESCE(ended_at, started_at) "
         "LIMIT ?", (max(1, min(int(limit), 100)),)).fetchall()
     out: list[dict] = []
     for run in rows:

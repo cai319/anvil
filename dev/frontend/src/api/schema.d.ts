@@ -9093,7 +9093,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "running" | "done" | "failed" | "terminated";
+            status: "running" | "done" | "terminated";
             /** Created By */
             created_by?: string | null;
             /** Created At */

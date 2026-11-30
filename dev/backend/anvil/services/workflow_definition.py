@@ -5,7 +5,10 @@ import re
 import sqlite3
 
 from .. import config
-from ..definition_schema import definition_schema_version, validate_definition_shapes
+from ..definition_schema import (
+    definition_schema_version, entry_texts, validate_definition_shapes,
+    validate_entry,
+)
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from ..workflow_payload import normalize_definition_payload
 from . import dossier, leases, ledger, reviews, weights
@@ -374,19 +377,7 @@ def _validate_entry_shapes(tree: dict) -> None:
         if not isinstance(node, dict):
             return
         if "entry" in node:
-            value = node["entry"]
-            if value is not None and not isinstance(value, (str, list, tuple)):
-                raise ConflictError(
-                    f"{where}: entry must be a string or a list of strings")
-            if isinstance(value, (list, tuple)):
-                for item in value:
-                    if isinstance(item, str):
-                        continue
-                    if isinstance(item, dict) and (
-                            item.get("text") or item.get("criterion")):
-                        continue
-                    raise ConflictError(
-                        f"{where}: entry must be a string or a list of strings")
+            validate_entry(node["entry"], where=f"{where}: entry")
         loop = node.get("loop")
         if isinstance(loop, dict):
             for body_step in _as_list(loop.get("body")):
@@ -1656,27 +1647,12 @@ ENTRY_HEADER = (
 
 
 def _entry_list(value, *, where: str) -> list[str]:
-    """规范化入口准则：接受字符串或字符串列表，拒绝其它形状。
+    """规范化入口准则（委托 ``definition_schema.entry_texts``，单一实现）。
 
     入口准则是 Cindy 在设计 workflow 时写下的前置条件；运行时只作为提示与
     自检依据，不改变调度（依赖完成等机械门仍由引擎保证）。
     """
-    if value is None:
-        return []
-    if isinstance(value, str):
-        text = value.strip()
-        return [text] if text else []
-    if isinstance(value, (list, tuple)):
-        out: list[str] = []
-        for item in value:
-            if isinstance(item, dict):
-                text = str(item.get("text") or item.get("criterion") or "").strip()
-            else:
-                text = str(item or "").strip()
-            if text:
-                out.append(text)
-        return out
-    raise ConflictError(f"{where}: entry must be a string or a list of strings")
+    return entry_texts(value, where=where)
 
 
 def _entry_block(entry: list[str]) -> str:
@@ -2214,11 +2190,21 @@ def _definition_deferred(tree: dict) -> list[dict]:
     return out
 
 
-def _node_covers(node: dict, text: str, index: int) -> bool:
-    normalized = _norm_text(text)
+def _refs_cover_brief(node: dict, text: str, index: int) -> bool:
+    """`brief_refs` 覆盖判定：序号优先，其次原文（忽略空白/大小写）。"""
     refs = _slice_brief_refs(node)
-    if text in refs or str(index) in refs or normalized in {_norm_text(r) for r in refs}:
+    if str(index) in refs:
         return True
+    if text in refs:
+        return True
+    normalized = _norm_text(text)
+    return any(_norm_text(ref) == normalized for ref in refs)
+
+
+def _node_covers(node: dict, text: str, index: int) -> bool:
+    if _refs_cover_brief(node, text, index):
+        return True
+    normalized = _norm_text(text)
     for raw in _as_list(node.get("acceptance")):
         accepted = _acceptance_text(raw)
         if accepted and (accepted == text or _norm_text(accepted) == normalized):
@@ -2334,9 +2320,8 @@ def build_plan_review(conn: sqlite3.Connection, wf: dict, plan: dict) -> dict:
         normalized = _norm_text(text)
         covering: list[str] = []
         for raw_slice in slices:
-            refs = _slice_brief_refs(raw_slice)
             accepted = _slice_acceptance_texts(raw_slice)
-            if (text in refs or str(item["index"]) in refs
+            if (_refs_cover_brief(raw_slice, text, item["index"])
                     or text in accepted
                     or normalized in {_norm_text(x) for x in accepted}):
                 covering.append(str(raw_slice.get("id") or ""))
