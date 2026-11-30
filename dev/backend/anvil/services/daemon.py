@@ -52,7 +52,8 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
         # 由 create_app 注入，避免 daemon 反向依赖 graph/nodes。
         self.on_project = None
         # 回调(run_id) -> prompt：写 stdin 前按最新 DB 重算提示词（wake_note/未读/
-        # continuation 头）。失败时退回入队快照，且不消费 wake_note。
+        # continuation 头）。失败时退回入队快照；快照已含的 wake_note 仍会消费，
+        # 避免下一次唤醒重复投递。
         self.on_render = None
         self._roles: dict[str, _Role] = {}
         self._guard = threading.Lock()
