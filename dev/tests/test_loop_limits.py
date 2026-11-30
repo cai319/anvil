@@ -40,9 +40,23 @@ def conn(tmp_path):
     c.close()
 
 
+def _cycle(key: str) -> dict:
+    """schema_version=2 要求 cycle 是带 delivers/acceptance 的对象。"""
+    return {
+        "key": key,
+        "title": key,
+        "delivers": [f"{key} 的交付物"],
+        "acceptance": [f"{key} 的验收通过"],
+    }
+
+
+def _cycles(count: int) -> list[dict]:
+    return [_cycle(f"c{i}") for i in range(count)]
+
+
 def _loop(*, kind="delivery", roles=None, body=None, cycles=None, **extra) -> dict:
     loop = {"kind": kind, "roles": copy.deepcopy(ROLES if roles is None else roles)}
-    loop["cycles"] = ["c1"] if cycles is None else cycles
+    loop["cycles"] = [_cycle("c1")] if cycles is None else cycles
     if body is not None:
         loop["body"] = body
     loop.update(extra)
@@ -113,7 +127,7 @@ def test_v2_rejects_nesting_deeper_than_two(conn):
 
 def test_v2_accepts_one_level_of_nesting(conn):
     nested = _loop(body=[_leaf("x"), _leaf("y", "tester")])
-    top = _loop(cycles=["c1"], body=[_leaf("build"), {"id": "inner", "loop": nested}])
+    top = _loop(cycles=[_cycle("c1")], body=[_leaf("build"), {"id": "inner", "loop": nested}])
     definition = _v2(("deliver", top))
 
     wf = wf_service.create_workflow(conn, "T1", definition)
@@ -142,7 +156,7 @@ def test_v2_rejects_body_outside_two_to_six(conn, count):
 # ---- 显式 cycles ≤50 ------------------------------------------------------
 
 def test_v2_rejects_more_than_fifty_cycles(conn):
-    cycles = [f"c{i}" for i in range(51)]
+    cycles = _cycles(51)
     definition = _v2(("deliver", _loop(cycles=cycles)))
 
     with pytest.raises(ConflictError) as exc:
@@ -156,7 +170,7 @@ def test_v2_rejects_more_than_fifty_cycles(conn):
 
 
 def test_v2_accepts_exactly_fifty_cycles(conn):
-    cycles = [f"c{i}" for i in range(50)]
+    cycles = _cycles(50)
     definition = _v2(("deliver", _loop(cycles=cycles, body=[_leaf("a"), _leaf("b")])))
 
     wf = wf_service.create_workflow(conn, "T1", definition)
@@ -167,7 +181,7 @@ def test_v2_accepts_exactly_fifty_cycles(conn):
 # ---- 递归展开 slice ≤200 --------------------------------------------------
 
 def test_v2_rejects_more_than_two_hundred_expanded_slices(conn):
-    cycles = [f"c{i}" for i in range(50)]
+    cycles = _cycles(50)
     body = [_leaf(f"s{i}") for i in range(5)]  # 50 × 5 = 250 > 200
     definition = _v2(("deliver", _loop(cycles=cycles, body=body)))
 
@@ -181,7 +195,7 @@ def test_v2_rejects_more_than_two_hundred_expanded_slices(conn):
 
 
 def test_v2_accepts_exactly_two_hundred_expanded_slices(conn):
-    cycles = [f"c{i}" for i in range(50)]
+    cycles = _cycles(50)
     body = [_leaf(f"s{i}") for i in range(4)]  # 50 × 4 = 200
     definition = _v2(("deliver", _loop(cycles=cycles, body=body)))
 
