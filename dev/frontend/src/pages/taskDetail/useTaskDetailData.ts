@@ -5,7 +5,7 @@ import {
   type Role, type Run, type Task, type TaskChild, type TaskDecision, type TaskDispatch,
   type TaskLeases, type TaskRoleState, type TimelineEvent, type Workflow,
   type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics,
-  type WorkflowStep, type WorkflowTemplate,
+  type WorkflowSlices, type WorkflowStep, type WorkflowTemplate,
 } from "../../api/client";
 import { useLiveRefresh } from "../../useLiveRefresh";
 import { roleStatusFromServer, taskRoleState } from "../../roleStatus";
@@ -13,6 +13,7 @@ import { useRoleRuntimes } from "../../useRoleRuntimes";
 import { usePanelLayout } from "../../usePanelLayout";
 import { childFromDelegation, childFromDispatch } from "../../components/ChildTaskCard";
 import { CYCLE_TERM } from "../../sliceModel";
+import { loopConcurrencyEntries, toWorkflowView } from "../../workflowView";
 import {
   DEFAULT_TL_KIND, readInitialTaskRoute,
   type TaskTab, type TimelineFilter,
@@ -57,6 +58,7 @@ export function useTaskDetailData(id: string) {
   const [workflowLoaded, setWorkflowLoaded] = useState(false);
   const [workflowError, setWorkflowError] = useState<string | null>(null);
   const [workflowMetrics, setWorkflowMetrics] = useState<WorkflowMetrics | null>(null);
+  const [workflowSlices, setWorkflowSlices] = useState<WorkflowSlices | null>(null);
   const [graphDiff, setGraphDiff] = useState<WorkflowGraphResponse | null>(null);
   const [taskLeases, setTaskLeases] = useState<TaskLeases | null>(null);
   const workflowReqRef = useRef(0);
@@ -81,6 +83,17 @@ export function useTaskDetailData(id: string) {
 
   const displayWorkflow = viewingWorkflow ?? workflow;
   const isViewingHistory = Boolean(viewingWorkflow);
+  // 工作流页直接消费 slices 读模型；读模型为空时 toWorkflowView 回退到 workflow.steps。
+  const workflowView = useMemo(() => {
+    if (!displayWorkflow) return null;
+    const slices = workflowSlices?.workflow_id === displayWorkflow.id ? workflowSlices : null;
+    return toWorkflowView(slices, displayWorkflow);
+  }, [workflowSlices, displayWorkflow]);
+  const loopConcurrency = useMemo(
+    () => new Map((workflowView ? loopConcurrencyEntries(workflowView) : [])
+      .map((entry) => [entry.loop_id, entry])),
+    [workflowView],
+  );
 
   const refreshWorkflow = () => {
     const req = ++workflowReqRef.current;
@@ -125,6 +138,7 @@ export function useTaskDetailData(id: string) {
     if (!displayWorkflow) {
       setWorkflowMetrics(null);
       setGraphDiff(null);
+      setWorkflowSlices(null);
       return;
     }
     let alive = true;
@@ -134,6 +148,9 @@ export function useTaskDetailData(id: string) {
     api.getWorkflowGraph(displayWorkflow.id, "diff")
       .then((d) => alive && setGraphDiff(d))
       .catch(() => alive && setGraphDiff(null));
+    api.getWorkflowSlices(displayWorkflow.id)
+      .then((s) => alive && setWorkflowSlices(s))
+      .catch(() => alive && setWorkflowSlices(null));
     return () => { alive = false; };
   }, [displayWorkflow?.id, displayWorkflow?.updated_at]);
 
@@ -534,6 +551,8 @@ export function useTaskDetailData(id: string) {
     panel,
     displayWorkflow,
     isViewingHistory,
+    workflowView,
+    loopConcurrency,
     refreshWorkflow,
     refreshChildren,
     refreshDrafts,

@@ -2,27 +2,29 @@ import type {
   Task, Workflow, WorkflowGraphResponse, WorkflowMetrics, WorkflowStep,
 } from "../api/client";
 import { STATUS_META } from "../workflowGroups";
-import { SLICE_TERM } from "../sliceModel";
+import { LOOP_TERM, SLICE_TERM } from "../sliceModel";
+import { loopConcurrencyEntries, type WorkflowView } from "../workflowView";
+import { workflowStatusLabel } from "../workflowStatus";
 import { formatDuration } from "../time";
 import { Icon } from "./Icon";
 import { WEIGHT_META } from "./WorkflowWeightDialog";
 import { delegationMetricItems } from "../delegationObservability";
 
-export function WorkflowSummary({ workflow, taskStatus, metrics, diff }: {
+export function WorkflowSummary({ workflow, taskStatus, metrics, diff, view }: {
   workflow: Workflow;
   taskStatus: Task["status"];
   metrics: WorkflowMetrics | null;
   diff: WorkflowGraphResponse | null;
+  view?: WorkflowView | null;
 }) {
   // loop header 是聚合节点，不计入块进度。
   const blocks = workflow.steps.filter((s) => s.slice_kind !== "loop_header");
   const total = blocks.length;
   const approved = blocks.filter((s) => s.status === "approved").length;
   const percent = total ? Math.round((approved / total) * 100) : 0;
-  const stateLabel = workflow.status === "done"
-    ? (taskStatus === "done" ? "已完成" : "已完成 · 等待最终评审")
-    : workflow.status === "running" ? "推进中"
-      : workflow.status === "terminated" ? "已终止 · 历史执行" : "已失败";
+  const stateLabel = workflowStatusLabel(workflow.status, taskStatus);
+  const loopConcurrency = view ? loopConcurrencyEntries(view) : [];
+  const parallelLoops = loopConcurrency.filter((entry) => entry.parallel);
   const counts = (Object.keys(STATUS_META) as WorkflowStep["status"][])
     .map((status) => ({
       status,
@@ -46,6 +48,12 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff }: {
             title={workflow.weight_reason || WEIGHT_META[workflow.weight].hint}>
             {WEIGHT_META[workflow.weight].label}
             <small>{workflow.weight_source === "human" ? "人工" : ""}</small>
+          </span>
+        )}
+        {loopConcurrency.length > 0 && (
+          <span className="chip wf-summary-loops" title={`${LOOP_TERM}及其并发方式来自 slices 读模型`}>
+            {LOOP_TERM} {loopConcurrency.length}
+            {parallelLoops.length > 0 && ` · 并行 ${parallelLoops.length}`}
           </span>
         )}
         <div className="wf-summary-progress">
