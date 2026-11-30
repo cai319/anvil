@@ -8,8 +8,8 @@ export function TaskDetailHeader({ model }: { model: TaskDetailModel }) {
   const task = model.task;
   if (!task) return null;
   const {
-    id, busy, act, timeline, workflow, findingSummary, children, panel, tab, selectTab,
-    setError, setBusy,
+    id, busy, act, timeline, workflow, findingSummary, children, deliverables, panel, tab,
+    selectTab, setError, setBusy,
   } = model;
 
   return (
@@ -115,6 +115,9 @@ export function TaskDetailHeader({ model }: { model: TaskDetailModel }) {
       </button>
       <button className={`tab ${tab === "workflow" ? "active" : ""}`} onClick={() => selectTab("workflow")}>
         工作流 {workflow && <span className="tab-count">{workflow.steps.filter((s) => s.status === "approved").length}/{workflow.steps.length}</span>}
+      </button>
+      <button className={`tab ${tab === "deliverables" ? "active" : ""}`} onClick={() => selectTab("deliverables")}>
+        交付件 {deliverables && deliverables.count > 0 && <span className="tab-count">{deliverables.count}</span>}
       </button>
       {task.issue_board_enabled && (
         <button className={`tab ${tab === "findings" ? "active" : ""}`} onClick={() => selectTab("findings")}>

@@ -2749,3 +2749,18 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 .finding-verification.is-verified { background: #dcf0e2; color: #166534; }
 .finding-verification.is-pending { background: #dce8f6; color: #1d4ed8; }
 .finding-verification.is-failed { background: #f6dcdc; color: #b03030; }
+
+/* 任务交付件页签（T1）：自动聚合证据的只读列表 */
+.deliverables-panel { padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; }
+.deliverables-toolbar { display: flex; align-items: center; gap: 12px; }
+.deliverables-toolbar .small { margin-left: auto; }
+.deliverables-empty { padding: 24px 0; }
+.deliverable-group-title { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.deliverable-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.deliverable-item { border: 1px solid var(--border, #e3e3e3); border-radius: 8px; padding: 10px 12px; }
+.deliverable-heading { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.deliverable-title { font-weight: 600; }
+.deliverable-source { font-size: 12px; color: var(--muted, #777); }
+.deliverable-desc { margin: 4px 0 0; font-size: 13px; white-space: pre-wrap; }
+.deliverable-ref-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.deliverable-ref { font-size: 12px; word-break: break-all; background: var(--code-bg, #f4f4f4); padding: 2px 6px; border-radius: 4px; }
