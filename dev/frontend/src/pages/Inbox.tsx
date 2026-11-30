@@ -7,6 +7,7 @@ import {
   type Role,
   type RoleSuggestionOutcome,
 } from "../api/client";
+import { parseRevisionConflict } from "../api/errors";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { completionLabel } from "../knowledgeCard";
 import { formatDateTime } from "../time";
@@ -198,7 +199,14 @@ export function Inbox() {
       await refresh();
       return result;
     } catch (e) {
-      setError(String(e));
+      const revisionNotice = parseRevisionConflict(e);
+      if (revisionNotice) {
+        // 修订 409 是可恢复的状态变化：提示等待/重新预览，并刷新收件箱。
+        setNotice(revisionNotice);
+        await refresh();
+      } else {
+        setError(String(e));
+      }
       return undefined;
     } finally {
       setBusyId(null);

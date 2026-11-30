@@ -7,6 +7,7 @@ import {
   type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics,
   type WorkflowSlices, type WorkflowStep, type WorkflowTemplate,
 } from "../../api/client";
+import { parseRevisionConflict } from "../../api/errors";
 import { useLiveRefresh } from "../../useLiveRefresh";
 import { roleStatusFromServer, taskRoleState } from "../../roleStatus";
 import { useRoleRuntimes } from "../../useRoleRuntimes";
@@ -405,7 +406,14 @@ export function useTaskDetailData(id: string) {
       await fn();
       await refresh();
     } catch (e) {
-      setError(String(e));
+      const revisionNotice = parseRevisionConflict(e);
+      if (revisionNotice) {
+        // 修订 409 说明状态已推进：显示可操作提示并刷新任务/草案/工作流。
+        setError(revisionNotice);
+        await Promise.all([refresh(), refreshDrafts(), refreshWorkflow()]);
+      } else {
+        setError(String(e));
+      }
     } finally {
       setBusy(false);
     }

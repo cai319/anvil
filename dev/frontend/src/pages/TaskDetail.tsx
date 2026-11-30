@@ -22,12 +22,14 @@ export function TaskDetail({ id }: { id: string }) {
         <p><a href="/"><Icon name="chevron-left" /> 返回任务大厅</a></p>
       </div>
     );
-  if (error) return <p className="error">{error}</p>;
+  // 任务已加载时错误就地显示，避免审批 409 等可恢复错误卸载整个详情页。
+  if (error && !task) return <p className="error">{error}</p>;
   if (!task) return <p className="muted">加载中…</p>;
 
   return (
     <div className="session task-page">
       <TaskDetailHeader model={model} />
+      {error && <p className="error task-inline-error">{error}</p>}
 
       <div className={`task-tab-body ${tab === "chat" ? "is-chat" : ""} ${tab === "workflow" ? "is-workflow" : ""} ${tab === "findings" ? "is-findings" : ""} ${tab === "deliverables" ? "is-deliverables" : ""}`}>
       {tab === "findings" && task.issue_board_enabled && (
