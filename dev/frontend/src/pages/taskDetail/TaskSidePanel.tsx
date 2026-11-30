@@ -5,7 +5,6 @@ import {
   ChannelKnowledgePanel, KNOWLEDGE_MODE_LABEL, KnowledgeRepoPanel,
   TaskKnowledgePanel,
 } from "../../components/TaskKnowledgePanels";
-import { TASK_STATUS_META } from "../../statusVocabulary";
 import { UNBOUND_CHANNEL_VIEW } from "../../channelView";
 import { TaskIssueBoardPanel } from "./TaskIssueBoardPanel";
 import type { TaskDetailModel } from "./useTaskDetailData";
@@ -25,7 +24,7 @@ function SideSection({
         <h3 className="side-section-title">{title}</h3>
         {meta && <span className="side-section-meta">{meta}</span>}
       </header>
-      {children}
+      <div className="side-section-body">{children}</div>
     </section>
   );
 }
@@ -60,13 +59,7 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
         </button>
       </div>
 
-      <dl className="side-props">
-        <dt>状态</dt>
-        <dd>
-          <span className={`status status-${task.status}`}>
-            {TASK_STATUS_META[task.status].label}
-          </span>
-        </dd>
+      <dl className="side-props side-props-top">
         <dt>领队</dt>
         <dd>
           {task.assignee ? (
@@ -227,7 +220,7 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
               <span className="muted"> · Git 来源 {task.source_repo}</span>
             )}
           </dd>
-          <dt>ID</dt><dd className="mono">{task.id}</dd>
+          <dt>ID</dt><dd className="mono" title={task.id}>{task.id}</dd>
           {task.archived_at && (
             <>
               <dt>归档</dt>

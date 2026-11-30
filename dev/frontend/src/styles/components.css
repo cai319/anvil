@@ -1097,6 +1097,12 @@ select { height: 34px; }
   border-radius: var(--radius);
   box-shadow: var(--shadow-2);
 }
+.side-props-top {
+  padding: 10px 12px;
+  border: 1px solid var(--paper-2);
+  border-radius: 8px;
+  background: var(--paper-3);
+}
 .side-props {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr);
@@ -1139,19 +1145,24 @@ select { height: 34px; }
   line-height: 1.6;
 }
 .side-section {
-  margin-top: 22px;
-  padding-top: 14px;
-  border-top: 1px solid var(--paper-2);
+  margin-top: 14px;
+  border: 1px solid var(--paper-2);
+  border-radius: 8px;
+  background: var(--paper-3);
+  overflow: hidden;
 }
+.side-section-body { padding: 10px 12px 12px; }
 .side-section-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 8px;
+  padding: 7px 10px;
+  background: var(--paper-2);
+  border-bottom: 1px solid var(--paper-2);
 }
 .side-section-icon {
   flex: none;
-  color: var(--text-on-paper-muted);
+  color: var(--text-on-paper-soft);
 }
 .side-section-title {
   margin: 0;
@@ -1347,7 +1358,13 @@ select { height: 34px; }
   border-bottom: 1px dashed var(--paper-2);
 }
 .side-props-meta dt { font-size: 11px; }
-.side-props-meta dd { overflow-wrap: anywhere; }
+.side-props-meta dd { font-size: 11px; overflow-wrap: anywhere; }
+.side-props-meta dd.mono {
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* ===== 角色工坊 ===== */
 .create-role-panel {
