@@ -57,70 +57,98 @@ export function TaskDeliverablesPanel({
     void navigator.clipboard?.writeText(ref).catch(() => {});
   };
 
+  const counts: Record<string, number> = {};
+  for (const group of view.groups) counts[group.kind] = group.items.length;
+
   return (
     <div className="deliverables-panel">
       <header className="deliverables-head">
-        <div>
-          <div className="deliverables-kicker">Deliverables</div>
+        <div className="deliverables-title">
+          <span className="deliverables-kicker">DELIVERABLES</span>
           <h2>
             交付件
-            <span className="deliverables-count">{view.count}</span>
+            <span className="deliverables-state">{view.count} 项</span>
           </h2>
-          <p>
-            最终产出由执行角色登记，或从工作流证据自动聚合；评审时可直接打开或复制路径。
+          <p className="muted">
+            最终产出由执行角色登记，或从工作流证据自动聚合；按属性分组，
+            评审时可直接打开或复制路径。
           </p>
         </div>
-        <button className="small" onClick={onRefresh}>刷新</button>
+        <div className="deliverables-head-side">
+          <button className="small" onClick={onRefresh}>刷新</button>
+        </div>
       </header>
 
       {error && <p className="error">{error}</p>}
 
+      {!view.empty && (
+        <div className="deliverables-stats">
+          <div className="deliverable-stat">
+            <strong>{view.count}</strong><span>总计</span>
+          </div>
+          {(["file", "artifact", "url"] as const).map((kind) => (
+            <div key={kind} className={`deliverable-stat is-${kind}`}>
+              <strong>{counts[kind] ?? 0}</strong>
+              <span>{deliverableKindLabel(kind)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {view.empty ? (
         <div className="deliverables-empty">
-          <Icon name="file-text" size={30} />
+          <Icon name="file-text" size={28} />
           <p>本任务暂无交付件</p>
-          <span>有产出时，执行角色会用 <code>anvil task deliverable add</code> 登记。</span>
+          <span>执行角色会用 <code>anvil task deliverable add</code> 按属性分类登记。</span>
         </div>
       ) : (
         view.groups.map((group) => (
           <section key={group.kind} className="deliverable-group">
             <header className="deliverable-group-head">
-              <span className={`deliverable-kind-badge kind-${group.kind}`}>
-                <Icon name={kindIcon(group.kind)} size={13} />
-                {deliverableKindLabel(group.kind)}
+              <span className={`deliverable-kind-mark is-${group.kind}`}>
+                <Icon name={kindIcon(group.kind)} size={15} />
               </span>
-              <span className="deliverable-group-count">{group.items.length} 项</span>
+              <h3 className="deliverable-group-title">
+                {deliverableKindLabel(group.kind)}
+              </h3>
+              <span className="muted deliverable-group-count">
+                {group.items.length} 项
+              </span>
             </header>
             <ul className="deliverable-list">
               {group.items.map((item) => (
-                <li key={item.id} className="deliverable-item">
-                  <div className="deliverable-heading">
-                    <span className="deliverable-title">{item.title}</span>
-                    <span className={`deliverable-source origin-${item.origin}`}>
-                      {deliverableOriginLabel(item.origin)}
-                      {item.source && item.source !== "显式登记"
-                        ? ` · ${item.source}` : ""}
-                      {item.role ? ` · ${item.role}` : ""}
-                    </span>
-                  </div>
-                  {item.description && (
-                    <p className="deliverable-desc">{item.description}</p>
-                  )}
-                  <div className="deliverable-ref-row">
-                    {item.url ? (
-                      <a className="small button-like" href={item.url}
-                        target="_blank" rel="noopener noreferrer">
-                        <Icon name="external-link" size={12} /> 打开链接
-                      </a>
-                    ) : item.fileHref ? (
-                      <button className="small" disabled={busyId === item.id}
-                        onClick={() => void openFile(item)}>
-                        <Icon name="file-text" size={12} />
-                        {busyId === item.id ? "打开中…" : "打开"}
-                      </button>
-                    ) : null}
-                    <code className="deliverable-ref" title={item.ref}>{item.ref}</code>
-                    <button className="small" onClick={() => copyRef(item.ref)}>复制路径</button>
+                <li key={item.id} className={`deliverable-row is-${item.kind}`}>
+                  <div className="deliverable-main">
+                    <div className="deliverable-title-row">
+                      <span className="deliverable-title">{item.title}</span>
+                      <span className={`chip ${item.origin === "explicit" ? "is-explicit" : ""}`}>
+                        {deliverableOriginLabel(item.origin)}
+                        {item.source && item.source !== "显式登记"
+                          ? ` · ${item.source}` : ""}
+                      </span>
+                      {item.role && (
+                        <span className="muted deliverable-role">{item.role}</span>
+                      )}
+                    </div>
+                    {item.description && (
+                      <p className="deliverable-desc">{item.description}</p>
+                    )}
+                    <div className="deliverable-ref-row">
+                      {item.url ? (
+                        <a className="small button-like" href={item.url}
+                          target="_blank" rel="noopener noreferrer">
+                          <Icon name="external-link" size={12} /> 打开链接
+                        </a>
+                      ) : item.fileHref ? (
+                        <button className="small" disabled={busyId === item.id}
+                          onClick={() => void openFile(item)}>
+                          <Icon name="file-text" size={12} />
+                          {busyId === item.id ? "打开中…" : "打开"}
+                        </button>
+                      ) : null}
+                      <code className="deliverable-ref" title={item.ref}>{item.ref}</code>
+                      <button className="small" onClick={() => copyRef(item.ref)}>复制路径</button>
+                    </div>
                   </div>
                 </li>
               ))}
