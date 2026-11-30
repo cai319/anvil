@@ -178,30 +178,50 @@ def _roster_block(conn: sqlite3.Connection, task_id: str | None) -> str:
     return "## 参与角色（Roster）\n" + planning.render_roster(conn, task_id, roster)
 
 
+def _dedupe_blocks_by_name(blocks) -> list[dict]:
+    """同一 name 的上下文块只保留首个，避免知识/时间线在包内重复。"""
+    unique: list[dict] = []
+    seen: set[str] = set()
+    for block in blocks:
+        name = str(block.get("name") or "").strip()
+        if name:
+            if name in seen:
+                continue
+            seen.add(name)
+        unique.append(block)
+    return unique
+
+
 def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
                   slice_key: str | None, budget_chars: int) -> tuple[str, str]:
-    """知识/时间线各打包一次，复用 CIC 的块构建逻辑。"""
+    """知识/时间线各打包一次，复用 CIC 的块构建逻辑。
+
+    知识块与时间线块先按 name 去重，再从同一个 ``budget_chars`` 预算里分配：
+    知识占 70%，其余留给时间线；两个分项不会超过总预算。
+    """
     from . import knowledge as knowledge_service
     from .context_engine import build_context_blocks
 
-    blocks = build_context_blocks(conn, role, task_id, slice_key=slice_key)
+    blocks = _dedupe_blocks_by_name(
+        block for block in build_context_blocks(
+            conn, role, task_id, slice_key=slice_key)
+        if block.get("name") != "current_task")  # 任务契约单独构建，避免重复
     knowledge_blocks: list[dict] = []
     timeline_blocks: list[dict] = []
     for block in blocks:
-        if block.get("name") == "current_task":
-            continue  # 任务契约单独构建，避免重复
         if block.get("kind") in _TIMELINE_KINDS:
             timeline_blocks.append(block)
         else:
             knowledge_blocks.append(block)
-    knowledge_budget = max(1000, int(budget_chars * 0.7))
-    timeline_budget = max(1000, budget_chars - knowledge_budget)
+    total = max(0, int(budget_chars))
+    knowledge_budget = int(total * 0.7)
+    timeline_budget = total - knowledge_budget
     knowledge_text = (
         knowledge_service.pack_blocks(knowledge_blocks, knowledge_budget)
-        if knowledge_blocks else "")
+        if knowledge_blocks and knowledge_budget > 0 else "")
     timeline_text = (
         knowledge_service.pack_blocks(timeline_blocks, timeline_budget)
-        if timeline_blocks else "")
+        if timeline_blocks and timeline_budget > 0 else "")
     return knowledge_text, timeline_text
 
 
@@ -275,6 +295,85 @@ def _plan_stage_input(conn: sqlite3.Connection, task: dict | None,
     return "\n\n".join(parts)
 
 
+# ---- warm 增量 ------------------------------------------------------------
+
+
+def _warm_unread_block(conn: sqlite3.Connection, role: str,
+                       task_id: str | None, slice_key: str | None) -> str:
+    """warm 唤醒只带**新未读**（拉模式指针），不带完整时间线 transcript。"""
+    if not task_id:
+        return ""
+    from . import agent_inbox
+
+    count = agent_inbox.unread_count(conn, role, task_id, slice_key=slice_key)
+    if not count:
+        return ""
+    items = agent_inbox.items(
+        conn, role, task_id, limit=3, slice_key=slice_key)
+    lines = "\n".join(f"- [{i['role']}] {i['text'][:300]}" for i in items)
+    return (
+        f"## 未读会话（{count} 条，最近 {len(items)} 条）\n{lines}\n\n"
+        f"处理完反馈后执行 `anvil inbox commit --task {task_id} --up-to <最大消息 id>`；"
+        f"完整未读用 `anvil inbox check --task {task_id}` 按需拉取（拉模式）。")
+
+
+def _warm_state_block(conn: sqlite3.Connection, task: dict | None,
+                      task_id: str | None) -> str:
+    """warm 唤醒的简报/workflow **状态摘要**：只给变化与进度，不给正文。"""
+    if not task:
+        return ""
+    lines = ["## 任务状态（增量）"]
+    status = str(task.get("clarification_status") or "").strip()
+    if status:
+        lines.append(f"- 澄清状态：{status}")
+    brief = task.get("intent_brief")
+    if isinstance(brief, dict):
+        shape = str(brief.get("plan_shape") or "").strip()
+        if shape:
+            lines.append(f"- 计划形态：{shape}")
+        weight = str(brief.get("weight") or "").strip()
+        if weight:
+            lines.append(f"- 流程强度：{weight}")
+    if task_id:
+        try:
+            from . import workflow as workflow_service
+            wf = workflow_service.get_for_task(conn, task_id)
+        except Exception:  # noqa: BLE001 —— 状态摘要失败不阻断增量唤醒
+            wf = None
+        if wf:
+            steps = wf.get("steps") or []
+            approved = sum(1 for s in steps if s.get("status") == "approved")
+            lines.append(
+                f"- workflow：{wf.get('id')} 状态={wf.get('status')} "
+                f"（{approved}/{len(steps)} 步已通过）")
+            active = [
+                s for s in steps
+                if s.get("status") in ("running", "pending", "todo")]
+            for step in active[:3]:
+                lines.append(
+                    f"  - 当前/下一步：{step.get('step_id')} {step.get('title')}"
+                    f"（{step.get('role_slug')}，{step.get('status')}）")
+    # 只有状态本身：没有实际状态行时不要产出空块。
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def _build_warm_sections(conn: sqlite3.Connection, *, role: str,
+                         task: dict | None, task_id: str | None,
+                         slice_key: str | None, wake_note: str | None) -> list[dict]:
+    """warm 包只含增量区块：wake note、新未读、简报/workflow 状态。"""
+    sections: list[dict] = []
+    if wake_note and str(wake_note).strip():
+        sections.append(_section(
+            "wake_note", "stage", "## 回到原切片上下文\n" + str(wake_note).strip()))
+    unread = _warm_unread_block(conn, role, task_id, slice_key)
+    if unread:
+        sections.append(_section("unread", "unread", unread))
+    state = _warm_state_block(conn, task, task_id)
+    if state:
+        sections.append(_section("task_state", "state", state))
+    return sections
+
+
 # ---- 装配入口 -------------------------------------------------------------
 
 
@@ -287,7 +386,9 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
     """装配一次唤醒的上下文包。
 
     简报、Roster、知识、时间线、任务契约都在调用时从 DB 实时读取。
-    ``warm`` 目前仅记录在包上；增量语义由后续 ticket 实现。
+    ``warm``（native session 已存在且 ``cic_pending=false``）只产出**增量**：
+    wake note + 新未读 + 简报/workflow 状态摘要；不带阶段协议、简报全文、
+    Roster、知识、时间线或 transcript，避免重复阅读与双份注入。
     """
     if stage not in PACKET_STAGES:
         raise ValueError(f"unsupported packet stage: {stage!r}")
@@ -305,6 +406,20 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         else max(1000, int(config.CIC_COLD_BUDGET_CHARS or 32000)))
 
     task = tasks_service.get(conn, task_id) if task_id else None
+
+    if warm:
+        # warm 唤醒：只投递增量，不重复完整上下文包。
+        sections = _build_warm_sections(
+            conn, role=role, task=task, task_id=task_id,
+            slice_key=slice_key, wake_note=wake_note)
+        text = "\n\n".join(
+            section.pop("text") for section in sections if section["text"])
+        return WakePacket(
+            run_id=run_id, role=role, task_id=task_id, slice_key=slice_key,
+            stage=stage, warm=True, protocol="", contract="",
+            sections=tuple(sections), text=text, budget_chars=budget,
+        )
+
     protocol = stage_protocol(stage, conn=conn, run=run, task=task)
     contract = _contract_block(task, slice_key)
     # 简报草稿/Roster 只属于规划与澄清阶段；步骤/回复包不重复这些规划区块。

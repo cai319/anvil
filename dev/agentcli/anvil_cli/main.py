@@ -769,6 +769,98 @@ def upgrade_cmd(
         raise typer.Exit(0 if ok else 3)
 
 
+# ---- eval ---------------------------------------------------------------
+
+
+def _planning_eval_backend():
+    try:
+        from anvil import config as backend_config
+        from anvil import db as db_module
+        from anvil.services import planning_eval as planning_eval_service
+    except ImportError:
+        _usage_error(
+            "anvil eval planning 需要后端 anvil 包",
+            "在安装了后端的 Python 环境中运行（如 dev/.venv），"
+            "或设置 ANVIL_SQLITE_PATH 指向数据库。")
+    return db_module, backend_config, planning_eval_service
+
+
+@app.command(
+    "eval",
+    help="离线规划评测：snapshot/run/metrics（不调真实模型、不写生产 workflow）。",
+    short_help="离线评测：planning snapshot|run|metrics",
+    epilog="""\b
+示例:
+  anvil eval planning snapshot --label baseline
+  anvil eval planning run --fixtures ./planning-fixtures
+  anvil eval planning metrics --json
+""",
+)
+def eval_cmd(
+    action: str = typer.Argument("planning", help="评测域；目前仅 planning"),
+    subaction: str = typer.Argument(
+        "metrics", help="snapshot|run|metrics"),
+    fixtures: str = typer.Option(
+        None, "--fixtures", help="本地脱敏 fixture 文件或目录（JSON）"),
+    suite: str = typer.Option(
+        None, "--suite", help="复用 eval_suite 的隐藏 suite id"),
+    label: str = typer.Option(
+        "baseline", "--label", help="snapshot 的标签"),
+    db: str = typer.Option(
+        None, "--db", help="数据库路径；默认 ANVIL_SQLITE_PATH"),
+    json_out: bool = typer.Option(False, "--json", help="输出 JSON"),
+):
+    """anvil eval planning <snapshot|run|metrics>"""
+    if action != "planning":
+        _usage_error(
+            f"unknown eval domain: {action}",
+            "目前只支持 `anvil eval planning ...`。")
+    db_module, backend_config, planning_eval = _planning_eval_backend()
+
+    if subaction == "snapshot":
+        try:
+            meta = planning_eval.snapshot(label)
+        except planning_eval.PlanningEvalError as exc:
+            _usage_error(str(exc), "标签使用字母/数字/._-，最多 64 字符。")
+        _emit(meta, json_out)
+        return
+
+    if subaction not in ("run", "metrics"):
+        _usage_error(
+            f"unknown planning action: {subaction}",
+            "可用动作: snapshot/run/metrics。运行 `anvil eval -h`。")
+
+    path = _upgrade_db_path(db, backend_config)
+    if not path.exists():
+        _usage_error("数据库不存在", f"检查路径: {path}")
+    conn = db_module.open_conn(str(path))
+    try:
+        if subaction == "metrics":
+            _emit(planning_eval.production_metrics(conn), json_out)
+            return
+        if suite and fixtures:
+            _usage_error(
+                "run 不能同时使用 --suite 与 --fixtures",
+                "隐藏 suite 用于回放记录好的草案；本地脱敏简报用 --fixtures。")
+        try:
+            if suite:
+                cases = planning_eval.fixtures_from_suite(suite)
+            elif fixtures:
+                cases = planning_eval.load_fixtures(fixtures)
+            else:
+                cases = planning_eval.default_fixtures()
+            report = planning_eval.evaluate(conn, cases)
+        except planning_eval.PlanningEvalError as exc:
+            _usage_error(str(exc), "检查 fixture JSON 形状与 suite id。")
+        except ValueError as exc:
+            # load_suite raises ValueError for missing/corrupt suites.
+            _usage_error(f"无法加载 suite: {exc}", "检查 --suite 与 eval 目录。")
+        run_id = planning_eval.record_run(conn, report)
+        _emit({"eval_run_id": run_id, "report": report}, json_out)
+    finally:
+        conn.close()
+
+
 # ---- self ---------------------------------------------------------------
 
 
@@ -1066,9 +1158,9 @@ def task_cmd(
                            help="mention/dispatch：目标角色或 human（写给 human 时"
                                 "用平实、自包含的说明：诉求/背景/选项/交付件/下一步）",
                            rich_help_panel="执行 / 协作"),
-    slice_key: str = typer.Option(
-        None, "--slice",
-        help="mention/dispatch：来源切片 key；mention 用它标注请求所属切片",
+    cycle_key: str = typer.Option(
+        None, "--cycle", "--slice",
+        help="mention/dispatch：来源迭代（cycle）key；--slice 为兼容别名",
         rich_help_panel="执行 / 协作"),
     context_mode: str = typer.Option(
         None, "--context-mode",
@@ -1331,7 +1423,7 @@ def task_cmd(
         payload = {
             "target_role": to.strip(),
             "message": body_text,
-            "slice_key": (slice_key or "").strip() or None,
+            "cycle_key": (cycle_key or "").strip() or None,
         }
         if title:
             payload["title"] = title
@@ -1375,8 +1467,8 @@ def task_cmd(
                 "例如 `anvil task mention T-0001 --to tester \"请复核\"`；"
                 "@ 文本不会唤醒角色。")
         payload = {"target": to, "message": body_text}
-        if slice_key:
-            payload["slice_key"] = slice_key.strip()
+        if cycle_key:
+            payload["cycle_key"] = cycle_key.strip()
         if context_mode:
             payload["context_mode"] = context_mode.strip()
         if decision:
@@ -2664,22 +2756,25 @@ app.add_typer(inbox_app, name="inbox")
 @inbox_app.command("check")
 def inbox_check(
     task: str = typer.Option(DEFAULT_TASK, "--task", help="任务 id（默认 $ANVIL_TASK_ID）"),
-    slice_key: str = typer.Option(None, "--slice", help="只看该切片（默认取当前 run 的切片）"),
+    cycle_key: str = typer.Option(
+        None, "--cycle", "--slice",
+        help="只看该迭代（cycle）；--slice 为兼容别名（默认取当前 run 的迭代）"),
     task_wide: bool = typer.Option(False, "--task-wide", help="显式拉取整个任务的消息"),
     limit: int = typer.Option(30, "--limit"),
     json_out: bool = typer.Option(False, "--json"),
 ):
     """拉取 cursor 之后的未读消息（不推进 cursor）。"""
     params: dict = {"task_id": task, "limit": limit}
-    if slice_key:
-        params["slice_key"] = slice_key
+    if cycle_key:
+        params["cycle_key"] = cycle_key
     if task_wide:
         params["task_wide"] = "true"
     out = _call("GET", "/api/v1/me/inbox", params=params)
     if json_out:
         _emit(out, True)
         return
-    scope = f" · 切片 {out.get('slice_key')}" if out.get("slice_key") else " · task-wide"
+    out_cycle = out.get("cycle_key") or out.get("slice_key")
+    scope = f" · 迭代 {out_cycle}" if out_cycle else " · task-wide"
     typer.echo(f"未读 {out['unread']} 条（cursor={out['cursor']}{scope}）")
     for it in out["items"]:
         typer.echo(f"[{it['id']}] {it['role']} · {it['kind']}: {it['text'][:200]}")
@@ -2687,8 +2782,8 @@ def inbox_check(
         typer.echo("（无未读消息）")
     else:
         commit_extra = ""
-        if out.get("slice_key"):
-            commit_extra += f" --slice {out['slice_key']}"
+        if out_cycle:
+            commit_extra += f" --cycle {out_cycle}"
         elif task_wide:
             commit_extra += " --task-wide"
         typer.echo(f"处理完后：anvil inbox commit --task {task}{commit_extra} "
@@ -2699,14 +2794,16 @@ def inbox_check(
 def inbox_commit(
     up_to: int = typer.Option(..., "--up-to", help="已处理到的最大消息 id"),
     task: str = typer.Option(DEFAULT_TASK, "--task", help="任务 id（默认 $ANVIL_TASK_ID）"),
-    slice_key: str = typer.Option(None, "--slice", help="提交该切片的 cursor"),
+    cycle_key: str = typer.Option(
+        None, "--cycle", "--slice",
+        help="提交该迭代（cycle）的 cursor；--slice 为兼容别名"),
     task_wide: bool = typer.Option(False, "--task-wide", help="提交整个任务的 cursor"),
     json_out: bool = typer.Option(False, "--json"),
 ):
     """提交 cursor（只前进；崩溃未提交会重复投递，at-least-once）。"""
     payload: dict = {"task_id": task, "up_to": up_to}
-    if slice_key:
-        payload["slice_key"] = slice_key
+    if cycle_key:
+        payload["cycle_key"] = cycle_key
     if task_wide:
         payload["task_wide"] = True
     out = _call("POST", "/api/v1/me/inbox/commit", payload)
@@ -3184,7 +3281,8 @@ def step_show(
             kind = " [decision]"
         elif st.get("kind") == "plan_slices":
             kind = " [plan_slices]"
-        slice_info = f" slice={st['slice_key']}" if st.get("slice_key") else ""
+        st_cycle = st.get("cycle_key") or st.get("slice_key")
+        slice_info = f" cycle={st_cycle}" if st_cycle else ""
         rework = ""
         if st.get("kind") == "decision":
             rework = f" rework={st.get('rework_count', 0)}/{st.get('max_rework', 0)}"

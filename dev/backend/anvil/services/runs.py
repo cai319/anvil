@@ -14,7 +14,7 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-from .. import config
+from .. import config, run_status
 from ..db import prefer_cycle_key
 from ..util import decode_text_file, jdumps, jloads, new_id, now_iso
 from . import ledger
@@ -31,11 +31,15 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
                stage: str | None = None,
                dispatch_id: str | None = None,
                origin: str | None = None,
-               commit: bool = True) -> dict:
+               commit: bool = True, *,
+               cycle_key: str | None = None) -> dict:
     """冻结快照 + 插入 run（status='created'）+ best-effort worktree + 建日志文件。不拉起子进程。
 
     `prompt` 用于无任务的 run（reminder / 直接消息），有任务时由任务内容组装提示。
+    `cycle_key` 是 run 的 cycle 归属（T42 起为权威字段）；旧调用点可继续传
+    `slice_key`，两者都双写，读取优先 `cycle_key`。
     """
+    effective_cycle = cycle_key if cycle_key is not None else slice_key
     effective = roles_service.effective_config(conn, role_slug) or {}
     # v1.60：在 run 创建瞬间冻结沙箱策略（限额/网络/来源），后续执行只读快照。
     try:
@@ -58,8 +62,8 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     log_path.parent.mkdir(parents=True, exist_ok=True)
     if not log_path.exists():
         log_path.write_text(
-            f"# run {rid}  role={role_slug}  task={task_id}  slice={slice_key or '-'}"
-            f"  started={now_iso()}\n", encoding="utf-8")
+            f"# run {rid}  role={role_slug}  task={task_id}  "
+            f"cycle={effective_cycle or '-'}  started={now_iso()}\n", encoding="utf-8")
     active_version = conn.execute(
         "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
         "AND status='active' ORDER BY version DESC LIMIT 1",
@@ -77,8 +81,8 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         "role_space_version, working_set_hash, started_at) "
         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (rid, role_slug, task_id, "created", digest, str(worktree), str(log_path), prompt,
-         step_id, workflow_id, slice_key, slice_key, stage, dispatch_id, origin, role_space_version,
-         working_set_hash, now_iso()),
+         step_id, workflow_id, effective_cycle, effective_cycle, stage, dispatch_id, origin,
+         role_space_version, working_set_hash, now_iso()),
     )
     if commit:
         conn.commit()
@@ -109,20 +113,15 @@ def get_run(conn: sqlite3.Connection, rid: str) -> dict | None:
     return prefer_cycle_key(r) if r else None
 
 
-# 活跃会话（进程可能活着）：主页「实时会话」只展示这些。
-ACTIVE_RUN_STATUSES = ("created", "projecting", "running", "submitted", "reviewing", "suspended")
-# Run 终态：进入后不得再被投递/复活（人工 reopen 必须走显式路径）。
-TERMINAL_RUN_STATUSES = ("completed", "failed", "abandoned")
-# 只有这些状态可以被角色队列投递；submitted/reviewing 是控制面 HITL 状态。
-DISPATCHABLE_RUN_STATUSES = ("created", "projecting", "running", "suspended")
+# Run-status category sets live in `anvil.run_status` (single source, T36).
 
 
 def is_terminal_status(status: str | None) -> bool:
-    return str(status or "") in TERMINAL_RUN_STATUSES
+    return str(status or "") in run_status.TERMINAL_RUN_STATUSES
 
 
 def is_dispatchable_status(status: str | None) -> bool:
-    return str(status or "") in DISPATCHABLE_RUN_STATUSES
+    return str(status or "") in run_status.DISPATCHABLE_RUN_STATUSES
 
 
 def list_runs(conn: sqlite3.Connection, role_slug: str | None = None,
@@ -146,53 +145,63 @@ def list_runs(conn: sqlite3.Connection, role_slug: str | None = None,
 _ANY_SLICE = object()
 
 
+def _effective_scope(slice_key, cycle_key):
+    """输入归一：cycle_key 优先，未显式给出时退回旧 slice_key。"""
+    return cycle_key if cycle_key is not _ANY_SLICE else slice_key
+
+
 def find_active_run(conn: sqlite3.Connection, task_id: str,
                     role_slug: str | None = None,
-                    slice_key=_ANY_SLICE) -> dict | None:
-    """任务当前非终态 run（可按角色/切片过滤，取最新一个）。
+                    slice_key=_ANY_SLICE, *,
+                    cycle_key=_ANY_SLICE) -> dict | None:
+    """任务当前非终态 run（可按角色/cycle 过滤，取最新一个）。
 
-    注意：切片化后同一角色可能同时有多个 suspended run（不同 slice）。
-    需要精确上下文时必须传 slice_key；省略表示“任意 slice 的最新一个”，
-    只适合展示/兼容路径，不应当作唯一活跃 run 的依据。
-    slice_key=None 只匹配 task 级 run。
+    注意：切片化后同一角色可能同时有多个 suspended run（不同 cycle）。
+    需要精确上下文时必须传 cycle_key（旧调用点仍可传 slice_key）；省略表示
+    “任意 cycle 的最新一个”，只适合展示/兼容路径，不应当作唯一活跃 run 的依据。
+    cycle_key=None 只匹配 task 级 run。
     """
-    q = "SELECT * FROM runs WHERE task_id=? AND status NOT IN ('completed','failed','abandoned')"
+    scope_key = _effective_scope(slice_key, cycle_key)
+    q = ("SELECT * FROM runs WHERE task_id=? AND status NOT IN "
+         f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})")
     params: list = [task_id]
     if role_slug:
         q += " AND role_slug=?"
         params.append(role_slug)
-    if slice_key is not _ANY_SLICE:
-        if slice_key is None:
+    if scope_key is not _ANY_SLICE:
+        if scope_key is None:
             q += " AND COALESCE(cycle_key, slice_key) IS NULL"
         else:
             q += " AND COALESCE(cycle_key, slice_key)=?"
-            params.append(slice_key)
+            params.append(scope_key)
     q += " ORDER BY started_at DESC LIMIT 1"
     r = conn.execute(q, params).fetchone()
     return prefer_cycle_key(r) if r else None
 
 
 def find_running_step_run(conn: sqlite3.Connection, task_id: str,
-                          role_slug: str, slice_key=_ANY_SLICE) -> dict | None:
+                          role_slug: str, slice_key=_ANY_SLICE, *,
+                          cycle_key=_ANY_SLICE) -> dict | None:
     """该角色当前 running workflow step 的 run（步骤仍 running 且 run 可投递）。
 
     mention 路由优先落在步骤 run，而不是新建/复用 reply run；步骤 run 若在
     created/projecting/running，调用方仍可把它作为 context_return 目标。
     """
+    scope_key = _effective_scope(slice_key, cycle_key)
     q = ("SELECT r.* FROM runs r "
          "JOIN workflow_steps ws ON ws.workflow_id=r.workflow_id "
          "AND ws.step_id=r.step_id "
          "JOIN workflows w ON w.id=ws.workflow_id "
          "WHERE w.task_id=? AND ws.status='running' AND ws.run_id=r.id "
          "AND r.role_slug=? "
-         "AND r.status IN ('created','projecting','running','suspended')")
+         f"AND r.status IN ({run_status.sql_list(run_status.DISPATCHABLE_RUN_STATUSES)})")
     params: list = [task_id, role_slug]
-    if slice_key is not _ANY_SLICE:
-        if slice_key is None:
+    if scope_key is not _ANY_SLICE:
+        if scope_key is None:
             q += " AND COALESCE(r.cycle_key, r.slice_key) IS NULL"
         else:
             q += " AND COALESCE(r.cycle_key, r.slice_key)=?"
-            params.append(slice_key)
+            params.append(scope_key)
     q += " ORDER BY r.started_at DESC LIMIT 1"
     r = conn.execute(q, params).fetchone()
     return prefer_cycle_key(r) if r else None
@@ -213,7 +222,8 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     自动清空，避免 failed/completed 留下过期的挂起分类。
     """
     prev = conn.execute(
-        "SELECT status, task_id, role_slug, workflow_id, step_id, slice_key "
+        "SELECT status, task_id, role_slug, workflow_id, step_id, "
+        "       COALESCE(cycle_key, slice_key) AS cycle_key "
         "FROM runs WHERE id=?",
         (run_id,),
     ).fetchone()
@@ -255,11 +265,12 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
         ledger.emit(
             conn, "run.status_changed", task_id=prev["task_id"],
             workflow_id=prev["workflow_id"], execution_no=execution_no,
-            step_id=prev["step_id"], run_id=run_id,
+            step_id=prev["step_id"], run_id=run_id, slice_key=prev["cycle_key"],
             actor_type="role" if prev["role_slug"] else "system",
             actor=prev["role_slug"],
             payload={"status": status, "prev": prev["status"],
-                     "slice_key": prev["slice_key"]},
+                     "cycle_key": prev["cycle_key"],
+                     "slice_key": prev["cycle_key"]},
             mirror_activity=True, activity_kind="run",
             activity_role=prev["role_slug"],
         )
@@ -293,7 +304,7 @@ def note_context_rotation(conn: sqlite3.Connection, run_id: str, *,
         conn.execute("UPDATE runs SET context_rotation_count=? WHERE id=?", (count, run_id))
         if set_status(conn, run_id, "failed", ended_at=now_iso(),
                       failure_class="context_rotation_loop",
-                      from_statuses=ACTIVE_RUN_STATUSES):
+                      from_statuses=run_status.ACTIVE_RUN_STATUSES):
             ledger.emit_audit(
                 conn, role_slug=row["role_slug"],
                 task_id=row["task_id"],
@@ -324,7 +335,7 @@ def reset_run_for_redelivery(conn: sqlite3.Connection, run_id: str, *,
         conn.execute("UPDATE runs SET context_rotation_count=? WHERE id=?", (count, run_id))
         if set_status(conn, run_id, "failed", ended_at=now_iso(),
                       failure_class="context_rotation_loop",
-                      from_statuses=ACTIVE_RUN_STATUSES):
+                      from_statuses=run_status.ACTIVE_RUN_STATUSES):
             ledger.emit_audit(
                 conn, role_slug=row["role_slug"],
                 task_id=row["task_id"],
@@ -338,12 +349,12 @@ def reset_run_for_redelivery(conn: sqlite3.Connection, run_id: str, *,
     cur = conn.execute(
         "UPDATE runs SET context_rotation_count=?, native_session_id=NULL, "
         "started_at=?, ended_at=NULL WHERE id=? AND status NOT IN "
-        "('completed','failed','abandoned')",
+        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
         (count, now_iso(), run_id))
     conn.commit()
     if cur.rowcount != 1:
         return "skip"
-    if not set_status(conn, run_id, "created", from_statuses=ACTIVE_RUN_STATUSES):
+    if not set_status(conn, run_id, "created", from_statuses=run_status.ACTIVE_RUN_STATUSES):
         return "skip"
     ledger.emit_audit(
         conn, role_slug=row["role_slug"],
@@ -369,7 +380,7 @@ def register_context_overflow(conn: sqlite3.Connection, run_id: str, *,
     cur = conn.execute(
         "UPDATE runs SET context_reset_count=?, native_session_id=NULL, "
         "started_at=?, ended_at=NULL WHERE id=? AND status NOT IN "
-        "('completed','failed','abandoned')",
+        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
         (attempt, now_iso(), run_id),
     )
     conn.commit()
@@ -377,12 +388,12 @@ def register_context_overflow(conn: sqlite3.Connection, run_id: str, *,
         return "skip"
     outcome = "retry" if attempt <= max(0, int(max_retries)) else "failed"
     if outcome == "retry":
-        if not set_status(conn, run_id, "created", from_statuses=ACTIVE_RUN_STATUSES):
+        if not set_status(conn, run_id, "created", from_statuses=run_status.ACTIVE_RUN_STATUSES):
             outcome = "skip"
     else:
         if not set_status(conn, run_id, "failed", ended_at=now_iso(),
                           failure_class="context_overflow",
-                          from_statuses=ACTIVE_RUN_STATUSES):
+                          from_statuses=run_status.ACTIVE_RUN_STATUSES):
             outcome = "skip"
     ledger.emit_audit(
         conn, role_slug=row["role_slug"],
@@ -423,7 +434,7 @@ def _legacy_waiting_for_human(conn: sqlite3.Connection, run: dict) -> bool:
         return False
     try:
         return tasks_service.waiting_for_human(
-            conn, task_id, role, run.get("slice_key"),
+            conn, task_id, role, run.get("cycle_key") or run.get("slice_key"),
             step_id=run.get("step_id"), since=run.get("started_at"))
     except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
         return False
@@ -529,8 +540,8 @@ def abandon_orphan_active_runs(conn: sqlite3.Connection) -> int:
         "SELECT r.id, r.native_session_id FROM runs r "
         "LEFT JOIN roles ro ON ro.slug=r.role_slug "
         "WHERE ro.slug IS NULL AND r.status IN ("
-        + ",".join("?" * len(ACTIVE_RUN_STATUSES)) + ")",
-        ACTIVE_RUN_STATUSES,
+        + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES) + ")",
+        run_status.ACTIVE_RUN_STATUSES,
     ).fetchall()
     if not rows:
         return 0
@@ -549,7 +560,7 @@ def abandon_orphan_active_runs(conn: sqlite3.Connection) -> int:
                 pass
         if set_status(
             conn, rid, "abandoned", ended_at=now_iso(),
-            failure_class="role_missing", from_statuses=ACTIVE_RUN_STATUSES,
+            failure_class="role_missing", from_statuses=run_status.ACTIVE_RUN_STATUSES,
         ):
             abandoned += 1
     return abandoned

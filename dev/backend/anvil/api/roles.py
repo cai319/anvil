@@ -542,6 +542,16 @@ def role_runtime(slug: str, conn=Depends(get_db),
             "active_subagents": [],
         }
 
+    # migrate（#102）：公开输出优先 cycle_key，旧 slice_key 继续保留。
+    st["current_cycle_key"] = (st.get("current_cycle_key")
+                               or st.get("current_slice_key"))
+    st["current_slice_key"] = (st.get("current_slice_key")
+                               or st.get("current_cycle_key"))
+    st["context_cycle_key"] = (st.get("context_cycle_key")
+                               or st.get("context_slice_key"))
+    st["context_slice_key"] = (st.get("context_slice_key")
+                               or st.get("context_cycle_key"))
+
     def task_info(task_id):
         if not task_id:
             return None
@@ -561,7 +571,7 @@ def role_runtime(slug: str, conn=Depends(get_db),
         if tid:
             counts[tid] = counts.get(tid, 0) + 1
             first_index.setdefault(tid, idx)
-            ckey = (tid, item.get("slice_key"))
+            ckey = (tid, item.get("cycle_key") or item.get("slice_key"))
             context_counts[ckey] = context_counts.get(ckey, 0) + 1
             context_first.setdefault(ckey, idx)
         else:
@@ -575,6 +585,7 @@ def role_runtime(slug: str, conn=Depends(get_db),
         {
             "task_id": tid,
             "slice_key": slice_key,
+            "cycle_key": slice_key,
             "count": n,
             "ahead_count": context_first[(tid, slice_key)],
         }
@@ -602,8 +613,10 @@ def role_runtime(slug: str, conn=Depends(get_db),
         key = row["task_key"]
         stored_task_id = row["task_id"] if "task_id" in row.keys() else None
         stored_slice_key = row["slice_key"] if "slice_key" in row.keys() else None
+        stored_cycle_key = row["cycle_key"] if "cycle_key" in row.keys() else None
         if stored_task_id:
-            ctx_task_id, ctx_slice_key = stored_task_id, stored_slice_key
+            ctx_task_id, ctx_slice_key = (
+                stored_task_id, stored_cycle_key or stored_slice_key)
         else:
             ctx_task_id, ctx_slice_key = daemon_service.context_parts(key)
             if ctx_task_id == daemon_service.GLOBAL_TASK_KEY:
@@ -622,6 +635,7 @@ def role_runtime(slug: str, conn=Depends(get_db),
             "context_key": key,
             "task_id": ctx_task_id,
             "slice_key": ctx_slice_key,
+            "cycle_key": ctx_slice_key,
             "slice_title": slice_title,
             "task_title": (info or {}).get("title", ctx_task_id or key),
             "task_status": (info or {}).get("status"),

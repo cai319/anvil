@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -269,6 +270,45 @@ def test_context_for_task_excludes_snapshot_and_other_tasks(conn, tmp_path, monk
     assert "ROLEONLYUNIQUE" in joined
     assert "SNAPSHOTONLYUNIQUE" not in joined
     assert len(joined) <= 4000
+
+
+def test_workspace_projection_is_contract_only(tmp_path, monkeypatch):
+    """工作区 CLAUDE.md 只写稳定角色/任务契约，不写阶段协议。
+
+    反向断言：投影文件不得包含任何阶段协议文本（此处以步骤协议为例）。
+    """
+    from anvil.services import task_workspace
+
+    data = tmp_path / "data"
+    (data / "agents" / "dev").mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+
+    db = str(tmp_path / "projection.db")
+    conn = connect(db)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,description,status,created_at,updated_at) "
+        "VALUES ('T1','跳棋','实现跳棋','in_progress',?,?)", (now, now))
+    conn.commit()
+    run = runs_service.create_run(
+        conn, "dev", "T1", prompt="## 工作流步骤 S3：实现",
+        step_id="S3", workflow_id="wf-1")
+    ws = task_workspace.resolve(conn, "T1")
+    conn.close()
+    assert ws
+
+    assert nodes.project_run_by_path(db, run["id"]) is True
+    text = (Path(ws) / "CLAUDE.md").read_text(encoding="utf-8")
+
+    # 稳定契约（任务身份 + managed block）仍在
+    assert "<!-- ANVIL:BEGIN -->" in text
+    assert "跳棋" in text and "实现跳棋" in text
+    # 反向断言：投影不含步骤阶段协议
+    assert render.STEP_PROTOCOL not in text
+    assert "anvil step submit" not in text
+    assert "## 完成方式" not in text
+    assert "## 协议" not in text
 
 
 def test_project_instruction_uses_given_protocol(tmp_path):

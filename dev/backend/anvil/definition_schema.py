@@ -96,7 +96,12 @@ def as_optional_str(value, *, where: str) -> str | None:
         f"{where} must be a string, got {type(value).__name__}")
 
 
-def _as_entry(value, *, where: str) -> None:
+def validate_entry(value, *, where: str) -> None:
+    """入口准则形状的唯一校验实现：字符串、字符串列表，或带 text/criterion 的对象列表。
+
+    v2 严格写入（``validate_definition_shapes``）与展开前的输入校验
+    （``workflow_definition._validate_entry_shapes``）共用这一份。
+    """
     if value is None:
         return
     if isinstance(value, str):
@@ -116,6 +121,30 @@ def _as_entry(value, *, where: str) -> None:
     raise ConflictError(
         f"{where} must be a string or a list of strings, got "
         f"{type(value).__name__}")
+
+
+def entry_texts(value, *, where: str) -> list[str]:
+    """入口准则归一化为 ``list[str]`` 的唯一实现（展开/渲染使用）。
+
+    接受字符串或字符串/对象列表；对象取 ``text`` 或 ``criterion``。其它形状报错，
+    不会静默丢弃。
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        return [text] if text else []
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for item in value:
+            if isinstance(item, dict):
+                text = str(item.get("text") or item.get("criterion") or "").strip()
+            else:
+                text = str(item or "").strip()
+            if text:
+                out.append(text)
+        return out
+    raise ConflictError(f"{where}: entry must be a string or a list of strings")
 
 
 def _validate_acceptance(value, *, where: str) -> None:
@@ -144,7 +173,7 @@ def _validate_step_shapes(step, *, where: str) -> None:
     if "acceptance" in step and step["acceptance"] is not None:
         _validate_acceptance(step["acceptance"], where=f"{where}.acceptance")
     if "entry" in step and step["entry"] is not None:
-        _as_entry(step["entry"], where=f"{where}.entry")
+        validate_entry(step["entry"], where=f"{where}.entry")
     for key in ("role", "role_slug", "title", "contract"):
         if key in step and step[key] is not None:
             as_optional_str(step[key], where=f"{where}.{key}")
@@ -195,4 +224,4 @@ def validate_definition_shapes(definition) -> None:
         for phase in ("scope", "execute", "verify", "fix", "verify2", "decide"):
             spec = loop.get(phase)
             if isinstance(spec, dict) and "entry" in spec:
-                _as_entry(spec["entry"], where=f"definition.loop.{phase}.entry")
+                validate_entry(spec["entry"], where=f"definition.loop.{phase}.entry")

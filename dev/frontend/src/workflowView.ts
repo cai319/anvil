@@ -17,6 +17,15 @@ import {
 } from "./sliceModel";
 import { isDynamicStep, isLoopHeader, summarizeLoops } from "./workflowGroups";
 
+/** slice 首轮结构化 comment 里细化出的准则（缺失/非法带非阻断 warning）。 */
+export interface SliceCriteriaView {
+  present: boolean;
+  entry: string[];
+  acceptance: string[];
+  invalid: boolean;
+  warning: string | null;
+}
+
 export interface WorkflowViewSlice {
   step_id: string;
   title: string | null;
@@ -28,6 +37,8 @@ export interface WorkflowViewSlice {
   slice_index: number;
   status: string;
   pending_decision_id: string | null;
+  /** T16：该 slice 自己细化后的准则；平铺步骤为空。 */
+  criteria: SliceCriteriaView | null;
 }
 
 export type LoopKind =
@@ -59,6 +70,17 @@ export function loopKindLabel(kind: unknown): string {
   return LOOP_KINDS.has(value) ? LOOP_KIND_LABELS[value] : "";
 }
 
+/** refactor loop 的 cycle 阶段：expand → migrate → contract。 */
+export type CyclePhase = "expand" | "migrate" | "contract";
+
+const CYCLE_PHASES = new Set<CyclePhase>(["expand", "migrate", "contract"]);
+
+/** 归一化 cycle.phase；缺失或非 refactor 值时返回 null。 */
+export function cyclePhaseOf(value: unknown): CyclePhase | null {
+  const phase = text(value);
+  return CYCLE_PHASES.has(phase as CyclePhase) ? (phase as CyclePhase) : null;
+}
+
 export interface WorkflowViewCycle {
   cycle_key: string;
   title: string | null;
@@ -70,6 +92,12 @@ export interface WorkflowViewCycle {
   /** 审批/读模型：cycle 交付物与验收（schema_version=2）。 */
   delivers?: string[];
   acceptance?: string[];
+  /** T15/T16：cycle 入口准则，与 slice 细化准则一起展示。 */
+  entry?: string[];
+  /** cycle 间阻塞关系（T14）：同 loop 内更早的 cycle key。 */
+  blocked_by?: string[];
+  /** refactor 阶段；非重构 loop 为 null。 */
+  phase: CyclePhase | null;
   slices: WorkflowViewSlice[];
 }
 
@@ -135,6 +163,14 @@ export interface WorkflowSlicesSliceInput {
   slice_index?: number | null;
   status?: string | null;
   pending_decision_id?: string | null;
+  cycle_spec?: Record<string, unknown> | null;
+  criteria?: {
+    present?: boolean;
+    entry?: string[] | null;
+    acceptance?: string[] | null;
+    invalid?: boolean;
+    warning?: string | null;
+  } | null;
 }
 
 export interface WorkflowSlicesCycleInput {
@@ -147,6 +183,9 @@ export interface WorkflowSlicesCycleInput {
   pending_decision_count?: number | null;
   delivers?: string[] | null;
   acceptance?: string[] | null;
+  entry?: string[] | null;
+  blocked_by?: string[] | null;
+  phase?: string | null;
 }
 
 export interface WorkflowSlicesLoopInput {
@@ -189,6 +228,25 @@ function count(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function textList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map(text).filter(Boolean) : [];
+}
+
+function criteriaOf(value: unknown): SliceCriteriaView | null {
+  if (!isRecord(value)) return null;
+  return {
+    present: value.present === true,
+    entry: textList(value.entry),
+    acceptance: textList(value.acceptance),
+    invalid: value.invalid === true,
+    warning: textOrNull(value.warning),
+  };
+}
+
 function cycleIdentity(loopId: string | null | undefined, cycleKey: string): string {
   return `${text(loopId)}::${cycleKey}`;
 }
@@ -205,6 +263,7 @@ function toViewSlice(slice: WorkflowSlicesSliceInput): WorkflowViewSlice {
     slice_index: count(slice.slice_index),
     status: text(slice.status) || "pending",
     pending_decision_id: textOrNull(slice.pending_decision_id),
+    criteria: criteriaOf(slice.criteria),
   };
 }
 
@@ -233,6 +292,7 @@ function toViewStepSlice(step: WorkflowStep): WorkflowViewSlice {
     slice_index: count(step.slice_index),
     status: text(step.status) || "pending",
     pending_decision_id: null,
+    criteria: null,
   };
 }
 
@@ -249,6 +309,7 @@ function viewFromSteps(workflow: WorkflowFallback): WorkflowView {
         slice_count: group.total,
         done_count: group.done,
         pending_decision_count: pendingDecisionCount(cycleSlices),
+        phase: null,
         slices: cycleSlices,
       };
     });
@@ -313,6 +374,9 @@ function viewFromSlices(
         || pendingDecisionCount(cycleSlices),
       delivers: (cycle.delivers ?? []).map(text).filter(Boolean),
       acceptance: (cycle.acceptance ?? []).map(text).filter(Boolean),
+      entry: (cycle.entry ?? []).map(text).filter(Boolean),
+      blocked_by: (cycle.blocked_by ?? []).map(text).filter(Boolean),
+      phase: cyclePhaseOf(cycle.phase),
       slices: cycleSlices,
     };
   });
@@ -365,4 +429,56 @@ export function toWorkflowView(
     return viewFromSlices(slicesResponse as WorkflowSlicesInput, workflow);
   }
   return viewFromSteps(workflow);
+}
+
+/** 看板用：把每个 slice 的细化准则与所属 cycle 要求并排成一行。 */
+export interface SliceCriteriaRow {
+  cycle_key: string;
+  cycle_title: string | null;
+  cycle_entry: string[];
+  cycle_acceptance: string[];
+  slice_step_id: string;
+  slice_title: string | null;
+  slice_role: string | null;
+  criteria: SliceCriteriaView | null;
+}
+
+export function sliceCriteriaRows(view: WorkflowView): SliceCriteriaRow[] {
+  const rows: SliceCriteriaRow[] = [];
+  for (const loop of view.loops) {
+    for (const cycle of loop.cycles) {
+      for (const slice of cycle.slices) {
+        rows.push({
+          cycle_key: cycle.cycle_key,
+          cycle_title: cycle.title,
+          cycle_entry: cycle.entry ?? [],
+          cycle_acceptance: cycle.acceptance ?? [],
+          slice_step_id: slice.step_id,
+          slice_title: slice.title,
+          slice_role: slice.role_slug,
+          criteria: slice.criteria,
+        });
+      }
+    }
+  }
+  for (const slice of view.standalone) {
+    rows.push({
+      cycle_key: "",
+      cycle_title: null,
+      cycle_entry: [],
+      cycle_acceptance: [],
+      slice_step_id: slice.step_id,
+      slice_title: slice.title,
+      slice_role: slice.role_slug,
+      criteria: slice.criteria,
+    });
+  }
+  return rows;
+}
+
+/** 缺失或格式非法的准则记录：只用于提醒，不阻止任何操作。 */
+export function missingCriteriaSlices(view: WorkflowView): SliceCriteriaRow[] {
+  return sliceCriteriaRows(view).filter(
+    (row) => row.criteria !== null && !row.criteria.present,
+  );
 }

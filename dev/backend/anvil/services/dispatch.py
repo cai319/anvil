@@ -11,7 +11,7 @@ import hashlib
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from .. import config
+from .. import config, run_status
 from ..db import prefer_cycle_key
 from ..util import ConflictError, jdumps, new_id, now_iso
 from . import context_router, ledger, roles as roles_service
@@ -709,7 +709,8 @@ def context_return_is_blocking(conn: sqlite3.Connection, target_run_id: str | No
         "SELECT status, context_return_attempts, context_return_armed_at, "
         "context_return_last_attempt_at, started_at FROM runs "
         "WHERE context_return_run_id=? AND context_return_after_turn=1 "
-        "AND status IN ('suspended','completed','failed','abandoned')",
+        "AND status IN "
+        f"({run_status.sql_list(run_status.SUSPENDED_RUN_STATUSES + run_status.TERMINAL_RUN_STATUSES)})",
         (target_run_id,)).fetchall()
     for raw in rows:
         run = dict(raw)
@@ -1003,7 +1004,8 @@ def resolve_context_returns(conn: sqlite3.Connection, pump) -> int:
                 "context_return_last_attempt_at=? "
                 "WHERE id=? AND context_return_after_turn=1 "
                 "AND context_returned_at IS NULL "
-                "AND status IN ('suspended','completed','failed','abandoned') "
+                "AND status IN "
+                f"({run_status.sql_list(run_status.SUSPENDED_RUN_STATUSES + run_status.TERMINAL_RUN_STATUSES)}) "
                 "AND IFNULL(context_return_armed_at,'')=?",
                 (attempts, now, run["id"], _context_return_arm_token(run)))
             if cur.rowcount:
