@@ -4,9 +4,12 @@
 时间线、任务契约、阶段输入。简报每次从 DB 实时读取，不冻结在 ``runs.prompt``
 里；知识/时间线在包内各只出现一次。
 
-规划/澄清 run 只保存最小阶段输入（extra_constraint / 澄清轮次等），其余内容
-由本模块在每次冷唤醒时重新装配，并通过 ``context_manifests(kind=packet)``
-记录 stage、区块与预算。
+规划/澄清/步骤/回复 run 只保存最小阶段输入（extra_constraint / 澄清轮次 /
+步骤说明 / 回复正文），其余内容由本模块在每次冷唤醒时重新装配，并通过
+``context_manifests(kind=packet)`` 记录 stage、区块与预算。
+
+步骤与回复包按当前 slice 范围提供时间线与知识；回复包只带回复协议，绝不注入
+规划协议。
 """
 from __future__ import annotations
 
@@ -18,7 +21,12 @@ from .. import config
 
 STAGE_PLANNING = "planning"
 STAGE_CLARIFY = "clarify"
-PACKET_STAGES = (STAGE_PLANNING, STAGE_CLARIFY)
+STAGE_STEP = "step"
+STAGE_REPLY = "reply"
+PACKET_STAGES = (STAGE_PLANNING, STAGE_CLARIFY, STAGE_STEP, STAGE_REPLY)
+
+# 只有规划/澄清阶段需要简报草稿与 Roster；步骤/回复包不重复这些规划专属区块。
+_BRIEF_STAGES = (STAGE_PLANNING, STAGE_CLARIFY)
 
 # 与 context_engine.build_context_blocks 的块 kind 对齐：知识 vs 时间线。
 _KNOWLEDGE_KINDS = {
@@ -61,17 +69,23 @@ class WakePacket:
 
 
 def packet_stage_for_run(conn: sqlite3.Connection, run_id: str | None) -> str | None:
-    """识别冷唤醒是否应走上下文包：优先 stage 列，其次 run prompt 标记。"""
+    """识别冷唤醒是否应走上下文包：优先 stage 列，其次 run 类型分类。
+
+    run 类型始终复用 ``graph.nodes._run_prompt_kind``（唯一分类入口），
+    这样步骤/回复 run 与协议投影使用同一判定，不会出现两套识别逻辑。
+    """
     if not run_id:
         return None
-    row = conn.execute(
-        "SELECT stage, prompt FROM runs WHERE id=?", (run_id,)).fetchone()
+    row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
     if row is None:
         return None
-    stage = str(row["stage"] or "").strip().lower()
+    run = dict(row)
+    stage = str(run.get("stage") or "").strip().lower()
     if stage in PACKET_STAGES:
         return stage
-    return stage_from_prompt(str(row["prompt"] or ""))
+    from ..graph import nodes
+    kind = nodes._run_prompt_kind(conn, run)
+    return kind if kind in PACKET_STAGES else None
 
 
 def stage_from_prompt(prompt: str) -> str | None:
@@ -83,14 +97,24 @@ def stage_from_prompt(prompt: str) -> str | None:
     return None
 
 
-def stage_protocol(stage: str) -> str:
-    """阶段协议（来自 T03 模板加载器；与投影/提示词同一来源）。"""
+def stage_protocol(stage: str, *, conn: sqlite3.Connection | None = None,
+                   run: dict | None = None, task: dict | None = None) -> str:
+    """阶段协议（来自 T03 模板加载器；与投影/提示词同一来源）。
+
+    步骤/回复协议复用 ``graph.nodes._protocols_for_run``，保证与 CLAUDE.md
+    投影逐字节一致（例如问题板 reviewer 步骤会额外带上填写协议）。
+    """
     from ..graph import render
 
     if stage == STAGE_PLANNING:
         return render.PLANNING_PROTOCOL + "\n\n" + render.REVISION_PROTOCOL
     if stage == STAGE_CLARIFY:
         return render.CLARIFY_PROTOCOL
+    if stage in (STAGE_STEP, STAGE_REPLY):
+        if conn is not None and run is not None:
+            from ..graph import nodes
+            return nodes._protocols_for_run(conn, run, task, stage)
+        return render.STEP_PROTOCOL if stage == STAGE_STEP else render.REPLY_PROTOCOL
     raise ValueError(f"unknown packet stage: {stage!r}")
 
 
@@ -201,15 +225,21 @@ def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
     return knowledge_text, timeline_text
 
 
+_STAGE_MARKERS = {
+    STAGE_PLANNING: "[anvil:plan]",
+    STAGE_CLARIFY: "[anvil:clarify]",
+    STAGE_REPLY: "[anvil:reply]",
+}
+
+
 def _strip_stage_input(run_prompt: str, stage: str, protocol: str) -> str:
     """从冻结的 run prompt 中取出最小阶段输入（去掉标记与协议）。"""
     text = str(run_prompt or "")
-    marker = (
-        "[anvil:plan]" if stage == STAGE_PLANNING else "[anvil:clarify]")
-    if text.startswith(marker):
+    marker = _STAGE_MARKERS.get(stage)
+    if marker and text.startswith(marker):
         text = text[len(marker):]
     text = text.lstrip("\n")
-    if text.startswith(protocol):
+    if protocol and text.startswith(protocol):
         text = text[len(protocol):]
     return text.strip()
 
@@ -283,25 +313,35 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         raise ValueError(f"unsupported packet stage: {stage!r}")
     from . import tasks as tasks_service
 
-    if prompt is None and run_id:
-        row = conn.execute(
-            "SELECT prompt FROM runs WHERE id=?", (run_id,)).fetchone()
-        prompt = row["prompt"] if row is not None else ""
+    run: dict | None = None
+    if run_id:
+        row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+        run = dict(row) if row is not None else None
+        if prompt is None:
+            prompt = (run or {}).get("prompt") or ""
     prompt = prompt or ""
     budget = int(
         budget_chars if budget_chars is not None
         else max(1000, int(config.CIC_COLD_BUDGET_CHARS or 32000)))
 
     task = tasks_service.get(conn, task_id) if task_id else None
-    protocol = stage_protocol(stage)
+    protocol = stage_protocol(stage, conn=conn, run=run, task=task)
     contract = _contract_block(task, slice_key)
-    brief = _brief_block(conn, task, stage)
-    roster = _roster_block(conn, task_id)
+    # 简报草稿/Roster 只属于规划与澄清阶段；步骤/回复包不重复这些规划区块。
+    if stage in _BRIEF_STAGES:
+        brief = _brief_block(conn, task, stage)
+        roster = _roster_block(conn, task_id)
+    else:
+        brief = ""
+        roster = ""
     knowledge_text, timeline_text = _pack_context(
         conn, role, task_id, slice_key, budget)
 
     if stage == STAGE_PLANNING:
         stage_input = _plan_stage_input(conn, task, task_id, prompt, protocol)
+    elif stage == STAGE_STEP:
+        # 步骤说明即最小阶段输入；时间线/知识由下方区块按切片范围提供。
+        stage_input = _strip_stage_input(prompt, stage, "")
     else:
         stage_input = _strip_stage_input(prompt, stage, protocol)
 
@@ -347,6 +387,8 @@ __all__ = [
     "PACKET_STAGES",
     "STAGE_CLARIFY",
     "STAGE_PLANNING",
+    "STAGE_REPLY",
+    "STAGE_STEP",
     "WakePacket",
     "build_wake_packet",
     "packet_stage_for_run",
