@@ -636,7 +636,7 @@ cd dev
 pytest tests/ -q
 ```
 
-当前基线：**2102 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
+当前基线：**2104 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
 `ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.68.0 覆盖交付件聚合/显式登记与
 问题板后启用；v1.67.0 覆盖授权/CAS/UTC 与 cycle_key 契约；v1.66.0 覆盖 Cindy 规划链路 v2；
 v1.65.0 覆盖工作流入口/出口准则与简报覆盖门禁；v1.64.1 修复 HITL 等待解除与角色状态
