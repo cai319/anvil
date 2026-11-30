@@ -174,12 +174,13 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid",
         (wid,)).fetchall()
     pending = slice_decisions.pending_for_workflow(conn, wid)
-    # T16：只对属于 loop cycle 的 slice 解析细化准则；平铺步骤没有 cycle 要求。
+    # T16：每个 slice（含平铺步骤）都可记录自己的细化准则；完整构建时
+    # 平铺步骤按 flat 阶段提示，loop slice 另配 cycle 要求。
     criteria_by_step = slice_criteria.for_slices(
         conn, task_id,
         {str(r["step_id"]): str(r["role_slug"] or "")
          for r in rows
-         if str(r["slice_kind"] or "") != "loop_header" and r["loop_id"]},
+         if str(r["slice_kind"] or "") != "loop_header"},
     )
 
     slices: list[dict] = []
@@ -204,7 +205,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         item = _slice_payload(
             task_id, row, fallback_index,
             pending_decision_id=pending.get(step_id),
-            criteria=criteria_by_step.get(step_id) if row_loop_id else None)
+            criteria=criteria_by_step.get(step_id))
         if row["slice_index"] is None:
             fallback_counters[cycle_key] = fallback_index + 1
         slices.append(item)

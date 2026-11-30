@@ -2823,6 +2823,27 @@ def build_plan_review(conn: sqlite3.Connection, wf: dict, plan: dict) -> dict:
     }
 
 
+def build_cycle_plan_review(conn: sqlite3.Connection, wf: dict,
+                            cycles: list[dict]) -> dict:
+    """新模型 plan gate：把运行时 cycles 映射为评审表。
+
+    cycles 没有 scope_paths/execute_steps；以 key/title/acceptance 生成评审行，
+    复用 Brief 覆盖与 blocking 计算。人工批准后由消费者 loop 展开。
+    """
+    pseudo_slices = [
+        {
+            "id": str(cycle.get("key") or ""),
+            "title": str(cycle.get("title") or cycle.get("key") or ""),
+            "acceptance": list(cycle.get("acceptance") or []),
+        }
+        for cycle in cycles if isinstance(cycle, dict)
+    ]
+    review = build_plan_review(conn, wf, {"slices": pseudo_slices})
+    review["cycles"] = [dict(c) for c in cycles if isinstance(c, dict)]
+    review["plan_kind"] = "cycles"
+    return review
+
+
 def _generated_steps_for_plan(conn: sqlite3.Connection, wf: dict, step_id: str,
                               plan: dict) -> list[dict]:
     loop = (wf.get("definition") or {}).get("loop")
@@ -2911,6 +2932,17 @@ def expand_approved_plan(conn: sqlite3.Connection, wf: dict, step: dict,
     """人工批准 plan 门后展开切片；调用方负责事务与步骤状态。"""
     step_id = step["step_id"]
     plan = jloads(step.get("plan_json") or "{}", {})
+    cycles = plan.get("cycles")
+    if isinstance(cycles, list):
+        fresh = get_workflow(conn, wf["id"])
+        if fresh is None:
+            raise LookupError(wf["id"])
+        _expand_runtime_consumer_loops(conn, fresh, step_id, cycles, now)
+        conn.execute(
+            "UPDATE workflow_steps SET summary=?, updated_at=? "
+            "WHERE workflow_id=? AND step_id=?",
+            (f"盘点产出 {len(cycles)} 个 cycles", now, wf["id"], step_id))
+        return None
     slices = plan.get("slices")
     if not isinstance(slices, list):
         raise ConflictError("approved plan has no `slices` list")
@@ -3127,6 +3159,30 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
     summary = f"盘点产出 {len(cycles)} 个 cycles"
     if not cycles:
         summary = "盘点产出 0 个 cycles（已说明原因）"
+    if step.get("gate"):
+        from . import reviews
+
+        review = build_cycle_plan_review(conn, wf, cycles)
+        conn.execute(
+            "UPDATE workflow_steps SET status='submitted', summary=?, plan_json=?, "
+            "submitted_at=?, updated_at=? WHERE workflow_id=? AND step_id=?",
+            (summary + "（待人工批准）", jdumps(stored), now, now,
+             wf["id"], step_id))
+        updated = next(
+            s for s in get_workflow(conn, wf["id"])["steps"]
+            if s["step_id"] == step_id)
+        reviews.ensure_packet(
+            conn, wf, updated, created_by=step["role_slug"] or "system",
+            commit=False, plan_review=review, force=True)
+        _complete_plan_run(conn, wf, step, step_id, now)
+        _step_activity(
+            conn, wf["task_id"], step["role_slug"], step, "submitted",
+            "盘点 cycles 已提交，等待人工批准后展开消费者 loop",
+            extra={"cycle_keys": [c["key"] for c in cycles]})
+        leases.release(conn, step.get("lease_id"), commit=False)
+        conn.commit()
+        return get_workflow(conn, wf["id"])  # type: ignore[return-value]
+
     conn.execute(
         "UPDATE workflow_steps SET status='approved', summary=?, plan_json=?, "
         "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=?",

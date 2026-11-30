@@ -8,12 +8,14 @@
 """
 from __future__ import annotations
 
+import copy
 import json
 
 import pytest
 
 from anvil.db import connect
 from anvil.services import board as board_service
+from anvil.services import reviews
 from anvil.services import roles as roles_service
 from anvil.services import slices as slices_service
 from anvil.services import workflow as wf_service
@@ -35,6 +37,9 @@ CONSUMER_WF = {
         {"id": "F1", "title": "最终报告", "role": "lead", "depends_on": ["deliver"]},
     ],
 }
+
+GATED_CONSUMER_WF = copy.deepcopy(CONSUMER_WF)
+GATED_CONSUMER_WF["steps"][0]["gate"] = True
 
 PRODUCED = {
     "rationale": "按认证/支付模块盘点",
@@ -121,6 +126,25 @@ def test_consumer_expands_from_produced_cycles(conn):
     # 首片根 slice 等生产步骤；F1 仍等 header 聚合。
     assert by_id["deliver.auth.implement"]["depends_on"] == ["P1"]
     assert by_id["F1"]["depends_on"] == ["deliver"]
+
+
+def test_gated_consumer_waits_for_human_approval(conn):
+    """plan_slices 有 gate 时：盘点提交后不展开消费者，人工批准后才展开。"""
+    wf = wf_service.create_workflow(conn, "T1", GATED_CONSUMER_WF)
+    assert _advance(conn, wf) == ["P1"]
+
+    wf = wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", PRODUCED)
+    assert _step(wf, "P1")["status"] == "submitted"
+    assert _step_ids(wf) == ["P1", "deliver", "F1"]
+    packet = reviews.latest_packet(conn, wf["id"], "P1")
+    assert packet is not None
+    assert packet["plan_review"]["plan_kind"] == "cycles"
+    assert packet["plan_review"]["cycles"][0]["key"] == "auth"
+
+    wf = wf_service.review_step(conn, wf["id"], "P1", True, "盘点可执行")
+    assert _step(wf, "P1")["status"] == "approved"
+    assert "deliver.auth.implement" in _step_ids(wf)
+    assert "deliver.pay.implement" in _step_ids(wf)
 
 
 def test_consumer_slices_carry_produced_cycle_spec(conn):

@@ -149,6 +149,23 @@ def test_read_model_exposes_refined_criteria_per_slice(conn):
     assert cycles["c1"]["acceptance"] == ["选中后列表即时收窄"]
 
 
+def test_flat_step_criteria_are_parsed_too(conn):
+    """平铺步骤也是 slice：同样解析并暴露自己的细化准则。"""
+    wf = wf_service.create_workflow(conn, "T1", {
+        "schema_version": 2,
+        "steps": [{"id": "S1", "title": "静态步骤", "role": "developer",
+                   "acceptance": ["跑通"]}],
+    })
+    tasks_service.comment(
+        conn, "T1", "developer", _block(["静态入口"], ["静态验收"]),
+        slice_key=None, step_id="S1")
+
+    crit = _by_step(slices_service.read_model(conn, wf["id"]))["S1"]["criteria"]
+    assert crit["present"] is True
+    assert crit["entry"] == ["静态入口"]
+    assert crit["acceptance"] == ["静态验收"]
+
+
 def test_criteria_does_not_leak_between_cycles(conn):
     wf = wf_service.create_workflow(conn, "T1", _definition())
     _comment(conn, "deliver.c1.implement", "c1", "developer",
