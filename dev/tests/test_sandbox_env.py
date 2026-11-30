@@ -113,6 +113,52 @@ def test_host_claude_oauth_token_reads_windows_credentials(tmp_path):
         {"USERPROFILE": str(profile)}, windows=False) is None
 
 
+def test_host_claude_settings_env_reads_proxy_config(tmp_path):
+    profile = tmp_path / "profile"
+    cfg = profile / ".claude"
+    cfg.mkdir(parents=True)
+    (cfg / "settings.json").write_text(
+        '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8787",'
+        '"ANTHROPIC_AUTH_TOKEN":"proxy-token",'
+        '"ANTHROPIC_MODEL":"claude-sonnet-4-6",'
+        '"API_TIMEOUT_MS":120000,"FOO":"bar"}}', encoding="utf-8")
+    (cfg / "settings.local.json").write_text(
+        '{"env":{"ANTHROPIC_MODEL":"claude-opus-4-6"}}', encoding="utf-8")
+    got = env.host_claude_settings_env(
+        {"USERPROFILE": str(profile)}, windows=True)
+    assert got == {
+        "ANTHROPIC_BASE_URL": "http://127.0.0.1:8787",
+        "ANTHROPIC_AUTH_TOKEN": "proxy-token",
+        "ANTHROPIC_MODEL": "claude-opus-4-6",
+        "API_TIMEOUT_MS": "120000",
+    }
+    assert env.host_claude_settings_env(
+        {"USERPROFILE": str(profile)}, windows=False) == {}
+
+
+def test_apply_standard_env_injects_host_claude_settings(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    tmp = tmp_path / "tmp"
+    home.mkdir(); tmp.mkdir()
+    monkeypatch.setattr(env, "host_claude_settings_env", lambda _env: {
+        "ANTHROPIC_BASE_URL": "http://127.0.0.1:8787",
+        "ANTHROPIC_AUTH_TOKEN": "proxy-token",
+    })
+    monkeypatch.setattr(env, "host_claude_oauth_token", lambda _env: "oauth-token")
+    out = env.apply_standard_env(
+        {"USERPROFILE": "/host/profile"}, home=home, tmp=tmp,
+        inject_claude_auth=True)
+    assert out["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:8787"
+    assert out["ANTHROPIC_AUTH_TOKEN"] == "proxy-token"
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in out
+    # 进程环境显式值优先于 settings.json。
+    out = env.apply_standard_env(
+        {"ANTHROPIC_BASE_URL": "http://explicit"}, home=home, tmp=tmp,
+        inject_claude_auth=True)
+    assert out["ANTHROPIC_BASE_URL"] == "http://explicit"
+    assert out["ANTHROPIC_AUTH_TOKEN"] == "proxy-token"
+
+
 def test_apply_standard_env_injects_host_claude_token(tmp_path, monkeypatch):
     home = tmp_path / "home"
     tmp = tmp_path / "tmp"
@@ -120,12 +166,12 @@ def test_apply_standard_env_injects_host_claude_token(tmp_path, monkeypatch):
     monkeypatch.setattr(env, "host_claude_oauth_token", lambda _env: "host-token")
     out = env.apply_standard_env(
         {"USERPROFILE": "/host/profile", "PATH": "/usr/bin"},
-        home=home, tmp=tmp, inject_claude_oauth=True)
+        home=home, tmp=tmp, inject_claude_auth=True)
     assert out["CLAUDE_CODE_OAUTH_TOKEN"] == "host-token"
     # 显式模型凭证优先，不能被宿主文件覆盖。
     out = env.apply_standard_env(
         {"ANTHROPIC_API_KEY": "api-key"}, home=home, tmp=tmp,
-        inject_claude_oauth=True)
+        inject_claude_auth=True)
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in out
     # 非 Claude 运行时默认不注入。
     out = env.apply_standard_env(

@@ -80,7 +80,7 @@ netstat -ano | findstr :7317
 ### Q10. 测试全部 skipped
 
 venv 缺少 `langgraph`。执行 `pip install -r backend/requirements.txt`，再运行测试。
-完整基线为 **2110 passed / 77 skipped**；未设置 `ANVIL_BIN` 或
+完整基线为 **2112 passed / 77 skipped**；未设置 `ANVIL_BIN` 或
 `ANVIL_COLLAB_EVAL_CMD` 时，CLI 契约与模型评测用例会增加跳过数。
 
 ### Q11. 修改了任务但 Agent 看不到最新配置
@@ -732,15 +732,19 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 ### 沙箱 HOME 重定向后 Claude/Codex 登录态丢失
 
 - 任务 run 的 `HOME` 指向 `<workspace>/.anvil/home`，宿主 `~/.claude` 不再可见。
-- **Windows v1.68.2+**：启动 Claude Code canary/角色时，如果环境里没有显式
-  `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN` 或 `CLAUDE_CODE_OAUTH_TOKEN`，
-  Anvil 会自动读取宿主 `%USERPROFILE%\.claude\.credentials.json`（或
-  `CLAUDE_CONFIG_DIR\.credentials.json`）中的 `claudeAiOauth.accessToken`，注入
-  子进程的 `CLAUDE_CODE_OAUTH_TOKEN`。策略 digest 含环境契约版本，升级后旧 canary
-  缓存会自动失效并重跑一次。
-- 仍然报 `Not logged in` 时：确认宿主已登录（普通终端直接跑一次 `claude -p "ok"`），
-  文件存在且未过期；或改用 `ANTHROPIC_API_KEY` / 企业网关的
-  `ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL`。`host-unsafe` 可临时恢复旧行为。
+- **Windows v1.68.3+**：启动 Claude Code canary/角色时，会优先把宿主
+  `%USERPROFILE%\.claude\settings.json` / `settings.local.json` 中 `env` 的
+  `ANTHROPIC_*`（如 `ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`、
+  `ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_MODEL`）以及 `API_TIMEOUT_MS` 等桥接进
+  沙箱子进程；本地代理 + 自定义 token 的配置无需重复设置。`settings.local.json`
+  覆盖 `settings.json`，进程环境显式值优先级最高。
+- 没有代理/API env 时，才回退到读取
+  `%USERPROFILE%\.claude\.credentials.json`（或 `CLAUDE_CONFIG_DIR\.credentials.json`）
+  的 `claudeAiOauth.accessToken`，注入 `CLAUDE_CODE_OAUTH_TOKEN`。
+- 策略 digest 含环境契约版本，升级后旧 canary 缓存会自动失效并重跑一次。
+- 仍然报 `Not logged in` 时：确认宿主的本地代理已启动、settings 文件路径与启动
+  后端的是同一个 Windows 用户；`127.0.0.1` 代理只在 Windows 宿主可用（WSL 严格档
+  内需要换 host 网关地址）。`host-unsafe` 可临时恢复旧行为。
 - 安全边界：token 会进入沙箱环境，standard Windows 不是文件/网络安全边界；不可信
   代码必须走 WSL 严格档。
 - 角色会话 transcript 迁移失败时会自动改用 CIC 新会话，不会直接失败 run；审计出现
