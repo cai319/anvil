@@ -31,7 +31,8 @@ export function TaskIssueBoardPanel({ model }: { model: TaskDetailModel }) {
     return (
       <section className="side-issue-board">
         <h3 className="side-h">问题板 <Hint text={REVIEWER_HINT} /></h3>
-        <p className="muted">
+        <p className="muted side-issue-board-pending">
+          <span className={`role-live-dot ${pending ? "orange" : "green"}`} />
           {pending
             ? "已启用 · Cindy 正在选择审查角色"
             : `已启用 · 审查角色 ${task.reviewer_roles?.join("、")}`}

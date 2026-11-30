@@ -29,7 +29,7 @@ export function TaskDetail({ id }: { id: string }) {
     <div className="session task-page">
       <TaskDetailHeader model={model} />
 
-      <div className={`task-tab-body ${tab === "chat" ? "is-chat" : ""} ${tab === "workflow" ? "is-workflow" : ""} ${tab === "findings" ? "is-findings" : ""}`}>
+      <div className={`task-tab-body ${tab === "chat" ? "is-chat" : ""} ${tab === "workflow" ? "is-workflow" : ""} ${tab === "findings" ? "is-findings" : ""} ${tab === "deliverables" ? "is-deliverables" : ""}`}>
       {tab === "findings" && task.issue_board_enabled && (
         <TaskFindingBoard
           taskId={id}

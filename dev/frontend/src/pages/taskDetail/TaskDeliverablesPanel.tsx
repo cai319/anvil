@@ -1,9 +1,21 @@
 import { useState } from "react";
 import { api, type TaskDeliverables } from "../../api/client";
+import { Icon, type IconName } from "../../components/Icon";
 import {
-  deliverableOriginLabel, isSafeDeliverablePreview,
+  deliverableKindLabel, deliverableOriginLabel, isSafeDeliverablePreview,
   toDeliverablesView, type DeliverableViewItem,
 } from "../../deliverablesView";
+
+const KIND_ICONS: Record<string, IconName> = {
+  file: "file-text",
+  artifact: "package",
+  url: "external-link",
+  note: "file-text",
+};
+
+function kindIcon(kind: string): IconName {
+  return KIND_ICONS[kind] ?? "file-text";
+}
 
 /**
  * 任务交付件面板（只读）。
@@ -47,23 +59,38 @@ export function TaskDeliverablesPanel({
 
   return (
     <div className="deliverables-panel">
-      <div className="deliverables-toolbar">
-        <span className="muted">
-          共 {view.count} 项 · 由执行角色登记或从工作流证据自动聚合
-        </span>
-        <span className="deliverables-actions">
-          <button className="small" onClick={onRefresh}>刷新</button>
-        </span>
-      </div>
+      <header className="deliverables-head">
+        <div>
+          <div className="deliverables-kicker">Deliverables</div>
+          <h2>
+            交付件
+            <span className="deliverables-count">{view.count}</span>
+          </h2>
+          <p>
+            最终产出由执行角色登记，或从工作流证据自动聚合；评审时可直接打开或复制路径。
+          </p>
+        </div>
+        <button className="small" onClick={onRefresh}>刷新</button>
+      </header>
+
       {error && <p className="error">{error}</p>}
+
       {view.empty ? (
-        <p className="muted deliverables-empty">本任务暂无交付件</p>
+        <div className="deliverables-empty">
+          <Icon name="file-text" size={30} />
+          <p>本任务暂无交付件</p>
+          <span>有产出时，执行角色会用 <code>anvil task deliverable add</code> 登记。</span>
+        </div>
       ) : (
         view.groups.map((group) => (
           <section key={group.kind} className="deliverable-group">
-            <h3 className="deliverable-group-title">
-              {group.label} <span className="muted">({group.items.length})</span>
-            </h3>
+            <header className="deliverable-group-head">
+              <span className={`deliverable-kind-badge kind-${group.kind}`}>
+                <Icon name={kindIcon(group.kind)} size={13} />
+                {deliverableKindLabel(group.kind)}
+              </span>
+              <span className="deliverable-group-count">{group.items.length} 项</span>
+            </header>
             <ul className="deliverable-list">
               {group.items.map((item) => (
                 <li key={item.id} className="deliverable-item">
@@ -82,10 +109,13 @@ export function TaskDeliverablesPanel({
                   <div className="deliverable-ref-row">
                     {item.url ? (
                       <a className="small button-like" href={item.url}
-                        target="_blank" rel="noopener noreferrer">打开链接</a>
+                        target="_blank" rel="noopener noreferrer">
+                        <Icon name="external-link" size={12} /> 打开链接
+                      </a>
                     ) : item.fileHref ? (
                       <button className="small" disabled={busyId === item.id}
                         onClick={() => void openFile(item)}>
+                        <Icon name="file-text" size={12} />
                         {busyId === item.id ? "打开中…" : "打开"}
                       </button>
                     ) : null}
