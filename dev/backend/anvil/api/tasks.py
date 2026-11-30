@@ -1638,12 +1638,13 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         slice_key=(answered.get("cycle_key") if answered else source_ctx["slice_key"]),
         decision_id=decision_id,
         reply_to=answered["id"] if answered else None,
-        step_id=mention_step_id)
-    # 只有 Cindy 主动发给 human 的结构化问题才消耗澄清轮次；human 的追问、
-    # 补充和修正不计数，避免同一轮内多次交互被重复计费。
+        step_id=mention_step_id,
+        run_id=source_ctx["run_id"])
+    # 澄清 in_progress 期间，任意 planner/onboarding→human mention 都消耗一轮；
+    # 同一回合多条按 run_id 去重。human 的追问/补充/修正不计数。
     if target == "human" and auth.role and auth.role != "human":
         services.clarification.record_question_round(
-            conn, tid, actor=auth.role)
+            conn, tid, actor=auth.role, message=message)
     # workflow/system 是系统伪发送者，不是真实角色；即使历史数据里有同名 role 行，
     # 也不允许通过 @ 唤醒它。
     pseudo_targets = {"workflow", "system"}

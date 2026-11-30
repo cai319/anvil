@@ -1811,12 +1811,14 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             message: str, slice_key: str | None = None,
             decision_id: str | None = None,
             reply_to: str | None = None,
-            step_id: str | None = None) -> dict:
+            step_id: str | None = None,
+            run_id: str | None = None) -> dict:
     """向目标（如 `human`）发起 @提及，用于人工确认点（HITL）的通知。
 
     ``decision_id`` 仅用于 slice 级决策请求：时间线 payload 带上它，UI 据此
     渲染问题卡并显示精确的决策编号。``reply_to`` 标记 human 的答复指向哪条决策。
     ``step_id`` 是发送方所在的 slice；旧调用不传时保持 cycle 级时间线。
+    ``run_id`` 标识发送方所在的回合，用于同一回合多条 mention 的轮次去重。
     """
     payload: dict = {"target": target, "message": message}
     if decision_id:
@@ -1825,7 +1827,7 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
         payload["reply_to"] = reply_to
     ledger.emit(
         conn, "message.mention", task_id=tid, slice_key=slice_key,
-        step_id=step_id,
+        step_id=step_id, run_id=run_id,
         actor_type="human" if role == "human" else "role", actor=role,
         payload=payload,
         mirror_activity=True, activity_kind="mention", activity_role=role,
