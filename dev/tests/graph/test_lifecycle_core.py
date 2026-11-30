@@ -4,6 +4,8 @@ from __future__ import annotations
 import time
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from anvil.db import open_conn
 from anvil.scheduler import Scheduler
 from anvil.services import runs as runs_service
@@ -173,6 +175,90 @@ def test_stale_process_exit_after_restart_is_ignored(tmp_path, monkeypatch):
     r = _get(env, rid)
     assert r["status"] == "running"
     assert r["failure_class"] is None
+
+
+# ---- T27 / #84：进程退出 CAS，不得覆盖并发提交/取消的 run --------------------
+
+def _race_terminal_writer(monkeypatch, env, rid, concurrent_status):
+    """在 process_exit 写终态前，用独立连接模拟并发写者（提交/取消）落库。
+
+    真实竞争来自 orchestrator 锁外的写者：提交、`DELETE /runs/{id}` 释放、
+    daemon 投递等直连 DB 的 set_status。这里把并发写精确插在退出写之前，
+    断言只看 DB 终态与角色清理，不关心实现细节。
+    """
+    from anvil.services import runs as runs_service_mod
+
+    real = runs_service_mod.set_status
+    state = {"injected": False}
+
+    def racing(conn, run_id, status, **kw):
+        if (run_id == rid and status in ("failed", "abandoned")
+                and not state["injected"]):
+            state["injected"] = True
+            other = open_conn(env["db_path"])
+            try:
+                real(other, rid, concurrent_status)
+            finally:
+                other.close()
+        return real(conn, run_id, status, **kw)
+
+    monkeypatch.setattr(runs_service_mod, "set_status", racing)
+    return state
+
+
+class _RecordingMgr:
+    def __init__(self):
+        self.cleared = []
+
+    def clear_run(self, role, run_id):
+        self.cleared.append((role, run_id))
+        return True
+
+
+@pytest.mark.parametrize("payload", [
+    {"exit_code": 1},                                    # 非零 → 退出判 failed
+    {"exit_code": 0},                                    # 零 → 退出判 abandoned
+    {"exit_code": 0, "failure_class": "runtime_env_error",
+     "failure_message": "boom"},                         # 环境错误分支
+])
+def test_process_exit_cas_does_not_overwrite_concurrent_submit(
+        tmp_path, monkeypatch, payload):
+    """进程退出读到 running 后、写终态前，run 已被并发提交为 submitted：
+    CAS 必须让退出写失败，且不得清理该 run 的角色状态。"""
+    from anvil.services import daemon as daemon_service
+
+    env = make_env(tmp_path, monkeypatch)
+    rid = _mk_run(env, status="running", sid="pg:12345")
+    mgr = _RecordingMgr()
+    monkeypatch.setattr(daemon_service, "get_manager", lambda: mgr)
+
+    state = _race_terminal_writer(monkeypatch, env, rid, "submitted")
+    env["orch"].pump(env["db_path"], rid, "process_exit", payload)
+
+    assert state["injected"] is True          # 竞争窗口确实被触发
+    r = _get(env, rid)
+    assert r["status"] == "submitted"         # 并发提交不被进程退出覆盖
+    assert r["failure_class"] is None
+    assert mgr.cleared == []                  # 失败写未生效 → 不清角色状态
+
+
+def test_process_exit_cas_does_not_overwrite_concurrent_cancel(tmp_path, monkeypatch):
+    """`DELETE /runs/{id}` 并发释放（abandoned）后，退出写不得改成 failed。"""
+    from anvil.services import daemon as daemon_service
+
+    env = make_env(tmp_path, monkeypatch)
+    rid = _mk_run(env, status="running", sid="pg:12345")
+    mgr = _RecordingMgr()
+    monkeypatch.setattr(daemon_service, "get_manager", lambda: mgr)
+
+    state = _race_terminal_writer(monkeypatch, env, rid, "abandoned")
+    env["orch"].pump(env["db_path"], rid, "process_exit", {"exit_code": 1})
+
+    assert state["injected"] is True
+    r = _get(env, rid)
+    assert r["status"] == "abandoned"
+    assert r["failure_class"] is None
+    assert mgr.cleared == []
 
 
 # ---- P0 补丁：@mention 唤醒（resume）不得泄漏旧进程 -------------------------

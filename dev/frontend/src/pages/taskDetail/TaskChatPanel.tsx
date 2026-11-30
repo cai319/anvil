@@ -1,0 +1,784 @@
+import { useMemo, type KeyboardEvent } from "react";
+import { api, isOnboardingRole, type Role } from "../../api/client";
+import { IntentBriefCard } from "../../components/IntentBriefCard";
+import { ClarifyQuestions, parseClarifyQuestions } from "../../components/ClarifyQuestions";
+import { DecisionCard } from "../../components/DecisionCard";
+import { parseDecisionCard } from "../../decisionCard";
+import { DraftParticipants } from "../../components/DraftParticipants";
+import { RoleAvatar } from "../../components/RoleAvatar";
+import { Icon } from "../../components/Icon";
+import { confirmDialog, promptDialog } from "../../components/dialogs";
+import { formatClock } from "../../time";
+import { runStatusLabel } from "../../statusVocabulary";
+import { TaskSidePanel } from "./TaskSidePanel";
+import {
+  MENTION_BOUNDARY, SYSTEM_SENDERS, TL_FILTERS, describe, draftBlockerText,
+  renderMentionText,
+} from "./taskDetailHelpers";
+import type { TaskDetailModel } from "./useTaskDetailData";
+
+export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
+  // 父级已保证 task 非空（否则不会渲染本面板）；这里用断言避免在 hooks 之前提前返回。
+  const task = model.task!;
+  const {
+    id, clarification, timeline, roles, assignee, setAssignee, comment, setComment,
+    mention, setMention, mentionIndex, setMentionIndex, inputRef, blurTimerRef,
+    drafts, setDrafts, dispatchNote, setDispatchNote, tlKind, setTlKind, tlLimit,
+    setTlLimit, workflow, plannerActive, planningActive, refresh, refreshWorkflow, act,
+    busy, decisionsById, answerDecision, panel, scrollToBottom, scrollToTop,
+    onThreadScroll, threadRef, pinnedRef,
+  } = model;
+
+  const assignableRoles = roles.filter((r) => !r.deleted && !isOnboardingRole(r));
+
+  // 优先联想任务参与角色；Cindy（onboarding 助理）和 task.planner 指向的真实角色始终加入：
+  // 系统 @human 通知由它们发出，human 需要能直接 @ 回去答复。
+  const assignedToTask = new Set(task.assignees ?? []);
+  const baseMentionRoles = assignedToTask.size
+    ? assignableRoles.filter((r) => assignedToTask.has(r.slug))
+    : assignableRoles;
+  const onboardingAssistant = roles.find((r) => isOnboardingRole(r));
+  const plannerRole = task.planner
+    ? roles.find((r) => r.slug === task.planner)
+    : undefined;
+  const extraSeen = new Set<string>();
+  const extraMentionRoles = [onboardingAssistant, plannerRole]
+    .filter((r): r is Role => r !== undefined && !r.deleted)
+    .filter((r) => {
+      if (baseMentionRoles.some((x) => x.slug === r.slug)
+          || extraSeen.has(r.slug)) return false;
+      extraSeen.add(r.slug);
+      return true;
+    });
+  // Cindy/planner 放前面：候选最多只显示 10 条，不能让它们被大量任务成员挤出。
+  const mentionRoles = [...extraMentionRoles, ...baseMentionRoles];
+
+  // slug 是后台身份；display_name 是界面昵称。两者都注册为 token，
+  // 发送时统一解析回 slug，保证消息正文可显示昵称、后台仍按 slug 激活角色。
+  const roleTokens = new Map<string, string>();
+  mentionRoles.forEach((r) => {
+    roleTokens.set(r.slug.toLowerCase(), r.slug);
+    if (r.display_name) roleTokens.set(r.display_name.toLowerCase(), r.slug);
+  });
+
+  // human 是自然人身份，后台 slug 固定为 human，界面统一显示「你（自然人）」。
+  roleTokens.set("human", "human");
+  roleTokens.set("你（自然人）", "human");
+  const displayNameFor = (slug: string) =>
+    slug === "human"
+      ? "你（自然人）"
+      : (roles.find((r) => r.slug === slug)?.display_name || slug);
+
+  const mentionQuery = (mention?.query || "").toLowerCase();
+  const seenMentionSlugs = new Set<string>();
+  const mentionCandidates = mentionRoles.filter((r) => {
+    if (seenMentionSlugs.has(r.slug)) return false;
+    seenMentionSlugs.add(r.slug);
+    const name = r.display_name || r.slug;
+    return !mentionQuery
+      || r.slug.toLowerCase().includes(mentionQuery)
+      || name.toLowerCase().includes(mentionQuery);
+  }).map((r) => ({ slug: r.slug, name: r.display_name || r.slug })).slice(0, 10);
+
+  // 从光标位置向前找 @token；只有 @ 位于开头/空白/标点后才触发联想。
+  const syncMention = (value: string, caret: number | null) => {
+    const pos = caret ?? value.length;
+    const before = value.slice(0, pos);
+    const at = before.lastIndexOf("@");
+    if (at < 0) {
+      setMention(null);
+      return;
+    }
+    const prev = at > 0 ? before[at - 1] : "";
+    if (prev && !MENTION_BOUNDARY.test(prev)) {
+      setMention(null);
+      return;
+    }
+    const query = before.slice(at + 1);
+    if (/\s/.test(query)) {
+      setMention(null);
+      return;
+    }
+    setMention({ start: at, query });
+    setMentionIndex(0);
+  };
+
+  const insertMention = () => {
+    if (blurTimerRef.current != null) {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+    const el = inputRef.current;
+    const focused = el != null && document.activeElement === el;
+    const start = focused && el.selectionStart != null ? el.selectionStart : comment.length;
+    const end = focused && el.selectionEnd != null ? el.selectionEnd : start;
+    const before = comment.slice(0, start);
+    const token = before && !MENTION_BOUNDARY.test(before.slice(-1)) ? " @" : "@";
+    const next = comment.slice(0, start) + token + comment.slice(end);
+    setComment(next);
+    const caret = start + token.length;
+    syncMention(next, caret);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(caret, caret);
+    });
+  };
+
+  const chooseMention = (candidate: { slug: string; name: string }) => {
+    const input = inputRef.current;
+    if (!input || !mention) return;
+    const caret = input.selectionStart ?? comment.length;
+    let after = comment.slice(caret);
+    if (after.startsWith(" ")) after = after.slice(1);
+    // 输入框显示昵称，真正发送时再解析回 slug；后台数据和激活都只用 slug。
+    const next = comment.slice(0, mention.start)
+      + "@" + candidate.name + " " + after;
+    setComment(next);
+    setMention(null);
+    const pos = mention.start + candidate.name.length + 2; // @ + 昵称 + space
+    requestAnimationFrame(() => {
+      input.focus();
+      input.setSelectionRange(pos, pos);
+    });
+  };
+
+  const onComposerKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // 中文输入法组合期间的 Enter 用于上屏，不触发联想选择/发送
+    if (e.nativeEvent.isComposing) return;
+    if (mention && mentionCandidates.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setMentionIndex((i) => (i + 1) % mentionCandidates.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMentionIndex((i) =>
+          (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        chooseMention(mentionCandidates[mentionIndex] ?? mentionCandidates[0]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMention(null);
+        return;
+      }
+    }
+    if (e.key === "Enter") send();
+  };
+
+  const send = async () => {
+    const text = comment.trim();
+    if (!text) return;
+    setMention(null);
+    // 自动解析消息中的 @角色（slug 或显示名），命中参与角色/Cindy/planner
+    // 即走 mention（唤醒 + 时间线标黄）
+    // 消息正文可以写昵称或 slug；这里统一解析回 slug 作为 mention target。
+    // 例：输入框显示「@产品经理」，发送时 target=「pm」，正文保留昵称。
+    const lower = text.toLowerCase();
+    const hasToken = (token: string) => {
+      const needle = "@" + token.toLowerCase();
+      let at = lower.indexOf(needle);
+      while (at >= 0) {
+        const next = text[at + needle.length];
+        if (!next || /[\s，。；;:：,.!?！？、）)]/.test(next)) return true;
+        at = lower.indexOf(needle, at + 1);
+      }
+      return false;
+    };
+    const targets = [...new Set(mentionRoles
+      .filter((r) => hasToken(r.slug) || (r.display_name ? hasToken(r.display_name) : false))
+      .map((r) => r.slug))];
+    const clarifying = clarification?.status === "in_progress";
+    await act(async () => {
+      if (targets.length) {
+        for (const target of targets) {
+          await api.mentionTask(id, target, text);
+        }
+      } else if (clarifying) {
+        // 澄清期间不强制用户手动 @：直接回复就是给 Cindy 的答案，进入下一轮。
+        await api.mentionTask(id, task?.planner || "cindy", text);
+      } else {
+        await api.commentTask(id, text);
+      }
+      setComment("");
+    });
+    // 发送后把自己刚发的消息带进视野
+    pinnedRef.current = true;
+    scrollToBottom("smooth");
+  };
+
+  const filteredTimeline = timeline.filter((ev) => {
+    if (tlKind === "all") return true;
+    if (tlKind === "dialog") return ev.kind === "comment" || ev.kind === "mention";
+    if (tlKind === "step") return ev.kind === "step" || ev.kind === "delegation";
+    return ev.kind === tlKind;
+  });
+  const visibleTimeline = filteredTimeline.slice(-tlLimit);
+  // 澄清问题卡是历史消息：刷新/重进后不能仅靠组件内 sent 状态锁定。
+  // 一条 Cindy 问题消息之后出现人类回复，视为该问题已回答；之后的新问题不受影响。
+  const answeredClarifyKeys = useMemo(() => {
+    const answered = new Set<string>();
+    const pending: string[] = [];
+    const planner = task?.planner || "cindy";
+    for (const ev of timeline) {
+      const payload = ev.payload as Record<string, unknown>;
+      const isCindy = ev.role === "cindy" || ev.role === planner;
+      if (ev.kind === "mention" && isCindy) {
+        const parsed = parseClarifyQuestions(String(payload.message ?? ""));
+        if (parsed.questions.length > 0) pending.push(ev.key);
+        continue;
+      }
+      const target = String(payload.target ?? "");
+      const isHumanReply = ev.role === "human" && ev.kind === "mention"
+        && (target === planner || target === "cindy");
+      if (isHumanReply) {
+        for (const key of pending) answered.add(key);
+        pending.length = 0;
+      }
+    }
+    return answered;
+  }, [timeline, task?.planner]);
+  // 后端已把 waiting_for_human 置真（mention 已落库），但问题消息要等下一次刷新
+  // 才进入 timeline。这段空窗期继续显示沙漏，避免误以为 Cindy 已说完、轮到自己输入。
+  const cindyMentionVisible = useMemo(() => {
+    const planner = task?.planner || "cindy";
+    let lastHuman = -1;
+    timeline.forEach((ev, index) => {
+      if (ev.role === "human") lastHuman = index;
+    });
+    return timeline.slice(lastHuman + 1).some((ev) => ev.kind === "mention"
+      && (ev.role === "cindy" || ev.role === planner));
+  }, [task?.planner, timeline]);
+  const awaitingQuestionMessage = Boolean(
+    clarification?.status === "in_progress"
+    && clarification.waiting_for_human
+    && (clarification.brief?.open_questions?.length ?? 0) > 0
+    && !cindyMentionVisible);
+  const cindyPending = Boolean(clarification?.thinking) || awaitingQuestionMessage;
+
+  return (
+    <>
+      <IntentBriefCard taskId={id} state={clarification}
+        planningActive={planningActive}
+        draftPending={drafts.some((d) => d.status === "pending")}
+        hasWorkflow={Boolean(workflow)}
+        pendingQuestions={awaitingQuestionMessage}
+        onChanged={() => { void refresh(); }} />
+      <div
+        className={`task-layout ${panel.collapsed ? "panel-collapsed" : ""}`}
+        style={panel.style}
+      >
+        {/* 左：会话流 */}
+        <div className="task-main">
+          <div className="session-actions">
+            {task.status === "todo" && !task.plan_first && !workflow
+              && !drafts.some((d) => d.status === "pending") && (task.assignees?.length ?? 0) === 0
+              && !plannerActive && (
+              <>
+                <select value={assignee} onChange={(e) => setAssignee(e.target.value)} title="选择要指派的角色">
+                  <option value="">选择角色…</option>
+                  {assignableRoles.map((r) => (
+                    <option key={r.slug} value={r.slug}>{r.display_name}</option>
+                  ))}
+                </select>
+                <button
+                  className="primary"
+                  onClick={() => act(async () => {
+                    // 先写入参与角色（让 @拉入 / 下游交接生效），再拉起 run
+                    await api.assignRoles(id, [assignee]);
+                    await api.startRun(assignee, id);
+                  })}
+                  disabled={busy || !assignee}
+                >指派并执行</button>
+              </>
+            )}
+            {task.status === "todo" && clarification?.status !== "in_progress"
+              && clarification?.status !== "stale" && planningActive && (
+              <span className="muted">Cindy 正在规划工作流，请到收件箱处理草案。</span>
+            )}
+            {(task.status === "todo" || task.status === "in_progress")
+              && !(workflow && workflow.status === "running")
+              && clarification?.status !== "in_progress"
+              && clarification?.status !== "stale"
+              && !planningActive && !drafts.some((d) => d.status === "pending") && (
+              <button
+                className="primary"
+                disabled={busy}
+                title="0 角色时 Cindy 会先分析并建议角色；plan_first 或多角色任务先由 planner/Cindy 澄清需求并规划工作流；单角色任务若无标签或知识仓库匹配较弱，也会先由 Cindy 识别知识仓库。草案经你批准后执行。这是启动/规划入口，不是派遣子任务。"
+                onClick={() => act(async () => {
+                  const res = await api.dispatchTask(id);
+                  setDispatchNote(
+                    res.mode === "clarifying"
+                      ? null
+                      : res.mode === "planning"
+                        ? (task.assignees?.length
+                            ? `规划助理 ${res.planner} 正在分析任务并设计工作流…草案将出现在收件箱，批准后自动启动步骤执行。`
+                            : `规划助理 ${res.planner} 正在分析任务与角色缺口；若角色不足，会先提交角色建议等待你审批。`)
+                        : res.mode === "pending_review"
+                          ? (res.draft_kind === "role_suggestion"
+                              ? "已有待审角色建议，请到收件箱审阅批准。"
+                              : "已有待审工作流草案，请到收件箱审阅批准。")
+                          : "已直接启动参与角色执行。");
+                })}
+              >{clarification?.status === "none" && clarification?.can_start
+                  ? "启动（Cindy 先澄清）"
+                  : clarification?.status === "confirmed"
+                    ? "启动（Cindy 规划）"
+                    : clarification?.status === "skipped"
+                      ? "启动（直接规划）"
+                      : (task.assignees?.length ?? 0) === 0
+                        ? "启动（Cindy 分析并建议角色）"
+                        : (task.assignees?.length ?? 0) >= 2
+                          ? "启动（先由 Cindy 规划）"
+                          : task.plan_first
+                            ? "启动（先规划工作流）"
+                            : (!task.knowledge_binding_locked
+                                && ["needs_cindy", "suggested", "fallback"].includes(
+                                  task.knowledge_binding_state ?? ""))
+                              ? "启动（Cindy 识别知识仓库）"
+                              : "启动并执行"}</button>
+            )}
+            {task.status === "in_progress" && (
+              <>
+                <button onClick={() => act(() => api.unclaimTask(id))} disabled={busy}>放弃</button>
+                <button className="primary" disabled={busy} onClick={() => act(async () => {
+                  if (workflow?.status === "running") {
+                    const ok = await confirmDialog({
+                      title: "终止当前 workflow 并提交评审？",
+                      message: "当前工作流仍在执行。提交评审会先终止它，"
+                        + "正在跑的步骤和 run 会被放弃。",
+                      confirmLabel: "终止并提交",
+                      danger: true,
+                    });
+                    if (!ok) return;
+                    await api.submitTask(id, { force_terminate_workflow: true });
+                    return;
+                  }
+                  await api.submitTask(id);
+                })}>
+                  {workflow?.status === "running"
+                    ? "终止 workflow 并提交评审"
+                    : task.assignees?.length > 0 ? "人工收口并提交评审" : "提交评审"}
+                </button>
+              </>
+            )}
+            {task.status === "done" && <span className="muted">已完成。</span>}
+            {task.status === "closed" && (
+              <button onClick={() => act(() => api.reopenTask(id))} disabled={busy}>重新打开</button>
+            )}
+          </div>
+
+          {dispatchNote && <p className="muted">{dispatchNote}</p>}
+
+          {drafts.filter((d) => d.status === "pending" && d.kind === "role_suggestion").map((d) => {
+            const mode = d.tree?.apply_mode === "authorize" ? "authorize" : "create_bind";
+            const roles = d.tree?.requested_assignees?.length
+              ? d.tree.requested_assignees
+              : (d.tree?.suggested_roles || []).map((r) => r.slug);
+            return (
+              <p className="muted" key={d.id}>
+                {mode === "authorize" ? "角色追加授权待审批" : "角色建议待审批"}
+                （{roles.join("、") || "无角色"}）。
+                {mode === "authorize"
+                  ? "批准后由规划者创建/绑定；角色未全部创建并绑定前，工作流不能批准。"
+                  : "批准会创建/绑定角色；完成后才能批准工作流。"}
+                {" "}<a href="/inbox">去收件箱处理</a>。
+              </p>
+            );
+          })}
+          {drafts.filter((d) => d.status === "pending" && d.kind !== "role_suggestion").length > 0 && (
+            <section className="session-thread">
+              <h2 className="pane-title">工作流草案 · 待审批</h2>
+              {drafts.filter((d) => d.status === "pending" && d.kind !== "role_suggestion").map((d) => (
+                <div key={d.id} className="card" style={{ marginBottom: 8 }}>
+                  <strong>{d.goal}</strong>
+                  <div className="muted">
+                    by {d.created_by}
+                    {d.tree?.leader && <> · leader：{d.tree.leader}</>}
+                    {d.tree?.steps?.length
+                      ? <> · {d.tree.steps.length} 个步骤</>
+                      : d.tree?.children
+                        ? <> · {d.tree.children.length} 个子任务</>
+                        : null}
+                  </div>
+                  {d.tree?.loop && (
+                    <div className="muted">
+                      动态循环：循环计划步骤由执行角色运行时盘点项目后产出；
+                      {"服务端按 loop 模板为每个迭代生成 execute -> verify -> fix -> verify2 -> decide 小闭环（每行是一个块）。"}
+                    </div>
+                  )}
+                  {d.kind === "workflow" && <DraftParticipants draftId={d.id} />}
+                  {d.kind === "workflow_revision" && d.tree?.impact && (
+                    <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                      <strong>{d.tree.impact.classification}</strong>
+                      {" · "}{d.tree.impact.summary}
+                      {(d.tree.impact.blocked_by?.length ?? 0) > 0 && (
+                        <> · 阻塞：{d.tree.impact.blocked_by!
+                          .map((b) => `${b.step_id || "?"}(${b.status || "?"})`).join("、")}</>
+                      )}
+                    </div>
+                  )}
+                  {d.tree?.steps?.length ? (
+                    <ul className="muted" style={{ margin: "6px 0", paddingLeft: 18 }}>
+                      {d.tree.steps.map((s, i) => (
+                        <li key={s.id ?? i}>
+                          {s.id ? `${s.id} ` : ""}{s.title}{" -> "}{s.role ?? "未指派"}
+                          {s.kind === "plan_slices" ? "（循环计划）" : ""}
+                          {s.depends_on?.length ? `（依赖 ${s.depends_on.join("、")}）` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : d.tree?.children ? (
+                    <ul className="muted" style={{ margin: "6px 0", paddingLeft: 18 }}>
+                      {d.tree.children.map((c, i) => (
+                        <li key={c.id ?? i}>
+                          {c.title}{" -> "}{c.role ?? "未指派"}
+                          {c.depends_on?.length ? `（依赖 ${c.depends_on.join("、")}）` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {d.tree?.feedback_rules?.length ? (
+                    <div className="muted">反馈路径：{d.tree.feedback_rules.join("；")}</div>
+                  ) : null}
+                  {(d.role_suggestion_blockers?.length ?? 0) > 0 && (
+                    <div className="inbox-blocker">
+                      {draftBlockerText(d.role_suggestion_blockers)}
+                    </div>
+                  )}
+                  <div className="card-actions">
+                    {d.kind === "workflow" && (
+                      <a className="small button-like" href={`/templates?draft=${encodeURIComponent(d.id)}`}>
+                        在模板工作台编辑
+                      </a>
+                    )}
+                    <button
+                      className="primary small"
+                      disabled={busy || (d.role_suggestion_blockers?.length ?? 0) > 0}
+                      title={(d.role_suggestion_blockers?.length ?? 0) > 0
+                        ? draftBlockerText(d.role_suggestion_blockers) : undefined}
+                      onClick={() => act(async () => {
+                        if (d.kind === "workflow_revision") {
+                          const rerunNote = d.tree?.impact?.classification === "safe_external"
+                            ? "\n旁路节点完成后，目标步骤会等待其结果再继续或重跑。"
+                            : "";
+                          const ok = await confirmDialog({
+                            title: "应用工作流增量修订？",
+                            message: `${d.tree?.impact?.summary || ""}\n`
+                              + "当前执行会继续，不会终止或从头重跑。"
+                              + rerunNote,
+                            confirmLabel: "应用修订",
+                          });
+                          if (!ok) return;
+                          await api.approveDraft([d.id]);
+                        } else if (d.kind === "workflow" && workflow?.status === "running") {
+                          const ok = await confirmDialog({
+                            title: "终止当前执行并重新开始？",
+                            message: "任务当前有运行中的执行。批准后会终止当前执行并从头"
+                              + "重新开始，旧执行保留为历史。",
+                            confirmLabel: "终止并重跑",
+                            danger: true,
+                          });
+                          if (!ok) return;
+                          const reason = await promptDialog({
+                            title: "重新执行原因",
+                            message: "可留空；原因会写入任务会话。",
+                            confirmLabel: "继续",
+                            input: { placeholder: "为什么需要重新执行？" },
+                          });
+                          if (reason === null) return;
+                          await api.approveDraft([d.id], {
+                            restart_running: true,
+                            restart_reason: reason.trim() || undefined,
+                          });
+                        } else {
+                          await api.approveDraft([d.id]);
+                        }
+                        await Promise.all([
+                          refreshWorkflow(),
+                          api.listDrafts(id).then(setDrafts).catch(() => {}),
+                        ]);
+                      })}
+                    >{(d.role_suggestion_blockers?.length ?? 0) > 0 ? "先处理角色建议"
+                      : d.kind === "workflow_revision" ? "应用修订（不重启）"
+                        : d.kind === "workflow" ? "批准并启动工作流"
+                          : "批准并落板（步骤按依赖自动启动）"}</button>
+                  </div>
+                </div>
+              ))}
+            </section>
+          )}
+
+          <section className="session-thread session-thread-main" ref={threadRef} onScroll={onThreadScroll}>
+            <div className="thread-head">
+              <h2 className="pane-title">会话 · {filteredTimeline.length} 条</h2>
+              <div className="thread-head-right">
+                <button className="small thread-jump" onClick={scrollToTop}
+                  title="跳到最早一条消息">最早</button>
+                <button className="small thread-jump"
+                  onClick={() => scrollToBottom("smooth")}
+                  title="跳到最新一条消息">最新</button>
+                <div className="thread-filters">
+                  {TL_FILTERS.map((f) => (
+                    <button key={f.key} className={`small ${tlKind === f.key ? "primary" : ""}`}
+                      title={f.key === "dialog" ? "默认只显示评论与 @提及" : undefined}
+                      onClick={() => setTlKind(f.key)}>{f.label}</button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            {filteredTimeline.length > tlLimit && (
+              <button className="small load-earlier" onClick={() => setTlLimit((n) => n + 40)}>
+                显示更早的 {filteredTimeline.length - tlLimit} 条
+              </button>
+            )}
+            {filteredTimeline.length === 0 && (
+              <div className="muted empty">
+                <div>
+                  当前筛选（{TL_FILTERS.find((f) => f.key === tlKind)?.label ?? tlKind}）
+                  下没有交互。
+                </div>
+                {tlKind === "dialog" && <div>默认只显示评论与 @提及。</div>}
+                {tlKind !== "all" && timeline.length > 0 && (
+                  <button className="small" style={{ marginTop: 8 }}
+                    onClick={() => setTlKind("all")}>
+                    查看全部 {timeline.length} 条
+                  </button>
+                )}
+              </div>
+            )}
+            {visibleTimeline.map((ev) => {
+              const d = describe(ev, displayNameFor);
+              const clarifyParsed = d.mention ? parseClarifyQuestions(d.text) : null;
+              const decisionCard = d.decisionId
+                ? parseDecisionCard(d.text, d.decisionId) : null;
+              const p = ev.payload as Record<string, unknown>;
+              const noteBody = ev.kind === "comment" ? String(p.body ?? "") : "";
+              const noteAuthor = typeof p.author === "string" && p.author ? p.author : null;
+              // 系统备注（context note）以 role_slug=NULL 存储，不能 fallback 成自然人。
+              const isSystemNote = !ev.role && ev.kind === "comment"
+                && (noteAuthor !== null || noteBody.startsWith("系统备注"));
+              const noteStep = typeof p.for_step === "string" ? p.for_step : null;
+              const role = ev.role ?? (isSystemNote ? "system" : "human");
+              // 决策消息由 DecisionCard 呈现，避免同一问题块重复渲染两套卡。
+              const showClarify = Boolean(
+                !decisionCard && clarifyParsed && clarifyParsed.questions.length > 0
+                && (role === "cindy" || role === (task?.planner || "cindy")));
+              const isHuman = role === "human";
+              const systemLabel = SYSTEM_SENDERS[role];
+              // 聊天框用户名显示昵称；后台仍保留 slug 作为身份。
+              const displayRole = isSystemNote
+                ? "系统"
+                : isHuman
+                  ? "你（自然人）"
+                  : (systemLabel ?? displayNameFor(role));
+              const roleInfo = roles.find((r) => r.slug === role);
+              const liveRole = !isHuman && !systemLabel && !isSystemNote
+                ? model.roleLiveFor(role) : null;
+              const noteScope = noteStep ?? "全任务";
+              const metaTitle = isSystemNote
+                ? `系统备注 · 作者 ${noteAuthor ?? "系统"} · 作用范围 ${noteScope}`
+                : isHuman ? "human" : `${displayRole}（${role}）`;
+              const noteText = isSystemNote
+                ? d.text.replace(/^系统备注(?:（给 [^）]+）)?：\s*/, "")
+                : d.text;
+              return (
+                <div
+                  className={`thread-item ${ev.kind === "comment" ? "is-message" : ""} ${d.mention ? "is-mention" : ""} ${isHuman ? "is-human" : ""} ${isSystemNote ? "is-system-note" : ""} ${systemLabel && !isSystemNote ? "is-system-event" : ""}`}
+                  key={ev.key}
+                >
+                  {isSystemNote ? (
+                    <span className="thread-avatar system-avatar" title="系统备注">
+                      <Icon name="cpu" size={16} />
+                    </span>
+                  ) : d.mention ? (
+                    <span className="thread-avatar mention-avatar">@</span>
+                  ) : isHuman ? (
+                    <span className="thread-avatar human-avatar">人</span>
+                  ) : systemLabel ? null : (
+                    <RoleAvatar
+                      slug={role}
+                      name={displayRole}
+                      avatar={roleInfo?.avatar}
+                      color={roleInfo?.avatar_color}
+                      size={32}
+                      className="thread-role-avatar"
+                      tone={liveRole?.state.tone}
+                    />
+                  )}
+                  <div className="thread-body">
+                    <div className="thread-meta">
+                      <strong title={metaTitle}>
+                        {displayRole}
+                      </strong>
+                      {isSystemNote && (
+                        <span className="thread-note-badge">系统备注</span>
+                      )}
+                      <span className="muted mono">{formatClock(ev.ts)}</span>
+                      {ev.step_id && (
+                        <span className="muted mono" title="执行号 / 步骤">
+                          {ev.execution_no ? `E${ev.execution_no} ` : ""}{ev.step_id}
+                        </span>
+                      )}
+                      {isSystemNote && (
+                        <>
+                          {noteAuthor && (
+                            <span className="muted">作者 {displayNameFor(noteAuthor)}</span>
+                          )}
+                          <span className="thread-scope-tag" title="系统备注作用范围">
+                            作用范围 · {noteScope}
+                          </span>
+                        </>
+                      )}
+                      {d.runStatus && <span className={`status status-${d.runStatus}`}>{runStatusLabel(d.runStatus)}</span>}
+                    </div>
+                    <div className="thread-text">
+                      {d.mention ? (
+                        <>
+                          <span className="mention-tag">
+                            @{displayNameFor(d.mention)}
+                          </span>{" "}
+                          {renderMentionText(
+                            decisionCard
+                              ? decisionCard.text
+                              : clarifyParsed ? clarifyParsed.text : d.text,
+                            roleTokens)}
+                        </>
+                      ) : (
+                        renderMentionText(noteText, roleTokens)
+                      )}
+                    </div>
+                    {showClarify && clarifyParsed && (
+                      <ClarifyQuestions
+                        taskId={id}
+                        planner={task?.planner || "cindy"}
+                        questions={clarifyParsed.questions}
+                        answered={answeredClarifyKeys.has(ev.key)}
+                        clarifyStatus={clarification?.status ?? "none"}
+                        onAnswered={() => { void refresh(); }}
+                      />
+                    )}
+                    {decisionCard && (() => {
+                      const record = decisionsById[decisionCard.decisionId];
+                      return (
+                        <DecisionCard
+                          card={decisionCard}
+                          state={record?.state}
+                          onAnswer={record?.state === "pending" && record?.role_slug
+                            ? (answer, message) =>
+                              answerDecision(decisionCard.decisionId, answer, message)
+                            : undefined}
+                        />
+                      );
+                    })()}
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+
+          {/* 评论 / @提及 框 */}
+          <div className="session-compose">
+            <button
+              type="button"
+              className="compose-at"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={insertMention}
+              aria-label="提及角色"
+              title="提及角色"
+            >
+              <Icon name="at-sign" />
+            </button>
+            <div className="mention-input-wrap">
+              <input
+                ref={inputRef}
+                value={comment}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setComment(value);
+                  syncMention(value, e.target.selectionStart);
+                }}
+                onKeyDown={onComposerKeyDown}
+                onKeyUp={(e) => {
+                  if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+                    syncMention(comment, e.currentTarget.selectionStart);
+                  }
+                }}
+                onClick={(e) => syncMention(comment, e.currentTarget.selectionStart)}
+                onBlur={() => {
+                  if (blurTimerRef.current != null) {
+                    window.clearTimeout(blurTimerRef.current);
+                  }
+                  blurTimerRef.current = window.setTimeout(() => setMention(null), 150);
+                }}
+                placeholder={clarification?.status === "in_progress"
+                  ? cindyPending
+                    ? "Cindy 正在整理澄清问题，问题出现后再回答；也可直接补充说明"
+                    : "输入你的回答，发送后进入下一轮澄清（自动 @Cindy）"
+                  : "输入消息；输入 @ 选择角色（界面显示昵称，后台用 slug 激活）"}
+              />
+              {mention && mentionCandidates.length > 0 && (
+                <div className="mention-menu" role="listbox" aria-label="选择要 @ 的角色">
+                  {mentionCandidates.map((c, i) => (
+                    <button
+                      key={c.slug}
+                      type="button"
+                      role="option"
+                      aria-selected={i === mentionIndex}
+                      className={`mention-item ${i === mentionIndex ? "active" : ""}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setMentionIndex(i)}
+                      onClick={() => chooseMention(c)}
+                    >
+                      <span className="mention-item-name">
+                        {c.name !== c.slug ? `${c.name}（${c.slug}）` : c.slug}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button className="primary" onClick={send} disabled={busy || !comment.trim()}>
+              {clarification?.status === "in_progress" ? "发送给 Cindy（下一轮）" : "发送"}
+            </button>
+          </div>
+          <p className="muted hint" style={{ margin: "4px 2px 0" }}>
+            {clarification?.status === "in_progress" ? (
+              cindyPending ? (
+                <>Cindy 仍在思考并整理问题；问题卡出现后再选择回答。直接发送会让 Cindy 提前进入下一轮。</>
+              ) : (
+                <>澄清中：直接发送会唤醒 Cindy 并进入下一轮；只想评论不唤醒时，请先确认或跳过澄清。</>
+              )
+            ) : (
+              <>
+                提示：输入 <strong>@</strong> 会弹出角色选择（上下键选择，Enter 确认）；选中后按 Enter 发送。
+                @角色 消息会按「@提及」发送——时间线标黄并唤醒该角色。
+              </>
+            )}
+          </p>
+        </div>
+
+        {/* 右：任务信息面板 */}
+        <div
+          className={`splitter ${panel.dragging ? "dragging" : ""}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整任务信息面板宽度"
+          aria-valuemin={300}
+          aria-valuemax={560}
+          aria-valuenow={panel.width}
+          tabIndex={0}
+          onPointerDown={panel.onPointerDown}
+          onKeyDown={panel.onKeyDown}
+          onDoubleClick={panel.reset}
+        />
+        <TaskSidePanel model={model} />
+      </div>
+    </>
+  );
+}
