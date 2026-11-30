@@ -883,10 +883,12 @@ def _knowledge_repo_payload(conn, task: dict) -> dict:
 
 
 @router.get("/{tid}/knowledge-repos")
-def get_task_knowledge_repos(tid: str, conn=Depends(get_db)):
+def get_task_knowledge_repos(tid: str, conn=Depends(get_db),
+                             auth: Auth = Depends(get_auth)):
     task = services.tasks.get(conn, tid)
     if task is None:
         raise HTTPException(status_code=404, detail="task not found")
+    access.assert_task_read(conn, auth, tid)
     return _knowledge_repo_payload(conn, task)
 
 
