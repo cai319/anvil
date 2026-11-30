@@ -17,3 +17,13 @@ export function parseTaskTab(raw: string | null | undefined): TaskTab {
     ? (raw as TaskTab)
     : "chat";
 }
+
+/** 任务页签深链，供收件箱/评审抽屉跳转到指定页签。 */
+export function taskTabHref(taskId: string, tab: TaskTab): string {
+  return `/tasks/${encodeURIComponent(taskId)}?tab=${tab}`;
+}
+
+/** 交付件页深链：`/tasks/{id}?tab=deliverables`。 */
+export function taskDeliverablesHref(taskId: string): string {
+  return taskTabHref(taskId, "deliverables");
+}

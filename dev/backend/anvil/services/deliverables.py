@@ -1,12 +1,17 @@
 """任务交付件读模型：自动聚合 + 显式登记。
 
-自动条目即时聚合 ``workflow_steps.evidence_json`` 里的 file/artifact/url，使用
-确定性 id（step/kind/ref 的稳定哈希），保证文件端点可重复解析；显式条目存在
-``task_deliverables`` 表里，人工/角色可增删改。两者按 ``(kind, normalized_ref)``
-合并，显式条目覆盖同键自动条目的标题/说明/来源。
+自动条目纯读、不落库，来源有三处：
+- ``workflow_steps.evidence_json`` 中的 file/artifact/url 条目；
+- ``workflow_steps.slice_spec_json.deliverables`` 声明的相对路径（file）；
+- ``workflow_steps.artifact_json.files`` 设计/契约步骤的产物文件（artifact）。
+
+三处按 ``(kind, normalized_ref)`` 去重，先出现者（证据优先）保留说明。自动条目
+使用确定性 id（step/kind/ref 的稳定哈希），保证文件端点可重复解析。显式条目存在
+``task_deliverables`` 表里，人工/角色可增删改；合并时显式条目覆盖同键自动条目的
+标题/说明/来源。聚合逻辑只有这一份实现（API/CLI/页面共用）。
 
 文件解析只允许任务工作区、repo 根、agent home 之下的真实文件；拒绝 ``..``、
-符号链接逃逸、目录与非文件。聚合逻辑只有这一份实现（API/CLI/页面共用）。
+符号链接逃逸、目录与非文件。
 """
 from __future__ import annotations
 
@@ -54,47 +59,95 @@ def _latest_workflow_id(conn: sqlite3.Connection, tid: str) -> str | None:
     return str(row["id"]) if row else None
 
 
+def _slice_deliverables(raw) -> list[str]:
+    """切片 spec 声明的交付件相对路径。"""
+    spec = jloads(raw or "{}", {})
+    if not isinstance(spec, dict):
+        return []
+    refs: list[str] = []
+    for value in spec.get("deliverables") or []:
+        ref = str(value or "").strip()
+        if ref:
+            refs.append(ref)
+    return refs
+
+
+def _artifact_files(raw) -> list[str]:
+    """设计/契约步骤 artifact spec 里的产物文件路径。"""
+    spec = jloads(raw or "{}", {})
+    if not isinstance(spec, dict):
+        return []
+    files = spec.get("files")
+    if files is None:
+        files = spec.get("required_files") or []
+    if not isinstance(files, list):
+        return []
+    refs: list[str] = []
+    for item in files:
+        if isinstance(item, dict):
+            ref = str(item.get("path") or "").strip()
+        else:
+            ref = str(item or "").strip()
+        if ref:
+            refs.append(ref)
+    return refs
+
+
 def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
-    """当前任务最新执行里 file/artifact/url 证据的合并条目。"""
+    """当前任务最新执行里证据、切片声明与设计产物的合并条目。"""
     wid = _latest_workflow_id(conn, tid)
     if wid is None:
         return []
     rows = conn.execute(
-        "SELECT step_id, title, role_slug, evidence_json FROM workflow_steps "
+        "SELECT step_id, title, role_slug, evidence_json, "
+        "slice_spec_json, artifact_json FROM workflow_steps "
         "WHERE workflow_id=? ORDER BY rowid", (wid,)).fetchall()
     items: list[dict] = []
     seen: set[str] = set()
+
+    def add(step_id: str, step_title: str, role, kind: str,
+            ref: str, title: str, description: str) -> None:
+        if kind not in _KIND_SET:
+            return
+        ref = str(ref or "").strip()
+        if not ref:
+            return
+        key = f"{kind}\0{_dedupe_key(kind, ref)}"
+        if key in seen:
+            return
+        seen.add(key)
+        items.append({
+            "id": _deliverable_id(step_id, kind, ref),
+            "kind": kind,
+            "ref": ref,
+            "title": title,
+            "description": description,
+            "source": step_title or step_id,
+            "step_id": step_id,
+            "step_title": step_title,
+            "role": role,
+            "openable": kind == "file",
+            "origin": "auto",
+            "editable": False,
+            "created_by": None,
+        })
+
     for row in rows:
+        step_id = str(row["step_id"])
+        step_title = str(row["title"] or "")
+        role = row["role_slug"]
         for ev in jloads(row["evidence_json"] or "[]", []):
             if not isinstance(ev, dict):
                 continue
             kind = str(ev.get("kind") or "").strip().lower()
-            if kind not in _KIND_SET:
-                continue
             ref = str(ev.get("ref") or ev.get("path") or "").strip()
-            if not ref:
-                continue
-            key = f"{kind}\0{_dedupe_key(kind, ref)}"
-            if key in seen:
-                continue
-            seen.add(key)
-            step_id = str(row["step_id"])
             label = str(ev.get("label") or ev.get("title") or ref)[:240]
-            items.append({
-                "id": _deliverable_id(step_id, kind, ref),
-                "kind": kind,
-                "ref": ref,
-                "title": label,
-                "description": str(ev.get("description") or "")[:2000],
-                "source": str(row["title"] or step_id),
-                "step_id": step_id,
-                "step_title": str(row["title"] or ""),
-                "role": row["role_slug"],
-                "openable": kind == "file",
-                "origin": "auto",
-                "editable": False,
-                "created_by": None,
-            })
+            add(step_id, step_title, role, kind, ref, label,
+                str(ev.get("description") or "")[:2000])
+        for ref in _slice_deliverables(row["slice_spec_json"]):
+            add(step_id, step_title, role, "file", ref, ref, "")
+        for ref in _artifact_files(row["artifact_json"]):
+            add(step_id, step_title, role, "artifact", ref, ref, "")
     return items
 
 

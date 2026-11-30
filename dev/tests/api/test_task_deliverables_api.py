@@ -64,6 +64,31 @@ def _set_evidence(app, wf: dict, sid: str, evidence: list[dict]) -> None:
     conn.close()
 
 
+def _set_slice_spec(app, wf: dict, sid: str, deliverables: list[str]) -> None:
+    """写入切片 spec 的 deliverables 路径（scope 步骤提交后的持久化形态）。"""
+    conn = open_conn(app.state.db_path)
+    conn.execute(
+        "UPDATE workflow_steps SET slice_spec_json=? "
+        "WHERE workflow_id=? AND step_id=?",
+        (json.dumps({"acceptance": [], "deliverables": deliverables,
+                     "stubs": []}), wf["id"], sid))
+    conn.commit()
+    conn.close()
+
+
+def _set_artifact(app, wf: dict, sid: str, files: list[str]) -> None:
+    """写入设计步骤 artifact spec（branch/files/sha256/commit）。"""
+    conn = open_conn(app.state.db_path)
+    spec = {"branch": "design/v1", "files": [
+        {"path": path, "sha256": "0" * 64} for path in files]}
+    conn.execute(
+        "UPDATE workflow_steps SET artifact_json=? "
+        "WHERE workflow_id=? AND step_id=?",
+        (json.dumps(spec), wf["id"], sid))
+    conn.commit()
+    conn.close()
+
+
 async def _first_deliverable_id(client, tid: str) -> str:
     res = await client.get(f"{API}/tasks/{tid}/deliverables", headers=auth_headers())
     assert res.status_code == 200, res.text
@@ -107,6 +132,87 @@ async def test_deliverables_aggregates_file_artifact_url_and_dedupes(client, app
     url = next(item for item in body["items"] if item["kind"] == "url")
     assert url["ref"] == "https://example.com/doc"
     assert url["openable"] is False
+
+
+@pytest.mark.asyncio
+async def test_deliverables_includes_slice_spec_paths(client, app):
+    tid = "T-DEL-SLICE"
+    wf = await _seed_task_and_workflow(client, tid)
+    _set_slice_spec(app, wf, "S1", ["src/auth/service.py", "docs/design.md"])
+
+    res = await client.get(f"{API}/tasks/{tid}/deliverables", headers=auth_headers())
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["count"] == 2
+    items = {item["ref"]: item for item in body["items"]}
+    assert set(items) == {"src/auth/service.py", "docs/design.md"}
+    declared = items["src/auth/service.py"]
+    assert declared["kind"] == "file"
+    assert declared["openable"] is True
+    assert declared["source"] == "实现"
+    assert declared["step_id"] == "S1"
+
+
+@pytest.mark.asyncio
+async def test_deliverables_includes_design_artifact_files(client, app):
+    tid = "T-DEL-ARTIFACT"
+    wf = await _seed_task_and_workflow(client, tid)
+    _set_artifact(app, wf, "S1", ["docs/design.md", "src/auth/service.py"])
+
+    res = await client.get(f"{API}/tasks/{tid}/deliverables", headers=auth_headers())
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["count"] == 2
+    assert body["by_kind"] == {"file": 0, "artifact": 2, "url": 0}
+    items = {item["ref"]: item for item in body["items"]}
+    design = items["docs/design.md"]
+    assert design["kind"] == "artifact"
+    assert design["openable"] is False
+    assert design["source"] == "实现"
+
+
+@pytest.mark.asyncio
+async def test_deliverables_dedupes_slice_and_artifact_against_evidence(client, app):
+    tid = "T-DEL-DEDUPE"
+    wf = await _seed_task_and_workflow(client, tid)
+    await _submit_evidence(client, app, wf, "S1", [
+        # 冗余分隔符经 normalized_ref 折叠后应与切片声明同键。
+        {"kind": "file", "ref": "src//auth/service.py", "label": "实现文件"},
+        {"kind": "artifact", "ref": "docs/design.md", "label": "设计产物"},
+    ])
+    _set_slice_spec(app, wf, "S1", ["src/auth/service.py", "src/auth/extra.py"])
+    _set_artifact(app, wf, "S1", ["docs/design.md"])
+
+    res = await client.get(f"{API}/tasks/{tid}/deliverables", headers=auth_headers())
+    assert res.status_code == 200, res.text
+    body = res.json()
+    # 重叠项折叠：file 归一化后与证据同键；artifact 同键；新增 extra.py 保留。
+    assert body["count"] == 3
+    assert body["by_kind"] == {"file": 2, "artifact": 1, "url": 0}
+    files = {i["ref"]: i for i in body["items"] if i["kind"] == "file"}
+    assert set(files) == {"src//auth/service.py", "src/auth/extra.py"}
+    artifact = next(i for i in body["items"] if i["kind"] == "artifact")
+    # 证据条目先出现，保留其说明。
+    assert files["src//auth/service.py"]["title"] == "实现文件"
+    assert artifact["title"] == "设计产物"
+
+
+@pytest.mark.asyncio
+async def test_slice_declared_file_opens_via_deterministic_id(client, app):
+    tid = "T-DEL-SLICE-OPEN"
+    wf = await _seed_task_and_workflow(client, tid)
+    target = task_workspace.path_for(tid) / "src" / "auth" / "service.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("login stub", encoding="utf-8")
+    _set_slice_spec(app, wf, "S1", ["src/auth/service.py"])
+
+    did = await _first_deliverable_id(client, tid)
+    first = await client.get(f"{API}/tasks/{tid}/deliverables", headers=auth_headers())
+    assert [i["id"] for i in first.json()["items"]] == [did]
+    res = await client.get(
+        f"{API}/tasks/{tid}/deliverables/{did}/file", headers=auth_headers())
+    assert res.status_code == 200, res.text
+    assert res.content == b"login stub"
 
 
 @pytest.mark.asyncio

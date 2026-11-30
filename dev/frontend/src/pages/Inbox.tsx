@@ -10,6 +10,7 @@ import {
 import { useLiveRefresh } from "../useLiveRefresh";
 import { completionLabel } from "../knowledgeCard";
 import { formatDateTime } from "../time";
+import { taskDeliverablesHref } from "../taskTab";
 import { toolingHref } from "./tooling/toolingRoute";
 import { PageHeader } from "../components/ui";
 import { GateReviewDrawer } from "../components/GateReviewDrawer";
@@ -119,7 +120,9 @@ export function Inbox() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [reviewTarget, setReviewTarget] = useState<{ wid: string; sid: string } | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<
+    { wid: string; sid: string; taskId: string | null } | null
+  >(null);
   const [lessonDetail, setLessonDetail] = useState<Lesson | null>(null);
   const [roles, setRoles] = useState<Role[]>([]);
 
@@ -300,6 +303,7 @@ export function Inbox() {
               onClick={() => act(it.id, () => api.reviewTask(it.task_id!, true))}>通过</button>
             <button className="small danger" disabled={disabled}
               onClick={() => act(it.id, () => api.reviewTask(it.task_id!, false))}>驳回</button>
+            <a className="small" href={taskDeliverablesHref(it.task_id!)}>查看交付件</a>
             <a className="small" href={`/tasks/${it.task_id}`}>看详情</a>
           </>
         );
@@ -472,7 +476,7 @@ export function Inbox() {
         return (
           <>
             <button className="primary small" disabled={disabled}
-              onClick={() => setReviewTarget({ wid, sid })}>打开审查材料</button>
+              onClick={() => setReviewTarget({ wid, sid, taskId: it.task_id })}>打开审查材料</button>
             {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看工作流</a>}
           </>
         );
@@ -641,6 +645,7 @@ export function Inbox() {
         <GateReviewDrawer
           wid={reviewTarget.wid}
           sid={reviewTarget.sid}
+          taskId={reviewTarget.taskId}
           onClose={() => setReviewTarget(null)}
           onDone={() => { setReviewTarget(null); refresh(); }}
         />
