@@ -74,7 +74,7 @@ def get_workflow(wid: str, conn=Depends(get_db),
 def get_slices(wid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     """Slice/cycle 只读模型：每行 step 一个 slice，cycle_key 分组为 cycle。
 
-    契约保持可扩展；loop 与 pending 决策字段供后续 ticket 填充。
+    契约保持可扩展；loop、cycle 规格与 pending 决策字段由 read_model 填充。
     """
     _assert_workflow_task(conn, wid, auth)
     payload = slices_service.read_model(conn, wid)

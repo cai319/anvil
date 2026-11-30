@@ -8,8 +8,8 @@
   且 loop body 可以再声明 loop（嵌套）；读模型用 ``parent_loop_id``/``depth``
   暴露层级，外层 loop 的状态与计数覆盖嵌套子树。
 
-本模块只读；不改变调度或执行行为。``pending_decision_*`` 是为 slice 级决策
-（后续 ticket）预留的占位，当前恒为空/0。
+本模块只读；不改变调度或执行行为。``pending_decision_*`` 来自 slice 级人工
+决策请求，按 slice 聚合展示。
 """
 from __future__ import annotations
 

@@ -2159,7 +2159,7 @@ export interface paths {
          * Get Slices
          * @description Slice/cycle 只读模型：每行 step 一个 slice，cycle_key 分组为 cycle。
          *
-         *     契约保持可扩展；loop 与 pending 决策字段供后续 ticket 填充。
+         *     契约保持可扩展；loop、cycle 规格与 pending 决策字段由 read_model 填充。
          */
         get: operations["get_slices_api_v1_workflows__wid__slices_get"];
         put?: never;

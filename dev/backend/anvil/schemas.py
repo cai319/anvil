@@ -427,7 +427,7 @@ class WorkflowSliceOut(BaseModel):
     status: str = "pending"
     run_id: str | None = None
     context_key: str | None = None
-    # 占位：slice 级 pending 决策由后续 ticket 接入。
+    # 该 slice 当前 pending 的人工决策 id。
     pending_decision_id: str | None = None
     updated_at: str | None = None
     # T15：所属 cycle 的规格（含交付物/验收/阶段/阻塞）。
