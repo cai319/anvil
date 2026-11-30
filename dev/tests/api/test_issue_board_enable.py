@@ -13,6 +13,7 @@ import sqlite3
 import pytest
 
 from anvil.db import open_conn
+from anvil.services import planning as planning_service
 from anvil.services import workflow as wf_service
 from tests.conftest import (
     API, auth_headers, human_headers, role_payload, runtime_payload, task_payload,
@@ -196,6 +197,32 @@ async def test_enable_leaves_reviewers_to_cindy_and_is_idempotent(client, app):
     assert settled.status_code == 200, settled.text
     assert settled.json()["reviewers"] == ["auditor"]
     assert len(_runs(app, "T-EN-ATOMIC")) == 1
+
+
+async def test_enable_restarts_planner_that_predates_the_board(client, app):
+    app.state.orchestrator = None
+    await _seed_roles(client)
+    await _create(client, "T-EN-PLAN", assignees=["dev"])
+    conn = open_conn(app.state.db_path)
+    try:
+        old = planning_service.start_planner_run(
+            conn, app.state.db_path, None, "T-EN-PLAN", "cindy")
+    finally:
+        conn.close()
+    assert old["prompt"].startswith("[anvil:plan]")
+
+    enabled = await client.post(
+        f"{API}/tasks/T-EN-PLAN/issue-board/enable", headers=human_headers())
+    assert enabled.status_code == 200, enabled.text
+
+    runs = _runs(app, "T-EN-PLAN")
+    assert len(runs) == 2
+    by_id = {run["id"]: run for run in runs}
+    assert by_id[old["id"]]["status"] == "abandoned"
+    new = next(run for run in runs if run["id"] != old["id"])
+    assert new["stage"] == "planning"
+    assert "审查角色" in new["prompt"]
+    assert "独立于发现问题" in new["prompt"]
 
 
 async def test_enable_rejects_archived_task_and_non_human(client, app):

@@ -387,14 +387,21 @@ def enable_issue_board(tid: str, request: Request, conn=Depends(get_db),
     if task.get("issue_board_enabled") and findings_service.reviewer_roles(conn, tid):
         return findings_service.board_summary(conn, tid)
 
+    was_enabled = bool(task.get("issue_board_enabled"))
     planner = _late_board_planner(conn, task)
     try:
         findings_service.enable_board(conn, tid, by=auth.role or "human")
         existing = services.runs.find_active_run(
             conn, tid, planner, slice_key=None)
-        # 复用正在规划的同角色 run；回复/澄清 run 不能吞掉 reviewer 规划请求。
-        replace = bool(existing) and not str(existing.get("prompt") or "").startswith(
-            services.planning.PLAN_MARKER)
+        # 本次才开板：任何在跑的 planner 都不知道问题板，重启并带上 reviewer 约束。
+        # 已开板但 reviewer 未落库：复用正在规划的 run；回复/澄清 run 不能吞掉请求。
+        if existing is None:
+            replace = False
+        elif not was_enabled:
+            replace = True
+        else:
+            replace = not str(existing.get("prompt") or "").startswith(
+                services.planning.PLAN_MARKER)
         services.planning.start_planner_run(
             conn,
             request.app.state.db_path,
