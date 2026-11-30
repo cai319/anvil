@@ -8842,6 +8842,11 @@ export interface components {
             step_count: number;
             /** Approved Count */
             approved_count?: number | null;
+            /**
+             * Waiting Human Count
+             * @default 0
+             */
+            waiting_human_count: number;
             metrics?: components["schemas"]["WorkflowMetricsOut"] | null;
         };
         /** WorkflowLoopOut */

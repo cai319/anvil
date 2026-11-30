@@ -4,7 +4,8 @@ import { WorkflowSummary } from "../../components/WorkflowSummary";
 import { WorkflowGraph } from "../WorkflowGraph";
 import { formatDateTime } from "../../time";
 import {
-  STATUS_META, displayStepMeta, isDynamicStep, stepWaitingWake, summarizeLoops,
+  STATUS_META, WAITING_HUMAN_META, displayStepMeta, isDynamicStep,
+  stepWaitingHuman, stepWaitingWake, summarizeLoops,
   type LoopSummary,
 } from "../../workflowGroups";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../../sliceModel";
@@ -27,10 +28,21 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
     setShowWeight, setRuntimeFocus, selectTab, refreshWorkflow,
   } = model;
 
+  // 历史执行也要显示挂起状态：查看旧执行时用 viewingWorkflow 的步骤。
+  const displayedSteps = isViewingHistory
+    ? (viewingWorkflow?.steps ?? [])
+    : (workflow?.steps ?? []);
   const suspendedStepIds = new Set(
-    (isViewingHistory ? [] : (workflow?.steps ?? []))
+    displayedSteps
       .filter((s) => s.status === "running" && s.run_id
         && runs.some((r) => r.id === s.run_id && r.status === "suspended"))
+      .map((s) => s.step_id),
+  );
+  const waitingHumanStepIds = new Set(
+    displayedSteps
+      .filter((s) => s.status === "running" && s.run_id
+        && runs.some((r) => r.id === s.run_id && r.status === "suspended"
+          && r.suspend_kind === "waiting_human"))
       .map((s) => s.step_id),
   );
 
@@ -41,7 +53,9 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
         && (st.status === "submitted" || st.status === "running")));
 
   const renderStepRow = (st: WorkflowStep) => {
-    const meta = displayStepMeta(st, suspendedStepIds);
+    const meta = stepWaitingHuman(st, waitingHumanStepIds)
+      ? WAITING_HUMAN_META
+      : displayStepMeta(st, suspendedStepIds);
     const tone = meta.tone;
     const label = meta.label;
     const stepChildren = children.filter((c) => c.parent_step_id === st.step_id);
@@ -179,8 +193,10 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
             <details key={g.key} className="wf-slice-item">
               <summary className="wf-slice-item-summary">
                 <i className="wf-slice-dot" style={{
-                  background: stepWaitingWake(g.active, suspendedStepIds)
-                    ? "var(--status-gray)" : STATUS_META[g.status].color,
+                  background: stepWaitingHuman(g.active, waitingHumanStepIds)
+                    ? WAITING_HUMAN_META.color
+                    : stepWaitingWake(g.active, suspendedStepIds)
+                      ? "var(--status-gray)" : STATUS_META[g.status].color,
                 }} />
                 <span className="wf-slice-name" title={g.title}>{index + 1}. {g.title}</span>
                 <span className="muted">{g.done}/{g.total} {SLICE_TERM} · {g.phase}</span>
@@ -344,10 +360,24 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                       setViewingWorkflow(await api.getWorkflow(item.id));
                     })}>
                     <span className="wf-history-no">第 {item.execution_no} 次</span>
-                    <span className={`status status-${item.status === "done" ? "done" : item.status === "running" ? "in_progress" : "closed"}`}>
-                      {item.status === "done" ? "已完成" : item.status === "running"
-                        ? "执行中" : "已终止"}
-                    </span>
+                    {(() => {
+                      const waitingHuman = item.status === "running"
+                        && (item.waiting_human_count ?? 0) > 0;
+                      return (
+                        <span
+                          className={`status ${waitingHuman
+                            ? "tone-yellow"
+                            : `status-${item.status === "done" ? "done" : item.status === "running" ? "in_progress" : "closed"}`}`}
+                          title={waitingHuman
+                            ? `${item.waiting_human_count} 个步骤等待人工回复`
+                            : undefined}
+                        >
+                          {item.status === "done" ? "已完成"
+                            : waitingHuman ? "等待人工"
+                              : item.status === "running" ? "执行中" : "已终止"}
+                        </span>
+                      );
+                    })()}
                     {item.weight && (
                       <span className={`wf-weight is-${item.weight}`}>
                         {WEIGHT_META[item.weight].label}

@@ -40,6 +40,12 @@ export const WAITING_WAKE_META = {
   color: TONE_COLOR.gray, bg: TONE_BG.gray,
 };
 
+/** 等待 human 回复的 run 用黄色，避免和“空闲等待唤醒”混为一谈。 */
+export const WAITING_HUMAN_META = {
+  label: "等待人工", tone: "yellow" as StatusTone,
+  color: TONE_COLOR.yellow, bg: TONE_BG.yellow,
+};
+
 /** 步骤已派发但 run 处于 suspended：工作流侧也应显示“等待唤醒”。 */
 export function stepWaitingWake(
   step: WorkflowStep | null | undefined,
@@ -48,6 +54,16 @@ export function stepWaitingWake(
   return Boolean(
     step && suspendedStepIds && step.status === "running"
     && suspendedStepIds.has(step.step_id));
+}
+
+/** 步骤的 run 因 @human 问题挂起：显示“等待人工”。 */
+export function stepWaitingHuman(
+  step: WorkflowStep | null | undefined,
+  waitingHumanStepIds?: Set<string>,
+): boolean {
+  return Boolean(
+    step && waitingHumanStepIds && step.status === "running"
+    && waitingHumanStepIds.has(step.step_id));
 }
 
 export function displayStepMeta(

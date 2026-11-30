@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { WorkflowStep } from "./api/client";
 import {
+  WAITING_HUMAN_META,
   groupSliceLoops,
   isDynamicStep,
   isLoopHeader,
   loopKeyOf,
+  stepWaitingHuman,
   summarizeLoops,
 } from "./workflowGroups";
 
@@ -106,6 +108,14 @@ describe("loop-mode rows", () => {
 
     const groups = groupSliceLoops(steps);
     expect(groups.map((g) => g.key)).toEqual(["P1::a"]);
+  });
+
+  it("distinguishes waiting-human runs from idle wake", () => {
+    const running = step({ step_id: "R1", status: "running" });
+    expect(stepWaitingHuman(running, new Set(["R1"]))).toBe(true);
+    expect(stepWaitingHuman(running, new Set())).toBe(false);
+    expect(stepWaitingHuman(step({ step_id: "R1" }), new Set(["R1"]))).toBe(false);
+    expect(WAITING_HUMAN_META.label).toBe("等待人工");
   });
 
   it("detects loop headers for exclusion from counts and lists", () => {

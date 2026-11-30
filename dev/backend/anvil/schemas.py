@@ -729,6 +729,8 @@ class WorkflowHistoryOut(BaseModel):
     finished_at: str | None = None
     step_count: int = 0
     approved_count: int | None = None
+    # 有步骤的 run 正 suspended 等待 human 回复（否则历史行只显示“执行中”）。
+    waiting_human_count: int = 0
     metrics: WorkflowMetricsOut | None = None
 
 
