@@ -598,18 +598,19 @@ def _prompt_for_run(conn: sqlite3.Connection, run: dict, task: dict | None) -> s
         return _with_wake_note(run, "\n\n".join(p for p in parts if p))
     if kind == "clarify":
         # 澄清 run：只澄清、不规划；协议已在 run prompt 里，不能再拼通用 PROTOCOL。
+        # 会话时间线由上下文包（冷唤醒）或 CIC（回退路径）提供一次，run prompt
+        # 不再重复拼 transcript，避免同一消息出现两份。warm 增量留给后续 ticket。
         from ..services import clarification as clarification_service
         body = prompt[len(clarification_service.CLARIFY_MARKER):].strip()
-        base = _prompt(task, _conversation_transcript(
-            conn, run.get("task_id"), task_wide=True), body, protocol=None)
+        base = _prompt(task, extra=body, protocol=None)
         hint = _knowledge_hint(conn, run, task)
         return _with_wake_note(run, "\n\n".join(p for p in (base, hint) if p))
     if kind == "planning":
         # 规划 run（Cindy / planner）：不能因为任务已有 workflow 就被误判为回复。
+        # 时间线只由上下文包 / CIC 注入一次，这里不再重复拼 transcript。
         from ..services import planning as planning_service
         body = prompt[len(planning_service.PLAN_MARKER):].strip()
-        base = _prompt(task, _conversation_transcript(
-            conn, run.get("task_id"), task_wide=True), body, protocol=None)
+        base = _prompt(task, extra=body, protocol=None)
         hint = _knowledge_hint(conn, run, task)
         return _with_wake_note(run, "\n\n".join(p for p in (base, hint) if p))
     if kind == "reply":

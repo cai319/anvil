@@ -154,30 +154,50 @@ def _roster_block(conn: sqlite3.Connection, task_id: str | None) -> str:
     return "## 参与角色（Roster）\n" + planning.render_roster(conn, task_id, roster)
 
 
+def _dedupe_blocks_by_name(blocks) -> list[dict]:
+    """同一 name 的上下文块只保留首个，避免知识/时间线在包内重复。"""
+    unique: list[dict] = []
+    seen: set[str] = set()
+    for block in blocks:
+        name = str(block.get("name") or "").strip()
+        if name:
+            if name in seen:
+                continue
+            seen.add(name)
+        unique.append(block)
+    return unique
+
+
 def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
                   slice_key: str | None, budget_chars: int) -> tuple[str, str]:
-    """知识/时间线各打包一次，复用 CIC 的块构建逻辑。"""
+    """知识/时间线各打包一次，复用 CIC 的块构建逻辑。
+
+    知识块与时间线块先按 name 去重，再从同一个 ``budget_chars`` 预算里分配：
+    知识占 70%，其余留给时间线；两个分项不会超过总预算。
+    """
     from . import knowledge as knowledge_service
     from .context_engine import build_context_blocks
 
-    blocks = build_context_blocks(conn, role, task_id, slice_key=slice_key)
+    blocks = _dedupe_blocks_by_name(
+        block for block in build_context_blocks(
+            conn, role, task_id, slice_key=slice_key)
+        if block.get("name") != "current_task")  # 任务契约单独构建，避免重复
     knowledge_blocks: list[dict] = []
     timeline_blocks: list[dict] = []
     for block in blocks:
-        if block.get("name") == "current_task":
-            continue  # 任务契约单独构建，避免重复
         if block.get("kind") in _TIMELINE_KINDS:
             timeline_blocks.append(block)
         else:
             knowledge_blocks.append(block)
-    knowledge_budget = max(1000, int(budget_chars * 0.7))
-    timeline_budget = max(1000, budget_chars - knowledge_budget)
+    total = max(0, int(budget_chars))
+    knowledge_budget = int(total * 0.7)
+    timeline_budget = total - knowledge_budget
     knowledge_text = (
         knowledge_service.pack_blocks(knowledge_blocks, knowledge_budget)
-        if knowledge_blocks else "")
+        if knowledge_blocks and knowledge_budget > 0 else "")
     timeline_text = (
         knowledge_service.pack_blocks(timeline_blocks, timeline_budget)
-        if timeline_blocks else "")
+        if timeline_blocks and timeline_budget > 0 else "")
     return knowledge_text, timeline_text
 
 
