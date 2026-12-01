@@ -107,6 +107,20 @@ def test_provision_script_and_windows_only(monkeypatch):
     assert "anvil-sbx" in script
     assert "provisioned.json" in script
     assert "apparmor" in script
+    # WSL 里可能预置了会话级/失效的 apt 代理；首次失败后要能直连重试。
+    assert "retrying without ambient proxy" in script
+    assert "Acquire::http::Proxy=false" in script
+    assert "Acquire::https::Proxy=false" in script
+    # apt 源也可能被改坏；再失败时用临时官方源，不改用户 sources.list。
+    assert "temporary official sources" in script
+    assert "anvil-official-sources.list" in script
+    assert "Dir::Etc::sourcelist" in script
+    assert "archive.ubuntu.com" in script
+    # Kali 是 WSL 常见发行版；官方源回退必须支持，且 install 失败也要触发回退。
+    assert "kali.download" in script
+    assert "apt_try()" in script
+    assert "Acquire::Retries=3" in script
+    assert "Dir::Cache::archives" in script
     monkeypatch.setattr(wsl_bwrap, "_is_windows", lambda: False)
     with pytest.raises(RuntimeError):
         wsl_bwrap.provision()

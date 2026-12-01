@@ -144,14 +144,81 @@ def provision_script(d: str) -> str:
          "provisioned_at": now_iso()}, ensure_ascii=False)
     return f"""set -e
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y --no-install-recommends \
-  bubblewrap build-essential clang lld cmake make ninja-build \
-  python3 python3-dev gdb ca-certificates pkg-config git curl rsync tar
+PACKAGES="bubblewrap build-essential clang lld cmake make ninja-build \
+python3 python3-dev gdb ca-certificates pkg-config git curl rsync tar"
+APT_OPTS=(-o Acquire::Retries=3)
+apt_try() {{
+  apt-get "${{APT_OPTS[@]}}" update && \
+  apt-get "${{APT_OPTS[@]}}" install -y --no-install-recommends $PACKAGES
+}}
+if ! apt_try; then
+  echo "[anvil] apt update/install failed with the WSL/apt proxy; retrying without ambient proxy" >&2
+  unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
+  CACHE=/tmp/anvil-apt-archives
+  mkdir -p "$CACHE/partial"
+  APT_OPTS=(-o Acquire::Retries=3 \
+    -o Acquire::http::Proxy=false -o Acquire::https::Proxy=false \
+    -o Acquire::ftp::Proxy=false \
+    -o Dir::Cache::archives="$CACHE")
+  if ! apt_try; then
+    echo "[anvil] apt sources still failing; retrying with temporary official sources" >&2
+    . /etc/os-release
+    codename="${{VERSION_CODENAME:-}}"
+    if [ -z "$codename" ]; then
+      codename="$(lsb_release -cs 2>/dev/null || true)"
+    fi
+    if [ -z "$codename" ]; then
+      echo "[anvil] cannot detect distro codename for official apt fallback" >&2
+      exit 1
+    fi
+    OFFICIAL=/tmp/anvil-official-sources.list
+    LISTS=/tmp/anvil-apt-lists
+    CACHE=/tmp/anvil-apt-archives
+    mkdir -p "$LISTS" "$CACHE/partial"
+    case "${{ID:-}}" in
+      ubuntu)
+        cat > "$OFFICIAL" <<EOF
+deb http://archive.ubuntu.com/ubuntu/ $codename main universe
+deb http://archive.ubuntu.com/ubuntu/ $codename-updates main universe
+deb http://security.ubuntu.com/ubuntu/ $codename-security main universe
+EOF
+        ;;
+      debian)
+        cat > "$OFFICIAL" <<EOF
+deb http://deb.debian.org/debian $codename main
+deb http://deb.debian.org/debian $codename-updates main
+deb http://security.debian.org/debian-security $codename-security main
+EOF
+        ;;
+      kali)
+        if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+          scheme=https
+        else
+          scheme=http
+        fi
+        cat > "$OFFICIAL" <<EOF
+deb $scheme://kali.download/kali $codename main contrib non-free non-free-firmware
+EOF
+        ;;
+      *)
+        echo "[anvil] unsupported distro for official apt fallback: ${{ID:-unknown}}" >&2
+        exit 1
+        ;;
+    esac
+    APT_OPTS=(-o Acquire::Retries=3 \
+      -o Acquire::http::Proxy=false -o Acquire::https::Proxy=false \
+      -o Acquire::ftp::Proxy=false \
+      -o Dir::Etc::sourcelist="$OFFICIAL" \
+      -o Dir::Etc::sourceparts=- \
+      -o Dir::State::lists="$LISTS" \
+      -o Dir::Cache::archives="$CACHE")
+    apt_try
+  fi
+fi
 id -u {SBX_USER} >/dev/null 2>&1 || useradd -m -s /bin/bash {SBX_USER}
 mkdir -p {WSL_ROOT}/jobs /etc/anvil-sandbox
 chown -R {SBX_USER}:{SBX_USER} {WSL_ROOT}
-if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && \
+if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && \
    [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = "1" ]; then
   cat > /etc/apparmor.d/bwrap <<'PROFILE'
 abi <abi/4.0>,
