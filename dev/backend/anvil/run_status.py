@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from .status_vocab import RUN_STATUSES
+
 # 真正占用进程/额度的执行阶段。
 EXECUTING_RUN_STATUSES = ("created", "projecting", "running")
 # 控制面 HITL 等待：已提交或评审中。
@@ -30,8 +32,8 @@ PROJECTABLE_RUN_STATUSES = ("created", "projecting", "suspended")
 # 人工 restart/reset 允许的来源：活跃态 + failed（人工恢复失败 run）。
 # completed/abandoned 是不可逆终态，不能被 reset 复活。
 RESTARTABLE_RUN_STATUSES = ACTIVE_RUN_STATUSES + ("failed",)
-# 全集。
-ALL_RUN_STATUSES = ACTIVE_RUN_STATUSES + TERMINAL_RUN_STATUSES
+# 全集：顺序与词表单一来源 `anvil.status_vocab.RUN_STATUSES` 一致。
+ALL_RUN_STATUSES = RUN_STATUSES
 
 
 def sql_list(statuses: Iterable[str] = ACTIVE_RUN_STATUSES) -> str:
