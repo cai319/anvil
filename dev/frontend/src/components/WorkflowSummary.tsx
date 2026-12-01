@@ -10,7 +10,7 @@ import {
   sliceCriteriaRows,
   type WorkflowView,
 } from "../workflowView";
-import { workflowStatusLabel } from "../workflowStatus";
+import { workflowStatusLabel } from "../statusPresentation";
 import { formatDuration } from "../time";
 import { Icon } from "./Icon";
 import { WEIGHT_META } from "./WorkflowWeightDialog";

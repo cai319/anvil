@@ -111,6 +111,15 @@ def test_run_status_categories_are_a_partition_of_the_vocabulary():
         run_status.SUSPENDED_RUN_STATUSES) == set(run_status.ACTIVE_RUN_STATUSES)
 
 
+def test_workflow_payload_reuses_the_shared_workflow_statuses():
+    """Ticket #171 (contract): the legacy ``_WORKFLOW_STATUSES`` duplicate is
+    gone and the payload normalizer validates against the single source."""
+    from anvil import workflow_payload
+
+    assert not hasattr(workflow_payload, "_WORKFLOW_STATUSES")
+    assert workflow_payload.WORKFLOW_STATUSES is status_vocab.WORKFLOW_STATUSES
+
+
 def test_generated_frontend_vocabulary_is_checked_in_and_current():
     generated = FRONTEND_PATH.read_text(encoding="utf-8")
     assert generated == render_frontend_ts(), (

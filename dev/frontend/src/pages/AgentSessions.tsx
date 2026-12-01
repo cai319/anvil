@@ -7,7 +7,7 @@ import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { globalRoleState } from "../roleStatus";
-import { runStatusLabel } from "../statusVocabulary";
+import { runStatusLabel } from "../statusPresentation";
 
 function fmtDuration(start: string | null, end: string | null, now = Date.now()): string {
   const a = parseTime(start);

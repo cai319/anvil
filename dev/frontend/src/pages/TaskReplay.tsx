@@ -16,7 +16,7 @@ import { Icon } from "../components/Icon";
 import { formatClock, formatDateTime, formatDuration, secondsBetween } from "../time";
 import { STATUS_META, isLoopHeader } from "../workflowGroups";
 import { METRIC_TIPS } from "../metricsHelp";
-import { runStatusShortLabel } from "../statusVocabulary";
+import { runStatusShortLabel } from "../statusPresentation";
 import {
   DEFAULT_LIST_LIMIT,
   DEFAULT_LIST_STEP,

@@ -34,7 +34,7 @@ import {
   KNOWLEDGE_STATUS_LABEL,
 } from "../knowledgeCard";
 import { KnowledgeFieldList } from "./knowledge/KnowledgeDetail";
-import { TASK_STATUS_META } from "../statusVocabulary";
+import { TASK_STATUS_META } from "../statusPresentation";
 
 type Tab = "overview" | "tasks" | "knowledge" | "assets" | "participants" | "settings";
 
