@@ -17,7 +17,8 @@ from pathlib import Path
 from .. import config, run_status
 from ..db import prefer_cycle_key
 from ..public_contract import strip_deprecated_cycle_fields
-from ..util import decode_text_file, jdumps, jloads, new_id, now_iso
+from ..util import (decode_text_file, jdumps, jloads, new_id, now_iso,
+                    safe_repo_segment, validate_repo_name)
 from . import ledger
 from . import roles as roles_service
 from . import tasks as tasks_service
@@ -706,9 +707,11 @@ def _create_worktree(conn: sqlite3.Connection, run_id: str, role_slug: str, task
         or (task or {}).get("repo")
     if not repo_name:
         return False
-    repo_path = config.REPOS_DIR / "".join(
-        ch if (ch.isalnum() or ch in "._-") else "_" for ch in repo_name
-    )
+    try:
+        validate_repo_name(repo_name)
+    except ValueError:
+        return False
+    repo_path = config.REPOS_DIR / safe_repo_segment(str(repo_name))
     if not (repo_path / ".git").exists():
         return False
     branch = f"agent/{role_slug}/{task_id}"
