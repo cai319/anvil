@@ -75,6 +75,13 @@ def test_auth_enabled() -> bool:
     return _env("ANVIL_TEST_AUTH", "0") == "1"
 
 
+# P2-3 内存边界：per-run 锁表与 daemon 角色表的上限。锁表按引用计数淘汰，
+# 角色表只淘汰已死亡且空闲的条目；超出上限时保留正在执行的条目。
+ORCHESTRATOR_MAX_RUN_LOCKS = int(
+    _env("ANVIL_ORCHESTRATOR_MAX_RUN_LOCKS", "2048"))
+DAEMON_ROLE_TABLE_MAX = int(
+    _env("ANVIL_DAEMON_ROLE_TABLE_MAX", "256"))
+
 # 主题知识库（跨任务）与 Channel 知识库的文件根目录。
 KNOWLEDGE_REPOS_DIR = Path(
     _env("ANVIL_KNOWLEDGE_REPOS_DIR", str(DATA_DIR / "knowledge-repos"))).expanduser()
