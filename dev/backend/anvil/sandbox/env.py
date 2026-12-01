@@ -54,7 +54,8 @@ _CLAUDE_SETTINGS_EXTRA_KEYS = frozenset({
 
 
 def _is_claude_settings_key(key: str) -> bool:
-    return key.startswith("ANTHROPIC_") or key in _CLAUDE_SETTINGS_EXTRA_KEYS
+    return (key.startswith("ANTHROPIC_") or key in _CLAUDE_SETTINGS_EXTRA_KEYS
+            or key in _CLAUDE_ENV_AUTH_KEYS)
 
 
 def _host_claude_config_dir(env: dict[str, str]) -> Path | None:
@@ -86,7 +87,9 @@ def host_claude_settings_env(env: dict[str, str], *,
     merged: dict[str, str] = {}
     for name in ("settings.json", "settings.local.json"):
         try:
-            payload = json.loads((cfg / name).read_text(encoding="utf-8"))
+            # Windows 编辑器/PowerShell 可能写入 UTF-8 BOM；json.loads 不接受 BOM。
+            payload = json.loads(
+                (cfg / name).read_text(encoding="utf-8-sig"))
         except (OSError, ValueError, AttributeError):
             continue
         values = payload.get("env") if isinstance(payload, dict) else None
@@ -121,7 +124,7 @@ def host_claude_oauth_token(env: dict[str, str], *,
         return None
     try:
         payload = json.loads(
-            (cfg / ".credentials.json").read_text(encoding="utf-8"))
+            (cfg / ".credentials.json").read_text(encoding="utf-8-sig"))
         token = ((payload or {}).get("claudeAiOauth") or {}).get("accessToken")
     except (OSError, ValueError, AttributeError):
         return None
