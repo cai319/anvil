@@ -7,7 +7,9 @@ from .. import run_status, services
 from ..deps import Auth, get_auth, get_db
 from . import access
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 def _current_run_context(conn, auth: Auth) -> tuple[str | None, str | None]:

@@ -712,14 +712,19 @@ class WorkflowHistoryOut(BaseModel):
 
 
 class TaskWeightOut(BaseModel):
-    """任务级流程强度覆盖（POST/DELETE /tasks/{tid}/workflow-weight）。"""
+    """任务级流程强度覆盖（POST/DELETE /tasks/{tid}/workflow-weight）。
+
+    Every key is emitted by ``services.weights.set_task_weight`` (nullable
+    values stay ``null``), so the response shape is fixed and the frontend can
+    use the generated type directly instead of wrapping it in ``Required<>``.
+    """
 
     task_id: str
-    weight: Literal["light", "standard", "strict"] | None = None
-    requires_restart: bool = False
-    running_workflow_id: str | None = None
-    running_execution_no: int | None = None
-    running_weight: Literal["light", "standard", "strict"] | None = None
+    weight: Literal["light", "standard", "strict"] | None
+    requires_restart: bool
+    running_workflow_id: str | None
+    running_execution_no: int | None
+    running_weight: Literal["light", "standard", "strict"] | None
 
 
 class TaskOut(BaseModel):
@@ -1053,18 +1058,20 @@ class ContextManifestOut(BaseModel):
 
 
 class TimelineEventOut(BaseModel):
+    """Task timeline row; ``tasks._timeline_row`` always emits every key."""
+
     key: str
     ts: str
     kind: str
-    role: str | None = None
-    task_id: str | None = None
-    run_id: str | None = None
-    seq: int | None = None
-    workflow_id: str | None = None
-    step_id: str | None = None
-    cycle_key: str | None = None
-    execution_no: int | None = None
-    payload: dict[str, Any] = Field(default_factory=dict)
+    role: str | None
+    task_id: str | None
+    run_id: str | None
+    seq: int | None
+    workflow_id: str | None
+    step_id: str | None
+    cycle_key: str | None
+    execution_no: int | None
+    payload: dict[str, Any]
 
 
 class DecisionRequestOut(BaseModel):
@@ -1335,11 +1342,13 @@ class TaskDispatchOut(BaseModel):
 
 
 class TaskRoleStateOut(BaseModel):
+    """Derived per-role task state; ``derive_task_role_state`` emits every key."""
+
     role_slug: str
     state: Literal[*TASK_ROLE_STATES]
-    queued: int = 0
-    working_here: bool = False
-    busy_elsewhere: bool = False
+    queued: int
+    working_here: bool
+    busy_elsewhere: bool
 
 
 class TaskRoleStatesOut(BaseModel):

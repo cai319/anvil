@@ -23,7 +23,9 @@ from .. import config
 from ..deps import Auth, get_auth, get_event_auth
 from ..util import now_iso
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 _KEEPALIVE_SECONDS = 15
 _DEFAULT_QUEUE_MAXSIZE = 256

@@ -13,7 +13,9 @@ from ..services import findings as findings_service
 from ..services.tasks import ConflictError
 from . import access, events
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 def _publish_finding(tid: str, action: str,

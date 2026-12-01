@@ -1,63 +1,22 @@
 import { BASE, authFetch, json, req } from "./http";
+import type { Schemas } from "./http";
 
-export interface IssueTrackerSettings {
-  server_url: string;
-  configured: boolean;
-  source_prefix: string;
-  field_max_chars: number;
-}
+/** 工具治理读模型由 OpenAPI 响应模型生成（ticket #172）。 */
+export type IssueTrackerSettings = Schemas["IssueTrackerSettingsOut"];
 
-export interface IssueTrackerTestResult {
-  ok: boolean;
-  endpoint?: string;
-  status?: number;
-  latency_ms?: number;
-  elapsed_ms?: number;
-  error_type?: string;
-  message?: string;
-  body?: Record<string, unknown>;
-}
+export type IssueTrackerTestResult = Schemas["IssueTrackerTestOut"];
 
-export interface FeatureFlag {
-  key: string;
-  title: string;
-  summary: string;
-  description: string;
-  category: "knowledge" | "context" | "workspace" | string;
-  config_attr: string;
-  value: boolean;
-  default: boolean;
-  overridden: boolean;
-}
+export type FeatureFlag = Schemas["FeatureFlagOut"];
 
-interface Skill {
-  id: string;
-  name: string;
-  description: string | null;
-  runtime: string | null;
-  updated_at: string;
-  content?: string;
-}
+type Skill = Schemas["SkillOut"];
 
-interface McpServer {
-  id: string;
-  name: string;
-  description?: string | null;
-  transport: string;
-  command: string | null;
-  args: string[];
-  env: Record<string, string>;
-  url: string | null;
-  tools: { name: string; description?: string }[];
-  enabled: boolean;
-  updated_at: string;
-}
+type McpServer = Schemas["McpServerOut"];
 
 export const toolingApi = {
   // skills / MCP / presets
   importSkillsBundle: (
     runtime: string, files: File[], paths: string[], overwrite: boolean,
-  ): Promise<{ runtime: string; imported: unknown[]; skipped: unknown[] }> => {
+  ): Promise<Schemas["ToolImportOut"]> => {
     const form = new FormData();
     files.forEach((file) => form.append("files", file, file.name));
     form.append("paths", JSON.stringify(paths));
@@ -68,7 +27,7 @@ export const toolingApi = {
   },
   importMcpBundle: (
     runtime: string, files: File[], paths: string[], overwrite: boolean,
-  ): Promise<{ runtime: string; imported: unknown[]; skipped: unknown[] }> => {
+  ): Promise<Schemas["ToolImportOut"]> => {
     const form = new FormData();
     files.forEach((file) => form.append("files", file, file.name));
     form.append("paths", JSON.stringify(paths));
@@ -91,11 +50,11 @@ export const toolingApi = {
     req("DELETE", `/mcp/servers/${id}`).then((r) => {
       if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
     }),
-  testMcpServer: (id: string): Promise<{ ok: boolean | null; tools: { name: string; description?: string }[]; detail?: string }> =>
+  testMcpServer: (id: string): Promise<Schemas["McpTestOut"]> =>
     req("POST", `/mcp/servers/${id}/test`, {}).then((r) => json(r)),
   listToolPresets: (): Promise<Record<string, { max_tool_tokens: number; allowlist: unknown[] }>> =>
     authFetch(`${BASE}/tools/presets`).then((r) => json(r)),
-  listFeatureFlags: (): Promise<{ flags: FeatureFlag[] }> =>
+  listFeatureFlags: (): Promise<Schemas["FeatureFlagsOut"]> =>
     authFetch(`${BASE}/features`).then((r) => json(r)),
   setFeatureFlag: (key: string, value: boolean): Promise<FeatureFlag> =>
     req("PUT", `/features/${encodeURIComponent(key)}`, { value }).then((r) => json<FeatureFlag>(r)),

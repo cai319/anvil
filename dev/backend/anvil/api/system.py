@@ -7,7 +7,9 @@ from ..deps import Auth, get_db, require_human
 from ..schemas import ReconcileRepairOut, ReconcileReportOut
 from ..services import reconcile
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 REPAIR_ACTIONS = (
     "expired_tokens", "stale_runs", "stale_workflows", "legacy_context_slots",
     "state_drift")

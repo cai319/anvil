@@ -6,7 +6,7 @@ export type { RunStatus } from "../generated/statusVocabulary";
 
 export type Run = Required<Schemas["RunOut"]>;
 
-export type TimelineEvent = Required<Schemas["TimelineEventOut"]>;
+export type TimelineEvent = Schemas["TimelineEventOut"];
 
 type ContextManifestBlock = Required<Schemas["ContextManifestBlockOut"]>;
 
@@ -28,16 +28,19 @@ export const runsApi = {
   getRun: (id: string): Promise<Run> => authFetch(`${BASE}/runs/${id}`).then((r) => json<Run>(r)),
   getRunTimeline: (id: string): Promise<TimelineEvent[]> =>
     authFetch(`${BASE}/runs/${id}/timeline`).then((r) => json<TimelineEvent[]>(r)),
-  getRunLog: (id: string): Promise<{ run_id: string; exists: boolean; content: string }> =>
+  getRunLog: (id: string): Promise<Schemas["RunLogOut"]> =>
     authFetch(`${BASE}/runs/${id}/log`).then((r) => json(r)),
   getRunSnapshot: (id: string): Promise<Record<string, unknown>> =>
     authFetch(`${BASE}/runs/${id}/snapshot`).then((r) => json(r)),
   getRunContextManifest: (id: string, kind?: string): Promise<ContextManifest[]> =>
     authFetch(`${BASE}/runs/${id}/context-manifest${kind ? `?kind=${encodeURIComponent(kind)}` : ""}`)
       .then((r) => json<ContextManifest[]>(r)),
-  restartRun: (id: string): Promise<Run> => req("POST", `/runs/${id}/restart`, {}).then((r) => json(r)),
-  sessionResetRun: (id: string): Promise<Run> => req("POST", `/runs/${id}/session-reset`, {}).then((r) => json(r)),
-  fullResetRun: (id: string): Promise<Run> => req("POST", `/runs/${id}/full-reset`, {}).then((r) => json(r)),
+  restartRun: (id: string): Promise<Schemas["RunResetOut"]> =>
+    req("POST", `/runs/${id}/restart`, {}).then((r) => json(r)),
+  sessionResetRun: (id: string): Promise<Schemas["RunResetOut"]> =>
+    req("POST", `/runs/${id}/session-reset`, {}).then((r) => json(r)),
+  fullResetRun: (id: string): Promise<Schemas["RunResetOut"]> =>
+    req("POST", `/runs/${id}/full-reset`, {}).then((r) => json(r)),
   releaseRun: (id: string): Promise<void> =>
     req("DELETE", `/runs/${id}`).then((r) => {
       if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);

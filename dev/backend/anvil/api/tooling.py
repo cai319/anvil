@@ -10,7 +10,9 @@ from .. import config, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..util import ConflictError
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 def _public_mcp(server: dict | None) -> dict | None:

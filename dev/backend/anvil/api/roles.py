@@ -15,7 +15,9 @@ from ..services import ledger, role_space, tokens as tokens_service, utility
 from ..util import ConflictError
 from . import access
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 logger = logging.getLogger("anvil.roles")
 
 

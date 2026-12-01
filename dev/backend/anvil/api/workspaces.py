@@ -14,7 +14,9 @@ from ..schemas import WorkspaceKnowledgeOut
 from . import access
 from ..util import now_iso, read_text_file, safe_repo_segment
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 # ---- 频道（workspace）CRUD ---------------------------------------------

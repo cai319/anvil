@@ -1,4 +1,5 @@
 import { BASE, authFetch, json, req } from "./http";
+import type { Schemas } from "./http";
 import type { RevisionImpact } from "./errors";
 import type { RoleSuggestionBlocker, RoleSuggestionOutcome } from "./roles";
 import type { Run } from "./runs";
@@ -92,7 +93,7 @@ export const boardApi = {
   // board (目标拆解)
   decompose: (goal: string, template?: string): Promise<Record<string, unknown>> =>
     req("POST", "/board/decompose", { goal, template }).then((r) => json(r)),
-  listBoardTemplates: (): Promise<{ name: string; steps: string[] }[]> =>
+  listBoardTemplates: (): Promise<Schemas["BoardTemplateOut"][]> =>
     authFetch(`${BASE}/board/templates`).then((r) => json(r)),
   listDrafts: (sourceTask?: string): Promise<BoardDraft[]> =>
     req("GET", `/board/drafts${sourceTask ? `?source_task=${sourceTask}` : ""}`).then((r) => json<BoardDraft[]>(r)),
@@ -104,10 +105,8 @@ export const boardApi = {
     req("POST", "/board/drafts/reject", { draft_id: id }).then((r) => json(r)),
   getDraft: (id: string): Promise<BoardDraft> =>
     authFetch(`${BASE}/board/drafts/${id}`).then((r) => json<BoardDraft>(r)),
-  getDraftParticipants: (id: string): Promise<{
-    add: string[]; missing: string[]; invalid: string[];
-    roles: string[]; participants: string[];
-  }> => authFetch(`${BASE}/board/drafts/${id}/participants`).then((r) => json(r)),
+  getDraftParticipants: (id: string): Promise<Schemas["BoardParticipantsOut"]> =>
+    authFetch(`${BASE}/board/drafts/${id}/participants`).then((r) => json(r)),
   updateDraft: (id: string, body: Record<string, unknown>): Promise<BoardDraft> =>
     req("PATCH", `/board/drafts/${id}`, body).then((r) => json<BoardDraft>(r)),
 };

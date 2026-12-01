@@ -23,7 +23,9 @@ from ..services import slices as slices_service
 from ..services import weights as weight_service
 from . import access, events
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 def _attach_pending_revision(conn, wf: dict) -> dict:

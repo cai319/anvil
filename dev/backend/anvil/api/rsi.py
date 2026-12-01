@@ -19,7 +19,9 @@ from ..services import rsi as rsi_service
 from ..services import roles as roles_service
 from . import access
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 class RetroIn(BaseModel):

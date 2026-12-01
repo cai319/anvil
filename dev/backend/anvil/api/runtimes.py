@@ -9,7 +9,9 @@ from ..deps import Auth, get_db, require_human
 from ..schemas import RuntimeCompatibilityMatrixOut, RuntimeIn, RuntimeOut
 from ..services import compat as compat_service
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 @router.post("", status_code=201, response_model=RuntimeOut)
