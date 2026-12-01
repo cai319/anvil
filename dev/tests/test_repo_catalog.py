@@ -74,3 +74,26 @@ def test_suggest_excludes_current_task(conn):
     openssl = next((c for c in result["candidates"] if c["repo"] == "openssl-4.0.1"), None)
     # 仍会因 workspace/lesson 证据出现，但不能只靠任务自身；这里主要验证 API 不报错。
     assert openssl is None or openssl["score"] > 0
+
+
+def test_exclude_task_catalog_is_cached_per_task(conn):
+    """规划目录缓存把 exclude_task_id 纳入 key：同一任务命中缓存，不同任务独立。"""
+    first = repo_catalog.build_catalog(conn, exclude_task_id="T1")
+    assert "openssl-4.0.1" in {p["repo"] for p in first["repos"]}
+
+    # 未失效时新增仓库：同一 exclude key 仍读缓存（不重复扫描）；
+    conn.execute(
+        "INSERT INTO workspaces (id, name, repo, description, created_at, updated_at) "
+        "VALUES ('W2','新频道','new-repo','新仓库',?,?)", (now_iso(), now_iso()))
+    conn.commit()
+    cached = repo_catalog.build_catalog(conn, exclude_task_id="T1")
+    assert "new-repo" not in {p["repo"] for p in cached["repos"]}
+
+    # 不同 exclude key 是独立缓存条目，会重新扫描并看到新仓库。
+    other = repo_catalog.build_catalog(conn, exclude_task_id="T2")
+    assert "new-repo" in {p["repo"] for p in other["repos"]}
+
+    # 显式失效后同一 key 也重新扫描。
+    repo_catalog.invalidate_catalog()
+    refreshed = repo_catalog.build_catalog(conn, exclude_task_id="T1")
+    assert "new-repo" in {p["repo"] for p in refreshed["repos"]}
