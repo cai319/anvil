@@ -12,7 +12,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timedelta
 
-from ..util import ConflictError, jdumps, now_iso
+from ..util import ConflictError, jdumps, now_iso, now_utc, parse_utc
 from . import ledger
 
 
@@ -200,10 +200,12 @@ def create_reminder_run(conn: sqlite3.Connection, role_slug: str, prompt: str) -
 def fire_due_reminders(conn: sqlite3.Connection, now: datetime | None = None) -> int:
     """触发所有到期 reminder，返回触发数量。由治理 tick 每轮调用。"""
     now_dt = now or datetime.now().astimezone()
-    now_iso_str = now_dt.isoformat()
     # 清理异常中断（未走到 turn result）的历史唤醒记录，避免表无限增长。
+    # created_at 由 now_iso() 写为 UTC（+00:00）；cutoff 也必须规范到 UTC，
+    # 否则本地偏移字符串参与比较会让正时区提前删除、负时区保留过久。
+    now_utc_dt = parse_utc(now_dt) or now_utc()
     conn.execute("DELETE FROM reminder_wakes WHERE created_at < ?",
-                 ((now_dt - timedelta(days=7)).isoformat(),))
+                 ((now_utc_dt - timedelta(days=7)).isoformat(),))
     fired = 0
     rows = conn.execute("SELECT * FROM reminders WHERE status='pending'").fetchall()
     for r in rows:
