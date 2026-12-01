@@ -62,8 +62,6 @@ export function Governance() {
     Awaited<ReturnType<typeof api.getReconcile>> | null>(null);
   const [repairing, setRepairing] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
-  const [provisioning, setProvisioning] = useState(false);
-  const [provisionLog, setProvisionLog] = useState<string | null>(null);
   const [limits, setLimits] = useState({
     max_parallel_system: 6,
     max_parallel_runtime: 4,
@@ -141,28 +139,6 @@ export function Governance() {
       setError(String(e));
     } finally {
       setRepairing(null);
-    }
-  };
-
-  const provisionWsl = async () => {
-    const ok = await confirmDialog({
-      title: "准备 WSL 沙箱？",
-      message:
-        "会在默认 WSL2 发行版中以 root 安装 bubblewrap/工具链，并创建专用用户 anvil-sbx。"
-        + "该操作记录审计；完成后严格档 PoC 才能运行。",
-      confirmLabel: "开始准备",
-    });
-    if (!ok) return;
-    setProvisioning(true);
-    setProvisionLog(null);
-    try {
-      const r = await api.provisionSandbox(true);
-      setProvisionLog(r.log || (r.ok ? "准备完成。" : "准备失败。"));
-      await refresh();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setProvisioning(false);
     }
   };
 
@@ -277,17 +253,11 @@ export function Governance() {
               普通任务派发只需标准档运行时金丝雀通过；严格档仅用于 PoC/动态验证，
               未启用不会阻断普通任务派发。
             </p>
-            {sandbox.substrates.wsl === true && !sandbox.strict.available && (
-              <div className="toolbar">
-                <button disabled={provisioning} onClick={provisionWsl}>
-                  {provisioning ? "准备中…" : "准备 WSL 沙箱"}
-                </button>
-                <span className="muted">
-                  一次性 root 配置：bubblewrap + 工具链 + 专用用户
-                </span>
-              </div>
+            {sandbox.strict.backend === "wsl_direct" && (
+              <p className="muted">
+                Windows 严格档使用 WSL2 直跑：/mnt 已隐藏，工具需预装，不做网络隔离。
+              </p>
             )}
-            {provisionLog && <pre className="poc-pre">{provisionLog}</pre>}
             {sandbox.warnings.length > 0 && (
               <p className="sandbox-warning">
                 能力/模式提示：{sandbox.warnings.join(" · ")}

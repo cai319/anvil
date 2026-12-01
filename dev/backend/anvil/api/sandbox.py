@@ -37,7 +37,7 @@ def sandbox_self_check(body: dict | None = None, conn=Depends(get_db),
 @router.post("/sandbox/provision")
 def sandbox_provision(body: dict | None = None, conn=Depends(get_db),
                       auth: Auth = Depends(require_human)):
-    """Windows WSL 一次性准备；必须显式 consent=true。"""
+    """Windows WSL 兼容入口；wsl_direct 为 no-op，仍要求 consent。"""
     consent = bool((body or {}).get("consent"))
     try:
         return sandbox_service.provision_strict(conn, consent=consent)
