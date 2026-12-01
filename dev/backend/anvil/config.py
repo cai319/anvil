@@ -94,6 +94,9 @@ SCHEDULER_INTERVAL = float(_env("ANVIL_SCHEDULER_INTERVAL", "5.0"))
 # v1.70 M0 可观测性：单个调度 phase 超过该毫秒数时写 warning；0 关闭告警。
 SCHEDULER_PHASE_WARN_MS = float(
     _env("ANVIL_SCHEDULER_PHASE_WARN_MS", "500"))
+# 低频治理/对账 phase 的节奏（秒）；monitor 与 created-run pump 不受限，仍每 tick 运行。
+SCHEDULER_SLOW_PHASE_INTERVAL = float(
+    _env("ANVIL_SCHEDULER_SLOW_PHASE_INTERVAL", "15.0"))
 # 慢 SQL 诊断开关（dev-only，默认关闭）：> 0 时记录超过该毫秒数的语句。
 SLOW_SQL_MS = float(_env("ANVIL_SLOW_SQL_MS", "0"))
 

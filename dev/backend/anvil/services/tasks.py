@@ -1894,6 +1894,120 @@ def last_mention_index(timeline: list[dict], role: str) -> int | None:
     return None
 
 
+def _mention_scope_sql(slice_key: str | None, step_id: str | None,
+                       alias: str = "") -> tuple[list[str], list]:
+    """与 ``_in_slice_scope`` / 时间线过滤一致的 mention 作用域条件。
+
+    时间线行里 audit 的 step/slice 始终为 NULL，因此这些条件只约束 activities。
+    """
+    prefix = f"{alias}." if alias else ""
+    clauses: list[str] = []
+    params: list = []
+    if step_id:
+        clauses.append(f"({prefix}step_id IS NULL OR {prefix}step_id=?)")
+        params.append(step_id)
+        if slice_key:
+            # 没有 step 坐标的历史事件按 cycle/slice 归属过滤。
+            clauses.append(
+                f"({prefix}step_id IS NOT NULL OR {prefix}slice_key IS NULL "
+                f"OR {prefix}slice_key=?)")
+            params.append(slice_key)
+    elif slice_key:
+        clauses.append(
+            f"({prefix}slice_key IS NULL OR {prefix}slice_key=?)")
+        params.append(slice_key)
+    else:
+        clauses.append(f"{prefix}slice_key IS NULL")
+    return clauses, params
+
+
+def last_mention(conn: sqlite3.Connection, task_id: str, role: str, *,
+                 slice_key: str | None = None, step_id: str | None = None,
+                 since: str | None = None) -> dict | None:
+    """该角色最近一条 @提及（有界查询，不再加载整段任务历史）。
+
+    调度 tick 只需要「最后一条 @」即可判断是否仍在等待响应；这里用
+    ``ORDER BY created_at DESC, id DESC LIMIT 1`` 只取一行。``slice_key`` /
+    ``step_id`` / ``since`` 与 ``timeline`` 的过滤语义保持一致。
+    """
+    clauses = ["task_id=?", "kind='mention'", "role_slug=?"]
+    params: list = [task_id, role]
+    scope, scope_params = _mention_scope_sql(slice_key, step_id)
+    clauses.extend(scope)
+    params.extend(scope_params)
+    if since:
+        clauses.append("created_at >= ?")
+        params.append(since)
+    row = conn.execute(
+        "SELECT id, role_slug, task_id, run_id, kind, payload_json, created_at, "
+        "event_id, workflow_id, step_id, slice_key, "
+        "COALESCE(cycle_key, slice_key) AS cycle_key, execution_no "
+        "FROM activities WHERE " + " AND ".join(clauses) +
+        " ORDER BY created_at DESC, id DESC LIMIT 1",
+        tuple(params),
+    ).fetchone()
+    if row is None:
+        return None
+    entry = _timeline_row("activity", row)
+    entry["id"] = row["id"]
+    return entry
+
+
+def _activity_after_sql(alias: str = "") -> str:
+    """严格位于给定 activity 之后的行（按时间线的 ``(ts, key)`` 语义）。"""
+    prefix = f"{alias}." if alias else ""
+    # 时间线 key 是 ``activity-<id>`` 文本；同 created_at 时按该 key 排序。
+    return (f"({prefix}created_at > ? OR ({prefix}created_at = ? AND "
+            f"('activity-' || {prefix}id) > ?))")
+
+
+def has_human_event_after(conn: sqlite3.Connection, task_id: str, entry: dict,
+                          *, slice_key: str | None = None,
+                          step_id: str | None = None) -> bool:
+    """mention 之后是否有 human 作者事件（评论/操作），有界 EXISTS 查询。
+
+    与旧 ``timeline`` 全量扫描语义一致：audit 的 key 在相同时间戳下排在
+    activity 之后，因此 audit 用 ``created_at >= ts`` 判定为「之后」。
+    """
+    ts = entry["ts"]
+    key = entry["key"]
+    clauses = ["task_id=?", "role_slug='human'", _activity_after_sql()]
+    params: list = [task_id, ts, ts, key]
+    scope, scope_params = _mention_scope_sql(slice_key, step_id)
+    clauses.extend(scope)
+    params.extend(scope_params)
+    if conn.execute(
+            "SELECT 1 FROM activities WHERE " + " AND ".join(clauses) +
+            " LIMIT 1", tuple(params)).fetchone():
+        return True
+    if conn.execute(
+            "SELECT 1 FROM audit WHERE task_id=? AND role_slug='human' "
+            "AND created_at >= ? LIMIT 1", (task_id, ts)).fetchone():
+        return True
+    return False
+
+
+def has_mention_after(conn: sqlite3.Connection, task_id: str, entry: dict,
+                      *, target: str, from_role: str | None = None,
+                      slice_key: str | None = None,
+                      step_id: str | None = None) -> bool:
+    """mention 之后是否有指向 ``target`` 的 @提及（可选限定发送者）。"""
+    ts = entry["ts"]
+    key = entry["key"]
+    clauses = ["task_id=?", "kind='mention'", _activity_after_sql(),
+               "json_extract(payload_json, '$.target')=?"]
+    params: list = [task_id, ts, ts, key, target]
+    if from_role:
+        clauses.append("role_slug=?")
+        params.append(from_role)
+    scope, scope_params = _mention_scope_sql(slice_key, step_id)
+    clauses.extend(scope)
+    params.extend(scope_params)
+    return conn.execute(
+        "SELECT 1 FROM activities WHERE " + " AND ".join(clauses) +
+        " LIMIT 1", tuple(params)).fetchone() is not None
+
+
 def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
                       role: str, slice_key: str | None = None, *,
                       step_id: str | None = None,
@@ -1911,43 +2025,25 @@ def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
     """
     if not task_id:
         return False
-    timeline = []
-    for event in timeline_events(conn, task_id):
-        if since:
-            ts = str(event.get("ts") or "")
-            if ts and ts < since:
-                continue
-        event_step = event.get("step_id")
-        value = event.get("slice_key")
-        if step_id:
-            if event_step not in (None, step_id):
-                continue
-            # 没有 step 坐标的旧事件按 cycle 归属过滤。
-            if event_step is None and slice_key and value not in (None, slice_key):
-                continue
-        elif slice_key:
-            if value not in (None, slice_key):
-                continue
-        elif value is not None:
-            continue
-        timeline.append(event)
-    last = last_mention_index(timeline, role)
+    last = last_mention(
+        conn, task_id, role, slice_key=slice_key, step_id=step_id, since=since)
     if last is None:
         return False
-    payload = timeline[last].get("payload") or {}
+    payload = last.get("payload") or {}
     # 新 slice 级决策路径优先：决策提及不参与旧启发式。
     if payload.get("decision_id"):
         return False
     if payload.get("target") != "human":
         return False
-    after = timeline[last + 1:]
     # 人类评论/mention 都视为已回应；保持与旧看门狗行为一致。
-    if any(e["role"] == "human" for e in after):
+    if has_human_event_after(
+            conn, task_id, last, slice_key=slice_key, step_id=step_id):
         return False
     # @human 之后又有角色 @ 回本角色：这是新的工作请求，不是单纯等人工。
     # 否则一条“无异议不用回复”的知会会永久压住后续 mention run 的自动恢复。
-    if any(e["kind"] == "mention"
-           and (e.get("payload") or {}).get("target") == role for e in after):
+    if has_mention_after(
+            conn, task_id, last, target=role,
+            slice_key=slice_key, step_id=step_id):
         return False
     return True
 
