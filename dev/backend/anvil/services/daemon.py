@@ -165,9 +165,20 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             pass
 
 
-# ---- 全局单例（create_app 初始化；测试不启用） -------------------------------
+# ---- 进程级当前 manager（create_app 初始化/注入；测试可用 fake 替换） ----------
 
 _manager: DaemonManager | None = None
+
+
+def bind_manager(manager: DaemonManager | None) -> DaemonManager | None:
+    """把 manager 绑定为当前应用的 daemon（create_app 注入路径使用）。
+
+    API/服务层仍通过 `get_manager()` 读取，因此注入 fake 后无需测试再改模块全局；
+    生产默认由 `init_manager` 绑定真实的 `DaemonManager`。
+    """
+    global _manager
+    _manager = manager
+    return _manager
 
 
 def init_manager(db_path: str, enabled: bool) -> DaemonManager:

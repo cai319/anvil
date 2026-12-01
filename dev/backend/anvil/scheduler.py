@@ -36,6 +36,9 @@ from .util import ConflictError, now_iso, now_utc, seconds_since
 
 logger = logging.getLogger(__name__)
 
+# 默认值哨兵：区分“未注入（走全局 manager）”与“显式注入 None / fake”。
+_UNINJECTED = object()
+
 # 低频治理/对账 phase：稳态下不必每 5s 跑一次，按 cadence 或 dirty 标记触发。
 # monitor、pump_created、重启恢复、advance 等热路径不在集合内，保持每 tick。
 SLOW_PHASES = frozenset({
@@ -58,9 +61,13 @@ def _elapsed_seconds(started_at: str | None) -> float:
 
 
 class Scheduler:
-    def __init__(self, db_path: str, orchestrator, interval: float | None = None) -> None:
+    def __init__(self, db_path: str, orchestrator, interval: float | None = None,
+                 daemon=_UNINJECTED) -> None:
         self.db_path = db_path
         self.orchestrator = orchestrator
+        # daemon 可注入（create_app 传入当前 manager）；未注入时保持旧的全局查找。
+        self._daemon = None if daemon is None else daemon
+        self._daemon_injected = daemon is not _UNINJECTED
         self.interval = interval if interval is not None else config.SCHEDULER_INTERVAL
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -82,6 +89,12 @@ class Scheduler:
         self._state_dirty = False
         self.last_tick_changed = False
         self._last_tick_publish = self._monotonic()
+
+    def _get_daemon(self):
+        """当前 daemon：显式注入优先，否则回退到进程级 manager（旧行为）。"""
+        if self._daemon_injected:
+            return self._daemon
+        return daemon_service.get_manager()
 
     def mark_phase_dirty(self, key: str) -> None:
         """标记某个低频 phase 需要立即运行一次（绕过 cadence）。"""
@@ -770,8 +783,7 @@ class Scheduler:
         return tasks_service.waiting_for_human(
             conn, task_id, role, slice_key, step_id=step_id, since=since)
 
-    @staticmethod
-    def _waiting_for_busy_role(conn, task_id: str, role: str,
+    def _waiting_for_busy_role(self, conn, task_id: str, role: str,
                                slice_key: str | None = None) -> bool:
         """角色最后一条 @ 指向另一个角色，且对方仍活跃 → 合法等待，不打断。
 
@@ -797,7 +809,7 @@ class Scheduler:
             (target, *run_status.EXECUTING_RUN_STATUSES),
         ).fetchone():
             return True
-        mgr = daemon_service.get_manager()
+        mgr = self._get_daemon()
         if mgr is not None and getattr(mgr, "enabled", False):
             try:
                 st = mgr.status(target)
@@ -854,7 +866,7 @@ class Scheduler:
                 f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
                 (role, run_id)).fetchone():
             return True
-        mgr = daemon_service.get_manager()
+        mgr = self._get_daemon()
         if mgr is not None and getattr(mgr, "enabled", False):
             try:
                 st = mgr.status(role)
@@ -1008,15 +1020,14 @@ class Scheduler:
         cap = max(base, float(config.AUTO_RECOVER_MAX_BACKOFF_SECONDS))
         return min(cap, base * (2 ** max(0, int(attempt) - 1)))
 
-    @staticmethod
-    def _role_busy_or_queued(conn, role: str, run_id: str) -> bool:
+    def _role_busy_or_queued(self, conn, role: str, run_id: str) -> bool:
         """该角色是否已在执行/排队别的 run（同一角色串行，重启恢复不得叠跑）。"""
         if conn.execute(
                 "SELECT 1 FROM runs WHERE role_slug=? AND id<>? "
                 f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
                 (role, run_id)).fetchone():
             return True
-        mgr = daemon_service.get_manager()
+        mgr = self._get_daemon()
         if mgr is not None and getattr(mgr, "enabled", False):
             try:
                 st = mgr.status(role)
@@ -1216,7 +1227,7 @@ class Scheduler:
             if attempts >= 2:
                 # 连续失败：换新上下文，但保留 CIC/MEMORY/知识快照。
                 try:
-                    daemon_service.get_manager().mark_needs_fresh_context(
+                    self._get_daemon().mark_needs_fresh_context(
                         role, f"run auto recovery #{attempts}",
                         task_id=task_id, slice_key=slice_key,
                         slice_id=str(run.get("step_id") or "").strip() or None,
@@ -1267,7 +1278,7 @@ class Scheduler:
             sid = r["native_session_id"]
             if sid.startswith("rs:"):
                 role = sid[3:]
-                mgr = daemon_service.get_manager()
+                mgr = self._get_daemon()
                 st = mgr.status(role) if mgr else {"alive": False}
                 if st.get("switching"):
                     # 计划内上下文切换中：旧进程已退出、新进程尚未拉起，不是故障。
@@ -1336,7 +1347,7 @@ class Scheduler:
         兜底 process_exit 与 daemon 状态不同步：run 已经 failed/abandoned/completed，
         但角色运行时仍显示“进行中”，会阻塞后续投递并误导 UI。
         """
-        mgr = daemon_service.get_manager()
+        mgr = self._get_daemon()
         if mgr is None or not getattr(mgr, "enabled", False):
             return
         rows = conn.execute(
@@ -1386,7 +1397,7 @@ class Scheduler:
             "WHERE s.status='running' LIMIT 500").fetchall()
         if not rows:
             return
-        mgr = daemon_service.get_manager()
+        mgr = self._get_daemon()
         managed = mgr is not None and getattr(mgr, "enabled", False)
         now = now_iso()
         # 同一 run 的活跃子代理集合只问 daemon 一次，供该 run 的所有行复用。
@@ -1445,7 +1456,7 @@ class Scheduler:
                                    "suspended", "submitted", "reviewing")):
                 continue
             try:
-                mgr = daemon_service.get_manager()
+                mgr = self._get_daemon()
                 if mgr is not None:
                     mgr.clear_run(row["role_slug"], row["id"])
             except Exception:  # noqa: BLE001
@@ -1464,7 +1475,7 @@ class Scheduler:
         会永久 running：workflow advance 不会再给该角色派步骤，看门狗也只处理
         suspended。这里做最后兜底，保证死进程不会永久占住角色。
         """
-        mgr = daemon_service.get_manager()
+        mgr = self._get_daemon()
         if mgr is None or not getattr(mgr, "enabled", False):
             return
         rows = conn.execute(
