@@ -1,0 +1,2 @@
+# Optional dependency for scripts/benchmarks/coverage_snapshot.py.
+coverage>=7.0

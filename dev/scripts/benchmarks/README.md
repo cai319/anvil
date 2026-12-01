@@ -1,0 +1,168 @@
+# v1.70 基准与可观测性设施
+
+本目录是 v1.70 M0 的性能/回归基线工具，对应验收门槛（`docs/v1.70-optimization-plan.md` §2.3）：
+
+| 指标 | 门槛 |
+|---|---|
+| scheduler tick p95 | < 50 ms（200 runs / 1k steps 种子库） |
+| 关键读接口 p95 | < 100 ms |
+| 唤醒投递延迟 p95 | < 1 s（不含模型推理） |
+| 前端首屏 / 请求数 | < 1.5 s；请求数按页签记录（helper，见下） |
+
+所有脚本从 `dev/` 目录运行（`pytest.ini` 的 `pythonpath` 相对该目录）：
+
+```bash
+cd dev
+```
+
+## 1. 种子库（200 runs / 1k steps）
+
+```bash
+python -m scripts.benchmarks.seed --output /tmp/anvil-bench.db --force
+python -m scripts.benchmarks.seed --output /tmp/anvil-bench.db --runs 50 --steps 250
+```
+
+- 默认生成 **200 tasks / 200 workflows / 200 runs / 1000 workflow_steps**；逻辑内容确定性：相同参数两次构建的 `digest` 相同。
+- 数据形态：50% done、20% in_progress、10% in_review、10% todo、10% closed；每个 run 附带 activities / audit / token_usage / events，读接口与调度查询的压力接近真实库。
+- `--force` 覆盖已有文件；不加时脚本拒绝覆盖。
+- `--json` 输出 manifest（含 `digest`），可用于比对两台机器/两次生成是否同一基线。
+- 种子库不含真实进程、租约过期、system_restart run，因此 tick 不会 spawn 或复活 run；`in_progress` 的最后一个 step 处于 running（run 无 native session），monitor/nudge 不产生副作用。
+
+> `--seed` 参数目前仅写入 manifest，内容由 `--runs/--steps` 完全决定；保留给后续加入扰动分布时使用。
+
+## 2. 计时基准
+
+```bash
+python -m scripts.benchmarks.timing \
+  --seed-db /tmp/anvil-bench.db --samples 20 --warmup 2 \
+  --output /tmp/anvil-bench.json
+```
+
+输出 JSON 结构：
+
+```jsonc
+{
+  "meta": {"generated_at": "...", "python": "...", "platform": "...",
+           "seed": {"digest": "...", "runs": 200, "steps": 1000, "counts": {...}}},
+  "scheduler_tick": {
+    "tick": {"count": 20, "p50_ms": 12.3, "p95_ms": 18.7, "max_ms": 24.0, ...},
+    "phases": {"advance.advance_workflows": {...}, "reconcile.reconcile": {...}}
+  },
+  "read_apis": {
+    "apis": {
+      "/api/v1/tasks": {...},
+      "/api/v1/tasks/{id}": {...},
+      "/api/v1/runs": {...},
+      "/api/v1/workflows/{id}/slices": {...}
+    },
+    "overall": {...}
+  },
+  "wake_delivery": {"wake_delivery": {"p95_ms": 0.4, ...}, "delivered": 20},
+  "thresholds": {"scheduler_tick_p95_ms": 50.0, ...},
+  "gate": {"scheduler_tick": true, "read_apis": true, "wake_delivery": true}
+}
+```
+
+- **每个 tick / 唤醒样本都使用种子库的独立副本**，避免 tick 间的状态写入影响后续样本；`--workdir` 可保留这些副本便于排查。
+- 读接口通过真实 ASGI app + `TestClient`（`test_auth` 旁路）发起，衡量的是端点完整处理时间。
+- 唤醒投递从 `wake_service.enqueue` 到 scheduler 把 `wake_requests.status` 写成 `done`（DB + dispatch）；**不含** daemon stdin 写入和模型推理。
+- `p95` 使用线性插值；样本少时 p95 接近 max。
+- 进程退出码：全部 gate 通过为 0，否则为 1（便于 CI/本地脚本使用）。阈值常量在 `timing.THRESHOLDS`。
+- 计时会受机器负载影响；比较回归时固定机器、先 warmup，并看多次运行的中位数而非单次 p95。
+
+### 调度 phase 计时与 >500ms 告警
+
+`Scheduler.tick_once` 会为每个 phase 记录耗时到 `Scheduler.last_phase_timings_ms`（`<domain>.<phase>`，例如 `reconcile.reconcile`），并记录 `last_tick_ms`。
+
+超过阈值时写 warning：
+
+```
+scheduler phase reconcile.reconcile took 812.4ms (threshold 500.0ms)
+```
+
+阈值由环境变量控制：
+
+```bash
+ANVIL_SCHEDULER_PHASE_WARN_MS=500 python backend/run_server.py   # 0 关闭告警
+```
+
+## 3. 慢 SQL 开关（dev-only）
+
+默认关闭。开启后，SQLite trace 回调会估算每条语句的耗时，超过阈值写 warning：
+
+```bash
+ANVIL_SLOW_SQL_MS=50 python backend/run_server.py
+# 或配合基准脚本
+ANVIL_SLOW_SQL_MS=50 python -m scripts.benchmarks.timing --seed-db /tmp/anvil-bench.db
+```
+
+```
+slow SQL 63.2ms: SELECT ... FROM activities WHERE ...
+```
+
+- 实现：`anvil.db.install_slow_sql_tracer`；每条连接独立安装（`ANVIL_SLOW_SQL_MS > 0` 时）。
+- 计时是相邻 trace 回调之间的墙钟差，近似**上一条**语句耗时；包含 Python/SQLite 调度开销，不是精确 profiler。
+- 只在本地/基准环境使用；生产默认 0（关闭）。
+
+## 4. 覆盖率快照
+
+需要可选依赖 `coverage`：
+
+```bash
+python -m pip install -r scripts/benchmarks/requirements.txt
+```
+
+生成快照并保存为基线：
+
+```bash
+cd dev
+python -m scripts.benchmarks.coverage_snapshot \
+  --targets tests/api tests/graph \
+  --output /tmp/coverage.json \
+  --baseline scripts/benchmarks/baselines/coverage.json --save-baseline
+```
+
+与基线比较（列出回退文件；`--tolerance` 为允许的百分点下降）：
+
+```bash
+python -m scripts.benchmarks.coverage_snapshot \
+  --from-json /tmp/coverage.json \
+  --baseline scripts/benchmarks/baselines/coverage.json \
+  --compare --tolerance 0.5
+```
+
+快照 JSON 只保留 `totals`（总体百分比/语句数/缺失行）与 `files`（每文件百分比），便于 diff 与长期保存。比较结果为 `{ok, overall_delta, regressions[]}`；有回退时退出码为 1。
+
+> 基线文件由评审后显式 `--save-baseline` 更新；不要用每次 CI 的随机结果直接覆盖基线。
+
+## 5. 前端请求数与首屏计时
+
+`dev/frontend/src/api/requestTiming.ts` 提供纯函数 helper；`client.ts` 的 `authFetch` 在启用时记录每个请求（按路径/方法聚合，有界内存），只统计到响应头返回，不含 body 读取时间。
+
+- 仅开发构建自动暴露并启用 `window.__anvilPerf`；生产构建不安装、不计数。首屏计时起点在 `main.tsx` 加载时记录。
+- 在浏览器控制台：
+
+```js
+// 首屏数据渲染完成后标记终点；stats 给出首屏耗时与本次启动以来的请求数
+__anvilPerf.markFirstLoadReady();
+__anvilPerf.stats();          // { total, byPath, byMethod, errorCount, firstLoadMs, ... }
+
+// 读取并开始新的统计窗口（适合比较页签/频道切换前后的请求数）
+__anvilPerf.stats({ reset: true });
+
+// 需要时手动关闭/重新开启
+__anvilPerf.enable(false);
+__anvilPerf.enable();
+__anvilPerf.reset();
+```
+
+- 典型用法：刷新页面后等待首屏渲染，执行 `markFirstLoadReady()` + `stats()` 得到首屏计时与首屏请求数；切换页签/频道前后各取一次 `stats({reset: true})` 即可比较增量请求数。
+- 该 helper 目标是请求数与首屏计时，不引入 E2E/浏览器自动化依赖；需要更细的渲染 timeline 时用浏览器 Performance 面板配合。
+
+## 6. 建议的回归流程
+
+1. 生成/复用固定种子库并记录 `digest`。
+2. 运行 `scripts.benchmarks.timing`，保存 JSON。
+3. 与上一次基线 JSON 对比三个 p95；gate 失败时先看 `scheduler_tick.phases` 定位 phase。
+4. 需要 SQL 细节时设置 `ANVIL_SLOW_SQL_MS` 重跑。
+5. 结构/测试治理后生成覆盖率快照并与基线比较。

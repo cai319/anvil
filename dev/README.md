@@ -63,6 +63,12 @@ pytest tests/ -q
 `conftest` 的 `importorskip` 会静默跳过全部用例；CLI 契约测试需要 `ANVIL_BIN`，
 模型评测需要 `ANVIL_COLLAB_EVAL_CMD`。
 
+### 性能基准与可观测性
+
+v1.70 的种子库、调度/读接口/唤醒计时、慢 SQL 开关、覆盖率快照与前端请求计时
+helper 在 `scripts/benchmarks/`，运行与解读方式见
+[`scripts/benchmarks/README.md`](scripts/benchmarks/README.md)。
+
 ### CLI
 
 ```bash

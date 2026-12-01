@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -48,6 +49,9 @@ class Scheduler:
         self._thread: threading.Thread | None = None
         # 后端重启后的首个 tick 执行一次启动恢复（步骤/非步骤 system_restart run）。
         self._startup_recovered = False
+        # v1.70 M0 可观测性：最近一轮各 phase 耗时（ms），供基准脚本读取。
+        self.last_phase_timings_ms: dict[str, float] = {}
+        self.last_tick_ms: float = 0.0
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -217,12 +221,32 @@ class Scheduler:
             return
         runtime_signals.scan(conn)
 
+    def _record_phase_timing(self, domain: str, name: str,
+                             started: float) -> float:
+        """记录单个 phase 耗时（ms）；超过阈值写 warning。
+
+        阈值来自 ``ANVIL_SCHEDULER_PHASE_WARN_MS``（默认 500ms，0 关闭）。
+        """
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        key = f"{domain}.{name}"
+        self.last_phase_timings_ms[key] = elapsed_ms
+        threshold = float(
+            getattr(config, "SCHEDULER_PHASE_WARN_MS", 0.0) or 0.0)
+        if threshold > 0 and elapsed_ms >= threshold:
+            logger.warning(
+                "scheduler phase %s took %.1fms (threshold %.1fms)",
+                key, elapsed_ms, threshold)
+        return elapsed_ms
+
     def tick_once(self) -> None:
         # 停机后不再推进任何阶段：避免 monitor/恢复在关闭窗口把正常退出判失败。
         if self._stop.is_set() or shutdown_service.is_shutting_down():
             return
+        tick_started = time.perf_counter()
+        self.last_phase_timings_ms = {}
         self._backup_daily()
         conn = open_conn(self.db_path)
+        recovery_started = time.perf_counter()
         try:
             # 启动恢复先于常规阶段：否则 advance 里的看门狗会先按 600s 规则唤醒
             # system_restart 的挂起 run，绕过恢复上限计数。
@@ -233,9 +257,13 @@ class Scheduler:
                 conn.rollback()
             except sqlite3.Error:
                 pass
+        finally:
+            self._record_phase_timing(
+                "startup", "resume_restarted_runs", recovery_started)
         try:
             for domain, phases in self._phase_domains(conn):
                 for name, phase in phases:
+                    phase_started = time.perf_counter()
                     try:
                         phase()
                     except Exception:  # noqa: BLE001 —— 一个阶段失败不阻断后续阶段
@@ -245,8 +273,12 @@ class Scheduler:
                             conn.rollback()
                         except sqlite3.Error:
                             pass
+                    finally:
+                        self._record_phase_timing(
+                            domain, name, phase_started)
         finally:
             conn.close()
+        self.last_tick_ms = (time.perf_counter() - tick_started) * 1000.0
         publish("tick", {})  # 通知前端刷新运行/任务状态
 
     def _cleanup_workspaces(self, conn: sqlite3.Connection) -> None:
