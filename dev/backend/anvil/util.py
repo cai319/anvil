@@ -118,6 +118,38 @@ def validate_component_id(value: Any, *, label: str = "id") -> str:
     return text
 
 
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+
+
+def validate_repo_name(value: Any, *, label: str = "repo") -> Any:
+    """仓库名校验：拒绝绝对路径、`.`/`..` 点段与路径穿越。
+
+    `repo`/`source_repo` 最终会作为目录段拼到 REPOS_DIR 下；入口处拒绝恶意值，
+    避免任务读取/执行目录逃出仓库根目录。合法值原样返回，便于链式使用。
+    """
+    if value is None:
+        return None
+    text = str(value)
+    if not text.strip():
+        return value
+    if "\x00" in text:
+        raise ValueError(f"invalid {label}")
+    normalized = text.strip().replace("\\", "/")
+    if (normalized.startswith("/") or normalized.startswith("~")
+            or _DRIVE_PREFIX_RE.match(normalized)):
+        raise ValueError(f"invalid {label}")
+    for part in normalized.split("/"):
+        if part in (".", "..") or not part.strip("."):
+            raise ValueError(f"invalid {label}")
+    return value
+
+
+def safe_repo_segment(value: Any, *, fallback: str = "repo", max_len: int = 120) -> str:
+    """仓库名映射成 REPOS_DIR 下的单段安全目录名（统一复用 safe_component）。"""
+    raw = str(value or "").strip()
+    return safe_component(raw or fallback, fallback=fallback, max_len=max_len)
+
+
 def jdumps(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False)
 
