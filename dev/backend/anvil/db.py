@@ -1671,6 +1671,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_runtime_canary_v162(conn)
     _migrate_runtime_canary_v170(conn)
     _migrate_artifact_gate_v1(conn)
+    _migrate_query_indexes_v1(conn)
     conn.commit()
     # 启动哨兵：升级/双写遗漏时发现「只有 slice_key、没有 cycle_key」的旧行。
     warn_missing_cycle_keys(conn)
@@ -3979,3 +3980,25 @@ def _migrate_artifact_gate_v1(conn: sqlite3.Connection) -> None:
                 "artifact_json TEXT NOT NULL DEFAULT '{}'")
     _set_setting(conn, "schema.artifact_gate_v1", "1")
     conn.commit()
+
+
+def _migrate_query_indexes_v1(conn: sqlite3.Connection) -> None:
+    """#150 / v1.70 P1-1：高频扫描热路径索引（幂等、只增索引）。
+
+    - activities(run_id, created_at)：scheduler tick 每轮按 run 取最新活动
+      （``MAX(created_at)`` 相关子查询），此前只有 task_id 索引 → 全表扫。
+    - audit(task_id, id)：任务时间线按 task 读取，此前无任何索引 → 全表扫。
+    - token_usage(recorded_at)：治理/预算按时间窗口聚合，此前无索引 → 全表扫。
+
+    只加索引、不改表结构，故不升全局 SCHEMA_VERSION；``IF NOT EXISTS`` 保证
+    重复启动与旧库升级都安全（与 ``_migrate_lobby_indexes_v1`` 同模式）。
+    """
+    for stmt in (
+        "CREATE INDEX IF NOT EXISTS idx_activities_run_created "
+        "ON activities(run_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_audit_task_id "
+        "ON audit(task_id, id)",
+        "CREATE INDEX IF NOT EXISTS idx_token_usage_recorded_at "
+        "ON token_usage(recorded_at)",
+    ):
+        conn.execute(stmt)
