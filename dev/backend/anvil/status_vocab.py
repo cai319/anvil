@@ -93,6 +93,38 @@ class TaskRoleState(str, Enum):
     todo = "todo"
 
 
+class SandboxJobStatus(str, Enum):
+    """sandbox_jobs.status（见 ``anvil.sandbox.job_status``）。
+
+    规范取消拼写是 ``canceled``（单 l）；历史双 l 值仅用于清理归一，不在公开
+    词表内。
+    """
+
+    queued = "queued"
+    waiting_approval = "waiting_approval"
+    running = "running"
+    succeeded = "succeeded"
+    failed = "failed"
+    canceled = "canceled"
+    rejected = "rejected"
+
+
+class DispatchStatus(str, Enum):
+    """task_dispatches.status 的派生视图（``_attach_dispatch_status``）。
+
+    ``none`` 表示没有派遣记录的派生默认值；``cancelled`` 是历史取消拼写，
+    仍可能出现在旧行和公开的 ``dispatch_status`` 字段中。
+    """
+
+    none = "none"
+    open = "open"
+    return_ready = "return_ready"
+    returning = "returning"
+    returned = "returned"
+    no_return = "no_return"
+    cancelled = "cancelled"
+
+
 # ---- ordered tuples (stable for codegen and tests) -----------------------
 
 TASK_STATUSES: tuple[str, ...] = tuple(status.value for status in TaskStatus)
@@ -104,3 +136,7 @@ CLAIM_STATUSES: tuple[str, ...] = tuple(status.value for status in ClaimStatus)
 ROLE_RUNTIME_STATUSES: tuple[str, ...] = tuple(
     status.value for status in RoleRuntimeStatus)
 TASK_ROLE_STATES: tuple[str, ...] = tuple(state.value for state in TaskRoleState)
+SANDBOX_JOB_STATUSES: tuple[str, ...] = tuple(
+    status.value for status in SandboxJobStatus)
+DISPATCH_STATUSES: tuple[str, ...] = tuple(
+    status.value for status in DispatchStatus)

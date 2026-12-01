@@ -1,8 +1,10 @@
 """Single source of truth for sandbox job status literals.
 
-The canonical cancellation spelling is ``canceled`` (one l). Replan used to
-write ``cancelled`` (two l) without ``finished_at``; ``cleanup_orphans`` only
-selects canonical terminal statuses, so those jobs were never collected.
+The canonical values are declared once in ``anvil.status_vocab.SandboxJobStatus``
+and re-exported here as module constants for the sandbox service's inline SQL.
+The canonical cancellation spelling is ``canceled`` (one l). Replan used to write
+``cancelled`` (two l) without ``finished_at``; ``cleanup_orphans`` only selects
+canonical terminal statuses, so those jobs were never collected.
 
 ``LEGACY_CANCELLED`` exists only so the one-way normalization in
 ``services.sandbox`` can find and rewrite historical rows. New writes must use
@@ -10,15 +12,16 @@ selects canonical terminal statuses, so those jobs were never collected.
 """
 from __future__ import annotations
 
-from typing import Iterable
+from ..sql_utils import sql_list
+from ..status_vocab import SANDBOX_JOB_STATUSES, SandboxJobStatus
 
-QUEUED = "queued"
-WAITING_APPROVAL = "waiting_approval"
-RUNNING = "running"
-SUCCEEDED = "succeeded"
-FAILED = "failed"
-CANCELED = "canceled"
-REJECTED = "rejected"
+QUEUED = SandboxJobStatus.queued.value
+WAITING_APPROVAL = SandboxJobStatus.waiting_approval.value
+RUNNING = SandboxJobStatus.running.value
+SUCCEEDED = SandboxJobStatus.succeeded.value
+FAILED = SandboxJobStatus.failed.value
+CANCELED = SandboxJobStatus.canceled.value
+REJECTED = SandboxJobStatus.rejected.value
 
 # Historical double-l spelling written by replan before normalization.
 LEGACY_CANCELLED = "cancelled"
@@ -30,9 +33,6 @@ TERMINAL_JOB_STATUSES = (SUCCEEDED, FAILED, CANCELED, REJECTED)
 # One-way normalization target for cleanup: canonical plus legacy spelling.
 CLEANUP_JOB_STATUSES = TERMINAL_JOB_STATUSES + (LEGACY_CANCELLED,)
 # Full canonical lifecycle (legacy spelling excluded).
-ALL_JOB_STATUSES = ACTIVE_JOB_STATUSES + TERMINAL_JOB_STATUSES
+ALL_JOB_STATUSES = SANDBOX_JOB_STATUSES
 
-
-def sql_list(statuses: Iterable[str] = ALL_JOB_STATUSES) -> str:
-    """Quoted, comma-separated literals for an inline ``status IN (...)`` clause."""
-    return ",".join(f"'{status}'" for status in statuses)
+# ``sql_list`` is shared with run_status via ``anvil.sql_utils``.
