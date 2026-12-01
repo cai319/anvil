@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.68.5（WSL2 严格档 provisioning 兼容 apt 代理：先按现有代理安装，失败后自动禁用代理直连重试；包含 v1.68.4 settings.json 读取加固、v1.68.2 OAuth 回退、v1.68.1 launcher/严格档/409 修复与任务档案 UI，v1.68 交付件聚合/显式登记与问题板后启用，v1.67 授权/CAS/UTC、前端结构、死代码清理与 slice_key→cycle_key 全量迁移，v1.66 模板化提示词、单次上下文包与 loop v2）
+- **当前版本**：v1.68.6（Windows 严格档改为 WSL2 直跑：移除 bwrap/provisioning/anvil-sbx，隐藏 `/mnt`，源只读 bind，按需 `inputs`，nobody 运行，取消/重启清理；包含 v1.68.5 WSL2 apt 代理回退、v1.68.4 settings.json 读取加固、v1.68.2 OAuth 回退、v1.68.1 launcher/严格档/409 修复与任务档案 UI，v1.68 交付件聚合/显式登记与问题板后启用，v1.67 授权/CAS/UTC、前端结构、死代码清理与 slice_key→cycle_key 全量迁移，v1.66 模板化提示词、单次上下文包与 loop v2）
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -147,9 +147,10 @@ anvil init
 > 若运行时显示 `missing`，把运行时目录加入 PATH，重新打开终端后再执行 `anvil init`。
 >
 > **Windows 支持状态**：standard 档目前只有 Job Object 的进程树/进程数/Job 内存限制，
-> 没有文件写范围、敏感文件读拒绝或网络隔离；只适合可信本地模式。strict（WSL2 +
-> bubblewrap）代码已实现，但 Windows 真机 live 作业验收未完成；打包版还需确认
-> sandbox launcher 在冻结 exe 下可用。未完成 QA 前不要把 Windows 实例用于不可信代码。
+> 没有文件写范围、敏感文件读拒绝或网络隔离；只适合可信本地模式。strict 使用 WSL2
+> 直跑：`/mnt` 被隐藏、`/src`/`/job` 只读、PoC 以 nobody 运行，但**不做网络隔离**，
+> 工具需在 WSL 内预装。Windows 真机 live 作业验收仍未自动化；打包版还需确认 sandbox
+> launcher 在冻结 exe 下可用。未完成 QA 前不要把 Windows 实例用于不可信代码。
 
 ### 2.4 停止
 
@@ -539,7 +540,7 @@ anvil runtime export <RTP-id>
 | `ANVIL_PERSISTENT_RUNTIME` | `auto` | `auto`/`1`/`0`：常驻会话开关 |
 | `ANVIL_SANDBOX` | `enforce` | 执行沙箱模式；`host-unsafe` 显式关闭（审计 + 常驻警示） |
 | `ANVIL_SANDBOX_IMAGE` | `anvil-toolchain:1.60.0` | 严格档工具链镜像（Docker/Podman） |
-| `ANVIL_WSL_DISTRO` / `ANVIL_WSL_USER` | 默认发行版 / `anvil-sbx` | Windows WSL2 严格档 |
+| `ANVIL_WSL_DISTRO` | WSL 默认发行版 | Windows WSL2 严格档使用的发行版 |
 | `ANVIL_DIFF_CAP_LINES` | `400` | 每片 diff 行数上限（0=不限）；超限升级人工，不硬失败 |
 | `ANVIL_TASK_DURATION_CAP_SECONDS` | `0` | 每任务总时长上限（秒；0=只记录、不升级） |
 | `ANVIL_RUN_CAP_ENFORCE` | `1` | `1`=超限升级人工；`0`=只记录不执行（试点阶段一） |
@@ -641,9 +642,10 @@ cd dev
 pytest tests/ -q
 ```
 
-当前基线：**2114 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
-`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.68.5 覆盖 WSL2 provisioning
-apt 代理回退；v1.68.4 覆盖 Windows Claude settings.json BOM/OAuth token 读取；v1.68.3
+当前基线：**2140 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
+`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.68.6 覆盖 WSL2 直跑、
+按需 `inputs` 与取消/残留清理；v1.68.5 覆盖 WSL2 provisioning apt 代理回退；
+v1.68.4 覆盖 Windows Claude settings.json BOM/OAuth token 读取；v1.68.3
 覆盖 Windows Claude settings.json 本地代理/API 桥接；v1.68.2 覆盖 Windows Claude
 OAuth token 自动桥接；v1.68.1 覆盖 Windows launcher 绝对路径/冻结报错、严格档可选与
 修订 blocked_by 去重；v1.68.0 覆盖交付件聚合/显式登记与
@@ -848,6 +850,7 @@ anvil init
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [docs/v1.68.6-release.md](docs/v1.68.6-release.md)：v1.68.6 WSL2 直跑、按需 inputs 与取消/清理
 - [docs/v1.68.5-release.md](docs/v1.68.5-release.md)：v1.68.5 WSL2 provisioning apt 代理回退
 - [docs/v1.68.4-release.md](docs/v1.68.4-release.md)：v1.68.4 Windows settings.json 读取加固（BOM/OAuth token）
 - [docs/v1.68.3-release.md](docs/v1.68.3-release.md)：v1.68.3 Windows 沙箱桥接本地代理/API settings env

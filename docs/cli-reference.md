@@ -64,7 +64,7 @@ anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与�
 | `ANVIL_RUN_ID` | 当前 run id（由运行时注入，用于 stale-run 围栏） |
 | `ANVIL_SANDBOX` | 执行沙箱模式：`enforce`（默认）/ `host-unsafe`（显式关闭，审计+警示） |
 | `ANVIL_SANDBOX_IMAGE` | 严格档工具链镜像，默认 `anvil-toolchain:1.60.0` |
-| `ANVIL_WSL_DISTRO` / `ANVIL_WSL_USER` | Windows 严格档发行版 / 专用用户（默认 `anvil-sbx`） |
+| `ANVIL_WSL_DISTRO` | Windows 严格档使用的 WSL2 发行版（默认 WSL 默认发行版） |
 
 规则：
 
@@ -626,7 +626,7 @@ anvil runtime export <RTP-id>            # human
 ```bash
 anvil sandbox status [--json]
 anvil sandbox self-check [--json]
-anvil sandbox provision --consent          # Windows：一次性准备 WSL2 严格档（root）
+anvil sandbox provision --consent          # Windows：兼容入口；wsl_direct 下 no-op
 
 anvil poc template
 anvil poc run --file job.json [--task T] [--finding F] [--wait] [--json]
@@ -641,10 +641,13 @@ anvil poc cancel <JOB>
 
 - safe 作业（`network=none`、默认镜像/限额）可由绑定任务的 Agent 直接发起；放宽网络、
   资源、时长或使用非默认镜像会进入 `waiting_approval`，由 human 在收件箱批准/驳回。
-- 作业在严格档沙箱执行：只读工作区快照、独立 scratch、默认断网、资源/时限；失败
-  不自动重试。产物只导出 spec `artifacts` 匹配的文件，并计算 sha256。
-- `anvil sandbox provision` 只能在 Windows + WSL2 使用，必须显式 `--consent`；会安装
-  bubblewrap/工具链并创建 `anvil-sbx` 用户，记审计。
+- 作业在严格档沙箱执行：只读工作区快照、独立 scratch、资源/时限；失败不自动重试。
+  产物只导出 spec `artifacts` 匹配的文件，并计算 sha256。
+- Windows `wsl_direct` 使用 WSL2 直跑：`/mnt` 被隐藏，`/src`、`/job` 只读，
+  UID 65534 运行；**不做网络隔离**，动态验证使用 WSL 宿主网络。PoC spec 可在
+  `inputs` 中声明需要复制的相对路径；未声明时保留全量快照兼容。
+- `anvil sandbox provision` 在 Windows 必须显式 `--consent`，但 `wsl_direct` 下是
+  no-op：不安装 bubblewrap/工具链、不创建 `anvil-sbx`。
 - `host-unsafe` 下严格档默认仍不执行；仅显式允许时才回退宿主直跑（审计+警示）。
 
 ## 9.4 引擎验收检查：`anvil check`
@@ -789,7 +792,7 @@ anvil action list
 ## 12. 最小自检
 
 ```bash
-anvil --version             # 预期 anvil 1.68.5
+anvil --version             # 预期 anvil 1.68.6
 anvil -h                    # 命令总览与规则
 anvil task -h               # 任务动作与示例
 anvil task clarify -h       # 规划前简报草稿

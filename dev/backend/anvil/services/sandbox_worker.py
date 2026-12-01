@@ -29,6 +29,12 @@ class SandboxJobWorker:
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
+        cleanup = getattr(self.runner, "reconcile_orphans", None)
+        if cleanup is not None:
+            try:
+                cleanup()
+            except Exception:  # noqa: BLE001 —— 清理失败不得阻止 worker 启动
+                logger.exception("sandbox orphan cleanup failed")
         self._stop.clear()
         self._thread = threading.Thread(
             target=self._loop, name="anvil-sandbox-worker", daemon=True)
@@ -39,9 +45,13 @@ class SandboxJobWorker:
         if self.current_job_id:
             conn = None
             try:
-                conn = open_conn(self.db_path)
-                job = sandbox_service.get_job(conn, self.current_job_id) or {}
-                kill_container(job.get("native_job_id"))
+                runner_kill = getattr(self.runner, "kill", None)
+                if runner_kill is not None:
+                    runner_kill(self.current_job_id)
+                else:
+                    conn = open_conn(self.db_path)
+                    job = sandbox_service.get_job(conn, self.current_job_id) or {}
+                    kill_container(job.get("native_job_id"))
             except Exception:  # noqa: BLE001
                 pass
             finally:

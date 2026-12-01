@@ -526,11 +526,11 @@ def strict_available() -> tuple[bool, str]:
 
 
 def provision_strict(conn, *, consent: bool) -> dict:
-    """Windows WSL 一次性准备（human 显式同意，root 配置，记审计）。"""
+    """Windows WSL 兼容入口；wsl_direct 不需要 root provisioning。"""
     if not consent:
         raise ValueError("provisioning requires explicit consent")
     runner, _ok, _detail = strict_backend.select_runner()
-    if getattr(runner, "name", None) != "wsl_bwrap":
+    if getattr(runner, "name", None) != "wsl_direct":
         raise SandboxUnavailable("provisioning is only required for Windows WSL")
     try:
         result = runner.provision()
@@ -1209,6 +1209,12 @@ def reconcile_jobs_startup(conn) -> None:
             "WHERE status='running'", (now, now))
         conn.commit()
     except sqlite3.OperationalError:
+        pass
+    try:
+        from ..sandbox.backends.wsl_direct import WSLDirectRunner
+
+        WSLDirectRunner().reconcile_orphans()
+    except Exception:  # noqa: BLE001 —— 启动清理失败不影响服务启动
         pass
 
 

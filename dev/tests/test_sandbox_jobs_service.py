@@ -23,6 +23,21 @@ def _conn(tmp_path):
     return connect(str(tmp_path / "t.db"))
 
 
+def test_reconcile_jobs_startup_cleans_strict_orphans(tmp_path, monkeypatch):
+    from anvil.sandbox.backends import wsl_direct
+
+    calls: list[int] = []
+    monkeypatch.setattr(
+        wsl_direct.WSLDirectRunner, "reconcile_orphans",
+        lambda self: calls.append(1))
+    conn = _conn(tmp_path)
+    try:
+        sandbox.reconcile_jobs_startup(conn)
+    finally:
+        conn.close()
+    assert calls == [1]
+
+
 def test_create_list_get_cancel(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "strict_available", lambda: (True, "docker ready"))
     conn = _conn(tmp_path)
@@ -38,6 +53,34 @@ def test_create_list_get_cancel(tmp_path, monkeypatch):
         canceled = sandbox.cancel_job(conn, job["id"])
         assert canceled["status"] == "canceled"
         assert sandbox.claim_next_job(conn) is None
+    finally:
+        conn.close()
+
+
+def test_cancel_running_job_calls_runner_kill(tmp_path, monkeypatch):
+    class Runner:
+        name = "wsl_direct"
+
+        def __init__(self):
+            self.killed: list[str] = []
+
+        def kill(self, job_id):
+            self.killed.append(job_id)
+
+    runner = Runner()
+    monkeypatch.setattr(sandbox, "strict_available", lambda: (True, "ready"))
+    monkeypatch.setattr(
+        sandbox.strict_backend, "select_runner",
+        lambda: (runner, True, "ready"))
+    conn = _conn(tmp_path)
+    try:
+        job = sandbox.create_job(
+            conn, spec_raw=_raw(), actor_role="human", actor_is_human=True)
+        conn.execute(
+            "UPDATE sandbox_jobs SET status='running' WHERE id=?", (job["id"],))
+        conn.commit()
+        assert sandbox.cancel_job(conn, job["id"])["status"] == "canceled"
+        assert runner.killed == [job["id"]]
     finally:
         conn.close()
 
