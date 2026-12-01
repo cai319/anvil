@@ -20,6 +20,8 @@ from anvil.services import workflow as wf_service
 from anvil.services.sandbox_worker import SandboxJobWorker
 from anvil.util import ConflictError, now_iso
 
+from tests.conftest import advance_workflow_n as _advance, get_workflow_step as _step
+
 WF = {
     "steps": [
         {"id": "P1", "title": "切片计划", "role": "lead", "kind": "plan_slices"},
@@ -141,11 +143,6 @@ def replan_env(tmp_path):
     shutil.rmtree(workspace, ignore_errors=True)
 
 
-def _step(conn, wid, step_id):
-    return next(s for s in wf_service.get_workflow(conn, wid)["steps"]
-                if s["step_id"] == step_id)
-
-
 def _scope(conn, wid, spec):
     wf_service.submit_step(
         conn, wid, "P1.auth.scope", "lead", "spec ready", slice_spec=spec)
@@ -156,10 +153,6 @@ def _run_checks(conn, db_path, runner=None):
         db_path, runner=runner or FakePytestRunner())
     while worker.run_once(conn):
         pass
-
-
-def _advance(conn, wid, n):
-    wf_service.advance(conn, wid, starter=lambda *a: {"id": f"r{n}"})
 
 
 def _submit(conn, wid, step_id, role):

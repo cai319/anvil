@@ -19,6 +19,8 @@ from anvil.services import workflow as wf_service
 from anvil.services.sandbox_worker import SandboxJobWorker
 from anvil.util import now_iso
 
+from tests.conftest import advance_workflow_n as _advance, run_check_jobs as _run_checks
+
 WF = {
     "steps": [
         {"id": "P1", "title": "切片计划", "role": "lead", "kind": "plan_slices"},
@@ -162,12 +164,6 @@ def _fixture(tmp_path):
     return conn, db_path, wf["id"], workspace
 
 
-def _run_checks(conn, db_path, runner):
-    worker = SandboxJobWorker(db_path, runner=runner)
-    while worker.run_once(conn):
-        pass
-
-
 def _scope(conn, wid, spec):
     wf_service.submit_step(
         conn, wid, "P1.auth.scope", "lead", "spec ready", slice_spec=spec)
@@ -175,10 +171,6 @@ def _scope(conn, wid, spec):
 
 def _submit(conn, wid, step_id, role):
     wf_service.submit_step(conn, wid, step_id, role, "done")
-
-
-def _advance(conn, wid, n):
-    wf_service.advance(conn, wid, starter=lambda *a: {"id": f"r{n}"})
 
 
 def _to_decide(conn, db_path, wid, workspace, spec=None):

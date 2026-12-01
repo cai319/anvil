@@ -19,6 +19,8 @@ from tests.conftest import (  # noqa: E402
     auth_headers, role_payload, runtime_payload, task_payload,
 )
 
+from tests.api.conftest import create_workflow as _create_workflow, list_slices as _slices
+
 FLAT = {
     "steps": [
         {"id": "S1", "title": "需求基线", "role": "pm", "depends_on": []},
@@ -68,23 +70,6 @@ async def _task(client, tid: str) -> None:
     r = await client.post("/api/v1/tasks", json=task_payload(id=tid),
                           headers=auth_headers())
     assert r.status_code in (200, 201), r.text
-
-
-def _create_workflow(app, tid: str, definition: dict) -> dict:
-    conn = open_conn(app.state.db_path)
-    try:
-        wf = wf_service.create_workflow(conn, tid, definition)
-        conn.commit()
-        return wf
-    finally:
-        conn.close()
-
-
-async def _slices(client, wid: str) -> dict:
-    r = await client.get(f"/api/v1/workflows/{wid}/slices",
-                         headers=auth_headers())
-    assert r.status_code == 200, r.text
-    return r.json()
 
 
 async def test_flat_workflow_exposes_one_slice_per_step(client, app):

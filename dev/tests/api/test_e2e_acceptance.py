@@ -37,6 +37,8 @@ from tests.conftest import (  # noqa: E402
     auth_headers, human_headers, role_payload, runtime_payload, task_payload,
 )
 
+from tests.api.conftest import create_workflow as _create_workflow, list_slices as _slices
+
 API = "/api/v1"
 CYCLE_IDS = [f"S{i}" for i in range(1, 9)]
 ROLES = ("developer", "tester", "qa", "writer", "lead", "pm")
@@ -122,22 +124,6 @@ async def _task(client, tid: str, assignees: list[str] | None = None) -> None:
         json=task_payload(id=tid, assignees=assignees or list(ROLES)),
         headers=auth_headers())
     assert r.status_code in (200, 201), r.text
-
-
-def _create_workflow(app, tid: str, definition: dict) -> dict:
-    conn = open_conn(app.state.db_path)
-    try:
-        wf = wf_service.create_workflow(conn, tid, definition)
-        conn.commit()
-        return wf
-    finally:
-        conn.close()
-
-
-async def _slices(client, wid: str) -> dict:
-    r = await client.get(f"{API}/workflows/{wid}/slices", headers=auth_headers())
-    assert r.status_code == 200, r.text
-    return r.json()
 
 
 def _advance(app) -> None:

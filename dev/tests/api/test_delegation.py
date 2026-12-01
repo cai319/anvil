@@ -9,6 +9,8 @@ from tests.conftest import (
     API, auth_headers, human_headers, role_payload, runtime_payload, task_payload,
 )
 
+from tests.api.conftest import agent_headers as _agent_headers
+
 pytestmark = pytest.mark.usefixtures("client")
 
 WF_TREE = {
@@ -33,22 +35,6 @@ async def _seed(client):
     await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
     for slug in ("pm", "developer", "other-role", "planner"):
         await client.post(f"{API}/roles", json=role_payload(slug), headers=auth_headers())
-
-
-def _agent_headers(app, role: str, token: str) -> dict:
-    conn = sqlite3.connect(app.state.db_path)
-    try:
-        conn.execute(
-            "INSERT OR REPLACE INTO sessions "
-            "(token, role_slug, run_id, task_id, created_at, expires_at) "
-            "VALUES (?,?,?,?,?,?)",
-            (token, role, None, None, "2026-01-01T00:00:00+00:00",
-             "2999-01-01T00:00:00+00:00"),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    return {"X-Anvil-Session": token}
 
 
 async def _workflow(client, app, tree=None, step_status: str = "running") -> str:

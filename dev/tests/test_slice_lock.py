@@ -17,6 +17,8 @@ from anvil.services import workflow as wf_service
 from anvil.services.sandbox_worker import SandboxJobWorker
 from anvil.util import ConflictError, now_iso
 
+from tests.conftest import get_workflow_step as _step
+
 WF = {
     "steps": [
         {"id": "P1", "title": "切片计划", "role": "lead", "kind": "plan_slices"},
@@ -130,11 +132,6 @@ def _env(tmp_path, *, plan_scope_paths=None, extra_files=None):
         conn, wf["id"], "P1", "lead", _plan(plan_scope_paths))
     wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r2"})
     return conn, db_path, wf["id"], workspace
-
-
-def _step(conn, wid, step_id):
-    return next(s for s in wf_service.get_workflow(conn, wid)["steps"]
-                if s["step_id"] == step_id)
 
 
 def _submit_scope(conn, wid, spec=None):
