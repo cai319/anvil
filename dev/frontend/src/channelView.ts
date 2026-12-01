@@ -25,6 +25,20 @@ export function parseChannelSelection(
 }
 
 /**
+ * 频道页深链：定位到某个频道的指定页签。
+ *
+ * 无频道时落到内置「#无主题」视图（未绑定频道的任务），保证归档任务等
+ * 深链始终有可打开的落点，而不是指向不存在的独立归档页。
+ */
+export function channelTabHref(
+  channelId: string | null | undefined,
+  tab: string,
+): string {
+  const channel = channelId || UNBOUND_CHANNEL_VIEW;
+  return `/channels?channel=${encodeURIComponent(channel)}&tab=${encodeURIComponent(tab)}`;
+}
+
+/**
  * 把频道/页签选择合并进现有 query，保留其他参数（如来源深链）。
  * 值为 null/空时删除该参数，避免 URL 表达过期选择。
  */

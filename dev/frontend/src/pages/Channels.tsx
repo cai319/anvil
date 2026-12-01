@@ -13,6 +13,7 @@ import {
   type WorkspaceKnowledge,
 } from "../api/client";
 import { PageHeader } from "../components/ui";
+import { NewTaskModal } from "./NewTaskModal";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { confirmDialog } from "../components/dialogs";
 import {
@@ -118,6 +119,7 @@ export function Channels() {
   const [busy, setBusy] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newRepo, setNewRepo] = useState("");
   const [newKnowledgeRepo, setNewKnowledgeRepo] = useState("");
@@ -530,6 +532,7 @@ export function Channels() {
                       <button type="button" className="primary" onClick={saveChannel} disabled={busy}>
                         保存频道信息
                       </button>
+                      <button type="button" onClick={() => setNewTaskOpen(true)}>新建任务</button>
                       <button type="button" onClick={() => selectTab("tasks")}>查看全部任务</button>
                     </div>
                   </>
@@ -741,6 +744,21 @@ export function Channels() {
           )}
         </div>
       </div>
+
+      {newTaskOpen && selectedChannel && (
+        <NewTaskModal
+          roles={roles}
+          channels={channels}
+          defaultChannelId={selectedChannel.id}
+          onClose={() => setNewTaskOpen(false)}
+          onCreated={() => {
+            setNewTaskOpen(false);
+            if (selected) refreshDetail(selected);
+            refreshChannels();
+            selectTab("tasks");
+          }}
+        />
+      )}
 
       {createOpen && (
         <div className="modal-overlay"
