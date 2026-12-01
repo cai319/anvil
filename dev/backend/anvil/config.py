@@ -91,6 +91,11 @@ GRAPH_DB_PATH = Path(_env("ANVIL_GRAPH_DB_PATH", str(DATA_DIR / "anvil-graph.db"
 
 # 后台调度器间隔（秒，design §6.1「每 5 秒扫描」）。
 SCHEDULER_INTERVAL = float(_env("ANVIL_SCHEDULER_INTERVAL", "5.0"))
+# v1.70 M0 可观测性：单个调度 phase 超过该毫秒数时写 warning；0 关闭告警。
+SCHEDULER_PHASE_WARN_MS = float(
+    _env("ANVIL_SCHEDULER_PHASE_WARN_MS", "500"))
+# 慢 SQL 诊断开关（dev-only，默认关闭）：> 0 时记录超过该毫秒数的语句。
+SLOW_SQL_MS = float(_env("ANVIL_SLOW_SQL_MS", "0"))
 
 # 运行超时（秒）：monitor 对超过此时长仍 running 的 run 终止并标 failed（防 agent 卡死）。
 RUN_TIMEOUT_SECONDS = float(_env("ANVIL_RUN_TIMEOUT", "600"))

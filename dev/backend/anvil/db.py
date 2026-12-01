@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1167,6 +1168,38 @@ def _restore_database(path: Path, backup: Path) -> None:
         pass
 
 
+def install_slow_sql_tracer(conn: sqlite3.Connection, threshold_ms: float,
+                            *, clock=None) -> bool:
+    """v1.70 M0 dev-only slow-SQL diagnostic.
+
+    SQLite's trace callback fires *after* the previous statement finished, so the
+    delta between callbacks approximates that statement's wall time. Statements
+    slower than ``threshold_ms`` are logged at WARNING. Returns whether a tracer
+    was installed (``threshold_ms <= 0`` disables it).
+    """
+    try:
+        threshold = float(threshold_ms)
+    except (TypeError, ValueError):
+        return False
+    if threshold <= 0:
+        return False
+    tick = clock or time.perf_counter
+    state = {"started": tick(), "sql": None}
+
+    def _trace(sql: str) -> None:
+        now = tick()
+        previous = state["sql"]
+        if previous is not None:
+            elapsed_ms = (now - state["started"]) * 1000.0
+            if elapsed_ms >= threshold:
+                logger.warning("slow SQL %.1fms: %s", elapsed_ms, previous)
+        state["sql"] = sql
+        state["started"] = now
+
+    conn.set_trace_callback(_trace)
+    return True
+
+
 def _raw_connect(path: str) -> sqlite3.Connection:
     # 每请求独立连接，但 FastAPI 同步依赖的 setup 与端点可能跑在不同线程池 worker，
     # 同一请求内跨线程顺序使用（无并发），需 check_same_thread=False 避免误报。
@@ -1176,6 +1209,11 @@ def _raw_connect(path: str) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=5000;")
     if path != ":memory:":
         conn.execute("PRAGMA journal_mode=WAL;")
+    # 慢 SQL 诊断默认关闭（ANVIL_SLOW_SQL_MS>0 才安装），供本地基准定位。
+    from . import config as _config
+    slow_sql_ms = float(getattr(_config, "SLOW_SQL_MS", 0.0) or 0.0)
+    if slow_sql_ms > 0:
+        install_slow_sql_tracer(conn, slow_sql_ms)
     return conn
 
 

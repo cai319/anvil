@@ -1,5 +1,6 @@
 import type { components } from "./schema";
 import { ApiError, type RevisionImpact } from "./errors";
+import { isRequestTimingEnabled, nowMs, recordRequest } from "./requestTiming";
 
 const BASE = "/api/v1";
 
@@ -366,7 +367,25 @@ function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Re
     if (!headers.has("X-Anvil-Role")) headers.set("X-Anvil-Role", "human");
     init = { ...init, headers };
   }
-  return nativeFetch(input, init);
+  const timingEnabled = isRequestTimingEnabled();
+  const startedAt = timingEnabled ? nowMs() : 0;
+  const method = String(init.method || "GET").toUpperCase();
+  const response = nativeFetch(input, init);
+  if (timingEnabled) {
+    // Measure until response headers arrive; body read time is not included.
+    response.then(
+      (res) => recordRequest({
+        url,
+        method,
+        startedAt,
+        endedAt: nowMs(),
+        status: res.status,
+        ok: res.ok,
+      }),
+      () => recordRequest({ url, method, startedAt, endedAt: nowMs(), ok: false }),
+    );
+  }
+  return response;
 }
 
 function req(method: string, path: string, body?: unknown, role?: string): Promise<Response> {
