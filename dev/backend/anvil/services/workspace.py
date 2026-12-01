@@ -6,19 +6,18 @@ B 多频道：工作区即频道，`workspace_members` 记录角色↔频道多�
 """
 from __future__ import annotations
 
-import re
 import sqlite3
 import subprocess
 
 from .. import config
-from ..util import ConflictError, new_id, now_iso, validate_component_id
+from ..util import (ConflictError, new_id, now_iso, safe_repo_segment,
+                    validate_component_id)
 
 
 def _repo(ws_id: str):
-    # 工作区 id 来自 URL：限制为单段安全字符，并校验解析后仍在 REPOS_DIR 内。
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", ws_id or "")
+    # 工作区 id 来自 URL：复用统一安全组件，并校验解析后仍在 REPOS_DIR 内。
     base = config.REPOS_DIR.resolve()
-    root = (base / safe).resolve()
+    root = (base / safe_repo_segment(ws_id)).resolve()
     try:
         root.relative_to(base)
     except ValueError:

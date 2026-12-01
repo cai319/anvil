@@ -12,21 +12,16 @@ import subprocess
 from pathlib import Path, PurePosixPath
 
 from .. import config
-from ..util import jdumps, now_iso
+from ..util import jdumps, now_iso, safe_repo_segment, validate_repo_name
 
 ARTIFACT_SPEC_VERSION = 1
 
 _COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_SAFE_REPO_RE = re.compile(r"[^A-Za-z0-9_.-]")
 
 
 class ArtifactSpecError(ValueError):
     """artifact spec 形状非法。"""
-
-
-def _safe_repo(name: str) -> str:
-    return _SAFE_REPO_RE.sub("_", name or "")
 
 
 def parse_spec(raw, *, where: str = "artifact") -> dict | None:
@@ -128,7 +123,12 @@ def verify_spec(spec: dict, *, task: dict) -> dict:
     if not repo_name:
         result["errors"].append("repo_not_configured")
         return result
-    repo = Path(config.REPOS_DIR) / _safe_repo(str(repo_name))
+    try:
+        validate_repo_name(repo_name)
+    except ValueError:
+        result["errors"].append(f"invalid_repo:{repo_name}")
+        return result
+    repo = Path(config.REPOS_DIR) / safe_repo_segment(str(repo_name))
     result["repo_path"] = str(repo)
     if not (repo / ".git").exists():
         result["errors"].append(f"repo_missing:{repo_name}")
