@@ -167,7 +167,9 @@ def reset_my_session(body: dict, request: Request, conn=Depends(get_db),
         pass
     mgr.reset_session(
         role, cic=True, task_id=task_id,
-        slice_key=run.get("cycle_key") or run.get("slice_key"))
+        slice_key=run.get("cycle_key") or run.get("slice_key"),
+        slice_id=str(run.get("step_id") or "").strip() or None,
+        stage=run.get("stage"))
     services.runs.set_native_session(conn, run["id"], None)
     # CAS：活跃 run 才能复位重投；并发终态（完成/失败/放弃）不可复活。
     if not services.runs.set_status(

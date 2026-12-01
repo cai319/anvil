@@ -246,19 +246,24 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
             mgr.restart_process(run["role_slug"], flush_queue=False)
         elif mode == "session":
             # 只清该 run 所属的 context；角色在其它任务/切片上的会话保留。
+            # 传 run.stage 让 decide 等 stage 独立槽真正被清（队列/进程/session）。
             mgr.reset_session(
                 run["role_slug"], task_id=run.get("task_id"),
                 slice_key=run_cycle,
-                slice_id=str(run.get("step_id") or "").strip() or None)
+                slice_id=str(run.get("step_id") or "").strip() or None,
+                stage=run.get("stage"))
         else:
             mgr.reset_session(run["role_slug"])
     elif mode == "session":
         # one-shot / daemon 未启用：只清该 run 所属 context。
+        _slice_id = str(run.get("step_id") or "").strip() or None
         daemon_service.clear_session(
             conn, run["role_slug"], "session reset",
             task_key_value=daemon_service.context_key(
                 run.get("task_id"), run_cycle,
-                slice_id=str(run.get("step_id") or "").strip() or None))
+                slice_id=_slice_id, stage=run.get("stage")),
+            task_id=run.get("task_id"), slice_id=_slice_id,
+            stage=run.get("stage"))
     elif mode == "full":
         daemon_service.clear_session(conn, run["role_slug"], "full reset")
 

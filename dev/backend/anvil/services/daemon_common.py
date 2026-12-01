@@ -252,14 +252,22 @@ def stage_of(key: str | None) -> str | None:
 
 
 def clear_session(conn, role: str, note: str = "session reset",
-                  task_key_value=_ALL_SLOTS, all_slices: bool = False) -> None:
+                  task_key_value=_ALL_SLOTS, all_slices: bool = False,
+                  task_id: str | None = None, slice_id: str | None = None,
+                  stage: str | None = None) -> None:
     """清空角色会话槽；下一次唤醒新建会话（不 --resume）。
 
     task_key_value 默认清空该角色的**所有任务槽**；传入具体 key 时只清对应
     context（task 级 key 只清 task 级槽；slice key 只清该 slice）。
     `all_slices=True` 才把 task id 展开成该 task 的全部 slice 槽（任务删除用）。
+
+    传入 ``stage``（连同 ``task_id``）时按 ``(role, task, slice_id, stage)`` 列
+    删除，而不是精确匹配 opaque key：同一决定槽即使历史 key 形态不同（slice 段
+    用 cycle 或 step_id）也会被清掉。不传 stage 时保持原有精确 key 行为。
     role_sessions 是当前活跃进程的镜像，只有清到当前槽（或全部）时才清空镜像。
     """
+    stage_scoped = (stage is not None and task_id is not None
+                    and not all_slices)
     if task_key_value is _ALL_SLOTS:
         conn.execute("DELETE FROM role_task_sessions WHERE role_slug=?", (role,))
         conn.execute(
@@ -272,8 +280,15 @@ def clear_session(conn, role: str, note: str = "session reset",
     else:
         key = str(task_key_value)
         exact_slice = CONTEXT_SEP in key and key != GLOBAL_TASK_KEY
-        task_id = context_parts(key)[0]
-        if exact_slice:
+        parsed_task_id = context_parts(key)[0]
+        if stage_scoped:
+            # 按 (task, slice_id, stage) 列删除：即使 key 形态与持久化时不符也命中。
+            conn.execute(
+                "DELETE FROM role_task_sessions WHERE role_slug=? AND task_id=? "
+                "AND slice_id IS ? AND stage IS ?",
+                (role, task_id, slice_id, stage),
+            )
+        elif exact_slice:
             conn.execute(
                 "DELETE FROM role_task_sessions WHERE role_slug=? AND task_key=?",
                 (role, key),
@@ -288,7 +303,7 @@ def clear_session(conn, role: str, note: str = "session reset",
             conn.execute(
                 "DELETE FROM role_task_sessions WHERE role_slug=? "
                 "AND (task_id=? OR task_key=?)",
-                (role, task_id, task_id),
+                (role, parsed_task_id, parsed_task_id),
             )
         else:
             # 精确 task 级 key：只清 task 级槽，不误伤同 task 的 slice 槽。
@@ -304,8 +319,16 @@ def clear_session(conn, role: str, note: str = "session reset",
         if not active_key and row:
             active_key = context_key(row["current_task_id"])
         active_task = task_id_of(active_key)
-        if all_slices and not exact_slice and key != GLOBAL_TASK_KEY:
-            clear_active = active_task == task_id
+        if stage_scoped:
+            # 活动槽是否就是被清的 (task, slice_id, stage) 槽；比较解析后的维度，
+            # 不依赖 opaque key 的精确字符串。
+            clear_active = (
+                active_key is not None
+                and active_task == task_id
+                and stage_of(active_key) == stage
+                and (slice_id is None or slice_key_of(active_key) == slice_id))
+        elif all_slices and not exact_slice and key != GLOBAL_TASK_KEY:
+            clear_active = active_task == parsed_task_id
         else:
             clear_active = active_key == key
         if clear_active:

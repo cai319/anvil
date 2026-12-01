@@ -100,20 +100,24 @@ class ContextEngineMixin:
     def reset_session(self, role: str, cic: bool = False,
                       task_id=_ALL_SLOTS, slice_key: str | None = None,
                       slice_id: str | None = None,
-                      all_slices: bool = False) -> None:
+                      all_slices: bool = False,
+                      stage: str | None = None) -> None:
         """清空上下文槽并释放进程；下一次唤醒新建上下文。
 
         - `task_id` 省略：清空该角色的**所有 task/slice 槽**（角色级 reset）；
         - 指定 task_id + slice_key：只清该 slice；
         - 指定 task_id 且 slice_key=None：只清 task 级槽；
         - `all_slices=True`：清该 task 的全部 slice 槽（任务级重置）。
+        - `stage`：把清理范围收窄到 ``(task, slice_id, stage)`` 槽，例如 decide
+          阶段独立槽；不传时保持原有精确槽行为。
         daemon 只在被清槽正是当前加载槽时才杀进程；其它槽清了也不影响当前工作。
 
         cic=True 时，下一次唤醒先注入 CIC（MEMORY 头 + 最近消息/动作），适合
         角色自主决定“换新上下文，但保留必要交接”的场景。
         """
         clear_all = task_id is _ALL_SLOTS
-        key = None if clear_all else context_key(task_id, slice_key, slice_id=slice_id)
+        key = None if clear_all else context_key(
+            task_id, slice_key, slice_id=slice_id, stage=stage)
         r = self._roles.get(role)
         if r is not None:
             with r.lock:
@@ -122,14 +126,31 @@ class ContextEngineMixin:
                     r.queue.clear()
                 elif all_slices:
                     r.queue = [q for q in r.queue if q.task_id != task_id]
+                elif stage is not None:
+                    # 按 (task, slice_id, stage) 维度清队列，不依赖 opaque key 形态。
+                    r.queue = [
+                        q for q in r.queue
+                        if not (q.task_id == task_id and q.stage == stage
+                                and (slice_id is None
+                                     or q.slice_id == slice_id))]
                 else:
                     r.queue = [
                         q for q in r.queue
                         if context_key(q.task_id, q.slice_key,
-                                       slice_id=q.slice_id) != key]
-                active = clear_all or (
-                    task_id_of(r.context_key) == task_id if all_slices
-                    else r.context_key == key)
+                                       slice_id=q.slice_id, stage=q.stage) != key]
+                if clear_all:
+                    active = True
+                elif all_slices:
+                    active = task_id_of(r.context_key) == task_id
+                elif stage is not None:
+                    active = (
+                        r.context_key is not None
+                        and task_id_of(r.context_key) == task_id
+                        and stage_of(r.context_key) == stage
+                        and (slice_id is None
+                             or slice_key_of(r.context_key) == slice_id))
+                else:
+                    active = r.context_key == key
                 if active:
                     r.suppress_exit = True
                     # 计划内重置同样有杀人窗口；monitor 不能误判为进程死亡。
@@ -159,7 +180,10 @@ class ContextEngineMixin:
             clear_session(
                 conn, role, "session reset",
                 task_key_value=_ALL_SLOTS if clear_all else key,
-                all_slices=all_slices)
+                all_slices=all_slices,
+                task_id=None if clear_all else task_id,
+                slice_id=slice_id,
+                stage=stage)
         finally:
             conn.close()
 
@@ -202,12 +226,14 @@ class ContextEngineMixin:
                                  task_id=_ALL_SLOTS,
                                  slice_key: str | None = None,
                                  slice_id: str | None = None,
-                                 all_slices: bool = False) -> None:
+                                 all_slices: bool = False,
+                                 stage: str | None = None) -> None:
         """标记上下文槽下次唤醒使用全新 CIC 会话（不杀进程、不清排队消息）。
 
         task_id 省略时作用于当前加载槽；指定 task_id + slice 时只作用于该 slice；
         指定 task_id 且 slice=None 时只作用于 task 级槽；`all_slices=True`
-        才作用于该 task 的所有 slice。
+        才作用于该 task 的所有 slice。传 `stage` 时按 ``(task, slice_id, stage)``
+        列定位，例如 decide 阶段独立槽；不传时保持原有精确 key 行为。
         """
         r = self._role(role)
         with r.lock:
@@ -218,8 +244,17 @@ class ContextEngineMixin:
                 key = None
                 active = task_id_of(r.context_key) == task_id
             else:
-                key = context_key(task_id, slice_key, slice_id=slice_id)
-                active = r.context_key == key
+                key = context_key(task_id, slice_key, slice_id=slice_id,
+                                  stage=stage)
+                if stage is not None:
+                    active = (
+                        r.context_key is not None
+                        and task_id_of(r.context_key) == task_id
+                        and stage_of(r.context_key) == stage
+                        and (slice_id is None
+                             or slice_key_of(r.context_key) == slice_id))
+                else:
+                    active = r.context_key == key
             if active:
                 r.session_id = None
                 r.cic_pending = True
@@ -228,8 +263,16 @@ class ContextEngineMixin:
                 r.loaded_spec = None
                 r.context_key = None if task_id is _ALL_SLOTS else r.context_key
         conn = open_conn(self.db_path)
+        stage_scoped = (stage is not None and task_id is not _ALL_SLOTS
+                        and not all_slices)
         try:
-            if key is not None:
+            if stage_scoped and key is not None:
+                conn.execute(
+                    "UPDATE role_task_sessions SET session_id='', context_tokens=NULL, "
+                    "last_error=?, updated_at=? WHERE role_slug=? AND task_id=? "
+                    "AND slice_id IS ? AND stage IS ?",
+                    (note, now_iso(), role, task_id, slice_id, stage))
+            elif key is not None:
                 conn.execute(
                     "UPDATE role_task_sessions SET session_id='', context_tokens=NULL, "
                     "last_error=?, updated_at=? WHERE role_slug=? AND task_key=?",
