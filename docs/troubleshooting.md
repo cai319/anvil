@@ -687,26 +687,27 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 
 - macOS/Linux：安装并启动 Docker Desktop/OrbStack/Podman，`docker info` 可用后重试；
   首次作业会本地构建 `anvil-toolchain:1.60.0`（需要一次联网）。
-- Windows：确认 `wsl -l -v` 默认发行版 VERSION=2，然后在治理页点「准备 WSL 沙箱」或
-  执行 `anvil sandbox provision --consent`；完成后 `anvil sandbox status` 应显示
-  `strict.backend=wsl_bwrap`。
+- Windows：确认 `wsl -l -v` 目标发行版 VERSION=2；`anvil sandbox status` 应显示
+  `strict.backend=wsl_direct`。若不可用，检查 `strict.detail` 中的工具探测错误。
+  `anvil sandbox provision --consent` 在 `wsl_direct` 下是 no-op，不再安装
+  bubblewrap 或创建 `anvil-sbx`。
 - 检查 `anvil sandbox status` 的 `strict.detail` 与 `warnings`；`host-unsafe` 下严格档
   默认仍不执行。
 
-### WSL 准备失败 / bubblewrap probe failed
+### WSL2 直跑探测失败 / 工具缺失
 
-- apt 代理/源失败（v1.68.5+）：provisioning 先按 WSL 现有 apt 代理和源执行；
-  update 或 install 失败后清除 `http(s)_proxy`/`all_proxy` 直连重试；仍失败则按
-  Ubuntu/Debian/Kali codename 使用 `/tmp` 下的临时官方源和独立 lists/archives 目录
-  （Kali 用 `https://kali.download/kali`），**不会修改你的
-  `/etc/apt/sources.list`**。若公司网络必须走代理，请先修复 WSL 代理配置。
-- 若日志出现 `proxycontrolwarn`、`114.114.114.114` 或代理返回 504，说明是
-  网络层 HTTP 劫持/拦截，不是 apt 配置问题；需要换网络/镜像或使用预置工具链。
-- Ubuntu 24.04 的 unprivileged userns 限制：准备脚本会安装 AppArmor bwrap profile；
-  若仍失败，检查 `/etc/apparmor.d/bwrap` 与 `apparmor_parser -r` 是否成功。
-- 确认专用用户存在：`wsl -d <distro> -u anvil-sbx -- id -u`；目录
-  `/var/lib/anvil/jobs` 归 `anvil-sbx` 所有。
-- `wsl --shutdown` 后重试；不要手工删除 `/etc/anvil-sandbox/provisioned.json` 之外的状态。
+- `strict.detail` 会指出缺失的工具或探针失败。WSL 内需预装 `unshare`、`setpriv`、
+  `prlimit`、`mount`、`setsid`、`ps`、`tar`、`cp`、`bash`、`timeout` 等；
+  Anvil 不会自动安装或修改发行版。
+- 以 root 手工确认 namespace 可用：
+  `wsl -d <distro> -u root -- unshare --mount --pid --fork --mount-proc --kill-child --propagation private -- true`。
+- `/mnt` 在作业内被空 tmpfs 覆盖，`/mnt/c` 不可见是预期行为。需要 Windows 侧文件或
+  测试代码时，在 PoC spec 的 `inputs` 中声明相对路径；未声明 `inputs` 的旧 spec 仍走
+  全量快照兼容。
+- Windows 直跑**不做网络隔离**；动态验证需要访问对端设备时使用 WSL 宿主网络。
+  若对端不可达，检查 WSL 网络/防火墙，而不是寻找断网开关。
+- 作业退出、取消或后端重启后，Anvil 会清理 `/var/lib/anvil/jobs/anvil-poc-*`；
+  若发现残留，先确认对应进程已结束，再手工删除该作业目录。
 
 ### 角色执行被阻止 / 想临时恢复旧行为
 
