@@ -35,6 +35,7 @@ import argparse
 import json
 import platform
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,19 @@ IDLE_CPU_THRESHOLD_PCT = 1.0
 FRONTEND_FIRST_LOAD_MS = 1500.0
 FRONTEND_SSE_TO_UI_MS = 500.0
 
+# Human ruling for #163: "idle CPU" means no active/running runs. The seed DB
+# keeps 60 running-status workflows purely to stress the tick, so it is
+# terminalized before sampling. Row counts are preserved; only statuses change.
+IDLE_RULING = (
+    "idle CPU = no active/running runs (human ruling for #163); the seed copy "
+    "is terminalized (tasks/workflows/runs/steps -> terminal) before sampling")
+
+# Statuses considered non-terminal and therefore "active" for the ruling.
+_TERMINAL_TASKS = frozenset({"done", "closed"})
+_TERMINAL_WORKFLOWS = frozenset({"done", "closed", "terminated"})
+_TERMINAL_STEPS = frozenset({"approved", "skipped", "done"})
+_TERMINAL_RUNS = frozenset({"completed", "abandoned", "failed", "canceled"})
+
 
 def _copy_seed(source: str | Path, target: Path) -> Path:
     for suffix in ("", "-wal", "-shm"):
@@ -62,6 +76,49 @@ def _copy_seed(source: str | Path, target: Path) -> Path:
         if src.exists():
             shutil.copy2(src, f"{target}{suffix}")
     return target
+
+
+def _make_idle_copy(source: str | Path, target: Path) -> dict[str, int]:
+    """Copy the seed DB and terminalize every active row (human ruling #163).
+
+    Row counts stay the same so query shape/cost is still representative; only
+    non-terminal statuses are rewritten so the scheduler sees no active runs.
+    """
+    _copy_seed(source, target)
+    conn = sqlite3.connect(str(target))
+    try:
+        tasks = conn.execute(
+            "UPDATE tasks SET status='done' WHERE status NOT IN (?, ?)",
+            tuple(_TERMINAL_TASKS)).rowcount
+        workflows = conn.execute(
+            "UPDATE workflows SET status='done' WHERE status NOT IN (?, ?, ?)",
+            tuple(_TERMINAL_WORKFLOWS)).rowcount
+        steps = conn.execute(
+            "UPDATE workflow_steps SET status='approved' WHERE status NOT IN (?, ?, ?)",
+            tuple(_TERMINAL_STEPS)).rowcount
+        runs = conn.execute(
+            "UPDATE runs SET status='completed', suspend_kind=NULL "
+            "WHERE status NOT IN (?, ?, ?, ?)",
+            tuple(_TERMINAL_RUNS)).rowcount
+        active_runs = conn.execute(
+            "SELECT COUNT(*) FROM runs WHERE status NOT IN (?, ?, ?, ?)",
+            tuple(_TERMINAL_RUNS)).fetchone()[0]
+        running_workflows = conn.execute(
+            "SELECT COUNT(*) FROM workflows WHERE status='running'").fetchone()[0]
+        running_steps = conn.execute(
+            "SELECT COUNT(*) FROM workflow_steps WHERE status='running'").fetchone()[0]
+        conn.commit()
+    finally:
+        conn.close()
+    return {
+        "tasks_terminalized": tasks,
+        "workflows_terminalized": workflows,
+        "steps_terminalized": steps,
+        "runs_terminalized": runs,
+        "active_runs_remaining": active_runs,
+        "running_workflows_remaining": running_workflows,
+        "running_steps_remaining": running_steps,
+    }
 
 
 def measure_idle_cpu(seed_db: str | Path, *, seconds: float = 90.0,
@@ -83,7 +140,8 @@ def measure_idle_cpu(seed_db: str | Path, *, seconds: float = 90.0,
     tick_interval = float(
         interval if interval is not None else config.SCHEDULER_INTERVAL)
     with tempfile.TemporaryDirectory(prefix="anvil-p1-idle-") as tmp:
-        copy_path = _copy_seed(seed_db, Path(tmp) / "idle.db")
+        copy_path = Path(tmp) / "idle.db"
+        terminalized = _make_idle_copy(seed_db, copy_path)
         sched = Scheduler(str(copy_path), timing_mod._BenchOrchestrator(),
                           interval=tick_interval)
         with patch.object(config, "BACKUP_ENABLED", False):
@@ -118,7 +176,10 @@ def measure_idle_cpu(seed_db: str | Path, *, seconds: float = 90.0,
     return {
         "method": (
             "direct Scheduler.tick_once loop at production interval on a "
-            "seeded DB copy (no active runs); time.process_time drive loop"),
+            "terminalized seed-DB copy (no active/running runs); "
+            "time.process_time drive loop"),
+        "ruling": IDLE_RULING,
+        "terminalized": terminalized,
         "interval_s": tick_interval,
         "duration_s": round(wall, 3),
         "measured_ticks": measured_ticks,
