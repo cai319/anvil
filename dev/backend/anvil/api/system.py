@@ -1,7 +1,7 @@
 """System-level read-only diagnostics and authorized repairs (#43)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ..deps import Auth, get_db, require_human
 from ..schemas import ReconcileRepairOut, ReconcileReportOut
@@ -9,7 +9,8 @@ from ..services import reconcile
 
 router = APIRouter()
 REPAIR_ACTIONS = (
-    "expired_tokens", "stale_runs", "stale_workflows", "legacy_context_slots")
+    "expired_tokens", "stale_runs", "stale_workflows", "legacy_context_slots",
+    "state_drift")
 
 
 @router.get("/system/reconcile", response_model=ReconcileReportOut)
@@ -23,9 +24,13 @@ def get_reconcile(conn=Depends(get_db), auth: Auth = Depends(require_human)):
 
 
 @router.post("/system/reconcile/repair", response_model=ReconcileRepairOut)
-def repair_reconcile(body: dict, conn=Depends(get_db),
+def repair_reconcile(body: dict, request: Request, conn=Depends(get_db),
                      auth: Auth = Depends(require_human)):
-    """Human-authorized repair of one reconciliation category; writes audit."""
+    """Human-authorized repair of one reconciliation category; writes audit.
+
+    ``state_drift`` 修复需要推进生命周期图，因此使用 app 的 orchestrator；
+    该动作仍只对 human 开放，scheduler tick 不会自动调用。
+    """
     action = str(body.get("action") or "").strip()
     if action not in REPAIR_ACTIONS:
         raise HTTPException(
@@ -38,5 +43,13 @@ def repair_reconcile(body: dict, conn=Depends(get_db),
         raise HTTPException(
             status_code=422,
             detail="confirm_run_ids must be a list of run ids")
-    return reconcile.repair(conn, action, actor=auth.role or "human",
-                            confirm_run_ids=confirm_run_ids)
+    if (action == "state_drift"
+            and getattr(request.app.state, "orchestrator", None) is None):
+        raise HTTPException(
+            status_code=503,
+            detail="state_drift repair requires the lifecycle orchestrator")
+    return reconcile.repair(
+        conn, action, actor=auth.role or "human",
+        confirm_run_ids=confirm_run_ids,
+        orchestrator=getattr(request.app.state, "orchestrator", None),
+        db_path=getattr(request.app.state, "db_path", None))

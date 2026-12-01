@@ -14,10 +14,17 @@ from ..util import now_iso
 from . import ledger
 
 REPAIR_ACTIONS = (
-    "expired_tokens", "stale_runs", "stale_workflows", "legacy_context_slots")
+    "expired_tokens", "stale_runs", "stale_workflows", "legacy_context_slots",
+    "state_drift")
 
 # 等待人工的挂起不是"陈旧"：默认不修复，除非人工逐条确认。
 WAITING_HUMAN_SUSPEND_KIND = "waiting_human"
+
+# Task/Run 状态不一致（投影/端点改任务后图未 pump 的崩溃窗口）。这些是真实漂移，
+# 但 tick 内的对账 phase 只报告、不写入；修复必须由 human 显式触发。
+STATE_DRIFT_TASK_IN_REVIEW_RUN_OPEN = "task_in_review_run_open"
+STATE_DRIFT_TASK_DONE_RUN_REVIEWING = "task_done_run_reviewing"
+STATE_DRIFT_TASK_REOPENED_RUN_REVIEWING = "task_reopened_run_reviewing"
 
 
 def _is_waiting_human(status, suspend_kind) -> bool:
@@ -35,6 +42,54 @@ def _parse(value) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+def _state_drift_kind(task_status, run_status) -> str | None:
+    """Map a (task, run)状态组合到漂移类别；一致/正常组合返回 None。
+
+    与旧 scheduler `_reconcile` 的三类自愈条件一一对应，但这里只做分类，
+    不产生任何写入。
+    """
+    if task_status == "in_review" and run_status in ("running", "submitted"):
+        return STATE_DRIFT_TASK_IN_REVIEW_RUN_OPEN
+    if task_status == "done" and run_status == "reviewing":
+        return STATE_DRIFT_TASK_DONE_RUN_REVIEWING
+    if task_status == "in_progress" and run_status == "reviewing":
+        return STATE_DRIFT_TASK_REOPENED_RUN_REVIEWING
+    return None
+
+
+def detect_state_drift(conn: sqlite3.Connection) -> list[dict]:
+    """只读：返回 task 状态与负责人 run 状态不一致的行。
+
+    不写任何表；scheduler 的 reconcile phase 与报告接口共用此函数。只有任务
+    负责人（assignee）的 run 才代表任务状态；同一任务的协作角色 run 不参与。
+    """
+    rows = conn.execute(
+        "SELECT r.id AS run_id, r.role_slug AS role_slug, r.task_id AS task_id, "
+        "r.status AS run_status, t.status AS task_status, "
+        "t.assignee AS task_assignee "
+        "FROM runs r JOIN tasks t ON t.id = r.task_id "
+        "WHERE r.status IN ('running','submitted','reviewing') "
+        "AND t.status IN ('in_progress','in_review','done') "
+        "ORDER BY r.started_at, r.id"
+    ).fetchall()
+    drift: list[dict] = []
+    for row in rows:
+        if row["task_assignee"] and row["role_slug"] != row["task_assignee"]:
+            continue
+        kind = _state_drift_kind(row["task_status"], row["run_status"])
+        if kind is None:
+            continue
+        drift.append({
+            "kind": kind,
+            "run_id": row["run_id"],
+            "role_slug": row["role_slug"],
+            "task_id": row["task_id"],
+            "run_status": row["run_status"],
+            "task_status": row["task_status"],
+        })
+    return drift
 
 
 def report(conn: sqlite3.Connection, *, now: str | None = None,
@@ -100,12 +155,16 @@ def report(conn: sqlite3.Connection, *, now: str | None = None,
         "SELECT COUNT(*) FROM role_task_sessions "
         "WHERE slice_id IS NULL AND slice_key IS NOT NULL").fetchone()[0])
 
+    # 只读的状态漂移检测：复用 scheduler reconcile phase 的分类。
+    state_drift = detect_state_drift(conn)
+
     counts = {
         "expired_role_tokens": len(expired_tokens),
         "stale_runs": len(stale_runs),
         "stale_workflows": len(stale_workflows),
         "missing_or_disabled_runtimes": len(missing_runtimes),
         "legacy_context_slots": legacy_slots,
+        "state_drift": len(state_drift),
     }
     return {
         "ok": not any(counts.values()),
@@ -116,17 +175,23 @@ def report(conn: sqlite3.Connection, *, now: str | None = None,
         "stale_runs": stale_runs,
         "stale_workflows": stale_workflows,
         "missing_or_disabled_runtimes": missing_runtimes,
+        "state_drift": state_drift,
     }
 
 
 def repair(conn: sqlite3.Connection, action: str, *, actor: str = "human",
            now: str | None = None, confirm_run_ids=None,
-           snapshot: dict | None = None) -> dict:
+           snapshot: dict | None = None, orchestrator=None,
+           db_path: str | None = None) -> dict:
     """执行一个明确授权的修复动作；写审计并返回修复前后对账。
 
     ``snapshot`` 允许调用方传入此前获取的报告：修复按该快照中的状态集合做
     CAS，并逐行重读、跳过报告后已变化的行。``confirm_run_ids`` 是人工对
     ``waiting_human`` suspended run 的逐条确认；未确认的默认不修复。
+
+    ``state_drift`` 修复需要图编排器（``orchestrator`` + ``db_path``），因为
+    任务/run 状态漂移必须 pump 生命周期图才能推进，而不是只改 DB 行。该动作
+    只能由 human 通过 API 触发；scheduler tick 永不调用。
     """
     if action not in REPAIR_ACTIONS:
         raise ValueError(f"unknown reconcile action: {action!r}")
@@ -182,6 +247,36 @@ def repair(conn: sqlite3.Connection, action: str, *, actor: str = "human",
             "DELETE FROM role_task_sessions "
             "WHERE slice_id IS NULL AND slice_key IS NOT NULL")
         changed = int(cur.rowcount or 0)
+    elif action == "state_drift":
+        if orchestrator is None or not db_path:
+            raise ValueError(
+                "state_drift repair requires an orchestrator and db_path")
+        source = snapshot if snapshot is not None else before
+        for row in source.get("state_drift", []):
+            run_id = row["run_id"]
+            # 逐行重读：报告后状态已变化的行跳过，绝不重复 pump 已推进的图。
+            current = conn.execute(
+                "SELECT r.status AS run_status, t.status AS task_status "
+                "FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=?",
+                (run_id,)).fetchone()
+            if current is None:
+                continue
+            kind = _state_drift_kind(
+                current["task_status"], current["run_status"])
+            if row.get("kind") and kind != row["kind"]:
+                continue
+            if kind == STATE_DRIFT_TASK_IN_REVIEW_RUN_OPEN:
+                try:
+                    orchestrator.pump(db_path, run_id, "submit", {})
+                    changed += 1
+                except Exception:  # noqa: BLE001 —— 修复尽力而为，报告仍反映真实状态
+                    pass
+            elif kind == STATE_DRIFT_TASK_DONE_RUN_REVIEWING:
+                if orchestrator.resume_review(db_path, run_id, True):
+                    changed += 1
+            elif kind == STATE_DRIFT_TASK_REOPENED_RUN_REVIEWING:
+                if orchestrator.resume_review(db_path, run_id, False):
+                    changed += 1
 
     ledger.emit_audit(
         conn, role_slug=actor, task_id=None, action="reconcile.repair",
