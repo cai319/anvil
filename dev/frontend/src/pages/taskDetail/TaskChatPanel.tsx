@@ -813,7 +813,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
           onKeyDown={panel.onKeyDown}
           onDoubleClick={panel.reset}
         />
-        <TaskSidePanel model={model} />
+        <TaskSidePanel model={model.sideModel} />
       </div>
     </>
   );

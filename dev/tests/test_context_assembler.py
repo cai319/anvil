@@ -159,8 +159,8 @@ def test_duplicate_named_knowledge_blocks_are_deduplicated(conn, monkeypatch):
 
     real = context_engine.build_context_blocks
 
-    def with_duplicate(conn_, role, task_id, *, slice_key=None):
-        blocks = list(real(conn_, role, task_id, slice_key=slice_key))
+    def with_duplicate(conn_, role, task_id, *, slice_key=None, memo=None):
+        blocks = list(real(conn_, role, task_id, slice_key=slice_key, memo=memo))
         blocks.append({
             "priority": 20, "order": 30, "cap": 4000, "min": 10,
             "text": "## 最近知识快照（自动整理）\nDUPKNOWLEDGE 重复快照",
