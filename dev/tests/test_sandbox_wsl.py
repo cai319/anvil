@@ -107,9 +107,46 @@ def test_provision_script_and_windows_only(monkeypatch):
     assert "anvil-sbx" in script
     assert "provisioned.json" in script
     assert "apparmor" in script
+    # WSL 里可能预置了会话级/失效的 apt 代理；首次失败后要能直连重试。
+    assert "retrying without ambient proxy" in script
+    assert 'Acquire::http::Proxy "false"' in script
+    assert 'Acquire::https::Proxy "false"' in script
+    # apt 源也可能被改坏；再失败时用临时官方源，不改用户 sources.list。
+    assert "temporary official sources" in script
+    assert "anvil-official-sources.list" in script
+    assert "Dir::Etc::sourcelist" in script
+    assert "archive.ubuntu.com" in script
+    # Kali 是 WSL 常见发行版；官方源回退必须支持，且 install 失败也要触发回退。
+    assert "kali.download" in script
+    assert "kali-rolling" in script
+    assert "apt_try()" in script
+    assert 'Acquire::Retries "3"' in script
+    assert "Dir::Cache::archives" in script
+    assert "APT_CONFIG" in script
     monkeypatch.setattr(wsl_bwrap, "_is_windows", lambda: False)
     with pytest.raises(RuntimeError):
         wsl_bwrap.provision()
+
+
+def test_provision_uses_non_login_shell(monkeypatch):
+    captured: dict = {}
+
+    class Result:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    def fake_run(args, **kwargs):
+        captured["args"] = args
+        return Result()
+
+    monkeypatch.setattr(wsl_bwrap, "_is_windows", lambda: True)
+    monkeypatch.setattr(wsl_bwrap, "distro", lambda: "Kali")
+    monkeypatch.setattr(wsl_bwrap, "_run_wsl", fake_run)
+    out = wsl_bwrap.provision()
+    assert out["ok"] is True
+    assert captured["args"][:2] == ["bash", "-c"]
+    assert "export PATH=" in captured["args"][2]
 
 
 def test_select_runner_darwin_uses_docker(monkeypatch):

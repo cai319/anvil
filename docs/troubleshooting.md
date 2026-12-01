@@ -80,7 +80,7 @@ netstat -ano | findstr :7317
 ### Q10. 测试全部 skipped
 
 venv 缺少 `langgraph`。执行 `pip install -r backend/requirements.txt`，再运行测试。
-完整基线为 **2113 passed / 77 skipped**；未设置 `ANVIL_BIN` 或
+完整基线为 **2114 passed / 77 skipped**；未设置 `ANVIL_BIN` 或
 `ANVIL_COLLAB_EVAL_CMD` 时，CLI 契约与模型评测用例会增加跳过数。
 
 ### Q11. 修改了任务但 Agent 看不到最新配置
@@ -695,6 +695,13 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 
 ### WSL 准备失败 / bubblewrap probe failed
 
+- apt 代理/源失败（v1.68.5+）：provisioning 先按 WSL 现有 apt 代理和源执行；
+  update 或 install 失败后清除 `http(s)_proxy`/`all_proxy` 直连重试；仍失败则按
+  Ubuntu/Debian/Kali codename 使用 `/tmp` 下的临时官方源和独立 lists/archives 目录
+  （Kali 用 `https://kali.download/kali`），**不会修改你的
+  `/etc/apt/sources.list`**。若公司网络必须走代理，请先修复 WSL 代理配置。
+- 若日志出现 `proxycontrolwarn`、`114.114.114.114` 或代理返回 504，说明是
+  网络层 HTTP 劫持/拦截，不是 apt 配置问题；需要换网络/镜像或使用预置工具链。
 - Ubuntu 24.04 的 unprivileged userns 限制：准备脚本会安装 AppArmor bwrap profile；
   若仍失败，检查 `/etc/apparmor.d/bwrap` 与 `apparmor_parser -r` 是否成功。
 - 确认专用用户存在：`wsl -d <distro> -u anvil-sbx -- id -u`；目录

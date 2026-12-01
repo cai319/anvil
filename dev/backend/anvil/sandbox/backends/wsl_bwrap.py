@@ -143,16 +143,86 @@ def provision_script(d: str) -> str:
         {"version": VERSION, "distro": d, "user": SBX_USER,
          "provisioned_at": now_iso()}, ensure_ascii=False)
     return f"""set -e
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y --no-install-recommends \
-  bubblewrap build-essential clang lld cmake make ninja-build \
-  python3 python3-dev gdb ca-certificates pkg-config git curl rsync tar
+PACKAGES="bubblewrap build-essential clang lld cmake make ninja-build \
+python3 python3-dev gdb ca-certificates pkg-config git curl rsync tar"
+export APT_CONFIG=/tmp/anvil-apt.conf
+printf '%s\\n' 'Acquire::Retries "3";' > /tmp/anvil-apt.conf
+CACHE=/tmp/anvil-apt-archives
+mkdir -p "$CACHE/partial"
+apt_try() {{
+  apt-get update && \
+  apt-get install -y --no-install-recommends $PACKAGES
+}}
+if ! apt_try; then
+  echo "[anvil] apt update/install failed with the WSL/apt proxy; retrying without ambient proxy" >&2
+  unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
+  printf '%s\\n' \
+    'Acquire::http::Proxy "false";' \
+    'Acquire::https::Proxy "false";' \
+    'Acquire::ftp::Proxy "false";' \
+    "Dir::Cache::archives \"$CACHE\";" >> /tmp/anvil-apt.conf
+  if ! apt_try; then
+    echo "[anvil] apt sources still failing; retrying with temporary official sources" >&2
+    . /etc/os-release
+    codename="${{VERSION_CODENAME:-}}"
+    if [ -z "$codename" ] && [ "${{ID:-}}" = "kali" ]; then
+      codename=kali-rolling
+    fi
+    if [ -z "$codename" ]; then
+      codename="$(lsb_release -cs 2>/dev/null || true)"
+    fi
+    if [ -z "$codename" ]; then
+      echo "[anvil] cannot detect distro codename for official apt fallback" >&2
+      exit 1
+    fi
+    OFFICIAL=/tmp/anvil-official-sources.list
+    LISTS=/tmp/anvil-apt-lists
+    mkdir -p "$LISTS" "$CACHE/partial"
+    case "${{ID:-}}" in
+      ubuntu)
+        cat > "$OFFICIAL" <<EOF
+deb http://archive.ubuntu.com/ubuntu/ $codename main universe
+deb http://archive.ubuntu.com/ubuntu/ $codename-updates main universe
+deb http://security.ubuntu.com/ubuntu/ $codename-security main universe
+EOF
+        ;;
+      debian)
+        cat > "$OFFICIAL" <<EOF
+deb http://deb.debian.org/debian $codename main
+deb http://deb.debian.org/debian $codename-updates main
+deb http://security.debian.org/debian-security $codename-security main
+EOF
+        ;;
+      kali|kali-linux)
+        if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+          scheme=https
+        else
+          scheme=http
+        fi
+        cat > "$OFFICIAL" <<EOF
+deb $scheme://kali.download/kali $codename main contrib non-free non-free-firmware
+EOF
+        ;;
+      *)
+        echo "[anvil] unsupported distro for official apt fallback: ${{ID:-unknown}}" >&2
+        exit 1
+        ;;
+    esac
+    printf '%s\\n' \
+      "Dir::Etc::sourcelist \\\"$OFFICIAL\\\";" \
+      'Dir::Etc::sourceparts "-";' \
+      "Dir::State::lists \\\"$LISTS\\\";" \
+      "Dir::Cache::archives \\\"$CACHE\\\";" >> /tmp/anvil-apt.conf
+    apt_try
+  fi
+fi
 id -u {SBX_USER} >/dev/null 2>&1 || useradd -m -s /bin/bash {SBX_USER}
 mkdir -p {WSL_ROOT}/jobs /etc/anvil-sandbox
 chown -R {SBX_USER}:{SBX_USER} {WSL_ROOT}
-if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && \
-   [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = "1" ]; then
+if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && \
+   grep -qx '1' /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
   cat > /etc/apparmor.d/bwrap <<'PROFILE'
 abi <abi/4.0>,
 include <tunables/global>
@@ -174,7 +244,9 @@ def provision() -> dict:
     d = distro()
     if not d:
         raise RuntimeError("no WSL distro found")
-    r = _run_wsl(["bash", "-lc", provision_script(d)],
+    # 非登录 shell：避免 Kali 登录 profile 的 banner、代理变量和 alias/函数
+    # 干扰 provisioning；PATH 在脚本里显式设置。
+    r = _run_wsl(["bash", "-c", provision_script(d)],
                  user="root", distro=d, timeout=1800)
     log = (_decode(r.stdout) + _decode(r.stderr))[-8000:]
     reset_for_tests()

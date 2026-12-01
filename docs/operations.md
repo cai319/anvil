@@ -126,6 +126,10 @@ anvil sandbox self-check --force     # 忽略缓存，真实启动运行时执�
 `/etc/anvil-sandbox/provisioned.json`。这是需要人工同意的一次性 root 配置，操作会
 记录审计；不要手工改脚本中的用户/目录。Ubuntu 24.04 的 unprivileged userns 限制会由
 准备脚本安装 AppArmor bwrap profile。
+WSL 里预置的 apt 代理或改过的 apt 源失败时，脚本会先禁用代理直连重试，再使用
+`/tmp` 下的临时官方源（Ubuntu/Debian/Kali），不修改用户自己的 `sources.list`；
+公司网络必须走代理时请先修复 WSL 代理配置。网络层劫持（如 `proxycontrolwarn`
+或代理 504）无法由 provisioning 绕过，需要换网络/镜像或预置工具链。
 
 ## 升级到 v1.51.1（历史）
 
