@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   UNBOUND_CHANNEL_VIEW,
   channelSelectionSearch,
+  channelTabHref,
   parseChannelSelection,
 } from "./channelView";
 
@@ -20,6 +21,30 @@ describe("parseChannelSelection", () => {
 
   it("returns nulls without query parameters", () => {
     expect(parseChannelSelection("", TABS)).toEqual({ channel: null, tab: null });
+  });
+});
+
+describe("channelTabHref", () => {
+  it("builds a deep link to a channel tab", () => {
+    expect(channelTabHref("ch_1", "tasks")).toBe("/channels?channel=ch_1&tab=tasks");
+  });
+
+  it("falls back to the built-in unbound view when no channel is given", () => {
+    expect(channelTabHref(null, "tasks"))
+      .toBe(`/channels?channel=${UNBOUND_CHANNEL_VIEW}&tab=tasks`);
+    expect(channelTabHref(undefined, "tasks"))
+      .toBe(`/channels?channel=${UNBOUND_CHANNEL_VIEW}&tab=tasks`);
+  });
+
+  it("encodes reserved characters in the channel id", () => {
+    expect(channelTabHref("c 1/子", "tasks"))
+      .toBe("/channels?channel=c%201%2F%E5%AD%90&tab=tasks");
+  });
+
+  it("round-trips through parseChannelSelection", () => {
+    const search = new URL(channelTabHref("ch_2", "tasks"), "http://localhost").search;
+    expect(parseChannelSelection(search, TABS))
+      .toEqual({ channel: "ch_2", tab: "tasks" });
   });
 });
 

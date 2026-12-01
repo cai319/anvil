@@ -28,4 +28,11 @@ def repair_reconcile(body: dict, conn=Depends(get_db),
             status_code=422,
             detail=f"unknown reconcile action {action!r}; choose one of "
                    f"{', '.join(REPAIR_ACTIONS)}")
-    return reconcile.repair(conn, action, actor=auth.role or "human")
+    confirm_run_ids = body.get("confirm_run_ids") or []
+    if not isinstance(confirm_run_ids, list) or not all(
+            isinstance(run_id, str) for run_id in confirm_run_ids):
+        raise HTTPException(
+            status_code=422,
+            detail="confirm_run_ids must be a list of run ids")
+    return reconcile.repair(conn, action, actor=auth.role or "human",
+                            confirm_run_ids=confirm_run_ids)

@@ -74,6 +74,7 @@ const NAV_GROUPS = [
       { href: "/inbox", label: "收件箱", icon: "inbox" },
       { href: "/", label: "任务大厅", icon: "dashboard" },
       { href: "/templates", label: "工作流模板", icon: "git-branch" },
+      { href: "/decompose", label: "目标拆解", icon: "network" },
       { href: "/channels", label: "频道", icon: "hash" },
     ],
   },

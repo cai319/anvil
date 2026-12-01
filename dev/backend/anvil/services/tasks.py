@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import fnmatch
-import re
 import sqlite3
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -17,7 +16,7 @@ from pathlib import Path
 from .. import config, run_status
 from ..db import prefer_cycle_key
 from ..util import (ConflictError, jdumps, jloads, new_id, now_iso, read_text_file,
-                    validate_component_id)
+                    safe_repo_segment, validate_component_id, validate_repo_name)
 from . import (delegation_lineage, governance, knowledge, knowledge_binding,
                ledger, repo_catalog, slice_decisions, task_workspace,
                wake as wake_service)
@@ -135,6 +134,7 @@ def create(conn: sqlite3.Connection, *, id: str | None = None, title: str,
         tid = validate_component_id(tid, label="task id")
     except ValueError as exc:
         raise ConflictError(str(exc)) from exc
+    _validate_task_repo(repo=repo, source_repo=source_repo)
     if str(tid).startswith("__") or any(
             sep in str(tid) for sep in ("::slice::", "::stage::")):
         # `__global__` 是角色上下文槽保留 key；`::slice::` / `::stage::`
@@ -584,6 +584,8 @@ def update(conn: sqlite3.Connection, tid: str, **fields) -> dict | None:
     task = get(conn, tid)
     if task is None:
         return None
+    if "repo" in fields:
+        _validate_task_repo(repo=fields.get("repo"))
     now = now_iso()
     json_cols = {"tags": "tags_json", "scope_paths": "scope_paths_json", "acceptance": "acceptance_json"}
     if "tags" in fields and fields["tags"] is not None:
@@ -2084,8 +2086,14 @@ def _denied(path: str, patterns: list[str] | None = None) -> bool:
     return False
 
 
-def _safe_repo(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]", "_", name or "")
+def _validate_task_repo(*, repo: str | None = None,
+                        source_repo: str | None = None) -> None:
+    """任务仓库名入口校验：拒绝 `.`/`..`/绝对/穿越路径（与产物门禁一致）。"""
+    for label, value in (("repo", repo), ("source_repo", source_repo)):
+        try:
+            validate_repo_name(value, label=label)
+        except ValueError as exc:
+            raise ConflictError(str(exc)) from exc
 
 
 def _ignore_patterns(t: dict) -> list[str]:
@@ -2093,7 +2101,7 @@ def _ignore_patterns(t: dict) -> list[str]:
     patterns = list(DENIED_PREFIXES)
     bases: list[Path] = [config.DATA_DIR]
     if t.get("repo"):
-        bases.insert(0, config.REPOS_DIR / _safe_repo(t["repo"]))
+        bases.insert(0, config.REPOS_DIR / safe_repo_segment(t["repo"]))
     for base in bases:
         p = base / ".anvilignore"
         try:
@@ -2143,7 +2151,7 @@ def _collect_changed_paths(conn: sqlite3.Connection, t: dict, role: str | None,
     repo_name = t.get("repo")
     base = t.get("base_branch")
     if repo_name and base and role:
-        repo = config.REPOS_DIR / _safe_repo(repo_name)
+        repo = config.REPOS_DIR / safe_repo_segment(repo_name)
         branch = f"agent/{role}/{t['id']}"
         if (repo / ".git").exists():
             for path in _git_lines(repo, ["diff", "--name-only", f"{base}...{branch}"]):
