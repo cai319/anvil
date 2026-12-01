@@ -1669,6 +1669,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_slice_cycle_v2(conn)
     _migrate_check_ledger_v1(conn)
     _migrate_runtime_canary_v162(conn)
+    _migrate_runtime_canary_v170(conn)
     _migrate_artifact_gate_v1(conn)
     conn.commit()
     # 启动哨兵：升级/双写遗漏时发现「只有 slice_key、没有 cycle_key」的旧行。
@@ -3946,6 +3947,20 @@ def _migrate_runtime_canary_v162(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_runtime_canaries_runtime "
         "ON runtime_canaries(runtime_id, checked_at DESC)")
     _set_setting(conn, "schema.runtime_canary_v162", "1")
+    conn.commit()
+
+
+def _migrate_runtime_canary_v170(conn: sqlite3.Connection) -> None:
+    """#134 P0-7 / #144：金丝雀缓存键加入运行时环境契约版本。
+
+    升级后恢复的 run 复用停机前冻结的 ``sandbox_policy``（policy_digest 是升级前
+    计算的值），若缓存只按 digest 匹配就会沿用旧证据。这里给缓存行加
+    ``env_contract`` 标记：读取时按运行时代码**当前**版本匹配，旧行（空串/旧版本）
+    不命中，下一次检查覆盖为新版本结果。幂等加列，不升全局 SCHEMA_VERSION。
+    """
+    _add_column(conn, "runtime_canaries",
+                "env_contract TEXT NOT NULL DEFAULT ''")
+    _set_setting(conn, "schema.runtime_canary_v170", "1")
     conn.commit()
 
 

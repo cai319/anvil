@@ -14,6 +14,11 @@ from .. import config
 from ..util import jloads
 from .ports import TIER_STANDARD, SandboxPolicy
 
+# 运行时环境契约版本：描述角色/金丝雀进程所依赖的环境注入语义。把它同时写进
+# policy_digest 与金丝雀缓存键，升级后（即使恢复的 run 复用停机前冻结的
+# policy_digest）也不会命中旧版本留下的 canary 证据，见 sandbox/canary.py。
+ENV_CONTRACT_VERSION = "2026-12-01-claude-settings-auth-bridge-bom"
+
 
 def _canonical(payload: dict) -> str:
     return json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -63,7 +68,7 @@ def resolve_standard_policy(*, role_sandbox: dict | None = None,
         # 环境契约版本：升级后自动让旧 canary 缓存失效。v1.68.3 起 Windows
         # Claude Code 会桥接宿主 settings.json 的 ANTHROPIC_* 代理/模型 env，
         # 并在没有显式模型凭证时回退到宿主 OAuth token。
-        "env_revision": "2026-12-01-claude-settings-auth-bridge-bom",
+        "env_revision": ENV_CONTRACT_VERSION,
     }
     return SandboxPolicy(
         tier=TIER_STANDARD,

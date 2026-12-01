@@ -364,7 +364,9 @@ def capability_matrix(conn=None) -> dict:
                 canary
                 and canary.get("policy_digest") == policy_obj.policy_digest
                 and canary.get("sandbox_backend") == getattr(backend, "name", "host")
-                and canary.get("os") == sandbox_canary.os_tag())
+                and canary.get("os") == sandbox_canary.os_tag()
+                # 升级后旧环境契约版本的证据不算匹配（#144）。
+                and canary.get("env_contract") == parts["env_contract"])
             runtimes.append({
                 "runtime_id": rid,
                 "display_name": rt.get("display_name") or rid,
