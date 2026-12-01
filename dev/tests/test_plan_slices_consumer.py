@@ -21,6 +21,8 @@ from anvil.services import slices as slices_service
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
+from tests.conftest import advance_workflow as _advance, find_step as _step
+
 # 新模型：盘点步骤产出 cycles，交付 loop 用 from_step 消费。
 CONSUMER_WF = {
     "schema_version": 2,
@@ -68,21 +70,6 @@ def conn(tmp_path):
     c.commit()
     yield c
     c.close()
-
-
-def _advance(conn, wf):
-    started = []
-
-    def starter(role, task_id, prompt, step):
-        started.append(step["step_id"])
-        return {"id": f"run-{step['step_id']}"}
-
-    wf_service.advance(conn, wf["id"], starter=starter)
-    return started
-
-
-def _step(wf, sid):
-    return next(s for s in wf["steps"] if s["step_id"] == sid)
 
 
 def _step_ids(wf):

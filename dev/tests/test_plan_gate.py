@@ -11,6 +11,8 @@ from anvil.services import reviews
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
+from tests.conftest import seed_task_row as _task, find_step as _step
+
 LOOP = {
     "from": "P1",
     "execute": {"role": "auditor"},
@@ -28,14 +30,6 @@ WF_GATE = {
     ],
     "loop": LOOP,
 }
-
-
-def _task(conn, tid: str = "T1") -> None:
-    now = now_iso()
-    conn.execute(
-        "INSERT INTO tasks (id,title,status,created_at,updated_at) VALUES (?,?, 'todo',?,?)",
-        (tid, "t", now, now))
-    conn.commit()
 
 
 def _brief(conn, acceptance=None, non_goals=None, tid: str = "T1") -> None:
@@ -63,10 +57,6 @@ def _advance(conn, wf, tag: str = "r"):
 
     wf_service.advance(conn, wf["id"], starter=starter)
     return started
-
-
-def _step(wf, sid):
-    return next(s for s in wf["steps"] if s["step_id"] == sid)
 
 
 def _by_id(wf):

@@ -9,14 +9,7 @@ from anvil.services import ledger
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
-
-def _task(conn, tid: str = "T1") -> None:
-    now = now_iso()
-    conn.execute(
-        "INSERT INTO tasks (id,title,status,created_at,updated_at) VALUES (?,?, 'todo',?,?)",
-        (tid, "t", now, now),
-    )
-    conn.commit()
+from tests.conftest import seed_task_row as _task
 
 
 def test_emit_and_query_task_events(tmp_path):

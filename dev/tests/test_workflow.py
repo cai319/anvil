@@ -19,6 +19,8 @@ from anvil.services import tasks as tasks_service
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
+from tests.conftest import advance_workflow as _advance, find_step as _step
+
 pytest.importorskip("anvil.graph")
 
 WF = {
@@ -42,17 +44,6 @@ def conn(tmp_path):
     c.commit()
     yield c
     c.close()
-
-
-def _advance(conn, wf):
-    started = []
-
-    def starter(role, task_id, prompt, step):
-        started.append(step["step_id"])
-        return {"id": f"run-{step['step_id']}"}
-
-    wf_service.advance(conn, wf["id"], starter=starter)
-    return started
 
 
 def test_dependency_progression_and_gate(conn):
@@ -520,10 +511,6 @@ SLICED = {
         },
     ],
 }
-
-
-def _step(wf: dict, sid: str) -> dict:
-    return next(s for s in wf["steps"] if s["step_id"] == sid)
 
 
 def _finish(conn, wf: dict, sid: str, summary: str = "done") -> dict:

@@ -15,6 +15,8 @@ from anvil.db import open_conn
 from anvil.util import now_iso
 from tests.conftest import API, app_factory, auth_headers, role_payload, runtime_payload, human_headers  # noqa: E402
 
+from tests.api.conftest import seed_echo_runtime_role as _seed
+
 LESSON_FIELDS = {
     "use_when": "同类任务", "expected_effect": "减少返工", "evidence": "任务记录",
     "observation": "测试观察", "lesson": "测试经验", "applicability": "同类任务",
@@ -37,12 +39,6 @@ def app(tmp_path, monkeypatch):
     return app_factory.create_app(
         {"db_url": f"sqlite+aiosqlite:///{tmp_path}/test.db", "test_auth": True}
     )
-
-
-async def _seed(client):
-    await client.post(f"{API}/runtimes", json=runtime_payload(executable_path="/bin/echo"),
-                      headers=auth_headers())
-    await client.post(f"{API}/roles", json=role_payload(), headers=auth_headers())
 
 
 # ---- Reminder（§6.4） -----------------------------------------------------
