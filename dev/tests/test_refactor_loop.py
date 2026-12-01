@@ -105,80 +105,36 @@ def test_contract_may_block_directly_on_every_migrate(conn):
     wf_service.create_workflow(conn, "T1", _refactor(cycles))
 
 
-def test_missing_expand_is_rejected(conn):
-    cycles = [
-        _cycle("migrate_a", "migrate"),
-        _cycle("contract", "contract", ["migrate_a"]),
-    ]
+@pytest.mark.parametrize(
+    "cycles, match",
+    [
+        ([_cycle("migrate_a", "migrate"),
+          _cycle("contract", "contract", ["migrate_a"])], "expand"),
+        ([_cycle("expand_a", "expand"), _cycle("expand_b", "expand"),
+          _cycle("migrate_a", "migrate", ["expand_a"]),
+          _cycle("contract", "contract", ["migrate_a"])], "expand"),
+        ([_cycle("migrate_a", "migrate"), _cycle("expand", "expand"),
+          _cycle("contract", "contract", ["migrate_a"])], "first"),
+        ([_cycle("expand", "expand"),
+          _cycle("contract", "contract", ["expand"])], "migrate"),
+        ([_cycle("expand", "expand"),
+          _cycle("migrate_a", "migrate", ["expand"])], "contract"),
+        ([_cycle("expand", "expand"),
+          _cycle("migrate_a", "migrate", ["expand"]),
+          _cycle("contract_a", "contract", ["migrate_a"]),
+          _cycle("contract_b", "contract", ["contract_a"])], "contract"),
+        ([_cycle("expand", "expand"),
+          _cycle("contract", "contract", ["expand"]),
+          _cycle("migrate_a", "migrate", ["expand"])], "last"),
+    ],
+    ids=["missing-expand", "multiple-expand", "expand-first",
+         "missing-migrate", "missing-contract", "multiple-contract",
+         "contract-last"],
+)
+def test_invalid_refactor_cycle_layout_is_rejected(conn, cycles, match):
     with pytest.raises(ConflictError) as exc:
         wf_service.create_workflow(conn, "T1", _refactor(cycles))
-    assert "expand" in str(exc.value)
-
-
-def test_multiple_expand_is_rejected(conn):
-    cycles = [
-        _cycle("expand_a", "expand"),
-        _cycle("expand_b", "expand"),
-        _cycle("migrate_a", "migrate", ["expand_a"]),
-        _cycle("contract", "contract", ["migrate_a"]),
-    ]
-    with pytest.raises(ConflictError) as exc:
-        wf_service.create_workflow(conn, "T1", _refactor(cycles))
-    assert "expand" in str(exc.value)
-
-
-def test_expand_must_be_first(conn):
-    cycles = [
-        _cycle("migrate_a", "migrate"),
-        _cycle("expand", "expand"),
-        _cycle("contract", "contract", ["migrate_a"]),
-    ]
-    with pytest.raises(ConflictError) as exc:
-        wf_service.create_workflow(conn, "T1", _refactor(cycles))
-    assert "first" in str(exc.value)
-
-
-def test_missing_migrate_is_rejected(conn):
-    cycles = [
-        _cycle("expand", "expand"),
-        _cycle("contract", "contract", ["expand"]),
-    ]
-    with pytest.raises(ConflictError) as exc:
-        wf_service.create_workflow(conn, "T1", _refactor(cycles))
-    assert "migrate" in str(exc.value)
-
-
-def test_missing_contract_is_rejected(conn):
-    cycles = [
-        _cycle("expand", "expand"),
-        _cycle("migrate_a", "migrate", ["expand"]),
-    ]
-    with pytest.raises(ConflictError) as exc:
-        wf_service.create_workflow(conn, "T1", _refactor(cycles))
-    assert "contract" in str(exc.value)
-
-
-def test_multiple_contract_is_rejected(conn):
-    cycles = [
-        _cycle("expand", "expand"),
-        _cycle("migrate_a", "migrate", ["expand"]),
-        _cycle("contract_a", "contract", ["migrate_a"]),
-        _cycle("contract_b", "contract", ["contract_a"]),
-    ]
-    with pytest.raises(ConflictError) as exc:
-        wf_service.create_workflow(conn, "T1", _refactor(cycles))
-    assert "contract" in str(exc.value)
-
-
-def test_contract_must_be_last(conn):
-    cycles = [
-        _cycle("expand", "expand"),
-        _cycle("contract", "contract", ["expand"]),
-        _cycle("migrate_a", "migrate", ["expand"]),
-    ]
-    with pytest.raises(ConflictError) as exc:
-        wf_service.create_workflow(conn, "T1", _refactor(cycles))
-    assert "last" in str(exc.value)
+    assert match in str(exc.value)
 
 
 def test_contract_must_cover_all_migrate_transitively(conn):

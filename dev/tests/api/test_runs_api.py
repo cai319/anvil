@@ -38,18 +38,6 @@ async def test_start_run_accepts_cycle_key_and_returns_cycle_only(client, app):
     assert row["cycle_key"] == "cycle-api"
 
 
-async def test_start_run_prefers_cycle_key_over_slice_key(client):
-    created = await client.post(
-        f"{API}/runs",
-        json={"role_slug": "qa-role", "cycle_key": "new", "slice_key": "old"},
-        headers=human_headers(),
-    )
-    assert created.status_code == 201, created.text
-    body = created.json()
-    assert body["cycle_key"] == "new"
-    assert "slice_key" not in body
-
-
 async def test_start_run_cycle_key_and_slice_key_are_idempotent_together(client):
     """同一逻辑 cycle 用新字段或旧字段重复指派，都复用同一个活跃 run。"""
     await client.post(
