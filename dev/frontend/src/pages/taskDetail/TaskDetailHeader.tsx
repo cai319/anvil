@@ -2,6 +2,7 @@ import { api } from "../../api/client";
 import { Icon } from "../../components/Icon";
 import { TaskHeader } from "../../components/TaskHeader";
 import { confirmDialog } from "../../components/dialogs";
+import { TASK_TAB_LABELS, visibleTaskTabs } from "../../taskTab";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
 export function TaskDetailHeader({ model }: { model: TaskDetailModel }) {
@@ -110,31 +111,28 @@ export function TaskDetailHeader({ model }: { model: TaskDetailModel }) {
     })()}
 
     <div className="detail-tabs">
-      <button className={`tab ${tab === "chat" ? "active" : ""}`} onClick={() => selectTab("chat")}>
-        会话 {timeline.length > 0 && <span className="tab-count">{timeline.length}</span>}
-      </button>
-      <button className={`tab ${tab === "workflow" ? "active" : ""}`} onClick={() => selectTab("workflow")}>
-        工作流 {workflow && <span className="tab-count">{workflow.steps.filter((s) => s.status === "approved").length}/{workflow.steps.length}</span>}
-      </button>
-      <button className={`tab ${tab === "deliverables" ? "active" : ""}`} onClick={() => selectTab("deliverables")}>
-        交付件 {deliverables && deliverables.count > 0 && <span className="tab-count">{deliverables.count}</span>}
-      </button>
-      {task.issue_board_enabled && (
-        <button className={`tab ${tab === "findings" ? "active" : ""}`} onClick={() => selectTab("findings")}>
-          问题板
-          {findingSummary && findingSummary.pending > 0 && (
-            <span className="tab-count tab-count-alert">{findingSummary.pending}</span>
-          )}
-        </button>
-      )}
-      <button className={`tab ${tab === "subtasks" ? "active" : ""}`} onClick={() => selectTab("subtasks")}>
-        委派/派遣任务 {(children.length) > 0 && (
-          <span className="tab-count">{children.length}</span>
-        )}
-      </button>
-      <button className={`tab ${tab === "runtime" ? "active" : ""}`} onClick={() => selectTab("runtime")}>
-        角色运行时 {(task.assignees ?? []).length > 0 && <span className="tab-count">{task.assignees.length}</span>}
-      </button>
+      {visibleTaskTabs(Boolean(task.issue_board_enabled)).map((tabKey) => {
+        const badge =
+          tabKey === "chat" && timeline.length > 0
+            ? <span className="tab-count">{timeline.length}</span>
+            : tabKey === "workflow" && workflow
+              ? <span className="tab-count">{workflow.steps.filter((s) => s.status === "approved").length}/{workflow.steps.length}</span>
+              : tabKey === "deliverables" && deliverables && deliverables.count > 0
+                ? <span className="tab-count">{deliverables.count}</span>
+                : tabKey === "findings" && findingSummary && findingSummary.pending > 0
+                  ? <span className="tab-count tab-count-alert">{findingSummary.pending}</span>
+                  : tabKey === "subtasks" && children.length > 0
+                    ? <span className="tab-count">{children.length}</span>
+                    : tabKey === "runtime" && (task.assignees ?? []).length > 0
+                      ? <span className="tab-count">{task.assignees.length}</span>
+                      : null;
+        return (
+          <button key={tabKey} className={`tab ${tab === tabKey ? "active" : ""}`}
+            onClick={() => selectTab(tabKey)}>
+            {TASK_TAB_LABELS[tabKey]}{badge && <> {badge}</>}
+          </button>
+        );
+      })}
       {panel.collapsed && (
         <button
           type="button"
