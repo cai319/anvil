@@ -867,6 +867,10 @@ class Scheduler:
         ).fetchall()
         for r in rows:
             rs = r["run_status"]
+            # 仍在执行/投影/评审的 run 下面只会 continue；先跳过昂贵的外部等待
+            # 探测（会重新加载 workflow 定义），避免每 tick 的无谓读写。
+            if rs not in (None, "completed", "suspended"):
+                continue
             if self._awaiting_external_work(
                     conn, r["run_id"], r["role_slug"],
                     workflow_id=r["workflow_id"], step_id=r["step_id"]):

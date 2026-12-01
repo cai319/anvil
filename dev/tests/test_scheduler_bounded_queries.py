@@ -175,6 +175,29 @@ def test_reap_interrupted_subagents_uses_join_not_per_row_lookup(tmp_path, monke
     conn.close()
 
 
+def test_nudge_skips_external_work_probe_for_running_step(tmp_path, monkeypatch):
+    """Running steps continue unconditionally; do not reload their workflow just to
+    compute a result the loop throws away."""
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    _seed_task(conn)
+    conn.execute(
+        "INSERT INTO workflows (id, task_id, definition_json, status, created_at, "
+        "updated_at) VALUES ('W-B', 'T-B', '{}', 'running', ?, ?)", (OLD, OLD))
+    conn.execute(
+        "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, status, "
+        "run_id, started_at, updated_at) VALUES ('W-B','S1','x','dev','running',"
+        "'R-B',?,?)", (OLD, OLD))
+    _seed_run(conn, run_id="R-B", status="running")
+    conn.commit()
+
+    recorder = _QueryRecorder(conn)
+    Scheduler(env["db_path"], env["orch"])._nudge_stalled(recorder)
+    wf_loads = [q for q in recorder.queries if "FROM workflows WHERE id=?" in q]
+    assert wf_loads == [], f"workflow reloaded for a running step: {wf_loads}"
+    conn.close()
+
+
 # ---------------------------------------------------------------------------
 # Governance role -> runtime preload (no per-candidate role query)
 # ---------------------------------------------------------------------------
