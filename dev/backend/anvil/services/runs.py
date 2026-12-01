@@ -496,7 +496,8 @@ def suspend_active(conn: sqlite3.Connection) -> int:
             except Exception:  # noqa: BLE001 —— 停机路径尽力而为
                 pass
         set_status(conn, r["id"], "suspended",
-                   suspend_kind=SUSPEND_SYSTEM_RESTART)
+                   suspend_kind=SUSPEND_SYSTEM_RESTART,
+                   from_statuses=("running", "projecting"))
         n += 1
     conn.commit()
     return n
@@ -520,7 +521,8 @@ def heal_stale_runs(conn: sqlite3.Connection) -> dict:
             except Exception:  # noqa: BLE001
                 pass
         set_status(conn, r["id"], "suspended",
-                   suspend_kind=SUSPEND_SYSTEM_RESTART)
+                   suspend_kind=SUSPEND_SYSTEM_RESTART,
+                   from_statuses=("running", "projecting"))
         healed += 1
     conn.commit()
     return {"healed": healed, "terminated": terminated}

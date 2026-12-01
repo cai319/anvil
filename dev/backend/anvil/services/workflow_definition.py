@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import sqlite3
 
-from .. import config
+from .. import config, run_status
 from ..definition_schema import (
     definition_schema_version, entry_texts, validate_definition_shapes,
     validate_entry,
@@ -2914,8 +2914,13 @@ def _complete_plan_run(conn: sqlite3.Connection, wf: dict, step: dict,
         return
     run_row = conn.execute(
         "SELECT status FROM runs WHERE id=?", (step["run_id"],)).fetchone()
-    conn.execute("UPDATE runs SET status='completed', ended_at=? WHERE id=?",
-                 (now, step["run_id"]))
+    # CAS：只允许活跃 run 完成；并发终态（失败/放弃）不被覆盖。
+    cur = conn.execute(
+        "UPDATE runs SET status='completed', ended_at=? WHERE id=? AND status IN "
+        f"({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
+        (now, step["run_id"]))
+    if cur.rowcount != 1:
+        return
     ledger.emit(
         conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wf["id"],
         execution_no=wf.get("execution_no"), step_id=step_id,
@@ -3165,7 +3170,8 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
         review = build_cycle_plan_review(conn, wf, cycles)
         conn.execute(
             "UPDATE workflow_steps SET status='submitted', summary=?, plan_json=?, "
-            "submitted_at=?, updated_at=? WHERE workflow_id=? AND step_id=?",
+            "submitted_at=?, updated_at=? WHERE workflow_id=? AND step_id=? "
+            "AND status='running'",
             (summary + "（待人工批准）", jdumps(stored), now, now,
              wf["id"], step_id))
         updated = next(
@@ -3185,7 +3191,8 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
 
     conn.execute(
         "UPDATE workflow_steps SET status='approved', summary=?, plan_json=?, "
-        "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=?",
+        "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=? "
+        "AND status='running'",
         (summary, jdumps(stored), now, now, wf["id"], step_id))
     # 生产者 cycles 落库后立即展开消费者 loop；任何校验失败都回滚整次提交。
     _expand_runtime_consumer_loops(conn, wf, step_id, cycles, now)
@@ -3281,7 +3288,8 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             # 未批准不产生任何可执行步骤：只保存 plan_json 与评审包。
             conn.execute(
                 "UPDATE workflow_steps SET status='submitted', summary=?, plan_json=?, "
-                "submitted_at=?, updated_at=? WHERE workflow_id=? AND step_id=?",
+                "submitted_at=?, updated_at=? WHERE workflow_id=? AND step_id=? "
+                "AND status='running'",
                 (summary + "（待人工批准）", jdumps(plan), now, now, wid, step_id))
             updated = next(s for s in get_workflow(conn, wid)["steps"]
                            if s["step_id"] == step_id)
@@ -3312,7 +3320,8 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         _insert_generated_steps(conn, wid, step_id, generated, now)
         conn.execute(
             "UPDATE workflow_steps SET status='approved', summary=?, plan_json=?, "
-            "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=?",
+            "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=? "
+            "AND status='running'",
             (summary, jdumps(plan), now, now, wid, step_id))
         _complete_plan_run(conn, wf, step, step_id, now)
         _step_activity(

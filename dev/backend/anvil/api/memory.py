@@ -169,7 +169,13 @@ def reset_my_session(body: dict, request: Request, conn=Depends(get_db),
         role, cic=True, task_id=task_id,
         slice_key=run.get("cycle_key") or run.get("slice_key"))
     services.runs.set_native_session(conn, run["id"], None)
-    services.runs.set_status(conn, run["id"], "created")
+    # CAS：活跃 run 才能复位重投；并发终态（完成/失败/放弃）不可复活。
+    if not services.runs.set_status(
+            conn, run["id"], "created",
+            from_statuses=run_status.ACTIVE_RUN_STATUSES):
+        raise HTTPException(
+            status_code=409,
+            detail="run finished while resetting; cannot revive terminal run")
     ledger.emit_audit(
         conn, role_slug=role,
         task_id=task_id,

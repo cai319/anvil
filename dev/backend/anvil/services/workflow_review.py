@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from .. import run_status
 from ..sandbox import job_status
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import dossier, leases, ledger, reviews, slice_decisions
@@ -108,20 +109,24 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             # AI may only recommend approval under joint authority. The run is
             # finished, the step waits for a human, and the packet stays open.
             if step["run_id"]:
-                conn.execute(
-                    "UPDATE runs SET status='completed', ended_at=? WHERE id=?",
+                cur = conn.execute(
+                    "UPDATE runs SET status='completed', ended_at=? WHERE id=? "
+                    "AND status IN "
+                    f"({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
                     (now, step["run_id"]))
-                ledger.emit(
-                    conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wid,
-                    execution_no=wf.get("execution_no"), step_id=step_id,
-                    run_id=step["run_id"], actor_type="role", actor=step["role_slug"],
-                    payload={"status": "completed", "prev": "running"},
-                    mirror_activity=True, activity_kind="run",
-                    activity_role=step["role_slug"],
-                )
+                if cur.rowcount == 1:
+                    ledger.emit(
+                        conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wid,
+                        execution_no=wf.get("execution_no"), step_id=step_id,
+                        run_id=step["run_id"], actor_type="role", actor=step["role_slug"],
+                        payload={"status": "completed", "prev": "running"},
+                        mirror_activity=True, activity_kind="run",
+                        activity_role=step["role_slug"],
+                    )
             conn.execute(
                 "UPDATE workflow_steps SET status='submitted', submitted_at=?, feedback=?, "
-                "updated_at=? WHERE workflow_id=? AND step_id=?",
+                "updated_at=? WHERE workflow_id=? AND step_id=? "
+                "AND status IN ('running','submitted')",
                 (now, feedback, now, wid, step_id))
             _step_activity(conn, wf["task_id"], step["role_slug"], step, "submitted",
                            "AI 建议通过，等待人工确认")
@@ -157,22 +162,27 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             run_row = conn.execute(
                 "SELECT status FROM runs WHERE id=?", (step["run_id"],)).fetchone()
             if run_row is None or run_row["status"] != "completed":
-                conn.execute("UPDATE runs SET status='completed', ended_at=? WHERE id=?",
-                             (now, step["run_id"]))
-                ledger.emit(
-                    conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wid,
-                    execution_no=wf.get("execution_no"), step_id=step_id,
-                    run_id=step["run_id"], actor_type="role", actor=step["role_slug"],
-                    payload={"status": "completed",
-                             "prev": run_row["status"] if run_row else None},
-                    mirror_activity=True, activity_kind="run",
-                    activity_role=step["role_slug"],
-                )
+                cur = conn.execute(
+                    "UPDATE runs SET status='completed', ended_at=? WHERE id=? "
+                    "AND status IN "
+                    f"({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
+                    (now, step["run_id"]))
+                if cur.rowcount == 1:
+                    ledger.emit(
+                        conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wid,
+                        execution_no=wf.get("execution_no"), step_id=step_id,
+                        run_id=step["run_id"], actor_type="role", actor=step["role_slug"],
+                        payload={"status": "completed",
+                                 "prev": run_row["status"] if run_row else None},
+                        mirror_activity=True, activity_kind="run",
+                        activity_role=step["role_slug"],
+                    )
 
         if approve:
             conn.execute(
                 "UPDATE workflow_steps SET status='approved', feedback=COALESCE(?, feedback), "
-                "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=?",
+                "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=? "
+                "AND status IN ('running','submitted')",
                 (feedback, now, now, wid, step_id))
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "approved", feedback or None)
@@ -203,7 +213,8 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             conn.execute(
                 "UPDATE workflow_steps SET status='failed', feedback=?, "
                 "failure_reason='rework_exhausted', ended_at=?, updated_at=? "
-                "WHERE workflow_id=? AND step_id=?",
+                "WHERE workflow_id=? AND step_id=? "
+                "AND status IN ('running','submitted')",
                 (note, now, now, wid, step_id))
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "rework_exhausted", note)
@@ -246,7 +257,7 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 "ended_at=NULL, summary=NULL, failure_reason=NULL, feedback=?, "
                 "recovery_count=0, next_retry_at=NULL, nudge_count=0, last_nudge_at=NULL, "
                 "lease_id=NULL, fence_token=0, updated_at=? "
-                "WHERE workflow_id=? AND step_id=?",
+                "WHERE workflow_id=? AND step_id=? AND status != 'running'",
                 (note, now, wid, tid))
             slice_decisions.cancel_for_slice(
                 conn, wid, tid, reason="slice_rework")
@@ -265,7 +276,8 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         conn.execute(
             "UPDATE workflow_steps SET status='pending', run_id=NULL, started_at=NULL, "
             "ended_at=NULL, summary=NULL, feedback=?, rework_count=?, updated_at=?, "
-            "lease_id=NULL, fence_token=0 WHERE workflow_id=? AND step_id=?",
+            "lease_id=NULL, fence_token=0 WHERE workflow_id=? AND step_id=? "
+            "AND status IN ('running','submitted')",
             (note, count, now, wid, step_id))
         slice_decisions.cancel_for_slice(
             conn, wid, step_id, reason="slice_rework")
