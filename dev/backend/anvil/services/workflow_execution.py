@@ -460,10 +460,13 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         # enough to open the packet and put it in the human inbox.
         if s.get("kind") == "decision" and reviews.authority_of(s) == "human":
             now = now_iso()
-            conn.execute(
+            cur = conn.execute(
                 "UPDATE workflow_steps SET status='submitted', submitted_at=?, updated_at=?, "
-                "summary=COALESCE(summary, ?) WHERE workflow_id=? AND step_id=?",
+                "summary=COALESCE(summary, ?) WHERE workflow_id=? AND step_id=? "
+                "AND status='pending'",
                 (now, now, "等待人工决策", wid, s["step_id"]))
+            if cur.rowcount != 1:
+                continue  # 并发写者已推进该步骤，不重复开包
             reviews.ensure_packet(
                 conn, wf, {**s, "summary": None, "status": "submitted"},
                 created_by="system", commit=False)
@@ -564,7 +567,8 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
             leases.release(conn, lease["id"])
             conn.execute(
                 "UPDATE workflow_steps SET status='pending', lease_id=NULL, fence_token=0, "
-                "started_at=NULL, updated_at=? WHERE workflow_id=? AND step_id=?",
+                "started_at=NULL, updated_at=? WHERE workflow_id=? AND step_id=? "
+                "AND status='running'",
                 (now_iso(), wid, s["step_id"]))
             conn.commit()
             raise
@@ -938,7 +942,8 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     else:
         conn.execute(
             "UPDATE workflow_steps SET status='approved', ended_at=?, updated_at=? "
-            "WHERE workflow_id=? AND step_id=?", (now, now, wid, step_id))
+            "WHERE workflow_id=? AND step_id=? AND status='submitted'",
+            (now, now, wid, step_id))
         _step_activity(conn, wf["task_id"], role, step, "approved", summary)
     # 运行上限超限：升级人工（收件箱 + 评审包 risk），不硬失败、不阻塞推进。
     cap_report = run_caps.evaluate(conn, wf, {**step, "diff_stats": diff_stats})
@@ -1017,7 +1022,7 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
                     "started_at=NULL, ended_at=NULL, summary=NULL, failure_reason=NULL, "
                     "recovery_count=0, next_retry_at=NULL, nudge_count=0, "
                     "last_nudge_at=NULL, lease_id=NULL, fence_token=0, updated_at=? "
-                    "WHERE workflow_id=? AND step_id=?",
+                    "WHERE workflow_id=? AND step_id=? AND status != 'running'",
                     (now, wid, tid))
                 slice_decisions.cancel_for_slice(
                     conn, wid, tid, reason="slice_rework")
@@ -1031,7 +1036,8 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
             "UPDATE workflow_steps SET status='pending', run_id=NULL, started_at=NULL, "
             "ended_at=NULL, summary=NULL, recovery_count=0, next_retry_at=NULL, "
             "nudge_count=0, last_nudge_at=NULL, lease_id=NULL, fence_token=0, "
-            "updated_at=? WHERE workflow_id=? AND step_id=?",
+            "updated_at=? WHERE workflow_id=? AND step_id=? "
+            "AND status IN ('failed','rejected')",
             (now, wid, step_id))
         slice_decisions.cancel_for_slice(conn, wid, step_id, reason="slice_rework")
         if step and step.get("kind") == "decision":
@@ -1119,7 +1125,8 @@ def rebind_run_to_step(conn: sqlite3.Connection, wid: str, step_id: str,
         "ended_at=NULL, next_retry_at=NULL, recovery_count=0, nudge_count=0, "
         "last_nudge_at=NULL, lease_id=?, fence_token=?, updated_at=?, "
         "rework_count=CASE WHEN kind='decision' THEN 0 ELSE rework_count END "
-        "WHERE workflow_id=? AND step_id=?",
+        "WHERE workflow_id=? AND step_id=? "
+        "AND status IN ('failed','rejected','pending')",
         (run_id, now, lease["id"], int(lease["fence"]), now, wid, step_id))
     ledger.emit(
         conn, "step.run_rebound", task_id=wf["task_id"], workflow_id=wid,
@@ -1152,11 +1159,14 @@ def _end_run_for_step(conn: sqlite3.Connection, wf: dict, step: dict, *,
     # 步骤结束/重排：清掉指向旧 run 的入站回切标记。
     from . import dispatch as dispatch_service
     dispatch_service.clear_inbound_context_returns(conn, run_id)
-    conn.execute(
+    cur = conn.execute(
         "UPDATE runs SET status='failed', ended_at=?, "
         "failure_class=COALESCE(?, failure_class), "
-        "failure_message=COALESCE(?, failure_message) WHERE id=?",
+        "failure_message=COALESCE(?, failure_message) WHERE id=? "
+        f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
         (now, failure_class, failure_message, run_id))
+    if cur.rowcount != 1:
+        return
     ledger.emit(
         conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wf["id"],
         execution_no=wf.get("execution_no"), step_id=step["step_id"], run_id=run_id,

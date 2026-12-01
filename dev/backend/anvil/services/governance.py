@@ -155,7 +155,9 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
             "SELECT id FROM runs WHERE task_id=? AND status NOT IN "
             f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
             (tid,)).fetchall():
-            runs_service.set_status(conn, run["id"], "abandoned", ended_at=now)
+            runs_service.set_status(
+                conn, run["id"], "abandoned", ended_at=now,
+                from_statuses=run_status.ACTIVE_RUN_STATUSES)
         conn.execute(
             "UPDATE task_role_claims SET status='released', lease_expires_at=NULL, updated_at=? "
             "WHERE task_id=? AND status='working'", (now, tid)
@@ -182,7 +184,9 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
             "SELECT id FROM runs WHERE task_id=? AND role_slug=? AND status NOT IN "
             f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
             (c["task_id"], c["role_slug"])).fetchall():
-            runs_service.set_status(conn, run["id"], "abandoned", ended_at=now)
+            runs_service.set_status(
+                conn, run["id"], "abandoned", ended_at=now,
+                from_statuses=run_status.ACTIVE_RUN_STATUSES)
         other = conn.execute(
             "SELECT role_slug FROM task_role_claims WHERE task_id=? AND status='working' "
             "ORDER BY claimed_at LIMIT 1", (c["task_id"],)

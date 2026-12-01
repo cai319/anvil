@@ -354,9 +354,14 @@ def preempt(conn: sqlite3.Connection, role: str, *, reason: str = "task wake") -
     ids: list[str] = []
     for row in rows:
         run_id = str(row["id"])
-        conn.execute(
+        # CAS：只抢占仍是活跃态的 run；并发进入终态（完成/失败）不覆盖。
+        cur = conn.execute(
             "UPDATE runs SET status='abandoned', ended_at=?, failure_class='preempted' "
-            "WHERE id=?", (now, run_id))
+            f"WHERE id=? AND status IN "
+            f"({run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)})",
+            (now, run_id, *run_status.ACTIVE_RUN_STATUSES))
+        if cur.rowcount != 1:
+            continue
         _emit_once(
             conn, PREEMPT_EVENT, task_id=None, role=role, trigger="preempt",
             key=run_id, payload={"role": role, "run_id": run_id, "reason": reason,

@@ -661,7 +661,9 @@ def _complete_runs(conn: sqlite3.Connection, tid: str, role: str | None = None) 
             (tid,),
         ).fetchall()
     for r in rows:
-        runs_service.set_status(conn, r["id"], "completed", ended_at=now_iso())
+        runs_service.set_status(
+            conn, r["id"], "completed", ended_at=now_iso(),
+            from_statuses=run_status.ACTIVE_RUN_STATUSES)
 
 
 def _team_all_submitted(conn: sqlite3.Connection, tid: str, assignees: list[str]) -> bool:

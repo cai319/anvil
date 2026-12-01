@@ -926,7 +926,9 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
             f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
             (task_id, planner),
         ).fetchall():
-            runs_service.set_status(conn, row["id"], "abandoned", ended_at=now_iso())
+            runs_service.set_status(
+                conn, row["id"], "abandoned", ended_at=now_iso(),
+                from_statuses=run_status.ACTIVE_RUN_STATUSES)
     else:
         existing = conn.execute(
             "SELECT * FROM runs WHERE task_id=? AND role_slug=? AND origin='clarify' "
