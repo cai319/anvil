@@ -1,0 +1,45 @@
+import { BASE, authFetch, json, req } from "./http";
+import type { Schemas } from "./http";
+
+/** 运行状态：由后端 OpenAPI（RunStatus）派生。 */
+export type RunStatus = Schemas["RunStatus"];
+
+export type Run = Required<Schemas["RunOut"]>;
+
+export type TimelineEvent = Required<Schemas["TimelineEventOut"]>;
+
+type ContextManifestBlock = Required<Schemas["ContextManifestBlockOut"]>;
+
+export type ContextManifest = Required<
+  Omit<Schemas["ContextManifestOut"], "blocks" | "omitted">
+> & {
+  blocks: ContextManifestBlock[];
+  omitted: ContextManifestBlock[];
+};
+
+export const runsApi = {
+  // runs（运行生命周期）
+  listRuns: (): Promise<Run[]> => authFetch(`${BASE}/runs`).then((r) => json<Run[]>(r)),
+  listActiveRuns: (): Promise<Run[]> => authFetch(`${BASE}/runs?active=true`).then((r) => json<Run[]>(r)),
+  startRun: (roleSlug: string, taskId: string): Promise<Run> =>
+    req("POST", `/runs`, { role_slug: roleSlug, task_id: taskId }).then((r) => json<Run>(r)),
+  listRoleRuns: (roleSlug: string): Promise<Run[]> =>
+    authFetch(`${BASE}/runs?role_slug=${encodeURIComponent(roleSlug)}`).then((r) => json<Run[]>(r)),
+  getRun: (id: string): Promise<Run> => authFetch(`${BASE}/runs/${id}`).then((r) => json<Run>(r)),
+  getRunTimeline: (id: string): Promise<TimelineEvent[]> =>
+    authFetch(`${BASE}/runs/${id}/timeline`).then((r) => json<TimelineEvent[]>(r)),
+  getRunLog: (id: string): Promise<{ run_id: string; exists: boolean; content: string }> =>
+    authFetch(`${BASE}/runs/${id}/log`).then((r) => json(r)),
+  getRunSnapshot: (id: string): Promise<Record<string, unknown>> =>
+    authFetch(`${BASE}/runs/${id}/snapshot`).then((r) => json(r)),
+  getRunContextManifest: (id: string, kind?: string): Promise<ContextManifest[]> =>
+    authFetch(`${BASE}/runs/${id}/context-manifest${kind ? `?kind=${encodeURIComponent(kind)}` : ""}`)
+      .then((r) => json<ContextManifest[]>(r)),
+  restartRun: (id: string): Promise<Run> => req("POST", `/runs/${id}/restart`, {}).then((r) => json(r)),
+  sessionResetRun: (id: string): Promise<Run> => req("POST", `/runs/${id}/session-reset`, {}).then((r) => json(r)),
+  fullResetRun: (id: string): Promise<Run> => req("POST", `/runs/${id}/full-reset`, {}).then((r) => json(r)),
+  releaseRun: (id: string): Promise<void> =>
+    req("DELETE", `/runs/${id}`).then((r) => {
+      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    }),
+};
