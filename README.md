@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.68.5（WSL2 严格档 provisioning 兼容 apt 代理：先按现有代理安装，失败后自动禁用代理直连重试；包含 v1.68.4 settings.json 读取加固、v1.68.2 OAuth 回退、v1.68.1 launcher/严格档/409 修复与任务档案 UI，v1.68 交付件聚合/显式登记与问题板后启用，v1.67 授权/CAS/UTC、前端结构、死代码清理与 slice_key→cycle_key 全量迁移，v1.66 模板化提示词、单次上下文包与 loop v2）
+- **当前版本**：v1.68.6（Windows 严格档改为 WSL2 直跑：移除 bwrap/provisioning/anvil-sbx，隐藏 `/mnt`，源只读 bind，按需 `inputs`，nobody 运行，取消/重启清理；包含 v1.68.5 WSL2 apt 代理回退、v1.68.4 settings.json 读取加固、v1.68.2 OAuth 回退、v1.68.1 launcher/严格档/409 修复与任务档案 UI，v1.68 交付件聚合/显式登记与问题板后启用，v1.67 授权/CAS/UTC、前端结构、死代码清理与 slice_key→cycle_key 全量迁移，v1.66 模板化提示词、单次上下文包与 loop v2）
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -642,9 +642,10 @@ cd dev
 pytest tests/ -q
 ```
 
-当前基线：**2114 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
-`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.68.5 覆盖 WSL2 provisioning
-apt 代理回退；v1.68.4 覆盖 Windows Claude settings.json BOM/OAuth token 读取；v1.68.3
+当前基线：**2138 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
+`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.68.6 覆盖 WSL2 直跑、
+按需 `inputs` 与取消/残留清理；v1.68.5 覆盖 WSL2 provisioning apt 代理回退；
+v1.68.4 覆盖 Windows Claude settings.json BOM/OAuth token 读取；v1.68.3
 覆盖 Windows Claude settings.json 本地代理/API 桥接；v1.68.2 覆盖 Windows Claude
 OAuth token 自动桥接；v1.68.1 覆盖 Windows launcher 绝对路径/冻结报错、严格档可选与
 修订 blocked_by 去重；v1.68.0 覆盖交付件聚合/显式登记与
@@ -849,6 +850,7 @@ anvil init
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [docs/v1.68.6-release.md](docs/v1.68.6-release.md)：v1.68.6 WSL2 直跑、按需 inputs 与取消/清理
 - [docs/v1.68.5-release.md](docs/v1.68.5-release.md)：v1.68.5 WSL2 provisioning apt 代理回退
 - [docs/v1.68.4-release.md](docs/v1.68.4-release.md)：v1.68.4 Windows settings.json 读取加固（BOM/OAuth token）
 - [docs/v1.68.3-release.md](docs/v1.68.3-release.md)：v1.68.3 Windows 沙箱桥接本地代理/API settings env
