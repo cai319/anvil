@@ -204,6 +204,8 @@ export function useTaskDetailData(id: string) {
         setRuns(runs);
         setClarification(clar);
         setDecisions(decs);
+        // 一次成功的加载必须清掉旧的瞬时错误，页面不能永久停在错误态。
+        setError(null);
         const active = new Set([
           "created", "projecting", "running", "submitted", "reviewing", "suspended",
         ]);

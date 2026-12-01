@@ -57,6 +57,20 @@ def test_create_list_get_cancel(tmp_path, monkeypatch):
         conn.close()
 
 
+def test_cancel_queued_job_records_finished_at_and_reason(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "strict_available", lambda: (True, "docker ready"))
+    conn = _conn(tmp_path)
+    try:
+        job = sandbox.create_job(
+            conn, spec_raw=_raw(), actor_role="human", actor_is_human=True)
+        canceled = sandbox.cancel_job(conn, job["id"])
+        assert canceled["status"] == "canceled"
+        assert canceled["finished_at"]
+        assert canceled["failure_reason"] == "canceled"
+    finally:
+        conn.close()
+
+
 def test_cancel_running_job_calls_runner_kill(tmp_path, monkeypatch):
     class Runner:
         name = "wsl_direct"
@@ -285,6 +299,33 @@ def test_cleanup_orphans_removes_expired_job_dir(tmp_path, monkeypatch):
         result = sandbox.cleanup_orphans(conn)
         assert result["jobs"] == 1
         assert not job_dir.exists()
+    finally:
+        conn.close()
+
+
+def test_cleanup_orphans_normalizes_legacy_cancelled_job(tmp_path, monkeypatch):
+    """历史 replan 写入的双 l `cancelled` 无 finished_at；清理必须能回收。"""
+    from anvil import config
+
+    monkeypatch.setattr(config, "SANDBOX_JOBS_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(config, "SANDBOX_JOB_RETENTION_DAYS", 0)
+    conn = _conn(tmp_path)
+    try:
+        conn.execute(
+            "INSERT INTO sandbox_jobs (id, kind, created_by, spec_json, spec_hash, "
+            "status, created_at, finished_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("legacy", "check", "human", "{}", "h", "cancelled",
+             "2020-01-01T00:00:00Z", None, "2020-01-01T00:00:00Z"))
+        conn.commit()
+        job_dir = tmp_path / "jobs" / "legacy"
+        job_dir.mkdir(parents=True)
+        result = sandbox.cleanup_orphans(conn)
+        assert result["jobs"] == 1
+        assert not job_dir.exists()
+        row = sandbox.get_job(conn, "legacy")
+        assert row["status"] == "canceled"
+        assert row["finished_at"] == "2020-01-01T00:00:00Z"
+        assert row["failure_reason"] == "canceled"
     finally:
         conn.close()
 
