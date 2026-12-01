@@ -24,6 +24,20 @@ class _RecordingOrch:
         self.pumped.append((run_id, event))
 
 
+class _FlakyOrch(_RecordingOrch):
+    """前 ``fail_times`` 次投递抛错，模拟瞬时 pump 失败。"""
+
+    def __init__(self, fail_times: int = 1) -> None:
+        super().__init__()
+        self.remaining_failures = fail_times
+
+    def pump(self, db_path, run_id, event, payload) -> None:
+        if self.remaining_failures > 0:
+            self.remaining_failures -= 1
+            raise RuntimeError("transient pump failure")
+        super().pump(db_path, run_id, event, payload)
+
+
 def _iso_ago(seconds: int) -> str:
     return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
 
@@ -68,10 +82,11 @@ def _seed_step_run(conn, role: str = "dev", *, task_id: str | None = "T1",
 
 def _seed_plain_run(conn, role: str = "dev", *, task_id: str | None = None,
                     started_seconds_ago: int = 0, recovery_count: int = 0,
-                    suspend_kind: str | None = "system_restart") -> str:
+                    suspend_kind: str | None = "system_restart",
+                    origin: str | None = None) -> str:
     from anvil.services import runs as runs_service
 
-    run = runs_service.create_run(conn, role, task_id)
+    run = runs_service.create_run(conn, role, task_id, origin=origin)
     started = _iso_ago(started_seconds_ago)
     conn.execute(
         "UPDATE runs SET status='suspended', suspend_kind=?, started_at=?, "
@@ -220,5 +235,240 @@ async def test_restart_recovery_cap_turns_environment_and_notifies(client, app):
             "AND role_slug='system' AND kind='comment' "
             "AND payload_json LIKE '%system_restart_max_attempts%'").fetchone()["n"]
         assert notifications == 1
+    finally:
+        conn.close()
+
+
+def test_busy_skipped_non_step_run_recovers_on_later_tick(app):
+    """角色忙被跳过的非步骤 run（mention）在后续 tick 仍会被恢复。
+
+    回归：恢复曾是「进程内一次性」的，第一个 tick 空跑后后续 tick 不再尝试。
+    """
+    from anvil.db import open_conn
+    from anvil.scheduler import Scheduler
+    from anvil.services import runs as runs_service
+
+    conn = open_conn(app.state.db_path)
+    try:
+        suspended = _seed_plain_run(
+            conn, role="dev", task_id="T1", started_seconds_ago=0,
+            origin="mention")
+        _seed_task(conn, "T-BUSY")
+        busy = runs_service.create_run(conn, "dev", "T-BUSY")
+        conn.execute("UPDATE runs SET status='running' WHERE id=?", (busy["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+
+    orch = _RecordingOrch()
+    sched = Scheduler(app.state.db_path, orch)
+    sched.tick_once()  # 角色忙 → 本 tick 跳过
+
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _run_row(conn, suspended)["recovery_count"] == 0
+        conn.execute("UPDATE runs SET status='completed' WHERE id=?", (busy["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+    assert (suspended, "resume") not in orch.pumped
+
+    sched.tick_once()  # 后续 tick：角色空闲 → 恢复被跳过的 run
+
+    assert (suspended, "resume") in orch.pumped
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _run_row(conn, suspended)["recovery_count"] == 1
+    finally:
+        conn.close()
+
+
+def test_non_step_planner_mention_reply_runs_recover(app):
+    """planner / mention / reply 等非步骤 run 同样纳入重启恢复。"""
+    from anvil.db import open_conn
+    from anvil.scheduler import Scheduler
+
+    conn = open_conn(app.state.db_path)
+    try:
+        runs = {
+            origin: _seed_plain_run(
+                conn, role=f"{origin}-role", task_id="T1",
+                started_seconds_ago=0, origin=origin)
+            for origin in ("planner", "mention", "reply")
+        }
+    finally:
+        conn.close()
+
+    orch = _RecordingOrch()
+    Scheduler(app.state.db_path, orch).tick_once()
+
+    for run_id in runs.values():
+        assert (run_id, "resume") in orch.pumped
+    conn = open_conn(app.state.db_path)
+    try:
+        for run_id in runs.values():
+            assert _run_row(conn, run_id)["recovery_count"] == 1
+    finally:
+        conn.close()
+
+
+def test_backoff_skipped_run_retried_on_later_tick(app):
+    """退避未到的 run 本 tick 跳过，退避期满后的 tick 会再次尝试。"""
+    from anvil.db import open_conn
+    from anvil.scheduler import Scheduler
+    from anvil.util import now_iso
+
+    conn = open_conn(app.state.db_path)
+    try:
+        # recovery_count=1 → 本次是第 2 次恢复，受指数退避约束。
+        run_id = _seed_plain_run(
+            conn, role="dev", task_id="T1", started_seconds_ago=0,
+            recovery_count=1)
+    finally:
+        conn.close()
+
+    orch = _RecordingOrch()
+    sched = Scheduler(app.state.db_path, orch)
+    sched.tick_once()
+
+    assert (run_id, "resume") not in orch.pumped
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _run_row(conn, run_id)["recovery_count"] == 1
+        # 推进时钟：把上次尝试时间改到退避窗口之外。
+        conn.execute("UPDATE runs SET started_at='2020-01-01T00:00:00+00:00' "
+                     "WHERE id=?", (run_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    sched.tick_once()
+
+    assert (run_id, "resume") in orch.pumped
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _run_row(conn, run_id)["recovery_count"] == 2
+        assert _run_row(conn, run_id)["suspend_kind"] == "system_restart"
+    finally:
+        conn.close()
+
+
+def test_transient_pump_failure_retried_on_later_tick(app):
+    """单次 pump 失败不吞掉恢复：不消耗恢复预算，后续 tick 继续尝试。"""
+    from anvil.db import open_conn
+    from anvil.scheduler import Scheduler
+
+    conn = open_conn(app.state.db_path)
+    try:
+        run_id = _seed_plain_run(
+            conn, role="dev", task_id="T1", started_seconds_ago=0)
+    finally:
+        conn.close()
+
+    orch = _FlakyOrch(fail_times=1)
+    sched = Scheduler(app.state.db_path, orch)
+    sched.tick_once()  # pump 抛错 → 不计入恢复次数
+
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _run_row(conn, run_id)["recovery_count"] == 0
+        assert _run_row(conn, run_id)["status"] == "suspended"
+    finally:
+        conn.close()
+    assert (run_id, "resume") not in orch.pumped
+
+    sched.tick_once()  # 后续 tick：pump 恢复成功
+
+    assert (run_id, "resume") in orch.pumped
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _run_row(conn, run_id)["recovery_count"] == 1
+    finally:
+        conn.close()
+
+
+def test_same_role_recovers_one_run_per_tick(app):
+    """每 tick 同角色只恢复一个；另一个留到后续 tick。"""
+    from anvil.db import open_conn
+    from anvil.scheduler import Scheduler
+
+    conn = open_conn(app.state.db_path)
+    try:
+        first = _seed_plain_run(conn, role="dev", task_id="T1",
+                                started_seconds_ago=10)
+        second = _seed_plain_run(conn, role="dev", task_id="T1",
+                                 started_seconds_ago=0)
+    finally:
+        conn.close()
+
+    orch = _RecordingOrch()
+    sched = Scheduler(app.state.db_path, orch)
+    sched.tick_once()
+
+    tick1 = [rid for rid, event in orch.pumped if event == "resume"]
+    assert tick1 == [first]
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _run_row(conn, first)["recovery_count"] == 1
+        assert _run_row(conn, second)["recovery_count"] == 0
+    finally:
+        conn.close()
+
+    sched.tick_once()
+
+    assert (second, "resume") in orch.pumped
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _run_row(conn, second)["recovery_count"] == 1
+    finally:
+        conn.close()
+
+
+def test_max_attempts_enforced_across_ticks(app):
+    """跨 tick 仍遵守上限 3：第 3 次恢复后，下一次尝试转 environment。"""
+    from anvil.db import open_conn
+    from anvil.scheduler import Scheduler
+
+    conn = open_conn(app.state.db_path)
+    try:
+        # 已恢复 2 次；上次尝试很久以前（退避已过）。
+        run_id = _seed_plain_run(
+            conn, role="dev", task_id="T1", started_seconds_ago=3600,
+            recovery_count=2)
+    finally:
+        conn.close()
+
+    orch = _RecordingOrch()
+    sched = Scheduler(app.state.db_path, orch)
+    sched.tick_once()  # 第 3 次恢复
+
+    assert (run_id, "resume") in orch.pumped
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _run_row(conn, run_id)["recovery_count"] == 3
+        assert _run_row(conn, run_id)["suspend_kind"] == "system_restart"
+    finally:
+        conn.close()
+
+    # 让第 3 次恢复的退避时间已过，下一次尝试必然超限。
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute("UPDATE runs SET started_at='2020-01-01T00:00:00+00:00' "
+                     "WHERE id=?", (run_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    before = list(orch.pumped)
+    sched.tick_once()  # 第 4 次尝试 > 3 → environment
+
+    assert orch.pumped == before
+    conn = open_conn(app.state.db_path)
+    try:
+        row = _run_row(conn, run_id)
+        assert row["status"] == "suspended"
+        assert row["suspend_kind"] == "environment"
+        assert row["recovery_exhausted"] == 1
+        assert row["recovery_count"] == 3
+        assert row["failure_class"] is None
     finally:
         conn.close()

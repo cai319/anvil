@@ -1414,6 +1414,13 @@ def test_context_switch_marks_old_running_run_suspended(env, monkeypatch):
 
     assert mgr._switch_context_inner(conn, r, item, "__global__") is True
     assert _run_status(mgr.db_path, run["id"]) == "suspended"
+    # 正常上下文切换不是后端重启：不能用 system_restart 抹黑恢复队列/UI。
+    conn2 = open_conn(mgr.db_path)
+    try:
+        row = runs_service.get_run(conn2, run["id"])
+    finally:
+        conn2.close()
+    assert row["suspend_kind"] == runs_service.SUSPEND_IDLE
 
 
 def test_delivery_refresh_drops_committed_unread_block(tmp_path):

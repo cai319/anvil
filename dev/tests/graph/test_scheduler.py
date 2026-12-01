@@ -703,12 +703,16 @@ def test_recover_failed_dispatch_run_before_claim(tmp_path, monkeypatch):
 
 
 def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
-    """P1.14：23 个阶段收敛为 ≤12 个域入口，顺序必须逐项不变。"""
+    """P1.14：阶段收敛为 12 个域入口，顺序必须逐项不变。
+
+    重启恢复是每 tick 的常规阶段且必须早于 advance（#137）。
+    """
     env = make_env(tmp_path, monkeypatch)
     sched = Scheduler(env["db_path"], env["orch"])
     domains = sched._phase_domains(None)  # 只构造，不执行
     names = [name for _, phases in domains for name, _ in phases]
     assert names == [
+        "resume_restarted_runs",
         "governance",
         "advance_workflows",
         "flush_wake_requests",
@@ -739,8 +743,9 @@ def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
     ]
     assert len(domains) <= 12
     assert [domain for domain, _ in domains] == [
-        "governance", "advance", "wake", "maintenance", "evolution",
-        "finalize", "dispatch", "recovery", "monitor", "reap", "reconcile",
+        "restart_recovery", "governance", "advance", "wake", "maintenance",
+        "evolution", "finalize", "dispatch", "recovery", "monitor", "reap",
+        "reconcile",
     ]
 
 

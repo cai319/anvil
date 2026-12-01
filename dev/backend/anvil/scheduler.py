@@ -1,6 +1,8 @@
 """后台调度器（threading.Thread）：替代手动 `POST /control/tick` 的常驻循环。
 
 每 `SCHEDULER_INTERVAL` 秒：
+  0. 重启恢复 —— 每 tick 恢复 `suspended/system_restart` 的步骤与非步骤 run
+     （早于 advance；被角色忙/退避/瞬态失败跳过的 run 下个 tick 继续）。
   1. `governance.tick` —— 回收过期租约 + 为 todo 任务建 run（status=created，不 spawn）。
   2. 派发 —— pump 每个 `created` run 的 `wake` 事件（走图 project→spawn 拉起子进程）。
   3. monitor —— probe 每个 `running` run 的 session，已退出则 pump `process_exit`。
@@ -47,8 +49,6 @@ class Scheduler:
         self.interval = interval if interval is not None else config.SCHEDULER_INTERVAL
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        # 后端重启后的首个 tick 执行一次启动恢复（步骤/非步骤 system_restart run）。
-        self._startup_recovered = False
         # v1.70 M0 可观测性：最近一轮各 phase 耗时（ms），供基准脚本读取。
         self.last_phase_timings_ms: dict[str, float] = {}
         self.last_tick_ms: float = 0.0
@@ -89,6 +89,12 @@ class Scheduler:
     def _phase_domains(self, conn) -> tuple:
         """按域组织阶段；域的先后与域内阶段的顺序即调度顺序（不可随意调整）。"""
         return (
+            # 重启恢复是每 tick 的常规阶段，必须早于 advance：否则 advance 的
+            # 看门狗会先按 STEP_NUDGE_SECONDS 唤醒 system_restart 的挂起 run，
+            # 绕过恢复上限计数。角色忙/退避/pump 失败而跳过的 run 下个 tick 继续。
+            ("restart_recovery", (
+                ("resume_restarted_runs", lambda: self._resume_restarted_runs(conn)),
+            )),
             ("governance", (
                 ("governance",
                  lambda: governance.tick(conn, dispatch=True, plans_only=True)),
@@ -246,20 +252,6 @@ class Scheduler:
         self.last_phase_timings_ms = {}
         self._backup_daily()
         conn = open_conn(self.db_path)
-        recovery_started = time.perf_counter()
-        try:
-            # 启动恢复先于常规阶段：否则 advance 里的看门狗会先按 600s 规则唤醒
-            # system_restart 的挂起 run，绕过恢复上限计数。
-            self._resume_restarted_runs_once(conn)
-        except Exception:  # noqa: BLE001 —— 启动恢复失败不阻断本轮调度
-            logger.exception("scheduler startup recovery failed")
-            try:
-                conn.rollback()
-            except sqlite3.Error:
-                pass
-        finally:
-            self._record_phase_timing(
-                "startup", "resume_restarted_runs", recovery_started)
         try:
             for domain, phases in self._phase_domains(conn):
                 for name, phase in phases:
@@ -916,14 +908,6 @@ class Scheduler:
         cap = max(base, float(config.AUTO_RECOVER_MAX_BACKOFF_SECONDS))
         return min(cap, base * (2 ** max(0, int(attempt) - 1)))
 
-    def _resume_restarted_runs_once(self, conn) -> None:
-        """启动后的第一个 tick 执行一次重启恢复（新 Scheduler 实例 = 一次重启）。"""
-        if self._startup_recovered:
-            return
-        self._resume_restarted_runs(conn)
-        # 成功后才置位：瞬态失败下个 tick 仍会重试启动恢复。
-        self._startup_recovered = True
-
     @staticmethod
     def _role_busy_or_queued(conn, role: str, run_id: str) -> bool:
         """该角色是否已在执行/排队别的 run（同一角色串行，重启恢复不得叠跑）。"""
@@ -966,11 +950,13 @@ class Scheduler:
         conn.commit()
 
     def _resume_restarted_runs(self, conn) -> None:
-        """恢复 `suspended/system_restart` 的步骤与非步骤 run，不等 STEP_NUDGE_SECONDS。
+        """每 tick 恢复 `suspended/system_restart` 的步骤与非步骤 run。
 
-        跳过仍在等待 human 的 run（沿用 ``waiting_for_human`` 语义）和角色忙/排队的 run；
-        每次实际 resume 令 ``runs.recovery_count`` +1，沿用 3 次上限与指数退避。
-        超限转 environment 并写系统通知（不标 failed），避免无限重启循环。
+        这是常规调度阶段（早于 advance），不再是一次性启动恢复：角色忙/排队、
+        退避未到、pump 瞬态失败而跳过的 run 会在后续 tick 继续尝试。保留
+        「同 tick 同角色只恢复一个」的串行规则，每次实际 resume 令
+        ``runs.recovery_count`` +1，沿用 3 次上限与指数退避；超限转 environment
+        并写系统通知（不标 failed），避免无限重启循环。
         """
         if not config.RUN_AUTO_RECOVER_ENABLED:
             return
@@ -1026,6 +1012,8 @@ class Scheduler:
                 once_marker=f"restart-recovery {run_id} #{attempts}")
             conn.commit()
             if not self._pump(run_id, "resume"):
+                # 瞬态投递失败：不消耗恢复预算，也不置 exhausted；下个 tick
+                # 仍被本阶段选中（once_marker 防止重复唤醒说明）。
                 continue
             conn.execute(
                 "UPDATE runs SET recovery_count=recovery_count+1 WHERE id=?",
