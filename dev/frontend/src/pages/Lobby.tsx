@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type Channel, type Role, type RoleRuntimeStatus, type Run, type Task, type TaskRoleState, type TaskRoleStatusSummary, type Workflow } from "../api/client";
+import { queries } from "../queries";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { navigate } from "../router";
 import { formatClock, formatDateTime, formatRelative, parseTime, useNow } from "../time";
@@ -237,10 +238,10 @@ export function Lobby() {
       // 先只拉任务卡必需的数据，任务一返回就渲染；角色运行时和逐任务状态
       // 放到第二批异步补齐，避免它们拖慢首屏。
       const [t, r, n, cs] = await Promise.all([
-        api.listTasks(),
-        api.listRoles({ includeDeleted: true }),
+        queries.tasks(),
+        queries.roles({ includeDeleted: true }),
         api.listActiveRuns(),
-        api.listChannels().catch(() => [] as Channel[]),
+        queries.channels().catch(() => [] as Channel[]),
       ]);
       setTasks(t);
       setRoles(r);

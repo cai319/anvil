@@ -7,6 +7,7 @@ import {
   type Role,
   type RoleSuggestionOutcome,
 } from "../api/client";
+import { queries } from "../queries";
 import { parseRevisionConflict } from "../api/errors";
 import { loadPhase } from "../loadState";
 import { useLiveRefresh } from "../useLiveRefresh";
@@ -132,7 +133,7 @@ export function Inbox() {
   const refresh = async () => {
     try {
       const [body, pendingLessons] = await Promise.all([
-        api.getInbox(),
+        queries.inbox(),
         api.listLessons("pending").catch(() => [] as Lesson[]),
       ]);
       const byId = new Map(pendingLessons.map((lesson) => [lesson.id, lesson]));
@@ -159,7 +160,7 @@ export function Inbox() {
 
   useEffect(() => {
     refresh();
-    api.listRoles().then(setRoles).catch(() => setRoles([]));
+    queries.roles().then(setRoles).catch(() => setRoles([]));
   }, []);
 
   useLiveRefresh(refresh, {

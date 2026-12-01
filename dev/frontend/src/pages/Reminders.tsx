@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type Reminder, type Role } from "../api/client";
+import { queries } from "../queries";
 import { formatDateTime } from "../time";
 import { PageHeader } from "../components/ui";
 import { confirmDialog } from "../components/dialogs";
@@ -24,7 +25,7 @@ export function Reminders() {
   const [error, setError] = useState<string | null>(null);
 
   const refresh = () =>
-    Promise.all([api.listRoles(), api.listReminders()])
+    Promise.all([queries.roles(), api.listReminders()])
       .then(([r, rem]) => {
         setRoles(r);
         setItems(rem);

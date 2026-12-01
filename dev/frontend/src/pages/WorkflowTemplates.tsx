@@ -29,6 +29,7 @@ import {
   type WorkflowTemplate,
   type WorkflowTemplateDefinition,
 } from "../api/client";
+import { queries } from "../queries";
 import { PageHeader } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { confirmDialog } from "../components/dialogs";
@@ -316,7 +317,7 @@ export function WorkflowTemplates() {
   };
 
   useEffect(() => {
-    api.listRoles().then(setRoles).catch(() => setRoles([]));
+    queries.roles().then(setRoles).catch(() => setRoles([]));
     const draftId = new URLSearchParams(window.location.search).get("draft");
     if (draftId) {
       loadDraft(draftId).catch((e) => setError(String(e)));

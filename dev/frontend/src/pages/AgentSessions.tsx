@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type Role, type RoleRuntimeStatus, type Run, type Task } from "../api/client";
+import { queries } from "../queries";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { formatClock, parseTime, useNow } from "../time";
 import { RoleAvatar } from "../components/RoleAvatar";
@@ -27,7 +28,7 @@ export function AgentSessions({ slug }: { slug: string }) {
   const now = useNow(30_000); // 运行时长按系统当前时间刷新
 
   const refresh = () =>
-    Promise.all([api.getRole(slug), api.listRoleRuns(slug), api.listTasks()])
+    Promise.all([api.getRole(slug), api.listRoleRuns(slug), queries.tasks()])
       .then(([r, rns, ts]) => {
         setRole(r);
         setRuns(rns);

@@ -3,6 +3,12 @@ import { ApiError, type RevisionImpact } from "./errors";
 import { isRequestTimingEnabled, nowMs, recordRequest } from "./requestTiming";
 import { createRequestSignal, shouldClearSession } from "./requestControl";
 import {
+  invalidateForEvent,
+  invalidateForMutation,
+  invalidateQuery,
+  resetQueryCache,
+} from "../queryCache";
+import {
   INITIAL_SSE_STATUS,
   reduceSseStatus,
   type SseStatus,
@@ -385,6 +391,8 @@ export function subscribeUnauthorized(listener: UnauthorizedListener): () => voi
 
 function notifyUnauthorized(): void {
   clearSessionToken();
+  // Never reuse another session's cached lists after the token is rejected.
+  resetQueryCache();
   closeShared();
   for (const fn of Array.from(unauthorizedListeners)) {
     try {
@@ -444,6 +452,11 @@ function req(method: string, path: string, body?: unknown, role?: string): Promi
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+  }).then((response) => {
+    // Successful mutations invalidate the shared lists they can change, so the
+    // page's own post-mutation refresh cannot read a stale cached value.
+    if (response.ok) invalidateForMutation(method, path);
+    return response;
   });
 }
 
@@ -1505,7 +1518,13 @@ export const api = {
     fd.append("mode", mode);
     if (slug) fd.append("slug", slug);
     fd.append("allow_charter_change", allowCharterChange ? "true" : "false");
-    return authFetch(`${BASE}/roles/import`, { method: "POST", body: fd }).then((r) => json(r));
+    return authFetch(`${BASE}/roles/import`, { method: "POST", body: fd })
+      .then((r) => json<Record<string, unknown>>(r))
+      .then((result) => {
+        // This upload bypasses `req()`, so invalidate the roles cache explicitly.
+        invalidateQuery("roles");
+        return result;
+      });
   },
 
   // runtime proposals
@@ -2632,6 +2651,9 @@ export function subscribeSseStatus(listener: (status: SseStatus) => void): () =>
 }
 
 function notifyEvent(ev: AnvilEvent) {
+  // 先失效共享缓存，再通知订阅者：任何订阅者的 refresher 都会看到 stale 状态，
+  // 而不会先读到尚未失效的旧缓存。
+  invalidateForEvent(ev.topic);
   // 快照遍历 + 单订阅者隔离：一个组件抛错不能杀死整条事件流。
   for (const fn of Array.from(listeners)) {
     try {
