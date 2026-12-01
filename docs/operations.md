@@ -4,6 +4,41 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
+## 升级到 v1.70.0（架构优化：正确性、性能与结构）
+
+1. 停止后端并备份 `data/`（`tar -czf` 或 `anvil upgrade --backup`）。
+2. 更新代码/安装包并重建前端：
+   ```bash
+   cd dev
+   pip install -r backend/requirements.txt
+   pip install -e agentcli
+   cd frontend && npm run rebuild
+   ```
+3. 重启后端。`schema.version` 仍为 `1`，启动时自动幂等补齐三个热路径索引
+   （activities / audit / token_usage）、`context_manifests.overrun_chars` 与
+   sandbox canary 的 `env_contract` 列。**自动迁移前备份只在版本变化时触发**，
+   本版版本号不变，所以第 1 步的手动备份必须做；一般无需手动
+   `anvil upgrade --migrate`。
+4. 复核版本与运行态：
+   ```bash
+   anvil --version           # 预期 anvil 1.70.0
+   anvil upgrade --doctor
+   anvil runtime matrix
+   ```
+5. 行为变化（详见 `docs/v1.70.0-release.md`）：
+   - `GET /system/reconcile` 现在仅 human 可读；`GET /action-cards` 对 run 级
+     token 只返回绑定任务的卡片。
+   - SSE 改为事件驱动并新增 `GET /api/v1/events/stats`；低频兜底轮询仍保留。
+   - 稳态对账只读；陈旧 run/workflow 需人工通过治理页或
+     `POST /system/reconcile/repair` 显式修复。
+   - 升级后首次恢复的 run 会按当前环境契约重跑 canary 证据。
+6. 临时回退旧路径（保留一个 release）：
+   `ANVIL_SQLITE_SYNC=FULL`、`ANVIL_WORKFLOW_LOCK_PREPARE_OUTSIDE=0`、
+   `ANVIL_SCHEDULER_RECONCILE_AUTO_REPAIR=1`。
+7. 回滚：停后端，把 `data/backups/anvil-pre-upgrade-*.db` 恢复为
+   `data/anvil.db`，删除同目录 `anvil.db-wal` / `anvil.db-shm`，切回旧代码并重建
+   前端后启动。
+
 ## 升级到 v1.65.0（工作流入口/出口准则与简报覆盖门禁）
 
 1. 停止后端并备份 `data/`；

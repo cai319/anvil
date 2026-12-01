@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.68.6（Windows 严格档改为 WSL2 直跑：移除 bwrap/provisioning/anvil-sbx，隐藏 `/mnt`，源只读 bind，按需 `inputs`，nobody 运行，取消/重启清理；包含 v1.68.5 WSL2 apt 代理回退、v1.68.4 settings.json 读取加固、v1.68.2 OAuth 回退、v1.68.1 launcher/严格档/409 修复与任务档案 UI，v1.68 交付件聚合/显式登记与问题板后启用，v1.67 授权/CAS/UTC、前端结构、死代码清理与 slice_key→cycle_key 全量迁移，v1.66 模板化提示词、单次上下文包与 loop v2）
+- **当前版本**：v1.70.0（v1.70 架构优化：P0 状态可信——重启恢复常规化、run/step/workflow CAS 与终态守卫、stage 级上下文重置、canary 环境契约版本化、读接口授权、UTC 提醒与仓库名加固、前端故障可恢复；P1 空闲更低——热路径索引、短事务与有界查询、冷唤醒去重、SSE 事件驱动、进程单次采样、前端刷新门控/共享缓存/长列表窗口化；P2 结构收敛——写者清单与只读对账、db/workflow_definition/CLI/前端 client 拆分、状态词表单一来源、OpenAPI/SSE 契约类型、内存边界与导入 lint。包含 v1.68.6 WSL2 直跑、按需 `inputs` 与取消/清理，v1.68.x Windows 沙箱与交付件/问题板，v1.67 授权/CAS/UTC，v1.66 模板化提示词、单次上下文包与 loop v2）
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -642,8 +642,10 @@ cd dev
 pytest tests/ -q
 ```
 
-当前基线：**2140 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
-`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.68.6 覆盖 WSL2 直跑、
+当前基线：**2356 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
+`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.70.0 覆盖重启恢复/CAS/终态
+守卫/对账只读/stage 重置/读接口授权/canary 版本化、热路径索引与有界查询、SSE 事件
+驱动、前端刷新门控与缓存、模块拆分与契约类型；v1.68.6 覆盖 WSL2 直跑、
 按需 `inputs` 与取消/残留清理；v1.68.5 覆盖 WSL2 provisioning apt 代理回退；
 v1.68.4 覆盖 Windows Claude settings.json BOM/OAuth token 读取；v1.68.3
 覆盖 Windows Claude settings.json 本地代理/API 桥接；v1.68.2 覆盖 Windows Claude
@@ -850,6 +852,7 @@ anvil init
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [docs/v1.70.0-release.md](docs/v1.70.0-release.md)：v1.70.0 架构优化：P0 正确性、P1 性能与 P2 结构收敛、升级/备份/回滚
 - [docs/v1.68.6-release.md](docs/v1.68.6-release.md)：v1.68.6 WSL2 直跑、按需 inputs 与取消/清理
 - [docs/v1.68.5-release.md](docs/v1.68.5-release.md)：v1.68.5 WSL2 provisioning apt 代理回退
 - [docs/v1.68.4-release.md](docs/v1.68.4-release.md)：v1.68.4 Windows settings.json 读取加固（BOM/OAuth token）
