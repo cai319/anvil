@@ -1,0 +1,113 @@
+"""Anvil CLI: in-flight workflow revision/ledger commands."""
+from __future__ import annotations
+
+import json
+
+import typer
+
+from .common import (
+    app,
+    _call_via_entry as _call,
+    _emit,
+    _read_text_file,
+    _usage_error,
+    HELP_CTX,
+)
+from .epilogs import (
+    REVISE_EPILOG,
+)
+
+workflow_app = typer.Typer(
+    help="运行中 workflow 的增量修订（不重启执行）",
+    context_settings=HELP_CTX,
+    epilog=REVISE_EPILOG)
+app.add_typer(workflow_app, name="workflow")
+
+
+@workflow_app.command("revise", epilog=REVISE_EPILOG)
+def workflow_revise(
+    workflow_id: str = typer.Argument(..., help="工作流 ID"),
+    file: str = typer.Option(..., "--file", help="修订 intent JSON 文件"),
+    preview: bool = typer.Option(False, "--preview", help="只分析影响，不创建草案"),
+    rationale: str = typer.Option(None, "--rationale", help="修订原因/目标"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """提交或预览运行中 workflow 的增量修订。"""
+    try:
+        payload = json.loads(_read_text_file(file))
+    except (OSError, json.JSONDecodeError) as exc:
+        _usage_error(f"无法读取修订文件: {exc}",
+                     "检查 --file 路径与 JSON 语法；示例见 `anvil workflow revise -h`。")
+    if not isinstance(payload, dict):
+        _usage_error("修订文件必须是 JSON 对象",
+                     "顶层包含 intent；示例见 `anvil workflow revise -h`。")
+    intent = payload.get("intent") if isinstance(payload.get("intent"), dict) else payload
+    reason = rationale or payload.get("rationale") or payload.get("goal")
+    if preview:
+        out = _call("POST", f"/api/v1/workflows/{workflow_id}/revisions/preview",
+                    {"intent": intent})
+        if json_out:
+            _emit(out, True)
+            return
+        typer.echo(f"classification: {out.get('classification')}  "
+                   f"safe: {out.get('safe')}")
+        typer.echo(out.get("summary") or "")
+        for item in out.get("blocked_by") or []:
+            typer.echo(f"  blocked {item.get('step_id')}: "
+                       f"{item.get('status')} · {item.get('reason')}")
+        return
+    draft = _call("POST", f"/api/v1/workflows/{workflow_id}/revisions",
+                  {"intent": intent, "rationale": reason}) or {}
+    impact = (draft.get("tree") or {}).get("impact") or {}
+    if json_out:
+        _emit(draft, True)
+    else:
+        typer.echo(f"修订草案已提交：{draft.get('id')}（等待 human 批准）")
+        typer.echo(impact.get("summary") or "")
+        typer.echo("批准后原地应用，不重启当前执行。")
+
+
+@workflow_app.command("ledger", epilog="""\b
+示例:
+  anvil workflow ledger WF-1
+  anvil workflow ledger WF-1 --json
+
+输出检查台账与指标报告：N_total / N_qualified / 有效红占比 / harness 错误红占比 /
+可机械化占比（按 test、command、file_assert 分列）/ 假通过输入 / 人工返工 /
+human authority 片占比 / replan 与弱化计数。
+""")
+def workflow_ledger(
+    workflow_id: str = typer.Argument(..., help="工作流 ID"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """查看引擎检查台账与指标报告。"""
+    out = _call("GET", f"/api/v1/workflows/{workflow_id}/check-ledger")
+    if json_out:
+        _emit(out, True)
+        return
+    typer.echo(f"workflow {workflow_id}")
+    typer.echo(f"N_total={out.get('n_total')}  N_qualified={out.get('n_qualified')}")
+    valid = out.get("valid_red") or {}
+    typer.echo(f"有效红: {valid.get('count')}/{valid.get('qualified')} "
+               f"({valid.get('ratio')})")
+    harness = out.get("harness_error_red") or {}
+    typer.echo(f"harness 错误红: {harness.get('count')}/{harness.get('total')} "
+               f"({harness.get('ratio')})")
+    mech = out.get("mechanizable") or {}
+    parts = [f"{kind}={mech.get(kind, {}).get('count')}"
+             for kind in ("test", "command", "file_assert", "manual")]
+    typer.echo(f"可机械化: {mech.get('count')}/{out.get('n_total')} "
+               f"({mech.get('ratio')})  " + " ".join(parts))
+    false_pass = out.get("false_pass") or {}
+    typer.echo(f"假通过输入: decide 放行 {false_pass.get('decide_passed_slices')} 片, "
+               f"审计缺陷 {false_pass.get('audited_defect_slices')} 片, "
+               f"rate={false_pass.get('rate')}")
+    rework = out.get("human_rework") or {}
+    typer.echo(f"人工返工: {rework.get('count')} "
+               f"(reject {rework.get('human_rejects')} / retry {rework.get('retries')} "
+               f"/ reopen {rework.get('reopens')})")
+    authority = out.get("human_authority_slices") or {}
+    typer.echo(f"human authority 片: {authority.get('human')}/{authority.get('total')} "
+               f"({authority.get('ratio')})")
+    replan = out.get("replan") or {}
+    typer.echo(f"replan: {replan.get('count')}  弱化: {replan.get('weakening')}")
