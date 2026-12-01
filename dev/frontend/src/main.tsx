@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { installAssetRecovery } from "./assetRecovery";
 import {
   installRequestTimingDebug,
@@ -29,6 +30,8 @@ if (devEnv?.DEV) {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary level="top">
+      <App />
+    </ErrorBoundary>
   </StrictMode>
 );
