@@ -23,7 +23,25 @@ from ..util import now_iso
 from . import knowledge as knowledge_service
 
 _CACHE_LOCK = threading.Lock()
-_CACHE: dict[str, tuple[float, dict]] = {}
+# key = (db 路径, exclude_task_id)；规划唤醒按任务排除自身贡献，必须与无排除
+# 的目录分开缓存，否则会命中错误的目录或绕过缓存重复扫描。
+_CACHE: dict[tuple[str, str | None], tuple[float, dict]] = {}
+# 单用户场景下并发规划的任务数有限；限制条目数避免长跑进程里 per-task
+# 缓存无界增长，超出时淘汰最旧的条目。
+_CACHE_MAX_ENTRIES = 128
+
+
+def _cache_store(cache_key: tuple[str, str | None], catalog: dict, ttl: float) -> None:
+    with _CACHE_LOCK:
+        now = time.monotonic()
+        # 先淘汰已过期条目，仍超上限则淘汰最旧的，避免 per-task key 累积。
+        expired = [k for k, (ts, _v) in _CACHE.items() if now - ts > ttl]
+        for k in expired:
+            _CACHE.pop(k, None)
+        if len(_CACHE) >= _CACHE_MAX_ENTRIES:
+            oldest = min(_CACHE, key=lambda k: _CACHE[k][0])
+            _CACHE.pop(oldest, None)
+        _CACHE[cache_key] = (now, catalog)
 
 
 def repo_key(name: str | None) -> str:
@@ -336,11 +354,12 @@ def build_catalog(conn: sqlite3.Connection, *, include_filesystem: bool = True,
     if not getattr(config, "KNOWLEDGE_REPOS_ENABLED", True):
         return {"repos": [], "total": 0, "truncated": False,
                 "generated_at": now_iso(), "enabled": False}
-    key = _cache_key(conn)
+    db_key = _cache_key(conn)
     ttl = float(getattr(config, "KNOWLEDGE_CATALOG_TTL", 30))
-    if use_cache and key and exclude_task_id is None:
+    cache_key = (db_key, exclude_task_id) if db_key else None
+    if use_cache and cache_key is not None:
         with _CACHE_LOCK:
-            hit = _CACHE.get(key)
+            hit = _CACHE.get(cache_key)
             if hit and time.monotonic() - hit[0] <= ttl:
                 return hit[1]
 
@@ -365,9 +384,8 @@ def build_catalog(conn: sqlite3.Connection, *, include_filesystem: bool = True,
         "generated_at": now_iso(),
         "enabled": True,
     }
-    if use_cache and key and exclude_task_id is None:
-        with _CACHE_LOCK:
-            _CACHE[key] = (time.monotonic(), catalog)
+    if use_cache and cache_key is not None:
+        _cache_store(cache_key, catalog, ttl)
     return catalog
 
 
