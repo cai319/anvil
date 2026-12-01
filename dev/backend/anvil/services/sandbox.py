@@ -1407,7 +1407,7 @@ def stop_supervisor() -> None:
 
 
 def _supervisor_loop() -> None:
-    while not _supervisor_stop.wait(5):
+    while not _supervisor_stop.wait(config.SANDBOX_SAMPLE_INTERVAL_SECONDS):
         try:
             conn = open_conn(config.SQLITE_PATH)
         except Exception:  # noqa: BLE001
@@ -1421,7 +1421,10 @@ def _supervisor_loop() -> None:
 
 
 def sample_active(conn, *, now: float | None = None) -> int:
-    """采样活跃实例；超限杀树、标记 killed、失败对应 run。返回 breach 数。"""
+    """采样活跃实例；超限杀树、标记 killed、失败对应 run。返回 breach 数。
+
+    每个 tick 最多采样一次进程表，所有实例从同一快照派生进程树。
+    """
     now = now or time.time()
     try:
         rows = conn.execute(
@@ -1429,6 +1432,8 @@ def sample_active(conn, *, now: float | None = None) -> int:
         ).fetchall()
     except sqlite3.OperationalError:
         return 0
+    table = None
+    table_loaded = False
     breaches = 0
     for row in rows:
         backend = get_backend_by_name(row["backend"])
@@ -1441,7 +1446,10 @@ def sample_active(conn, *, now: float | None = None) -> int:
         pid = int(row["pid"] or 0)
         if pid <= 0:
             continue
-        sample = sandbox_monitor.sample_tree(pid)
+        if not table_loaded:
+            table = sandbox_monitor.sample_table()
+            table_loaded = True
+        sample = table.tree(pid) if table is not None else None
         if not sample:
             continue
         disk = None
