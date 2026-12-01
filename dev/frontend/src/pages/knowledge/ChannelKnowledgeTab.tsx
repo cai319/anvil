@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useLiveRefresh } from "../../useLiveRefresh";
 import { api, type Channel, type WorkspaceKnowledge } from "../../api/client";
 import { EmptyState } from "../../components/ui";
 import { KNOWLEDGE_STATUS_LABEL } from "../../knowledgeCard";
+import {
+  DEFAULT_LIST_LIMIT,
+  DEFAULT_LIST_STEP,
+  growWindowLimit,
+  headWindow,
+} from "../../listWindow";
 import { ChannelKnowledgeRow } from "./KnowledgeCardRow";
 import { useDebouncedValue } from "./useDebouncedValue";
 
-export function ChannelKnowledgeTab({ channels, onTotal }: {
-  channels: Channel[];
-  onTotal: (total: number) => void;
-}) {
+export function ChannelKnowledgeTab({ channels }: { channels: Channel[] }) {
   const [cards, setCards] = useState<WorkspaceKnowledge[]>([]);
   const [total, setTotal] = useState(0);
   const [query, setQuery] = useState("");
@@ -18,9 +21,9 @@ export function ChannelKnowledgeTab({ channels, onTotal }: {
   const [workspaceId, setWorkspaceId] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
+  const [limit, setLimit] = useState(DEFAULT_LIST_LIMIT);
   const [error, setError] = useState<string | null>(null);
-  const onTotalRef = useRef(onTotal);
-  useEffect(() => { onTotalRef.current = onTotal; }, [onTotal]);
+  const page = headWindow(cards, limit);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -34,7 +37,6 @@ export function ChannelKnowledgeTab({ channels, onTotal }: {
       });
       setCards(page.items);
       setTotal(page.total);
-      onTotalRef.current(page.total);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -91,7 +93,7 @@ export function ChannelKnowledgeTab({ channels, onTotal }: {
           hint="可在频道页新增知识卡，或从已完成任务收割。" />
       ) : (
         <ul className="knowledge-record-list">
-          {cards.map((card) => (
+          {page.visible.map((card) => (
             <ChannelKnowledgeRow
               key={card.id}
               card={card}
@@ -102,6 +104,14 @@ export function ChannelKnowledgeTab({ channels, onTotal }: {
                 () => api.rejectWorkspaceKnowledge(item.workspace_id, item.id, item.version))}
             />
           ))}
+          {page.hidden > 0 && (
+            <li>
+              <button type="button" className="small"
+                onClick={() => setLimit(growWindowLimit(limit, cards.length, DEFAULT_LIST_STEP))}>
+                显示更多 {page.hidden} 条
+              </button>
+            </li>
+          )}
         </ul>
       )}
     </div>

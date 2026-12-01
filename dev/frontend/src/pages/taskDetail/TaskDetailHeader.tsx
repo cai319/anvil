@@ -1,17 +1,27 @@
+import { memo } from "react";
 import { api } from "../../api/client";
 import { Icon } from "../../components/Icon";
 import { TaskHeader } from "../../components/TaskHeader";
 import { confirmDialog } from "../../components/dialogs";
 import { TASK_TAB_LABELS, visibleTaskTabs } from "../../taskTab";
-import type { TaskDetailModel } from "./useTaskDetailData";
+import { taskTabBadges } from "./taskDetailSelectors";
+import type { TaskDetailHeaderModel } from "./taskDetailModels";
 
-export function TaskDetailHeader({ model }: { model: TaskDetailModel }) {
+function TaskDetailHeaderImpl({ model }: { model: TaskDetailHeaderModel }) {
   const task = model.task;
   if (!task) return null;
   const {
     id, busy, act, timeline, workflow, findingSummary, children, deliverables, panel, tab,
     selectTab, setError, setBusy,
   } = model;
+  const badges = taskTabBadges({
+    timelineLength: timeline.length,
+    workflow,
+    deliverables,
+    findingSummary,
+    childrenCount: children.length,
+    assigneeCount: (task.assignees ?? []).length,
+  });
 
   return (
     <div className="task-sheet">
@@ -112,24 +122,16 @@ export function TaskDetailHeader({ model }: { model: TaskDetailModel }) {
 
     <div className="detail-tabs">
       {visibleTaskTabs(Boolean(task.issue_board_enabled)).map((tabKey) => {
-        const badge =
-          tabKey === "chat" && timeline.length > 0
-            ? <span className="tab-count">{timeline.length}</span>
-            : tabKey === "workflow" && workflow
-              ? <span className="tab-count">{workflow.steps.filter((s) => s.status === "approved").length}/{workflow.steps.length}</span>
-              : tabKey === "deliverables" && deliverables && deliverables.count > 0
-                ? <span className="tab-count">{deliverables.count}</span>
-                : tabKey === "findings" && findingSummary && findingSummary.pending > 0
-                  ? <span className="tab-count tab-count-alert">{findingSummary.pending}</span>
-                  : tabKey === "subtasks" && children.length > 0
-                    ? <span className="tab-count">{children.length}</span>
-                    : tabKey === "runtime" && (task.assignees ?? []).length > 0
-                      ? <span className="tab-count">{task.assignees.length}</span>
-                      : null;
+        const badge = badges[tabKey];
         return (
           <button key={tabKey} className={`tab ${tab === tabKey ? "active" : ""}`}
             onClick={() => selectTab(tabKey)}>
-            {TASK_TAB_LABELS[tabKey]}{badge && <> {badge}</>}
+            {TASK_TAB_LABELS[tabKey]}
+            {badge && (
+              <> <span className={`tab-count${badge.alert ? " tab-count-alert" : ""}`}>
+                {badge.text}
+              </span></>
+            )}
           </button>
         );
       })}
@@ -147,3 +149,6 @@ export function TaskDetailHeader({ model }: { model: TaskDetailModel }) {
     </div>
   );
 }
+
+/** 面板边界 memo：只有头部真正消费的字段变化时才重渲染。 */
+export const TaskDetailHeader = memo(TaskDetailHeaderImpl);
