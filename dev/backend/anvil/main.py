@@ -27,7 +27,7 @@ from .api import (
     actions, agent_inbox, board, check_jobs, event_log, events, feature_flags, findings, governance, inbox, knowledge_repos, memory, poc_jobs, reminders, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
 )
 from .db import connect, open_conn
-from .deps import token_is_valid
+from .deps import close_request_conn, token_is_valid
 from .services import daemon as daemon_service
 from .services import eval_runner as eval_runner_service
 from .services import features as features_service
@@ -187,25 +187,29 @@ class _LocalTokenMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request, call_next):
-        path = request.url.path
-        if path.startswith("/api/v1"):
-            test_auth = bool(getattr(request.app.state, "test_auth", False)) or config.test_auth_enabled()
-            if not test_auth:
-                host = request.client.host if request.client else ""
-                loopback = host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
-                if not config.AUTH_TOKEN and not loopback:
-                    return JSONResponse(
-                        {"detail": "remote access requires ANVIL_AUTH_TOKEN"},
-                        status_code=403,
-                    )
-                token = request.headers.get("X-Anvil-Session")
-                if not token and path == "/api/v1/events":
-                    token = request.query_params.get("token")
-                if not token:
-                    return JSONResponse({"detail": "missing X-Anvil-Session"}, status_code=401)
-                if not token_is_valid(request, token):
-                    return JSONResponse({"detail": "invalid X-Anvil-Session"}, status_code=401)
-        return await call_next(request)
+        try:
+            path = request.url.path
+            if path.startswith("/api/v1"):
+                test_auth = bool(getattr(request.app.state, "test_auth", False)) or config.test_auth_enabled()
+                if not test_auth:
+                    host = request.client.host if request.client else ""
+                    loopback = host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
+                    if not config.AUTH_TOKEN and not loopback:
+                        return JSONResponse(
+                            {"detail": "remote access requires ANVIL_AUTH_TOKEN"},
+                            status_code=403,
+                        )
+                    token = request.headers.get("X-Anvil-Session")
+                    if not token and path == "/api/v1/events":
+                        token = request.query_params.get("token")
+                    if not token:
+                        return JSONResponse({"detail": "missing X-Anvil-Session"}, status_code=401)
+                    if not token_is_valid(request, token):
+                        return JSONResponse({"detail": "invalid X-Anvil-Session"}, status_code=401)
+            return await call_next(request)
+        finally:
+            # 请求级连接由鉴权首次打开、get_db 复用，响应结束后统一关闭。
+            close_request_conn(request)
 
 
 class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
