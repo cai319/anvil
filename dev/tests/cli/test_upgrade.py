@@ -171,6 +171,10 @@ def test_v1686_snapshot_check_backup_migrate_are_consistent(tmp_path):
     assert check_payload["expected_version"] == 2
     assert check_payload["pending"] is True
 
+    backup = _invoke("--backup", "--db", str(path), "--json")
+    assert backup.exit_code == 0, _output(backup)
+    assert Path(json.loads(backup.output)["backup"]).exists()
+
     migrated = _invoke("--migrate", "--db", str(path), "--json")
     assert migrated.exit_code == 0, _output(migrated)
     payload = json.loads(migrated.output)
