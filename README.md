@@ -642,7 +642,7 @@ cd dev
 pytest tests/ -q
 ```
 
-当前基线：**2138 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
+当前基线：**2140 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
 `ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.68.6 覆盖 WSL2 直跑、
 按需 `inputs` 与取消/残留清理；v1.68.5 覆盖 WSL2 provisioning apt 代理回退；
 v1.68.4 覆盖 Windows Claude settings.json BOM/OAuth token 读取；v1.68.3

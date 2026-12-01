@@ -1211,10 +1211,9 @@ def reconcile_jobs_startup(conn) -> None:
     except sqlite3.OperationalError:
         pass
     try:
-        runner = strict_backend.select_runner()[0]
-        cleanup = getattr(runner, "reconcile_orphans", None)
-        if cleanup is not None:
-            cleanup()
+        from ..sandbox.backends.wsl_direct import WSLDirectRunner
+
+        WSLDirectRunner().reconcile_orphans()
     except Exception:  # noqa: BLE001 —— 启动清理失败不影响服务启动
         pass
 

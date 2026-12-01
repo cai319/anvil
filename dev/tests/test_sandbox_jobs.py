@@ -72,6 +72,7 @@ def test_build_script_has_phases_and_quoting():
     script = jobs.build_script(spec)
     assert "run_step run quote 600" in script
     assert "cp -a --no-preserve=ownership /src/. /scratch/work/" in script
+    assert 'if [ "${ANVIL_SKIP_FULL_COPY:-0}" != "1" ]; then' in script
     assert "phases.jsonl" in script
 
 

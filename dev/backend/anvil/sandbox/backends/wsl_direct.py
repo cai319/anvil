@@ -75,19 +75,9 @@ def _run_wsl(args: list[str], *, user: str | None = None,
         capture_output=True, timeout=timeout)
 
 
-def list_distros() -> list[str]:
-    if not _is_windows():
-        return []
-    try:
-        r = _wsl_raw(["-l", "-q"])
-    except Exception:  # noqa: BLE001
-        return []
-    if r.returncode != 0:
-        return []
-    return [ln.strip() for ln in _decode(r.stdout).splitlines() if ln.strip()]
-
-
 def _default_distro() -> str | None:
+    if not _is_windows():
+        return None
     try:
         r = _wsl_raw(["-l", "-v"])
     except Exception:  # noqa: BLE001
@@ -107,11 +97,7 @@ def _default_distro() -> str | None:
 def distro() -> str | None:
     if config.SANDBOX_WSL_DISTRO:
         return config.SANDBOX_WSL_DISTRO
-    default = _default_distro()
-    if default:
-        return default
-    distros = list_distros()
-    return distros[0] if distros else None
+    return _default_distro()
 
 
 def available(refresh: bool = False) -> tuple[bool, str]:
@@ -130,7 +116,9 @@ def available(refresh: bool = False) -> tuple[bool, str]:
         "for c in unshare setpriv prlimit mount setsid ps tar cp bash timeout "
         "env cat mkdir chmod chown grep ls rm; do command -v \"$c\" >/dev/null; done; "
         f"id -u {NOBODY_UID} >/dev/null; "
-        f"setpriv --reuid={NOBODY_UID} --regid={NOBODY_GID} --clear-groups -- true; "
+        f"setpriv --reuid={NOBODY_UID} --regid={NOBODY_GID} --clear-groups "
+        "--bounding-set=-all --inh-caps=-all --ambient-caps=-all -- true; "
+        "setsid --wait true; "
         "unshare --mount --pid --fork --mount-proc --kill-child "
         "--propagation private -- true"
     )
@@ -206,7 +194,7 @@ mount -t tmpfs -o size=16m tmpfs /mnt
 exec setpriv --reuid={NOBODY_UID} --regid={NOBODY_GID} --clear-groups \
   --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
   /usr/bin/env -i HOME=/scratch/home TMPDIR=/scratch/home/tmp \
-  PATH={_PATH} LANG=C.UTF-8 /bin/bash /job/job.sh
+  ANVIL_SKIP_FULL_COPY=1 PATH={_PATH} LANG=C.UTF-8 /bin/bash /job/job.sh
 """
     return f"""set -euo pipefail
 export PATH={_PATH}
@@ -225,7 +213,7 @@ exec prlimit --as={int(resources['rss_mib']) * MIB} \
   --nproc={int(resources['pids'])} --nofile=1024 \
   --cpu={timeout_s + 60} \
   timeout --signal=TERM --kill-after=5s {timeout_s + 60}s \
-  setsid bash -c 'echo $$ > "$JOB_ROOT/pid"; exec unshare \
+  setsid --wait bash -c 'echo $$ > "$JOB_ROOT/pid"; exec unshare \
   --mount --pid --fork --kill-child --mount-proc --propagation private \
   /bin/bash "$JOB_ROOT/entry.sh"'
 """

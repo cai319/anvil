@@ -749,7 +749,12 @@ def build_script(spec: dict) -> str:
         lines += _input_copy_lines(inputs)
     else:
         # 容器内以 uid 1000 运行，不能 preserve 宿主 uid（否则非 root cp 失败）。
-        lines.append("cp -a --no-preserve=ownership /src/. /scratch/work/")
+        # wsl_direct 没有 inputs 时跳过全量复制，由 /src 只读 bind 提供源码。
+        lines += [
+            'if [ "${ANVIL_SKIP_FULL_COPY:-0}" != "1" ]; then',
+            "  cp -a --no-preserve=ownership /src/. /scratch/work/",
+            "fi",
+        ]
     lines += [
         "cd /scratch/work",
         "rm -f /out/phases.jsonl",

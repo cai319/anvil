@@ -45,9 +45,11 @@ def test_direct_script_hides_mnt_and_runs_as_nobody():
     assert "remount,bind,ro /job" in script
     assert "mount -t tmpfs -o size=16m tmpfs /mnt" in script
     assert "setpriv --reuid=65534 --regid=65534" in script
+    assert "ANVIL_SKIP_FULL_COPY=1" in script
     assert "unshare" in script and "--mount" in script and "--pid" in script
     assert "--kill-child" in script
-    assert "prlimit" in script and "timeout" in script and "setsid" in script
+    assert "prlimit" in script and "timeout" in script
+    assert "setsid --wait" in script
     assert 'echo $$ > "$JOB_ROOT/pid"' in script
     assert "/job/job.sh" in script
 
@@ -97,6 +99,18 @@ def test_path_to_wsl(monkeypatch):
     monkeypatch.setattr(wsl_direct, "distro", lambda: "Ubuntu")
     monkeypatch.setattr(wsl_direct, "_run_wsl", lambda *a, **k: Result())
     assert wsl_direct.path_to_wsl("D:\\work") == "/mnt/d/work"
+
+
+def test_distro_uses_wsl_default_marker(monkeypatch):
+    class Result:
+        returncode = 0
+        stdout = "* Kali-linux Running 2\nUbuntu Running 2\n"
+        stderr = ""
+
+    monkeypatch.setattr(wsl_direct, "_is_windows", lambda: True)
+    monkeypatch.setattr(wsl_direct, "_wsl_raw", lambda *a, **k: Result())
+    monkeypatch.setattr(wsl_direct.config, "SANDBOX_WSL_DISTRO", "")
+    assert wsl_direct.distro() == "Kali-linux"
 
 
 def test_available_non_windows(monkeypatch):
