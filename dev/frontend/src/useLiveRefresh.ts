@@ -31,6 +31,8 @@ interface LiveRefreshOptions {
 const DEFAULT_POLL_MS = 30_000;
 const DEFAULT_TICK_GAP_MS = 10_000;
 const DEFAULT_MIN_GAP_MS = 1_000;
+// 兜底：请求本身已有超时，但若某个 refresh 仍不 settle，不能让 inFlight 永久卡住刷新。
+const SETTLE_WATCHDOG_MS = 45_000;
 
 export function useLiveRefresh(
   refresh: () => void | Promise<unknown>,
@@ -56,7 +58,15 @@ export function useLiveRefresh(
     }
     inFlight.current = true;
     lastRun.current = Date.now();
+    let settled = false;
+    let watchdog: ReturnType<typeof setTimeout> | null = null;
     const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (watchdog !== null) {
+        clearTimeout(watchdog);
+        watchdog = null;
+      }
       inFlight.current = false;
       if (!alive.current) return;
       if (pending.current) {
@@ -64,6 +74,7 @@ export function useLiveRefresh(
         run();
       }
     };
+    watchdog = setTimeout(finish, SETTLE_WATCHDOG_MS);
     try {
       Promise.resolve(refreshRef.current()).then(finish, finish);
     } catch {

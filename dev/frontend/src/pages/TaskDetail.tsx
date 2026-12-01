@@ -1,4 +1,5 @@
 import { Icon } from "../components/Icon";
+import { ErrorNotice } from "../components/ErrorNotice";
 import { RoleSessions } from "./RoleSessions";
 import { TaskFindingBoard } from "./TaskFindingBoard";
 import { SubtasksPanel } from "../components/SubtasksPanel";
@@ -22,11 +23,23 @@ export function TaskDetail({ id }: { id: string }) {
         <p><a href="/"><Icon name="chevron-left" /> 返回任务大厅</a></p>
       </div>
     );
-  if (error) return <p className="error">{error}</p>;
-  if (!task) return <p className="muted">加载中…</p>;
+  // 瞬时故障保留外壳：错误以可重试的提示条展示，成功的下一次加载会清掉它。
+  if (!task) {
+    return (
+      <div className="session task-page">
+        <p className="session-back"><a href="/"><Icon name="chevron-left" /> 任务大厅</a></p>
+        {error
+          ? <ErrorNotice message={error} onRetry={() => { model.setError(null); void model.refresh(); }} />
+          : <p className="muted">加载中…</p>}
+      </div>
+    );
+  }
 
   return (
     <div className="session task-page">
+      {error && (
+        <ErrorNotice message={error} onRetry={() => { model.setError(null); void model.refresh(); }} />
+      )}
       <TaskDetailHeader model={model} />
       {revisionNotice && <p className="error task-inline-error">{revisionNotice}</p>}
 
