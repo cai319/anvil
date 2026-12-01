@@ -63,7 +63,7 @@ def resolve_standard_policy(*, role_sandbox: dict | None = None,
         # 环境契约版本：升级后自动让旧 canary 缓存失效。v1.68.3 起 Windows
         # Claude Code 会桥接宿主 settings.json 的 ANTHROPIC_* 代理/模型 env，
         # 并在没有显式模型凭证时回退到宿主 OAuth token。
-        "env_revision": "2026-11-30-claude-settings-auth-bridge",
+        "env_revision": "2026-12-01-claude-settings-auth-bridge-bom",
     }
     return SandboxPolicy(
         tier=TIER_STANDARD,

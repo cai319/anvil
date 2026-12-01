@@ -136,6 +136,22 @@ def test_host_claude_settings_env_reads_proxy_config(tmp_path):
         {"USERPROFILE": str(profile)}, windows=False) == {}
 
 
+def test_host_claude_settings_env_tolerates_bom_and_oauth_key(tmp_path):
+    profile = tmp_path / "profile"
+    cfg = profile / ".claude"
+    cfg.mkdir(parents=True)
+    payload = (
+        '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:8787",'
+        '"CLAUDE_CODE_OAUTH_TOKEN":"settings-token"}}'
+    ).encode("utf-8")
+    (cfg / "settings.json").write_bytes(b"\xef\xbb\xbf" + payload)
+    assert env.host_claude_settings_env(
+        {"USERPROFILE": str(profile)}, windows=True) == {
+        "ANTHROPIC_BASE_URL": "http://127.0.0.1:8787",
+        "CLAUDE_CODE_OAUTH_TOKEN": "settings-token",
+    }
+
+
 def test_apply_standard_env_injects_host_claude_settings(tmp_path, monkeypatch):
     home = tmp_path / "home"
     tmp = tmp_path / "tmp"

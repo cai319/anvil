@@ -80,7 +80,7 @@ netstat -ano | findstr :7317
 ### Q10. 测试全部 skipped
 
 venv 缺少 `langgraph`。执行 `pip install -r backend/requirements.txt`，再运行测试。
-完整基线为 **2112 passed / 77 skipped**；未设置 `ANVIL_BIN` 或
+完整基线为 **2113 passed / 77 skipped**；未设置 `ANVIL_BIN` 或
 `ANVIL_COLLAB_EVAL_CMD` 时，CLI 契约与模型评测用例会增加跳过数。
 
 ### Q11. 修改了任务但 Agent 看不到最新配置
@@ -732,15 +732,16 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 ### 沙箱 HOME 重定向后 Claude/Codex 登录态丢失
 
 - 任务 run 的 `HOME` 指向 `<workspace>/.anvil/home`，宿主 `~/.claude` 不再可见。
-- **推荐**：在启动后端的同一个终端里设置持久网关凭证，再启动/重启后端：
-  `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`（或 `ANTHROPIC_API_KEY` /
-  `CLAUDE_CODE_OAUTH_TOKEN`）。显式 env 原样透传进沙箱且优先级最高。
-  会话级 `http://127.0.0.1:<port>` 本地代理会随会话失效，不建议写死给后端长期用。
-- **Windows v1.68.3+（兜底）**：没有显式 env 时，才会把宿主
-  `%USERPROFILE%\.claude\settings.json` / `settings.local.json` 中 `env` 的
-  `ANTHROPIC_*`（如持久网关地址、`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_MODEL`）
-  以及 `API_TIMEOUT_MS` 等桥接进沙箱子进程。`settings.local.json` 覆盖
-  `settings.json`；进程环境显式值仍最高优先。
+- **Windows v1.68.4+（推荐给 settings 用户）**：如果 Claude Code 的网关/token
+  配置写在宿主 `%USERPROFILE%\.claude\settings.json` / `settings.local.json` 的
+  `env` 里，后端不需要再设环境变量；Anvil 会直接读取并桥接
+  `ANTHROPIC_*`、`CLAUDE_CODE_OAUTH_TOKEN`、`API_TIMEOUT_MS` 等到沙箱 Claude
+  子进程。`settings.local.json` 覆盖 `settings.json`。只要后端与 Claude Code 用
+  同一个 Windows 用户启动即可。v1.68.4 兼容 UTF-8 BOM。
+- 也可以在启动后端的终端显式设置持久网关凭证（`ANTHROPIC_BASE_URL`、
+  `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`）；
+  显式 env 原样透传且优先级最高。会话级 `http://127.0.0.1:<port>` 本地代理会随
+  会话失效，不建议写死给后端长期用。
 - 没有代理/API env 时，才回退到读取
   `%USERPROFILE%\.claude\.credentials.json`（或 `CLAUDE_CONFIG_DIR\.credentials.json`）
   的 `claudeAiOauth.accessToken`，注入 `CLAUDE_CODE_OAUTH_TOKEN`。
