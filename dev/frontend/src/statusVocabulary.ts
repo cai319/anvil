@@ -1,11 +1,19 @@
-import type { RunStatus, Task } from "./api/client";
+import {
+  TASK_STATUSES,
+  type RunStatus,
+  type TaskStatus,
+} from "./generated/statusVocabulary";
 
 interface StatusMeta {
   label: string;
-  tone: "todo" | "in_progress" | "in_review" | "done" | "closed";
+  /** 展示 tone 沿用任务状态的 CSS 类名，直接取生成词表。 */
+  tone: TaskStatus;
 }
 
-export const TASK_STATUS_META: Record<Task["status"], StatusMeta> = {
+/** 大厅看板的列顺序直接复用生成词表，调用点不再维护第二份列表。 */
+export const TASK_STATUS_COLUMNS: readonly TaskStatus[] = TASK_STATUSES;
+
+export const TASK_STATUS_META: Record<TaskStatus, StatusMeta> = {
   todo: { label: "待办", tone: "todo" },
   in_progress: { label: "进行中", tone: "in_progress" },
   in_review: { label: "待评审", tone: "in_review" },

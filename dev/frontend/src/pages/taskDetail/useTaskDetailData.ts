@@ -15,6 +15,7 @@ import {
   type TaskRefreshPlan,
 } from "./taskRefreshPlan";
 import { roleStatusFromServer, taskRoleState } from "../../roleStatus";
+import type { RunStatus } from "../../generated/statusVocabulary";
 import { useRoleRuntimes } from "../../useRoleRuntimes";
 import { usePanelLayout } from "../../usePanelLayout";
 import { childFromDelegation, childFromDispatch } from "../../components/ChildTaskCard";
@@ -251,7 +252,7 @@ export function useTaskDetailData(id: string) {
   /** 由 runs 派生“规划中/规划已暂停”状态；与任务本体分开，便于按页签取数。 */
   const applyRuns = useCallback((t: Task, nextRuns: Run[]) => {
     setRuns(nextRuns);
-    const active = new Set([
+    const active = new Set<RunStatus>([
       "created", "projecting", "running", "submitted", "reviewing", "suspended",
     ]);
     const rolesNow = rolesRef.current;
@@ -261,7 +262,7 @@ export function useTaskDetailData(id: string) {
         || onboarding.has(r.role_slug))));
     // suspended 的 planner run 通常已经产出草案、在等人工审批；
     // 不能继续把简报卡显示成「Cindy 正在规划」。
-    const planningNow = new Set(["created", "projecting", "running"]);
+    const planningNow = new Set<RunStatus>(["created", "projecting", "running"]);
     setPlanningActive(nextRuns.some((r) => planningNow.has(r.status)
       && r.origin !== "clarify"
       && (r.role_slug === t.planner || r.role_slug === "cindy"
