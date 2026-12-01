@@ -10,6 +10,7 @@ import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ui";
 import { globalRoleState, roleStatusFromServer, taskRoleState, type StatusTone } from "../roleStatus";
 import { TASK_STATUS_META, runStatusLabel } from "../statusVocabulary";
+import { loadPhase } from "../loadState";
 
 const COLUMNS: Task["status"][] = ["todo", "in_progress", "in_review", "done", "closed"];
 const MAX_CARD_TAGS = 2;
@@ -109,6 +110,7 @@ async function moveTask(task: Task, target: Task["status"]): Promise<unknown> {
 
 export function Lobby() {
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [roles, setRoles] = useState<Role[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
@@ -235,6 +237,9 @@ export function Lobby() {
       ]);
       setTasks(t);
       setRoles(r);
+      // 任务列表成功返回后才允许展示空态；同时清掉上一次的瞬时错误。
+      setLoaded(true);
+      setError(null);
       const activeSlugs = new Set(r.filter((role) => !role.deleted).map((role) => role.slug));
       setRuns(n.filter((run) => activeSlugs.has(run.role_slug)));
       setChannels(cs);
@@ -325,6 +330,7 @@ export function Lobby() {
     }
     return grouped;
   }, [tasks]);
+  const tasksPhase = loadPhase({ loaded, error, count: tasks.length });
   const channelName = (id?: string | null) => {
     if (!id) return "未归属频道";
     return channels.find((c) => c.id === id)?.name ?? id.slice(0, 8);
@@ -508,7 +514,10 @@ export function Lobby() {
                   </div>
                   );
                 })}
-                {boardTasksByStatus[status].length === 0 && (
+                {boardTasksByStatus[status].length === 0 && tasksPhase === "loading" && (
+                  <p className="muted kanban-empty">加载中…</p>
+                )}
+                {boardTasksByStatus[status].length === 0 && tasksPhase === "empty" && (
                   <p className="muted kanban-empty">暂无任务</p>
                 )}
               </div>

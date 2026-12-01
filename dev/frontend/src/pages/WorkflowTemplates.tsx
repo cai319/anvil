@@ -440,12 +440,20 @@ export function WorkflowTemplates() {
     }
   };
 
-  const deleteSelected = () => {
+  const deleteSelected = async () => {
     if (!selectedNodeId) return;
     const dependents = (definition.steps || []).filter((step) =>
       (step.depends_on || []).includes(selectedNodeId)
       || (step.on_reject || []).includes(selectedNodeId));
-    if (dependents.length && !window.confirm(`该节点被 ${dependents.length} 个节点依赖，确定删除？`)) return;
+    if (dependents.length) {
+      const ok = await confirmDialog({
+        title: "删除该节点？",
+        message: `该节点被 ${dependents.length} 个节点依赖，确定删除？`,
+        confirmLabel: "删除节点",
+        danger: true,
+      });
+      if (!ok) return;
+    }
     const next = removeStep(definition, selectedNodeId);
     commit(next, autoLayout(next));
     setSelectedNodeId(null);
@@ -990,6 +998,22 @@ function TemplateInspector({ definition, selectedStep, selectedEdge, selectedLoo
     if (step) Object.assign(step, patch);
     onDefinition(next);
   };
+  /** 切换步骤类型：改为普通步骤会删除打回边，先走应用内确认。 */
+  const changeStepKind = async (kind: TemplateStep["kind"]) => {
+    if (!selectedStep) return;
+    if (kind !== "decision" && (selectedStep.on_reject || []).length) {
+      const ok = await confirmDialog({
+        title: "改为普通步骤？",
+        message: "改为普通步骤会删除该决策节点现有的打回边，确定？",
+        confirmLabel: "改为普通步骤",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    updateStep(kind === "decision"
+      ? { kind, max_rework: selectedStep.max_rework ?? 2 }
+      : { kind, on_reject: [] });
+  };
   const updateLoopPhase = (phase: string, patch: Partial<TemplateLoopPhase>) => {
     if (!selectedLoop) return;
     const next = cloneDefinition(definition);
@@ -1180,12 +1204,7 @@ function TemplateInspector({ definition, selectedStep, selectedEdge, selectedLoo
           <div className="wft-field-row">
             <div className="field"><span>类型</span>
               <select value={selectedStep.kind || "task"} onChange={(e) => {
-                const kind = e.target.value as TemplateStep["kind"];
-                if (kind !== "decision" && (selectedStep.on_reject || []).length
-                  && !window.confirm("改为普通步骤会删除该决策节点现有的打回边，确定？")) return;
-                updateStep(kind === "decision"
-                  ? { kind, max_rework: selectedStep.max_rework ?? 2 }
-                  : { kind, on_reject: [] });
+                void changeStepKind(e.target.value as TemplateStep["kind"]);
               }}>
                 <option value="task">普通步骤</option>
                 <option value="decision">决策（可配置打回边）</option>
@@ -1408,7 +1427,12 @@ function VersionDialog({ template, onClose, onRollback }: {
   };
   const rollback = async (version: number) => {
     if (template.status === "archived") return;
-    if (!window.confirm(`从 v${version} 创建回滚草稿？当前草稿会被替换，历史版本不会删除。`)) return;
+    const ok = await confirmDialog({
+      title: "创建回滚草稿？",
+      message: `从 v${version} 创建回滚草稿？当前草稿会被替换，历史版本不会删除。`,
+      confirmLabel: "创建回滚草稿",
+    });
+    if (!ok) return;
     setBusy(true); setError(null);
     try { await onRollback(version); } catch (e) { setError(String(e)); setBusy(false); }
   };
