@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type PocArtifact, type PocJob } from "../api/client";
+import { sandboxJobStatusLabel } from "../sandboxJobStatus";
 
 const KIND_TEMPLATES: Record<string, Record<string, unknown>> = {
   test: {
@@ -32,16 +33,6 @@ const KIND_TEMPLATES: Record<string, Record<string, unknown>> = {
       contains: "PASS",
     },
   },
-};
-
-const STATUS_LABEL: Record<string, string> = {
-  queued: "已排队",
-  waiting_approval: "待批准",
-  running: "运行中",
-  succeeded: "已完成",
-  failed: "失败",
-  canceled: "已取消",
-  rejected: "已驳回",
 };
 
 const CHECK_STATUS_LABEL: Record<string, string> = {
@@ -191,7 +182,7 @@ export function CheckJobsPanel({ taskId }: { taskId: string }) {
             <article key={job.id} className="poc-card">
               <div className="poc-card-head">
                 <span className={`poc-status is-${job.status}`}>
-                  {STATUS_LABEL[job.status] || job.status}
+                  {sandboxJobStatusLabel(job.status)}
                 </span>
                 {result && (
                   <span className={`poc-status check-${result.status}`}>
