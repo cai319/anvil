@@ -3,7 +3,7 @@ import { api } from "../../api/client";
 import { Hint } from "../../components/Hint";
 import { Icon } from "../../components/Icon";
 import { issueBoardSideState } from "../../issueBoard";
-import type { TaskDetailModel } from "./useTaskDetailData";
+import type { TaskIssueBoardModel } from "./taskDetailModels";
 
 const REVIEWER_HINT =
   "启用后由 Cindy 根据任务角色选择审查角色（审查者独立于实现者/发现问题者）。";
@@ -16,7 +16,7 @@ const REVIEWER_HINT =
  * - 未启用：标题旁仅小盾牌图标，主操作「启用问题板」右对齐。
  * 前端目前只做 human token 登录，因此 isHuman 固定为 true。
  */
-export function TaskIssueBoardPanel({ model }: { model: TaskDetailModel }) {
+export function TaskIssueBoardPanel({ model }: { model: TaskIssueBoardModel }) {
   const task = model.task;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

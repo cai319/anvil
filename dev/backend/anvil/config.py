@@ -151,6 +151,9 @@ SANDBOX_JOBS_DIR = DATA_DIR / "sandbox" / "jobs"
 SANDBOX_PROBES_DIR = DATA_DIR / "sandbox" / "probes"
 SANDBOX_IMAGE = _env("ANVIL_SANDBOX_IMAGE", "anvil-toolchain:1.60.0")
 SANDBOX_JOB_POLL_SECONDS = float(_env("ANVIL_SANDBOX_JOB_POLL_SECONDS", "2"))
+# 资源 supervisor 采样节奏：每 tick 只采样一次进程表，15–30s 降低空闲 fork/ps 开销。
+SANDBOX_SAMPLE_INTERVAL_SECONDS = float(
+    _env("ANVIL_SANDBOX_SAMPLE_INTERVAL_SECONDS", "20"))
 SANDBOX_WSL_DISTRO = _env("ANVIL_WSL_DISTRO", "").strip() or None
 SANDBOX_JOB_RETENTION_DAYS = int(_env("ANVIL_SANDBOX_JOB_RETENTION_DAYS", "180"))
 SANDBOX_INSTANCE_RETENTION_DAYS = int(_env("ANVIL_SANDBOX_INSTANCE_RETENTION_DAYS", "7"))
@@ -216,6 +219,9 @@ RUN_PHASE_STALL_SECONDS = float(_env("ANVIL_RUN_PHASE_STALL_SECONDS", "60"))
 # 数据库日常备份：启动/调度器每天做一次 SQLite 在线备份，保留最近 N 天。
 BACKUP_ENABLED = _env("ANVIL_BACKUP", "1") != "0"
 BACKUP_KEEP_DAYS = int(_env("ANVIL_BACKUP_KEEP_DAYS", "7"))
+# 独立备份线程的检查间隔：每日备份幂等（当天已有文件即跳过），
+# 该间隔只决定跨日边界多久内被发现，不阻塞调度。
+BACKUP_CHECK_SECONDS = float(_env("ANVIL_BACKUP_CHECK_SECONDS", "3600"))
 
 # 投递队列老化：排队超过 N 秒的消息逐步提升优先级，避免持续到来的
 # return/delegation 把普通步骤长期压住（0 关闭老化）。

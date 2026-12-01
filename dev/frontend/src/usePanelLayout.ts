@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
@@ -11,7 +11,7 @@ type PanelLayoutOptions = {
   max?: number;
 };
 
-type PanelLayout = {
+export type PanelLayout = {
   width: number;
   collapsed: boolean;
   dragging: boolean;
@@ -143,14 +143,18 @@ export function usePanelLayout({
     [applyWidth],
   );
 
-  return {
-    width,
-    collapsed,
-    dragging,
-    toggle,
-    reset,
-    onPointerDown,
-    onKeyDown,
-    style: { "--panel-w": `${width}px` } as CSSProperties,
-  };
+  // 面板布局对象要能作为 memo 化子树的稳定 props：宽度/折叠/拖拽不变时复用。
+  return useMemo(
+    () => ({
+      width,
+      collapsed,
+      dragging,
+      toggle,
+      reset,
+      onPointerDown,
+      onKeyDown,
+      style: { "--panel-w": `${width}px` } as CSSProperties,
+    }),
+    [width, collapsed, dragging, toggle, reset, onPointerDown, onKeyDown],
+  );
 }

@@ -3,7 +3,7 @@ import type { RoleRuntimeStatus, Task, Workflow, WorkflowStep } from "./api/clie
 /** 五色语义：橙=处理中，黄=等人工，红=需关注，绿=空闲/成功，灰=未开始/未参与/已结束。 */
 export type StatusTone = "orange" | "yellow" | "red" | "green" | "gray";
 
-interface RoleStatus {
+export interface RoleStatus {
   key: string;
   label: string;
   tone: StatusTone;

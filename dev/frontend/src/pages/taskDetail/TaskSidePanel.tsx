@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { RoleAvatar } from "../../components/RoleAvatar";
 import { Icon, type IconName } from "../../components/Icon";
 import {
@@ -7,7 +7,7 @@ import {
 } from "../../components/TaskKnowledgePanels";
 import { UNBOUND_CHANNEL_VIEW, channelTabHref } from "../../channelView";
 import { TaskIssueBoardPanel } from "./TaskIssueBoardPanel";
-import type { TaskDetailModel } from "./useTaskDetailData";
+import type { TaskDetailSideModel } from "./taskDetailModels";
 
 function SideSection({
   icon, title, children,
@@ -27,7 +27,7 @@ function SideSection({
   );
 }
 
-export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
+function TaskSidePanelImpl({ model }: { model: TaskDetailSideModel }) {
   const task = model.task;
   if (!task) return null;
   const {
@@ -240,3 +240,6 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
     </aside>
   );
 }
+
+/** 面板边界 memo：会话输入等无关状态变化不会重渲染任务档案。 */
+export const TaskSidePanel = memo(TaskSidePanelImpl);

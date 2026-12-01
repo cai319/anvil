@@ -49,6 +49,10 @@ class Scheduler:
         self.interval = interval if interval is not None else config.SCHEDULER_INTERVAL
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # 每日备份走独立线程：备份 I/O 不再占用调度线程（v1.70 P1-2 / #152）。
+        self._backup_thread: threading.Thread | None = None
+        self.backup_interval = float(
+            getattr(config, "BACKUP_CHECK_SECONDS", 3600.0) or 3600.0)
         # v1.70 M0 可观测性：最近一轮各 phase 耗时（ms），供基准脚本读取。
         self.last_phase_timings_ms: dict[str, float] = {}
         self.last_tick_ms: float = 0.0
@@ -58,6 +62,7 @@ class Scheduler:
             return
         self._thread = threading.Thread(target=self._run, daemon=True, name="anvil-scheduler")
         self._thread.start()
+        self._start_backup_thread()
 
     def begin_shutdown(self) -> None:
         """干净停机：先打进程级标记，再让调度循环停止派发/巡检。"""
@@ -68,6 +73,8 @@ class Scheduler:
         self.begin_shutdown()
         if self._thread:
             self._thread.join(timeout=5)
+        if self._backup_thread:
+            self._backup_thread.join(timeout=5)
 
     def _run(self) -> None:
         while not self._stop.is_set() and not shutdown_service.is_shutting_down():
@@ -76,6 +83,26 @@ class Scheduler:
             except Exception:  # noqa: BLE001 —— 单轮异常不终止循环
                 logger.exception("scheduler tick failed")
             self._stop.wait(self.interval)
+
+    def _start_backup_thread(self) -> None:
+        """启动每日备份线程；测试/内存库或关闭备份时退化为不启动。"""
+        if not config.BACKUP_ENABLED or self.db_path == ":memory:":
+            return
+        if self._backup_thread and self._backup_thread.is_alive():
+            return
+        self._backup_thread = threading.Thread(
+            target=self._backup_loop, daemon=True, name="anvil-backup")
+        self._backup_thread.start()
+
+    def _backup_loop(self) -> None:
+        """在独立线程按间隔执行幂等的每日备份，不阻塞调度 tick。"""
+        while not self._stop.is_set() and not shutdown_service.is_shutting_down():
+            try:
+                self._backup_daily()
+            except Exception:  # noqa: BLE001 —— 备份失败不得拖垮线程
+                logger.exception("scheduler backup failed")
+            # _stop.wait 让停机可立即退出；否则下次间隔再检查（当天已有备份则跳过）。
+            self._stop.wait(self.backup_interval)
 
     def _pump(self, run_id: str, event: str, payload: dict | None = None) -> bool:
         """投递单个事件；失败只影响该 run，不让整轮巡检/后续 run 饿死。"""
@@ -227,6 +254,23 @@ class Scheduler:
             return
         runtime_signals.scan(conn)
 
+    @staticmethod
+    def _rollback(conn: sqlite3.Connection) -> None:
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+
+    def _commit_phase(self, conn: sqlite3.Connection, domain: str,
+                      name: str) -> None:
+        """收口单个 phase 的事务；提交失败等价于该 phase 失败（回滚，继续后续）。"""
+        try:
+            conn.commit()
+        except sqlite3.Error:
+            logger.exception(
+                "scheduler phase %s.%s commit failed", domain, name)
+            self._rollback(conn)
+
     def _record_phase_timing(self, domain: str, name: str,
                              started: float) -> float:
         """记录单个 phase 耗时（ms）；超过阈值写 warning。
@@ -250,21 +294,22 @@ class Scheduler:
             return
         tick_started = time.perf_counter()
         self.last_phase_timings_ms = {}
-        self._backup_daily()
+        # 每日备份已移出调度线程（见 _backup_loop），tick 不再同步执行备份 I/O。
         conn = open_conn(self.db_path)
         try:
             for domain, phases in self._phase_domains(conn):
                 for name, phase in phases:
                     phase_started = time.perf_counter()
+                    # 每个 phase 是一个独立事务边界：成功提交、失败回滚。
+                    # 避免一个 tick 用长隐式写事务跨所有 phase 锁住 API/daemon 写入。
                     try:
                         phase()
                     except Exception:  # noqa: BLE001 —— 一个阶段失败不阻断后续阶段
                         logger.exception(
                             "scheduler phase %s.%s failed", domain, name)
-                        try:
-                            conn.rollback()
-                        except sqlite3.Error:
-                            pass
+                        self._rollback(conn)
+                    else:
+                        self._commit_phase(conn, domain, name)
                     finally:
                         self._record_phase_timing(
                             domain, name, phase_started)
