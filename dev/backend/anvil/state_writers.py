@@ -1,0 +1,337 @@
+"""Single-writer inventory for runtime state tables (v1.70 P2-1 / #164).
+
+This module is the in-repo, machine-checkable answer to "which module is the
+authoritative writer for this state table?". It exists because the same runtime
+state is currently reachable from several modules; the inventory makes the
+intended boundary explicit and lets ``tests/test_state_writer_map.py`` fail when
+a required table disappears from the map or when an adapter module (``api/``)
+starts writing state rows directly instead of going through a service.
+
+Scope note (keep this honest):
+
+* **Slice / Cycle / Loop are not tables.** A Slice is a ``workflow_steps`` row
+  (``slice_id``/``slice_key``); a Cycle is a ``slice_key`` iteration; a Loop is
+  a planning mode (``loop_id``/``loop_phase``) on the same row. Their writers are
+  therefore the ``workflow_steps`` writers below.
+* The map names the **canonical** writer for each table's lifecycle/status
+  facts. Some modules still contain direct SQL writes for legacy or
+  transactional reasons (recorded in ``DIRECT_WRITE_EXCEPTIONS``). This ticket
+  documents the boundary; it does **not** move ownership. Consolidating the
+  remaining direct writes is deferred to v1.71 per spec #134.
+* Reconcile reporting is read-only. Repairs run only through the human
+  ``POST /api/v1/system/reconcile/repair`` endpoint (see
+  ``services/reconcile.repair``), never from the scheduler tick.
+"""
+from __future__ import annotations
+
+# Tables whose lifecycle/status must have a declared authoritative writer.
+REQUIRED_STATE_TABLES: tuple[str, ...] = (
+    "tasks",
+    "task_role_claims",
+    "task_dispatches",
+    "task_reviewers",
+    "workflows",
+    "workflow_steps",
+    "runs",
+    "run_subagents",
+    "role_sessions",
+    "role_task_sessions",
+    "wake_requests",
+    "leases",
+    "delegation_requests",
+    "gate_packets",
+    "decisions",
+    "decision_requests",
+    "knowledge_completion_jobs",
+    "task_starvation",
+    "sandbox_instances",
+    "sandbox_jobs",
+    "sessions",
+    "settings",
+    "activities",
+    "events",
+    "audit",
+)
+
+# table -> canonical writer(s).
+#   writer: dotted module path (optionally ``module.attr``) that owns the fact.
+#   fact:   the state/lifecycle columns this writer owns.
+#   guard:  the CAS/idempotency rule the writer is required to honour.
+#   tests:  invariant tests that pin the behaviour.
+STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
+    "tasks": {
+        "writer": "anvil.services.tasks.transition_task",
+        "fact": "tasks.status",
+        "guard": "CAS via from_statuses; terminal states irreversible",
+        "tests": (
+            "tests/test_task_transition.py",
+            "tests/api/test_task_state_machine.py",
+        ),
+    },
+    "task_role_claims": {
+        "writer": "anvil.services.tasks",
+        "fact": "claim status (pending/working/submitted/approved/released)",
+        "guard": "status-scoped UPDATE; lease expiry reclaims via governance",
+        "tests": (
+            "tests/api/test_task_state_machine.py",
+            "tests/api/test_delegation.py",
+        ),
+    },
+    "task_dispatches": {
+        "writer": "anvil.services.dispatch",
+        "fact": "dispatch lifecycle (created/dispatched/returned/...)",
+        "guard": "status-scoped UPDATE",
+        "tests": (
+            "tests/test_dispatch_task.py",
+            "tests/api/test_delegation_request.py",
+        ),
+    },
+    "task_reviewers": {
+        "writer": "anvil.services.findings",
+        "fact": "task reviewer assignment rows (task delete cascades in services.tasks)",
+        "guard": "idempotent insert/delete",
+        "tests": (
+            "tests/test_workflow.py",
+            "tests/api/test_issue_board_api.py",
+        ),
+    },
+    "workflows": {
+        "writer": "anvil.services.workflow",
+        "fact": "workflows.status (running/done/terminated)",
+        "guard": "status-scoped UPDATE via workflow lifecycle lock",
+        "tests": (
+            "tests/test_workflow.py",
+            "tests/test_workflow_lock_critical.py",
+            "tests/graph/test_state_cas.py",
+        ),
+    },
+    "workflow_steps": {
+        "writer": "anvil.services.workflow",
+        "fact": "step status/slice/cycle/loop fields",
+        "guard": "status-scoped UPDATE; lease fence for running steps",
+        "tests": (
+            "tests/test_workflow.py",
+            "tests/test_workflow_revision.py",
+            "tests/test_workflow_lock_critical.py",
+            "tests/graph/test_state_cas.py",
+        ),
+    },
+    "runs": {
+        "writer": "anvil.services.runs.set_status",
+        "fact": "runs.status / terminal timestamps",
+        "guard": "CAS via from_statuses; terminal states irreversible",
+        "tests": (
+            "tests/test_runs_lifecycle.py",
+            "tests/graph/test_state_cas.py",
+            "tests/graph/test_lifecycle_core.py",
+        ),
+    },
+    "run_subagents": {
+        "writer": "anvil.services.subagent_tracker",
+        "fact": "subagent status/interrupt fields",
+        "guard": "status-scoped UPDATE",
+        "tests": ("tests/test_subagent.py",),
+    },
+    "role_sessions": {
+        "writer": "anvil.services.daemon_common",
+        "fact": "role session liveness (alive/dead) and current run binding",
+        "guard": "role-scoped UPDATE; dead sessions cleared by daemon",
+        "tests": (
+            "tests/test_daemon.py",
+            "tests/graph/test_scheduler.py",
+        ),
+    },
+    "role_task_sessions": {
+        "writer": "anvil.services.context_engine",
+        "fact": "per-task/slice/stage context slots (slice_id/slice_key/cycle_key/loop_id)",
+        "guard": "slot upsert/clear keyed by role+task+slice+stage",
+        "tests": (
+            "tests/test_slice_context.py",
+            "tests/test_daemon.py",
+        ),
+    },
+    "wake_requests": {
+        "writer": "anvil.services.wake",
+        "fact": "wake delivery status (pending/processing/skipped)",
+        "guard": "status-scoped claim/update",
+        "tests": (
+            "tests/test_step_watchdog.py",
+            "tests/graph/test_scheduler.py",
+        ),
+    },
+    "leases": {
+        "writer": "anvil.services.leases",
+        "fact": "lease status/expiry/run binding",
+        "guard": "status-scoped UPDATE (`status='active'` fence)",
+        "tests": (
+            "tests/test_workflow_leases.py",
+            "tests/test_step_lease_renewal.py",
+        ),
+    },
+    "delegation_requests": {
+        "writer": "anvil.services.delegation_requests",
+        "fact": "request status (pending/consumed/cancelled)",
+        "guard": "`WHERE status='pending'` CAS on consume/cancel",
+        "tests": ("tests/api/test_delegation_request.py",),
+    },
+    "gate_packets": {
+        "writer": "anvil.services.reviews",
+        "fact": "HITL gate packet status/packet_id",
+        "guard": "step-scoped UPDATE",
+        "tests": (
+            "tests/test_workflow.py",
+            "tests/api/test_slice_decisions.py",
+        ),
+    },
+    "decisions": {
+        "writer": "anvil.services.reviews",
+        "fact": "step decision rows",
+        "guard": "append-only decision write",
+        "tests": ("tests/api/test_slice_decisions.py",),
+    },
+    "decision_requests": {
+        "writer": "anvil.services.slice_decisions",
+        "fact": "human decision request status",
+        "guard": "status-scoped UPDATE",
+        "tests": ("tests/api/test_slice_decisions.py",),
+    },
+    "knowledge_completion_jobs": {
+        "writer": "anvil.services.knowledge_completion",
+        "fact": "completion job status",
+        "guard": "status-scoped UPDATE",
+        "tests": ("tests/test_scheduler_bounded_queries.py",),
+    },
+    "task_starvation": {
+        "writer": "anvil.services.starvation",
+        "fact": "first-blocked/alert markers",
+        "guard": "insert-or-ignore keyed by task",
+        "tests": ("tests/test_delegation_starvation.py",),
+    },
+    "sandbox_instances": {
+        "writer": "anvil.services.sandbox",
+        "fact": "instance lifecycle (starting/running/exited/stale/killed)",
+        "guard": "status-scoped UPDATE",
+        "tests": ("tests/test_sandbox_instances.py",),
+    },
+    "sandbox_jobs": {
+        "writer": "anvil.services.sandbox",
+        "fact": "job status/approval/evidence",
+        "guard": "status-scoped UPDATE; recorded only while running",
+        "tests": (
+            "tests/test_sandbox_jobs_service.py",
+            "tests/test_sandbox_worker.py",
+        ),
+    },
+    "sessions": {
+        "writer": "anvil.services.runtime_process",
+        "fact": "session token creation/expiry (run tokens issued in graph/nodes)",
+        "guard": "token-scoped insert/delete; expired tokens repaired only by human",
+        "tests": (
+            "tests/graph/test_lifecycle_core.py",
+            "tests/api/test_reconcile_api.py",
+        ),
+    },
+    "settings": {
+        "writer": "anvil.db",
+        "fact": "settings KV (schema.version owned by anvil.db; other keys per owner)",
+        "guard": "UPSERT keyed by settings.key",
+        "tests": ("tests/test_schema_version.py",),
+    },
+    "activities": {
+        "writer": "anvil.services.ledger",
+        "fact": "task activity projection",
+        "guard": "append-only; emits events first",
+        "tests": ("tests/test_event_ledger.py",),
+    },
+    "events": {
+        "writer": "anvil.services.ledger",
+        "fact": "event ledger",
+        "guard": "append-only",
+        "tests": ("tests/test_event_ledger.py",),
+    },
+    "audit": {
+        "writer": "anvil.services.ledger",
+        "fact": "audit log",
+        "guard": "append-only; mirror event link",
+        "tests": ("tests/test_event_ledger.py",),
+    },
+}
+
+# Known direct writes that bypass the canonical writer but are still within the
+# owning domain (or are one-time migrations). These are documented gaps for the
+# v1.71 single-writer service/DAO boundary; do not add new entries without a
+# recovery plan. Adapter modules (``api/``) are intentionally NOT allowed here.
+DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
+    "workflow_steps": (
+        "anvil.scheduler",  # bounded retry reset of pending steps
+        "anvil.services.artifact_gate",
+        "anvil.services.lock_set",
+        "anvil.services.reviews",
+        "anvil.db",  # migrations
+    ),
+    "runs": (
+        "anvil.graph.nodes",  # lifecycle graph owns run transitions
+        "anvil.scheduler",  # restart recovery / counters
+        "anvil.services.dispatch",
+        "anvil.services.delivery_queue",
+        "anvil.services.context_engine",
+        "anvil.services.rsi",
+        "anvil.db",  # migrations
+    ),
+    "role_sessions": (
+        "anvil.scheduler",  # dead-session cleanup
+        "anvil.services.daemon",
+        "anvil.services.delivery_queue",
+        "anvil.services.roles",
+        "anvil.db",  # migrations
+    ),
+    "role_task_sessions": (
+        "anvil.services.daemon_common",
+        "anvil.services.daemon",
+        "anvil.services.context_engine",
+        "anvil.services.roles",
+        "anvil.services.delivery_queue",
+        "anvil.services.tasks",
+        "anvil.services.reconcile",  # human-confirmed legacy-slot repair
+        "anvil.main",  # startup orphan cleanup
+        "anvil.db",  # migrations
+    ),
+    "task_reviewers": (
+        "anvil.services.tasks",  # cascade delete on task delete
+    ),
+    "sessions": (
+        "anvil.graph.nodes",  # per-run token issuance/cleanup
+        "anvil.services.tasks",  # cascade delete on task delete
+        "anvil.services.roles",  # delete on role delete
+        "anvil.main",  # startup orphan cleanup
+        "anvil.services.reconcile",  # human-confirmed expired-token repair
+    ),
+    "settings": (
+        "anvil.scheduler",  # daily cleanup markers
+        "anvil.services.governance",
+        "anvil.services.features",
+        "anvil.services.ledger",
+        "anvil.services.tokens",
+        "anvil.services.issue_tracker",
+    ),
+}
+
+# Adapter modules must never write these tables directly; they call the owning
+# service instead. The static guard in tests/test_state_writer_map.py enforces
+# this for the two most important lifecycle tables.
+ADAPTER_FORBIDDEN_WRITES: dict[str, tuple[str, ...]] = {
+    "tasks": ("status",),
+    "runs": ("status",),
+    "workflows": ("status",),
+    "workflow_steps": ("status",),
+}
+
+
+def entry(table: str) -> dict[str, object]:
+    """Return the declared writer entry for ``table`` (raises KeyError)."""
+    return STATE_TABLE_WRITERS[table]
+
+
+def missing_tables() -> list[str]:
+    """Required tables that have no declared writer, sorted for stable output."""
+    return sorted(set(REQUIRED_STATE_TABLES) - set(STATE_TABLE_WRITERS))

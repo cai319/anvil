@@ -1601,29 +1601,42 @@ class Scheduler:
             self._pump(row["id"], "wake")  # 失败下一轮 tick 继续尝试
 
     def _reconcile(self, conn) -> None:
-        rows = conn.execute(
-            f"""SELECT r.id AS run_id, r.status AS run_status, r.role_slug AS run_role,
-                      t.id AS task_id, t.status AS task_status, t.assignee AS task_assignee
-                 FROM runs r JOIN tasks t ON t.id = r.task_id
-                WHERE r.status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})"""
-        ).fetchall()
-        for r in rows:
-            rs, ts = r["run_status"], r["task_status"]
-            # 只有任务负责人（assignee）的 run 才能代表任务进入评审/完成。
-            # 同一任务可能绑定多个角色并行协作；非负责人 run 不能因为任务状态变化
-            # 被误 pump submit（否则会出现「没提交却进入 reviewing」）。
-            if r["task_assignee"] and r["run_role"] != r["task_assignee"]:
-                continue
-            if ts == "in_review" and rs in ("running", "submitted"):
+        """对账 phase：稳态只读（v1.70 P2-1 / #164）。
+
+        先做只读的状态漂移检测；稳态（无漂移）时不写任何行，也不重新 pump 图。
+        真实漂移默认只记录日志，由 human 通过 ``/system/reconcile/repair`` 的
+        ``state_drift`` 动作显式修复。``SCHEDULER_RECONCILE_AUTO_REPAIR`` 可临时
+        恢复旧版 tick 内自动修复（保留一个 release）。
+        """
+        from .services import reconcile as reconcile_service
+
+        drift = reconcile_service.detect_state_drift(conn)
+        if not drift:
+            return
+        if not config.SCHEDULER_RECONCILE_AUTO_REPAIR:
+            logger.warning(
+                "reconcile detected %d state drift row(s); repair requires "
+                "explicit human action (POST /system/reconcile/repair "
+                "action=state_drift): %s",
+                len(drift),
+                ", ".join(f"{r['run_id']}:{r['kind']}" for r in drift[:10]))
+            return
+        # 旧路径（默认关闭）：tick 内自动修复，保留一个 release 便于回退。
+        for r in drift:
+            kind = r["kind"]
+            if kind == reconcile_service.STATE_DRIFT_TASK_IN_REVIEW_RUN_OPEN:
                 self._pump(r["run_id"], "submit")
-            elif ts == "done" and rs == "reviewing":
+            elif kind == reconcile_service.STATE_DRIFT_TASK_DONE_RUN_REVIEWING:
                 try:
-                    self.orchestrator.resume_review(self.db_path, r["run_id"], True)
+                    self.orchestrator.resume_review(
+                        self.db_path, r["run_id"], True)
                 except Exception:  # noqa: BLE001
-                    logger.exception("scheduler resume_review failed run=%s", r["run_id"])
-            elif ts == "in_progress" and rs == "reviewing":
+                    logger.exception(
+                        "scheduler resume_review failed run=%s", r["run_id"])
+            elif kind == reconcile_service.STATE_DRIFT_TASK_REOPENED_RUN_REVIEWING:
                 try:
-                    self.orchestrator.resume_review(self.db_path, r["run_id"], False)
+                    self.orchestrator.resume_review(
+                        self.db_path, r["run_id"], False)
                 except Exception:  # noqa: BLE001
-                    logger.exception("scheduler resume_review failed run=%s", r["run_id"])
-            # 注意：todo 任务有 run 是正常派发态（agent 认领前），不在此 abandon；由 monitor 收尾。
+                    logger.exception(
+                        "scheduler resume_review failed run=%s", r["run_id"])

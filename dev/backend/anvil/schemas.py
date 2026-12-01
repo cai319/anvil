@@ -1578,12 +1578,22 @@ class ReconcileRuntimeRefOut(BaseModel):
     runtime_enabled: int | None = None
 
 
+class ReconcileStateDriftOut(BaseModel):
+    kind: str
+    run_id: str
+    role_slug: str | None = None
+    task_id: str | None = None
+    run_status: str
+    task_status: str
+
+
 class ReconcileCountsOut(BaseModel):
     expired_role_tokens: int = 0
     stale_runs: int = 0
     stale_workflows: int = 0
     missing_or_disabled_runtimes: int = 0
     legacy_context_slots: int = 0
+    state_drift: int = 0
 
 
 class ReconcileReportOut(BaseModel):
@@ -1596,6 +1606,7 @@ class ReconcileReportOut(BaseModel):
     stale_workflows: list[ReconcileWorkflowOut] = Field(default_factory=list)
     missing_or_disabled_runtimes: list[ReconcileRuntimeRefOut] = Field(
         default_factory=list)
+    state_drift: list[ReconcileStateDriftOut] = Field(default_factory=list)
 
 
 class ReconcileRepairOut(BaseModel):
