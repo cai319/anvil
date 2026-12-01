@@ -13,8 +13,12 @@ REPAIR_ACTIONS = (
 
 
 @router.get("/system/reconcile", response_model=ReconcileReportOut)
-def get_reconcile(conn=Depends(get_db)):
-    """Read-only runtime reconciliation report (doctor/status page)."""
+def get_reconcile(conn=Depends(get_db), auth: Auth = Depends(require_human)):
+    """Read-only runtime reconciliation report (doctor/status page).
+
+    报告聚合了全库跨任务的 run/task/role/过期 token 信息，无法按单个任务再
+    安全脱敏，因此只对 human 开放（P0-6）；agent token 越权读取返回 403。
+    """
     return reconcile.report(conn)
 
 
