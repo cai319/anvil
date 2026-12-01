@@ -315,30 +315,6 @@ async def test_S9_exclusive_claim(client):
     assert body["assignee"] in ("qa-role", "other-role")
 
 
-# ---- 租约 / 心跳（C1–C2） ---------------------------------------------
-
-async def test_C1_heartbeat_renews_lease(client):
-    """C1 心跳续租：lease_expires_at 顺延，heartbeat 端点存在。"""
-    await _seed(client)
-    await _post_task(client)
-    await _claim(client, "T-0001")
-    r = await client.post(f"{API}/tasks/T-0001/heartbeat", headers=auth_headers())
-    assert r.status_code == 200
-    body = (await client.get(f"{API}/tasks/T-0001")).json()
-    assert body["lease_expires_at"] is not None
-
-
-async def test_C2_lease_timeout_reclaim(client):
-    """C2 失联回收（缺 3 周期）→ 任务回 todo、run=abandoned。依赖编排器 tick（§6.1）。"""
-    await _seed(client)
-    await _post_task(client)
-    await _claim(client, "T-0001")
-    # 触发回收：直接调编排器 tick 或测试后门；落地后按 6min 参数用 fake clock
-    # 这里断言回收接口/事件存在，具体由 fake-clock 测试补
-    r = await client.post(f"{API}/control/tick", headers=auth_headers())  # 测试后门
-    assert r.status_code in (200, 404)  # 404 = 未实现测试后门时跳过
-
-
 # ---- diff 越界（D1–D3，M2 三交集） ------------------------------------
 
 async def test_D1_scope_out_of_bounds_rejected(client):

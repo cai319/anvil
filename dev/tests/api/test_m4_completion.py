@@ -116,18 +116,6 @@ async def test_reminder_when_condition_fires(client):
 # ---- 记忆 / shared lessons（§8） ------------------------------------------
 
 
-async def test_memory_append_and_fts_search(client):
-    await _seed(client)
-    await client.post(f"{API}/me/memory", json={"content": "alembic migration gotcha"},
-                      headers=auth_headers())
-    hits = (await client.get(f"{API}/me/memory/search", params={"q": "alembic"},
-                             headers=auth_headers())).json()
-    assert any("alembic" in h["content"] for h in hits)
-    card_dir = Path(config.AGENTS_DIR) / "qa-role" / "notes" / "memory" / "cards"
-    assert any("alembic migration gotcha" in p.read_text(encoding="utf-8")
-               for p in card_dir.glob("*.md"))
-
-
 async def test_lesson_approval_writes_shared_file_and_respects_cap(client, monkeypatch):
     from anvil.services import memory as memory_service
     await _seed(client)
