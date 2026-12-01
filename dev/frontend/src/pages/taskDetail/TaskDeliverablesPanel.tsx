@@ -5,6 +5,7 @@ import {
   deliverableKindLabel, deliverableOriginLabel, isSafeDeliverablePreview,
   toDeliverablesView, type DeliverableViewItem,
 } from "../../deliverablesView";
+import { loadPhase } from "../../loadState";
 
 const KIND_ICONS: Record<string, IconName> = {
   file: "file-text",
@@ -24,13 +25,18 @@ function kindIcon(kind: string): IconName {
  * 聚合；评审者只负责查看/打开/复制，不在评审页人工新增交付件。
  */
 export function TaskDeliverablesPanel({
-  taskId, deliverables, onRefresh,
+  taskId, deliverables, loading, loadError, onRefresh,
 }: {
   taskId: string;
   deliverables: TaskDeliverables | null;
+  /** 首次成功加载完成前为 true：此时不能显示“暂无交付件”。 */
+  loading: boolean;
+  /** 交付件加载错误（与打开文件的瞬时错误分开）。 */
+  loadError: string | null;
   onRefresh: () => void;
 }) {
   const view = toDeliverablesView(deliverables, taskId);
+  const phase = loadPhase({ loaded: !loading, error: loadError, count: view.count });
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -79,9 +85,10 @@ export function TaskDeliverablesPanel({
         </div>
       </header>
 
+      {loadError && <p className="error">{loadError}</p>}
       {error && <p className="error">{error}</p>}
 
-      {!view.empty && (
+      {phase !== "empty" && !view.empty && (
         <div className="deliverables-stats">
           {(["file", "artifact", "url"] as const).map((kind) => (
             <div key={kind} className={`deliverable-stat is-${kind}`}>
@@ -92,7 +99,11 @@ export function TaskDeliverablesPanel({
         </div>
       )}
 
-      {view.empty ? (
+      {phase === "loading" ? (
+        <div className="deliverables-empty">
+          <p className="muted">交付件加载中…</p>
+        </div>
+      ) : phase === "empty" ? (
         <div className="deliverables-empty">
           <Icon name="file-text" size={28} />
           <p>本任务暂无交付件</p>

@@ -57,6 +57,8 @@ export function TaskDetail({ id }: { id: string }) {
         <TaskDeliverablesPanel
           taskId={id}
           deliverables={model.deliverables}
+          loading={!model.deliverablesLoaded}
+          loadError={model.deliverablesError}
           onRefresh={() => { void model.refreshDeliverables(); }}
         />
       )}

@@ -11,6 +11,23 @@ export const TASK_TABS: readonly TaskTab[] = [
   "chat", "workflow", "deliverables", "findings", "subtasks", "runtime",
 ];
 
+/** 页签元数据单一来源：头部按钮、深链解析与新页签都从这里派生。 */
+export const TASK_TAB_LABELS: Record<TaskTab, string> = {
+  chat: "会话",
+  workflow: "工作流",
+  deliverables: "交付件",
+  findings: "问题板",
+  subtasks: "委派/派遣任务",
+  runtime: "角色运行时",
+};
+
+/** 问题板未启用的任务不显示 findings 页签，其余页签保持注册顺序。 */
+export function visibleTaskTabs(issueBoardEnabled: boolean): readonly TaskTab[] {
+  return issueBoardEnabled
+    ? TASK_TABS
+    : TASK_TABS.filter((tab) => tab !== "findings");
+}
+
 /** `?tab=` 深链解析：未知/缺省一律回到会话页签。 */
 export function parseTaskTab(raw: string | null | undefined): TaskTab {
   return (TASK_TABS as readonly string[]).includes(raw ?? "")

@@ -8,6 +8,7 @@ import {
   type RoleSuggestionOutcome,
 } from "../api/client";
 import { parseRevisionConflict } from "../api/errors";
+import { loadPhase } from "../loadState";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { completionLabel } from "../knowledgeCard";
 import { formatDateTime } from "../time";
@@ -117,6 +118,7 @@ function roleOutcomeNotice(outcomes: Record<string, RoleSuggestionOutcome> | und
 
 export function Inbox() {
   const [items, setItems] = useState<InboxItem[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [tab, setTab] = useState<Tab>("all");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -147,6 +149,9 @@ export function Inbox() {
           meta: { ...item.meta, lesson_id: lid, lesson },
         };
       }));
+      // 成功加载后才能判定“空态”；同时清掉上一次的瞬时错误。
+      setLoaded(true);
+      setError(null);
     } catch (e) {
       setError(String(e));
     }
@@ -214,6 +219,7 @@ export function Inbox() {
   };
 
   const shown = tab === "all" ? items : items.filter((i) => i.kind === tab);
+  const inboxPhase = loadPhase({ loaded, error, count: shown.length });
   const countOf = (k: Tab) => (k === "all" ? items.length : items.filter((i) => i.kind === k).length);
 
   const approveDraftItem = (it: InboxItem, raw: string) => {
@@ -511,7 +517,8 @@ export function Inbox() {
         ))}
       </div>
 
-      {shown.length === 0 && <p className="muted">没有待处理的事项 —— 所有 agent 各自运转中。</p>}
+      {inboxPhase === "loading" && <p className="muted">加载中…</p>}
+      {inboxPhase === "empty" && <p className="muted">没有待处理的事项 —— 所有 agent 各自运转中。</p>}
 
       {shown.map((it) => (
         <div key={it.id} className="card inbox-item" style={{ borderLeft: `3px solid ${KIND_COLOR[it.kind]}` }}>

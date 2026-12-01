@@ -1,5 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, parseRevisionConflict } from "./errors";
+import { ApiError, isApiErrorStatus, isNotFound, parseRevisionConflict } from "./errors";
+
+describe("isNotFound", () => {
+  it("detects 404 from the structured status, not the message text", () => {
+    expect(isNotFound(new ApiError("任务不存在", 404, "任务不存在"))).toBe(true);
+    // 消息里带 404 但不是结构化 404 的错误不能被当成“任务已删除”。
+    expect(isNotFound(new Error("500: upstream said 404"))).toBe(false);
+    expect(isNotFound(new ApiError("服务器错误", 500, "boom"))).toBe(false);
+  });
+
+  it("is false for non-ApiError values", () => {
+    expect(isNotFound("404 Not Found")).toBe(false);
+    expect(isNotFound(null)).toBe(false);
+    expect(isNotFound(undefined)).toBe(false);
+  });
+
+  it("matches an arbitrary status via isApiErrorStatus", () => {
+    expect(isApiErrorStatus(new ApiError("conflict", 409, null), 409)).toBe(true);
+    expect(isApiErrorStatus(new ApiError("conflict", 409, null), 404)).toBe(false);
+    expect(isApiErrorStatus({ status: 404 }, 404)).toBe(false);
+  });
+});
 
 function conflict(status: number, detail: unknown): ApiError {
   return new ApiError(`${status} Conflict`, status, detail);

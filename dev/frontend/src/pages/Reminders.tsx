@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type Reminder, type Role } from "../api/client";
 import { formatDateTime } from "../time";
 import { PageHeader } from "../components/ui";
+import { confirmDialog } from "../components/dialogs";
 import { useLiveRefresh } from "../useLiveRefresh";
 
 const KIND_LABEL: Record<string, string> = { cron: "定时", at: "延时", when: "条件" };
@@ -67,7 +68,13 @@ export function Reminders() {
   };
 
   const remove = async (id: string) => {
-    if (!window.confirm("确定删除该提醒？删除后不会再触发。")) return;
+    const ok = await confirmDialog({
+      title: "删除提醒？",
+      message: "确定删除该提醒？删除后不会再触发。",
+      confirmLabel: "删除提醒",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteReminder(id);
       await refresh();

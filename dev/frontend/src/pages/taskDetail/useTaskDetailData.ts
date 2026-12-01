@@ -7,7 +7,7 @@ import {
   type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics,
   type WorkflowSlices, type WorkflowStep, type WorkflowTemplate,
 } from "../../api/client";
-import { parseRevisionConflict } from "../../api/errors";
+import { isNotFound, parseRevisionConflict } from "../../api/errors";
 import { useLiveRefresh } from "../../useLiveRefresh";
 import { roleStatusFromServer, taskRoleState } from "../../roleStatus";
 import { useRoleRuntimes } from "../../useRoleRuntimes";
@@ -72,6 +72,10 @@ export function useTaskDetailData(id: string) {
   const [dispatches, setDispatches] = useState<TaskDispatch[]>([]);
   const [children, setChildren] = useState<TaskChild[]>([]);
   const [deliverables, setDeliverables] = useState<TaskDeliverables | null>(null);
+  // 交付件单独的三态：null 既可能是“还没加载”，也可能是“加载失败”，
+  // 必须用 loaded/error 区分，避免把加载中误显示成空态。
+  const [deliverablesLoaded, setDeliverablesLoaded] = useState(false);
+  const [deliverablesError, setDeliverablesError] = useState<string | null>(null);
   const [plannerActive, setPlannerActive] = useState(false);
   const [planningActive, setPlanningActive] = useState(false);
   const [runs, setRuns] = useState<Run[]>([]);
@@ -110,12 +114,11 @@ export function useTaskDetailData(id: string) {
       .catch((e) => {
         if (req !== workflowReqRef.current) return;
         setWorkflowLoaded(true);
-        const message = String(e);
-        if (message.includes("404")) {
+        if (isNotFound(e)) {
           setWorkflow(null);
           setWorkflowError(null);
         } else {
-          setWorkflowError(message);
+          setWorkflowError(String(e));
         }
       });
     return Promise.all([
@@ -187,7 +190,17 @@ export function useTaskDetailData(id: string) {
     api.listDrafts(id).then(setDrafts).catch(() => setDrafts([]));
 
   const refreshDeliverables = () =>
-    api.getTaskDeliverables(id).then(setDeliverables).catch(() => setDeliverables(null));
+    api.getTaskDeliverables(id)
+      .then((next) => {
+        setDeliverables(next);
+        setDeliverablesLoaded(true);
+        setDeliverablesError(null);
+      })
+      .catch((e) => {
+        // 失败时保留上一次成功的数据，只记录错误；首次失败仍保持 loaded=false，
+        // 交给界面展示错误态而不是空态。
+        setDeliverablesError(String(e));
+      });
 
   const refreshRoleStates = () =>
     api.getTaskRoleStates(id).then((res) => {
@@ -230,7 +243,7 @@ export function useTaskDetailData(id: string) {
       })
       .catch((e) => {
         // 任务被删除：停止轮询（不再被 SSE tick 唤醒），给出可返回大厅的提示
-        if (String(e).includes("404")) setGone(true);
+        if (isNotFound(e)) setGone(true);
         else setError(String(e));
       });
 
@@ -267,6 +280,9 @@ export function useTaskDetailData(id: string) {
     setWorkflowHistory([]);
     setWorkflowLoaded(false);
     setWorkflowError(null);
+    setDeliverables(null);
+    setDeliverablesLoaded(false);
+    setDeliverablesError(null);
     setDescOpen(false);  // 切换任务时收起描述
     setDescOverflow(false);
     refresh();
@@ -559,6 +575,7 @@ export function useTaskDetailData(id: string) {
     dispatches, setDispatches,
     children, setChildren,
     deliverables, setDeliverables,
+    deliverablesLoaded, deliverablesError,
     plannerActive, setPlannerActive,
     planningActive, setPlanningActive,
     runs, setRuns,
