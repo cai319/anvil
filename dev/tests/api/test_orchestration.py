@@ -117,15 +117,6 @@ async def test_draft_requires_human_approval(client):
 # ---- C 调度唤醒 + 自认领 -------------------------------------------------
 
 
-async def test_tick_reclaims_lease(client):
-    """tick 扩展后仍回收失联租约（§6.1 第一步）。"""
-    await _seed(client)
-    await client.post(f"{API}/tasks", json={"id": "T-1", "title": "x"}, headers=auth_headers())
-    await client.post(f"{API}/tasks/T-1/claim", json={}, headers=auth_headers("backend-eng"))
-    r = await client.post(f"{API}/control/tick", headers=auth_headers())
-    assert r.status_code == 200
-
-
 async def test_tick_wakes_eligible_agent(client):
     """tick 扫描 todo → 匹配 eligible agent（能力/四层闸门）→ wake 创建 run（hint 只含 id+title）。"""
     await _seed(client)

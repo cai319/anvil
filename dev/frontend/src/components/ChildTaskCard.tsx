@@ -1,14 +1,15 @@
 import { useState } from "react";
 import {
-  api, type Delegation, type Task, type TaskChild, type TaskDispatch,
+  api, type Delegation, type TaskChild, type TaskDispatch,
 } from "../api/client";
 import { DISPATCH_STATUS_META } from "../statusVocabulary";
+import type { TaskStatus } from "../generated/statusVocabulary";
 import { formatClock, formatDateTime } from "../time";
 import { confirmDialog, promptDialog } from "./dialogs";
 
 type ChildState = {
   label: string;
-  cls: "todo" | "in_progress" | "in_review" | "done" | "closed";
+  cls: TaskStatus;
 };
 
 /** 委派/派遣共用同一套状态词表；差异只在待验收/待回切等关系语义。 */
@@ -79,7 +80,7 @@ export function childFromDispatch(d: TaskDispatch): TaskChild {
     relation_id: d.id,
     task_id: d.target_task_id,
     title: d.target_title || d.target_task_id,
-    status: (d.target_status as Task["status"]) || "todo",
+    status: (d.target_status as TaskStatus) || "todo",
     type: "dispatch",
     assignee: d.target_role,
     assignees: d.target_role ? [d.target_role] : [],

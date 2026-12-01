@@ -1,7 +1,9 @@
 import { BASE, authFetch, json, req } from "./http";
 import type { Schemas } from "./http";
+import type { WorkflowStatus } from "../generated/statusVocabulary";
 
-export type WorkflowStepStatus = Schemas["WorkflowStepStatus"];
+/** 工作流步骤状态：由后端单一来源生成的枚举派生。 */
+export type { WorkflowStepStatus } from "../generated/statusVocabulary";
 
 export type WorkflowStep = Required<Schemas["WorkflowStepOut"]> & {
   role_slug: string;
@@ -9,8 +11,8 @@ export type WorkflowStep = Required<Schemas["WorkflowStepOut"]> & {
   artifact_verification?: ArtifactVerification | null;
 };
 
-/** 工作流状态：后端公开 schema 只有 running/done/terminated（历史 failed 读取时归一）。 */
-export type WorkflowStatus = Schemas["WorkflowOut"]["status"];
+/** 工作流状态：由生成词表派生，只有 running/done/terminated（历史 failed 读取时归一）。 */
+export type { WorkflowStatus } from "../generated/statusVocabulary";
 
 export type Workflow = Required<Omit<Schemas["WorkflowOut"], "steps" | "status">> & {
   status: WorkflowStatus;

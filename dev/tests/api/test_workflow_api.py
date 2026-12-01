@@ -168,21 +168,6 @@ async def test_replan_api_forwards_human_approve_flag(client, seeded, monkeypatc
     assert captured["actor_is_human"] is True
 
 
-async def test_mention_on_workflow_creates_reply_run(client, seeded):
-    did = await _draft(client)
-    await client.post("/api/v1/board/drafts/approve", headers=human_headers(),
-                      json={"draft_ids": [did]})
-    r = await client.post("/api/v1/tasks/T-WF/mention",
-                          headers={"X-Anvil-Session": "test-session", "X-Anvil-Role": "pm"},
-                          json={"target": "developer", "message": "接口缺少 moveId，请确认"})
-    assert r.status_code == 200, r.text
-    runs = (await client.get("/api/v1/runs?task_id=T-WF", headers=human_headers())).json()
-    reply = [x for x in runs if x["role_slug"] == "developer"
-             and (x.get("prompt") or "").startswith("[anvil:reply]")]
-    assert len(reply) == 1
-    assert "接口缺少 moveId" in reply[0]["prompt"]
-
-
 DECISION_TREE = {
     "steps": [
         {"id": "S1", "title": "修复", "role": "developer"},

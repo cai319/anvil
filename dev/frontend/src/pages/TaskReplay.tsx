@@ -7,8 +7,8 @@ import {
   type Workflow,
   type WorkflowHistoryItem,
   type WorkflowMetrics,
-  type WorkflowStepStatus,
 } from "../api/client";
+import type { WorkflowStepStatus } from "../generated/statusVocabulary";
 import { queries } from "../queries";
 import { PageHeader } from "../components/ui";
 import { RoleAvatar } from "../components/RoleAvatar";

@@ -1,6 +1,7 @@
 import type {
-  Task, Workflow, WorkflowGraphResponse, WorkflowMetrics, WorkflowStep,
+  Workflow, WorkflowGraphResponse, WorkflowMetrics,
 } from "../api/client";
+import type { TaskStatus, WorkflowStepStatus } from "../generated/statusVocabulary";
 import { STATUS_META } from "../workflowGroups";
 import { LOOP_TERM, SLICE_TERM } from "../sliceModel";
 import {
@@ -17,7 +18,7 @@ import { delegationMetricItems } from "../delegationObservability";
 
 export function WorkflowSummary({ workflow, taskStatus, metrics, diff, view }: {
   workflow: Workflow;
-  taskStatus: Task["status"];
+  taskStatus: TaskStatus;
   metrics: WorkflowMetrics | null;
   diff: WorkflowGraphResponse | null;
   view?: WorkflowView | null;
@@ -30,7 +31,7 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff, view }: {
   const stateLabel = workflowStatusLabel(workflow.status, taskStatus);
   const loopConcurrency = view ? loopConcurrencyEntries(view) : [];
   const parallelLoops = loopConcurrency.filter((entry) => entry.parallel);
-  const counts = (Object.keys(STATUS_META) as WorkflowStep["status"][])
+  const counts = (Object.keys(STATUS_META) as WorkflowStepStatus[])
     .map((status) => ({
       status,
       count: blocks.filter((s) => s.status === status).length,

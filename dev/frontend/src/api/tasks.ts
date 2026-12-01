@@ -2,11 +2,12 @@ import { BASE, authFetch, json, req } from "./http";
 import type { Schemas } from "./http";
 import type { Workflow, WorkflowWeight } from "./workflows";
 import type { Run, TimelineEvent } from "./runs";
+import type { RunStatus } from "../generated/statusVocabulary";
 
 export interface TaskRoleStatusSummary {
   task_id: string;
   workflow: Pick<Workflow, "id" | "status" | "steps"> | null;
-  run_statuses: Record<string, { status: string; started_at: string | null }>;
+  run_statuses: Record<string, { status: RunStatus; started_at: string | null }>;
 }
 
 export type Task = Required<Schemas["TaskOut"]>;

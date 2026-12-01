@@ -1,8 +1,8 @@
 import { BASE, authFetch, json, req } from "./http";
 import type { Schemas } from "./http";
 
-/** 运行状态：由后端 OpenAPI（RunStatus）派生。 */
-export type RunStatus = Schemas["RunStatus"];
+/** 运行状态：由后端单一来源生成的枚举派生。 */
+export type { RunStatus } from "../generated/statusVocabulary";
 
 export type Run = Required<Schemas["RunOut"]>;
 
