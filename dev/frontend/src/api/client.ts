@@ -1,6 +1,13 @@
 import type { components } from "./schema";
 import { ApiError, type RevisionImpact } from "./errors";
 import { isRequestTimingEnabled, nowMs, recordRequest } from "./requestTiming";
+import { createRequestSignal, shouldClearSession } from "./requestControl";
+import {
+  INITIAL_SSE_STATUS,
+  reduceSseStatus,
+  type SseStatus,
+  type SseStatusEvent,
+} from "./sseState";
 
 const BASE = "/api/v1";
 
@@ -355,6 +362,39 @@ export function setSessionToken(token: string): void {
   }
 }
 
+/** Drop the stored human token (used when the backend answers 401). */
+export function clearSessionToken(): void {
+  if (typeof localStorage !== "undefined") {
+    localStorage.removeItem("anvil-session");
+  }
+}
+
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+/**
+ * Subscribe to 401 responses. The app uses this to send the user back to
+ * TokenGate without a full reload. Listeners fire after the token is cleared.
+ */
+export function subscribeUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized(): void {
+  clearSessionToken();
+  closeShared();
+  for (const fn of Array.from(unauthorizedListeners)) {
+    try {
+      fn();
+    } catch {
+      /* 单个订阅者异常不影响其他消费者 */
+    }
+  }
+}
+
 const nativeFetch = typeof window !== "undefined" ? window.fetch.bind(window) : fetch;
 
 /** 所有 /api/v1 请求统一带人类会话头；显式传入的 role 优先。 */
@@ -370,21 +410,28 @@ function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Re
   const timingEnabled = isRequestTimingEnabled();
   const startedAt = timingEnabled ? nowMs() : 0;
   const method = String(init.method || "GET").toUpperCase();
-  const response = nativeFetch(input, init);
-  if (timingEnabled) {
-    // Measure until response headers arrive; body read time is not included.
-    response.then(
-      (res) => recordRequest({
-        url,
-        method,
-        startedAt,
-        endedAt: nowMs(),
-        status: res.status,
-        ok: res.ok,
-      }),
-      () => recordRequest({ url, method, startedAt, endedAt: nowMs(), ok: false }),
-    );
-  }
+  // 统一超时 + 调用方取消：挂起的请求不会永久卡住页面。
+  const { signal, cleanup } = createRequestSignal(init.signal);
+  const response = nativeFetch(input, { ...init, signal }).finally(cleanup);
+  response.then(
+    (res) => {
+      if (url.startsWith(BASE) && shouldClearSession(res.status)) notifyUnauthorized();
+      if (timingEnabled) {
+        // Measure until response headers arrive; body read time is not included.
+        recordRequest({
+          url,
+          method,
+          startedAt,
+          endedAt: nowMs(),
+          status: res.status,
+          ok: res.ok,
+        });
+      }
+    },
+    () => {
+      if (timingEnabled) recordRequest({ url, method, startedAt, endedAt: nowMs(), ok: false });
+    },
+  );
   return response;
 }
 
@@ -2555,6 +2602,35 @@ let retryAttempt = 0;
 let everConnected = false;
 const listeners = new Set<EventListener>();
 
+// 连接状态是用户可见的：断线/重连时应用外壳展示提示（见 App.tsx）。
+let sseStatus: SseStatus = INITIAL_SSE_STATUS;
+const sseStatusListeners = new Set<(status: SseStatus) => void>();
+
+function setSseStatus(event: SseStatusEvent) {
+  sseStatus = reduceSseStatus(sseStatus, event);
+  for (const fn of Array.from(sseStatusListeners)) {
+    try {
+      fn(sseStatus);
+    } catch {
+      /* 单个订阅者异常不影响其他消费者 */
+    }
+  }
+}
+
+/** Current SSE connection status (used to seed the shell banner state). */
+export function getSseStatus(): SseStatus {
+  return sseStatus;
+}
+
+/** Subscribe to SSE connection status changes; fires immediately with the current one. */
+export function subscribeSseStatus(listener: (status: SseStatus) => void): () => void {
+  sseStatusListeners.add(listener);
+  listener(sseStatus);
+  return () => {
+    sseStatusListeners.delete(listener);
+  };
+}
+
 function notifyEvent(ev: AnvilEvent) {
   // 快照遍历 + 单订阅者隔离：一个组件抛错不能杀死整条事件流。
   for (const fn of Array.from(listeners)) {
@@ -2590,6 +2666,7 @@ function closeShared() {
   if (sharedES) {
     sharedES.close();
     sharedES = null;
+    setSseStatus("closed");
   }
 }
 
@@ -2598,14 +2675,20 @@ function ensureEventSource(): EventSource | null {
   if (sharedES && sharedES.readyState !== EventSource.CLOSED) return sharedES;
   if (sharedES) closeShared();
   const token = getSessionToken();
-  if (!token) return null;
+  if (!token) {
+    setSseStatus("closed");
+    return null;
+  }
+  setSseStatus("connecting");
   const es = new EventSource(`${BASE}/events?token=${encodeURIComponent(token)}`);
   es.onopen = () => {
     retryAttempt = 0;
+    setSseStatus("open");
   };
   // 服务端握手是命名事件，不会触发 onmessage；重连成功后用它补拉一次。
   es.addEventListener("connected", () => {
     retryAttempt = 0;
+    setSseStatus("connected");
     if (everConnected) {
       notifyEvent({ topic: "connected", payload: {}, at: new Date().toISOString() });
     }
@@ -2623,6 +2706,7 @@ function ensureEventSource(): EventSource | null {
     if (sharedES !== es) return;
     sharedES = null;
     es.close();
+    setSseStatus("error");
     scheduleReconnect();
   };
   sharedES = es;
