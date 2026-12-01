@@ -263,9 +263,8 @@ def test_lease_reclaim_abandons_run(tmp_path, monkeypatch):
     assert r["status"] == "abandoned"
 
 
-def test_reconcile_only_submits_owner_run(tmp_path, monkeypatch):
-    """任务 in_review 时，只能 pump 负责人 assignee 的 run，不能误推协作角色的 run。"""
-    env = make_env(tmp_path, monkeypatch)
+def _seed_reconcile_drift(env) -> None:
+    """任务 in_review，负责人 run 仍 running，协作角色 run 也 running。"""
     conn = open_conn(env["db_path"])
     conn.execute(
         "INSERT INTO tasks (id, title, status, assignee, scope_paths_json, acceptance_json, created_at, updated_at) "
@@ -282,14 +281,98 @@ def test_reconcile_only_submits_owner_run(tmp_path, monkeypatch):
     conn.commit()
     conn.close()
 
+
+def _run_status(env, run_id: str) -> str:
+    conn = open_conn(env["db_path"])
+    try:
+        return conn.execute(
+            "SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
+    finally:
+        conn.close()
+
+
+def test_reconcile_steady_state_writes_nothing(tmp_path, monkeypatch):
+    """稳态（task in_progress + owner run running）对账不写行、不 pump 图。"""
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, assignee, scope_paths_json, acceptance_json, created_at, updated_at) "
+        "VALUES ('T-OK','t','in_progress','dev','[]','[]','2026-01-01T00:00:00','2026-01-01T00:00:00')")
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
+        "VALUES ('R-OK','dev','T-OK','running','2026-01-01T00:00:00')")
+    conn.commit()
+
+    class _NoCalls:
+        def pump(self, *a, **k):  # pragma: no cover - 不应被调用
+            raise AssertionError("steady-state reconcile must not pump")
+
+        def resume_review(self, *a, **k):  # pragma: no cover - 不应被调用
+            raise AssertionError("steady-state reconcile must not resume")
+
+    sched = Scheduler(env["db_path"], _NoCalls())
+    before = (
+        [tuple(r) for r in conn.execute(
+            "SELECT id, status, ended_at FROM runs ORDER BY id")],
+        [tuple(r) for r in conn.execute(
+            "SELECT id, status FROM tasks ORDER BY id")],
+        conn.total_changes,
+    )
+    sched._reconcile(conn)
+    after = (
+        [tuple(r) for r in conn.execute(
+            "SELECT id, status, ended_at FROM runs ORDER BY id")],
+        [tuple(r) for r in conn.execute(
+            "SELECT id, status FROM tasks ORDER BY id")],
+        conn.total_changes,
+    )
+    conn.close()
+    assert after == before
+
+
+def test_reconcile_is_read_only_and_reports_owner_drift(tmp_path, monkeypatch):
+    """#164：稳态 tick 内对账只报告漂移，不自动 pump；报告只认负责人 run。"""
+    from anvil.services import reconcile as reconcile_service
+
+    env = make_env(tmp_path, monkeypatch)
+    _seed_reconcile_drift(env)
+
     Scheduler(env["db_path"], env["orch"]).tick_once()
 
+    # 只读：负责人和协作角色的 run 都不被 tick 推进。
+    assert _run_status(env, "R-OWN") == "running"
+    assert _run_status(env, "R-OTHER") == "running"
+
     conn = open_conn(env["db_path"])
-    own = conn.execute("SELECT status FROM runs WHERE id='R-OWN'").fetchone()["status"]
-    other = conn.execute("SELECT status FROM runs WHERE id='R-OTHER'").fetchone()["status"]
-    conn.close()
-    assert own in ("submitted", "reviewing")
-    assert other == "running"
+    try:
+        report = reconcile_service.report(conn)
+    finally:
+        conn.close()
+    assert report["counts"]["state_drift"] == 1
+    assert [r["run_id"] for r in report["state_drift"]] == ["R-OWN"]
+
+
+def test_reconcile_legacy_flag_only_submits_owner_run(tmp_path, monkeypatch):
+    """回退开关打开时才在 tick 内自动修复，且只 pump 负责人 assignee 的 run。"""
+    env = make_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "SCHEDULER_RECONCILE_AUTO_REPAIR", True)
+    _seed_reconcile_drift(env)
+
+    class _Orch:
+        def __init__(self):
+            self.pumped: list[tuple[str, str]] = []
+
+        def pump(self, db_path, run_id, event, payload):
+            self.pumped.append((run_id, event))
+
+        def resume_review(self, db_path, run_id, approve):  # pragma: no cover
+            return False
+
+    orch = _Orch()
+    Scheduler(env["db_path"], orch).tick_once()
+
+    assert orch.pumped == [("R-OWN", "submit")]
+    assert _run_status(env, "R-OTHER") == "running"
 
 
 def test_reap_dead_persistent_run(tmp_path, monkeypatch):

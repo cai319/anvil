@@ -1,0 +1,74 @@
+"""Render the backend status vocabularies as frontend TypeScript enums.
+
+The generated module is checked in so the frontend can build without a Python
+toolchain. ``dev/scripts/gen_status_vocab.py`` writes it; ``tests/test_status_
+vocab.py`` fails when the checked-in copy drifts from this renderer.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .status_vocab import (
+    CLAIM_STATUSES,
+    ROLE_RUNTIME_STATUSES,
+    RUN_STATUSES,
+    TASK_ROLE_STATES,
+    TASK_STATUSES,
+    WORKFLOW_STATUSES,
+    WORKFLOW_STEP_STATUSES,
+)
+
+FRONTEND_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "frontend"
+    / "src"
+    / "generated"
+    / "statusVocabulary.ts"
+)
+
+# (TS array constant, TS element type, source tuple, aggregate key)
+_VOCABULARIES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
+    ("TASK_STATUSES", "TaskStatus", TASK_STATUSES, "task"),
+    ("RUN_STATUSES", "RunStatus", RUN_STATUSES, "run"),
+    ("WORKFLOW_STATUSES", "WorkflowStatus", WORKFLOW_STATUSES, "workflow"),
+    ("WORKFLOW_STEP_STATUSES", "WorkflowStepStatus", WORKFLOW_STEP_STATUSES, "step"),
+    ("CLAIM_STATUSES", "ClaimStatus", CLAIM_STATUSES, "claim"),
+    (
+        "ROLE_RUNTIME_STATUSES",
+        "RoleRuntimeStatus",
+        ROLE_RUNTIME_STATUSES,
+        "roleRuntime",
+    ),
+    ("TASK_ROLE_STATES", "TaskRoleState", TASK_ROLE_STATES, "taskRoleState"),
+)
+
+
+def render_frontend_ts() -> str:
+    """Render the complete generated TypeScript module."""
+    lines = [
+        "// AUTO-GENERATED FILE - DO NOT EDIT BY HAND.",
+        "// Source: dev/backend/anvil/status_vocab.py",
+        "// Regenerate: cd dev && .venv/bin/python scripts/gen_status_vocab.py",
+        "",
+    ]
+    for array_name, type_name, values, _ in _VOCABULARIES:
+        lines.append(f"export const {array_name} = [")
+        for value in values:
+            lines.append(f"  {json.dumps(value)},")
+        lines.append("] as const;")
+        lines.append(f"export type {type_name} = (typeof {array_name})[number];")
+        lines.append("")
+    lines.append("export const STATUS_VOCABULARY = {")
+    for array_name, _, _, key in _VOCABULARIES:
+        lines.append(f"  {key}: {array_name},")
+    lines.append("} as const;")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_frontend_ts(path: Path | None = None) -> Path:
+    target = path or FRONTEND_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(render_frontend_ts(), encoding="utf-8")
+    return target
