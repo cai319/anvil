@@ -778,8 +778,6 @@ def _compute_submit_artifacts(conn: sqlite3.Connection, wf: dict, step: dict,
         artifact_evidence = [artifact_gate.evidence_entry(artifact_verify)]
     parsed_spec = None
     slice_spec_json = None
-    slice_lock = None
-    manual = None
     slice_error: ConflictError | None = None
     replan = step.get("slice_replan") or {}
     step_id = str(step.get("step_id") or "")
@@ -830,26 +828,6 @@ def _compute_submit_artifacts(conn: sqlite3.Connection, wf: dict, step: dict,
         slice_error = ConflictError(
             "slice_spec_required: a runtime slice scope step must submit "
             "a slice spec so red checks, lock and verdicts apply")
-    # scope 锁定时固定锁定集合并校验与 execute scope_paths 不相交；冲突不落库。
-    if parsed_spec is not None and slice_error is None:
-        from . import lock_set as lock_set_service
-        workspace = config.TASK_WORKSPACES_DIR / str(wf["task_id"])
-        execute_paths = _slice_execute_scope_paths(conn, wf, step)
-        base_snapshot = (workspace / ".anvil" / "slice-base"
-                         / str(step.get("slice_key") or ""))
-        try:
-            slice_lock = lock_set_service.build(
-                workspace, parsed_spec, execute_paths=execute_paths,
-                base_snapshot=base_snapshot)
-        except lock_set_service.LockConflict as exc:
-            slice_error = ConflictError(f"lock_scope_conflict: {exc}")
-            slice_error.__cause__ = exc
-        if slice_lock is not None:
-            # manual 占比在 scope 锁定重算；超过 30% 时该片 decide authority
-            # 切 human（写库在锁内执行）。
-            from . import slice_verdicts
-            manual = slice_verdicts.manual_ratio(parsed_spec)
-            slice_lock["manual"] = manual
     changed = [leases.normalize_path(p) for p in (changed_paths or [])]
     # v1.62 #13：提交时记录本次改动的 git numstat（不信任自报数量）。
     from . import run_caps
@@ -862,8 +840,6 @@ def _compute_submit_artifacts(conn: sqlite3.Connection, wf: dict, step: dict,
         "artifact_evidence": artifact_evidence,
         "parsed_spec": parsed_spec,
         "slice_spec_json": slice_spec_json,
-        "slice_lock": slice_lock,
-        "manual": manual,
         "slice_error": slice_error,
         "changed": changed,
         "diff_stats": diff_stats,
@@ -968,15 +944,31 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
         raise slice_error
     parsed_spec = prepared["parsed_spec"]
     slice_spec_json = prepared["slice_spec_json"]
-    manual = prepared["manual"]
-    if parsed_spec is not None and manual is not None \
-            and manual.get("authority") == "human":
-        conn.execute(
-            "UPDATE workflow_steps SET decision_authority='human', updated_at=? "
-            "WHERE workflow_id=? AND slice_key=? AND kind='decision'",
-            (now_iso(), wid, str(step.get("slice_key") or "")))
-    slice_lock = prepared["slice_lock"]
-    slice_lock_json = jdumps(slice_lock) if slice_lock is not None else None
+    # scope 锁定时固定锁定集合并校验与 execute scope_paths 不相交；冲突不落库。
+    # 该步骤会写 base 快照（文件系统），必须在全局锁内完成，不能移到锁外准备。
+    slice_lock_json = None
+    if parsed_spec is not None:
+        from . import lock_set as lock_set_service
+        workspace = config.TASK_WORKSPACES_DIR / str(wf["task_id"])
+        execute_paths = _slice_execute_scope_paths(conn, wf, step)
+        base_snapshot = (workspace / ".anvil" / "slice-base"
+                         / str(step.get("slice_key") or ""))
+        try:
+            lock = lock_set_service.build(
+                workspace, parsed_spec, execute_paths=execute_paths,
+                base_snapshot=base_snapshot)
+        except lock_set_service.LockConflict as exc:
+            raise ConflictError(f"lock_scope_conflict: {exc}") from exc
+        # manual 占比在 scope 锁定重算；超过 30% 时该片 decide authority 切 human。
+        from . import slice_verdicts
+        manual = slice_verdicts.manual_ratio(parsed_spec)
+        lock["manual"] = manual
+        if manual["authority"] == "human":
+            conn.execute(
+                "UPDATE workflow_steps SET decision_authority='human', updated_at=? "
+                "WHERE workflow_id=? AND slice_key=? AND kind='decision'",
+                (now_iso(), wid, str(step.get("slice_key") or "")))
+        slice_lock_json = jdumps(lock)
     changed = prepared["changed"]
     if changed:
         conflicts = leases.check_paths(conn, wf["task_id"], changed, holder=role)
