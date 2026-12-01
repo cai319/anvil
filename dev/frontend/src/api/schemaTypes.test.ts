@@ -7,6 +7,10 @@ import type {
   WorkflowStepStatus,
   WorkflowWeight,
 } from "./client";
+import type { Channel, Participant } from "./channels";
+import type { Reminder } from "./reminders";
+import type { Proposal, RuntimeProposal } from "./proposals";
+import type { FeatureFlag, IssueTrackerSettings, IssueTrackerTestResult } from "./tooling";
 
 type Schemas = components["schemas"];
 
@@ -58,6 +62,28 @@ describe("API types derived from generated OpenAPI schema", () => {
   });
 
   it("TaskWeightResult is derived from the weight endpoint response model", () => {
-    expectTypeOf<TaskWeightResult>().toEqualTypeOf<Required<Schemas["TaskWeightOut"]>>();
+    expectTypeOf<TaskWeightResult>().toEqualTypeOf<Schemas["TaskWeightOut"]>();
+  });
+
+  // Ticket #172: these read models used to be hand-written interfaces (and in
+  // some cases over-assertive Required<> wrappers). They are now the generated
+  // response models themselves, so drift fails at compile time.
+  it("channel/participant read models come from the generated schema", () => {
+    expectTypeOf<Channel>().toEqualTypeOf<Schemas["ChannelOut"]>();
+    expectTypeOf<Participant>().toEqualTypeOf<Schemas["ParticipantOut"]>();
+  });
+
+  it("reminder/proposal read models come from the generated schema", () => {
+    expectTypeOf<Reminder>().toEqualTypeOf<Schemas["ReminderOut"]>();
+    expectTypeOf<Proposal>().toEqualTypeOf<Schemas["ProposalOut"]>();
+    expectTypeOf<RuntimeProposal>().toEqualTypeOf<Schemas["RuntimeProposalOut"]>();
+  });
+
+  it("tooling read models come from the generated schema", () => {
+    expectTypeOf<IssueTrackerSettings>().toEqualTypeOf<
+      Schemas["IssueTrackerSettingsOut"]
+    >();
+    expectTypeOf<IssueTrackerTestResult>().toEqualTypeOf<Schemas["IssueTrackerTestOut"]>();
+    expectTypeOf<FeatureFlag>().toEqualTypeOf<Schemas["FeatureFlagOut"]>();
   });
 });

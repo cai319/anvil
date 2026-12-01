@@ -1,18 +1,9 @@
 import { BASE, authFetch, json, req } from "./http";
+import type { Schemas } from "./http";
 import type { Run } from "./runs";
 
-export interface Reminder {
-  id: string;
-  role_slug: string | null;
-  kind: "cron" | "at" | "when";
-  cron_expr: string | null;
-  fire_at: string | null;
-  when_condition: string | null;
-  prompt: string | null;
-  status: string;
-  next_fire_at: string | null;
-  created_at: string;
-}
+/** 提醒读模型由 OpenAPI 响应模型生成（ticket #172）。 */
+export type Reminder = Schemas["ReminderOut"];
 
 export const remindersApi = {
   // reminders

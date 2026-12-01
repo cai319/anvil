@@ -6,11 +6,55 @@ import {
   type SseStatus,
   type SseStatusEvent,
 } from "./sseState";
+import type {
+  AnvilEvent,
+  ConnectedPayload,
+  ProposalPayload,
+  SseTopic,
+  TaskPayload,
+  TickPayload,
+} from "./sseEvents.generated";
 
-export interface AnvilEvent {
-  topic: string;
-  payload: Record<string, unknown>;
-  at: string;
+export type { AnvilEvent, SseTopic } from "./sseEvents.generated";
+
+const SSE_TOPICS: ReadonlySet<SseTopic> = new Set<SseTopic>([
+  "connected",
+  "tick",
+  "task",
+  "proposal",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validate a raw SSE frame against the generated discriminated union.
+ *
+ * Returns ``null`` for unknown topics or malformed envelopes so a future
+ * backend topic cannot silently leak an unchecked payload into the UI. The
+ * switch is what makes the union discriminated: each branch carries its own
+ * payload type to consumers.
+ */
+export function parseAnvilEvent(raw: unknown): AnvilEvent | null {
+  if (!isRecord(raw)) return null;
+  const rawTopic = raw.topic;
+  if (typeof rawTopic !== "string" || !SSE_TOPICS.has(rawTopic as SseTopic)) return null;
+  const topic = rawTopic as SseTopic;
+  const payload = isRecord(raw.payload) ? raw.payload : {};
+  const at = typeof raw.at === "string" ? raw.at : "";
+  switch (topic) {
+    case "connected":
+      return { topic, payload: payload as ConnectedPayload, at };
+    case "tick":
+      return { topic, payload: payload as TickPayload, at };
+    case "task":
+      return { topic, payload: payload as TaskPayload, at };
+    case "proposal":
+      return { topic, payload: payload as ProposalPayload, at };
+    default:
+      return null;
+  }
 }
 
 /** 订阅 SSE 事件流（§11.2），返回取消订阅函数。 */
@@ -122,8 +166,8 @@ function ensureEventSource(): EventSource | null {
   });
   es.onmessage = (e) => {
     try {
-      const ev = JSON.parse(e.data) as AnvilEvent;
-      notifyEvent(ev);
+      const ev = parseAnvilEvent(JSON.parse(e.data));
+      if (ev) notifyEvent(ev);
     } catch {
       /* 忽略无法解析的心跳/其他行 */
     }

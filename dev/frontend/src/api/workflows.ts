@@ -71,7 +71,7 @@ export interface WorkflowDossier {
   generated_at: string;
 };
 
-export type TaskWeightResult = Required<Schemas["TaskWeightOut"]>;
+export type TaskWeightResult = Schemas["TaskWeightOut"];
 
 export type WorkflowHistoryItem = Required<Schemas["WorkflowHistoryOut"]>;
 

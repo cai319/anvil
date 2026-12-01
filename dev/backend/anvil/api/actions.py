@@ -8,7 +8,9 @@ from ..deps import Auth, get_auth, get_db, require_human
 from ..services.tasks import ConflictError
 from . import access, events
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 def _publish_card(card: dict) -> None:

@@ -19,7 +19,9 @@ from ..schemas import InstructionIn, LessonIn, MemoryAppendIn, NoteWriteIn, Prop
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import events
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 _STRATEGY_RE = re.compile(
     r"(<!-- ANVIL:STRATEGY:BEGIN -->)(.*?)(<!-- ANVIL:STRATEGY:END -->)",

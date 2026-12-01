@@ -117,7 +117,7 @@ export interface ClarificationState {
   can_edit: boolean;
 }
 
-export type TaskRoleState = Required<Schemas["TaskRoleStateOut"]>;
+export type TaskRoleState = Schemas["TaskRoleStateOut"];
 
 export const tasksApi = {
   // tasks

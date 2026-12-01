@@ -10,7 +10,9 @@ from ..services.tasks import ConflictError
 from ..util import jdumps, now_iso
 from . import access, events
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 def _can_access_draft(conn, auth: Auth, draft: dict) -> bool:

@@ -1,22 +1,10 @@
 import { BASE, authFetch, json, req } from "./http";
+import type { Schemas } from "./http";
 
-export interface Channel {
-  id: string;
-  name: string;
-  repo: string | null;
-  description: string | null;
-  knowledge_repo: string | null;
-  member_count: number;
-  participant_count?: number;
-  task_count: number;
-  created_at: string;
-}
+/** 频道/参与者的读模型直接由 OpenAPI 响应模型生成（ticket #172）。 */
+export type Channel = Schemas["ChannelOut"];
 
-export interface Participant {
-  workspace_id: string;
-  role_slug: string;
-  joined_at: string;
-}
+export type Participant = Schemas["ParticipantOut"];
 
 export const channelsApi = {
   // channels (workspaces)
