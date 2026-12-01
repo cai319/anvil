@@ -11,6 +11,12 @@ import { PageHeader } from "../components/ui";
 import { globalRoleState, roleStatusFromServer, taskRoleState, type StatusTone } from "../roleStatus";
 import { TASK_STATUS_META, runStatusLabel } from "../statusVocabulary";
 import { loadPhase } from "../loadState";
+import {
+  DEFAULT_LIST_LIMIT,
+  DEFAULT_LIST_STEP,
+  growWindowLimit,
+  headWindow,
+} from "../listWindow";
 
 const COLUMNS: Task["status"][] = ["todo", "in_progress", "in_review", "done", "closed"];
 const MAX_CARD_TAGS = 2;
@@ -126,6 +132,7 @@ export function Lobby() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
+  const [cardLimit, setCardLimit] = useState(DEFAULT_LIST_LIMIT);
   const panel = usePanelLayout({ storageKey: "lobby" });
   const now = useNow(30_000); // 运行时长按系统当前时间刷新
 
@@ -376,7 +383,10 @@ export function Lobby() {
         {/* 中栏：任务看板 */}
         <section className="lobby-main">
           <div className="kanban">
-            {COLUMNS.map((status) => (
+            {COLUMNS.map((status) => {
+              const columnTasks = boardTasksByStatus[status];
+              const columnWindow = headWindow(columnTasks, cardLimit);
+              return (
               <div
                 key={status}
                 className="kanban-col"
@@ -385,9 +395,9 @@ export function Lobby() {
               >
                 <h2>
                   {TASK_STATUS_META[status].label}
-                  <span className="n">{boardTasksByStatus[status].length}</span>
+                  <span className="n">{columnTasks.length}</span>
                 </h2>
-                {boardTasksByStatus[status].map((t) => {
+                {columnWindow.visible.map((t) => {
                   const summary = taskSummaries.get(t.id);
                   return (
                   <div
@@ -514,14 +524,23 @@ export function Lobby() {
                   </div>
                   );
                 })}
-                {boardTasksByStatus[status].length === 0 && tasksPhase === "loading" && (
+                {columnWindow.hidden > 0 && (
+                  <button type="button" className="small kanban-more"
+                    onClick={() => setCardLimit(growWindowLimit(
+                      cardLimit, Math.max(...COLUMNS.map(
+                        (s) => boardTasksByStatus[s].length)), DEFAULT_LIST_STEP))}>
+                    显示更多 {columnWindow.hidden} 张
+                  </button>
+                )}
+                {columnTasks.length === 0 && tasksPhase === "loading" && (
                   <p className="muted kanban-empty">加载中…</p>
                 )}
-                {boardTasksByStatus[status].length === 0 && tasksPhase === "empty" && (
+                {columnTasks.length === 0 && tasksPhase === "empty" && (
                   <p className="muted kanban-empty">暂无任务</p>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 

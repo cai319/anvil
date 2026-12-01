@@ -854,18 +854,25 @@ def _format_hit(hit: dict, max_chars: int = 500) -> str:
     return f"- [{meta}] {str(hit.get('snippet') or '')[:max_chars]} (path: {hit.get('path')})"
 
 
-def record_hits(conn: sqlite3.Connection, note_ids: list[str]) -> int:
-    """记录角色知识被实际加入上下文的命中；UI 搜索不应调用。"""
+def record_hits(conn: sqlite3.Connection, note_ids: list[str], *,
+                commit: bool = True) -> int:
+    """记录角色知识被实际加入上下文的命中；UI 搜索不应调用。
+
+    命中合并为单条 ``UPDATE ... WHERE id IN (...)``，避免逐条写放大；
+    ``commit=False`` 时把提交延后给调用方（一次唤醒只提交一次）。
+    """
     ids = list(dict.fromkeys(str(x) for x in note_ids if x))
     if not ids:
         return 0
     now = now_iso()
-    for note_id in ids:
-        conn.execute(
-            "UPDATE notes SET hit_count=COALESCE(hit_count,0)+1, last_hit_at=? WHERE id=?",
-            (now, note_id),
-        )
-    conn.commit()
+    placeholders = ",".join("?" for _ in ids)
+    conn.execute(
+        "UPDATE notes SET hit_count=COALESCE(hit_count,0)+1, last_hit_at=? "
+        f"WHERE id IN ({placeholders})",
+        [now, *ids],
+    )
+    if commit:
+        conn.commit()
     return len(ids)
 
 

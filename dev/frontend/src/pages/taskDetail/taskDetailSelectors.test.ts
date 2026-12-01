@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildDecisionsById,
+  buildRelatedTaskIds,
+  taskTabBadges,
+} from "./taskDetailSelectors";
+
+describe("buildRelatedTaskIds", () => {
+  it("includes the task, its delegations and dispatch targets in order", () => {
+    expect(buildRelatedTaskIds("task-1", ["child-a", "child-b"], ["dispatch-x"])).toEqual([
+      "task-1", "child-a", "child-b", "dispatch-x",
+    ]);
+  });
+
+  it("deduplicates repeated ids", () => {
+    expect(buildRelatedTaskIds("task-1", ["task-1", "child-a"], ["child-a", null])).toEqual([
+      "task-1", "child-a",
+    ]);
+  });
+
+  it("drops empty dispatch targets", () => {
+    expect(buildRelatedTaskIds("task-1", [], [null, undefined, ""])).toEqual(["task-1"]);
+  });
+});
+
+describe("buildDecisionsById", () => {
+  it("indexes decisions by id", () => {
+    const a = { id: "d1", state: "pending" };
+    const b = { id: "d2", state: "answered" };
+    expect(buildDecisionsById([a, b])).toEqual({ d1: a, d2: b });
+  });
+
+  it("returns an empty map for no decisions", () => {
+    expect(buildDecisionsById([])).toEqual({});
+  });
+});
+
+describe("taskTabBadges", () => {
+  it("shows a chat count only when the timeline has events", () => {
+    expect(taskTabBadges({
+      timelineLength: 3, workflow: null, deliverables: null,
+      findingSummary: null, childrenCount: 0, assigneeCount: 0,
+    }).chat).toEqual({ text: "3" });
+    expect(taskTabBadges({
+      timelineLength: 0, workflow: null, deliverables: null,
+      findingSummary: null, childrenCount: 0, assigneeCount: 0,
+    }).chat).toBeUndefined();
+  });
+
+  it("shows approved/total for the workflow", () => {
+    expect(taskTabBadges({
+      timelineLength: 0,
+      workflow: { steps: [{ status: "approved" }, { status: "running" }, { status: "approved" }] },
+      deliverables: null, findingSummary: null, childrenCount: 0, assigneeCount: 0,
+    }).workflow).toEqual({ text: "2/3" });
+  });
+
+  it("shows deliverable, finding (alert), subtask and runtime counts", () => {
+    const badges = taskTabBadges({
+      timelineLength: 0, workflow: null,
+      deliverables: { count: 4 },
+      findingSummary: { pending: 2 },
+      childrenCount: 1,
+      assigneeCount: 3,
+    });
+    expect(badges.deliverables).toEqual({ text: "4" });
+    expect(badges.findings).toEqual({ text: "2", alert: true });
+    expect(badges.subtasks).toEqual({ text: "1" });
+    expect(badges.runtime).toEqual({ text: "3" });
+  });
+
+  it("omits zero or empty tabs", () => {
+    expect(taskTabBadges({
+      timelineLength: 0,
+      workflow: { steps: [] },
+      deliverables: { count: 0 },
+      findingSummary: { pending: 0 },
+      childrenCount: 0,
+      assigneeCount: 0,
+    })).toEqual({ workflow: { text: "0/0" } });
+  });
+});
