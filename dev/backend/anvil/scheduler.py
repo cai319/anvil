@@ -77,6 +77,11 @@ class Scheduler:
         self._phase_last_run: dict[str, float] = {}
         self._dirty_phases: set[str] = set()
         self._monotonic = time.monotonic
+        # v1.70 P1-4 / #156：tick 仅在状态变化时发布；`_state_dirty` 由成功的 pump
+        # 置位（pump 走 orchestrator 的独立连接，不体现在本连接 total_changes）。
+        self._state_dirty = False
+        self.last_tick_changed = False
+        self._last_tick_publish = self._monotonic()
 
     def mark_phase_dirty(self, key: str) -> None:
         """标记某个低频 phase 需要立即运行一次（绕过 cadence）。"""
@@ -142,6 +147,8 @@ class Scheduler:
         """投递单个事件；失败只影响该 run，不让整轮巡检/后续 run 饿死。"""
         try:
             self.orchestrator.pump(self.db_path, run_id, event, payload or {})
+            # 图推进（spawn/process_exit/advance）会改变运行态，需推送 tick。
+            self._state_dirty = True
             return True
         except Exception:  # noqa: BLE001
             logger.exception("scheduler pump failed run=%s event=%s", run_id, event)
@@ -328,9 +335,12 @@ class Scheduler:
             return
         tick_started = time.perf_counter()
         self.last_phase_timings_ms = {}
+        self._state_dirty = False
         cadence_now = self._monotonic()
         # 每日备份已移出调度线程（见 _backup_loop），tick 不再同步执行备份 I/O。
         conn = open_conn(self.db_path)
+        changes_before = conn.total_changes
+        changed = False
         try:
             for domain, phases in self._phase_domains(conn):
                 for name, phase in phases:
@@ -354,9 +364,17 @@ class Scheduler:
                         self._phase_last_run[key] = cadence_now
                         self._dirty_phases.discard(key)
         finally:
+            # 状态变化来源：本连接提交的行变更，或 orchestrator pump 推进的运行态。
+            changed = self._state_dirty or conn.total_changes != changes_before
             conn.close()
         self.last_tick_ms = (time.perf_counter() - tick_started) * 1000.0
-        publish("tick", {})  # 通知前端刷新运行/任务状态
+        self.last_tick_changed = changed
+        # 仅在状态变化时推送；空闲时低频兜底，兼容仍按 tick 刷新的客户端。
+        fallback = float(getattr(config, "SSE_TICK_FALLBACK_SECONDS", 30.0) or 0.0)
+        now = self._monotonic()
+        if changed or (now - self._last_tick_publish) >= fallback:
+            self._last_tick_publish = now
+            publish("tick", {})  # 通知前端刷新运行/任务状态
 
     def _cleanup_workspaces(self, conn: sqlite3.Connection) -> None:
         """每天清理一次过期 task workspace；跳过 active/busy 槽。"""
