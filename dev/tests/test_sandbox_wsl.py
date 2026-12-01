@@ -128,6 +128,27 @@ def test_provision_script_and_windows_only(monkeypatch):
         wsl_bwrap.provision()
 
 
+def test_provision_uses_non_login_shell(monkeypatch):
+    captured: dict = {}
+
+    class Result:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    def fake_run(args, **kwargs):
+        captured["args"] = args
+        return Result()
+
+    monkeypatch.setattr(wsl_bwrap, "_is_windows", lambda: True)
+    monkeypatch.setattr(wsl_bwrap, "distro", lambda: "Kali")
+    monkeypatch.setattr(wsl_bwrap, "_run_wsl", fake_run)
+    out = wsl_bwrap.provision()
+    assert out["ok"] is True
+    assert captured["args"][:2] == ["bash", "-c"]
+    assert "export PATH=" in captured["args"][2]
+
+
 def test_select_runner_darwin_uses_docker(monkeypatch):
     monkeypatch.setattr(strict.platform, "system", lambda: "Darwin")
     runner, _ok, _detail = strict.select_runner()

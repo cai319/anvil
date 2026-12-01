@@ -143,6 +143,7 @@ def provision_script(d: str) -> str:
         {"version": VERSION, "distro": d, "user": SBX_USER,
          "provisioned_at": now_iso()}, ensure_ascii=False)
     return f"""set -e
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export DEBIAN_FRONTEND=noninteractive
 PACKAGES="bubblewrap build-essential clang lld cmake make ninja-build \
 python3 python3-dev gdb ca-certificates pkg-config git curl rsync tar"
@@ -248,7 +249,9 @@ def provision() -> dict:
     d = distro()
     if not d:
         raise RuntimeError("no WSL distro found")
-    r = _run_wsl(["bash", "-lc", provision_script(d)],
+    # 非登录 shell：避免 Kali 登录 profile 的 banner、代理变量和 alias/函数
+    # 干扰 provisioning；PATH 在脚本里显式设置。
+    r = _run_wsl(["bash", "-c", provision_script(d)],
                  user="root", distro=d, timeout=1800)
     log = (_decode(r.stdout) + _decode(r.stderr))[-8000:]
     reset_for_tests()
