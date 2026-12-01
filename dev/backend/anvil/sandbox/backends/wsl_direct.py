@@ -128,7 +128,7 @@ def available(refresh: bool = False) -> tuple[bool, str]:
     probe = (
         "set -e; export PATH=" + _PATH + "; "
         "for c in unshare setpriv prlimit mount setsid ps tar cp bash timeout "
-        "env cat mkdir chmod chown; do command -v \"$c\" >/dev/null; done; "
+        "env cat mkdir chmod chown grep ls rm; do command -v \"$c\" >/dev/null; done; "
         f"id -u {NOBODY_UID} >/dev/null; "
         f"setpriv --reuid={NOBODY_UID} --regid={NOBODY_GID} --clear-groups -- true; "
         "unshare --mount --pid --fork --mount-proc --kill-child "
@@ -273,24 +273,27 @@ class WSLDirectRunner:
     def _job_root(self, job_id: str) -> str:
         return f"{WSL_ROOT}/jobs/{container_name(job_id)}"
 
-    def kill(self, job_id: str | None) -> None:
-        d = distro()
-        if not d or not job_id:
-            return
-        root = self._job_root(job_id)
+    def _cleanup_root(self, root: str, *, d: str) -> bool:
+        """终止 pid 对应的进程组并删除作业根；无法验证时保留现场。"""
         try:
             pid = _decode(_run_wsl(
-                ["cat", f"{root}/pid"], user="root", distro=d, timeout=10).stdout).strip()
+                ["cat", f"{root}/pid"], user="root", distro=d,
+                timeout=10).stdout).strip()
             if pid.isdigit():
-                check = _run_wsl(
-                    ["bash", "-c",
-                     f"grep -qaF {shlex.quote(root)} /proc/{pid}/cmdline"],
+                alive = _run_wsl(
+                    ["test", "-d", f"/proc/{pid}"],
                     user="root", distro=d, timeout=10)
-                if check.returncode == 0:
-                    _run_wsl(["kill", "-TERM", "--", f"-{pid}"],
+                if alive.returncode == 0:
+                    check = _run_wsl(
+                        ["bash", "-c",
+                         f"grep -qaF {shlex.quote(root)} /proc/{pid}/cmdline"],
+                        user="root", distro=d, timeout=10)
+                    if check.returncode != 0:
+                        return False
+                    _run_wsl(["bash", "-c", f"kill -TERM -- -{pid}"],
                              user="root", distro=d, timeout=10)
                     time.sleep(1)
-                    _run_wsl(["kill", "-KILL", "--", f"-{pid}"],
+                    _run_wsl(["bash", "-c", f"kill -KILL -- -{pid}"],
                              user="root", distro=d, timeout=10)
         except Exception:  # noqa: BLE001
             pass
@@ -298,6 +301,31 @@ class WSLDirectRunner:
             _run_wsl(["rm", "-rf", root], user="root", distro=d, timeout=30)
         except Exception:  # noqa: BLE001
             pass
+        return True
+
+    def kill(self, job_id: str | None) -> None:
+        d = distro()
+        if not d or not job_id:
+            return
+        self._cleanup_root(self._job_root(job_id), d=d)
+
+    def reconcile_orphans(self, active_job_ids: set[str] | None = None) -> None:
+        """清理启动前遗留的 anvil-poc-* 作业目录与进程。"""
+        d = distro()
+        if not d:
+            return
+        active = {container_name(job_id) for job_id in (active_job_ids or set())}
+        try:
+            r = _run_wsl(
+                ["bash", "-c", f"ls -1 {shlex.quote(WSL_ROOT + '/jobs')} 2>/dev/null || true"],
+                user="root", distro=d, timeout=30)
+        except Exception:  # noqa: BLE001
+            return
+        for name in _decode(r.stdout).splitlines():
+            name = name.strip()
+            if not name.startswith("anvil-poc-") or name in active:
+                continue
+            self._cleanup_root(f"{WSL_ROOT}/jobs/{name}", d=d)
 
     def run(self, *, spec: dict, paths: JobPaths, job_id: str,
             log_path: Path) -> RunnerResult:

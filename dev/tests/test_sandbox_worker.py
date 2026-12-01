@@ -55,6 +55,38 @@ def test_worker_runs_job_and_records_evidence(tmp_path, monkeypatch):
         conn.close()
 
 
+class LifecycleRunner(FakeRunner):
+    def __init__(self):
+        super().__init__()
+        self.killed: list[str] = []
+        self.reconciled = 0
+
+    def kill(self, job_id):
+        self.killed.append(job_id)
+
+    def reconcile_orphans(self):
+        self.reconciled += 1
+
+
+def test_worker_stop_calls_runner_kill(tmp_path):
+    db_path = str(tmp_path / "t.db")
+    runner = LifecycleRunner()
+    worker = SandboxJobWorker(db_path, runner=runner)
+    worker.current_job_id = "poc_lifecycle"
+    worker.stop()
+    assert runner.killed == ["poc_lifecycle"]
+
+
+def test_worker_start_runs_orphan_cleanup(tmp_path):
+    db_path = str(tmp_path / "t.db")
+    runner = LifecycleRunner()
+    worker = SandboxJobWorker(db_path, runner=runner)
+    worker._loop = lambda: None
+    worker.start()
+    worker._thread.join(timeout=5)
+    assert runner.reconciled == 1
+
+
 class BrokenRunner:
     name = "broken"
 

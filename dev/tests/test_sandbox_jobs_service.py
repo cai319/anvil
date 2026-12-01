@@ -23,6 +23,28 @@ def _conn(tmp_path):
     return connect(str(tmp_path / "t.db"))
 
 
+def test_reconcile_jobs_startup_cleans_strict_orphans(tmp_path, monkeypatch):
+    class Runner:
+        name = "wsl_direct"
+
+        def __init__(self):
+            self.cleaned = 0
+
+        def reconcile_orphans(self):
+            self.cleaned += 1
+
+    runner = Runner()
+    monkeypatch.setattr(
+        sandbox.strict_backend, "select_runner",
+        lambda: (runner, True, "ready"))
+    conn = _conn(tmp_path)
+    try:
+        sandbox.reconcile_jobs_startup(conn)
+    finally:
+        conn.close()
+    assert runner.cleaned == 1
+
+
 def test_create_list_get_cancel(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "strict_available", lambda: (True, "docker ready"))
     conn = _conn(tmp_path)

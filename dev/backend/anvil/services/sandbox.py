@@ -1210,6 +1210,13 @@ def reconcile_jobs_startup(conn) -> None:
         conn.commit()
     except sqlite3.OperationalError:
         pass
+    try:
+        runner = strict_backend.select_runner()[0]
+        cleanup = getattr(runner, "reconcile_orphans", None)
+        if cleanup is not None:
+            cleanup()
+    except Exception:  # noqa: BLE001 —— 启动清理失败不影响服务启动
+        pass
 
 
 def job_view(conn, job_id: str) -> dict | None:
