@@ -66,15 +66,31 @@ def update_limits(conn: sqlite3.Connection, *, max_parallel_system=None,
     return get_limits(conn)
 
 
-def runtime_of_role(conn: sqlite3.Connection, role: str) -> str | None:
-    row = conn.execute("SELECT definition_json FROM roles WHERE slug=?", (role,)).fetchone()
-    if not row:
+def _load_role_definitions(conn: sqlite3.Connection) -> dict[str, dict]:
+    """一次读取全部角色定义；调度 tick 内复用，避免逐候选查 roles（N+1）。"""
+    return {
+        str(row["slug"]): jloads(row["definition_json"], {})
+        for row in conn.execute("SELECT slug, definition_json FROM roles")
+    }
+
+
+def _runtime_from_definition(definition: dict | None) -> str | None:
+    if not definition:
         return None
-    definition = jloads(row["definition_json"], {})
     rt = definition.get("runtime")
     if isinstance(rt, dict):
         return rt.get("id")
     return rt or None
+
+
+def runtime_of_role(conn: sqlite3.Connection, role: str,
+                    *, role_definitions: dict[str, dict] | None = None) -> str | None:
+    if role_definitions is not None:
+        return _runtime_from_definition(role_definitions.get(role))
+    row = conn.execute("SELECT definition_json FROM roles WHERE slug=?", (role,)).fetchone()
+    if not row:
+        return None
+    return _runtime_from_definition(jloads(row["definition_json"], {}))
 
 
 # 并发额度只统计真正占用进程的阶段；suspended/submitted/reviewing 都是空闲等待，
@@ -91,15 +107,18 @@ def _active_run_rows(conn: sqlite3.Connection):
     ).fetchall()
 
 
-def _active_count(conn: sqlite3.Connection, runtime_id: str | None = None) -> int:
+def _active_count(conn: sqlite3.Connection, runtime_id: str | None = None,
+                  *, role_definitions: dict[str, dict] | None = None) -> int:
     rows = _active_run_rows(conn)
     if runtime_id is None:
         return len(rows)
-    roles = {r["role_slug"] for r in rows if r["role_slug"]}
-    by_runtime = {role: runtime_of_role(conn, role) for role in roles}
+    # 一次取角色定义后按 runtime 归属计数；不再为每个角色单独查 roles。
+    definitions = (role_definitions if role_definitions is not None
+                   else _load_role_definitions(conn))
     return sum(
         1 for r in rows
-        if r["role_slug"] and by_runtime.get(r["role_slug"]) == runtime_id
+        if r["role_slug"]
+        and _runtime_from_definition(definitions.get(r["role_slug"])) == runtime_id
     )
 
 
@@ -220,6 +239,8 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
     starved = 0
     if dispatch:
         from . import starvation as starvation_service
+        # 预加载一次角色定义：逐个候选反复查 roles 是 tick 内的 N+1。
+        role_definitions = _load_role_definitions(conn)
         for t in conn.execute(
             "SELECT * FROM tasks WHERE status='todo' AND archived_at IS NULL "
             "AND NOT EXISTS ("
@@ -239,7 +260,9 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                 woke = False
                 blocked: list[str] = []
                 for role in roles:
-                    denial = _claim_denial(conn, task_dict, role)
+                    denial = _claim_denial(
+                        conn, task_dict, role,
+                        role_definitions=role_definitions)
                     if denial is not None:
                         blocked.append(f"{role}: {denial}")
                         continue
@@ -265,7 +288,8 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                 continue
             if plans_only and not config.AUTO_DISPATCH:
                 continue  # 后台调度器不自动认领无主任务（避免绕过人工派发）
-            role = _pick_eligible_agent(conn, task_dict)
+            role = _pick_eligible_agent(
+                conn, task_dict, role_definitions=role_definitions)
             if role:
                 if _wake(conn, role, t["id"]):
                     woken += 1
@@ -407,20 +431,25 @@ def _cleaner_check(conn: sqlite3.Connection) -> int:
     return n
 
 
-def _claim_allowed(conn: sqlite3.Connection, task: dict, role: str) -> bool:
-    return _claim_denial(conn, task, role) is None
+def _claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
+                   *, role_definitions: dict[str, dict] | None = None) -> bool:
+    return _claim_denial(
+        conn, task, role, role_definitions=role_definitions) is None
 
 
-def _claim_denial(conn: sqlite3.Connection, task: dict, role: str) -> str | None:
+def _claim_denial(conn: sqlite3.Connection, task: dict, role: str,
+                  *, role_definitions: dict[str, dict] | None = None) -> str | None:
     """返回治理闸门的拒绝原因（None = 允许），供饥饿告警展示具体原因。"""
     try:
-        check_claim_allowed(conn, task, role)
+        check_claim_allowed(
+            conn, task, role, role_definitions=role_definitions)
         return None
     except ConflictError as exc:
         return str(exc)
 
 
-def _pick_eligible_agent(conn: sqlite3.Connection, task: dict) -> str | None:
+def _pick_eligible_agent(conn: sqlite3.Connection, task: dict,
+                         *, role_definitions: dict[str, dict] | None = None) -> str | None:
     """匹配 eligible agent：频道成员（write/admin）∩ 四层闸门；不满足就换下一个。"""
     if task.get("archived_at"):
         return None
@@ -434,7 +463,8 @@ def _pick_eligible_agent(conn: sqlite3.Connection, task: dict) -> str | None:
     if not rows:
         rows = conn.execute("SELECT slug FROM roles WHERE enabled=1 ORDER BY slug").fetchall()
     for r in rows:
-        if _claim_allowed(conn, task, r["slug"]):
+        if _claim_allowed(
+                conn, task, r["slug"], role_definitions=role_definitions):
             return r["slug"]
     return None
 
@@ -489,12 +519,15 @@ def set_freeze(conn: sqlite3.Connection, frozen: bool) -> dict:
     return {"frozen": frozen}
 
 
-def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str) -> None:
+def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
+                        *, role_definitions: dict[str, dict] | None = None) -> None:
     """认领前的治理闸门：全场冻结 / 每日 Token 预算达限 / 并发达限 → ConflictError(409)。"""
     if is_frozen(conn):
         raise ConflictError("global freeze active")
 
     limits = get_limits(conn)
+    if role_definitions is None:
+        role_definitions = _load_role_definitions(conn)
 
     # 每日 Token 闸门（软闸门：未设阈值 = 不限）
     budget = limits["daily_token_budget"]
@@ -502,15 +535,19 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str) -> None
         raise ConflictError(f"daily token budget {budget} exhausted")
 
     # 并发闸门：角色级 max_parallel（按活跃 run 计数；空闲 claim 不占额度）
-    max_parallel = _role_max_parallel(conn, role)
+    max_parallel = _role_max_parallel(
+        conn, role, role_definitions=role_definitions)
     if max_parallel is not None:
         active = _role_active_count(conn, role)
         if active >= max_parallel:
             raise ConflictError(f"role {role} concurrency limit {max_parallel} reached")
 
     # 并发闸门：运行时级（避免同一订阅被打爆）
-    runtime_id = runtime_of_role(conn, role)
-    if runtime_id and _active_count(conn, runtime_id) >= limits["max_parallel_runtime"]:
+    runtime_id = runtime_of_role(
+        conn, role, role_definitions=role_definitions)
+    if (runtime_id and _active_count(
+            conn, runtime_id, role_definitions=role_definitions)
+            >= limits["max_parallel_runtime"]):
         raise ConflictError(
             f"runtime {runtime_id} concurrency limit {limits['max_parallel_runtime']} reached"
         )
@@ -582,11 +619,18 @@ def role_can_write(conn: sqlite3.Connection, role: str | None, repo: str | None)
     return False
 
 
-def _role_max_parallel(conn: sqlite3.Connection, role: str) -> int | None:
-    row = conn.execute("SELECT definition_json FROM roles WHERE slug=?", (role,)).fetchone()
-    if not row:
-        return None
-    definition = jloads(row["definition_json"], {})
+def _role_max_parallel(conn: sqlite3.Connection, role: str,
+                       *, role_definitions: dict[str, dict] | None = None) -> int | None:
+    if role_definitions is not None:
+        definition = role_definitions.get(role)
+        if definition is None:
+            return None
+    else:
+        row = conn.execute(
+            "SELECT definition_json FROM roles WHERE slug=?", (role,)).fetchone()
+        if not row:
+            return None
+        definition = jloads(row["definition_json"], {})
     concurrency = definition.get("concurrency") or {}
     # design §5.6：角色级默认 2
     return concurrency.get("max_parallel", 2)

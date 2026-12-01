@@ -36,6 +36,21 @@ from .util import ConflictError, now_iso, now_utc, seconds_since
 
 logger = logging.getLogger(__name__)
 
+# 低频治理/对账 phase：稳态下不必每 5s 跑一次，按 cadence 或 dirty 标记触发。
+# monitor、pump_created、重启恢复、advance 等热路径不在集合内，保持每 tick。
+SLOW_PHASES = frozenset({
+    "maintenance.reap_revision_drafts",
+    "maintenance.reconcile_knowledge_completion",
+    "maintenance.backfill_knowledge_harvest",
+    "evolution.rsi_dispatch_reflections",
+    "evolution.rsi_reap_runs",
+    "evolution.rsi_soak_check",
+    "evolution.runtime_proposal_detect",
+    "reconcile.cleanup_workspaces",
+    "reconcile.cleanup_sandbox",
+    "reconcile.reconcile",
+})
+
 
 def _elapsed_seconds(started_at: str | None) -> float:
     elapsed = seconds_since(started_at)
@@ -56,6 +71,25 @@ class Scheduler:
         # v1.70 M0 可观测性：最近一轮各 phase 耗时（ms），供基准脚本读取。
         self.last_phase_timings_ms: dict[str, float] = {}
         self.last_tick_ms: float = 0.0
+        # v1.70 P1-2 / #153：低频 phase 的 cadence 与 dirty 标记。
+        self.slow_phase_interval = float(
+            getattr(config, "SCHEDULER_SLOW_PHASE_INTERVAL", 15.0) or 15.0)
+        self._phase_last_run: dict[str, float] = {}
+        self._dirty_phases: set[str] = set()
+        self._monotonic = time.monotonic
+
+    def mark_phase_dirty(self, key: str) -> None:
+        """标记某个低频 phase 需要立即运行一次（绕过 cadence）。"""
+        self._dirty_phases.add(key)
+
+    def _phase_due(self, key: str, now: float) -> bool:
+        """热 phase 每 tick 运行；低频 phase 按 cadence 或 dirty 标记运行。"""
+        if key not in SLOW_PHASES:
+            return True
+        if key in self._dirty_phases:
+            return True
+        last = self._phase_last_run.get(key)
+        return last is None or (now - last) >= self.slow_phase_interval
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -294,11 +328,15 @@ class Scheduler:
             return
         tick_started = time.perf_counter()
         self.last_phase_timings_ms = {}
+        cadence_now = self._monotonic()
         # 每日备份已移出调度线程（见 _backup_loop），tick 不再同步执行备份 I/O。
         conn = open_conn(self.db_path)
         try:
             for domain, phases in self._phase_domains(conn):
                 for name, phase in phases:
+                    key = f"{domain}.{name}"
+                    if not self._phase_due(key, cadence_now):
+                        continue
                     phase_started = time.perf_counter()
                     # 每个 phase 是一个独立事务边界：成功提交、失败回滚。
                     # 避免一个 tick 用长隐式写事务跨所有 phase 锁住 API/daemon 写入。
@@ -313,6 +351,8 @@ class Scheduler:
                     finally:
                         self._record_phase_timing(
                             domain, name, phase_started)
+                        self._phase_last_run[key] = cadence_now
+                        self._dirty_phases.discard(key)
         finally:
             conn.close()
         self.last_tick_ms = (time.perf_counter() - tick_started) * 1000.0
@@ -704,13 +744,6 @@ class Scheduler:
                     pass
 
     @staticmethod
-    def _in_slice_scope(entry: dict, slice_key: str | None) -> bool:
-        value = entry.get("slice_key")
-        if slice_key:
-            return value in (None, slice_key)
-        return value is None
-
-    @staticmethod
     def _waiting_for_human(conn, task_id: str, role: str,
                            slice_key: str | None = None, *,
                            step_id: str | None = None,
@@ -727,18 +760,18 @@ class Scheduler:
         对方有活跃 run（同任务或其它任务）或进程正忙/有排队消息，说明它还在处理；
         唤醒等待方只会重复 @、浪费一次 turn。对方空闲/失联时才唤醒等待方检查。
         """
-        timeline = [e for e in tasks_service.timeline(conn, task_id)
-                    if Scheduler._in_slice_scope(e, slice_key)]
-        last = tasks_service.last_mention_index(timeline, role)
+        # 只取该角色最后一条 @（有界查询），不再把整段任务时间线载入内存。
+        last = tasks_service.last_mention(
+            conn, task_id, role, slice_key=slice_key)
         if last is None:
             return False
-        target = (timeline[last].get("payload") or {}).get("target")
+        target = (last.get("payload") or {}).get("target")
         if not target or target in ("human", role):
             return False
         # 对方已经 @ 回来 = 已响应
-        if any(e["kind"] == "mention" and e["role"] == target
-               and (e.get("payload") or {}).get("target") == role
-               for e in timeline[last + 1:]):
+        if tasks_service.has_mention_after(
+                conn, task_id, last, target=role, from_role=target,
+                slice_key=slice_key):
             return False
         if conn.execute(
             "SELECT 1 FROM runs WHERE role_slug=? AND status IN "
@@ -834,6 +867,10 @@ class Scheduler:
         ).fetchall()
         for r in rows:
             rs = r["run_status"]
+            # 仍在执行/投影/评审的 run 下面只会 continue；先跳过昂贵的外部等待
+            # 探测（会重新加载 workflow 定义），避免每 tick 的无谓读写。
+            if rs not in (None, "completed", "suspended"):
+                continue
             if self._awaiting_external_work(
                     conn, r["run_id"], r["role_slug"],
                     workflow_id=r["workflow_id"], step_id=r["step_id"]):
@@ -1323,40 +1360,55 @@ class Scheduler:
 
         只写 run_subagents，不参与/不触发任何调度、唤醒或等待判定。
         """
+        # JOIN 一次取回 run 状态，避免每个子代理再查一次 runs（N+1）。
         rows = conn.execute(
-            "SELECT id, run_id, role_slug, tool_use_id FROM run_subagents "
-            "WHERE status='running' LIMIT 500").fetchall()
+            "SELECT s.id, s.run_id, s.role_slug, s.tool_use_id, "
+            "r.status AS run_status "
+            "FROM run_subagents s LEFT JOIN runs r ON r.id=s.run_id "
+            "WHERE s.status='running' LIMIT 500").fetchall()
         if not rows:
             return
         mgr = daemon_service.get_manager()
         managed = mgr is not None and getattr(mgr, "enabled", False)
         now = now_iso()
-        changed = False
+        # 同一 run 的活跃子代理集合只问 daemon 一次，供该 run 的所有行复用。
+        active_cache: dict[str, set[str] | None] = {}
+        by_reason: dict[str, list[str]] = {}
         for row in rows:
-            run = conn.execute(
-                "SELECT status FROM runs WHERE id=?", (row["run_id"],)).fetchone()
-            if run is None:
+            run_status = row["run_status"]
+            if run_status is None:
                 reason = "run_deleted"
-            elif run["status"] != "running":
-                reason = f"run_{run['status']}"
+            elif run_status != "running":
+                reason = f"run_{run_status}"
             elif managed:
-                try:
-                    active = mgr.active_subagent_ids(row["run_id"])
-                except Exception:  # noqa: BLE001 —— 观测失败不误伤
-                    active = None
+                run_id = row["run_id"]
+                if run_id not in active_cache:
+                    try:
+                        active_cache[run_id] = set(
+                            mgr.active_subagent_ids(run_id))
+                    except Exception:  # noqa: BLE001 —— 观测失败不误伤
+                        active_cache[run_id] = None
+                active = active_cache[run_id]
                 reason = (None if active is None or row["tool_use_id"] in active
                           else "turn_ended_or_process_lost")
             else:
                 reason = None
             if reason:
+                by_reason.setdefault(reason, []).append(str(row["id"]))
+        if not by_reason:
+            return
+        # 按 reason 批量更新；分块避免 SQLite 变量上限（默认 999）。
+        chunk = 200
+        for reason, ids in by_reason.items():
+            for start in range(0, len(ids), chunk):
+                batch = ids[start:start + chunk]
+                placeholders = ",".join("?" for _ in batch)
                 conn.execute(
                     "UPDATE run_subagents SET status='interrupted', "
                     "interrupt_reason=?, ended_at=COALESCE(ended_at, ?), updated_at=? "
-                    "WHERE id=? AND status='running'",
-                    (reason, now, now, row["id"]))
-                changed = True
-        if changed:
-            conn.commit()
+                    f"WHERE id IN ({placeholders}) AND status='running'",
+                    (reason, now, now, *batch))
+        conn.commit()
 
     def _repair_terminal_task_runs(self, conn) -> None:
         """任务已 done/closed 但仍有活跃 run → 收尾，避免 suspended 永久残留。"""
