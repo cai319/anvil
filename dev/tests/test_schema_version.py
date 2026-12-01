@@ -145,7 +145,7 @@ def test_migration_failure_restores_pre_migration_backup(tmp_path, monkeypatch):
     def _boom(_conn):
         raise RuntimeError("migration boom")
 
-    monkeypatch.setattr(db, "init_schema", _boom)
+    monkeypatch.setattr(db.schema, "init_schema", _boom)
     with pytest.raises(RuntimeError, match="migration boom"):
         db.connect(str(path))
 
