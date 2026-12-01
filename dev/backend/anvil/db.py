@@ -707,6 +707,7 @@ CREATE TABLE IF NOT EXISTS context_manifests (
     stage        TEXT,                        -- planning|clarify|...（packet）
     budget_chars INTEGER NOT NULL,
     total_chars  INTEGER NOT NULL,
+    overrun_chars INTEGER NOT NULL DEFAULT 0, -- 实际正文超出预算的字符数（0=未超）
     blocks_json  TEXT NOT NULL DEFAULT '[]',
     omitted_json TEXT NOT NULL DEFAULT '[]',
     created_at   TEXT NOT NULL
@@ -1702,6 +1703,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_runtime_canary_v170(conn)
     _migrate_artifact_gate_v1(conn)
     _migrate_query_indexes_v1(conn)
+    _migrate_manifest_overrun_v1(conn)
     conn.commit()
     # 启动哨兵：升级/双写遗漏时发现「只有 slice_key、没有 cycle_key」的旧行。
     warn_missing_cycle_keys(conn)
@@ -4009,6 +4011,24 @@ def _migrate_artifact_gate_v1(conn: sqlite3.Connection) -> None:
     _add_column(conn, "gate_packets",
                 "artifact_json TEXT NOT NULL DEFAULT '{}'")
     _set_setting(conn, "schema.artifact_gate_v1", "1")
+    conn.commit()
+
+
+def _migrate_manifest_overrun_v1(conn: sqlite3.Connection) -> None:
+    """#155 / v1.70 P1-3：上下文包 manifest 记录超出预算的字符数。
+
+    预算从“只约束知识+时间线”改为覆盖整包（stage/protocol/brief/roster/
+    contract），超出的部分写入 ``overrun_chars`` 供调优观测。旧库补列即可。
+    """
+    if _setting(conn, "schema.manifest_overrun_v1"):
+        return
+    try:
+        conn.execute(
+            "ALTER TABLE context_manifests "
+            "ADD COLUMN overrun_chars INTEGER NOT NULL DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    _set_setting(conn, "schema.manifest_overrun_v1", "1")
     conn.commit()
 
 
