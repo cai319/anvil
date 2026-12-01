@@ -9,6 +9,10 @@ Exposes `create_app(config: dict) -> FastAPI`, the contract QA's test suite
 编排控制面（LangGraph，design §6）：构建运行生命周期图 + SqliteSaver 检查点，挂到
 `app.state`。后台调度器仅在 `scheduler_enabled=True`（`server.py` 生产入口）时启动，
 默认关闭以保持测试隔离。
+
+运行时组件（graph/checkpointer/orchestrator/scheduler/daemon/workers）支持以关键字
+参数注入：未提供的按生产默认接线构造，显式传 `None` 表示禁用；便于测试用 fake 替换
+线程/进程组件而不修改进程级 manager。
 """
 from __future__ import annotations
 
@@ -225,7 +229,26 @@ class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-def create_app(cfg: dict | None = None) -> FastAPI:
+# 注入默认值哨兵：区分“未提供（按生产默认构造）”与“显式传 None（禁用）”。
+_UNSET = object()
+
+
+def create_app(
+    cfg: dict | None = None,
+    *,
+    checkpointer=_UNSET,
+    graph=_UNSET,
+    orchestrator=_UNSET,
+    scheduler=_UNSET,
+    daemon=_UNSET,
+    eval_worker=_UNSET,
+    sandbox_job_worker=_UNSET,
+) -> FastAPI:
+    """构建应用；所有运行时组件可注入，未注入时按生产默认接线构造。
+
+    注入用于测试以 fake 替换线程/进程组件（graph/scheduler/daemon/workers），
+    避免依赖进程级 `daemon_service.get_manager()` 或启动真实后台线程。
+    """
     cfg = cfg or {}
     path = _db_path(cfg.get("db_url"))
     if path != ":memory:":
@@ -261,33 +284,35 @@ def create_app(cfg: dict | None = None) -> FastAPI:
     _init.close()  # 建表后即关，之后每请求独立连接
 
     # 编排控制面：同步 LangGraph + SqliteSaver（长驻 app 生命周期）。
+    # 可注入编译好的图/检查点/编排器；未注入时按生产默认构造。
     graph_db_path = _graph_db_path(path)
-    checkpointer = get_checkpointer(graph_db_path)
-    graph = build_graph(checkpointer)
-    orchestrator = Orchestrator(graph, checkpointer)
+    if checkpointer is _UNSET:
+        checkpointer = get_checkpointer(graph_db_path)
+    if graph is _UNSET:
+        graph = build_graph(checkpointer)
+    if orchestrator is _UNSET:
+        orchestrator = Orchestrator(graph, checkpointer)
 
-    scheduler_enabled = bool(cfg.get("scheduler_enabled"))
+    cfg_scheduler_enabled = bool(cfg.get("scheduler_enabled"))
     test_auth = bool(cfg.get("test_auth")) or config.test_auth_enabled()
-    if test_auth and scheduler_enabled:
+    if test_auth and cfg_scheduler_enabled:
         raise RuntimeError(
             "ANVIL_TEST_AUTH is test-only and must not be enabled in the production server")
     if cfg.get("file_logging") is True:
         setup_logging()
-    scheduler = Scheduler(path, orchestrator) if scheduler_enabled else None
-    eval_worker = (
-        eval_runner_service.EvalWorker(path)
-        if config.ROLE_RSI_ENABLED and config.ROLE_RSI_EVALUATION else None
-    )
-    sandbox_job_worker = (
-        sandbox_worker_service.SandboxJobWorker(path) if scheduler_enabled else None
-    )
 
     # 常驻角色运行时（owner 2026-10-19）：生产入口（scheduler_enabled）默认启用；
     # 测试/纯 API 模式默认关闭（保持 one-shot 假进程可测），可用 ANVIL_PERSISTENT_RUNTIME 覆盖。
     persistent_enabled = config.PERSISTENT_RUNTIME == "1" or (
-        config.PERSISTENT_RUNTIME == "auto" and scheduler_enabled)
-    role_daemon = daemon_service.init_manager(path, persistent_enabled)
-    if persistent_enabled:
+        config.PERSISTENT_RUNTIME == "auto" and cfg_scheduler_enabled)
+    if daemon is _UNSET:
+        role_daemon = daemon_service.init_manager(path, persistent_enabled)
+    else:
+        # 注入路径：当前应用直接使用 fake/替换实现，并绑定为进程级 manager，
+        # API/服务层无需测试再改全局即可看到同一实例。
+        role_daemon = daemon
+        daemon_service.bind_manager(role_daemon)
+    if persistent_enabled and role_daemon is not None:
         def _on_role_exit(role: str, code: int, run_id: str | None = None,
                           failure_class: str | None = None,
                           failure_message: str | None = None) -> None:
@@ -323,6 +348,24 @@ def create_app(cfg: dict | None = None) -> FastAPI:
             return graph_nodes.prompt_for_run_by_path(path, run_id)
         role_daemon.on_render = _on_render
 
+    # 调度器与后台 worker 同样可注入；未注入时按生产默认构造。
+    # 默认调度器直接持有当前 daemon（不再依赖它去查全局 manager）。
+    if scheduler is _UNSET:
+        scheduler = (
+            Scheduler(path, orchestrator, daemon=role_daemon)
+            if cfg_scheduler_enabled else None
+        )
+    if eval_worker is _UNSET:
+        eval_worker = (
+            eval_runner_service.EvalWorker(path)
+            if config.ROLE_RSI_ENABLED and config.ROLE_RSI_EVALUATION else None
+        )
+    if sandbox_job_worker is _UNSET:
+        sandbox_job_worker = (
+            sandbox_worker_service.SandboxJobWorker(path)
+            if cfg_scheduler_enabled else None
+        )
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # 新实例启动：清除上一实例（同进程测试）的停机标记。
@@ -357,7 +400,8 @@ def create_app(cfg: dict | None = None) -> FastAPI:
             sandbox_service.stop_supervisor()
             scheduler.stop()
         # 常驻角色进程先关闭（各任务上下文槽保留 session，下次按任务 --resume）
-        role_daemon.shutdown()
+        if role_daemon is not None:
+            role_daemon.shutdown()
         # 优雅停机（P0-3）：终止活跃子进程（防孤儿烧钱），run 转 suspended（非 failed，可续跑）
         _conn = open_conn(path)
         try:
@@ -374,7 +418,8 @@ def create_app(cfg: dict | None = None) -> FastAPI:
     app.state.graph = graph
     app.state.orchestrator = orchestrator
     app.state.scheduler = scheduler
-    app.state.scheduler_enabled = scheduler_enabled
+    app.state.scheduler_enabled = scheduler is not None
+    app.state.daemon = role_daemon
     app.state.eval_worker = eval_worker
     app.state.sandbox_job_worker = sandbox_job_worker
 
