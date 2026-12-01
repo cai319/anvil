@@ -220,6 +220,45 @@ def test_replan_resets_scope_and_downstream_and_audits_hashes(replan_env):
     assert payload["new_spec_hash"] == slice_spec.spec_hash(expected_new)
 
 
+def test_replan_cancels_check_jobs_with_canonical_status(replan_env, monkeypatch):
+    """replan 作废旧检查作业：规范状态 + finished_at + 原因，并杀掉在跑的 runner。"""
+    conn, _db_path, wid, _ws = replan_env
+    _scope(conn, wid, _slice_spec())
+    scope = _step(conn, wid, "P1.auth.scope")
+    jobs = sandbox.create_slice_checks(
+        conn, task_id="T10", step_id="P1.auth.scope",
+        slice_key=str(scope["slice_key"]), spec=_slice_spec(),
+        workflow_id=wid, actor_role="lead")
+    assert jobs
+    running = jobs[0]
+    conn.execute(
+        "UPDATE sandbox_jobs SET status='running' WHERE id=?", (running["id"],))
+    conn.commit()
+
+    class Runner:
+        name = "wsl_direct"
+
+        def __init__(self):
+            self.killed: list[str] = []
+
+        def kill(self, job_id):
+            self.killed.append(job_id)
+
+    runner = Runner()
+    monkeypatch.setattr(
+        sandbox.strict_backend, "select_runner", lambda: (runner, True, "ready"))
+
+    wf_service.replan_slice(conn, wid, "P1.auth.scope", "lead", "seam clarified")
+
+    row = conn.execute(
+        "SELECT status, finished_at, failure_reason FROM sandbox_jobs WHERE id=?",
+        (running["id"],)).fetchone()
+    assert row["status"] == "canceled"
+    assert row["finished_at"]
+    assert row["failure_reason"] == "replanned"
+    assert runner.killed == [running["id"]]
+
+
 def test_replan_requires_a_reason(replan_env):
     conn, _db_path, wid, _ws = replan_env
     _scope(conn, wid, _slice_spec())

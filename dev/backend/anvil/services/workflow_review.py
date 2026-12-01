@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from ..sandbox import job_status
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import dossier, leases, ledger, reviews, slice_decisions
 from .workflow_common import (
@@ -659,10 +660,10 @@ def _cancel_slice_check_jobs(conn: sqlite3.Connection, wid: str,
                              scope_step_id: str, slice_key: str,
                              now: str) -> None:
     """作废未完成的红/绿跑，避免 replan 后旧证据被 worker 继续写回。"""
+    active = job_status.sql_list(job_status.ACTIVE_JOB_STATUSES)
     rows = conn.execute(
-        "SELECT id, spec_json, status FROM sandbox_jobs "
-        "WHERE kind='check' AND status IN "
-        "('queued','running','waiting_approval')").fetchall()
+        "SELECT id, spec_json, status, native_job_id FROM sandbox_jobs "
+        f"WHERE kind='check' AND status IN ({active})").fetchall()
     for row in rows:
         try:
             spec = jloads(row["spec_json"] or "{}", {})
@@ -679,10 +680,17 @@ def _cancel_slice_check_jobs(conn: sqlite3.Connection, wid: str,
                 != str(scope_step_id)
                 and str(ref.get("slice_key") or "") != str(slice_key)):
             continue
+        # 仍在跑的作业先杀 runner；DB 归属由本函数在 replan 事务内统一落库。
+        if row["status"] == job_status.RUNNING:
+            try:
+                from . import sandbox as sandbox_service
+                sandbox_service.kill_job_runner(dict(row))
+            except Exception:  # noqa: BLE001 —— 杀不掉也要落取消状态
+                pass
         conn.execute(
-            "UPDATE sandbox_jobs SET status='cancelled', "
-            "failure_reason='replanned', updated_at=? WHERE id=? AND status IN "
-            "('queued','running','waiting_approval')", (now, row["id"]))
+            "UPDATE sandbox_jobs SET status=?, failure_reason='replanned', "
+            f"finished_at=?, updated_at=? WHERE id=? AND status IN ({active})",
+            (job_status.CANCELED, now, now, row["id"]))
 
 
 def replan_slice(conn: sqlite3.Connection, wid: str, step_id: str,

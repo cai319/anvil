@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type PocArtifact, type PocJob } from "../api/client";
+import { sandboxJobStatusLabel } from "../sandboxJobStatus";
 
 const TEMPLATE = {
   profile: "safe",
@@ -19,16 +20,6 @@ const TEMPLATE = {
   expect: { phase: "run", signal: "SIGSEGV" },
   artifacts: [{ path: "out/**" }],
   reason: "验证崩溃",
-};
-
-const STATUS_LABEL: Record<string, string> = {
-  queued: "已排队",
-  waiting_approval: "待批准",
-  running: "运行中",
-  succeeded: "成功",
-  failed: "失败",
-  canceled: "已取消",
-  rejected: "已驳回",
 };
 
 type Shown = "log" | "evidence" | "artifacts" | null;
@@ -182,7 +173,7 @@ export function PocJobsPanel({ taskId, findingId }: {
             <article key={job.id} className="poc-card">
               <div className="poc-card-head">
                 <span className={`poc-status is-${job.status}`}>
-                  {STATUS_LABEL[job.status] || job.status}
+                  {sandboxJobStatusLabel(job.status)}
                 </span>
                 <span className="muted">
                   {job.profile} · 网络 {net} · {job.created_by}
