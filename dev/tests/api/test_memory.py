@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -47,6 +48,10 @@ async def test_memory_append_and_search(client):
     s = await client.get(f"{API}/me/memory/search", params={"q": "docker"}, headers=auth_headers())
     assert s.status_code == 200
     assert any("docker" in (r.get("content", "") or "") for r in s.json())
+    # 经验卡也落盘到角色 home，文件真相与 FTS 一致。
+    card_dir = Path(config.AGENTS_DIR) / "qa-role" / "notes" / "memory" / "cards"
+    assert any("pytest 前必须 docker compose up -d db" in p.read_text(encoding="utf-8")
+               for p in card_dir.glob("*.md"))
 
 
 async def test_memory_search_scoped_to_own_and_shared(client):

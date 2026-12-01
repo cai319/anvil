@@ -50,7 +50,13 @@ def test_generate_uses_ready_runtime_as_fallback(tmp_path, monkeypatch):
     assert utility.generate(conn, "hello world") == "hello world"
 
 
-def test_default_runtime_setting_is_used(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "runtime_id, expected",
+    [(None, "B"), ("runtime-a", "A")],
+    ids=["default", "explicit-override"],
+)
+def test_default_and_explicit_runtime_selection(tmp_path, monkeypatch,
+                                                runtime_id, expected):
     user_dir, _ = _prepare_dirs(tmp_path, monkeypatch)
     conn = connect(str(tmp_path / "test.db"))
     _add_runtime(conn, tmp_path, user_dir, "runtime-a", "print('A')\n")
@@ -58,17 +64,7 @@ def test_default_runtime_setting_is_used(tmp_path, monkeypatch):
 
     utility.set_default_runtime_id(conn, "runtime-b")
     assert utility.get_default_runtime_id(conn) == "runtime-b"
-    assert utility.generate(conn, "x") == "B"
-
-
-def test_explicit_runtime_overrides_default(tmp_path, monkeypatch):
-    user_dir, _ = _prepare_dirs(tmp_path, monkeypatch)
-    conn = connect(str(tmp_path / "test.db"))
-    _add_runtime(conn, tmp_path, user_dir, "runtime-a", "print('A')\n")
-    _add_runtime(conn, tmp_path, user_dir, "runtime-b", "print('B')\n")
-
-    utility.set_default_runtime_id(conn, "runtime-b")
-    assert utility.generate(conn, "x", runtime_id="runtime-a") == "A"
+    assert utility.generate(conn, "x", runtime_id=runtime_id) == expected
 
 
 def test_no_runtime_raises_actionable_error(tmp_path, monkeypatch):
