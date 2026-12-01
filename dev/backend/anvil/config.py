@@ -265,6 +265,10 @@ STARVATION_ALERT_SECONDS = float(
 
 # 运行态对账：超过该时长的 running/suspended run 或 running workflow 视为陈旧。
 RECONCILE_STALE_HOURS = float(_env("ANVIL_RECONCILE_STALE_HOURS", "24"))
+# v1.70 P2-1 / #164：对账 phase 稳态只读，漂移修复只能由 human 显式触发。
+# 置 1 临时恢复旧版 tick 内自动修复（保留一个 release）。
+SCHEDULER_RECONCILE_AUTO_REPAIR = (
+    _env("ANVIL_SCHEDULER_RECONCILE_AUTO_REPAIR", "0") != "0")
 
 # Cleaner：本地检查角色 MEMORY.md 体积（零 token），超限时给该角色排一次自修剪提醒（每天至多一次）。
 CLEANER_ENABLED = _env("ANVIL_CLEANER", "1") != "0"

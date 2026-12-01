@@ -6,43 +6,20 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .status_vocab import (
+    CLAIM_STATUSES,
+    ROLE_RUNTIME_STATUSES,
+    TASK_ROLE_STATES,
+    WORKFLOW_STATUSES,
+    RunStatus,
+    TaskStatus,
+    WorkflowStepStatus,
+)
 from .workflow_payload import normalize_workflow_payload
 from .public_contract import strip_deprecated_cycle_fields
 
-
-class TaskStatus(str, Enum):
-    todo = "todo"
-    in_progress = "in_progress"
-    in_review = "in_review"
-    done = "done"
-    closed = "closed"
-
-
-class RunStatus(str, Enum):
-    created = "created"
-    projecting = "projecting"
-    running = "running"
-    submitted = "submitted"
-    reviewing = "reviewing"
-    suspended = "suspended"
-    completed = "completed"
-    failed = "failed"
-    abandoned = "abandoned"
-
-
-class WorkflowStepStatus(str, Enum):
-    """workflow_steps.status 的公开词表（见 db.py 列注释）。
-
-    ``rejected`` 仅为历史打回态保留读兼容，新写入不再产生。
-    """
-
-    pending = "pending"
-    running = "running"
-    submitted = "submitted"
-    approved = "approved"
-    rejected = "rejected"
-    failed = "failed"
-    skipped = "skipped"
+# TaskStatus / RunStatus / WorkflowStepStatus 由 anvil.status_vocab 定义并在此
+# 重新导出，保证旧导入路径 (`anvil.schemas.RunStatus`) 继续可用。
 
 
 class RuntimeStatus(str, Enum):
@@ -252,7 +229,7 @@ class WorkspaceRefOut(BaseModel):
 
 class TaskRoleClaimOut(BaseModel):
     role_slug: str
-    status: str
+    status: Literal[*CLAIM_STATUSES]
     summary: str | None = None
     run_id: str | None = None
     claimed_at: str | None = None
@@ -545,7 +522,7 @@ class WorkflowOut(BaseModel):
 
     id: str
     task_id: str
-    status: Literal["running", "done", "terminated"]
+    status: Literal[*WORKFLOW_STATUSES]
     created_by: str | None = None
     created_at: str
     approved_at: str | None = None
@@ -1213,7 +1190,7 @@ class TaskRefOut(BaseModel):
 class RoleRuntimeStatusOut(BaseModel):
     role_slug: str
     alive: bool = False
-    status: str = "dead"
+    status: Literal[*ROLE_RUNTIME_STATUSES] = "dead"
     busy_since: str | None = None
     pid: int | None = None
     session_id: str | None = None
@@ -1359,11 +1336,7 @@ class TaskDispatchOut(BaseModel):
 
 class TaskRoleStateOut(BaseModel):
     role_slug: str
-    state: Literal[
-        "working", "closed", "done", "rework", "failed", "queued", "retry",
-        "waiting_human", "not_involved", "released", "return_pending", "idle",
-        "todo",
-    ]
+    state: Literal[*TASK_ROLE_STATES]
     queued: int = 0
     working_here: bool = False
     busy_elsewhere: bool = False
@@ -1605,12 +1578,22 @@ class ReconcileRuntimeRefOut(BaseModel):
     runtime_enabled: int | None = None
 
 
+class ReconcileStateDriftOut(BaseModel):
+    kind: str
+    run_id: str
+    role_slug: str | None = None
+    task_id: str | None = None
+    run_status: str
+    task_status: str
+
+
 class ReconcileCountsOut(BaseModel):
     expired_role_tokens: int = 0
     stale_runs: int = 0
     stale_workflows: int = 0
     missing_or_disabled_runtimes: int = 0
     legacy_context_slots: int = 0
+    state_drift: int = 0
 
 
 class ReconcileReportOut(BaseModel):
@@ -1623,6 +1606,7 @@ class ReconcileReportOut(BaseModel):
     stale_workflows: list[ReconcileWorkflowOut] = Field(default_factory=list)
     missing_or_disabled_runtimes: list[ReconcileRuntimeRefOut] = Field(
         default_factory=list)
+    state_drift: list[ReconcileStateDriftOut] = Field(default_factory=list)
 
 
 class ReconcileRepairOut(BaseModel):

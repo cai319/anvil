@@ -175,3 +175,55 @@ async def test_repair_waiting_human_requires_explicit_confirmation(client, app):
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["changed"] == 1
     assert _run_status(app, "R-waiting") == "abandoned"
+
+
+@pytest.mark.asyncio
+async def test_state_drift_report_and_explicit_human_repair(client, app, monkeypatch):
+    """#164：漂移在报告里可见；tick/读取不修复，只有 human 显式修复才 pump。"""
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO tasks (id, title, status, assignee, scope_paths_json, "
+            "acceptance_json, created_at, updated_at) "
+            "VALUES ('T-drift','t','in_review','worker','[]','[]',?,?)",
+            (OLD, OLD))
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
+            "VALUES ('R-drift','worker','T-drift','running',?)", (OLD,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    read = await client.get(f"{API}/system/reconcile")
+    assert read.status_code == 200, read.text
+    assert read.json()["counts"]["state_drift"] == 1
+    assert read.json()["state_drift"][0]["run_id"] == "R-drift"
+
+    class _Orch:
+        def __init__(self):
+            self.pumps: list[tuple[str, str]] = []
+
+        def pump(self, db_path, run_id, event, payload):
+            self.pumps.append((run_id, event))
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.execute(
+                    "UPDATE runs SET status='reviewing' WHERE id=?", (run_id,))
+                conn.commit()
+            finally:
+                conn.close()
+
+        def resume_review(self, db_path, run_id, approve):  # pragma: no cover
+            return False
+
+    orch = _Orch()
+    monkeypatch.setattr(app.state, "orchestrator", orch)
+    repaired = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "state_drift"}, headers=human_headers())
+    assert repaired.status_code == 200, repaired.text
+    body = repaired.json()
+    assert body["changed"] == 1
+    assert body["after"]["counts"]["state_drift"] == 0
+    assert orch.pumps == [("R-drift", "submit")]
+    assert _run_status(app, "R-drift") == "reviewing"

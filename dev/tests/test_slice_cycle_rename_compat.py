@@ -664,7 +664,7 @@ def test_startup_invokes_cycle_key_sentinel(tmp_path, monkeypatch):
         calls.append(1)
         return {}
 
-    monkeypatch.setattr(db, "warn_missing_cycle_keys", spy)
+    monkeypatch.setattr(db.queries, "warn_missing_cycle_keys", spy)
     conn = connect(str(tmp_path / "startup.db"))
     conn.close()
     assert calls == [1]
