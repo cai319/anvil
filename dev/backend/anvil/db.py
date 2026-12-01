@@ -1201,6 +1201,33 @@ def install_slow_sql_tracer(conn: sqlite3.Connection, threshold_ms: float,
     return True
 
 
+_SQLITE_SYNC_LEVELS = {"OFF", "NORMAL", "FULL", "EXTRA"}
+
+
+def _apply_connection_pragmas(conn: sqlite3.Connection, path: str) -> None:
+    """应用连接级 PRAGMA（每次连接都要设置）。
+
+    ``journal_mode`` 是库级持久属性，刻意不在这里设置：它只在 ``connect``
+    初始化时切换一次，避免每个请求连接都重复写库头。WAL 下默认
+    ``synchronous=NORMAL``（可配 ``ANVIL_SQLITE_SYNC=FULL``）减少 commit fsync；
+    ``cache_size`` / ``mmap_size`` 降低热点页读写开销。
+    """
+    from . import config as _config
+
+    # 连接时读取 env，便于测试/运维在同一进程内切换；未设置时回落到启动配置。
+    sync = str(os.environ.get("ANVIL_SQLITE_SYNC")
+               or getattr(_config, "SQLITE_SYNC", "NORMAL") or "NORMAL").upper()
+    if sync not in _SQLITE_SYNC_LEVELS:
+        logger.warning("invalid ANVIL_SQLITE_SYNC=%r; using NORMAL", sync)
+        sync = "NORMAL"
+    conn.execute(f"PRAGMA synchronous={sync};")
+    cache_size = int(getattr(_config, "SQLITE_CACHE_SIZE", -20000))
+    conn.execute(f"PRAGMA cache_size={cache_size};")
+    if path != ":memory:":
+        mmap_size = max(0, int(getattr(_config, "SQLITE_MMAP_SIZE", 268435456)))
+        conn.execute(f"PRAGMA mmap_size={mmap_size};")
+
+
 def _raw_connect(path: str) -> sqlite3.Connection:
     # 每请求独立连接，但 FastAPI 同步依赖的 setup 与端点可能跑在不同线程池 worker，
     # 同一请求内跨线程顺序使用（无并发），需 check_same_thread=False 避免误报。
@@ -1208,8 +1235,7 @@ def _raw_connect(path: str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON;")
     conn.execute("PRAGMA busy_timeout=5000;")
-    if path != ":memory:":
-        conn.execute("PRAGMA journal_mode=WAL;")
+    _apply_connection_pragmas(conn, path)
     # 慢 SQL 诊断默认关闭（ANVIL_SLOW_SQL_MS>0 才安装），供本地基准定位。
     from . import config as _config
     slow_sql_ms = float(getattr(_config, "SLOW_SQL_MS", 0.0) or 0.0)
@@ -1229,6 +1255,10 @@ def connect(path: str) -> sqlite3.Connection:
     existed = bool(
         target is not None and target.exists() and target.stat().st_size > 0)
     conn = _raw_connect(path)
+    if path != ":memory:":
+        # journal_mode 是库级持久属性：只在初始化时切换 WAL 一次；
+        # 请求连接（open_conn）不再重复设置。
+        conn.execute("PRAGMA journal_mode=WAL;")
     backup: Path | None = None
     try:
         current = schema_version(conn)
