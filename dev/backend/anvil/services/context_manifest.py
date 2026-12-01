@@ -34,17 +34,20 @@ def record(conn: sqlite3.Connection, *, run_id: str | None, role_slug: str,
            total_chars: int, blocks: list[dict],
            omitted: list[dict] | None = None,
            slice_key: str | None = None,
-           stage: str | None = None) -> int | None:
+           stage: str | None = None,
+           overrun_chars: int = 0) -> int | None:
     if not config.CONTEXT_MANIFEST_ENABLED:
         return None
     cur = conn.execute(
         "INSERT INTO context_manifests "
         "(run_id, role_slug, task_id, slice_key, cycle_key, kind, stage, "
-        " budget_chars, total_chars, blocks_json, omitted_json, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        " budget_chars, total_chars, overrun_chars, blocks_json, omitted_json, "
+        " created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (run_id, role_slug, task_id, slice_key, slice_key, kind, stage,
          int(budget_chars),
          int(total_chars),
+         max(0, int(overrun_chars)),
          jdumps([_clean_block(b) for b in (blocks or [])]),
          jdumps([_clean_block(b) for b in (omitted or [])]),
          now_iso()),

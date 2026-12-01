@@ -91,6 +91,10 @@ GRAPH_DB_PATH = Path(_env("ANVIL_GRAPH_DB_PATH", str(DATA_DIR / "anvil-graph.db"
 
 # 后台调度器间隔（秒，design §6.1「每 5 秒扫描」）。
 SCHEDULER_INTERVAL = float(_env("ANVIL_SCHEDULER_INTERVAL", "5.0"))
+# SSE 事件驱动（v1.70 P1-4 / #156）：每订阅有界队列；tick 仅在状态变化时发布，
+# 空闲时按该间隔兜底发布一次，兼容仍在按 tick 刷新的客户端。
+SSE_QUEUE_MAX_SIZE = int(_env("ANVIL_SSE_QUEUE_MAX", "256"))
+SSE_TICK_FALLBACK_SECONDS = float(_env("ANVIL_SSE_TICK_FALLBACK", "30"))
 # v1.70 M0 可观测性：单个调度 phase 超过该毫秒数时写 warning；0 关闭告警。
 SCHEDULER_PHASE_WARN_MS = float(
     _env("ANVIL_SCHEDULER_PHASE_WARN_MS", "500"))
