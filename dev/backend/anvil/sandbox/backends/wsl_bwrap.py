@@ -147,11 +147,8 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export DEBIAN_FRONTEND=noninteractive
 PACKAGES="bubblewrap build-essential clang lld cmake make ninja-build \
 python3 python3-dev gdb ca-certificates pkg-config git curl rsync tar"
-APT_CONFIG=/tmp/anvil-apt.conf
-export APT_CONFIG
-cat > "$APT_CONFIG" <<EOF
-Acquire::Retries "3";
-EOF
+export APT_CONFIG=/tmp/anvil-apt.conf
+printf '%s\\n' 'Acquire::Retries "3";' > /tmp/anvil-apt.conf
 CACHE=/tmp/anvil-apt-archives
 mkdir -p "$CACHE/partial"
 apt_try() {{
@@ -161,12 +158,11 @@ apt_try() {{
 if ! apt_try; then
   echo "[anvil] apt update/install failed with the WSL/apt proxy; retrying without ambient proxy" >&2
   unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
-  cat >> "$APT_CONFIG" <<EOF
-Acquire::http::Proxy "false";
-Acquire::https::Proxy "false";
-Acquire::ftp::Proxy "false";
-Dir::Cache::archives "$CACHE";
-EOF
+  printf '%s\\n' \
+    'Acquire::http::Proxy "false";' \
+    'Acquire::https::Proxy "false";' \
+    'Acquire::ftp::Proxy "false";' \
+    "Dir::Cache::archives \"$CACHE\";" >> /tmp/anvil-apt.conf
   if ! apt_try; then
     echo "[anvil] apt sources still failing; retrying with temporary official sources" >&2
     . /etc/os-release
@@ -214,12 +210,11 @@ EOF
         exit 1
         ;;
     esac
-    cat >> "$APT_CONFIG" <<EOF
-Dir::Etc::sourcelist "$OFFICIAL";
-Dir::Etc::sourceparts "-";
-Dir::State::lists "$LISTS";
-Dir::Cache::archives "$CACHE";
-EOF
+    printf '%s\\n' \
+      "Dir::Etc::sourcelist \\\"$OFFICIAL\\\";" \
+      'Dir::Etc::sourceparts "-";' \
+      "Dir::State::lists \\\"$LISTS\\\";" \
+      "Dir::Cache::archives \\\"$CACHE\\\";" >> /tmp/anvil-apt.conf
     apt_try
   fi
 fi
@@ -227,7 +222,7 @@ id -u {SBX_USER} >/dev/null 2>&1 || useradd -m -s /bin/bash {SBX_USER}
 mkdir -p {WSL_ROOT}/jobs /etc/anvil-sandbox
 chown -R {SBX_USER}:{SBX_USER} {WSL_ROOT}
 if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && \
-   [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = "1" ]; then
+   grep -qx '1' /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
   cat > /etc/apparmor.d/bwrap <<'PROFILE'
 abi <abi/4.0>,
 include <tunables/global>
