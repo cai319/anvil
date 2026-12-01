@@ -188,3 +188,28 @@ python -m scripts.benchmarks.soak --minutes 60 --seed-runs 200 --seed-steps 1000
 - 两个断言（任一失败退出码为 1）：无永久 `suspended`（`waiting_human` 与 `recovery_exhausted` 的 environment 状态除外）；无终态 run 被复活。
 - 输出 `stuck_suspended_count` / `revived_terminal_count` / `hard_anomaly_count` / `checks`，`--output` 保存完整 JSON。
 - 默认 workdir 为临时目录，成功且未指定 `--workdir` 时自动删除；数据目录通过 `ANVIL_DATA_DIR`/`ANVIL_SQLITE_PATH` 固定到该 workdir，不触碰真实实例。
+
+## 8. P1 出口门禁（#163）
+
+`p1_gate.py` 把上面的种子库、计时基准、P0 soak 组合成一份归档 JSON，并补上
+计时脚本缺的那一项：**空闲 CPU**（按生产 `ANVIL_SCHEDULER_INTERVAL` 节奏驱动
+`Scheduler.tick_once`，在无活跃 run 的种子库副本上采样 `time.process_time()` 得到
+单核占比；≥60 秒窗口）。
+
+```bash
+cd dev
+# 一次跑完并归档（生成种子库、20 样本计时、90 秒空闲 CPU、5 分钟 soak）
+python -m scripts.benchmarks.p1_gate \
+  --output scripts/benchmarks/results/p1-gate.json \
+  --samples 20 --warmup 2 --idle-seconds 90 --soak-minutes 5
+```
+
+- 门禁标准（`docs/v1.70-optimization-plan.md` §2.3）：tick p95 < 50 ms、读接口
+  p95 < 100 ms、唤醒投递 p95 < 1 s、空闲 CPU < 1%（单核）。
+- `criteria` 逐项给出 `value/threshold/pass`；`gate.measured_all_pass` 只覆盖可测项。
+- **前端首屏 / SSE→UI 在仓库内没有浏览器/DOM 测试缝**，报告里标为
+  `manual-only` 并记录可用 helper（`window.__anvilPerf`、`GET /api/v1/events/stats`），
+  不会填入未测数字。任务详情每页签请求数由
+  `frontend/src/pages/taskDetail/taskRefreshPlan.ts` 的纯函数与 vitest 覆盖。
+- 退出码：可测项全部通过为 0，否则为 1；`--soak-minutes` 未给了就不计 P0 回归项。
+
