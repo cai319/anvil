@@ -3,6 +3,7 @@ import { api, type Run, type RunSandbox, type TimelineEvent } from "../api/clien
 import { useLiveRefresh } from "../useLiveRefresh";
 import { formatClock, formatDateTime, parseTime, useNow } from "../time";
 import { Icon } from "../components/Icon";
+import { ErrorNotice } from "../components/ErrorNotice";
 import { confirmDialog } from "../components/dialogs";
 import { HEADER_ONLY_RUN_LOG_HINT, isHeaderOnlyRunLog } from "../runLog";
 import { runStatusLabel } from "../statusVocabulary";
@@ -49,6 +50,8 @@ export function RunSession({ id }: { id: string }) {
         setSnapshot(snap);
         setLog(lg);
         setSandbox(sb);
+        // 成功加载后清除旧的瞬时错误，页面可自愈。
+        setError(null);
       })
       .catch((e) => setError(String(e)));
 
@@ -63,11 +66,23 @@ export function RunSession({ id }: { id: string }) {
     initial: false,
   });
 
-  if (error) return <p className="error">{error}</p>;
-  if (!run) return <p className="muted">加载中…</p>;
+  // 首次加载失败也保留外壳并给出重试，而不是整页错误/永久加载中。
+  if (!run) {
+    return (
+      <div className="session">
+        <p className="session-back"><a href="/"><Icon name="chevron-left" /> 任务大厅</a></p>
+        {error
+          ? <ErrorNotice message={error} onRetry={() => { setError(null); void refresh(); }} />
+          : <p className="muted">加载中…</p>}
+      </div>
+    );
+  }
 
   return (
     <div className="session">
+      {error && (
+        <ErrorNotice message={error} onRetry={() => { setError(null); void refresh(); }} />
+      )}
       <p className="session-back">
         <a href={`/agents/${run.role_slug}`}><Icon name="chevron-left" /> {run.role_slug}</a>
       </p>

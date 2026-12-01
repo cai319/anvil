@@ -1,9 +1,14 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { api, getSessionToken, setSessionToken } from "./api/client";
+import {
+  api, getSessionToken, getSseStatus, setSessionToken,
+  subscribeSseStatus, subscribeUnauthorized,
+} from "./api/client";
+import { describeSseStatus, type SseStatus } from "./api/sseState";
 import { useLiveRefresh } from "./useLiveRefresh";
 import { installLinkInterceptor, setRouteListener } from "./router";
 import { APP_VERSION } from "./version";
 import { Icon, type IconName } from "./components/Icon";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { DialogHost } from "./components/dialogs";
 import { TokenResetDialog } from "./components/TokenResetDialog";
 
@@ -304,6 +309,27 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(initialSidebarCollapsed);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
+  const [sse, setSse] = useState<SseStatus>(() => getSseStatus());
+  const [sseRecovered, setSseRecovered] = useState(false);
+  const sseWasDegraded = useRef(false);
+
+  // 401：后端判定 token 失效，清 token 并回到 TokenGate（无需整页刷新）。
+  useEffect(() => subscribeUnauthorized(() => setAuthenticated(false)), []);
+
+  useEffect(() => subscribeSseStatus(setSse), []);
+
+  const sseNotice = describeSseStatus(sse);
+  useEffect(() => {
+    const degraded = sseNotice !== null;
+    const wasDegraded = sseWasDegraded.current;
+    sseWasDegraded.current = degraded;
+    if (wasDegraded && !degraded) {
+      // 重连成功后短暂提示，随后淡出。
+      setSseRecovered(true);
+      const timer = window.setTimeout(() => setSseRecovered(false), 3_000);
+      return () => window.clearTimeout(timer);
+    }
+  }, [sseNotice]);
 
   useEffect(() => {
     try {
@@ -422,7 +448,14 @@ export default function App() {
           <TopStatus />
         </header>
 
+        {(sseNotice || sseRecovered) && (
+          <div className={`conn-banner ${sseNotice ? "warn" : "ok"}`} role="status">
+            {sseNotice ?? "实时连接已恢复"}
+          </div>
+        )}
+
         <main className={`content ${route.page === "task" ? "content-task" : route.page === "replay" ? "content-replay" : (route.page === "roles" || route.page === "channels") ? "content-roles" : route.page === "lobby" ? "content-lobby" : route.page === "tooling" ? "content-tooling" : route.page === "governance" ? "content-governance" : route.page === "reminders" ? "content-reminders" : route.page === "knowledge" ? "content-knowledge" : route.page === "templates" ? "content-templates" : ""}`}>
+          <ErrorBoundary level="page" resetKey={`${route.page}:${pageKey}`}>
           <Suspense fallback={<p className="muted page-loading" role="status">加载中…</p>}>
           {route.page === "inbox" ? (
             <Inbox key={`inbox-${pageKey}`} />
@@ -460,6 +493,7 @@ export default function App() {
             <Lobby key={`lobby-${pageKey}`} />
           )}
           </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 
