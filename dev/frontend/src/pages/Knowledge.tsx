@@ -4,6 +4,7 @@ import {
   api, type Channel, type KnowledgeRepoProfile, type Lesson, type Proposal,
   type Role, type Task,
 } from "../api/client";
+import { queries } from "../queries";
 import {
   countPendingProposals,
   knowledgeTabCountsFromStats,
@@ -303,9 +304,9 @@ export function Knowledge() {
   // 页面外壳元数据：角色/任务/频道/知识仓库/提案。页签内容各自按需加载。
   const refreshMeta = useCallback(
     () => Promise.all([
-      api.listRoles(),
-      api.listTasks().catch(() => [] as Task[]),
-      api.listChannels().catch(() => [] as Channel[]),
+      queries.roles(),
+      queries.tasks().catch(() => [] as Task[]),
+      queries.channels().catch(() => [] as Channel[]),
       api.listKnowledgeRepos().catch(() => ({ repos: [], total: 0, enabled: false })),
       api.listProposals().catch(() => [] as Proposal[]),
     ])

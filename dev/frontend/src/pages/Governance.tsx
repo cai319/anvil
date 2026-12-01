@@ -4,6 +4,7 @@ import { formatDateTime } from "../time";
 import { PageHeader } from "../components/ui";
 import { confirmDialog } from "../components/dialogs";
 import { useLiveRefresh } from "../useLiveRefresh";
+import { queries } from "../queries";
 
 interface AuditRow {
   created_at: string;
@@ -72,7 +73,7 @@ export function Governance() {
   const refresh = async () => {
     try {
       const [f, b, a, t, s, r] = await Promise.all([
-        api.getFreeze(), api.getBudget(), api.listAudit(), api.getTokens(),
+        queries.freeze(), api.getBudget(), api.listAudit(), queries.tokens(),
         api.getSandboxStatus(), api.getReconcile(),
       ]);
       setFrozen(f.frozen);

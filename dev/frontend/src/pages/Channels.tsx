@@ -12,6 +12,7 @@ import {
   type Task,
   type WorkspaceKnowledge,
 } from "../api/client";
+import { queries } from "../queries";
 import { PageHeader } from "../components/ui";
 import { NewTaskModal } from "./NewTaskModal";
 import { useLiveRefresh } from "../useLiveRefresh";
@@ -145,13 +146,13 @@ export function Channels() {
   const detailGate = useRef(createLatestRequestGate()).current;
 
   const refreshChannels = () =>
-    api.listChannels().then(setChannels).catch((e) => setError(String(e)));
+    queries.channels().then(setChannels).catch((e) => setError(String(e)));
 
   const refreshDetail = (id: string) => {
     const token = detailGate.begin();
     if (id === UNBOUND_CHANNEL_VIEW) {
       // 未绑定频道只展示任务；不建立频道知识/资产/参与角色作用域。
-      return api.listTasks({ include_archived: true })
+      return queries.tasks({ include_archived: true })
         .then((all) => {
           if (!detailGate.isCurrent(token)) return;
           setTasks(all.filter((t) => !t.workspace_id));
@@ -167,7 +168,7 @@ export function Channels() {
       api.listParticipants(id),
       api.listWorkspaceKnowledge(id),
       api.reviewWorkspaceKnowledge(id),
-      api.listTasks({ workspace_id: id, include_archived: true }),
+      queries.tasks({ workspace_id: id, include_archived: true }),
     ])
       .then(([p, k, r, t]) => {
         if (!detailGate.isCurrent(token)) return;
@@ -208,7 +209,7 @@ export function Channels() {
     if (route.channel) setSelected(route.channel);
     if (route.tab) setTab(route.tab as Tab);
     refreshChannels();
-    api.listRoles().then(setRoles).catch(() => {});
+    queries.roles().then(setRoles).catch(() => {});
   }, []);
 
   useEffect(() => {

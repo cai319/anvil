@@ -9,6 +9,7 @@ import {
   type WorkflowMetrics,
   type WorkflowStepStatus,
 } from "../api/client";
+import { queries } from "../queries";
 import { PageHeader } from "../components/ui";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
@@ -138,7 +139,7 @@ export function TaskReplay({ id }: { id: string }) {
     Promise.all([
       api.getTask(id),
       api.getTaskTimeline(id),
-      api.listRoles({ includeDeleted: true }),
+      queries.roles({ includeDeleted: true }),
       api.listTaskWorkflows(id),
     ]).then(async ([t, tl, rs, hs]) => {
       if (!alive) return;

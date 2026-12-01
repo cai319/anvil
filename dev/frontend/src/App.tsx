@@ -3,6 +3,7 @@ import {
   api, getSessionToken, getSseStatus, setSessionToken,
   subscribeSseStatus, subscribeUnauthorized,
 } from "./api/client";
+import { queries } from "./queries";
 import { describeSseStatus, type SseStatus } from "./api/sseState";
 import { useLiveRefresh } from "./useLiveRefresh";
 import { installLinkInterceptor, setRouteListener } from "./router";
@@ -193,8 +194,8 @@ function TopStatus() {
   const [tokens, setTokens] = useState<{ total: number; input: number; output: number } | null>(null);
 
   const refresh = () => {
-    api.getFreeze().then((f) => setFrozen(f.frozen)).catch(() => {});
-    api.getTokens().then((t) => setTokens({
+    queries.freeze().then((f) => setFrozen(f.frozen)).catch(() => {});
+    queries.tokens().then((t) => setTokens({
       total: t.total_tokens, input: t.input_tokens, output: t.output_tokens,
     })).catch(() => {});
   };
@@ -252,7 +253,7 @@ function InboxBadge() {
   const [count, setCount] = useState(0);
   // 收件箱计数由 task/proposal 事件即时驱动；30s 轮询兜底漏事件/断线。
   useLiveRefresh(
-    () => api.getInbox().then((b) => setCount(b.count)).catch(() => {}),
+    () => queries.inbox().then((b) => setCount(b.count)).catch(() => {}),
     { topics: ["task", "proposal"], pollMs: 30_000 },
   );
   if (!count) return null;

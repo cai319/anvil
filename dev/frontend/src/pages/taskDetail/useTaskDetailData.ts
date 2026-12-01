@@ -7,6 +7,7 @@ import {
   type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics,
   type WorkflowSlices, type WorkflowStep, type WorkflowTemplate,
 } from "../../api/client";
+import { queries } from "../../queries";
 import { isNotFound, parseRevisionConflict } from "../../api/errors";
 import { isPageVisible, useLiveRefresh } from "../../useLiveRefresh";
 import {
@@ -355,7 +356,7 @@ export function useTaskDetailData(id: string) {
 
   /** 角色列表与工作流种子模板：随 bootstrap 只拉一次。 */
   const loadMeta = useCallback(() => Promise.all([
-    api.listRoles({ includeDeleted: true }).then(setRoles).catch(() => {}),
+    queries.roles({ includeDeleted: true }).then(setRoles).catch(() => {}),
     api.listWorkflowTemplates(undefined, "active").then((list) => {
       setSeedTemplates(list.filter((item) => item.published_version
         && (item.use_mode === "seed" || item.use_mode === "both")));
