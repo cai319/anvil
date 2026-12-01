@@ -147,9 +147,10 @@ anvil init
 > 若运行时显示 `missing`，把运行时目录加入 PATH，重新打开终端后再执行 `anvil init`。
 >
 > **Windows 支持状态**：standard 档目前只有 Job Object 的进程树/进程数/Job 内存限制，
-> 没有文件写范围、敏感文件读拒绝或网络隔离；只适合可信本地模式。strict（WSL2 +
-> bubblewrap）代码已实现，但 Windows 真机 live 作业验收未完成；打包版还需确认
-> sandbox launcher 在冻结 exe 下可用。未完成 QA 前不要把 Windows 实例用于不可信代码。
+> 没有文件写范围、敏感文件读拒绝或网络隔离；只适合可信本地模式。strict 使用 WSL2
+> 直跑：`/mnt` 被隐藏、`/src`/`/job` 只读、PoC 以 nobody 运行，但**不做网络隔离**，
+> 工具需在 WSL 内预装。Windows 真机 live 作业验收仍未自动化；打包版还需确认 sandbox
+> launcher 在冻结 exe 下可用。未完成 QA 前不要把 Windows 实例用于不可信代码。
 
 ### 2.4 停止
 
@@ -539,7 +540,7 @@ anvil runtime export <RTP-id>
 | `ANVIL_PERSISTENT_RUNTIME` | `auto` | `auto`/`1`/`0`：常驻会话开关 |
 | `ANVIL_SANDBOX` | `enforce` | 执行沙箱模式；`host-unsafe` 显式关闭（审计 + 常驻警示） |
 | `ANVIL_SANDBOX_IMAGE` | `anvil-toolchain:1.60.0` | 严格档工具链镜像（Docker/Podman） |
-| `ANVIL_WSL_DISTRO` / `ANVIL_WSL_USER` | 默认发行版 / `anvil-sbx` | Windows WSL2 严格档 |
+| `ANVIL_WSL_DISTRO` | WSL 默认发行版 | Windows WSL2 严格档使用的发行版 |
 | `ANVIL_DIFF_CAP_LINES` | `400` | 每片 diff 行数上限（0=不限）；超限升级人工，不硬失败 |
 | `ANVIL_TASK_DURATION_CAP_SECONDS` | `0` | 每任务总时长上限（秒；0=只记录、不升级） |
 | `ANVIL_RUN_CAP_ENFORCE` | `1` | `1`=超限升级人工；`0`=只记录不执行（试点阶段一） |

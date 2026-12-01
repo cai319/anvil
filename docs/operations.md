@@ -99,10 +99,17 @@ PoC/动态验证；严格档未启用不会阻断普通任务派发。
   `backend/anvil/sandbox/images/toolchain.Dockerfile` 本地构建
   `anvil-toolchain:1.60.0` 并缓存；删除该镜像可在下次作业时重建。
   `docker info` 可用后 `anvil sandbox status` 会显示 `strict.backend=docker`。
-- **Windows 严格档（可选）**：启用 WSL2 并保留默认发行版（`wsl -l -v` 显示 VERSION 2），
-  然后按下方「Windows 严格档一次性 provisioning」执行。代码路径已实现，但
-  **Windows 真机 live WSL2 作业验收尚未完成**；未验证前不要宣称 Windows strict 已可用
-  于生产。打包版还需确认 `anvil-sandbox-launcher`/Job Object 在冻结 exe 下可启动。
+- **Windows 严格档（WSL2 直跑，可选）**：启用 WSL2 并保留默认发行版（`wsl -l -v`
+  显示 VERSION 2），或设置 `ANVIL_WSL_DISTRO` 指定发行版。严格档直接在 WSL2 中
+  运行 PoC，不再安装 bubblewrap、不再创建专用用户，也不需要 root provisioning。
+  WSL 内需预装 `unshare`、`setpriv`、`prlimit`、`mount`、`setsid`、`ps`、`tar`、
+  `cp`、`bash`、`timeout` 等工具；工具缺失时作业会明确失败，Anvil 不会自动安装。
+  `anvil sandbox status` 显示 `strict.backend=wsl_direct` 即表示探测通过。
+  作业会在独立 mount/pid namespace 中把 `/mnt` 覆盖为空 tmpfs（`/mnt/c` 不可见），
+  `/src`、`/job` 只读，`/scratch`、`/out` 可写，以 UID 65534 运行；退出、取消或
+  后端重启后清理 WSL 内作业目录。**Windows 直跑不做网络隔离**，动态验证使用 WSL
+  宿主网络访问对端设备。**Windows 真机 live WSL2 作业验收仍未自动化**；打包版还需
+  确认 `anvil-sandbox-launcher`/Job Object 在冻结 exe 下可启动。
 - **清理**：任务归档/删除时会取消活跃作业并删除其作业目录（保留 DB 元数据/evidence/
   sha256）；调度器每日清理过期作业（默认 180 天）与实例目录（默认 7 天）。手工清理
   只应删除终态作业目录；不要删除 `data/sandbox` 根或 DB 行。
@@ -110,26 +117,22 @@ PoC/动态验证；严格档未启用不会阻断普通任务派发。
   Docker `ANVIL_SANDBOX_IT=1 pytest tests/test_sandbox_docker.py`。Windows 按
   `docs/superpowers/specs/2026-11-28-windows-sandbox-qa.md`（本地）执行真实链路验收。
 
-### Windows 严格档一次性 provisioning（可选）
+### Windows 严格档（WSL2 直跑，可选）
 
-严格档未启用不影响普通任务派发。以下命令只需在 Windows 主机上执行一次：
+严格档未启用不影响普通任务派发。Windows 主机只需确认 WSL2 和工具链已就绪：
 
 ```powershell
-wsl -l -v                            # 确认默认 WSL2 发行版的 VERSION 为 2
-anvil sandbox status                 # 查看标准档/严格档当前状态
-anvil sandbox provision --consent    # 人工同意后，在默认发行版以 root 安装
+wsl -l -v                            # 确认目标发行版的 VERSION 为 2
+anvil sandbox status                 # strict.backend 应为 wsl_direct
 anvil sandbox self-check --force     # 忽略缓存，真实启动运行时执行一次 Bash 金丝雀
 ```
 
-`anvil sandbox provision --consent`（等价于治理页「准备 WSL 沙箱」）会在默认 WSL2
-发行版中以 root 安装 bubblewrap/工具链、创建专用用户 `anvil-sbx`、写
-`/etc/anvil-sandbox/provisioned.json`。这是需要人工同意的一次性 root 配置，操作会
-记录审计；不要手工改脚本中的用户/目录。Ubuntu 24.04 的 unprivileged userns 限制会由
-准备脚本安装 AppArmor bwrap profile。
-WSL 里预置的 apt 代理或改过的 apt 源失败时，脚本会先禁用代理直连重试，再使用
-`/tmp` 下的临时官方源（Ubuntu/Debian/Kali），不修改用户自己的 `sources.list`；
-公司网络必须走代理时请先修复 WSL 代理配置。网络层劫持（如 `proxycontrolwarn`
-或代理 504）无法由 provisioning 绕过，需要换网络/镜像或预置工具链。
+`anvil sandbox provision --consent` 仍保留为兼容入口，但在 `wsl_direct` 下是 no-op：
+不会以 root 安装软件包、不会创建 `anvil-sbx`，只返回成功。严格档工具链由用户在 WSL
+内自行准备；不要依赖 Anvil 自动安装。`/mnt` 会被空 tmpfs 覆盖，因此 PoC 不能读取
+Windows 盘；需要的文件或测试代码应在 PoC spec 的 `inputs` 中声明，Anvil 只复制这些
+相对路径，未声明 `inputs` 的旧 spec 仍使用全量快照兼容。Windows 直跑不做网络隔离，
+动态验证可直接访问对端漏洞设备。
 
 ## 升级到 v1.51.1（历史）
 
