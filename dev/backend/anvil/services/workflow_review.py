@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from .. import run_status
+from .. import config, run_status
 from ..sandbox import job_status
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import dossier, leases, ledger, reviews, slice_decisions
@@ -12,6 +12,34 @@ from .workflow_common import (
     _step_activity, _transitive_downstream, get_workflow, logger,
     reconcile_loop_headers, record_slice_completion, workflow_lifecycle_lock,
 )
+
+
+def _prepare_artifact_verification(conn: sqlite3.Connection, wf: dict,
+                                   step: dict) -> dict | None:
+    """在全局生命周期锁外按共享分支复验产物（git/文件系统读取）。
+
+    返回产物 spec 指纹与复验结果；锁内若 spec 已被并发改写则重新复验。
+    """
+    if not step.get("artifact"):
+        return None
+    from . import artifact_gate
+    return {
+        "fingerprint": jdumps(step.get("artifact") or None),
+        "verification": artifact_gate.verification_for_step(conn, wf, step),
+    }
+
+
+def _resolve_artifact_verification(conn: sqlite3.Connection, wf: dict,
+                                   step: dict,
+                                   prepared: dict | None) -> dict | None:
+    """优先复用锁外复验结果；产物 spec 变化时回退到锁内实时复验。"""
+    if not step.get("artifact"):
+        return None
+    if (prepared is not None
+            and prepared.get("fingerprint") == jdumps(step.get("artifact") or None)):
+        return prepared["verification"]
+    from . import artifact_gate
+    return artifact_gate.verification_for_step(conn, wf, step)
 
 
 def decide_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str | None,
@@ -25,12 +53,19 @@ def decide_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str | No
                 verdicts: list[dict] | None = None) -> dict:
     wf = get_workflow(conn, wid)
     task_id = wf["task_id"] if wf else None
+    prepared_artifact = None
+    if (getattr(config, "WORKFLOW_LOCK_PREPARE_OUTSIDE", True)
+            and approve and wf is not None):
+        step = next((s for s in wf["steps"] if s["step_id"] == step_id), None)
+        if step is not None:
+            prepared_artifact = _prepare_artifact_verification(conn, wf, step)
     with workflow_lifecycle_lock(
-            conn, task_id, required=True, wait_seconds=2.0):
+            conn, task_id, required=True, wait_seconds=2.0,
+            operation="decide_step"):
         return _decide_step_locked(
             conn, wid, step_id, role, approve, feedback, run_id, packet_id,
             rework_targets, reasons, override_reason, acknowledge_stale,
-            verdicts)
+            verdicts, prepared_artifact=prepared_artifact)
 
 
 def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
@@ -42,7 +77,8 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                         reasons: list[str] | None = None,
                         override_reason: str | None = None,
                         acknowledge_stale: bool = False,
-                        verdicts: list[dict] | None = None) -> dict:
+                        verdicts: list[dict] | None = None,
+                        prepared_artifact: dict | None = None) -> dict:
     """决策角色 approve/reject 一个 decision 步骤。
 
     reject 时把 on_reject 闭包内的步骤重置为 pending，并把 decision 自身重置为 pending；
@@ -139,9 +175,10 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
 
         if approve:
             # #33 decision 步骤也可能声明产物 spec：通过前按共享分支复验。
+            # 复验通常已在全局锁外完成，锁内仅在 spec 变化时重跑。
             from . import artifact_gate
-            artifact_verify = artifact_gate.verification_for_step(
-                conn, wf, step)
+            artifact_verify = _resolve_artifact_verification(
+                conn, wf, step, prepared_artifact)
             if artifact_verify is not None:
                 artifact_gate.apply_verification(
                     conn, wid, step_id, artifact_verify)
@@ -429,11 +466,19 @@ def review_step(conn: sqlite3.Connection, wid: str, step_id: str, approve: bool,
     """
     wf = get_workflow(conn, wid)
     task_id = wf["task_id"] if wf else None
+    prepared_artifact = None
+    if (getattr(config, "WORKFLOW_LOCK_PREPARE_OUTSIDE", True)
+            and approve and wf is not None):
+        step = next((s for s in wf["steps"] if s["step_id"] == step_id), None)
+        if step is not None:
+            prepared_artifact = _prepare_artifact_verification(conn, wf, step)
     with workflow_lifecycle_lock(
-            conn, task_id, required=True, wait_seconds=2.0):
+            conn, task_id, required=True, wait_seconds=2.0,
+            operation="review_step"):
         return _review_step_locked(
             conn, wid, step_id, approve, feedback, reasons, rework_targets,
-            packet_id, override_reason, acknowledge_stale)
+            packet_id, override_reason, acknowledge_stale,
+            prepared_artifact=prepared_artifact)
 
 
 def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
@@ -443,7 +488,8 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                         rework_targets: list[str] | None = None,
                         packet_id: str | None = None,
                         override_reason: str | None = None,
-                        acknowledge_stale: bool = False) -> dict:
+                        acknowledge_stale: bool = False,
+                        prepared_artifact: dict | None = None) -> dict:
     conn.execute("BEGIN IMMEDIATE")
     try:
         wf = get_workflow(conn, wid)
@@ -491,10 +537,11 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             raise ConflictError("packet_superseded: refresh the review packet")
         if approve:
             # #33 审批时按共享分支复验产物：分支/commit/指纹不匹配则阻止通过，
-            # 并把本次复验结果作为证据记录进步骤与评审包。
+            # 并把本次复验结果作为证据记录进步骤与评审包。复验通常已在全局
+            # 锁外完成，锁内仅在产物 spec 变化时重跑。
             from . import artifact_gate
-            artifact_verify = artifact_gate.verification_for_step(
-                conn, wf, step)
+            artifact_verify = _resolve_artifact_verification(
+                conn, wf, step, prepared_artifact)
             if artifact_verify is not None:
                 artifact_gate.apply_verification(
                     conn, wid, step_id, artifact_verify)

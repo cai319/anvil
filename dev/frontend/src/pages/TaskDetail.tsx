@@ -11,6 +11,7 @@ import { TaskChatPanel } from "./taskDetail/TaskChatPanel";
 import { TaskDeliverablesPanel } from "./taskDetail/TaskDeliverablesPanel";
 import { TaskWorkflowPanel } from "./taskDetail/TaskWorkflowPanel";
 import { useTaskDetailData } from "./taskDetail/useTaskDetailData";
+import { isTerminalTaskStatus } from "./taskDetail/taskRefreshPlan";
 
 export function TaskDetail({ id }: { id: string }) {
   const model = useTaskDetailData(id);
@@ -49,6 +50,8 @@ export function TaskDetail({ id }: { id: string }) {
           taskId={id}
           onChanged={() => { void model.refresh(); }}
           initialFindingId={model.initialRoute.finding}
+          onSummary={model.setFindingSummary}
+          terminal={isTerminalTaskStatus(task.status)}
         />
       )}
       {tab === "chat" && <TaskChatPanel model={model} />}

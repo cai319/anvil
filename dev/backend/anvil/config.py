@@ -120,6 +120,13 @@ LEASE_TTL_SECONDS = float(_env("ANVIL_LEASE_TTL", str(RUN_TIMEOUT_SECONDS)))
 # workflow 生命周期锁：task 级互斥，覆盖 advance/apply/finalize/create 等跨进程写路径。
 WORKFLOW_LOCK_TTL_SECONDS = float(
     _env("ANVIL_WORKFLOW_LOCK_TTL", "120"))
+# v1.70 P1-6 / #162：生命周期临界区超过该毫秒数时写 warning；0 关闭告警。
+WORKFLOW_LOCK_WARN_MS = float(_env("ANVIL_WORKFLOW_LOCK_WARN_MS", "0"))
+# v1.70 P1-6 / #162：把只读准备（git/文件系统校验等）移到全局锁外执行。
+# 置 0 回到旧的“锁内校验+写”路径，用于回退与前后对比基准。
+WORKFLOW_LOCK_PREPARE_OUTSIDE = _env(
+    "ANVIL_WORKFLOW_LOCK_PREPARE_OUTSIDE", "1").strip().lower() not in (
+        "0", "false", "no", "off")
 # 修订草案无主/过期清理（小时）；0 表示只清理 base workflow 失效的草案。
 REVISION_DRAFT_TTL_HOURS = float(
     _env("ANVIL_REVISION_DRAFT_TTL_HOURS", "168"))

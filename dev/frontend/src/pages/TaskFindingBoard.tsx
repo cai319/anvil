@@ -3,7 +3,7 @@ import {
   api, type Finding, type FindingBoard, type FindingExportResult,
   type FindingSchema, type FindingSummary, type IssueTrackerSettings,
 } from "../api/client";
-import { useLiveRefresh } from "../useLiveRefresh";
+import { isPageVisible, useLiveRefresh } from "../useLiveRefresh";
 import { FindingDrawer, FINDING_STATUS_LABEL, riskLabel, severityLabel, sortFindings } from "../components/FindingDrawer";
 import { Icon } from "../components/Icon";
 import { confirmDialog } from "../components/dialogs";
@@ -34,10 +34,16 @@ const SEVERITY_FILTERS: { key: string; label: string }[] = [
 ];
 
 /** 任务问题板：展示审核者填写的 finding，并由自然人逐条确认。 */
-export function TaskFindingBoard({ taskId, onChanged, initialFindingId }: {
+export function TaskFindingBoard({
+  taskId, onChanged, initialFindingId, onSummary, terminal = false,
+}: {
   taskId: string;
   onChanged: () => void;
   initialFindingId?: string | null;
+  /** 把 listFindings 返回的 summary 上送父级，避免父级再发一次 getFindingSummary。 */
+  onSummary?: (summary: FindingSummary) => void;
+  /** 终态任务停止轮询，只保留 finding SSE 事件补拉。 */
+  terminal?: boolean;
 }) {
   const [items, setItems] = useState<Finding[]>([]);
   const [summary, setSummary] = useState<FindingSummary | null>(null);
@@ -65,25 +71,28 @@ export function TaskFindingBoard({ taskId, onChanged, initialFindingId }: {
       setItems(data.items || []);
       setSummary(data);
       setSchema(s);
+      // 列表响应自带 summary；上送父级后，父级无需再单独拉 getFindingSummary。
+      onSummary?.(data);
     }).catch((e) => setError(String(e)))
       .finally(() => { if (!silent) setLoading(false); });
-  }, [taskId, schema]);
+  }, [taskId, schema, onSummary]);
 
   useEffect(() => {
     setSelected(initialFindingId || null);
   }, [initialFindingId, taskId]);
 
   useEffect(() => {
-    load();
+    if (isPageVisible()) load();
     // schema 只加载一次；load 内部复用已加载的 schema，避免循环。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [taskId]);
 
   // CLI/其他角色写入 finding 后，列表与统计要实时刷新，不能等用户切页。
+  // 后台页签不拉取；终态任务停止轮询，仅靠 finding 事件补拉。
   useLiveRefresh(() => load(true), {
     match: (ev) => ev.topic === "task"
       && ev.payload.id === taskId && ev.payload.kind === "finding",
-    pollMs: 30_000,
+    pollMs: terminal ? null : 30_000,
     initial: false,
   });
 
