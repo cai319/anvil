@@ -162,3 +162,101 @@ def test_select_runner_darwin_uses_docker(monkeypatch):
     monkeypatch.setattr(strict.platform, "system", lambda: "Darwin")
     runner, _ok, _detail = strict.select_runner()
     assert runner.name == "docker"
+
+
+def test_kill_terminates_verified_process_group_and_cleans_root(monkeypatch):
+    calls: list[list[str]] = []
+
+    class Result:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        if args[0] == "cat":
+            return type("R", (), {"returncode": 0, "stdout": b"123\n",
+                                  "stderr": b""})()
+        return Result()
+
+    monkeypatch.setattr(wsl_direct, "distro", lambda: "Kali")
+    monkeypatch.setattr(wsl_direct, "_run_wsl", fake_run)
+    wsl_direct.WSLDirectRunner().kill("job-1")
+    command = "\n".join(" ".join(call) for call in calls)
+    assert "grep -qaF" in command
+    assert "kill -TERM -- -123" in command
+    assert "kill -KILL -- -123" in command
+    assert "rm -rf /var/lib/anvil/jobs/anvil-poc-job-1" in command
+
+
+def test_kill_keeps_root_when_cmdline_does_not_match(monkeypatch):
+    calls: list[list[str]] = []
+
+    class Result:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        if args[0] == "cat":
+            return type("R", (), {"returncode": 0, "stdout": b"123\n",
+                                  "stderr": b""})()
+        if args[0] == "bash" and "grep -qaF" in args[2]:
+            return type("R", (), {"returncode": 1, "stdout": b"",
+                                  "stderr": b""})()
+        return Result()
+
+    monkeypatch.setattr(wsl_direct, "distro", lambda: "Kali")
+    monkeypatch.setattr(wsl_direct, "_run_wsl", fake_run)
+    wsl_direct.WSLDirectRunner().kill("job-1")
+    command = "\n".join(" ".join(call) for call in calls)
+    assert "kill -TERM" not in command
+    assert "rm -rf" not in command
+
+
+def test_reconcile_orphans_only_cleans_anvil_poc_dirs(monkeypatch):
+    calls: list[list[str]] = []
+
+    class Result:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        if args[0] == "bash" and "ls -1" in args[2]:
+            return type("R", (), {"returncode": 0,
+                                  "stdout": b"anvil-poc-a\nother\n",
+                                  "stderr": b""})()
+        return Result()
+
+    monkeypatch.setattr(wsl_direct, "distro", lambda: "Kali")
+    monkeypatch.setattr(wsl_direct, "_run_wsl", fake_run)
+    wsl_direct.WSLDirectRunner().reconcile_orphans()
+    command = "\n".join(" ".join(call) for call in calls)
+    assert "rm -rf /var/lib/anvil/jobs/anvil-poc-a" in command
+    assert "rm -rf /var/lib/anvil/jobs/other" not in command
+
+
+def test_reconcile_orphans_respects_active_jobs(monkeypatch):
+    calls: list[list[str]] = []
+
+    class Result:
+        returncode = 0
+        stdout = b""
+        stderr = b""
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        if args[0] == "bash" and "ls -1" in args[2]:
+            return type("R", (), {"returncode": 0,
+                                  "stdout": b"anvil-poc-job-1\n",
+                                  "stderr": b""})()
+        return Result()
+
+    monkeypatch.setattr(wsl_direct, "distro", lambda: "Kali")
+    monkeypatch.setattr(wsl_direct, "_run_wsl", fake_run)
+    wsl_direct.WSLDirectRunner().reconcile_orphans({"job-1"})
+    command = "\n".join(" ".join(call) for call in calls)
+    assert "rm -rf" not in command
