@@ -75,6 +75,31 @@ def test_build_script_has_phases_and_quoting():
     assert "phases.jsonl" in script
 
 
+def test_parse_spec_accepts_relative_inputs_and_dedupes():
+    spec = jobs.parse_spec(_spec(inputs=[
+        "tests/test_poc.py", "fixtures/", "tests/test_poc.py"]))
+    assert spec["inputs"] == ["tests/test_poc.py", "fixtures"]
+
+
+@pytest.mark.parametrize("inputs", [
+    "tests", [1], [""], ["."], ["./tests"], ["/abs"], ["../escape"],
+    ["tests/../escape"], [r"C:\\escape"], ["tests\\a.py\nb.py"],
+])
+def test_parse_spec_rejects_bad_inputs(inputs):
+    with pytest.raises(jobs.JobSpecError):
+        jobs.parse_spec(_spec(inputs=inputs))
+
+
+def test_build_script_inputs_copy_only_declared_paths():
+    spec = jobs.parse_spec(_spec(inputs=["tests/test_poc.py", "fixtures"]))
+    script = jobs.build_script(spec)
+    assert "cp -a --no-preserve=ownership /src/. /scratch/work/" not in script
+    assert "/src/tests/test_poc.py" in script
+    assert "/scratch/work/tests/test_poc.py" in script
+    assert "/src/fixtures" in script
+    assert "/scratch/work/fixtures" in script
+
+
 class FakeRunner:
     name = "fake"
 
@@ -82,11 +107,15 @@ class FakeRunner:
         self.phase_exit = phase_exit
         self.files = files or {}
         self.timed_out = timed_out
+        self.source_files: list[str] = []
 
     def available(self):
         return True, ""
 
     def run(self, *, spec, paths, job_id, log_path):
+        self.source_files = sorted(
+            str(path.relative_to(paths.source)).replace("\\", "/")
+            for path in paths.source.rglob("*") if path.is_file())
         with open(paths.artifacts / "phases.jsonl", "w", encoding="utf-8") as fh:
             fh.write(json.dumps({
                 "phase": "run", "name": "crash",
@@ -124,6 +153,45 @@ def test_execute_job_success_collects_evidence_and_artifacts(tmp_path, monkeypat
     assert not paths.source.exists()
     assert not paths.scratch.exists()
     assert (paths.artifacts / "out" / "result.txt").exists()
+
+
+def test_execute_job_snapshots_only_declared_inputs(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SANDBOX_JOBS_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", tmp_path / "task-workspaces")
+    ws = tmp_path / "task-workspaces" / "T1"
+    (ws / "tests").mkdir(parents=True)
+    (ws / "tests" / "test_poc.py").write_text("def test_poc():\n    assert True\n")
+    (ws / "unrelated.txt").write_text("not needed\n")
+    spec = jobs.parse_spec(_spec(inputs=["tests"]))
+    runner = FakeRunner(files={"out/result.txt": "ok"})
+    execution = jobs.execute_job(spec, "job-inputs", runner)
+    assert runner.source_files == ["tests/test_poc.py"]
+    assert execution.evidence["inputs"] == ["tests"]
+    assert execution.evidence["source_tree_hash"].startswith("sha256:")
+
+
+def test_execute_job_without_inputs_keeps_full_snapshot(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SANDBOX_JOBS_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", tmp_path / "task-workspaces")
+    ws = tmp_path / "task-workspaces" / "T1"
+    ws.mkdir(parents=True)
+    (ws / "src.c").write_text("int main(void){return 0;}\n")
+    (ws / "other.txt").write_text("still included\n")
+    spec = jobs.parse_spec(_spec())
+    runner = FakeRunner()
+    jobs.execute_job(spec, "job-full", runner)
+    assert runner.source_files == ["other.txt", "src.c"]
+    assert jobs.parse_spec(_spec()).get("inputs") == []
+
+
+def test_execute_job_missing_input_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SANDBOX_JOBS_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", tmp_path / "task-workspaces")
+    ws = tmp_path / "task-workspaces" / "T1"
+    ws.mkdir(parents=True)
+    spec = jobs.parse_spec(_spec(inputs=["tests/missing.py"]))
+    with pytest.raises(jobs.JobExecutionError, match="input not found"):
+        jobs.execute_job(spec, "job-missing", FakeRunner())
 
 
 def test_execute_job_expected_signal_marks_verified(tmp_path, monkeypatch):

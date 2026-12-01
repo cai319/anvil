@@ -80,6 +80,37 @@ def _int(value: Any, default: int, *, minimum: int, maximum: int, field_: str) -
     return n
 
 
+def _normalize_inputs(raw: Any) -> list[str]:
+    """PoC 输入清单：只允许相对路径，去重并保留声明顺序。"""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise JobSpecError("inputs must be a list of relative paths")
+    out: list[str] = []
+    seen: set[str] = set()
+    for i, item in enumerate(raw):
+        if not isinstance(item, str):
+            raise JobSpecError(f"inputs[{i}] must be a string")
+        if "\n" in item or "\r" in item or "\x00" in item:
+            raise JobSpecError(f"inputs[{i}] must not contain newlines")
+        path = item.strip().replace("\\", "/")
+        if not path or path == ".":
+            raise JobSpecError(f"inputs[{i}] must be a non-empty relative path")
+        if (path.startswith("/") or re.match(r"^[A-Za-z]:", path)
+                or ".." in path.split("/") or "." in path.split("/")):
+            raise JobSpecError(f"inputs[{i}] must be relative without . or ..")
+        parts = [part for part in path.split("/") if part]
+        if not parts:
+            raise JobSpecError(f"inputs[{i}] must be a non-empty relative path")
+        normalized = "/".join(parts)
+        if len(normalized) > 4096:
+            raise JobSpecError(f"inputs[{i}] is too long")
+        if normalized not in seen:
+            seen.add(normalized)
+            out.append(normalized)
+    return out
+
+
 def _normalize_command(raw: Any, *, phase: str, index: int,
                        job_timeout: int) -> dict:
     if not isinstance(raw, dict):
@@ -207,6 +238,7 @@ def parse_spec(raw: Any) -> dict:
         "source": "task_workspace",
         "network": network,
         "image": image,
+        "inputs": _normalize_inputs(raw.get("inputs")),
         "resources": resources,
         "phases": phases,
         "expect": expect,
@@ -682,6 +714,26 @@ run_step() {
 '''
 
 
+def _input_copy_lines(inputs: list[str]) -> list[str]:
+    lines: list[str] = []
+    for rel in inputs:
+        src = f"/src/{rel}"
+        dst = f"/scratch/work/{rel}"
+        parent = rel.rsplit("/", 1)[0] if "/" in rel else "."
+        lines += [
+            f"if [ ! -e {shlex.quote(src)} ]; then "
+            f"echo {shlex.quote('input not found: ' + rel)} >&2; exit 66; fi",
+            f"mkdir -p {shlex.quote(f'/scratch/work/{parent}')}",
+            f"if [ -d {shlex.quote(src)} ]; then "
+            f"mkdir -p {shlex.quote(dst)}; "
+            f"cp -a --no-preserve=ownership {shlex.quote(src + '/.')} "
+            f"{shlex.quote(dst + '/')}; "
+            f"else cp -a --no-preserve=ownership {shlex.quote(src)} "
+            f"{shlex.quote(dst)}; fi",
+        ]
+    return lines
+
+
 def build_script(spec: dict) -> str:
     lines = [
         "set -euo pipefail",
@@ -691,8 +743,14 @@ def build_script(spec: dict) -> str:
         "cd /scratch",
         "rm -rf /scratch/work",
         "mkdir -p /scratch/work",
+    ]
+    inputs = spec.get("inputs") or []
+    if inputs:
+        lines += _input_copy_lines(inputs)
+    else:
         # 容器内以 uid 1000 运行，不能 preserve 宿主 uid（否则非 root cp 失败）。
-        "cp -a --no-preserve=ownership /src/. /scratch/work/",
+        lines.append("cp -a --no-preserve=ownership /src/. /scratch/work/")
+    lines += [
         "cd /scratch/work",
         "rm -f /out/phases.jsonl",
         RUN_STEP,
@@ -811,11 +869,37 @@ def _tree_hash(root: Path) -> str:
     return "sha256:" + digest.hexdigest()
 
 
-def _snapshot(source: Path | None, dest: Path) -> str:
+def _copy_input(src: Path, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_symlink():
+        if dest.exists() or dest.is_symlink():
+            if dest.is_dir() and not dest.is_symlink():
+                shutil.rmtree(dest)
+            else:
+                dest.unlink()
+        os.symlink(os.readlink(src), dest)
+    elif src.is_dir():
+        shutil.copytree(src, dest, dirs_exist_ok=True, symlinks=True)
+    else:
+        if dest.is_dir():
+            shutil.rmtree(dest)
+        shutil.copy2(src, dest)
+
+
+def _snapshot(source: Path | None, dest: Path,
+              inputs: list[str] | None = None) -> str:
     if dest.exists():
         shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True, exist_ok=True)
-    if source is not None and source.exists():
+    if inputs:
+        if source is None or not source.exists():
+            raise JobExecutionError("inputs require an existing source workspace")
+        for rel in inputs:
+            src = source / rel
+            if not src.exists() and not src.is_symlink():
+                raise JobExecutionError(f"input not found: {rel}")
+            _copy_input(src, dest / rel)
+    elif source is not None and source.exists():
         shutil.copytree(
             source, dest, dirs_exist_ok=True,
             symlinks=True,
@@ -989,7 +1073,8 @@ def execute_job(spec: dict, job_id: str, runner: JobRunner, *,
     elif spec.get("task_id"):
         source = config.TASK_WORKSPACES_DIR / str(spec["task_id"])
     try:
-        tree_hash = _snapshot(source, paths.source)
+        tree_hash = _snapshot(
+            source, paths.source, inputs=spec.get("inputs") or None)
     except OSError as exc:
         raise JobExecutionError(f"snapshot failed: {exc}") from exc
     script = build_script(spec)
@@ -1051,6 +1136,7 @@ def execute_job(spec: dict, job_id: str, runner: JobRunner, *,
         "backend": result.backend,
         "image": result.image,
         "network": spec.get("network"),
+        "inputs": list(spec.get("inputs") or []),
         "source_tree_hash": tree_hash,
         "phases": phases,
         "artifacts": artifacts,
