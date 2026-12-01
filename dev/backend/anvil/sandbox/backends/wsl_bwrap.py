@@ -146,24 +146,33 @@ def provision_script(d: str) -> str:
 export DEBIAN_FRONTEND=noninteractive
 PACKAGES="bubblewrap build-essential clang lld cmake make ninja-build \
 python3 python3-dev gdb ca-certificates pkg-config git curl rsync tar"
-APT_OPTS=(-o Acquire::Retries=3)
+APT_CONFIG=/tmp/anvil-apt.conf
+export APT_CONFIG
+cat > "$APT_CONFIG" <<EOF
+Acquire::Retries "3";
+EOF
+CACHE=/tmp/anvil-apt-archives
+mkdir -p "$CACHE/partial"
 apt_try() {{
-  apt-get "${{APT_OPTS[@]}}" update && \
-  apt-get "${{APT_OPTS[@]}}" install -y --no-install-recommends $PACKAGES
+  apt-get update && \
+  apt-get install -y --no-install-recommends $PACKAGES
 }}
 if ! apt_try; then
   echo "[anvil] apt update/install failed with the WSL/apt proxy; retrying without ambient proxy" >&2
   unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
-  CACHE=/tmp/anvil-apt-archives
-  mkdir -p "$CACHE/partial"
-  APT_OPTS=(-o Acquire::Retries=3 \
-    -o Acquire::http::Proxy=false -o Acquire::https::Proxy=false \
-    -o Acquire::ftp::Proxy=false \
-    -o Dir::Cache::archives="$CACHE")
+  cat >> "$APT_CONFIG" <<EOF
+Acquire::http::Proxy "false";
+Acquire::https::Proxy "false";
+Acquire::ftp::Proxy "false";
+Dir::Cache::archives "$CACHE";
+EOF
   if ! apt_try; then
     echo "[anvil] apt sources still failing; retrying with temporary official sources" >&2
     . /etc/os-release
     codename="${{VERSION_CODENAME:-}}"
+    if [ -z "$codename" ] && [ "${{ID:-}}" = "kali" ]; then
+      codename=kali-rolling
+    fi
     if [ -z "$codename" ]; then
       codename="$(lsb_release -cs 2>/dev/null || true)"
     fi
@@ -173,7 +182,6 @@ if ! apt_try; then
     fi
     OFFICIAL=/tmp/anvil-official-sources.list
     LISTS=/tmp/anvil-apt-lists
-    CACHE=/tmp/anvil-apt-archives
     mkdir -p "$LISTS" "$CACHE/partial"
     case "${{ID:-}}" in
       ubuntu)
@@ -190,7 +198,7 @@ deb http://deb.debian.org/debian $codename-updates main
 deb http://security.debian.org/debian-security $codename-security main
 EOF
         ;;
-      kali)
+      kali|kali-linux)
         if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
           scheme=https
         else
@@ -205,13 +213,12 @@ EOF
         exit 1
         ;;
     esac
-    APT_OPTS=(-o Acquire::Retries=3 \
-      -o Acquire::http::Proxy=false -o Acquire::https::Proxy=false \
-      -o Acquire::ftp::Proxy=false \
-      -o Dir::Etc::sourcelist="$OFFICIAL" \
-      -o Dir::Etc::sourceparts=- \
-      -o Dir::State::lists="$LISTS" \
-      -o Dir::Cache::archives="$CACHE")
+    cat >> "$APT_CONFIG" <<EOF
+Dir::Etc::sourcelist "$OFFICIAL";
+Dir::Etc::sourceparts "-";
+Dir::State::lists "$LISTS";
+Dir::Cache::archives "$CACHE";
+EOF
     apt_try
   fi
 fi
