@@ -14,6 +14,8 @@ from anvil.services import workflow as wf_service
 from anvil.services.sandbox_worker import SandboxJobWorker
 from anvil.util import ConflictError, now_iso
 
+from tests.conftest import run_check_jobs as _run_checks
+
 WF = {
     "steps": [
         {"id": "P1", "title": "切片计划", "role": "lead", "kind": "plan_slices"},
@@ -129,12 +131,6 @@ def scope_env(tmp_path):
 def _scope_step(conn, wid):
     steps = wf_service.get_workflow(conn, wid)["steps"]
     return next(s for s in steps if s["step_id"] == "P1.auth.scope")
-
-
-def _run_checks(conn, db_path, runner):
-    worker = SandboxJobWorker(db_path, runner=runner)
-    while worker.run_once(conn):
-        pass
 
 
 def test_scope_submit_accepts_spec_and_runs_test_kind_check(scope_env):

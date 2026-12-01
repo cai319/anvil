@@ -15,6 +15,10 @@ from tests.conftest import (
     API, auth_headers, human_headers, role_payload, runtime_payload, task_payload,
 )
 
+from functools import partial
+from tests.api.conftest import agent_headers as _agent_headers, seed_runtime_roles
+_seed = partial(seed_runtime_roles, slugs=("pm", "developer", "reviewer"))
+
 pytestmark = pytest.mark.usefixtures("client")
 
 # S1 -> S2 -> S3 线性链；S3 由 reviewer 负责，S2 由 developer 产出。
@@ -26,28 +30,6 @@ WF_TREE = {
         {"id": "S4", "title": "裁决", "role": "pm", "depends_on": []},
     ],
 }
-
-
-async def _seed(client):
-    await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
-    for slug in ("pm", "developer", "reviewer"):
-        await client.post(f"{API}/roles", json=role_payload(slug), headers=auth_headers())
-
-
-def _agent_headers(app, role: str, token: str) -> dict:
-    conn = sqlite3.connect(app.state.db_path)
-    try:
-        conn.execute(
-            "INSERT OR REPLACE INTO sessions "
-            "(token, role_slug, run_id, task_id, created_at, expires_at) "
-            "VALUES (?,?,?,?,?,?)",
-            (token, role, None, None, "2026-01-01T00:00:00+00:00",
-             "2999-01-01T00:00:00+00:00"),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    return {"X-Anvil-Session": token}
 
 
 def _pm_headers(app) -> dict:
