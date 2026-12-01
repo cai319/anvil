@@ -307,10 +307,10 @@ def create_app(cfg: dict | None = None) -> FastAPI:
         role_daemon.on_context_overflow = _on_role_context_overflow
 
         def _on_project(role: str, run_id: str, task_id: str | None,
-                        workspace_path: str | None) -> None:
-            """实际投递前投影当前任务（延迟投影）。"""
+                        workspace_path: str | None, memo=None) -> None:
+            """实际投递前投影当前任务（延迟投影）；memo 与上下文包共享。"""
             from .graph import nodes as graph_nodes
-            graph_nodes.project_run_by_path(path, run_id)
+            graph_nodes.project_run_by_path(path, run_id, memo=memo)
         role_daemon.on_project = _on_project
 
         def _on_render(run_id: str) -> str | None:

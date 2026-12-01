@@ -764,15 +764,19 @@ def _allow_entries(allowlist: list[dict]) -> list[str]:
 
 
 def _project_run(conn: sqlite3.Connection, run: dict, *,
-                 mark_status: bool = True) -> None:
-    """执行一次投影（CLAUDE.md/AGENTS.md + skills/MCP）；幂等。"""
+                 mark_status: bool = True, memo=None) -> None:
+    """执行一次投影（CLAUDE.md/AGENTS.md + skills/MCP）；幂等。
+
+    ``memo``（``WakeMemo``）与同一次唤醒的上下文包共享知识与原则计算。
+    """
     run_id = run["id"]
     role = roles_service.get(conn, run["role_slug"]) or {}
     task = _task(conn, run.get("task_id"))
     effective = _effective(conn, run)
     workspace_path = _run_workspace_path(conn, run, role, effective)
     proj = effective.get("projection") or {}
-    ctx = memory_service.context_for_task(conn, run["role_slug"], task)
+    ctx = memory_service.context_for_task(
+        conn, run["role_slug"], task, memo=memo)
     # projection.instruction.target 由运行时 YAML 决定（Claude→CLAUDE.md，Codex→AGENTS.md…）
     target_tpl = ((proj.get("instruction") or {}).get("target")
                   or "{{workspace_path}}/CLAUDE.md")
@@ -840,8 +844,11 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
             from_statuses=run_status.PROJECTABLE_RUN_STATUSES)
 
 
-def project_run_by_path(db_path: str, run_id: str) -> bool:
-    """供 daemon 在实际投递前调用：打开独立连接投影一次，幂等。"""
+def project_run_by_path(db_path: str, run_id: str, *, memo=None) -> bool:
+    """供 daemon 在实际投递前调用：打开独立连接投影一次，幂等。
+
+    ``memo`` 由投递队列按唤醒创建，投影与随后的上下文包共享同一份计算。
+    """
     conn = open_conn(db_path)
     try:
         run = _run(conn, run_id)
@@ -850,7 +857,7 @@ def project_run_by_path(db_path: str, run_id: str) -> bool:
         # 终态不可复活：daemon 投递前也不再为已取消/完成的 run 投影。
         if runs_service.is_terminal_status(run.get("status")):
             return False
-        _project_run(conn, run, mark_status=False)
+        _project_run(conn, run, mark_status=False, memo=memo)
         return True
     finally:
         conn.close()
