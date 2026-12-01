@@ -23,7 +23,8 @@ from .workflow_common import (  # noqa: F401
     _assert_current_run, _step_activity, _mention, open_delegations,
     child_task_wait_state, _assert_delegations_done, _close_child_task_rows,
     close_step_delegations, _transitive_downstream, _held_lifecycles,
-    workflow_lifecycle_lock, logger
+    workflow_lifecycle_lock, lifecycle_lock_metrics,
+    reset_lifecycle_lock_metrics, logger
 )
 
 from .workflow_definition import (  # noqa: F401
