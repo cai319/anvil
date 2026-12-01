@@ -193,18 +193,20 @@ def _dedupe_blocks_by_name(blocks) -> list[dict]:
 
 
 def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
-                  slice_key: str | None, budget_chars: int) -> tuple[str, str]:
+                  slice_key: str | None, budget_chars: int,
+                  *, memo=None) -> tuple[str, str]:
     """知识/时间线各打包一次，复用 CIC 的块构建逻辑。
 
     知识块与时间线块先按 name 去重，再从同一个 ``budget_chars`` 预算里分配：
     知识占 70%，其余留给时间线；两个分项不会超过总预算。
+    ``memo`` 与同一次唤醒的投影共享已算出的知识/原则块。
     """
     from . import knowledge as knowledge_service
     from .context_engine import build_context_blocks
 
     blocks = _dedupe_blocks_by_name(
         block for block in build_context_blocks(
-            conn, role, task_id, slice_key=slice_key)
+            conn, role, task_id, slice_key=slice_key, memo=memo)
         if block.get("name") != "current_task")  # 任务契约单独构建，避免重复
     knowledge_blocks: list[dict] = []
     timeline_blocks: list[dict] = []
@@ -382,7 +384,8 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
                       warm: bool = False, prompt: str | None = None,
                       slice_key: str | None = None,
                       wake_note: str | None = None,
-                      budget_chars: int | None = None) -> WakePacket:
+                      budget_chars: int | None = None,
+                      memo=None) -> WakePacket:
     """装配一次唤醒的上下文包。
 
     简报、Roster、知识、时间线、任务契约都在调用时从 DB 实时读取。
@@ -430,7 +433,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         brief = ""
         roster = ""
     knowledge_text, timeline_text = _pack_context(
-        conn, role, task_id, slice_key, budget)
+        conn, role, task_id, slice_key, budget, memo=memo)
 
     if stage == STAGE_PLANNING:
         stage_input = _plan_stage_input(conn, task, task_id, prompt, protocol)

@@ -381,6 +381,8 @@ class _Queued:
     # 入队时 run.wake_note 的快照；写 stdin 成功后按它做 CAS 清除，
     # 避免把渲染后追加的新 note 一并清掉。
     wake_note: str | None = None
+    # 本次唤醒的上下文去重缓存（投递队列按次创建；投影与上下文包共享）。
+    wake_memo: object | None = None
 
 
 def clear_slice_sessions(conn, role: str, task_id: str,

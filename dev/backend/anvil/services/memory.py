@@ -21,6 +21,7 @@ from ..util import (ConflictError, jdumps, jloads, new_id, now_iso,
                     read_text_file)
 from . import ledger
 from . import knowledge as knowledge_service
+from . import wake_context
 from . import (knowledge_binding, knowledge_card, knowledge_completion,
                knowledge_repos, repo_catalog, repo_knowledge)
 
@@ -403,12 +404,19 @@ def principles_path(role: str) -> Path:
     return config.AGENTS_DIR / role / "PRINCIPLES.md"
 
 
-def read_principles(role: str, max_chars: int | None = None) -> str:
+def read_principles(role: str, max_chars: int | None = None, *,
+                    memo=None) -> str:
     """读角色耐久准则；缺失时回退 MEMORY.md 的**头部** 2KB（legacy）。
 
     与旧的 read_memory_file（尾部）不同：准则文件是整理过的固定块，取全文；
     legacy MEMORY.md 取头部，避免把最近追加的任务流水账当成准则。
+
+    ``memo``（``WakeMemo``）在同一唤醒内复用首次读取结果：投影与上下文包
+    共享一次文件读取；只在默认上限时启用，显式 ``max_chars`` 保持旧语义。
     """
+    if memo is not None and max_chars is None:
+        return memo.cached(
+            ("principles", str(role)), lambda: read_principles(role))
     limit = int(max_chars or config.MEMORY_PRINCIPLES_MAX_CHARS)
     p = principles_path(role)
     try:
@@ -774,12 +782,15 @@ def record_cycle_summary(conn: sqlite3.Connection, task_id: str | None,
 
 
 def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
-                     *, task_id: str | None = None) -> dict:
+                     *, task_id: str | None = None, memo=None) -> dict:
     """组装投影上下文：MEMORY + 可复用知识 + 共享经验。
 
     任务隔离：task-scoped 只取当前 task；其它任务的行绝不进入投影。任务快照不进
     投影（one-shot 无 CIC 时由步骤 prompt 的检索提示覆盖），避免把历史快照当成
     当前事实。
+
+    ``memo``（``WakeMemo``）与投递上下文包共享：同一唤醒内原则、能力、知识
+    渲染与共享经验只计算一次；命中先累积，唤醒末尾统一批量写回。
     """
     task = dict(task or {})
     task_id = task_id or task.get("id")
@@ -789,13 +800,13 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
         conn, task if task.get("id") else None)
     repos = scope.get("repos")
     query = " ".join([title, *[str(t) for t in tags]]).strip()
-    task_hits = knowledge_service.search_knowledge(
-        conn, role, query, task_id=task_id, scope="auto",
+    task_hits = wake_context.search(
+        conn, memo, role, query, task_id=task_id, scope="auto",
         limit=6, snippet_chars=800, repo_scope="bound_or_shared",
         repos=repos, min_score=config.KNOWLEDGE_MIN_SCORE,
         allow_empty=False) if query else []
-    role_hits = knowledge_service.search_knowledge(
-        conn, role, query, task_id=None, scope="role",
+    role_hits = wake_context.search(
+        conn, memo, role, query, task_id=None, scope="role",
         limit=6, snippet_chars=800, repo_scope="bound_or_shared",
         repos=repos, min_score=config.KNOWLEDGE_MIN_SCORE,
         allow_empty=False) if query else []
@@ -809,7 +820,7 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
         if len(merged) >= 8:
             break
     if merged:
-        knowledge_service.record_hits(conn, [hit["id"] for hit in merged])
+        wake_context.add_note_hits(memo, conn, [hit["id"] for hit in merged])
     notes_text = knowledge_service.format_hits(
         merged, max_item_chars=800, max_total_chars=4000)
     channel_knowledge = ""
@@ -819,10 +830,15 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
         try:
             from . import task_knowledge as task_knowledge_service
             from . import workspace_knowledge as workspace_knowledge_service
-            channel_knowledge = workspace_knowledge_service.render_for_task(
-                conn, task, budget_chars=config.CHANNEL_KNOWLEDGE_CIC_CHARS)
-            task_knowledge = task_knowledge_service.render_for_task(
-                conn, task_id, budget_chars=800)
+            channel_budget = config.CHANNEL_KNOWLEDGE_CIC_CHARS
+            channel_knowledge = wake_context.cached(
+                memo, wake_context.channel_key(task, channel_budget),
+                lambda: workspace_knowledge_service.render_for_task(
+                    conn, task, budget_chars=channel_budget))
+            task_knowledge = wake_context.cached(
+                memo, wake_context.task_knowledge_key(task_id, 800),
+                lambda: task_knowledge_service.render_for_task(
+                    conn, task_id, budget_chars=800))
             repo_ids = []
             for name in repos or []:
                 if not name or name == "shared":
@@ -830,11 +846,17 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
                 repo_row = knowledge_repos.get(conn, name)
                 if repo_row is not None:
                     repo_ids.append(repo_row["id"])
-            topic_knowledge = repo_knowledge.render_for_task(
-                conn, task, repo_ids, budget_chars=2000)
+            topic_knowledge = wake_context.cached(
+                memo, wake_context.topic_knowledge_key(task_id, repo_ids, 2000),
+                lambda: repo_knowledge.render_for_task(
+                    conn, task, repo_ids, budget_chars=2000))
         except Exception:  # noqa: BLE001 —— 投影失败不阻断 run
             pass
-    lessons = shared_lessons(conn, tags, repo=task.get("repo"), repos=repos, limit=8)
+    lessons = wake_context.cached(
+        memo,
+        wake_context.lessons_key(tags, task.get("repo"), repos, 8),
+        lambda: shared_lessons(
+            conn, tags, repo=task.get("repo"), repos=repos, limit=8))
     lesson_lines: list[str] = []
     lesson_ids: list[str] = []
     used = 0
@@ -845,18 +867,22 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
         lesson_lines.append(line)
         lesson_ids.append(lesson["id"])
         used += len(line) + 1
-    record_lesson_hits(conn, lesson_ids)
+    wake_context.add_lesson_hits(memo, conn, lesson_ids)
     capabilities = ""
     try:
         from . import roles as roles_service
-        capabilities = roles_service.capability_summary(conn, role)
+        capabilities = wake_context.cached(
+            memo, wake_context.capabilities_key(role),
+            lambda: roles_service.capability_summary(conn, role))
     except Exception:  # noqa: BLE001 —— 能力清单失败不阻断投影
         pass
+    # 投影只注入耐久准则；完整 MEMORY.md 不再进入上下文（经验卡按相关性检索）。
+    # 一次调用只读一次：memory/principles 两个键复用同一文本。
+    principles = read_principles(role, memo=memo)
     return {
-        # 投影只注入耐久准则；完整 MEMORY.md 不再进入上下文（经验卡按相关性检索）。
-        "memory": read_principles(role),
+        "memory": principles,
         "capabilities": capabilities,
-        "principles": read_principles(role),
+        "principles": principles,
         # 保留键位以兼容 project_instruction 调用方；按计划投影不注入任务快照。
         "snapshot": "",
         "notes": [notes_text] if notes_text else [],
@@ -869,18 +895,25 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
     }
 
 
-def record_lesson_hits(conn: sqlite3.Connection, lesson_ids: list[str]) -> int:
-    """记录共享经验被实际加入上下文的命中；列表浏览/搜索不应调用。"""
+def record_lesson_hits(conn: sqlite3.Connection, lesson_ids: list[str], *,
+                       commit: bool = True) -> int:
+    """记录共享经验被实际加入上下文的命中；列表浏览/搜索不应调用。
+
+    与知识命中一致：单条 ``UPDATE ... WHERE id IN (...)``；``commit=False``
+    时由调用方在唤醒末尾统一提交。
+    """
     ids = list(dict.fromkeys(str(x) for x in lesson_ids if x))
     if not ids:
         return 0
     now = now_iso()
-    for lesson_id in ids:
-        conn.execute(
-            "UPDATE lessons SET hit_count=COALESCE(hit_count,0)+1, last_hit_at=? WHERE id=?",
-            (now, lesson_id),
-        )
-    conn.commit()
+    placeholders = ",".join("?" for _ in ids)
+    conn.execute(
+        "UPDATE lessons SET hit_count=COALESCE(hit_count,0)+1, last_hit_at=? "
+        f"WHERE id IN ({placeholders})",
+        [now, *ids],
+    )
+    if commit:
+        conn.commit()
     return len(ids)
 
 
