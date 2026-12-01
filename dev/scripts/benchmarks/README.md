@@ -167,3 +167,24 @@ __anvilPerf.reset();
 3. 与上一次基线 JSON 对比三个 p95；gate 失败时先看 `scheduler_tick.phases` 定位 phase。
 4. 需要 SQL 细节时设置 `ANVIL_SLOW_SQL_MS` 重跑。
 5. 结构/测试治理后生成覆盖率快照并与基线比较。
+6. 发布/大改前跑 P0 soak（见 §7），确认没有永久 `suspended` 堆积或终态复活。
+
+## 7. P0 soak（正确性门禁，#149）
+
+`soak.py` 是 v1.70 P0 出口门禁的可重复混沌脚本：在隔离 workdir 中初始化独立数据库，循环执行重启恢复、suspend/resume、并发取消、对账 report→repair、终态守卫与 `waiting_human` 保持，并用真实 `Scheduler.tick_once` 驱动多个 tick。
+
+```bash
+# 短跑（本地快速验证）
+python -m scripts.benchmarks.soak --minutes 1
+
+# 门禁要求的 1 小时 soak，输出 JSON 存档
+python -m scripts.benchmarks.soak --minutes 60 --output /tmp/soak-p0.json
+
+# 加确定性基准数据量（可选；默认只建 schema + 受控场景行）
+python -m scripts.benchmarks.soak --minutes 60 --seed-runs 200 --seed-steps 1000
+```
+
+- 每轮覆盖：忙碌角色导致 tick 1 跳过、后续 tick 必须恢复的 restart run；普通 `suspended/system_restart`；suspend→resume→complete；并发取消（CAS 获胜）与取消后的 submit 尝试；对账报告后 run 完成/转 waiting_human 的跳过；终态种子 + 复活尝试；独立的 `waiting_human` 保持。
+- 两个断言（任一失败退出码为 1）：无永久 `suspended`（`waiting_human` 与 `recovery_exhausted` 的 environment 状态除外）；无终态 run 被复活。
+- 输出 `stuck_suspended_count` / `revived_terminal_count` / `hard_anomaly_count` / `checks`，`--output` 保存完整 JSON。
+- 默认 workdir 为临时目录，成功且未指定 `--workdir` 时自动删除；数据目录通过 `ANVIL_DATA_DIR`/`ANVIL_SQLITE_PATH` 固定到该 workdir，不触碰真实实例。
