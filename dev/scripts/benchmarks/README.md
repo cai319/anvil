@@ -193,8 +193,14 @@ python -m scripts.benchmarks.soak --minutes 60 --seed-runs 200 --seed-steps 1000
 
 `p1_gate.py` 把上面的种子库、计时基准、P0 soak 组合成一份归档 JSON，并补上
 计时脚本缺的那一项：**空闲 CPU**（按生产 `ANVIL_SCHEDULER_INTERVAL` 节奏驱动
-`Scheduler.tick_once`，在无活跃 run 的种子库副本上采样 `time.process_time()` 得到
-单核占比；≥60 秒窗口）。
+`Scheduler.tick_once`，采样 `time.process_time()` 得到单核占比；≥60 秒窗口）。
+
+> **空闲 CPU 定义（#163 人工裁定）**：空闲指**没有 active/running run**。种子库为
+> 压测 tick 故意保留 60 个 `running` 状态 workflow，因此采样前先把副本
+> terminalize（tasks/workflows/runs/steps 改成终态，行数不变），确保
+> `active_runs_remaining == 0`。报告里的 `idle_cpu.ruling` / `idle_cpu.terminalized`
+> 记录该裁定与改写行数。备用口径（schema-only、无数据）也可用，但默认用保留行数的
+> terminalized 种子副本，更接近“有历史数据但无活跃 run”的真实空闲实例。
 
 ```bash
 cd dev
