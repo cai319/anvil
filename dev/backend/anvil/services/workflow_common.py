@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -324,6 +325,12 @@ _ADVANCE_LOCK = threading.RLock()
 _LIFECYCLE_HELD = threading.local()
 
 
+# v1.70 P1-6 / #162：临界区计时。按调用方函数分桶，记录等待（抢进程锁）、
+# DB lease 获取与持锁时长，供测试/基准读取；不参与业务逻辑。
+_LIFECYCLE_STATS: dict[str, dict] = {}
+_LIFECYCLE_STATS_LOCK = threading.Lock()
+
+
 def _held_lifecycles() -> set[str]:
     held = getattr(_LIFECYCLE_HELD, "keys", None)
     if held is None:
@@ -332,38 +339,125 @@ def _held_lifecycles() -> set[str]:
     return held
 
 
+def _infer_lifecycle_operation() -> str:
+    """推断当前生命周期操作的调用函数名，用于分桶计时。
+
+    ``@contextmanager`` 会把生成器包进 contextlib，因此跳过 contextlib 帧与
+    本模块的生成器帧，取第一个真实调用者。
+    """
+    try:
+        frame = sys._getframe(1)
+    except ValueError:  # pragma: no cover —— 极浅栈
+        return "unknown"
+    while frame is not None:
+        module = frame.f_globals.get("__name__", "")
+        name = frame.f_code.co_name
+        if module != "contextlib" and not (
+                module == __name__ and name == "workflow_lifecycle_lock"):
+            return name
+        frame = frame.f_back
+    return "unknown"
+
+
+def _record_lifecycle_lock(op: str, *, wait_ms: float, lease_ms: float,
+                           held_ms: float, outcome: str) -> None:
+    with _LIFECYCLE_STATS_LOCK:
+        row = _LIFECYCLE_STATS.get(op)
+        if row is None:
+            row = {
+                "count": 0, "wait_ms_total": 0.0, "wait_ms_max": 0.0,
+                "lease_ms_total": 0.0, "lease_ms_max": 0.0,
+                "held_ms_total": 0.0, "held_ms_max": 0.0,
+                "last_wait_ms": 0.0, "last_lease_ms": 0.0, "last_held_ms": 0.0,
+                "ok": 0, "skipped": 0, "timeout": 0, "reentrant": 0, "noop": 0,
+            }
+            _LIFECYCLE_STATS[op] = row
+        row["count"] += 1
+        row["wait_ms_total"] += wait_ms
+        row["lease_ms_total"] += lease_ms
+        row["held_ms_total"] += held_ms
+        row["wait_ms_max"] = max(row["wait_ms_max"], wait_ms)
+        row["lease_ms_max"] = max(row["lease_ms_max"], lease_ms)
+        row["held_ms_max"] = max(row["held_ms_max"], held_ms)
+        row["last_wait_ms"] = wait_ms
+        row["last_lease_ms"] = lease_ms
+        row["last_held_ms"] = held_ms
+        row[outcome] = row.get(outcome, 0) + 1
+
+
+def lifecycle_lock_metrics() -> dict[str, dict]:
+    """返回 workflow 生命周期锁的累计计时快照（供测试/基准读取）。"""
+    with _LIFECYCLE_STATS_LOCK:
+        snapshot: dict[str, dict] = {}
+        for op, row in _LIFECYCLE_STATS.items():
+            count = row["count"]
+            snapshot[op] = {
+                **row,
+                "avg_wait_ms": row["wait_ms_total"] / count if count else 0.0,
+                "avg_lease_ms": row["lease_ms_total"] / count if count else 0.0,
+                "avg_held_ms": row["held_ms_total"] / count if count else 0.0,
+            }
+        return snapshot
+
+
+def reset_lifecycle_lock_metrics() -> None:
+    """清空计时累计（测试与基准用；不影响锁本身）。"""
+    with _LIFECYCLE_STATS_LOCK:
+        _LIFECYCLE_STATS.clear()
+
+
 @contextmanager
 def workflow_lifecycle_lock(conn: sqlite3.Connection, task_id: str | None, *,
-                            required: bool = True, wait_seconds: float = 0.0):
+                            required: bool = True, wait_seconds: float = 0.0,
+                            operation: str | None = None):
     """task 级 workflow 生命周期锁：进程内 RLock + 跨进程 DB lease。
 
     必须在 BEGIN IMMEDIATE / 任何写操作之前进入。嵌套调用（advance → finalize、
     review_step → finalize）通过线程本地集合重入，不会重复申请 DB lease。
     required=False 时抢不到锁返回 False，由调用方跳过本轮。
+
+    临界区从抢到进程级 ``_ADVANCE_LOCK`` 起算，到释放为止；进入前的只读准备
+    （如产物/slice 外部校验）由调用方在锁外完成。持锁时长会按操作分桶记录，
+    超过 ``WORKFLOW_LOCK_WARN_MS`` 时写 warning。
     """
+    op = operation or _infer_lifecycle_operation()
     key = str(task_id or "").strip()
     if not key:
+        _record_lifecycle_lock(
+            op, wait_ms=0.0, lease_ms=0.0, held_ms=0.0, outcome="noop")
         yield True
         return
     held = _held_lifecycles()
     if key in held:
+        _record_lifecycle_lock(
+            op, wait_ms=0.0, lease_ms=0.0, held_ms=0.0, outcome="reentrant")
         yield True
         return
 
     # 进程内先互斥，避免同进程线程空转 DB lease。
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
+    wait_started = time.perf_counter()
     while True:
         if _ADVANCE_LOCK.acquire(blocking=False):
             break
         if time.monotonic() >= deadline:
+            _record_lifecycle_lock(
+                op, wait_ms=(time.perf_counter() - wait_started) * 1000.0,
+                lease_ms=0.0, held_ms=0.0,
+                outcome="timeout" if required else "skipped")
             if required:
                 raise ConflictError(
                     "workflow_busy: another lifecycle operation is running")
             yield False
             return
         time.sleep(0.05)
+    wait_ms = (time.perf_counter() - wait_started) * 1000.0
 
     lease = None
+    body_started = time.perf_counter()
+    lease_started = body_started
+    lease_ms = 0.0
+    outcome = "ok"
     try:
         while True:
             try:
@@ -372,9 +466,11 @@ def workflow_lifecycle_lock(conn: sqlite3.Connection, task_id: str | None, *,
                     holder_type="system", holder="workflow",
                     ttl_seconds=config.WORKFLOW_LOCK_TTL_SECONDS,
                     commit=True)
+                lease_ms = (time.perf_counter() - lease_started) * 1000.0
                 break
             except ConflictError:
                 if time.monotonic() >= deadline:
+                    outcome = "timeout" if required else "skipped"
                     if required:
                         raise ConflictError(
                             "workflow_busy: another process is operating on this task")
@@ -393,7 +489,17 @@ def workflow_lifecycle_lock(conn: sqlite3.Connection, task_id: str | None, *,
             except sqlite3.Error:
                 pass
     finally:
+        held_ms = (time.perf_counter() - body_started) * 1000.0
         _ADVANCE_LOCK.release()
+        _record_lifecycle_lock(
+            op, wait_ms=wait_ms, lease_ms=lease_ms, held_ms=held_ms,
+            outcome=outcome)
+        threshold = float(getattr(config, "WORKFLOW_LOCK_WARN_MS", 0.0) or 0.0)
+        if threshold > 0 and held_ms >= threshold:
+            logger.warning(
+                "workflow lifecycle lock %s held %.1fms "
+                "(wait %.1fms, lease %.1fms, threshold %.1fms)",
+                op, held_ms, wait_ms, lease_ms, threshold)
 
 
 def _transitive_downstream(steps: list[dict], roots: set[str]) -> set[str]:

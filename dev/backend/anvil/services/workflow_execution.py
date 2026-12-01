@@ -745,28 +745,147 @@ def _maybe_create_green_checks(conn: sqlite3.Connection, wf: dict,
         lock=lock, actor_role=role, commit=commit)
 
 
+def _submit_prepare_fingerprint(step: dict) -> tuple:
+    """提交准备所依赖的步骤字段指纹；锁内发现变化则重新准备。"""
+    return (
+        jdumps(step.get("artifact") or None),
+        str(step.get("slice_key") or ""),
+        jdumps(step.get("slice_spec") or None),
+        jdumps(step.get("slice_replan") or None),
+        str(step.get("source_step_id") or ""),
+        bool(step.get("gate")),
+    )
+
+
+def _compute_submit_artifacts(conn: sqlite3.Connection, wf: dict, step: dict,
+                              task_row, *, role: str,
+                              changed_paths: list | None,
+                              slice_spec: dict | None) -> dict:
+    """提交的只读准备：git/文件系统校验、切片解析与 numstat。
+
+    只读取 DB / 外部仓库 / 工作区，不写任何状态。切片的解析类错误先捕获为
+    ``slice_error``，由调用方在锁内、与旧实现相同的顺序抛出。真正依赖当前
+    状态（步骤状态、租约、路径占用）的守卫仍在 ``_submit_step_locked`` 内
+    重新检查，因此并发与失败语义不变。
+    """
+    task = dict(task_row) if task_row else {}
+    artifact_spec = step.get("artifact")
+    artifact_verify = None
+    artifact_evidence: list = []
+    if artifact_spec:
+        from . import artifact_gate
+        artifact_verify = artifact_gate.verify_spec(artifact_spec, task=task)
+        artifact_evidence = [artifact_gate.evidence_entry(artifact_verify)]
+    parsed_spec = None
+    slice_spec_json = None
+    slice_error: ConflictError | None = None
+    replan = step.get("slice_replan") or {}
+    step_id = str(step.get("step_id") or "")
+    if slice_spec is not None:
+        if not str(step.get("slice_key") or "").strip() or not step_id.endswith(".scope"):
+            slice_error = ConflictError(
+                "slice_spec is only accepted when submitting a slice scope step")
+        else:
+            from . import slice_spec as slice_spec_service
+            try:
+                parsed_spec = slice_spec_service.parse_slice_spec(slice_spec)
+            except slice_spec_service.SliceSpecError as exc:
+                slice_error = ConflictError(f"slice_spec_invalid: {exc}")
+                slice_error.__cause__ = exc
+            if parsed_spec is not None:
+                # 锁定前校验：command 未声明断言失败退出码的 spec 不可锁定。
+                violations = slice_spec_service.lock_violations(parsed_spec)
+                if violations:
+                    slice_error = ConflictError(
+                        f"slice_spec_unlockable: {violations[0]}")
+            if parsed_spec is not None and slice_error is None:
+                # replan 后重新提交的 spec 不得偷偷弱化：对比上次批准的基线
+                # spec，任何新增弱化仍需人工批准或附新的引擎红证据。
+                baseline = (
+                    replan.get("baseline_spec")
+                    if isinstance(replan, dict) else None)
+                if isinstance(baseline, dict) and baseline:
+                    changes = slice_spec_service.weakening_diff(
+                        baseline, parsed_spec,
+                        red_evidence=replan.get("red_evidence_checks") or [])
+                    if changes:
+                        detail = ", ".join(
+                            f"{c['id']}:{c['type']}" for c in changes)
+                        slice_error = ConflictError(
+                            "replan_weakening_requires_human: " + detail)
+            if parsed_spec is not None and slice_error is None:
+                slice_spec_json = jdumps(parsed_spec)
+    elif replan:
+        # replan 必须重跑红校验：scope 重新提交时必须带新的切片 spec。
+        slice_error = ConflictError(
+            "slice_spec_required: resubmit the slice spec after a replan "
+            "so red checks are re-run")
+    elif (step.get("source_step_id")
+          and str(step.get("slice_key") or "").strip()
+          and step_id.endswith(".scope")):
+        # 运行期动态切片的 scope 必须带结构化 spec，否则会绕过锁定、红跑与
+        # decide 逐项判定。存量静态切片（无 source_step_id）保持 legacy 路径。
+        slice_error = ConflictError(
+            "slice_spec_required: a runtime slice scope step must submit "
+            "a slice spec so red checks, lock and verdicts apply")
+    changed = [leases.normalize_path(p) for p in (changed_paths or [])]
+    # v1.62 #13：提交时记录本次改动的 git numstat（不信任自报数量）。
+    from . import run_caps
+    diff_stats = run_caps.collect_numstat(
+        conn, wf["task_id"], role, changed, run_id=step.get("run_id"),
+        base_branch=(task_row["base_branch"] if task_row else None))
+    return {
+        "fingerprint": _submit_prepare_fingerprint(step),
+        "artifact_verify": artifact_verify,
+        "artifact_evidence": artifact_evidence,
+        "parsed_spec": parsed_spec,
+        "slice_spec_json": slice_spec_json,
+        "slice_error": slice_error,
+        "changed": changed,
+        "diff_stats": diff_stats,
+    }
+
+
 def submit_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str,
                 summary: str | None, run_id: str | None = None,
                 evidence: list | None = None,
                 changed_paths: list | None = None,
                 slice_spec: dict | None = None) -> dict:
-    """角色提交当前步骤（anvil step submit）。gate 步骤进入人工审核。"""
+    """角色提交当前步骤（anvil step submit）。gate 步骤进入人工审核。
+
+    只读准备（git/产物/slice/numstat 等）在全局生命周期锁之外完成，锁内只做
+    状态守卫与短写事务，从而缩小临界区；并发语义由锁内重新检查 + CAS 保证。
+    """
     wf = get_workflow(conn, wid)
     task_id = wf["task_id"] if wf else None
+    prepared = None
+    # 仅在明显可提交时做准备；其它状态仍由锁内守卫返回规范错误。
+    if (getattr(config, "WORKFLOW_LOCK_PREPARE_OUTSIDE", True)
+            and wf is not None and wf.get("status") == "running"):
+        step = next((s for s in wf["steps"] if s["step_id"] == step_id), None)
+        if step is not None and step.get("status") == "running":
+            task_row = conn.execute(
+                "SELECT * FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
+            prepared = _compute_submit_artifacts(
+                conn, wf, step, task_row, role=role,
+                changed_paths=changed_paths, slice_spec=slice_spec)
     # 与 decide/review/terminate 共用 task 生命周期锁：提交与决策/终止不能并发
     # 把 approved 覆盖回 submitted，也不能在 terminated workflow 上写提交。
     with workflow_lifecycle_lock(
-            conn, task_id, required=True, wait_seconds=2.0):
+            conn, task_id, required=True, wait_seconds=2.0,
+            operation="submit_step"):
         return _submit_step_locked(
             conn, wid, step_id, role, summary, run_id, evidence, changed_paths,
-            slice_spec)
+            slice_spec, prepared=prepared)
 
 
 def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: str,
                         summary: str | None, run_id: str | None = None,
                         evidence: list | None = None,
                         changed_paths: list | None = None,
-                        slice_spec: dict | None = None) -> dict:
+                        slice_spec: dict | None = None,
+                        prepared: dict | None = None) -> dict:
+    from . import run_caps
     from . import runs as runs_service
 
     wf = get_workflow(conn, wid)
@@ -805,59 +924,28 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     # 提交前完成校验（失败即不落库），门步骤记录证据后进入人工审核再复验。
     task_row = conn.execute(
         "SELECT * FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
+    # 只读准备通常已在锁外完成；若锁内发现依赖字段已被并发改写则就地重算。
+    if (prepared is not None
+            and prepared.get("fingerprint") != _submit_prepare_fingerprint(step)):
+        prepared = None
+    if prepared is None:
+        prepared = _compute_submit_artifacts(
+            conn, wf, step, task_row, role=role,
+            changed_paths=changed_paths, slice_spec=slice_spec)
     artifact_spec = step.get("artifact")
-    artifact_verify = None
-    artifact_evidence: list = []
-    if artifact_spec:
+    artifact_verify = prepared["artifact_verify"]
+    artifact_evidence = prepared["artifact_evidence"]
+    if artifact_spec and not step["gate"] and not artifact_verify["ok"]:
         from . import artifact_gate
-        artifact_verify = artifact_gate.verify_spec(
-            artifact_spec, task=dict(task_row) if task_row else {})
-        artifact_evidence = [artifact_gate.evidence_entry(artifact_verify)]
-        if not step["gate"] and not artifact_verify["ok"]:
-            raise ConflictError(artifact_gate.failure_message(artifact_verify))
-    parsed_spec = None
-    slice_spec_json = None
-    replan = step.get("slice_replan") or {}
-    if slice_spec is not None:
-        if not str(step.get("slice_key") or "").strip() or not step_id.endswith(".scope"):
-            raise ConflictError(
-                "slice_spec is only accepted when submitting a slice scope step")
-        from . import slice_spec as slice_spec_service
-        try:
-            parsed_spec = slice_spec_service.parse_slice_spec(slice_spec)
-        except slice_spec_service.SliceSpecError as exc:
-            raise ConflictError(f"slice_spec_invalid: {exc}") from exc
-        # 锁定前校验：command 未声明断言失败退出码的 spec 不可锁定。
-        violations = slice_spec_service.lock_violations(parsed_spec)
-        if violations:
-            raise ConflictError(f"slice_spec_unlockable: {violations[0]}")
-        # replan 后重新提交的 spec 不得偷偷弱化：对比上次批准的基线 spec，
-        # 任何新增弱化仍需人工批准或附新的引擎红证据。
-        baseline = replan.get("baseline_spec") if isinstance(replan, dict) else None
-        if isinstance(baseline, dict) and baseline:
-            changes = slice_spec_service.weakening_diff(
-                baseline, parsed_spec,
-                red_evidence=replan.get("red_evidence_checks") or [])
-            if changes:
-                detail = ", ".join(
-                    f"{c['id']}:{c['type']}" for c in changes)
-                raise ConflictError(
-                    "replan_weakening_requires_human: " + detail)
-        slice_spec_json = jdumps(parsed_spec)
-    elif replan:
-        # replan 必须重跑红校验：scope 重新提交时必须带新的切片 spec。
-        raise ConflictError(
-            "slice_spec_required: resubmit the slice spec after a replan "
-            "so red checks are re-run")
-    elif (step.get("source_step_id")
-          and str(step.get("slice_key") or "").strip()
-          and step_id.endswith(".scope")):
-        # 运行期动态切片的 scope 必须带结构化 spec，否则会绕过锁定、红跑与
-        # decide 逐项判定。存量静态切片（无 source_step_id）保持 legacy 路径。
-        raise ConflictError(
-            "slice_spec_required: a runtime slice scope step must submit "
-            "a slice spec so red checks, lock and verdicts apply")
+        raise ConflictError(artifact_gate.failure_message(artifact_verify))
+    # 切片解析/锁定错误在旧实现中的位置抛出，保持失败顺序一致。
+    slice_error = prepared["slice_error"]
+    if slice_error is not None:
+        raise slice_error
+    parsed_spec = prepared["parsed_spec"]
+    slice_spec_json = prepared["slice_spec_json"]
     # scope 锁定时固定锁定集合并校验与 execute scope_paths 不相交；冲突不落库。
+    # 该步骤会写 base 快照（文件系统），必须在全局锁内完成，不能移到锁外准备。
     slice_lock_json = None
     if parsed_spec is not None:
         from . import lock_set as lock_set_service
@@ -881,7 +969,7 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
                 "WHERE workflow_id=? AND slice_key=? AND kind='decision'",
                 (now_iso(), wid, str(step.get("slice_key") or "")))
         slice_lock_json = jdumps(lock)
-    changed = [leases.normalize_path(p) for p in (changed_paths or [])]
+    changed = prepared["changed"]
     if changed:
         conflicts = leases.check_paths(conn, wf["task_id"], changed, holder=role)
         if conflicts:
@@ -902,11 +990,7 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
                     lock_set_service.enforce_changes(lock, workspace, changed)
                 except lock_set_service.LockConflict as exc:
                     raise ConflictError(f"lock_violation: {exc}") from exc
-    # v1.62 #13：提交时记录本次改动的 git numstat（不信任自报数量）。
-    from . import run_caps
-    diff_stats = run_caps.collect_numstat(
-        conn, wf["task_id"], role, changed, run_id=step.get("run_id"),
-        base_branch=(task_row["base_branch"] if task_row else None))
+    diff_stats = prepared["diff_stats"]
     now = now_iso()
     # CAS：只有仍处于 running 的步骤才能提交，避免与 fail/terminate/rework 竞态
     # 把已结束步骤写回 submitted（形成 orphan run / 重复 packet）。
