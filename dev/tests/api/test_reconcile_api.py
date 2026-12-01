@@ -107,3 +107,71 @@ async def test_reconcile_repairs_tokens_workflows_and_legacy_slots(client, app):
         f"{API}/system/reconcile/repair",
         json={"action": "missing_runtimes"}, headers=human_headers())
     assert bad.status_code == 422
+
+
+def _seed_run(app, run_id: str, status: str, *,
+              suspend_kind: str | None = None) -> None:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+            "suspend_kind) VALUES (?, 'worker', 'T1', ?, ?, ?)",
+            (run_id, status, OLD, suspend_kind))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _run_status(app, run_id: str) -> str:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        return conn.execute(
+            "SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+async def test_repair_never_overwrites_run_completed_after_report(client, app):
+    _seed_run(app, "R-race", "running")
+    read = await client.get(f"{API}/system/reconcile")
+    assert read.json()["counts"]["stale_runs"] == 1
+
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE runs SET status='completed', ended_at=? WHERE id='R-race'",
+            (OLD,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    repaired = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_runs"}, headers=human_headers())
+    assert repaired.status_code == 200, repaired.text
+    assert repaired.json()["changed"] == 0
+    assert _run_status(app, "R-race") == "completed"
+
+
+@pytest.mark.asyncio
+async def test_repair_waiting_human_requires_explicit_confirmation(client, app):
+    _seed_run(app, "R-waiting", "suspended", suspend_kind="waiting_human")
+
+    read = await client.get(f"{API}/system/reconcile")
+    assert read.json()["counts"]["stale_runs"] == 0
+
+    default = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_runs"}, headers=human_headers())
+    assert default.status_code == 200, default.text
+    assert default.json()["changed"] == 0
+    assert _run_status(app, "R-waiting") == "suspended"
+
+    confirmed = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_runs", "confirm_run_ids": ["R-waiting"]},
+        headers=human_headers())
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["changed"] == 1
+    assert _run_status(app, "R-waiting") == "abandoned"
