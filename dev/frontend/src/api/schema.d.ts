@@ -7145,6 +7145,11 @@ export interface components {
              * @default 0
              */
             legacy_context_slots: number;
+            /**
+             * State Drift
+             * @default 0
+             */
+            state_drift: number;
         };
         /** ReconcileExpiredTokenOut */
         ReconcileExpiredTokenOut: {
@@ -7179,6 +7184,8 @@ export interface components {
             stale_workflows?: components["schemas"]["ReconcileWorkflowOut"][];
             /** Missing Or Disabled Runtimes */
             missing_or_disabled_runtimes?: components["schemas"]["ReconcileRuntimeRefOut"][];
+            /** State Drift */
+            state_drift?: components["schemas"]["ReconcileStateDriftOut"][];
         };
         /** ReconcileRunOut */
         ReconcileRunOut: {
@@ -7205,6 +7212,21 @@ export interface components {
             runtime_status?: string | null;
             /** Runtime Enabled */
             runtime_enabled?: number | null;
+        };
+        /** ReconcileStateDriftOut */
+        ReconcileStateDriftOut: {
+            /** Kind */
+            kind: string;
+            /** Run Id */
+            run_id: string;
+            /** Role Slug */
+            role_slug?: string | null;
+            /** Task Id */
+            task_id?: string | null;
+            /** Run Status */
+            run_status: string;
+            /** Task Status */
+            task_status: string;
         };
         /** ReconcileWorkflowOut */
         ReconcileWorkflowOut: {
