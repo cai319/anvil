@@ -74,7 +74,7 @@ def test_task_status_sql_is_centralized():
     root = Path(__file__).resolve().parents[1] / "backend" / "anvil"
     offenders = []
     for path in root.rglob("*.py"):
-        if path.name in ("tasks.py", "db.py"):
+        if path.name == "tasks.py" or path.parent.name == "db":
             continue
         if "UPDATE tasks SET status" in path.read_text(encoding="utf-8"):
             offenders.append(str(path.relative_to(root)))
@@ -88,7 +88,7 @@ def test_no_runtime_dispatch_status_mirror_writes():
     root = Path(__file__).resolve().parents[1] / "backend" / "anvil"
     offenders = []
     for path in root.rglob("*.py"):
-        if path.name == "db.py":  # 历史 migration 保留
+        if path.parent.name == "db":  # 历史 migration 保留（db 包）
             continue
         if "UPDATE tasks SET dispatch_status" in path.read_text(encoding="utf-8"):
             offenders.append(str(path.relative_to(root)))
