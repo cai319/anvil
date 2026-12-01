@@ -1,0 +1,493 @@
+{
+  "criteria": {
+    "frontend_first_load_ms": {
+      "measured": false,
+      "pass": null,
+      "threshold": 1500.0,
+      "value": null
+    },
+    "frontend_sse_to_ui_ms": {
+      "measured": false,
+      "pass": null,
+      "threshold": 500.0,
+      "value": null
+    },
+    "idle_cpu_percent": {
+      "measured": true,
+      "pass": false,
+      "threshold": 1.0,
+      "value": 1.0574
+    },
+    "p0_regression": {
+      "hard_anomaly_count": 0,
+      "measured": true,
+      "pass": true,
+      "revived_terminal_count": 0,
+      "stuck_suspended_count": 0
+    },
+    "read_api_p95_ms": {
+      "measured": true,
+      "pass": true,
+      "threshold": 100.0,
+      "value": 8.14922677236609
+    },
+    "scheduler_tick_p95_ms": {
+      "measured": true,
+      "pass": true,
+      "threshold": 50.0,
+      "value": 38.11328365409281
+    },
+    "wake_delivery_p95_ms": {
+      "measured": true,
+      "pass": true,
+      "threshold": 1000.0,
+      "value": 0.15104195335879922
+    }
+  },
+  "frontend": {
+    "first_load": {
+      "how": "dev build; in the browser console after first render run __anvilPerf.markFirstLoadReady(); __anvilPerf.stats() -> firstLoadMs",
+      "measured": false,
+      "seam": "frontend/src/api/requestTiming.ts",
+      "status": "manual-only",
+      "threshold_ms": 1500.0,
+      "why": "no browser/DOM seam in repo (vitest runs in node, no jsdom)"
+    },
+    "request_count": {
+      "how": "taskRefreshPlan.buildTaskRefreshPlan(tab) decides which of 8 data sources refresh per tab; terminal tasks stop polling (refreshCadence). Counts are covered by vitest pure tests, not a browser run",
+      "measured": false,
+      "seam": "frontend/src/pages/taskDetail/taskRefreshPlan.ts",
+      "status": "static"
+    },
+    "sse_to_ui": {
+      "how": "GET /api/v1/events/stats exposes subscribers/queue_depth/dropped/coalesced/published; combine with __anvilPerf stats around a published event to time event->visible update",
+      "measured": false,
+      "seam": "backend/anvil/api/events.py (/events/stats)",
+      "status": "manual-only",
+      "threshold_ms": 500.0,
+      "why": "no browser/DOM seam; SSE handler is React state plumbing"
+    }
+  },
+  "gate": {
+    "frontend_manual_only": true,
+    "measured_all_pass": false
+  },
+  "idle_cpu": {
+    "avg_tick_ms": 53.443331625506595,
+    "cpu_percent_single_core": 1.0574,
+    "cpu_seconds": 1.268873,
+    "duration_s": 120.001,
+    "interval_s": 5.0,
+    "isolated_subprocess": true,
+    "measured_ticks": 24,
+    "method": "direct Scheduler.tick_once loop at production interval on a seeded DB copy (no active runs); time.process_time drive loop",
+    "pass": false,
+    "threshold_percent": 1.0,
+    "tick_cpu_ms": {
+      "count": 24,
+      "max_ms": 62.33,
+      "mean_ms": 52.840541666666674,
+      "min_ms": 32.29399999999999,
+      "p50_ms": 55.83299999999999,
+      "p95_ms": 60.53624999999999
+    },
+    "tick_ms": {
+      "count": 24,
+      "max_ms": 63.25825001113117,
+      "mean_ms": 53.44358162741022,
+      "min_ms": 32.53929200582206,
+      "p50_ms": 56.22416699770838,
+      "p95_ms": 61.19067677645944
+    }
+  },
+  "meta": {
+    "generated_at": "2026-12-01T09:54:51Z",
+    "idle_seconds": 120.0,
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "python": "3.14.5",
+    "samples": 20,
+    "seed": {
+      "counts": {
+        "runs": 200,
+        "tasks": 200,
+        "workflow_steps": 1000,
+        "workflows": 200
+      },
+      "db_path": "/tmp/anvil-bench-163.db",
+      "digest": "8495495d9923aac170bb7c85a157437a0bc694a0ce18c279cd2d4e8d1989efd3"
+    },
+    "soak_minutes": 5.0,
+    "warmup": 2
+  },
+  "soak": {
+    "command": [
+      "/Users/ikaruga/cctest/aliceAgent/dev/.venv/bin/python",
+      "-m",
+      "scripts.benchmarks.soak",
+      "--minutes",
+      "5.0",
+      "--output",
+      "/tmp/p163-soak.json"
+    ],
+    "pass": true,
+    "report": {
+      "checks": {
+        "busy_skip": 1052,
+        "cancel": 2104,
+        "reconcile_repaired": 2104,
+        "reconcile_skipped_completed": 1052,
+        "reconcile_waiting_human_preserved": 2104,
+        "restart_recovery": 3156,
+        "suspend_resume": 1052,
+        "terminal_revival_attempts": 3156,
+        "terminal_seeded": 3156,
+        "waiting_human_preserved": 110310
+      },
+      "db_path": "/var/folders/kb/4j_mtcy90vx2myx94w7bq7pc0000gn/T/anvil-soak-bq3xuusk/anvil.db",
+      "exhausted_suspended_count": 0,
+      "gate": "P0 soak (#149)",
+      "hard_anomalies": [],
+      "hard_anomaly_count": 0,
+      "minutes_actual": 5.0,
+      "minutes_requested": 5.0,
+      "orchestrator_errors": 0,
+      "orchestrator_events": 4208,
+      "passed": true,
+      "revived_terminal": [],
+      "revived_terminal_count": 0,
+      "rounds": 1052,
+      "scheduler_ticks": 3156,
+      "seed_runs": 0,
+      "stuck_suspended": [],
+      "stuck_suspended_count": 0,
+      "ticks_per_round": 3,
+      "tracked_runs": 512,
+      "workdir": "/var/folders/kb/4j_mtcy90vx2myx94w7bq7pc0000gn/T/anvil-soak-bq3xuusk"
+    },
+    "returncode": 0,
+    "stderr_tail": ""
+  },
+  "timing": {
+    "gate": {
+      "read_apis": true,
+      "scheduler_tick": true,
+      "wake_delivery": true
+    },
+    "meta": {
+      "generated_at": "2026-12-01T09:47:48Z",
+      "phase_warn_ms": 500.0,
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "python": "3.14.5",
+      "samples": 20,
+      "seed": {
+        "counts": {
+          "runs": 200,
+          "tasks": 200,
+          "workflow_steps": 1000,
+          "workflows": 200
+        },
+        "db_path": "/tmp/anvil-bench-163.db",
+        "digest": "8495495d9923aac170bb7c85a157437a0bc694a0ce18c279cd2d4e8d1989efd3",
+        "runs": 200,
+        "steps": 1000
+      },
+      "warmup": 2
+    },
+    "read_apis": {
+      "apis": {
+        "/api/v1/runs": {
+          "count": 22,
+          "max_ms": 72.39866600139067,
+          "mean_ms": 8.200664769074963,
+          "min_ms": 4.8679590108804405,
+          "p50_ms": 5.159417021786794,
+          "p95_ms": 5.575391001184471
+        },
+        "/api/v1/tasks": {
+          "count": 22,
+          "max_ms": 53.02925000432879,
+          "mean_ms": 9.780117543414235,
+          "min_ms": 7.287167012691498,
+          "p50_ms": 7.647103979252279,
+          "p95_ms": 8.54582708561793
+        },
+        "/api/v1/tasks/{id}": {
+          "count": 22,
+          "max_ms": 2.66716699115932,
+          "mean_ms": 2.348049189260399,
+          "min_ms": 2.0844999817200005,
+          "p50_ms": 2.3328965180553496,
+          "p95_ms": 2.5794476212468
+        },
+        "/api/v1/workflows/{id}/slices": {
+          "count": 22,
+          "max_ms": 3.3480419660918415,
+          "mean_ms": 2.749115538211878,
+          "min_ms": 2.4736669729463756,
+          "p50_ms": 2.7093329990748316,
+          "p95_ms": 2.970042303786613
+        }
+      },
+      "overall": {
+        "count": 88,
+        "max_ms": 72.39866600139067,
+        "mean_ms": 5.769486759990369,
+        "min_ms": 2.0844999817200005,
+        "p50_ms": 4.108000488486141,
+        "p95_ms": 8.14922677236609
+      }
+    },
+    "scheduler_tick": {
+      "phases": {
+        "advance.advance_workflows": {
+          "count": 20,
+          "max_ms": 33.398957981262356,
+          "mean_ms": 30.106974899536,
+          "min_ms": 29.182582977227867,
+          "p50_ms": 29.756978998193517,
+          "p95_ms": 32.44682053045835
+        },
+        "dispatch.resolve_context_returns": {
+          "count": 20,
+          "max_ms": 0.035375007428228855,
+          "mean_ms": 0.03209175483789295,
+          "min_ms": 0.029416987672448158,
+          "p50_ms": 0.03252099850215018,
+          "p95_ms": 0.033513977541588254
+        },
+        "dispatch.resolve_dispatch_returns": {
+          "count": 20,
+          "max_ms": 0.0439999857917428,
+          "mean_ms": 0.03938745358027518,
+          "min_ms": 0.03620801726356149,
+          "p50_ms": 0.03895850386470556,
+          "p95_ms": 0.04348511283751577
+        },
+        "dispatch.retry_dispatch_notifications": {
+          "count": 20,
+          "max_ms": 0.02762500662356615,
+          "mean_ms": 0.024545806809328496,
+          "min_ms": 0.022625026758760214,
+          "p50_ms": 0.024457986000925303,
+          "p95_ms": 0.02600147854536772
+        },
+        "evolution.rsi_dispatch_reflections": {
+          "count": 20,
+          "max_ms": 0.004666042514145374,
+          "mean_ms": 0.0032876559998840094,
+          "min_ms": 0.0024579931050539017,
+          "p50_ms": 0.003249995643272996,
+          "p95_ms": 0.004469350096769631
+        },
+        "evolution.rsi_reap_runs": {
+          "count": 20,
+          "max_ms": 0.0012500095181167126,
+          "mean_ms": 0.0009937561117112637,
+          "min_ms": 0.0007500057108700275,
+          "p50_ms": 0.00100000761449337,
+          "p95_ms": 0.0011711003025993705
+        },
+        "evolution.rsi_soak_check": {
+          "count": 20,
+          "max_ms": 0.0012500095181167126,
+          "mean_ms": 0.0008999952115118504,
+          "min_ms": 0.0007499475032091141,
+          "p50_ms": 0.0008750066626816988,
+          "p95_ms": 0.001131230965256691
+        },
+        "evolution.runtime_proposal_detect": {
+          "count": 20,
+          "max_ms": 0.001374981366097927,
+          "mean_ms": 0.0011542520951479673,
+          "min_ms": 0.0008750357665121555,
+          "p50_ms": 0.0011664815247058868,
+          "p95_ms": 0.0012961827451363206
+        },
+        "finalize.finalize_ready_tasks": {
+          "count": 20,
+          "max_ms": 0.049458001740276814,
+          "mean_ms": 0.04173130146227777,
+          "min_ms": 0.03520800964906812,
+          "p50_ms": 0.04066649125888944,
+          "p95_ms": 0.04902292275801301
+        },
+        "governance.governance": {
+          "count": 20,
+          "max_ms": 0.5655409768223763,
+          "mean_ms": 0.5205750494496897,
+          "min_ms": 0.48566696932539344,
+          "p50_ms": 0.5187085189390928,
+          "p95_ms": 0.5613068642560393
+        },
+        "maintenance.backfill_knowledge_harvest": {
+          "count": 20,
+          "max_ms": 2.9988340102136135,
+          "mean_ms": 2.595835505053401,
+          "min_ms": 2.4577919975854456,
+          "p50_ms": 2.5735625240486115,
+          "p95_ms": 2.817225363105536
+        },
+        "maintenance.reap_revision_drafts": {
+          "count": 20,
+          "max_ms": 0.017290993127971888,
+          "mean_ms": 0.014064798597246408,
+          "min_ms": 0.012416974641382694,
+          "p50_ms": 0.013791490346193314,
+          "p95_ms": 0.01634192594792694
+        },
+        "maintenance.reconcile_knowledge_completion": {
+          "count": 20,
+          "max_ms": 0.017459038645029068,
+          "mean_ms": 0.01210425398312509,
+          "min_ms": 0.011000025551766157,
+          "p50_ms": 0.01179150422103703,
+          "p95_ms": 0.014172942610457541
+        },
+        "monitor.monitor": {
+          "count": 20,
+          "max_ms": 0.01958396751433611,
+          "mean_ms": 0.01609394676052034,
+          "min_ms": 0.014708959497511387,
+          "p50_ms": 0.015604484360665083,
+          "p95_ms": 0.018672944861464202
+        },
+        "reap.clear_terminal_role_runs": {
+          "count": 20,
+          "max_ms": 0.0026249908842146397,
+          "mean_ms": 0.001347859506495297,
+          "min_ms": 0.001125037670135498,
+          "p50_ms": 0.0012500095181167126,
+          "p95_ms": 0.0016351143131032595
+        },
+        "reap.reap_dead_runs": {
+          "count": 20,
+          "max_ms": 0.0006249756552278996,
+          "mean_ms": 0.00036665296647697687,
+          "min_ms": 0.00029098009690642357,
+          "p50_ms": 0.000333995558321476,
+          "p95_ms": 0.00046638306230306636
+        },
+        "reap.reap_interrupted_subagents": {
+          "count": 20,
+          "max_ms": 0.01291697844862938,
+          "mean_ms": 0.010854253196157515,
+          "min_ms": 0.009917013812810183,
+          "p50_ms": 0.010770512744784355,
+          "p95_ms": 0.012283326941542327
+        },
+        "reap.reap_orphaned_step_runs": {
+          "count": 20,
+          "max_ms": 0.04570902092382312,
+          "mean_ms": 0.03829366178251803,
+          "min_ms": 0.033334014005959034,
+          "p50_ms": 0.03783300053328276,
+          "p95_ms": 0.042264276999048896
+        },
+        "reap.reap_stalled_phases": {
+          "count": 20,
+          "max_ms": 0.007458962500095367,
+          "mean_ms": 0.005125088500790298,
+          "min_ms": 0.004583969712257385,
+          "p50_ms": 0.004916975740343332,
+          "p95_ms": 0.0063503626734018334
+        },
+        "reap.release_requested_claims": {
+          "count": 20,
+          "max_ms": 0.009584007784724236,
+          "mean_ms": 0.008947885362431407,
+          "min_ms": 0.00829098280519247,
+          "p50_ms": 0.008937466191127896,
+          "p95_ms": 0.009583012433722615
+        },
+        "reconcile.cleanup_sandbox": {
+          "count": 20,
+          "max_ms": 0.06029201904311776,
+          "mean_ms": 0.05278334720060229,
+          "min_ms": 0.048749963752925396,
+          "p50_ms": 0.05200048326514661,
+          "p95_ms": 0.0571646261960268
+        },
+        "reconcile.cleanup_workspaces": {
+          "count": 20,
+          "max_ms": 0.051374954637140036,
+          "mean_ms": 0.045733345905318856,
+          "min_ms": 0.041041988879442215,
+          "p50_ms": 0.04539600922726095,
+          "p95_ms": 0.05050380132161081
+        },
+        "reconcile.reconcile": {
+          "count": 20,
+          "max_ms": 0.10762497549876571,
+          "mean_ms": 0.09349994943477213,
+          "min_ms": 0.08724996587261558,
+          "p50_ms": 0.09195800521411002,
+          "p95_ms": 0.10315242107026279
+        },
+        "recovery.pump_created": {
+          "count": 20,
+          "max_ms": 0.005958019755780697,
+          "mean_ms": 0.004577057552523911,
+          "min_ms": 0.003999972250312567,
+          "p50_ms": 0.004541507223621011,
+          "p95_ms": 0.004890174022875727
+        },
+        "recovery.recover_failed_runs": {
+          "count": 20,
+          "max_ms": 0.05608401261270046,
+          "mean_ms": 0.04906044923700392,
+          "min_ms": 0.044000043999403715,
+          "p50_ms": 0.04885398084297776,
+          "p95_ms": 0.05533158255275339
+        },
+        "recovery.repair_terminal_task_runs": {
+          "count": 20,
+          "max_ms": 0.05154201062396169,
+          "mean_ms": 0.047600045218132436,
+          "min_ms": 0.04516600165516138,
+          "p50_ms": 0.04741648444905877,
+          "p95_ms": 0.049285771092399955
+        },
+        "restart_recovery.resume_restarted_runs": {
+          "count": 20,
+          "max_ms": 0.06679201032966375,
+          "mean_ms": 0.05793539748992771,
+          "min_ms": 0.05024997517466545,
+          "p50_ms": 0.05808350397273898,
+          "p95_ms": 0.06508957303594798
+        },
+        "wake.flush_wake_requests": {
+          "count": 20,
+          "max_ms": 0.06112497067078948,
+          "mean_ms": 0.05380831134971231,
+          "min_ms": 0.046874978579580784,
+          "p50_ms": 0.053396011935546994,
+          "p95_ms": 0.05946251330897212
+        }
+      },
+      "tick": {
+        "count": 20,
+        "max_ms": 38.93724997760728,
+        "mean_ms": 35.59532084327657,
+        "min_ms": 34.51783303171396,
+        "p50_ms": 35.42745849699713,
+        "p95_ms": 38.11328365409281
+      }
+    },
+    "thresholds": {
+      "read_api_p95_ms": 100.0,
+      "scheduler_tick_p95_ms": 50.0,
+      "wake_delivery_p95_ms": 1000.0
+    },
+    "wake_delivery": {
+      "delivered": 20,
+      "wake_delivery": {
+        "count": 20,
+        "max_ms": 0.15579198952764273,
+        "mean_ms": 0.13792489480692893,
+        "min_ms": 0.12812495697289705,
+        "p50_ms": 0.1369164965581149,
+        "p95_ms": 0.15104195335879922
+      }
+    }
+  }
+}
