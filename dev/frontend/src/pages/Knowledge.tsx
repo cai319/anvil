@@ -281,6 +281,7 @@ export function Knowledge() {
   });
   const [pending, setPending] = useState<Lesson[]>([]);
   const [approved, setApproved] = useState<Lesson[]>([]);
+  const [lessonsLoaded, setLessonsLoaded] = useState(false);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -332,6 +333,7 @@ export function Knowledge() {
       .then(([p, a]) => {
         setPending(p.map(normalizeLesson));
         setApproved(a.map(normalizeLesson));
+        setLessonsLoaded(true);
       })
       .catch((e) => setError(String(e))),
     [],
@@ -568,29 +570,35 @@ export function Knowledge() {
                 待审批 {pending.length} · 已批准 {approved.length}
               </span>
             </div>
-            <h3 className="knowledge-list-title">
-              待审批 {pending.length}
-              {needle && ` · 匹配 ${filteredPending.length}`}
-            </h3>
-            <LessonList
-              lessons={filteredPending}
-              roles={roles}
-              empty={needle ? "没有匹配的待审经验。" : "没有待审经验。"}
-              dateKey="created_at"
-              onOpen={openDetail}
-            />
-            <h3 className="knowledge-list-title">
-              已批准 {approved.length}
-              {needle && ` · 匹配 ${filteredApproved.length}`}
-            </h3>
-            <LessonList
-              lessons={filteredApproved}
-              roles={roles}
-              empty={needle ? "没有匹配的已批准经验。" : "暂无已批准经验。"}
-              dateKey="approved_at"
-              onOpen={openDetail}
-              onDelete={removeLesson}
-            />
+            {lessonsLoaded ? (
+              <>
+                <h3 className="knowledge-list-title">
+                  待审批 {pending.length}
+                  {needle && ` · 匹配 ${filteredPending.length}`}
+                </h3>
+                <LessonList
+                  lessons={filteredPending}
+                  roles={roles}
+                  empty={needle ? "没有匹配的待审经验。" : "没有待审经验。"}
+                  dateKey="created_at"
+                  onOpen={openDetail}
+                />
+                <h3 className="knowledge-list-title">
+                  已批准 {approved.length}
+                  {needle && ` · 匹配 ${filteredApproved.length}`}
+                </h3>
+                <LessonList
+                  lessons={filteredApproved}
+                  roles={roles}
+                  empty={needle ? "没有匹配的已批准经验。" : "暂无已批准经验。"}
+                  dateKey="approved_at"
+                  onOpen={openDetail}
+                  onDelete={removeLesson}
+                />
+              </>
+            ) : (
+              <p className="muted">加载中…</p>
+            )}
           </div>
         )}
         {scope === "proposals" && (
