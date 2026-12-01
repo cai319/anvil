@@ -10,7 +10,7 @@ import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ui";
 import { globalRoleState, roleStatusFromServer, taskRoleState, type StatusTone } from "../roleStatus";
-import { TASK_STATUS_COLUMNS, TASK_STATUS_META, runStatusLabel } from "../statusVocabulary";
+import { TASK_STATUS_META, runStatusLabel } from "../statusPresentation";
 import {
   TASK_STATUSES,
   type RunStatus,
@@ -388,7 +388,7 @@ export function Lobby() {
         {/* 中栏：任务看板 */}
         <section className="lobby-main">
           <div className="kanban">
-            {TASK_STATUS_COLUMNS.map((status) => {
+            {TASK_STATUSES.map((status) => {
               const columnTasks = boardTasksByStatus[status];
               const columnWindow = headWindow(columnTasks, cardLimit);
               return (
@@ -532,7 +532,7 @@ export function Lobby() {
                 {columnWindow.hidden > 0 && (
                   <button type="button" className="small kanban-more"
                     onClick={() => setCardLimit(growWindowLimit(
-                      cardLimit, Math.max(...TASK_STATUS_COLUMNS.map(
+                      cardLimit, Math.max(...TASK_STATUSES.map(
                         (s) => boardTasksByStatus[s].length)), DEFAULT_LIST_STEP))}>
                     显示更多 {columnWindow.hidden} 张
                   </button>

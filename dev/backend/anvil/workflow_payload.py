@@ -18,6 +18,7 @@ import threading
 from typing import Any
 
 from .definition_schema import response_schema_version
+from .status_vocab import WORKFLOW_STATUSES
 
 logger = logging.getLogger("anvil.services.workflow")
 
@@ -25,7 +26,6 @@ _WARNED: set[str] = set()
 _WARN_LOCK = threading.Lock()
 _WARN_LIMIT = 1024
 
-_WORKFLOW_STATUSES = ("running", "done", "terminated")
 _DECISION_AUTHORITIES = (None, "", "ai", "human", "joint")
 
 
@@ -416,7 +416,7 @@ def normalize_workflow_payload(workflow: Any, *,
             ]
 
         status = out.get("status")
-        if status not in _WORKFLOW_STATUSES:
+        if status not in WORKFLOW_STATUSES:
             _warn(ctx, "status", status)
             out["status"] = "terminated"
 

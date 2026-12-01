@@ -1,7 +1,16 @@
+/**
+ * Presentation metadata for the status vocabularies.
+ *
+ * Ticket #171 (contract): the status *values* live in exactly one place —
+ * `generated/statusVocabulary.ts`, rendered from `anvil.status_vocab`. This
+ * module only derives labels, tones and normalizers from that vocabulary; it
+ * must never declare a status list of its own.
+ */
 import {
-  TASK_STATUSES,
+  WORKFLOW_STATUSES,
   type RunStatus,
   type TaskStatus,
+  type WorkflowStatus,
 } from "./generated/statusVocabulary";
 
 interface StatusMeta {
@@ -9,9 +18,6 @@ interface StatusMeta {
   /** 展示 tone 沿用任务状态的 CSS 类名，直接取生成词表。 */
   tone: TaskStatus;
 }
-
-/** 大厅看板的列顺序直接复用生成词表，调用点不再维护第二份列表。 */
-export const TASK_STATUS_COLUMNS: readonly TaskStatus[] = TASK_STATUSES;
 
 export const TASK_STATUS_META: Record<TaskStatus, StatusMeta> = {
   todo: { label: "待办", tone: "todo" },
@@ -61,4 +67,30 @@ export function runStatusLabel(status: string): string {
 
 export function runStatusShortLabel(status: string): string {
   return RUN_STATUS_SHORT_LABEL[status as RunStatus] ?? status;
+}
+
+/**
+ * 工作流状态归一化（issue #89）。
+ *
+ * 后端公开 schema 只有 running/done/terminated（issue #81 移除了从未写入的
+ * ``failed``）。历史 ``failed`` 行由后端读取时别名到 ``terminated``；前端仍
+ * 兜底历史/未知值到 ``terminated``，避免界面出现不存在的失败态。
+ */
+export function normalizeWorkflowStatus(status: unknown): WorkflowStatus {
+  const value = typeof status === "string" ? status.trim() : "";
+  return WORKFLOW_STATUSES.includes(value as WorkflowStatus)
+    ? (value as WorkflowStatus)
+    : "terminated";
+}
+
+/** 工作流状态在摘要卡上的文案。 */
+export function workflowStatusLabel(status: unknown, taskStatus: TaskStatus): string {
+  switch (normalizeWorkflowStatus(status)) {
+    case "done":
+      return taskStatus === "done" ? "已完成" : "已完成 · 等待最终评审";
+    case "running":
+      return "推进中";
+    case "terminated":
+      return "已终止 · 历史执行";
+  }
 }

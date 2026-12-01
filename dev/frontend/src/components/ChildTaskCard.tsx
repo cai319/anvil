@@ -2,7 +2,7 @@ import { useState } from "react";
 import {
   api, type Delegation, type TaskChild, type TaskDispatch,
 } from "../api/client";
-import { DISPATCH_STATUS_META } from "../statusVocabulary";
+import { DISPATCH_STATUS_META } from "../statusPresentation";
 import type { TaskStatus } from "../generated/statusVocabulary";
 import { formatClock, formatDateTime } from "../time";
 import { confirmDialog, promptDialog } from "./dialogs";

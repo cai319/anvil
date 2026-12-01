@@ -11,7 +11,7 @@ import { formatClock, formatShort } from "../time";
 import { HEADER_ONLY_RUN_LOG_HINT, isHeaderOnlyRunLog } from "../runLog";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
-import { runStatusLabel } from "../statusVocabulary";
+import { runStatusLabel } from "../statusPresentation";
 import { CYCLE_TERM } from "../sliceModel";
 
 /** 任务详情「子任务」页签：每个参与角色当前的会话状态 + 执行日志 + 历史上下文。 */

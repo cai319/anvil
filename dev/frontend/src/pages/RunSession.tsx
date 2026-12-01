@@ -6,7 +6,7 @@ import { Icon } from "../components/Icon";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { confirmDialog } from "../components/dialogs";
 import { HEADER_ONLY_RUN_LOG_HINT, isHeaderOnlyRunLog } from "../runLog";
-import { runStatusLabel } from "../statusVocabulary";
+import { runStatusLabel } from "../statusPresentation";
 
 function fmtDuration(start: string | null, end: string | null, now = Date.now()): string {
   const a = parseTime(start);
