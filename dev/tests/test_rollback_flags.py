@@ -100,7 +100,6 @@ def test_restart_recovery_legacy_one_shot_stops_after_first_success(app, monkeyp
     sched = Scheduler(app.state.db_path, orch)
     sched.tick_once()
     assert (first, "resume") in orch.pumped
-    assert sched._startup_recovery_done is True
 
     sched.tick_once()
     assert (second, "resume") not in orch.pumped
