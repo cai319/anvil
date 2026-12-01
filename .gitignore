@@ -9,7 +9,8 @@ __pycache__/
 dev/.venv/
 
 # Node deps / build output
-dev/frontend/node_modules/
+# no trailing slash so a local symlink to another checkout is ignored too
+dev/frontend/node_modules
 dev/frontend/dist/
 dev/build/
 dev/dist/

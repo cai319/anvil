@@ -213,6 +213,8 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
 
     `from_statuses` 提供 compare-and-set 语义：只有当前状态在允许集合内才写入，
     否则返回 False。用于 turn 结束、投递、溢出恢复等可能与 scheduler 竞争的路径。
+    v1.70 回滚开关 ``config.STRICT_STATE_CAS=False`` 会忽略 ``from_statuses``
+    恢复旧的无守卫写入（仅用于排障；默认开启）。
 
     failure_class / failure_message 仅在显式传入时更新（不清空语义：终态后再迁移
     不抹掉失败归因）。``suspend_kind`` 只在 ``status='suspended'`` 时保留；其它状态
@@ -228,7 +230,7 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
         return False
     where = "id=?"
     params: list = [run_id]
-    if from_statuses:
+    if from_statuses and bool(getattr(config, "STRICT_STATE_CAS", True)):
         allowed = tuple(str(s) for s in from_statuses)
         where += " AND status IN (" + ",".join("?" * len(allowed)) + ")"
         params.extend(allowed)

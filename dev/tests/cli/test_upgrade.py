@@ -1,6 +1,7 @@
 """Local `anvil upgrade` command: check/backup/migrate/doctor (#40)."""
 from __future__ import annotations
 
+import gzip
 import json
 import sqlite3
 from pathlib import Path
@@ -17,6 +18,16 @@ def _new_db(tmp_path: Path) -> Path:
     path = tmp_path / "anvil.db"
     db.connect(str(path)).close()
     return path
+
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "legacy-db"
+
+
+def _restore_snapshot(tmp_path: Path, name: str = "v1.68.6") -> Path:
+    target = tmp_path / f"{name}.db"
+    with gzip.open(FIXTURES / f"{name}.db.gz", "rb") as src:
+        target.write_bytes(src.read())
+    return target
 
 
 def _set_version(path: Path, value: int) -> None:
@@ -146,3 +157,27 @@ def test_migrate_requires_existing_database(tmp_path):
     result = _invoke("--migrate", "--db", str(tmp_path / "missing.db"))
     assert result.exit_code == 2
     assert "不存在" in _output(result)
+
+
+def test_v1686_snapshot_check_backup_migrate_are_consistent(tmp_path):
+    """#review-B7: a real v1.68.6 DB reports a pending migration, --migrate
+    backs up first, and both --check and the DB agree on version 2."""
+    path = _restore_snapshot(tmp_path)
+
+    check = _invoke("--check", "--db", str(path), "--json")
+    assert check.exit_code == 3, _output(check)
+    check_payload = json.loads(check.output)
+    assert check_payload["current_version"] == 1
+    assert check_payload["expected_version"] == 2
+    assert check_payload["pending"] is True
+
+    migrated = _invoke("--migrate", "--db", str(path), "--json")
+    assert migrated.exit_code == 0, _output(migrated)
+    payload = json.loads(migrated.output)
+    assert payload["before"] == 1
+    assert payload["current_version"] == 2
+    assert list((tmp_path / "backups").glob("anvil-pre-upgrade-*.db"))
+
+    after = _invoke("--check", "--db", str(path), "--json")
+    assert after.exit_code == 0, _output(after)
+    assert json.loads(after.output)["current_version"] == 2

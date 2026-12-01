@@ -2025,6 +2025,8 @@ def _migrate_manifest_overrun_v1(conn: sqlite3.Connection) -> None:
 
     预算从“只约束知识+时间线”改为覆盖整包（stage/protocol/brief/roster/
     contract），超出的部分写入 ``overrun_chars`` 供调优观测。旧库补列即可。
+    该列纳入 v1.70 的 SCHEMA_VERSION=2 升级步骤（``_migrate_schema_v170``），
+    因此 v1.68.6 库升级前会先自动备份。
     """
     if _setting(conn, "schema.manifest_overrun_v1"):
         return
@@ -2046,8 +2048,10 @@ def _migrate_query_indexes_v1(conn: sqlite3.Connection) -> None:
     - audit(task_id, id)：任务时间线按 task 读取，此前无任何索引 → 全表扫。
     - token_usage(recorded_at)：治理/预算按时间窗口聚合，此前无索引 → 全表扫。
 
-    只加索引、不改表结构，故不升全局 SCHEMA_VERSION；``IF NOT EXISTS`` 保证
-    重复启动与旧库升级都安全（与 ``_migrate_lobby_indexes_v1`` 同模式）。
+    ``IF NOT EXISTS`` 保证重复启动与旧库升级都安全（与
+    ``_migrate_lobby_indexes_v1`` 同模式）。v1.70 把这批增量与 SCHEMA_VERSION=2
+    绑定（见 ``_migrate_schema_v170``），以便升级前自动备份；函数本身仍幂等，
+    同版本重启时也会补回被删掉的索引。
     """
     for stmt in (
         "CREATE INDEX IF NOT EXISTS idx_activities_run_created "
@@ -2058,3 +2062,20 @@ def _migrate_query_indexes_v1(conn: sqlite3.Connection) -> None:
         "ON token_usage(recorded_at)",
     ):
         conn.execute(stmt)
+
+
+def _migrate_schema_v170(conn: sqlite3.Connection) -> None:
+    """v1.70 aggregate schema step (SCHEMA_VERSION 1 -> 2).
+
+    v1.70's only schema changes are additive (three hot-path indexes and
+    ``context_manifests.overrun_chars``). They used to run against an unchanged
+    ``schema.version=1``, so ``db.connect`` never treated an upgrade as pending
+    and never backed up first. This step is called from ``init_schema`` and is
+    deliberately **not** short-circuited by its own marker: the underlying
+    migrations are idempotent, and a same-version restart must still recreate a
+    manually dropped index. The marker is bookkeeping only.
+    """
+    _migrate_query_indexes_v1(conn)
+    _migrate_manifest_overrun_v1(conn)
+    _set_setting(conn, "schema.v170", "1")
+    conn.commit()

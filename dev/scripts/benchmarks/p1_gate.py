@@ -325,6 +325,15 @@ def run_gate(*, seed_db: str | Path, samples: int = 20, warmup: int = 2,
             None, FRONTEND_FIRST_LOAD_MS, measured=False),
         "frontend_sse_to_ui_ms": _criterion(
             None, FRONTEND_SSE_TO_UI_MS, measured=False),
+        # Request count is validated by pure vitest tests, not a browser run;
+        # keep it in the criteria list but explicitly not measured.
+        "frontend_request_count": {
+            "measured": False,
+            "value": None,
+            "threshold": None,
+            "pass": None,
+            "status": "static",
+        },
     }
     if soak is not None:
         report = soak["report"] or {}
@@ -336,6 +345,25 @@ def run_gate(*, seed_db: str | Path, samples: int = 20, warmup: int = 2,
             "pass": soak["pass"],
         }
     measured = [c for c in criteria.values() if c.get("measured")]
+    measured_keys = sorted(
+        key for key, value in criteria.items() if value.get("measured"))
+    manual_pending_keys = sorted(
+        key for key, value in criteria.items() if not value.get("measured"))
+    evidence_key = {
+        "frontend_first_load_ms": "first_load",
+        "frontend_sse_to_ui_ms": "sse_to_ui",
+        "frontend_request_count": "request_count",
+    }
+    manual_pending = {
+        key: {
+            "measured": False,
+            "status": (
+                "static" if key == "frontend_request_count"
+                else "manual-only"),
+            "evidence": frontend.get(evidence_key.get(key, ""), {}),
+        }
+        for key in manual_pending_keys
+    }
     return {
         "meta": {
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -356,8 +384,16 @@ def run_gate(*, seed_db: str | Path, samples: int = 20, warmup: int = 2,
         "idle_cpu": idle,
         "soak": soak,
         "frontend": frontend,
+        "manual_pending": manual_pending,
         "gate": {
+            # Only the measured criteria (timing, idle CPU, optional P0 soak)
+            # contribute. Frontend first-load / SSE->UI are manual-only and
+            # request counts are static vitest coverage, so they are listed
+            # separately and never counted as a pass.
             "measured_all_pass": all(c["pass"] for c in measured),
+            "measured_criteria": measured_keys,
+            "manual_pending_criteria": manual_pending_keys,
+            "manual_pending_excluded_from_pass": True,
             "frontend_manual_only": True,
         },
     }

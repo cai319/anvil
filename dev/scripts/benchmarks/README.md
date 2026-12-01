@@ -135,6 +135,11 @@ python -m scripts.benchmarks.coverage_snapshot \
 快照 JSON 只保留 `totals`（总体百分比/语句数/缺失行）与 `files`（每文件百分比），便于 diff 与长期保存。比较结果为 `{ok, overall_delta, regressions[]}`；有回退时退出码为 1。
 
 > 基线文件由评审后显式 `--save-baseline` 更新；不要用每次 CI 的随机结果直接覆盖基线。
+>
+> v1.70 评审修复的基线已提交在 `scripts/benchmarks/baselines/coverage.json`
+> （在最终 HEAD 上跑全量 `tests` 生成）。更新流程：先跑一次不带
+> `--save-baseline` 的快照并与现有基线比较（应无回退），确认后再
+> `--save-baseline` 覆盖。
 
 ## 5. 前端请求数与首屏计时
 
@@ -212,10 +217,15 @@ python -m scripts.benchmarks.p1_gate \
 
 - 门禁标准（`docs/v1.70-optimization-plan.md` §2.3）：tick p95 < 50 ms、读接口
   p95 < 100 ms、唤醒投递 p95 < 1 s、空闲 CPU < 1%（单核）。
-- `criteria` 逐项给出 `value/threshold/pass`；`gate.measured_all_pass` 只覆盖可测项。
-- **前端首屏 / SSE→UI 在仓库内没有浏览器/DOM 测试缝**，报告里标为
-  `manual-only` 并记录可用 helper（`window.__anvilPerf`、`GET /api/v1/events/stats`），
-  不会填入未测数字。任务详情每页签请求数由
-  `frontend/src/pages/taskDetail/taskRefreshPlan.ts` 的纯函数与 vitest 覆盖。
+- `criteria` 逐项给出 `value/threshold/pass/measured`；**`gate.measured_all_pass`
+  只覆盖 `measured: true` 的项**（tick/读接口/唤醒/空闲 CPU，及可选 P0 soak）。
+- 报告显式区分两类：
+  - `gate.measured_criteria`：参与通过判定的可测项；
+  - `gate.manual_pending_criteria` + 顶层 `manual_pending`：未测项，逐项说明
+    `status`（`manual-only` / `static`）与可复现 helper，**不参与 pass，也不填数字**。
+- **前端首屏 / SSE→UI 在仓库内没有浏览器/DOM 测试缝**，标为 `manual-only` 并记录
+  可用 helper（`window.__anvilPerf`、`GET /api/v1/events/stats`），不会填入未测数字。
+  任务详情每页签请求数由 `frontend/src/pages/taskDetail/taskRefreshPlan.ts` 的纯函数
+  与 vitest 覆盖，因此在 `manual_pending` 中标为 `static`（不是实测通过）。
 - 退出码：可测项全部通过为 0，否则为 1；`--soak-minutes` 未给了就不计 P0 回归项。
 

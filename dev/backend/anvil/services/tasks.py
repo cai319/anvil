@@ -296,6 +296,8 @@ def transition_task(
 
     只负责 `tasks.status` 与附加列；mention/wake/audit/run 收尾等副作用仍由调用方执行。
     `from_statuses` 为空表示不做状态约束；空列表表示永不命中（防御式）。
+    v1.70 回滚开关 ``config.STRICT_STATE_CAS=False`` 会忽略 ``from_statuses``
+    （仅用于排障；默认开启）。
     """
     stamp = now or now_iso()
     sets = ["status=?", "updated_at=?"]
@@ -311,7 +313,8 @@ def transition_task(
         params.append(value)
     sql = f"UPDATE tasks SET {', '.join(sets)} WHERE id=?"
     params.append(tid)
-    if from_statuses is not None:
+    if from_statuses is not None and bool(
+            getattr(config, "STRICT_STATE_CAS", True)):
         allowed = tuple(from_statuses)
         if allowed:
             sql += " AND status IN (" + ",".join("?" * len(allowed)) + ")"
