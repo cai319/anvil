@@ -23,6 +23,7 @@ function sandboxBackendLabel(backend: string | null): string {
     windows_job: "Windows Job",
     host: "Host（无隔离）",
     docker: "Docker",
+    wsl_direct: "WSL2 直跑",
     wsl_bwrap: "WSL + bwrap",
   };
   return backend ? labels[backend] || backend : "未绑定";

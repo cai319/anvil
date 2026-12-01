@@ -2760,14 +2760,14 @@ def sandbox_self_check_cmd(
 def sandbox_provision_cmd(
     consent: bool = typer.Option(
         False, "--consent",
-        help="确认在默认 WSL2 发行版执行 root 准备（安装 bubblewrap/工具链）"),
+        help="确认执行兼容入口（wsl_direct 无需 root 准备）"),
     json_out: bool = typer.Option(False, "--json"),
 ):
-    """Windows：一次性准备 WSL2 严格档（human，需 --consent）。"""
+    """Windows：WSL2 兼容入口；wsl_direct 不需要 provisioning。"""
     if not consent:
         _usage_error(
             "缺少 --consent",
-            "该操作会以 root 在默认 WSL2 发行版安装软件包并创建 anvil-sbx 用户。")
+            "该命令仅为兼容旧脚本；wsl_direct 不需要 root 安装或专用用户。")
     _emit(_call("POST", "/api/v1/sandbox/provision", {"consent": True}), json_out)
 
 
