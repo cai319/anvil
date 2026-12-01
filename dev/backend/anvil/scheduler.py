@@ -1118,7 +1118,9 @@ class Scheduler:
                 try:
                     daemon_service.get_manager().mark_needs_fresh_context(
                         role, f"run auto recovery #{attempts}",
-                        task_id=task_id, slice_key=slice_key)
+                        task_id=task_id, slice_key=slice_key,
+                        slice_id=str(run.get("step_id") or "").strip() or None,
+                        stage=run.get("stage"))
                 except Exception:  # noqa: BLE001
                     pass
             note = (
@@ -1154,7 +1156,7 @@ class Scheduler:
         pm = factory.get_platform()[0]
         rows = conn.execute(
             "SELECT id, task_id, " + prefer_cycle_sql("slice_key") + " AS slice_key, "
-            "step_id, native_session_id, started_at, timeout_seconds "
+            "step_id, stage, native_session_id, started_at, timeout_seconds "
             "FROM runs WHERE status='running' AND native_session_id IS NOT NULL"
         ).fetchall()
         for r in rows:
@@ -1199,7 +1201,8 @@ class Scheduler:
                     mgr.reset_session(  # type: ignore[union-attr]
                         role, cic=True, task_id=r["task_id"],
                         slice_key=r["slice_key"],
-                        slice_id=str(r["step_id"] or "").strip() or None)
+                        slice_id=str(r["step_id"] or "").strip() or None,
+                        stage=r["stage"])
                     self._pump(r["id"], "process_exit", {
                         "exit_code": 1, "failure_class": "platform_timeout",
                         "observed_started_at": r["started_at"],
@@ -1352,7 +1355,7 @@ class Scheduler:
         rows = conn.execute(
             "SELECT r.id, r.role_slug, r.task_id, "
             + prefer_cycle_sql("slice_key", qualifier="r") + " AS slice_key, "
-            "r.step_id, rs.updated_at "
+            "r.step_id, r.stage, rs.updated_at "
             "FROM runs r "
             "JOIN role_sessions rs ON rs.role_slug=r.role_slug "
             "WHERE r.status='running' AND r.native_session_id LIKE 'rs:%'"
@@ -1387,7 +1390,8 @@ class Scheduler:
                     mgr.mark_needs_fresh_context(
                         row["role_slug"], "run reaped: dead role process",
                         task_id=row["task_id"], slice_key=row["slice_key"],
-                        slice_id=str(row["step_id"] or "").strip() or None)
+                        slice_id=str(row["step_id"] or "").strip() or None,
+                        stage=row["stage"])
                 except Exception:  # noqa: BLE001
                     pass
             from .services import runs as runs_service
