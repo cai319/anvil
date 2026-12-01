@@ -416,11 +416,13 @@ class DeliveryQueueMixin:
             self._clear_current_locked(r)
             # 计划内切走旧上下文：旧 run 不能永久停在 running，否则依赖它
             # 结束的 resolver/看门狗会一直等一个已经不在执行的 turn。
+            # 这是正常上下文切换而非后端重启：用 idle 标记，避免混入
+            # system_restart 恢复队列、消耗恢复预算并误导 UI。
             if old_run_id:
                 from . import runs as runs_service
                 runs_service.set_status(
                     conn, old_run_id, "suspended", from_statuses=("running",),
-                    suspend_kind=runs_service.SUSPEND_SYSTEM_RESTART)
+                    suspend_kind=runs_service.SUSPEND_IDLE)
             # 旧槽只是释放进程，session 仍可恢复：槽状态回到 idle。
             if r.context_key:
                 self._slot_persist(r, status="idle", conn=conn)
