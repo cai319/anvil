@@ -5,7 +5,7 @@ import {
   ChannelKnowledgePanel, KNOWLEDGE_MODE_LABEL, KnowledgeRepoPanel,
   TaskKnowledgePanel,
 } from "../../components/TaskKnowledgePanels";
-import { UNBOUND_CHANNEL_VIEW } from "../../channelView";
+import { UNBOUND_CHANNEL_VIEW, channelTabHref } from "../../channelView";
 import { TaskIssueBoardPanel } from "./TaskIssueBoardPanel";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
@@ -228,7 +228,11 @@ export function TaskSidePanel({ model }: { model: TaskDetailModel }) {
           {task.archived_at && (
             <>
               <dt>归档</dt>
-              <dd><a href="/archive">{task.archived_at.slice(0, 10)} · 查看归档</a></dd>
+              <dd>
+                <a href={channelTabHref(task.workspace?.id ?? task.workspace_id, "tasks")}>
+                  {task.archived_at.slice(0, 10)} · 查看归档
+                </a>
+              </dd>
             </>
           )}
         </dl>
