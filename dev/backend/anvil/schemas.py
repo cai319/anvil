@@ -1587,6 +1587,7 @@ class ReconcileRunOut(BaseModel):
     task_id: str | None = None
     status: str
     started_at: str | None = None
+    suspend_kind: str | None = None
 
 
 class ReconcileWorkflowOut(BaseModel):
