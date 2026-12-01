@@ -77,11 +77,16 @@ diff 上限初始为 400 行占位，试点阶段一按 P90 重算；时长上�
 严格档（strict）是**可选**的：普通任务派发只需要标准档运行时金丝雀通过，严格档仅用于
 PoC/动态验证；严格档未启用不会阻断普通任务派发。
 
-- Windows 上 Claude Code 的 canary/角色启动会自动从宿主
-  `%USERPROFILE%\.claude\.credentials.json`（或 `CLAUDE_CONFIG_DIR`）读取 OAuth
-  access token 并注入 `CLAUDE_CODE_OAUTH_TOKEN`；显式 `ANTHROPIC_API_KEY` /
-  `ANTHROPIC_AUTH_TOKEN` / `CLAUDE_CODE_OAUTH_TOKEN` 优先。token 会进入沙箱进程，
-  standard 档不是安全边界；不可信代码用 WSL 严格档。
+- Windows 上推荐在启动后端的终端显式设置持久网关凭证：
+  `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`（或 `ANTHROPIC_API_KEY` /
+  `CLAUDE_CODE_OAUTH_TOKEN`）。显式 env 原样透传、优先级最高；会话级
+  `127.0.0.1` 代理不建议长期写死。
+- 作为兜底，没有显式模型凭证时，Claude Code canary/角色启动才会桥接宿主
+  `.claude/settings.json` / `settings.local.json` 中 `env` 的 `ANTHROPIC_*`
+  （网关地址、token、模型名等）；再没有才回退到宿主
+  `%USERPROFILE%\.claude\.credentials.json` 的 OAuth token。
+  token 会进入沙箱进程，standard 档不是安全边界；不可信代码用 WSL 严格档。
+  WSL 内 `127.0.0.1` 指向 WSL 自身，需要改用宿主网关地址。
 - 目录：`data/sandbox/instances`（角色实例/探针）、`data/sandbox/jobs`（严格档作业）、
   `data/sandbox/probes`（MCP 探针临时 home）。这些目录都不应提交到 Git。
 - **Windows standard**：命名 Job Object 提供进程树回收、进程数上限（256）与 Job

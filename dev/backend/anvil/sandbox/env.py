@@ -45,6 +45,17 @@ _CLAUDE_ENV_AUTH_KEYS = (
     "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
 )
 
+# settings.json 里只桥接 Claude/Anthropic 相关变量，避免把任意宿主 env 带进沙箱。
+_CLAUDE_SETTINGS_EXTRA_KEYS = frozenset({
+    "API_TIMEOUT_MS",
+    "ENABLE_TOOL_SEARCH",
+    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
+})
+
+
+def _is_claude_settings_key(key: str) -> bool:
+    return key.startswith("ANTHROPIC_") or key in _CLAUDE_SETTINGS_EXTRA_KEYS
+
 
 def _host_claude_config_dir(env: dict[str, str]) -> Path | None:
     raw = str(env.get("CLAUDE_CONFIG_DIR") or "").strip()
@@ -54,6 +65,41 @@ def _host_claude_config_dir(env: dict[str, str]) -> Path | None:
     if not profile:
         return None
     return Path(profile).expanduser() / ".claude"
+
+
+def host_claude_settings_env(env: dict[str, str], *,
+                             windows: bool | None = None) -> dict[str, str]:
+    """读取宿主 Claude Code settings.json 中代理/模型相关的 ``env``。
+
+    本机常用 ``ANTHROPIC_BASE_URL=http://127.0.0.1:<port>`` +
+    ``ANTHROPIC_AUTH_TOKEN`` 走本地代理；这些值通常只存在于宿主的
+    ``.claude/settings.json``，HOME 被沙箱重定向后 Claude Code 读不到。
+    只桥接 ANTHROPIC_* 与少量 Claude 运行变量，不复制整份 settings。
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if not windows:
+        return {}
+    cfg = _host_claude_config_dir(env)
+    if cfg is None:
+        return {}
+    merged: dict[str, str] = {}
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            payload = json.loads((cfg / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError, AttributeError):
+            continue
+        values = payload.get("env") if isinstance(payload, dict) else None
+        if not isinstance(values, dict):
+            continue
+        for key, value in values.items():
+            text_key = str(key or "").strip()
+            if not _is_claude_settings_key(text_key) or value is None:
+                continue
+            text = str(value).strip()
+            if text:
+                merged[text_key] = text
+    return merged
 
 
 def host_claude_oauth_token(env: dict[str, str], *,
@@ -105,7 +151,7 @@ def prepare_home(workspace: str | None, role_home: str | None,
 
 
 def apply_standard_env(env: dict[str, str], *, home: Path, tmp: Path,
-                       inject_claude_oauth: bool = False) -> dict[str, str]:
+                       inject_claude_auth: bool = False) -> dict[str, str]:
     """在已清洗的环境上覆盖 HOME/TMP/缓存；ANVIL_* 运行变量保持不变。"""
     out = dict(env)
     # 先剥掉宿主会话标记；再兜底剥掉仍指向宿主路径的 CLAUDE_CODE_*（模型凭证除外）。
@@ -141,9 +187,15 @@ def apply_standard_env(env: dict[str, str], *, home: Path, tmp: Path,
     if drive:
         out["HOMEDRIVE"] = drive
         out["HOMEPATH"] = tail
-    if inject_claude_oauth and not any(
-            str(out.get(key) or "").strip() for key in _CLAUDE_ENV_AUTH_KEYS):
-        token = host_claude_oauth_token(env)
-        if token:
-            out["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    if inject_claude_auth:
+        # 宿主 settings.json 的代理/模型 env 优先于 OAuth 文件；进程环境已显式
+        # 设置的 key 仍最高优先，不被 settings 覆盖。
+        for key, value in host_claude_settings_env(env).items():
+            if not str(out.get(key) or "").strip():
+                out[key] = value
+        if not any(
+                str(out.get(key) or "").strip() for key in _CLAUDE_ENV_AUTH_KEYS):
+            token = host_claude_oauth_token(env)
+            if token:
+                out["CLAUDE_CODE_OAUTH_TOKEN"] = token
     return out
