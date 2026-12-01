@@ -1,0 +1,317 @@
+"""定义层共享常量与低层 helper：无内部子模块依赖（兼容门面 re-export）。"""
+from __future__ import annotations
+
+import re
+import sqlite3
+from ... import config
+from ...definition_schema import (
+    entry_texts,
+)
+from ...util import (
+    ConflictError, jloads,
+)
+from .. import ledger
+from ..workflow_common import (
+    logger,
+)
+
+
+def _as_list(value) -> list:
+    return list(value) if isinstance(value, (list, tuple)) else []
+
+
+def _hint_flag(value, where: str) -> int:
+    """subagent_hint 只接受 JSON bool（内部生成步骤也允许 0/1）。"""
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, int) and value in (0, 1):
+        return value
+    raise ConflictError(f"{where}.subagent_hint must be a JSON boolean (true|false)")
+
+
+def _role_runtime_id(conn: sqlite3.Connection, role_slug: str | None) -> str | None:
+    """角色绑定的 runtime id；未绑定时回退系统默认 runtime。"""
+    if role_slug:
+        row = conn.execute(
+            "SELECT definition_json FROM roles WHERE slug=?", (role_slug,)).fetchone()
+        if row is not None:
+            definition = jloads(row["definition_json"], {})
+            runtime = definition.get("runtime")
+            if isinstance(runtime, dict):
+                runtime = runtime.get("id")
+            if runtime:
+                return str(runtime)
+    return config.DEFAULT_RUNTIME
+
+
+def _runtime_supports_subagents(conn: sqlite3.Connection,
+                                role_slug: str | None) -> bool:
+    """与 `graph.nodes._supports_subagents` 同口径：DB capabilities → YAML 定义。"""
+    from .. import runtime as runtime_service
+
+    runtime_id = _role_runtime_id(conn, role_slug)
+    if not runtime_id:
+        return False
+    row = runtime_service.get(conn, runtime_id) or {}
+    caps = row.get("capabilities") or {}
+    if isinstance(caps, str):
+        caps = jloads(caps, {})
+    if isinstance(caps, dict) and "supports_subagents" in caps:
+        return bool(caps["supports_subagents"])
+    definition = runtime_service.load_definitions().get(runtime_id) or {}
+    return bool((definition.get("capabilities") or {}).get("supports_subagents"))
+
+
+def _effective_hint(conn: sqlite3.Connection, role_slug: str | None, value,
+                    *, where: str, task_id: str | None = None,
+                    workflow_id: str | None = None) -> int:
+    """能力感知的 hint：角色 runtime 不支持时一律降为 false 并审计（不拒绝草案）。"""
+    requested = _hint_flag(value, where)
+    if not requested:
+        return 0
+    if _runtime_supports_subagents(conn, role_slug):
+        return 1
+    runtime_id = _role_runtime_id(conn, role_slug)
+    try:
+        ledger.emit(
+            conn, "subagent_hint.downgraded", task_id=task_id,
+            workflow_id=workflow_id, actor_type="system", actor="validator",
+            payload={
+                "where": where, "role": role_slug or None,
+                "runtime": runtime_id, "requested": True, "effective": False,
+                "reason": "runtime does not support subagents",
+            })
+    except Exception:  # noqa: BLE001 —— 审计失败不阻断降级
+        pass
+    logger.info(
+        "subagent_hint downgraded: %s role=%s runtime=%s", where, role_slug, runtime_id)
+    return 0
+
+
+def _decide_stage(decision_role: str, verify_role: str,
+                  verify2_role: str | None = None) -> str | None:
+    """decide 与验证角色重合时返回 stage 槽名。
+
+    上下文隔离只避免同一会话自判，并不隔离模型错误：相同角色的两段会话
+    仍是同一模型，可能犯同类错误。
+    """
+    role = str(decision_role or "").strip()
+    if role and role in {str(verify_role or "").strip(),
+                         str(verify2_role or "").strip()}:
+        return "decide"
+    return None
+
+
+# ---- loop schema v2（issue #66）：kind / roles / 服务端默认 body ----------
+#
+# schema_version=2 的新定义里，每个 step-level loop 必须声明 kind 与 roles；
+# 省略 body 时服务端按 kind 生成默认阶段序列，并写回 definition 供审批与审计。
+# 没有 schema_version（或 =1）的旧定义完全保持原行为。
+
+LOOP_V2_KINDS = ("delivery", "verification", "integration", "refactor")
+
+# kind → 默认 body 阶段：(id, 标题, step kind, 依赖)。
+_LOOP_V2_DEFAULT_BODY: dict[str, tuple[tuple[str, str, str, tuple[str, ...]], ...]] = {
+    "delivery": (
+        ("implement", "实现", "task", ()),
+        ("verify", "验证", "task", ("implement",)),
+        ("fix", "修复", "task", ("verify",)),
+        ("decide", "决策", "decision", ("fix",)),
+    ),
+    "refactor": (
+        ("implement", "实现", "task", ()),
+        ("verify", "验证", "task", ("implement",)),
+        ("fix", "修复", "task", ("verify",)),
+        ("decide", "决策", "decision", ("fix",)),
+    ),
+    "verification": (
+        ("verify", "验证", "task", ()),
+        ("fix", "修复", "task", ("verify",)),
+    ),
+    "integration": (
+        ("verify", "验证", "task", ()),
+        ("decide", "决策", "decision", ("verify",)),
+    ),
+}
+
+# 决策步骤必须能退回重做：交付/重构退回实现，集成退回验证。
+_LOOP_V2_DEFAULT_REWORK = {
+    "delivery": ("implement",),
+    "refactor": ("implement",),
+    "integration": ("verify",),
+}
+
+# 生成默认 body 时必需的角色阶段。
+_LOOP_V2_REQUIRED_ROLES = {
+    kind: tuple(stage[0] for stage in stages)
+    for kind, stages in _LOOP_V2_DEFAULT_BODY.items()
+}
+
+
+REFACTOR_CYCLE_PHASES = ("expand", "migrate", "contract")
+
+
+# 硬上限（issue #68 / T11）：只对 schema_version>=2 生效。旧定义保持既有
+# 行为——body≥1、cycles 可为字符串、嵌套上限 MAX_LOOP_DEPTH=3。
+LOOP_V2_MAX_TOP_LEVEL = 3
+LOOP_V2_MAX_DEPTH = 2          # 顶层 loop 记为第 1 层
+LOOP_V2_BODY_MIN = 2
+LOOP_V2_BODY_MAX = 6
+LOOP_V2_MAX_CYCLES = 50
+LOOP_V2_MAX_EXPANDED_SLICES = 200
+
+
+def _has_step_loop(definition: dict) -> bool:
+    """definition 是否含 step 级 loop（与顶层 plan_slices+loop 模板不同）。"""
+    steps = definition.get("steps") or definition.get("children") or []
+    return any(isinstance(step, dict) and isinstance(step.get("loop"), dict)
+               for step in steps)
+
+
+# 嵌套 loop 的最大层数（顶层 loop 记为第 1 层）。超过上限直接拒绝，避免
+# 展开规模失控和递归栈问题。
+MAX_LOOP_DEPTH = 3
+
+
+# 交付 loop 启发式（issue #29）：body 逻辑步骤的语义分类只用于识别
+# 「平级全局 dev/test loop」这一反模式，不限制 body 形状，也不要求固定阶段。
+# 分类以 id/title/role 的常见措辞为信号；识别不了时归为 other，保持放行。
+_DECIDE_HINTS = (
+    "decide", "decision", "approv", "signoff", "sign-off", "gate",
+    "决策", "裁定", "审批", "放行",
+)
+_VERIFY_HINTS = (
+    "test", "verify", "verification", "check", "qa", "valid", "review",
+    "audit", "inspect", "assess", "测试", "验证", "校验", "复核", "检查",
+    "审查", "审计",
+)
+_FIX_HINTS = (
+    "fix", "repair", "remediat", "rework", "修复", "返工", "补证",
+)
+_IMPLEMENT_HINTS = (
+    "implement", "impl", "build", "dev", "code", "develop", "write",
+    "deliver", "scope", "design", "create", "setup", "add", "refactor",
+    "实现", "开发", "编码", "编写", "交付", "设计", "搭建", "重构",
+)
+
+
+def _is_v2_definition(definition: dict) -> bool:
+    """definition 是否声明 schema_version=2（严格循环校验只对 v2 生效）。"""
+    raw = definition.get("schema_version")
+    if raw is None or isinstance(raw, bool):
+        return False
+    try:
+        return int(raw) == 2
+    except (TypeError, ValueError):
+        return False
+
+
+def _consumer_from_step(loop: dict) -> str | None:
+    """loop.cycles 若是 ``{"from_step": "<plan_step>"}`` 返回生产者步骤 id。
+
+    消费者 loop（T22）：创建时只知道生产者步骤，cycles 要等运行时盘点结果。
+    """
+    if not isinstance(loop, dict):
+        return None
+    raw = loop.get("cycles")
+    if not isinstance(raw, dict):
+        return None
+    return str(raw.get("from_step") or "").strip() or None
+
+
+LOOP_PHASES = ("execute", "verify", "fix", "verify2", "decide")
+
+
+LOOP_HINT_PHASES = ("scope", *LOOP_PHASES)
+
+
+# 存量模板（升级前发布/已落库的 workflow 定义）可能让 decide 与 verify 共用角色。
+# 这类定义只能由服务端在套用旧模板 / 重启旧 workflow 时放行；新的 loop 模板
+# 必须显式分离角色，避免同一角色自判。放行后 decide 步骤走 stage 槽。
+LEGACY_EQUAL_ROLE_MARKER = "legacy_equal_decide_verify"
+
+
+SLICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+LOOP_RESERVED_IDS = {"scope", "verify", "fix", "verify2", "decide"}
+
+
+def _merge_unique(*groups) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for group in groups:
+        for item in _as_list(group):
+            text = str(item).strip()
+            if text and text not in seen:
+                seen.add(text)
+                out.append(text)
+    return out
+
+
+ENTRY_HEADER = (
+    "## 入口准则（开始前逐条确认；不满足先与相关角色确认或升级，不得带着缺失条件开工）"
+)
+
+
+def _entry_list(value, *, where: str) -> list[str]:
+    """规范化入口准则（委托 ``definition_schema.entry_texts``，单一实现）。
+
+    入口准则是 Cindy 在设计 workflow 时写下的前置条件；运行时只作为提示与
+    自检依据，不改变调度（依赖完成等机械门仍由引擎保证）。
+    """
+    return entry_texts(value, where=where)
+
+
+def _entry_block(entry: list[str]) -> str:
+    if not entry:
+        return ""
+    return ENTRY_HEADER + "\n" + "\n".join(f"- {text}" for text in entry)
+
+
+def _apply_entry(instructions, entry) -> str:
+    """把入口准则渲染成步骤指令的前置块；幂等（已渲染则不重复）。"""
+    text = str(instructions or "").strip()
+    items = _entry_list(entry, where="step entry")
+    if not items or ENTRY_HEADER in text:
+        return text
+    block = _entry_block(items)
+    return block + ("\n\n" + text if text else "")
+
+
+# ---- 迭代准则注入（issue #72 / T15） ---------------------------------------
+#
+# loop.entry/acceptance 是整轮共同要求，cycle.entry/acceptance 是该 cycle 的要求。
+# 二者注入该 cycle 下每个 slice 的指令里，作为「迭代要求（cycle）」区块，并要求
+# slice 结合自身阶段细化自己的准则；绝不把它们逐字复制成 slice 验收。
+CYCLE_REQUIREMENTS_HEADER = "## 迭代要求（cycle）"
+
+
+SLICE_COLLAB_RULE = (
+    "协作路由（先判断再行动）：先查 workflow 是否已排定该产出（有则别重复建单；顺序不对 @cindy）；"
+    "本 step 验收依赖的结果：自己做 / 同角色只读用 subagent / 仅评审用 mention / "
+    "另一角色独立验收用委派；本 step 不依赖、切片外且需独立上下文的工作用 dispatch；"
+    "都不适用就记录，不新建工作。"
+)
+
+
+def _append_collab_rule(text: str) -> str:
+    text = str(text or "").strip()
+    if SLICE_COLLAB_RULE in text:
+        return text
+    return (text + "\n\n" + SLICE_COLLAB_RULE) if text else SLICE_COLLAB_RULE
+
+
+# ---- plan gate：Brief 覆盖矩阵与评审包 ------------------------------------
+
+_PATHISH_RE = re.compile(r"[/*\\]")
+
+
+def _slice_brief_refs(raw_slice: dict) -> list[str]:
+    for key in ("brief_refs", "covers", "addresses", "verifies", "coverage"):
+        if raw_slice.get(key) is not None:
+            return [str(x).strip() for x in _as_list(raw_slice.get(key))
+                    if str(x).strip()]
+    return []
