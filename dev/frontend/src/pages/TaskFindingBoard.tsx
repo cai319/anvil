@@ -8,6 +8,12 @@ import { FindingDrawer, FINDING_STATUS_LABEL, riskLabel, severityLabel, sortFind
 import { Icon } from "../components/Icon";
 import { confirmDialog } from "../components/dialogs";
 import { formatDateTime } from "../time";
+import {
+  DEFAULT_LIST_LIMIT,
+  DEFAULT_LIST_STEP,
+  growWindowLimit,
+  headWindow,
+} from "../listWindow";
 
 const STATUS_FILTERS: { key: string; label: string }[] = [
   { key: "", label: "全部状态" },
@@ -47,6 +53,7 @@ export function TaskFindingBoard({ taskId, onChanged, initialFindingId }: {
   const [bulkBusy, setBulkBusy] = useState(false);
   const [exportResult, setExportResult] = useState<FindingExportResult | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [findingLimit, setFindingLimit] = useState(DEFAULT_LIST_LIMIT);
 
   const load = useCallback((silent = false) => {
     if (!silent) setLoading(true);
@@ -105,6 +112,8 @@ export function TaskFindingBoard({ taskId, onChanged, initialFindingId }: {
     }
     return true;
   }));
+  // 大问题板只渲染窗口内的条目，其余通过“显示更多”展开。
+  const filteredPage = headWindow(filtered, findingLimit);
 
   const board: FindingBoard | null = summary?.board ?? null;
   const counts = summary?.counts || {};
@@ -327,7 +336,7 @@ export function TaskFindingBoard({ taskId, onChanged, initialFindingId }: {
           )}
 
           <div className="finding-list">
-            {filtered.map((f) => (
+            {filteredPage.visible.map((f) => (
               <button type="button" key={f.id} className={`finding-card is-${f.status}`}
                 onClick={() => setSelected(f.id)}>
                 <span className={`finding-sev is-${f.severity}`}>
@@ -364,6 +373,13 @@ export function TaskFindingBoard({ taskId, onChanged, initialFindingId }: {
                 <span className="finding-card-arrow" aria-hidden="true">›</span>
               </button>
             ))}
+            {filteredPage.hidden > 0 && (
+              <button type="button" className="small finding-list-more"
+                onClick={() => setFindingLimit(growWindowLimit(
+                  findingLimit, filtered.length, DEFAULT_LIST_STEP))}>
+                显示更多 {filteredPage.hidden} 条
+              </button>
+            )}
           </div>
         </>
       )}

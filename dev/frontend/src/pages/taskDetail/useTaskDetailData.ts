@@ -19,6 +19,12 @@ import {
   DEFAULT_TL_KIND, readInitialTaskRoute,
   type TaskTab, type TimelineFilter,
 } from "./taskDetailHelpers";
+import { buildDecisionsById, buildRelatedTaskIds } from "./taskDetailSelectors";
+import type {
+  TaskDetailHeaderModel,
+  TaskDetailSideModel,
+  TaskRoleLive,
+} from "./taskDetailModels";
 
 export function useTaskDetailData(id: string) {
   const initialRoute = useRef(readInitialTaskRoute()).current;
@@ -102,7 +108,7 @@ export function useTaskDetailData(id: string) {
     [workflowView],
   );
 
-  const refreshWorkflow = () => {
+  const refreshWorkflow = useCallback(() => {
     const req = ++workflowReqRef.current;
     const current = api.getTaskWorkflow(id)
       .then((wf) => {
@@ -134,7 +140,7 @@ export function useTaskDetailData(id: string) {
         if (req === workflowReqRef.current) setTaskLeases(null);
       }),
     ]);
-  };
+  }, [id]);
 
   useEffect(() => {
     api.listTaskLeases(id).then(setTaskLeases).catch(() => setTaskLeases(null));
@@ -161,7 +167,7 @@ export function useTaskDetailData(id: string) {
   }, [displayWorkflow?.id, displayWorkflow?.updated_at]);
 
   /** 统一子任务投影；旧后端无 /children 时回退到两个旧端点。 */
-  const refreshChildren = () => {
+  const refreshChildren = useCallback(() => {
     const apply = (items: TaskChild[]) => {
       setChildren(items);
       setDelegations(items
@@ -184,13 +190,15 @@ export function useTaskDetailData(id: string) {
           ...dispatchRows.map(childFromDispatch),
         ]);
       }));
-  };
+  }, [id]);
 
-  const refreshDrafts = () =>
-    api.listDrafts(id).then(setDrafts).catch(() => setDrafts([]));
+  const refreshDrafts = useCallback(
+    () => api.listDrafts(id).then(setDrafts).catch(() => setDrafts([])),
+    [id],
+  );
 
-  const refreshDeliverables = () =>
-    api.getTaskDeliverables(id)
+  const refreshDeliverables = useCallback(
+    () => api.getTaskDeliverables(id)
       .then((next) => {
         setDeliverables(next);
         setDeliverablesLoaded(true);
@@ -200,15 +208,19 @@ export function useTaskDetailData(id: string) {
         // 失败时保留上一次成功的数据，只记录错误；首次失败仍保持 loaded=false，
         // 交给界面展示错误态而不是空态。
         setDeliverablesError(String(e));
-      });
+      }),
+    [id],
+  );
 
-  const refreshRoleStates = () =>
-    api.getTaskRoleStates(id).then((res) => {
+  const refreshRoleStates = useCallback(
+    () => api.getTaskRoleStates(id).then((res) => {
       setRoleStates(Object.fromEntries(res.roles.map((r) => [r.role_slug, r])));
-    }).catch(() => setRoleStates({}));
+    }).catch(() => setRoleStates({})),
+    [id],
+  );
 
-  const refresh = () =>
-    Promise.all([api.getTask(id), api.getTaskTimeline(id), api.listTaskRuns(id),
+  const refresh = useCallback(
+    () => Promise.all([api.getTask(id), api.getTaskTimeline(id), api.listTaskRuns(id),
       api.getClarification(id).catch(() => null),
       api.listTaskDecisions(id).catch(() => [])])
       .then(([t, tl, runs, clar, decs]) => {
@@ -245,7 +257,9 @@ export function useTaskDetailData(id: string) {
         // 任务被删除：停止轮询（不再被 SSE tick 唤醒），给出可返回大厅的提示
         if (isNotFound(e)) setGone(true);
         else setError(String(e));
-      });
+      }),
+    [id, roles],
+  );
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = threadRef.current;
@@ -331,7 +345,7 @@ export function useTaskDetailData(id: string) {
     }
   }, [id, tab, tlKind, scrollToBottom]);
 
-  const selectTab = (next: TaskTab) => {
+  const selectTab = useCallback((next: TaskTab) => {
     setTab(next);
     if (next === "workflow") void refreshWorkflow();
     try {
@@ -343,7 +357,7 @@ export function useTaskDetailData(id: string) {
     } catch {
       // 地址栏同步失败不影响页签切换
     }
-  };
+  }, [refreshWorkflow]);
 
   // 问题板被关闭或任务未启用时，深链到 findings 的回退。
   useEffect(() => {
@@ -363,12 +377,12 @@ export function useTaskDetailData(id: string) {
     }
   }, [timeline.length, tab, task?.id, id, scrollToBottom]);
 
-  const onThreadScroll = () => {
+  const onThreadScroll = useCallback(() => {
     if (autoScrollingRef.current) return;  // 程序化滚动不改写“用户是否在底部”
     const el = threadRef.current;
     if (!el) return;
     pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-  };
+  }, []);
   // 线程高度由 flex/视口计算，首帧时可能还没有最终高度；ResizeObserver 在拿到
   // 真实 clientHeight 后再滚到底，避免打开任务时停在最旧消息。
   useEffect(() => {
@@ -418,7 +432,7 @@ export function useTaskDetailData(id: string) {
     };
   }, [task?.description, descOpen, tab, panel.collapsed]);
 
-  const act = async (fn: () => Promise<unknown>) => {
+  const act = useCallback(async (fn: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
     setRevisionNotice(null);
@@ -437,29 +451,32 @@ export function useTaskDetailData(id: string) {
     } finally {
       setBusy(false);
     }
-  };
+  }, [refresh, refreshDrafts, refreshWorkflow]);
 
   // Slice 级决策：按 decision_id 映射状态与目标角色；答复带 decision_id 精确路由。
   const decisionsById = useMemo(
-    () => Object.fromEntries(decisions.map((d) => [d.id, d])),
+    () => buildDecisionsById(decisions),
     [decisions],
   );
-  const answerDecision = (decisionId: string, answer: unknown, message: string) => {
+  const answerDecision = useCallback((decisionId: string, answer: unknown, message: string) => {
     const decision = decisionsById[decisionId];
     const target = decision?.role_slug;
     if (!target) return;
     void act(() => api.answerDecision(id, target, decisionId, message, answer));
-  };
+  }, [decisionsById, act, id]);
 
   /** 任务信息面板统一取数：点灯、状态徽标、排队数、详情文案。 */
-  const relatedTaskIds = task
-    ? [
-      task.id,
-      ...delegations.map((d) => d.id),
-      ...dispatches.map((d) => d.target_task_id),
-    ]
-    : [];
-  const roleLiveFor = (slug: string) => {
+  const relatedTaskIds = useMemo(
+    () => (task
+      ? buildRelatedTaskIds(
+        task.id,
+        delegations.map((d) => d.id),
+        dispatches.map((d) => d.target_task_id),
+      )
+      : []),
+    [task, delegations, dispatches],
+  );
+  const roleLiveFor = useCallback((slug: string): TaskRoleLive => {
     const t = task!;
     const rt = roleRuntimes[slug];
     const ctxList = (rt?.contexts ?? []).filter((c) => c.task_id === t.id);
@@ -527,7 +544,22 @@ export function useTaskDetailData(id: string) {
       slug, rt, claim: (t.role_claims ?? []).find((c) => c.role_slug === slug),
       state, queued: state.queued, detail, title: `${display}：${state.title}`,
     };
-  };
+  }, [task, roleRuntimes, runs, dispatches, roleStates, workflow,
+    relatedTaskIds, roles]);
+
+  // 面板边界模型：依赖刻意收窄到各面板真正读取的字段，
+  // 输入框草稿等局部状态变化不会让头部/侧栏重新渲染。
+  const headerModel = useMemo<TaskDetailHeaderModel>(() => ({
+    id, task, busy, act, timeline, workflow, findingSummary, children,
+    deliverables, panel, tab, selectTab, setError, setBusy,
+  }), [id, task, busy, act, timeline, workflow, findingSummary, children,
+    deliverables, panel, tab, selectTab]);
+
+  const sideModel = useMemo<TaskDetailSideModel>(() => ({
+    task, roles, roleLiveFor, panel, descRef, descOpen, descOverflow,
+    setDescOpen, liveSlugs, refresh, setTask, selectTab,
+  }), [task, roles, roleLiveFor, panel, descRef, descOpen, descOverflow,
+    liveSlugs, refresh, selectTab]);
 
   return {
     id,
@@ -606,6 +638,8 @@ export function useTaskDetailData(id: string) {
     onThreadScroll,
     relatedTaskIds,
     roleLiveFor,
+    headerModel,
+    sideModel,
   };
 }
 

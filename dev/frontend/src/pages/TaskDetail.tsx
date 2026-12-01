@@ -40,7 +40,7 @@ export function TaskDetail({ id }: { id: string }) {
       {error && (
         <ErrorNotice message={error} onRetry={() => { model.setError(null); void model.refresh(); }} />
       )}
-      <TaskDetailHeader model={model} />
+      <TaskDetailHeader model={model.headerModel} />
       {revisionNotice && <p className="error task-inline-error">{revisionNotice}</p>}
 
       <div className={`task-tab-body ${tab === "chat" ? "is-chat" : ""} ${tab === "workflow" ? "is-workflow" : ""} ${tab === "findings" ? "is-findings" : ""} ${tab === "deliverables" ? "is-deliverables" : ""}`}>

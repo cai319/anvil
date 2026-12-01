@@ -1,6 +1,21 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLiveRefresh } from "../useLiveRefresh";
-import { api, type Channel, type Lesson, type Proposal, type Role } from "../api/client";
+import {
+  api, type Channel, type KnowledgeRepoProfile, type Lesson, type Proposal,
+  type Role, type Task,
+} from "../api/client";
+import {
+  countPendingProposals,
+  knowledgeTabCountsFromStats,
+  statsInputFrom,
+  type KnowledgeTabCounts,
+} from "../knowledgeSummary";
+import {
+  DEFAULT_LIST_LIMIT,
+  DEFAULT_LIST_STEP,
+  growWindowLimit,
+  headWindow,
+} from "../listWindow";
 import { PageHeader } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { CompletionFlag } from "../components/CompletionFlag";
@@ -180,10 +195,12 @@ function LessonList({ lessons, roles, empty, dateKey, onOpen, onDelete }: {
   onOpen: (lesson: Lesson) => void;
   onDelete?: (lesson: Lesson) => void;
 }) {
+  const [limit, setLimit] = useState(DEFAULT_LIST_LIMIT);
   if (lessons.length === 0) return <p className="muted">{empty}</p>;
+  const page = headWindow(lessons, limit);
   return (
     <ul className="lesson-list">
-      {lessons.map((lesson) => (
+      {page.visible.map((lesson) => (
         <li key={lesson.id} className="lesson-row-wrap">
           <button type="button" className="lesson-row" onClick={() => onOpen(lesson)}>
             <LessonSource lesson={lesson} roles={roles} />
@@ -232,6 +249,14 @@ function LessonList({ lessons, roles, empty, dateKey, onOpen, onDelete }: {
           )}
         </li>
       ))}
+      {page.hidden > 0 && (
+        <li>
+          <button type="button" className="small"
+            onClick={() => setLimit(growWindowLimit(limit, lessons.length, DEFAULT_LIST_STEP))}>
+            显示更多 {page.hidden} 条
+          </button>
+        </li>
+      )}
     </ul>
   );
 }
@@ -250,17 +275,17 @@ const SCOPES: { key: Scope; label: string }[] = [
 
 export function Knowledge() {
   const [scope, setScope] = useState<Scope>("channel");
-  // 统计数字依赖各 tab 首次加载的数据；先挂载数据页签（隐藏），
-  // 否则首次进入时角色/任务/主题的计数为空，点开后才出现。
-  const [visited, setVisited] = useState<Set<Scope>>(
-    () => new Set<Scope>(["channel", "task", "topic", "role"]));
-  const [counts, setCounts] = useState<Record<string, number>>({});
+  // 页签徽标只依赖一次摘要请求；隐藏页签不再挂载，因此不会发请求或轮询。
+  const [counts, setCounts] = useState<KnowledgeTabCounts>({
+    channel: 0, task: 0, topic: 0, role: 0, shared: 0,
+  });
   const [pending, setPending] = useState<Lesson[]>([]);
   const [approved, setApproved] = useState<Lesson[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
-  const [repoOptions, setRepoOptions] = useState<string[]>(["shared"]);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [catalogRepos, setCatalogRepos] = useState<KnowledgeRepoProfile[]>([]);
   const [lessonTitle, setLessonTitle] = useState("");
   const [lessonTldr, setLessonTldr] = useState("");
   const [content, setContent] = useState("");
@@ -271,51 +296,61 @@ export function Knowledge() {
   const [proposeOpen, setProposeOpen] = useState(false);
   const [proposing, setProposing] = useState(false);
   const [detail, setDetail] = useState<Lesson | null>(null);
+  const [proposalLimit, setProposalLimit] = useState(DEFAULT_LIST_LIMIT);
   const [error, setError] = useState<string | null>(null);
 
-  const setChannelTotal = useCallback(
-    (n: number) => setCounts((prev) => ({ ...prev, channel: n })), []);
-  const setTaskTotal = useCallback(
-    (n: number) => setCounts((prev) => ({ ...prev, task: n })), []);
-  const setTopicTotal = useCallback(
-    (n: number) => setCounts((prev) => ({ ...prev, topic: n })), []);
-  const setRoleTotal = useCallback(
-    (n: number) => setCounts((prev) => ({ ...prev, role: n })), []);
-
-  useEffect(() => {
-    setVisited((prev) => (prev.has(scope) ? prev : new Set(prev).add(scope)));
-  }, [scope]);
-
-  const refresh = () =>
-    Promise.all([
-      api.listLessons("pending"),
-      api.listLessons("approved"),
-      api.listProposals(),
+  // 页面外壳元数据：角色/任务/频道/知识仓库/提案。页签内容各自按需加载。
+  const refreshMeta = useCallback(
+    () => Promise.all([
       api.listRoles(),
-      api.listTasks().catch(() => []),
+      api.listTasks().catch(() => [] as Task[]),
       api.listChannels().catch(() => [] as Channel[]),
       api.listKnowledgeRepos().catch(() => ({ repos: [], total: 0, enabled: false })),
+      api.listProposals().catch(() => [] as Proposal[]),
     ])
-      .then(([p, a, props, rs, tasks, chans, catalog]) => {
+      .then(([rs, taskRows, chans, catalog, props]) => {
+        setRoles(rs);
+        setTasks(taskRows);
+        setChannels(chans);
+        setCatalogRepos(catalog.repos ?? []);
+        setProposals(props);
+      })
+      .catch((e) => setError(String(e))),
+    [],
+  );
+
+  // 页签计数统一从一次摘要接口派生，避免通过挂载隐藏页签来统计。
+  const refreshCounts = useCallback(
+    () => api.getKnowledgeStats()
+      .then((stats) => setCounts(knowledgeTabCountsFromStats(statsInputFrom(stats))))
+      .catch(() => {}),
+    [],
+  );
+
+  const refreshLessons = useCallback(
+    () => Promise.all([api.listLessons("pending"), api.listLessons("approved")])
+      .then(([p, a]) => {
         setPending(p.map(normalizeLesson));
         setApproved(a.map(normalizeLesson));
-        setProposals(props);
-        setRoles(rs);
-        setChannels(chans);
-        const names = new Set<string>(["shared"]);
-        for (const item of catalog.repos ?? []) if (item.repo) names.add(item.repo);
-        for (const lesson of [...p, ...a]) if (lesson.repo) names.add(lesson.repo);
-        for (const task of tasks) if (task.repo) names.add(task.repo);
-        for (const channel of chans) if (channel.repo) names.add(channel.repo);
-        setRepoOptions([...names].sort((x, y) => (
-          x === "shared" ? -1 : y === "shared" ? 1 : x.localeCompare(y)
-        )));
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => setError(String(e))),
+    [],
+  );
 
+  const refresh = useCallback(
+    () => Promise.all([
+      refreshMeta(),
+      refreshCounts(),
+      scope === "shared" ? refreshLessons() : Promise.resolve(),
+    ]),
+    [refreshMeta, refreshCounts, refreshLessons, scope],
+  );
+
+  useEffect(() => { void refreshMeta(); void refreshCounts(); },
+    [refreshMeta, refreshCounts]);
   useEffect(() => {
-    refresh();
-  }, []);
+    if (scope === "shared") void refreshLessons();
+  }, [scope, refreshLessons]);
 
   useLiveRefresh(refresh, {
     topics: ["task", "proposal"],
@@ -323,6 +358,17 @@ export function Knowledge() {
     pollMs: 60_000,
     initial: false,
   });
+
+  const repoOptions = useMemo(() => {
+    const names = new Set<string>(["shared"]);
+    for (const item of catalogRepos) if (item.repo) names.add(item.repo);
+    for (const lesson of [...pending, ...approved]) if (lesson.repo) names.add(lesson.repo);
+    for (const task of tasks) if (task.repo) names.add(task.repo);
+    for (const channel of channels) if (channel.repo) names.add(channel.repo);
+    return [...names].sort((x, y) => (
+      x === "shared" ? -1 : y === "shared" ? 1 : x.localeCompare(y)
+    ));
+  }, [catalogRepos, pending, approved, tasks, channels]);
 
   const propose = async () => {
     if (!content.trim() || proposing) return;
@@ -454,15 +500,15 @@ export function Knowledge() {
   ].join(" ").toLowerCase().includes(needle);
   const filteredPending = pending.filter(matchesQuery);
   const filteredApproved = approved.filter(matchesQuery);
-  const sharedCount = pending.length + approved.length;
-  const pendingProposals = proposals.filter((p) => p.status === "pending").length;
+  const pendingProposals = countPendingProposals(proposals);
+  const proposalPage = headWindow(proposals, proposalLimit);
 
   const tabCount = (key: Scope): number | undefined => {
     if (key === "channel") return counts.channel;
     if (key === "task") return counts.task;
     if (key === "topic") return counts.topic;
     if (key === "role") return counts.role;
-    if (key === "shared") return sharedCount;
+    if (key === "shared") return counts.shared;
     if (key === "proposals") return pendingProposals;
     return undefined;
   };
@@ -500,28 +546,12 @@ export function Knowledge() {
       </div>
 
       <div className="knowledge-scope-body">
-        {visited.has("channel") && (
-          <div hidden={scope !== "channel"}>
-            <ChannelKnowledgeTab channels={channels} onTotal={setChannelTotal} />
-          </div>
-        )}
-        {visited.has("task") && (
-          <div hidden={scope !== "task"}>
-            <TaskKnowledgeTab channels={channels} onTotal={setTaskTotal} />
-          </div>
-        )}
-        {visited.has("topic") && (
-          <div hidden={scope !== "topic"}>
-            <TopicKnowledgeTab channels={channels} onTotal={setTopicTotal} />
-          </div>
-        )}
-        {visited.has("role") && (
-          <div hidden={scope !== "role"}>
-            <RoleKnowledgeTab roles={roles} onTotal={setRoleTotal} />
-          </div>
-        )}
-        {visited.has("shared") && (
-          <div hidden={scope !== "shared"}>
+        {scope === "channel" && <ChannelKnowledgeTab channels={channels} />}
+        {scope === "task" && <TaskKnowledgeTab channels={channels} />}
+        {scope === "topic" && <TopicKnowledgeTab channels={channels} />}
+        {scope === "role" && <RoleKnowledgeTab roles={roles} />}
+        {scope === "shared" && (
+          <div>
             <div className="knowledge-scope-toolbar">
               <input
                 type="search"
@@ -563,8 +593,8 @@ export function Knowledge() {
             />
           </div>
         )}
-        {visited.has("proposals") && (
-          <div hidden={scope !== "proposals"}>
+        {scope === "proposals" && (
+          <div>
             <div className="knowledge-scope-toolbar">
               <span className="muted">
                 共 {proposals.length} 条 · {pendingProposals} 条待审
@@ -572,7 +602,7 @@ export function Knowledge() {
             </div>
             <ul className="drafts">
               {proposals.length === 0 && <li className="muted">暂无提案 —— Agent 可用 `anvil self propose` 提交。</li>}
-              {proposals.map((p) => (
+              {proposalPage.visible.map((p) => (
                 <li key={p.id}>
                   <strong>{p.role_slug}</strong> · <span className="mono">{p.field}</span>{" "}
                   <span className={`status status-${p.status === "pending" ? "in_review" : p.status === "approved" ? "done" : "closed"}`}>
@@ -589,14 +619,19 @@ export function Knowledge() {
                   )}
                 </li>
               ))}
+              {proposalPage.hidden > 0 && (
+                <li>
+                  <button type="button" className="small"
+                    onClick={() => setProposalLimit(growWindowLimit(
+                      proposalLimit, proposals.length, DEFAULT_LIST_STEP))}>
+                    显示更多 {proposalPage.hidden} 条
+                  </button>
+                </li>
+              )}
             </ul>
           </div>
         )}
-        {visited.has("stats") && (
-          <div hidden={scope !== "stats"}>
-            <KnowledgeStatsTab />
-          </div>
-        )}
+        {scope === "stats" && <KnowledgeStatsTab />}
       </div>
 
       {detail && (
