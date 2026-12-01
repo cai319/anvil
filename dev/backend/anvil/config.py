@@ -97,6 +97,14 @@ SCHEDULER_PHASE_WARN_MS = float(
 # 慢 SQL 诊断开关（dev-only，默认关闭）：> 0 时记录超过该毫秒数的语句。
 SLOW_SQL_MS = float(_env("ANVIL_SLOW_SQL_MS", "0"))
 
+# v1.70 P1-1 连接级 PRAGMA（#151）。WAL + NORMAL 在崩溃时可能丢最后一个事务，
+# 但不损坏数据库；需要更强持久性时设 ANVIL_SQLITE_SYNC=FULL 换回每次 commit fsync。
+SQLITE_SYNC = _env("ANVIL_SQLITE_SYNC", "NORMAL").upper()
+# 负数表示 KiB（-20000 ≈ 20 MiB 页缓存）；见 SQLite PRAGMA cache_size。
+SQLITE_CACHE_SIZE = int(_env("ANVIL_SQLITE_CACHE_SIZE", "-20000"))
+# 内存映射上限（字节）；0 关闭。只在文件库上设置。
+SQLITE_MMAP_SIZE = int(_env("ANVIL_SQLITE_MMAP_SIZE", str(256 * 1024 * 1024)))
+
 # 运行超时（秒）：monitor 对超过此时长仍 running 的 run 终止并标 failed（防 agent 卡死）。
 RUN_TIMEOUT_SECONDS = float(_env("ANVIL_RUN_TIMEOUT", "600"))
 # 资源租约：默认与 run 超时对齐；持有者需在到期前续租。
