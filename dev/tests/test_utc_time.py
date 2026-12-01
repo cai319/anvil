@@ -205,3 +205,65 @@ def test_daily_backup_name_uses_utc_date(tmp_path, monkeypatch):
     Scheduler(str(db_path), object())._backup_daily()
 
     assert (tmp_path / "backups" / "anvil-20300102.db").exists()
+
+
+# ---------------------------------------------------------------------------
+# 提醒唤醒记录保留期：cutoff 与 created_at 使用同一 UTC 规范格式
+# ---------------------------------------------------------------------------
+_FIXED_UTC = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+_SEVEN_DAYS = timedelta(days=7)
+
+
+def _seed_wake(conn, run_id: str, created_at: str) -> None:
+    conn.execute(
+        "INSERT INTO reminder_wakes (run_id, role_slug, was_alive, created_at) "
+        "VALUES (?,?,?,?)",
+        (run_id, "dev", 0, created_at),
+    )
+    conn.commit()
+
+
+def _wake_ids(conn) -> set[str]:
+    return {r["run_id"] for r in conn.execute("SELECT run_id FROM reminder_wakes")}
+
+
+@pytest.mark.parametrize(
+    "offset",
+    [timedelta(hours=8), timedelta(hours=-8)],
+    ids=["utc+8", "utc-8"],
+)
+def test_reminder_wake_retention_uses_utc_cutoff(tmp_path, offset):
+    """同一时刻在 UTC+8 / UTC-8 下截断结果一致：7 天整保留，早 1 小时删除。
+
+    写入走 now_iso()（UTC ``+00:00``）；若 cutoff 用本地偏移字符串比较，
+    正时区会按字符串日期提前一天删掉 7 天整的记录，负时区则会多留 8 小时。
+    """
+    from anvil.services import reminders as reminders_service
+
+    conn = connect(str(tmp_path / "wake.db"))
+    _seed_wake(conn, "boundary-7d", (_FIXED_UTC - _SEVEN_DAYS).isoformat())
+    _seed_wake(conn, "newer", (
+        _FIXED_UTC - _SEVEN_DAYS + timedelta(seconds=1)).isoformat())
+    _seed_wake(conn, "older-by-1h", (
+        _FIXED_UTC - _SEVEN_DAYS - timedelta(hours=1)).isoformat())
+
+    reminders_service.fire_due_reminders(
+        conn, now=_FIXED_UTC.astimezone(timezone(offset)))
+
+    assert _wake_ids(conn) == {"boundary-7d", "newer"}
+
+
+def test_reminder_wake_retention_ignores_local_offset_of_now(tmp_path):
+    """同一即时时刻用不同本地偏移传入，保留结果必须相同。"""
+    from anvil.services import reminders as reminders_service
+
+    def remaining(tz: timezone) -> set[str]:
+        conn = connect(str(tmp_path / f"wake-{tz.utcoffset(None)}.db"))
+        _seed_wake(conn, "boundary-7d", (_FIXED_UTC - _SEVEN_DAYS).isoformat())
+        _seed_wake(conn, "older-by-1h", (
+            _FIXED_UTC - _SEVEN_DAYS - timedelta(hours=1)).isoformat())
+        reminders_service.fire_due_reminders(conn, now=_FIXED_UTC.astimezone(tz))
+        return _wake_ids(conn)
+
+    assert remaining(timezone(timedelta(hours=8))) == remaining(
+        timezone(timedelta(hours=-8))) == {"boundary-7d"}
