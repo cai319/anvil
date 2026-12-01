@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from anvil.util import now_iso
 from tests.conftest import API, auth_headers, human_headers
 
 OLD = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
@@ -67,6 +68,26 @@ async def test_reconcile_read_and_stale_run_repair(client, app):
         ).fetchone()[0] == 1
     finally:
         conn.close()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_read_denied_for_agent_token(client, app):
+    """P0-6: 运行态对账读接口仅 human 可读，agent token 跨任务读取返回 403。"""
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, task_id, created_at) "
+            "VALUES ('tok-agent','worker','T-any',?)", (now_iso(),))
+        conn.commit()
+    finally:
+        conn.close()
+
+    denied = await client.get(
+        f"{API}/system/reconcile", headers={"X-Anvil-Session": "tok-agent"})
+    assert denied.status_code == 403, denied.text
+
+    allowed = await client.get(f"{API}/system/reconcile", headers=human_headers())
+    assert allowed.status_code == 200, allowed.text
 
 
 @pytest.mark.asyncio

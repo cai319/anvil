@@ -4,6 +4,8 @@ from __future__ import annotations
 import pytest
 
 pytest.importorskip("anvil.main")
+from anvil.db import open_conn  # noqa: E402
+from anvil.util import now_iso  # noqa: E402
 from tests.conftest import API, auth_headers, human_headers, role_payload, runtime_payload, task_payload  # noqa: E402
 
 
@@ -56,6 +58,64 @@ async def test_action_card_mutations_publish_refresh_signal(
         f"{API}/action-cards/{cid}/approve", headers=human_headers())).status_code == 200
     assert any(p.get("kind") == "action_card" and p.get("status") == "executed"
                for topic, p in published if topic == "task"), published
+
+
+def _seed_cards_and_scoped_sessions(app) -> None:
+    """同一角色横跨两个任务的卡片 + 运行级/角色级真实会话 token。
+
+    测试旁路身份（ANVIL_TEST_AUTH）被 access.is_agent 排除，因此授权过滤
+    必须用 sessions 表中的真实 token 覆盖。
+    """
+    now = now_iso()
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.executemany(
+            "INSERT INTO action_cards (id, role_slug, task_id, kind, payload_json, "
+            "status, created_at) VALUES (?,?,?,?, '{}', 'pending', ?)",
+            [
+                ("C-A", "worker", "T-A", "task.cancel", now),
+                ("C-B", "worker", "T-B", "task.cancel", now),
+                ("C-OTHER", "other", "T-A", "task.cancel", now),
+            ],
+        )
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, task_id, created_at) "
+            "VALUES ('tok-run-a','worker','T-A',?)", (now,))
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, created_at) "
+            "VALUES ('tok-role','worker',?)", (now,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_action_cards_run_token_filters_by_task_and_role(client, app):
+    """P0-6: run 级 token 只看到本任务、本角色的卡片，跨任务被过滤。"""
+    _seed_cards_and_scoped_sessions(app)
+
+    as_run = await client.get(
+        f"{API}/action-cards", headers={"X-Anvil-Session": "tok-run-a"})
+    assert as_run.status_code == 200, as_run.text
+    assert {c["id"] for c in as_run.json()} == {"C-A"}
+
+
+async def test_action_cards_role_token_still_filters_by_role(client, app):
+    """角色级（无 task 绑定）token 保持原有行为：同角色跨任务可见，他角色不可见。"""
+    _seed_cards_and_scoped_sessions(app)
+
+    as_role = await client.get(
+        f"{API}/action-cards", headers={"X-Anvil-Session": "tok-role"})
+    assert as_role.status_code == 200, as_role.text
+    assert {c["id"] for c in as_role.json()} == {"C-A", "C-B"}
+
+
+async def test_action_cards_human_sees_all(client, app):
+    """human 不受 task/role 过滤限制。"""
+    _seed_cards_and_scoped_sessions(app)
+
+    as_human = await client.get(f"{API}/action-cards", headers=human_headers())
+    assert as_human.status_code == 200, as_human.text
+    assert {c["id"] for c in as_human.json()} == {"C-A", "C-B", "C-OTHER"}
 
 
 async def test_reject_action_does_not_execute(client, seeded):
