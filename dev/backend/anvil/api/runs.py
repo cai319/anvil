@@ -13,7 +13,9 @@ from ..public_contract import strip_deprecated_cycle_fields
 from ..util import ConflictError, now_iso, now_utc
 from . import access
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 @router.post("/runs", status_code=201)
@@ -246,19 +248,24 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
             mgr.restart_process(run["role_slug"], flush_queue=False)
         elif mode == "session":
             # 只清该 run 所属的 context；角色在其它任务/切片上的会话保留。
+            # 传 run.stage 让 decide 等 stage 独立槽真正被清（队列/进程/session）。
             mgr.reset_session(
                 run["role_slug"], task_id=run.get("task_id"),
                 slice_key=run_cycle,
-                slice_id=str(run.get("step_id") or "").strip() or None)
+                slice_id=str(run.get("step_id") or "").strip() or None,
+                stage=run.get("stage"))
         else:
             mgr.reset_session(run["role_slug"])
     elif mode == "session":
         # one-shot / daemon 未启用：只清该 run 所属 context。
+        _slice_id = str(run.get("step_id") or "").strip() or None
         daemon_service.clear_session(
             conn, run["role_slug"], "session reset",
             task_key_value=daemon_service.context_key(
                 run.get("task_id"), run_cycle,
-                slice_id=str(run.get("step_id") or "").strip() or None))
+                slice_id=_slice_id, stage=run.get("stage")),
+            task_id=run.get("task_id"), slice_id=_slice_id,
+            stage=run.get("stage"))
     elif mode == "full":
         daemon_service.clear_session(conn, run["role_slug"], "full reset")
 
@@ -299,7 +306,13 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
 
     # 三档重置都回到 created，由调度器重新 project + spawn：
     # restart 保留 session_id；session/full 已清空 session_id。
-    services.runs.set_status(conn, run_id, "created")
+    # CAS：仅活跃态 + failed 可复位；completed/abandoned 是不可逆终态。
+    if not services.runs.set_status(
+            conn, run_id, "created",
+            from_statuses=run_status.RESTARTABLE_RUN_STATUSES):
+        raise HTTPException(
+            status_code=409,
+            detail="run finished while resetting; cannot revive terminal run")
     orch = getattr(request.app.state, "orchestrator", None)
     if orch:
         try:
@@ -338,13 +351,26 @@ def full_reset(rid: str, request: Request, conn=Depends(get_db),
 
 @router.delete("/runs/{rid}", status_code=204)
 def release_run(rid: str, conn=Depends(get_db), auth: Auth = Depends(require_human)):
-    """释放进程（design §10 DELETE /runs/{id}）。"""
+    """释放进程（design §10 DELETE /runs/{id}）。
+
+    与投影/唤醒并发时靠 CAS 先行协调：只有从活跃态成功迁到 abandoned 才算赢得
+    取消；随后再终止进程、清 session。这样不会出现「已取消却拉起进程」——spawn
+    投递前的 CAS 会因终态失败，刚起的进程由 spawn 的清理分支回收。
+    """
     run = services.runs.get_run(conn, rid)
     if run is None:
         raise HTTPException(status_code=404, detail="run not found")
-    _terminate(run)
-    services.runs.set_native_session(conn, rid, None)
-    services.runs.set_status(conn, rid, "abandoned", ended_at=now_iso())
+    # 终态不可逆：已完成/失败/已放弃的 run 不重写状态。
+    if not services.runs.is_terminal_status(run["status"]):
+        won = services.runs.set_status(
+            conn, rid, "abandoned", ended_at=now_iso(),
+            from_statuses=run_status.ACTIVE_RUN_STATUSES)
+        if not won:
+            return None  # 并发写者已推进状态；取消不再覆盖
+        # 赢得取消后重新读会话，终止可能刚被投影/唤醒拉起的进程。
+        run = services.runs.get_run(conn, rid) or run
+        _terminate(run)
+        services.runs.set_native_session(conn, rid, None)
     try:
         from ..services import daemon as daemon_service
         mgr = daemon_service.get_manager()

@@ -317,7 +317,9 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
             f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
             (task_id, planner),
         ).fetchall():
-            runs_service.set_status(conn, row["id"], "abandoned", ended_at=now_iso())
+            runs_service.set_status(
+                conn, row["id"], "abandoned", ended_at=now_iso(),
+                from_statuses=run_status.ACTIVE_RUN_STATUSES)
     else:
         existing = runs_service.find_active_run(conn, task_id, planner, slice_key=None)
         if existing:
@@ -325,7 +327,8 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
             # 否则会复用挂起的澄清会话，任务看起来“已确认但没有人在规划”。
             if str(existing.get("origin") or "") == "clarify":
                 runs_service.set_status(
-                    conn, existing["id"], "abandoned", ended_at=now_iso())
+                    conn, existing["id"], "abandoned", ended_at=now_iso(),
+                    from_statuses=run_status.ACTIVE_RUN_STATUSES)
             else:
                 return existing
 

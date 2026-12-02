@@ -895,7 +895,7 @@ def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
     if state.get("workflow_was_done"):
         conn.execute(
             "UPDATE workflows SET status='running', finished_at=NULL, updated_at=? "
-            "WHERE id=?", (now, wid))
+            "WHERE id=? AND status='done'", (now, wid))
     else:
         conn.execute(
             "UPDATE workflows SET updated_at=? WHERE id=?", (now, wid))

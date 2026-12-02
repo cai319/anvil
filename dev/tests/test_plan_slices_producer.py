@@ -17,6 +17,8 @@ from anvil.db import connect
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
+from tests.conftest import advance_workflow as _advance, find_step as _step
+
 # 新模型：没有顶层 loop，盘点步骤产出运行时 cycles。
 PRODUCER_WF = {
     "steps": [
@@ -75,21 +77,6 @@ def conn(tmp_path):
     c.commit()
     yield c
     c.close()
-
-
-def _advance(conn, wf):
-    started = []
-
-    def starter(role, task_id, prompt, step):
-        started.append(step["step_id"])
-        return {"id": f"run-{step['step_id']}"}
-
-    wf_service.advance(conn, wf["id"], starter=starter)
-    return started
-
-
-def _step(wf, sid):
-    return next(s for s in wf["steps"] if s["step_id"] == sid)
 
 
 def _stored_plan(wf, sid="P1") -> dict:

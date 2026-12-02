@@ -36,13 +36,18 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
     """角色进程与投递会话管理器。"""
 
     def __init__(self, db_path: str, enabled: bool = True,
-                 idle_release_minutes: float | None = None) -> None:
+                 idle_release_minutes: float | None = None,
+                 max_roles: int | None = None) -> None:
         self.db_path = db_path
         self.enabled = enabled
         self.idle_release_minutes = (
             idle_release_minutes if idle_release_minutes is not None
             else config.ROLE_IDLE_RELEASE_MINUTES
         )
+        # P2-3 内存边界：角色表按 LRU 淘汰死亡且空闲的条目；活跃条目保留，
+        # 因此上限是软约束（并发活跃角色数本身有系统级 MAX_ROLES 约束）。
+        self.max_roles = max(1, int(
+            config.DAEMON_ROLE_TABLE_MAX if max_roles is None else max_roles))
         # 回调(role, exit_code, current_run_id)：由 create_app 注入，只泵实际执行的 run。
         self.on_exit = None
         # 回调(role, run_id, reason)：上下文溢出被主动/被动终止后，由 create_app
@@ -69,7 +74,53 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
 
     def _role(self, role: str) -> _Role:
         with self._guard:
-            return self._roles.setdefault(role, _Role(role=role))
+            r = self._roles.get(role)
+            if r is None:
+                r = _Role(role=role)
+                self._roles[role] = r
+            # 访问时也尝试回收：早先因活跃而无法淘汰的条目在变为空闲后
+            # 可以在下一次访问时被清理。
+            self._evict_roles_locked(protect=role)
+            return r
+
+    @staticmethod
+    def _role_evictable(r: _Role) -> bool:
+        """只有进程已死且没有待办/绑定的角色才能从内存表移除。
+
+        会话/槽状态已持久化在 role_sessions / role_task_sessions；下次访问会
+        新建空 _Role 并从 DB 恢复槽，因此淘汰不改变对外行为。
+        """
+        proc = r.proc
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    return False
+            except Exception:  # noqa: BLE001 —— 无法探测则保守保留
+                return False
+        reader = r.reader
+        if reader is not None and reader.is_alive():
+            return False
+        return not (r.busy or r.queue or r.switching or r.active_subagents
+                    or r.current_run_id or r.current_task_id)
+
+    def _evict_roles_locked(self, protect: str | None = None) -> None:
+        """角色表超过 ``max_roles`` 时按最久未活跃淘汰空闲条目。"""
+        if len(self._roles) <= self.max_roles:
+            return
+        candidates = sorted(
+            (r for r in self._roles.values() if r.role != protect),
+            key=lambda r: r.last_active or 0.0,
+        )
+        for r in candidates:
+            if len(self._roles) <= self.max_roles:
+                break
+            if not r.lock.acquire(blocking=False):
+                continue
+            try:
+                if r.role in self._roles and self._role_evictable(r):
+                    del self._roles[r.role]
+            finally:
+                r.lock.release()
 
     def _db_upsert(self, conn, r: _Role, status: str, pid: int | None = -1,
                    error: str | None = None) -> None:
@@ -165,9 +216,20 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             pass
 
 
-# ---- 全局单例（create_app 初始化；测试不启用） -------------------------------
+# ---- 进程级当前 manager（create_app 初始化/注入；测试可用 fake 替换） ----------
 
 _manager: DaemonManager | None = None
+
+
+def bind_manager(manager: DaemonManager | None) -> DaemonManager | None:
+    """把 manager 绑定为当前应用的 daemon（create_app 注入路径使用）。
+
+    API/服务层仍通过 `get_manager()` 读取，因此注入 fake 后无需测试再改模块全局；
+    生产默认由 `init_manager` 绑定真实的 `DaemonManager`。
+    """
+    global _manager
+    _manager = manager
+    return _manager
 
 
 def init_manager(db_path: str, enabled: bool) -> DaemonManager:

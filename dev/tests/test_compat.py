@@ -56,6 +56,28 @@ def test_matrix_classifies_ok_missing_stale_failed_and_ignores_disabled(tmp_path
         conn.close()
 
 
+def test_matrix_normalizes_cli_version_suffix(tmp_path):
+    """Runtime probes store ``2.1.332 (Claude Code)``; canaries store ``2.1.332``.
+
+    A successful canary for the same numeric version must still count even when
+    one older probe of that version failed (transient missing executable).
+    """
+    conn = connect(str(tmp_path / "suffix.db"))
+    try:
+        _runtime(conn, "cc-suffix", detected="2.1.332 (Claude Code)")
+        _canary(conn, "cc-suffix", version="2.1.332", ok=0)
+        _canary(conn, "cc-suffix", version="2.1.332 (Claude Code)", ok=1)
+
+        _runtime(conn, "cc-plain-canary", detected="2.1.334 (Claude Code)")
+        _canary(conn, "cc-plain-canary", version="2.1.334", ok=1)
+
+        by_id = {r["runtime_id"]: r for r in compat.matrix(conn)["runtimes"]}
+        assert by_id["cc-suffix"]["compatibility"] == "ok"
+        assert by_id["cc-plain-canary"]["compatibility"] == "ok"
+    finally:
+        conn.close()
+
+
 def test_matrix_gate_passes_when_every_enabled_runtime_is_ok(tmp_path):
     conn = connect(str(tmp_path / "ok.db"))
     try:

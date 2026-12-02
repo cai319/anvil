@@ -1,16 +1,27 @@
+import { memo } from "react";
 import { api } from "../../api/client";
 import { Icon } from "../../components/Icon";
 import { TaskHeader } from "../../components/TaskHeader";
 import { confirmDialog } from "../../components/dialogs";
-import type { TaskDetailModel } from "./useTaskDetailData";
+import { TASK_TAB_LABELS, visibleTaskTabs } from "../../taskTab";
+import { taskTabBadges } from "./taskDetailSelectors";
+import type { TaskDetailHeaderModel } from "./taskDetailModels";
 
-export function TaskDetailHeader({ model }: { model: TaskDetailModel }) {
+function TaskDetailHeaderImpl({ model }: { model: TaskDetailHeaderModel }) {
   const task = model.task;
   if (!task) return null;
   const {
     id, busy, act, timeline, workflow, findingSummary, children, deliverables, panel, tab,
     selectTab, setError, setBusy,
   } = model;
+  const badges = taskTabBadges({
+    timelineLength: timeline.length,
+    workflow,
+    deliverables,
+    findingSummary,
+    childrenCount: children.length,
+    assigneeCount: (task.assignees ?? []).length,
+  });
 
   return (
     <div className="task-sheet">
@@ -110,31 +121,20 @@ export function TaskDetailHeader({ model }: { model: TaskDetailModel }) {
     })()}
 
     <div className="detail-tabs">
-      <button className={`tab ${tab === "chat" ? "active" : ""}`} onClick={() => selectTab("chat")}>
-        会话 {timeline.length > 0 && <span className="tab-count">{timeline.length}</span>}
-      </button>
-      <button className={`tab ${tab === "workflow" ? "active" : ""}`} onClick={() => selectTab("workflow")}>
-        工作流 {workflow && <span className="tab-count">{workflow.steps.filter((s) => s.status === "approved").length}/{workflow.steps.length}</span>}
-      </button>
-      <button className={`tab ${tab === "deliverables" ? "active" : ""}`} onClick={() => selectTab("deliverables")}>
-        交付件 {deliverables && deliverables.count > 0 && <span className="tab-count">{deliverables.count}</span>}
-      </button>
-      {task.issue_board_enabled && (
-        <button className={`tab ${tab === "findings" ? "active" : ""}`} onClick={() => selectTab("findings")}>
-          问题板
-          {findingSummary && findingSummary.pending > 0 && (
-            <span className="tab-count tab-count-alert">{findingSummary.pending}</span>
-          )}
-        </button>
-      )}
-      <button className={`tab ${tab === "subtasks" ? "active" : ""}`} onClick={() => selectTab("subtasks")}>
-        委派/派遣任务 {(children.length) > 0 && (
-          <span className="tab-count">{children.length}</span>
-        )}
-      </button>
-      <button className={`tab ${tab === "runtime" ? "active" : ""}`} onClick={() => selectTab("runtime")}>
-        角色运行时 {(task.assignees ?? []).length > 0 && <span className="tab-count">{task.assignees.length}</span>}
-      </button>
+      {visibleTaskTabs(Boolean(task.issue_board_enabled)).map((tabKey) => {
+        const badge = badges[tabKey];
+        return (
+          <button key={tabKey} className={`tab ${tab === tabKey ? "active" : ""}`}
+            onClick={() => selectTab(tabKey)}>
+            {TASK_TAB_LABELS[tabKey]}
+            {badge && (
+              <> <span className={`tab-count${badge.alert ? " tab-count-alert" : ""}`}>
+                {badge.text}
+              </span></>
+            )}
+          </button>
+        );
+      })}
       {panel.collapsed && (
         <button
           type="button"
@@ -149,3 +149,6 @@ export function TaskDetailHeader({ model }: { model: TaskDetailModel }) {
     </div>
   );
 }
+
+/** 面板边界 memo：只有头部真正消费的字段变化时才重渲染。 */
+export const TaskDetailHeader = memo(TaskDetailHeaderImpl);

@@ -148,7 +148,7 @@ def project_instruction(target: Path, instruction_md: str, task: dict,
                         channel_knowledge: str = "", task_knowledge: str = "",
                         topic_knowledge: str = "",
                         knowledge_repos: list[str] | None = None,
-                        prompt: str = "", protocol: str | None = None) -> None:
+                        prompt: str = "", protocol: str | None = None) -> bool:
     """把 system prompt + 职责 + 工作流指令 + instruction + 记忆 + 任务 + 协议写入 target。
 
     managed block 策略：只覆盖 `<!-- ANVIL:BEGIN -->` 与 `<!-- ANVIL:END -->` 之间。
@@ -190,6 +190,11 @@ def project_instruction(target: Path, instruction_md: str, task: dict,
     if target.exists():
         existing = read_text_file(target)
         replaced = _MANAGED.sub(lambda _: block, existing) if _BEGIN in existing else existing.rstrip() + "\n\n" + block + "\n"
+        # 内容未变化时不写盘：投影位于唤醒投递路径上，重复写同一 managed block
+        # 只会增加 I/O 与 mtime 抖动。按字节比较（等价于内容 hash 比较）。
+        if replaced == existing:
+            return False
     else:
         replaced = block + "\n"
     target.write_text(replaced, encoding="utf-8")
+    return True

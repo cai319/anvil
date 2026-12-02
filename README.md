@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.68.6（Windows 严格档改为 WSL2 直跑：移除 bwrap/provisioning/anvil-sbx，隐藏 `/mnt`，源只读 bind，按需 `inputs`，nobody 运行，取消/重启清理；包含 v1.68.5 WSL2 apt 代理回退、v1.68.4 settings.json 读取加固、v1.68.2 OAuth 回退、v1.68.1 launcher/严格档/409 修复与任务档案 UI，v1.68 交付件聚合/显式登记与问题板后启用，v1.67 授权/CAS/UTC、前端结构、死代码清理与 slice_key→cycle_key 全量迁移，v1.66 模板化提示词、单次上下文包与 loop v2）
+- **当前版本**：v1.70.0（v1.70 架构优化：P0 状态可信——重启恢复常规化、run/step/workflow CAS 与终态守卫、stage 级上下文重置、canary 环境契约版本化、读接口授权、UTC 提醒与仓库名加固、前端故障可恢复；P1 空闲更低——热路径索引、短事务与有界查询、冷唤醒去重、SSE 事件驱动、进程单次采样、前端刷新门控/共享缓存/长列表窗口化；P2 结构收敛——写者清单与只读对账、db/workflow_definition/CLI/前端 client 拆分、状态词表单一来源、OpenAPI/SSE 契约类型、内存边界与导入 lint。包含 v1.68.6 WSL2 直跑、按需 `inputs` 与取消/清理，v1.68.x Windows 沙箱与交付件/问题板，v1.67 授权/CAS/UTC，v1.66 模板化提示词、单次上下文包与 loop v2）
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -40,7 +40,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **HITL 等待与角色状态修复（v1.64.1）**：知会式 `@human` 之后若角色又收到新的 `@` 工作请求，legacy 等待自动解除，不再压住后续 run；角色状态优先采用 workflow 步骤 run，避免已 approved 的步骤被后来失败的 mention run 误显示为失败。
 - **Cindy 规划链路 v2（v1.66.0）**：提示词外置为随包 Markdown 模板；冷唤醒使用单次上下文包（warm 只给增量，`CLAUDE.md` 只留契约，简报实时读取）；loop 新增 kind/roles、默认 body 与 3/2/6/50/200 上限；cycle 必填交付物/验收，支持 blocked_by DAG 与迭代准则；新简报使用 `plan_shape = flat/loop/auto`，`plan_slices` 降级为运行时 cycles 生产者，消费者 loop 用 `cycles.from_step` 展开；澄清任意 mention 计轮；新定义 `schema_version=2` 严格校验。开关：`ANVIL_PLANNING_V2` 及子开关。
 - **项目清障与 cycle_key 契约（v1.67.0）**：修复进程退出 CAS、读接口授权、UTC 时间、租约/wake note/reset；前端消费 slices 读模型、展示并行 cycle、拆分 TaskDetail、类型从 OpenAPI 派生；运行状态/知识卡/归一化/环境变量收敛，删除死代码；`slice_key → cycle_key` 完成 expand–migrate–contract，公开契约只留 `cycle_key`，DB 继续双写一个 release。
-- **任务交付件与问题板后启用（v1.68.0）**：每个任务新增「交付件」页签，自动聚合工作流证据、切片声明与设计产物，并支持执行角色显式登记（`anvil task deliverable add|list|update|remove`）；页面只读展示，文件经鉴权端点打开，URL 直达；最终评审收件箱/抽屉可深链到交付件页面。交付件按属性分类登记（源码/设计/问题清单/测试/产物/证据/配置，5–15 类，每任务最多 50 条），不逐文件堆叠。任务档案侧栏可在 workflow 运行中、`in_review` 或 `done` 后启用问题板；human 只负责开板，reviewer 由 Cindy 按现有角色规划，审查者独立于实现者/发现问题者；reviewer 落库后按 workflow 阶段唤醒（结果评审立即，运行中等到对应步骤，步骤已过则立即）。
+- **任务交付件与问题板后启用（v1.68.0）**：每个任务新增「交付件」页签，自动聚合工作流证据、切片声明与设计产物，并支持执行角色显式登记（`anvil task deliverable add|list|update|remove`）；页面只读展示，文件经鉴权端点打开，URL 直达；最终评审收件箱/抽屉可深链到交付件页面。交付件按属性分类登记（源码/设计/问题清单/测试/产物/证据/配置，5–15 类，每任务最多 50 条），不逐文件堆叠。任务档案侧栏可在任意非归档任务上启用问题板（workflow 运行中、`in_review`、`done`，以及 `todo` 规划期）；human 只负责开板，reviewer 由 Cindy 按现有角色规划，审查者独立于实现者/发现问题者；reviewer 落库后按 workflow 阶段唤醒（结果评审立即，运行中等到对应步骤，步骤已过则立即）。
 - **Windows 沙箱与修订 409 修复（v1.68.1）**：源码/pip Windows 安装改用绝对脚本路径启动 Job Object launcher，任务 cwd 不再需要 `import anvil`；冻结 exe 无独立 launcher 脚本时明确报错，不再静默起第二个 server。严格档标记为可选（普通任务派发只需标准档金丝雀），并补充 WSL2 一次性 provisioning 步骤。工作流修订 `requires_restart` 的 `blocked_by` 按 step_id 去重；前端把修订 409 渲染为可操作提示并自动刷新，任务详情不再因审批 409 整页卸载。
 - **Windows 沙箱 Claude 登录态自动修复（v1.68.2）**：Windows 沙箱在启动 Claude Code canary/角色时，如果宿主没有显式 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` / `CLAUDE_CODE_OAUTH_TOKEN`，会自动从 `%USERPROFILE%\.claude\.credentials.json`（或 `CLAUDE_CONFIG_DIR`）读取 OAuth access token 并注入沙箱子进程，修复 HOME/`CLAUDE_CONFIG_DIR` 重定向后的 `Not logged in`。策略 digest 带环境契约版本，升级后旧 canary 缓存自动失效并重跑。
 - **Windows 本地代理/自定义 token 自动桥接（v1.68.3）**：长期方案是在启动后端的终端显式设置持久网关凭证（`ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` 等），显式 env 原样透传且优先级最高。作为兜底，Claude Code 把 `ANTHROPIC_*` 和模型名写在宿主 `.claude/settings.json` 的 `env` 时，沙箱会把它们桥接进 Claude 子进程；`settings.local.json` 覆盖 `settings.json`，无代理配置时才回退到 OAuth token。会话级 `127.0.0.1` 代理不建议长期写死。
@@ -642,8 +642,10 @@ cd dev
 pytest tests/ -q
 ```
 
-当前基线：**2140 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
-`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.68.6 覆盖 WSL2 直跑、
+当前基线：**2356 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
+`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.70.0 覆盖重启恢复/CAS/终态
+守卫/对账只读/stage 重置/读接口授权/canary 版本化、热路径索引与有界查询、SSE 事件
+驱动、前端刷新门控与缓存、模块拆分与契约类型；v1.68.6 覆盖 WSL2 直跑、
 按需 `inputs` 与取消/残留清理；v1.68.5 覆盖 WSL2 provisioning apt 代理回退；
 v1.68.4 覆盖 Windows Claude settings.json BOM/OAuth token 读取；v1.68.3
 覆盖 Windows Claude settings.json 本地代理/API 桥接；v1.68.2 覆盖 Windows Claude
@@ -850,6 +852,7 @@ anvil init
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [docs/v1.70.0-release.md](docs/v1.70.0-release.md)：v1.70.0 架构优化：P0 正确性、P1 性能与 P2 结构收敛、升级/备份/回滚
 - [docs/v1.68.6-release.md](docs/v1.68.6-release.md)：v1.68.6 WSL2 直跑、按需 inputs 与取消/清理
 - [docs/v1.68.5-release.md](docs/v1.68.5-release.md)：v1.68.5 WSL2 provisioning apt 代理回退
 - [docs/v1.68.4-release.md](docs/v1.68.4-release.md)：v1.68.4 Windows settings.json 读取加固（BOM/OAuth token）

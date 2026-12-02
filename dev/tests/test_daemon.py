@@ -706,7 +706,13 @@ def test_planned_kill_marks_switching_during_kill(env, monkeypatch, action):
     assert not worker.is_alive()
 
 
-def test_delete_task_kills_persistent_role_process(env, monkeypatch):
+@pytest.mark.parametrize(
+    "force, run_status",
+    [(True, None), (False, "completed")],
+    ids=["running-force", "completed-no-force"],
+)
+def test_delete_task_kills_persistent_role_process(env, monkeypatch,
+                                                   force, run_status):
     """删除任务必须终止常驻角色进程（native_session_id=rs:<role>）。"""
     conn, mgr, fake, log = env
     from anvil.services import daemon as daemon_service
@@ -720,28 +726,10 @@ def test_delete_task_kills_persistent_role_process(env, monkeypatch):
     assert _wait(lambda: mgr.status("qa-role")["alive"])
     # 一轮结束后进程空闲；删除任务也应立即释放它。
     assert _wait(lambda: mgr.status("qa-role")["status"] == "idle")
+    if run_status is not None:
+        runs_service.set_status(conn, run["id"], run_status)
 
-    tasks_service.delete(conn, task["id"], force=True)
-
-    assert tasks_service.get(conn, task["id"]) is None
-    assert _wait(lambda: not mgr.status("qa-role")["alive"])
-
-
-def test_delete_completed_task_kills_idle_persistent_role_process(env, monkeypatch):
-    """删除已完成任务也应释放该任务的空闲角色进程（无需 force）。"""
-    conn, mgr, fake, log = env
-    from anvil.services import daemon as daemon_service
-    from anvil.services import tasks as tasks_service
-
-    monkeypatch.setattr(daemon_service, "get_manager", lambda: mgr)
-    task = tasks_service.create(conn, title="completed task")
-    run = runs_service.create_run(conn, "qa-role", task_id=task["id"])
-    runs_service.mark_spawned(conn, run["id"], "rs:qa-role")
-    _deliver(mgr, conn, fake, log, run["id"], "work", task_id=task["id"])
-    assert _wait(lambda: mgr.status("qa-role")["status"] == "idle")
-    runs_service.set_status(conn, run["id"], "completed")
-
-    tasks_service.delete(conn, task["id"])
+    tasks_service.delete(conn, task["id"], force=force)
 
     assert tasks_service.get(conn, task["id"]) is None
     assert _wait(lambda: not mgr.status("qa-role")["alive"])
@@ -1414,6 +1402,13 @@ def test_context_switch_marks_old_running_run_suspended(env, monkeypatch):
 
     assert mgr._switch_context_inner(conn, r, item, "__global__") is True
     assert _run_status(mgr.db_path, run["id"]) == "suspended"
+    # 正常上下文切换不是后端重启：不能用 system_restart 抹黑恢复队列/UI。
+    conn2 = open_conn(mgr.db_path)
+    try:
+        row = runs_service.get_run(conn2, run["id"])
+    finally:
+        conn2.close()
+    assert row["suspend_kind"] == runs_service.SUSPEND_IDLE
 
 
 def test_delivery_refresh_drops_committed_unread_block(tmp_path):

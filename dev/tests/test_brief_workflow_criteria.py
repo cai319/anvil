@@ -23,6 +23,8 @@ from anvil.services import templates
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, new_id, now_iso
 
+from tests.conftest import seed_task_row as _task
+
 
 LOOP = {
     "from": "P1",
@@ -47,15 +49,6 @@ WF = {
     ],
     "loop": LOOP,
 }
-
-
-def _task(conn, tid: str = "T1") -> None:
-    now = now_iso()
-    conn.execute(
-        "INSERT INTO tasks (id,title,status,created_at,updated_at) "
-        "VALUES (?,?, 'todo',?,?)",
-        (tid, "t", now, now))
-    conn.commit()
 
 
 def _brief(conn, acceptance, *, deferred=None, tid: str = "T1",

@@ -7,15 +7,22 @@ import {
   type Workflow,
   type WorkflowHistoryItem,
   type WorkflowMetrics,
-  type WorkflowStepStatus,
 } from "../api/client";
+import type { WorkflowStepStatus } from "../generated/statusVocabulary";
+import { queries } from "../queries";
 import { PageHeader } from "../components/ui";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
 import { formatClock, formatDateTime, formatDuration, secondsBetween } from "../time";
 import { STATUS_META, isLoopHeader } from "../workflowGroups";
 import { METRIC_TIPS } from "../metricsHelp";
-import { runStatusShortLabel } from "../statusVocabulary";
+import { runStatusShortLabel } from "../statusPresentation";
+import {
+  DEFAULT_LIST_LIMIT,
+  DEFAULT_LIST_STEP,
+  growWindowLimit,
+  tailWindow,
+} from "../listWindow";
 
 const fmt = (value?: number) => (value ?? 0).toLocaleString("en-US");
 
@@ -120,6 +127,7 @@ export function TaskReplay({ id }: { id: string }) {
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
   const [metrics, setMetrics] = useState<WorkflowMetrics | null>(null);
   const [cursor, setCursor] = useState(0);
+  const [eventLimit, setEventLimit] = useState(DEFAULT_LIST_LIMIT);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(4);
   const [error, setError] = useState<string | null>(null);
@@ -131,7 +139,7 @@ export function TaskReplay({ id }: { id: string }) {
     Promise.all([
       api.getTask(id),
       api.getTaskTimeline(id),
-      api.listRoles({ includeDeleted: true }),
+      queries.roles({ includeDeleted: true }),
       api.listTaskWorkflows(id),
     ]).then(async ([t, tl, rs, hs]) => {
       if (!alive) return;
@@ -199,6 +207,8 @@ export function TaskReplay({ id }: { id: string }) {
   }, [replaySteps, events, cursor]);
 
   const visible = events.slice(0, cursor);
+  // 回放只需保留最近的窗口，跳到结尾时不能把全部历史一次性塞进 DOM。
+  const rendered = tailWindow(visible, eventLimit);
   const doneCount = [...stepStates.values()].filter(
     (s) => s === "approved" || s === "skipped").length;
   const progress = replaySteps.length
@@ -303,10 +313,17 @@ export function TaskReplay({ id }: { id: string }) {
               </p>
             </div>
           )}
-          {visible.map((ev, i) => {
+          {rendered.hidden > 0 && (
+            <button type="button" className="small"
+              onClick={() => setEventLimit(growWindowLimit(
+                eventLimit, visible.length, DEFAULT_LIST_STEP))}>
+              显示更早的 {rendered.hidden} 条事件
+            </button>
+          )}
+          {rendered.visible.map((ev, i) => {
             const role = ev.role || "system";
             const roleMeta = roleBySlug.get(role);
-            const isCurrent = i === visible.length - 1;
+            const isCurrent = i === rendered.visible.length - 1;
             const compact = ev.kind === "run" || ev.kind === "heartbeat";
             const body = eventBody(ev);
             const long = body.length > 280;

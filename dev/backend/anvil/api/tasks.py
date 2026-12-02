@@ -25,7 +25,9 @@ from ..services.tasks import ConflictError
 from ..util import jdumps, now_iso
 from . import access, events
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 # 请求消费端点挂在 /api/v1 下，父 step 角色只需请求 id 即可一条命令创建委派。
 delegation_request_router = APIRouter()
 

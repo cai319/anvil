@@ -14,6 +14,8 @@ from anvil.services import tasks as tasks_service
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
+from tests.conftest import advance_workflow as _advance
+
 
 pytest.importorskip("anvil.graph")
 
@@ -211,17 +213,6 @@ def _existing_equal_workflow(conn):
                  (jdumps(stored), wf["id"]))
     conn.commit()
     return wf
-
-
-def _advance(conn, wf):
-    started = []
-
-    def starter(role, task_id, prompt, step):
-        started.append(step["step_id"])
-        return {"id": f"run-{step['step_id']}"}
-
-    wf_service.advance(conn, wf["id"], starter=starter)
-    return started
 
 
 def test_existing_equal_workflow_persists_stage_on_decide(tmp_path):

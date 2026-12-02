@@ -1,6 +1,8 @@
 """后台调度器（threading.Thread）：替代手动 `POST /control/tick` 的常驻循环。
 
 每 `SCHEDULER_INTERVAL` 秒：
+  0. 重启恢复 —— 每 tick 恢复 `suspended/system_restart` 的步骤与非步骤 run
+     （早于 advance；被角色忙/退避/瞬态失败跳过的 run 下个 tick 继续）。
   1. `governance.tick` —— 回收过期租约 + 为 todo 任务建 run（status=created，不 spawn）。
   2. 派发 —— pump 每个 `created` run 的 `wake` 事件（走图 project→spawn 拉起子进程）。
   3. monitor —— probe 每个 `running` run 的 session，已退出则 pump `process_exit`。
@@ -13,6 +15,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -33,6 +36,24 @@ from .util import ConflictError, now_iso, now_utc, seconds_since
 
 logger = logging.getLogger(__name__)
 
+# 默认值哨兵：区分“未注入（走全局 manager）”与“显式注入 None / fake”。
+_UNINJECTED = object()
+
+# 低频治理/对账 phase：稳态下不必每 5s 跑一次，按 cadence 或 dirty 标记触发。
+# monitor、pump_created、重启恢复、advance 等热路径不在集合内，保持每 tick。
+SLOW_PHASES = frozenset({
+    "maintenance.reap_revision_drafts",
+    "maintenance.reconcile_knowledge_completion",
+    "maintenance.backfill_knowledge_harvest",
+    "evolution.rsi_dispatch_reflections",
+    "evolution.rsi_reap_runs",
+    "evolution.rsi_soak_check",
+    "evolution.runtime_proposal_detect",
+    "reconcile.cleanup_workspaces",
+    "reconcile.cleanup_sandbox",
+    "reconcile.reconcile",
+})
+
 
 def _elapsed_seconds(started_at: str | None) -> float:
     elapsed = seconds_since(started_at)
@@ -40,20 +61,63 @@ def _elapsed_seconds(started_at: str | None) -> float:
 
 
 class Scheduler:
-    def __init__(self, db_path: str, orchestrator, interval: float | None = None) -> None:
+    def __init__(self, db_path: str, orchestrator, interval: float | None = None,
+                 daemon=_UNINJECTED) -> None:
         self.db_path = db_path
         self.orchestrator = orchestrator
+        # daemon 可注入（create_app 传入当前 manager）；未注入时保持旧的全局查找。
+        self._daemon = None if daemon is None else daemon
+        self._daemon_injected = daemon is not _UNINJECTED
         self.interval = interval if interval is not None else config.SCHEDULER_INTERVAL
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        # 后端重启后的首个 tick 执行一次启动恢复（步骤/非步骤 system_restart run）。
-        self._startup_recovered = False
+        # 每日备份走独立线程：备份 I/O 不再占用调度线程（v1.70 P1-2 / #152）。
+        self._backup_thread: threading.Thread | None = None
+        self.backup_interval = float(
+            getattr(config, "BACKUP_CHECK_SECONDS", 3600.0) or 3600.0)
+        # v1.70 M0 可观测性：最近一轮各 phase 耗时（ms），供基准脚本读取。
+        self.last_phase_timings_ms: dict[str, float] = {}
+        self.last_tick_ms: float = 0.0
+        # v1.70 P1-2 / #153：低频 phase 的 cadence 与 dirty 标记。
+        self.slow_phase_interval = float(
+            getattr(config, "SCHEDULER_SLOW_PHASE_INTERVAL", 15.0) or 15.0)
+        self._phase_last_run: dict[str, float] = {}
+        self._dirty_phases: set[str] = set()
+        self._monotonic = time.monotonic
+        # v1.70 P1-4 / #156：tick 仅在状态变化时发布；`_state_dirty` 由成功的 pump
+        # 置位（pump 走 orchestrator 的独立连接，不体现在本连接 total_changes）。
+        self._state_dirty = False
+        self.last_tick_changed = False
+        self._last_tick_publish = self._monotonic()
+        # v1.70 rollback：关闭 RESTART_RECOVERY_RECURRING 时回到 v1.69 的一次性
+        # 启动恢复；第一次成功 resume 后置位，本进程不再重试被跳过的 run。
+        self._startup_recovery_done = False
+
+    def _get_daemon(self):
+        """当前 daemon：显式注入优先，否则回退到进程级 manager（旧行为）。"""
+        if self._daemon_injected:
+            return self._daemon
+        return daemon_service.get_manager()
+
+    def mark_phase_dirty(self, key: str) -> None:
+        """标记某个低频 phase 需要立即运行一次（绕过 cadence）。"""
+        self._dirty_phases.add(key)
+
+    def _phase_due(self, key: str, now: float) -> bool:
+        """热 phase 每 tick 运行；低频 phase 按 cadence 或 dirty 标记运行。"""
+        if key not in SLOW_PHASES:
+            return True
+        if key in self._dirty_phases:
+            return True
+        last = self._phase_last_run.get(key)
+        return last is None or (now - last) >= self.slow_phase_interval
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
         self._thread = threading.Thread(target=self._run, daemon=True, name="anvil-scheduler")
         self._thread.start()
+        self._start_backup_thread()
 
     def begin_shutdown(self) -> None:
         """干净停机：先打进程级标记，再让调度循环停止派发/巡检。"""
@@ -64,6 +128,8 @@ class Scheduler:
         self.begin_shutdown()
         if self._thread:
             self._thread.join(timeout=5)
+        if self._backup_thread:
+            self._backup_thread.join(timeout=5)
 
     def _run(self) -> None:
         while not self._stop.is_set() and not shutdown_service.is_shutting_down():
@@ -73,10 +139,32 @@ class Scheduler:
                 logger.exception("scheduler tick failed")
             self._stop.wait(self.interval)
 
+    def _start_backup_thread(self) -> None:
+        """启动每日备份线程；测试/内存库或关闭备份时退化为不启动。"""
+        if not config.BACKUP_ENABLED or self.db_path == ":memory:":
+            return
+        if self._backup_thread and self._backup_thread.is_alive():
+            return
+        self._backup_thread = threading.Thread(
+            target=self._backup_loop, daemon=True, name="anvil-backup")
+        self._backup_thread.start()
+
+    def _backup_loop(self) -> None:
+        """在独立线程按间隔执行幂等的每日备份，不阻塞调度 tick。"""
+        while not self._stop.is_set() and not shutdown_service.is_shutting_down():
+            try:
+                self._backup_daily()
+            except Exception:  # noqa: BLE001 —— 备份失败不得拖垮线程
+                logger.exception("scheduler backup failed")
+            # _stop.wait 让停机可立即退出；否则下次间隔再检查（当天已有备份则跳过）。
+            self._stop.wait(self.backup_interval)
+
     def _pump(self, run_id: str, event: str, payload: dict | None = None) -> bool:
         """投递单个事件；失败只影响该 run，不让整轮巡检/后续 run 饿死。"""
         try:
             self.orchestrator.pump(self.db_path, run_id, event, payload or {})
+            # 图推进（spawn/process_exit/advance）会改变运行态，需推送 tick。
+            self._state_dirty = True
             return True
         except Exception:  # noqa: BLE001
             logger.exception("scheduler pump failed run=%s event=%s", run_id, event)
@@ -85,6 +173,12 @@ class Scheduler:
     def _phase_domains(self, conn) -> tuple:
         """按域组织阶段；域的先后与域内阶段的顺序即调度顺序（不可随意调整）。"""
         return (
+            # 重启恢复是每 tick 的常规阶段，必须早于 advance：否则 advance 的
+            # 看门狗会先按 STEP_NUDGE_SECONDS 唤醒 system_restart 的挂起 run，
+            # 绕过恢复上限计数。角色忙/退避/pump 失败而跳过的 run 下个 tick 继续。
+            ("restart_recovery", (
+                ("resume_restarted_runs", lambda: self._resume_restarted_runs(conn)),
+            )),
             ("governance", (
                 ("governance",
                  lambda: governance.tick(conn, dispatch=True, plans_only=True)),
@@ -217,37 +311,86 @@ class Scheduler:
             return
         runtime_signals.scan(conn)
 
+    @staticmethod
+    def _rollback(conn: sqlite3.Connection) -> None:
+        try:
+            conn.rollback()
+        except sqlite3.Error:
+            pass
+
+    def _commit_phase(self, conn: sqlite3.Connection, domain: str,
+                      name: str) -> None:
+        """收口单个 phase 的事务；提交失败等价于该 phase 失败（回滚，继续后续）。"""
+        try:
+            conn.commit()
+        except sqlite3.Error:
+            logger.exception(
+                "scheduler phase %s.%s commit failed", domain, name)
+            self._rollback(conn)
+
+    def _record_phase_timing(self, domain: str, name: str,
+                             started: float) -> float:
+        """记录单个 phase 耗时（ms）；超过阈值写 warning。
+
+        阈值来自 ``ANVIL_SCHEDULER_PHASE_WARN_MS``（默认 500ms，0 关闭）。
+        """
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        key = f"{domain}.{name}"
+        self.last_phase_timings_ms[key] = elapsed_ms
+        threshold = float(
+            getattr(config, "SCHEDULER_PHASE_WARN_MS", 0.0) or 0.0)
+        if threshold > 0 and elapsed_ms >= threshold:
+            logger.warning(
+                "scheduler phase %s took %.1fms (threshold %.1fms)",
+                key, elapsed_ms, threshold)
+        return elapsed_ms
+
     def tick_once(self) -> None:
         # 停机后不再推进任何阶段：避免 monitor/恢复在关闭窗口把正常退出判失败。
         if self._stop.is_set() or shutdown_service.is_shutting_down():
             return
-        self._backup_daily()
+        tick_started = time.perf_counter()
+        self.last_phase_timings_ms = {}
+        self._state_dirty = False
+        cadence_now = self._monotonic()
+        # 每日备份已移出调度线程（见 _backup_loop），tick 不再同步执行备份 I/O。
         conn = open_conn(self.db_path)
-        try:
-            # 启动恢复先于常规阶段：否则 advance 里的看门狗会先按 600s 规则唤醒
-            # system_restart 的挂起 run，绕过恢复上限计数。
-            self._resume_restarted_runs_once(conn)
-        except Exception:  # noqa: BLE001 —— 启动恢复失败不阻断本轮调度
-            logger.exception("scheduler startup recovery failed")
-            try:
-                conn.rollback()
-            except sqlite3.Error:
-                pass
+        changes_before = conn.total_changes
+        changed = False
         try:
             for domain, phases in self._phase_domains(conn):
                 for name, phase in phases:
+                    key = f"{domain}.{name}"
+                    if not self._phase_due(key, cadence_now):
+                        continue
+                    phase_started = time.perf_counter()
+                    # 每个 phase 是一个独立事务边界：成功提交、失败回滚。
+                    # 避免一个 tick 用长隐式写事务跨所有 phase 锁住 API/daemon 写入。
                     try:
                         phase()
                     except Exception:  # noqa: BLE001 —— 一个阶段失败不阻断后续阶段
                         logger.exception(
                             "scheduler phase %s.%s failed", domain, name)
-                        try:
-                            conn.rollback()
-                        except sqlite3.Error:
-                            pass
+                        self._rollback(conn)
+                    else:
+                        self._commit_phase(conn, domain, name)
+                    finally:
+                        self._record_phase_timing(
+                            domain, name, phase_started)
+                        self._phase_last_run[key] = cadence_now
+                        self._dirty_phases.discard(key)
         finally:
+            # 状态变化来源：本连接提交的行变更，或 orchestrator pump 推进的运行态。
+            changed = self._state_dirty or conn.total_changes != changes_before
             conn.close()
-        publish("tick", {})  # 通知前端刷新运行/任务状态
+        self.last_tick_ms = (time.perf_counter() - tick_started) * 1000.0
+        self.last_tick_changed = changed
+        # 仅在状态变化时推送；空闲时低频兜底，兼容仍按 tick 刷新的客户端。
+        fallback = float(getattr(config, "SSE_TICK_FALLBACK_SECONDS", 30.0) or 0.0)
+        now = self._monotonic()
+        if changed or (now - self._last_tick_publish) >= fallback:
+            self._last_tick_publish = now
+            publish("tick", {})  # 通知前端刷新运行/任务状态
 
     def _cleanup_workspaces(self, conn: sqlite3.Connection) -> None:
         """每天清理一次过期 task workspace；跳过 active/busy 槽。"""
@@ -635,13 +778,6 @@ class Scheduler:
                     pass
 
     @staticmethod
-    def _in_slice_scope(entry: dict, slice_key: str | None) -> bool:
-        value = entry.get("slice_key")
-        if slice_key:
-            return value in (None, slice_key)
-        return value is None
-
-    @staticmethod
     def _waiting_for_human(conn, task_id: str, role: str,
                            slice_key: str | None = None, *,
                            step_id: str | None = None,
@@ -650,26 +786,25 @@ class Scheduler:
         return tasks_service.waiting_for_human(
             conn, task_id, role, slice_key, step_id=step_id, since=since)
 
-    @staticmethod
-    def _waiting_for_busy_role(conn, task_id: str, role: str,
+    def _waiting_for_busy_role(self, conn, task_id: str, role: str,
                                slice_key: str | None = None) -> bool:
         """角色最后一条 @ 指向另一个角色，且对方仍活跃 → 合法等待，不打断。
 
         对方有活跃 run（同任务或其它任务）或进程正忙/有排队消息，说明它还在处理；
         唤醒等待方只会重复 @、浪费一次 turn。对方空闲/失联时才唤醒等待方检查。
         """
-        timeline = [e for e in tasks_service.timeline(conn, task_id)
-                    if Scheduler._in_slice_scope(e, slice_key)]
-        last = tasks_service.last_mention_index(timeline, role)
+        # 只取该角色最后一条 @（有界查询），不再把整段任务时间线载入内存。
+        last = tasks_service.last_mention(
+            conn, task_id, role, slice_key=slice_key)
         if last is None:
             return False
-        target = (timeline[last].get("payload") or {}).get("target")
+        target = (last.get("payload") or {}).get("target")
         if not target or target in ("human", role):
             return False
         # 对方已经 @ 回来 = 已响应
-        if any(e["kind"] == "mention" and e["role"] == target
-               and (e.get("payload") or {}).get("target") == role
-               for e in timeline[last + 1:]):
+        if tasks_service.has_mention_after(
+                conn, task_id, last, target=role, from_role=target,
+                slice_key=slice_key):
             return False
         if conn.execute(
             "SELECT 1 FROM runs WHERE role_slug=? AND status IN "
@@ -677,7 +812,7 @@ class Scheduler:
             (target, *run_status.EXECUTING_RUN_STATUSES),
         ).fetchone():
             return True
-        mgr = daemon_service.get_manager()
+        mgr = self._get_daemon()
         if mgr is not None and getattr(mgr, "enabled", False):
             try:
                 st = mgr.status(target)
@@ -734,7 +869,7 @@ class Scheduler:
                 f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
                 (role, run_id)).fetchone():
             return True
-        mgr = daemon_service.get_manager()
+        mgr = self._get_daemon()
         if mgr is not None and getattr(mgr, "enabled", False):
             try:
                 st = mgr.status(role)
@@ -765,6 +900,10 @@ class Scheduler:
         ).fetchall()
         for r in rows:
             rs = r["run_status"]
+            # 仍在执行/投影/评审的 run 下面只会 continue；先跳过昂贵的外部等待
+            # 探测（会重新加载 workflow 定义），避免每 tick 的无谓读写。
+            if rs not in (None, "completed", "suspended"):
+                continue
             if self._awaiting_external_work(
                     conn, r["run_id"], r["role_slug"],
                     workflow_id=r["workflow_id"], step_id=r["step_id"]):
@@ -884,23 +1023,14 @@ class Scheduler:
         cap = max(base, float(config.AUTO_RECOVER_MAX_BACKOFF_SECONDS))
         return min(cap, base * (2 ** max(0, int(attempt) - 1)))
 
-    def _resume_restarted_runs_once(self, conn) -> None:
-        """启动后的第一个 tick 执行一次重启恢复（新 Scheduler 实例 = 一次重启）。"""
-        if self._startup_recovered:
-            return
-        self._resume_restarted_runs(conn)
-        # 成功后才置位：瞬态失败下个 tick 仍会重试启动恢复。
-        self._startup_recovered = True
-
-    @staticmethod
-    def _role_busy_or_queued(conn, role: str, run_id: str) -> bool:
+    def _role_busy_or_queued(self, conn, role: str, run_id: str) -> bool:
         """该角色是否已在执行/排队别的 run（同一角色串行，重启恢复不得叠跑）。"""
         if conn.execute(
                 "SELECT 1 FROM runs WHERE role_slug=? AND id<>? "
                 f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
                 (role, run_id)).fetchone():
             return True
-        mgr = daemon_service.get_manager()
+        mgr = self._get_daemon()
         if mgr is not None and getattr(mgr, "enabled", False):
             try:
                 st = mgr.status(role)
@@ -934,13 +1064,18 @@ class Scheduler:
         conn.commit()
 
     def _resume_restarted_runs(self, conn) -> None:
-        """恢复 `suspended/system_restart` 的步骤与非步骤 run，不等 STEP_NUDGE_SECONDS。
+        """每 tick 恢复 `suspended/system_restart` 的步骤与非步骤 run。
 
-        跳过仍在等待 human 的 run（沿用 ``waiting_for_human`` 语义）和角色忙/排队的 run；
-        每次实际 resume 令 ``runs.recovery_count`` +1，沿用 3 次上限与指数退避。
-        超限转 environment 并写系统通知（不标 failed），避免无限重启循环。
+        这是常规调度阶段（早于 advance），不再是一次性启动恢复：角色忙/排队、
+        退避未到、pump 瞬态失败而跳过的 run 会在后续 tick 继续尝试。保留
+        「同 tick 同角色只恢复一个」的串行规则，每次实际 resume 令
+        ``runs.recovery_count`` +1，沿用 3 次上限与指数退避；超限转 environment
+        并写系统通知（不标 failed），避免无限重启循环。
         """
         if not config.RUN_AUTO_RECOVER_ENABLED:
+            return
+        recurring = bool(getattr(config, "RESTART_RECOVERY_RECURRING", True))
+        if not recurring and self._startup_recovery_done:
             return
         max_attempts = max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS))
         rows = conn.execute(
@@ -994,6 +1129,16 @@ class Scheduler:
                 once_marker=f"restart-recovery {run_id} #{attempts}")
             conn.commit()
             if not self._pump(run_id, "resume"):
+                # 失败尝试也计入恢复预算与退避：持久 pump 失败不能每 5 秒无限重试。
+                # 用 ended_at 记录本次失败时间，下一 tick 的指数退避以它为起点；
+                # 达到上限转 environment 并写通知（不标 failed）。
+                conn.execute(
+                    "UPDATE runs SET recovery_count=?, ended_at=? WHERE id=?",
+                    (attempts, now_dt.isoformat(), run_id))
+                conn.commit()
+                if attempts >= max_attempts:
+                    self._exhaust_restart_recovery(
+                        conn, {**run, "recovery_count": attempts})
                 continue
             conn.execute(
                 "UPDATE runs SET recovery_count=recovery_count+1 WHERE id=?",
@@ -1008,6 +1153,11 @@ class Scheduler:
                 mirror_activity=True, activity_kind="run", activity_role=role)
             resumed_roles.add(role)
             conn.commit()
+            if not recurring:
+                # v1.69 回滚路径：成功恢复一次即视为“启动恢复完成”，后续 tick
+                # 不再重试因角色忙/退避被跳过的 run。
+                self._startup_recovery_done = True
+                break
 
     def _recover_failed_runs(self, conn) -> None:
         """普通任务/回复/派遣 run 失败后的自恢复：有限次 + 指数退避 + 新上下文。"""
@@ -1096,9 +1246,11 @@ class Scheduler:
             if attempts >= 2:
                 # 连续失败：换新上下文，但保留 CIC/MEMORY/知识快照。
                 try:
-                    daemon_service.get_manager().mark_needs_fresh_context(
+                    self._get_daemon().mark_needs_fresh_context(
                         role, f"run auto recovery #{attempts}",
-                        task_id=task_id, slice_key=slice_key)
+                        task_id=task_id, slice_key=slice_key,
+                        slice_id=str(run.get("step_id") or "").strip() or None,
+                        stage=run.get("stage"))
                 except Exception:  # noqa: BLE001
                     pass
             note = (
@@ -1134,7 +1286,7 @@ class Scheduler:
         pm = factory.get_platform()[0]
         rows = conn.execute(
             "SELECT id, task_id, " + prefer_cycle_sql("slice_key") + " AS slice_key, "
-            "step_id, native_session_id, started_at, timeout_seconds "
+            "step_id, stage, native_session_id, started_at, timeout_seconds "
             "FROM runs WHERE status='running' AND native_session_id IS NOT NULL"
         ).fetchall()
         for r in rows:
@@ -1145,7 +1297,7 @@ class Scheduler:
             sid = r["native_session_id"]
             if sid.startswith("rs:"):
                 role = sid[3:]
-                mgr = daemon_service.get_manager()
+                mgr = self._get_daemon()
                 st = mgr.status(role) if mgr else {"alive": False}
                 if st.get("switching"):
                     # 计划内上下文切换中：旧进程已退出、新进程尚未拉起，不是故障。
@@ -1179,7 +1331,8 @@ class Scheduler:
                     mgr.reset_session(  # type: ignore[union-attr]
                         role, cic=True, task_id=r["task_id"],
                         slice_key=r["slice_key"],
-                        slice_id=str(r["step_id"] or "").strip() or None)
+                        slice_id=str(r["step_id"] or "").strip() or None,
+                        stage=r["stage"])
                     self._pump(r["id"], "process_exit", {
                         "exit_code": 1, "failure_class": "platform_timeout",
                         "observed_started_at": r["started_at"],
@@ -1213,7 +1366,7 @@ class Scheduler:
         兜底 process_exit 与 daemon 状态不同步：run 已经 failed/abandoned/completed，
         但角色运行时仍显示“进行中”，会阻塞后续投递并误导 UI。
         """
-        mgr = daemon_service.get_manager()
+        mgr = self._get_daemon()
         if mgr is None or not getattr(mgr, "enabled", False):
             return
         rows = conn.execute(
@@ -1255,40 +1408,55 @@ class Scheduler:
 
         只写 run_subagents，不参与/不触发任何调度、唤醒或等待判定。
         """
+        # JOIN 一次取回 run 状态，避免每个子代理再查一次 runs（N+1）。
         rows = conn.execute(
-            "SELECT id, run_id, role_slug, tool_use_id FROM run_subagents "
-            "WHERE status='running' LIMIT 500").fetchall()
+            "SELECT s.id, s.run_id, s.role_slug, s.tool_use_id, "
+            "r.status AS run_status "
+            "FROM run_subagents s LEFT JOIN runs r ON r.id=s.run_id "
+            "WHERE s.status='running' LIMIT 500").fetchall()
         if not rows:
             return
-        mgr = daemon_service.get_manager()
+        mgr = self._get_daemon()
         managed = mgr is not None and getattr(mgr, "enabled", False)
         now = now_iso()
-        changed = False
+        # 同一 run 的活跃子代理集合只问 daemon 一次，供该 run 的所有行复用。
+        active_cache: dict[str, set[str] | None] = {}
+        by_reason: dict[str, list[str]] = {}
         for row in rows:
-            run = conn.execute(
-                "SELECT status FROM runs WHERE id=?", (row["run_id"],)).fetchone()
-            if run is None:
+            run_status = row["run_status"]
+            if run_status is None:
                 reason = "run_deleted"
-            elif run["status"] != "running":
-                reason = f"run_{run['status']}"
+            elif run_status != "running":
+                reason = f"run_{run_status}"
             elif managed:
-                try:
-                    active = mgr.active_subagent_ids(row["run_id"])
-                except Exception:  # noqa: BLE001 —— 观测失败不误伤
-                    active = None
+                run_id = row["run_id"]
+                if run_id not in active_cache:
+                    try:
+                        active_cache[run_id] = set(
+                            mgr.active_subagent_ids(run_id))
+                    except Exception:  # noqa: BLE001 —— 观测失败不误伤
+                        active_cache[run_id] = None
+                active = active_cache[run_id]
                 reason = (None if active is None or row["tool_use_id"] in active
                           else "turn_ended_or_process_lost")
             else:
                 reason = None
             if reason:
+                by_reason.setdefault(reason, []).append(str(row["id"]))
+        if not by_reason:
+            return
+        # 按 reason 批量更新；分块避免 SQLite 变量上限（默认 999）。
+        chunk = 200
+        for reason, ids in by_reason.items():
+            for start in range(0, len(ids), chunk):
+                batch = ids[start:start + chunk]
+                placeholders = ",".join("?" for _ in batch)
                 conn.execute(
                     "UPDATE run_subagents SET status='interrupted', "
                     "interrupt_reason=?, ended_at=COALESCE(ended_at, ?), updated_at=? "
-                    "WHERE id=? AND status='running'",
-                    (reason, now, now, row["id"]))
-                changed = True
-        if changed:
-            conn.commit()
+                    f"WHERE id IN ({placeholders}) AND status='running'",
+                    (reason, now, now, *batch))
+        conn.commit()
 
     def _repair_terminal_task_runs(self, conn) -> None:
         """任务已 done/closed 但仍有活跃 run → 收尾，避免 suspended 永久残留。"""
@@ -1307,7 +1475,7 @@ class Scheduler:
                                    "suspended", "submitted", "reviewing")):
                 continue
             try:
-                mgr = daemon_service.get_manager()
+                mgr = self._get_daemon()
                 if mgr is not None:
                     mgr.clear_run(row["role_slug"], row["id"])
             except Exception:  # noqa: BLE001
@@ -1326,13 +1494,13 @@ class Scheduler:
         会永久 running：workflow advance 不会再给该角色派步骤，看门狗也只处理
         suspended。这里做最后兜底，保证死进程不会永久占住角色。
         """
-        mgr = daemon_service.get_manager()
+        mgr = self._get_daemon()
         if mgr is None or not getattr(mgr, "enabled", False):
             return
         rows = conn.execute(
             "SELECT r.id, r.role_slug, r.task_id, "
             + prefer_cycle_sql("slice_key", qualifier="r") + " AS slice_key, "
-            "r.step_id, rs.updated_at "
+            "r.step_id, r.stage, rs.updated_at "
             "FROM runs r "
             "JOIN role_sessions rs ON rs.role_slug=r.role_slug "
             "WHERE r.status='running' AND r.native_session_id LIKE 'rs:%'"
@@ -1367,7 +1535,8 @@ class Scheduler:
                     mgr.mark_needs_fresh_context(
                         row["role_slug"], "run reaped: dead role process",
                         task_id=row["task_id"], slice_key=row["slice_key"],
-                        slice_id=str(row["step_id"] or "").strip() or None)
+                        slice_id=str(row["step_id"] or "").strip() or None,
+                        stage=row["stage"])
                 except Exception:  # noqa: BLE001
                     pass
             from .services import runs as runs_service
@@ -1451,29 +1620,42 @@ class Scheduler:
             self._pump(row["id"], "wake")  # 失败下一轮 tick 继续尝试
 
     def _reconcile(self, conn) -> None:
-        rows = conn.execute(
-            f"""SELECT r.id AS run_id, r.status AS run_status, r.role_slug AS run_role,
-                      t.id AS task_id, t.status AS task_status, t.assignee AS task_assignee
-                 FROM runs r JOIN tasks t ON t.id = r.task_id
-                WHERE r.status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})"""
-        ).fetchall()
-        for r in rows:
-            rs, ts = r["run_status"], r["task_status"]
-            # 只有任务负责人（assignee）的 run 才能代表任务进入评审/完成。
-            # 同一任务可能绑定多个角色并行协作；非负责人 run 不能因为任务状态变化
-            # 被误 pump submit（否则会出现「没提交却进入 reviewing」）。
-            if r["task_assignee"] and r["run_role"] != r["task_assignee"]:
-                continue
-            if ts == "in_review" and rs in ("running", "submitted"):
+        """对账 phase：稳态只读（v1.70 P2-1 / #164）。
+
+        先做只读的状态漂移检测；稳态（无漂移）时不写任何行，也不重新 pump 图。
+        真实漂移默认只记录日志，由 human 通过 ``/system/reconcile/repair`` 的
+        ``state_drift`` 动作显式修复。``SCHEDULER_RECONCILE_AUTO_REPAIR`` 可临时
+        恢复旧版 tick 内自动修复（保留一个 release）。
+        """
+        from .services import reconcile as reconcile_service
+
+        drift = reconcile_service.detect_state_drift(conn)
+        if not drift:
+            return
+        if not config.SCHEDULER_RECONCILE_AUTO_REPAIR:
+            logger.warning(
+                "reconcile detected %d state drift row(s); repair requires "
+                "explicit human action (POST /system/reconcile/repair "
+                "action=state_drift): %s",
+                len(drift),
+                ", ".join(f"{r['run_id']}:{r['kind']}" for r in drift[:10]))
+            return
+        # 旧路径（默认关闭）：tick 内自动修复，保留一个 release 便于回退。
+        for r in drift:
+            kind = r["kind"]
+            if kind == reconcile_service.STATE_DRIFT_TASK_IN_REVIEW_RUN_OPEN:
                 self._pump(r["run_id"], "submit")
-            elif ts == "done" and rs == "reviewing":
+            elif kind == reconcile_service.STATE_DRIFT_TASK_DONE_RUN_REVIEWING:
                 try:
-                    self.orchestrator.resume_review(self.db_path, r["run_id"], True)
+                    self.orchestrator.resume_review(
+                        self.db_path, r["run_id"], True)
                 except Exception:  # noqa: BLE001
-                    logger.exception("scheduler resume_review failed run=%s", r["run_id"])
-            elif ts == "in_progress" and rs == "reviewing":
+                    logger.exception(
+                        "scheduler resume_review failed run=%s", r["run_id"])
+            elif kind == reconcile_service.STATE_DRIFT_TASK_REOPENED_RUN_REVIEWING:
                 try:
-                    self.orchestrator.resume_review(self.db_path, r["run_id"], False)
+                    self.orchestrator.resume_review(
+                        self.db_path, r["run_id"], False)
                 except Exception:  # noqa: BLE001
-                    logger.exception("scheduler resume_review failed run=%s", r["run_id"])
-            # 注意：todo 任务有 run 是正常派发态（agent 认领前），不在此 abandon；由 monitor 收尾。
+                    logger.exception(
+                        "scheduler resume_review failed run=%s", r["run_id"])

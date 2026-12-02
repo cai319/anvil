@@ -74,7 +74,7 @@ async def test_agent_self_reset_context_renews_run(client, app, monkeypatch):
                     "context_tokens": 70000}
 
         def reset_session(self, role, cic=False, task_id=None, slice_key=None,
-                          slice_id=None, all_slices=False):
+                          slice_id=None, all_slices=False, stage=None):
             self.calls.append((role, cic))
 
     class FakeOrch:

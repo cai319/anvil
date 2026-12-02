@@ -159,8 +159,8 @@ def test_duplicate_named_knowledge_blocks_are_deduplicated(conn, monkeypatch):
 
     real = context_engine.build_context_blocks
 
-    def with_duplicate(conn_, role, task_id, *, slice_key=None):
-        blocks = list(real(conn_, role, task_id, slice_key=slice_key))
+    def with_duplicate(conn_, role, task_id, *, slice_key=None, memo=None):
+        blocks = list(real(conn_, role, task_id, slice_key=slice_key, memo=memo))
         blocks.append({
             "priority": 20, "order": 30, "cap": 4000, "min": 10,
             "text": "## 最近知识快照（自动整理）\nDUPKNOWLEDGE 重复快照",
@@ -411,3 +411,65 @@ def test_start_planner_run_packet_uses_live_brief(conn, tmp_path):
         conn, run_id=run["id"], role="dev", task_id=task["id"], stage="planning")
     assert "REPLANLIVE 新目标" in again.render()
     assert BRIEF["goal"] not in again.render()
+
+
+def _heavy_task(conn):
+    task = tasks_service.create(
+        conn, title="重型预算任务", description="检查预算", repo="openssl",
+        tags=["jwt"], acceptance=["覆盖 alg=none"], assignees=["dev"])
+    conn.execute(
+        "UPDATE tasks SET clarification_status='confirmed', intent_brief_json=? "
+        "WHERE id=?", (json.dumps(BRIEF, ensure_ascii=False), task["id"]))
+    conn.commit()
+    memory.write_note(
+        conn, "dev", f"knowledge/{task['id']}/snapshot.md",
+        "HEAVYBUDGET\n" + ("快照" * 4000), kind="task_snapshot",
+        scope="task", task_id=task["id"])
+    for i in range(40):
+        tasks_service.comment(conn, task["id"], "pm", f"HEAVYMSG{i}:" + "长消息" * 150)
+    return tasks_service.get(conn, task["id"])
+
+
+def test_packet_budget_encompasses_all_sections(conn):
+    """预算覆盖整个包：知识/时间线只拿固定区块之外的剩余额度，整包不超预算。"""
+    task = _heavy_task(conn)
+    # budget=1 时知识/时间线被全部让出，剩余正文即固定区块的 joined 长度。
+    fixed_only = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        budget_chars=1)
+    fixed_len = len(fixed_only.text)
+    assert fixed_len > 0
+
+    budget = fixed_len + 300
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        budget_chars=budget)
+    # 含 stage/protocol/brief/roster/contract 的整包不超过预算。
+    assert len(packet.text) <= budget
+    assert packet.overrun_chars == 0
+
+
+def test_packet_manifest_records_budget_overrun(conn):
+    """固定区块本身就超过预算时，manifest 显式记录超预算字符数。"""
+    task = _task(conn)
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        budget_chars=100)
+    assert packet.overrun_chars > 0
+    assert packet.overrun_chars == max(0, len(packet.text) - packet.budget_chars)
+    packet_id = context_assembler.record_packet(conn, packet)
+    row = conn.execute(
+        "SELECT * FROM context_manifests WHERE id=?", (packet_id,)).fetchone()
+    assert row["overrun_chars"] == packet.overrun_chars
+
+
+def test_packet_manifest_records_zero_overrun_when_fits(conn):
+    task = _task(conn)
+    packet = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"], stage="planning",
+        budget_chars=1_000_000)
+    assert packet.overrun_chars == 0
+    packet_id = context_assembler.record_packet(conn, packet)
+    row = conn.execute(
+        "SELECT * FROM context_manifests WHERE id=?", (packet_id,)).fetchone()
+    assert row["overrun_chars"] == 0

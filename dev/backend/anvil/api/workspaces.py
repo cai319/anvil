@@ -12,9 +12,11 @@ from .. import config, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import WorkspaceKnowledgeOut
 from . import access
-from ..util import now_iso, read_text_file
+from ..util import now_iso, read_text_file, safe_repo_segment
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 # ---- 频道（workspace）CRUD ---------------------------------------------
@@ -389,8 +391,7 @@ def merge_workspace(ws_id: str, body: dict, conn=Depends(get_db),
     if not branch:
         raise HTTPException(status_code=422, detail="branch is required")
     repo_name = channel.get("repo") or ws_id
-    safe_repo = re.sub(r"[^A-Za-z0-9_.-]", "_", repo_name or "")
-    root = config.REPOS_DIR / safe_repo
+    root = config.REPOS_DIR / safe_repo_segment(repo_name)
     if not (root / ".git").exists():
         raise HTTPException(status_code=422, detail=f"repo {repo_name} is not a git checkout")
 

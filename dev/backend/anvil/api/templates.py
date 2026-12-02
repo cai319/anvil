@@ -11,7 +11,9 @@ from ..util import ConflictError
 from ..services import ledger
 from ..services import templates as template_service
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 def _audit(conn: sqlite3.Connection, request: Request, action: str, payload: dict) -> None:

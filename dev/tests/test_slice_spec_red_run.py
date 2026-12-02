@@ -14,6 +14,8 @@ from anvil.services import workflow as wf_service
 from anvil.services.sandbox_worker import SandboxJobWorker
 from anvil.util import ConflictError, now_iso
 
+from tests.conftest import run_check_jobs as _run_checks
+
 WF = {
     "steps": [
         {"id": "P1", "title": "切片计划", "role": "lead", "kind": "plan_slices"},
@@ -131,12 +133,6 @@ def _scope_step(conn, wid):
     return next(s for s in steps if s["step_id"] == "P1.auth.scope")
 
 
-def _run_checks(conn, db_path, runner):
-    worker = SandboxJobWorker(db_path, runner=runner)
-    while worker.run_once(conn):
-        pass
-
-
 def test_scope_submit_accepts_spec_and_runs_test_kind_check(scope_env):
     conn, db_path, wid = scope_env
     wf_service.submit_step(
@@ -218,29 +214,24 @@ def test_scope_submit_rejects_invalid_spec(scope_env):
     assert not step.get("slice_spec")
 
 
-def test_unexpected_exception_is_harness_error(scope_env):
+@pytest.mark.parametrize(
+    "runner, cause",
+    [
+        (FakePytestRunner(junit=JUNIT_VALUE_ERROR), "unexpected_exception"),
+        (FakePytestRunner(exit_code=124, junit=None, timed_out=True), "timeout"),
+    ],
+    ids=["unexpected-exception", "timeout"],
+)
+def test_red_run_failures_are_harness_error(scope_env, runner, cause):
     conn, db_path, wid = scope_env
     wf_service.submit_step(
         conn, wid, "P1.auth.scope", "lead", "spec ready",
         slice_spec=_slice_spec())
-    _run_checks(conn, db_path, FakePytestRunner(junit=JUNIT_VALUE_ERROR))
+    _run_checks(conn, db_path, runner)
     job = sandbox.list_jobs(conn, task_id="T1", kind="check")[0]
     result = sandbox.job_view(conn, job["id"])["check_result"]
     assert result["classification"] == "harness_error"
-    assert result["cause"] == "unexpected_exception"
-
-
-def test_timeout_is_harness_error(scope_env):
-    conn, db_path, wid = scope_env
-    wf_service.submit_step(
-        conn, wid, "P1.auth.scope", "lead", "spec ready",
-        slice_spec=_slice_spec())
-    _run_checks(conn, db_path, FakePytestRunner(
-        exit_code=124, junit=None, timed_out=True))
-    job = sandbox.list_jobs(conn, task_id="T1", kind="check")[0]
-    result = sandbox.job_view(conn, job["id"])["check_result"]
-    assert result["classification"] == "harness_error"
-    assert result["cause"] == "timeout"
+    assert result["cause"] == cause
 
 
 # --- command / file_assert / manual（v1.62 #5）------------------------------

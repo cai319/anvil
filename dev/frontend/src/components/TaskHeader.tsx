@@ -1,6 +1,6 @@
 import type { Task } from "../api/client";
 import { UNBOUND_CHANNEL_VIEW } from "../channelView";
-import { DISPATCH_STATUS_META, TASK_STATUS_META } from "../statusVocabulary";
+import { DISPATCH_STATUS_META, TASK_STATUS_META } from "../statusPresentation";
 import { Icon } from "./Icon";
 
 export function TaskHeader({ task }: { task: Task }) {

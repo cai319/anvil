@@ -1,22 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { parseTaskTab } from "./taskTab";
 import {
   deliverableFileUrl, deliverableKindLabel, deliverableOriginLabel,
   isSafeDeliverablePreview, toDeliverablesView,
 } from "./deliverablesView";
-
-describe("parseTaskTab", () => {
-  it("accepts deliverables deep link", () => {
-    expect(parseTaskTab("deliverables")).toBe("deliverables");
-    expect(parseTaskTab("workflow")).toBe("workflow");
-  });
-
-  it("falls back to chat for missing or unknown tabs", () => {
-    expect(parseTaskTab(null)).toBe("chat");
-    expect(parseTaskTab(undefined)).toBe("chat");
-    expect(parseTaskTab("bogus")).toBe("chat");
-  });
-});
 
 describe("toDeliverablesView", () => {
   const payload = {

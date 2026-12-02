@@ -4,6 +4,7 @@ import { formatDateTime } from "../time";
 import { PageHeader } from "../components/ui";
 import { confirmDialog } from "../components/dialogs";
 import { useLiveRefresh } from "../useLiveRefresh";
+import { queries } from "../queries";
 
 interface AuditRow {
   created_at: string;
@@ -72,7 +73,7 @@ export function Governance() {
   const refresh = async () => {
     try {
       const [f, b, a, t, s, r] = await Promise.all([
-        api.getFreeze(), api.getBudget(), api.listAudit(), api.getTokens(),
+        queries.freeze(), api.getBudget(), api.listAudit(), queries.tokens(),
         api.getSandboxStatus(), api.getReconcile(),
       ]);
       setFrozen(f.frozen);
@@ -289,6 +290,7 @@ export function Governance() {
               陈旧 run {reconcile.counts.stale_runs ?? 0} ·
               陈旧 workflow {reconcile.counts.stale_workflows ?? 0} ·
               旧上下文槽 {reconcile.counts.legacy_context_slots ?? 0} ·
+              状态漂移 {reconcile.counts.state_drift ?? 0} ·
               缺失/禁用 runtime {reconcile.counts.missing_or_disabled_runtimes ?? 0}
             </p>
             <div className="toolbar">
@@ -319,6 +321,13 @@ export function Governance() {
                 onClick={() => repair("legacy_context_slots", "旧上下文槽")}
               >
                 {repairing === "legacy_context_slots" ? "处理中…" : "清理旧上下文槽"}
+              </button>
+              <button
+                disabled={repairing !== null
+                  || (reconcile.counts.state_drift ?? 0) === 0}
+                onClick={() => repair("state_drift", "状态漂移")}
+              >
+                {repairing === "state_drift" ? "处理中…" : "修复状态漂移"}
               </button>
             </div>
             {(reconcile.counts.missing_or_disabled_runtimes ?? 0) > 0 && (

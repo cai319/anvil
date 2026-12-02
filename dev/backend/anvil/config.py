@@ -75,6 +75,13 @@ def test_auth_enabled() -> bool:
     return _env("ANVIL_TEST_AUTH", "0") == "1"
 
 
+# P2-3 内存边界：per-run 锁表与 daemon 角色表的上限。锁表按引用计数淘汰，
+# 角色表只淘汰已死亡且空闲的条目；超出上限时保留正在执行的条目。
+ORCHESTRATOR_MAX_RUN_LOCKS = int(
+    _env("ANVIL_ORCHESTRATOR_MAX_RUN_LOCKS", "2048"))
+DAEMON_ROLE_TABLE_MAX = int(
+    _env("ANVIL_DAEMON_ROLE_TABLE_MAX", "256"))
+
 # 主题知识库（跨任务）与 Channel 知识库的文件根目录。
 KNOWLEDGE_REPOS_DIR = Path(
     _env("ANVIL_KNOWLEDGE_REPOS_DIR", str(DATA_DIR / "knowledge-repos"))).expanduser()
@@ -91,6 +98,26 @@ GRAPH_DB_PATH = Path(_env("ANVIL_GRAPH_DB_PATH", str(DATA_DIR / "anvil-graph.db"
 
 # 后台调度器间隔（秒，design §6.1「每 5 秒扫描」）。
 SCHEDULER_INTERVAL = float(_env("ANVIL_SCHEDULER_INTERVAL", "5.0"))
+# SSE 事件驱动（v1.70 P1-4 / #156）：每订阅有界队列；tick 仅在状态变化时发布，
+# 空闲时按该间隔兜底发布一次，兼容仍在按 tick 刷新的客户端。
+SSE_QUEUE_MAX_SIZE = int(_env("ANVIL_SSE_QUEUE_MAX", "256"))
+SSE_TICK_FALLBACK_SECONDS = float(_env("ANVIL_SSE_TICK_FALLBACK", "30"))
+# v1.70 M0 可观测性：单个调度 phase 超过该毫秒数时写 warning；0 关闭告警。
+SCHEDULER_PHASE_WARN_MS = float(
+    _env("ANVIL_SCHEDULER_PHASE_WARN_MS", "500"))
+# 低频治理/对账 phase 的节奏（秒）；monitor 与 created-run pump 不受限，仍每 tick 运行。
+SCHEDULER_SLOW_PHASE_INTERVAL = float(
+    _env("ANVIL_SCHEDULER_SLOW_PHASE_INTERVAL", "15.0"))
+# 慢 SQL 诊断开关（dev-only，默认关闭）：> 0 时记录超过该毫秒数的语句。
+SLOW_SQL_MS = float(_env("ANVIL_SLOW_SQL_MS", "0"))
+
+# v1.70 P1-1 连接级 PRAGMA（#151）。WAL + NORMAL 在崩溃时可能丢最后一个事务，
+# 但不损坏数据库；需要更强持久性时设 ANVIL_SQLITE_SYNC=FULL 换回每次 commit fsync。
+SQLITE_SYNC = _env("ANVIL_SQLITE_SYNC", "NORMAL").upper()
+# 负数表示 KiB（-20000 ≈ 20 MiB 页缓存）；见 SQLite PRAGMA cache_size。
+SQLITE_CACHE_SIZE = int(_env("ANVIL_SQLITE_CACHE_SIZE", "-20000"))
+# 内存映射上限（字节）；0 关闭。只在文件库上设置。
+SQLITE_MMAP_SIZE = int(_env("ANVIL_SQLITE_MMAP_SIZE", str(256 * 1024 * 1024)))
 
 # 运行超时（秒）：monitor 对超过此时长仍 running 的 run 终止并标 failed（防 agent 卡死）。
 RUN_TIMEOUT_SECONDS = float(_env("ANVIL_RUN_TIMEOUT", "600"))
@@ -100,6 +127,13 @@ LEASE_TTL_SECONDS = float(_env("ANVIL_LEASE_TTL", str(RUN_TIMEOUT_SECONDS)))
 # workflow 生命周期锁：task 级互斥，覆盖 advance/apply/finalize/create 等跨进程写路径。
 WORKFLOW_LOCK_TTL_SECONDS = float(
     _env("ANVIL_WORKFLOW_LOCK_TTL", "120"))
+# v1.70 P1-6 / #162：生命周期临界区超过该毫秒数时写 warning；0 关闭告警。
+WORKFLOW_LOCK_WARN_MS = float(_env("ANVIL_WORKFLOW_LOCK_WARN_MS", "0"))
+# v1.70 P1-6 / #162：把只读准备（git/文件系统校验等）移到全局锁外执行。
+# 置 0 回到旧的“锁内校验+写”路径，用于回退与前后对比基准。
+WORKFLOW_LOCK_PREPARE_OUTSIDE = _env(
+    "ANVIL_WORKFLOW_LOCK_PREPARE_OUTSIDE", "1").strip().lower() not in (
+        "0", "false", "no", "off")
 # 修订草案无主/过期清理（小时）；0 表示只清理 base workflow 失效的草案。
 REVISION_DRAFT_TTL_HOURS = float(
     _env("ANVIL_REVISION_DRAFT_TTL_HOURS", "168"))
@@ -146,6 +180,9 @@ SANDBOX_JOBS_DIR = DATA_DIR / "sandbox" / "jobs"
 SANDBOX_PROBES_DIR = DATA_DIR / "sandbox" / "probes"
 SANDBOX_IMAGE = _env("ANVIL_SANDBOX_IMAGE", "anvil-toolchain:1.60.0")
 SANDBOX_JOB_POLL_SECONDS = float(_env("ANVIL_SANDBOX_JOB_POLL_SECONDS", "2"))
+# 资源 supervisor 采样节奏：每 tick 只采样一次进程表，15–30s 降低空闲 fork/ps 开销。
+SANDBOX_SAMPLE_INTERVAL_SECONDS = float(
+    _env("ANVIL_SANDBOX_SAMPLE_INTERVAL_SECONDS", "20"))
 SANDBOX_WSL_DISTRO = _env("ANVIL_WSL_DISTRO", "").strip() or None
 SANDBOX_JOB_RETENTION_DAYS = int(_env("ANVIL_SANDBOX_JOB_RETENTION_DAYS", "180"))
 SANDBOX_INSTANCE_RETENTION_DAYS = int(_env("ANVIL_SANDBOX_INSTANCE_RETENTION_DAYS", "7"))
@@ -211,6 +248,9 @@ RUN_PHASE_STALL_SECONDS = float(_env("ANVIL_RUN_PHASE_STALL_SECONDS", "60"))
 # 数据库日常备份：启动/调度器每天做一次 SQLite 在线备份，保留最近 N 天。
 BACKUP_ENABLED = _env("ANVIL_BACKUP", "1") != "0"
 BACKUP_KEEP_DAYS = int(_env("ANVIL_BACKUP_KEEP_DAYS", "7"))
+# 独立备份线程的检查间隔：每日备份幂等（当天已有文件即跳过），
+# 该间隔只决定跨日边界多久内被发现，不阻塞调度。
+BACKUP_CHECK_SECONDS = float(_env("ANVIL_BACKUP_CHECK_SECONDS", "3600"))
 
 # 投递队列老化：排队超过 N 秒的消息逐步提升优先级，避免持续到来的
 # return/delegation 把普通步骤长期压住（0 关闭老化）。
@@ -225,6 +265,10 @@ STARVATION_ALERT_SECONDS = float(
 
 # 运行态对账：超过该时长的 running/suspended run 或 running workflow 视为陈旧。
 RECONCILE_STALE_HOURS = float(_env("ANVIL_RECONCILE_STALE_HOURS", "24"))
+# v1.70 P2-1 / #164：对账 phase 稳态只读，漂移修复只能由 human 显式触发。
+# 置 1 临时恢复旧版 tick 内自动修复（保留一个 release）。
+SCHEDULER_RECONCILE_AUTO_REPAIR = (
+    _env("ANVIL_SCHEDULER_RECONCILE_AUTO_REPAIR", "0") != "0")
 
 # Cleaner：本地检查角色 MEMORY.md 体积（零 token），超限时给该角色排一次自修剪提醒（每天至多一次）。
 CLEANER_ENABLED = _env("ANVIL_CLEANER", "1") != "0"
@@ -284,6 +328,22 @@ RUN_AUTO_RECOVER_MAX_ATTEMPTS = int(
     _env("ANVIL_RUN_AUTO_RECOVER_MAX_ATTEMPTS", "3"))
 RUN_AUTO_RECOVER_MAX_AGE_SECONDS = float(
     _env("ANVIL_RUN_AUTO_RECOVER_MAX_AGE_SECONDS", "86400"))
+
+# ---- v1.70 rollback flags (new path default, old path kept for one release) ----
+# 1) 重启恢复：默认每 tick 常规阶段；关闭后回到 v1.69 的「启动后成功一次即停止」
+#    一次性恢复（被角色忙/退避跳过的 run 不再在后续 tick 重试）。
+RESTART_RECOVERY_RECURRING = _env(
+    "ANVIL_RESTART_RECOVERY_RECURRING", "1") != "0"
+# 2) 状态 CAS：默认所有带 from_statuses 的迁移严格 CAS；关闭后忽略
+#    from_statuses，回到 v1.69 的无守卫写入（仅用于回滚排障）。
+STRICT_STATE_CAS = _env("ANVIL_STRICT_STATE_CAS", "1") != "0"
+# 3) SSE：默认事件驱动（有界队列、按变化发布）；关闭后回到旧的每 5 秒无条件
+#    广播 + 无界队列。
+SSE_EVENT_DRIVEN = _env("ANVIL_SSE_EVENT_DRIVEN", "1") != "0"
+# 4) SQLite 同步模式沿用 ANVIL_SQLITE_SYNC（NORMAL 默认 / FULL 回滚），见
+#    SQLITE_SYNC 与 db.connection._apply_connection_pragmas。
+# 5) 前端共享查询缓存开关在 frontend/src/queryCache.ts（运行时
+#    setQueryCacheEnabled(false) 回退到逐个请求）。
 
 # Agent 自行扩展团队（Raft 风格）：继承创建者 runtime；受每日配额与总角色数限制。
 AGENT_ROLE_EXPAND_DAILY = int(_env("ANVIL_AGENT_ROLE_EXPAND_DAILY", "3"))

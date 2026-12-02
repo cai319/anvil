@@ -1,4 +1,5 @@
 import type { WorkflowStep } from "./api/client";
+import type { WorkflowStepStatus } from "./generated/statusVocabulary";
 import { workflowSliceState, workflowStepTone, type StatusTone } from "./roleStatus";
 
 const TONE_COLOR: Record<StatusTone, string> = {
@@ -16,13 +17,13 @@ const TONE_BG: Record<StatusTone, string> = {
   gray: "rgba(139,132,150,.14)",
 };
 
-function stepMeta(label: string, status: WorkflowStep["status"]) {
+function stepMeta(label: string, status: WorkflowStepStatus) {
   const tone = workflowStepTone(status);
   return { label, tone, color: TONE_COLOR[tone], bg: TONE_BG[tone] };
 }
 
 /** 工作流步骤状态的展示元数据（图谱与列表共用）；tone 由统一状态函数给出。 */
-export const STATUS_META: Record<WorkflowStep["status"], {
+export const STATUS_META: Record<WorkflowStepStatus, {
   label: string; tone: StatusTone; color: string; bg: string;
 }> = {
   // 橙=处理中，黄=等人工，红=需关注，绿=完成，灰=未开始/结束
@@ -108,7 +109,7 @@ export function displayStepMeta(
   return STATUS_META[step.status];
 }
 
-function isDoneStatus(status: WorkflowStep["status"]): boolean {
+function isDoneStatus(status: WorkflowStepStatus): boolean {
   return status === "approved" || status === "skipped";
 }
 
@@ -154,7 +155,7 @@ function phaseLabel(step: WorkflowStep): string {
   }
 }
 
-function groupStatus(steps: WorkflowStep[]): WorkflowStep["status"] {
+function groupStatus(steps: WorkflowStep[]): WorkflowStepStatus {
   // 统一走 roleStatus.workflowSliceState，避免图谱与角色卡片各自维护聚合优先级。
   switch (workflowSliceState(steps).key) {
     case "failed": return "failed";
@@ -174,7 +175,7 @@ interface LoopGroup {
   steps: WorkflowStep[];
   total: number;
   done: number;
-  status: WorkflowStep["status"];
+  status: WorkflowStepStatus;
   /** 本片带 subagent_hint 的步骤数。 */
   subagentCount: number;
   /** 真正处于 running/submitted/rejected/failed 的步骤（无则 null）。 */
@@ -234,7 +235,7 @@ interface SlicePhase {
   key: SlicePhaseKey;
   label: string;
   steps: WorkflowStep[];
-  status: WorkflowStep["status"];
+  status: WorkflowStepStatus;
   done: number;
   total: number;
   /** 该阶段内带 subagent_hint 的步骤数。 */
@@ -298,7 +299,7 @@ export interface LoopSummary {
   doneSteps: number;
   /** 循环内带 subagent_hint 的步骤数。 */
   subagentCount: number;
-  status: WorkflowStep["status"];
+  status: WorkflowStepStatus;
   currentGroup: LoopGroup | null;
   currentStep: WorkflowStep | null;
   currentPhase: string;

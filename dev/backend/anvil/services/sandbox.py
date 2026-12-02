@@ -24,6 +24,7 @@ from ..util import jloads, now_iso
 from ..sandbox import canary as sandbox_canary
 from ..sandbox import capabilities as sandbox_capabilities
 from ..sandbox import env as sandbox_env
+from ..sandbox import job_status
 from ..sandbox import jobs as sandbox_jobs
 from ..sandbox import monitor as sandbox_monitor
 from ..sandbox.backends import make_backend
@@ -363,7 +364,9 @@ def capability_matrix(conn=None) -> dict:
                 canary
                 and canary.get("policy_digest") == policy_obj.policy_digest
                 and canary.get("sandbox_backend") == getattr(backend, "name", "host")
-                and canary.get("os") == sandbox_canary.os_tag())
+                and canary.get("os") == sandbox_canary.os_tag()
+                # 升级后旧环境契约版本的证据不算匹配（#144）。
+                and canary.get("env_contract") == parts["env_contract"])
             runtimes.append({
                 "runtime_id": rid,
                 "display_name": rt.get("display_name") or rid,
@@ -1167,28 +1170,38 @@ def _kill_job_runner(job: dict) -> None:
         runner.kill(job.get("id"))
 
 
+def kill_job_runner(job: dict) -> None:
+    """Best-effort kill of a running job's process.
+
+    Callers own the DB transition so the kill can happen inside their
+    transaction (e.g. replan cancellation).
+    """
+    _kill_job_runner(job)
+
+
 def cancel_job(conn, job_id: str) -> dict | None:
     row = conn.execute(
         "SELECT * FROM sandbox_jobs WHERE id=?", (job_id,)).fetchone()
     if row is None:
         raise LookupError("job not found")
-    if row["status"] in ("queued", "waiting_approval"):
-        now = now_iso()
+    now = now_iso()
+    if row["status"] in (job_status.QUEUED, job_status.WAITING_APPROVAL):
         conn.execute(
-            "UPDATE sandbox_jobs SET status='canceled', finished_at=?, updated_at=? "
-            "WHERE id=? AND status IN ('queued','waiting_approval')",
-            (now, now, job_id))
+            "UPDATE sandbox_jobs SET status=?, failure_reason=?, finished_at=?, "
+            "updated_at=? WHERE id=? AND status IN (?,?)",
+            (job_status.CANCELED, job_status.CANCELED, now, now, job_id,
+             job_status.QUEUED, job_status.WAITING_APPROVAL))
         conn.commit()
-    elif row["status"] == "running":
+    elif row["status"] == job_status.RUNNING:
         try:
             _kill_job_runner(dict(row))
         except Exception:  # noqa: BLE001 —— 取消失败仍要落状态
             pass
-        now = now_iso()
         conn.execute(
-            "UPDATE sandbox_jobs SET status='canceled', finished_at=?, "
-            "failure_reason='canceled', updated_at=? WHERE id=? AND status='running'",
-            (now, now, job_id))
+            "UPDATE sandbox_jobs SET status=?, failure_reason=?, finished_at=?, "
+            "updated_at=? WHERE id=? AND status=?",
+            (job_status.CANCELED, job_status.CANCELED, now, now, job_id,
+             job_status.RUNNING))
         conn.commit()
     try:
         from . import ledger
@@ -1200,13 +1213,30 @@ def cancel_job(conn, job_id: str) -> dict | None:
     return get_job(conn, job_id)
 
 
+def _normalize_legacy_canceled_jobs(conn, now: str) -> None:
+    """Rewrite historical double-l cancellations to the canonical terminal row.
+
+    Replan used to write ``cancelled`` without ``finished_at``; retention cleanup
+    only collects canonical rows with a finish time, so without this one-way
+    rewrite those directories would never be reclaimed.
+    """
+    conn.execute(
+        "UPDATE sandbox_jobs SET status=?, "
+        "finished_at=COALESCE(finished_at, updated_at, created_at, ?), "
+        "failure_reason=COALESCE(failure_reason, ?), updated_at=? "
+        "WHERE status=?",
+        (job_status.CANCELED, now, job_status.CANCELED, now,
+         job_status.LEGACY_CANCELLED))
+
+
 def reconcile_jobs_startup(conn) -> None:
     now = now_iso()
     try:
         conn.execute(
-            "UPDATE sandbox_jobs SET status='failed', "
+            "UPDATE sandbox_jobs SET status=?, "
             "failure_reason='controller_restart', finished_at=?, updated_at=? "
-            "WHERE status='running'", (now, now))
+            "WHERE status=?", (job_status.FAILED, now, now, job_status.RUNNING))
+        _normalize_legacy_canceled_jobs(conn, now)
         conn.commit()
     except sqlite3.OperationalError:
         pass
@@ -1266,7 +1296,7 @@ def cleanup_task_jobs(conn, task_id: str) -> int:
         return 0
     removed = 0
     for row in rows:
-        if row["status"] in ("queued", "waiting_approval", "running"):
+        if row["status"] in job_status.ACTIVE_JOB_STATUSES:
             try:
                 cancel_job(conn, row["id"])
             except Exception:  # noqa: BLE001
@@ -1286,9 +1316,10 @@ def cleanup_orphans(conn) -> dict:
     now = now_iso()
     jobs = 0
     try:
+        _normalize_legacy_canceled_jobs(conn, now)
         rows = conn.execute(
             "SELECT id, finished_at FROM sandbox_jobs "
-            "WHERE status IN ('succeeded','failed','canceled','rejected') "
+            f"WHERE status IN ({job_status.sql_list(job_status.CLEANUP_JOB_STATUSES)}) "
             "AND finished_at IS NOT NULL").fetchall()
         for row in rows:
             finished = str(row["finished_at"] or "")
@@ -1376,7 +1407,7 @@ def stop_supervisor() -> None:
 
 
 def _supervisor_loop() -> None:
-    while not _supervisor_stop.wait(5):
+    while not _supervisor_stop.wait(config.SANDBOX_SAMPLE_INTERVAL_SECONDS):
         try:
             conn = open_conn(config.SQLITE_PATH)
         except Exception:  # noqa: BLE001
@@ -1390,7 +1421,10 @@ def _supervisor_loop() -> None:
 
 
 def sample_active(conn, *, now: float | None = None) -> int:
-    """采样活跃实例；超限杀树、标记 killed、失败对应 run。返回 breach 数。"""
+    """采样活跃实例；超限杀树、标记 killed、失败对应 run。返回 breach 数。
+
+    每个 tick 最多采样一次进程表，所有实例从同一快照派生进程树。
+    """
     now = now or time.time()
     try:
         rows = conn.execute(
@@ -1398,6 +1432,8 @@ def sample_active(conn, *, now: float | None = None) -> int:
         ).fetchall()
     except sqlite3.OperationalError:
         return 0
+    table = None
+    table_loaded = False
     breaches = 0
     for row in rows:
         backend = get_backend_by_name(row["backend"])
@@ -1410,7 +1446,10 @@ def sample_active(conn, *, now: float | None = None) -> int:
         pid = int(row["pid"] or 0)
         if pid <= 0:
             continue
-        sample = sandbox_monitor.sample_tree(pid)
+        if not table_loaded:
+            table = sandbox_monitor.sample_table()
+            table_loaded = True
+        sample = table.tree(pid) if table is not None else None
         if not sample:
             continue
         disk = None

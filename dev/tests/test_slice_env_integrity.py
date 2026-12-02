@@ -20,6 +20,8 @@ from anvil.services import workflow as wf_service
 from anvil.services.sandbox_worker import SandboxJobWorker
 from anvil.util import ConflictError, now_iso
 
+from tests.conftest import advance_workflow_n as _advance, run_check_jobs as _run_checks, get_workflow_step as _step
+
 
 def _plain_spec() -> dict:
     return jobs.parse_check_spec({
@@ -206,11 +208,6 @@ def _env(tmp_path, *, pyproject=PYPROJECT):
     return conn, db_path, wf["id"], workspace
 
 
-def _step(conn, wid, step_id):
-    return next(s for s in wf_service.get_workflow(conn, wid)["steps"]
-                if s["step_id"] == step_id)
-
-
 def _submit_scope(conn, wid):
     wf_service.submit_step(
         conn, wid, "P1.auth.scope", "lead", "spec ready",
@@ -219,12 +216,6 @@ def _submit_scope(conn, wid):
 
 def _to_execute(conn, wid, runner_id="r3"):
     wf_service.advance(conn, wid, starter=lambda *a: {"id": runner_id})
-
-
-def _run_checks(conn, db_path, runner):
-    worker = SandboxJobWorker(db_path, runner=runner)
-    while worker.run_once(conn):
-        pass
 
 
 # --- lock records dependency set separately --------------------------------
@@ -379,9 +370,6 @@ def test_counterfactual_harness_error_escalates(tmp_path):
 
 
 # --- dependency delta and counterfactual outcome in the gate packet --------
-
-def _advance(conn, wid, n):
-    wf_service.advance(conn, wid, starter=lambda *a: {"id": f"r{n}"})
 
 
 def _drive_to_decide(conn, wid):

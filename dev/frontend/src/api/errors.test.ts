@@ -1,5 +1,50 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, parseRevisionConflict } from "./errors";
+import {
+  ApiError,
+  isApiErrorStatus,
+  isIssueBoardConflict,
+  isNotFound,
+  parseRevisionConflict,
+} from "./errors";
+
+describe("isNotFound", () => {
+  it("detects 404 from the structured status, not the message text", () => {
+    expect(isNotFound(new ApiError("任务不存在", 404, "任务不存在"))).toBe(true);
+    // 消息里带 404 但不是结构化 404 的错误不能被当成“任务已删除”。
+    expect(isNotFound(new Error("500: upstream said 404"))).toBe(false);
+    expect(isNotFound(new ApiError("服务器错误", 500, "boom"))).toBe(false);
+  });
+
+  it("is false for non-ApiError values", () => {
+    expect(isNotFound("404 Not Found")).toBe(false);
+    expect(isNotFound(null)).toBe(false);
+    expect(isNotFound(undefined)).toBe(false);
+  });
+
+  it("matches an arbitrary status via isApiErrorStatus", () => {
+    expect(isApiErrorStatus(new ApiError("conflict", 409, null), 409)).toBe(true);
+    expect(isApiErrorStatus(new ApiError("conflict", 409, null), 404)).toBe(false);
+    expect(isApiErrorStatus({ status: 404 }, 404)).toBe(false);
+  });
+});
+
+describe("isIssueBoardConflict", () => {
+  it("detects the 409 final-review board gate", () => {
+    expect(isIssueBoardConflict(new ApiError(
+      "409 Conflict: issue board is not completed; finish all findings "
+      + "and mark the board complete before approving the task",
+      409, { detail: "issue board is not completed" }))).toBe(true);
+    expect(isIssueBoardConflict(new ApiError(
+      "409 Conflict: issue board still has unconfirmed findings", 409, null)))
+      .toBe(true);
+  });
+
+  it("rejects other 409s and non-ApiError values", () => {
+    expect(isIssueBoardConflict(new ApiError("409 Conflict", 409, null))).toBe(false);
+    expect(isIssueBoardConflict(new ApiError("issue board", 500, null))).toBe(false);
+    expect(isIssueBoardConflict(new Error("issue board is not completed"))).toBe(false);
+  });
+});
 
 function conflict(status: number, detail: unknown): ApiError {
   return new ApiError(`${status} Conflict`, status, detail);

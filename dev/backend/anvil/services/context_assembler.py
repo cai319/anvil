@@ -51,6 +51,7 @@ class WakePacket:
     sections: tuple[dict, ...]
     text: str
     budget_chars: int
+    overrun_chars: int = 0
 
     def render(self) -> str:
         return self.text
@@ -61,6 +62,7 @@ class WakePacket:
             "stage": self.stage,
             "budget_chars": self.budget_chars,
             "total_chars": len(self.text),
+            "overrun_chars": self.overrun_chars,
             "blocks": [dict(section) for section in self.sections],
         }
 
@@ -193,18 +195,20 @@ def _dedupe_blocks_by_name(blocks) -> list[dict]:
 
 
 def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
-                  slice_key: str | None, budget_chars: int) -> tuple[str, str]:
+                  slice_key: str | None, budget_chars: int,
+                  *, memo=None) -> tuple[str, str]:
     """知识/时间线各打包一次，复用 CIC 的块构建逻辑。
 
     知识块与时间线块先按 name 去重，再从同一个 ``budget_chars`` 预算里分配：
     知识占 70%，其余留给时间线；两个分项不会超过总预算。
+    ``memo`` 与同一次唤醒的投影共享已算出的知识/原则块。
     """
     from . import knowledge as knowledge_service
     from .context_engine import build_context_blocks
 
     blocks = _dedupe_blocks_by_name(
         block for block in build_context_blocks(
-            conn, role, task_id, slice_key=slice_key)
+            conn, role, task_id, slice_key=slice_key, memo=memo)
         if block.get("name") != "current_task")  # 任务契约单独构建，避免重复
     knowledge_blocks: list[dict] = []
     timeline_blocks: list[dict] = []
@@ -382,7 +386,8 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
                       warm: bool = False, prompt: str | None = None,
                       slice_key: str | None = None,
                       wake_note: str | None = None,
-                      budget_chars: int | None = None) -> WakePacket:
+                      budget_chars: int | None = None,
+                      memo=None) -> WakePacket:
     """装配一次唤醒的上下文包。
 
     简报、Roster、知识、时间线、任务契约都在调用时从 DB 实时读取。
@@ -418,6 +423,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
             run_id=run_id, role=role, task_id=task_id, slice_key=slice_key,
             stage=stage, warm=True, protocol="", contract="",
             sections=tuple(sections), text=text, budget_chars=budget,
+            overrun_chars=max(0, len(text) - budget),
         )
 
     protocol = stage_protocol(stage, conn=conn, run=run, task=task)
@@ -429,8 +435,6 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
     else:
         brief = ""
         roster = ""
-    knowledge_text, timeline_text = _pack_context(
-        conn, role, task_id, slice_key, budget)
 
     if stage == STAGE_PLANNING:
         stage_input = _plan_stage_input(conn, task, task_id, prompt, protocol)
@@ -440,30 +444,55 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
     else:
         stage_input = _strip_stage_input(prompt, stage, protocol)
 
-    sections: list[dict] = []
-    if wake_note and str(wake_note).strip():
-        sections.append(_section(
-            "wake_note", "stage", "## 回到原切片上下文\n" + str(wake_note).strip()))
-    if stage_input:
-        sections.append(_section("stage_input", "stage", stage_input))
-    sections.append(_section("protocol", "protocol", protocol))
-    if brief:
-        sections.append(_section("brief", "brief", brief))
-    if roster:
-        sections.append(_section("roster", "roster", roster))
-    if knowledge_text:
-        sections.append(_section("knowledge", "knowledge", knowledge_text))
-    if timeline_text:
-        sections.append(_section("timeline", "timeline", timeline_text))
-    if contract:
-        sections.append(_section("contract", "task_contract", contract))
+    wake_text = (
+        "## 回到原切片上下文\n" + str(wake_note).strip()
+        if wake_note and str(wake_note).strip() else "")
+    # 固定区块不受知识/时间线预算挪动，先算出它们占用的字符数。
+    fixed_texts = [t for t in (wake_text, stage_input, protocol,
+                               brief, roster, contract) if t]
+    fixed_len = len("\n\n".join(fixed_texts))
 
-    text = "\n\n".join(
-        section.pop("text") for section in sections if section["text"])
+    def _assemble(knowledge: str, timeline: str) -> tuple[list[dict], str]:
+        sections: list[dict] = []
+        if wake_text:
+            sections.append(_section("wake_note", "stage", wake_text))
+        if stage_input:
+            sections.append(_section("stage_input", "stage", stage_input))
+        sections.append(_section("protocol", "protocol", protocol))
+        if brief:
+            sections.append(_section("brief", "brief", brief))
+        if roster:
+            sections.append(_section("roster", "roster", roster))
+        if knowledge:
+            sections.append(_section("knowledge", "knowledge", knowledge))
+        if timeline:
+            sections.append(_section("timeline", "timeline", timeline))
+        if contract:
+            sections.append(_section("contract", "task_contract", contract))
+        text = "\n\n".join(
+            section.pop("text") for section in sections if section["text"])
+        return sections, text
+
+    # 第一遍沿用历史分配（知识+时间线共享全部预算），保证未超预算时内容不变。
+    knowledge_text, timeline_text = _pack_context(
+        conn, role, task_id, slice_key, budget, memo=memo)
+    sections, text = _assemble(knowledge_text, timeline_text)
+    overrun = max(0, len(text) - budget)
+    if overrun:
+        # 超预算：固定区块之外的全部区块也要计入预算，把剩余额度再分给
+        # 知识/时间线。每个新增区块的 "\n\n" 分隔符按 2 字符预留。
+        reserve = 4 if fixed_texts else 2
+        remaining = max(0, budget - fixed_len - reserve)
+        knowledge_text, timeline_text = _pack_context(
+            conn, role, task_id, slice_key, remaining, memo=memo)
+        sections, text = _assemble(knowledge_text, timeline_text)
+        overrun = max(0, len(text) - budget)
+
     return WakePacket(
         run_id=run_id, role=role, task_id=task_id, slice_key=slice_key,
         stage=stage, warm=warm, protocol=protocol, contract=contract,
         sections=tuple(sections), text=text, budget_chars=budget,
+        overrun_chars=overrun,
     )
 
 
@@ -475,7 +504,8 @@ def record_packet(conn: sqlite3.Connection, packet: WakePacket) -> int | None:
         conn, run_id=packet.run_id, role_slug=packet.role,
         task_id=packet.task_id, slice_key=packet.slice_key, kind="packet",
         stage=packet.stage, budget_chars=packet.budget_chars,
-        total_chars=len(packet.text), blocks=list(packet.sections))
+        total_chars=len(packet.text), overrun_chars=packet.overrun_chars,
+        blocks=list(packet.sections))
 
 
 __all__ = [

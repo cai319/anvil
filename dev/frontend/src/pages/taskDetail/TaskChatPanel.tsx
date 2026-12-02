@@ -11,7 +11,7 @@ import { confirmDialog, promptDialog } from "../../components/dialogs";
 import { formatClock } from "../../time";
 import { CYCLE_TERM } from "../../sliceModel";
 import { cyclePhaseOf } from "../../workflowView";
-import { runStatusLabel } from "../../statusVocabulary";
+import { runStatusLabel } from "../../statusPresentation";
 import { TaskSidePanel } from "./TaskSidePanel";
 import {
   MENTION_BOUNDARY, SYSTEM_SENDERS, TL_FILTERS, describe, draftBlockerText,
@@ -813,7 +813,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
           onKeyDown={panel.onKeyDown}
           onDoubleClick={panel.reset}
         />
-        <TaskSidePanel model={model} />
+        <TaskSidePanel model={model.sideModel} />
       </div>
     </>
   );

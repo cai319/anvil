@@ -10,6 +10,25 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * 结构化状态码判断：只认 `ApiError` 的 `status`，不匹配错误消息文本。
+ * 字符串里恰好包含 "404" 的瞬时错误不能被误判成“任务已删除”。
+ */
+export function isApiErrorStatus(err: unknown, status: number): boolean {
+  return err instanceof ApiError && err.status === status;
+}
+
+export function isNotFound(err: unknown): boolean {
+  return isApiErrorStatus(err, 404);
+}
+
+/** 最终评审 409：任务已启用问题板但尚未完成/仍有未确认 findings。 */
+export function isIssueBoardConflict(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 409
+    && typeof err.message === "string"
+    && err.message.includes("issue board");
+}
+
 export interface RevisionImpactBlockedStep {
   step_id?: string | null;
   status?: string;

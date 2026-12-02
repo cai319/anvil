@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import type { WorkflowStep } from "./api/client";
 import {
   WAITING_HUMAN_META,
   groupSliceLoops,
@@ -11,16 +10,7 @@ import {
   summarizeLoops,
   type HumanWaitEvent,
 } from "./workflowGroups";
-
-function step(o: Partial<WorkflowStep> & { step_id: string }): WorkflowStep {
-  return {
-    status: "pending",
-    title: o.step_id,
-    depends_on: [],
-    acceptance: [],
-    ...o,
-  } as unknown as WorkflowStep;
-}
+import { step } from "./testUtils";
 
 describe("loop-mode rows", () => {
   it("folds body rows into one loop with per-cycle groups", () => {

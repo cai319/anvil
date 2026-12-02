@@ -732,6 +732,8 @@ def add_reviewers(conn: sqlite3.Connection, task_id: str, roles: list[str],
 
 # 后启用问题板时交给 planner（Cindy）选择 reviewer 的硬约束。创建任务流程里
 # Cindy 本来就在规划阶段选 reviewer；后启用沿用同一行为，只是这次只做这一步。
+# 该标记用于让 run 图在 submit 后自动结单，不进入人工评审（它没有 workflow 草案）。
+LATE_BOARD_MARKER = "[anvil:late-board]"
 LATE_BOARD_REVIEWER_CONSTRAINT = """\
 本任务由 human 在任务档案中后启用问题板。现在只做一件事：为本任务选择问题板审查角色（reviewer）并落库。
 

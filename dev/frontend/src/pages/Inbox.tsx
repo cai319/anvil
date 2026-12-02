@@ -7,11 +7,13 @@ import {
   type Role,
   type RoleSuggestionOutcome,
 } from "../api/client";
-import { parseRevisionConflict } from "../api/errors";
+import { queries } from "../queries";
+import { isIssueBoardConflict, parseRevisionConflict } from "../api/errors";
+import { loadPhase } from "../loadState";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { completionLabel } from "../knowledgeCard";
 import { formatDateTime } from "../time";
-import { taskDeliverablesHref } from "../taskTab";
+import { taskDeliverablesHref, taskTabHref } from "../taskTab";
 import { toolingHref } from "./tooling/toolingRoute";
 import { PageHeader } from "../components/ui";
 import { GateReviewDrawer } from "../components/GateReviewDrawer";
@@ -117,9 +119,11 @@ function roleOutcomeNotice(outcomes: Record<string, RoleSuggestionOutcome> | und
 
 export function Inbox() {
   const [items, setItems] = useState<InboxItem[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [tab, setTab] = useState<Tab>("all");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [boardBlock, setBoardBlock] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewTarget, setReviewTarget] = useState<
     { wid: string; sid: string; taskId: string | null } | null
@@ -130,7 +134,7 @@ export function Inbox() {
   const refresh = async () => {
     try {
       const [body, pendingLessons] = await Promise.all([
-        api.getInbox(),
+        queries.inbox(),
         api.listLessons("pending").catch(() => [] as Lesson[]),
       ]);
       const byId = new Map(pendingLessons.map((lesson) => [lesson.id, lesson]));
@@ -147,6 +151,9 @@ export function Inbox() {
           meta: { ...item.meta, lesson_id: lid, lesson },
         };
       }));
+      // 成功加载后才能判定“空态”；同时清掉上一次的瞬时错误。
+      setLoaded(true);
+      setError(null);
     } catch (e) {
       setError(String(e));
     }
@@ -154,7 +161,7 @@ export function Inbox() {
 
   useEffect(() => {
     refresh();
-    api.listRoles().then(setRoles).catch(() => setRoles([]));
+    queries.roles().then(setRoles).catch(() => setRoles([]));
   }, []);
 
   useLiveRefresh(refresh, {
@@ -191,9 +198,11 @@ export function Inbox() {
     }
   };
 
-  const act = async <T,>(id: string, fn: () => Promise<T>): Promise<T | undefined> => {
+  const act = async <T,>(id: string, fn: () => Promise<T>,
+                         taskId?: string): Promise<T | undefined> => {
     setBusyId(id);
     setError(null);
+    setBoardBlock(null);
     try {
       const result = await fn();
       await refresh();
@@ -203,6 +212,10 @@ export function Inbox() {
       if (revisionNotice) {
         // 修订 409 是可恢复的状态变化：提示等待/重新预览，并刷新收件箱。
         setNotice(revisionNotice);
+        await refresh();
+      } else if (taskId && isIssueBoardConflict(e)) {
+        // 最终评审被问题板闸门拦住：给出可操作入口，而不是抛原始 409。
+        setBoardBlock(taskId);
         await refresh();
       } else {
         setError(String(e));
@@ -214,6 +227,7 @@ export function Inbox() {
   };
 
   const shown = tab === "all" ? items : items.filter((i) => i.kind === tab);
+  const inboxPhase = loadPhase({ loaded, error, count: shown.length });
   const countOf = (k: Tab) => (k === "all" ? items.length : items.filter((i) => i.kind === k).length);
 
   const approveDraftItem = (it: InboxItem, raw: string) => {
@@ -308,7 +322,8 @@ export function Inbox() {
         return (
           <>
             <button className="primary small" disabled={disabled}
-              onClick={() => act(it.id, () => api.reviewTask(it.task_id!, true))}>通过</button>
+              onClick={() => act(it.id, () => api.reviewTask(it.task_id!, true),
+                it.task_id ?? undefined)}>通过</button>
             <button className="small danger" disabled={disabled}
               onClick={() => act(it.id, () => api.reviewTask(it.task_id!, false))}>驳回</button>
             <a className="small" href={taskDeliverablesHref(it.task_id!)}>查看交付件</a>
@@ -501,6 +516,13 @@ export function Inbox() {
 
       {error && <p className="error">{error}</p>}
       {notice && <p className="inbox-notice">{notice}</p>}
+      {boardBlock && (
+        <p className="inbox-notice">
+          该任务的问题板尚未完成，请先
+          <a href={taskTabHref(boardBlock, "findings")}>打开问题板</a>
+          完成并结单后再通过。
+        </p>
+      )}
 
       <div className="role-picker" style={{ marginBottom: 12 }}>
         {TABS.map((t) => (
@@ -511,7 +533,8 @@ export function Inbox() {
         ))}
       </div>
 
-      {shown.length === 0 && <p className="muted">没有待处理的事项 —— 所有 agent 各自运转中。</p>}
+      {inboxPhase === "loading" && <p className="muted">加载中…</p>}
+      {inboxPhase === "empty" && <p className="muted">没有待处理的事项 —— 所有 agent 各自运转中。</p>}
 
       {shown.map((it) => (
         <div key={it.id} className="card inbox-item" style={{ borderLeft: `3px solid ${KIND_COLOR[it.kind]}` }}>

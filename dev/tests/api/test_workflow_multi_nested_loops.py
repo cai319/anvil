@@ -19,6 +19,10 @@ from tests.conftest import (  # noqa: E402
     auth_headers, role_payload, runtime_payload, task_payload,
 )
 
+from functools import partial
+from tests.api.conftest import create_workflow as _create_workflow, seed_runtime_roles, list_slices as _slices
+_seed = partial(seed_runtime_roles, slugs=("developer", "tester", "pm"))
+
 # 交付 loop + 集成 loop：集成依赖交付 header。
 MULTI = {
     "steps": [
@@ -102,35 +106,10 @@ class _Orch:
         return False
 
 
-async def _seed(client):
-    await client.post("/api/v1/runtimes", json=runtime_payload(),
-                      headers=auth_headers())
-    for slug in ("developer", "tester", "pm"):
-        await client.post("/api/v1/roles", json=role_payload(slug),
-                          headers=auth_headers())
-
-
 async def _task(client, tid: str) -> None:
     r = await client.post("/api/v1/tasks", json=task_payload(id=tid),
                           headers=auth_headers())
     assert r.status_code in (200, 201), r.text
-
-
-def _create_workflow(app, tid: str, definition: dict) -> dict:
-    conn = open_conn(app.state.db_path)
-    try:
-        wf = wf_service.create_workflow(conn, tid, definition)
-        conn.commit()
-        return wf
-    finally:
-        conn.close()
-
-
-async def _slices(client, wid: str) -> dict:
-    r = await client.get(f"/api/v1/workflows/{wid}/slices",
-                         headers=auth_headers())
-    assert r.status_code == 200, r.text
-    return r.json()
 
 
 async def _steps(client, wid: str) -> list[dict]:

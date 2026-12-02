@@ -197,22 +197,15 @@ def _run_step(conn, wf: dict, step_id: str) -> None:
     conn.commit()
 
 
-def test_missing_criteria_does_not_block_step_submit(conn):
+@pytest.mark.parametrize(
+    "comment",
+    [None, "```anvil-slice-criteria\n{broken}\n```"],
+    ids=["missing", "invalid"],
+)
+def test_missing_or_invalid_criteria_does_not_block_step_submit(conn, comment):
     wf = wf_service.create_workflow(conn, "T1", _definition())
-    _run_step(conn, wf, "deliver.c1.implement")
-
-    submitted = wf_service.submit_step(
-        conn, wf["id"], "deliver.c1.implement", "developer", "实现完成")
-
-    step = next(s for s in submitted["steps"]
-                if s["step_id"] == "deliver.c1.implement")
-    assert step["status"] in ("approved", "submitted")
-
-
-def test_invalid_criteria_does_not_block_step_submit(conn):
-    wf = wf_service.create_workflow(conn, "T1", _definition())
-    _comment(conn, "deliver.c1.implement", "c1", "developer",
-             "```anvil-slice-criteria\n{broken}\n```")
+    if comment is not None:
+        _comment(conn, "deliver.c1.implement", "c1", "developer", comment)
     _run_step(conn, wf, "deliver.c1.implement")
 
     submitted = wf_service.submit_step(

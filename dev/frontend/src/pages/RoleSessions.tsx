@@ -4,13 +4,14 @@ import {
   type ContextManifest, type Role, type RoleRuntimeStatus, type Run, type SubagentRecord,
   type Task, type TaskDispatch, type TaskRoleState, type TimelineEvent, type Workflow,
 } from "../api/client";
-import { useLiveRefresh } from "../useLiveRefresh";
+import { isPageVisible, useLiveRefresh } from "../useLiveRefresh";
 import { roleStatusFromServer, taskRoleState } from "../roleStatus";
+import { refreshCadence } from "./taskDetail/taskRefreshPlan";
 import { formatClock, formatShort } from "../time";
 import { HEADER_ONLY_RUN_LOG_HINT, isHeaderOnlyRunLog } from "../runLog";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
-import { runStatusLabel } from "../statusVocabulary";
+import { runStatusLabel } from "../statusPresentation";
 import { CYCLE_TERM } from "../sliceModel";
 
 /** 任务详情「子任务」页签：每个参与角色当前的会话状态 + 执行日志 + 历史上下文。 */
@@ -66,12 +67,16 @@ export function RoleSessions({
   const slugKey = slugs.join(",");
 
   const lastLogAtRef = useRef(0);
-  const loadRuntimes = (roles: string[]) => {
-    for (const slug of roles) {
-      api.getRoleRuntime(slug)
-        .then((rt) => setRuntimes((prev) => ({ ...prev, [slug]: rt })))
-        .catch(() => {});
-    }
+  const cadence = refreshCadence(task.status);
+  // 一次批量拉取全部角色运行时；不再为每个 slug 单独发 getRoleRuntime。
+  const loadRuntimes = () => {
+    api.listRoleRuntimes()
+      .then((rows) => {
+        const next: Record<string, RoleRuntimeStatus> = {};
+        for (const rt of rows) next[rt.role_slug] = rt;
+        setRuntimes((prev) => ({ ...prev, ...next }));
+      })
+      .catch(() => {});
   };
   const load = () => {
     if (expanded) {
@@ -83,14 +88,15 @@ export function RoleSessions({
       .then((r) => {
         setRuns(r);
         setRunsLoaded(true);
-        // 被 @ 但不在 assignees 里的角色也会出现在本任务 run 列表中。
-        loadRuntimes(Array.from(new Set([...slugs, ...r.map((x) => x.role_slug)])));
       })
       .catch(() => setRunsLoaded(true));
-    if (slugs.length) loadRuntimes(slugs);
+    // run 列表可能带出被 @ 提到、但不在 assignees 里的角色，批量拉一次覆盖它们。
+    loadRuntimes();
   };
   const refreshLog = () => {
     if (!expanded || Date.now() - lastLogAtRef.current <= 3000) return;
+    // 后台页签不发请求：切回前台后由 useLiveRefresh 的可见性补拉接管。
+    if (!isPageVisible()) return;
     lastLogAtRef.current = Date.now();
     api.getRunLog(expanded)
       .then((r) => setLogs((prev) => ({ ...prev, [expanded]: r.exists ? r.content : "（该会话暂无日志）" })))
@@ -98,13 +104,13 @@ export function RoleSessions({
   };
 
   useEffect(() => {
-    load();
+    if (isPageVisible()) load();
   }, [task.id, task.status, slugKey, expanded]);
 
   useLiveRefresh(load, {
     topics: ["task", "tick"],
-    tickMinGapMs: 10_000,
-    pollMs: 30_000,
+    tickMinGapMs: cadence.tickMinGapMs,
+    pollMs: cadence.pollMs,
     initial: false,
     onEvent: (ev) => {
       if (ev.topic === "tick") refreshLog();

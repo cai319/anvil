@@ -331,6 +331,25 @@ def test_explicit_failure_class_wins_even_during_shutdown(tmp_path, monkeypatch)
     assert r["failure_class"] == "platform_timeout"
 
 
+def test_late_board_planner_run_submits_without_human_review(tmp_path, monkeypatch):
+    """后启用问题板的 reviewer 选择 run 没有草案，提交后应自动结单，不停在 reviewing。"""
+    from anvil.services import findings as findings_service
+
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    try:
+        run = runs_service.create_run(
+            conn, "dev", None,
+            prompt=findings_service.LATE_BOARD_MARKER + "\nselect reviewer")
+        conn.execute("UPDATE runs SET status='running' WHERE id=?", (run["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+
+    env["orch"].pump(env["db_path"], run["id"], "submit", {})
+    assert _get(env, run["id"])["status"] == "completed"
+
+
 def test_clean_shutdown_suspends_instead_of_failing(tmp_path, monkeypatch):
     """干净停机：process_exit 让路，活跃 run 由 suspend_active 转 suspended/system_restart。"""
     from anvil import shutdown as shutdown_service

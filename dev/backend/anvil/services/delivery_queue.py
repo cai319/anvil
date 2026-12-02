@@ -7,6 +7,7 @@ from .. import config, run_status
 from ..db import open_conn
 from ..util import jdumps, now_iso
 from . import ledger
+from .wake_context import WakeMemo
 from .daemon_common import (
     _DeliveryError, _Queued, _Role, _SpawnSpec, clear_session, context_key,
     context_parts, frame_user_message, logger, task_id_of,
@@ -313,6 +314,8 @@ class DeliveryQueueMixin:
         """FIFO 处理队列；跳过已终态/不可投递 run，单条投递失败不阻塞后续消息。"""
         while r.queue:
             item = r.queue.pop(0)
+            # 一次唤醒的上下文去重缓存：投影与上下文包共享，末尾统一提交命中。
+            item.wake_memo = WakeMemo()
             if not self._run_dispatchable(conn, item.run_id):
                 self._queue_drop(conn, r, item, "run is terminal or not dispatchable")
                 continue
@@ -347,7 +350,8 @@ class DeliveryQueueMixin:
         try:
             self.on_project(
                 r.role, item.run_id, item.task_id,
-                item.spec.workspace_path or item.spec.cwd)
+                item.spec.workspace_path or item.spec.cwd,
+                memo=getattr(item, "wake_memo", None))
             r.last_projected_run_id = item.run_id
         except Exception:  # noqa: BLE001 —— 投影失败不阻断消息
             self._log(r.role, f"[anvil] projection failed for run {item.run_id}")
@@ -416,11 +420,13 @@ class DeliveryQueueMixin:
             self._clear_current_locked(r)
             # 计划内切走旧上下文：旧 run 不能永久停在 running，否则依赖它
             # 结束的 resolver/看门狗会一直等一个已经不在执行的 turn。
+            # 这是正常上下文切换而非后端重启：用 idle 标记，避免混入
+            # system_restart 恢复队列、消耗恢复预算并误导 UI。
             if old_run_id:
                 from . import runs as runs_service
                 runs_service.set_status(
                     conn, old_run_id, "suspended", from_statuses=("running",),
-                    suspend_kind=runs_service.SUSPEND_SYSTEM_RESTART)
+                    suspend_kind=runs_service.SUSPEND_IDLE)
             # 旧槽只是释放进程，session 仍可恢复：槽状态回到 idle。
             if r.context_key:
                 self._slot_persist(r, status="idle", conn=conn)
@@ -552,6 +558,7 @@ class DeliveryQueueMixin:
                 {"run_id": item.run_id})
             return False
         self._project_before_delivery(conn, r, item)
+        memo = getattr(item, "wake_memo", None)
         spec = item.spec
         r.loaded_spec = spec
         if spec.model_pool:
@@ -584,7 +591,11 @@ class DeliveryQueueMixin:
                 packet = context_assembler.build_wake_packet(
                     conn, run_id=item.run_id, role=r.role,
                     task_id=item.task_id, stage=stage, warm=False,
-                    slice_key=item.slice_key, wake_note=rendered_note)
+                    slice_key=item.slice_key, wake_note=rendered_note,
+                    memo=memo)
+                if memo is not None:
+                    # 命中批量写与包的 manifest 落库共用同一次提交。
+                    memo.flush(conn, commit=False)
                 context_assembler.record_packet(conn, packet)
                 conn.commit()
                 packet_text = packet.render()
@@ -592,7 +603,7 @@ class DeliveryQueueMixin:
             else:
                 prefix = self._build_cic(
                     conn, r.role, item.task_id, run_id=item.run_id,
-                    slice_key=item.slice_key) + "\n\n" + task_prefix
+                    slice_key=item.slice_key, memo=memo) + "\n\n" + task_prefix
                 r.cic_pending = False
         elif item.run_id:
             # warm 唤醒：native session 已存在且 cic_pending=false，只投递增量
@@ -608,7 +619,8 @@ class DeliveryQueueMixin:
                 packet = context_assembler.build_wake_packet(
                     conn, run_id=item.run_id, role=r.role,
                     task_id=item.task_id, stage=stage, warm=True,
-                    slice_key=item.slice_key, wake_note=rendered_note)
+                    slice_key=item.slice_key, wake_note=rendered_note,
+                    memo=memo)
                 context_assembler.record_packet(conn, packet)
                 conn.commit()
                 packet_text = packet.render()
@@ -649,6 +661,11 @@ class DeliveryQueueMixin:
                         rendered_ok = True
             if self.on_render is None or not rendered_ok:
                 text = self._refresh_unread_block(conn, r, item, text)
+
+        # 唤醒装配完成：投影与上下文包累积的知识/经验命中合并成一次批量写，
+        # 在这里统一提交（装配中途不再各自 commit，减少写锁占用）。
+        if memo is not None:
+            memo.flush(conn)
 
         # 排队期间被标记 suspended/created 的 run，真正投递时恢复 running。
         # 已 running 的排队 run 不重复写；状态迁移必须走 set_status 以写 ledger。

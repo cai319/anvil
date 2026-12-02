@@ -764,15 +764,19 @@ def _allow_entries(allowlist: list[dict]) -> list[str]:
 
 
 def _project_run(conn: sqlite3.Connection, run: dict, *,
-                 mark_status: bool = True) -> None:
-    """执行一次投影（CLAUDE.md/AGENTS.md + skills/MCP）；幂等。"""
+                 mark_status: bool = True, memo=None) -> None:
+    """执行一次投影（CLAUDE.md/AGENTS.md + skills/MCP）；幂等。
+
+    ``memo``（``WakeMemo``）与同一次唤醒的上下文包共享知识与原则计算。
+    """
     run_id = run["id"]
     role = roles_service.get(conn, run["role_slug"]) or {}
     task = _task(conn, run.get("task_id"))
     effective = _effective(conn, run)
     workspace_path = _run_workspace_path(conn, run, role, effective)
     proj = effective.get("projection") or {}
-    ctx = memory_service.context_for_task(conn, run["role_slug"], task)
+    ctx = memory_service.context_for_task(
+        conn, run["role_slug"], task, memo=memo)
     # projection.instruction.target 由运行时 YAML 决定（Claude→CLAUDE.md，Codex→AGENTS.md…）
     target_tpl = ((proj.get("instruction") or {}).get("target")
                   or "{{workspace_path}}/CLAUDE.md")
@@ -833,17 +837,27 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
         except Exception:  # noqa: BLE001 —— manifest 失败不影响投影
             pass
     if mark_status:
-        runs_service.set_status(conn, run_id, "projecting")
+        # CAS：投影只允许从 created/projecting/suspended 进入 projecting；
+        # 若并发已把 run 推到 running 或终态，不覆盖（终态不可复活）。
+        runs_service.set_status(
+            conn, run_id, "projecting",
+            from_statuses=run_status.PROJECTABLE_RUN_STATUSES)
 
 
-def project_run_by_path(db_path: str, run_id: str) -> bool:
-    """供 daemon 在实际投递前调用：打开独立连接投影一次，幂等。"""
+def project_run_by_path(db_path: str, run_id: str, *, memo=None) -> bool:
+    """供 daemon 在实际投递前调用：打开独立连接投影一次，幂等。
+
+    ``memo`` 由投递队列按唤醒创建，投影与随后的上下文包共享同一份计算。
+    """
     conn = open_conn(db_path)
     try:
         run = _run(conn, run_id)
         if not run or run.get("native_session_id"):
             return False
-        _project_run(conn, run, mark_status=False)
+        # 终态不可复活：daemon 投递前也不再为已取消/完成的 run 投影。
+        if runs_service.is_terminal_status(run.get("status")):
+            return False
+        _project_run(conn, run, mark_status=False, memo=memo)
         return True
     finally:
         conn.close()
@@ -867,11 +881,16 @@ def project_node(state: dict, config) -> dict:
         run = _run(conn, run_id)
         if not run or run.get("native_session_id"):
             return {}  # 已 spawn 过（重入守卫）或 run 不存在
+        # 终态不可复活：已取消/完成/失败的 run 不再投影，更不会被 spawn 拉起。
+        if runs_service.is_terminal_status(run.get("status")):
+            return {}
         effective = _effective(conn, run)
         # 持久会话：投影推迟到 daemon 实际投递前，避免排队任务覆盖正在执行任务的
         # 共享 CLAUDE.md/.claude。one-shot 仍在此投影。
         if app_config.DEFERRED_PROJECTION and _persistent_session(conn, effective):
-            runs_service.set_status(conn, run_id, "projecting")
+            runs_service.set_status(
+                conn, run_id, "projecting",
+                from_statuses=run_status.PROJECTABLE_RUN_STATUSES)
             return {}
         _project_run(conn, run)
         return {}
@@ -1063,7 +1082,9 @@ def submit_node(state: dict, config) -> dict:
         if not run:
             return {}
         if run["status"] == "running":
-            runs_service.set_status(conn, run_id, "submitted")
+            # CAS：提交只允许 running -> submitted；并发取消/失败（终态）不被覆盖。
+            runs_service.set_status(
+                conn, run_id, "submitted", from_statuses=("running",))
         return {}
     finally:
         conn.close()
@@ -1075,10 +1096,17 @@ def await_review_node(state: dict, config) -> dict:
         run = _run(conn, run_id)
         if not run:
             return {}
+        # 后启用问题板的 reviewer 选择 run 没有 workflow 草案，提交后自动结单，
+        # 不进入人工评审；否则它会永久停在 reviewing（后启用链路）。
+        from ..services import findings as findings_service
+        if findings_service.LATE_BOARD_MARKER in str(run.get("prompt") or ""):
+            return {"review_decision": {"approve": True}}
         if run["status"] == "submitted":
-            runs_service.set_status(conn, run_id, "reviewing")
+            # CAS：只允许 submitted -> reviewing；并发取消/终态不被覆盖。
+            moved = runs_service.set_status(
+                conn, run_id, "reviewing", from_statuses=("submitted",))
             # HITL：通知自然人来评审，把 @human 提及打进任务会话时间线
-            if run.get("task_id"):
+            if moved and run.get("task_id"):
                 task = tasks_service.get(conn, run["task_id"]) or {}
                 title = task.get("title") or "当前任务"
                 role = roles_service.get(conn, run["role_slug"]) or {}
@@ -1104,17 +1132,23 @@ def review_node(state: dict, config) -> dict:
         decision = state.get("review_decision") or {}
         approve = decision.get("approve", False) if isinstance(decision, dict) else bool(decision)
         if approve:
-            if runs_service.set_status(conn, run_id, "completed", ended_at=now_iso()):
+            # CAS：只允许评审态 -> completed；已取消/失败/完成不可被覆盖。
+            if runs_service.set_status(
+                    conn, run_id, "completed", ended_at=now_iso(),
+                    from_statuses=run_status.REVIEW_RUN_STATUSES):
                 _clear_terminal_role_state(run, run_id)
         else:
-            # 驳回：终止旧会话、清 native_session_id → 回 project 重新投影 + 重新 spawn
-            if run.get("native_session_id"):
-                try:
-                    factory.get_platform()[0].terminate(run["native_session_id"])
-                except Exception:  # noqa: BLE001
-                    pass
-            runs_service.set_native_session(conn, run_id, None)
-            runs_service.set_status(conn, run_id, "projecting")
+            # 驳回：先 CAS 赢得评审态 -> projecting，再终止旧会话并清 session，
+            # 回 project 重新投影 + 重新 spawn。并发取消（终态）不被复活。
+            if runs_service.set_status(
+                    conn, run_id, "projecting",
+                    from_statuses=run_status.REVIEW_RUN_STATUSES):
+                if run.get("native_session_id"):
+                    try:
+                        factory.get_platform()[0].terminate(run["native_session_id"])
+                    except Exception:  # noqa: BLE001
+                        pass
+                runs_service.set_native_session(conn, run_id, None)
         return {}
     finally:
         conn.close()
@@ -1241,6 +1275,9 @@ def resume_node(state: dict, config) -> dict:
         run = _run(conn, run_id)
         if not run:
             return {}
+        # 终态不可复活：已取消/完成/失败的 run 不再被 @唤醒重新拉起。
+        if runs_service.is_terminal_status(run.get("status")):
+            return {}
         persistent = _persistent_session(conn, _effective(conn, run))
         if not persistent and run.get("native_session_id"):
             try:
@@ -1248,6 +1285,12 @@ def resume_node(state: dict, config) -> dict:
             except Exception:  # noqa: BLE001 —— 尽力终止，不阻塞续跑
                 pass
         runs_service.set_native_session(conn, run_id, None)
+        # resume 是显式重新投递：CAS 把活跃态推进到 projecting，让 project→spawn
+        # 重入（投影只接受 created/projecting/suspended）。CAS 失败说明并发终态
+        # 已接管，不复活。
+        runs_service.set_status(
+            conn, run_id, "projecting",
+            from_statuses=run_status.DISPATCHABLE_RUN_STATUSES)
         return {}
     finally:
         conn.close()

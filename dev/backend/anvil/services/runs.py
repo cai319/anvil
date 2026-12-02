@@ -17,7 +17,8 @@ from pathlib import Path
 from .. import config, run_status
 from ..db import prefer_cycle_key
 from ..public_contract import strip_deprecated_cycle_fields
-from ..util import decode_text_file, jdumps, jloads, new_id, now_iso
+from ..util import (decode_text_file, jdumps, jloads, new_id, now_iso,
+                    safe_repo_segment, validate_repo_name)
 from . import ledger
 from . import roles as roles_service
 from . import tasks as tasks_service
@@ -212,6 +213,8 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
 
     `from_statuses` 提供 compare-and-set 语义：只有当前状态在允许集合内才写入，
     否则返回 False。用于 turn 结束、投递、溢出恢复等可能与 scheduler 竞争的路径。
+    v1.70 回滚开关 ``config.STRICT_STATE_CAS=False`` 会忽略 ``from_statuses``
+    恢复旧的无守卫写入（仅用于排障；默认开启）。
 
     failure_class / failure_message 仅在显式传入时更新（不清空语义：终态后再迁移
     不抹掉失败归因）。``suspend_kind`` 只在 ``status='suspended'`` 时保留；其它状态
@@ -227,7 +230,7 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
         return False
     where = "id=?"
     params: list = [run_id]
-    if from_statuses:
+    if from_statuses and bool(getattr(config, "STRICT_STATE_CAS", True)):
         allowed = tuple(str(s) for s in from_statuses)
         where += " AND status IN (" + ",".join("?" * len(allowed)) + ")"
         params.extend(allowed)
@@ -496,7 +499,8 @@ def suspend_active(conn: sqlite3.Connection) -> int:
             except Exception:  # noqa: BLE001 —— 停机路径尽力而为
                 pass
         set_status(conn, r["id"], "suspended",
-                   suspend_kind=SUSPEND_SYSTEM_RESTART)
+                   suspend_kind=SUSPEND_SYSTEM_RESTART,
+                   from_statuses=("running", "projecting"))
         n += 1
     conn.commit()
     return n
@@ -520,7 +524,8 @@ def heal_stale_runs(conn: sqlite3.Connection) -> dict:
             except Exception:  # noqa: BLE001
                 pass
         set_status(conn, r["id"], "suspended",
-                   suspend_kind=SUSPEND_SYSTEM_RESTART)
+                   suspend_kind=SUSPEND_SYSTEM_RESTART,
+                   from_statuses=("running", "projecting"))
         healed += 1
     conn.commit()
     return {"healed": healed, "terminated": terminated}
@@ -704,9 +709,11 @@ def _create_worktree(conn: sqlite3.Connection, run_id: str, role_slug: str, task
         or (task or {}).get("repo")
     if not repo_name:
         return False
-    repo_path = config.REPOS_DIR / "".join(
-        ch if (ch.isalnum() or ch in "._-") else "_" for ch in repo_name
-    )
+    try:
+        validate_repo_name(repo_name)
+    except ValueError:
+        return False
+    repo_path = config.REPOS_DIR / safe_repo_segment(str(repo_name))
     if not (repo_path / ".git").exists():
         return False
     branch = f"agent/{role_slug}/{task_id}"

@@ -611,6 +611,51 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 
 ---
 
+## v1.70 升级后的行为变化与开关
+
+### `GET /system/reconcile` 返回 403
+
+- v1.70 起该接口仅 human 可读（报告聚合跨任务运行态，无法安全按任务过滤）。
+  使用 agent token 的脚本改用 human token；治理页不受影响。
+
+### 角色 run 的 `GET /action-cards` 卡片变少
+
+- run 级 token 现在按绑定的 `task_id` 过滤，只返回本任务卡片；需要跨任务看板请用
+  human token。这是安全收紧，不是数据丢失。
+
+### 升级后需要手动迁移数据库吗
+
+- 不需要。本版 `schema.version` 由 `1` 升到 `2`，启动时自动完成迁移前在线备份，
+  并幂等补齐热路径索引与 `context_manifests.overrun_chars`、canary `env_contract`
+  列。
+- 自动备份之外，仍建议升级前手动 `anvil upgrade --backup` 或打包 `data/`。
+  仍可运行 `anvil upgrade --check` / `--doctor` 复核。
+
+### 如何确认 SSE 在推送、队列有没有丢事件
+
+```bash
+curl -H "X-Anvil-Session: <human-token>" \
+  http://127.0.0.1:7317/api/v1/events/stats
+```
+
+- `subscribers`：当前订阅数；`queue_depth` / `capacity`：队列水位；
+  `dropped` / `coalesced`：慢客户端丢弃/合并计数；`published`：已发布事件数。
+- `dropped` 持续增长通常表示前端消费过慢或网络卡顿；刷新页面即可重连。
+- 无状态变化时 SSE 不再每 5 秒空推，`ANVIL_SSE_TICK_FALLBACK`（默认 30 秒）提供
+  低频兜底。
+
+### 升级后想临时回到 v1.68 行为
+
+- `ANVIL_SQLITE_SYNC=FULL`：恢复每次 commit fsync。
+- `ANVIL_WORKFLOW_LOCK_PREPARE_OUTSIDE=0`：准备阶段重新放回生命周期锁内。
+- `ANVIL_SCHEDULER_RECONCILE_AUTO_REPAIR=1`：恢复旧 tick 自动对账修复（不推荐，
+  人工确认优先）。
+
+### 升级后首次唤醒触发 canary、启动略慢
+
+- 预期行为。canary 缓存 key 已加入环境契约版本，升级后旧证据自动失效，首次恢复
+  的 run 会重跑一次当前版本 canary。
+
 ## 升级、schema 与运行态对账（v1.64）
 
 ### `anvil upgrade --check` 返回 3

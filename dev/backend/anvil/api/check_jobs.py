@@ -16,7 +16,9 @@ from ..sandbox.jobs import JobSpecError
 from ..services import sandbox as sandbox_service
 from . import access
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 KIND = "check"
 

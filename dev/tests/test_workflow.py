@@ -19,6 +19,8 @@ from anvil.services import tasks as tasks_service
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
+from tests.conftest import advance_workflow as _advance, find_step as _step
+
 pytest.importorskip("anvil.graph")
 
 WF = {
@@ -42,17 +44,6 @@ def conn(tmp_path):
     c.commit()
     yield c
     c.close()
-
-
-def _advance(conn, wf):
-    started = []
-
-    def starter(role, task_id, prompt, step):
-        started.append(step["step_id"])
-        return {"id": f"run-{step['step_id']}"}
-
-    wf_service.advance(conn, wf["id"], starter=starter)
-    return started
 
 
 def test_dependency_progression_and_gate(conn):
@@ -522,10 +513,6 @@ SLICED = {
 }
 
 
-def _step(wf: dict, sid: str) -> dict:
-    return next(s for s in wf["steps"] if s["step_id"] == sid)
-
-
 def _finish(conn, wf: dict, sid: str, summary: str = "done") -> dict:
     step = _step(wf_service.get_workflow(conn, wf["id"]), sid)
     return wf_service.submit_step(conn, wf["id"], sid, step["role_slug"], summary)
@@ -821,15 +808,6 @@ def test_dynamic_slice_plan_rejects_unknown_dependency(conn):
     with pytest.raises(ConflictError, match="unknown dependency"):
         wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", bad)
     assert _step(wf_service.get_workflow(conn, wf["id"]), "P1")["status"] == "running"
-
-
-def test_plan_slices_without_loop_is_producer_mode(conn):
-    """T21：没有顶层 loop 的 plan_slices 是新模型生产者，不再报错。"""
-    definition = {"steps": [{"id": "P1", "title": "切片", "role": "lead",
-                             "kind": "plan_slices"}]}
-    wf = wf_service.create_workflow(conn, "T1", definition)
-    assert [s["step_id"] for s in wf["steps"]] == ["P1"]
-    assert "loop" not in (wf.get("definition") or {})
 
 
 def test_plan_slices_step_cannot_submit(conn):

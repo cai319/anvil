@@ -225,3 +225,92 @@ def test_capability_matrix_exposes_cached_failure(conn, monkeypatch):
     assert "claude-code" in matrix["unavailable"]
     entry = next(r for r in matrix["runtimes"] if r["runtime_id"] == "claude-code")
     assert entry["canary"]["detail"] == "fake canary failed"
+
+
+def test_upgrade_env_contract_invalidates_frozen_policy_canary_cache(conn, monkeypatch):
+    """#144：升级后恢复的 run 带着旧冻结策略，也必须重跑 canary，不得复用旧证据。
+
+    run 在停机前创建时把 ``sandbox_policy``（含 policy_digest）冻结进快照；升级后
+    代码的环境契约版本变化，但恢复的 run 仍解析出旧 digest。金丝雀缓存键必须包含
+    运行时代码当前的环境契约版本，才能让这第一个恢复 run 拿到当前版本的结果。
+    """
+    adapter = FakeAdapter()
+    backend = FakeBackend()
+    frozen = canary.resolve_for_run({}, None)  # 升级前创建 run 时冻结的策略
+    first = _run(conn, adapter, backend, policy=frozen)
+    assert first["cached"] is False
+    assert adapter.verifications == 1
+
+    # 模拟升级：运行时环境契约版本变化；恢复的 run 仍复用旧冻结策略。
+    monkeypatch.setattr(canary, "ENV_CONTRACT_VERSION", "next-contract-rev",
+                        raising=False)
+    second = _run(conn, adapter, backend, policy=frozen)
+    assert second["cached"] is False, "旧环境契约版本的 canary 证据不得被复用"
+    assert adapter.verifications == 2
+    assert second["key_parts"]["env_contract"] == "next-contract-rev"
+
+    # 同一版本的后续检查仍应命中缓存，避免每次调度都消耗模型调用。
+    third = _run(conn, adapter, backend, policy=frozen)
+    assert third["cached"] is True
+    assert adapter.verifications == 2
+
+
+def test_dispatch_guard_reruns_canary_after_env_contract_upgrade(conn, monkeypatch):
+    """升级后的首个恢复 run 在派发门禁处得到当前环境契约版本的 canary 结果。"""
+    adapter = FakeAdapter()
+    backend = FakeBackend()
+    monkeypatch.setattr(canary, "adapter_for", lambda runtime_id: adapter)
+    monkeypatch.setattr(sandbox_service, "get_backend", lambda: backend)
+    frozen = canary.resolve_for_run({}, None)
+
+    ok, message = sandbox_service.runtime_dispatch_guard(
+        conn, runtime_id="claude-code", policy=frozen)
+    assert ok, message
+    assert adapter.verifications == 1
+
+    monkeypatch.setattr(canary, "ENV_CONTRACT_VERSION", "next-contract-rev",
+                        raising=False)
+    ok, message = sandbox_service.runtime_dispatch_guard(
+        conn, runtime_id="claude-code", policy=frozen)
+    assert ok, message
+    assert adapter.verifications == 2, "升级后恢复的 run 必须重跑金丝雀"
+
+
+def test_pre_upgrade_canary_row_without_env_contract_is_not_reused(conn):
+    """升级前遗留的缓存行（无 env_contract）即使 digest 匹配也不算当前证据。"""
+    frozen = canary.resolve_for_run({}, None)
+    conn.execute(
+        "INSERT INTO runtime_canaries (id, runtime_id, cli_version, policy_digest, "
+        "os, sandbox_backend, ok, skipped, detail, checked_at) "
+        "VALUES ('legacy','claude-code','1.0.0',?,?,?,1,0,'old','2020-01-01')",
+        (frozen.policy_digest, canary.os_tag(), "fake-sbx"))
+    conn.commit()
+
+    adapter = FakeAdapter()
+    result = _run(conn, adapter, FakeBackend(), policy=frozen)
+    assert result["cached"] is False, "旧库遗留行不得作为升级后的 canary 证据"
+    assert adapter.verifications == 1
+    row = conn.execute(
+        "SELECT env_contract FROM runtime_canaries WHERE id='legacy'").fetchone()
+    assert row["env_contract"] == canary.ENV_CONTRACT_VERSION
+
+
+def test_capability_matrix_ignores_evidence_from_other_env_contract(conn, monkeypatch):
+    """能力矩阵展示时同样按当前环境契约版本做 key 匹配。"""
+    backend = FakeBackend()
+    monkeypatch.setattr(sandbox_service, "get_backend", lambda: backend)
+    _run(conn, FakeAdapter(), backend)
+
+    def _entry():
+        matrix = sandbox_service.capability_matrix(conn)
+        return next(r for r in matrix["runtimes"]
+                    if r["runtime_id"] == "claude-code")
+
+    assert _entry()["key_matches"] is True
+    assert _entry()["available"] is True
+
+    monkeypatch.setattr(canary, "ENV_CONTRACT_VERSION", "next-contract-rev",
+                        raising=False)
+    stale = _entry()
+    assert stale["key_matches"] is False
+    assert stale["available"] is False

@@ -17,6 +17,8 @@ from anvil.services import workflow as wf_service
 from anvil.services.sandbox_worker import SandboxJobWorker
 from anvil.util import ConflictError, now_iso
 
+from tests.conftest import get_workflow_step as _step
+
 WF = {
     "steps": [
         {"id": "P1", "title": "切片计划", "role": "lead", "kind": "plan_slices"},
@@ -132,11 +134,6 @@ def _env(tmp_path, *, plan_scope_paths=None, extra_files=None):
     return conn, db_path, wf["id"], workspace
 
 
-def _step(conn, wid, step_id):
-    return next(s for s in wf_service.get_workflow(conn, wid)["steps"]
-                if s["step_id"] == step_id)
-
-
 def _submit_scope(conn, wid, spec=None):
     wf_service.submit_step(
         conn, wid, "P1.auth.scope", "lead", "spec ready",
@@ -196,42 +193,26 @@ def test_scope_lock_refuses_execute_scope_paths_intersection(tmp_path):
 
 # --- reject test file changes ----------------------------------------------
 
-def test_execute_rejects_locked_test_file_change(tmp_path):
+# --- reject locked/new files in check directories -------------------------
+
+@pytest.mark.parametrize(
+    "changed_path",
+    [TEST_FILE, "tests/test_extra.py", "tests/conftest.py"],
+    ids=["locked-test-file", "new-test-file", "new-conftest"],
+)
+def test_execute_rejects_unsafe_test_file_change(tmp_path, changed_path):
     conn, _db, wid, _ws = _env(tmp_path)
     _submit_scope(conn, wid)
     _to_execute(conn, wid)
     with pytest.raises(ConflictError) as excinfo:
         wf_service.submit_step(
             conn, wid, "P1.auth.impl", "auditor", "done",
-            changed_paths=[TEST_FILE])
+            changed_paths=[changed_path])
     assert "lock_violation" in str(excinfo.value)
     assert _step(conn, wid, "P1.auth.impl")["status"] == "running"
 
 
-# --- reject new files in check directories ---------------------------------
-
-def test_execute_rejects_new_file_in_check_directory(tmp_path):
-    conn, _db, wid, _ws = _env(tmp_path)
-    _submit_scope(conn, wid)
-    _to_execute(conn, wid)
-    with pytest.raises(ConflictError) as excinfo:
-        wf_service.submit_step(
-            conn, wid, "P1.auth.impl", "auditor", "done",
-            changed_paths=["tests/test_extra.py"])
-    assert "lock_violation" in str(excinfo.value)
-
-
 # --- reject runner config changes ------------------------------------------
-
-def test_execute_rejects_new_conftest_in_check_directory(tmp_path):
-    conn, _db, wid, _ws = _env(tmp_path)
-    _submit_scope(conn, wid)
-    _to_execute(conn, wid)
-    with pytest.raises(ConflictError) as excinfo:
-        wf_service.submit_step(
-            conn, wid, "P1.auth.impl", "auditor", "done",
-            changed_paths=["tests/conftest.py"])
-    assert "lock_violation" in str(excinfo.value)
 
 
 def test_execute_rejects_standalone_runner_config_change(tmp_path):

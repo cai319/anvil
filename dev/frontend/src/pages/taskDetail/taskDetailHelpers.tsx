@@ -3,7 +3,7 @@ import type { BoardDraft, TimelineEvent, WorkflowStep } from "../../api/client";
 import { parseTaskTab, type TaskTab } from "../../taskTab";
 import { stripLeadingMention } from "../../decisionCard";
 import { delegationTimelineText } from "../../delegationObservability";
-import { runStatusLabel } from "../../statusVocabulary";
+import { runStatusLabel } from "../../statusPresentation";
 
 export const stepAuthority = (st: WorkflowStep): "ai" | "human" | "joint" =>
   st.decision_authority

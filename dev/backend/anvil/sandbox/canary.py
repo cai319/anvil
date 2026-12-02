@@ -4,9 +4,12 @@
 文件。只有文件的副作用的出现才算通过：模型只复述 ``CANARY_OK`` 不算数。这样能抓住
 v1.62.1 那类“CLI 退出码 0、Bash 工具其实没执行”的静默降级。
 
-缓存键固定为 ``(runtime, cli_version, policy_digest, os, sandbox_backend)``；
-任一变化都会重跑。结果为失败时同样缓存，避免每次调度都消耗模型调用；修复环境后
-用 ``anvil sandbox self-check --force`` 主动刷新。
+缓存键固定为 ``(runtime, cli_version, policy_digest, os, sandbox_backend,
+env_contract)``；任一变化都会重跑。``env_contract`` 取**运行时代码当前**的
+环境契约版本（不是 run 冻结的 policy_digest 里的旧值），因此升级后恢复的 run
+即使复用停机前冻结的 ``sandbox_policy``，也不会命中升级前的旧证据。结果为失败时
+同样缓存，避免每次调度都消耗模型调用；修复环境后用
+``anvil sandbox self-check --force`` 主动刷新。
 
 适配器接缝：新增运行时实现 :class:`CanaryAdapter` 并注册到 ``_ADAPTERS`` 即可。
 """
@@ -27,7 +30,7 @@ from typing import Protocol
 from .. import config
 from ..util import decode_child_output, now_iso, scrub_agent_env
 from . import env as sandbox_env
-from .policy import resolve_for_run
+from .policy import ENV_CONTRACT_VERSION, resolve_for_run
 from .ports import SandboxPolicy, SpawnRequest
 
 CANARY_TIMEOUT_SECONDS = 120
@@ -133,13 +136,17 @@ def _safe(value: str | None) -> str:
 
 
 def key_parts(runtime_id: str, cli_version: str | None, policy_digest: str,
-              sandbox_backend: str, *, os_name: str | None = None) -> dict[str, str]:
+              sandbox_backend: str, *, os_name: str | None = None,
+              env_contract: str | None = None) -> dict[str, str]:
     return {
         "runtime_id": str(runtime_id),
         "cli_version": str(cli_version or "unknown"),
         "policy_digest": str(policy_digest or ""),
         "os": str(os_name or os_tag()),
         "sandbox_backend": str(sandbox_backend or "unknown"),
+        # 取当前代码的环境契约版本（调用时读取，便于升级/测试观察版本变化）。
+        "env_contract": str(
+            ENV_CONTRACT_VERSION if env_contract is None else env_contract),
     }
 
 
@@ -157,9 +164,9 @@ def load_cached(conn, parts: dict[str, str]) -> dict | None:
     try:
         row = conn.execute(
             "SELECT * FROM runtime_canaries WHERE runtime_id=? AND cli_version=? "
-            "AND policy_digest=? AND os=? AND sandbox_backend=?",
+            "AND policy_digest=? AND os=? AND sandbox_backend=? AND env_contract=?",
             (parts["runtime_id"], parts["cli_version"], parts["policy_digest"],
-             parts["os"], parts["sandbox_backend"]),
+             parts["os"], parts["sandbox_backend"], parts["env_contract"]),
         ).fetchone()
     except Exception:  # noqa: BLE001 —— 旧库没有表时按未缓存处理
         return None
@@ -189,18 +196,19 @@ def _store(conn, result: dict) -> None:
     try:
         conn.execute(
             "INSERT INTO runtime_canaries "
-            "(id, runtime_id, cli_version, policy_digest, os, sandbox_backend, ok, "
-            " skipped, detail, output_tail, duration_ms, checked_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+            "(id, runtime_id, cli_version, policy_digest, os, sandbox_backend, "
+            " env_contract, ok, skipped, detail, output_tail, duration_ms, checked_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(runtime_id, cli_version, policy_digest, os, sandbox_backend) "
-            "DO UPDATE SET ok=excluded.ok, skipped=excluded.skipped, "
-            "detail=excluded.detail, output_tail=excluded.output_tail, "
-            "duration_ms=excluded.duration_ms, checked_at=excluded.checked_at",
+            "DO UPDATE SET env_contract=excluded.env_contract, ok=excluded.ok, "
+            "skipped=excluded.skipped, detail=excluded.detail, "
+            "output_tail=excluded.output_tail, duration_ms=excluded.duration_ms, "
+            "checked_at=excluded.checked_at",
             (uid, parts["runtime_id"], parts["cli_version"], parts["policy_digest"],
-             parts["os"], parts["sandbox_backend"], 1 if result["ok"] else 0,
-             1 if result.get("skipped") else 0, result.get("detail"),
-             result.get("output_tail"), result.get("duration_ms"),
-             result["checked_at"]),
+             parts["os"], parts["sandbox_backend"], parts["env_contract"],
+             1 if result["ok"] else 0, 1 if result.get("skipped") else 0,
+             result.get("detail"), result.get("output_tail"),
+             result.get("duration_ms"), result["checked_at"]),
         )
         conn.commit()
     except Exception:  # noqa: BLE001 —— 缓存失败不改变金丝雀结论

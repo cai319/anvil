@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, isOnboardingRole, type Role, type RoleVersion, type RoleVersionDiff, type RsiCandidate, type Runtime } from "../api/client";
+import { queries } from "../queries";
 import { AvatarPicker } from "../components/AvatarPicker";
 import { Icon } from "../components/Icon";
 import { RoleAvatar } from "../components/RoleAvatar";
@@ -180,7 +181,7 @@ export function Roles() {
   const [roleEffort, setRoleEffort] = useState("high");
   const generateSeq = useRef(0);
 
-  const refresh = () => api.listRoles().then((items) => {
+  const refresh = () => queries.roles().then((items) => {
     // Cindy（内置 onboarding 助理）始终置顶；其余角色保持接口返回顺序。
     const ordered = [...items].sort(
       (a, b) => Number(isOnboardingRole(b)) - Number(isOnboardingRole(a)));

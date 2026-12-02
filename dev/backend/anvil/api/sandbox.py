@@ -11,7 +11,9 @@ from ..sandbox.errors import SandboxUnavailable
 from ..services import ledger as ledger_service
 from ..services import sandbox as sandbox_service
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 @router.get("/sandbox/status")

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from anvil.util import now_iso
 from tests.conftest import API, auth_headers, human_headers
 
 OLD = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
@@ -70,6 +71,26 @@ async def test_reconcile_read_and_stale_run_repair(client, app):
 
 
 @pytest.mark.asyncio
+async def test_reconcile_read_denied_for_agent_token(client, app):
+    """P0-6: 运行态对账读接口仅 human 可读，agent token 跨任务读取返回 403。"""
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, task_id, created_at) "
+            "VALUES ('tok-agent','worker','T-any',?)", (now_iso(),))
+        conn.commit()
+    finally:
+        conn.close()
+
+    denied = await client.get(
+        f"{API}/system/reconcile", headers={"X-Anvil-Session": "tok-agent"})
+    assert denied.status_code == 403, denied.text
+
+    allowed = await client.get(f"{API}/system/reconcile", headers=human_headers())
+    assert allowed.status_code == 200, allowed.text
+
+
+@pytest.mark.asyncio
 async def test_reconcile_repairs_tokens_workflows_and_legacy_slots(client, app):
     _seed(app)
     for action, expected in (
@@ -86,3 +107,175 @@ async def test_reconcile_repairs_tokens_workflows_and_legacy_slots(client, app):
         f"{API}/system/reconcile/repair",
         json={"action": "missing_runtimes"}, headers=human_headers())
     assert bad.status_code == 422
+
+
+def _seed_run(app, run_id: str, status: str, *,
+              suspend_kind: str | None = None) -> None:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+            "suspend_kind) VALUES (?, 'worker', 'T1', ?, ?, ?)",
+            (run_id, status, OLD, suspend_kind))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _run_status(app, run_id: str) -> str:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        return conn.execute(
+            "SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+async def test_repair_never_overwrites_run_completed_after_report(client, app):
+    _seed_run(app, "R-race", "running")
+    read = await client.get(f"{API}/system/reconcile")
+    assert read.json()["counts"]["stale_runs"] == 1
+
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE runs SET status='completed', ended_at=? WHERE id='R-race'",
+            (OLD,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    repaired = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_runs"}, headers=human_headers())
+    assert repaired.status_code == 200, repaired.text
+    assert repaired.json()["changed"] == 0
+    assert _run_status(app, "R-race") == "completed"
+
+
+def _seed_live_run(app, run_id: str) -> None:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
+            "VALUES (?, 'worker', 'T1', 'running', ?)", (run_id, now_iso()))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+async def test_repair_accepts_report_time_snapshot(client, app):
+    """#review-B9: the API forwards the report-time snapshot to the service.
+
+    A run that is still ``running`` but no longer past the staleness cutoff is
+    not in a fresh report; repairing against the original snapshot must still
+    act on it (report-time state-set semantics), while an un-snapshotted repair
+    finds nothing.
+    """
+    _seed_live_run(app, "R-live")
+
+    fresh = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_runs"}, headers=human_headers())
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json()["changed"] == 0
+
+    snapshot = {
+        "stale_runs": [{
+            "run_id": "R-live", "role_slug": "worker", "task_id": "T1",
+            "status": "running", "started_at": now_iso(), "suspend_kind": None,
+        }]
+    }
+    snapped = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_runs", "snapshot": snapshot},
+        headers=human_headers())
+    assert snapped.status_code == 200, snapped.text
+    assert snapped.json()["changed"] == 1
+    assert _run_status(app, "R-live") == "abandoned"
+
+
+@pytest.mark.asyncio
+async def test_repair_rejects_non_object_snapshot(client, app):
+    bad = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_runs", "snapshot": ["not", "an", "object"]},
+        headers=human_headers())
+    assert bad.status_code == 422, bad.text
+
+
+@pytest.mark.asyncio
+async def test_repair_waiting_human_requires_explicit_confirmation(client, app):
+    _seed_run(app, "R-waiting", "suspended", suspend_kind="waiting_human")
+
+    read = await client.get(f"{API}/system/reconcile")
+    assert read.json()["counts"]["stale_runs"] == 0
+
+    default = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_runs"}, headers=human_headers())
+    assert default.status_code == 200, default.text
+    assert default.json()["changed"] == 0
+    assert _run_status(app, "R-waiting") == "suspended"
+
+    confirmed = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_runs", "confirm_run_ids": ["R-waiting"]},
+        headers=human_headers())
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["changed"] == 1
+    assert _run_status(app, "R-waiting") == "abandoned"
+
+
+@pytest.mark.asyncio
+async def test_state_drift_report_and_explicit_human_repair(client, app, monkeypatch):
+    """#164：漂移在报告里可见；tick/读取不修复，只有 human 显式修复才 pump。"""
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO tasks (id, title, status, assignee, scope_paths_json, "
+            "acceptance_json, created_at, updated_at) "
+            "VALUES ('T-drift','t','in_review','worker','[]','[]',?,?)",
+            (OLD, OLD))
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
+            "VALUES ('R-drift','worker','T-drift','running',?)", (OLD,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    read = await client.get(f"{API}/system/reconcile")
+    assert read.status_code == 200, read.text
+    assert read.json()["counts"]["state_drift"] == 1
+    assert read.json()["state_drift"][0]["run_id"] == "R-drift"
+
+    class _Orch:
+        def __init__(self):
+            self.pumps: list[tuple[str, str]] = []
+
+        def pump(self, db_path, run_id, event, payload):
+            self.pumps.append((run_id, event))
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.execute(
+                    "UPDATE runs SET status='reviewing' WHERE id=?", (run_id,))
+                conn.commit()
+            finally:
+                conn.close()
+
+        def resume_review(self, db_path, run_id, approve):  # pragma: no cover
+            return False
+
+    orch = _Orch()
+    monkeypatch.setattr(app.state, "orchestrator", orch)
+    repaired = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "state_drift"}, headers=human_headers())
+    assert repaired.status_code == 200, repaired.text
+    body = repaired.json()
+    assert body["changed"] == 1
+    assert body["after"]["counts"]["state_drift"] == 0
+    assert orch.pumps == [("R-drift", "submit")]
+    assert _run_status(app, "R-drift") == "reviewing"

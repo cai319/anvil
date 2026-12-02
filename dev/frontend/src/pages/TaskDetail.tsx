@@ -1,4 +1,5 @@
 import { Icon } from "../components/Icon";
+import { ErrorNotice } from "../components/ErrorNotice";
 import { RoleSessions } from "./RoleSessions";
 import { TaskFindingBoard } from "./TaskFindingBoard";
 import { SubtasksPanel } from "../components/SubtasksPanel";
@@ -10,6 +11,7 @@ import { TaskChatPanel } from "./taskDetail/TaskChatPanel";
 import { TaskDeliverablesPanel } from "./taskDetail/TaskDeliverablesPanel";
 import { TaskWorkflowPanel } from "./taskDetail/TaskWorkflowPanel";
 import { useTaskDetailData } from "./taskDetail/useTaskDetailData";
+import { isTerminalTaskStatus } from "./taskDetail/taskRefreshPlan";
 
 export function TaskDetail({ id }: { id: string }) {
   const model = useTaskDetailData(id);
@@ -22,12 +24,24 @@ export function TaskDetail({ id }: { id: string }) {
         <p><a href="/"><Icon name="chevron-left" /> 返回任务大厅</a></p>
       </div>
     );
-  if (error) return <p className="error">{error}</p>;
-  if (!task) return <p className="muted">加载中…</p>;
+  // 瞬时故障保留外壳：错误以可重试的提示条展示，成功的下一次加载会清掉它。
+  if (!task) {
+    return (
+      <div className="session task-page">
+        <p className="session-back"><a href="/"><Icon name="chevron-left" /> 任务大厅</a></p>
+        {error
+          ? <ErrorNotice message={error} onRetry={() => { model.setError(null); void model.refresh(); }} />
+          : <p className="muted">加载中…</p>}
+      </div>
+    );
+  }
 
   return (
     <div className="session task-page">
-      <TaskDetailHeader model={model} />
+      {error && (
+        <ErrorNotice message={error} onRetry={() => { model.setError(null); void model.refresh(); }} />
+      )}
+      <TaskDetailHeader model={model.headerModel} />
       {revisionNotice && <p className="error task-inline-error">{revisionNotice}</p>}
 
       <div className={`task-tab-body ${tab === "chat" ? "is-chat" : ""} ${tab === "workflow" ? "is-workflow" : ""} ${tab === "findings" ? "is-findings" : ""} ${tab === "deliverables" ? "is-deliverables" : ""}`}>
@@ -36,6 +50,8 @@ export function TaskDetail({ id }: { id: string }) {
           taskId={id}
           onChanged={() => { void model.refresh(); }}
           initialFindingId={model.initialRoute.finding}
+          onSummary={model.setFindingSummary}
+          terminal={isTerminalTaskStatus(task.status)}
         />
       )}
       {tab === "chat" && <TaskChatPanel model={model} />}
@@ -44,6 +60,8 @@ export function TaskDetail({ id }: { id: string }) {
         <TaskDeliverablesPanel
           taskId={id}
           deliverables={model.deliverables}
+          loading={!model.deliverablesLoaded}
+          loadError={model.deliverablesError}
           onRefresh={() => { void model.refreshDeliverables(); }}
         />
       )}

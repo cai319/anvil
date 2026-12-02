@@ -1,9 +1,10 @@
 import type { RoleRuntimeStatus, Task, Workflow, WorkflowStep } from "./api/client";
+import type { RunStatus, TaskRoleState, WorkflowStepStatus } from "./generated/statusVocabulary";
 
 /** 五色语义：橙=处理中，黄=等人工，红=需关注，绿=空闲/成功，灰=未开始/未参与/已结束。 */
 export type StatusTone = "orange" | "yellow" | "red" | "green" | "gray";
 
-interface RoleStatus {
+export interface RoleStatus {
   key: string;
   label: string;
   tone: StatusTone;
@@ -57,7 +58,7 @@ interface TaskRoleStateInput {
   /** 当前任务 + 它的委派/派遣子任务；排队和上下文按这个集合归属。 */
   relatedTaskIds?: string[];
   sliceKey?: string | null;
-  runStatus?: string | null;
+  runStatus?: RunStatus | null;
   returnPending?: boolean;
 }
 
@@ -114,7 +115,7 @@ export function taskRoleState(input: TaskRoleStateInput): RoleStatus {
     busyElsewhere,
   };
 
-  let key: string;
+  let key: TaskRoleState;
   if (workingHere) key = "working";
   else if (taskClosed) key = "closed";
   else if (taskDone) key = "done";
@@ -153,9 +154,13 @@ function make(
   };
 }
 
+/** 生成词表之外的纯前端过渡态（加载/切换/离线）。 */
+type LocalRoleStateKey = "loading" | "switching" | "suspended" | "offline";
+type RoleStatusKey = TaskRoleState | LocalRoleStateKey;
+
 /** 状态 key → 展示文案；服务端推导与前端 fallback 共用。 */
 function statusByKey(
-  key: string,
+  key: RoleStatusKey,
   base: Pick<RoleStatus, "queued" | "workingHere" | "busyElsewhere">,
   opts: { queued?: number; currentStepId?: string | null; busyElsewhere?: boolean } = {},
 ): RoleStatus {
@@ -204,7 +209,7 @@ function statusByKey(
 }
 
 interface ServerRoleStateInput {
-  state: string;
+  state: TaskRoleState;
   queued: number;
   working_here: boolean;
   busy_elsewhere: boolean;
@@ -230,7 +235,7 @@ export function roleStatusFromServer(input: ServerRoleStateInput): RoleStatus {
 
 interface GlobalRoleStateInput {
   runtime?: RoleRuntimeStatus;
-  latestRunStatus?: string | null;
+  latestRunStatus?: RunStatus | null;
 }
 
 /** 全局角色状态：回答“角色整体上现在是否在工作”。 */
@@ -277,7 +282,7 @@ export function globalRoleState(input: GlobalRoleStateInput): RoleStatus {
 }
 
 /** workflow step 的 tone；供 slice 圆点/节点和兼容旧状态类使用。 */
-export function workflowStepTone(status: WorkflowStep["status"]): StatusTone {
+export function workflowStepTone(status: WorkflowStepStatus): StatusTone {
   switch (status) {
     case "running": return "orange";
     case "submitted": return "yellow";

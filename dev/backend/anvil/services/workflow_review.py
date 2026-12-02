@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import sqlite3
 
+from .. import config, run_status
+from ..sandbox import job_status
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import dossier, leases, ledger, reviews, slice_decisions
 from .workflow_common import (
@@ -10,6 +12,34 @@ from .workflow_common import (
     _step_activity, _transitive_downstream, get_workflow, logger,
     reconcile_loop_headers, record_slice_completion, workflow_lifecycle_lock,
 )
+
+
+def _prepare_artifact_verification(conn: sqlite3.Connection, wf: dict,
+                                   step: dict) -> dict | None:
+    """在全局生命周期锁外按共享分支复验产物（git/文件系统读取）。
+
+    返回产物 spec 指纹与复验结果；锁内若 spec 已被并发改写则重新复验。
+    """
+    if not step.get("artifact"):
+        return None
+    from . import artifact_gate
+    return {
+        "fingerprint": jdumps(step.get("artifact") or None),
+        "verification": artifact_gate.verification_for_step(conn, wf, step),
+    }
+
+
+def _resolve_artifact_verification(conn: sqlite3.Connection, wf: dict,
+                                   step: dict,
+                                   prepared: dict | None) -> dict | None:
+    """优先复用锁外复验结果；产物 spec 变化时回退到锁内实时复验。"""
+    if not step.get("artifact"):
+        return None
+    if (prepared is not None
+            and prepared.get("fingerprint") == jdumps(step.get("artifact") or None)):
+        return prepared["verification"]
+    from . import artifact_gate
+    return artifact_gate.verification_for_step(conn, wf, step)
 
 
 def decide_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str | None,
@@ -23,12 +53,19 @@ def decide_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str | No
                 verdicts: list[dict] | None = None) -> dict:
     wf = get_workflow(conn, wid)
     task_id = wf["task_id"] if wf else None
+    prepared_artifact = None
+    if (getattr(config, "WORKFLOW_LOCK_PREPARE_OUTSIDE", True)
+            and approve and wf is not None):
+        step = next((s for s in wf["steps"] if s["step_id"] == step_id), None)
+        if step is not None:
+            prepared_artifact = _prepare_artifact_verification(conn, wf, step)
     with workflow_lifecycle_lock(
-            conn, task_id, required=True, wait_seconds=2.0):
+            conn, task_id, required=True, wait_seconds=2.0,
+            operation="decide_step"):
         return _decide_step_locked(
             conn, wid, step_id, role, approve, feedback, run_id, packet_id,
             rework_targets, reasons, override_reason, acknowledge_stale,
-            verdicts)
+            verdicts, prepared_artifact=prepared_artifact)
 
 
 def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
@@ -40,7 +77,8 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                         reasons: list[str] | None = None,
                         override_reason: str | None = None,
                         acknowledge_stale: bool = False,
-                        verdicts: list[dict] | None = None) -> dict:
+                        verdicts: list[dict] | None = None,
+                        prepared_artifact: dict | None = None) -> dict:
     """决策角色 approve/reject 一个 decision 步骤。
 
     reject 时把 on_reject 闭包内的步骤重置为 pending，并把 decision 自身重置为 pending；
@@ -107,20 +145,24 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             # AI may only recommend approval under joint authority. The run is
             # finished, the step waits for a human, and the packet stays open.
             if step["run_id"]:
-                conn.execute(
-                    "UPDATE runs SET status='completed', ended_at=? WHERE id=?",
+                cur = conn.execute(
+                    "UPDATE runs SET status='completed', ended_at=? WHERE id=? "
+                    "AND status IN "
+                    f"({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
                     (now, step["run_id"]))
-                ledger.emit(
-                    conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wid,
-                    execution_no=wf.get("execution_no"), step_id=step_id,
-                    run_id=step["run_id"], actor_type="role", actor=step["role_slug"],
-                    payload={"status": "completed", "prev": "running"},
-                    mirror_activity=True, activity_kind="run",
-                    activity_role=step["role_slug"],
-                )
+                if cur.rowcount == 1:
+                    ledger.emit(
+                        conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wid,
+                        execution_no=wf.get("execution_no"), step_id=step_id,
+                        run_id=step["run_id"], actor_type="role", actor=step["role_slug"],
+                        payload={"status": "completed", "prev": "running"},
+                        mirror_activity=True, activity_kind="run",
+                        activity_role=step["role_slug"],
+                    )
             conn.execute(
                 "UPDATE workflow_steps SET status='submitted', submitted_at=?, feedback=?, "
-                "updated_at=? WHERE workflow_id=? AND step_id=?",
+                "updated_at=? WHERE workflow_id=? AND step_id=? "
+                "AND status IN ('running','submitted')",
                 (now, feedback, now, wid, step_id))
             _step_activity(conn, wf["task_id"], step["role_slug"], step, "submitted",
                            "AI 建议通过，等待人工确认")
@@ -133,9 +175,10 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
 
         if approve:
             # #33 decision 步骤也可能声明产物 spec：通过前按共享分支复验。
+            # 复验通常已在全局锁外完成，锁内仅在 spec 变化时重跑。
             from . import artifact_gate
-            artifact_verify = artifact_gate.verification_for_step(
-                conn, wf, step)
+            artifact_verify = _resolve_artifact_verification(
+                conn, wf, step, prepared_artifact)
             if artifact_verify is not None:
                 artifact_gate.apply_verification(
                     conn, wid, step_id, artifact_verify)
@@ -156,22 +199,27 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             run_row = conn.execute(
                 "SELECT status FROM runs WHERE id=?", (step["run_id"],)).fetchone()
             if run_row is None or run_row["status"] != "completed":
-                conn.execute("UPDATE runs SET status='completed', ended_at=? WHERE id=?",
-                             (now, step["run_id"]))
-                ledger.emit(
-                    conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wid,
-                    execution_no=wf.get("execution_no"), step_id=step_id,
-                    run_id=step["run_id"], actor_type="role", actor=step["role_slug"],
-                    payload={"status": "completed",
-                             "prev": run_row["status"] if run_row else None},
-                    mirror_activity=True, activity_kind="run",
-                    activity_role=step["role_slug"],
-                )
+                cur = conn.execute(
+                    "UPDATE runs SET status='completed', ended_at=? WHERE id=? "
+                    "AND status IN "
+                    f"({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
+                    (now, step["run_id"]))
+                if cur.rowcount == 1:
+                    ledger.emit(
+                        conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wid,
+                        execution_no=wf.get("execution_no"), step_id=step_id,
+                        run_id=step["run_id"], actor_type="role", actor=step["role_slug"],
+                        payload={"status": "completed",
+                                 "prev": run_row["status"] if run_row else None},
+                        mirror_activity=True, activity_kind="run",
+                        activity_role=step["role_slug"],
+                    )
 
         if approve:
             conn.execute(
                 "UPDATE workflow_steps SET status='approved', feedback=COALESCE(?, feedback), "
-                "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=?",
+                "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=? "
+                "AND status IN ('running','submitted')",
                 (feedback, now, now, wid, step_id))
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "approved", feedback or None)
@@ -202,7 +250,8 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             conn.execute(
                 "UPDATE workflow_steps SET status='failed', feedback=?, "
                 "failure_reason='rework_exhausted', ended_at=?, updated_at=? "
-                "WHERE workflow_id=? AND step_id=?",
+                "WHERE workflow_id=? AND step_id=? "
+                "AND status IN ('running','submitted')",
                 (note, now, now, wid, step_id))
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
                            "rework_exhausted", note)
@@ -245,7 +294,7 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 "ended_at=NULL, summary=NULL, failure_reason=NULL, feedback=?, "
                 "recovery_count=0, next_retry_at=NULL, nudge_count=0, last_nudge_at=NULL, "
                 "lease_id=NULL, fence_token=0, updated_at=? "
-                "WHERE workflow_id=? AND step_id=?",
+                "WHERE workflow_id=? AND step_id=? AND status != 'running'",
                 (note, now, wid, tid))
             slice_decisions.cancel_for_slice(
                 conn, wid, tid, reason="slice_rework")
@@ -264,7 +313,8 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         conn.execute(
             "UPDATE workflow_steps SET status='pending', run_id=NULL, started_at=NULL, "
             "ended_at=NULL, summary=NULL, feedback=?, rework_count=?, updated_at=?, "
-            "lease_id=NULL, fence_token=0 WHERE workflow_id=? AND step_id=?",
+            "lease_id=NULL, fence_token=0 WHERE workflow_id=? AND step_id=? "
+            "AND status IN ('running','submitted')",
             (note, count, now, wid, step_id))
         slice_decisions.cancel_for_slice(
             conn, wid, step_id, reason="slice_rework")
@@ -416,11 +466,19 @@ def review_step(conn: sqlite3.Connection, wid: str, step_id: str, approve: bool,
     """
     wf = get_workflow(conn, wid)
     task_id = wf["task_id"] if wf else None
+    prepared_artifact = None
+    if (getattr(config, "WORKFLOW_LOCK_PREPARE_OUTSIDE", True)
+            and approve and wf is not None):
+        step = next((s for s in wf["steps"] if s["step_id"] == step_id), None)
+        if step is not None:
+            prepared_artifact = _prepare_artifact_verification(conn, wf, step)
     with workflow_lifecycle_lock(
-            conn, task_id, required=True, wait_seconds=2.0):
+            conn, task_id, required=True, wait_seconds=2.0,
+            operation="review_step"):
         return _review_step_locked(
             conn, wid, step_id, approve, feedback, reasons, rework_targets,
-            packet_id, override_reason, acknowledge_stale)
+            packet_id, override_reason, acknowledge_stale,
+            prepared_artifact=prepared_artifact)
 
 
 def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
@@ -430,7 +488,8 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                         rework_targets: list[str] | None = None,
                         packet_id: str | None = None,
                         override_reason: str | None = None,
-                        acknowledge_stale: bool = False) -> dict:
+                        acknowledge_stale: bool = False,
+                        prepared_artifact: dict | None = None) -> dict:
     conn.execute("BEGIN IMMEDIATE")
     try:
         wf = get_workflow(conn, wid)
@@ -478,10 +537,11 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             raise ConflictError("packet_superseded: refresh the review packet")
         if approve:
             # #33 审批时按共享分支复验产物：分支/commit/指纹不匹配则阻止通过，
-            # 并把本次复验结果作为证据记录进步骤与评审包。
+            # 并把本次复验结果作为证据记录进步骤与评审包。复验通常已在全局
+            # 锁外完成，锁内仅在产物 spec 变化时重跑。
             from . import artifact_gate
-            artifact_verify = artifact_gate.verification_for_step(
-                conn, wf, step)
+            artifact_verify = _resolve_artifact_verification(
+                conn, wf, step, prepared_artifact)
             if artifact_verify is not None:
                 artifact_gate.apply_verification(
                     conn, wid, step_id, artifact_verify)
@@ -659,10 +719,10 @@ def _cancel_slice_check_jobs(conn: sqlite3.Connection, wid: str,
                              scope_step_id: str, slice_key: str,
                              now: str) -> None:
     """作废未完成的红/绿跑，避免 replan 后旧证据被 worker 继续写回。"""
+    active = job_status.sql_list(job_status.ACTIVE_JOB_STATUSES)
     rows = conn.execute(
-        "SELECT id, spec_json, status FROM sandbox_jobs "
-        "WHERE kind='check' AND status IN "
-        "('queued','running','waiting_approval')").fetchall()
+        "SELECT id, spec_json, status, native_job_id FROM sandbox_jobs "
+        f"WHERE kind='check' AND status IN ({active})").fetchall()
     for row in rows:
         try:
             spec = jloads(row["spec_json"] or "{}", {})
@@ -679,10 +739,17 @@ def _cancel_slice_check_jobs(conn: sqlite3.Connection, wid: str,
                 != str(scope_step_id)
                 and str(ref.get("slice_key") or "") != str(slice_key)):
             continue
+        # 仍在跑的作业先杀 runner；DB 归属由本函数在 replan 事务内统一落库。
+        if row["status"] == job_status.RUNNING:
+            try:
+                from . import sandbox as sandbox_service
+                sandbox_service.kill_job_runner(dict(row))
+            except Exception:  # noqa: BLE001 —— 杀不掉也要落取消状态
+                pass
         conn.execute(
-            "UPDATE sandbox_jobs SET status='cancelled', "
-            "failure_reason='replanned', updated_at=? WHERE id=? AND status IN "
-            "('queued','running','waiting_approval')", (now, row["id"]))
+            "UPDATE sandbox_jobs SET status=?, failure_reason='replanned', "
+            f"finished_at=?, updated_at=? WHERE id=? AND status IN ({active})",
+            (job_status.CANCELED, now, now, row["id"]))
 
 
 def replan_slice(conn: sqlite3.Connection, wid: str, step_id: str,

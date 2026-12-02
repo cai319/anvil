@@ -7,9 +7,15 @@ import {
   type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics,
   type WorkflowSlices, type WorkflowStep, type WorkflowTemplate,
 } from "../../api/client";
-import { parseRevisionConflict } from "../../api/errors";
-import { useLiveRefresh } from "../../useLiveRefresh";
+import { queries } from "../../queries";
+import { isNotFound, parseRevisionConflict } from "../../api/errors";
+import { isPageVisible, useLiveRefresh } from "../../useLiveRefresh";
+import {
+  buildTaskRefreshPlan, isTerminalTaskStatus, refreshCadence,
+  type TaskRefreshPlan,
+} from "./taskRefreshPlan";
 import { roleStatusFromServer, taskRoleState } from "../../roleStatus";
+import type { RunStatus } from "../../generated/statusVocabulary";
 import { useRoleRuntimes } from "../../useRoleRuntimes";
 import { usePanelLayout } from "../../usePanelLayout";
 import { childFromDelegation, childFromDispatch } from "../../components/ChildTaskCard";
@@ -19,6 +25,12 @@ import {
   DEFAULT_TL_KIND, readInitialTaskRoute,
   type TaskTab, type TimelineFilter,
 } from "./taskDetailHelpers";
+import { buildDecisionsById, buildRelatedTaskIds } from "./taskDetailSelectors";
+import type {
+  TaskDetailHeaderModel,
+  TaskDetailSideModel,
+  TaskRoleLive,
+} from "./taskDetailModels";
 
 export function useTaskDetailData(id: string) {
   const initialRoute = useRef(readInitialTaskRoute()).current;
@@ -64,6 +76,7 @@ export function useTaskDetailData(id: string) {
   const [graphDiff, setGraphDiff] = useState<WorkflowGraphResponse | null>(null);
   const [taskLeases, setTaskLeases] = useState<TaskLeases | null>(null);
   const workflowReqRef = useRef(0);
+  const workflowDetailsReqRef = useRef(0);
   const [reserveInput, setReserveInput] = useState("");
   const [showWeight, setShowWeight] = useState(false);
   const [dossierBusy, setDossierBusy] = useState(false);
@@ -72,6 +85,10 @@ export function useTaskDetailData(id: string) {
   const [dispatches, setDispatches] = useState<TaskDispatch[]>([]);
   const [children, setChildren] = useState<TaskChild[]>([]);
   const [deliverables, setDeliverables] = useState<TaskDeliverables | null>(null);
+  // 交付件单独的三态：null 既可能是“还没加载”，也可能是“加载失败”，
+  // 必须用 loaded/error 区分，避免把加载中误显示成空态。
+  const [deliverablesLoaded, setDeliverablesLoaded] = useState(false);
+  const [deliverablesError, setDeliverablesError] = useState<string | null>(null);
   const [plannerActive, setPlannerActive] = useState(false);
   const [planningActive, setPlanningActive] = useState(false);
   const [runs, setRuns] = useState<Run[]>([]);
@@ -81,8 +98,23 @@ export function useTaskDetailData(id: string) {
   const [roleStates, setRoleStates] = useState<Record<string, TaskRoleState>>({});
   const [decisions, setDecisions] = useState<TaskDecision[]>([]);
   const [busy, setBusy] = useState(false);
-  const { slugs: liveSlugs, runtimes: roleRuntimes } = useRoleRuntimes(task);
+  // 角色运行时只服务于会话页侧栏；其它页签不拉取，运行时页由 RoleSessions 自己拉。
+  const { slugs: liveSlugs, runtimes: roleRuntimes } = useRoleRuntimes(task, {
+    enabled: tab === "chat",
+    terminal: isTerminalTaskStatus(task?.status),
+  });
   const panel = usePanelLayout({ storageKey: "task" });
+
+  // 刷新计划读取“当前”页签与任务状态，但不必因此重建 SSE 订阅。
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const taskRef = useRef(task);
+  taskRef.current = task;
+  const rolesRef = useRef(roles);
+  rolesRef.current = roles;
+  // 首次可见加载补齐所有页签徽标数据；之后只按当前页签刷新。
+  const bootstrapPendingRef = useRef(true);
+  const firstMountIdRef = useRef<string | null>(null);
 
   const displayWorkflow = viewingWorkflow ?? workflow;
   const isViewingHistory = Boolean(viewingWorkflow);
@@ -98,9 +130,10 @@ export function useTaskDetailData(id: string) {
     [workflowView],
   );
 
-  const refreshWorkflow = () => {
+  // 工作流本体与“历史 + 租约”拆开：会话页只要 status，工作流页才需要后者。
+  const refreshWorkflowCore = useCallback(() => {
     const req = ++workflowReqRef.current;
-    const current = api.getTaskWorkflow(id)
+    return api.getTaskWorkflow(id)
       .then((wf) => {
         if (req !== workflowReqRef.current) return;
         setWorkflow(wf);
@@ -110,32 +143,36 @@ export function useTaskDetailData(id: string) {
       .catch((e) => {
         if (req !== workflowReqRef.current) return;
         setWorkflowLoaded(true);
-        const message = String(e);
-        if (message.includes("404")) {
+        if (isNotFound(e)) {
           setWorkflow(null);
           setWorkflowError(null);
         } else {
-          setWorkflowError(message);
+          setWorkflowError(String(e));
         }
       });
+  }, [id]);
+
+  const refreshWorkflowDetails = useCallback(() => {
+    const req = ++workflowDetailsReqRef.current;
     return Promise.all([
-      current,
       api.listTaskWorkflows(id).then((items) => {
-        if (req === workflowReqRef.current) setWorkflowHistory(items);
+        if (req === workflowDetailsReqRef.current) setWorkflowHistory(items);
       }).catch(() => {
-        if (req === workflowReqRef.current) setWorkflowHistory([]);
+        if (req === workflowDetailsReqRef.current) setWorkflowHistory([]);
       }),
       api.listTaskLeases(id).then((leases) => {
-        if (req === workflowReqRef.current) setTaskLeases(leases);
+        if (req === workflowDetailsReqRef.current) setTaskLeases(leases);
       }).catch(() => {
-        if (req === workflowReqRef.current) setTaskLeases(null);
+        if (req === workflowDetailsReqRef.current) setTaskLeases(null);
       }),
     ]);
-  };
-
-  useEffect(() => {
-    api.listTaskLeases(id).then(setTaskLeases).catch(() => setTaskLeases(null));
   }, [id]);
+
+  // 供用户动作/评审抽屉复用：一次把本体与明细都刷新。
+  const refreshWorkflow = useCallback(
+    () => Promise.all([refreshWorkflowCore(), refreshWorkflowDetails()]),
+    [refreshWorkflowCore, refreshWorkflowDetails],
+  );
 
   useEffect(() => {
     if (!displayWorkflow) {
@@ -144,6 +181,8 @@ export function useTaskDetailData(id: string) {
       setWorkflowSlices(null);
       return;
     }
+    // 指标/图/切片只服务工作流页签与历史查看；其它页签不挂载这些请求。
+    if (tab !== "workflow" && !isViewingHistory) return;
     let alive = true;
     api.getWorkflowMetrics(displayWorkflow.id)
       .then((m) => alive && setWorkflowMetrics(m))
@@ -155,10 +194,10 @@ export function useTaskDetailData(id: string) {
       .then((s) => alive && setWorkflowSlices(s))
       .catch(() => alive && setWorkflowSlices(null));
     return () => { alive = false; };
-  }, [displayWorkflow?.id, displayWorkflow?.updated_at]);
+  }, [displayWorkflow?.id, displayWorkflow?.updated_at, tab, isViewingHistory]);
 
   /** 统一子任务投影；旧后端无 /children 时回退到两个旧端点。 */
-  const refreshChildren = () => {
+  const refreshChildren = useCallback(() => {
     const apply = (items: TaskChild[]) => {
       setChildren(items);
       setDelegations(items
@@ -181,56 +220,116 @@ export function useTaskDetailData(id: string) {
           ...dispatchRows.map(childFromDispatch),
         ]);
       }));
-  };
+  }, [id]);
 
-  const refreshDrafts = () =>
-    api.listDrafts(id).then(setDrafts).catch(() => setDrafts([]));
+  const refreshDrafts = useCallback(
+    () => api.listDrafts(id).then(setDrafts).catch(() => setDrafts([])),
+    [id],
+  );
 
-  const refreshDeliverables = () =>
-    api.getTaskDeliverables(id).then(setDeliverables).catch(() => setDeliverables(null));
-
-  const refreshRoleStates = () =>
-    api.getTaskRoleStates(id).then((res) => {
-      setRoleStates(Object.fromEntries(res.roles.map((r) => [r.role_slug, r])));
-    }).catch(() => setRoleStates({}));
-
-  const refresh = () =>
-    Promise.all([api.getTask(id), api.getTaskTimeline(id), api.listTaskRuns(id),
-      api.getClarification(id).catch(() => null),
-      api.listTaskDecisions(id).catch(() => [])])
-      .then(([t, tl, runs, clar, decs]) => {
-        setTask(t);
-        setTimeline(tl);
-        setRuns(runs);
-        setClarification(clar);
-        setDecisions(decs);
-        const active = new Set([
-          "created", "projecting", "running", "submitted", "reviewing", "suspended",
-        ]);
-        const onboarding = new Set(roles.filter(isOnboardingRole).map((r) => r.slug));
-        setPlannerActive(runs.some((r) => active.has(r.status)
-          && (r.role_slug === t.planner || r.role_slug === "cindy"
-            || onboarding.has(r.role_slug))));
-        // suspended 的 planner run 通常已经产出草案、在等人工审批；
-        // 不能继续把简报卡显示成「Cindy 正在规划」。
-        const planningNow = new Set(["created", "projecting", "running"]);
-        setPlanningActive(runs.some((r) => planningNow.has(r.status)
-          && r.origin !== "clarify"
-          && (r.role_slug === t.planner || r.role_slug === "cindy"
-            || onboarding.has(r.role_slug))));
-        setGone(false);
-        if (t.issue_board_enabled) {
-          api.getFindingSummary(id).then(setFindingSummary)
-            .catch(() => setFindingSummary(null));
-        } else {
-          setFindingSummary(null);
-        }
+  const refreshDeliverables = useCallback(
+    () => api.getTaskDeliverables(id)
+      .then((next) => {
+        setDeliverables(next);
+        setDeliverablesLoaded(true);
+        setDeliverablesError(null);
       })
       .catch((e) => {
-        // 任务被删除：停止轮询（不再被 SSE tick 唤醒），给出可返回大厅的提示
-        if (String(e).includes("404")) setGone(true);
-        else setError(String(e));
-      });
+        // 失败时保留上一次成功的数据，只记录错误；首次失败仍保持 loaded=false，
+        // 交给界面展示错误态而不是空态。
+        setDeliverablesError(String(e));
+      }),
+    [id],
+  );
+
+  const refreshRoleStates = useCallback(
+    () => api.getTaskRoleStates(id).then((res) => {
+      setRoleStates(Object.fromEntries(res.roles.map((r) => [r.role_slug, r])));
+    }).catch(() => setRoleStates({})),
+    [id],
+  );
+
+  /** 由 runs 派生“规划中/规划已暂停”状态；与任务本体分开，便于按页签取数。 */
+  const applyRuns = useCallback((t: Task, nextRuns: Run[]) => {
+    setRuns(nextRuns);
+    const active = new Set<RunStatus>([
+      "created", "projecting", "running", "submitted", "reviewing", "suspended",
+    ]);
+    const rolesNow = rolesRef.current;
+    const onboarding = new Set(rolesNow.filter(isOnboardingRole).map((r) => r.slug));
+    setPlannerActive(nextRuns.some((r) => active.has(r.status)
+      && (r.role_slug === t.planner || r.role_slug === "cindy"
+        || onboarding.has(r.role_slug))));
+    // suspended 的 planner run 通常已经产出草案、在等人工审批；
+    // 不能继续把简报卡显示成「Cindy 正在规划」。
+    const planningNow = new Set<RunStatus>(["created", "projecting", "running"]);
+    setPlanningActive(nextRuns.some((r) => planningNow.has(r.status)
+      && r.origin !== "clarify"
+      && (r.role_slug === t.planner || r.role_slug === "cindy"
+        || onboarding.has(r.role_slug))));
+  }, []);
+
+  /** 会话页数据：时间线、runs、澄清、决策与草稿。 */
+  const refreshChat = useCallback((t: Task) => Promise.all([
+    api.getTaskTimeline(id),
+    api.listTaskRuns(id),
+    api.getClarification(id).catch(() => null),
+    api.listTaskDecisions(id).catch(() => []),
+    refreshDrafts(),
+  ]).then(([tl, nextRuns, clarificationState, decisionsState]) => {
+    setTimeline(tl);
+    applyRuns(t, nextRuns);
+    setClarification(clarificationState);
+    setDecisions(decisionsState);
+  }), [id, applyRuns, refreshDrafts]);
+
+  /** 问题板 summary：未启用时清空，避免残留旧徽标。 */
+  const refreshFindingSummary = useCallback((t: Task) => {
+    if (!t.issue_board_enabled) {
+      setFindingSummary(null);
+      return Promise.resolve();
+    }
+    return api.getFindingSummary(id).then(setFindingSummary)
+      .catch(() => setFindingSummary(null));
+  }, [id]);
+
+  /**
+   * 执行一个刷新计划：任务本体总是拉，其余分组按计划合并进同一个 Promise.all。
+   * 这样一次刷新只发当前页签真正需要的请求，且同一数据不会被重复请求。
+   */
+  const runRefresh = useCallback((plan: TaskRefreshPlan) => api.getTask(id)
+    .then((t) => {
+      setTask(t);
+      // 一次成功的加载必须清掉旧的瞬时错误，页面不能永久停在错误态。
+      setError(null);
+      setGone(false);
+      const jobs: Promise<unknown>[] = [];
+      if (plan.chat) jobs.push(refreshChat(t));
+      if (plan.workflow) jobs.push(refreshWorkflowCore());
+      if (plan.workflowDetails) jobs.push(refreshWorkflowDetails());
+      if (plan.deliverables) jobs.push(refreshDeliverables());
+      if (plan.children) jobs.push(refreshChildren());
+      if (plan.roleStates) jobs.push(refreshRoleStates());
+      if (plan.findings) jobs.push(refreshFindingSummary(t));
+      return Promise.all(jobs).then(() => t);
+    })
+    .catch((e) => {
+      // 任务被删除：停止轮询（不再被 SSE tick 唤醒），给出可返回大厅的提示
+      if (isNotFound(e)) setGone(true);
+      else setError(String(e));
+      return null;
+    }),
+  [id, refreshChat, refreshWorkflowCore, refreshWorkflowDetails, refreshDeliverables,
+    refreshChildren, refreshRoleStates, refreshFindingSummary]);
+
+  /** 用户动作后的刷新：任务本体 + 当前页签数据。 */
+  const refresh = useCallback(
+    () => runRefresh(buildTaskRefreshPlan({
+      tab: tabRef.current,
+      issueBoardEnabled: taskRef.current?.issue_board_enabled,
+    })),
+    [runRefresh],
+  );
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = threadRef.current;
@@ -256,44 +355,71 @@ export function useTaskDetailData(id: string) {
     window.setTimeout(() => { autoScrollingRef.current = false; }, 500);
   }, []);
 
+  /** 角色列表与工作流种子模板：随 bootstrap 只拉一次。 */
+  const loadMeta = useCallback(() => Promise.all([
+    queries.roles({ includeDeleted: true }).then(setRoles).catch(() => {}),
+    api.listWorkflowTemplates(undefined, "active").then((list) => {
+      setSeedTemplates(list.filter((item) => item.published_version
+        && (item.use_mode === "seed" || item.use_mode === "both")));
+    }).catch(() => setSeedTemplates([])),
+  ]), []);
+
+  /**
+   * 可见刷新的唯一入口：
+   * - 首次可见加载（bootstrap）补齐全量数据，保证页签徽标与首屏行为不变；
+   * - 之后每次只按当前页签取数；
+   * - 隐藏页签由 useLiveRefresh 统一拦截，切回前台再补拉。
+   */
+  const doRefresh = useCallback(() => {
+    const bootstrap = bootstrapPendingRef.current;
+    if (bootstrap) bootstrapPendingRef.current = false;
+    const jobs: Promise<unknown>[] = [runRefresh(buildTaskRefreshPlan({
+      tab: tabRef.current,
+      bootstrap,
+      issueBoardEnabled: taskRef.current?.issue_board_enabled,
+    }))];
+    if (bootstrap) jobs.push(loadMeta());
+    return Promise.all(jobs);
+  }, [runRefresh, loadMeta]);
+
+  const cadence = refreshCadence(task?.status);
+
   useEffect(() => {
     if (gone) return; // 任务已删除：不再刷新、不再订阅事件
     // 切换任务时丢弃上一个任务的 workflow 状态和未完成的旧请求。
     workflowReqRef.current += 1;
+    workflowDetailsReqRef.current += 1;
     setWorkflow(null);
     setViewingWorkflow(null);
     setWorkflowHistory([]);
     setWorkflowLoaded(false);
     setWorkflowError(null);
+    setDeliverables(null);
+    setDeliverablesLoaded(false);
+    setDeliverablesError(null);
     setDescOpen(false);  // 切换任务时收起描述
     setDescOverflow(false);
-    refresh();
-    refreshWorkflow();
-    refreshChildren();
-    refreshDeliverables();
-    refreshRoleStates();
-    api.listRoles({ includeDeleted: true }).then(setRoles).catch(() => {});
-    api.listWorkflowTemplates(undefined, "active").then((list) => {
-      setSeedTemplates(list.filter((item) => item.published_version
-        && (item.use_mode === "seed" || item.use_mode === "both")));
-    }).catch(() => setSeedTemplates([]));
-    refreshDrafts();
+    // 新任务的下一次刷新要做一次 bootstrap（补齐页签徽标）。
+    bootstrapPendingRef.current = true;
+    if (firstMountIdRef.current === null) {
+      // 首次挂载交给 useLiveRefresh(initial) 在可见时触发。
+      firstMountIdRef.current = id;
+      return;
+    }
+    if (firstMountIdRef.current === id) return;
+    firstMountIdRef.current = id;
+    // 同一组件切换任务时 useLiveRefresh 不会重跑 initial，这里主动触发一次。
+    if (isPageVisible()) void doRefresh();
   }, [id, gone]);
 
-  useLiveRefresh(
-    () => Promise.all([
-      refresh(), refreshWorkflow(), refreshChildren(), refreshDeliverables(),
-      refreshDrafts(), refreshRoleStates(),
-    ]),
-    {
-      enabled: !gone,
-      initial: false,
-      match: (ev) => ev.topic === "tick"
-        || (ev.topic === "task" && ev.payload.id === id),
-      tickMinGapMs: 10_000,
-      pollMs: 45_000,
-    },
-  );
+  useLiveRefresh(doRefresh, {
+    enabled: !gone,
+    initial: true,
+    match: (ev) => ev.topic === "tick"
+      || (ev.topic === "task" && ev.payload.id === id),
+    tickMinGapMs: cadence.tickMinGapMs,
+    pollMs: cadence.pollMs,
+  });
 
   useEffect(() => {
     setSeedId(task?.plan_seed?.template_id || seedTemplates[0]?.id || "");
@@ -313,9 +439,18 @@ export function useTaskDetailData(id: string) {
     }
   }, [id, tab, tlKind, scrollToBottom]);
 
-  const selectTab = (next: TaskTab) => {
+  const selectTab = useCallback((next: TaskTab) => {
     setTab(next);
-    if (next === "workflow") void refreshWorkflow();
+    // 立刻更新，确保下面的请求按新页签取数（setState 要到下一帧才生效）。
+    tabRef.current = next;
+    const bootstrap = bootstrapPendingRef.current;
+    bootstrapPendingRef.current = false;
+    // 切换页签即拉该页签数据；未挂载的其它页签不再后台轮询。
+    void runRefresh(buildTaskRefreshPlan({
+      tab: next,
+      bootstrap,
+      issueBoardEnabled: taskRef.current?.issue_board_enabled,
+    }));
     try {
       const url = new URL(window.location.href);
       if (next === "chat") url.searchParams.delete("tab");
@@ -325,7 +460,7 @@ export function useTaskDetailData(id: string) {
     } catch {
       // 地址栏同步失败不影响页签切换
     }
-  };
+  }, [runRefresh]);
 
   // 问题板被关闭或任务未启用时，深链到 findings 的回退。
   useEffect(() => {
@@ -345,12 +480,12 @@ export function useTaskDetailData(id: string) {
     }
   }, [timeline.length, tab, task?.id, id, scrollToBottom]);
 
-  const onThreadScroll = () => {
+  const onThreadScroll = useCallback(() => {
     if (autoScrollingRef.current) return;  // 程序化滚动不改写“用户是否在底部”
     const el = threadRef.current;
     if (!el) return;
     pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-  };
+  }, []);
   // 线程高度由 flex/视口计算，首帧时可能还没有最终高度；ResizeObserver 在拿到
   // 真实 clientHeight 后再滚到底，避免打开任务时停在最旧消息。
   useEffect(() => {
@@ -400,7 +535,7 @@ export function useTaskDetailData(id: string) {
     };
   }, [task?.description, descOpen, tab, panel.collapsed]);
 
-  const act = async (fn: () => Promise<unknown>) => {
+  const act = useCallback(async (fn: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
     setRevisionNotice(null);
@@ -419,29 +554,32 @@ export function useTaskDetailData(id: string) {
     } finally {
       setBusy(false);
     }
-  };
+  }, [refresh, refreshDrafts, refreshWorkflow]);
 
   // Slice 级决策：按 decision_id 映射状态与目标角色；答复带 decision_id 精确路由。
   const decisionsById = useMemo(
-    () => Object.fromEntries(decisions.map((d) => [d.id, d])),
+    () => buildDecisionsById(decisions),
     [decisions],
   );
-  const answerDecision = (decisionId: string, answer: unknown, message: string) => {
+  const answerDecision = useCallback((decisionId: string, answer: unknown, message: string) => {
     const decision = decisionsById[decisionId];
     const target = decision?.role_slug;
     if (!target) return;
     void act(() => api.answerDecision(id, target, decisionId, message, answer));
-  };
+  }, [decisionsById, act, id]);
 
   /** 任务信息面板统一取数：点灯、状态徽标、排队数、详情文案。 */
-  const relatedTaskIds = task
-    ? [
-      task.id,
-      ...delegations.map((d) => d.id),
-      ...dispatches.map((d) => d.target_task_id),
-    ]
-    : [];
-  const roleLiveFor = (slug: string) => {
+  const relatedTaskIds = useMemo(
+    () => (task
+      ? buildRelatedTaskIds(
+        task.id,
+        delegations.map((d) => d.id),
+        dispatches.map((d) => d.target_task_id),
+      )
+      : []),
+    [task, delegations, dispatches],
+  );
+  const roleLiveFor = useCallback((slug: string): TaskRoleLive => {
     const t = task!;
     const rt = roleRuntimes[slug];
     const ctxList = (rt?.contexts ?? []).filter((c) => c.task_id === t.id);
@@ -509,7 +647,22 @@ export function useTaskDetailData(id: string) {
       slug, rt, claim: (t.role_claims ?? []).find((c) => c.role_slug === slug),
       state, queued: state.queued, detail, title: `${display}：${state.title}`,
     };
-  };
+  }, [task, roleRuntimes, runs, dispatches, roleStates, workflow,
+    relatedTaskIds, roles]);
+
+  // 面板边界模型：依赖刻意收窄到各面板真正读取的字段，
+  // 输入框草稿等局部状态变化不会让头部/侧栏重新渲染。
+  const headerModel = useMemo<TaskDetailHeaderModel>(() => ({
+    id, task, busy, act, timeline, workflow, findingSummary, children,
+    deliverables, panel, tab, selectTab, setError, setBusy,
+  }), [id, task, busy, act, timeline, workflow, findingSummary, children,
+    deliverables, panel, tab, selectTab]);
+
+  const sideModel = useMemo<TaskDetailSideModel>(() => ({
+    task, findingSummary, roles, roleLiveFor, panel, descRef, descOpen,
+    descOverflow, setDescOpen, liveSlugs, refresh, setTask, selectTab,
+  }), [task, findingSummary, roles, roleLiveFor, panel, descRef, descOpen,
+    descOverflow, liveSlugs, refresh, selectTab]);
 
   return {
     id,
@@ -557,6 +710,7 @@ export function useTaskDetailData(id: string) {
     dispatches, setDispatches,
     children, setChildren,
     deliverables, setDeliverables,
+    deliverablesLoaded, deliverablesError,
     plannerActive, setPlannerActive,
     planningActive, setPlanningActive,
     runs, setRuns,
@@ -587,6 +741,8 @@ export function useTaskDetailData(id: string) {
     onThreadScroll,
     relatedTaskIds,
     roleLiveFor,
+    headerModel,
+    sideModel,
   };
 }
 
