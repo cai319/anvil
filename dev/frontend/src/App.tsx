@@ -20,8 +20,6 @@ const AgentSessions = lazy(() => import("./pages/AgentSessions")
   .then((m) => ({ default: m.AgentSessions })));
 const Channels = lazy(() => import("./pages/Channels")
   .then((m) => ({ default: m.Channels })));
-const Decompose = lazy(() => import("./pages/Decompose")
-  .then((m) => ({ default: m.Decompose })));
 const WorkflowTemplates = lazy(() => import("./pages/WorkflowTemplates")
   .then((m) => ({ default: m.WorkflowTemplates })));
 const Governance = lazy(() => import("./pages/Governance")
@@ -53,7 +51,6 @@ type Route =
   | { page: "lobby" }
   | { page: "inbox" }
   | { page: "activity" }
-  | { page: "decompose" }
   | { page: "templates" }
   | { page: "channels" }
   | { page: "roles" }
@@ -75,7 +72,6 @@ const NAV_GROUPS = [
       { href: "/inbox", label: "收件箱", icon: "inbox" },
       { href: "/", label: "任务大厅", icon: "dashboard" },
       { href: "/templates", label: "工作流模板", icon: "git-branch" },
-      { href: "/decompose", label: "目标拆解", icon: "network" },
       { href: "/channels", label: "频道", icon: "hash" },
     ],
   },
@@ -104,7 +100,6 @@ const PAGE_TITLE: Record<Route["page"], string> = {
   lobby: "任务大厅",
   inbox: "收件箱",
   activity: "活动历史",
-  decompose: "目标拆解",
   templates: "工作流模板",
   channels: "频道",
   roles: "角色工坊",
@@ -135,7 +130,6 @@ function parseRoute(rawPath: string): Route {
   const path = rawPath.split("?")[0].split("#")[0];
   if (path.startsWith("/inbox")) return { page: "inbox" };
   if (path.startsWith("/activity")) return { page: "activity" };
-  if (path.startsWith("/decompose")) return { page: "decompose" };
   if (path.startsWith("/templates")) return { page: "templates" };
   if (path.startsWith("/channels")) return { page: "channels" };
   if (path.startsWith("/roles")) return { page: "roles" };
@@ -473,8 +467,6 @@ export default function App() {
             <AgentSessions key={`agent-${route.slug}-${pageKey}`} slug={route.slug} />
           ) : route.page === "run" ? (
             <RunSession key={`run-${route.id}-${pageKey}`} id={route.id} />
-          ) : route.page === "decompose" ? (
-            <Decompose key={`decompose-${pageKey}`} />
           ) : route.page === "templates" ? (
             <WorkflowTemplates key={`templates-${pageKey}`} />
           ) : route.page === "channels" ? (

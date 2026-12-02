@@ -51,6 +51,7 @@ export interface TaskDetailHeaderModel {
 
 export interface TaskDetailSideModel {
   task: Task | null;
+  findingSummary: FindingSummary | null;
   roles: Role[];
   roleLiveFor: (slug: string) => TaskRoleLive;
   panel: PanelLayout;
@@ -66,5 +67,6 @@ export interface TaskDetailSideModel {
 
 /** 侧栏里的“问题板”小块只需要这四个入口。 */
 export type TaskIssueBoardModel = Pick<
-  TaskDetailSideModel, "task" | "setTask" | "selectTab" | "refresh"
+  TaskDetailSideModel,
+  "task" | "findingSummary" | "setTask" | "selectTab" | "refresh"
 >;

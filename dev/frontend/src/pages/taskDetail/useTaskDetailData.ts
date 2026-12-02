@@ -659,10 +659,10 @@ export function useTaskDetailData(id: string) {
     deliverables, panel, tab, selectTab]);
 
   const sideModel = useMemo<TaskDetailSideModel>(() => ({
-    task, roles, roleLiveFor, panel, descRef, descOpen, descOverflow,
-    setDescOpen, liveSlugs, refresh, setTask, selectTab,
-  }), [task, roles, roleLiveFor, panel, descRef, descOpen, descOverflow,
-    liveSlugs, refresh, selectTab]);
+    task, findingSummary, roles, roleLiveFor, panel, descRef, descOpen,
+    descOverflow, setDescOpen, liveSlugs, refresh, setTask, selectTab,
+  }), [task, findingSummary, roles, roleLiveFor, panel, descRef, descOpen,
+    descOverflow, liveSlugs, refresh, selectTab]);
 
   return {
     id,

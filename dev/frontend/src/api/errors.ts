@@ -22,6 +22,13 @@ export function isNotFound(err: unknown): boolean {
   return isApiErrorStatus(err, 404);
 }
 
+/** 最终评审 409：任务已启用问题板但尚未完成/仍有未确认 findings。 */
+export function isIssueBoardConflict(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 409
+    && typeof err.message === "string"
+    && err.message.includes("issue board");
+}
+
 export interface RevisionImpactBlockedStep {
   step_id?: string | null;
   status?: string;

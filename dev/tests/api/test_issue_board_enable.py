@@ -14,6 +14,7 @@ import pytest
 
 from anvil.db import open_conn
 from anvil.services import planning as planning_service
+from anvil.services import runs as runs_service
 from anvil.services import workflow as wf_service
 from tests.conftest import (
     API, auth_headers, human_headers, role_payload, runtime_payload, task_payload,
@@ -247,6 +248,37 @@ async def test_enable_restarts_planner_that_predates_the_board(client, app):
     assert new["stage"] == "planning"
     assert "审查角色" in new["prompt"]
     assert "独立于发现问题" in new["prompt"]
+
+
+async def test_suspended_non_findings_reviewer_run_does_not_block_board_wake(client, app):
+    """真实回归：reviewer 已有 suspended 的 mention run 时，问题板仍必须唤醒 findings run。"""
+    app.state.orchestrator = None
+    await _seed_roles(client)
+    await _create(client, "T-EN-SUSP", assignees=["dev"])
+    await _finish(client, "T-EN-SUSP")
+
+    enabled = await client.post(
+        f"{API}/tasks/T-EN-SUSP/issue-board/enable", headers=human_headers())
+    assert enabled.status_code == 200, enabled.text
+
+    conn = open_conn(app.state.db_path)
+    try:
+        old = runs_service.create_run(
+            conn, "auditor", "T-EN-SUSP", prompt="[anvil:reply] old mention")
+        conn.execute(
+            "UPDATE runs SET status='suspended', suspend_kind='idle' WHERE id=?",
+            (old["id"],))
+        conn.commit()
+    finally:
+        conn.close()
+
+    setr = await _cindy_sets_reviewers(client, app, "T-EN-SUSP", ["auditor"])
+    assert setr.status_code == 200, setr.text
+    assert any(
+        r["role_slug"] == "auditor"
+        and str(r["prompt"]).startswith("[anvil:findings]")
+        for r in _runs(app, "T-EN-SUSP")
+    ), "board review must not be swallowed by an old suspended mention run"
 
 
 async def test_enable_rejects_archived_task_and_non_human(client, app):
