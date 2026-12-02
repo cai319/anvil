@@ -14,11 +14,10 @@
    pip install -e agentcli
    cd frontend && npm run rebuild
    ```
-3. 重启后端。`schema.version` 仍为 `1`，启动时自动幂等补齐三个热路径索引
-   （activities / audit / token_usage）、`context_manifests.overrun_chars` 与
-   sandbox canary 的 `env_contract` 列。**自动迁移前备份只在版本变化时触发**，
-   本版版本号不变，所以第 1 步的手动备份必须做；一般无需手动
-   `anvil upgrade --migrate`。
+3. 重启后端。`schema.version` 由 `1` 升到 `2`，迁移前会自动在线备份，并幂等
+   补齐三个热路径索引（activities / audit / token_usage）、
+   `context_manifests.overrun_chars` 与 sandbox canary 的 `env_contract` 列。
+   一般无需手动 `anvil upgrade --migrate`；第 1 步的手动备份仍建议保留。
 4. 复核版本与运行态：
    ```bash
    anvil --version           # 预期 anvil 1.70.0
