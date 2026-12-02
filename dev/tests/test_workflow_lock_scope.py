@@ -299,3 +299,65 @@ def test_unrelated_task_advance_completes_while_other_task_holds_lock(
     step = next(s for s in wf1_now["steps"] if s["step_id"] == "S1")
     assert step["status"] == "running"
     conn.close()
+
+
+# --- #187: 默认切到 task；global 保留为显式回退 -----------------------------
+
+
+def test_default_lock_scope_is_task():
+    """产品默认必须是 per-task；global 只作为显式回退值。"""
+    assert config.WORKFLOW_LOCK_SCOPE == "task"
+    assert workflow_common._lock_scope() == "task"
+
+
+def test_lock_scope_normalization_only_treats_exact_global_as_global():
+    normalize = config.normalize_workflow_lock_scope
+    assert normalize("global") == "global"
+    assert normalize("GLOBAL") == "global"
+    assert normalize(" global ") == "global"
+    assert normalize("task") == "task"
+    assert normalize("TASK") == "task"
+
+
+def test_invalid_lock_scope_falls_back_to_default_task(monkeypatch):
+    """非法值不报错，确定性回退到默认 task（与未设置一致）。
+
+    只认全字面量 global 为回退；大小写/空白已归一化。拼写错误或其他
+    任意值都按默认 task 处理，避免灰度期间因配置 typo 静默回到全局锁。
+    """
+    for raw in ("", "   ", "bogus", "glboal", "true", None):
+        monkeypatch.setattr(config, "WORKFLOW_LOCK_SCOPE", raw)
+        assert workflow_common._lock_scope() == "task", raw
+
+
+def test_explicit_global_selects_legacy_scope(monkeypatch):
+    monkeypatch.setattr(config, "WORKFLOW_LOCK_SCOPE", "global")
+    assert workflow_common._lock_scope() == "global"
+
+
+def test_invalid_lock_scope_uses_default_concurrency_behavior(
+        tmp_path, monkeypatch):
+    """非法配置在行为层等价于默认 task：无关任务可并发持锁。"""
+    monkeypatch.setattr(config, "WORKFLOW_LOCK_SCOPE", "not-a-scope")
+    conn = _conn(tmp_path)
+    db_path = _db_path(conn)
+    entered = threading.Event()
+    release = threading.Event()
+    result: dict = {}
+    thread = _hold_lock_in_thread(db_path, "TASK-A", entered, release, result)
+    try:
+        assert entered.wait(5)
+        probe = connect(db_path)
+        try:
+            with workflow_lifecycle_lock(
+                    probe, "TASK-B", required=False,
+                    wait_seconds=0.5) as acquired:
+                assert acquired is True, (
+                    "invalid scope must behave like the default (task)")
+        finally:
+            probe.close()
+    finally:
+        release.set()
+        thread.join(10)
+    conn.close()
+    assert "error" not in result, result.get("error")

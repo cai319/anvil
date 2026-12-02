@@ -134,10 +134,24 @@ WORKFLOW_LOCK_WARN_MS = float(_env("ANVIL_WORKFLOW_LOCK_WARN_MS", "0"))
 WORKFLOW_LOCK_PREPARE_OUTSIDE = _env(
     "ANVIL_WORKFLOW_LOCK_PREPARE_OUTSIDE", "1").strip().lower() not in (
         "0", "false", "no", "off")
-# #186：生命周期锁的进程内作用域。global = 单个进程级锁（v1.70 行为，默认）；
-# task = 按 task_id 分桶，无关任务可并行，跨进程 per-task DB lease 不变。
-WORKFLOW_LOCK_SCOPE = (_env("ANVIL_WORKFLOW_LOCK_SCOPE", "global")
-                       .strip().lower() or "global")
+
+
+def normalize_workflow_lock_scope(raw: str | None) -> str:
+    """归一化生命周期锁作用域，非法值确定性回退到默认 ``task``。
+
+    #187：默认切到 per-task；``global`` 保留一个 release 供显式回退。
+    只认归一化后恰好等于 ``global`` 的值，其余（未设置、``task``、拼写错误等）
+    一律解析为 ``task``，避免配置 typo 在灰度期间静默回退到全局锁。
+    """
+    scope = (raw or "").strip().lower()
+    return "global" if scope == "global" else "task"
+
+
+# #186/#187：生命周期锁的进程内作用域。task = 按 task_id 分桶，无关任务可并行，
+# 跨进程 per-task DB lease 不变（v1.71 默认）；global = 单个进程级锁
+# （v1.70 行为，保留一个 release 作为显式回退）。
+WORKFLOW_LOCK_SCOPE = normalize_workflow_lock_scope(
+    _env("ANVIL_WORKFLOW_LOCK_SCOPE", "task"))
 # 修订草案无主/过期清理（小时）；0 表示只清理 base workflow 失效的草案。
 REVISION_DRAFT_TTL_HOURS = float(
     _env("ANVIL_REVISION_DRAFT_TTL_HOURS", "168"))
