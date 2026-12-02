@@ -54,10 +54,9 @@ async def test_human_create_check_without_finding(client, task):
         f"{API}/check-jobs", json=CHECK, headers=human_headers())
     assert r.status_code == 201
     job = r.json()
-    assert job["kind"] == "check"
-    assert job["finding_id"] is None
+    # kind/finding_id/tier 的领域不变量由 tests/test_sandbox_check_jobs_service.py
+    # 拥有；API 层只保留状态码与最小响应 smoke。
     assert job["status"] == "queued"
-    assert job["tier"] == "standard"
 
     listing = await client.get(
         f"{API}/check-jobs?task_id=T-CHK", headers=human_headers())
