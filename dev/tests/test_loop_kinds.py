@@ -1,7 +1,7 @@
-"""Loop schema v2（issue #66 / T09）：kind、roles 与服务端默认 body。
+"""Loop schema v2（issue #66 / T09）：kind、roles 与显式 body。
 
-新定义声明 ``schema_version=2`` 后，step-level loop 必须写 kind 与 roles；
-省略 body 时服务端按 kind 生成默认阶段序列并写回 definition。
+新定义声明 ``schema_version=2`` 后，step-level loop 必须写 kind 与 roles，
+并且必须由规划者为该任务显式设计 body；服务端不再按 kind 生成默认阶段序列。
 没有 schema_version 的旧定义保持原行为：body 必填、cycles 可为字符串。
 """
 from __future__ import annotations
@@ -70,124 +70,20 @@ def _v2_definition(kind: str, *, roles: dict | None = None,
     }
 
 
-def _cycle(key: str) -> dict:
-    return {"key": key, "title": key,
-            "delivers": [f"{key} 的交付物"],
-            "acceptance": [f"{key} 的验收通过"]}
-
-
-def _valid_v2_for_kind(kind: str) -> tuple[dict, str]:
-    """按 T17 放置规则构造合法定义，返回 (definition, 目标 loop 坐标)。
-
-    verification 只能嵌套在交付 loop body 里；integration 只能顶层且依赖交付
-    loop header。其余 kind 保持顶层。
-    """
-    base = _v2_definition(kind)
-    if kind not in ("verification", "integration"):
-        return base, "deliver"
-    delivery = {
-        "kind": "delivery",
-        "roles": copy.deepcopy(ROLES),
-        "cycles": [_cycle("c1")],
-    }
-    if kind == "verification":
-        nested = base["steps"][0]["loop"]
-        nested["cycles"] = [_cycle("m1")]
-        delivery["body"] = [
-            {"id": "implement", "title": "实现", "role": "developer"},
-            {"id": "verify", "title": "验证", "depends_on": ["implement"],
-             "loop": nested},
-        ]
-        return {
-            "schema_version": 2,
-            "steps": [{"id": "deliver", "title": "交付循环", "loop": delivery}],
-        }, "deliver.c1.verify"
-    integration = base["steps"][0]["loop"]
-    integration["cycles"] = [_cycle("i1")]
-    return {
-        "schema_version": 2,
-        "steps": [
-            {"id": "deliver", "title": "交付循环", "loop": delivery},
-            {"id": "integrate", "title": "集成循环",
-             "depends_on": ["deliver"], "loop": integration},
-        ],
-    }, "integrate"
-
-
 def _stored_loop(wf: dict) -> dict:
     return wf["definition"]["steps"][0]["loop"]
 
 
-def _stored_loop_of_kind(wf: dict, kind: str) -> dict:
-    for step in wf["definition"]["steps"]:
-        loop = step.get("loop") if isinstance(step, dict) else None
-        if isinstance(loop, dict) and loop.get("kind") == kind:
-            return loop
-    raise AssertionError(f"no {kind} loop in expanded definition")
+def test_missing_body_is_rejected_with_design_guidance(conn):
+    """v2 loop 缺 body 必须被拒绝，并提示规划者为该任务设计阶段。"""
+    with pytest.raises(ConflictError, match=r"\.body is required.*design"):
+        wf_service.create_workflow(conn, "T1", _v2_definition("delivery"))
 
 
-@pytest.mark.parametrize(
-    "kind,expected",
-    [
-        ("delivery", [
-            ("implement", "task", "developer", []),
-            ("verify", "task", "tester", ["implement"]),
-            ("fix", "task", "developer", ["verify"]),
-            ("decide", "decision", "pm", ["fix"]),
-        ]),
-        ("refactor", [
-            ("implement", "task", "developer", []),
-            ("verify", "task", "tester", ["implement"]),
-            ("fix", "task", "developer", ["verify"]),
-            ("decide", "decision", "pm", ["fix"]),
-        ]),
-        ("verification", [
-            ("verify", "task", "tester", []),
-            ("fix", "task", "developer", ["verify"]),
-        ]),
-        ("integration", [
-            ("verify", "task", "tester", []),
-            ("decide", "decision", "pm", ["verify"]),
-        ]),
-    ],
-)
-def test_default_body_is_generated_per_kind(conn, kind, expected):
-    definition, prefix = _valid_v2_for_kind(kind)
-    wf = wf_service.create_workflow(conn, "T1", definition)
-
-    body = _stored_loop_of_kind(wf, kind)["body"]
-    assert [
-        (step["id"], step.get("kind") or "task", step["role"],
-         step.get("depends_on") or [])
-        for step in body
-    ] == expected
-
-    # 决策步骤需要 rework 目标：交付/重构退回实现，集成退回验证。
-    decide = body[-1] if body[-1].get("kind") == "decision" else None
-    if kind in ("delivery", "refactor"):
-        assert decide["on_reject"] == ["implement"]
-    elif kind == "integration":
-        assert decide["on_reject"] == ["verify"]
-
-    # 展开后的 slice 也来自生成的 body（每个 cycle × body step）。
-    cycle_keys = [cycle["key"] for cycle in _stored_loop_of_kind(wf, kind)["cycles"]]
-    ids = [step["step_id"] for step in wf["steps"]
-           if step["slice_kind"] == "loop_body"
-           and step["step_id"].startswith(prefix + ".")]
-    assert ids == [
-        f"{prefix}.{cycle_key}.{step_id}"
-        for cycle_key in cycle_keys for step_id, *_ in expected]
-
-
-def test_generated_body_is_written_back_for_auditability(conn):
-    wf = wf_service.create_workflow(conn, "T1", _v2_definition("delivery"))
-
-    stored = _stored_loop(wf)
-    assert [step["id"] for step in stored["body"]] == [
-        "implement", "verify", "fix", "decide"]
-    # cycles 也保留在 definition 中，方便审批页回看。
-    assert stored["kind"] == "delivery"
-    assert stored["roles"] == ROLES
+def test_empty_body_is_rejected(conn):
+    with pytest.raises(ConflictError, match=r"\.body is required"):
+        wf_service.create_workflow(
+            conn, "T1", _v2_definition("delivery", body=[]))
 
 
 def test_explicit_body_is_preserved(conn):
@@ -223,10 +119,20 @@ def test_missing_roles_is_rejected(conn):
         wf_service.create_workflow(conn, "T1", definition)
 
 
-def test_missing_required_role_for_kind_is_rejected(conn):
-    roles = {"implement": "developer", "verify": "tester", "fix": "developer"}
-    with pytest.raises(ConflictError, match=r"roles\.decide"):
-        wf_service.create_workflow(conn, "T1", _v2_definition("delivery", roles=roles))
+def test_explicit_body_can_use_task_specific_stage_roles(conn):
+    """显式 body 决定阶段；roles 里不再要求固定阶段名。"""
+    body = [
+        {"id": "build", "role": "developer"},
+        {"id": "check", "role": "tester", "depends_on": ["build"]},
+    ]
+    wf = wf_service.create_workflow(
+        conn, "T1", _v2_definition("delivery", roles={"build": "developer"}, body=body))
+    stored = _stored_loop(wf)
+    assert [step["id"] for step in stored["body"]] == ["build", "check"]
+    assert [step["role"] for step in stored["body"]] == ["developer", "tester"]
+    ids = [step["step_id"] for step in wf["steps"]
+           if step["slice_kind"] == "loop_body"]
+    assert ids == ["deliver.c1.build", "deliver.c1.check"]
 
 
 def test_unknown_role_slug_is_rejected(conn):

@@ -23,6 +23,18 @@ from anvil.util import ConflictError, now_iso
 
 from tests.conftest import advance_workflow as _advance, find_step as _step
 
+
+def _delivery_body() -> list[dict]:
+    """测试用显式交付 body；服务端不再生成默认 body。"""
+    return [
+        {"id": "implement", "role": "developer"},
+        {"id": "verify", "role": "tester", "depends_on": ["implement"]},
+        {"id": "fix", "role": "developer", "depends_on": ["verify"]},
+        {"id": "decide", "role": "pm", "kind": "decision", "depends_on": ["fix"],
+         "on_reject": ["implement"]},
+    ]
+
+
 # 新模型：盘点步骤产出 cycles，交付 loop 用 from_step 消费。
 CONSUMER_WF = {
     "schema_version": 2,
@@ -35,6 +47,7 @@ CONSUMER_WF = {
              "roles": {"implement": "developer", "verify": "tester",
                        "fix": "developer", "decide": "pm"},
              "cycles": {"from_step": "P1"},
+             "body": _delivery_body(),
          }},
         {"id": "F1", "title": "最终报告", "role": "lead", "depends_on": ["deliver"]},
     ],
@@ -113,6 +126,51 @@ def test_consumer_expands_from_produced_cycles(conn):
     # 首片根 slice 等生产步骤；F1 仍等 header 聚合。
     assert by_id["deliver.auth.implement"]["depends_on"] == ["P1"]
     assert by_id["F1"]["depends_on"] == ["deliver"]
+
+
+def test_consumer_expands_custom_body_with_arbitrary_stages(conn):
+    """body 由规划者为任务设计：任意阶段 id/角色/依赖都按 from_step 展开。"""
+    custom_wf = {
+        "schema_version": 2,
+        "steps": [
+            {"id": "P1", "title": "盘点与切片", "role": "lead",
+             "kind": "plan_slices"},
+            {"id": "deliver", "title": "任务自定义循环", "depends_on": ["P1"],
+             "loop": {
+                 "kind": "delivery",
+                 "roles": {"survey": "lead", "audit": "developer",
+                           "crosscheck": "tester", "verdict": "pm"},
+                 "cycles": {"from_step": "P1"},
+                 "body": [
+                     {"id": "survey", "role": "lead"},
+                     {"id": "audit", "role": "developer",
+                      "depends_on": ["survey"]},
+                     {"id": "crosscheck", "role": "tester",
+                      "depends_on": ["audit"]},
+                     {"id": "verdict", "role": "pm", "kind": "decision",
+                      "depends_on": ["crosscheck"], "on_reject": ["audit"]},
+                 ],
+             }},
+            {"id": "F1", "title": "最终报告", "role": "lead",
+             "depends_on": ["deliver"]},
+        ],
+    }
+    wf = wf_service.create_workflow(conn, "T1", custom_wf)
+    assert _advance(conn, wf) == ["P1"]
+    wf = wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", PRODUCED)
+
+    stages = ("survey", "audit", "crosscheck", "verdict")
+    expected = [f"deliver.{c}.{s}" for c in ("auth", "pay") for s in stages]
+    assert _step_ids(wf) == ["P1", "deliver", "F1", *expected]
+    by_id = {s["step_id"]: s for s in wf["steps"]}
+    # 阶段 id/角色都来自自定义 body，不是固定模板。
+    assert by_id["deliver.auth.survey"]["body_step_id"] == "survey"
+    assert by_id["deliver.auth.survey"]["role_slug"] == "lead"
+    assert by_id["deliver.auth.crosscheck"]["role_slug"] == "tester"
+    assert by_id["deliver.auth.verdict"]["kind"] == "decision"
+    assert by_id["deliver.auth.verdict"]["on_reject"] == ["deliver.auth.audit"]
+    # pay 阻塞于 auth：从自定义 body 的终止阶段 verdict 之后开始。
+    assert by_id["deliver.pay.survey"]["depends_on"] == ["deliver.auth.verdict"]
 
 
 def test_gated_consumer_waits_for_human_approval(conn):
@@ -258,12 +316,14 @@ def test_runtime_budget_includes_preexpanded_artifact_cycles(conn):
              "loop": {"kind": "delivery",
                       "roles": {"implement": "developer", "verify": "tester",
                                 "fix": "developer", "decide": "pm"},
-                      "cycles": {"artifact": draft["id"]}}},
+                      "cycles": {"artifact": draft["id"]},
+                      "body": _delivery_body()}},
             {"id": "deliver", "title": "交付循环", "depends_on": ["P1"],
              "loop": {"kind": "delivery",
                       "roles": {"implement": "developer", "verify": "tester",
                                 "fix": "developer", "decide": "pm"},
-                      "cycles": {"from_step": "P1"}}},
+                      "cycles": {"from_step": "P1"},
+                      "body": _delivery_body()}},
         ],
     })
     assert "P1" in _advance(conn, wf)
@@ -283,7 +343,8 @@ def test_consumer_from_step_must_name_a_plan_slices_step(conn):
              "loop": {"kind": "delivery",
                       "roles": {"implement": "developer", "verify": "tester",
                                 "fix": "developer", "decide": "pm"},
-                      "cycles": {"from_step": "S1"}}},
+                      "cycles": {"from_step": "S1"},
+                      "body": _delivery_body()}},
         ],
     }
     with pytest.raises(ConflictError, match="plan_slices"):
@@ -298,7 +359,8 @@ def test_consumer_from_step_must_exist(conn):
              "loop": {"kind": "delivery",
                       "roles": {"implement": "developer", "verify": "tester",
                                 "fix": "developer", "decide": "pm"},
-                      "cycles": {"from_step": "NOPE"}}},
+                      "cycles": {"from_step": "NOPE"},
+                      "body": _delivery_body()}},
         ],
     }
     with pytest.raises(ConflictError, match="from_step"):
@@ -315,7 +377,8 @@ def test_consumer_from_step_does_not_require_explicit_dependency(conn):
              "loop": {"kind": "delivery",
                       "roles": {"implement": "developer", "verify": "tester",
                                 "fix": "developer", "decide": "pm"},
-                      "cycles": {"from_step": "P1"}}},
+                      "cycles": {"from_step": "P1"},
+                      "body": _delivery_body()}},
         ],
     }
     wf = wf_service.create_workflow(conn, "T1", definition)
@@ -334,7 +397,8 @@ def test_consumer_rejects_from_step_with_artifact(conn):
              "loop": {"kind": "delivery",
                       "roles": {"implement": "developer", "verify": "tester",
                                 "fix": "developer", "decide": "pm"},
-                      "cycles": {"from_step": "P1", "artifact": "d1"}}},
+                      "cycles": {"from_step": "P1", "artifact": "d1"},
+                      "body": _delivery_body()}},
         ],
     }
     with pytest.raises(ConflictError, match="from_step"):
@@ -353,7 +417,7 @@ def _task_split(conn, children: int) -> dict:
 
 
 def test_artifact_cycles_expansion_budget_is_enforced(conn):
-    draft = _task_split(conn, 51)  # 51 cycles × 默认交付 body(4) = 204 > 200
+    draft = _task_split(conn, 51)  # 51 cycles × 显式交付 body(4) = 204 > 200
     definition = {
         "schema_version": 2,
         "steps": [
@@ -361,7 +425,8 @@ def test_artifact_cycles_expansion_budget_is_enforced(conn):
              "loop": {"kind": "delivery",
                       "roles": {"implement": "developer", "verify": "tester",
                                 "fix": "developer", "decide": "pm"},
-                      "cycles": {"artifact": draft["id"]}}},
+                      "cycles": {"artifact": draft["id"]},
+                      "body": _delivery_body()}},
         ],
     }
     with pytest.raises(ConflictError, match="200"):
@@ -377,7 +442,8 @@ def test_artifact_cycles_within_budget_still_expand(conn):
              "loop": {"kind": "delivery",
                       "roles": {"implement": "developer", "verify": "tester",
                                 "fix": "developer", "decide": "pm"},
-                      "cycles": {"artifact": draft["id"]}}},
+                      "cycles": {"artifact": draft["id"]},
+                      "body": _delivery_body()}},
         ],
     }
     wf = wf_service.create_workflow(conn, "T1", definition)

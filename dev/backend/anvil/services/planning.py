@@ -171,11 +171,12 @@ def _task_size_block(task: dict) -> str:
         parts.append(
             "- 规模提示：scope 较宽或审计/审查类任务，必须组织为可迭代的交付 loop："
             "优先把交付 step 规划成 step-level loop（cycles = sub-issues 或任务拆分 artifact，"
-            "每个 cycle body 含实现+验证+决策，测试在 slice 内立即完成；验证跨 sub-module 时"
-            "嵌套 loop；可选集成 loop 用 depends_on 指向交付 loop）。"
-            "切片必须由执行角色在运行时盘点后才确定时，用 plan_slices + loop 模板组织："
-            "由执行角色在运行时盘点项目后切片，服务端按 loop 模板为每片生成"
-            "execute → verify → fix → verify2 → decide 小闭环。不要由规划者预先切分。")
+            "body 必须为该任务设计：可能需要实现 + 验证 + 决策，也可能完全不同；"
+            "测试在 slice 内立即完成；验证跨 sub-module 时嵌套 loop；可选集成 loop 用 "
+            "depends_on 指向交付 loop）。切片必须由执行角色在运行时盘点后才确定时，用 "
+            "plan_slices + loop 组织：一个 `kind=plan_slices` 生产步骤 + 一个 step-level "
+            "consumer loop（`cycles: {\"from_step\": \"<生产步骤>\"}`），consumer 的 body "
+            "由你按任务设计，服务端不会套用固定模板。不要由规划者预先切分。")
     return "\n".join(parts)
 
 
@@ -191,7 +192,30 @@ def _workflow_summary(wf: dict) -> str:
             if isinstance(spec, dict):
                 phases.append(f"{phase}={spec.get('role') or '-'}")
         if phases:
-            lines.append("- loop 模板：" + "；".join(phases))
+            lines.append("- 旧兼容顶层 loop 的实际阶段：" + "；".join(phases))
+    # step-level loop：列出本任务实际声明的 body 阶段 id 与角色，而不是固定阶段名。
+    for step in definition.get("steps") or definition.get("children") or []:
+        if not isinstance(step, dict):
+            continue
+        step_loop = step.get("loop")
+        if not isinstance(step_loop, dict):
+            continue
+        body = [b for b in (step_loop.get("body") or []) if isinstance(b, dict)]
+        body_desc = " → ".join(
+            f"{b.get('id')}={b.get('role') or '-'}"
+            for b in body if b.get("id")) or "（未声明）"
+        cycles = step_loop.get("cycles")
+        if isinstance(cycles, dict) and cycles.get("from_step"):
+            source = f"from_step={cycles['from_step']}"
+        elif isinstance(cycles, dict) and cycles.get("artifact"):
+            source = f"artifact={cycles['artifact']}"
+        elif isinstance(cycles, list):
+            source = f"{len(cycles)} 个显式 cycles"
+        else:
+            source = "-"
+        lines.append(
+            f"- step-level loop {step.get('id')}（kind="
+            f"{step_loop.get('kind') or '-'}，cycles {source}）：body {body_desc}")
     steps = wf.get("steps") or []
     static = [s for s in steps if not s.get("slice_key")]
     for s in static[:40]:
@@ -202,12 +226,12 @@ def _workflow_summary(wf: dict) -> str:
         lines.append(f"- 其余 {len(static) - 40} 个静态步骤省略")
     slice_steps = len(steps) - len(static)
     if slice_steps:
-        lines.append(f"- 已展开切片步骤：{slice_steps} 个（按 loop 模板生成，未逐条列出）")
+        lines.append(f"- 已展开切片步骤：{slice_steps} 个（按 loop 定义展开，未逐条列出）")
     lines.append(
         "- 如需调整：能用增量修订表达（增删改未来切片、patch 仍 pending 的静态步骤）时，"
         "先用 `anvil workflow revise <workflow-id> --file revision.json --preview` 判断；"
         "safe 则提交修订草案，人工批准后原地应用、不重启。"
-        "只有影响 running/submitted/approved 步骤或 loop 模板本身时，才提交新的 workflow 草案"
+        "只有影响 running/submitted/approved 步骤或 loop 定义本身时，才提交新的 workflow 草案"
         "（人工批准后会终止当前执行并重新开始）。")
     return "\n".join(lines)
 

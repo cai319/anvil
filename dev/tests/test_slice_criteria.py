@@ -51,6 +51,14 @@ def _definition() -> dict:
                 "roles": copy.deepcopy(ROLES),
                 "entry": ["整轮迭代开始前数据可用"],
                 "acceptance": ["全部迭代完成后可演示"],
+                "body": [
+                    {"id": "implement", "role": "developer"},
+                    {"id": "verify", "role": "tester",
+                     "depends_on": ["implement"]},
+                    {"id": "fix", "role": "developer", "depends_on": ["verify"]},
+                    {"id": "decide", "role": "pm", "kind": "decision",
+                     "depends_on": ["fix"], "on_reject": ["implement"]},
+                ],
                 "cycles": [
                     {
                         "key": "c1",

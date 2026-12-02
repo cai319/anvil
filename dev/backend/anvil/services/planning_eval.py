@@ -291,6 +291,14 @@ def _delivery(cycles: int) -> dict:
                 "kind": "delivery",
                 "roles": {"implement": "developer", "verify": "tester",
                           "fix": "developer", "decide": "pm"},
+                "body": [
+                    {"id": "implement", "role": "developer"},
+                    {"id": "verify", "role": "tester",
+                     "depends_on": ["implement"]},
+                    {"id": "fix", "role": "developer", "depends_on": ["verify"]},
+                    {"id": "decide", "role": "pm", "kind": "decision",
+                     "depends_on": ["fix"], "on_reject": ["implement"]},
+                ],
                 "cycles": [
                     {"key": f"c{i + 1}", "title": f"切片 {i + 1}",
                      "delivers": [f"功能 {i + 1}"],
