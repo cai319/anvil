@@ -4,6 +4,45 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
+## 升级到 v1.71.0（契约收口、单写者状态与按任务并发）
+
+1. 停止后端并备份 `data/`（`tar -czf` 或 `anvil upgrade --backup`）。
+2. 更新代码/安装包并重建前端：
+   ```bash
+   cd dev
+   pip install -r backend/requirements.txt
+   pip install -e agentcli
+   cd frontend && npm run rebuild
+   ```
+3. 重启后端。`schema.version` 由 `2` 升到 `3`，迁移前会自动在线备份，并幂等
+   执行 `slice_key` → `cycle_key` backfill、把 `role_inbox_cursors` 主键重建为
+   `(role_slug, task_id, cycle_key)`、重跑 v1.70 的增量索引/列。一般无需手动
+   `anvil upgrade --migrate`；第 1 步的手动备份仍建议保留。
+4. 复核版本与运行态：
+   ```bash
+   anvil --version           # 预期 anvil 1.71.0
+   anvil upgrade --doctor
+   anvil runtime matrix
+   ```
+5. 行为变化（详见 `docs/v1.71.0-release.md`）：
+   - **唯一破坏性变更**：移除 `slice_key` 输入。HTTP 请求体/查询参数传
+     `slice_key` 返回 422 并提示改用 `cycle_key`；CLI 的 `--slice` 已移除，
+     改用 `--cycle`。`--slice-spec-file` 保留（它是真正的切片 spec）。
+   - workflow 生命周期锁默认改为 per-task（`ANVIL_WORKFLOW_LOCK_SCOPE=task`），
+     无关任务可并行；同一任务仍串行，跨进程 per-task DB lease 不变。
+   - 旧 `slice_key` 列在 1.7x 内**只读保留**，旧任务/run/workflow 继续可用；
+     1.8x 才做数据模型切割。迁移只向前，回滚依赖升级前备份。
+   - 模块拆分与测试治理不改变外部契约；公开响应不再返回 `*_slice_key` 字段。
+6. 临时回退旧路径（保留一个 release）：
+   ```bash
+   ANVIL_WORKFLOW_LOCK_SCOPE=global anvil ...   # 回到进程级全局生命周期锁
+   ```
+   `ANVIL_STRICT_STATE_CAS`、`ANVIL_WORKFLOW_LOCK_PREPARE_OUTSIDE` 等 v1.70
+   开关继续有效；锁作用域需在启动前设置并重启服务。
+7. 回滚：停后端，把 `data/backups/anvil-pre-upgrade-*.db` 恢复为
+   `data/anvil.db`，删除同目录 `anvil.db-wal` / `anvil.db-shm`，切回旧代码并重建
+   前端后启动。
+
 ## 升级到 v1.70.0（架构优化：正确性、性能与结构）
 
 1. 停止后端并备份 `data/`（`tar -czf` 或 `anvil upgrade --backup`）。
