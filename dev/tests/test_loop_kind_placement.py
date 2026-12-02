@@ -47,15 +47,36 @@ def _cycle(key: str = "c1") -> dict:
             "acceptance": [f"{key} 的验收通过"]}
 
 
+def _default_body(kind: str) -> list[dict]:
+    """测试用显式 body；服务端不再按 kind 生成默认阶段。"""
+    if kind == "verification":
+        return [
+            {"id": "verify", "role": "tester"},
+            {"id": "fix", "role": "developer", "depends_on": ["verify"]},
+        ]
+    if kind == "integration":
+        return [
+            {"id": "verify", "role": "tester"},
+            {"id": "decide", "role": "pm", "kind": "decision",
+             "depends_on": ["verify"], "on_reject": ["verify"]},
+        ]
+    return [
+        {"id": "implement", "role": "developer"},
+        {"id": "verify", "role": "tester", "depends_on": ["implement"]},
+        {"id": "fix", "role": "developer", "depends_on": ["verify"]},
+        {"id": "decide", "role": "pm", "kind": "decision",
+         "depends_on": ["fix"], "on_reject": ["implement"]},
+    ]
+
+
 def _loop(kind: str, *, body: list | None = None,
           cycles: list | None = None, roles: dict | None = None) -> dict:
     loop = {
         "kind": kind,
         "roles": copy.deepcopy(ROLES if roles is None else roles),
         "cycles": [_cycle()] if cycles is None else cycles,
+        "body": body if body is not None else _default_body(kind),
     }
-    if body is not None:
-        loop["body"] = body
     return loop
 
 
@@ -183,7 +204,7 @@ def test_nested_verification_inside_delivery_expands_and_is_exposed(conn):
     assert nested_header["depends_on"] == ["deliver.c1.implement"]
     assert nested_header["parent_slice_id"] == "deliver"
 
-    # 嵌套验证 loop 的默认 body 是 验证→修复，展开在该 cycle 的 verify 步骤下。
+    # 嵌套验证 loop 的显式 body 是 验证→修复，展开在该 cycle 的 verify 步骤下。
     assert _body_ids(wf) == [
         "deliver.c1.implement",
         "deliver.c1.verify.m1.verify",

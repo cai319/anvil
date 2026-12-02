@@ -710,7 +710,7 @@ def _expand_runtime_consumer_loops(conn: sqlite3.Connection, wf: dict,
 
     - 空盘点不能喂给消费者 loop：显式拒绝，回滚生产者 plan。
     - 超过 50 cycles 或工作流展开后 slice 总数超过 200 时拒绝。
-    - 展开按消费者自己的 body/roles/kind 进行（默认 body 已在创建时补齐）。
+    - 展开按消费者自己声明的 body/roles/kind 进行（body 必须由规划者为该任务设计）。
     - 幂等：已有 loop_body 行则跳过。
     """
     definition = wf.get("definition") or {}

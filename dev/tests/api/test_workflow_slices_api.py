@@ -433,6 +433,11 @@ LOOP_CRITERIA = {
             "kind": "delivery",
             "roles": {"implement": "developer", "verify": "reviewer",
                       "fix": "developer", "decide": "pm"},
+            "body": [
+                {"id": "implement", "role": "developer"},
+                {"id": "verify", "role": "reviewer",
+                 "depends_on": ["implement"]},
+            ],
             "entry": ["整轮迭代开始前数据可用"],
             "acceptance": ["全部迭代完成后可演示"],
             "cycles": [{

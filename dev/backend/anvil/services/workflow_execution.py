@@ -13,13 +13,34 @@ from .workflow_common import (
     _step_activity, close_step_delegations, get_workflow,
     reconcile_loop_headers, record_slice_completion, workflow_lifecycle_lock,
 )
-from .workflow_definition import _loop_spec
+from .workflow_definition import LOOP_HINT_PHASES, _loop_spec
 from .workflow_review import _finalize_if_done
 
 
 def _step_cycle(step: dict) -> str:
     """步骤所属 cycle：cycle_key 为权威字段，旧定义/旧行回退 slice_key。"""
     return str(step.get("cycle_key") or "").strip()
+
+
+def _slice_stage_ids(workflow: dict, slice_prefix: str) -> list[str]:
+    """该切片实际定义的直接阶段 id（来自当前 workflow 行，按声明顺序）。
+
+    不同任务的 loop body 可以完全不同；提示词只描述本 workflow 实际展开的
+    阶段，不再假设固定的 execute → verify → fix → verify2 → decide。
+    """
+    stages: list[str] = []
+    prefix = slice_prefix + "."
+    for other in workflow.get("steps") or []:
+        step_id = str(other.get("step_id") or "")
+        if not step_id.startswith(prefix):
+            continue
+        suffix = step_id[len(prefix):]
+        if not suffix or "." in suffix:
+            # 只取该切片的直接阶段；嵌套 loop 的内部步骤不计入。
+            continue
+        if suffix not in stages:
+            stages.append(suffix)
+    return stages
 
 
 def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
@@ -136,11 +157,14 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
         slice_label = ""
     loop_block = ""
     if slice_prefix:
+        stage_ids = _slice_stage_ids(workflow, slice_prefix)
+        stage_text = " → ".join(stage_ids) if stage_ids else "（以 workflow 定义为准）"
         loop_block = (
             f"\n## 所属切片 {slice_label} 的闭环\n"
-            "scope → execute → verify → fix → verify2 → decide。"
+            f"本切片实际定义的阶段：{stage_text}。"
+            "不同任务的阶段由规划者按需设计，可能不同。"
             "你只负责其中一步；整片步骤完成后再由决策角色评估，approve 后才进入下一片。"
-            "如果决策打回，fix/verify2 会带着反馈重跑。\n"
+            "如果决策打回，被退回的步骤会带着反馈重跑。\n"
         )
 
     if step.get("kind") == "plan_slices":
@@ -165,8 +189,9 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
                 "- `blocked_by` 只能引用更早的 cycle key，未阻塞的 cycle 可并行；\n"
                 "- 最多 50 个 cycles；\n"
                 "- cycles 只描述迭代单元，**不得指定角色或 loop 阶段**（不要写 "
-                "role/execute_role/verify_role/decide 等），角色由 workflow 中"
-                "消费这些 cycles 的 step-level loop 定义；\n"
+                "role/execute_role/verify_role/decide 等），角色与阶段来自 workflow 中"
+                "消费这些 cycles 的 step-level loop 的 `body`；该 body 由规划者为"
+                "本任务设计，不是固定模板，每个 cycle 都会按它展开；\n"
                 "- 服务端会把 cycles 存到本步骤，供后续 loop 通过 "
                 "`cycles.from_step` 引用；\n"
                 "- 项目为空或没有可拆分范围时，提交空 cycles 并在 "
@@ -175,23 +200,49 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
                 "`anvil task claim`。\n"
             )
             return base + producer_block + feedback_block + recovery_block
+        phase_labels = {
+            "scope": "切片范围（可选）", "execute": "执行", "verify": "验证",
+            "fix": "修复", "verify2": "复验", "decide": "决策",
+        }
+        # 旧兼容顶层 loop：服务端只生成 execute/verify/fix/verify2/decide
+        # （fix/verify2 未声明时继承 execute/verify）。提示词按该 loop 实际声明
+        # 的阶段与角色描述，并明确它只为兼容保留。
+        execute_role = str(_loop_spec(loop, "execute").get("role") or "")
+        verify_role = str(_loop_spec(loop, "verify").get("role") or "")
+        decision_role = str(_loop_spec(loop, "decide").get("role") or "")
+        default_roles = {
+            "scope": decision_role,
+            "execute": execute_role,
+            "verify": verify_role,
+            "fix": execute_role,
+            "verify2": verify_role,
+            "decide": decision_role,
+        }
         phase_lines: list[str] = []
-        for phase, label in (
-            ("scope", "切片范围（可选）"), ("execute", "执行"), ("verify", "验证"),
-            ("fix", "修复"), ("verify2", "复验"), ("decide", "决策"),
-        ):
-            spec = _loop_spec(loop, phase)
-            if not spec and phase == "scope":
+        generated: list[str] = []
+        for phase in LOOP_HINT_PHASES:
+            spec = loop.get(phase)
+            declared = isinstance(spec, dict)
+            if phase == "scope" and not declared:
                 continue
-            role = str(spec.get("role") or ("<由切片指定>" if phase != "decide" else ""))
-            title = str(spec.get("title") or "").strip()
-            phase_lines.append(f"- {label}: 角色 {role}" + (f" · {title}" if title else ""))
+            role = str((spec.get("role") if declared else "") or default_roles[phase])
+            label = phase_labels[phase]
+            suffix = "" if declared else "（未显式声明，默认继承）"
+            title = str(spec.get("title") or "").strip() if declared else ""
+            phase_lines.append(
+                f"- {label}: 角色 {role}{suffix}" + (f" · {title}" if title else ""))
+            generated.append(phase)
+        sequence = " → ".join(generated)
         loop_block = (
-            "\n## 切片计划职责\n"
+            "\n## 切片计划职责（旧兼容 loop，仅为兼容保留）\n"
+            "当前 workflow 使用旧版顶层 loop 模板。新任务不应再规划这种固定形状；"
+            "应由 Cindy 使用 `kind=plan_slices` 生产步骤 + step-level consumer loop"
+            "（`cycles: {\"from_step\": \"<生产步骤>\"}`），并为该任务设计自定义 `body`。\n"
             "你负责基于对项目的实际理解（目录结构、模块边界、依赖关系、风险面）把项目切成"
             "若干可独立闭环的切片。先盘点项目并用 `anvil task comment` 发布盘点结论；"
             "本步骤只做切片，不执行切片内的具体工作。\n"
-            + ("已定义的闭环模板：\n" + "\n".join(phase_lines) + "\n" if phase_lines else "")
+            + ("本 loop 实际声明的阶段：\n" + "\n".join(phase_lines) + "\n"
+               if phase_lines else "")
             + "切片写好后执行：\n"
             f"`anvil step plan {workflow['id']} {step['step_id']} --file <slices.json>`\n"
             "JSON 格式：{\"rationale\":\"切片依据\",\"slices\":[{\"id\":\"auth\","
@@ -199,19 +250,19 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
             "\"objective\":\"...\",\"instructions\":\"...\",\"acceptance\":[...],"
             "\"execute_steps\":[{\"id\":\"static\","
             "\"title\":\"静态审计\",\"instructions\":\"...\",\"acceptance\":[...]}]}]}。\n"
-            "每提交一个 slice 就代表一轮完整 loop（scope → execute → verify → fix → verify2 → decide）；"
+            f"每提交一个 slice 就代表一轮完整 loop（{sequence}）；"
             "slices 的数量就是你反馈的 loop 轮数。\n"
             "切片只描述工作范围、粒度与轮数，**不得指定角色或 loop 阶段**"
             "（不要写 execute_role/verify_role/fix_role/verify2_role/decision_role/lead_role，"
-            "也不要给 execute_steps 写 role）；角色由 Cindy 在 workflow 的 loop 模板中定义，"
-            "服务端会套用该模板。\n"
+            "也不要给 execute_steps 写 role）；角色由 Cindy 在 workflow 的 loop 定义中声明，"
+            "服务端会按该定义展开。\n"
             "切片可写 `entry`（本片入口准则）与 `acceptance`（本片追加出口准则）；"
-            "它们会与 loop 阶段模板的 entry/acceptance 合并，模板准则不可删除或弱化。"
-            "不需要回看任务简报：简报验收已由 Cindy 在 workflow 模板中承接。\n"
+            "它们会与 loop 阶段的 entry/acceptance 合并，阶段准则不可删除或弱化。"
+            "不需要回看任务简报：简报验收已由 Cindy 在 workflow 中承接。\n"
             f"如果你认为 loop 结构（阶段/角色/轮次）需要调整，用 `{mention_cmd} \"具体诉求\"` "
             "反馈，然后停止本轮等待 Cindy 的新 workflow；不要在旧模板下继续提交切片计划。\n"
-            "切片 id 只能使用字母/数字/_/-，且不得重复。服务端会为每片自动生成 "
-            "execute → verify → fix → verify2 → decide 闭环；下一片在上一片决策通过后开始。\n"
+            "切片 id 只能使用字母/数字/_/-，且不得重复。服务端会为每片按上述阶段生成 "
+            f"{sequence} 闭环；下一片在上一片决策通过后开始。\n"
             "如果项目为空或没有可审计范围，可提交空 slices 并在 rationale 中说明。\n"
             "不要调用 `anvil step submit` / `anvil task submit` / `anvil task claim`。\n"
         )

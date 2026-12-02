@@ -44,8 +44,8 @@ LOOP = {
     ]
 }
 
-# T10 (issue #67)：schema_version=2 的交付 loop 只写 kind/roles/cycles，省略
-# body；服务端按 T09 的默认 body（实现→验证→修复→决策）跨 cycle 展开。
+# T10 (issue #67)：schema_version=2 的交付 loop 写 kind/roles/cycles 与显式
+# body（实现→验证→修复→决策，仅为本测试的阶段选择），跨 cycle 展开。
 V2_DELIVERY = {
     "schema_version": 2,
     "steps": [
@@ -70,6 +70,14 @@ V2_DELIVERY = {
                     {"key": "c3", "title": "筛选持久化",
                      "delivers": ["筛选状态写入本地"],
                      "acceptance": ["刷新后筛选保持"]},
+                ],
+                "body": [
+                    {"id": "implement", "role": "developer"},
+                    {"id": "verify", "role": "tester",
+                     "depends_on": ["implement"]},
+                    {"id": "fix", "role": "developer", "depends_on": ["verify"]},
+                    {"id": "decide", "role": "pm", "kind": "decision",
+                     "depends_on": ["fix"], "on_reject": ["implement"]},
                 ],
             },
         }

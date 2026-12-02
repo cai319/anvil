@@ -104,15 +104,16 @@ def _decide_stage(decision_role: str, verify_role: str,
     return None
 
 
-# ---- loop schema v2（issue #66）：kind / roles / 服务端默认 body ----------
+# ---- loop schema v2（issue #66）：kind / roles / 显式 body ----------------
 #
-# schema_version=2 的新定义里，每个 step-level loop 必须声明 kind 与 roles；
-# 省略 body 时服务端按 kind 生成默认阶段序列，并写回 definition 供审批与审计。
+# schema_version=2 的新定义里，每个 step-level loop 必须声明 kind、roles
+# 与由规划者按任务设计的 body；服务端不再按 kind 生成默认阶段序列。
+# 下列默认阶段常量仅为旧模板/兼容路径保留，规划路径不得使用。
 # 没有 schema_version（或 =1）的旧定义完全保持原行为。
 
 LOOP_V2_KINDS = ("delivery", "verification", "integration", "refactor")
 
-# kind → 默认 body 阶段：(id, 标题, step kind, 依赖)。
+# kind → 历史默认 body 阶段：(id, 标题, step kind, 依赖)。兼容保留，勿用于新规划。
 _LOOP_V2_DEFAULT_BODY: dict[str, tuple[tuple[str, str, str, tuple[str, ...]], ...]] = {
     "delivery": (
         ("implement", "实现", "task", ()),

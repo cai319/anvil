@@ -55,7 +55,14 @@ def _cycle(key: str, phase: str | None, blocked_by: list[str] | None = None) -> 
 
 def _refactor(cycles: list, *, kind: str = "refactor") -> dict:
     loop = {"kind": kind, "roles": copy.deepcopy(ROLES),
-            "cycles": copy.deepcopy(cycles)}
+            "cycles": copy.deepcopy(cycles),
+            "body": [
+                {"id": "implement", "role": "developer"},
+                {"id": "verify", "role": "tester", "depends_on": ["implement"]},
+                {"id": "fix", "role": "developer", "depends_on": ["verify"]},
+                {"id": "decide", "role": "pm", "kind": "decision",
+                 "depends_on": ["fix"], "on_reject": ["implement"]},
+            ]}
     return {
         "schema_version": 2,
         "steps": [{"id": "rewrite", "title": "跨层改名", "loop": loop}],
@@ -76,7 +83,7 @@ def test_valid_refactor_plan_is_accepted_and_expands(conn):
     wf = wf_service.create_workflow(conn, "T1", _refactor(VALID))
 
     body = [s for s in wf["steps"] if s["slice_kind"] == "loop_body"]
-    # 4 个 cycle × 默认 body 4 阶段。
+    # 4 个 cycle × 显式 body 4 阶段。
     assert len(body) == 16
     assert body[0]["step_id"] == "rewrite.expand.implement"
     assert body[-1]["step_id"] == "rewrite.contract.decide"
