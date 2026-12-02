@@ -1,7 +1,8 @@
-"""T45（#102）rename migrate：CLI 优先 ``--cycle``，保留 ``--slice`` 别名。
+"""T45（#102）rename + v1.71 #182：CLI 只接受 ``--cycle``。
 
-在 CLI 公开接缝（命令参数 → 请求 payload/params）验证：``--cycle`` 与旧
-``--slice`` 都能用，二者都把请求里的 cycle 表达为 ``cycle_key``。
+在 CLI 公开接缝（命令参数 → 请求 payload/params）验证：``--cycle`` 正常
+发送 ``cycle_key``；legacy ``--slice`` 已移除，退出码 2 并提示改用
+``--cycle``，不会发出请求。
 """
 from __future__ import annotations
 
@@ -36,19 +37,35 @@ def captured(monkeypatch):
     "argv",
     [
         ["task", "dispatch", "T1", "--to", "dev-role", "--cycle", "A", "msg"],
-        ["task", "dispatch", "T1", "--to", "dev-role", "--slice", "A", "msg"],
         ["task", "mention", "T1", "--to", "dev-role", "--cycle", "A", "hi"],
-        ["inbox", "commit", "--up-to", "3", "--task", "T1", "--slice", "A"],
+        ["inbox", "commit", "--up-to", "3", "--task", "T1", "--cycle", "A"],
     ],
-    ids=["dispatch-cycle", "dispatch-slice-alias", "mention-cycle",
-         "commit-slice-alias"],
+    ids=["dispatch-cycle", "mention-cycle", "commit-cycle"],
 )
-def test_cycle_flag_and_slice_alias_send_cycle_key(captured, argv):
+def test_cycle_flag_sends_cycle_key(captured, argv):
     r = runner.invoke(cli.app, argv)
     assert r.exit_code == 0, r.output
     payload = captured[-1]["body"]
     assert payload["cycle_key"] == "A"
     assert "slice_key" not in payload
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["task", "dispatch", "T1", "--to", "dev-role", "--slice", "A", "msg"],
+        ["task", "mention", "T1", "--to", "dev-role", "--slice", "A", "hi"],
+        ["inbox", "check", "--task", "T1", "--slice", "A"],
+        ["inbox", "commit", "--up-to", "3", "--task", "T1", "--slice", "A"],
+    ],
+    ids=["dispatch", "mention", "inbox-check", "inbox-commit"],
+)
+def test_slice_alias_rejected_with_cycle_hint(captured, argv):
+    r = runner.invoke(cli.app, argv)
+    assert r.exit_code == 2, r.output
+    text = r.output + (getattr(r, "stderr", "") or "")
+    assert "--cycle" in text
+    assert captured == []
 
 
 def test_inbox_check_accepts_cycle_and_prints_it(captured):

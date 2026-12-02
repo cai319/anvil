@@ -9,6 +9,7 @@ from .common import (
     app,
     _call_via_entry as _call,
     _emit,
+    _reject_slice_alias,
     DEFAULT_TASK,
     HELP_CTX,
 )
@@ -25,8 +26,11 @@ app.add_typer(inbox_app, name="inbox")
 def inbox_check(
     task: str = typer.Option(DEFAULT_TASK, "--task", help="任务 id（默认 $ANVIL_TASK_ID）"),
     cycle_key: str = typer.Option(
-        None, "--cycle", "--slice",
-        help="只看该迭代（cycle）；--slice 为兼容别名（默认取当前 run 的迭代）"),
+        None, "--cycle",
+        help="只看该迭代（cycle）（默认取当前 run 的迭代）"),
+    slice_alias: str = typer.Option(
+        None, "--slice", hidden=True, callback=_reject_slice_alias,
+        help="已移除；请使用 --cycle"),
     task_wide: bool = typer.Option(False, "--task-wide", help="显式拉取整个任务的消息"),
     limit: int = typer.Option(30, "--limit"),
     json_out: bool = typer.Option(False, "--json"),
@@ -63,8 +67,11 @@ def inbox_commit(
     up_to: int = typer.Option(..., "--up-to", help="已处理到的最大消息 id"),
     task: str = typer.Option(DEFAULT_TASK, "--task", help="任务 id（默认 $ANVIL_TASK_ID）"),
     cycle_key: str = typer.Option(
-        None, "--cycle", "--slice",
-        help="提交该迭代（cycle）的 cursor；--slice 为兼容别名"),
+        None, "--cycle",
+        help="提交该迭代（cycle）的 cursor"),
+    slice_alias: str = typer.Option(
+        None, "--slice", hidden=True, callback=_reject_slice_alias,
+        help="已移除；请使用 --cycle"),
     task_wide: bool = typer.Option(False, "--task-wide", help="提交整个任务的 cursor"),
     json_out: bool = typer.Option(False, "--json"),
 ):

@@ -1,11 +1,12 @@
 """Agent Inbox 端点（拉模式）：check 只读、commit 推进 cursor。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .. import run_status, services
 from ..deps import Auth, get_auth, get_db
 from . import access
+from .cycle_input import reject_legacy_slice_key, reject_legacy_slice_key_query
 
 from ..api_models import ContractRouter
 
@@ -23,16 +24,12 @@ def _current_run_context(conn, auth: Auth) -> tuple[str | None, str | None]:
     return row["task_id"], row["cycle_key"]
 
 
-def _effective_cycle(cycle_key: str | None, slice_key: str | None) -> str | None:
-    """输入归一：cycle_key 优先；旧调用点只传 slice_key 时回退。"""
-    return cycle_key if cycle_key is not None else slice_key
-
-
 @router.get("/me/inbox")
-def check_inbox(task_id: str | None = None, limit: int = 30,
-                slice_key: str | None = None, cycle_key: str | None = None,
+def check_inbox(request: Request, task_id: str | None = None, limit: int = 30,
+                cycle_key: str | None = None,
                 task_wide: bool = False,
                 conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    reject_legacy_slice_key_query(request)
     if not auth.role or auth.role == "human":
         raise HTTPException(status_code=400, detail="agent session required")
     auth_task, auth_cycle = _current_run_context(conn, auth)
@@ -52,7 +49,7 @@ def check_inbox(task_id: str | None = None, limit: int = 30,
     if not task_id:
         raise HTTPException(status_code=422, detail="task_id is required")
     access.assert_task_read(conn, auth, task_id)
-    effective = _effective_cycle(cycle_key, slice_key)
+    effective = cycle_key
     if not task_wide and effective is None and task_id == auth_task:
         effective = auth_cycle
     if task_wide:
@@ -72,6 +69,7 @@ def check_inbox(task_id: str | None = None, limit: int = 30,
 
 @router.post("/me/inbox/commit")
 def commit_inbox(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    reject_legacy_slice_key(body)
     if not auth.role or auth.role == "human":
         raise HTTPException(status_code=400, detail="agent session required")
     auth_task, auth_cycle = _current_run_context(conn, auth)
@@ -90,7 +88,7 @@ def commit_inbox(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth
         ).fetchone()
         task_id = row["task_id"] if row else ""
     task_wide = bool(body.get("task_wide"))
-    effective = _effective_cycle(body.get("cycle_key"), body.get("slice_key"))
+    effective = body.get("cycle_key")
     if task_wide:
         effective = None
     elif effective is None and task_id == auth_task:

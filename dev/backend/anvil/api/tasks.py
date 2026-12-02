@@ -24,6 +24,7 @@ from ..public_contract import strip_deprecated_cycle_fields
 from ..services.tasks import ConflictError
 from ..util import jdumps, now_iso
 from . import access, events
+from .cycle_input import reject_legacy_slice_key
 
 from ..api_models import ContractRouter
 
@@ -1666,6 +1667,7 @@ def _wake_answered_decision(conn, request: Request, decision: dict,
 @router.post("/{tid}/mention", response_model=TaskOut)
 def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     """@提及某角色，注入注意事项/上下文；@的是角色时唤醒该角色（raft inbox：@ 即拉入）。"""
+    reject_legacy_slice_key(body)
     _assert_session_task(conn, auth, tid)
     task = services.tasks.get(conn, tid)
     if task is None:
@@ -1676,9 +1678,8 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     target = str(body.get("target") or "human")
     message = _strip_leading_mention(conn, str(body.get("message") or ""), target)
     source_ctx = _auth_run_context(conn, auth, tid)
-    # migrate（#102）：优先 cycle_key；旧 slice_key 继续作为别名。
-    explicit_slice = str(
-        body.get("cycle_key") or body.get("slice_key") or "").strip() or None
+    # v1.71 #182：唯一输入是 cycle_key（legacy slice_key 已在上方 422 拒绝）。
+    explicit_slice = str(body.get("cycle_key") or "").strip() or None
     if explicit_slice:
         source_ctx = {**source_ctx, "slice_key": explicit_slice}
     sender = auth.role or "human"
@@ -2283,6 +2284,7 @@ def create_dispatch(tid: str, body: dict, request: Request, conn=Depends(get_db)
     与现有 `POST /{tid}/dispatch`（启动/规划）区分：这里的目标角色在全新上下文
     工作，来源 task 只保留软关联，不阻塞、不共享对话。
     """
+    reject_legacy_slice_key(body)
     _assert_session_task(conn, auth, tid)
     if body.get("repo") or body.get("workspace_id") or body.get("base_branch"):
         raise HTTPException(
@@ -2294,9 +2296,8 @@ def create_dispatch(tid: str, body: dict, request: Request, conn=Depends(get_db)
     if not target_role or not message:
         raise HTTPException(status_code=422, detail="target_role and message are required")
     source_run_id = body.get("source_run_id") or auth.run_id
-    # migrate（#102）：优先 cycle_key；旧 slice_key 继续作为别名。
-    source_slice_key = str(
-        body.get("cycle_key") or body.get("slice_key") or "").strip() or None
+    # v1.71 #182：唯一输入是 cycle_key（legacy slice_key 已在上方 422 拒绝）。
+    source_slice_key = str(body.get("cycle_key") or "").strip() or None
     source_step_id = str(body.get("source_step_id") or "").strip() or None
     if source_run_id:
         run = conn.execute(
