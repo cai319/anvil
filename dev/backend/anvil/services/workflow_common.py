@@ -322,6 +322,56 @@ def _step_activity(conn: sqlite3.Connection, task_id: str, role: str | None,
 
 _ADVANCE_LOCK = threading.RLock()
 
+# #186：task 作用域下的进程内锁注册表。key = task_id，value = {lock, refs}。
+# refs 在抢锁前递增、释放后递减，归零即移除条目，避免按任务无限增长。
+_TASK_LOCKS: dict[str, dict] = {}
+_TASK_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_scope() -> str:
+    """当前生命周期锁作用域：task（默认）或显式回退的 global。"""
+    return config.normalize_workflow_lock_scope(
+        getattr(config, "WORKFLOW_LOCK_SCOPE", "task"))
+
+
+def _try_acquire_process_lock(key: str):
+    """非阻塞抢进程内锁，返回用于释放的句柄；抢不到返回 None。
+
+    global 模式返回共享的 ``_ADVANCE_LOCK``；task 模式返回该 task 的注册表
+    条目（持有期间 refs > 0，条目不会被并发移除）。
+    """
+    if _lock_scope() == "task":
+        with _TASK_LOCKS_GUARD:
+            entry = _TASK_LOCKS.get(key)
+            if entry is None:
+                entry = {"lock": threading.RLock(), "refs": 0}
+                _TASK_LOCKS[key] = entry
+            entry["refs"] += 1
+            lock = entry["lock"]
+        if lock.acquire(blocking=False):
+            return entry
+        _release_task_lock(key, entry, release_lock=False)
+        return None
+    if _ADVANCE_LOCK.acquire(blocking=False):
+        return _ADVANCE_LOCK
+    return None
+
+
+def _release_task_lock(key: str, entry: dict, *, release_lock: bool = True) -> None:
+    if release_lock:
+        entry["lock"].release()
+    with _TASK_LOCKS_GUARD:
+        entry["refs"] -= 1
+        if entry["refs"] <= 0:
+            _TASK_LOCKS.pop(key, None)
+
+
+def _release_process_lock(key: str, handle) -> None:
+    if handle is _ADVANCE_LOCK:
+        _ADVANCE_LOCK.release()
+    else:
+        _release_task_lock(key, handle)
+
 
 _LIFECYCLE_HELD = threading.local()
 
@@ -417,7 +467,12 @@ def workflow_lifecycle_lock(conn: sqlite3.Connection, task_id: str | None, *,
     review_step → finalize）通过线程本地集合重入，不会重复申请 DB lease。
     required=False 时抢不到锁返回 False，由调用方跳过本轮。
 
-    临界区从抢到进程级 ``_ADVANCE_LOCK`` 起算，到释放为止；进入前的只读准备
+    ``config.WORKFLOW_LOCK_SCOPE`` 决定进程内互斥作用域：``task``（v1.71 默认）
+    按 task_id 使用注册表中的 RLock，无关任务可并行；``global``（显式回退，
+    保留一个 release）使用单个 ``_ADVANCE_LOCK``。两种模式下跨进程 DB lease
+    都是 ``lifecycle:<task_id>``。
+
+    临界区从抢到进程内锁起算，到释放为止；进入前的只读准备
     （如产物/slice 外部校验）由调用方在锁外完成。持锁时长会按操作分桶记录，
     超过 ``WORKFLOW_LOCK_WARN_MS`` 时写 warning。
     """
@@ -435,11 +490,14 @@ def workflow_lifecycle_lock(conn: sqlite3.Connection, task_id: str | None, *,
         yield True
         return
 
-    # 进程内先互斥，避免同进程线程空转 DB lease。
+    # 进程内先互斥，避免同进程线程空转 DB lease。作用域由
+    # WORKFLOW_LOCK_SCOPE 决定：global 为单锁，task 为按 task_id 分桶。
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
     wait_started = time.perf_counter()
+    process_handle = None
     while True:
-        if _ADVANCE_LOCK.acquire(blocking=False):
+        process_handle = _try_acquire_process_lock(key)
+        if process_handle is not None:
             break
         if time.monotonic() >= deadline:
             _record_lifecycle_lock(
@@ -491,7 +549,7 @@ def workflow_lifecycle_lock(conn: sqlite3.Connection, task_id: str | None, *,
                 pass
     finally:
         held_ms = (time.perf_counter() - body_started) * 1000.0
-        _ADVANCE_LOCK.release()
+        _release_process_lock(key, process_handle)
         _record_lifecycle_lock(
             op, wait_ms=wait_ms, lease_ms=lease_ms, held_ms=held_ms,
             outcome=outcome)

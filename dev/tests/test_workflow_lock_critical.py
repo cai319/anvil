@@ -23,6 +23,12 @@ from anvil.util import ConflictError, now_iso
 pytest.importorskip("anvil.graph")
 
 
+@pytest.fixture(autouse=True)
+def _global_lock_scope(monkeypatch):
+    """本模块断言 #162 的全局锁路径；#187 起产品默认已切到 task 作用域。"""
+    monkeypatch.setattr(config, "WORKFLOW_LOCK_SCOPE", "global")
+
+
 def _conn(tmp_path):
     conn = connect(str(tmp_path / "lock.db"))
     now = now_iso()
