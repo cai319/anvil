@@ -229,3 +229,30 @@ python -m scripts.benchmarks.p1_gate \
   与 vitest 覆盖，因此在 `manual_pending` 中标为 `static`（不是实测通过）。
 - 退出码：可测项全部通过为 0，否则为 1；`--soak-minutes` 未给了就不计 P0 回归项。
 
+## 9. 跨任务生命周期锁基线（#185）
+
+`lock_benchmark.py` 测量当前**全局** workflow 生命周期锁
+（`workflows.workflow_lifecycle_lock`：进程级 `RLock` + 每任务 DB lease）下，
+N 个互不相关任务的完成时间与 tick 成本。它自建确定性种子库（每个任务独立角色、
+固定 `--steps-per-task` 条串行步骤），不调用 agent/模型、不绑定端口、不碰真实
+`data/`。每个 tick 通过有界 worker 池并发推进所有仍 running 的 workflow，再模拟
+agent 完成（把刚启动的步骤置为 approved、run 置为 completed），无需真实执行。
+
+```bash
+cd dev
+python -m scripts.benchmarks.lock_benchmark \
+  --tasks 24 --steps-per-task 6 --tick-interval-ms 0 --workers 4 \
+  --output /tmp/lock-baseline.json
+```
+
+- 输出：`result.total_completion_ms`（N 个任务全部完成的墙钟时间）、
+  `result.tick_cost`（每 tick 的 mean/p50/p95/max）、
+  `result.tasks_advanced_per_tick`（逐 tick 推进任务数及 mean/min/max/total）；
+  报告同时嵌入**精确命令**与配置、版本、种子 digest。
+- `advance` 在锁被占用时返回 `busy`；worker 重试直到拿到锁，因此度量的是锁的
+  串行临界路径，而不是跳过竞态。worker 数有界（默认 4）是因为大量忙等线程的
+  GIL  convoy 会污染测量；种子库同时把 runtime/system 并发闸门放宽到 `--tasks`，
+  避免治理上限掩盖锁本身。
+- 全部数值仅用于同一环境的相对比较：固定机器、相同参数多次运行。一次默认运行
+  约 1 秒，远低于 60 秒上限。
+
