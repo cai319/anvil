@@ -6,7 +6,7 @@ from ... import run_status
 from ...util import (
     ConflictError, jdumps, jloads, now_iso,
 )
-from .. import leases, reviews
+from .. import leases, reviews, workflow_state
 from ..workflow_common import (
     _assert_current_run, _assert_delegations_done, _step_activity,
     get_workflow, workflow_lifecycle_lock,
@@ -607,10 +607,8 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
             new_deps = [last_decide if str(d) == step_id else d for d in deps]
         else:
             new_deps = [d for d in deps if str(d) != step_id]
-        conn.execute(
-            "UPDATE workflow_steps SET depends_on_json=?, updated_at=? "
-            "WHERE workflow_id=? AND step_id=?",
-            (jdumps(new_deps), now, wid, row["step_id"]))
+        workflow_state.record_step_dependencies(
+            conn, wid, row["step_id"], jdumps(new_deps), now=now)
     return last_decide
 
 
@@ -636,10 +634,8 @@ def expand_approved_plan(conn: sqlite3.Connection, wf: dict, step: dict,
         if fresh is None:
             raise LookupError(wf["id"])
         _expand_runtime_consumer_loops(conn, fresh, step_id, cycles, now)
-        conn.execute(
-            "UPDATE workflow_steps SET summary=?, updated_at=? "
-            "WHERE workflow_id=? AND step_id=?",
-            (f"盘点产出 {len(cycles)} 个 cycles", now, wf["id"], step_id))
+        workflow_state.record_step_summary(
+            conn, wf["id"], step_id, f"盘点产出 {len(cycles)} 个 cycles", now=now)
         return None
     slices = plan.get("slices")
     if not isinstance(slices, list):
@@ -658,10 +654,8 @@ def expand_approved_plan(conn: sqlite3.Connection, wf: dict, step: dict,
     summary = f"切片计划：{len(slices)} 片"
     if titles:
         summary += f"（{titles}{'…' if len(slices) > 8 else ''}）"
-    conn.execute(
-        "UPDATE workflow_steps SET summary=?, updated_at=? "
-        "WHERE workflow_id=? AND step_id=?",
-        (summary, now, wf["id"], step_id))
+    workflow_state.record_step_summary(
+        conn, wf["id"], step_id, summary, now=now)
     return last_decide
 
 
@@ -806,12 +800,10 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
         from .. import reviews
 
         review = build_cycle_plan_review(conn, wf, cycles)
-        conn.execute(
-            "UPDATE workflow_steps SET status='submitted', summary=?, plan_json=?, "
-            "submitted_at=?, updated_at=? WHERE workflow_id=? AND step_id=? "
-            "AND status='running'",
-            (summary + "（待人工批准）", jdumps(stored), now, now,
-             wf["id"], step_id))
+        workflow_state.transition_step(
+            conn, wf["id"], step_id, "submitted", from_statuses=("running",),
+            fields={"summary": summary + "（待人工批准）",
+                    "plan_json": jdumps(stored), "submitted_at": now}, now=now)
         updated = next(
             s for s in get_workflow(conn, wf["id"])["steps"]
             if s["step_id"] == step_id)
@@ -827,11 +819,10 @@ def _apply_runtime_cycle_plan(conn: sqlite3.Connection, wf: dict, step: dict,
         conn.commit()
         return get_workflow(conn, wf["id"])  # type: ignore[return-value]
 
-    conn.execute(
-        "UPDATE workflow_steps SET status='approved', summary=?, plan_json=?, "
-        "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=? "
-        "AND status='running'",
-        (summary, jdumps(stored), now, now, wf["id"], step_id))
+    workflow_state.transition_step(
+        conn, wf["id"], step_id, "approved", from_statuses=("running",),
+        fields={"summary": summary, "plan_json": jdumps(stored), "ended_at": now},
+        now=now)
     # 生产者 cycles 落库后立即展开消费者 loop；任何校验失败都回滚整次提交。
     _expand_runtime_consumer_loops(conn, wf, step_id, cycles, now)
     _complete_plan_run(conn, wf, step, step_id, now)
@@ -924,11 +915,10 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
 
         if gated:
             # 未批准不产生任何可执行步骤：只保存 plan_json 与评审包。
-            conn.execute(
-                "UPDATE workflow_steps SET status='submitted', summary=?, plan_json=?, "
-                "submitted_at=?, updated_at=? WHERE workflow_id=? AND step_id=? "
-                "AND status='running'",
-                (summary + "（待人工批准）", jdumps(plan), now, now, wid, step_id))
+            workflow_state.transition_step(
+                conn, wid, step_id, "submitted", from_statuses=("running",),
+                fields={"summary": summary + "（待人工批准）",
+                        "plan_json": jdumps(plan), "submitted_at": now}, now=now)
             updated = next(s for s in get_workflow(conn, wid)["steps"]
                            if s["step_id"] == step_id)
             reviews.ensure_packet(
@@ -956,11 +946,10 @@ def _apply_slice_plan_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                         f"vs slice {c['slice_id']}" for c in hard))
 
         _insert_generated_steps(conn, wid, step_id, generated, now)
-        conn.execute(
-            "UPDATE workflow_steps SET status='approved', summary=?, plan_json=?, "
-            "ended_at=?, updated_at=? WHERE workflow_id=? AND step_id=? "
-            "AND status='running'",
-            (summary, jdumps(plan), now, now, wid, step_id))
+        workflow_state.transition_step(
+            conn, wid, step_id, "approved", from_statuses=("running",),
+            fields={"summary": summary, "plan_json": jdumps(plan), "ended_at": now},
+            now=now)
         _complete_plan_run(conn, wf, step, step_id, now)
         _step_activity(
             conn, wf["task_id"], step["role_slug"], step, "planned", summary,

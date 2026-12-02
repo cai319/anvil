@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from .. import config
 from ..util import ConflictError, jloads, now_iso
 from ..workflow_payload import normalize_weight, normalize_workflow_payload
-from . import leases, ledger
+from . import leases, ledger, workflow_state
 
 # 保持原有 logger 名称，拆分不改变日志通道。
 logger = logging.getLogger("anvil.services.workflow")
@@ -155,12 +155,10 @@ def reconcile_loop_headers(conn: sqlite3.Connection, wid: str,
             if not members:
                 continue
             if all(status in STEP_DONE for status in members):
-                cur = conn.execute(
-                    "UPDATE workflow_steps SET status='approved', ended_at=?, updated_at=? "
-                    "WHERE workflow_id=? AND step_id=? "
-                    "AND status NOT IN ('approved','skipped')",
-                    (now, now, wid, header["step_id"]))
-                if cur.rowcount:
+                if workflow_state.transition_step(
+                        conn, wid, header["step_id"], "approved",
+                        status_exclude=("approved", "skipped"),
+                        fields={"ended_at": now}, now=now):
                     approved.append(header["step_id"])
                     changed = True
         if not changed:

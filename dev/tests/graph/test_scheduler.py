@@ -179,9 +179,12 @@ def test_nudge_does_not_overwrite_submitted_step(tmp_path, monkeypatch):
     orig_execute = conn.execute
 
     def hooked_execute(sql, *args, **kwargs):
+        params = args[0] if args and isinstance(args[0], (tuple, list)) else args
         if not fired["v"] and isinstance(sql, str) \
-                and "SET status='pending'" in sql \
-                and "status='running'" in sql:
+                and "SET status=?" in sql \
+                and "status IN (?)" in sql \
+                and params and params[0] == "pending" \
+                and "running" in params:
             fired["v"] = True
             other = open_conn(env["db_path"])
             try:

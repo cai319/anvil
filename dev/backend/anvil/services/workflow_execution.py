@@ -7,7 +7,7 @@ from fnmatch import fnmatch
 
 from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, now_iso
-from . import leases, ledger, reviews, slice_decisions
+from . import leases, ledger, reviews, slice_decisions, workflow_state
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done,
     _step_activity, close_step_delegations, get_workflow,
@@ -468,12 +468,13 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         # enough to open the packet and put it in the human inbox.
         if s.get("kind") == "decision" and reviews.authority_of(s) == "human":
             now = now_iso()
-            cur = conn.execute(
-                "UPDATE workflow_steps SET status='submitted', submitted_at=?, updated_at=?, "
-                "summary=COALESCE(summary, ?) WHERE workflow_id=? AND step_id=? "
-                "AND status='pending'",
-                (now, now, "等待人工决策", wid, s["step_id"]))
-            if cur.rowcount != 1:
+            if not workflow_state.transition_step(
+                    conn, wid, s["step_id"], "submitted",
+                    from_statuses=("pending",),
+                    fields={"submitted_at": now},
+                    expressions=(("summary=COALESCE(summary, ?)",
+                                  ("等待人工决策",)),),
+                    now=now):
                 continue  # 并发写者已推进该步骤，不重复开包
             reviews.ensure_packet(
                 conn, wf, {**s, "summary": None, "status": "submitted"},
@@ -488,12 +489,11 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         role_row = roles_service.get(conn, role)
         if role_row is not None and not role_row.get("enabled", True):
             fail_now = now_iso()
-            conn.execute(
-                "UPDATE workflow_steps SET status='failed', "
-                "failure_reason='role_unavailable', summary=?, ended_at=?, "
-                "updated_at=? WHERE workflow_id=? AND step_id=? AND status='pending'",
-                (f"角色 {role} 已禁用，无法派发", fail_now, fail_now, wid,
-                 s["step_id"]))
+            workflow_state.transition_step(
+                conn, wid, s["step_id"], "failed", from_statuses=("pending",),
+                fields={"failure_reason": "role_unavailable",
+                        "summary": f"角色 {role} 已禁用，无法派发",
+                        "ended_at": fail_now}, now=fail_now)
             _step_activity(
                 conn, wf["task_id"], role, s, "failed",
                 f"角色 {role} 已禁用，无法派发；启用角色后人工重试该步骤。")
@@ -524,10 +524,9 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
             conn, role_slug=role, task=dict(task) if task else None)
         if not ready:
             if str(s.get("failure_reason") or "") != reason:
-                conn.execute(
-                    "UPDATE workflow_steps SET failure_reason=?, updated_at=? "
-                    "WHERE workflow_id=? AND step_id=? AND status='pending'",
-                    (reason, now_iso(), wid, s["step_id"]))
+                workflow_state.update_step_fields(
+                    conn, wid, s["step_id"], {"failure_reason": reason},
+                    from_statuses=("pending",))
                 ledger.emit(
                     conn, "dispatch.deferred", task_id=wf["task_id"],
                     workflow_id=wid, execution_no=wf.get("execution_no"),
@@ -556,13 +555,13 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         except ConflictError:
             continue
         now = now_iso()
-        claimed = conn.execute(
-            "UPDATE workflow_steps SET status='running', run_id=NULL, started_at=?, "
-            "ended_at=NULL, summary=NULL, failure_reason=NULL, next_retry_at=NULL, "
-            "lease_id=?, fence_token=?, updated_at=? "
-            "WHERE workflow_id=? AND step_id=? AND status='pending'",
-            (now, lease["id"], int(lease["fence"]), now, wid, s["step_id"]))
-        if claimed.rowcount != 1:
+        claimed = workflow_state.transition_step(
+            conn, wid, s["step_id"], "running", from_statuses=("pending",),
+            fields={"run_id": None, "started_at": now, "ended_at": None,
+                    "summary": None, "failure_reason": None,
+                    "next_retry_at": None, "lease_id": lease["id"],
+                    "fence_token": int(lease["fence"])}, now=now)
+        if not claimed:
             leases.release(conn, lease["id"])
             continue
         prompt = step_prompt(wf, s, dict(task) if task else None)
@@ -573,16 +572,13 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 run_id = (run or {}).get("id")
         except BaseException:
             leases.release(conn, lease["id"])
-            conn.execute(
-                "UPDATE workflow_steps SET status='pending', lease_id=NULL, fence_token=0, "
-                "started_at=NULL, updated_at=? WHERE workflow_id=? AND step_id=? "
-                "AND status='running'",
-                (now_iso(), wid, s["step_id"]))
+            workflow_state.reset_step(
+                conn, wid, s["step_id"], from_statuses=("running",),
+                fields={"lease_id": None, "fence_token": 0, "started_at": None})
             conn.commit()
             raise
         if run_id:
-            conn.execute("UPDATE workflow_steps SET run_id=? WHERE workflow_id=? AND step_id=?",
-                         (run_id, wid, s["step_id"]))
+            workflow_state.bind_step_run(conn, wid, s["step_id"], run_id)
             leases.bind_run(conn, lease["id"], run_id)
         _step_activity(
             conn, wf["task_id"], role, s, "running",
@@ -973,11 +969,8 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
         manual = slice_verdicts.manual_ratio(parsed_spec)
         lock["manual"] = manual
         if manual["authority"] == "human":
-            conn.execute(
-                "UPDATE workflow_steps SET decision_authority='human', updated_at=? "
-                f"WHERE workflow_id=? AND cycle_key=? "
-                "AND kind='decision'",
-                (now_iso(), wid, _step_cycle(step)))
+            workflow_state.set_slice_decision_authority(
+                conn, wid, _step_cycle(step), "human")
         slice_lock_json = jdumps(lock)
     changed = prepared["changed"]
     if changed:
@@ -1004,17 +997,20 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     now = now_iso()
     # CAS：只有仍处于 running 的步骤才能提交，避免与 fail/terminate/rework 竞态
     # 把已结束步骤写回 submitted（形成 orphan run / 重复 packet）。
-    cur = conn.execute(
-        "UPDATE workflow_steps SET status='submitted', summary=?, evidence_json=?, "
-        "artifact_verify_json=COALESCE(?, artifact_verify_json), "
-        "slice_spec_json=COALESCE(?, slice_spec_json), "
-        "slice_lock_json=COALESCE(?, slice_lock_json), diff_stats_json=?, updated_at=? "
-        "WHERE workflow_id=? AND step_id=? AND status='running'",
-        (summary, jdumps(normalized or step.get("evidence") or []),
-         jdumps(artifact_verify) if artifact_verify is not None else None,
-         slice_spec_json, slice_lock_json, jdumps(diff_stats), now, wid, step_id),
+    submitted = workflow_state.transition_step(
+        conn, wid, step_id, "submitted", from_statuses=("running",),
+        fields={"summary": summary,
+                "evidence_json": jdumps(normalized or step.get("evidence") or []),
+                "diff_stats_json": jdumps(diff_stats)},
+        expressions=(
+            ("artifact_verify_json=COALESCE(?, artifact_verify_json)",
+             (jdumps(artifact_verify) if artifact_verify is not None else None,)),
+            ("slice_spec_json=COALESCE(?, slice_spec_json)", (slice_spec_json,)),
+            ("slice_lock_json=COALESCE(?, slice_lock_json)", (slice_lock_json,)),
+        ),
+        now=now,
     )
-    if cur.rowcount != 1:
+    if not submitted:
         raise ConflictError(
             f"step {step_id} state changed while submitting; refresh and retry")
     if step["run_id"]:
@@ -1024,7 +1020,7 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     if step["gate"]:
         # 审核门条目由收件箱聚合（kind=gate），这里只记时间线，不重复发 mention
         _step_activity(conn, wf["task_id"], role, step, "submitted", summary)
-        conn.execute("UPDATE workflows SET updated_at=? WHERE id=?", (now, wid))
+        workflow_state.touch_workflow(conn, wid, now=now)
         # 运行期可能已生成过空包；提交时必须用最终证据强制刷新。
         packet_evidence = list(normalized or step.get("evidence") or [])
         packet_evidence.extend(artifact_evidence)
@@ -1034,10 +1030,9 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
             "diff_stats": diff_stats, "status": "submitted"},
             created_by=role, force=True)
     else:
-        conn.execute(
-            "UPDATE workflow_steps SET status='approved', ended_at=?, updated_at=? "
-            "WHERE workflow_id=? AND step_id=? AND status='submitted'",
-            (now, now, wid, step_id))
+        workflow_state.transition_step(
+            conn, wid, step_id, "approved", from_statuses=("submitted",),
+            fields={"ended_at": now}, now=now)
         _step_activity(conn, wf["task_id"], role, step, "approved", summary)
     # 运行上限超限：升级人工（收件箱 + 评审包 risk），不硬失败、不阻塞推进。
     cap_report = run_caps.evaluate(conn, wf, {**step, "diff_stats": diff_stats})
@@ -1111,13 +1106,14 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
                 if (target.get("status") or "") == "running":
                     raise ConflictError(
                         f"rework target {tid} is running; wait for it to finish")
-                conn.execute(
-                    "UPDATE workflow_steps SET status='pending', run_id=NULL, "
-                    "started_at=NULL, ended_at=NULL, summary=NULL, failure_reason=NULL, "
-                    "recovery_count=0, next_retry_at=NULL, nudge_count=0, "
-                    "last_nudge_at=NULL, lease_id=NULL, fence_token=0, updated_at=? "
-                    "WHERE workflow_id=? AND step_id=? AND status != 'running'",
-                    (now, wid, tid))
+                workflow_state.reset_step(
+                    conn, wid, tid, status_exclude=("running",),
+                    allow_terminal_source=True,
+                    fields={"run_id": None, "started_at": None, "ended_at": None,
+                            "summary": None, "failure_reason": None,
+                            "recovery_count": 0, "next_retry_at": None,
+                            "nudge_count": 0, "last_nudge_at": None,
+                            "lease_id": None, "fence_token": 0}, now=now)
                 slice_decisions.cancel_for_slice(
                     conn, wid, tid, reason="slice_rework")
                 conn.execute(
@@ -1126,18 +1122,15 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
                     "AND status IN ('pending_human','pending_ai')",
                     (wid, tid))
                 leases.release(conn, target.get("lease_id"), commit=False)
-        conn.execute(
-            "UPDATE workflow_steps SET status='pending', run_id=NULL, started_at=NULL, "
-            "ended_at=NULL, summary=NULL, recovery_count=0, next_retry_at=NULL, "
-            "nudge_count=0, last_nudge_at=NULL, lease_id=NULL, fence_token=0, "
-            "updated_at=? WHERE workflow_id=? AND step_id=? "
-            "AND status IN ('failed','rejected')",
-            (now, wid, step_id))
+        workflow_state.reset_step(
+            conn, wid, step_id, from_statuses=("failed", "rejected"),
+            fields={"run_id": None, "started_at": None, "ended_at": None,
+                    "summary": None, "recovery_count": 0, "next_retry_at": None,
+                    "nudge_count": 0, "last_nudge_at": None,
+                    "lease_id": None, "fence_token": 0}, now=now)
         slice_decisions.cancel_for_slice(conn, wid, step_id, reason="slice_rework")
         if step and step.get("kind") == "decision":
-            conn.execute(
-                "UPDATE workflow_steps SET rework_count=0 "
-                "WHERE workflow_id=? AND step_id=?", (wid, step_id))
+            workflow_state.reset_rework_count(conn, wid, step_id)
         if step:
             leases.release(conn, step.get("lease_id"), commit=False)
             # 人工重试计入「人工返工」指标；与 reject / reopen 同源可审计。
@@ -1214,14 +1207,16 @@ def rebind_run_to_step(conn: sqlite3.Connection, wid: str, step_id: str,
         meta={"task_id": wf["task_id"], "workflow_id": wid, "step_id": step_id},
         commit=False)
     now = now_iso()
-    conn.execute(
-        "UPDATE workflow_steps SET status='running', run_id=?, started_at=?, "
-        "ended_at=NULL, next_retry_at=NULL, recovery_count=0, nudge_count=0, "
-        "last_nudge_at=NULL, lease_id=?, fence_token=?, updated_at=?, "
-        "rework_count=CASE WHEN kind='decision' THEN 0 ELSE rework_count END "
-        "WHERE workflow_id=? AND step_id=? "
-        "AND status IN ('failed','rejected','pending')",
-        (run_id, now, lease["id"], int(lease["fence"]), now, wid, step_id))
+    workflow_state.transition_step(
+        conn, wid, step_id, "running",
+        from_statuses=("failed", "rejected", "pending"),
+        fields={"run_id": run_id, "started_at": now, "ended_at": None,
+                "next_retry_at": None, "recovery_count": 0, "nudge_count": 0,
+                "last_nudge_at": None, "lease_id": lease["id"],
+                "fence_token": int(lease["fence"])},
+        expressions=(("rework_count=CASE WHEN kind='decision' THEN 0 "
+                      "ELSE rework_count END", ()),),
+        now=now)
     ledger.emit(
         conn, "step.run_rebound", task_id=wf["task_id"], workflow_id=wid,
         execution_no=wf.get("execution_no"), step_id=step_id, run_id=run_id,
@@ -1287,13 +1282,14 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         delay = _retry_backoff_seconds(recovery)
         next_at = (datetime.now(timezone.utc)
                    + timedelta(seconds=delay)).isoformat()
-        cur = conn.execute(
-            "UPDATE workflow_steps SET status='pending', run_id=NULL, started_at=NULL, "
-            "ended_at=NULL, summary=?, failure_reason=?, recovery_count=?, next_retry_at=?, "
-            "lease_id=NULL, fence_token=0, nudge_count=0, last_nudge_at=NULL, updated_at=? "
-            "WHERE workflow_id=? AND step_id=? AND status='running'",
-            (reason, category, recovery, next_at, now, wid, step_id))
-        if cur.rowcount != 1:
+        retried = workflow_state.reset_step(
+            conn, wid, step_id, from_statuses=("running",),
+            fields={"run_id": None, "started_at": None, "ended_at": None,
+                    "summary": reason, "failure_reason": category,
+                    "recovery_count": recovery, "next_retry_at": next_at,
+                    "lease_id": None, "fence_token": 0, "nudge_count": 0,
+                    "last_nudge_at": None}, now=now)
+        if not retried:
             # 步骤已被提交/决策抢先推进：保留旧 run 收尾，但不再改写新状态。
             conn.commit()
             return
@@ -1303,13 +1299,12 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         leases.release(conn, step.get("lease_id"), commit=False)
         conn.commit()
         return
-    cur = conn.execute(
-        "UPDATE workflow_steps SET status='failed', summary=?, failure_reason=?, "
-        "recovery_count=?, next_retry_at=NULL, lease_id=NULL, fence_token=0, "
-        "ended_at=?, updated_at=? "
-        "WHERE workflow_id=? AND step_id=? AND status='running'",
-        (reason, category, recovery, now, now, wid, step_id))
-    if cur.rowcount != 1:
+    failed = workflow_state.transition_step(
+        conn, wid, step_id, "failed", from_statuses=("running",),
+        fields={"summary": reason, "failure_reason": category,
+                "recovery_count": recovery, "next_retry_at": None,
+                "lease_id": None, "fence_token": 0, "ended_at": now}, now=now)
+    if not failed:
         conn.commit()
         return
     _step_activity(conn, wf["task_id"], step["role_slug"], step, "failed", reason,

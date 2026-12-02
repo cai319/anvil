@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 
 from ..util import ConflictError, jdumps, jloads, now_iso
-from . import dossier, ledger, weights
+from . import dossier, ledger, weights, workflow_state
 from .workflow_common import (
     _transitive_downstream, get_workflow, workflow_lifecycle_lock,
 )
@@ -878,32 +878,26 @@ def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
         for ext_id in ext_ids:
             if ext_id not in deps:
                 deps.append(ext_id)
-        conn.execute(
-            "UPDATE workflow_steps SET depends_on_json=?, updated_at=? "
-            "WHERE workflow_id=? AND step_id=?",
-            (jdumps(deps), now, wid, entry))
+        workflow_state.record_step_dependencies(
+            conn, wid, entry, jdumps(deps), now=now)
     for sid in state["restart_steps"]:
-        conn.execute(
-            "UPDATE workflow_steps SET status='pending', run_id=NULL, started_at=NULL, "
-            "ended_at=NULL, summary=NULL, recovery_count=0, next_retry_at=NULL, "
-            "nudge_count=0, last_nudge_at=NULL, lease_id=NULL, fence_token=0, "
-            "updated_at=? WHERE workflow_id=? AND step_id=?",
-            (now, wid, sid))
+        workflow_state.reset_step(
+            conn, wid, sid, allow_any_status=True, allow_terminal_source=True,
+            fields={"run_id": None, "started_at": None, "ended_at": None,
+                    "summary": None, "recovery_count": 0, "next_retry_at": None,
+                    "nudge_count": 0, "last_nudge_at": None,
+                    "lease_id": None, "fence_token": 0}, now=now)
         conn.execute(
             "UPDATE gate_packets SET status='superseded' "
             "WHERE workflow_id=? AND step_id=? "
             "AND status IN ('pending_human','pending_ai')",
             (wid, sid))
-        conn.execute(
-            "UPDATE workflow_steps SET rework_count=0 "
-            "WHERE workflow_id=? AND step_id=? AND kind='decision'", (wid, sid))
+        workflow_state.reset_rework_count(
+            conn, wid, sid, extra_where="kind='decision'")
     if state.get("workflow_was_done"):
-        conn.execute(
-            "UPDATE workflows SET status='running', finished_at=NULL, updated_at=? "
-            "WHERE id=? AND status='done'", (now, wid))
+        workflow_state.reopen_workflow(conn, wid, now=now)
     else:
-        conn.execute(
-            "UPDATE workflows SET updated_at=? WHERE id=?", (now, wid))
+        workflow_state.touch_workflow(conn, wid, now=now)
     if state.get("task_was_in_review"):
         from . import tasks as tasks_service
         tasks_service.transition_task(
@@ -941,10 +935,8 @@ def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
     old_summary = str(state["plan_step"].get("summary") or "").strip()
     summary = (old_summary + "；" if old_summary else "") + \
         "外挂节点：" + "、".join(node["title"] for node in nodes)
-    conn.execute(
-        "UPDATE workflow_steps SET plan_json=?, summary=?, updated_at=? "
-        "WHERE workflow_id=? AND step_id=?",
-        (jdumps(plan), summary, now, wid, state["plan_step"]["step_id"]))
+    workflow_state.record_step_plan(
+        conn, wid, state["plan_step"]["step_id"], jdumps(plan), summary, now=now)
     _validate_runtime_graph(conn, wid)
     if draft_id:
         cur = conn.execute(
@@ -1084,10 +1076,8 @@ def _apply_revision_locked(conn: sqlite3.Connection, wid: str, intent: dict,
                     continue
                 new_deps = [new_last_decide if str(d) == str(old_last) else d
                             for d in deps if new_last_decide or str(d) != str(old_last)]
-                conn.execute(
-                    "UPDATE workflow_steps SET depends_on_json=?, updated_at=? "
-                    "WHERE workflow_id=? AND step_id=?",
-                    (jdumps(new_deps), now, wid, st["step_id"]))
+                workflow_state.record_step_dependencies(
+                    conn, wid, st["step_id"], jdumps(new_deps), now=now)
 
         # pending 静态步骤 patch + 同步 definition（保证 planned graph/dossier 一致）。
         definition = dict(wf.get("definition") or {})
@@ -1132,11 +1122,8 @@ def _apply_revision_locked(conn: sqlite3.Connection, wid: str, intent: dict,
                     where=f"revision patch {sid}", task_id=wf.get("task_id"),
                     workflow_id=wid)
             if db_fields:
-                sets = ", ".join(f"{k}=?" for k in db_fields)
-                conn.execute(
-                    f"UPDATE workflow_steps SET {sets}, updated_at=? "
-                    "WHERE workflow_id=? AND step_id=?",
-                    (*db_fields.values(), now, wid, sid))
+                workflow_state.record_step_definition_fields(
+                    conn, wid, sid, db_fields, now=now)
                 dstep = def_by_id.get(sid)
                 if dstep is not None:
                     if "title" in fields:
@@ -1164,15 +1151,11 @@ def _apply_revision_locked(conn: sqlite3.Connection, wid: str, intent: dict,
         plan["slices"] = state["new_slices"]
         plan.setdefault("rationale", "workflow revision")
         summary = f"切片计划：{len(state['new_slices'])} 片（修订）"
-        conn.execute(
-            "UPDATE workflow_steps SET plan_json=?, summary=?, updated_at=? "
-            "WHERE workflow_id=? AND step_id=?",
-            (jdumps(plan), summary, now, wid, plan_step["step_id"]))
+        workflow_state.record_step_plan(
+            conn, wid, plan_step["step_id"], jdumps(plan), summary, now=now)
         new_hash = weights.definition_hash(definition)
-        conn.execute(
-            "UPDATE workflows SET definition_json=?, definition_hash=?, updated_at=? "
-            "WHERE id=?",
-            (jdumps(definition), new_hash, now, wid))
+        workflow_state.record_workflow_definition(
+            conn, wid, jdumps(definition), new_hash, now=now)
         if draft_id:
             cur = conn.execute(
                 "UPDATE board_drafts SET status='approved', decided_at=? "
