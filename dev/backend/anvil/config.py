@@ -134,6 +134,10 @@ WORKFLOW_LOCK_WARN_MS = float(_env("ANVIL_WORKFLOW_LOCK_WARN_MS", "0"))
 WORKFLOW_LOCK_PREPARE_OUTSIDE = _env(
     "ANVIL_WORKFLOW_LOCK_PREPARE_OUTSIDE", "1").strip().lower() not in (
         "0", "false", "no", "off")
+# #186：生命周期锁的进程内作用域。global = 单个进程级锁（v1.70 行为，默认）；
+# task = 按 task_id 分桶，无关任务可并行，跨进程 per-task DB lease 不变。
+WORKFLOW_LOCK_SCOPE = (_env("ANVIL_WORKFLOW_LOCK_SCOPE", "global")
+                       .strip().lower() or "global")
 # 修订草案无主/过期清理（小时）；0 表示只清理 base workflow 失效的草案。
 REVISION_DRAFT_TTL_HOURS = float(
     _env("ANVIL_REVISION_DRAFT_TTL_HOURS", "168"))
