@@ -1857,6 +1857,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/findings/{fid}/artifacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Finding Artifacts
+         * @description 该 finding 的关联产物：显式交付件 + 名下 POC 作业 artifacts。
+         *
+         *     只按 ``finding_id`` 精确归集，不按 step/file_path 反查，确保单一 finding
+         *     隔离；finding 不属于该任务时返回 404。
+         */
+        get: operations["get_finding_artifacts_api_v1_tasks__tid__findings__fid__artifacts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/findings": {
         parameters: {
             query?: never;
@@ -6976,6 +6999,8 @@ export interface components {
             ref: string;
             /** Step Id */
             step_id?: string | null;
+            /** Finding Id */
+            finding_id?: string | null;
         };
         /** DeliverableOut */
         DeliverableOut: {
@@ -7004,6 +7029,10 @@ export interface components {
             openable: boolean;
             /** Origin */
             origin?: string | null;
+            /** Category */
+            category?: string | null;
+            /** Finding Id */
+            finding_id?: string | null;
             /** Created By */
             created_by?: string | null;
             /** Created At */
@@ -7023,6 +7052,8 @@ export interface components {
             ref?: string | null;
             /** Step Id */
             step_id?: string | null;
+            /** Finding Id */
+            finding_id?: string | null;
         };
         /** DepIn */
         DepIn: {
@@ -7214,6 +7245,34 @@ export interface components {
         FeatureFlagsOut: {
             /** Flags */
             flags: components["schemas"]["FeatureFlagOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** FindingArtifactsOut */
+        FindingArtifactsOut: {
+            /** Task Id */
+            task_id: string;
+            /** Finding Id */
+            finding_id: string;
+            /**
+             * Count
+             * @default 0
+             */
+            count: number;
+            /**
+             * Deliverable Count
+             * @default 0
+             */
+            deliverable_count: number;
+            /**
+             * Poc Artifact Count
+             * @default 0
+             */
+            poc_artifact_count: number;
+            /** Deliverables */
+            deliverables?: components["schemas"]["DeliverableOut"][];
+            /** Poc Jobs */
+            poc_jobs?: components["schemas"]["FindingPocJobOut"][];
         } & {
             [key: string]: unknown;
         };
@@ -7514,6 +7573,43 @@ export interface components {
             step_id?: string | null;
             /** Run Id */
             run_id?: string | null;
+        };
+        /** FindingPocArtifactOut */
+        FindingPocArtifactOut: {
+            /** Job Id */
+            job_id: string;
+            /** Rel Path */
+            rel_path: string;
+            /**
+             * Size Bytes
+             * @default 0
+             */
+            size_bytes: number;
+            /** Sha256 */
+            sha256?: string | null;
+            /** Removed At */
+            removed_at?: string | null;
+            /** Created At */
+            created_at?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** FindingPocJobOut */
+        FindingPocJobOut: {
+            /** Id */
+            id: string;
+            /** Status */
+            status: string;
+            /** Profile */
+            profile?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Artifacts */
+            artifacts?: components["schemas"]["FindingPocArtifactOut"][];
+        } & {
+            [key: string]: unknown;
         };
         /** FindingSchemaOut */
         FindingSchemaOut: {
@@ -8341,8 +8437,6 @@ export interface components {
             scope?: string | null;
             /** Task Id */
             task_id?: string | null;
-            /** Slice Key */
-            slice_key?: string | null;
             /** Cycle Key */
             cycle_key?: string | null;
             /** Source Task */
@@ -10806,10 +10900,24 @@ export interface components {
              * @default 0
              */
             count: number;
+            /**
+             * Core Count
+             * @default 0
+             */
+            core_count: number;
+            /**
+             * Process Count
+             * @default 0
+             */
+            process_count: number;
             /** Items */
             items?: components["schemas"]["DeliverableOut"][];
             /** By Kind */
             by_kind?: {
+                [key: string]: number;
+            };
+            /** By Category */
+            by_category?: {
                 [key: string]: number;
             };
         } & {
@@ -17094,6 +17202,41 @@ export interface operations {
             };
         };
     };
+    get_finding_artifacts_api_v1_tasks__tid__findings__fid__artifacts_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+                fid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingArtifactsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_findings_api_v1_tasks__tid__findings_get: {
         parameters: {
             query?: {
@@ -17689,7 +17832,6 @@ export interface operations {
             query?: {
                 task_id?: string | null;
                 limit?: number;
-                slice_key?: string | null;
                 cycle_key?: string | null;
                 task_wide?: boolean;
             };

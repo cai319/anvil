@@ -1,5 +1,6 @@
 import { BASE, authFetch, json, req } from "./http";
 import type { Schemas } from "./http";
+import type { DeliverableItem } from "./tasks";
 
 interface FindingVerification {
   status: "verified" | "pending" | "failed" | "blocked" | "none";
@@ -29,6 +30,35 @@ export interface PocArtifact {
   sha256: string;
   removed_at?: string | null;
   created_at?: string | null;
+}
+
+/** finding 名下 POC 作业及其产物（GET /tasks/{tid}/findings/{fid}/artifacts）。 */
+export interface FindingPocArtifact {
+  job_id: string;
+  rel_path: string;
+  size_bytes: number;
+  sha256?: string | null;
+  removed_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface FindingPocJob {
+  id: string;
+  status: string;
+  profile?: string | null;
+  created_at?: string | null;
+  finished_at?: string | null;
+  artifacts?: FindingPocArtifact[];
+}
+
+export interface FindingArtifacts {
+  task_id: string;
+  finding_id: string;
+  count: number;
+  deliverable_count: number;
+  poc_artifact_count: number;
+  deliverables: DeliverableItem[];
+  poc_jobs: FindingPocJob[];
 }
 
 interface JunitSummary {
@@ -144,6 +174,10 @@ export const findingsApi = {
   },
   getFinding: (taskId: string, fid: string): Promise<Finding> =>
     authFetch(`${BASE}/tasks/${taskId}/findings/${fid}`).then((r) => json<Finding>(r)),
+  /** finding 关联产物：显式 `finding_id` 交付件 + 该 finding 的 POC artifacts。 */
+  getFindingArtifacts: (taskId: string, fid: string): Promise<FindingArtifacts> =>
+    authFetch(`${BASE}/tasks/${taskId}/findings/${fid}/artifacts`)
+      .then((r) => json<FindingArtifacts>(r)),
   createFinding: (taskId: string, body: FindingInput & { title: string }): Promise<Finding> =>
     req("POST", `/tasks/${taskId}/findings`, body).then((r) => json<Finding>(r)),
   updateFinding: (taskId: string, fid: string, body: FindingInput): Promise<Finding> =>

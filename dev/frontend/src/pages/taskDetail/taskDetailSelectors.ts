@@ -14,7 +14,8 @@ export interface TabBadge {
 export interface TaskTabBadgeInput {
   timelineLength: number;
   workflow: { steps: readonly { status: string }[] } | null;
-  deliverables: { count: number } | null;
+  /** `core_count` 优先生效；旧后端缺该字段时回退 `count`。 */
+  deliverables: { count: number; core_count?: number } | null;
   findingSummary: { pending: number } | null;
   childrenCount: number;
   assigneeCount: number;
@@ -59,8 +60,10 @@ export function taskTabBadges(
       text: `${approved}/${input.workflow.steps.length}`,
     };
   }
-  if (input.deliverables && input.deliverables.count > 0) {
-    badges.deliverables = { text: String(input.deliverables.count) };
+  if (input.deliverables) {
+    // 过程文件不应撑大页签数字：优先用核心交付件计数。
+    const count = input.deliverables.core_count ?? input.deliverables.count;
+    if (count > 0) badges.deliverables = { text: String(count) };
   }
   if (input.findingSummary && input.findingSummary.pending > 0) {
     badges.findings = {

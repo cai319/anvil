@@ -69,6 +69,33 @@ describe("taskTabBadges", () => {
     expect(badges.runtime).toEqual({ text: "3" });
   });
 
+  it("prefers core_count for the deliverables badge", () => {
+    const badges = taskTabBadges({
+      timelineLength: 0, workflow: null,
+      deliverables: { count: 9, core_count: 3 },
+      findingSummary: null, childrenCount: 0, assigneeCount: 0,
+    });
+    expect(badges.deliverables).toEqual({ text: "3" });
+  });
+
+  it("falls back to count when core_count is missing", () => {
+    const badges = taskTabBadges({
+      timelineLength: 0, workflow: null,
+      deliverables: { count: 4 },
+      findingSummary: null, childrenCount: 0, assigneeCount: 0,
+    });
+    expect(badges.deliverables).toEqual({ text: "4" });
+  });
+
+  it("hides the deliverables badge when only process files exist", () => {
+    const badges = taskTabBadges({
+      timelineLength: 0, workflow: null,
+      deliverables: { count: 5, core_count: 0 },
+      findingSummary: null, childrenCount: 0, assigneeCount: 0,
+    });
+    expect(badges.deliverables).toBeUndefined();
+  });
+
   it("omits zero or empty tabs", () => {
     expect(taskTabBadges({
       timelineLength: 0,
