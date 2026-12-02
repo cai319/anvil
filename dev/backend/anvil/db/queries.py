@@ -20,7 +20,8 @@ def count_legacy_failed_workflows(conn: sqlite3.Connection) -> int:
 # --- slice_key → cycle_key expand（issue #98 / T41）--------------------------
 # Migrate 阶段：为历史表补齐 cycle_key 并回填。v1.71 contract（#180/#181）后，
 # 应用写路径只写 cycle_key、读路径只读 cycle_key；这里的回填/哨兵只服务于
-# 升级与运维诊断，不再被应用读取路径使用。legacy slice_key 列保留到 1.72。
+# 升级与运维诊断，不再被应用读取路径使用。legacy slice_key 列在 v1.7x 内
+# 只读保留、继续兼容老数据；1.8x 做数据模型切割时删除。
 _SLICE_CYCLE_COMPAT_TABLES: tuple[tuple[str, str], ...] = (
     ("runs", "slice_key"),
     ("activities", "slice_key"),

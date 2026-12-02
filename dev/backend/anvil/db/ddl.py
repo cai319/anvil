@@ -707,7 +707,8 @@ CREATE TABLE IF NOT EXISTS action_cards (
 
 -- Agent Inbox 拉模式 cursor（role × task × cycle；两阶段：check 读、commit 提交）
 -- cycle_key='' 表示 task-wide；切片上下文用实际 cycle key，避免 A/B 游标互相推进。
--- slice_key 是只读兼容列（v1.67 expand，v1.71 停止应用写入，v1.72 删除）。
+-- slice_key 是只读兼容列（v1.67 expand，v1.71 停止应用写入，v1.7x 只读保留，
+-- 1.8x 数据模型切割时删除）。
 CREATE TABLE IF NOT EXISTS role_inbox_cursors (
     role_slug        TEXT NOT NULL,
     task_id          TEXT NOT NULL,

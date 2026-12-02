@@ -2086,8 +2086,8 @@ def _migrate_schema_v171(conn: sqlite3.Connection) -> None:
 
     Completes the expand half of the ``slice_key`` -> ``cycle_key`` contract by
     backfilling every legacy compat table. The older ``slice_key`` columns stay
-    in place and readable for the one-release rollback window (removed in 1.72);
-    application read/write paths are unchanged by this ticket.
+    in place and readable for the v1.7x compatibility window (removed in the 1.8x
+    data-model cut); application read/write paths are unchanged by this ticket.
 
     Called from ``init_schema`` and deliberately **not** short-circuited by its
     own marker, mirroring the v1.70 step: the backfill only fills empty values,
@@ -2107,8 +2107,9 @@ def _migrate_inbox_cursor_cycle_v1(conn: sqlite3.Connection) -> None:
     Once application writes stop populating the legacy alias (#180), keeping that
     key would collapse every cycle cursor of a task into one row and cross-advance
     A/B cursors. Rebuild the table with ``cycle_key`` as the identity; the legacy
-    ``slice_key`` column stays readable for the one-release rollback window
-    (removed in 1.72). Idempotent: returns once the new primary key is present.
+    ``slice_key`` column stays readable for the v1.7x compatibility window
+    (removed in the 1.8x data-model cut). Idempotent: returns once the new
+    primary key is present.
     """
     pk_cols = [row[1] for row in conn.execute("PRAGMA table_info(role_inbox_cursors)")
                if row[5]]
