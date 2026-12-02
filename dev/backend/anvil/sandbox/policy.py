@@ -17,7 +17,7 @@ from .ports import TIER_STANDARD, SandboxPolicy
 # 运行时环境契约版本：描述角色/金丝雀进程所依赖的环境注入语义。把它同时写进
 # policy_digest 与金丝雀缓存键，升级后（即使恢复的 run 复用停机前冻结的
 # policy_digest）也不会命中旧版本留下的 canary 证据，见 sandbox/canary.py。
-ENV_CONTRACT_VERSION = "2026-12-01-claude-settings-auth-bridge-bom"
+ENV_CONTRACT_VERSION = "2026-12-03-codex-home-session-scrub"
 
 
 def _canonical(payload: dict) -> str:
