@@ -3079,6 +3079,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 .deliverable-stat.is-file strong { color: var(--accent-strong); }
 .deliverable-stat.is-artifact strong { color: var(--amber); }
 .deliverable-stat.is-url strong { color: var(--green); }
+.deliverable-stat.is-process strong { color: var(--muted); }
 
 .deliverable-group { display: flex; flex-direction: column; gap: 8px; }
 .deliverable-group-head {
@@ -3107,6 +3108,31 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   font-weight: 700;
 }
 .deliverable-group-count { font-size: var(--fs-meta); }
+
+/* 过程文件折叠组：默认收起，整行可点。 */
+.deliverable-process-group { margin-top: 4px; }
+.deliverable-process-group .deliverable-group-head { padding-top: 0; }
+.deliverable-process-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 6px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius);
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.deliverable-process-toggle:hover { background: var(--bg-soft); }
+.deliverable-process-toggle .deliverable-group-title {
+  font-size: var(--fs-h3);
+  font-weight: 700;
+}
+.deliverable-process-toggle .deliverable-kind-mark.is-process { color: var(--muted); }
+.deliverable-process-group .deliverable-list { margin-top: 8px; }
+.deliverable-row.is-process { border-left-color: var(--border-strong); }
 .deliverable-list {
   list-style: none;
   margin: 0;

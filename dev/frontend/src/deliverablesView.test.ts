@@ -70,6 +70,7 @@ describe("toDeliverablesView", () => {
   it("is empty for a task without deliverables", () => {
     expect(toDeliverablesView({ task_id: "T1", count: 0, items: [] }, "T1")).toEqual({
       count: 0, empty: true, items: [], groups: [],
+      coreCount: 0, processCount: 0, processGroup: null,
     });
     expect(toDeliverablesView(null).empty).toBe(true);
   });
@@ -85,6 +86,87 @@ describe("toDeliverablesView", () => {
   it("builds encoded file endpoint urls", () => {
     expect(deliverableFileUrl("T 1", "a/b")).toBe(
       "/api/v1/tasks/T%201/deliverables/a%2Fb/file");
+  });
+});
+
+describe("core / process categories", () => {
+  const payload = {
+    task_id: "T1",
+    count: 4,
+    core_count: 2,
+    process_count: 2,
+    items: [
+      { id: "core_file", kind: "file", ref: "out/report.md", title: "报告",
+        category: "core", origin: "explicit" },
+      { id: "core_url", kind: "url", ref: "https://example.com/pr", title: "PR",
+        category: "core", origin: "auto" },
+      { id: "proc_file", kind: "file", ref: "work/log.txt", title: "日志",
+        category: "process", origin: "auto" },
+      { id: "proc_artifact", kind: "artifact", ref: "build/tmp.o", title: "中间产物",
+        category: "process", origin: "auto" },
+    ],
+  };
+
+  it("keeps only core items in groups and folds process into processGroup", () => {
+    const view = toDeliverablesView(payload, "T1");
+    expect(view.count).toBe(4);
+    expect(view.coreCount).toBe(2);
+    expect(view.processCount).toBe(2);
+    expect(view.groups.map((g) => g.kind)).toEqual(["file", "url"]);
+    expect(view.processGroup).not.toBeNull();
+    expect(view.processGroup).toMatchObject({
+      kind: "process", label: "过程文件",
+    });
+    expect(view.processGroup?.items.map((i) => i.id)).toEqual([
+      "proc_file", "proc_artifact",
+    ]);
+    // items 仍是全部可见条目。
+    expect(view.items).toHaveLength(4);
+  });
+
+  it("has no processGroup when everything is core", () => {
+    const view = toDeliverablesView({
+      items: [{ id: "a", kind: "file", ref: "a.txt", category: "core" }],
+    });
+    expect(view.processCount).toBe(0);
+    expect(view.processGroup).toBeNull();
+  });
+
+  it("defaults a missing category to core", () => {
+    const view = toDeliverablesView({
+      items: [{ id: "legacy", kind: "file", ref: "legacy.txt" }],
+    });
+    expect(view.items[0].category).toBe("core");
+    expect(view.coreCount).toBe(1);
+    expect(view.processCount).toBe(0);
+  });
+
+  it("promotes a later core entry over an earlier process entry for the same key", () => {
+    const view = toDeliverablesView({
+      items: [
+        { id: "proc", kind: "file", ref: "./work/x.txt", title: "过程",
+          category: "process", origin: "auto" },
+        { id: "core", kind: "file", ref: "work/x.txt", title: "核心",
+          category: "core", origin: "auto" },
+      ],
+    });
+    expect(view.items).toHaveLength(1);
+    expect(view.items[0].id).toBe("core");
+    expect(view.items[0].category).toBe("core");
+    expect(view.coreCount).toBe(1);
+    expect(view.processCount).toBe(0);
+  });
+
+  it("maps finding_id to findingId and hides finding-linked entries", () => {
+    const view = toDeliverablesView({
+      items: [
+        { id: "task", kind: "file", ref: "out/a", finding_id: null },
+        { id: "f1", kind: "file", ref: "poc/a", finding_id: "F1" },
+      ],
+    }, "T1");
+    expect(view.items).toHaveLength(1);
+    expect(view.items[0]).toMatchObject({ id: "task", findingId: null });
+    expect(view.items.some((i) => i.findingId === "F1")).toBe(false);
   });
 });
 

@@ -1,6 +1,9 @@
 /** 交付件读模型：分组/去重/来源/链接/空状态。纯函数，不依赖 React。 */
 export type DeliverableOrigin = "auto" | "explicit";
 
+/** 核心交付件 vs 过程文件；分类由后端读模型计算。 */
+export type DeliverableCategory = "core" | "process";
+
 export interface DeliverableViewItem {
   id: string;
   kind: string;
@@ -11,6 +14,10 @@ export interface DeliverableViewItem {
   role: string;
   /** 来源：自动聚合 vs 角色显式登记。 */
   origin: DeliverableOrigin;
+  /** 核心交付件 / 过程文件。 */
+  category: DeliverableCategory;
+  /** 显式挂到 finding 的交付件；任务页面会过滤掉。 */
+  findingId: string | null;
   /** URL 类交付件直达链接。 */
   url: string | null;
   /** file 类交付件的鉴权端点路径。 */
@@ -26,9 +33,17 @@ export interface DeliverableGroup {
 export interface DeliverablesView {
   count: number;
   empty: boolean;
+  /** 全部可见条目（core + process）。 */
   items: DeliverableViewItem[];
+  /** 仅核心交付件分组；过程文件见 `processGroup`。 */
   groups: DeliverableGroup[];
+  coreCount: number;
+  processCount: number;
+  /** 过程文件折叠组；无过程文件时为 null。 */
+  processGroup: DeliverableGroup | null;
 }
+
+export const PROCESS_GROUP_LABEL = "过程文件";
 
 const KIND_LABELS: Record<string, string> = {
   file: "文件",
@@ -100,6 +115,8 @@ function normalizeItem(raw: unknown, taskId: string): DeliverableViewItem | null
   const kind = text(raw.kind) || "file";
   const openable = raw.openable === true || kind === "file";
   const origin: DeliverableOrigin = raw.origin === "explicit" ? "explicit" : "auto";
+  // 缺 category 的旧 payload 回退 core，避免条目被静默归到过程文件里隐藏。
+  const category: DeliverableCategory = raw.category === "process" ? "process" : "core";
   return {
     id,
     kind,
@@ -109,32 +126,14 @@ function normalizeItem(raw: unknown, taskId: string): DeliverableViewItem | null
     source: text(raw.source) || text(raw.step_title) || "工作流证据",
     role: text(raw.role),
     origin,
+    category,
+    findingId: text(raw.finding_id) || null,
     url: kind === "url" ? safeUrl(ref) : null,
     fileHref: kind === "file" && openable ? deliverableFileUrl(taskId, id) : null,
   };
 }
 
-/** 把后端交付件读模型转成可渲染视图；容忍缺字段与重复条目。 */
-export function toDeliverablesView(payload: unknown, taskId = ""): DeliverablesView {
-  const rawItems = isRecord(payload) && Array.isArray(payload.items)
-    ? payload.items
-    : [];
-  const items: DeliverableViewItem[] = [];
-  const indexByKey = new Map<string, number>();
-  for (const raw of rawItems) {
-    const item = normalizeItem(raw, taskId);
-    if (!item) continue;
-    const key = dedupeKey(item.kind, item.ref);
-    const existing = indexByKey.get(key);
-    if (existing === undefined) {
-      indexByKey.set(key, items.length);
-      items.push(item);
-    } else if (item.origin === "explicit" && items[existing].origin !== "explicit") {
-      // 服务端已合并；视图模型仍对同键重复做防御，显式条目优先。
-      items[existing] = item;
-    }
-  }
-
+function coreGroups(items: DeliverableViewItem[]): DeliverableGroup[] {
   const groups: DeliverableGroup[] = KIND_ORDER
     .map((kind) => ({
       kind,
@@ -154,6 +153,60 @@ export function toDeliverablesView(payload: unknown, taskId = ""): DeliverablesV
       items: items.filter((item) => item.kind === kind),
     });
   }
+  return groups;
+}
 
-  return { count: items.length, empty: items.length === 0, items, groups };
+/** 同键重复时：显式优先于自动；同来源下 core 优先于 process；同优先级保留先出现。 */
+function incomingWins(
+  incoming: DeliverableViewItem, existing: DeliverableViewItem,
+): boolean {
+  if (incoming.origin === "explicit" && existing.origin !== "explicit") return true;
+  if (
+    incoming.category === "core" && existing.category !== "core"
+    && !(existing.origin === "explicit" && incoming.origin !== "explicit")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** 把后端交付件读模型转成可渲染视图；容忍缺字段与重复条目。 */
+export function toDeliverablesView(payload: unknown, taskId = ""): DeliverablesView {
+  const rawItems = isRecord(payload) && Array.isArray(payload.items)
+    ? payload.items
+    : [];
+  const items: DeliverableViewItem[] = [];
+  const indexByKey = new Map<string, number>();
+  for (const raw of rawItems) {
+    const item = normalizeItem(raw, taskId);
+    if (!item) continue;
+    // 防御性过滤：显式挂到 finding 的条目只在 finding 详情展示。
+    if (item.findingId) continue;
+    const key = dedupeKey(item.kind, item.ref);
+    const existing = indexByKey.get(key);
+    if (existing === undefined) {
+      indexByKey.set(key, items.length);
+      items.push(item);
+    } else if (incomingWins(item, items[existing])) {
+      // 服务端已合并；视图模型仍对同键重复做防御：显式优先、core 优先。
+      items[existing] = item;
+    }
+  }
+
+  const coreItems = items.filter((item) => item.category === "core");
+  const processItems = items.filter((item) => item.category === "process");
+  const groups = coreGroups(coreItems);
+  const processGroup: DeliverableGroup | null = processItems.length > 0
+    ? { kind: "process", label: PROCESS_GROUP_LABEL, items: processItems }
+    : null;
+
+  return {
+    count: items.length,
+    empty: items.length === 0,
+    items,
+    groups,
+    coreCount: coreItems.length,
+    processCount: processItems.length,
+    processGroup,
+  };
 }
