@@ -32,6 +32,8 @@
    - 新增 `GET /api/v1/tasks/{tid}/findings/{fid}/artifacts`，只按 `finding_id`
      归集该 finding 的交付件与 POC 作业产物。
    - 删除 finding 只解绑交付件（`finding_id` 置空），不删除条目或 POC 作业。
+   - 附带修复：任务简报长文本换行，强度/形态控件不再换行；loop 规划要求显式
+     `body`，缺 body 直接报错，不再套默认阶段模板。
    - 迁移只向前；v1.71 代码不能直接打开 `schema.version=4` 的新库。
 6. 回滚：停后端，把 `data/backups/anvil-pre-upgrade-*.db` 恢复为
    `data/anvil.db`，删除同目录 `anvil.db-wal` / `anvil.db-shm`，切回旧代码并重建
