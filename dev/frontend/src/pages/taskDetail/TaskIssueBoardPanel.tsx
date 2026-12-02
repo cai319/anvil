@@ -75,6 +75,11 @@ export function TaskIssueBoardPanel({ model }: { model: TaskIssueBoardModel }) {
           {pending && (
             <p className="side-hint">完成后刷新；Cindy 没有响应时可重新请求。</p>
           )}
+          {!pending && model.findingSummary?.board?.status !== "completed" && (
+            <p className="side-hint">
+              问题板尚未完成：审查者需处理 findings 并结单后，最终评审才能通过。
+            </p>
+          )}
         </>
       )}
 

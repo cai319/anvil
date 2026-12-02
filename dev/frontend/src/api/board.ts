@@ -90,9 +90,6 @@ export const boardApi = {
     req("POST", "/board/drafts/approve", { draft_ids: draftIds, ...options })
       .then((r) => json(r)),
 
-  // board (目标拆解)
-  decompose: (goal: string, template?: string): Promise<Record<string, unknown>> =>
-    req("POST", "/board/decompose", { goal, template }).then((r) => json(r)),
   listBoardTemplates: (): Promise<Schemas["BoardTemplateOut"][]> =>
     authFetch(`${BASE}/board/templates`).then((r) => json(r)),
   listDrafts: (sourceTask?: string): Promise<BoardDraft[]> =>

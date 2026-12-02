@@ -1096,6 +1096,11 @@ def await_review_node(state: dict, config) -> dict:
         run = _run(conn, run_id)
         if not run:
             return {}
+        # 后启用问题板的 reviewer 选择 run 没有 workflow 草案，提交后自动结单，
+        # 不进入人工评审；否则它会永久停在 reviewing（后启用链路）。
+        from ..services import findings as findings_service
+        if findings_service.LATE_BOARD_MARKER in str(run.get("prompt") or ""):
+            return {"review_decision": {"approve": True}}
         if run["status"] == "submitted":
             # CAS：只允许 submitted -> reviewing；并发取消/终态不被覆盖。
             moved = runs_service.set_status(

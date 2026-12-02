@@ -79,7 +79,11 @@ def _wake_finding_reviewer(request: Request, conn, tid: str, role: str,
     orch = getattr(request.app.state, "orchestrator", None)
     # 问题板是 task 级工作：只能复用 task-level run，绝不 resume 某个 slice step run。
     active = services.runs.find_active_run(conn, tid, role, slice_key=None)
-    if active:
+    # 只有同角色的 findings run 才值得 resume/review；旧的 mention/reply/step run
+    # 不能吞掉问题板请求（真实案例：suspended 的 mention run 让 reviewer 永不被唤醒）。
+    active_is_findings = bool(active) and str(
+        active.get("prompt") or "").startswith("[anvil:findings]")
+    if active and active_is_findings:
         status = str(active.get("status") or "")
         if status == "reviewing":
             if orch:
@@ -103,7 +107,9 @@ def _wake_finding_reviewer(request: Request, conn, tid: str, role: str,
         prompt=("[anvil:findings] 问题板需要复核/更新。\n"
                 f"{message}\n\n"
                 "请读取现有 findings，更新或新增条目，完成后执行 "
-                "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。"))
+                "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。\n"
+                "如果检查后没有发现问题，也必须直接执行 finding complete，"
+                "并在 summary 写明“未发现问题”，不要留下未完成的问题板。"))
     if orch:
         try:
             orch.pump(request.app.state.db_path, run["id"], "wake", {})
@@ -354,7 +360,7 @@ def _maybe_wake_board_reviewers(request: Request, conn, tid: str,
     """
     if not task.get("issue_board_enabled"):
         return
-    if summary.get("total", 0) > 0 or summary["board"].get("status") == "completed":
+    if summary["board"].get("status") == "completed":
         return
     status = str(task.get("status") or "")
     if status in ("todo", "closed"):
@@ -372,19 +378,10 @@ def _maybe_wake_board_reviewers(request: Request, conn, tid: str,
             if steps and any(r["status"] not in _STEP_TERMINAL for r in steps):
                 continue  # 还有该角色的处理环节；等步骤自己处理 findings
         # 结果评审/已过环节/没有对应步骤：立即唤醒 reviewer。
-        if services.runs.find_active_run(conn, tid, role, slice_key=None):
-            continue
-        run = services.runs.create_run(
-            conn, role, tid,
-            prompt=("[anvil:findings] 问题板已启用，请检查任务产出并整理 findings。\n"
-                    "逐条用 anvil finding add/update/submit 记录；完成后执行 "
-                    "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。"))
-        orch = getattr(request.app.state, "orchestrator", None)
-        if orch:
-            try:
-                orch.pump(request.app.state.db_path, run["id"], "wake", {})
-            except Exception:  # noqa: BLE001
-                pass
+        _wake_finding_reviewer(
+            request, conn, tid, role,
+            "问题板已启用，请检查任务产出并整理 findings。"
+            "如果检查后没有发现问题，也请直接完成问题板并在 summary 写明。")
 
 
 @router.post("/tasks/{tid}/reviewers")
@@ -459,7 +456,9 @@ def enable_issue_board(tid: str, request: Request, conn=Depends(get_db),
             getattr(request.app.state, "orchestrator", None),
             tid,
             planner,
-            extra_constraint=findings_service.LATE_BOARD_REVIEWER_CONSTRAINT,
+            extra_constraint=(
+                findings_service.LATE_BOARD_MARKER + "\n"
+                + findings_service.LATE_BOARD_REVIEWER_CONSTRAINT),
             replace_active=replace,
         )
         conn.commit()

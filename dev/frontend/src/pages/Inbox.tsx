@@ -8,12 +8,12 @@ import {
   type RoleSuggestionOutcome,
 } from "../api/client";
 import { queries } from "../queries";
-import { parseRevisionConflict } from "../api/errors";
+import { isIssueBoardConflict, parseRevisionConflict } from "../api/errors";
 import { loadPhase } from "../loadState";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { completionLabel } from "../knowledgeCard";
 import { formatDateTime } from "../time";
-import { taskDeliverablesHref } from "../taskTab";
+import { taskDeliverablesHref, taskTabHref } from "../taskTab";
 import { toolingHref } from "./tooling/toolingRoute";
 import { PageHeader } from "../components/ui";
 import { GateReviewDrawer } from "../components/GateReviewDrawer";
@@ -123,6 +123,7 @@ export function Inbox() {
   const [tab, setTab] = useState<Tab>("all");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [boardBlock, setBoardBlock] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reviewTarget, setReviewTarget] = useState<
     { wid: string; sid: string; taskId: string | null } | null
@@ -197,9 +198,11 @@ export function Inbox() {
     }
   };
 
-  const act = async <T,>(id: string, fn: () => Promise<T>): Promise<T | undefined> => {
+  const act = async <T,>(id: string, fn: () => Promise<T>,
+                         taskId?: string): Promise<T | undefined> => {
     setBusyId(id);
     setError(null);
+    setBoardBlock(null);
     try {
       const result = await fn();
       await refresh();
@@ -209,6 +212,10 @@ export function Inbox() {
       if (revisionNotice) {
         // 修订 409 是可恢复的状态变化：提示等待/重新预览，并刷新收件箱。
         setNotice(revisionNotice);
+        await refresh();
+      } else if (taskId && isIssueBoardConflict(e)) {
+        // 最终评审被问题板闸门拦住：给出可操作入口，而不是抛原始 409。
+        setBoardBlock(taskId);
         await refresh();
       } else {
         setError(String(e));
@@ -315,7 +322,8 @@ export function Inbox() {
         return (
           <>
             <button className="primary small" disabled={disabled}
-              onClick={() => act(it.id, () => api.reviewTask(it.task_id!, true))}>通过</button>
+              onClick={() => act(it.id, () => api.reviewTask(it.task_id!, true),
+                it.task_id ?? undefined)}>通过</button>
             <button className="small danger" disabled={disabled}
               onClick={() => act(it.id, () => api.reviewTask(it.task_id!, false))}>驳回</button>
             <a className="small" href={taskDeliverablesHref(it.task_id!)}>查看交付件</a>
@@ -508,6 +516,13 @@ export function Inbox() {
 
       {error && <p className="error">{error}</p>}
       {notice && <p className="inbox-notice">{notice}</p>}
+      {boardBlock && (
+        <p className="inbox-notice">
+          该任务的问题板尚未完成，请先
+          <a href={taskTabHref(boardBlock, "findings")}>打开问题板</a>
+          完成并结单后再通过。
+        </p>
+      )}
 
       <div className="role-picker" style={{ marginBottom: 12 }}>
         {TABS.map((t) => (
