@@ -202,6 +202,11 @@ SANDBOX_JOB_POLL_SECONDS = float(_env("ANVIL_SANDBOX_JOB_POLL_SECONDS", "2"))
 SANDBOX_SAMPLE_INTERVAL_SECONDS = float(
     _env("ANVIL_SANDBOX_SAMPLE_INTERVAL_SECONDS", "20"))
 SANDBOX_WSL_DISTRO = _env("ANVIL_WSL_DISTRO", "").strip() or None
+# 追加剥离子 CLI 环境的宿主标记（逗号/空白分隔）；内置 Claude/Codex 清单见
+# sandbox/env.py 的 HOST_SESSION_ENV。
+SANDBOX_STRIP_ENV = frozenset(
+    item for item in _env("ANVIL_SANDBOX_STRIP_ENV", "").replace(",", " ").split()
+    if item)
 SANDBOX_JOB_RETENTION_DAYS = int(_env("ANVIL_SANDBOX_JOB_RETENTION_DAYS", "180"))
 SANDBOX_INSTANCE_RETENTION_DAYS = int(_env("ANVIL_SANDBOX_INSTANCE_RETENTION_DAYS", "7"))
 

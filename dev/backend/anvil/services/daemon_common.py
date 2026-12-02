@@ -17,17 +17,14 @@ from pathlib import Path
 
 from .. import config
 from ..db import open_conn
+from ..sandbox.env import HOST_SESSION_ENV, host_session_keys
 from ..util import (decode_child_output, force_utf8_stdio, jdumps, jloads, now_iso,
                     scrub_agent_env)
 from . import ledger
 
-
-_SESSION_ENV_KEYS = {
-    "CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ATTENDED",
-    "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
-    "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_ENTRYPOINT",
-}
+# 兼容旧导入（daemon.py 仍按这个名字导入）；实际清洗以 host_session_keys 为准，
+# 以便同时覆盖 ANVIL_SANDBOX_STRIP_ENV 与 CODEX_SANDBOX*。
+_SESSION_ENV_KEYS = frozenset(HOST_SESSION_ENV)
 
 
 _MODEL_VARIANT_SUFFIX = re.compile(r"\[(?:1m|200k|128k)\]$", re.IGNORECASE)
@@ -42,7 +39,8 @@ class _DeliveryError(RuntimeError):
 
 def _clean_env(extra: dict[str, str]) -> dict[str, str]:
     # 继承环境里不能带人类认证；extra 只允许注入角色自己的运行级 ANVIL_TOKEN。
-    base = {k: v for k, v in os.environ.items() if k not in _SESSION_ENV_KEYS}
+    strip = host_session_keys(os.environ)
+    base = {k: v for k, v in os.environ.items() if k not in strip}
     merged = scrub_agent_env(base, allow_run_token=False)
     merged.update(scrub_agent_env(extra, allow_run_token=True))
     # Windows 默认按系统 ANSI/OEM 代码页输出；强制 Python 子进程使用 UTF-8，

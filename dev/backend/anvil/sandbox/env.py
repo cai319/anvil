@@ -26,8 +26,30 @@ HOST_SESSION_ENV = frozenset({
     "CLAUDE_CODE_SSE_PORT",
     "CLAUDE_CODE_SHELL_PREFIX",
     "CLAUDE_PID",
+    # 宿主 Codex 会话会把这些标记传给子进程；它们描述的是宿主会话，
+    # 会让沙箱内的 Codex/shell 误以为是嵌套会话。认证变量在 CODEX_KEEP_ENV。
+    "CODEX_CI",
+    "CODEX_PERMISSION_PROFILE",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+    "CODEX_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "CODEX_TOOL_CALL_ID",
     "XDG_RUNTIME_DIR",
 })
+
+# Codex 认证/配置入口：必须继承，不能随宿主会话标记一起剥掉。
+CODEX_KEEP_ENV = frozenset({"CODEX_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"})
+
+
+def host_session_keys(env: dict[str, str] | None = None) -> set[str]:
+    """返回应从子 CLI 环境剥离的键：内置标记 + 配置追加 + CODEX_SANDBOX*。"""
+    keys = set(HOST_SESSION_ENV) | set(config.SANDBOX_STRIP_ENV)
+    for key in (env or {}):
+        if str(key).startswith("CODEX_SANDBOX"):
+            keys.add(str(key))
+    keys.difference_update(CODEX_KEEP_ENV)
+    return keys
 
 # Anvil 自己注入、必须保留的 Claude Code 运行变量。
 KEEP_CLAUDE_CODE = frozenset({
@@ -153,12 +175,26 @@ def prepare_home(workspace: str | None, role_home: str | None,
     return home, tmp
 
 
+def host_codex_home(env: dict[str, str]) -> str | None:
+    """宿主 Codex 配置目录；仅返回真实存在的目录，避免 Codex 硬报错。"""
+    raw = str(env.get("CODEX_HOME") or "").strip()
+    if raw:
+        path = Path(raw).expanduser()
+        return str(path) if path.is_dir() else None
+    profile = str(env.get("USERPROFILE") or env.get("HOME") or "").strip()
+    if not profile:
+        return None
+    path = Path(profile).expanduser() / ".codex"
+    return str(path) if path.is_dir() else None
+
+
 def apply_standard_env(env: dict[str, str], *, home: Path, tmp: Path,
-                       inject_claude_auth: bool = False) -> dict[str, str]:
+                       inject_claude_auth: bool = False,
+                       runtime_id: str | None = None) -> dict[str, str]:
     """在已清洗的环境上覆盖 HOME/TMP/缓存；ANVIL_* 运行变量保持不变。"""
     out = dict(env)
     # 先剥掉宿主会话标记；再兜底剥掉仍指向宿主路径的 CLAUDE_CODE_*（模型凭证除外）。
-    for key in HOST_SESSION_ENV:
+    for key in host_session_keys(out):
         out.pop(key, None)
     for key in list(out):
         if (key.startswith("CLAUDE_CODE_") and key not in KEEP_CLAUDE_CODE
@@ -190,6 +226,14 @@ def apply_standard_env(env: dict[str, str], *, home: Path, tmp: Path,
     if drive:
         out["HOMEDRIVE"] = drive
         out["HOMEPATH"] = tail
+    if runtime_id == "codex-cli":
+        # HOME 已重定向；备份/桥接宿主真实配置目录，但不复制 auth.json。
+        codex_home = host_codex_home(env)
+        if codex_home:
+            out["CODEX_HOME"] = codex_home
+        else:
+            # 指向不存在的目录会让 Codex 直接报错；让默认解析落到沙箱 HOME。
+            out.pop("CODEX_HOME", None)
     if inject_claude_auth:
         # 宿主 settings.json 的代理/模型 env 优先于 OAuth 文件；进程环境已显式
         # 设置的 key 仍最高优先，不被 settings 覆盖。

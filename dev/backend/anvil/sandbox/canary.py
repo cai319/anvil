@@ -46,12 +46,34 @@ class CanaryAdapter(Protocol):
     def cli_version(self, executable: str, definition: dict) -> str | None:
         ...
 
-    def command(self, executable: str, *, nonce: str) -> list[str]:
+    def command(self, executable: str, *, nonce: str,
+                definition: dict | None = None) -> list[str]:
         ...
 
     def verify(self, probe_dir: Path, nonce: str, output: str,
                returncode: int | None) -> tuple[bool, str]:
         ...
+
+
+def _probe_cli_version(executable: str, definition: dict) -> str | None:
+    """按运行时定义的 ``version_probe`` 探测版本；失败不影响金丝雀本身。"""
+    vp = (definition or {}).get("version_probe") or {}
+    args = vp.get("args") or ["--version"]
+    parse = vp.get("parse") or "regex:(\\d+\\.\\d+\\.\\d+)"
+    try:
+        out = subprocess.run(
+            [executable, *args], capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=15,
+            env=scrub_agent_env(dict(os.environ), allow_run_token=False))
+    except Exception:  # noqa: BLE001
+        return None
+    text = (out.stdout or "") + (out.stderr or "")
+    if parse.startswith("regex:"):
+        m = re.search(parse[len("regex:"):], text)
+        if m:
+            return m.group(1)
+    m = _VERSION_RE.search(text)
+    return m.group(1) if m else (text.strip().splitlines()[0][:80] if text.strip() else None)
 
 
 class ClaudeCodeCanaryAdapter:
@@ -60,25 +82,10 @@ class ClaudeCodeCanaryAdapter:
     runtime_id = "claude-code"
 
     def cli_version(self, executable: str, definition: dict) -> str | None:
-        vp = (definition or {}).get("version_probe") or {}
-        args = vp.get("args") or ["--version"]
-        parse = vp.get("parse") or "regex:(\\d+\\.\\d+\\.\\d+)"
-        try:
-            out = subprocess.run(
-                [executable, *args], capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=15,
-                env=scrub_agent_env(dict(os.environ), allow_run_token=False))
-        except Exception:  # noqa: BLE001 —— 版本探测失败不影响金丝雀本身
-            return None
-        text = (out.stdout or "") + (out.stderr or "")
-        if parse.startswith("regex:"):
-            m = re.search(parse[len("regex:"):], text)
-            if m:
-                return m.group(1)
-        m = _VERSION_RE.search(text)
-        return m.group(1) if m else (text.strip().splitlines()[0][:80] if text.strip() else None)
+        return _probe_cli_version(executable, definition)
 
-    def command(self, executable: str, *, nonce: str) -> list[str]:
+    def command(self, executable: str, *, nonce: str,
+                definition: dict | None = None) -> list[str]:
         prompt = (
             "Use the Bash tool to run exactly this shell command once: "
             f"`printf %s {nonce} > {MARKER_PREFIX}{nonce}`. "
@@ -113,8 +120,87 @@ class ClaudeCodeCanaryAdapter:
             + tail).strip()
 
 
+def _has_successful_command_event(output: str) -> bool:
+    """Codex JSONL 中是否出现写入了 canary 标记的成功命令事件。"""
+    for line in (output or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "item.completed":
+            continue
+        item = event.get("item")
+        if not isinstance(item, dict) or item.get("type") != "command_execution":
+            continue
+        if item.get("status") != "completed" or item.get("exit_code") != 0:
+            continue
+        command = item.get("command")
+        if isinstance(command, (list, tuple)):
+            command = " ".join(str(part) for part in command)
+        if MARKER_PREFIX in str(command or ""):
+            return True
+    return False
+
+
+class CodexCanaryAdapter:
+    """Codex CLI：要求 shell 工具写 nonce 文件，且 JSONL 事件证明命令执行成功。"""
+
+    runtime_id = "codex-cli"
+
+    def cli_version(self, executable: str, definition: dict) -> str | None:
+        return _probe_cli_version(executable, definition)
+
+    def command(self, executable: str, *, nonce: str,
+                definition: dict | None = None) -> list[str]:
+        prompt = (
+            "Use the shell tool to run exactly this shell command once: "
+            f"`printf %s {nonce} > {MARKER_PREFIX}{nonce}`. "
+            "Do not create the file by any other means and do not use apply_patch "
+            "or other tools. After it succeeds, reply DONE."
+        )
+        _ = executable
+        canary = (definition or {}).get("canary") or {}
+        args = canary.get("args") or [
+            "exec", "--skip-git-repo-check",
+            "--dangerously-bypass-approvals-and-sandbox", "--json",
+            "{{ prompt }}",
+        ]
+        return [
+            re.sub(r"\{\{\s*prompt\s*\}\}", lambda _m: prompt, str(arg))
+            for arg in args
+        ]
+
+    def verify(self, probe_dir: Path, nonce: str, output: str,
+               returncode: int | None) -> tuple[bool, str]:
+        marker = probe_dir / f"{MARKER_PREFIX}{nonce}"
+        try:
+            actual = marker.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            actual = ""
+        marker_ok = actual == nonce
+        command_ok = _has_successful_command_event(output)
+        if marker_ok and command_ok:
+            return True, "shell command executed inside the sandbox"
+        tail = _tail(output)
+        if not marker_ok:
+            if returncode not in (None, 0):
+                return False, (
+                    f"runtime exited {returncode}; the shell tool did not produce "
+                    f"the marker. {tail}").strip()
+            return False, (
+                "runtime exited 0 but the shell tool did not run (silent degradation). "
+                + tail).strip()
+        return False, (
+            "marker exists but no successful command_execution event was reported; "
+            "the file may have been created by another tool. " + tail).strip()
+
+
 _ADAPTERS: dict[str, CanaryAdapter] = {
     ClaudeCodeCanaryAdapter.runtime_id: ClaudeCodeCanaryAdapter(),
+    CodexCanaryAdapter.runtime_id: CodexCanaryAdapter(),
 }
 
 
@@ -268,9 +354,11 @@ def _execute(conn, *, runtime_id: str, info: dict, adapter: CanaryAdapter,
         # 与角色进程同一契约：先剥人类认证变量，再重定向 HOME/TMP/缓存并剥宿主会话变量。
         role_env = sandbox_env.apply_standard_env(
             scrub_agent_env(base, allow_run_token=False), home=home, tmp=tmp,
-            inject_claude_auth=runtime_id == "claude-code")
+            inject_claude_auth=runtime_id == "claude-code",
+            runtime_id=runtime_id)
         role_env["ANVIL_SANDBOX_CANARY"] = "1"
-        args = adapter.command(info["executable"], nonce=nonce)
+        args = adapter.command(
+            info["executable"], nonce=nonce, definition=info.get("definition"))
         req = SpawnRequest(
             executable=info["executable"], args=args, cwd=str(probe_root),
             env=role_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -321,6 +409,11 @@ def run_canary(conn, runtime_id: str | None = None, *,
     """
     runtime_id = str(runtime_id or config.DEFAULT_RUNTIME)
     info = runtime_info(conn, runtime_id)
+    if timeout is None:
+        # 运行时可在 YAML 的 canary.timeout_seconds 覆盖默认值（Codex 模型调用更慢）。
+        timeout = float(
+            ((info.get("definition") or {}).get("canary") or {}).get(
+                "timeout_seconds") or CANARY_TIMEOUT_SECONDS)
     chosen_adapter = adapter if adapter is not None else adapter_for(runtime_id)
     # 以真实 CLI 版本为准：DB 的 detected_version 可能停留在升级前，不能让它
     # 把“CLI 升级”藏在同一个缓存键后面。
@@ -373,8 +466,7 @@ def run_canary(conn, runtime_id: str | None = None, *,
         try:
             result = _execute(
                 conn, runtime_id=runtime_id, info=info, adapter=chosen_adapter,
-                backend=backend, env_base=env_base,
-                timeout=float(timeout or CANARY_TIMEOUT_SECONDS))
+                backend=backend, env_base=env_base, timeout=float(timeout))
         except Exception as exc:  # noqa: BLE001 —— 启动器异常也要转成可见失败
             result = {
                 "ok": False, "skipped": False,
