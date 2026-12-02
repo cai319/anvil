@@ -85,6 +85,41 @@ def test_deliverable_update_maps_to_patch(captured):
     assert call["body"] == {"title": "新标题", "description": "新说明"}
 
 
+def test_deliverable_add_links_finding(captured):
+    r = runner.invoke(cli.app, [
+        "task", "deliverable", "add", "T1", "--title", "PoC 脚本",
+        "--path", "poc/repro.py", "--finding", "F-123"])
+    assert r.exit_code == 0, r.output
+    body = captured[-1]["body"]
+    assert body["finding_id"] == "F-123"
+    assert body["ref"] == "poc/repro.py"
+
+
+def test_deliverable_update_links_finding(captured):
+    r = runner.invoke(cli.app, [
+        "task", "deliverable", "update", "T1", "--id", "dlv_1",
+        "--finding", "F-123"])
+    assert r.exit_code == 0, r.output
+    call = captured[-1]
+    assert call["method"] == "PATCH"
+    assert call["body"] == {"finding_id": "F-123"}
+
+
+def test_deliverable_update_no_finding_clears_link(captured):
+    r = runner.invoke(cli.app, [
+        "task", "deliverable", "update", "T1", "--id", "dlv_1", "--no-finding"])
+    assert r.exit_code == 0, r.output
+    assert captured[-1]["body"] == {"finding_id": None}
+
+
+def test_deliverable_finding_and_no_finding_conflict(captured):
+    r = runner.invoke(cli.app, [
+        "task", "deliverable", "update", "T1", "--id", "dlv_1",
+        "--finding", "F-123", "--no-finding"])
+    assert r.exit_code == 2, r.output
+    assert not captured
+
+
 def test_deliverable_remove_maps_to_delete(captured):
     r = runner.invoke(cli.app, [
         "task", "deliverable", "remove", "T1", "--id", "dlv_1"])

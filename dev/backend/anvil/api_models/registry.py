@@ -24,7 +24,10 @@ from .events import (
     EventLedgerRowOut,
     EventsStatsOut,
 )
-from .findings import FindingExternalResultOut
+from .findings import (
+    FindingArtifactsOut,
+    FindingExternalResultOut,
+)
 from .governance import (
     AuditRowOut,
     BudgetOut,
@@ -293,6 +296,7 @@ _register("tasks.dispatches", {
 })
 
 _register("findings", {
+    "get_finding_artifacts": FindingArtifactsOut,
     "complete_finding_board": FindingBoardOut,
     "reopen_finding_board": FindingBoardOut,
     "external_submit_findings": FindingExternalResultOut,

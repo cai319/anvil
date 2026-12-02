@@ -6,7 +6,7 @@ exposing every public model, so route registration does not change.
 
 The generated OpenAPI document must stay byte-for-byte identical (canonical
 JSON). The digest below was captured from the pre-split module through the
-existing ``dev/backend/dump_openapi.py`` seam (327 paths / 290 schemas).
+existing ``dev/backend/dump_openapi.py`` seam (328 paths / 293 schemas).
 """
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ from anvil import api_models
 
 # sha256 of canonical JSON (sort_keys=True, compact separators) dumped before
 # the split. A mismatch means a model, field, route, or schema changed.
-# Re-captured for v1.71.0: the only delta from the 1.70.0 digest is the
-# version-pinned `info.version` field ("1.70.0" -> "1.71.0").
-OPENAPI_SHA256 = "b5621748cb25a3dd50bb53f89d4071fe08100faf8cad38d735b26256a4330c8e"
+# Re-captured for v1.72.0: version-pinned `info.version`, deliverable
+# category/finding_id fields, and the finding-artifacts endpoint/model.
+OPENAPI_SHA256 = "fe88b112604af58ac6d31e11ac72239fcedbfb899bcdf55d2723c67cf6c17fcb"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -116,7 +116,7 @@ def test_legacy_surface_still_resolves():
 
 
 def test_response_registry_is_unchanged():
-    assert len(api_models.RESPONSE_MODELS) == 290
+    assert len(api_models.RESPONSE_MODELS) == 291
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

@@ -34,7 +34,8 @@ def create_task_deliverable(tid: str, body: DeliverableIn,
         return deliverables.create_explicit(
             conn, tid, kind=body.kind, title=body.title,
             description=body.description, ref=body.ref,
-            step_id=body.step_id, created_by=auth.role)
+            step_id=body.step_id, finding_id=body.finding_id,
+            created_by=auth.role)
     except deliverables.DeliverableConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:

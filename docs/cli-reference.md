@@ -249,7 +249,11 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
 - **交付件页面**：执行角色用 `anvil task deliverable add <任务> --title ... --path|--url`
   登记最终交付件；`list` 查看自动聚合 + 显式登记，`update/remove --id` 维护显式条目。
   页面只读展示，文件经任务鉴权端点打开；自动聚合来自步骤证据、切片 `deliverables`
-  与设计/契约产物。
+  与设计/契约产物。自动条目按读取时规则分类：URL 证据、切片声明与设计/契约产物为
+  核心交付件，其余 step evidence 的 file/artifact 为过程文件（页面折叠展示）。
+  交付件可用 `--finding <finding-id>` 显式挂到某个问题板 finding（`add`/`update`），
+  `update --no-finding` 解除关联；finding 详情只展示该 finding 名下的交付件与 POC
+  artifacts，任务交付件页不再列出这些条目。删除 finding 只解绑交付件，不删除条目。
 - **交付件按属性登记，不逐文件**：先整理成 5–15 个类别（项目源码、设计文档、问题清单、
   自动化测试、构建产物、验证证据、配置等），每类只登记 1 条；`--kind artifact`
   的 `--path` 指向目录或类别清单，`--description` 写范围、文件数与索引。只有独立可

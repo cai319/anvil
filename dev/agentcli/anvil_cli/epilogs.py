@@ -73,11 +73,12 @@ TASK_EPILOG = """\b
   knowledge-list <id>                   任务共享知识
   knowledge-write <id> --title --tldr --kind   写任务知识（知识收割者仅 proposed）
   knowledge-delete <id> --id <kid>      删除任务知识（human）
-  deliverable add <id> --title --path|--url [--kind] [--description]
+  deliverable add <id> --title --path|--url [--kind] [--description] [--finding <fid>]
                                         显式登记最终交付件（页面可见、human 可打开）
   deliverable list <id>                 列出自动聚合 + 显式登记交付件
   deliverable update <id> --id <did> [--title/--description/--path/--url/--kind]
-                                        修正显式交付件
+          [--finding <fid> | --no-finding]
+                                        修正显式交付件 / 关联或解除 finding
   deliverable remove <id> --id <did>    删除显式交付件（自动聚合条目只读）
 
 示例:
@@ -114,6 +115,9 @@ TASK_EPILOG = """\b
     --description "结论与风险" --path docs/report.md
   anvil task deliverable add $ANVIL_TASK_ID --title "外部文档" \\
     --url https://example.com/doc --kind url
+  anvil task deliverable add $ANVIL_TASK_ID --title "PoC 脚本" \\
+    --path poc/repro.py --finding <finding-id>   # 挂到问题板 finding
+  anvil task deliverable update $ANVIL_TASK_ID --id <did> --no-finding  # 解除关联
 
 提示: 交付件按属性/类别登记（项目源码/设计文档/问题清单/测试/产物/证据），不要逐文件。
 提示: 工作流任务先看 `anvil step show <workflow-id>`；步骤操作不要用 task claim/submit。
