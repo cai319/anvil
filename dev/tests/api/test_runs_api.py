@@ -15,8 +15,12 @@ def _no_spawn(app):
     app.state.orchestrator = None
 
 
-async def test_start_run_accepts_cycle_key_and_returns_cycle_only(client, app):
-    """创建 run 以 cycle_key 为入口；响应只暴露 cycle_key，DB 仍双写兼容列。"""
+async def test_start_run_accepts_cycle_key_and_returns_cycle_only(client):
+    """API 契约：创建 run 以 cycle_key 为入口，响应只暴露 cycle_key。
+
+    持久化列（不写 legacy slice_key）由 ``test_runs_lifecycle`` 拥有；这里只做
+    响应序列化 smoke，避免在 API 层重复断言存储细节。
+    """
     created = await client.post(
         f"{API}/runs",
         json={"role_slug": "qa-role", "cycle_key": "cycle-api"},
@@ -26,16 +30,6 @@ async def test_start_run_accepts_cycle_key_and_returns_cycle_only(client, app):
     run = created.json()
     assert run["cycle_key"] == "cycle-api"
     assert "slice_key" not in run
-
-    conn = open_conn(app.state.db_path)
-    try:
-        row = conn.execute(
-            "SELECT slice_key, cycle_key FROM runs WHERE id=?", (run["id"],)
-        ).fetchone()
-    finally:
-        conn.close()
-    assert row["slice_key"] in (None, "")
-    assert row["cycle_key"] == "cycle-api"
 
 
 async def test_start_run_cycle_key_is_idempotent_and_slice_key_rejected(client):

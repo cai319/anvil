@@ -131,18 +131,7 @@ async def test_me_inbox_commit_cycle_key_writes_cycle_only_cursor(client, app):
     assert body["cycle_key"] == "A"
     assert "slice_key" not in body
     assert body["cursor"] == up_to
-
-    conn = open_conn(app.state.db_path)
-    try:
-        row = conn.execute(
-            "SELECT slice_key, cycle_key FROM role_inbox_cursors "
-            "WHERE role_slug='developer' AND task_id='T-IB-COMMIT' "
-            "AND COALESCE(cycle_key, slice_key)='A'").fetchone()
-    finally:
-        conn.close()
-    assert row is not None
-    assert row["slice_key"] in (None, "")
-    assert row["cycle_key"] == "A"
+    # cursor 行只写 cycle_key 的持久化由 tests/test_agent_inbox.py 拥有。
 
     a_after = await client.get(
         f"{API}/me/inbox?task_id=T-IB-COMMIT&cycle_key=A",
