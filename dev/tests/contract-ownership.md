@@ -72,3 +72,106 @@ python -m scripts.benchmarks.coverage_snapshot --targets tests \
 `compare_snapshots` 结果：`ok=true, overall_delta=0.0, regressions=[]`。
 全量后端：**2447 passed / 77 skipped**（前后两次完整运行一致）。
 断言删除不改变生产代码执行路径，覆盖率不下降。
+
+## 权限矩阵（v1.71 #195）
+
+权限契约的唯一新增入口是 `api/test_permission_matrix.py`：一张
+`role × task/step state × endpoint/action -> expected status` 的参数化表
+（139 行 + 1 个表结构自检）。
+每一行是一个独立 `case_id`，端点调用与鉴权 fixture 与原测试一致：
+
+- `role` ∈ `human | agent | system`；`agent` 使用真实 `sessions` 行
+  （不是 `ANVIL_TEST_AUTH` 旁路），`system` 使用保留伪角色 `system`。
+- `state` 取任务状态（`todo/in_review/done/closed`）、步骤状态
+  （`submitted/running`）或范围状态（`participant/non_participant/bound`）。
+- 期望值只来自公开 HTTP 状态（403/409/2xx），不触碰内部实现。
+
+新增权限规则时先加一行到 `CASES`，再补一个 `setup(...)` 资源工厂；不要把
+同一条规则复制成独立的测试函数。原有场景测试保留为回归 smoke，矩阵行号即
+下方映射；因此不会因为“并入表”而丢失任何 403/409 场景。
+
+### 原测试 -> 矩阵行映射
+
+| 原测试（`tests/api/`） | 矩阵 `case_id` |
+|---|---|
+| `test_security_human_only.py::test_agent_cannot_review_task` | `security_human_only.review_task_{agent,system,human}` |
+| `::test_agent_cannot_review_workflow_gate` | `security_human_only.review_step_{agent,system,human}` |
+| `::test_agent_cannot_delete_or_patch_task` | `security_human_only.{patch,delete}_task_{agent,human}` |
+| `::test_agent_cannot_approve_drafts_or_budget` | `security_human_only.approve_draft_{agent,human}`、`budget.put_{agent,human}` |
+| `test_task_state_machine.py::test_done_is_final` | `task_state.done_{cancel,reopen,unclaim,patch}_human` |
+| `::test_closed_only_reopens_to_todo` | `task_state.closed_{cancel,patch,unclaim,reopen}_human` |
+| `test_security_hardening.py::test_runtime_registration_is_human_only` | `security_hardening.runtime_register_{agent,human}` |
+| `::test_role_token_cannot_touch_unrelated_bound_task` | `security_hardening.comment_{bound_none,participant}_agent` |
+| `::test_agent_task_list_and_read_are_scoped` | `conformance.task_read_{participant,non_participant}` |
+| `::test_agent_cannot_read_other_tasks_board_drafts` | `security_hardening.board_draft_non_participant` |
+| `::test_read_endpoint_authorization_matrix` | `security_hardening.{workspace_read,run_read,task_knowledge_repos,inbox_bound}_*`、`templates.list_*` |
+| `::test_board_draft_created_by_comes_from_principal` | `board_draft.create_{cross_task,participant}` |
+| `::test_run_token_cannot_read_another_task_inbox` | `security_hardening.inbox_bound_{other,own}_task` |
+| `::test_mcp_env_never_returned_and_reads_are_human_only` | `mcp.{list,create}_{agent,human}` |
+| `::test_runtime_definition_and_events_are_human_only` | `security_hardening.runtime_definition_read_{agent,human}` |
+| `test_conformance_fixes.py` 提醒/run/派发/读取/审计段 | `reminders.*`、`runs.create_agent`、`conformance.{dispatch,plan}_agent`、`conformance.{timeline,diff,workspace_tree,run_read}_*`、`audit.list_{agent,human}` |
+| `test_runtimes.py::test_default_runtime_set_requires_human` | `runtimes.default_set_{agent,human}` |
+| `test_runtime_definition.py::test_definition_put_requires_human` | `runtime_definition.put_agent` |
+| `test_sandbox_api.py` 权限段 | `sandbox.{status,self_check}_{agent,human}` |
+| `test_reconcile_api.py` 权限段 | `reconcile.{read,repair}_{agent,human}` |
+| `test_tokens_reset_api.py::test_token_counter_reset_is_two_scope` | `tokens.reset_{agent,human}` |
+| `test_role_session_reset.py::test_role_session_reset_requires_human` | `role_session_reset.agent` |
+| `test_role_runtime.py::test_update_role_runtime_requires_human` | `role_runtime.put_agent` |
+| `test_role_avatar.py::test_avatar_update_requires_human` | `avatar.put_agent` |
+| `test_knowledge_library.py` 三个 human-only 用例 | `knowledge.{cards,task_cards,stats}_{agent,human}` |
+| `test_task_knowledge.py` 权限段 | `task_knowledge.{read,write}_*` |
+| `test_issue_board_enable.py::test_enable_rejects_archived_task_and_non_human` | `issue_board.enable_agent` |
+| `test_issue_board_api.py` 权限段 | `findings.create_{non_reviewer,human,reviewer}`、`issue_board.agent_create_board_task`、`reviewers.assign_{agent,human}` |
+| `test_workflow_template_delete.py::test_delete_requires_human_and_status_filters` | `templates.delete_{agent,human}` |
+| `test_workflow_templates_api.py::test_template_mutations_require_human` | `workflow_templates.create_agent` |
+| `test_subagent_api.py::test_subagent_read_endpoints` | `subagent.read_other_role` |
+| `test_check_jobs_api.py::test_agent_check_requires_bound_task` | `check_jobs.create_{unbound,bound}_agent` |
+| `test_poc_jobs_api.py` / `test_poc_jobs_m2b.py` 权限段 | `poc_jobs.{create,list,approve,reject}_*` |
+| `test_context_note.py::test_context_note_permission_and_future_prompt` | `context_note.non_participant` |
+| `test_task_deliverables_explicit_api.py` 权限段 | `deliverables.write_{participant,non_participant,human}` |
+| `test_memory.py::test_knowledge_search_validation_and_task_permission` | `memory.search_cross_task_agent` |
+| `test_lesson_detail.py::test_harvesting_role_can_fill_lesson_fields` | `lesson.fill_non_owner` |
+| `test_subtask_guard.py` 权限段 | `subtask_guard.{top_level,foreign_parent,own_parent,override_repo,override_branch}_*` |
+| `test_workspace_knowledge.py` 权限段 | `workspace_knowledge.{create_non_member,harvest_non_member,approve_agent}` |
+| `test_action_cards.py::test_agent_prepares_human_executes` | `action_card.approve_{agent,human}` |
+| `test_work_items_api.py::test_work_items_requires_human` | `work_items.list_{agent,human}` |
+| `test_role_expand.py` 权限段 | `role_expand.{agent_without_approval,human_forbidden}` |
+| `test_role_suggestion_api.py::test_non_planner_cannot_bind_roster` | `role_suggestion.assign_existing_non_planner` |
+| `test_delegation.py` 403 段 | `delegation.{wrong_parent_step_role,parent_step_role_human,owner_cannot_accept}` |
+| `test_delegation_observability.py::test_metrics_expose_delegation_observability` | `delegation.wrong_parent_step_role`（同一父步骤角色规则） |
+| `test_knowledge_harvest_reminders.py::test_cindy_can_propose_task_knowledge_only` | `knowledge.forced_status_agent` |
+| `test_m4_completion.py::test_run_session_token_binds_role_and_task` | `m4_completion.claim_bound_other` |
+
+### 保留在域测试、不并入矩阵的 403 / 409
+
+这些不是“角色 × 状态”的通用鉴权规则，或需要断言错误正文/工具配置，继续由
+所属域测试拥有，避免矩阵丢掉它们的外部可见契约：
+
+- 认证机制：`test_security_hardening.py` 的共享 token 冒充、events query-token；
+  `test_request_auth_dedupe.py` 的旁路复用。
+- 域契约：`test_artifact_sync_template.py`（委派指引正文）、
+  `test_issue_board_export.py`（外部工具权限）。
+- 非鉴权 409：workflow revision / 乐观锁版本冲突 / 模板校验 / artifact 指纹 /
+  配额上限等，留在各自域测试；矩阵只覆盖任务与步骤状态导致的 409。
+
+### 覆盖率快照（#195 前后）
+
+```bash
+cd dev
+python -m scripts.benchmarks.coverage_snapshot --targets tests \
+    --output /tmp/195-coverage-before.json --data-file /tmp/195-before.coverage
+python -m scripts.benchmarks.coverage_snapshot --targets tests \
+    --output /tmp/195-coverage-after.json --data-file /tmp/195-after.coverage \
+    --baseline /tmp/195-coverage-before.json --compare
+```
+
+| 快照 | 总覆盖率 | statements | missing |
+|---|---:|---:|---:|
+| 矩阵加入前（本分支基线） | 81.69% | 44554 | 8158 |
+| 矩阵加入后 | 81.70% | 44554 | 8154 |
+
+`compare_snapshots` 结果：`ok=true, overall_delta=+0.01, regressions=[]`。
+全量测试：**2587 passed / 77 skipped**。一次 coverage 运行中
+`tests/test_daemon.py::test_context_rotation_saves_knowledge_snapshot`
+在并发负载下偶发失败，单独重跑与整套重跑均通过（与本票无关的 daemon 计时用例）。
+API 子集 **908 passed**。
