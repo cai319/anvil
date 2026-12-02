@@ -256,3 +256,59 @@ python -m scripts.benchmarks.lock_benchmark \
 - 全部数值仅用于同一环境的相对比较：固定机器、相同参数多次运行。一次默认运行
   约 1 秒，远低于 60 秒上限。
 
+## 10. 全局锁 vs per-task 锁对比与默认切换（#187）
+
+v1.71 起 `WORKFLOW_LOCK_SCOPE` 默认是 **`task`**：无关任务可并行推进，同一任务
+仍串行；跨进程 per-task DB lease 不变。`global` 保留一个 release 作为显式回退。
+
+作用域通过 `ANVIL_WORKFLOW_LOCK_SCOPE` 选择（启动前设置，需重启服务）：
+
+| 值 | 作用域 |
+|---|---|
+| 未设置 / `task` | per-task（默认） |
+| `global` | 进程级全局锁（v1.70 行为，回退用） |
+| 其他任意值 | 确定性回退到默认 `task`（不报错；避免 typo 静默回退到全局锁） |
+
+### 对比数字（#185 基准，同机同种子同配置）
+
+命令（每个模式各跑 5 次；`cd dev`）：
+
+```bash
+# 全局锁（回退路径）
+ANVIL_WORKFLOW_LOCK_SCOPE=global python -m scripts.benchmarks.lock_benchmark \
+  --db /tmp/lock-bench-global.db --output /tmp/lock-global-N.json
+
+# per-task 锁（v1.71 默认；也可直接不设该环境变量）
+ANVIL_WORKFLOW_LOCK_SCOPE=task python -m scripts.benchmarks.lock_benchmark \
+  --db /tmp/lock-bench-task.db --output /tmp/lock-task-N.json
+```
+
+固定配置：`--tasks 24 --steps-per-task 6 --tick-interval-ms 0 --workers 4`，
+seed 185，种子 digest `1f6b9923ef30217e1fe60e73b93e8ff6af3cbb15c317dbf5e2c629578bba6332`，
+7 tick，每 tick 推进 24 个任务（共 144 步），无 agent/模型调用。
+环境：macOS 27.2.1 arm64，Python 3.14.5；每模式 5 次运行。
+
+| 指标（5 次聚合） | global | task | 变化 |
+|---|---|---|---|
+| 总完成时间 mean | 882.4 ms | 639.3 ms | **-27.5%** |
+| 总完成时间 sd / 范围 | 8.6 ms / 869.0–889.8 | 24.3 ms / 609.6–669.3 | 变异系数 1.0% → 3.8% |
+| tick 成本 mean | 123.5 ms | 88.6 ms | **-28.3%** |
+| tick 成本 p50 | 122.3 ms | 87.4 ms | -28.5% |
+| tick 成本 p95 | 130.0 ms | 98.3 ms | -24.4% |
+| tick 成本 max | 131.1 ms | 99.7 ms | -24.0% |
+| tasks advanced / tick (mean/min/max) | 20.57 / 0 / 24 | 20.57 / 0 / 24 | 相同 |
+
+> tick 的 mean/p50/p95/max 为 5 次运行各自摘要值的平均。两模式完成的任务数、
+> tick 数、每 tick 推进数一致，差异来自进程内锁的串行临界路径：global 下 4 个
+> worker 全部排队，task 下互不相关任务可并行。task 模式运行间波动略大
+> （cv 3.8% vs 1.0%），但每次仍明显快于 global 的所有运行。
+
+### 回退
+
+```bash
+# 在启动 backend 的进程环境中设置，然后重启服务
+ANVIL_WORKFLOW_LOCK_SCOPE=global
+```
+
+回退后行为与 v1.70 一致（单个进程级 `RLock`）；DB lease、CAS、状态转换均不变。
+v1.72 再评估是否删除 global 路径。
