@@ -15,9 +15,9 @@ Scope note (keep this honest):
   therefore the ``workflow_steps`` writers below.
 * The map names the **canonical** writer for each table's lifecycle/status
   facts. Some modules still contain direct SQL writes for legacy or
-  transactional reasons (recorded in ``DIRECT_WRITE_EXCEPTIONS``). This ticket
-  documents the boundary; it does **not** move ownership. Consolidating the
-  remaining direct writes is deferred to v1.71 per spec #134.
+  transactional reasons (recorded in ``DIRECT_WRITE_EXCEPTIONS``). This module
+  documents the boundary. v1.71 #183 consolidated every ``runs`` write into
+  ``services.runs`` (migrations excepted), so that table has no exceptions.
 * Reconcile reporting is read-only. Repairs run only through the human
   ``POST /api/v1/system/reconcile/repair`` endpoint (see
   ``services/reconcile.repair``), never from the scheduler tick.
@@ -126,6 +126,7 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
             "tests/test_runs_lifecycle.py",
             "tests/graph/test_state_cas.py",
             "tests/graph/test_lifecycle_core.py",
+            "tests/test_state_writer_map.py",
         ),
     },
     "run_subagents": {
@@ -280,15 +281,8 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
         "anvil.services.reviews",
         "anvil.db",  # migrations
     ),
-    "runs": (
-        "anvil.graph.nodes",  # lifecycle graph owns run transitions
-        "anvil.scheduler",  # restart recovery / counters
-        "anvil.services.dispatch",
-        "anvil.services.delivery_queue",
-        "anvil.services.context_engine",
-        "anvil.services.rsi",
-        "anvil.db",  # migrations
-    ),
+    # #183: status and non-status run writes all go through services.runs.
+    "runs": (),
     "role_sessions": (
         "anvil.scheduler",  # dead-session cleanup
         "anvil.services.daemon",

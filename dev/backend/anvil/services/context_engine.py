@@ -6,7 +6,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .. import config, run_status
+from .. import config
 from ..db import open_conn
 from ..util import jdumps, jloads, now_iso
 from . import ledger
@@ -829,10 +829,8 @@ class ContextEngineMixin:
                 else:
                     # 正常结束且未触发轮换：连续计数归零。
                     if run_id:
-                        conn.execute(
-                            "UPDATE runs SET context_rotation_count=0 WHERE id=? "
-                            f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
-                            (run_id,))
+                        from . import runs as runs_service
+                        runs_service.reset_context_rotation_count(conn, run_id)
                         conn.commit()
                     self._flush_next_locked(conn, r)
                 self._release_reminder_process(conn, r, run_id, reminder_row)

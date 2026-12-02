@@ -277,18 +277,9 @@ def append_wake_note(conn: sqlite3.Connection, run_id: str | None, note: str,
     """追加一次性 continuation；多个派遣结果不会被 COALESCE 吞掉。
 
     once_marker 用于 scheduler 重试：同一 marker 已存在时不再重复追加。
+    run 行写入统一走 ``services.runs``。
     """
-    if not run_id or not note.strip():
-        return
-    row = conn.execute(
-        "SELECT wake_note FROM runs WHERE id=?", (run_id,)).fetchone()
-    if row is None:
-        return
-    existing = str(row["wake_note"] or "").strip()
-    if once_marker and once_marker in existing:
-        return
-    merged = (existing + "\n\n" + note.strip()) if existing else note.strip()
-    conn.execute("UPDATE runs SET wake_note=? WHERE id=?", (merged, run_id))
+    runs_service.append_wake_note(conn, run_id, note, once_marker=once_marker)
 
 
 def _result_summary(conn: sqlite3.Connection, task_id: str, limit: int = 1500) -> str:
@@ -642,17 +633,12 @@ def record_context_return(conn: sqlite3.Connection, *, switched_run_id: str,
     if same_pending:
         # 同一目标重复 arm：只恢复可见性，不刷新 armed_at/attempts/backoff，
         # 否则高频 mention 可以无限延长“有界等待”。
-        conn.execute(
-            "UPDATE runs SET context_return_after_turn=1, context_returned_at=NULL "
-            "WHERE id=?", (switched_run_id,))
+        runs_service.touch_context_return(conn, switched_run_id)
     else:
         # 目标变化：重置 TTL/attempts，并记录新的 arm 时间。
-        conn.execute(
-            "UPDATE runs SET context_return_context_key=?, context_return_run_id=?, "
-            "context_return_after_turn=1, context_returned_at=NULL, "
-            "context_return_attempts=0, context_return_last_attempt_at=NULL, "
-            "context_return_armed_at=? WHERE id=?",
-            (return_context_key, return_run_id, now, switched_run_id))
+        runs_service.arm_context_return(
+            conn, switched_run_id, return_run_id=return_run_id,
+            armed_at=now, context_key=return_context_key)
     conn.commit()
 
 
@@ -788,11 +774,8 @@ def rearm_context_return(conn: sqlite3.Connection, run_id: str) -> bool:
                               "rearm without target")
         conn.commit()
         return False
-    conn.execute(
-        "UPDATE runs SET context_return_run_id=?, context_return_after_turn=1, "
-        "context_returned_at=NULL, context_return_attempts=0, "
-        "context_return_last_attempt_at=NULL, context_return_armed_at=? WHERE id=?",
-        (target_id, now_iso(), run_id))
+    runs_service.arm_context_return(
+        conn, run_id, return_run_id=target_id, armed_at=now_iso())
     conn.commit()
     return True
 
@@ -880,9 +863,7 @@ def _context_return_valid(conn: sqlite3.Connection, ret: sqlite3.Row,
 
 
 def _clear_context_return(conn: sqlite3.Connection, run_id: str, now: str) -> None:
-    conn.execute(
-        "UPDATE runs SET context_return_after_turn=0, context_returned_at=? WHERE id=?",
-        (now, run_id))
+    runs_service.clear_context_return(conn, run_id, now)
 
 
 def _context_return_arm_token(run: dict) -> str:
@@ -892,12 +873,8 @@ def _context_return_arm_token(run: dict) -> str:
 def _clear_context_return_if_current(conn: sqlite3.Connection, run: dict,
                                      now: str) -> bool:
     """代际 CAS：只有 armed_at 仍是快照值时才清，避免清掉刚被重新 arm 的目标。"""
-    cur = conn.execute(
-        "UPDATE runs SET context_return_after_turn=0, context_returned_at=? "
-        "WHERE id=? AND context_return_after_turn=1 "
-        "AND IFNULL(context_return_armed_at,'')=?",
-        (now, run["id"], _context_return_arm_token(run)))
-    return cur.rowcount > 0
+    return runs_service.clear_context_return_if_current(
+        conn, run["id"], armed_at=_context_return_arm_token(run), now=now)
 
 
 def resolve_context_returns(conn: sqlite3.Connection, pump) -> int:
@@ -996,17 +973,13 @@ def resolve_context_returns(conn: sqlite3.Connection, pump) -> int:
         # 代际 CAS：期间若被二次 arm 改了 armed_at，rowcount=0，交由下一 tick。
         now = now_iso()
         claimed: list[dict] = []
+        claimable_statuses = (
+            run_status.SUSPENDED_RUN_STATUSES + run_status.TERMINAL_RUN_STATUSES)
         for run in valid:
-            cur = conn.execute(
-                "UPDATE runs SET context_return_attempts=?, "
-                "context_return_last_attempt_at=? "
-                "WHERE id=? AND context_return_after_turn=1 "
-                "AND context_returned_at IS NULL "
-                "AND status IN "
-                f"({run_status.sql_list(run_status.SUSPENDED_RUN_STATUSES + run_status.TERMINAL_RUN_STATUSES)}) "
-                "AND IFNULL(context_return_armed_at,'')=?",
-                (attempts, now, run["id"], _context_return_arm_token(run)))
-            if cur.rowcount:
+            if runs_service.claim_context_return_attempt(
+                    conn, run["id"], attempts=attempts, attempted_at=now,
+                    armed_at=_context_return_arm_token(run),
+                    from_statuses=claimable_statuses):
                 claimed.append(run)
         conn.commit()
         if not claimed:

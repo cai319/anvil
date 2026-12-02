@@ -228,6 +228,34 @@ def test_heal_stale_runs_suspends_orphans(conn, monkeypatch):
     assert runs_service.get_run(conn, "R2")["status"] == "suspended"
 
 
+def test_set_status_commit_false_joins_caller_transaction(conn):
+    """#183：事务内调用方可以用 commit=False 把状态迁移并入 BEGIN IMMEDIATE。"""
+    _mk_run(conn, status="running")
+    conn.execute("BEGIN IMMEDIATE")
+    assert runs_service.set_status(
+        conn, "R1", "completed", ended_at="2026-01-02T00:00:00+00:00",
+        from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False) is True
+    conn.rollback()
+    row = conn.execute("SELECT status FROM runs WHERE id='R1'").fetchone()
+    assert row["status"] == "running"
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM events WHERE event_type='run.status_changed'"
+    ).fetchone()["n"] == 0
+
+
+def test_abandon_active_runs_for_task_cas_only_active(conn):
+    """#183：任务关闭只放弃活跃 run；终态与其它任务的 run 保持不变。"""
+    _mk_run(conn, rid="A", task="T1", status="running")
+    _mk_run(conn, rid="B", task="T1", status="completed")
+    _mk_run(conn, rid="C", task="T2", status="running")
+    assert runs_service.abandon_active_runs_for_task(conn, "T1") == 1
+    statuses = {
+        r["id"]: r["status"]
+        for r in conn.execute("SELECT id, status FROM runs").fetchall()
+    }
+    assert statuses == {"A": "abandoned", "B": "completed", "C": "running"}
+
+
 def test_set_status_cas_rejects_terminal_revival(conn):
     """failed 不能被并发 turn-result 覆盖回 suspended。"""
     _mk_run(conn, rid="R1", status="failed")

@@ -350,17 +350,17 @@ def preempt(conn: sqlite3.Connection, role: str, *, reason: str = "task wake") -
         "AND status IN ("
         + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES) + ")",
         (role, *run_status.ACTIVE_RUN_STATUSES)).fetchall()
+    from . import runs as runs_service  # 惰性导入避免循环
     now = now_iso()
     ids: list[str] = []
     for row in rows:
         run_id = str(row["id"])
         # CAS：只抢占仍是活跃态的 run；并发进入终态（完成/失败）不覆盖。
-        cur = conn.execute(
-            "UPDATE runs SET status='abandoned', ended_at=?, failure_class='preempted' "
-            f"WHERE id=? AND status IN "
-            f"({run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)})",
-            (now, run_id, *run_status.ACTIVE_RUN_STATUSES))
-        if cur.rowcount != 1:
+        if not runs_service.set_status(
+            conn, run_id, "abandoned", ended_at=now,
+            failure_class="preempted",
+            from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False,
+        ):
             continue
         _emit_once(
             conn, PREEMPT_EVENT, task_id=None, role=role, trigger="preempt",

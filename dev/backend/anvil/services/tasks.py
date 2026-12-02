@@ -1360,10 +1360,8 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
             "UPDATE task_role_claims SET status='released', lease_expires_at=NULL, "
             "updated_at=? WHERE task_id=? AND status IN ('pending','working')",
             (now_iso(), cid))
-        conn.execute(
-            "UPDATE runs SET status='abandoned', ended_at=? WHERE task_id=? "
-            f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
-            (now_iso(), cid))
+        from . import runs as runs_service  # 惰性导入避免循环
+        runs_service.abandon_active_runs_for_task(conn, cid, commit=False)
     # closed 是失败/终止，不是成功完成：派遣任务不再自动回切。
     now = now_iso()
     target_dispatch = conn.execute(

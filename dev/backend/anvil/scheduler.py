@@ -1043,10 +1043,9 @@ class Scheduler:
     def _exhaust_restart_recovery(self, conn, run: dict) -> None:
         """连续重启自动恢复超限：转 environment 并写系统通知，不标 failed。"""
         max_attempts = max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS))
-        conn.execute(
-            "UPDATE runs SET suspend_kind=?, recovery_exhausted=1 "
-            "WHERE id=? AND status='suspended'",
-            (runs_service.SUSPEND_ENVIRONMENT, run["id"]))
+        runs_service.mark_recovery_exhausted(
+            conn, run["id"], suspend_kind=runs_service.SUSPEND_ENVIRONMENT,
+            from_statuses=("suspended",))
         ledger.emit(
             conn, "run.recovery_exhausted",
             task_id=run.get("task_id"), workflow_id=run.get("workflow_id"),
@@ -1133,17 +1132,14 @@ class Scheduler:
                 # 失败尝试也计入恢复预算与退避：持久 pump 失败不能每 5 秒无限重试。
                 # 用 ended_at 记录本次失败时间，下一 tick 的指数退避以它为起点；
                 # 达到上限转 environment 并写通知（不标 failed）。
-                conn.execute(
-                    "UPDATE runs SET recovery_count=?, ended_at=? WHERE id=?",
-                    (attempts, now_dt.isoformat(), run_id))
+                runs_service.record_recovery_attempt(
+                    conn, run_id, attempts, ended_at=now_dt.isoformat())
                 conn.commit()
                 if attempts >= max_attempts:
                     self._exhaust_restart_recovery(
                         conn, {**run, "recovery_count": attempts})
                 continue
-            conn.execute(
-                "UPDATE runs SET recovery_count=recovery_count+1 WHERE id=?",
-                (run_id,))
+            runs_service.increment_recovery_count(conn, run_id)
             ledger.emit(
                 conn, "run.restart_recovery",
                 task_id=run.get("task_id"), workflow_id=run.get("workflow_id"),
@@ -1200,8 +1196,7 @@ class Scheduler:
                 if not ready:
                     continue
             if fc in self._RUN_NON_RETRYABLE:
-                conn.execute(
-                    "UPDATE runs SET recovery_exhausted=1 WHERE id=?", (run["id"],))
+                runs_service.mark_recovery_exhausted(conn, run["id"])
                 ledger.emit(
                     conn, "run.recovery_exhausted", task_id=task_id,
                     slice_key=slice_key, run_id=run["id"],
@@ -1233,8 +1228,7 @@ class Scheduler:
                 if elapsed is not None and elapsed < self._run_recovery_backoff(attempts):
                     continue
             if attempts > max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS)):
-                conn.execute(
-                    "UPDATE runs SET recovery_exhausted=1 WHERE id=?", (run["id"],))
+                runs_service.mark_recovery_exhausted(conn, run["id"])
                 ledger.emit(
                     conn, "run.recovery_exhausted", task_id=task_id,
                     slice_key=slice_key, run_id=run["id"],
@@ -1262,13 +1256,10 @@ class Scheduler:
                 conn, role, task_id, prompt=run.get("prompt"),
                 slice_key=slice_key, stage=run.get("stage"),
                 origin=run.get("origin") or "recovery")
-            conn.execute(
-                "UPDATE runs SET recovery_count=?, recovery_of_run_id=?, "
-                "wake_note=? WHERE id=?",
-                (attempts, run["id"], note, new["id"]))
-            conn.execute(
-                "UPDATE runs SET recovered_by=?, next_retry_at=NULL WHERE id=?",
-                (new["id"], run["id"]))
+            runs_service.link_recovery_run(
+                conn, new["id"], recovered_run_id=run["id"],
+                attempt=attempts, wake_note=note)
+            runs_service.mark_recovered_by(conn, run["id"], new["id"])
             ledger.emit(
                 conn, "run.auto_recovery", task_id=task_id, slice_key=slice_key,
                 run_id=new["id"], actor_type="system", actor="scheduler",

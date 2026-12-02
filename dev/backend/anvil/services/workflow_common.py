@@ -8,7 +8,7 @@ import threading
 import time
 from contextlib import contextmanager
 
-from .. import config, run_status
+from .. import config
 from ..util import ConflictError, jloads, now_iso
 from ..workflow_payload import normalize_weight, normalize_workflow_payload
 from . import leases, ledger
@@ -589,10 +589,8 @@ def _close_child_task_rows(conn: sqlite3.Connection, ids: list[str], now: str) -
             "UPDATE task_role_claims SET status='released', lease_expires_at=NULL, "
             "updated_at=? WHERE task_id=? AND status IN ('pending','working')",
             (now, tid))
-        conn.execute(
-            "UPDATE runs SET status='abandoned', ended_at=? WHERE task_id=? "
-            f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
-            (now, tid))
+        from . import runs as runs_service  # 惰性导入避免循环
+        runs_service.abandon_active_runs_for_task(conn, tid, commit=False)
 
 
 def close_step_delegations(conn: sqlite3.Connection, wid: str, step_id: str,

@@ -57,6 +57,61 @@ def test_direct_write_exceptions_reference_existing_modules():
             assert _resolve(dotted) is not None, f"{table}: bad module {dotted}"
 
 
+def test_runs_has_no_direct_write_exceptions():
+    """#183：runs 的状态与非状态写入全部收敛到 services.runs，例外清零。"""
+    assert state_writers.DIRECT_WRITE_EXCEPTIONS.get("runs", ()) == ()
+
+
+_RUN_UPDATE = re.compile(r"UPDATE\s+runs\s+SET\b", re.IGNORECASE)
+# ``services/runs.py`` is the sole writer; ``db`` holds one-time migrations.
+_RUN_WRITER_ALLOWLIST = ("services/runs.py",)
+_RUN_MIGRATION_PREFIXES = (("db",),)
+
+
+def _direct_run_update_offenders(root: pathlib.Path) -> list[str]:
+    """Every direct ``UPDATE runs SET`` outside the run service / migrations."""
+    offenders: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root)
+        if rel.as_posix() in _RUN_WRITER_ALLOWLIST:
+            continue
+        if any(rel.parts[:len(prefix)] == prefix
+               for prefix in _RUN_MIGRATION_PREFIXES):
+            continue
+        text = path.read_text(encoding="utf-8")
+        for match in _RUN_UPDATE.finditer(text):
+            line = text[: match.start()].count("\n") + 1
+            offenders.append(f"{rel.as_posix()}:{line}")
+    return offenders
+
+
+def test_run_status_and_metadata_writes_go_through_runs_service():
+    """守卫：api/graph/scheduler 等任何模块直接 ``UPDATE runs`` 都会失败。"""
+    offenders = _direct_run_update_offenders(BACKEND_ROOT)
+    assert offenders == [], (
+        "runs rows must be written through anvil.services.runs helpers "
+        "(status via set_status; other intent-named helpers):\n"
+        + "\n".join(offenders))
+
+
+def test_run_update_guard_scanner_is_not_vacuous(tmp_path):
+    """证明守卫扫描器确实能发现直写，同时放过服务写者与迁移。"""
+    (tmp_path / "services").mkdir()
+    (tmp_path / "db").mkdir()
+    (tmp_path / "services" / "runs.py").write_text(
+        'SQL = "UPDATE runs SET status=? WHERE id=?"\n', encoding="utf-8")
+    (tmp_path / "db" / "migrations.py").write_text(
+        'SQL = "UPDATE runs SET slice_key=NULL"\n', encoding="utf-8")
+    (tmp_path / "services" / "dispatch.py").write_text(
+        'SQL = "UPDATE runs SET wake_note=NULL WHERE id=?"\n', encoding="utf-8")
+    (tmp_path / "scheduler.py").write_text(
+        'SQL = ("UPDATE runs SET recovery_exhausted=1 "\n'
+        '       "WHERE id=?")\n', encoding="utf-8")
+    assert _direct_run_update_offenders(tmp_path) == [
+        "scheduler.py:1", "services/dispatch.py:1",
+    ]
+
+
 _UPDATE = re.compile(
     r"UPDATE\s+(?P<table>tasks|workflows|workflow_steps|runs)\b",
     re.IGNORECASE,

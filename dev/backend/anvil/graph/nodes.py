@@ -1,7 +1,7 @@
 """Run-lifecycle 图节点（project / spawn / submit / await_review / review / process_exit）。
 
 每个节点通过 `config["configurable"]["db_path"]` 开自己的连接、用 `thread_id`（= run_id）
-读写 `runs` 行。节点**只 `UPDATE runs`**，绝不重复调用 `services.tasks.*`——任务 5 态由
+读写 `runs` 行（写一律经 `services.runs`）。节点不重复调用 `services.tasks.*`——任务 5 态由
 端点负责变更（保住既有测试契约）。
 
 interrupt 恢复会从被 interrupt 的节点顶部重跑，因此 `interrupt()` 必须放在幂等节点里
@@ -1068,7 +1068,7 @@ def spawn_node(state: dict, config) -> dict:
             except Exception:  # noqa: BLE001
                 pass
             runs_service.set_native_session(conn, run_id, None)
-        conn.execute("UPDATE runs SET wake_note=NULL WHERE id=?", (run_id,))
+        runs_service.clear_wake_note(conn, run_id)
         conn.commit()
         return {}
     finally:
