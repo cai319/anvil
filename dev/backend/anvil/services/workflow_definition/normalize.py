@@ -1,4 +1,4 @@
-"""定义归一化：切片展开、schema v2 应用、默认 body 与 plan step 生成。"""
+"""定义归一化：切片展开、schema v2 应用、loop body 校验与 plan step 生成。"""
 from __future__ import annotations
 
 import sqlite3
@@ -19,7 +19,7 @@ from ._shared import (
     LOOP_HINT_PHASES, LOOP_V2_BODY_MAX, LOOP_V2_BODY_MIN, LOOP_V2_KINDS,
     LOOP_V2_MAX_CYCLES, LOOP_V2_MAX_DEPTH, LOOP_V2_MAX_EXPANDED_SLICES,
     LOOP_V2_MAX_TOP_LEVEL, REFACTOR_CYCLE_PHASES, SLICE_ID_RE,
-    _LOOP_V2_DEFAULT_BODY, _LOOP_V2_DEFAULT_REWORK, _LOOP_V2_REQUIRED_ROLES,
+    _LOOP_V2_DEFAULT_BODY, _LOOP_V2_DEFAULT_REWORK,
 )
 
 
@@ -412,7 +412,11 @@ def _validate_refactor_cycles(raw, *, where: str) -> None:
 
 def _apply_loop_v2_spec(conn: sqlite3.Connection, loop: dict, *,
                         where: str) -> dict:
-    """校验一个 v2 loop 的 kind/roles，并在缺 body 时生成默认阶段序列。"""
+    """校验一个 v2 loop 的 kind/roles/body。
+
+    每个 loop 的 body 必须由规划者为该任务显式设计；服务端不再按 kind
+    套用固定的默认阶段序列。
+    """
     from .. import roles as roles_service
 
     out = dict(loop)
@@ -448,15 +452,15 @@ def _apply_loop_v2_spec(conn: sqlite3.Connection, loop: dict, *,
         _validate_refactor_cycles(out.get("cycles"), where=f"{where}.cycles")
 
     body = out.get("body")
-    if body is None:
-        missing = [stage for stage in _LOOP_V2_REQUIRED_ROLES[kind]
-                   if stage not in roles]
-        if missing:
-            raise ConflictError(
-                f"{where}.roles is missing required stage(s) for {kind} loop: "
-                + ", ".join(f"{where}.roles.{stage}" for stage in missing))
-        body = _default_loop_body(kind, roles)
-        out["body"] = body
+    if not isinstance(body, list) or not body:
+        raise ConflictError(
+            f"{where}.body is required: design the loop stages for this task. "
+            "Each loop is different, so the server no longer fills a default body. "
+            "Give the body an explicit list of task-specific steps (any ids, roles "
+            "and depends_on the task needs). For runtime slicing, add a "
+            "`kind=plan_slices` producer step plus a step-level consumer loop with "
+            '`cycles: {"from_step": "<producer step id>"}` and a body designed for '
+            "this task.")
 
     if isinstance(body, list):
         new_body: list = []
@@ -902,9 +906,11 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
     if len(raw) >= 6 and len(roles) >= 2 and not decisions and not has_loop_step:
         raise ConflictError(
             f"workflow is a flat serial chain ({len(raw)} steps, {len(roles)} roles, "
-            "no decision step). Large multi-role workflows must be organized as per-slice "
-            "loops: <slice>.scope → <slice>.execute → <slice>.verify → <slice>.fix → "
-            "<slice>.verify2 → <slice>.decide, with the next slice depending on the "
-            "previous decide. Use a `plan_slices` step + `loop` template (runtime "
-            "slicing), a `slices` definition (static slicing), or add kind=decision steps.")
+            "no decision step). Large multi-role workflows must be organized as "
+            "iterative slices with a task-designed body: add a `kind=plan_slices` "
+            "producer step plus a step-level consumer loop with "
+            '`cycles: {"from_step": "<producer step id>"}` and a body whose stages, '
+            "roles and dependencies fit this task (do not copy a fixed template), or "
+            "add kind=decision steps. Static slicing via a `slices` definition is "
+            "also supported.")
     return raw, plan

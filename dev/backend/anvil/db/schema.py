@@ -41,6 +41,7 @@ from .migrations import (
     _migrate_repo_split_v1,
     _migrate_schema_v170,
     _migrate_schema_v171,
+    _migrate_schema_v172,
     _migrate_role_slice_context_v1,
     _migrate_rsi_v150,
     _migrate_run_recovery_v1,
@@ -458,6 +459,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # v1.71 #180: cursor identity moves to cycle_key so stopping legacy dual-write
     # does not merge per-cycle inbox cursors.
     _migrate_inbox_cursor_cycle_v1(conn)
+    # v1.72 SCHEMA_VERSION=4 aggregate step: explicit deliverable -> finding link.
+    _migrate_schema_v172(conn)
     conn.commit()
     # 启动哨兵：升级/双写遗漏时发现「只有 slice_key、没有 cycle_key」的旧行。
     queries.warn_missing_cycle_keys(conn)

@@ -1286,6 +1286,50 @@ def job_artifacts(conn, job_id: str) -> list[dict]:
         (job_id,)).fetchall()]
 
 
+def artifacts_for_finding(conn, *, task_id: str, finding_id: str) -> list[dict]:
+    """该 finding 名下 POC 作业及其产物；单条聚合查询，按 job 分组。
+
+    只按 ``finding_id`` 精确匹配（不按 step/file_path 反查），确保一个 finding
+    只能看到自己的产物；check 作业（``finding_id`` 恒为 NULL）不参与归集。
+    """
+    rows = conn.execute(
+        "SELECT j.id AS job_id, j.status AS job_status, j.profile AS job_profile, "
+        "j.created_at AS job_created_at, j.finished_at AS job_finished_at, "
+        "a.job_id AS artifact_job_id, a.rel_path, a.size_bytes, a.sha256, "
+        "a.removed_at, a.created_at AS artifact_created_at "
+        "FROM sandbox_jobs j "
+        "LEFT JOIN sandbox_job_artifacts a ON a.job_id=j.id "
+        "WHERE j.task_id=? AND j.finding_id=? AND j.kind='poc' "
+        "ORDER BY j.created_at DESC, j.id DESC, a.rel_path",
+        (task_id, finding_id)).fetchall()
+    jobs: dict[str, dict] = {}
+    order: list[str] = []
+    for row in rows:
+        job_id = str(row["job_id"])
+        job = jobs.get(job_id)
+        if job is None:
+            job = {
+                "id": job_id,
+                "status": str(row["job_status"]),
+                "profile": row["job_profile"],
+                "created_at": row["job_created_at"],
+                "finished_at": row["job_finished_at"],
+                "artifacts": [],
+            }
+            jobs[job_id] = job
+            order.append(job_id)
+        if row["artifact_job_id"] is not None and row["rel_path"] is not None:
+            job["artifacts"].append({
+                "job_id": job_id,
+                "rel_path": str(row["rel_path"]),
+                "size_bytes": int(row["size_bytes"] or 0),
+                "sha256": row["sha256"],
+                "removed_at": row["removed_at"],
+                "created_at": row["artifact_created_at"],
+            })
+    return [jobs[job_id] for job_id in order]
+
+
 def cleanup_task_jobs(conn, task_id: str) -> int:
     """任务归档/删除：取消活跃作业并删除产物/日志目录（保留元数据与 evidence）。"""
     try:

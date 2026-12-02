@@ -250,6 +250,100 @@ async def test_explicit_file_opens_via_authenticated_file_endpoint(client, app):
     assert res.content == b"explicit deliverables"
 
 
+def _insert_finding(app, tid: str, fid: str, *, task_id: str | None = None) -> None:
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO task_findings (id, task_id, author_role, created_at, updated_at) "
+            "VALUES (?,?,?,?,?)",
+            (fid, task_id or tid, "auditor", now_iso(), now_iso()))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+async def test_explicit_deliverable_links_and_clears_finding(client, app):
+    tid = "T-DEL-FINDING"
+    await _seed_task(client, tid)
+    _insert_finding(app, tid, "F-1")
+
+    created = await client.post(f"{API}/tasks/{tid}/deliverables", headers=auth_headers(), json={
+        "kind": "file", "ref": "poc/repro.py", "title": "PoC 脚本",
+        "finding_id": "F-1"})
+    assert created.status_code == 201, created.text
+    item = created.json()
+    assert item["finding_id"] == "F-1"
+    assert item["category"] == "core"
+    did = item["id"]
+
+    # finding 关联条目从任务交付件页移出。
+    listed = await _list(client, tid)
+    assert listed["count"] == 0
+    assert listed["items"] == []
+    assert listed["core_count"] == 0
+
+    # 显式清空：PATCH null 解除关联，条目回到任务页。
+    cleared = await client.patch(
+        f"{API}/tasks/{tid}/deliverables/{did}", headers=auth_headers(),
+        json={"finding_id": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["finding_id"] is None
+    assert (await _list(client, tid))["count"] == 1
+    assert (await _list(client, tid))["items"][0]["finding_id"] is None
+
+    # 重新关联后可以再次解除，行保留。
+    relinked = await client.patch(
+        f"{API}/tasks/{tid}/deliverables/{did}", headers=auth_headers(),
+        json={"finding_id": "F-1"})
+    assert relinked.status_code == 200, relinked.text
+    assert relinked.json()["finding_id"] == "F-1"
+    assert (await _list(client, tid))["count"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finding_id", ["F-missing", "F-other-task"])
+async def test_finding_link_rejects_missing_or_cross_task(client, app, finding_id):
+    tid = "T-DEL-FINDING-BAD"
+    await _seed_task(client, tid)
+    if finding_id == "F-other-task":
+        _insert_finding(app, "T-OTHER-TASK", finding_id, task_id="T-OTHER-TASK")
+
+    created = await client.post(f"{API}/tasks/{tid}/deliverables", headers=auth_headers(), json={
+        "kind": "file", "ref": "work/x.txt", "title": "越界", "finding_id": finding_id})
+    assert created.status_code == 422, created.text
+
+    ok = await client.post(f"{API}/tasks/{tid}/deliverables", headers=auth_headers(), json={
+        "kind": "file", "ref": "work/x.txt", "title": "正常"})
+    assert ok.status_code == 201, ok.text
+    patched = await client.patch(
+        f"{API}/tasks/{tid}/deliverables/{ok.json()['id']}",
+        headers=auth_headers(), json={"finding_id": finding_id})
+    assert patched.status_code == 422, patched.text
+
+
+@pytest.mark.asyncio
+async def test_explicit_override_of_process_auto_entry_is_core(client, app):
+    tid = "T-DEL-MERGE-CORE"
+    await _seed_workflow_evidence(client, app, tid, [
+        {"kind": "file", "ref": "work/out.txt", "label": "自动标题"}])
+
+    auto = await _list(client, tid)
+    assert auto["items"][0]["category"] == "process"
+    assert auto["process_count"] == 1
+
+    created = await client.post(f"{API}/tasks/{tid}/deliverables", headers=auth_headers(), json={
+        "kind": "file", "ref": "work/out.txt", "title": "人工标题"})
+    assert created.status_code == 201, created.text
+
+    merged = await _list(client, tid)
+    assert merged["count"] == 1
+    assert merged["core_count"] == 1
+    assert merged["process_count"] == 0
+    assert merged["items"][0]["origin"] == "explicit"
+    assert merged["items"][0]["category"] == "core"
+
+
 @pytest.mark.asyncio
 async def test_explicit_deliverables_are_capped_at_category_level(client, app):
     """按属性分类登记；超过上限拒绝逐文件堆叠。"""

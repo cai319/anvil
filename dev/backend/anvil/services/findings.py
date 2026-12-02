@@ -460,6 +460,13 @@ def delete_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
         if finding["status"] not in ("draft", "changes_requested"):
             raise ConflictError(
                 "only draft/changes_requested findings can be deleted")
+    # 交付件只解绑、不删除：删除 finding 后它们回到任务交付件页。
+    try:
+        conn.execute(
+            "UPDATE task_deliverables SET finding_id=NULL, updated_at=? "
+            "WHERE task_id=? AND finding_id=?", (now_iso(), task_id, finding_id))
+    except sqlite3.OperationalError:
+        pass
     conn.execute("DELETE FROM task_findings WHERE id=?", (finding_id,))
     _audit(conn, by, task_id, "finding.delete",
            {"finding_id": finding_id, "title": finding["title"]})

@@ -57,8 +57,9 @@ def _cycles(count: int) -> list[dict]:
 def _loop(*, kind="delivery", roles=None, body=None, cycles=None, **extra) -> dict:
     loop = {"kind": kind, "roles": copy.deepcopy(ROLES if roles is None else roles)}
     loop["cycles"] = [_cycle("c1")] if cycles is None else cycles
-    if body is not None:
-        loop["body"] = body
+    # 服务端不再生成默认 body；上限测试统一给一个显式两阶段 body。
+    loop["body"] = body if body is not None else [
+        _leaf("build"), _leaf("check", "tester")]
     loop.update(extra)
     return loop
 

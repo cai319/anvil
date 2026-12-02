@@ -48,6 +48,15 @@ def test_legacy_snapshot_migrates_to_current_schema(tmp_path, name):
                 (table,)).fetchone() is not None
         cols = {r[1] for r in conn.execute("PRAGMA table_info(workflow_steps)")}
         assert {"artifact_json", "artifact_verify_json"} <= cols
+        deliverable_cols = {
+            r[1] for r in conn.execute("PRAGMA table_info(task_deliverables)")}
+        assert "finding_id" in deliverable_cols
+        assert conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' "
+            "AND name='idx_task_deliverables_finding'").fetchone() is not None
+        assert conn.execute(
+            "SELECT value FROM settings WHERE key='schema.v172'"
+        ).fetchone()[0] == "1"
     finally:
         conn.close()
 

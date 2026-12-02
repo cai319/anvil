@@ -80,6 +80,8 @@ class DeliverableOut(ApiModel):
     role: str | None = None
     openable: bool = False
     origin: str | None = None
+    category: str | None = None
+    finding_id: str | None = None
     created_by: str | None = None
     created_at: str | None = None
 
@@ -87,8 +89,11 @@ class DeliverableOut(ApiModel):
 class TaskDeliverablesOut(ApiModel):
     task_id: str
     count: int = 0
+    core_count: int = 0
+    process_count: int = 0
     items: list[DeliverableOut] = Field(default_factory=list)
     by_kind: dict[str, int] = Field(default_factory=dict)
+    by_category: dict[str, int] = Field(default_factory=dict)
 
 
 class TaskStatusSummaryOut(ApiModel):

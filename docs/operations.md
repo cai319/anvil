@@ -4,6 +4,39 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
+## 升级到 v1.72.0（交付件核心优先与 finding 产物归位）
+
+1. 停止后端并备份 `data/`（`tar -czf` 或 `anvil upgrade --backup`）。
+2. 更新代码/安装包并重建前端：
+   ```bash
+   cd dev
+   pip install -r backend/requirements.txt
+   pip install -e agentcli
+   cd frontend && npm run rebuild
+   ```
+3. 重启后端。`schema.version` 由 `3` 升到 `4`，迁移前会自动在线备份，并幂等
+   给 `task_deliverables` 增加 `finding_id` 列与
+   `idx_task_deliverables_finding` 索引。一般无需手动 `anvil upgrade --migrate`；
+   第 1 步的手动备份仍建议保留。
+4. 复核版本与运行态：
+   ```bash
+   anvil --version           # 预期 anvil 1.72.0
+   anvil upgrade --doctor
+   ```
+5. 行为变化（详见 `docs/v1.72.0-release.md`）：
+   - 交付件读模型新增 `category`（core/process）与 `core_count` / `process_count`
+     / `by_category`；显式登记、切片声明、设计/契约产物、URL 证据算核心，其余
+     step evidence 文件算过程文件。
+   - 显式交付件可用 `--finding <id>` 关联 finding，`update --no-finding` 解除；
+     任务交付件页不再列出 finding 关联条目。
+   - 新增 `GET /api/v1/tasks/{tid}/findings/{fid}/artifacts`，只按 `finding_id`
+     归集该 finding 的交付件与 POC 作业产物。
+   - 删除 finding 只解绑交付件（`finding_id` 置空），不删除条目或 POC 作业。
+   - 迁移只向前；v1.71 代码不能直接打开 `schema.version=4` 的新库。
+6. 回滚：停后端，把 `data/backups/anvil-pre-upgrade-*.db` 恢复为
+   `data/anvil.db`，删除同目录 `anvil.db-wal` / `anvil.db-shm`，切回旧代码并重建
+   前端后启动。
+
 ## 升级到 v1.71.0（契约收口、单写者状态与按任务并发）
 
 1. 停止后端并备份 `data/`（`tar -czf` 或 `anvil upgrade --backup`）。

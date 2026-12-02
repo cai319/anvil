@@ -40,7 +40,14 @@ def conn(tmp_path):
 
 def _v2_definition(cycles: list, **loop_extra) -> dict:
     loop = {"kind": "delivery", "roles": copy.deepcopy(ROLES),
-            "cycles": copy.deepcopy(cycles)}
+            "cycles": copy.deepcopy(cycles),
+            "body": [
+                {"id": "implement", "role": "developer"},
+                {"id": "verify", "role": "tester", "depends_on": ["implement"]},
+                {"id": "fix", "role": "developer", "depends_on": ["verify"]},
+                {"id": "decide", "role": "pm", "kind": "decision",
+                 "depends_on": ["fix"], "on_reject": ["implement"]},
+            ]}
     loop.update(loop_extra)
     return {
         "schema_version": 2,

@@ -54,6 +54,13 @@ def _delivery(cycles: int = 2, *, missing_acceptance: bool = False) -> dict:
                     "fix": "dev", "decide": "pm",
                 },
                 "cycles": cycle_specs,
+                "body": [
+                    {"id": "implement", "role": "dev"},
+                    {"id": "verify", "role": "qa", "depends_on": ["implement"]},
+                    {"id": "fix", "role": "dev", "depends_on": ["verify"]},
+                    {"id": "decide", "role": "pm", "kind": "decision",
+                     "depends_on": ["fix"], "on_reject": ["implement"]},
+                ],
                 "entry": ["数据可用"],
                 "acceptance": ["整轮可演示"],
                 "concurrency": "serial",

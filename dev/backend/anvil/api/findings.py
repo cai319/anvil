@@ -13,7 +13,7 @@ from ..services import findings as findings_service
 from ..services.tasks import ConflictError
 from . import access, events
 
-from ..api_models import ContractRouter
+from ..api_models import ContractRouter, FindingArtifactsOut
 
 router = ContractRouter()
 
@@ -158,6 +158,21 @@ def reopen_finding_board(tid: str, body: FindingDecisionIn, request: Request,
                                (body.note or "").strip() or "问题板已退回，请复核 findings。")
     _publish_finding(tid, "board_reopen")
     return board
+
+
+@router.get("/tasks/{tid}/findings/{fid}/artifacts",
+            response_model=FindingArtifactsOut)
+def get_finding_artifacts(tid: str, fid: str, conn=Depends(get_db),
+                          auth: Auth = Depends(get_auth)):
+    """该 finding 的关联产物：显式交付件 + 名下 POC 作业 artifacts。
+
+    只按 ``finding_id`` 精确归集，不按 step/file_path 反查，确保单一 finding
+    隔离；finding 不属于该任务时返回 404。
+    """
+    access.assert_task_read(conn, auth, tid)
+    if findings_service.get_finding(conn, fid, tid) is None:
+        raise HTTPException(status_code=404, detail="finding not found")
+    return services.finding_artifacts.read_model(conn, tid, fid)
 
 
 @router.get("/tasks/{tid}/findings", response_model=FindingSummaryOut)

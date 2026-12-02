@@ -65,14 +65,22 @@ export interface DeliverableItem {
   openable: boolean;
   /** 自动聚合 vs 角色显式登记。 */
   origin?: "auto" | "explicit";
+  /** 核心交付件 / 过程文件；缺省按 core 处理。 */
+  category?: "core" | "process" | null;
+  /** 显式挂到 finding 的交付件；任务页会过滤掉。 */
+  finding_id?: string | null;
   created_by?: string | null;
+  created_at?: string | null;
 }
 
 export interface TaskDeliverables {
   task_id: string;
   count: number;
+  core_count?: number;
+  process_count?: number;
   items: DeliverableItem[];
   by_kind: Record<string, number>;
+  by_category?: Record<string, number>;
 }
 
 type ClarificationStatus =

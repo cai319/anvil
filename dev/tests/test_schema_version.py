@@ -293,6 +293,99 @@ def test_v170_database_upgrade_backs_up_and_backfills_cycle_keys(tmp_path):
     assert len(list((tmp_path / "backups").glob("anvil-pre-upgrade-*.db"))) == 1
 
 
+def _downgrade_task_deliverables_to_v171(path: Path) -> None:
+    """Rebuild ``task_deliverables`` without ``finding_id`` to mimic v1.71."""
+    conn = _raw(path)
+    try:
+        conn.executescript(
+            """
+            DROP INDEX IF EXISTS idx_task_deliverables_finding;
+            ALTER TABLE task_deliverables RENAME TO task_deliverables_v171;
+            CREATE TABLE task_deliverables (
+                id          TEXT PRIMARY KEY,
+                task_id     TEXT NOT NULL,
+                step_id     TEXT,
+                kind        TEXT NOT NULL,
+                title       TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                ref         TEXT NOT NULL,
+                digest      TEXT,
+                created_by  TEXT,
+                created_at  TEXT NOT NULL,
+                updated_at  TEXT NOT NULL
+            );
+            INSERT INTO task_deliverables
+                (id, task_id, step_id, kind, title, description, ref, digest,
+                 created_by, created_at, updated_at)
+            SELECT id, task_id, step_id, kind, title, description, ref, digest,
+                   created_by, created_at, updated_at
+            FROM task_deliverables_v171;
+            DROP TABLE task_deliverables_v171;
+            CREATE INDEX IF NOT EXISTS idx_task_deliverables_task
+                ON task_deliverables(task_id, created_at);
+            DELETE FROM settings
+            WHERE key IN ('schema.task_deliverables_v2', 'schema.v172');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_v171_database_upgrade_adds_finding_link_and_backs_up(tmp_path):
+    """A v1.71 (``schema.version=3``) DB backs up and gains ``finding_id``."""
+    path = tmp_path / "v171.db"
+    db.connect(str(path)).close()
+    conn = _raw(path)
+    try:
+        conn.execute(
+            "INSERT INTO task_deliverables "
+            "(id, task_id, kind, title, ref, created_at, updated_at) "
+            "VALUES ('dlv_old','T-old','file','旧交付件','work/old.txt',?,?)",
+            (_NOW, _NOW))
+        conn.commit()
+    finally:
+        conn.close()
+    _downgrade_task_deliverables_to_v171(path)
+    _set_version(path, 3)
+
+    conn = _raw(path)
+    try:
+        assert "finding_id" not in {
+            row["name"] for row in conn.execute("PRAGMA table_info(task_deliverables)")}
+    finally:
+        conn.close()
+
+    conn = db.connect(str(path))
+    try:
+        assert db.schema_version(conn) == db.SCHEMA_VERSION
+        assert "finding_id" in {
+            row["name"] for row in conn.execute(
+                "PRAGMA table_info(task_deliverables)")}
+        assert conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' "
+            "AND name='idx_task_deliverables_finding'").fetchone() is not None
+        assert conn.execute(
+            "SELECT finding_id FROM task_deliverables WHERE id='dlv_old'"
+        ).fetchone()[0] is None
+        assert conn.execute(
+            "SELECT title FROM task_deliverables WHERE id='dlv_old'"
+        ).fetchone()[0] == "旧交付件"
+        assert conn.execute(
+            "SELECT value FROM settings WHERE key='schema.v172'"
+        ).fetchone()[0] == "1"
+    finally:
+        conn.close()
+
+    backups = list((tmp_path / "backups").glob("anvil-pre-upgrade-*.db"))
+    assert len(backups) == 1
+    assert _version(backups[0]) == "3"
+
+    # Same-version restart is idempotent and creates no further backup.
+    db.connect(str(path)).close()
+    assert len(list((tmp_path / "backups").glob("anvil-pre-upgrade-*.db"))) == 1
+
+
 def test_migration_failure_restores_pre_migration_backup(tmp_path, monkeypatch):
     path = tmp_path / "rollback.db"
     db.connect(str(path)).close()
