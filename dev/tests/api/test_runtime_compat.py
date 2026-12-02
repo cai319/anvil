@@ -5,6 +5,7 @@ import sqlite3
 
 import pytest
 
+from anvil.sandbox.policy import ENV_CONTRACT_VERSION
 from tests.conftest import API
 
 NOW = "2026-11-29T00:00:00+00:00"
@@ -20,9 +21,10 @@ async def test_runtime_compatibility_api_returns_matrix_and_gate(client, app):
             "VALUES ('rt-a','A','/bin/a','1.2.3','ready',1,'{\"streaming_output\":true}')")
         conn.execute(
             "INSERT INTO runtime_canaries (id, runtime_id, cli_version, "
-            "policy_digest, os, sandbox_backend, ok, skipped, detail, checked_at) "
-            "VALUES ('c1','rt-a','1.2.3','sha','Darwin-25','seatbelt',1,0,'ok',?)",
-            (NOW,))
+            "policy_digest, os, sandbox_backend, env_contract, ok, skipped, "
+            "detail, checked_at) "
+            "VALUES ('c1','rt-a','1.2.3','sha','Darwin-25','seatbelt',?,1,0,'ok',?)",
+            (ENV_CONTRACT_VERSION, NOW))
         conn.commit()
     finally:
         conn.close()
