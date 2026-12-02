@@ -1958,13 +1958,16 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   gap: 4px 12px;
   margin: 8px 0;
   font-size: var(--fs-hint);
+  min-width: 0;
 }
 .ibc-summary dt {
   color: var(--muted);
 }
 .ibc-summary dd {
   margin: 0;
+  min-width: 0;
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .ibc-open {
   margin: 6px 0;
@@ -2006,6 +2009,7 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
 .ibc-body {
   max-height: calc(100vh / 3);
   overflow-y: auto;
+  overflow-x: hidden;
   min-height: 0;
   padding-right: 4px;
 }
@@ -2044,25 +2048,37 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .ibc-bar-main {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1 1 16rem;
   flex-wrap: wrap;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ibc-bar-main > * {
+  min-width: 0;
+}
+.ibc-bar-main .ibc-warn {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ibc-bar-options {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
 }
 .ibc-bar-actions {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex: 0 0 auto;
   flex-wrap: wrap;
 }
 .ibc-bar .field-inline {
