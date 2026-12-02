@@ -11,11 +11,24 @@ import sqlite3
 from ..util import jloads, now_iso
 
 
+def _version_key(value: str | None) -> str:
+    """Normalize CLI version strings before matching.
+
+    Runtime probes may store ``2.1.334 (Claude Code)`` while canaries store
+    ``2.1.334`` (or the reverse). Matching them verbatim hides successful
+    canaries and can mark the runtime failed because of one transient probe.
+    """
+    text = str(value or "").strip()
+    return text.split()[0] if text else ""
+
+
 def _status(entries: list[dict], detected_version: str | None) -> str:
     if not entries:
         return "missing"
+    detected_key = _version_key(detected_version)
     current = [e for e in entries
-               if not detected_version or e["cli_version"] == detected_version]
+               if not detected_key
+               or _version_key(e["cli_version"]) == detected_key]
     if not current:
         return "stale"
     if not any(e["ok"] and not e["skipped"] for e in current):
