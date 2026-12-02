@@ -77,6 +77,13 @@ def test_dispatch_creates_non_blocking_child_task(env):
         "SELECT kind, payload_json FROM activities WHERE task_id=? "
         "AND kind='dispatch'", (source["id"],)).fetchall()
     assert len(acts) == 1
+    # #181 contract：dispatch.created payload 只暴露 cycle_key，不再带 slice_key。
+    ev = conn.execute(
+        "SELECT payload_json FROM events WHERE event_type='dispatch.created'"
+    ).fetchone()
+    payload = __import__("json").loads(ev["payload_json"])
+    assert payload["cycle_key"] == "A"
+    assert "slice_key" not in payload
 
     # 来源任务不被阻塞：仍可正常提交/推进（无 parent_step 绑定）。
     assert tasks_service.get(conn, source["id"])["status"] == "todo"

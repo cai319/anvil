@@ -37,6 +37,8 @@ def test_minimal_lock_benchmark_emits_required_fields(tmp_path):
     assert config["tick_interval_ms"] == 0
     assert config["agent_calls"] == 0
     assert isinstance(config["seed"], int)
+    # 报告必须记录生效的锁作用域，否则 global/task 基线无法区分。
+    assert config["lock_scope"] in ("global", "task")
     assert report["command"].startswith("python -m scripts.benchmarks.")
 
     result = report["result"]
@@ -64,6 +66,26 @@ def test_minimal_lock_benchmark_emits_required_fields(tmp_path):
     # Provenance.
     assert report["meta"]["version"]
     assert report["meta"]["seed_digest"]
+
+
+def test_lock_benchmark_records_scope_and_option_changes_it(tmp_path):
+    """--lock-scope 让 global/task 两种基线都可复现，报告记录生效值。"""
+    from anvil import config
+
+    default_scope = config.WORKFLOW_LOCK_SCOPE
+    report = lock_benchmark.run_lock_benchmark(
+        tmp_path / "default.db", tasks=2, steps_per_task=1,
+        workdir=tmp_path / "w-default",
+        command="python -m scripts.benchmarks.lock_benchmark --tasks 2")
+    assert report["configuration"]["lock_scope"] == default_scope
+
+    for scope in ("global", "task"):
+        scoped = lock_benchmark.run_lock_benchmark(
+            tmp_path / f"{scope}.db", tasks=2, steps_per_task=1,
+            lock_scope=scope, workdir=tmp_path / f"w-{scope}",
+            command=f"python -m scripts.benchmarks.lock_benchmark "
+                    f"--lock-scope {scope} --tasks 2")
+        assert scoped["configuration"]["lock_scope"] == scope
 
 
 def test_lock_seed_is_deterministic(tmp_path):

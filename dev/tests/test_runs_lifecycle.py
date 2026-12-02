@@ -75,14 +75,19 @@ def test_set_status_records_cycle_key_in_event_and_activity(conn):
         "SELECT slice_key, payload_json FROM events "
         "WHERE event_type='run.status_changed'").fetchone()
     payload = json.loads(event["payload_json"])
+    # events.slice_key 是 append-only 账本列（保留）；公开 payload 只暴露 cycle_key。
     assert event["slice_key"] == "new-cycle"
     assert payload["cycle_key"] == "new-cycle"
-    assert payload["slice_key"] == "new-cycle"  # 兼容字段同步为权威值
+    assert "slice_key" not in payload
 
     activity = conn.execute(
         "SELECT slice_key, cycle_key FROM activities WHERE kind='run'").fetchone()
     assert activity["slice_key"] in (None, "")
     assert activity["cycle_key"] == "new-cycle"
+
+    timeline = runs_service.run_timeline(conn, "R1")
+    assert timeline and timeline[-1]["payload"]["cycle_key"] == "new-cycle"
+    assert "slice_key" not in timeline[-1]["payload"]
 
 
 def test_register_context_overflow_missing_run(conn):

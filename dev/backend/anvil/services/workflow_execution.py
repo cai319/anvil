@@ -1253,7 +1253,11 @@ def _end_run_for_step(conn: sqlite3.Connection, wf: dict, step: dict, *,
     runs_service.set_status(
         conn, run_id, "failed", ended_at=now,
         failure_class=failure_class, failure_message=failure_message,
-        from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False)
+        from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False,
+        # 旧语义：工作流步骤失败结束 run 时保留原 suspend_kind，且事件
+        # 记为 system/workflow；活动归属仍指向步骤角色。
+        actor_type="system", actor="workflow",
+        activity_role=step["role_slug"], clear_suspend_kind=False)
 
 
 def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,

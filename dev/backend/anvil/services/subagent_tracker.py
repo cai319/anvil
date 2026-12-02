@@ -59,7 +59,6 @@ class SubagentTrackerMixin:
                     "native_session_id": session_id,
                     "parent_tool_use_id": parent_tool_use_id,
                     "cycle_key": cycle_key,
-                    "slice_key": cycle_key,
                     "step_id": step_id,
                 }
                 if self._subagent_terminal(run_id, tool_id):
@@ -168,7 +167,7 @@ class SubagentTrackerMixin:
             try:
                 now = now_iso()
                 run = conn.execute(
-                    "SELECT native_session_id, slice_key, cycle_key, step_id FROM runs WHERE id=?",
+                    "SELECT native_session_id, cycle_key, step_id FROM runs WHERE id=?",
                     (run_id,)).fetchone()
                 conn.execute(
                     "INSERT INTO run_subagents "
@@ -216,9 +215,8 @@ class SubagentTrackerMixin:
                      info.get("native_session_id") or (
                          run["native_session_id"] if run else None),
                      info.get("parent_tool_use_id"),
-                     info.get("cycle_key") or info.get("slice_key") or (
-                         run["cycle_key"] if run else None) or (
-                         run["slice_key"] if run else None),
+                     info.get("cycle_key") or (
+                         run["cycle_key"] if run else None),
                      info.get("step_id") or (run["step_id"] if run else None),
                      info.get("interrupt_reason"), now))
                 conn.commit()
