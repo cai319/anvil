@@ -57,7 +57,7 @@ def _seed(conn, *, run_started: str = OLD,
             (step_id, step_id, run_id, run_started, "A", "A", OLD))
         conn.execute(
             "INSERT INTO runs (id,role_slug,task_id,status,workflow_id,step_id,"
-            " slice_key,started_at) VALUES (?,?,?,?,?,?,?,?)",
+            " cycle_key,started_at) VALUES (?,?,?,?,?,?,?,?)",
             (run_id, "dev", "T1", "suspended", "W1", step_id, "A", run_started))
         conn.execute(
             "INSERT INTO activities (task_id,role_slug,run_id,kind,payload_json,"

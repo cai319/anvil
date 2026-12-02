@@ -160,7 +160,7 @@ def test_cap_does_not_bypass_path_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "TASK_DURATION_CAP_SECONDS", 0)
     conn.execute(
         "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
-        "slice_key, slice_lock_json, status, updated_at) "
+        "cycle_key, slice_lock_json, status, updated_at) "
         "VALUES (?,?,?,?,?,?, 'approved', ?)",
         (wid, "P1.auth.scope", "scope", "lead", "auth",
          json.dumps({"version": 1, "paths": ["tests/test_auth.py"],

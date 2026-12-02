@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import sqlite3
 
-from ..db import prefer_cycle_sql
 from ..util import jloads, now_iso
 from . import slice_spec
 
@@ -26,7 +25,7 @@ class VerdictError(ValueError):
 
 def _step_cycle(step: dict) -> str:
     """步骤所属 cycle：cycle_key 为权威字段，旧定义/旧行回退 slice_key。"""
-    return str(step.get("cycle_key") or step.get("slice_key") or "").strip()
+    return str(step.get("cycle_key") or "").strip()
 
 
 def manual_ratio(spec: dict) -> dict:
@@ -48,7 +47,7 @@ def _scope_step(conn: sqlite3.Connection, workflow_id: str,
                 slice_key: str) -> dict | None:
     row = conn.execute(
         "SELECT step_id, slice_spec_json FROM workflow_steps "
-        f"WHERE workflow_id=? AND {prefer_cycle_sql('slice_key')}=? "
+        "WHERE workflow_id=? AND cycle_key=? "
         "AND step_id LIKE '%.scope' "
         "AND slice_spec_json IS NOT NULL ORDER BY rowid LIMIT 1",
         (workflow_id, slice_key)).fetchone()
@@ -87,7 +86,7 @@ def _replan_epoch(conn: sqlite3.Connection, workflow_id: str,
     """该切片最近一次 replan 的时间；更早的绿跑证据一律作废。"""
     row = conn.execute(
         "SELECT slice_replan_json FROM workflow_steps "
-        f"WHERE workflow_id=? AND {prefer_cycle_sql('slice_key')}=? "
+        "WHERE workflow_id=? AND cycle_key=? "
         "AND step_id LIKE '%.scope' "
         "ORDER BY rowid LIMIT 1", (workflow_id, slice_key)).fetchone()
     if row is None or not row["slice_replan_json"]:

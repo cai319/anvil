@@ -10,7 +10,6 @@ from __future__ import annotations
 import sqlite3
 
 from .. import config
-from ..db import prefer_cycle_key
 from ..util import jdumps, jloads, now_iso
 
 
@@ -69,7 +68,7 @@ def list_for_run(conn: sqlite3.Connection, run_id: str, *,
         d = dict(row)
         d["blocks"] = jloads(d.pop("blocks_json", "[]"), [])
         d["omitted"] = jloads(d.pop("omitted_json", "[]"), [])
-        out.append(prefer_cycle_key(d))
+        out.append(d)
     return out
 
 

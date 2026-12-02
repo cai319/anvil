@@ -6,7 +6,6 @@ from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
 
 from .. import config, run_status
-from ..db import prefer_cycle_sql
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import leases, ledger, reviews, slice_decisions
 from .workflow_common import (
@@ -20,7 +19,7 @@ from .workflow_review import _finalize_if_done
 
 def _step_cycle(step: dict) -> str:
     """步骤所属 cycle：cycle_key 为权威字段，旧定义/旧行回退 slice_key。"""
-    return str(step.get("cycle_key") or step.get("slice_key") or "").strip()
+    return str(step.get("cycle_key") or "").strip()
 
 
 def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
@@ -460,7 +459,7 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 ledger.emit(
                     conn, "dispatch.deferred", task_id=wf["task_id"],
                     workflow_id=wid, execution_no=wf.get("execution_no"),
-                    step_id=s["step_id"], slice_key=s.get("cycle_key") or s.get("slice_key"),
+                    step_id=s["step_id"], slice_key=s.get("cycle_key"),
                     actor_type="system", actor="scheduler",
                     payload={"reason": "green_checks_pending",
                              "jobs": pending_green})
@@ -532,7 +531,7 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 ledger.emit(
                     conn, "dispatch.deferred", task_id=wf["task_id"],
                     workflow_id=wid, execution_no=wf.get("execution_no"),
-                    step_id=s["step_id"], slice_key=s.get("cycle_key") or s.get("slice_key"),
+                    step_id=s["step_id"], slice_key=s.get("cycle_key"),
                     actor_type="system", actor="scheduler",
                     payload={"role": role, "reason": "runtime_unavailable",
                              "detail": reason})
@@ -646,7 +645,7 @@ def _slice_execute_scope_paths(conn: sqlite3.Connection, wf: dict,
     """本切片 execute 可修改的路径：运行期切片取 plan 的 scope_paths；静态切片取自身。"""
     paths: list[str] = []
     source = step.get("source_step_id")
-    slice_key = step.get("cycle_key") or step.get("slice_key")
+    slice_key = step.get("cycle_key")
     if source:
         row = conn.execute(
             "SELECT plan_json FROM workflow_steps WHERE workflow_id=? AND step_id=?",
@@ -675,7 +674,7 @@ def _slice_lock_for_step(conn: sqlite3.Connection, wid: str,
         return None
     row = conn.execute(
         "SELECT slice_lock_json FROM workflow_steps WHERE workflow_id=? "
-        f"AND {prefer_cycle_sql('slice_key')}=? AND step_id LIKE '%.scope' "
+        f"AND cycle_key=?AND step_id LIKE '%.scope' "
         "AND slice_lock_json IS NOT NULL ORDER BY rowid LIMIT 1",
         (wid, slice_key)).fetchone()
     if row is None or not row["slice_lock_json"]:
@@ -694,7 +693,7 @@ def _slice_final_verify(conn: sqlite3.Connection, wid: str, step: dict) -> bool:
         return False
     row = conn.execute(
         "SELECT depends_on_json FROM workflow_steps WHERE workflow_id=? "
-        f"AND {prefer_cycle_sql('slice_key')}=? AND kind='decision' "
+        f"AND cycle_key=?AND kind='decision' "
         "ORDER BY rowid LIMIT 1",
         (wid, slice_key)).fetchone()
     if row is None:
@@ -976,7 +975,7 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
         if manual["authority"] == "human":
             conn.execute(
                 "UPDATE workflow_steps SET decision_authority='human', updated_at=? "
-                f"WHERE workflow_id=? AND {prefer_cycle_sql('slice_key')}=? "
+                f"WHERE workflow_id=? AND cycle_key=? "
                 "AND kind='decision'",
                 (now_iso(), wid, _step_cycle(step)))
         slice_lock_json = jdumps(lock)
@@ -1145,7 +1144,7 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
             ledger.emit(
                 conn, "step.retried", task_id=wf["task_id"], workflow_id=wid,
                 execution_no=wf.get("execution_no"), step_id=step_id,
-                slice_key=step.get("cycle_key") or step.get("slice_key"), actor_type="human",
+                slice_key=step.get("cycle_key"), actor_type="human",
                 actor="human",
                 payload={"prev_status": step.get("status"),
                          "failure_reason": step.get("failure_reason")},

@@ -47,7 +47,7 @@ def _add_slice(app, tid: str, *, role: str = "qa-role", slice_key: str = "A") ->
             "VALUES (?,?,'{}','running',?,?)", (wid, tid, now, now))
         conn.execute(
             "INSERT INTO workflow_steps "
-            "(workflow_id,step_id,title,role_slug,status,slice_key,updated_at) "
+            "(workflow_id,step_id,title,role_slug,status,cycle_key,updated_at) "
             "VALUES (?,?,?,?,'pending',?,?)",
             (wid, f"{slice_key}.execute", "执行", role, slice_key, now))
         conn.commit()

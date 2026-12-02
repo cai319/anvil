@@ -17,7 +17,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config
-from ..db import prefer_cycle_sql
 from ..util import (ConflictError, jdumps, jloads, new_id, now_iso,
                     read_text_file)
 from . import ledger
@@ -658,7 +657,7 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
     if slice_key:
         lines.append(f"- 切片：{slice_key}")
     # 最近结论放在工作流进度之前：快照有长度上限时，优先保住角色自己的判断。
-    cycle_expr = prefer_cycle_sql("slice_key")
+    cycle_expr = "cycle_key"
     act_clause, act_params = (
         (f"task_id=? AND ({cycle_expr}=? OR {cycle_expr} IS NULL)",
          (task_id, slice_key)) if slice_key else ("task_id=?", (task_id,)))
@@ -684,7 +683,7 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
         step_clause = ""
         step_params: list = [wf["id"]]
         if slice_key:
-            step_expr = prefer_cycle_sql("slice_key")
+            step_expr = "cycle_key"
             step_clause = (f" AND ({step_expr}=? OR {step_expr} IS NULL "
                            f"OR {step_expr}='' OR kind='plan_slices')")
             step_params.append(slice_key)
@@ -743,7 +742,7 @@ def record_cycle_summary(conn: sqlite3.Connection, task_id: str | None,
     sql = (
         "SELECT step_id, title, role_slug, status, summary, feedback "
         "FROM workflow_steps WHERE workflow_id=? "
-        "AND COALESCE(NULLIF(cycle_key,''), NULLIF(slice_key,''), step_id)=?")
+        "AND COALESCE(NULLIF(cycle_key,''), step_id)=?")
     params: list = [workflow_id, cycle]
     if loop:
         sql += " AND COALESCE(loop_id,'')=?"

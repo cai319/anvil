@@ -14,7 +14,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import config, run_status
-from ..db import prefer_cycle_key, prefer_cycle_sql
 from ..util import (ConflictError, jdumps, jloads, new_id, now_iso, read_text_file,
                     safe_repo_segment, validate_component_id, validate_repo_name)
 from . import (delegation_lineage, governance, knowledge, knowledge_binding,
@@ -421,7 +420,7 @@ def list_delegations(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
             ORDER BY t.created_at, t.id""", (parent_id,)).fetchall()
     out: list[dict] = []
     for row in rows:
-        d = prefer_cycle_key(row)
+        d = dict(row)
         d["tags"] = jloads(d.pop("tags_json", "[]"), [])
         d["scope_paths"] = jloads(d.pop("scope_paths_json", "[]"), [])
         d["acceptance"] = jloads(d.pop("acceptance_json", "[]"), [])
@@ -1868,15 +1867,14 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
     out: list[dict] = []
     for r in conn.execute(
         "SELECT id, role_slug, task_id, NULL AS run_id, action AS kind, payload_json, created_at, "
-        "NULL AS event_id, NULL AS workflow_id, NULL AS step_id, NULL AS slice_key, "
+        "NULL AS event_id, NULL AS workflow_id, NULL AS step_id, "
         "NULL AS cycle_key, NULL AS execution_no "
         "FROM audit WHERE task_id=? ORDER BY created_at, id", (tid,)
     ).fetchall():
         out.append(_timeline_row("audit", r))
     for r in conn.execute(
         "SELECT id, role_slug, task_id, run_id, kind, payload_json, created_at, "
-        "event_id, workflow_id, step_id, slice_key, "
-        "COALESCE(cycle_key, slice_key) AS cycle_key, execution_no "
+        "event_id, workflow_id, step_id, cycle_key, execution_no "
         "FROM activities WHERE task_id=? ORDER BY created_at, id", (tid,)
     ).fetchall():
         out.append(_timeline_row("activity", r))
@@ -1904,7 +1902,7 @@ def _mention_scope_sql(slice_key: str | None, step_id: str | None,
     时间线行里 audit 的 step/slice 始终为 NULL，因此这些条件只约束 activities。
     """
     prefix = f"{alias}." if alias else ""
-    cycle_expr = prefer_cycle_sql("slice_key", qualifier=alias)
+    cycle_expr = f"{prefix}cycle_key"
     clauses: list[str] = []
     params: list = []
     if step_id:
@@ -1944,8 +1942,7 @@ def last_mention(conn: sqlite3.Connection, task_id: str, role: str, *,
         params.append(since)
     row = conn.execute(
         "SELECT id, role_slug, task_id, run_id, kind, payload_json, created_at, "
-        "event_id, workflow_id, step_id, slice_key, "
-        "COALESCE(cycle_key, slice_key) AS cycle_key, execution_no "
+        "event_id, workflow_id, step_id, cycle_key, execution_no "
         "FROM activities WHERE " + " AND ".join(clauses) +
         " ORDER BY created_at DESC, id DESC LIMIT 1",
         tuple(params),
@@ -2068,7 +2065,6 @@ def _timeline_row(src: str, r) -> dict:
         "seq": r["event_id"],
         "workflow_id": r["workflow_id"],
         "step_id": r["step_id"],
-        "slice_key": r["slice_key"],
         "cycle_key": r["cycle_key"],
         "execution_no": r["execution_no"],
         "payload": jloads(r["payload_json"], {}),
@@ -2285,4 +2281,4 @@ def _row(r) -> dict:
     d["intent_brief"] = jloads(d.pop("intent_brief_json", None), None)
     if "issue_board_enabled" in d:
         d["issue_board_enabled"] = bool(d["issue_board_enabled"])
-    return prefer_cycle_key(d)
+    return d

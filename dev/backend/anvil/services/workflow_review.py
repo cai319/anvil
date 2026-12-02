@@ -648,7 +648,7 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
 
 def _step_cycle(step: dict) -> str:
     """步骤所属 cycle：cycle_key 为权威字段，旧定义/旧行回退 slice_key。"""
-    return str(step.get("cycle_key") or step.get("slice_key") or "").strip()
+    return str(step.get("cycle_key") or "").strip()
 
 
 def _slice_scope_step(wf: dict, step: dict) -> dict:

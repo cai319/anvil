@@ -146,7 +146,7 @@ def test_dispatch_captures_return_point_after_idle_release(env):
         " last_active_at) VALUES ('dev',?,?,'A','sid','idle',?,?,?)",
         (f"{source['id']}::slice::A", source["id"], now, now, now))
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,slice_key,step_id,started_at) "
+        "INSERT INTO runs (id,role_slug,task_id,status,cycle_key,step_id,started_at) "
         "VALUES ('R-return','dev',?,'suspended','A','A.scope',?)",
         (source["id"], now))
     conn.commit()

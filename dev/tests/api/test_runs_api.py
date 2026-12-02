@@ -70,12 +70,12 @@ async def test_start_run_cycle_key_and_slice_key_are_idempotent_together(client)
     assert preferred.json()["id"] == first.json()["id"]
 
 
-async def test_run_read_falls_back_to_slice_key_for_legacy_row(client, app):
-    """升级前只有 slice_key 的行仍可读，读模型补出 cycle_key。"""
+async def test_run_read_uses_cycle_key_for_backfilled_row(client, app):
+    """升级回填后的旧行按 cycle_key 读取，不再依赖 slice_key。"""
     conn = open_conn(app.state.db_path)
     try:
         conn.execute(
-            "INSERT INTO runs (id, role_slug, status, started_at, slice_key) "
+            "INSERT INTO runs (id, role_slug, status, started_at, cycle_key) "
             "VALUES ('R-LEGACY','qa-role','running',?,'legacy-cycle')",
             (now_iso(),),
         )

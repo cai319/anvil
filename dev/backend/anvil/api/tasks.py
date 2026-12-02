@@ -440,7 +440,7 @@ def task_status_summary(task_ids: str = Query(default=""), conn=Depends(get_db),
         wf_placeholders = ",".join("?" for _ in workflow_ids)
         for row in conn.execute(
                 f"SELECT workflow_id, step_id, role_slug, status, "
-                f"COALESCE(NULLIF(cycle_key,''), slice_key) AS cycle_key, "
+                f"cycle_key, "
                 f"recovery_count, next_retry_at FROM workflow_steps "
                 f"WHERE workflow_id IN ({wf_placeholders}) ORDER BY rowid",
                 workflow_ids,
@@ -1253,12 +1253,12 @@ def _auth_run_context(conn, auth: Auth, tid: str) -> dict:
     if auth.test_bypass or not auth.run_id:
         return empty
     row = conn.execute(
-        "SELECT task_id, slice_key, cycle_key, step_id FROM runs WHERE id=?",
+        "SELECT task_id, cycle_key, step_id FROM runs WHERE id=?",
         (auth.run_id,)).fetchone()
     if row is None or row["task_id"] != tid:
         return empty
     return {"run_id": auth.run_id,
-            "slice_key": row["cycle_key"] or row["slice_key"],
+            "slice_key": row["cycle_key"],
             "step_id": row["step_id"]}
 
 
@@ -1560,7 +1560,7 @@ def _decision_coordinates(conn, tid: str, auth: Auth) -> dict:
     if wf is None or wf["task_id"] != tid:
         raise HTTPException(status_code=400, detail="decision workflow not found")
     step = conn.execute(
-        "SELECT cycle_key, slice_key, loop_id, parent_slice_id FROM workflow_steps "
+        "SELECT cycle_key, loop_id, parent_slice_id FROM workflow_steps "
         "WHERE workflow_id=? AND step_id=?", (workflow_id, slice_id)).fetchone()
     if step is None:
         raise HTTPException(status_code=400, detail="decision slice not found")
@@ -1569,7 +1569,7 @@ def _decision_coordinates(conn, tid: str, auth: Auth) -> dict:
         "execution_no": int(wf["execution_no"] or 1),
         "slice_id": slice_id,
         "parent_slice_id": step["parent_slice_id"],
-        "cycle_key": str(step["cycle_key"] or step["slice_key"] or slice_id),
+        "cycle_key": str(step["cycle_key"] or slice_id),
         "loop_id": step["loop_id"],
         "run_id": auth.run_id,
     }
@@ -2300,13 +2300,12 @@ def create_dispatch(tid: str, body: dict, request: Request, conn=Depends(get_db)
     source_step_id = str(body.get("source_step_id") or "").strip() or None
     if source_run_id:
         run = conn.execute(
-            "SELECT task_id, slice_key, cycle_key, step_id FROM runs WHERE id=?",
+            "SELECT task_id, cycle_key, step_id FROM runs WHERE id=?",
             (source_run_id,)).fetchone()
         if run is None or run["task_id"] != tid:
             source_run_id = None
         else:
-            source_slice_key = (
-                source_slice_key or run["cycle_key"] or run["slice_key"])
+            source_slice_key = source_slice_key or run["cycle_key"]
             source_step_id = source_step_id or run["step_id"]
     requester = ("human" if auth.role in (None, "human") or auth.test_bypass
                  else auth.role)

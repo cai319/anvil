@@ -13,12 +13,11 @@ router = ContractRouter()
 
 
 def _current_run_context(conn, auth: Auth) -> tuple[str | None, str | None]:
-    """绑定 run 的 (task_id, cycle_key)；旧行缺 cycle_key 时回退 slice_key。"""
+    """绑定 run 的 (task_id, cycle_key)。"""
     if not auth.run_id:
         return None, None
     row = conn.execute(
-        "SELECT task_id, COALESCE(cycle_key, slice_key) AS cycle_key "
-        "FROM runs WHERE id=?", (auth.run_id,)).fetchone()
+        "SELECT task_id, cycle_key FROM runs WHERE id=?", (auth.run_id,)).fetchone()
     if row is None:
         return None, None
     return row["task_id"], row["cycle_key"]
