@@ -6,6 +6,12 @@ legacy 字段，避免 DB 兼容列泄漏到 API/CLI/前端。**不再从旧字�
 """
 from __future__ import annotations
 
+# v1.71 #182：输入边界收到 legacy ``slice_key`` 时的稳定迁移提示。
+LEGACY_CYCLE_INPUT_HINT = (
+    "legacy slice_key input is no longer accepted; send cycle_key instead "
+    "(migration: rename slice_key to cycle_key)"
+)
+
 # 仅用于移除；不做 legacy -> cycle 的提升。
 _LEGACY_CYCLE_FIELDS = frozenset({
     "slice_key",

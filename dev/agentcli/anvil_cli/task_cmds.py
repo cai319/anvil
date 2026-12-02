@@ -10,6 +10,7 @@ from .common import (
     _call_via_entry as _call,
     _emit,
     _read_text_file,
+    _reject_slice_alias,
     _usage_error,
     AGENT_SLUG,
     DEFAULT_TASK,
@@ -108,8 +109,12 @@ def task_cmd(
                                 "用平实、自包含的说明：诉求/背景/选项/交付件/下一步）",
                            rich_help_panel="执行 / 协作"),
     cycle_key: str = typer.Option(
-        None, "--cycle", "--slice",
-        help="mention/dispatch：来源迭代（cycle）key；--slice 为兼容别名",
+        None, "--cycle",
+        help="mention/dispatch：来源迭代（cycle）key",
+        rich_help_panel="执行 / 协作"),
+    slice_alias: str = typer.Option(
+        None, "--slice", hidden=True, callback=_reject_slice_alias,
+        help="已移除；请使用 --cycle",
         rich_help_panel="执行 / 协作"),
     context_mode: str = typer.Option(
         None, "--context-mode",
@@ -374,7 +379,7 @@ def task_cmd(
             _usage_error(
                 "task dispatch 需要 --to <role>",
                 "例如 `anvil task dispatch $ANVIL_TASK_ID --to dev "
-                "-m \"处理另一个领域的问题\" --slice A`。")
+                "-m \"处理另一个领域的问题\" --cycle A`。")
         if not body_text:
             _usage_error(
                 "task dispatch 需要请求正文",

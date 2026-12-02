@@ -16,7 +16,7 @@ from .status_vocab import (
     WorkflowStepStatus,
 )
 from .workflow_payload import normalize_workflow_payload
-from .public_contract import strip_deprecated_cycle_fields
+from .public_contract import LEGACY_CYCLE_INPUT_HINT, strip_deprecated_cycle_fields
 
 # TaskStatus / RunStatus / WorkflowStepStatus 由 anvil.status_vocab 定义并在此
 # 重新导出，保证旧导入路径 (`anvil.schemas.RunStatus`) 继续可用。
@@ -1514,12 +1514,19 @@ class MemoryAppendIn(BaseModel):
 
 
 class NoteWriteIn(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_legacy_slice_key(cls, data):
+        """v1.71 #182：legacy ``slice_key`` 输入显式拒绝（模型里不再声明该字段）。"""
+        if isinstance(data, dict) and "slice_key" in data:
+            raise ValueError(LEGACY_CYCLE_INPUT_HINT)
+        return data
+
     path: str
     content: str
     kind: str | None = None
     scope: str | None = None
     task_id: str | None = None
-    slice_key: str | None = None
     cycle_key: str | None = None
     source_task: str | None = None
     tags: list[str] = Field(default_factory=list)

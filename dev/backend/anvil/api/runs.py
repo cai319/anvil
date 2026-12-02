@@ -12,6 +12,7 @@ from ..schemas import ContextManifestOut, RunOut, SubagentRecordOut
 from ..public_contract import strip_deprecated_cycle_fields
 from ..util import ConflictError, now_iso, now_utc
 from . import access
+from .cycle_input import reject_legacy_slice_key
 
 from ..api_models import ContractRouter
 
@@ -26,6 +27,7 @@ def start_run(body: dict, request: Request, conn=Depends(get_db),
     Agent 的唤醒路径是 @mention/step 调度，不经过该端点；若允许 Agent 调用，
     它就能替任意角色拉起进程（冒充/烧 token）。
     """
+    reject_legacy_slice_key(body)
     role = body.get("role_slug") or auth.role or "qa-role"
     role_row = services.roles.get(conn, role)
     if role_row is None and services.roles.is_deleted(conn, role):
@@ -44,11 +46,9 @@ def start_run(body: dict, request: Request, conn=Depends(get_db),
         if conflict:
             raise HTTPException(status_code=409, detail=conflict)
     # 幂等：同任务/cycle 同角色已有活跃 run 时直接返回它（不二次 spawn；多角色可各有一 run）。
-    # T42：cycle_key 为权威字段；旧客户端仍可只传 slice_key。
-    exact_cycle = "cycle_key" in body or "slice_key" in body
+    # v1.71 #182：唯一输入是 cycle_key（legacy slice_key 已在上方 422 拒绝）。
+    exact_cycle = "cycle_key" in body
     cycle_key = body.get("cycle_key")
-    if cycle_key is None:
-        cycle_key = body.get("slice_key")
     if task_id and role:
         existing = (services.runs.find_active_run(
             conn, task_id, role, cycle_key=cycle_key)

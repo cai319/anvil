@@ -62,13 +62,13 @@ TASK_EPILOG = """\b
   comment <id> "正文"                   评论，不唤醒任何人
   note <id> --for-step <step> "正文"    系统备注：带入未来步骤上下文，不唤醒
   mention <id> --to <role> "正文"       @提及并唤醒；自动复用/切换切片上下文
-          [--slice S] [--context-mode auto|reuse|switch|dispatch]
+          [--cycle S] [--context-mode auto|reuse|switch|dispatch]
           [--decision]                  在 slice 上请求人工决策（--to human）
                                         可附 anvil-questions 块；无块=通用回复卡
           [--reply-to <decision-id>]    答复该 slice 的待决策（human）
   clarify <id> --file <brief.json>      更新规划前澄清简报草稿（不确认、不跳过）
   dispatch <id> --to <role> "正文"      创建来源 task 下的派遣子任务（不阻塞，submit 即 done）
-          [--slice S] [--context-mode dispatch] [--acceptance "a;b"]
+          [--cycle S] [--context-mode dispatch] [--acceptance "a;b"]
   archive | unarchive <id>              归档/取消归档（human）
   knowledge-list <id>                   任务共享知识
   knowledge-write <id> --title --tldr --kind   写任务知识（知识收割者仅 proposed）
@@ -101,12 +101,12 @@ TASK_EPILOG = """\b
   anvil task reviewers $ANVIL_TASK_ID --assignees auditor
   anvil task comment $ANVIL_TASK_ID "已完成接口联调"
   anvil task mention $ANVIL_TASK_ID --to tester "请复跑回归"        # 同切片复核：复用上下文
-  anvil task mention $ANVIL_TASK_ID --to developer --slice A "A 模块异常，请复核"
+  anvil task mention $ANVIL_TASK_ID --to developer --cycle A "A 模块异常，请复核"
   anvil task mention $ANVIL_TASK_ID --to human --decision "请确认方案"  # slice 级人工决策
   anvil task mention $ANVIL_TASK_ID --to developer --reply-to <decision-id> "同意方案"
     # 答复 slice 级人工决策；不带 --reply-to 时仅在唯一 pending 时自动匹配
   anvil task clarify $ANVIL_TASK_ID --file brief.json           # 规划前澄清：更新简报草稿
-  anvil task dispatch $ANVIL_TASK_ID --to developer --slice A \\
+  anvil task dispatch $ANVIL_TASK_ID --to developer --cycle A \\
     -m "修复另一个领域的缓存问题" --acceptance "问题复现;修复完成"
   anvil task deliverable add $ANVIL_TASK_ID --title "项目源码" --kind artifact \\
     --path web-gomoku/src --description "17 个源文件；入口 index.html；清单见 DELIVERABLES-REGISTER.md"
@@ -283,12 +283,12 @@ INBOX_EPILOG = """\b
 示例:
   anvil inbox check --task $ANVIL_TASK_ID
   anvil inbox commit --task $ANVIL_TASK_ID --up-to 128
-  anvil inbox check --task $ANVIL_TASK_ID --slice A
+  anvil inbox check --task $ANVIL_TASK_ID --cycle A
   anvil inbox check --task $ANVIL_TASK_ID --task-wide
 
 规则:
   · 默认按当前 run 的 slice 过滤：本切片 + task-wide 消息，不串其他切片。
-  · --slice 显式指定切片；--task-wide 显式拉取整个任务（会看到其他切片原文）。
+  · --cycle 显式指定迭代；--task-wide 显式拉取整个任务（会看到其他切片原文）。
   · check 只读不推进 cursor；commit 只推进对应 slice/task-wide 的 cursor。
   · slice 与 task-wide 的 cursor 相互独立。
 """

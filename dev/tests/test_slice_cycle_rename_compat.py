@@ -501,6 +501,49 @@ def test_db_no_longer_exports_prefer_helpers():
     assert not hasattr(db, "prefer_cycle_sql")
 
 
+# --- 守卫：输入边界不接受 legacy slice_key（#182） --------------------------
+
+_INPUT_GUARD_EXEMPT = {"api/cycle_input.py"}
+
+# 请求处理不得再读取/回退 legacy cycle 输入；拒绝逻辑集中在 cycle_input.py。
+_INPUT_READ_PATTERNS = (
+    re.compile(r"""(?:body|payload)\.get\(\s*["']slice_key["']"""),
+    re.compile(r"""(?:body|payload)\[\s*["']slice_key["']\s*\]"""),
+    re.compile(r"""query_params(?:\.get\(\s*|\[\s*)["']slice_key["']"""),
+)
+
+
+def _input_read_violations(root) -> list[str]:
+    violations: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        if rel in _INPUT_GUARD_EXEMPT:
+            continue
+        text = path.read_text(encoding="utf-8")
+        for pattern in _INPUT_READ_PATTERNS:
+            for match in pattern.finditer(text):
+                line = text.count("\n", 0, match.start()) + 1
+                violations.append(f"{rel}:{line}: {match.group(0)}")
+    return violations
+
+
+def test_request_handlers_do_not_read_legacy_slice_key_input():
+    """应用代码不再从请求体/查询参数读取或回退 legacy slice_key。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "backend" / "anvil"
+    assert _input_read_violations(root) == []
+
+
+def test_note_write_model_declares_only_cycle_key():
+    """边界模型不再声明 slice_key；legacy 输入由校验器显式拒绝。"""
+    from anvil import schemas
+
+    props = schemas.NoteWriteIn.model_json_schema()["properties"]
+    assert "cycle_key" in props
+    assert "slice_key" not in props
+
+
 def test_public_contract_strips_legacy_without_promoting():
     """公开边界只删除 legacy 字段，不再从旧字段合成 cycle_key。"""
     from anvil.public_contract import strip_deprecated_cycle_fields
@@ -541,10 +584,10 @@ async def test_api_responses_expose_only_cycle_key(client, app):
     from anvil.services import tasks as tasks_service
     from anvil.util import now_iso
 
-    # 请求别名仍可用，但响应只出现 cycle_key。
+    # v1.71 #182：请求只接受 cycle_key；响应也只出现 cycle_key。
     created = await client.post(
         "/api/v1/runs",
-        json={"role_slug": "qa-role", "slice_key": "cycle-api"},
+        json={"role_slug": "qa-role", "cycle_key": "cycle-api"},
         headers=human_headers(),
     )
     assert created.status_code == 201, created.text

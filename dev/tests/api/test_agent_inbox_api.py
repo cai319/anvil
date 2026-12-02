@@ -75,7 +75,7 @@ async def test_inbox_resolves_task_from_active_run(client, app):
 
 
 async def test_me_inbox_scopes_by_cycle_key(client, app):
-    """T42：收件箱 scope 用 cycle_key，旧 slice_key 参数仍兼容。"""
+    """收件箱 scope 用 cycle_key；legacy slice_key 参数 v1.71 #182 起 422。"""
     await client.post(f"{API}/tasks", json=task_payload(
         id="T-IB-CYCLE", assignees=["developer"]), headers=auth_headers())
     conn = open_conn(app.state.db_path)
@@ -103,8 +103,8 @@ async def test_me_inbox_scopes_by_cycle_key(client, app):
     legacy = await client.get(
         f"{API}/me/inbox?task_id=T-IB-CYCLE&slice_key=A",
         headers=auth_headers("developer"))
-    assert legacy.json()["cycle_key"] == "A"
-    assert [i["text"] for i in legacy.json()["items"]] == texts
+    assert legacy.status_code == 422, legacy.text
+    assert "cycle_key" in str(legacy.json()["detail"])
 
 
 async def test_me_inbox_commit_cycle_key_writes_cycle_only_cursor(client, app):

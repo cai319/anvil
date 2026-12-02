@@ -183,6 +183,15 @@ def _usage_error(message: str, hint: str | None = None) -> None:
         typer.echo(f"hint: {hint}", err=True)
     raise typer.Exit(2)
 
+
+def _reject_slice_alias(value: str | None) -> str | None:
+    """v1.71 #182：``--slice`` 已移除，明确失败并提示改用 ``--cycle``。"""
+    if value is not None:
+        _usage_error(
+            "--slice 已在 v1.71 移除，不再接受 legacy cycle 别名",
+            "请改用 --cycle（例如 `--cycle <cycle_key>`）。")
+    return value
+
 ENDPOINT = os.environ.get("ANVIL_ENDPOINT", "http://127.0.0.1:7317")
 
 def _read_token_file() -> str:

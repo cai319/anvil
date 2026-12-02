@@ -38,8 +38,8 @@ async def test_start_run_accepts_cycle_key_and_returns_cycle_only(client, app):
     assert row["cycle_key"] == "cycle-api"
 
 
-async def test_start_run_cycle_key_and_slice_key_are_idempotent_together(client):
-    """同一逻辑 cycle 用新字段或旧字段重复指派，都复用同一个活跃 run。"""
+async def test_start_run_cycle_key_is_idempotent_and_slice_key_rejected(client):
+    """同一逻辑 cycle 重复指派复用活跃 run；legacy slice_key 直接 422。"""
     await client.post(
         f"{API}/tasks", json=task_payload(id_="T-RUN-IDEM", assignees=["qa-role"]),
         headers=auth_headers(),
@@ -58,8 +58,8 @@ async def test_start_run_cycle_key_and_slice_key_are_idempotent_together(client)
               "slice_key": "shared-cycle"},
         headers=human_headers(),
     )
-    assert legacy.status_code == 201, legacy.text
-    assert legacy.json()["id"] == first.json()["id"]
+    assert legacy.status_code == 422, legacy.text
+    assert "cycle_key" in str(legacy.json()["detail"])
 
     preferred = await client.post(
         f"{API}/runs",

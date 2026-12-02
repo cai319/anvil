@@ -159,10 +159,10 @@ anvil task delegation-reject <id> --feedback "打回原因"
 anvil task comment <id> "正文"                 # 也可 --message
 anvil task note <id> --for-step <step-id> "正文"  # 系统备注：带入未来步骤上下文，不唤醒
 anvil task mention <id> --to <role|human> "正文"  # 也可 --message
-  [--slice <slice-key>] [--context-mode auto|reuse|switch|dispatch]
+  [--cycle <cycle-key>] [--context-mode auto|reuse|switch|dispatch]
   [--decision] [--reply-to <decision-id>]
 anvil task clarify <id> --file <brief.json>      # 更新规划前澄清简报草稿（不确认/不跳过）
-anvil task dispatch <id> --to <role> "正文" [--slice <slice-key>] \
+anvil task dispatch <id> --to <role> "正文" [--cycle <cycle-key>] \
   [--acceptance "验收1;验收2"] [--scope-paths src/a,src/b] \
   [--title "..."] [--context-mode auto|reuse|switch|dispatch] [--force]
 anvil task block <id> --on <task-id>
@@ -183,7 +183,7 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
 - `comment` 只写时间线，不唤醒；`mention` 才唤醒目标角色。
 - `mention` 默认按来源/当前切片自动路由：同 task 同 slice 复用；同 task 已知
   slice 切回该槽；`--context-mode` 可显式覆盖（`reuse/switch/dispatch`）。
-- `--slice` 标记来源切片；跨 task/跨切片的请求会通过一次性 wake_note 带入目标
+- `--cycle` 标记来源迭代；跨 task/跨迭代的请求会通过一次性 wake_note 带入目标
   上下文，避免只 resume 旧 prompt 而看不到新消息。
 - **slice 级人工决策（v1.63.0）**：角色在 slice run 里用
   `anvil task mention <id> --to human --decision "..."` 发起（可附 `anvil-questions`
@@ -723,8 +723,8 @@ anvil reminder list
 anvil reminder remove <id>
 anvil reminder fire-now <id>
 
-anvil inbox check [--task <id>] [--slice <slice-key> | --task-wide] [--limit 30]
-anvil inbox commit --up-to <max-message-id> [--task <id>] [--slice <slice-key> | --task-wide]
+anvil inbox check [--task <id>] [--cycle <cycle-key> | --task-wide] [--limit 30]
+anvil inbox commit --up-to <max-message-id> [--task <id>] [--cycle <cycle-key> | --task-wide]
 
 anvil lease list <task-id>
 anvil lease reserve <path>... [--task <id>] [--ttl 600]
@@ -745,7 +745,7 @@ anvil action list
 - `self reset-context` 只清当前 run 所属的 `(task, slice)` 上下文；同 task 其他切片
   的会话保留。角色级全量重置由 human 的 runtime reset 负责。
 - `inbox check/commit` 默认取当前 run 的 slice，只返回本切片 + task-wide 消息；
-  显式 `--slice` 指定切片，`--task-wide` 才拉整个任务。slice 与 task-wide 的
+  显式 `--cycle` 指定迭代，`--task-wide` 才拉整个任务。slice 与 task-wide 的
   cursor 相互独立。
 - `task note --for-step` 写入 task-wide、system 作者的备注：不产生 mention、不唤醒，
   后续 slice/step 启动时会进入其未读/上下文；用于“本 step 不需要结果但未来步骤需要”的信息。
