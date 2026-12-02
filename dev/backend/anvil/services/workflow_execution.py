@@ -1252,22 +1252,13 @@ def _end_run_for_step(conn: sqlite3.Connection, wf: dict, step: dict, *,
         return
     # 步骤结束/重排：清掉指向旧 run 的入站回切标记。
     from . import dispatch as dispatch_service
+    from . import runs as runs_service  # 惰性导入避免循环
     dispatch_service.clear_inbound_context_returns(conn, run_id)
-    cur = conn.execute(
-        "UPDATE runs SET status='failed', ended_at=?, "
-        "failure_class=COALESCE(?, failure_class), "
-        "failure_message=COALESCE(?, failure_message) WHERE id=? "
-        f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
-        (now, failure_class, failure_message, run_id))
-    if cur.rowcount != 1:
-        return
-    ledger.emit(
-        conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wf["id"],
-        execution_no=wf.get("execution_no"), step_id=step["step_id"], run_id=run_id,
-        actor_type="system", actor="workflow",
-        payload={"status": "failed", "prev": row["status"]},
-        mirror_activity=True, activity_kind="run", activity_role=step["role_slug"],
-    )
+    # CAS：只结束仍活跃的 run；终态（完成/放弃/已失败）不被覆盖。
+    runs_service.set_status(
+        conn, run_id, "failed", ended_at=now,
+        failure_class=failure_class, failure_message=failure_message,
+        from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False)
 
 
 def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,

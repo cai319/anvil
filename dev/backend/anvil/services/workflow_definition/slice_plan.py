@@ -6,7 +6,7 @@ from ... import run_status
 from ...util import (
     ConflictError, jdumps, jloads, now_iso,
 )
-from .. import leases, ledger, reviews
+from .. import leases, reviews
 from ..workflow_common import (
     _assert_current_run, _assert_delegations_done, _step_activity,
     get_workflow, workflow_lifecycle_lock,
@@ -618,24 +618,11 @@ def _complete_plan_run(conn: sqlite3.Connection, wf: dict, step: dict,
                        step_id: str, now: str) -> None:
     if not step["run_id"]:
         return
-    run_row = conn.execute(
-        "SELECT status FROM runs WHERE id=?", (step["run_id"],)).fetchone()
+    from .. import runs as runs_service  # 惰性导入避免循环
     # CAS：只允许活跃 run 完成；并发终态（失败/放弃）不被覆盖。
-    cur = conn.execute(
-        "UPDATE runs SET status='completed', ended_at=? WHERE id=? AND status IN "
-        f"({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
-        (now, step["run_id"]))
-    if cur.rowcount != 1:
-        return
-    ledger.emit(
-        conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wf["id"],
-        execution_no=wf.get("execution_no"), step_id=step_id,
-        run_id=step["run_id"], actor_type="role", actor=step["role_slug"],
-        payload={"status": "completed",
-                 "prev": run_row["status"] if run_row else None},
-        mirror_activity=True, activity_kind="run",
-        activity_role=step["role_slug"],
-    )
+    runs_service.set_status(
+        conn, step["run_id"], "completed", ended_at=now,
+        from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False)
 
 
 def expand_approved_plan(conn: sqlite3.Connection, wf: dict, step: dict,

@@ -681,9 +681,8 @@ class DeliveryQueueMixin:
                         "SELECT status FROM runs WHERE id=?", (item.run_id,)).fetchone()
                     if again is None or again["status"] != "running":
                         return False
-            conn.execute(
-                "UPDATE runs SET started_at=COALESCE(started_at, ?), ended_at=NULL "
-                "WHERE id=?", (now_iso(), item.run_id))
+            runs_service.mark_delivery_started(
+                conn, item.run_id, started_at=now_iso())
             conn.commit()
 
         r.busy = True
@@ -728,10 +727,7 @@ class DeliveryQueueMixin:
                         expected = item.wake_note
                         consume = bool(item.wake_note and item.wake_note in item.text)
                     if consume:
-                        conn.execute(
-                            "UPDATE runs SET wake_note=NULL WHERE id=? "
-                            "AND COALESCE(wake_note,'')=COALESCE(?,'')",
-                            (item.run_id, expected))
+                        runs_service.consume_wake_note(conn, item.run_id, expected)
                         conn.commit()
             else:
                 raise _DeliveryError("role process is not writable")

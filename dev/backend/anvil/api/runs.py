@@ -274,10 +274,7 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
 
     services.runs.set_native_session(conn, run_id, None)
     # 人工显式重启：清理失败/恢复标记，让 UI 不再显示旧的失败徽标。
-    conn.execute(
-        "UPDATE runs SET failure_class=NULL, ended_at=NULL, "
-        "recovery_exhausted=0, next_retry_at=NULL, recovered_by=NULL "
-        "WHERE id=?", (run_id,))
+    services.runs.clear_recovery_markers(conn, run_id)
     conn.commit()
 
     backup = None

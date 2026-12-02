@@ -87,6 +87,7 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
     """
     now = now_iso()
     note = feedback or ("决策通过" if approve else "请按决策意见修改后重新提交")
+    from . import runs as runs_service  # 惰性导入避免循环
     conn.execute("BEGIN IMMEDIATE")
     try:
         wf = get_workflow(conn, wid)
@@ -145,20 +146,10 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             # AI may only recommend approval under joint authority. The run is
             # finished, the step waits for a human, and the packet stays open.
             if step["run_id"]:
-                cur = conn.execute(
-                    "UPDATE runs SET status='completed', ended_at=? WHERE id=? "
-                    "AND status IN "
-                    f"({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
-                    (now, step["run_id"]))
-                if cur.rowcount == 1:
-                    ledger.emit(
-                        conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wid,
-                        execution_no=wf.get("execution_no"), step_id=step_id,
-                        run_id=step["run_id"], actor_type="role", actor=step["role_slug"],
-                        payload={"status": "completed", "prev": "running"},
-                        mirror_activity=True, activity_kind="run",
-                        activity_role=step["role_slug"],
-                    )
+                # CAS 仅活跃态通过；set_status 内部 ledger/activity 与事务同提交。
+                runs_service.set_status(
+                    conn, step["run_id"], "completed", ended_at=now,
+                    from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False)
             conn.execute(
                 "UPDATE workflow_steps SET status='submitted', submitted_at=?, feedback=?, "
                 "updated_at=? WHERE workflow_id=? AND step_id=? "
@@ -195,25 +186,10 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                         artifact_gate.failure_message(artifact_verify))
 
         if step["run_id"]:
-            # 直接 UPDATE，避免 runs.set_status 内部 commit 打断 BEGIN IMMEDIATE。
-            run_row = conn.execute(
-                "SELECT status FROM runs WHERE id=?", (step["run_id"],)).fetchone()
-            if run_row is None or run_row["status"] != "completed":
-                cur = conn.execute(
-                    "UPDATE runs SET status='completed', ended_at=? WHERE id=? "
-                    "AND status IN "
-                    f"({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})",
-                    (now, step["run_id"]))
-                if cur.rowcount == 1:
-                    ledger.emit(
-                        conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wid,
-                        execution_no=wf.get("execution_no"), step_id=step_id,
-                        run_id=step["run_id"], actor_type="role", actor=step["role_slug"],
-                        payload={"status": "completed",
-                                 "prev": run_row["status"] if run_row else None},
-                        mirror_activity=True, activity_kind="run",
-                        activity_role=step["role_slug"],
-                    )
+            # CAS 仅活跃态通过；commit=False 保持外层 BEGIN IMMEDIATE 的原子性。
+            runs_service.set_status(
+                conn, step["run_id"], "completed", ended_at=now,
+                from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False)
 
         if approve:
             conn.execute(

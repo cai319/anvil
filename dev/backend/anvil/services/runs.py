@@ -207,7 +207,8 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
                failure_class: str | None = None,
                from_statuses: tuple[str, ...] | list[str] | None = None,
                failure_message: str | None = None,
-               suspend_kind: str | None = None) -> bool:
+               suspend_kind: str | None = None,
+               commit: bool = True) -> bool:
     """迁移 run 状态，并把迁移作为 activity 事件落库（供任务时间线/会话视图消费）。
 
     `from_statuses` 提供 compare-and-set 语义：只有当前状态在允许集合内才写入，
@@ -218,6 +219,9 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     failure_class / failure_message 仅在显式传入时更新（不清空语义：终态后再迁移
     不抹掉失败归因）。``suspend_kind`` 只在 ``status='suspended'`` 时保留；其它状态
     自动清空，避免 failed/completed 留下过期的挂起分类。
+
+    ``commit=False`` 供已持有 ``BEGIN IMMEDIATE`` 的调用方把状态迁移并入同一事务；
+    默认提交，保持既有调用点语义。
     """
     prev = conn.execute(
         "SELECT status, task_id, role_slug, workflow_id, step_id, cycle_key "
@@ -250,7 +254,8 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
         f"UPDATE runs SET {', '.join(sets)} WHERE {where}",
         (*values, *params))
     if cur.rowcount != 1:
-        conn.commit()
+        if commit:
+            conn.commit()
         return False
     if prev and prev["status"] != status:
         execution_no = None
@@ -271,8 +276,206 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
             mirror_activity=True, activity_kind="run",
             activity_role=prev["role_slug"],
         )
-    conn.commit()
+    if commit:
+        conn.commit()
     return True
+
+
+def abandon_active_runs_for_task(conn: sqlite3.Connection, task_id: str, *,
+                                 failure_class: str | None = None,
+                                 commit: bool = True) -> int:
+    """把一个任务下所有活跃 run 迁移为 abandoned（任务关闭/委派收口专用）。
+
+    选择候选行再逐条走 ``set_status`` 的 CAS，保证并发终态（例如刚好 completed）
+    不会被覆盖。``commit=False`` 让调用方把迁移并入自己的事务。
+    """
+    rows = conn.execute(
+        "SELECT id FROM runs WHERE task_id=? AND status IN ("
+        + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES) + ")",
+        (task_id, *run_status.ACTIVE_RUN_STATUSES)).fetchall()
+    now = now_iso()
+    abandoned = 0
+    for row in rows:
+        if set_status(
+            conn, row["id"], "abandoned", ended_at=now,
+            failure_class=failure_class,
+            from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False,
+        ):
+            abandoned += 1
+    if commit:
+        conn.commit()
+    return abandoned
+
+
+def append_wake_note(conn: sqlite3.Connection, run_id: str | None, note: str,
+                     *, once_marker: str | None = None) -> None:
+    """追加一次性 continuation；多个派遣结果不会被 COALESCE 吞掉。
+
+    ``once_marker`` 用于 scheduler 重试：同一 marker 已存在时不再重复追加。
+    调用方负责 commit（与既有 dispatch 行为一致）。
+    """
+    if not run_id or not note.strip():
+        return
+    row = conn.execute(
+        "SELECT wake_note FROM runs WHERE id=?", (run_id,)).fetchone()
+    if row is None:
+        return
+    existing = str(row["wake_note"] or "").strip()
+    if once_marker and once_marker in existing:
+        return
+    merged = (existing + "\n\n" + note.strip()) if existing else note.strip()
+    conn.execute("UPDATE runs SET wake_note=? WHERE id=?", (merged, run_id))
+
+
+def clear_wake_note(conn: sqlite3.Connection, run_id: str) -> None:
+    """投递/恢复完成后消费一次性 wake note。"""
+    conn.execute("UPDATE runs SET wake_note=NULL WHERE id=?", (run_id,))
+
+
+def consume_wake_note(conn: sqlite3.Connection, run_id: str,
+                      expected: str | None) -> bool:
+    """按写前读到的原文 CAS 清空 wake note；不清掉渲染后追加的新 note。"""
+    cur = conn.execute(
+        "UPDATE runs SET wake_note=NULL WHERE id=? "
+        "AND COALESCE(wake_note,'')=COALESCE(?,'')",
+        (run_id, expected))
+    return cur.rowcount > 0
+
+
+def touch_context_return(conn: sqlite3.Connection, run_id: str) -> None:
+    """同一目标重复 arm：只恢复可见性，不刷新 armed_at/attempts/backoff。"""
+    conn.execute(
+        "UPDATE runs SET context_return_after_turn=1, context_returned_at=NULL "
+        "WHERE id=?", (run_id,))
+
+
+def arm_context_return(conn: sqlite3.Connection, run_id: str, *,
+                       return_run_id: str, armed_at: str,
+                       context_key: str | None = None) -> None:
+    """（重新）arm 上下文回切：重置目标、TTL 与 attempts。
+
+    ``context_key`` 仅在目标变化时传入；同一上下文重新指向目标时保留原 key。
+    """
+    sets = ["context_return_run_id=?", "context_return_after_turn=1",
+            "context_returned_at=NULL", "context_return_attempts=0",
+            "context_return_last_attempt_at=NULL", "context_return_armed_at=?"]
+    values: list = [return_run_id, armed_at]
+    if context_key is not None:
+        sets.insert(0, "context_return_context_key=?")
+        values.insert(0, context_key)
+    conn.execute(
+        f"UPDATE runs SET {', '.join(sets)} WHERE id=?", (*values, run_id))
+
+
+def clear_context_return(conn: sqlite3.Connection, run_id: str, now: str) -> None:
+    conn.execute(
+        "UPDATE runs SET context_return_after_turn=0, context_returned_at=? WHERE id=?",
+        (now, run_id))
+
+
+def clear_context_return_if_current(conn: sqlite3.Connection, run_id: str, *,
+                                    armed_at: str, now: str) -> bool:
+    """代际 CAS：只有 armed_at 仍是快照值时才清，避免清掉刚被重新 arm 的目标。"""
+    cur = conn.execute(
+        "UPDATE runs SET context_return_after_turn=0, context_returned_at=? "
+        "WHERE id=? AND context_return_after_turn=1 "
+        "AND IFNULL(context_return_armed_at,'')=?",
+        (now, run_id, armed_at))
+    return cur.rowcount > 0
+
+
+def claim_context_return_attempt(conn: sqlite3.Connection, run_id: str, *,
+                                 attempts: int, attempted_at: str, armed_at: str,
+                                 from_statuses: tuple[str, ...]) -> bool:
+    """占用一次回切尝试；armed_at 代际 CAS 防止覆盖并发二次 arm。"""
+    allowed = tuple(str(s) for s in from_statuses)
+    cur = conn.execute(
+        "UPDATE runs SET context_return_attempts=?, "
+        "context_return_last_attempt_at=? "
+        "WHERE id=? AND context_return_after_turn=1 "
+        "AND context_returned_at IS NULL "
+        "AND status IN (" + ",".join("?" * len(allowed)) + ") "
+        "AND IFNULL(context_return_armed_at,'')=?",
+        (attempts, attempted_at, run_id, *allowed, armed_at))
+    return cur.rowcount > 0
+
+
+def mark_delivery_started(conn: sqlite3.Connection, run_id: str, *,
+                          started_at: str | None = None) -> None:
+    """投递时补 started_at 并清 ended_at（续跑重新计时）。"""
+    conn.execute(
+        "UPDATE runs SET started_at=COALESCE(started_at, ?), ended_at=NULL "
+        "WHERE id=?", (started_at or now_iso(), run_id))
+
+
+def reset_context_rotation_count(conn: sqlite3.Connection, run_id: str) -> bool:
+    """正常 turn 结束后把连续上下文轮换计数归零（终态行不修改）。"""
+    cur = conn.execute(
+        "UPDATE runs SET context_rotation_count=0 WHERE id=? "
+        f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
+        (run_id,))
+    return cur.rowcount > 0
+
+
+def clear_recovery_markers(conn: sqlite3.Connection, run_id: str) -> None:
+    """人工重启：清理旧的失败/恢复标记，避免 UI 继续显示失败徽标。"""
+    conn.execute(
+        "UPDATE runs SET failure_class=NULL, ended_at=NULL, "
+        "recovery_exhausted=0, next_retry_at=NULL, recovered_by=NULL "
+        "WHERE id=?", (run_id,))
+
+
+def mark_recovery_exhausted(conn: sqlite3.Connection, run_id: str, *,
+                            suspend_kind: str | None = None,
+                            from_statuses: tuple[str, ...] | None = None) -> None:
+    """标记恢复预算耗尽；可同时把 suspend_kind 改为 environment。"""
+    sets = ["recovery_exhausted=1"]
+    values: list = []
+    if suspend_kind is not None:
+        sets.insert(0, "suspend_kind=?")
+        values.append(suspend_kind)
+    where = "id=?"
+    params: list = [run_id]
+    if from_statuses:
+        allowed = tuple(str(s) for s in from_statuses)
+        where += " AND status IN (" + ",".join("?" * len(allowed)) + ")"
+        params.extend(allowed)
+    conn.execute(
+        f"UPDATE runs SET {', '.join(sets)} WHERE {where}", (*values, *params))
+
+
+def record_recovery_attempt(conn: sqlite3.Connection, run_id: str, attempt: int,
+                            *, ended_at: str | None = None) -> None:
+    """记录一次自动恢复尝试（失败 pump 时可写入本次失败时间用于退避）。"""
+    if ended_at is None:
+        conn.execute(
+            "UPDATE runs SET recovery_count=? WHERE id=?", (attempt, run_id))
+    else:
+        conn.execute(
+            "UPDATE runs SET recovery_count=?, ended_at=? WHERE id=?",
+            (attempt, ended_at, run_id))
+
+
+def increment_recovery_count(conn: sqlite3.Connection, run_id: str) -> None:
+    conn.execute(
+        "UPDATE runs SET recovery_count=recovery_count+1 WHERE id=?", (run_id,))
+
+
+def link_recovery_run(conn: sqlite3.Connection, run_id: str, *,
+                      recovered_run_id: str, attempt: int,
+                      wake_note: str | None = None) -> None:
+    """把新恢复 run 关联回旧 run，并写入自动恢复 note。"""
+    conn.execute(
+        "UPDATE runs SET recovery_count=?, recovery_of_run_id=?, "
+        "wake_note=? WHERE id=?",
+        (attempt, recovered_run_id, wake_note, run_id))
+
+
+def mark_recovered_by(conn: sqlite3.Connection, run_id: str,
+                      recovered_by: str) -> None:
+    conn.execute(
+        "UPDATE runs SET recovered_by=?, next_retry_at=NULL WHERE id=?",
+        (recovered_by, run_id))
 
 
 def mark_spawned(conn: sqlite3.Connection, run_id: str, native_session_id: str,
