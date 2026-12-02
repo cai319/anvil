@@ -38,7 +38,7 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
 
     `prompt` 用于无任务的 run（reminder / 直接消息），有任务时由任务内容组装提示。
     `cycle_key` 是 run 的 cycle 归属（T42 起为权威字段）；旧调用点可继续传
-    `slice_key`，两者都双写，读取优先 `cycle_key`。
+    `slice_key`（按 cycle_key 语义落库）。v1.71 起只写 cycle_key；legacy 列只读。
     """
     effective_cycle = cycle_key if cycle_key is not None else slice_key
     effective = roles_service.effective_config(conn, role_slug) or {}
@@ -208,7 +208,11 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
                from_statuses: tuple[str, ...] | list[str] | None = None,
                failure_message: str | None = None,
                suspend_kind: str | None = None,
-               commit: bool = True) -> bool:
+               commit: bool = True, *,
+               actor_type: str | None = None,
+               actor: str | None = None,
+               activity_role: str | None = None,
+               clear_suspend_kind: bool = True) -> bool:
     """迁移 run 状态，并把迁移作为 activity 事件落库（供任务时间线/会话视图消费）。
 
     `from_statuses` 提供 compare-and-set 语义：只有当前状态在允许集合内才写入，
@@ -218,7 +222,12 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
 
     failure_class / failure_message 仅在显式传入时更新（不清空语义：终态后再迁移
     不抹掉失败归因）。``suspend_kind`` 只在 ``status='suspended'`` 时保留；其它状态
-    自动清空，避免 failed/completed 留下过期的挂起分类。
+    默认自动清空（``clear_suspend_kind=True``），避免 failed/completed 留下过期的
+    挂起分类。工作流步骤失败结束 run 的旧语义需要保留挂起分类时传
+    ``clear_suspend_kind=False``。
+
+    ``actor_type`` / ``actor`` / ``activity_role`` 覆盖 ``run.status_changed`` 事件的
+    参与者投影；省略时沿用历史行为（有角色的 run 记 role/角色名）。
 
     ``commit=False`` 供已持有 ``BEGIN IMMEDIATE`` 的调用方把状态迁移并入同一事务；
     默认提交，保持既有调用点语义。
@@ -248,7 +257,7 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
         if suspend_kind is not None:
             sets.append("suspend_kind=?")
             values.append(suspend_kind)
-    else:
+    elif clear_suspend_kind:
         sets.append("suspend_kind=NULL")
     cur = conn.execute(
         f"UPDATE runs SET {', '.join(sets)} WHERE {where}",
@@ -268,13 +277,14 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
             conn, "run.status_changed", task_id=prev["task_id"],
             workflow_id=prev["workflow_id"], execution_no=execution_no,
             step_id=prev["step_id"], run_id=run_id, slice_key=prev["cycle_key"],
-            actor_type="role" if prev["role_slug"] else "system",
-            actor=prev["role_slug"],
+            actor_type=(actor_type if actor_type is not None else
+                        ("role" if prev["role_slug"] else "system")),
+            actor=actor if actor is not None else prev["role_slug"],
             payload={"status": status, "prev": prev["status"],
-                     "cycle_key": prev["cycle_key"],
-                     "slice_key": prev["cycle_key"]},
+                     "cycle_key": prev["cycle_key"]},
             mirror_activity=True, activity_kind="run",
-            activity_role=prev["role_slug"],
+            activity_role=(activity_role if activity_role is not None
+                           else prev["role_slug"]),
         )
     if commit:
         conn.commit()

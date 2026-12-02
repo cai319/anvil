@@ -231,18 +231,29 @@ python -m scripts.benchmarks.p1_gate \
 
 ## 9. 跨任务生命周期锁基线（#185）
 
-`lock_benchmark.py` 测量当前**全局** workflow 生命周期锁
-（`workflows.workflow_lifecycle_lock`：进程级 `RLock` + 每任务 DB lease）下，
-N 个互不相关任务的完成时间与 tick 成本。它自建确定性种子库（每个任务独立角色、
-固定 `--steps-per-task` 条串行步骤），不调用 agent/模型、不绑定端口、不碰真实
+`lock_benchmark.py` 测量 workflow 生命周期锁
+（`workflows.workflow_lifecycle_lock`：进程内锁 + 每任务 DB lease）下，
+N 个互不相关任务的完成时间与 tick 成本。生命周期锁作用域可配置
+（`ANVIL_WORKFLOW_LOCK_SCOPE`，默认 `task`；`global` 为 v1.70 回退路径），
+`--lock-scope {global,task}` 可直接选择要测量的模式，报告会把生效值写进
+`configuration.lock_scope`。它自建确定性种子库（每个任务独立角色、固定
+`--steps-per-task` 条串行步骤），不调用 agent/模型、不绑定端口、不碰真实
 `data/`。每个 tick 通过有界 worker 池并发推进所有仍 running 的 workflow，再模拟
 agent 完成（把刚启动的步骤置为 approved、run 置为 completed），无需真实执行。
 
 ```bash
 cd dev
+# 默认作用域（config 当前值，v1.71 默认 task）
 python -m scripts.benchmarks.lock_benchmark \
   --tasks 24 --steps-per-task 6 --tick-interval-ms 0 --workers 4 \
   --output /tmp/lock-baseline.json
+# 显式指定作用域，分别复现 global / task 基线
+python -m scripts.benchmarks.lock_benchmark --lock-scope global \
+  --tasks 24 --steps-per-task 6 --tick-interval-ms 0 --workers 4 \
+  --output /tmp/lock-global.json
+python -m scripts.benchmarks.lock_benchmark --lock-scope task \
+  --tasks 24 --steps-per-task 6 --tick-interval-ms 0 --workers 4 \
+  --output /tmp/lock-task.json
 ```
 
 - 输出：`result.total_completion_ms`（N 个任务全部完成的墙钟时间）、

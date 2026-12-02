@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Cross-task lifecycle-lock baseline benchmark (#185, v1.71).
 
-Measures the cost of the *current global* workflow lifecycle lock
-(``workflow_common.workflow_lifecycle_lock``: a process-wide ``RLock`` plus a
-per-task DB lease) when N unrelated tasks advance concurrently.
+Measures the cost of the workflow lifecycle lock
+(``workflow_common.workflow_lifecycle_lock``) when N unrelated tasks advance
+concurrently. The in-process lock scope is configurable
+(``ANVIL_WORKFLOW_LOCK_SCOPE``, default ``task``): ``task`` uses a per-task
+``RLock`` registry so unrelated tasks run in parallel, while ``global`` keeps
+v1.70's single process-wide ``RLock`` as a rollback path; both share the
+per-task DB lease. ``--lock-scope`` selects the scope explicitly so the global
+and task baselines are reproducible from one command.
 
 The harness builds a deterministic seed database with N tasks. Every task has
 its own role (so tasks never contend on a role) and a fixed sequential chain of
@@ -12,7 +17,8 @@ running workflow on its own connection through a bounded worker pool, then
 simulates agent completion by marking the started step ``approved`` and its run
 ``completed``. No agent process or model call is made.
 
-``advance`` is non-blocking: when the global lock is held it reports ``busy``.
+``advance`` is non-blocking: when the lifecycle lock (global, or the task's own
+lock under ``task`` scope) is held it reports ``busy``.
 Workers retry until granted so the metric is the lock's serialized critical
 path, not a skip race. The pool is bounded (``--workers``, default 4) because
 oversubscribing busy-wait threads inflates the measurement with GIL convoy
@@ -33,8 +39,11 @@ Usage (from ``dev/``)::
 
     python -m scripts.benchmarks.lock_benchmark
     python -m scripts.benchmarks.lock_benchmark \
-        --tasks 24 --steps-per-task 6 --tick-interval-ms 0 \
-        --output /tmp/lock-baseline.json
+        --lock-scope global --tasks 24 --steps-per-task 6 \
+        --tick-interval-ms 0 --output /tmp/lock-global.json
+    python -m scripts.benchmarks.lock_benchmark \
+        --lock-scope task --tasks 24 --steps-per-task 6 \
+        --tick-interval-ms 0 --output /tmp/lock-task.json
 
 The default run is bounded to a few seconds and never binds a port or touches
 the developer's real ``data/`` directory.
@@ -460,17 +469,28 @@ def run_lock_benchmark(db_path: str | Path, *,
                        workers: int = DEFAULT_WORKERS,
                        seed: int = DEFAULT_SEED,
                        workdir: str | Path | None = None,
-                       command: str | None = None) -> dict:
-    """Build a lock seed DB, drive N concurrent tasks, return the baseline."""
+                       command: str | None = None,
+                       lock_scope: str | None = None) -> dict:
+    """Build a lock seed DB, drive N concurrent tasks, return the baseline.
+
+    ``lock_scope`` (``global`` / ``task``) patches ``config.WORKFLOW_LOCK_SCOPE``
+    before driving so both baselines are reproducible; ``None`` keeps the config
+    default. The effective scope is recorded in ``configuration.lock_scope``.
+    """
     if tick_interval_ms < 0:
         raise ValueError("tick_interval_ms must be non-negative")
     if workers <= 0:
         raise ValueError("workers must be positive")
+    effective_scope = config.normalize_workflow_lock_scope(
+        lock_scope if lock_scope is not None else
+        getattr(config, "WORKFLOW_LOCK_SCOPE", "task"))
     target = Path(db_path)
     with _workdir(workdir, "anvil-lock-bench-") as tmp:
         data_dir = tmp / "isolated-data"
         data_dir.mkdir(parents=True, exist_ok=True)
-        with patch.multiple(config, **_isolated_config(data_dir)):
+        with patch.multiple(
+                config, **_isolated_config(data_dir),
+                WORKFLOW_LOCK_SCOPE=effective_scope):
             manifest = build_lock_seed_db(
                 target, tasks=tasks, steps_per_task=steps_per_task,
                 seed=seed, force=True)
@@ -490,6 +510,7 @@ def run_lock_benchmark(db_path: str | Path, *,
             "tick_interval_ms": tick_interval_ms,
             "workers": workers,
             "seed": seed,
+            "lock_scope": effective_scope,
             "agent_calls": 0,
             "governance_parallel_limit": tasks,
             "db_path": str(target),
@@ -514,7 +535,7 @@ def _print_report(report: dict) -> None:
     print(f"command: {report['command']}")
     print("configuration:")
     for key in ("tasks", "steps_per_task", "steps_total", "tick_interval_ms",
-                "workers", "seed", "agent_calls"):
+                "workers", "seed", "lock_scope", "agent_calls"):
         print(f"  {key}: {config_[key]}")
     print(f"  version: {report['meta']['version']}")
     print(f"  seed_digest: {report['meta']['seed_digest']}")
@@ -532,7 +553,7 @@ def _print_report(report: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Cross-task global lifecycle-lock baseline (#185).")
+        description="Cross-task lifecycle-lock baseline (#185).")
     parser.add_argument("--db", type=Path, default=Path("/tmp/anvil-lock-bench.db"),
                         help="seed database path (rebuilt on every run)")
     parser.add_argument("--tasks", type=int, default=DEFAULT_TASKS)
@@ -541,9 +562,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tick-interval-ms", type=int,
                         default=DEFAULT_TICK_INTERVAL_MS)
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
-                        help="concurrent task workers; the global lock "
-                             "serialises them")
+                        help="concurrent task workers; the lifecycle lock "
+                             "serialises them per scope")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    parser.add_argument("--lock-scope", choices=("global", "task"), default=None,
+                        help="workflow lifecycle lock scope to measure "
+                             "(default: config WORKFLOW_LOCK_SCOPE)")
     parser.add_argument("--output", type=Path, default=None,
                         help="write the JSON report to this path")
     parser.add_argument("--json", action="store_true",
@@ -555,7 +579,7 @@ def main(argv: list[str] | None = None) -> int:
     report = run_lock_benchmark(
         args.db, tasks=args.tasks, steps_per_task=args.steps_per_task,
         tick_interval_ms=args.tick_interval_ms, workers=args.workers,
-        seed=args.seed, command=command)
+        seed=args.seed, command=command, lock_scope=args.lock_scope)
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(

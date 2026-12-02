@@ -197,6 +197,33 @@ def test_fail_step_ends_bound_run_so_advance_can_redispatch(conn):
     assert step["run_id"] == "r2"
 
 
+def test_fail_step_preserves_suspend_kind_and_system_workflow_actor(conn):
+    """#184 回归：步骤失败结束 suspended run 时保留 suspend_kind，actor=system/workflow。"""
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "x", "role": "dev"}]})
+    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, step_id, workflow_id, "
+        "suspend_kind, started_at) VALUES "
+        "('r1','dev','T1','suspended','S1',?,'environment',?)",
+        (wf["id"], now_iso()))
+    conn.commit()
+
+    wf_service.fail_step(conn, wf["id"], "S1", "lease_expired", "environment")
+
+    run = conn.execute(
+        "SELECT status, suspend_kind FROM runs WHERE id='r1'").fetchone()
+    assert run["status"] == "failed"
+    # 旧语义：步骤失败结束 run 不清除 suspend_kind。
+    assert run["suspend_kind"] == "environment"
+
+    event = conn.execute(
+        "SELECT actor_type, actor FROM events "
+        "WHERE event_type='run.status_changed'").fetchone()
+    assert event["actor_type"] == "system"
+    assert event["actor"] == "workflow"
+
+
 def test_fail_step_exhausted_marks_failed_without_human(conn, monkeypatch):
     """恢复预算耗尽后判失败，但只留非阻塞 comment，不产生待回复的 @human。"""
     monkeypatch.setattr(config, "AUTO_RECOVER_MAX_ATTEMPTS", 1)

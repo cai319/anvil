@@ -9,6 +9,9 @@ Covered here:
 The SQLite ``synchronous`` rollback is env-only (``ANVIL_SQLITE_SYNC=FULL``)
 and is covered by ``tests/test_sqlite_pragmas.py``. The frontend shared query
 cache flag is covered by ``frontend/src/queryCache.test.ts``.
+The workflow lifecycle-lock scope (``ANVIL_WORKFLOW_LOCK_SCOPE``) is also an
+env-only startup rollback flag (``global`` = v1.70 behaviour), covered by
+``tests/test_workflow_lock_scope.py``.
 """
 from __future__ import annotations
 

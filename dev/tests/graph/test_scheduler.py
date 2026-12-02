@@ -1,6 +1,9 @@
 """后台调度器测试：派发唤醒→spawn、monitor→process_exit、lease 回收。"""
 from __future__ import annotations
 
+import logging
+import sqlite3
+
 from anvil import config
 from anvil.db import open_conn
 from anvil.scheduler import Scheduler
@@ -148,6 +151,57 @@ def test_finalize_ready_tasks_moves_done_workflow_task_to_review(tmp_path, monke
         "SELECT status FROM tasks WHERE id='T-DONE'").fetchone()
     conn.close()
     assert task["status"] == "in_review"
+
+
+class _RollbackRaises:
+    """sqlite3.Connection.rollback 不可赋值：用代理只覆写 rollback 以覆盖 except 分支。"""
+
+    def __init__(self, conn, exc: Exception):
+        self._conn = conn
+        self._exc = exc
+
+    def execute(self, *args, **kwargs):
+        return self._conn.execute(*args, **kwargs)
+
+    def rollback(self):
+        raise self._exc
+
+
+def test_finalize_ready_tasks_rollback_error_does_not_mask_failure(
+        tmp_path, monkeypatch, caplog):
+    """rollback 自身抛 sqlite3.Error 时不得变成 NameError；原失败仍记录。"""
+    from anvil.services import workflow as wf_service
+    from anvil.scheduler_phases import finalize as finalize_mod
+
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, scope_paths_json, acceptance_json, "
+        "created_at, updated_at) VALUES "
+        "('T-DONE','t','todo','[]','[]','2026-01-01T00:00:00','2026-01-01T00:00:00')")
+    conn.commit()
+    wf = wf_service.create_workflow(conn, "T-DONE", {"steps": [
+        {"id": "S1", "title": "x", "role": "dev"}]})
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' WHERE workflow_id=?", (wf["id"],))
+    conn.execute("UPDATE workflows SET status='done' WHERE id=?", (wf["id"],))
+    conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T-DONE'")
+    conn.commit()
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("finalize failed")
+
+    monkeypatch.setattr(
+        finalize_mod.workflow_service, "finalize_task_review_if_ready", boom)
+    proxy = _RollbackRaises(conn, sqlite3.Error("no transaction"))
+
+    with caplog.at_level(logging.ERROR, logger="anvil.scheduler"):
+        Scheduler(env["db_path"], env["orch"])._finalize_ready_tasks(proxy)
+    conn.close()
+
+    # 没有 NameError，且原始失败仍被 logger.exception 记录。
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert any("finalize ready task failed" in msg for msg in messages), messages
 
 
 def test_nudge_does_not_overwrite_submitted_step(tmp_path, monkeypatch):
