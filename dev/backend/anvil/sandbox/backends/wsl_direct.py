@@ -63,7 +63,9 @@ def _wsl_cmd(args: list[str], *, user: str | None = None,
         cmd += ["-d", distro]
     if user:
         cmd += ["-u", user]
-    cmd += ["--", *args]
+    # WSL 的 ``--`` 只停止选项解析，仍会经默认 shell 展开参数；只有
+    # ``--exec`` 以 CreateProcess 直接执行 argv。所有 WSL 入口共用此处。
+    cmd += ["--exec", *args]
     return cmd
 
 
@@ -114,7 +116,8 @@ def available(refresh: bool = False) -> tuple[bool, str]:
     probe = (
         "set -e; export PATH=" + _PATH + "; "
         "for c in unshare setpriv prlimit mount setsid ps tar cp bash timeout "
-        "env cat mkdir chmod chown grep ls rm; do command -v \"$c\" >/dev/null; done; "
+        "env cat mkdir chmod chown grep ls rm wslpath test; do "
+        "command -v \"$c\" >/dev/null; done; "
         f"id -u {NOBODY_UID} >/dev/null; "
         f"setpriv --reuid={NOBODY_UID} --regid={NOBODY_GID} --clear-groups "
         "--bounding-set=-all --inh-caps=-all --ambient-caps=-all -- true; "
@@ -227,10 +230,16 @@ def safe_extract_tar(data: bytes, dest: Path, *, max_bytes: int) -> None:
         for member in tar.getmembers():
             name = member.name.replace("\\", "/")
             parts = [p for p in name.split("/") if p not in ("", ".")]
-            if (not parts or name.startswith("/") or re.match(r"^[A-Za-z]:", name)
+            if (name.startswith("/") or re.match(r"^[A-Za-z]:", name)
                     or any(p == ".." for p in parts)
                     or member.issym() or member.islnk()
                     or member.isdev() or member.isfifo()):
+                raise ValueError(f"unsafe tar member: {member.name!r}")
+            if not parts:
+                # ``tar -C out -czf - .`` 的首个成员是根目录条目（``.`` /
+                # ``./``）；只放行目录，其余空路径继续拒绝。
+                if member.isdir():
+                    continue
                 raise ValueError(f"unsafe tar member: {member.name!r}")
             target = dest.joinpath(*parts)
             if member.isdir():
@@ -357,6 +366,7 @@ class WSLDirectRunner:
                     child.unlink(missing_ok=True)
                 elif child.is_dir():
                     shutil.rmtree(child, ignore_errors=True)
+            export_error: str | None = None
             arch = _run_wsl(
                 ["tar", "-C", f"{job_root}/out", "-czf", "-", "."],
                 user="root", distro=d, timeout=120)
@@ -366,15 +376,17 @@ class WSLDirectRunner:
                         arch.stdout, paths.artifacts,
                         max_bytes=int(spec["resources"]["artifact_mib"]) * MIB)
                 except ValueError as exc:
-                    (paths.logs / "export-error.txt").write_text(
-                        str(exc), encoding="utf-8")
+                    export_error = str(exc)
             else:
+                export_error = _decode(arch.stderr)[:2000] or "tar export failed"
+            if export_error:
                 (paths.logs / "export-error.txt").write_text(
-                    _decode(arch.stderr)[:2000], encoding="utf-8")
+                    export_error, encoding="utf-8")
             return RunnerResult(
                 exit_code=code,
                 timed_out=timed_out or code == 124,
-                signal=_signal_name(code), backend=self.name)
+                signal=_signal_name(code), backend=self.name,
+                export_error=export_error)
         finally:
             try:
                 _run_wsl(["rm", "-rf", job_root],

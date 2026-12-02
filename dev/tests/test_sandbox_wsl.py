@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import io
+import shutil
+import subprocess
 import tarfile
 
 import pytest
@@ -20,6 +22,11 @@ def _tar(entries) -> bytes:
             if kind == "symlink":
                 info.type = tarfile.SYMTYPE
                 info.linkname = data.decode() if isinstance(data, bytes) else data
+                info.size = 0
+                tar.addfile(info)
+                continue
+            if kind == "dir":
+                info.type = tarfile.DIRTYPE
                 info.size = 0
                 tar.addfile(info)
                 continue
@@ -64,12 +71,51 @@ def test_direct_script_never_unshares_network_or_copies_source():
     assert "/mnt/c" not in script
 
 
+def test_wsl_cmd_uses_exec_after_distro_and_user(monkeypatch):
+    monkeypatch.setattr(wsl_direct, "_wsl_exe", lambda: "wsl.exe")
+    cmd = wsl_direct._wsl_cmd(
+        ["bash", "-c", 'printf %s "$c"'], user="root", distro="Ubuntu")
+    assert cmd == [
+        "wsl.exe", "-d", "Ubuntu", "-u", "root",
+        "--exec", "bash", "-c", 'printf %s "$c"']
+    assert cmd.index("--exec") > cmd.index("-u")
+
+
 def test_safe_extract_tar_accepts_regular_files(tmp_path):
     # 实际导出来自 `tar -C /out .`，成员形如 ./a.txt，不带 /out 前缀。
     data = _tar([("a.txt", b"ok"), ("sub/b.txt", b"two")])
     wsl_direct.safe_extract_tar(data, tmp_path / "out", max_bytes=100)
     assert (tmp_path / "out" / "a.txt").read_bytes() == b"ok"
     assert (tmp_path / "out" / "sub" / "b.txt").read_bytes() == b"two"
+
+
+def test_safe_extract_tar_accepts_root_dir_entry(tmp_path):
+    # GNU tar 对 `.` 打包时首个成员是 `./`；它是得到允许的根目录条目。
+    data = _tar([(".", b"", "dir"), ("./a.txt", b"ok")])
+    wsl_direct.safe_extract_tar(data, tmp_path / "out", max_bytes=100)
+    assert (tmp_path / "out" / "a.txt").read_bytes() == b"ok"
+
+
+def test_safe_extract_tar_accepts_real_dot_archive(tmp_path):
+    tar_exe = shutil.which("tar")
+    if not tar_exe:
+        pytest.skip("tar executable not available")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.txt").write_text("ok", encoding="utf-8")
+    archive = tmp_path / "artifacts.tar.gz"
+    subprocess.run(
+        [tar_exe, "-C", str(src), "-czf", str(archive), "."],
+        check=True, capture_output=True)
+    wsl_direct.safe_extract_tar(
+        archive.read_bytes(), tmp_path / "out", max_bytes=100)
+    assert (tmp_path / "out" / "a.txt").read_text(encoding="utf-8") == "ok"
+
+
+def test_safe_extract_tar_rejects_root_file(tmp_path):
+    with pytest.raises(ValueError):
+        wsl_direct.safe_extract_tar(
+            _tar([(".", b"x")]), tmp_path / "out", max_bytes=100)
 
 
 @pytest.mark.parametrize("entries", [
@@ -145,6 +191,8 @@ def test_available_probes_direct_tools(monkeypatch):
     assert "unshare" in probe
     assert "setpriv" in probe
     assert "prlimit" in probe
+    assert "wslpath" in probe
+    assert "test" in probe
     assert "--unshare-net" not in probe
 
 

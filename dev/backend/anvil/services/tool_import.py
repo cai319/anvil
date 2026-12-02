@@ -47,6 +47,16 @@ def _safe_name(name: str) -> str:
     return text
 
 
+def _is_archive_root_dir(name: str, *, is_dir: bool) -> bool:
+    """压缩包里表示根目录的条目（``.`` / ``./``）；只对目录放行。"""
+    if not is_dir:
+        return False
+    raw = str(name or "").replace("\\", "/")
+    if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+        return False
+    return not [p for p in raw.split("/") if p not in ("", ".")]
+
+
 def _materialize(uploads: list[tuple[str, bytes]], paths: list[str],
                  work: Path, fallback_name: str) -> tuple[Path, str]:
     """把上传的目录/压缩包展开到 work/src，返回 (root, bundle_name)。"""
@@ -92,6 +102,8 @@ def _extract_zip(archive: Path, root: Path) -> None:
             mode = info.external_attr >> 16
             if stat.S_ISLNK(mode):
                 continue
+            if _is_archive_root_dir(info.filename, is_dir=info.is_dir()):
+                continue
             rel = _safe_rel(info.filename)
             if info.is_dir():
                 (root / rel).mkdir(parents=True, exist_ok=True)
@@ -113,6 +125,8 @@ def _extract_tar(archive: Path, root: Path) -> None:
         total = 0
         for member in members:
             if member.issym() or member.islnk():
+                continue
+            if _is_archive_root_dir(member.name, is_dir=member.isdir()):
                 continue
             rel = _safe_rel(member.name)
             if member.isdir():

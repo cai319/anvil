@@ -104,10 +104,12 @@ def test_build_script_inputs_copy_only_declared_paths():
 class FakeRunner:
     name = "fake"
 
-    def __init__(self, phase_exit=0, files=None, timed_out=False):
+    def __init__(self, phase_exit=0, files=None, timed_out=False,
+                 export_error=None):
         self.phase_exit = phase_exit
         self.files = files or {}
         self.timed_out = timed_out
+        self.export_error = export_error
         self.source_files: list[str] = []
 
     def available(self):
@@ -129,7 +131,8 @@ class FakeRunner:
         log_path.write_text("fake log", encoding="utf-8")
         return jobs.RunnerResult(
             exit_code=self.phase_exit, timed_out=self.timed_out,
-            image="fake:1", backend="fake")
+            image="fake:1", backend="fake",
+            export_error=self.export_error)
 
 
 def test_execute_job_success_collects_evidence_and_artifacts(tmp_path, monkeypatch):
@@ -154,6 +157,20 @@ def test_execute_job_success_collects_evidence_and_artifacts(tmp_path, monkeypat
     assert not paths.source.exists()
     assert not paths.scratch.exists()
     assert (paths.artifacts / "out" / "result.txt").exists()
+
+
+def test_export_error_is_visible_without_failing_job(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SANDBOX_JOBS_DIR", tmp_path / "jobs")
+    monkeypatch.setattr(config, "TASK_WORKSPACES_DIR", tmp_path / "task-workspaces")
+    ws = tmp_path / "task-workspaces" / "T1"
+    ws.mkdir(parents=True)
+    (ws / "src.c").write_text("int main(void){return 0;}\n")
+    spec = jobs.parse_spec(_spec(expect={"phase": "run", "exit_code": 0}))
+    execution = jobs.execute_job(spec, "job-export", FakeRunner(
+        export_error="unsafe tar member: './'"))
+    assert execution.status == "succeeded"
+    assert execution.failure_reason is None
+    assert execution.evidence["runner"]["export_error"] == "unsafe tar member: './'"
 
 
 def test_execute_job_snapshots_only_declared_inputs(tmp_path, monkeypatch):
