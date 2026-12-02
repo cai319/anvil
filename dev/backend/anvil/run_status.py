@@ -9,8 +9,7 @@ submitted | reviewing | completed | failed | abandoned.
 """
 from __future__ import annotations
 
-from typing import Iterable
-
+from .sql_utils import sql_list, sql_placeholders
 from .status_vocab import RUN_STATUSES
 
 # 真正占用进程/额度的执行阶段。
@@ -35,12 +34,18 @@ RESTARTABLE_RUN_STATUSES = ACTIVE_RUN_STATUSES + ("failed",)
 # 全集：顺序与词表单一来源 `anvil.status_vocab.RUN_STATUSES` 一致。
 ALL_RUN_STATUSES = RUN_STATUSES
 
-
-def sql_list(statuses: Iterable[str] = ACTIVE_RUN_STATUSES) -> str:
-    """Quoted, comma-separated literals for an inline ``status IN (...)`` clause."""
-    return ",".join(f"'{status}'" for status in statuses)
-
-
-def sql_placeholders(statuses: Iterable[str] = ACTIVE_RUN_STATUSES) -> str:
-    """Comma-separated ``?`` placeholders for a parameterized ``IN (...)`` clause."""
-    return ",".join("?" for _ in statuses)
+# ``sql_list`` / ``sql_placeholders`` 由 ``anvil.sql_utils`` 统一实现，这里再导出
+# 以保留 ``run_status.sql_list(...)`` 的既有调用点。
+__all__ = [
+    "EXECUTING_RUN_STATUSES",
+    "REVIEW_RUN_STATUSES",
+    "SUSPENDED_RUN_STATUSES",
+    "ACTIVE_RUN_STATUSES",
+    "TERMINAL_RUN_STATUSES",
+    "DISPATCHABLE_RUN_STATUSES",
+    "PROJECTABLE_RUN_STATUSES",
+    "RESTARTABLE_RUN_STATUSES",
+    "ALL_RUN_STATUSES",
+    "sql_list",
+    "sql_placeholders",
+]

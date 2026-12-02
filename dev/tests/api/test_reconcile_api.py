@@ -154,6 +154,58 @@ async def test_repair_never_overwrites_run_completed_after_report(client, app):
     assert _run_status(app, "R-race") == "completed"
 
 
+def _seed_live_run(app, run_id: str) -> None:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
+            "VALUES (?, 'worker', 'T1', 'running', ?)", (run_id, now_iso()))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+async def test_repair_accepts_report_time_snapshot(client, app):
+    """#review-B9: the API forwards the report-time snapshot to the service.
+
+    A run that is still ``running`` but no longer past the staleness cutoff is
+    not in a fresh report; repairing against the original snapshot must still
+    act on it (report-time state-set semantics), while an un-snapshotted repair
+    finds nothing.
+    """
+    _seed_live_run(app, "R-live")
+
+    fresh = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_runs"}, headers=human_headers())
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json()["changed"] == 0
+
+    snapshot = {
+        "stale_runs": [{
+            "run_id": "R-live", "role_slug": "worker", "task_id": "T1",
+            "status": "running", "started_at": now_iso(), "suspend_kind": None,
+        }]
+    }
+    snapped = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_runs", "snapshot": snapshot},
+        headers=human_headers())
+    assert snapped.status_code == 200, snapped.text
+    assert snapped.json()["changed"] == 1
+    assert _run_status(app, "R-live") == "abandoned"
+
+
+@pytest.mark.asyncio
+async def test_repair_rejects_non_object_snapshot(client, app):
+    bad = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_runs", "snapshot": ["not", "an", "object"]},
+        headers=human_headers())
+    assert bad.status_code == 422, bad.text
+
+
 @pytest.mark.asyncio
 async def test_repair_waiting_human_requires_explicit_confirmation(client, app):
     _seed_run(app, "R-waiting", "suspended", suspend_kind="waiting_human")

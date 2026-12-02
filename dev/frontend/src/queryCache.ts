@@ -41,6 +41,22 @@ interface QueryCacheStats {
 
 const stats: QueryCacheStats = { hits: 0, deduped: 0, network: 0, failures: 0 };
 
+/**
+ * v1.70 rollback flag: shared query cache on/off (default on). Disabling it
+ * bypasses cache reuse and in-flight dedupe, so every read goes straight to the
+ * network — the pre-v1.70 frontend behaviour. Explicit invalidation still works
+ * (there are simply no entries to drop).
+ */
+let cacheEnabled = true;
+
+export function setQueryCacheEnabled(enabled: boolean): void {
+  cacheEnabled = Boolean(enabled);
+}
+
+export function isQueryCacheEnabled(): boolean {
+  return cacheEnabled;
+}
+
 export interface TaskQueryParams {
   workspace_id?: string;
   include_archived?: boolean;
@@ -149,6 +165,10 @@ export function queryFetch<T>(
   fetcher: () => Promise<T>,
   options: FetchOptions = {},
 ): Promise<T> {
+  if (!cacheEnabled) {
+    stats.network += 1;
+    return fetcher();
+  }
   const now = Date.now();
   const cached = entries.get(key);
   if (cached && now - cached.updatedAt <= (options.maxAgeMs ?? 0)) {

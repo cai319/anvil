@@ -76,6 +76,28 @@ export const TASK_ROLE_STATES = [
 ] as const;
 export type TaskRoleState = (typeof TASK_ROLE_STATES)[number];
 
+export const SANDBOX_JOB_STATUSES = [
+  "queued",
+  "waiting_approval",
+  "running",
+  "succeeded",
+  "failed",
+  "canceled",
+  "rejected",
+] as const;
+export type SandboxJobStatus = (typeof SANDBOX_JOB_STATUSES)[number];
+
+export const DISPATCH_STATUSES = [
+  "none",
+  "open",
+  "return_ready",
+  "returning",
+  "returned",
+  "no_return",
+  "cancelled",
+] as const;
+export type DispatchStatus = (typeof DISPATCH_STATUSES)[number];
+
 export const STATUS_VOCABULARY = {
   task: TASK_STATUSES,
   run: RUN_STATUSES,
@@ -84,4 +106,6 @@ export const STATUS_VOCABULARY = {
   claim: CLAIM_STATUSES,
   roleRuntime: ROLE_RUNTIME_STATUSES,
   taskRoleState: TASK_ROLE_STATES,
+  sandboxJob: SANDBOX_JOB_STATUSES,
+  dispatch: DISPATCH_STATUSES,
 } as const;

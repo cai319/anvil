@@ -7,7 +7,9 @@
  * must never declare a status list of its own.
  */
 import {
+  DISPATCH_STATUSES,
   WORKFLOW_STATUSES,
+  type DispatchStatus,
   type RunStatus,
   type TaskStatus,
   type WorkflowStatus,
@@ -52,7 +54,13 @@ const RUN_STATUS_SHORT_LABEL: Record<RunStatus, string> = {
   suspended: "等待唤醒",
 };
 
-export const DISPATCH_STATUS_META: Record<string, StatusMeta> = {
+/**
+ * Dispatch status labels. The key set is the generated `DispatchStatus` union,
+ * so adding/removing a status in `anvil.status_vocab` makes this mapping a
+ * compile error until it is updated (no second status list here).
+ */
+const DISPATCH_STATUS_META_BY_STATUS: Record<DispatchStatus, StatusMeta> = {
+  none: { label: "无派遣", tone: "todo" },
   open: { label: "进行中", tone: "in_progress" },
   return_ready: { label: "待回切", tone: "in_progress" },
   returning: { label: "回切中", tone: "in_progress" },
@@ -60,6 +68,14 @@ export const DISPATCH_STATUS_META: Record<string, StatusMeta> = {
   no_return: { label: "不回切", tone: "closed" },
   cancelled: { label: "已取消", tone: "closed" },
 };
+
+export const DISPATCH_STATUS_META: Record<string, StatusMeta> =
+  DISPATCH_STATUS_META_BY_STATUS;
+
+/** Test/guard helper: the generated dispatch vocabulary, not a local list. */
+export function dispatchStatusVocabulary(): readonly string[] {
+  return DISPATCH_STATUSES;
+}
 
 export function runStatusLabel(status: string): string {
   return RUN_STATUS_META[status as RunStatus]?.label ?? status;

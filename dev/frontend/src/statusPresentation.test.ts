@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   CLAIM_STATUSES,
+  DISPATCH_STATUSES,
   ROLE_RUNTIME_STATUSES,
   RUN_STATUSES,
   STATUS_VOCABULARY,
@@ -8,6 +9,7 @@ import {
   TASK_STATUSES,
   WORKFLOW_STATUSES,
   WORKFLOW_STEP_STATUSES,
+  type DispatchStatus,
   type RunStatus,
   type TaskRoleState,
   type TaskStatus,
@@ -16,6 +18,7 @@ import {
 } from "./generated/statusVocabulary";
 import * as presentation from "./statusPresentation";
 import {
+  DISPATCH_STATUS_META,
   TASK_STATUS_META,
   normalizeWorkflowStatus,
   runStatusLabel,
@@ -94,6 +97,44 @@ describe("the generated vocabulary is the single source of status values", () =>
     expect(STATUS_VOCABULARY.claim).toBe(CLAIM_STATUSES);
     expect(STATUS_VOCABULARY.roleRuntime).toBe(ROLE_RUNTIME_STATUSES);
     expect(STATUS_VOCABULARY.taskRoleState).toBe(TASK_ROLE_STATES);
+    expect(STATUS_VOCABULARY.sandboxJob).toEqual([
+      "queued",
+      "waiting_approval",
+      "running",
+      "succeeded",
+      "failed",
+      "canceled",
+      "rejected",
+    ]);
+    expect(STATUS_VOCABULARY.dispatch).toEqual([
+      "none",
+      "open",
+      "return_ready",
+      "returning",
+      "returned",
+      "no_return",
+      "cancelled",
+    ]);
+  });
+
+  it("derives dispatch labels from the generated union, not a local list", () => {
+    expect(Object.keys(DISPATCH_STATUS_META).sort()).toEqual(
+      [...DISPATCH_STATUSES].sort(),
+    );
+    expectTypeOf<keyof typeof DISPATCH_STATUS_META>().toEqualTypeOf<string>();
+    // The exhaustive Record<DispatchStatus, ...> type is the compile-time guard.
+    const expected: Record<DispatchStatus, string> = {
+      none: "无派遣",
+      open: "进行中",
+      return_ready: "待回切",
+      returning: "回切中",
+      returned: "已回切",
+      no_return: "不回切",
+      cancelled: "已取消",
+    };
+    for (const status of DISPATCH_STATUSES) {
+      expect(DISPATCH_STATUS_META[status].label).toBe(expected[status]);
+    }
   });
 
   it("keeps the presentation module free of a second vocabulary list", () => {

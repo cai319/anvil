@@ -46,6 +46,7 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "task_starvation",
     "sandbox_instances",
     "sandbox_jobs",
+    "context_manifests",
     "sessions",
     "settings",
     "activities",
@@ -88,7 +89,8 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     "task_reviewers": {
         "writer": "anvil.services.findings",
-        "fact": "task reviewer assignment rows (task delete cascades in services.tasks)",
+        "fact": "task reviewer assignment rows (add/remove by findings; task "
+                "delete cascades in services.tasks via DIRECT_WRITE_EXCEPTIONS)",
         "guard": "idempotent insert/delete",
         "tests": (
             "tests/test_workflow.py",
@@ -220,6 +222,15 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "tests": (
             "tests/test_sandbox_jobs_service.py",
             "tests/test_sandbox_worker.py",
+        ),
+    },
+    "context_manifests": {
+        "writer": "anvil.services.context_manifest.record",
+        "fact": "per-run context block manifest incl. budget/overrun_chars",
+        "guard": "append-only insert; one row per context assembly",
+        "tests": (
+            "tests/test_context_manifest.py",
+            "tests/test_context_assembler.py",
         ),
     },
     "sessions": {

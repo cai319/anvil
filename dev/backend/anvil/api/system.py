@@ -45,6 +45,14 @@ def repair_reconcile(body: dict, request: Request, conn=Depends(get_db),
         raise HTTPException(
             status_code=422,
             detail="confirm_run_ids must be a list of run ids")
+    # 报告时快照：客户端可回传 GET /system/reconcile 的结果，修复按该快照里的
+    # 状态集合做 CAS，并逐行重读跳过报告后已变化的行（P0 对账语义）。
+    snapshot = body.get("snapshot")
+    if snapshot is not None and not isinstance(snapshot, dict):
+        raise HTTPException(
+            status_code=422,
+            detail="snapshot must be the JSON object returned by "
+                   "GET /system/reconcile")
     if (action == "state_drift"
             and getattr(request.app.state, "orchestrator", None) is None):
         raise HTTPException(
@@ -52,6 +60,6 @@ def repair_reconcile(body: dict, request: Request, conn=Depends(get_db),
             detail="state_drift repair requires the lifecycle orchestrator")
     return reconcile.repair(
         conn, action, actor=auth.role or "human",
-        confirm_run_ids=confirm_run_ids,
+        confirm_run_ids=confirm_run_ids, snapshot=snapshot,
         orchestrator=getattr(request.app.state, "orchestrator", None),
         db_path=getattr(request.app.state, "db_path", None))

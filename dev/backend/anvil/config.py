@@ -329,6 +329,22 @@ RUN_AUTO_RECOVER_MAX_ATTEMPTS = int(
 RUN_AUTO_RECOVER_MAX_AGE_SECONDS = float(
     _env("ANVIL_RUN_AUTO_RECOVER_MAX_AGE_SECONDS", "86400"))
 
+# ---- v1.70 rollback flags (new path default, old path kept for one release) ----
+# 1) 重启恢复：默认每 tick 常规阶段；关闭后回到 v1.69 的「启动后成功一次即停止」
+#    一次性恢复（被角色忙/退避跳过的 run 不再在后续 tick 重试）。
+RESTART_RECOVERY_RECURRING = _env(
+    "ANVIL_RESTART_RECOVERY_RECURRING", "1") != "0"
+# 2) 状态 CAS：默认所有带 from_statuses 的迁移严格 CAS；关闭后忽略
+#    from_statuses，回到 v1.69 的无守卫写入（仅用于回滚排障）。
+STRICT_STATE_CAS = _env("ANVIL_STRICT_STATE_CAS", "1") != "0"
+# 3) SSE：默认事件驱动（有界队列、按变化发布）；关闭后回到旧的每 5 秒无条件
+#    广播 + 无界队列。
+SSE_EVENT_DRIVEN = _env("ANVIL_SSE_EVENT_DRIVEN", "1") != "0"
+# 4) SQLite 同步模式沿用 ANVIL_SQLITE_SYNC（NORMAL 默认 / FULL 回滚），见
+#    SQLITE_SYNC 与 db.connection._apply_connection_pragmas。
+# 5) 前端共享查询缓存开关在 frontend/src/queryCache.ts（运行时
+#    setQueryCacheEnabled(false) 回退到逐个请求）。
+
 # Agent 自行扩展团队（Raft 风格）：继承创建者 runtime；受每日配额与总角色数限制。
 AGENT_ROLE_EXPAND_DAILY = int(_env("ANVIL_AGENT_ROLE_EXPAND_DAILY", "3"))
 MAX_ROLES = int(_env("ANVIL_MAX_ROLES", "20"))

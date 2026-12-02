@@ -353,8 +353,8 @@ def test_backoff_skipped_run_retried_on_later_tick(app):
         conn.close()
 
 
-def test_transient_pump_failure_retried_on_later_tick(app):
-    """单次 pump 失败不吞掉恢复：不消耗恢复预算，后续 tick 继续尝试。"""
+def test_transient_pump_failure_counts_attempt_and_retries(app):
+    """pump 失败计入恢复预算与退避；退避期满后后续 tick 继续尝试（#review-B8）。"""
     from anvil.db import open_conn
     from anvil.scheduler import Scheduler
 
@@ -367,24 +367,91 @@ def test_transient_pump_failure_retried_on_later_tick(app):
 
     orch = _FlakyOrch(fail_times=1)
     sched = Scheduler(app.state.db_path, orch)
-    sched.tick_once()  # pump 抛错 → 不计入恢复次数
+    sched.tick_once()  # pump 抛错 → 失败尝试计入 recovery_count
 
     conn = open_conn(app.state.db_path)
     try:
-        assert _run_row(conn, run_id)["recovery_count"] == 0
-        assert _run_row(conn, run_id)["status"] == "suspended"
+        row = _run_row(conn, run_id)
+        assert row["recovery_count"] == 1
+        assert row["status"] == "suspended"
+        assert row["ended_at"] is not None
+        # 退避未到：本 tick 不重试（不是每 5 秒无限重试）。
+        conn.execute("UPDATE runs SET ended_at=? WHERE id=?",
+                     (_iso_ago(0), run_id))
+        conn.commit()
     finally:
         conn.close()
     assert (run_id, "resume") not in orch.pumped
 
-    sched.tick_once()  # 后续 tick：pump 恢复成功
+    sched.tick_once()  # 退避未到 → 跳过
+    assert (run_id, "resume") not in orch.pumped
 
+    conn = open_conn(app.state.db_path)
+    try:
+        # 把上次失败时间推到退避窗口之外，下一次 tick 重试并成功。
+        conn.execute("UPDATE runs SET ended_at='2020-01-01T00:00:00+00:00' "
+                     "WHERE id=?", (run_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    sched.tick_once()
     assert (run_id, "resume") in orch.pumped
     conn = open_conn(app.state.db_path)
     try:
-        assert _run_row(conn, run_id)["recovery_count"] == 1
+        assert _run_row(conn, run_id)["recovery_count"] == 2
     finally:
         conn.close()
+
+
+def test_persistent_pump_failure_exhausts_to_environment(app):
+    """持久 pump 失败按退避计数并最终转 environment，不再每 tick 重试（#review-B8）。"""
+    from anvil.db import open_conn
+    from anvil.scheduler import Scheduler
+
+    class _AlwaysFailOrch(_RecordingOrch):
+        def pump(self, db_path, run_id, event, payload) -> None:
+            super().pump(db_path, run_id, event, payload)
+            raise RuntimeError("persistent pump failure")
+
+    conn = open_conn(app.state.db_path)
+    try:
+        run_id = _seed_plain_run(
+            conn, role="dev", task_id="T1", started_seconds_ago=0)
+    finally:
+        conn.close()
+
+    orch = _AlwaysFailOrch()
+    sched = Scheduler(app.state.db_path, orch)
+    # 测试内跳过真实退避等待（退避本身由上面的 transient 用例覆盖）。
+    sched._run_recovery_backoff = lambda attempt: 0.0
+    attempts = 0
+    while attempts < 5:
+        sched.tick_once()
+        attempts += 1
+        conn = open_conn(app.state.db_path)
+        try:
+            row = _run_row(conn, run_id)
+        finally:
+            conn.close()
+        if row["suspend_kind"] == "environment":
+            break
+
+    conn = open_conn(app.state.db_path)
+    try:
+        row = _run_row(conn, run_id)
+    finally:
+        conn.close()
+    assert row["status"] == "suspended"
+    assert row["suspend_kind"] == "environment"
+    assert row["recovery_exhausted"] == 1
+    # 上限 3：失败尝试共 3 次，其中第 3 次直接转 environment。
+    assert row["recovery_count"] == 3
+
+    # 转 environment 后本阶段不再选中，不会每 tick 继续 pump。
+    before = list(orch.pumped)
+    sched.tick_once()
+    assert orch.pumped == before
 
 
 def test_same_role_recovers_one_run_per_tick(app):

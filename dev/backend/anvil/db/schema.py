@@ -35,11 +35,10 @@ from .migrations import (
     _migrate_knowledge_repos_v1,
     _migrate_legacy_note_scopes,
     _migrate_lobby_indexes_v1,
-    _migrate_manifest_overrun_v1,
     _migrate_notes_metadata,
     _migrate_notes_repo_ids_v2,
-    _migrate_query_indexes_v1,
     _migrate_repo_split_v1,
+    _migrate_schema_v170,
     _migrate_role_slice_context_v1,
     _migrate_rsi_v150,
     _migrate_run_recovery_v1,
@@ -449,8 +448,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_runtime_canary_v162(conn)
     _migrate_runtime_canary_v170(conn)
     _migrate_artifact_gate_v1(conn)
-    _migrate_query_indexes_v1(conn)
-    _migrate_manifest_overrun_v1(conn)
+    # v1.70 SCHEMA_VERSION=2 aggregate step: hot-path indexes + overrun_chars.
+    _migrate_schema_v170(conn)
     conn.commit()
     # 启动哨兵：升级/双写遗漏时发现「只有 slice_key、没有 cycle_key」的旧行。
     queries.warn_missing_cycle_keys(conn)

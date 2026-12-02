@@ -3,15 +3,18 @@ import {
   eventInvalidations,
   getQueryCacheStats,
   invalidateQuery,
+  isQueryCacheEnabled,
   matchesQueryKey,
   mutationInvalidations,
   peekQuery,
   queryFetch,
   queryKeys,
   resetQueryCache,
+  setQueryCacheEnabled,
 } from "./queryCache";
 
 beforeEach(() => {
+  setQueryCacheEnabled(true);
   resetQueryCache();
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
@@ -19,7 +22,44 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  setQueryCacheEnabled(true);
   resetQueryCache();
+});
+
+describe("shared query cache rollback flag", () => {
+  it("defaults to enabled", () => {
+    expect(isQueryCacheEnabled()).toBe(true);
+  });
+
+  it("bypasses cache reuse and in-flight dedupe when disabled", async () => {
+    setQueryCacheEnabled(false);
+    const fetcher = vi.fn(async () => ["v"]);
+    const first = queryFetch("tasks", fetcher, { maxAgeMs: 60_000 });
+    const second = queryFetch("tasks", fetcher, { maxAgeMs: 60_000 });
+    expect(await first).toEqual(["v"]);
+    expect(await second).toEqual(["v"]);
+    // No dedupe: two concurrent readers each issue a request.
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(peekQuery("tasks")).toBeUndefined();
+
+    await queryFetch("tasks", fetcher, { maxAgeMs: 60_000 });
+    // No reuse: the third read still hits the network.
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(getQueryCacheStats()).toMatchObject({ network: 3, hits: 0, deduped: 0 });
+  });
+
+  it("reuses the cache again after re-enabling", async () => {
+    setQueryCacheEnabled(false);
+    const fetcher = vi.fn(async () => ["v"]);
+    await queryFetch("tasks", fetcher);
+    expect(peekQuery("tasks")).toBeUndefined();
+
+    setQueryCacheEnabled(true);
+    await queryFetch("tasks", fetcher);
+    expect(peekQuery("tasks")).toEqual(["v"]);
+    await queryFetch("tasks", fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("queryKeys", () => {

@@ -28,7 +28,28 @@ from ..api_models import ContractRouter
 router = ContractRouter()
 
 _KEEPALIVE_SECONDS = 15
+_LEGACY_TICK_SECONDS = 5.0
 _DEFAULT_QUEUE_MAXSIZE = 256
+
+
+def _event_driven() -> bool:
+    """v1.70 rollback flag: event-driven SSE (default) vs legacy 5s tick."""
+    return bool(getattr(config, "SSE_EVENT_DRIVEN", True))
+
+
+def _timeout_frame(event_driven: bool) -> str:
+    """Payload emitted when no queued event arrives within the stream timeout.
+
+    Event-driven mode sends a keep-alive comment. The legacy path sends an
+    unconditional ``tick`` event every ``_LEGACY_TICK_SECONDS`` (v1.69).
+    """
+    if event_driven:
+        return ": keep-alive\n\n"
+    return (
+        "data: "
+        f"{json.dumps({'topic': 'tick', 'payload': {}, 'at': now_iso()})}"
+        "\n\n"
+    )
 
 _guard = threading.Lock()
 _subscribers: set["_Subscription"] = set()
@@ -101,11 +122,17 @@ class _Subscription:
 
 
 def subscribe(maxsize: int | None = None) -> _Subscription:
-    """注册一个订阅；必须在事件循环内调用（SSE 生成器所在循环）。"""
+    """注册一个订阅；必须在事件循环内调用（SSE 生成器所在循环）。
+
+    事件驱动模式（默认）使用有界队列；旧路径（``SSE_EVENT_DRIVEN=False``）
+    使用 ``maxsize=0`` 的无界队列，等价于 v1.69 行为。
+    """
     loop = asyncio.get_running_loop()
-    if maxsize is None:
+    if not _event_driven():
+        maxsize = 0
+    elif maxsize is None:
         maxsize = int(getattr(config, "SSE_QUEUE_MAX_SIZE", _DEFAULT_QUEUE_MAXSIZE))
-    sub = _Subscription(loop, max(1, int(maxsize)))
+    sub = _Subscription(loop, max(0, int(maxsize)))
     with _guard:
         _subscribers.add(sub)
     return sub
@@ -146,6 +173,7 @@ def stats() -> dict:
     default_capacity = int(
         getattr(config, "SSE_QUEUE_MAX_SIZE", _DEFAULT_QUEUE_MAXSIZE))
     return {
+        "mode": "event" if _event_driven() else "legacy_tick",
         "subscribers": len(subs),
         "queue_depth": sum(sub.queue.qsize() for sub in subs),
         "capacity": max(
@@ -171,6 +199,9 @@ async def events(auth: Auth = Depends(get_event_auth)):
         raise HTTPException(status_code=403, detail="events stream is human-only")
     sub = subscribe()
 
+    event_driven = _event_driven()
+    timeout = _KEEPALIVE_SECONDS if event_driven else _LEGACY_TICK_SECONDS
+
     async def stream():
         yield (
             "event: connected\ndata: "
@@ -179,9 +210,9 @@ async def events(auth: Auth = Depends(get_event_auth)):
         try:
             while True:
                 try:
-                    msg = await sub.get(timeout=_KEEPALIVE_SECONDS)
+                    msg = await sub.get(timeout=timeout)
                 except asyncio.TimeoutError:
-                    yield ": keep-alive\n\n"
+                    yield _timeout_frame(event_driven)
                     continue
                 yield f"data: {msg}\n\n"
         finally:

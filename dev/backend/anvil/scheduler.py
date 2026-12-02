@@ -89,6 +89,9 @@ class Scheduler:
         self._state_dirty = False
         self.last_tick_changed = False
         self._last_tick_publish = self._monotonic()
+        # v1.70 rollback：关闭 RESTART_RECOVERY_RECURRING 时回到 v1.69 的一次性
+        # 启动恢复；第一次成功 resume 后置位，本进程不再重试被跳过的 run。
+        self._startup_recovery_done = False
 
     def _get_daemon(self):
         """当前 daemon：显式注入优先，否则回退到进程级 manager（旧行为）。"""
@@ -1071,6 +1074,9 @@ class Scheduler:
         """
         if not config.RUN_AUTO_RECOVER_ENABLED:
             return
+        recurring = bool(getattr(config, "RESTART_RECOVERY_RECURRING", True))
+        if not recurring and self._startup_recovery_done:
+            return
         max_attempts = max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS))
         rows = conn.execute(
             "SELECT r.* FROM runs r LEFT JOIN tasks t ON t.id=r.task_id "
@@ -1123,8 +1129,16 @@ class Scheduler:
                 once_marker=f"restart-recovery {run_id} #{attempts}")
             conn.commit()
             if not self._pump(run_id, "resume"):
-                # 瞬态投递失败：不消耗恢复预算，也不置 exhausted；下个 tick
-                # 仍被本阶段选中（once_marker 防止重复唤醒说明）。
+                # 失败尝试也计入恢复预算与退避：持久 pump 失败不能每 5 秒无限重试。
+                # 用 ended_at 记录本次失败时间，下一 tick 的指数退避以它为起点；
+                # 达到上限转 environment 并写通知（不标 failed）。
+                conn.execute(
+                    "UPDATE runs SET recovery_count=?, ended_at=? WHERE id=?",
+                    (attempts, now_dt.isoformat(), run_id))
+                conn.commit()
+                if attempts >= max_attempts:
+                    self._exhaust_restart_recovery(
+                        conn, {**run, "recovery_count": attempts})
                 continue
             conn.execute(
                 "UPDATE runs SET recovery_count=recovery_count+1 WHERE id=?",
@@ -1139,6 +1153,11 @@ class Scheduler:
                 mirror_activity=True, activity_kind="run", activity_role=role)
             resumed_roles.add(role)
             conn.commit()
+            if not recurring:
+                # v1.69 回滚路径：成功恢复一次即视为“启动恢复完成”，后续 tick
+                # 不再重试因角色忙/退避被跳过的 run。
+                self._startup_recovery_done = True
+                break
 
     def _recover_failed_runs(self, conn) -> None:
         """普通任务/回复/派遣 run 失败后的自恢复：有限次 + 指数退避 + 新上下文。"""

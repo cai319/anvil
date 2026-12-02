@@ -65,6 +65,28 @@ EXPECTED_TASK_ROLE_STATES = (
     "todo",
 )
 
+# sandbox_jobs.status（见 sandbox/job_status.py；规范取消拼写 canceled）。
+EXPECTED_SANDBOX_JOB_STATUSES = (
+    "queued",
+    "waiting_approval",
+    "running",
+    "succeeded",
+    "failed",
+    "canceled",
+    "rejected",
+)
+
+# task_dispatches.status 派生视图（none 为无派遣默认值；cancelled 为历史拼写）。
+EXPECTED_DISPATCH_STATUSES = (
+    "none",
+    "open",
+    "return_ready",
+    "returning",
+    "returned",
+    "no_return",
+    "cancelled",
+)
+
 
 def test_backend_vocabulary_pins_the_contract():
     assert status_vocab.TASK_STATUSES == EXPECTED_TASK_STATUSES
@@ -74,6 +96,16 @@ def test_backend_vocabulary_pins_the_contract():
     assert status_vocab.CLAIM_STATUSES == EXPECTED_CLAIM_STATUSES
     assert status_vocab.ROLE_RUNTIME_STATUSES == EXPECTED_ROLE_RUNTIME_STATUSES
     assert status_vocab.TASK_ROLE_STATES == EXPECTED_TASK_ROLE_STATES
+    assert status_vocab.SANDBOX_JOB_STATUSES == EXPECTED_SANDBOX_JOB_STATUSES
+    assert status_vocab.DISPATCH_STATUSES == EXPECTED_DISPATCH_STATUSES
+
+
+def test_sandbox_job_status_module_derives_from_the_single_source():
+    from anvil.sandbox import job_status
+
+    assert job_status.ALL_JOB_STATUSES == EXPECTED_SANDBOX_JOB_STATUSES
+    assert job_status.CANCELED == "canceled"
+    assert job_status.LEGACY_CANCELLED not in job_status.ALL_JOB_STATUSES
 
 
 def test_schemas_derive_their_enums_from_the_single_source():
@@ -133,5 +165,7 @@ def test_generated_frontend_vocabulary_is_checked_in_and_current():
         + EXPECTED_CLAIM_STATUSES
         + EXPECTED_ROLE_RUNTIME_STATUSES
         + EXPECTED_TASK_ROLE_STATES
+        + EXPECTED_SANDBOX_JOB_STATUSES
+        + EXPECTED_DISPATCH_STATUSES
     ):
         assert f'"{value}"' in generated, value

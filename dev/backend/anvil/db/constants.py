@@ -7,7 +7,10 @@ from datetime import datetime, timezone
 
 logger = logging.getLogger("anvil.db")
 
-SCHEMA_VERSION = 1
+# v1.70 aggregate schema step: additive indexes/columns that used to ride on a
+# stable version. Bumping to 2 makes the pre-upgrade backup fire for a v1.68.6
+# database and gives `anvil upgrade --check/--migrate` a real pending step.
+SCHEMA_VERSION = 2
 
 SCHEMA_VERSION_KEY = "schema.version"
 

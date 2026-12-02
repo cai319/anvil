@@ -6,6 +6,13 @@
       "threshold": 1500.0,
       "value": null
     },
+    "frontend_request_count": {
+      "measured": false,
+      "pass": null,
+      "status": "static",
+      "threshold": null,
+      "value": null
+    },
     "frontend_sse_to_ui_ms": {
       "measured": false,
       "pass": null,
@@ -16,7 +23,7 @@
       "measured": true,
       "pass": true,
       "threshold": 1.0,
-      "value": 0.0892
+      "value": 0.1054
     },
     "p0_regression": {
       "hard_anomaly_count": 0,
@@ -29,19 +36,19 @@
       "measured": true,
       "pass": true,
       "threshold": 100.0,
-      "value": 8.050787539104931
+      "value": 7.368966354988515
     },
     "scheduler_tick_p95_ms": {
       "measured": true,
       "pass": true,
       "threshold": 50.0,
-      "value": 35.808608622755855
+      "value": 33.87013781175483
     },
     "wake_delivery_p95_ms": {
       "measured": true,
       "pass": true,
       "threshold": 1000.0,
-      "value": 0.15707914717495441
+      "value": 0.13407534861471507
     }
   },
   "frontend": {
@@ -70,16 +77,29 @@
   },
   "gate": {
     "frontend_manual_only": true,
-    "measured_all_pass": true
+    "manual_pending_criteria": [
+      "frontend_first_load_ms",
+      "frontend_request_count",
+      "frontend_sse_to_ui_ms"
+    ],
+    "manual_pending_excluded_from_pass": true,
+    "measured_all_pass": true,
+    "measured_criteria": [
+      "idle_cpu_percent",
+      "p0_regression",
+      "read_api_p95_ms",
+      "scheduler_tick_p95_ms",
+      "wake_delivery_p95_ms"
+    ]
   },
   "idle_cpu": {
-    "avg_tick_ms": 4.620593632959451,
-    "cpu_percent_single_core": 0.0892,
-    "cpu_seconds": 0.10704,
-    "duration_s": 120.004,
+    "avg_tick_ms": 5.346395728540504,
+    "cpu_percent_single_core": 0.1054,
+    "cpu_seconds": 0.094897,
+    "duration_s": 90.001,
     "interval_s": 5.0,
     "isolated_subprocess": true,
-    "measured_ticks": 24,
+    "measured_ticks": 18,
     "method": "direct Scheduler.tick_once loop at production interval on a terminalized seed-DB copy (no active/running runs); time.process_time drive loop",
     "pass": true,
     "ruling": "idle CPU = no active/running runs (human ruling for #163); the seed copy is terminalized (tasks/workflows/runs/steps -> terminal) before sampling",
@@ -94,25 +114,61 @@
     },
     "threshold_percent": 1.0,
     "tick_cpu_ms": {
-      "count": 24,
-      "max_ms": 6.825999999999999,
-      "mean_ms": 4.428833333333336,
-      "min_ms": 1.896999999999982,
-      "p50_ms": 4.438999999999971,
-      "p95_ms": 6.497849999999958
+      "count": 18,
+      "max_ms": 6.5030000000000365,
+      "mean_ms": 5.232888888888889,
+      "min_ms": 1.8940000000000068,
+      "p50_ms": 5.588499999999996,
+      "p95_ms": 6.227600000000043
     },
     "tick_ms": {
-      "count": 24,
-      "max_ms": 7.278250006493181,
-      "mean_ms": 4.621058877091855,
-      "min_ms": 1.9210830214433372,
-      "p50_ms": 4.801021015737206,
-      "p95_ms": 6.777135597076267
+      "count": 18,
+      "max_ms": 6.528709025587887,
+      "mean_ms": 5.346969681947182,
+      "min_ms": 1.910416001919657,
+      "p50_ms": 5.761312524555251,
+      "p95_ms": 6.369687608093955
+    }
+  },
+  "manual_pending": {
+    "frontend_first_load_ms": {
+      "evidence": {
+        "how": "dev build; in the browser console after first render run __anvilPerf.markFirstLoadReady(); __anvilPerf.stats() -> firstLoadMs",
+        "measured": false,
+        "seam": "frontend/src/api/requestTiming.ts",
+        "status": "manual-only",
+        "threshold_ms": 1500.0,
+        "why": "no browser/DOM seam in repo (vitest runs in node, no jsdom)"
+      },
+      "measured": false,
+      "status": "manual-only"
+    },
+    "frontend_request_count": {
+      "evidence": {
+        "how": "taskRefreshPlan.buildTaskRefreshPlan(tab) decides which of 8 data sources refresh per tab; terminal tasks stop polling (refreshCadence). Counts are covered by vitest pure tests, not a browser run",
+        "measured": false,
+        "seam": "frontend/src/pages/taskDetail/taskRefreshPlan.ts",
+        "status": "static"
+      },
+      "measured": false,
+      "status": "static"
+    },
+    "frontend_sse_to_ui_ms": {
+      "evidence": {
+        "how": "GET /api/v1/events/stats exposes subscribers/queue_depth/dropped/coalesced/published; combine with __anvilPerf stats around a published event to time event->visible update",
+        "measured": false,
+        "seam": "backend/anvil/api/events.py (/events/stats)",
+        "status": "manual-only",
+        "threshold_ms": 500.0,
+        "why": "no browser/DOM seam; SSE handler is React state plumbing"
+      },
+      "measured": false,
+      "status": "manual-only"
     }
   },
   "meta": {
-    "generated_at": "2026-12-01T11:10:20Z",
-    "idle_seconds": 120.0,
+    "generated_at": "2026-12-01T18:33:20Z",
+    "idle_seconds": 90.0,
     "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
     "python": "3.14.5",
     "samples": 20,
@@ -123,10 +179,10 @@
         "workflow_steps": 1000,
         "workflows": 200
       },
-      "db_path": "/tmp/anvil-bench-163.db",
+      "db_path": "/var/folders/kb/4j_mtcy90vx2myx94w7bq7pc0000gn/T/anvil-p1-seed.db",
       "digest": "8495495d9923aac170bb7c85a157437a0bc694a0ce18c279cd2d4e8d1989efd3"
     },
-    "soak_minutes": 5.0,
+    "soak_minutes": 1.0,
     "warmup": 2
   },
   "soak": {
@@ -135,44 +191,44 @@
       "-m",
       "scripts.benchmarks.soak",
       "--minutes",
-      "5.0",
+      "1.0",
       "--output",
-      "/tmp/p163-soak.json"
+      "/var/folders/kb/4j_mtcy90vx2myx94w7bq7pc0000gn/T/anvil-p1-soak.json"
     ],
     "pass": true,
     "report": {
       "checks": {
-        "busy_skip": 1101,
-        "cancel": 2202,
-        "reconcile_repaired": 2202,
-        "reconcile_skipped_completed": 1101,
-        "reconcile_waiting_human_preserved": 2202,
-        "restart_recovery": 3303,
-        "suspend_resume": 1101,
-        "terminal_revival_attempts": 3303,
-        "terminal_seeded": 3303,
-        "waiting_human_preserved": 115536
+        "busy_skip": 209,
+        "cancel": 418,
+        "reconcile_repaired": 418,
+        "reconcile_skipped_completed": 209,
+        "reconcile_waiting_human_preserved": 418,
+        "restart_recovery": 627,
+        "suspend_resume": 209,
+        "terminal_revival_attempts": 627,
+        "terminal_seeded": 627,
+        "waiting_human_preserved": 20562
       },
-      "db_path": "/var/folders/kb/4j_mtcy90vx2myx94w7bq7pc0000gn/T/anvil-soak-u2pbl3wu/anvil.db",
+      "db_path": "/var/folders/kb/4j_mtcy90vx2myx94w7bq7pc0000gn/T/anvil-soak-jlt9tp_o/anvil.db",
       "exhausted_suspended_count": 0,
       "gate": "P0 soak (#149)",
       "hard_anomalies": [],
       "hard_anomaly_count": 0,
-      "minutes_actual": 5.0,
-      "minutes_requested": 5.0,
+      "minutes_actual": 1.0,
+      "minutes_requested": 1.0,
       "orchestrator_errors": 0,
-      "orchestrator_events": 4404,
+      "orchestrator_events": 836,
       "passed": true,
       "revived_terminal": [],
       "revived_terminal_count": 0,
-      "rounds": 1101,
-      "scheduler_ticks": 3303,
+      "rounds": 209,
+      "scheduler_ticks": 627,
       "seed_runs": 0,
       "stuck_suspended": [],
       "stuck_suspended_count": 0,
       "ticks_per_round": 3,
-      "tracked_runs": 496,
-      "workdir": "/var/folders/kb/4j_mtcy90vx2myx94w7bq7pc0000gn/T/anvil-soak-u2pbl3wu"
+      "tracked_runs": 624,
+      "workdir": "/var/folders/kb/4j_mtcy90vx2myx94w7bq7pc0000gn/T/anvil-soak-jlt9tp_o"
     },
     "returncode": 0,
     "stderr_tail": ""
@@ -184,7 +240,7 @@
       "wake_delivery": true
     },
     "meta": {
-      "generated_at": "2026-12-01T11:03:18Z",
+      "generated_at": "2026-12-01T18:11:26Z",
       "phase_warn_ms": 500.0,
       "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
       "python": "3.14.5",
@@ -196,7 +252,7 @@
           "workflow_steps": 1000,
           "workflows": 200
         },
-        "db_path": "/tmp/anvil-bench-163.db",
+        "db_path": "/var/folders/kb/4j_mtcy90vx2myx94w7bq7pc0000gn/T/anvil-p1-seed.db",
         "digest": "8495495d9923aac170bb7c85a157437a0bc694a0ce18c279cd2d4e8d1989efd3",
         "runs": 200,
         "steps": 1000
@@ -207,280 +263,280 @@
       "apis": {
         "/api/v1/runs": {
           "count": 22,
-          "max_ms": 73.16195801831782,
-          "mean_ms": 8.325738633919338,
-          "min_ms": 5.020916985813528,
-          "p50_ms": 5.221145489485934,
-          "p95_ms": 5.499639548361301
+          "max_ms": 80.31020895577967,
+          "mean_ms": 8.168558722404255,
+          "min_ms": 4.583915986586362,
+          "p50_ms": 4.737999988719821,
+          "p95_ms": 4.854818116291426
         },
         "/api/v1/tasks": {
           "count": 22,
-          "max_ms": 53.78733295947313,
-          "mean_ms": 9.872213966445997,
-          "min_ms": 7.236667035613209,
-          "p50_ms": 7.8249585058074445,
-          "p95_ms": 8.101231642649509
+          "max_ms": 58.25137498322874,
+          "mean_ms": 9.482750129377978,
+          "min_ms": 6.839333975221962,
+          "p50_ms": 7.134687999496236,
+          "p95_ms": 7.66095028957352
         },
         "/api/v1/tasks/{id}": {
           "count": 22,
-          "max_ms": 2.801208000164479,
-          "mean_ms": 2.3775683155029337,
-          "min_ms": 2.1524999756366014,
-          "p50_ms": 2.3219170107040554,
-          "p95_ms": 2.662560695898719
+          "max_ms": 2.4812499759718776,
+          "mean_ms": 2.0097482298627836,
+          "min_ms": 1.8634590087458491,
+          "p50_ms": 1.9751460058614612,
+          "p95_ms": 2.252958639292046
         },
         "/api/v1/workflows/{id}/slices": {
           "count": 22,
-          "max_ms": 3.5923750256188214,
-          "mean_ms": 2.87354354407977,
-          "min_ms": 2.5637499638833106,
-          "p50_ms": 2.897375001339242,
-          "p95_ms": 3.0859722930472344
+          "max_ms": 3.0842500273138285,
+          "mean_ms": 2.4166741879360583,
+          "min_ms": 2.2443750058300793,
+          "p50_ms": 2.390270499745384,
+          "p95_ms": 2.5055264763068408
         }
       },
       "overall": {
         "count": 88,
-        "max_ms": 73.16195801831782,
-        "mean_ms": 5.862266114987009,
-        "min_ms": 2.1524999756366014,
-        "p50_ms": 4.306646005716175,
-        "p95_ms": 8.050787539104931
+        "max_ms": 80.31020895577967,
+        "mean_ms": 5.519432817395269,
+        "min_ms": 1.8634590087458491,
+        "p50_ms": 3.8340830069500953,
+        "p95_ms": 7.368966354988515
       }
     },
     "scheduler_tick": {
       "phases": {
         "advance.advance_workflows": {
           "count": 20,
-          "max_ms": 30.789999989792705,
-          "mean_ms": 29.658208251930773,
-          "min_ms": 28.923832986038178,
-          "p50_ms": 29.62602098705247,
-          "p95_ms": 30.244937486713752
+          "max_ms": 28.77258398802951,
+          "mean_ms": 28.63876660412643,
+          "min_ms": 28.450958023313433,
+          "p50_ms": 28.639124997425824,
+          "p95_ms": 28.759639282361604
         },
         "dispatch.resolve_context_returns": {
           "count": 20,
-          "max_ms": 0.041834020521491766,
-          "mean_ms": 0.032485456904396415,
-          "min_ms": 0.03008398925885558,
-          "p50_ms": 0.03116650623269379,
-          "p95_ms": 0.03846907056868076
+          "max_ms": 0.03183301305398345,
+          "mean_ms": 0.028381304582580924,
+          "min_ms": 0.02616702113300562,
+          "p50_ms": 0.028375012334436178,
+          "p95_ms": 0.031279155518859625
         },
         "dispatch.resolve_dispatch_returns": {
           "count": 20,
-          "max_ms": 0.05512498319149017,
-          "mean_ms": 0.042560353176668286,
-          "min_ms": 0.03804103471338749,
-          "p50_ms": 0.04154202179051936,
-          "p95_ms": 0.0464163807919249
+          "max_ms": 0.03991700941696763,
+          "mean_ms": 0.03392504877410829,
+          "min_ms": 0.030459021218121052,
+          "p50_ms": 0.03356250817887485,
+          "p95_ms": 0.03896700218319893
         },
         "dispatch.retry_dispatch_notifications": {
           "count": 20,
-          "max_ms": 0.03508297959342599,
-          "mean_ms": 0.026310395332984626,
-          "min_ms": 0.023124972358345985,
-          "p50_ms": 0.02541649155318737,
-          "p95_ms": 0.033104166504926986
+          "max_ms": 0.026124995201826096,
+          "mean_ms": 0.022964650997892022,
+          "min_ms": 0.02095801755785942,
+          "p50_ms": 0.022666994482278824,
+          "p95_ms": 0.025966347311623394
         },
         "evolution.rsi_dispatch_reflections": {
           "count": 20,
-          "max_ms": 0.005375011824071407,
-          "mean_ms": 0.003718599327839911,
-          "min_ms": 0.0026249908842146397,
-          "p50_ms": 0.003583001671358943,
-          "p95_ms": 0.00533508718945086
+          "max_ms": 0.0034170225262641907,
+          "mean_ms": 0.0020727922674268484,
+          "min_ms": 0.001500011421740055,
+          "p50_ms": 0.0019579892978072166,
+          "p95_ms": 0.002624667831696571
         },
         "evolution.rsi_reap_runs": {
           "count": 20,
-          "max_ms": 0.0011249794624745846,
-          "mean_ms": 0.0009334966307505965,
-          "min_ms": 0.0007500057108700275,
-          "p50_ms": 0.0009170034900307655,
-          "p95_ms": 0.0011249794624745846
+          "max_ms": 0.0009580398909747601,
+          "mean_ms": 0.0007812544936314225,
+          "min_ms": 0.000625033862888813,
+          "p50_ms": 0.0008124916348606348,
+          "p95_ms": 0.0009181152563542128
         },
         "evolution.rsi_soak_check": {
           "count": 20,
-          "max_ms": 0.001207983586937189,
-          "mean_ms": 0.0008749018888920546,
-          "min_ms": 0.0007500057108700275,
-          "p50_ms": 0.0008749775588512421,
-          "p95_ms": 0.001010406413115561
+          "max_ms": 0.000959029421210289,
+          "mean_ms": 0.0007062481017783284,
+          "min_ms": 0.0005830079317092896,
+          "p50_ms": 0.0007079797796905041,
+          "p95_ms": 0.0008791801519691944
         },
         "evolution.runtime_proposal_detect": {
           "count": 20,
-          "max_ms": 0.001625041477382183,
-          "mean_ms": 0.0011439027730375528,
-          "min_ms": 0.0009170034900307655,
-          "p50_ms": 0.001083506504073739,
-          "p95_ms": 0.0014672783436253667
+          "max_ms": 0.0009580398909747601,
+          "mean_ms": 0.0007041526259854436,
+          "min_ms": 0.0005829497240483761,
+          "p50_ms": 0.000667001586407423,
+          "p95_ms": 0.0008791859727352858
         },
         "finalize.finalize_ready_tasks": {
           "count": 20,
-          "max_ms": 0.06074999691918492,
-          "mean_ms": 0.04559809167403728,
-          "min_ms": 0.0355839729309082,
-          "p50_ms": 0.04402099875733256,
-          "p95_ms": 0.06043270113877952
+          "max_ms": 0.04454201553016901,
+          "mean_ms": 0.03570215485524386,
+          "min_ms": 0.031292031053453684,
+          "p50_ms": 0.03510451642796397,
+          "p95_ms": 0.04315593396313489
         },
         "governance.governance": {
           "count": 20,
-          "max_ms": 0.5559580167755485,
-          "mean_ms": 0.5237020464846864,
-          "min_ms": 0.48166699707508087,
-          "p50_ms": 0.5221664905548096,
-          "p95_ms": 0.5441627756226809
+          "max_ms": 0.5150000215508044,
+          "mean_ms": 0.4727458901470527,
+          "min_ms": 0.4511249717324972,
+          "p50_ms": 0.4662499704863876,
+          "p95_ms": 0.5130211531650275
         },
         "maintenance.backfill_knowledge_harvest": {
           "count": 20,
-          "max_ms": 2.715791983064264,
-          "mean_ms": 2.5659104489022866,
-          "min_ms": 2.440374984871596,
-          "p50_ms": 2.548666496295482,
-          "p95_ms": 2.678504475625232
+          "max_ms": 2.5831250241026282,
+          "mean_ms": 2.4942209012806416,
+          "min_ms": 2.39258399233222,
+          "p50_ms": 2.5202289689332247,
+          "p95_ms": 2.5776225578738376
         },
         "maintenance.reap_revision_drafts": {
           "count": 20,
-          "max_ms": 0.015707977581769228,
-          "mean_ms": 0.013752095401287079,
-          "min_ms": 0.012542004697024822,
-          "p50_ms": 0.013666518498212099,
-          "p95_ms": 0.015312767936848104
+          "max_ms": 0.013042008504271507,
+          "mean_ms": 0.010635505896061659,
+          "min_ms": 0.00929099041968584,
+          "p50_ms": 0.010540999937802553,
+          "p95_ms": 0.012052076635882258
         },
         "maintenance.reconcile_knowledge_completion": {
           "count": 20,
-          "max_ms": 0.015083001926541328,
-          "mean_ms": 0.011868547881022096,
-          "min_ms": 0.010707997716963291,
-          "p50_ms": 0.011541007552295923,
-          "p95_ms": 0.0148854247527197
+          "max_ms": 0.011208991054445505,
+          "mean_ms": 0.009629144915379584,
+          "min_ms": 0.008708040695637465,
+          "p50_ms": 0.009354494977742434,
+          "p95_ms": 0.010772916721180083
         },
         "monitor.monitor": {
           "count": 20,
-          "max_ms": 0.023042026441544294,
-          "mean_ms": 0.016564552788622677,
-          "min_ms": 0.014999997802078724,
-          "p50_ms": 0.016125035472214222,
-          "p95_ms": 0.018528552027419213
+          "max_ms": 0.01604104181751609,
+          "mean_ms": 0.01379361201543361,
+          "min_ms": 0.01183303538709879,
+          "p50_ms": 0.013729033526033163,
+          "p95_ms": 0.015645832172594965
         },
         "reap.clear_terminal_role_runs": {
           "count": 20,
           "max_ms": 0.001374981366097927,
-          "mean_ms": 0.0011978991096839309,
-          "min_ms": 0.00104197533801198,
-          "p50_ms": 0.001207983586937189,
+          "mean_ms": 0.0007832451956346631,
+          "min_ms": 0.0004159519448876381,
+          "p50_ms": 0.0007499766070395708,
           "p95_ms": 0.0012961274478584528
         },
         "reap.reap_dead_runs": {
           "count": 20,
-          "max_ms": 0.0005409820005297661,
-          "mean_ms": 0.0003937544533982873,
-          "min_ms": 0.00033300602808594704,
-          "p50_ms": 0.0003960158210247755,
-          "p95_ms": 0.0005020527169108391
+          "max_ms": 0.000541971530765295,
+          "mean_ms": 0.0004001019988209009,
+          "min_ms": 0.00029103830456733704,
+          "p50_ms": 0.00037497375160455704,
+          "p95_ms": 0.0005021021934226155
         },
         "reap.reap_interrupted_subagents": {
           "count": 20,
-          "max_ms": 0.012959004379808903,
-          "mean_ms": 0.011037595686502755,
-          "min_ms": 0.009916024282574654,
-          "p50_ms": 0.010937481420114636,
-          "p95_ms": 0.012839285773225129
+          "max_ms": 0.011374999303370714,
+          "mean_ms": 0.00980635522864759,
+          "min_ms": 0.008458970114588737,
+          "p50_ms": 0.009687471901997924,
+          "p95_ms": 0.011217346764169633
         },
         "reap.reap_orphaned_step_runs": {
           "count": 20,
-          "max_ms": 0.04962499951943755,
-          "mean_ms": 0.039429255411960185,
-          "min_ms": 0.034958997275680304,
-          "p50_ms": 0.03845850005745888,
-          "p95_ms": 0.046775033115409315
+          "max_ms": 0.03791600465774536,
+          "mean_ms": 0.03406249743420631,
+          "min_ms": 0.03008398925885558,
+          "p50_ms": 0.03360450500622392,
+          "p95_ms": 0.03748087037820369
         },
         "reap.reap_stalled_phases": {
           "count": 20,
-          "max_ms": 0.00604201341047883,
-          "mean_ms": 0.0050811999244615436,
-          "min_ms": 0.004666042514145374,
-          "p50_ms": 0.004999979864805937,
-          "p95_ms": 0.0058035715483129025
+          "max_ms": 0.005749985575675964,
+          "mean_ms": 0.004779099253937602,
+          "min_ms": 0.004249974153935909,
+          "p50_ms": 0.004687492037191987,
+          "p95_ms": 0.005393760511651636
         },
         "reap.release_requested_claims": {
           "count": 20,
-          "max_ms": 0.011625001206994057,
-          "mean_ms": 0.009104289347305894,
-          "min_ms": 0.008374976459890604,
-          "p50_ms": 0.00889599323272705,
-          "p95_ms": 0.010081211803480985
+          "max_ms": 0.008957984391599894,
+          "mean_ms": 0.007800044841133058,
+          "min_ms": 0.006874965038150549,
+          "p50_ms": 0.007791502866894007,
+          "p95_ms": 0.008760407217778265
         },
         "reconcile.cleanup_sandbox": {
           "count": 20,
-          "max_ms": 0.06358395330607891,
-          "mean_ms": 0.055152090499177575,
-          "min_ms": 0.050665985327214,
-          "p50_ms": 0.05456249346025288,
-          "p95_ms": 0.05994168750476092
+          "max_ms": 0.053333002142608166,
+          "mean_ms": 0.04830215475521982,
+          "min_ms": 0.04416599404066801,
+          "p50_ms": 0.04762501339428127,
+          "p95_ms": 0.053175349603407085
         },
         "reconcile.cleanup_workspaces": {
           "count": 20,
-          "max_ms": 0.05670898826792836,
-          "mean_ms": 0.046887501957826316,
-          "min_ms": 0.04137499490752816,
-          "p50_ms": 0.04597898805513978,
-          "p95_ms": 0.051324415835551924
+          "max_ms": 0.04749995423480868,
+          "mean_ms": 0.03996459417976439,
+          "min_ms": 0.03566697705537081,
+          "p50_ms": 0.03914599074050784,
+          "p95_ms": 0.04722258308902383
         },
         "reconcile.reconcile": {
           "count": 20,
-          "max_ms": 0.11083297431468964,
-          "mean_ms": 0.09243954555131495,
-          "min_ms": 0.08720799814909697,
-          "p50_ms": 0.08931249612942338,
-          "p95_ms": 0.10529163409955801
+          "max_ms": 0.12820801930502057,
+          "mean_ms": 0.11444780393503606,
+          "min_ms": 0.10091596050187945,
+          "p50_ms": 0.1126249844674021,
+          "p95_ms": 0.12694165634457022
         },
         "recovery.pump_created": {
           "count": 20,
-          "max_ms": 0.006292015314102173,
-          "mean_ms": 0.00484580232296139,
-          "min_ms": 0.004292000085115433,
-          "p50_ms": 0.0047505018301308155,
-          "p95_ms": 0.005579509888775647
+          "max_ms": 0.005250039976090193,
+          "mean_ms": 0.004437353345565498,
+          "min_ms": 0.003999972250312567,
+          "p50_ms": 0.004354020347818732,
+          "p95_ms": 0.005131261423230171
         },
         "recovery.recover_failed_runs": {
           "count": 20,
-          "max_ms": 0.06399996345862746,
-          "mean_ms": 0.05052713968325406,
-          "min_ms": 0.04691700451076031,
-          "p50_ms": 0.04952101153321564,
-          "p95_ms": 0.05711246631108225
+          "max_ms": 0.0509590026922524,
+          "mean_ms": 0.04489379934966564,
+          "min_ms": 0.040624989196658134,
+          "p50_ms": 0.044687476474791765,
+          "p95_ms": 0.050641706911846995
         },
         "recovery.repair_terminal_task_runs": {
           "count": 20,
-          "max_ms": 0.05420797970145941,
-          "mean_ms": 0.04932505253236741,
-          "min_ms": 0.04658300895243883,
-          "p50_ms": 0.04906250978820026,
-          "p95_ms": 0.052704170229844756
+          "max_ms": 0.05116697866469622,
+          "mean_ms": 0.045698045869357884,
+          "min_ms": 0.042082974687218666,
+          "p50_ms": 0.04533349419943988,
+          "p95_ms": 0.05081069830339402
         },
         "restart_recovery.resume_restarted_runs": {
           "count": 20,
-          "max_ms": 0.06795901572331786,
-          "mean_ms": 0.057912556803785264,
-          "min_ms": 0.05183299072086811,
-          "p50_ms": 0.05660401075147092,
-          "p95_ms": 0.06756286602467299
+          "max_ms": 0.05220796447247267,
+          "mean_ms": 0.04765409685205668,
+          "min_ms": 0.0457499991171062,
+          "p50_ms": 0.04714596434496343,
+          "p95_ms": 0.05086280289106071
         },
         "wake.flush_wake_requests": {
           "count": 20,
-          "max_ms": 0.06954203126952052,
-          "mean_ms": 0.057374953757971525,
-          "min_ms": 0.05062500713393092,
-          "p50_ms": 0.05677100853063166,
-          "p95_ms": 0.06756216753274204
+          "max_ms": 0.04991702735424042,
+          "mean_ms": 0.041670797509141266,
+          "min_ms": 0.03579095937311649,
+          "p50_ms": 0.04127048305235803,
+          "p95_ms": 0.04714585957117379
         }
       },
       "tick": {
         "count": 20,
-        "max_ms": 36.21600003680214,
-        "mean_ms": 35.14150214905385,
-        "min_ms": 34.36020901426673,
-        "p50_ms": 35.063791496213526,
-        "p95_ms": 35.808608622755855
+        "max_ms": 33.94083300372586,
+        "mean_ms": 33.6635583487805,
+        "min_ms": 33.3722080104053,
+        "p50_ms": 33.722083491738886,
+        "p95_ms": 33.87013781175483
       }
     },
     "thresholds": {
@@ -492,11 +548,11 @@
       "delivered": 20,
       "wake_delivery": {
         "count": 20,
-        "max_ms": 0.16570795560255647,
-        "mean_ms": 0.1343563897535205,
-        "min_ms": 0.12279197108000517,
-        "p50_ms": 0.12962499749846756,
-        "p95_ms": 0.15707914717495441
+        "max_ms": 0.1394590362906456,
+        "mean_ms": 0.12546044890768826,
+        "min_ms": 0.12141698971390724,
+        "p50_ms": 0.12337500811554492,
+        "p95_ms": 0.13407534861471507
       }
     }
   }

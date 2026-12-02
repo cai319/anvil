@@ -67,6 +67,16 @@ def test_sql_list_and_placeholders():
         run_status.EXECUTING_RUN_STATUSES) == "?,?,?"
 
 
+def test_sql_helpers_are_shared_not_duplicated():
+    """A4: run_status and sandbox.job_status import the same helper module."""
+    from anvil import sql_utils
+    from anvil.sandbox import job_status
+
+    assert run_status.sql_list is sql_utils.sql_list
+    assert run_status.sql_placeholders is sql_utils.sql_placeholders
+    assert job_status.sql_list is sql_utils.sql_list
+
+
 def test_legacy_duplicate_declarations_are_removed():
     legacy = {
         runs_service: {"ACTIVE_RUN_STATUSES", "TERMINAL_RUN_STATUSES",
