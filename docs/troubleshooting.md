@@ -625,11 +625,11 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 
 ### 升级后需要手动迁移数据库吗
 
-- 不需要。本版 `schema.version` 仍为 `1`，启动时幂等补齐热路径索引与
-  `context_manifests.overrun_chars`、canary `env_contract` 列。
-- 注意：因为版本号不变，启动时**不会**自动创建迁移前备份；升级前请手动
-  `anvil upgrade --backup` 或打包 `data/`。仍可运行 `anvil upgrade --check` /
-  `--doctor` 复核。
+- 不需要。本版 `schema.version` 由 `1` 升到 `2`，启动时自动完成迁移前在线备份，
+  并幂等补齐热路径索引与 `context_manifests.overrun_chars`、canary `env_contract`
+  列。
+- 自动备份之外，仍建议升级前手动 `anvil upgrade --backup` 或打包 `data/`。
+  仍可运行 `anvil upgrade --check` / `--doctor` 复核。
 
 ### 如何确认 SSE 在推送、队列有没有丢事件
 
