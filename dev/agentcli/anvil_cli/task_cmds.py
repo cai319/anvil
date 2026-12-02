@@ -176,6 +176,14 @@ def task_cmd(
     task_opt: str = typer.Option(
         None, "--task", help="deliverable：任务 id（默认位置参数或 $ANVIL_TASK_ID）",
         rich_help_panel="交付件"),
+    finding: str = typer.Option(
+        None, "--finding",
+        help="deliverable add/update：关联到该任务的 finding id",
+        rich_help_panel="交付件"),
+    no_finding: bool = typer.Option(
+        False, "--no-finding",
+        help="deliverable update：清空 finding 关联（交付件回到任务页）",
+        rich_help_panel="交付件"),
     include_subtasks: bool = typer.Option(False, "--include-subtasks",
                                          help="knowledge-list：包含直接子任务知识",
                                          rich_help_panel="任务知识"),
@@ -515,6 +523,10 @@ def task_cmd(
                 "task deliverable 需要任务 id",
                 "传入 <task-id> 位置参数、`--task <id>` 或设置 ANVIL_TASK_ID。")
         base = f"/api/v1/tasks/{dl_tid}/deliverables"
+        if finding is not None and no_finding:
+            _usage_error(
+                "deliverable 的 --finding 与 --no-finding 不能同时使用",
+                "关联 finding 用 --finding <id>；解除关联用 --no-finding。")
         if sub == "list":
             method, path = "GET", base
         elif sub == "add":
@@ -528,6 +540,8 @@ def task_cmd(
             payload = {"kind": dl_kind, "title": title.strip(), "ref": ref}
             if description is not None:
                 payload["description"] = description.strip()
+            if finding is not None:
+                payload["finding_id"] = finding.strip()
             method, path = "POST", base
         elif sub == "update":
             if not knowledge_id:
@@ -546,10 +560,15 @@ def task_cmd(
                 patch["ref"] = deliverable_path.strip()
             if kind is not None:
                 patch["kind"] = kind.strip().lower()
+            if finding is not None:
+                patch["finding_id"] = finding.strip()
+            elif no_finding:
+                patch["finding_id"] = None
             if not patch:
                 _usage_error(
                     "task deliverable update 没有要修改的字段",
-                    "至少提供 --title/--description/--path/--url/--kind 之一。")
+                    "至少提供 --title/--description/--path/--url/--kind/"
+                    "--finding/--no-finding 之一。")
             method, path, payload = "PATCH", f"{base}/{knowledge_id}", patch
         elif sub in ("remove", "delete"):
             if not knowledge_id:

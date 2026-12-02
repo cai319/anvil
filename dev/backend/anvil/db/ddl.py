@@ -1054,12 +1054,15 @@ CREATE TABLE IF NOT EXISTS task_deliverables (
     description TEXT NOT NULL DEFAULT '',
     ref         TEXT NOT NULL,
     digest      TEXT,
+    finding_id  TEXT,                           -- explicit link to task_findings.id
     created_by  TEXT,
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_task_deliverables_task
     ON task_deliverables(task_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_task_deliverables_finding
+    ON task_deliverables(task_id, finding_id, created_at);
 """
 
 # FTS5 is M4 (memory search); create it now if the build supports it, otherwise

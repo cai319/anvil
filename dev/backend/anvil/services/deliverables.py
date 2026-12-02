@@ -96,7 +96,12 @@ def _artifact_files(raw) -> list[str]:
 
 
 def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
-    """当前任务最新执行里证据、切片声明与设计产物的合并条目。"""
+    """当前任务最新执行里证据、切片声明与设计产物的合并条目。
+
+    分类在读取时计算：URL 证据、切片声明、设计/契约产物是 core；其余 step
+    evidence 的 file/artifact 是 process。同一 (kind, ref) 先出现 process、后出现
+    core 时把已有条目就地提升为 core，保留先出现的标题/说明/位置与稳定 id。
+    """
     wid = _latest_workflow_id(conn, tid)
     if wid is None:
         return []
@@ -105,10 +110,10 @@ def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
         "slice_spec_json, artifact_json FROM workflow_steps "
         "WHERE workflow_id=? ORDER BY rowid", (wid,)).fetchall()
     items: list[dict] = []
-    seen: set[str] = set()
+    seen: dict[str, int] = {}
 
     def add(step_id: str, step_title: str, role, kind: str,
-            ref: str, title: str, description: str) -> None:
+            ref: str, title: str, description: str, category: str) -> None:
         if kind not in _KIND_SET:
             return
         ref = str(ref or "").strip()
@@ -118,9 +123,13 @@ def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
         if kind == "url" and not ref.lower().startswith(("http://", "https://")):
             return
         key = f"{kind}\0{_dedupe_key(kind, ref)}"
-        if key in seen:
+        index = seen.get(key)
+        if index is not None:
+            # core 优先：后续声明把它提升为核心，但不覆盖先出现者的元数据。
+            if category == "core":
+                items[index]["category"] = "core"
             return
-        seen.add(key)
+        seen[key] = len(items)
         items.append({
             "id": _deliverable_id(step_id, kind, ref),
             "kind": kind,
@@ -135,6 +144,8 @@ def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
             "origin": "auto",
             "editable": False,
             "created_by": None,
+            "category": category,
+            "finding_id": None,
         })
 
     for row in rows:
@@ -148,18 +159,19 @@ def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
             ref = str(ev.get("ref") or ev.get("path") or "").strip()
             label = str(ev.get("label") or ev.get("title") or ref)[:240]
             add(step_id, step_title, role, kind, ref, label,
-                str(ev.get("description") or "")[:2000])
+                str(ev.get("description") or "")[:2000],
+                "core" if kind == "url" else "process")
         for ref in _slice_deliverables(row["slice_spec_json"]):
-            add(step_id, step_title, role, "file", ref, ref, "")
+            add(step_id, step_title, role, "file", ref, ref, "", "core")
         for ref in _artifact_files(row["artifact_json"]):
-            add(step_id, step_title, role, "artifact", ref, ref, "")
+            add(step_id, step_title, role, "artifact", ref, ref, "", "core")
     return items
 
 
 def _explicit_rows(conn: sqlite3.Connection, tid: str) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT id, task_id, step_id, kind, title, description, ref, digest, "
-        "created_by, created_at, updated_at FROM task_deliverables "
+        "finding_id, created_by, created_at, updated_at FROM task_deliverables "
         "WHERE task_id=? ORDER BY created_at, rowid", (tid,)).fetchall()
 
 
@@ -179,18 +191,30 @@ def _explicit_item(row: sqlite3.Row) -> dict:
         "origin": "explicit",
         "editable": True,
         "openable": kind == "file",
+        "category": "core",
+        "finding_id": row["finding_id"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
 
 
-def explicit_entries(conn: sqlite3.Connection, tid: str) -> list[dict]:
-    return [_explicit_item(row) for row in _explicit_rows(conn, tid)]
+def explicit_entries(conn: sqlite3.Connection, tid: str, *,
+                     finding_id: str | None = None) -> list[dict]:
+    """显式条目；传 ``finding_id`` 时只返回挂在该 finding 下的条目。"""
+    rows = _explicit_rows(conn, tid)
+    if finding_id is not None:
+        rows = [row for row in rows if row["finding_id"] == finding_id]
+    return [_explicit_item(row) for row in rows]
 
 
 def _merge_entry(auto: dict, explicit: dict) -> dict:
-    """同键时显式条目胜出；空说明回退到自动条目，避免覆盖丢信息。"""
+    """同键时显式条目胜出；空说明回退到自动条目，避免覆盖丢信息。
+
+    显式条目一律算 core（人工登记即核心交付件），并保留显式行的 finding 关联。
+    """
     merged = dict(explicit)
+    merged["category"] = "core"
+    merged["finding_id"] = explicit.get("finding_id")
     if not merged.get("description"):
         merged["description"] = auto.get("description", "")
     if not merged.get("step_id"):
@@ -224,22 +248,31 @@ def collect_merged(conn: sqlite3.Connection, tid: str) -> list[dict]:
 
 
 def read_model(conn: sqlite3.Connection, tid: str) -> dict:
-    items = collect_merged(conn, tid)
+    merged = collect_merged(conn, tid)
+    # finding 关联条目只在 finding 详情展示，从任务交付件页移出。
+    items = [item for item in merged if not item.get("finding_id")]
     counts = {kind: 0 for kind in DELIVERABLE_KINDS}
+    core_count = 0
     for item in items:
         counts[item["kind"]] = counts.get(item["kind"], 0) + 1
+        if item.get("category") == "core":
+            core_count += 1
+    process_count = len(items) - core_count
     return {
         "task_id": tid,
         "count": len(items),
+        "core_count": core_count,
+        "process_count": process_count,
         "items": items,
         "by_kind": counts,
+        "by_category": {"core": core_count, "process": process_count},
     }
 
 
 def get_explicit(conn: sqlite3.Connection, tid: str, did: str) -> dict | None:
     row = conn.execute(
         "SELECT id, task_id, step_id, kind, title, description, ref, digest, "
-        "created_by, created_at, updated_at FROM task_deliverables "
+        "finding_id, created_by, created_at, updated_at FROM task_deliverables "
         "WHERE task_id=? AND id=?", (tid, did)).fetchone()
     return _explicit_item(row) if row else None
 
@@ -270,11 +303,26 @@ def _check_duplicate(conn: sqlite3.Connection, tid: str, kind: str, ref: str,
             raise DeliverableConflict("a deliverable with the same kind and ref exists")
 
 
+def _check_finding(conn: sqlite3.Connection, tid: str,
+                   finding_id: str | None) -> str | None:
+    """校验 finding 存在且属于同一任务；空值表示不关联。"""
+    fid = str(finding_id or "").strip()
+    if not fid:
+        return None
+    row = conn.execute(
+        "SELECT task_id FROM task_findings WHERE id=?", (fid,)).fetchone()
+    if row is None or str(row["task_id"]) != str(tid):
+        raise ValueError("finding not found for this task")
+    return fid
+
+
 def create_explicit(conn: sqlite3.Connection, tid: str, *, kind: str, title: str,
                     description: str = "", ref: str, step_id: str | None = None,
+                    finding_id: str | None = None,
                     created_by: str | None = None) -> dict:
     kind = _check_explicit_kind(kind)
     ref = _check_ref(kind, ref)
+    checked_finding = _check_finding(conn, tid, finding_id)
     count = conn.execute(
         "SELECT COUNT(*) FROM task_deliverables WHERE task_id=?", (tid,)
     ).fetchone()[0]
@@ -288,10 +336,10 @@ def create_explicit(conn: sqlite3.Connection, tid: str, *, kind: str, title: str
     conn.execute(
         "INSERT INTO task_deliverables "
         "(id, task_id, step_id, kind, title, description, ref, digest, "
-        " created_by, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        " finding_id, created_by, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         (did, tid, step_id, kind, title, description, ref, None,
-         created_by, now, now))
+         checked_finding, created_by, now, now))
     conn.commit()
     item = get_explicit(conn, tid, did)
     assert item is not None
@@ -311,10 +359,15 @@ def update_explicit(conn: sqlite3.Connection, tid: str, did: str, fields: dict) 
                    if fields.get("description") is not None
                    else current["description"])
     step_id = fields.get("step_id", current["step_id"])
+    # 用 ``in fields`` 区分“未提供”和“显式清空”：PATCH null 表示解除关联。
+    if "finding_id" in fields:
+        finding_id = _check_finding(conn, tid, fields.get("finding_id"))
+    else:
+        finding_id = current["finding_id"]
     conn.execute(
         "UPDATE task_deliverables SET kind=?, title=?, description=?, ref=?, "
-        "step_id=?, updated_at=? WHERE task_id=? AND id=?",
-        (kind, title, description, ref, step_id, now_iso(), tid, did))
+        "step_id=?, finding_id=?, updated_at=? WHERE task_id=? AND id=?",
+        (kind, title, description, ref, step_id, finding_id, now_iso(), tid, did))
     conn.commit()
     item = get_explicit(conn, tid, did)
     assert item is not None

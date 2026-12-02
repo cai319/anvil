@@ -183,6 +183,22 @@ def _migrate_task_deliverables_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_task_deliverables_v2(conn: sqlite3.Connection) -> None:
+    """v1.72: explicit deliverable -> finding link (idempotent add column/index).
+
+    A deliverable links to at most one finding (task-scoped uniqueness of
+    ``(kind, ref)``); deleting the finding clears the link and keeps the row.
+    Both operations are naturally idempotent, so this runs on every startup and
+    can repair a dropped index; the marker is bookkeeping only.
+    """
+    _add_column(conn, "task_deliverables", "finding_id TEXT")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_task_deliverables_finding "
+        "ON task_deliverables(task_id, finding_id, created_at)")
+    _set_setting(conn, "schema.task_deliverables_v2", "1")
+    conn.commit()
+
+
 def _migrate_knowledge_hits_v1(conn: sqlite3.Connection) -> None:
     """单条知识命中计数：notes/lessons/task_knowledge 增加 hit_count/last_hit_at。"""
     if _setting(conn, "schema.knowledge_hits_v1"):
@@ -2097,6 +2113,21 @@ def _migrate_schema_v171(conn: sqlite3.Connection) -> None:
     _migrate_slice_cycle_v2(conn)
     backfill_slice_cycle_keys(conn)
     _set_setting(conn, "schema.v171", "1")
+    conn.commit()
+
+
+def _migrate_schema_v172(conn: sqlite3.Connection) -> None:
+    """v1.72 aggregate schema step (SCHEMA_VERSION 3 -> 4).
+
+    v1.72 adds ``task_deliverables.finding_id`` plus its lookup index so an
+    explicit deliverable can be shown under a single finding. Called from
+    ``init_schema`` and deliberately **not** short-circuited by its own marker,
+    mirroring the v1.70/v1.71 steps: the underlying migration is idempotent, so
+    a same-version restart can recreate a manually dropped index. The marker is
+    bookkeeping only.
+    """
+    _migrate_task_deliverables_v2(conn)
+    _set_setting(conn, "schema.v172", "1")
     conn.commit()
 
 

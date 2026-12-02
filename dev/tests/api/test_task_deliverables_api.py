@@ -220,6 +220,55 @@ async def test_slice_declared_file_opens_via_deterministic_id(client, app):
 
 
 @pytest.mark.asyncio
+async def test_deliverables_classify_core_and_process(client, app):
+    tid = "T-DEL-CATEGORY"
+    wf = await _seed_task_and_workflow(client, tid)
+    await _submit_evidence(client, app, wf, "S1", [
+        {"kind": "file", "ref": "work/out.txt", "label": "输出文件"},
+        {"kind": "artifact", "ref": "build/pkg.whl", "label": "构建产物"},
+        {"kind": "url", "ref": "https://example.com/doc", "label": "外部文档"},
+    ])
+
+    body = (await client.get(
+        f"{API}/tasks/{tid}/deliverables", headers=auth_headers())).json()
+    assert body["count"] == 3
+    assert body["core_count"] == 1          # URL 证据算核心
+    assert body["process_count"] == 2       # 其余 file/artifact 证据算过程
+    assert body["by_category"] == {"core": 1, "process": 2}
+    categories = {item["kind"]: item["category"] for item in body["items"]}
+    assert categories == {"file": "process", "artifact": "process", "url": "core"}
+    assert all(item["finding_id"] is None for item in body["items"])
+
+
+@pytest.mark.asyncio
+async def test_declared_and_design_outputs_promote_process_to_core(client, app):
+    tid = "T-DEL-PROMOTE"
+    wf = await _seed_task_and_workflow(client, tid)
+    # 证据先出现为 process；同键的切片声明/设计产物随后把它提升为 core。
+    _set_evidence(app, wf, "S1", [
+        {"kind": "file", "ref": "src//auth/service.py", "label": "实现文件",
+         "description": "证据说明"},
+        {"kind": "artifact", "ref": "docs/design.md", "label": "设计产物"},
+    ])
+    _set_slice_spec(app, wf, "S1", ["src/auth/service.py"])
+    _set_artifact(app, wf, "S1", ["docs/design.md"])
+
+    body = (await client.get(
+        f"{API}/tasks/{tid}/deliverables", headers=auth_headers())).json()
+    assert body["count"] == 2
+    assert body["core_count"] == 2
+    assert body["process_count"] == 0
+    items = {(item["kind"], item["ref"]): item for item in body["items"]}
+    promoted = items[("file", "src//auth/service.py")]
+    assert promoted["category"] == "core"
+    # 提升保留先出现者的标题/说明/稳定 id（引用仍可解析）。
+    assert promoted["title"] == "实现文件"
+    assert promoted["description"] == "证据说明"
+    assert promoted["id"].startswith("dlv_")
+    assert items[("artifact", "docs/design.md")]["category"] == "core"
+
+
+@pytest.mark.asyncio
 async def test_deliverables_empty_without_workflow(client):
     await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
     await client.post(f"{API}/roles", json=role_payload("developer"), headers=auth_headers())

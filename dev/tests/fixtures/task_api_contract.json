@@ -1029,7 +1029,7 @@
       "status_code": null
     }
   ],
-  "openapi_path_count": 85,
-  "openapi_schema_count": 53,
-  "openapi_task_contract_sha256": "f20c8f2d83fa250a5193649737c35dec91f6689376272ff517a92cde3457896c"
+  "openapi_path_count": 86,
+  "openapi_schema_count": 54,
+  "openapi_task_contract_sha256": "e87ac8dfa27187889c1caf46268f964f4ca5086929bff4688964728ee1df16ce"
 }

@@ -170,6 +170,7 @@ class DeliverableIn(BaseModel):
     description: str = Field(default="", max_length=2000)
     ref: str = Field(max_length=2000)
     step_id: str | None = Field(default=None, max_length=120)
+    finding_id: str | None = Field(default=None, max_length=120)
 
     @field_validator("title", "ref")
     @classmethod
@@ -197,6 +198,7 @@ class DeliverablePatch(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     ref: str | None = Field(default=None, max_length=2000)
     step_id: str | None = Field(default=None, max_length=120)
+    finding_id: str | None = Field(default=None, max_length=120)
 
     @field_validator("title", "ref")
     @classmethod
