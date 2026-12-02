@@ -1,29 +1,24 @@
-"""Task CRUD + manual assignment + agent-side state transitions + 治理闸门（M2）。
+"""Task state transitions and lifecycle mutations (#190).
 
-状态机：todo → in_progress → in_review → done（成功终态）；
-非终态 todo/in_progress/in_review → closed（人工终止）；closed → todo（重新打开）。
-认领原子（BEGIN IMMEDIATE + 条件 UPDATE + rowcount）；治理闸门（冻结/Token 预算/并发）见
-`services.governance`；关键转换写审计日志。
+``transition_task`` is the single writer of ``tasks.status``: every status
+change in this package goes through its ``from_statuses`` CAS. Claim / submit
+/ review / cancel / reopen / archive / delete and the delegation review path
+live here.
 """
 from __future__ import annotations
 
-import fnmatch
 import sqlite3
-import subprocess
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
-from .. import config, run_status
-from ..util import (ConflictError, jdumps, jloads, new_id, now_iso, read_text_file,
-                    safe_repo_segment, validate_component_id, validate_repo_name)
-from . import (delegation_lineage, governance, knowledge, knowledge_binding,
-               ledger, repo_catalog, slice_decisions, task_workspace,
-               wake as wake_service)
-
-LEASE_SECONDS = 1800  # design §5.5 租期 30 分钟
-TERMINAL_TASK_STATUSES = ("done", "closed")
-NON_TERMINAL_TASK_STATUSES = ("todo", "in_progress", "in_review")
-
+from ... import config, run_status
+from ...util import ConflictError, jdumps, now_iso
+from .. import governance, ledger, slice_decisions, task_workspace
+from .. import wake as wake_service
+from ._common import (LEASE_SECONDS, NON_TERMINAL_TASK_STATUSES,
+                      TERMINAL_TASK_STATUSES, _audit, _collect_changed_paths,
+                      _denied, _ignore_patterns, _in_scope)
+from .query import _role_claim, get
+from .timeline import mention, notify_downstream
 
 def _assert_can_terminate(t: dict) -> None:
     if t["status"] not in NON_TERMINAL_TASK_STATUSES:
@@ -31,253 +26,14 @@ def _assert_can_terminate(t: dict) -> None:
             f"task {t['id']} is {t['status']}; only todo/in_progress/in_review "
             "can be manually terminated")
 
-
 def _assert_can_reopen(t: dict) -> None:
     if t["status"] != "closed":
         raise ConflictError(
             f"task {t['id']} is {t['status']}; only a terminated task can be reopened")
 
-
 def _assert_not_terminal(t: dict, action: str) -> None:
     if t["status"] in TERMINAL_TASK_STATUSES:
         raise ConflictError(f"task {t['id']} is {t['status']}; cannot {action}")
-
-# P2#6 预留：M1 用内置 deny 清单；M2 三交集 = scope_paths ∩ role access ∩ .anvilignore。
-# deny 清单独立成常量，便于 M2 换成加载 .anvilignore + 角色 access。
-DENIED_PREFIXES = (".anvil/", ".git/", ".env", "secrets/")
-
-# 编排器自己投影产生的文件，不算 Agent 的改动（否则每次 submit 都会越界）。
-def _is_anvil_managed(path: str) -> bool:
-    p = path[2:] if path.startswith("./") else path
-    # 只排除投影产物与沙箱 HOME；其余 `.anvil/` 仍是受保护目录（改它必须被拒）。
-    return (p in ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
-            or p.startswith((".claude/", ".gemini/", ".anvil/home/")))
-
-
-def _init_role_claims(conn: sqlite3.Connection, tid: str, roles: list[str], now: str) -> None:
-    for role in roles:
-        conn.execute(
-            "INSERT OR IGNORE INTO task_role_claims (task_id, role_slug, status, updated_at) "
-            "VALUES (?,?,?,?)",
-            (tid, role, "pending", now),
-        )
-
-
-def _role_claims(conn: sqlite3.Connection, tid: str) -> list[dict]:
-    rows = conn.execute(
-        "SELECT role_slug, status, summary, run_id, claimed_at, lease_expires_at, submitted_at, "
-        "release_requested_at FROM task_role_claims WHERE task_id=? ORDER BY role_slug", (tid,)
-    ).fetchall()
-    return [dict(r) for r in rows]
-
-
-def _role_claim(conn: sqlite3.Connection, tid: str, role: str):
-    return conn.execute(
-        "SELECT * FROM task_role_claims WHERE task_id=? AND role_slug=?", (tid, role)
-    ).fetchone()
-
-
-def is_team_task(conn: sqlite3.Connection, tid: str) -> bool:
-    row = conn.execute("SELECT 1 FROM task_assignees WHERE task_id=? LIMIT 1", (tid,)).fetchone()
-    return row is not None
-
-
-def is_task_participant(conn: sqlite3.Connection, tid: str, role: str) -> bool:
-    """角色是否为任务参与角色：团队 assignee 或单负责人。"""
-    row = conn.execute(
-        "SELECT 1 FROM task_assignees WHERE task_id=? AND role_slug=? LIMIT 1", (tid, role)
-    ).fetchone()
-    if row is not None:
-        return True
-    row = conn.execute(
-        "SELECT 1 FROM tasks WHERE id=? AND assignee=? LIMIT 1", (tid, role)
-    ).fetchone()
-    return row is not None
-
-
-def audit_create(conn: sqlite3.Connection, tid: str, actor: str | None, *,
-                 parent_id: str | None = None, parent_step_id: str | None = None,
-                 workspace_id: str | None = None,
-                 repo: str | None = None) -> None:
-    """记录任务创建审计，尤其是角色运行时创建的子任务。"""
-    _audit(conn, actor, tid, "create", {
-        "parent_id": parent_id,
-        "parent_step_id": parent_step_id,
-        "workspace_id": workspace_id,
-        "repo": repo,
-    })
-    conn.commit()
-
-
-def create(conn: sqlite3.Connection, *, id: str | None = None, title: str,
-           type: str | None = None, priority=None, tags: list[str] | None = None,
-           repo: str | None = None, source_repo: str | None = None,
-           workspace_id: str | None = None, base_branch: str | None = None,
-           scope_paths: list[str] | None = None, description: str | None = None,
-           acceptance: list[str] | None = None, assignee: str | None = None,
-           assignees: list[str] | None = None,
-           plan_first: bool = False, planner: str | None = None,
-           plan_seed: dict | None = None,
-           created_by: str | None = None, parent_id: str | None = None,
-           parent_step_id: str | None = None, due_at: str | None = None,
-           artifact_step_id: str | None = None,
-           blocking_step_id: str | None = None,
-           reason: str | None = None,
-           depends_on: list[str] | None = None,
-           knowledge_repos: list | None = None,
-           knowledge_repos_source: str = "human",
-           issue_board_enabled: bool = False,
-           commit: bool = True) -> dict:
-    tid = id or new_id()
-    try:
-        tid = validate_component_id(tid, label="task id")
-    except ValueError as exc:
-        raise ConflictError(str(exc)) from exc
-    _validate_task_repo(repo=repo, source_repo=source_repo)
-    if str(tid).startswith("__") or any(
-            sep in str(tid) for sep in ("::slice::", "::stage::")):
-        # `__global__` 是角色上下文槽保留 key；`::slice::` / `::stage::`
-        # 是 context key 分隔符。
-        raise ConflictError(f"task id {tid!r} is reserved")
-    now = now_iso()
-    tags = knowledge.normalize_tags(tags or [])
-    _assert_assignable(
-        conn, ([assignee] if assignee else []) + list(assignees or []))
-    if parent_id:
-        # 子任务从属于父任务：继承 workspace/repo/base_branch，禁止覆盖结构标记。
-        parent = get(conn, parent_id)
-        if parent is None:
-            raise LookupError(parent_id)
-        for field_name, supplied in (
-            ("workspace_id", workspace_id),
-            ("repo", repo),
-            ("base_branch", base_branch),
-        ):
-            inherited = parent.get(field_name)
-            if supplied is not None and supplied != inherited:
-                raise ConflictError(
-                    f"subtask {field_name} must inherit parent {parent_id}: "
-                    f"expected {inherited!r}, got {supplied!r}"
-                )
-        repo = parent.get("repo")
-        workspace_id = parent.get("workspace_id")
-        base_branch = parent.get("base_branch")
-        parent_ws = conn.execute(
-            "SELECT source_repo FROM task_workspaces WHERE task_id=?",
-            (parent_id,)).fetchone()
-        parent_source = parent_ws["source_repo"] if parent_ws is not None else None
-        if source_repo is not None and parent_source is not None \
-                and source_repo != parent_source:
-            raise ConflictError(
-                f"subtask source_repo must inherit parent {parent_id}: "
-                f"expected {parent_source!r}, got {source_repo!r}")
-        effective_source_repo = parent_source or source_repo or repo
-    else:
-        # `repo` 是知识主题；`source_repo` 是可选的 Git 数据来源（不再叫执行 repo）。
-        effective_source_repo = source_repo if source_repo is not None else repo
-    # 委派工单绑定创建时正在运行的 workflow/execution；旧 execution 的委派
-    # 不应阻塞重试后的新 step。
-    parent_wf_id = None
-    parent_exec_no = None
-    if parent_id and parent_step_id:
-        wf_row = conn.execute(
-            "SELECT id, execution_no FROM workflows "
-            "WHERE task_id=? AND status='running' "
-            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            (parent_id,)).fetchone()
-        if wf_row is not None:
-            parent_wf_id = wf_row["id"]
-            parent_exec_no = int(wf_row["execution_no"] or 1)
-    board_enabled = bool(issue_board_enabled)
-    conn.execute(
-        """INSERT INTO tasks (id, title, type, status, priority, tags_json, repo, workspace_id,
-                              base_branch, scope_paths_json, description, acceptance_json,
-                              assignee, plan_first, planner, plan_seed_json, created_by, parent_id,
-                              parent_step_id, parent_workflow_id, parent_execution_no, due_at,
-                              artifact_step_id, blocking_step_id, reason,
-                              created_at, updated_at, issue_board_enabled)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (tid, title, type, "todo", priority, jdumps(tags), repo, workspace_id, base_branch,
-         jdumps(scope_paths or []), description, jdumps(acceptance or []),
-         assignee, int(plan_first or board_enabled), planner,
-         jdumps(plan_seed) if plan_seed else None,
-         created_by, parent_id, parent_step_id, parent_wf_id, parent_exec_no, due_at,
-         artifact_step_id, blocking_step_id, reason,
-         now, now, int(board_enabled)),
-    )
-    if board_enabled:
-        from . import findings as findings_service
-        findings_service.ensure_board(conn, tid)
-    for d in (depends_on or []):
-        conn.execute("INSERT OR IGNORE INTO task_deps (task_id, depends_on) VALUES (?,?)", (tid, d))
-    for a in (assignees or []):
-        conn.execute("INSERT OR IGNORE INTO task_assignees (task_id, role_slug, joined_at) VALUES (?,?,?)", (tid, a, now))
-    _init_role_claims(conn, tid, list(assignees or []), now)
-    # 任务数据存储（与知识库完全分开）：先登记 workspace，目录在首次执行时创建。
-    # 派遣子任务共享来源 task 的 workspace，不创建独立目录。
-    ws_task_id = tid
-    if type in task_workspace.DISPATCH_TASK_TYPES and parent_id:
-        ws_task_id = task_workspace.owner_task_id(conn, parent_id)
-    ws = task_workspace.ensure(
-        conn, ws_task_id, source_repo=effective_source_repo, base_branch=base_branch,
-        create_dir=False, commit=False)
-    # 显式指定是人工决策：落库并加锁，后续 auto/Cindy 不再覆盖。
-    if knowledge_repos:
-        knowledge_binding.set_manual(
-            conn, tid, knowledge_repos, source=knowledge_repos_source or "human",
-            lock=True, commit=False)
-    else:
-        knowledge_binding.auto_bind(conn, {
-            "id": tid, "title": title, "description": description, "tags": tags,
-            "repo": repo, "source_repo": effective_source_repo,
-            "workspace_id": workspace_id, "parent_id": parent_id,
-            "workspace_path": ws.get("path") or "",
-        }, commit=False)
-    # #37 可观测性：委派创建写入父任务时间线，带 artifact/blocking 血缘与原因。
-    if type == "delegation" or artifact_step_id or blocking_step_id:
-        actor = str(created_by or "")
-        actor_role = actor[len("agent:"):] if actor.startswith("agent:") else ""
-        ledger.emit(
-            conn, "delegation.created", task_id=parent_id or tid,
-            workflow_id=parent_wf_id, step_id=parent_step_id,
-            actor_type="role" if actor_role else "system",
-            actor=actor_role or "human",
-            payload={
-                "delegation_id": tid,
-                "title": title,
-                "assignee": assignee,
-                "artifact_step_id": artifact_step_id,
-                "blocking_step_id": blocking_step_id,
-                "lineage": delegation_lineage.lineage_label(
-                    artifact_step_id, blocking_step_id),
-                "reason": reason,
-                "created_by": created_by,
-            },
-            mirror_activity=True, activity_kind="delegation",
-            activity_role=actor_role or ledger.ACTIVITY_ROLE_NULL,
-        )
-    if commit:
-        conn.commit()
-    repo_catalog.invalidate_catalog()
-    return get(conn, tid)  # type: ignore[return-value]
-
-
-def _assert_assignable(conn: sqlite3.Connection, roles: list[str]) -> None:
-    """任务参与角色必须存在且启用；onboarding 助理不能作为任务成员。"""
-    from . import roles as roles_service
-
-    for slug in roles:
-        role = roles_service.get(conn, slug)
-        if role is None:
-            if roles_service.is_deleted(conn, slug):
-                raise ConflictError(f"role {slug} has been deleted")
-            # 兼容历史/测试中的未建角色引用；已删除角色由快照明确拦截。
-            continue
-        if not role.get("enabled", True):
-            raise ConflictError(f"role {slug} is disabled")
-        if roles_service.is_onboarding(conn, slug):
-            raise ConflictError(f"{slug} is the built-in onboarding assistant and cannot join tasks")
-
 
 def transition_task(
     conn: sqlite3.Connection,
@@ -325,321 +81,6 @@ def transition_task(
         params.extend(extra_params)
     return conn.execute(sql, params).rowcount == 1
 
-
-def _attach_dispatch_status(conn: sqlite3.Connection, tasks: list[dict]) -> None:
-    """dispatch_status 是 task_dispatches 的派生视图；tasks.dispatch_status 列仅保留旧数据。"""
-    if not tasks:
-        return
-    ids = [t["id"] for t in tasks]
-    placeholders = ",".join("?" * len(ids))
-    rows = conn.execute(
-        f"SELECT target_task_id, status FROM task_dispatches "
-        f"WHERE target_task_id IN ({placeholders}) "
-        "ORDER BY updated_at DESC, rowid DESC", ids).fetchall()
-    latest: dict[str, str] = {}
-    for row in rows:
-        latest.setdefault(row["target_task_id"], row["status"])
-    for task in tasks:
-        task["dispatch_status"] = latest.get(task["id"], "none")
-
-
-def get(conn: sqlite3.Connection, tid: str) -> dict | None:
-    r = conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
-    if not r:
-        return None
-    d = _row(r)
-    _attach_dispatch_status(conn, [d])
-    d["depends_on"] = [x["depends_on"] for x in conn.execute(
-        "SELECT depends_on FROM task_deps WHERE task_id=?", (tid,))]
-    d["assignees"] = [x["role_slug"] for x in conn.execute(
-        "SELECT role_slug FROM task_assignees WHERE task_id=? ORDER BY joined_at", (tid,))]
-    d["role_claims"] = _role_claims(conn, tid)
-    d["reviewer_roles"] = [x["role_slug"] for x in conn.execute(
-        "SELECT role_slug FROM task_reviewers WHERE task_id=? ORDER BY added_at, role_slug",
-        (tid,)).fetchall()]
-    _attach_workspaces(conn, [d])
-    ws = conn.execute(
-        "SELECT source_repo, path, kind, status FROM task_workspaces WHERE task_id=?",
-        (tid,)).fetchone()
-    if ws is None and d.get("type") in ("dispatch", "dispatched") and d.get("parent_id"):
-        owner = task_workspace.owner_task_id(conn, tid)
-        ws = conn.execute(
-            "SELECT source_repo, path, kind, status FROM task_workspaces WHERE task_id=?",
-            (owner,)).fetchone()
-    d["source_repo"] = ws["source_repo"] if ws is not None else None
-    d["task_workspace"] = dict(ws) if ws is not None else None
-    knowledge_binding.attach_bindings(conn, [d])
-    return d
-
-
-def list_delegations(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
-    """父任务下的委派工单（含旧子任务），带父 step 与最新 run 的展示信息。
-
-    派遣子任务由 list_dispatches 单独展示，不能混入委派列表。
-    """
-    if get(conn, parent_id) is None:
-        raise LookupError(parent_id)
-    rows = conn.execute(
-        """SELECT t.*,
-                  ws.title AS step_title,
-                  aws.title AS artifact_step_title,
-                  bws.title AS blocking_step_title,
-                  r.id AS run_id, r.status AS run_status,
-                  r.failure_class AS run_failure_class,
-                  r.failure_message AS run_failure_message,
-                  r.suspend_kind AS run_suspend_kind,
-                  COALESCE(
-                    (SELECT c.summary FROM task_role_claims c
-                      WHERE c.task_id=t.id AND c.summary IS NOT NULL
-                      ORDER BY c.submitted_at DESC LIMIT 1),
-                    (SELECT json_extract(a.payload_json, '$.summary') FROM audit a
-                      WHERE a.task_id=t.id AND a.action='submit'
-                      ORDER BY a.id DESC LIMIT 1)
-                  ) AS submitted_summary
-             FROM tasks t
-             LEFT JOIN workflow_steps ws
-               ON ws.step_id=t.parent_step_id
-              AND ws.workflow_id=(
-                  SELECT w.id FROM workflows w WHERE w.task_id=t.parent_id
-                  ORDER BY w.created_at DESC, w.rowid DESC LIMIT 1)
-             LEFT JOIN workflow_steps aws
-               ON aws.step_id=t.artifact_step_id
-              AND aws.workflow_id=(
-                  SELECT w.id FROM workflows w WHERE w.task_id=t.parent_id
-                  ORDER BY w.created_at DESC, w.rowid DESC LIMIT 1)
-             LEFT JOIN workflow_steps bws
-               ON bws.step_id=t.blocking_step_id
-              AND bws.workflow_id=(
-                  SELECT w.id FROM workflows w WHERE w.task_id=t.parent_id
-                  ORDER BY w.created_at DESC, w.rowid DESC LIMIT 1)
-             LEFT JOIN runs r
-               ON r.id=(SELECT x.id FROM runs x WHERE x.task_id=t.id
-                        ORDER BY x.started_at DESC, x.rowid DESC LIMIT 1)
-            WHERE t.parent_id=?
-              AND COALESCE(t.type,'') NOT IN ('dispatch','dispatched')
-            ORDER BY t.created_at, t.id""", (parent_id,)).fetchall()
-    out: list[dict] = []
-    for row in rows:
-        d = dict(row)
-        d["tags"] = jloads(d.pop("tags_json", "[]"), [])
-        d["scope_paths"] = jloads(d.pop("scope_paths_json", "[]"), [])
-        d["acceptance"] = jloads(d.pop("acceptance_json", "[]"), [])
-        d["assignees"] = [x["role_slug"] for x in conn.execute(
-            "SELECT role_slug FROM task_assignees WHERE task_id=? ORDER BY joined_at",
-            (d["id"],))]
-        d["lineage"] = delegation_lineage.lineage_label(
-            d.get("artifact_step_id"), d.get("blocking_step_id"))
-        out.append(d)
-    return out
-
-
-def _attach_workspaces(conn: sqlite3.Connection, tasks: list[dict]) -> list[dict]:
-    """给任务附上频道引用（id/name/repo），避免前端只拿到 workspace_id。"""
-    ids = {str(t["workspace_id"]) for t in tasks if t.get("workspace_id")}
-    refs: dict[str, dict] = {}
-    if ids:
-        placeholders = ",".join("?" for _ in ids)
-        for row in conn.execute(
-            f"SELECT id, name, repo FROM workspaces WHERE id IN ({placeholders})",
-            tuple(ids),
-        ).fetchall():
-            refs[str(row["id"])] = dict(row)
-    for t in tasks:
-        t["workspace"] = refs.get(str(t.get("workspace_id") or ""))
-    return tasks
-
-
-def assign_roles(conn: sqlite3.Connection, tid: str, roles: list[str]) -> dict:
-    """绑定任务的参与角色（团队）。全量替换 task_assignees + 重置角色工作状态。"""
-    task = get(conn, tid)
-    if task is None:
-        raise LookupError(tid)
-    executing = _executing_claimed_roles(conn, tid)
-    if executing:
-        raise ConflictError(
-            f"task {tid} still has executing role(s) with active claims: "
-            f"{', '.join(sorted(executing))}; stop their runs before reassigning roles")
-    _assert_assignable(conn, roles)
-    removed = set(task.get("assignees") or []) - set(roles)
-    if removed:
-        rows = conn.execute(
-            "SELECT DISTINCT ws.role_slug FROM workflow_steps ws "
-            "JOIN workflows w ON w.id=ws.workflow_id "
-            "WHERE w.task_id=? AND w.status='running' "
-            "AND ws.role_slug IS NOT NULL",
-            (tid,)).fetchall()
-        referenced = sorted(removed & {row["role_slug"] for row in rows})
-        if referenced:
-            raise ConflictError(
-                "cannot remove roles still referenced by the running workflow: "
-                + ", ".join(referenced)
-                + "; revise the workflow or remove the corresponding steps first")
-    if task.get("issue_board_enabled"):
-        reviewers = set(task.get("reviewer_roles") or [])
-        dropped = reviewers - set(roles)
-        if dropped:
-            raise ConflictError(
-                "issue board reviewers must remain task assignees; remove them via "
-                "the reviewers endpoint first: " + ", ".join(sorted(dropped)))
-    now = now_iso()
-    conn.execute("DELETE FROM task_assignees WHERE task_id=?", (tid,))
-    conn.execute("DELETE FROM task_role_claims WHERE task_id=?", (tid,))
-    for a in roles:
-        conn.execute("INSERT INTO task_assignees (task_id, role_slug, joined_at) VALUES (?,?,?)", (tid, a, now))
-    _init_role_claims(conn, tid, roles, now)
-    # 重新绑定团队时，todo 任务清空 assignee（lead），让派发的 agent 能 claim
-    conn.execute("UPDATE tasks SET assignee=NULL WHERE id=? AND status='todo'", (tid,))
-    conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
-
-def planning_conflict(conn: sqlite3.Connection, task: dict | None) -> str | None:
-    """计划期锁定：human 直接改 Roster/拉起角色 run 会与 Cindy 的规划竞态。"""
-    if task is None:
-        return None
-    if str(task.get("clarification_status") or "none") in ("in_progress", "stale"):
-        return ("task is being clarified; confirm or skip the intent brief before "
-                "changing assignees or starting execution")
-    running = conn.execute(
-        "SELECT 1 FROM workflows WHERE task_id=? AND status='running' LIMIT 1",
-        (task["id"],)).fetchone()
-    if running:
-        return ("task has a running workflow; use workflow steps instead of "
-                "direct assign/execution")
-    draft = conn.execute(
-        "SELECT 1 FROM board_drafts WHERE source_task=? AND status='pending' LIMIT 1",
-        (task["id"],)).fetchone()
-    if draft:
-        return ("task has a pending planning draft; approve or reject it "
-                "before changing assignees")
-    from . import roles as roles_service
-
-    planner = str(task.get("planner") or "")
-    rows = conn.execute(
-        "SELECT role_slug FROM runs WHERE task_id=? "
-        f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
-        (task["id"],)).fetchall()
-    for row in rows:
-        role = str(row["role_slug"] or "")
-        if role and (role == planner or roles_service.is_onboarding(conn, role)):
-            return ("task is being planned by the planner; wait for the draft "
-                    "or re-dispatch")
-    return None
-
-
-def add_assignees(conn: sqlite3.Connection, tid: str, roles: list[str]) -> dict:
-    """追加任务参与角色（非破坏性，保留已有 assignees/claims）。"""
-    t = get(conn, tid)
-    if t is None:
-        raise LookupError(tid)
-    _assert_assignable(conn, roles)
-    now = now_iso()
-    existing = set(t["assignees"])
-    added = [r for r in dict.fromkeys(roles) if r not in existing]
-    for r in added:
-        conn.execute(
-            "INSERT OR IGNORE INTO task_assignees (task_id, role_slug, joined_at) VALUES (?,?,?)",
-            (tid, r, now),
-        )
-    _init_role_claims(conn, tid, added, now)
-    if t.get("workspace_id"):
-        from . import workspace as workspace_service
-        for r in added:
-            workspace_service.add_participant(conn, t["workspace_id"], r)
-    conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
-
-def list_all(conn: sqlite3.Connection, status: str | None = None, assignee: str | None = None,
-             workspace_id: str | None = None, type: str | None = None,
-             tag: str | None = None, parent_id: str | None = None,
-             include_archived: bool = False, archived_only: bool = False) -> list[dict]:
-    q = "SELECT * FROM tasks"
-    clauses, params = [], []
-    if archived_only:
-        clauses.append("archived_at IS NOT NULL")
-    elif not include_archived:
-        clauses.append("archived_at IS NULL")
-    if status:
-        clauses.append("status=?"); params.append(status)
-    if assignee:
-        clauses.append("assignee=?"); params.append(assignee)
-    if workspace_id:
-        clauses.append("workspace_id=?"); params.append(workspace_id)
-    if type:
-        clauses.append("type=?"); params.append(type)
-    if parent_id:
-        clauses.append("parent_id=?"); params.append(parent_id)
-    if tag:
-        # tags_json 是 JSON 数组，这里做精确元素匹配（带引号避免子串误命中）
-        clauses.append("tags_json LIKE ?"); params.append(f'%"{tag}"%')
-    if clauses:
-        q += " WHERE " + " AND ".join(clauses)
-    q += " ORDER BY created_at DESC"
-    tasks = [_with_deps(conn, _row(r)) for r in conn.execute(q, params)]
-    _attach_dispatch_status(conn, tasks)
-    _attach_workspaces(conn, tasks)
-    return knowledge_binding.attach_bindings(conn, tasks)
-
-
-def update(conn: sqlite3.Connection, tid: str, **fields) -> dict | None:
-    task = get(conn, tid)
-    if task is None:
-        return None
-    if "repo" in fields:
-        _validate_task_repo(repo=fields.get("repo"))
-    now = now_iso()
-    json_cols = {"tags": "tags_json", "scope_paths": "scope_paths_json", "acceptance": "acceptance_json"}
-    if "tags" in fields and fields["tags"] is not None:
-        fields["tags"] = knowledge.normalize_tags(fields["tags"])
-    board_enabled = None
-    if "issue_board_enabled" in fields and fields["issue_board_enabled"] is not None:
-        board_enabled = bool(fields["issue_board_enabled"])
-        fields["issue_board_enabled"] = int(board_enabled)
-        if board_enabled:
-            fields["plan_first"] = 1
-    if "status" in fields and fields["status"] is not None:
-        target = getattr(fields["status"], "value", fields["status"])
-        target = str(target)
-        current = task["status"]
-        if target == current:
-            fields.pop("status")
-        elif current in TERMINAL_TASK_STATUSES:
-            raise ConflictError(
-                f"task {tid} is {current}; terminal tasks cannot change status")
-        elif target in TERMINAL_TASK_STATUSES:
-            raise ConflictError(
-                f"task {tid} cannot be set to {target} via PATCH; "
-                "use review to complete or the terminate/reopen endpoints")
-        else:
-            fields["status"] = target
-    assign = {}
-    for k, v in fields.items():
-        if v is None or v == "":
-            continue
-        col = json_cols.get(k, k)
-        assign[col] = jdumps(v) if col in json_cols.values() else v
-    assign["updated_at"] = now
-    cols = ", ".join(f"{c}=?" for c in assign)
-    conn.execute(f"UPDATE tasks SET {cols} WHERE id=?", (*assign.values(), tid))
-    conn.commit()
-    if any(field in fields for field in (
-            "title", "description", "type", "repo", "scope_paths",
-            "acceptance", "base_branch")):
-        from . import clarification
-        clarification.mark_stale(conn, tid)
-    if board_enabled:
-        from . import findings as findings_service
-        findings_service.ensure_board(conn, tid)
-        conn.commit()
-    if "tags" in fields:
-        repo_catalog.invalidate_catalog()
-        task = get(conn, tid)
-        if task is not None and not task.get("knowledge_repos_locked"):
-            knowledge_binding.auto_bind(conn, task)
-    return get(conn, tid)
-
-
 def _active_run_for_role(conn: sqlite3.Connection, tid: str, role: str):
     return conn.execute(
         "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
@@ -648,10 +89,9 @@ def _active_run_for_role(conn: sqlite3.Connection, tid: str, role: str):
         (tid, role),
     ).fetchone()
 
-
 def _complete_runs(conn: sqlite3.Connection, tid: str, role: str | None = None) -> None:
     """角色贡献已提交或任务收口时，结束对应 run（不再参与 monitor）。"""
-    from . import runs as runs_service  # 惰性导入避免循环
+    from .. import runs as runs_service  # 惰性导入避免循环
     if role:
         rows = conn.execute(
             "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
@@ -669,7 +109,6 @@ def _complete_runs(conn: sqlite3.Connection, tid: str, role: str | None = None) 
             conn, r["id"], "completed", ended_at=now_iso(),
             from_statuses=run_status.ACTIVE_RUN_STATUSES)
 
-
 def _team_all_submitted(conn: sqlite3.Connection, tid: str, assignees: list[str]) -> bool:
     if not assignees:
         return False
@@ -679,10 +118,9 @@ def _team_all_submitted(conn: sqlite3.Connection, tid: str, assignees: list[str]
     statuses = {r["role_slug"]: r["status"] for r in rows}
     return all(statuses.get(a) in ("submitted", "approved") for a in assignees)
 
-
 def claim(conn: sqlite3.Connection, tid: str, role: str, paths: list[str] | None = None) -> dict:
     """认领任务。单负责人任务保持排他；多角色任务允许每个参与角色并行认领。"""
-    from . import roles as roles_service
+    from .. import roles as roles_service
     if roles_service.is_onboarding(conn, role):
         raise ConflictError("onboarding assistant cannot claim tasks")
     conn.execute("BEGIN IMMEDIATE")
@@ -755,8 +193,7 @@ def claim(conn: sqlite3.Connection, tid: str, role: str, paths: list[str] | None
         conn.rollback()
         raise
     conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
+    return get(conn, tid)
 
 def _executing_roles(conn: sqlite3.Connection, tid: str) -> set[str]:
     """本任务上仍在执行的角色的 run；这些角色不能立即释放 claim。"""
@@ -766,19 +203,6 @@ def _executing_roles(conn: sqlite3.Connection, tid: str) -> set[str]:
         (tid, *run_status.EXECUTING_RUN_STATUSES),
     ).fetchall()
     return {r["role_slug"] for r in rows if r["role_slug"]}
-
-
-def _executing_claimed_roles(conn: sqlite3.Connection, tid: str) -> set[str]:
-    """仍在执行、且持有有效 claim 的角色；重新绑定 Roster 会删除这些 claim。"""
-    rows = conn.execute(
-        "SELECT DISTINCT c.role_slug FROM task_role_claims c "
-        "JOIN runs r ON r.task_id=c.task_id AND r.role_slug=c.role_slug "
-        "WHERE c.task_id=? AND c.status IN ('working','submitted','approved') "
-        f"AND r.status IN ({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
-        (tid, *run_status.EXECUTING_RUN_STATUSES),
-    ).fetchall()
-    return {r["role_slug"] for r in rows if r["role_slug"]}
-
 
 def _reconcile_after_release(conn: sqlite3.Connection, tid: str, now: str,
                              released_roles: set[str]) -> None:
@@ -805,7 +229,6 @@ def _reconcile_after_release(conn: sqlite3.Connection, tid: str, now: str,
         fields={"assignee": None, "claimed_at": None, "lease_expires_at": None},
         now=now,
     )
-
 
 def _release_or_defer_claims(conn: sqlite3.Connection, tid: str, role: str | None,
                              team: bool, now: str) -> tuple[list[str], list[str]]:
@@ -845,7 +268,6 @@ def _release_or_defer_claims(conn: sqlite3.Connection, tid: str, role: str | Non
         released.append(slug)
     return released, deferred
 
-
 def unclaim(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     """放弃任务认领。
 
@@ -869,8 +291,7 @@ def unclaim(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict
         "deferred": sorted(deferred),
     })
     conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
+    return get(conn, tid)
 
 def process_release_requests(conn: sqlite3.Connection) -> list[dict]:
     """执行已登记的延迟释放：对应角色没有活跃执行 run 后把 claim 置 released。"""
@@ -905,7 +326,6 @@ def process_release_requests(conn: sqlite3.Connection) -> list[dict]:
     conn.commit()
     return done
 
-
 def heartbeat(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     t = get(conn, tid)
     if t is None:
@@ -920,14 +340,13 @@ def heartbeat(conn: sqlite3.Connection, tid: str, role: str | None = None) -> di
         )
     _audit(conn, role, tid, "heartbeat")
     conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
+    return get(conn, tid)
 
 def submit(conn: sqlite3.Connection, tid: str, *, summary: str | None = None,
            branch: str | None = None, changed_paths: list[str] | None = None,
            role: str | None = None,
            force_terminate_workflow: bool = False) -> dict:
-    from . import workflow as workflow_service
+    from .. import workflow as workflow_service
     # 与 create_workflow/finalize 共用 task 生命周期锁：人工强制收口后，新的
     # workflow 不能在“已终止旧 workflow、尚未写 in_review”的窗口里启动。
     with workflow_service.workflow_lifecycle_lock(
@@ -936,7 +355,6 @@ def submit(conn: sqlite3.Connection, tid: str, *, summary: str | None = None,
             conn, tid, summary=summary, branch=branch,
             changed_paths=changed_paths, role=role,
             force_terminate_workflow=force_terminate_workflow)
-
 
 def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = None,
                    branch: str | None = None, changed_paths: list[str] | None = None,
@@ -954,7 +372,7 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
             raise ConflictError(
                 f"task {tid} has a running workflow {running_workflow['id']}; "
                 "use workflow step submit, or terminate the workflow first")
-        from . import workflow as workflow_service
+        from .. import workflow as workflow_service
         workflow_service.terminate_running_workflows(
             conn, tid, "人工强制收口并提交任务评审")
     # 三交集之一：角色对 repo 无写权限 → 拒（scope ∩ role access ∩ .anvilignore）
@@ -963,7 +381,7 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
     # 硬防线（§4.3）：不只信 Agent 自报的 changed_paths，尽量从 worktree/分支真实计算。
     changed = _collect_changed_paths(conn, t, role, changed_paths)
     # v1.62 #13：提交时记录 numstat 增删行数，供运行上限与审计使用。
-    from . import run_caps
+    from .. import run_caps
     diff_stats = run_caps.collect_numstat(
         conn, tid, role, changed, base_branch=t.get("base_branch"))
     diff_record = {key: diff_stats[key] for key in ("added", "deleted", "total", "source")}
@@ -1004,12 +422,12 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
         })
         conn.commit()
         try:
-            from . import dispatch as dispatch_service
+            from .. import dispatch as dispatch_service
             dispatch_service.on_task_done(conn, tid)
         except Exception:  # noqa: BLE001 —— 回切/回流失败不阻断任务完成
             pass
         try:
-            from . import rsi as rsi_service
+            from .. import rsi as rsi_service
             rsi_service.observe_task_done(
                 conn, tid, source="dispatch_submit", trigger="task_done",
                 actor=role)
@@ -1056,7 +474,7 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
                 f"task {tid} state changed; refresh before submitting")
         _complete_runs(conn, tid)
         if not _notify_delegator(conn, t, role):
-            from . import roles as roles_service
+            from .. import roles as roles_service
             names = []
             for slug in t["assignees"]:
                 info = roles_service.get(conn, slug) or {}
@@ -1092,8 +510,7 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
                                        "reported_paths": changed_paths,
                                        "diff_stats": diff_record})
     conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
+    return get(conn, tid)
 
 def review(conn: sqlite3.Connection, tid: str, approve: bool,
            role: str | None = None, *, feedback: str | None = None,
@@ -1127,7 +544,7 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
                 f"task {tid} still has open child task {pending_child['id']}; "
                 "finish or close it before final review")
     if approve and t.get("issue_board_enabled"):
-        from . import findings as findings_service
+        from .. import findings as findings_service
         findings_service.assert_ready_for_task_review(conn, tid)
     new_status = "done" if approve else "in_progress"
     now = now_iso()
@@ -1168,7 +585,7 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
         _complete_runs(conn, tid)
         conn.commit()
         try:
-            from . import dispatch as dispatch_service
+            from .. import dispatch as dispatch_service
             dispatch_service.on_task_done(conn, tid)
         except Exception:  # noqa: BLE001 —— 回切状态失败不阻断评审
             pass
@@ -1177,7 +594,7 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
     elif notify_rework:
         _notify_task_rework(conn, t, role, feedback)
     try:
-        from . import experience_capture
+        from .. import experience_capture
         if approve:
             experience_capture.capture_task_completion(conn, tid, actor=role)
         else:
@@ -1185,7 +602,7 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
     except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
         pass
     try:
-        from . import rsi as rsi_service
+        from .. import rsi as rsi_service
         if approve:
             rsi_service.observe_task_done(
                 conn, tid, source="review", trigger="task_done", actor=role)
@@ -1196,8 +613,7 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
         pass
     if approve:
         notify_downstream(conn, tid)  # 完成后 @提及下游角色，触发交接
-    return get(conn, tid)  # type: ignore[return-value]
-
+    return get(conn, tid)
 
 def _notify_task_rework(conn: sqlite3.Connection, task: dict, reviewer: str | None,
                         feedback: str | None) -> None:
@@ -1220,7 +636,6 @@ def _notify_task_rework(conn: sqlite3.Connection, task: dict, reviewer: str | No
                 f"最终评审驳回，但任务没有 assignee；请指定返工角色。{message[:800]}")
     conn.commit()
 
-
 def _wake_parent_after_delegation(conn: sqlite3.Connection, task: dict,
                                   actor: str | None) -> None:
     parent = _parent_step_target(conn, task)
@@ -1234,13 +649,11 @@ def _wake_parent_after_delegation(conn: sqlite3.Connection, task: dict,
               f"{parent['step_id']} 的委派门已释放，继续推进并提交。"))
     conn.commit()
 
-
 def _require_delegation(t: dict) -> None:
     if not t.get("parent_step_id"):
         raise ConflictError(f"task {t['id']} is not a delegation task")
     if t["status"] != "in_review":
         raise ConflictError(f"task {t['id']} is {t['status']}, expected in_review")
-
 
 def accept_delegation(conn: sqlite3.Connection, tid: str, actor: str | None) -> dict:
     """派发者验收委派工单：子任务 done，父 step 的委派门释放。"""
@@ -1266,8 +679,7 @@ def accept_delegation(conn: sqlite3.Connection, tid: str, actor: str | None) -> 
         "delegator": t.get("created_by"), "owner": t.get("assignee"),
     })
     conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
+    return get(conn, tid)
 
 def reject_delegation(conn: sqlite3.Connection, tid: str, actor: str | None,
                       feedback: str) -> dict:
@@ -1294,8 +706,7 @@ def reject_delegation(conn: sqlite3.Connection, tid: str, actor: str | None,
         "feedback": feedback,
     })
     conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
+    return get(conn, tid)
 
 def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     """人工终止任务（design §10 tasks/{id}/cancel）：终态 closed，保留审计。
@@ -1360,7 +771,7 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
             "UPDATE task_role_claims SET status='released', lease_expires_at=NULL, "
             "updated_at=? WHERE task_id=? AND status IN ('pending','working')",
             (now_iso(), cid))
-        from . import runs as runs_service  # 惰性导入避免循环
+        from .. import runs as runs_service  # 惰性导入避免循环
         runs_service.abandon_active_runs_for_task(conn, cid, commit=False)
     # closed 是失败/终止，不是成功完成：派遣任务不再自动回切。
     now = now_iso()
@@ -1377,13 +788,12 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
         conn.execute(
             "UPDATE task_dispatches SET status='cancelled', updated_at=? WHERE id=?",
             (now, row["id"]))
-    from . import knowledge_harvest  # 惰性导入，避免 services 循环
+    from .. import knowledge_harvest  # 惰性导入，避免 services 循环
     knowledge_harvest.remove_task_reminder(conn, tid)
     slice_decisions.cancel_for_task(conn, tid, reason="task_closed")
     _audit(conn, role, tid, "cancel")
     conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
+    return get(conn, tid)
 
 def reopen(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     """重新打开已人工终止的任务，并接回已有执行。
@@ -1421,12 +831,11 @@ def reopen(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     if conn.execute(
             "SELECT 1 FROM workflows WHERE task_id=? LIMIT 1", (tid,)
     ).fetchone() is not None:
-        from . import knowledge_harvest  # 惰性导入，避免 services 循环
+        from .. import knowledge_harvest  # 惰性导入，避免 services 循环
         knowledge_harvest.ensure_task_reminder_by_id(conn, tid)
     _audit(conn, role, tid, "reopen")
     conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
+    return get(conn, tid)
 
 def archive(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     """归档终态任务（done/closed）；不删除任务、run 或 timeline。"""
@@ -1447,13 +856,12 @@ def archive(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict
     slice_decisions.cancel_for_task(conn, tid, reason="task_archived")
     _audit(conn, role, tid, "archive")
     try:
-        from . import sandbox as sandbox_service
+        from .. import sandbox as sandbox_service
         sandbox_service.cleanup_task_jobs(conn, tid)
     except Exception:  # noqa: BLE001 —— 清理失败不阻断归档
         pass
     conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
+    return get(conn, tid)
 
 def unarchive(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     """取消归档；任务状态不变。"""
@@ -1466,8 +874,7 @@ def unarchive(conn: sqlite3.Connection, tid: str, role: str | None = None) -> di
     )
     _audit(conn, role, tid, "unarchive")
     conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
+    return get(conn, tid)
 
 def archive_completed(conn: sqlite3.Connection, workspace_id: str | None = None,
                       role: str | None = None) -> list[dict]:
@@ -1490,58 +897,12 @@ def archive_completed(conn: sqlite3.Connection, workspace_id: str | None = None,
         slice_decisions.cancel_for_task(conn, tid, reason="task_archived")
         _audit(conn, role, tid, "archive")
         try:
-            from . import sandbox as sandbox_service
+            from .. import sandbox as sandbox_service
             sandbox_service.cleanup_task_jobs(conn, tid)
         except Exception:  # noqa: BLE001
             pass
     conn.commit()
-    return [get(conn, tid) for tid in ids]  # type: ignore[list-item]
-
-
-def task_diff(conn: sqlite3.Connection, tid: str) -> dict:
-    """任务当前改动与越界情况（design §10 tasks/{id}/diff 折叠区）。"""
-    t = get(conn, tid)
-    if t is None:
-        raise LookupError(tid)
-    run = conn.execute(
-        "SELECT * FROM runs WHERE task_id=? ORDER BY started_at DESC LIMIT 1", (tid,)
-    ).fetchone()
-    if run is None:
-        return {"task_id": tid, "run_id": None, "changed": [], "violations": [], "diff": ""}
-
-    changed = _collect_changed_paths(conn, t, run["role_slug"], None)
-    patterns = _ignore_patterns(t)
-    violations = [p for p in changed if _denied(p, patterns) or not _in_scope(p, t["scope_paths"])]
-
-    diff_text = ""
-    wt = Path(run["worktree_path"]) if run["worktree_path"] else None
-    if wt and wt.exists():
-        diff_text = "\n".join(_git_lines(wt, ["diff"]))
-        diff_text += "\n".join(_git_lines(wt, ["diff", "--cached"]))
-        untracked = [p for p in changed if p]
-        if untracked:
-            diff_text += "\n# changed files:\n" + "\n".join(untracked)
-    return {
-        "task_id": tid,
-        "run_id": run["id"],
-        "role": run["role_slug"],
-        "worktree": run["worktree_path"],
-        "changed": changed,
-        "violations": violations,
-        "diff": diff_text.strip(),
-    }
-
-
-def task_config_snapshot(conn: sqlite3.Connection, tid: str) -> dict:
-    """本任务最近一次 run 的冻结配置（design §10 config-snapshot）。"""
-    row = conn.execute(
-        "SELECT id FROM runs WHERE task_id=? ORDER BY started_at DESC LIMIT 1", (tid,)
-    ).fetchone()
-    if row is None:
-        return {}
-    from . import runs as runs_service  # 惰性导入
-    return {"run_id": row["id"], "snapshot": runs_service.get_snapshot(conn, row["id"])}
-
+    return [get(conn, tid) for tid in ids]
 
 def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
            role: str | None = None) -> bool:
@@ -1555,7 +916,7 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
         return False
 
     try:
-        from . import sandbox as sandbox_service
+        from .. import sandbox as sandbox_service
         sandbox_service.cleanup_task_jobs(conn, tid)
     except Exception:  # noqa: BLE001 —— 作业清理失败不阻断任务删除
         pass
@@ -1618,7 +979,7 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     consolidated: list[str] = []
     consolidation_errors: list[str] = []
     if task_roles:
-        from . import memory as memory_service
+        from .. import memory as memory_service
         for role_slug in sorted(task_roles):
             try:
                 snap = memory_service.consolidate_context(
@@ -1630,7 +991,7 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
 
     # 任务共享知识不随任务物理删除：标记 archived，保留来源指针供频道/父任务追溯。
     try:
-        from . import task_knowledge as task_knowledge_service
+        from .. import task_knowledge as task_knowledge_service
         task_knowledge_service.archive_for_task(conn, tid)
     except Exception:  # noqa: BLE001 —— 归档失败不阻断删除
         pass
@@ -1640,7 +1001,7 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     # 不会误杀正在处理其它任务的角色；平台 one-shot 只终止活跃 run 的 pg: 进程，
     # 避免 PID 复用导致误杀。
     if task_roles:
-        from . import daemon as daemon_service
+        from .. import daemon as daemon_service
         mgr = daemon_service.get_manager()
         if mgr is not None and mgr.enabled:
             for role_slug in sorted(task_roles):
@@ -1658,7 +1019,7 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
             except Exception:  # noqa: BLE001
                 pass
     if active:
-        from ..platform import factory
+        from ...platform import factory
         pm = None
         for r in active:
             sid = r["native_session_id"] or ""
@@ -1729,7 +1090,7 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
         "DELETE FROM role_task_sessions WHERE task_id=? OR task_key=?", (tid, tid))
     # 任务数据目录保留到保留期结束（可审计/可恢复）；标记 deleted，由定期清理删除。
     task_workspace.mark_deleted(conn, tid, commit=False)
-    from . import knowledge_harvest  # 惰性导入，避免 services 循环
+    from .. import knowledge_harvest  # 惰性导入，避免 services 循环
     knowledge_harvest.remove_task_reminder(conn, tid)
     conn.execute("DELETE FROM audit WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM tasks WHERE id=?", (tid,))
@@ -1749,326 +1110,6 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     conn.commit()
     return True
 
-
-def list_activities(conn: sqlite3.Connection, tid: str) -> list[dict]:
-    """任务的评论 / @提及 / 运行迁移事件（与 audit 分离）。"""
-    rows = conn.execute(
-        "SELECT id, task_id, role_slug, run_id, kind, payload_json, created_at "
-        "FROM activities WHERE task_id=? ORDER BY created_at, id", (tid,)
-    ).fetchall()
-    out = []
-    for r in rows:
-        d = dict(r)
-        d["payload"] = jloads(d.pop("payload_json"), {})
-        out.append(d)
-    return out
-
-
-def add_dep(conn: sqlite3.Connection, tid: str, depends_on: list[str]) -> dict:
-    for d in depends_on:
-        conn.execute("INSERT OR IGNORE INTO task_deps (task_id, depends_on) VALUES (?,?)", (tid, d))
-    conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
-
-def comment(conn: sqlite3.Connection, tid: str, role: str, body: str,
-            slice_key: str | None = None,
-            step_id: str | None = None,
-            run_id: str | None = None) -> dict:
-    """记录一条评论；工作步骤内的评论带上 step/run 坐标，供 slice 准则解析。"""
-    ledger.emit(
-        conn, "message.comment", task_id=tid, slice_key=slice_key,
-        step_id=step_id, run_id=run_id,
-        actor_type="human" if role == "human" else "role", actor=role,
-        payload={"body": body}, mirror_activity=True, activity_kind="comment",
-        activity_role=role,
-    )
-    conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
-
-def context_note(conn: sqlite3.Connection, tid: str, role: str, body: str,
-                 for_step: str | None = None) -> dict:
-    """写入 task-wide、system 作者的备注，供未来 slice/step 的上下文使用。
-
-    普通 comment 会被当前 run 的 slice 作用域限制，且 agent_inbox 会过滤自己发出的
-    活动；这里用 role_slug=NULL、slice_key=NULL 的 comment 活动，保证任意未来切片可见，
-    同时不产生 mention、不唤醒任何角色。
-    """
-    t = get(conn, tid)
-    if t is None:
-        raise LookupError(tid)
-    body = (body or "").strip()
-    if not body:
-        raise ConflictError("note body is required")
-    for_step = (for_step or "").strip() or None
-    prefix = "系统备注" + (f"（给 {for_step}）" if for_step else "") + "："
-    ledger.emit(
-        conn, "message.context_note", task_id=tid, slice_key=None,
-        actor_type="human" if role == "human" else "system",
-        actor=role,
-        payload={"body": prefix + body, "author": role, "for_step": for_step},
-        mirror_activity=True, activity_kind="comment",
-        activity_role=ledger.ACTIVITY_ROLE_NULL,
-    )
-    conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
-
-def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
-            message: str, slice_key: str | None = None,
-            decision_id: str | None = None,
-            reply_to: str | None = None,
-            step_id: str | None = None,
-            run_id: str | None = None) -> dict:
-    """向目标（如 `human`）发起 @提及，用于人工确认点（HITL）的通知。
-
-    ``decision_id`` 仅用于 slice 级决策请求：时间线 payload 带上它，UI 据此
-    渲染问题卡并显示精确的决策编号。``reply_to`` 标记 human 的答复指向哪条决策。
-    ``step_id`` 是发送方所在的 slice；旧调用不传时保持 cycle 级时间线。
-    ``run_id`` 标识发送方所在的回合，用于同一回合多条 mention 的轮次去重。
-    """
-    payload: dict = {"target": target, "message": message}
-    if decision_id:
-        payload["decision_id"] = decision_id
-    if reply_to:
-        payload["reply_to"] = reply_to
-    ledger.emit(
-        conn, "message.mention", task_id=tid, slice_key=slice_key,
-        step_id=step_id, run_id=run_id,
-        actor_type="human" if role == "human" else "role", actor=role,
-        payload=payload,
-        mirror_activity=True, activity_kind="mention", activity_role=role,
-    )
-    conn.commit()
-    return get(conn, tid)  # type: ignore[return-value]
-
-
-def notify_downstream(conn: sqlite3.Connection, tid: str) -> int:
-    """任务 done 后，@提及依赖它的下游任务的参与角色，作为「可以开工」的交接信号。"""
-    downstream = conn.execute("SELECT task_id FROM task_deps WHERE depends_on=?", (tid,)).fetchall()
-    for d in downstream:
-        dtid = d["task_id"]
-        roles = [x["role_slug"] for x in conn.execute(
-            "SELECT role_slug FROM task_assignees WHERE task_id=?", (dtid,)
-        )]
-        for role in roles:
-            mention(conn, dtid, "system", role, f"上游任务 {tid} 已完成，可以开始工作")
-    return len(downstream)
-
-
-def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
-    """任务会话时间线：合并 audit（任务动作）与 activities（评论 + 运行事件），按时间排序。
-
-    这是「任务即会话」视图的数据源——多角色围绕一个任务的认领/处理/评论/交接/运行全记录。
-    """
-    out: list[dict] = []
-    for r in conn.execute(
-        "SELECT id, role_slug, task_id, NULL AS run_id, action AS kind, payload_json, created_at, "
-        "NULL AS event_id, NULL AS workflow_id, NULL AS step_id, "
-        "NULL AS cycle_key, NULL AS execution_no "
-        "FROM audit WHERE task_id=? ORDER BY created_at, id", (tid,)
-    ).fetchall():
-        out.append(_timeline_row("audit", r))
-    for r in conn.execute(
-        "SELECT id, role_slug, task_id, run_id, kind, payload_json, created_at, "
-        "event_id, workflow_id, step_id, cycle_key, execution_no "
-        "FROM activities WHERE task_id=? ORDER BY created_at, id", (tid,)
-    ).fetchall():
-        out.append(_timeline_row("activity", r))
-    out.sort(key=lambda x: (x["ts"], x["key"]))
-    return out
-
-
-def last_mention_index(timeline: list[dict], role: str) -> int | None:
-    """该角色在时间线中最后一条 @提及的下标；没有则 None。
-
-    调度器、graph 节点与 HITL 判断都需要「角色最后一条 @」来区分是否仍在
-    等待响应，统一在这里倒序扫描，避免各处重复实现。
-    """
-    for index in range(len(timeline) - 1, -1, -1):
-        event = timeline[index]
-        if event.get("kind") == "mention" and event.get("role") == role:
-            return index
-    return None
-
-
-def _mention_scope_sql(slice_key: str | None, step_id: str | None,
-                       alias: str = "") -> tuple[list[str], list]:
-    """与 ``_in_slice_scope`` / 时间线过滤一致的 mention 作用域条件。
-
-    时间线行里 audit 的 step/slice 始终为 NULL，因此这些条件只约束 activities。
-    """
-    prefix = f"{alias}." if alias else ""
-    cycle_expr = f"{prefix}cycle_key"
-    clauses: list[str] = []
-    params: list = []
-    if step_id:
-        clauses.append(f"({prefix}step_id IS NULL OR {prefix}step_id=?)")
-        params.append(step_id)
-        if slice_key:
-            # 没有 step 坐标的历史事件按 cycle/slice 归属过滤。
-            clauses.append(
-                f"({prefix}step_id IS NOT NULL OR {cycle_expr} IS NULL "
-                f"OR {cycle_expr}=?)")
-            params.append(slice_key)
-    elif slice_key:
-        clauses.append(
-            f"({cycle_expr} IS NULL OR {cycle_expr}=?)")
-        params.append(slice_key)
-    else:
-        clauses.append(f"{cycle_expr} IS NULL")
-    return clauses, params
-
-
-def last_mention(conn: sqlite3.Connection, task_id: str, role: str, *,
-                 slice_key: str | None = None, step_id: str | None = None,
-                 since: str | None = None) -> dict | None:
-    """该角色最近一条 @提及（有界查询，不再加载整段任务历史）。
-
-    调度 tick 只需要「最后一条 @」即可判断是否仍在等待响应；这里用
-    ``ORDER BY created_at DESC, id DESC LIMIT 1`` 只取一行。``slice_key`` /
-    ``step_id`` / ``since`` 与 ``timeline`` 的过滤语义保持一致。
-    """
-    clauses = ["task_id=?", "kind='mention'", "role_slug=?"]
-    params: list = [task_id, role]
-    scope, scope_params = _mention_scope_sql(slice_key, step_id)
-    clauses.extend(scope)
-    params.extend(scope_params)
-    if since:
-        clauses.append("created_at >= ?")
-        params.append(since)
-    row = conn.execute(
-        "SELECT id, role_slug, task_id, run_id, kind, payload_json, created_at, "
-        "event_id, workflow_id, step_id, cycle_key, execution_no "
-        "FROM activities WHERE " + " AND ".join(clauses) +
-        " ORDER BY created_at DESC, id DESC LIMIT 1",
-        tuple(params),
-    ).fetchone()
-    if row is None:
-        return None
-    entry = _timeline_row("activity", row)
-    entry["id"] = row["id"]
-    return entry
-
-
-def _activity_after_sql(alias: str = "") -> str:
-    """严格位于给定 activity 之后的行（按时间线的 ``(ts, key)`` 语义）。"""
-    prefix = f"{alias}." if alias else ""
-    # 时间线 key 是 ``activity-<id>`` 文本；同 created_at 时按该 key 排序。
-    return (f"({prefix}created_at > ? OR ({prefix}created_at = ? AND "
-            f"('activity-' || {prefix}id) > ?))")
-
-
-def has_human_event_after(conn: sqlite3.Connection, task_id: str, entry: dict,
-                          *, slice_key: str | None = None,
-                          step_id: str | None = None) -> bool:
-    """mention 之后是否有 human 作者事件（评论/操作），有界 EXISTS 查询。
-
-    与旧 ``timeline`` 全量扫描语义一致：audit 的 key 在相同时间戳下排在
-    activity 之后，因此 audit 用 ``created_at >= ts`` 判定为「之后」。
-    """
-    ts = entry["ts"]
-    key = entry["key"]
-    clauses = ["task_id=?", "role_slug='human'", _activity_after_sql()]
-    params: list = [task_id, ts, ts, key]
-    scope, scope_params = _mention_scope_sql(slice_key, step_id)
-    clauses.extend(scope)
-    params.extend(scope_params)
-    if conn.execute(
-            "SELECT 1 FROM activities WHERE " + " AND ".join(clauses) +
-            " LIMIT 1", tuple(params)).fetchone():
-        return True
-    if conn.execute(
-            "SELECT 1 FROM audit WHERE task_id=? AND role_slug='human' "
-            "AND created_at >= ? LIMIT 1", (task_id, ts)).fetchone():
-        return True
-    return False
-
-
-def has_mention_after(conn: sqlite3.Connection, task_id: str, entry: dict,
-                      *, target: str, from_role: str | None = None,
-                      slice_key: str | None = None,
-                      step_id: str | None = None) -> bool:
-    """mention 之后是否有指向 ``target`` 的 @提及（可选限定发送者）。"""
-    ts = entry["ts"]
-    key = entry["key"]
-    clauses = ["task_id=?", "kind='mention'", _activity_after_sql(),
-               "json_extract(payload_json, '$.target')=?"]
-    params: list = [task_id, ts, ts, key, target]
-    if from_role:
-        clauses.append("role_slug=?")
-        params.append(from_role)
-    scope, scope_params = _mention_scope_sql(slice_key, step_id)
-    clauses.extend(scope)
-    params.extend(scope_params)
-    return conn.execute(
-        "SELECT 1 FROM activities WHERE " + " AND ".join(clauses) +
-        " LIMIT 1", tuple(params)).fetchone() is not None
-
-
-def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
-                      role: str, slice_key: str | None = None, *,
-                      step_id: str | None = None,
-                      since: str | None = None) -> bool:
-    """该角色最后一条 @ 是 @human 且之后没有人类回复 → 合法 HITL 等待。
-
-    这是 slice 级决策（``decision_requests``）之前的 legacy 回退，带三个收窄条件：
-
-    - ``step_id``：只作用于该 slice（``workflow_steps.step_id``）。没有 step 坐标
-      的旧事件仍按 ``slice_key``（旧 cycle）归属，避免跨 cycle 误判。
-    - ``since``：只考虑该时间点（通常是当前 run 的 ``started_at``）之后的提及；
-      已被新一次执行取代的旧等待等价于取消。
-    - 带 ``decision_id`` 的提及由新决策路径的状态决定（pending 阻塞、answered/
-      cancelled 放行），不进入旧启发式；新路径优先。
-    """
-    if not task_id:
-        return False
-    last = last_mention(
-        conn, task_id, role, slice_key=slice_key, step_id=step_id, since=since)
-    if last is None:
-        return False
-    payload = last.get("payload") or {}
-    # 新 slice 级决策路径优先：决策提及不参与旧启发式。
-    if payload.get("decision_id"):
-        return False
-    if payload.get("target") != "human":
-        return False
-    # 人类评论/mention 都视为已回应；保持与旧看门狗行为一致。
-    if has_human_event_after(
-            conn, task_id, last, slice_key=slice_key, step_id=step_id):
-        return False
-    # @human 之后又有角色 @ 回本角色：这是新的工作请求，不是单纯等人工。
-    # 否则一条“无异议不用回复”的知会会永久压住后续 mention run 的自动恢复。
-    if has_mention_after(
-            conn, task_id, last, target=role,
-            slice_key=slice_key, step_id=step_id):
-        return False
-    return True
-
-
-def timeline_events(conn: sqlite3.Connection, tid: str) -> list[dict]:
-    """timeline 的别名；避免调用方为了一个判断反复拼 audit/activities。"""
-    return timeline(conn, tid)
-
-
-def _timeline_row(src: str, r) -> dict:
-    return {
-        "key": f"{src}-{r['id']}",
-        "ts": r["created_at"],
-        "kind": r["kind"],
-        "role": r["role_slug"],
-        "task_id": r["task_id"],
-        "run_id": r["run_id"],
-        "seq": r["event_id"],
-        "workflow_id": r["workflow_id"],
-        "step_id": r["step_id"],
-        "cycle_key": r["cycle_key"],
-        "execution_no": r["execution_no"],
-        "payload": jloads(r["payload_json"], {}),
-    }
-
-
 def _assert_claimable(conn: sqlite3.Connection, t: dict) -> None:
     """§5.4 认领守卫：depends_on 前置依赖须全部 done。"""
     for dep in t["depends_on"]:
@@ -2076,13 +1117,11 @@ def _assert_claimable(conn: sqlite3.Connection, t: dict) -> None:
         if dt is None or dt["status"] != "done":
             raise ConflictError(f"dependency {dep} not done")
 
-
 def _current_workflow_id(conn: sqlite3.Connection, tid: str) -> str | None:
     row = conn.execute(
         "SELECT id FROM workflows WHERE task_id=? "
         "ORDER BY created_at DESC, rowid DESC LIMIT 1", (tid,)).fetchone()
     return row["id"] if row else None
-
 
 def _assert_submittable(conn: sqlite3.Connection, t: dict) -> None:
     """§5.1 提交守卫：当前 execution 的委派未 done/closed 前父任务不可 submit。
@@ -2101,7 +1140,6 @@ def _assert_submittable(conn: sqlite3.Connection, t: dict) -> None:
         params.append(latest)
     if conn.execute(sql + " LIMIT 1", params).fetchone() is not None:
         raise ConflictError("child tasks not all done")
-
 
 def _parent_step_target(conn: sqlite3.Connection, t: dict) -> dict | None:
     """委派子任务对应的父 step 目标（task/workflow/step/role）。
@@ -2131,7 +1169,6 @@ def _parent_step_target(conn: sqlite3.Connection, t: dict) -> dict | None:
     return {"task_id": parent_id, "workflow_id": wf_id, "step_id": step_id,
             "role_slug": row["role_slug"]}
 
-
 def _notify_delegator(conn: sqlite3.Connection, t: dict, actor: str | None) -> bool:
     """委派提交后通知派发者验收；同角色自委派时通知 human。"""
     if not t.get("parent_step_id"):
@@ -2157,126 +1194,3 @@ def _notify_delegator(conn: sqlite3.Connection, t: dict, actor: str | None) -> b
                       "先 `anvil task show` 查看产出，再执行 delegation-accept 或 "
                       "delegation-reject；处理完继续父步骤。"))
     return True
-
-
-def _audit(conn: sqlite3.Connection, role: str | None, task_id: str, action: str, payload: dict | None = None) -> None:
-    ledger.emit(
-        conn, f"audit.{action}", task_id=task_id,
-        actor_type="human" if role == "human" else ("role" if role else "system"),
-        actor=role, payload=payload or {}, mirror_audit=True, audit_action=action,
-    )
-
-
-def _denied(path: str, patterns: list[str] | None = None) -> bool:
-    p = path[2:] if path.startswith("./") else path
-    for prefix in (patterns or DENIED_PREFIXES):
-        if "/" in prefix or "*" in prefix or "?" in prefix:
-            if fnmatch.fnmatchcase(p, prefix):
-                return True
-        if p == prefix or p.startswith(prefix.rstrip("/") + "/"):
-            return True
-        if ("/" + prefix) in p:
-            return True
-    return False
-
-
-def _validate_task_repo(*, repo: str | None = None,
-                        source_repo: str | None = None) -> None:
-    """任务仓库名入口校验：拒绝 `.`/`..`/绝对/穿越路径（与产物门禁一致）。"""
-    for label, value in (("repo", repo), ("source_repo", source_repo)):
-        try:
-            validate_repo_name(value, label=label)
-        except ValueError as exc:
-            raise ConflictError(str(exc)) from exc
-
-
-def _ignore_patterns(t: dict) -> list[str]:
-    """`.anvilignore`（仓库根 + 数据目录）叠加内置 deny 清单。"""
-    patterns = list(DENIED_PREFIXES)
-    bases: list[Path] = [config.DATA_DIR]
-    if t.get("repo"):
-        bases.insert(0, config.REPOS_DIR / safe_repo_segment(t["repo"]))
-    for base in bases:
-        p = base / ".anvilignore"
-        try:
-            lines = read_text_file(p).splitlines()
-        except OSError:
-            continue
-        for line in lines:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            patterns.append(line)
-    return patterns
-
-
-def _git_lines(root: Path, args: list[str]) -> list[str]:
-    try:
-        r = subprocess.run(
-            ["git", "-C", str(root), *args], capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=20
-        )
-        return (r.stdout or "").splitlines() if r.returncode == 0 else []
-    except Exception:  # noqa: BLE001
-        return []
-
-
-def _collect_changed_paths(conn: sqlite3.Connection, t: dict, role: str | None,
-                           provided: list[str] | None = None) -> list[str]:
-    """合并 Agent 自报 + worktree 的 git status + 分支相对 base 的 diff。"""
-    changed: set[str] = {p for p in (provided or []) if p}
-
-    # worktree 未提交改动
-    run = conn.execute(
-        "SELECT worktree_path FROM runs WHERE task_id=? AND role_slug=? "
-        "ORDER BY started_at DESC LIMIT 1", (t["id"], role or "")
-    ).fetchone()
-    wt = Path(run["worktree_path"]) if run and run["worktree_path"] else None
-    if wt and wt.exists():
-        # -uall 展开未跟踪目录为具体文件，避免 "src/" 这种目录级路径掩盖越界判断。
-        for line in _git_lines(wt, ["status", "--porcelain", "-uall"]):
-            path = line[3:] if len(line) > 3 else ""
-            if " -> " in path:  # rename: old -> new
-                path = path.split(" -> ", 1)[1]
-            if path:
-                changed.add(path.strip().strip('"'))
-
-    # 已提交改动：base...agent/<slug>/<task>
-    repo_name = t.get("repo")
-    base = t.get("base_branch")
-    if repo_name and base and role:
-        repo = config.REPOS_DIR / safe_repo_segment(repo_name)
-        branch = f"agent/{role}/{t['id']}"
-        if (repo / ".git").exists():
-            for path in _git_lines(repo, ["diff", "--name-only", f"{base}...{branch}"]):
-                if path.strip():
-                    changed.add(path.strip())
-    return sorted(p for p in changed if not _is_anvil_managed(p))
-
-
-def _in_scope(path: str, scope: list[str], access: list[str] | None = None) -> bool:
-    # access 参数为三交集预留（M2：scope ∩ role access ∩ .anvilignore），M1 暂不启用。
-    if not scope:
-        return True
-    return any(fnmatch.fnmatchcase(path, pat) for pat in scope)
-
-
-def _with_deps(conn: sqlite3.Connection, d: dict) -> dict:
-    d["depends_on"] = [x["depends_on"] for x in conn.execute(
-        "SELECT depends_on FROM task_deps WHERE task_id=?", (d["id"],))]
-    d["assignees"] = [x["role_slug"] for x in conn.execute(
-        "SELECT role_slug FROM task_assignees WHERE task_id=? ORDER BY joined_at", (d["id"],))]
-    d["role_claims"] = _role_claims(conn, d["id"])
-    return d
-
-
-def _row(r) -> dict:
-    d = dict(r)
-    d["tags"] = jloads(d.pop("tags_json"), [])
-    d["scope_paths"] = jloads(d.pop("scope_paths_json"), [])
-    d["acceptance"] = jloads(d.pop("acceptance_json"), [])
-    d["plan_seed"] = jloads(d.pop("plan_seed_json", None), None)
-    d["intent_brief"] = jloads(d.pop("intent_brief_json", None), None)
-    if "issue_board_enabled" in d:
-        d["issue_board_enabled"] = bool(d["issue_board_enabled"])
-    return d

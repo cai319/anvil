@@ -74,7 +74,9 @@ def test_task_status_sql_is_centralized():
     root = Path(__file__).resolve().parents[1] / "backend" / "anvil"
     offenders = []
     for path in root.rglob("*.py"):
-        if path.name == "tasks.py" or path.parent.name == "db":
+        # The tasks service package (tasks/) owns this write via transition.py;
+        # tests/test_task_service_split.py pins it to that module.
+        if path.name == "tasks.py" or path.parent.name in ("tasks", "db"):
             continue
         if "UPDATE tasks SET status" in path.read_text(encoding="utf-8"):
             offenders.append(str(path.relative_to(root)))
