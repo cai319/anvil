@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
 
 from .. import config, run_status
+from ..db import prefer_cycle_sql
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import leases, ledger, reviews, slice_decisions
 from .workflow_common import (
@@ -15,6 +16,11 @@ from .workflow_common import (
 )
 from .workflow_definition import _loop_spec
 from .workflow_review import _finalize_if_done
+
+
+def _step_cycle(step: dict) -> str:
+    """步骤所属 cycle：cycle_key 为权威字段，旧定义/旧行回退 slice_key。"""
+    return str(step.get("cycle_key") or step.get("slice_key") or "").strip()
 
 
 def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
@@ -113,7 +119,10 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
             "先确认该原因是否已消除；环境/进程类问题可直接继续，"
             "任务本身的问题请在 comment 中说明并调整方案。\n")
 
-    slice_key = str(step.get("slice_key") or "").strip()
+    # 平铺步骤自成一个 cycle（cycle_key == step_id），不是切片闭环。
+    slice_key = _step_cycle(step)
+    if slice_key == str(step.get("step_id") or ""):
+        slice_key = ""
     if slice_key:
         source = str(step.get("source_step_id") or "").strip()
         if not source:
@@ -279,7 +288,7 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
             "不要调用 `anvil step submit` / `anvil task submit` / `anvil task claim`。\n"
         )
 
-    is_scope = bool(step.get("slice_key")) and step["step_id"].endswith(".scope")
+    is_scope = bool(_step_cycle(step)) and step["step_id"].endswith(".scope")
     slice_spec_block = ""
     if is_scope:
         slice_spec_block = (
@@ -307,7 +316,7 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
         submit_cmd += " --evidence-file evidence.json"
     submit_cmd += ' --changed-paths "src/a.py,src/b.py"'
     verify_block = ""
-    if (str(step.get("slice_key") or "").strip()
+    if (_step_cycle(step)
             and step["step_id"].endswith((".verify", ".verify2"))):
         verify_block = (
             "\n## 验证职责\n"
@@ -451,7 +460,7 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 ledger.emit(
                     conn, "dispatch.deferred", task_id=wf["task_id"],
                     workflow_id=wid, execution_no=wf.get("execution_no"),
-                    step_id=s["step_id"], slice_key=s.get("slice_key"),
+                    step_id=s["step_id"], slice_key=s.get("cycle_key") or s.get("slice_key"),
                     actor_type="system", actor="scheduler",
                     payload={"reason": "green_checks_pending",
                              "jobs": pending_green})
@@ -523,7 +532,7 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 ledger.emit(
                     conn, "dispatch.deferred", task_id=wf["task_id"],
                     workflow_id=wid, execution_no=wf.get("execution_no"),
-                    step_id=s["step_id"], slice_key=s.get("slice_key"),
+                    step_id=s["step_id"], slice_key=s.get("cycle_key") or s.get("slice_key"),
                     actor_type="system", actor="scheduler",
                     payload={"role": role, "reason": "runtime_unavailable",
                              "detail": reason})
@@ -637,7 +646,7 @@ def _slice_execute_scope_paths(conn: sqlite3.Connection, wf: dict,
     """本切片 execute 可修改的路径：运行期切片取 plan 的 scope_paths；静态切片取自身。"""
     paths: list[str] = []
     source = step.get("source_step_id")
-    slice_key = step.get("slice_key")
+    slice_key = step.get("cycle_key") or step.get("slice_key")
     if source:
         row = conn.execute(
             "SELECT plan_json FROM workflow_steps WHERE workflow_id=? AND step_id=?",
@@ -661,12 +670,12 @@ def _is_dependency_path(path: str) -> bool:
 def _slice_lock_for_step(conn: sqlite3.Connection, wid: str,
                          step: dict) -> dict | None:
     """同一 slice 的 scope 步骤持久化的锁定集合。"""
-    slice_key = str(step.get("slice_key") or "").strip()
+    slice_key = _step_cycle(step)
     if not slice_key:
         return None
     row = conn.execute(
         "SELECT slice_lock_json FROM workflow_steps WHERE workflow_id=? "
-        "AND slice_key=? AND step_id LIKE '%.scope' "
+        f"AND {prefer_cycle_sql('slice_key')}=? AND step_id LIKE '%.scope' "
         "AND slice_lock_json IS NOT NULL ORDER BY rowid LIMIT 1",
         (wid, slice_key)).fetchone()
     if row is None or not row["slice_lock_json"]:
@@ -680,12 +689,13 @@ def _slice_final_verify(conn: sqlite3.Connection, wid: str, step: dict) -> bool:
     绿跑必须覆盖 decide 将要判定的代码状态；fix 之后的 verify2 才是最终门，
     light 强度没有 fix/verify2 时 decide 直接依赖 verify。
     """
-    slice_key = str(step.get("slice_key") or "").strip()
+    slice_key = _step_cycle(step)
     if not slice_key or step.get("kind") == "decision":
         return False
     row = conn.execute(
         "SELECT depends_on_json FROM workflow_steps WHERE workflow_id=? "
-        "AND slice_key=? AND kind='decision' ORDER BY rowid LIMIT 1",
+        f"AND {prefer_cycle_sql('slice_key')}=? AND kind='decision' "
+        "ORDER BY rowid LIMIT 1",
         (wid, slice_key)).fetchone()
     if row is None:
         return False
@@ -699,7 +709,7 @@ def _pending_green_checks(conn: sqlite3.Connection, wf: dict,
     decide 必须在绿跑终态后才派发：queued/running 在判定链里映射为 unknown，
     提前派发会让 decide 卡在 verdict_unknown 且不会自动重派。
     """
-    slice_key = str(step.get("slice_key") or "").strip()
+    slice_key = _step_cycle(step)
     if not slice_key:
         return []
     rows = conn.execute(
@@ -726,7 +736,7 @@ def _maybe_create_green_checks(conn: sqlite3.Connection, wf: dict,
         return
     from . import lock_set
     from . import sandbox as sandbox_service
-    slice_key = str(step.get("slice_key") or "").strip()
+    slice_key = _step_cycle(step)
     found = lock_set.for_slice(conn, wf["id"], slice_key)
     if found is None:
         return
@@ -749,7 +759,7 @@ def _submit_prepare_fingerprint(step: dict) -> tuple:
     """提交准备所依赖的步骤字段指纹；锁内发现变化则重新准备。"""
     return (
         jdumps(step.get("artifact") or None),
-        str(step.get("slice_key") or ""),
+        _step_cycle(step),
         jdumps(step.get("slice_spec") or None),
         jdumps(step.get("slice_replan") or None),
         str(step.get("source_step_id") or ""),
@@ -782,7 +792,7 @@ def _compute_submit_artifacts(conn: sqlite3.Connection, wf: dict, step: dict,
     replan = step.get("slice_replan") or {}
     step_id = str(step.get("step_id") or "")
     if slice_spec is not None:
-        if not str(step.get("slice_key") or "").strip() or not step_id.endswith(".scope"):
+        if not _step_cycle(step) or not step_id.endswith(".scope"):
             slice_error = ConflictError(
                 "slice_spec is only accepted when submitting a slice scope step")
         else:
@@ -821,7 +831,7 @@ def _compute_submit_artifacts(conn: sqlite3.Connection, wf: dict, step: dict,
             "slice_spec_required: resubmit the slice spec after a replan "
             "so red checks are re-run")
     elif (step.get("source_step_id")
-          and str(step.get("slice_key") or "").strip()
+          and _step_cycle(step)
           and step_id.endswith(".scope")):
         # 运行期动态切片的 scope 必须带结构化 spec，否则会绕过锁定、红跑与
         # decide 逐项判定。存量静态切片（无 source_step_id）保持 legacy 路径。
@@ -952,7 +962,7 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
         workspace = config.TASK_WORKSPACES_DIR / str(wf["task_id"])
         execute_paths = _slice_execute_scope_paths(conn, wf, step)
         base_snapshot = (workspace / ".anvil" / "slice-base"
-                         / str(step.get("slice_key") or ""))
+                         / _step_cycle(step))
         try:
             lock = lock_set_service.build(
                 workspace, parsed_spec, execute_paths=execute_paths,
@@ -966,8 +976,9 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
         if manual["authority"] == "human":
             conn.execute(
                 "UPDATE workflow_steps SET decision_authority='human', updated_at=? "
-                "WHERE workflow_id=? AND slice_key=? AND kind='decision'",
-                (now_iso(), wid, str(step.get("slice_key") or "")))
+                f"WHERE workflow_id=? AND {prefer_cycle_sql('slice_key')}=? "
+                "AND kind='decision'",
+                (now_iso(), wid, _step_cycle(step)))
         slice_lock_json = jdumps(lock)
     changed = prepared["changed"]
     if changed:
@@ -1040,15 +1051,15 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
         from . import sandbox as sandbox_service
         sandbox_service.create_slice_checks(
             conn, task_id=wf["task_id"], step_id=step_id,
-            slice_key=str(step.get("slice_key") or ""), spec=parsed_spec,
+            slice_key=_step_cycle(step), spec=parsed_spec,
             workflow_id=wid, actor_role=role, actor_is_human=False, commit=False)
-    elif (str(step.get("slice_key") or "").strip()
+    elif (_step_cycle(step)
           and any(_is_dependency_path(p) for p in changed)):
         # 执行/修复改动了依赖声明：记录 delta；测试闭包变化升级人工。
         from . import sandbox as sandbox_service
         sandbox_service.evaluate_dependencies(
             conn, task_id=wf["task_id"], workflow_id=wid,
-            slice_key=str(step.get("slice_key") or ""), actor_role=role,
+            slice_key=_step_cycle(step), actor_role=role,
             commit=False)
     # 最终验证门提交：引擎在 final 代码上重跑锁定检查（绿跑）。
     _maybe_create_green_checks(conn, wf, step, role, commit=False)
@@ -1134,7 +1145,7 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
             ledger.emit(
                 conn, "step.retried", task_id=wf["task_id"], workflow_id=wid,
                 execution_no=wf.get("execution_no"), step_id=step_id,
-                slice_key=step.get("slice_key"), actor_type="human",
+                slice_key=step.get("cycle_key") or step.get("slice_key"), actor_type="human",
                 actor="human",
                 payload={"prev_status": step.get("status"),
                          "failure_reason": step.get("failure_reason")},

@@ -570,7 +570,7 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
             "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
-            "kind, on_reject_json, max_rework, rework_count, source_step_id, slice_key, "
+            "kind, on_reject_json, max_rework, rework_count, source_step_id, cycle_key, "
             "stage, evidence_required, subagent_hint, status, updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, raw_step["id"], raw_step.get("title") or raw_step["id"],
@@ -583,7 +583,8 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
              raw_step.get("kind") or "task",
              jdumps(raw_step.get("on_reject") or []),
              int(raw_step.get("max_rework") or 0), 0,
-             raw_step.get("source_step_id"), raw_step.get("slice_key"),
+             raw_step.get("source_step_id"),
+             raw_step.get("cycle_key") or raw_step.get("slice_key") or raw_step["id"],
              raw_step.get("stage"),
              1 if raw_step.get("evidence_required") else 0,
              1 if raw_step.get("subagent_hint") else 0,
@@ -694,10 +695,10 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
             "kind, on_reject_json, max_rework, rework_count, decision_authority, "
             "risk_level, reversible, escalate_json, decision_question, "
             "decision_options_json, evidence_required, scope_paths_json, "
-            "subagent_hint, artifact_json, slice_key, stage, source_step_id, "
+            "subagent_hint, artifact_json, stage, source_step_id, "
             "cycle_key, slice_kind, body_step_id, loop_id, loop_header_id, "
             "parent_slice_id, slice_index, cycle_spec_json, status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, sid, str(raw.get("title") or sid),
              str(raw.get("role") or ""),
              _apply_entry(str(raw.get("instructions") or ""), raw.get("entry")),
@@ -712,8 +713,8 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
              "", "normal", 1, "[]", None, "[]",
              1 if raw.get("evidence_required") else 0,
              "[]", 0, jdumps(raw.get("artifact") or {}),
-             raw.get("slice_key"), raw.get("stage"), raw.get("source_step_id"),
-             raw.get("cycle_key") or raw.get("slice_key"),
+             raw.get("stage"), raw.get("source_step_id"),
+             raw.get("cycle_key") or raw.get("slice_key") or sid,
              str(raw.get("slice_kind") or "loop_body"),
              raw.get("body_step_id"), raw.get("loop_id"), raw.get("loop_header_id"),
              raw.get("parent_slice_id"), raw.get("slice_index"),

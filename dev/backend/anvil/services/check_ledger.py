@@ -234,7 +234,7 @@ def record_verdicts(conn: sqlite3.Connection, *, wf: dict, step: dict,
             "workflow_id": wf.get("id"),
             "execution_no": info.get("execution_no")
             or wf.get("execution_no"),
-            "slice_key": step.get("slice_key"),
+            "slice_key": step.get("cycle_key") or step.get("slice_key"),
             "step_id": step.get("step_id"),
             "check_id": verdict.get("id"),
             "kind": verdict.get("kind"),

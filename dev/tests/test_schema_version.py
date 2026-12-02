@@ -211,9 +211,10 @@ def _clear_legacy_cycle_keys(path: Path) -> None:
     conn = _raw(path)
     try:
         conn.execute("UPDATE runs SET cycle_key=NULL WHERE id='R-legacy'")
+        # v1.71 contract: cursor identity is cycle_key NOT NULL; '' = missing.
+        conn.execute("UPDATE role_inbox_cursors SET cycle_key=''")
         for table in ("activities", "notes", "context_manifests",
-                      "role_inbox_cursors", "run_subagents", "workflow_steps",
-                      "role_task_sessions"):
+                      "run_subagents", "workflow_steps", "role_task_sessions"):
             conn.execute(f"UPDATE {table} SET cycle_key=NULL")
         conn.execute("UPDATE tasks SET source_cycle_key=NULL")
         conn.execute("UPDATE task_dispatches SET source_cycle_key=NULL")

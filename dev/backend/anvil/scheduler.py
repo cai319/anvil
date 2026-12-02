@@ -1050,7 +1050,8 @@ class Scheduler:
         ledger.emit(
             conn, "run.recovery_exhausted",
             task_id=run.get("task_id"), workflow_id=run.get("workflow_id"),
-            step_id=run.get("step_id"), slice_key=run.get("slice_key"),
+            step_id=run.get("step_id"),
+            slice_key=run.get("cycle_key") or run.get("slice_key"),
             run_id=run["id"], actor_type="system", actor="scheduler",
             payload={
                 "reason": "system_restart_max_attempts",
@@ -1146,7 +1147,8 @@ class Scheduler:
             ledger.emit(
                 conn, "run.restart_recovery",
                 task_id=run.get("task_id"), workflow_id=run.get("workflow_id"),
-                step_id=run.get("step_id"), slice_key=run.get("slice_key"),
+                step_id=run.get("step_id"),
+                slice_key=run.get("cycle_key") or run.get("slice_key"),
                 run_id=run_id, actor_type="system", actor="scheduler",
                 payload={"attempt": attempts,
                          "suspend_kind": runs_service.SUSPEND_SYSTEM_RESTART},

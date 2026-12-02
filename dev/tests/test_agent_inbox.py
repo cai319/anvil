@@ -105,7 +105,7 @@ def test_cycle_scoped_inbox_prefers_cycle_key_and_reads_legacy_rows(conn):
     assert "A-new" in preferred
 
 
-def test_commit_cycle_key_dual_writes_cursor(conn):
+def test_commit_cycle_key_writes_cycle_only_cursor(conn):
     _activity(conn, "A-1", cycle_key="A", slice_key="A")
     items = agent_inbox.items(conn, "developer", "T1", cycle_key="A")
     agent_inbox.commit(conn, "developer", "T1", items[-1]["id"], cycle_key="A")
@@ -115,7 +115,7 @@ def test_commit_cycle_key_dual_writes_cursor(conn):
         "WHERE role_slug='developer' AND task_id='T1' "
         "AND COALESCE(cycle_key, slice_key)='A'").fetchone()
     assert row is not None
-    assert row["slice_key"] == "A"
+    assert row["slice_key"] in (None, "")
     assert row["cycle_key"] == "A"
     assert agent_inbox.unread_count(
         conn, "developer", "T1", cycle_key="A") == 0

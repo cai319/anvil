@@ -413,13 +413,13 @@ async def test_slice_completion_writes_cycle_summary(client, app):
     conn = open_conn(app.state.db_path)
     try:
         row = conn.execute(
-            "SELECT content, slice_key FROM notes WHERE task_id='T-SUM' "
-            "AND kind='task_snapshot' AND slice_key='A' "
+            "SELECT content, cycle_key FROM notes WHERE task_id='T-SUM' "
+            "AND kind='task_snapshot' AND cycle_key='A' "
             "ORDER BY created_at DESC, rowid DESC LIMIT 1").fetchone()
     finally:
         conn.close()
     assert row is not None
-    assert row["slice_key"] == "A"
+    assert row["cycle_key"] == "A"
     assert "A.scope" in row["content"]
     assert "范围与验收基线已确认" in row["content"]
 

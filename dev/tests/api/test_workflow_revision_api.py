@@ -48,7 +48,7 @@ async def _seed(client, app, tid="T-REV"):
         wf_service.apply_slice_plan(conn, wf["id"], "P1", "qa-role", PLAN)
         conn.execute(
             "UPDATE workflow_steps SET status='approved' "
-            "WHERE workflow_id=? AND slice_key='auth'", (wf["id"],))
+            "WHERE workflow_id=? AND cycle_key='auth'", (wf["id"],))
         conn.commit()
         wid = wf["id"]
     finally:

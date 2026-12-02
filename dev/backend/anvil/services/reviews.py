@@ -171,7 +171,7 @@ def _dependency_integrity(conn: sqlite3.Connection, wf: dict,
     try:
         from . import lock_set
         return lock_set.dependency_integrity_for_slice(
-            conn, wf["id"], step.get("slice_key"))
+            conn, wf["id"], step.get("cycle_key") or step.get("slice_key"))
     except Exception:  # noqa: BLE001 —— 读取失败不阻塞评审包
         return None
 

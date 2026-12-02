@@ -287,9 +287,10 @@ def write_note(body: NoteWriteIn, conn=Depends(get_db), auth: Auth = Depends(get
                  else body.slice_key)
     if slice_key is None and scope == "task" and auth.run_id:
         run = conn.execute(
-            "SELECT task_id, slice_key FROM runs WHERE id=?", (auth.run_id,)).fetchone()
+            "SELECT task_id, slice_key, cycle_key FROM runs WHERE id=?",
+            (auth.run_id,)).fetchone()
         if run is not None and run["task_id"] == task_id:
-            slice_key = run["slice_key"]
+            slice_key = run["cycle_key"] or run["slice_key"]
     is_real_agent = bool(auth.role and auth.role != "human" and not auth.test_bypass)
     status = services.memory.resolve_practice_status(
         conn,

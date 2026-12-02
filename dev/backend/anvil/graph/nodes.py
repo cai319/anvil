@@ -267,7 +267,7 @@ def _run_workspace_path(conn: sqlite3.Connection, run: dict, role: dict,
         from ..services import daemon as daemon_service
         # 同一 task 的 workspace 在 slice 间共享；优先精确槽，再回退同 task 任意槽。
         target_key = daemon_service.context_key(
-            run["task_id"], run.get("slice_key"), origin=run.get("origin"),
+            run["task_id"], run.get("cycle_key") or run.get("slice_key"), origin=run.get("origin"),
             slice_id=str(run.get("step_id") or "").strip() or None)
         row = conn.execute(
             "SELECT workspace_path FROM role_task_sessions "
@@ -561,11 +561,11 @@ def _prompt_for_run(conn: sqlite3.Connection, run: dict, task: dict | None) -> s
         parts = [_continuation_header(conn, run), prompt]
         if task_id:
             unread = agent_inbox.unread_count(
-                conn, run["role_slug"], task_id, slice_key=run.get("slice_key"))
+                conn, run["role_slug"], task_id, slice_key=run.get("cycle_key") or run.get("slice_key"))
             if unread:
                 items = agent_inbox.items(
                     conn, run["role_slug"], task_id, limit=3,
-                    slice_key=run.get("slice_key"))
+                    slice_key=run.get("cycle_key") or run.get("slice_key"))
                 lines = "\n".join(f"- [{i['role']}] {i['text'][:300]}" for i in items)
                 parts.append(
                     "<!-- ANVIL:UNREAD_START -->\n"
@@ -598,7 +598,7 @@ def _prompt_for_run(conn: sqlite3.Connection, run: dict, task: dict | None) -> s
     if kind == "reply":
         body = prompt[len("[anvil:reply]"):].strip() if prompt.startswith("[anvil:reply]") else prompt
         recent = _recent_transcript(
-            conn, run.get("task_id"), slice_key=run.get("slice_key"))
+            conn, run.get("task_id"), slice_key=run.get("cycle_key") or run.get("slice_key"))
         head = "\n".join(p for p in ((task or {}).get("title"), (task or {}).get("description")) if p)
         parts = [head, body or "你在任务会话中被 @，请阅读最近会话并回复。",
                  ("## 最近会话\n" + recent) if recent else "",
@@ -609,7 +609,7 @@ def _prompt_for_run(conn: sqlite3.Connection, run: dict, task: dict | None) -> s
     body = prompt + ("\n\n" + hint if hint else "")
     return _with_wake_note(
         run, _prompt(task, _conversation_transcript(
-            conn, run.get("task_id"), slice_key=run.get("slice_key")), body))
+            conn, run.get("task_id"), slice_key=run.get("cycle_key") or run.get("slice_key")), body))
 
 
 def _protocol_for_run(conn: sqlite3.Connection, run: dict) -> str:
@@ -829,7 +829,7 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
         try:
             context_manifest_service.record(
                 conn, run_id=run_id, role_slug=run["role_slug"],
-                task_id=run.get("task_id"), slice_key=run.get("slice_key"),
+                task_id=run.get("task_id"), slice_key=run.get("cycle_key") or run.get("slice_key"),
                 kind="projection",
                 budget_chars=0, total_chars=sum(int(b["chars"]) for b in manifest),
                 blocks=manifest)
@@ -996,7 +996,7 @@ def spawn_node(state: dict, config) -> dict:
                     conn, run["role_slug"], executable=exe, args_new=args_new,
                     args_resume=args_resume, ctx=pctx, cwd=cwd, env=env, prompt=prompt,
                     run_id=run_id, task_id=run.get("task_id"),
-                    slice_key=run.get("slice_key"),
+                    slice_key=run.get("cycle_key") or run.get("slice_key"),
                     slice_id=str(run.get("step_id") or "").strip() or None,
                     stage=run.get("stage"),
                     priority=_delivery_priority(conn, run),
@@ -1238,7 +1238,7 @@ def process_exit_node(state: dict, config) -> dict:
         # 挂起：若该角色最后 @提及了某个角色（等待响应），则保持 running，等 @回来再 resume。
         if _waiting_for_reply(
                 conn, run.get("task_id"), run["role_slug"],
-                slice_key=run.get("slice_key")):
+                slice_key=run.get("cycle_key") or run.get("slice_key")):
             return {}
         # §7.4：退出但未 submit 永不 completed；非零→failed，否则 abandoned。
         # 失败分类（P0-4）：优先用泵入的分类（如 platform_timeout），否则按退出码归因。

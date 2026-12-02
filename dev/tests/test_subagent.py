@@ -373,13 +373,14 @@ def test_subagent_records_full_runtime_attribution(tmp_path):
     assert row["subagent_type"] == "Explore"
     assert row["proc_generation"] == 3
     assert row["native_session_id"] == "sess-1"
-    assert row["slice_key"] == "A"
+    assert row["slice_key"] in (None, "")
+    assert row["cycle_key"] == "A"
     assert row["step_id"] == "S1"
     conn.close()
 
 
 def test_subagent_records_prefer_run_cycle_key(tmp_path):
-    """子代理记录优先父 run 的 cycle_key，slice_key 仍双写兼容。"""
+    """子代理记录优先父 run 的 cycle_key，只写 cycle 列。"""
     conn, mgr = _manager(tmp_path)
     _seed_run(conn)
     conn.execute("UPDATE runs SET cycle_key='cycle-new' WHERE id='R1'")
@@ -394,7 +395,7 @@ def test_subagent_records_prefer_run_cycle_key(tmp_path):
     row = open_conn(str(tmp_path / "sub.db")).execute(
         "SELECT slice_key, cycle_key FROM run_subagents WHERE run_id='R1'").fetchone()
     assert row["cycle_key"] == "cycle-new"
-    assert row["slice_key"] == "A"
+    assert row["slice_key"] in (None, "")
     conn.close()
 
 

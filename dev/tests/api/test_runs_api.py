@@ -34,7 +34,7 @@ async def test_start_run_accepts_cycle_key_and_returns_cycle_only(client, app):
         ).fetchone()
     finally:
         conn.close()
-    assert row["slice_key"] == "cycle-api"
+    assert row["slice_key"] in (None, "")
     assert row["cycle_key"] == "cycle-api"
 
 

@@ -32,7 +32,8 @@ def _slice_last_step(steps: list[dict], plan_step_id: str) -> str | None:
     if not steps:
         return None
     for step in reversed(steps):
-        if step.get("step_id") == f"{plan_step_id}.{step.get('slice_key')}.decide":
+        cycle = step.get("cycle_key") or step.get("slice_key")
+        if step.get("step_id") == f"{plan_step_id}.{cycle}.decide":
             return step["step_id"]
     return steps[-1]["step_id"]
 
@@ -361,7 +362,9 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
     by_slice: dict[str, list[dict]] = {}
     for step in wf["steps"]:
         if step.get("source_step_id") == plan_step["step_id"]:
-            by_slice.setdefault(str(step.get("slice_key") or ""), []).append(step)
+            by_slice.setdefault(
+                str(step.get("cycle_key") or step.get("slice_key") or ""), []
+            ).append(step)
     for raw in slices:
         sid = str(raw.get("id") or "")
         if not sid or sid not in by_slice:
@@ -825,7 +828,7 @@ def _insert_revision_steps(conn: sqlite3.Connection, wid: str,
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
             "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
-            "kind, on_reject_json, max_rework, rework_count, source_step_id, slice_key, "
+            "kind, on_reject_json, max_rework, rework_count, source_step_id, cycle_key, "
             "stage, evidence_required, subagent_hint, status, updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, raw_step["id"], raw_step.get("title") or raw_step["id"],
@@ -837,7 +840,8 @@ def _insert_revision_steps(conn: sqlite3.Connection, wid: str,
              raw_step.get("kind") or "task",
              jdumps(raw_step.get("on_reject") or []),
              int(raw_step.get("max_rework") or 0), 0,
-             raw_step.get("source_step_id"), raw_step.get("slice_key"),
+             raw_step.get("source_step_id"),
+             raw_step.get("cycle_key") or raw_step.get("slice_key") or raw_step["id"],
              raw_step.get("stage"),
              1 if raw_step.get("evidence_required") else 0,
              hint,
@@ -855,13 +859,14 @@ def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
             "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
-            "kind, on_reject_json, max_rework, rework_count, source_step_id, slice_key, "
+            "kind, on_reject_json, max_rework, rework_count, source_step_id, cycle_key, "
             "evidence_required, subagent_hint, status, updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, node["step_id"], node["title"], node["role"],
              node["instructions"], jdumps(node["depends_on"]),
              jdumps(node["acceptance"]), 0, None, node["contract"],
-             "external", jdumps([]), 0, 0, None, None,
+             "external", jdumps([]), 0, 0, None,
+             node.get("cycle_key") or node.get("slice_key") or node["step_id"],
              1 if node["evidence_required"] else 0, node["subagent_hint"],
              "pending", now),
         )

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from ..db import prefer_cycle_sql
 from ..util import jloads, now_iso
 from . import slice_spec
 
@@ -21,6 +22,11 @@ _MANUAL = "manual"
 
 class VerdictError(ValueError):
     """非法 verdict 或对引擎 verdict 的越权覆盖。"""
+
+
+def _step_cycle(step: dict) -> str:
+    """步骤所属 cycle：cycle_key 为权威字段，旧定义/旧行回退 slice_key。"""
+    return str(step.get("cycle_key") or step.get("slice_key") or "").strip()
 
 
 def manual_ratio(spec: dict) -> dict:
@@ -42,7 +48,8 @@ def _scope_step(conn: sqlite3.Connection, workflow_id: str,
                 slice_key: str) -> dict | None:
     row = conn.execute(
         "SELECT step_id, slice_spec_json FROM workflow_steps "
-        "WHERE workflow_id=? AND slice_key=? AND step_id LIKE '%.scope' "
+        f"WHERE workflow_id=? AND {prefer_cycle_sql('slice_key')}=? "
+        "AND step_id LIKE '%.scope' "
         "AND slice_spec_json IS NOT NULL ORDER BY rowid LIMIT 1",
         (workflow_id, slice_key)).fetchone()
     return dict(row) if row is not None else None
@@ -51,7 +58,7 @@ def _scope_step(conn: sqlite3.Connection, workflow_id: str,
 def slice_spec_for(conn: sqlite3.Connection, workflow_id: str,
                    step: dict) -> tuple[dict, dict] | None:
     """返回决策步骤所属切片的 (scope 步骤, 切片 spec)；没有则 None。"""
-    slice_key = str(step.get("slice_key") or "").strip()
+    slice_key = _step_cycle(step)
     if not slice_key:
         return None
     scope = _scope_step(conn, workflow_id, slice_key)
@@ -80,7 +87,8 @@ def _replan_epoch(conn: sqlite3.Connection, workflow_id: str,
     """该切片最近一次 replan 的时间；更早的绿跑证据一律作废。"""
     row = conn.execute(
         "SELECT slice_replan_json FROM workflow_steps "
-        "WHERE workflow_id=? AND slice_key=? AND step_id LIKE '%.scope' "
+        f"WHERE workflow_id=? AND {prefer_cycle_sql('slice_key')}=? "
+        "AND step_id LIKE '%.scope' "
         "ORDER BY rowid LIMIT 1", (workflow_id, slice_key)).fetchone()
     if row is None or not row["slice_replan_json"]:
         return None
@@ -190,7 +198,7 @@ def build_verdicts(conn: sqlite3.Connection, wf: dict, step: dict,
     manual_items = slice_spec.manual_items(spec)
     supplied = normalize_manual_verdicts(manual_items, manual_verdicts)
     runs = _green_runs(conn, str(wf["task_id"]), wf["id"],
-                       str(step.get("slice_key") or ""))
+                       _step_cycle(step))
     verdicts: list[dict] = []
     for check in _engine_checks(scope["step_id"], spec):
         status = _green_outcome(runs.get(check["check_id"]))
@@ -237,7 +245,7 @@ def engine_evidence(conn: sqlite3.Connection, wf: dict,
     if found is None:
         return []
     scope, spec = found
-    slice_key = str(step.get("slice_key") or "")
+    slice_key = _step_cycle(step)
     runs = _green_runs(conn, str(wf["task_id"]), wf["id"], slice_key)
     out: list[dict] = []
     kind_label = {"test": "test", "command": "command", "file_assert": "artifact"}

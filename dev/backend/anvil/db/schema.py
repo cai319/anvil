@@ -28,6 +28,7 @@ from .migrations import (
     _migrate_dispatch_child_v1,
     _migrate_dispatch_notify_v1,
     _migrate_finding_external_submit_v1,
+    _migrate_inbox_cursor_cycle_v1,
     _migrate_issue_board_v1,
     _migrate_knowledge_completion_v1,
     _migrate_knowledge_hits_v1,
@@ -454,6 +455,9 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # v1.71 SCHEMA_VERSION=3 aggregate step: idempotent slice_key -> cycle_key
     # backfill across every compat table (legacy columns stay readable).
     _migrate_schema_v171(conn)
+    # v1.71 #180: cursor identity moves to cycle_key so stopping legacy dual-write
+    # does not merge per-cycle inbox cursors.
+    _migrate_inbox_cursor_cycle_v1(conn)
     conn.commit()
     # 启动哨兵：升级/双写遗漏时发现「只有 slice_key、没有 cycle_key」的旧行。
     queries.warn_missing_cycle_keys(conn)

@@ -79,11 +79,11 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         pass
     conn.execute(
         "INSERT INTO runs (id, role_slug, task_id, status, profile_snapshot, worktree_path, "
-        "log_path, prompt, step_id, workflow_id, slice_key, cycle_key, stage, dispatch_id, origin, "
+        "log_path, prompt, step_id, workflow_id, cycle_key, stage, dispatch_id, origin, "
         "role_space_version, working_set_hash, started_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (rid, role_slug, task_id, "created", digest, str(worktree), str(log_path), prompt,
-         step_id, workflow_id, effective_cycle, effective_cycle, stage, dispatch_id, origin,
+         step_id, workflow_id, effective_cycle, stage, dispatch_id, origin,
          role_space_version, working_set_hash, now_iso()),
     )
     if commit:

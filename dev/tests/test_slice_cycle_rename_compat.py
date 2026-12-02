@@ -1,17 +1,20 @@
-"""slice_key → cycle_key expand + contract（issue #98 T41 / #103 T46）.
+"""slice_key → cycle_key expand + contract（issue #98 T41 / #103 T46 / #180）.
 
-Expand 阶段补 cycle_key 列、回填、双写与读取回退；Contract 阶段（T46）把
-公开契约收敛到只暴露 cycle_key，DB 继续双写一个 release、不删列。这里从
+Expand 阶段补 cycle_key 列、回填与读取回退；Contract 阶段（v1.71 #180）让
+应用写路径只写 cycle_key，legacy 列保留只读一个 release、不删列。这里从
 公开边界验证：
 
 1. 旧库/旧行可读——缺 cycle_key 的行在迁移后被回填；
-2. 新行双写——服务写路径仍同时落 slice_key 与 cycle_key（内部兼容）；
+2. 新行只写 cycle_key——legacy 兼容列为空，读路径仍兼容旧行；
 3. 公开契约——响应模型与 API 输出只有 cycle_key，没有 slice_key；
-4. 启动哨兵——仍缺 cycle_key 的旧行会被告警。
+4. 启动哨兵——仍缺 cycle_key 的旧行会被告警；
+5. 写路径守卫——应用代码不再出现 legacy cycle 列的双写语句。
 """
 from __future__ import annotations
 
+import ast
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -145,8 +148,13 @@ def _cycle_value(conn, table: str, target: str, where: str, params=()):
         f"SELECT {target} FROM {table} WHERE {where}", params).fetchone()[0]
 
 
-def test_service_writes_are_dual_written(tmp_path):
-    """新行经服务写路径同时落 slice_key 与 cycle_key。"""
+def _legacy_value(conn, table: str, target: str, where: str, params=()):
+    value = _cycle_value(conn, table, target, where, params)
+    return value
+
+
+def test_service_writes_are_cycle_only(tmp_path):
+    """新行经服务写路径只落 cycle_key；legacy 兼容列为空（#180 停止双写）。"""
     from anvil import config  # noqa: F401 —— autouse fixture 已把目录指向 tmp
     from anvil.services import agent_inbox, dispatch, memory
     from anvil.services import runs as runs_service
@@ -166,17 +174,24 @@ def test_service_writes_are_dual_written(tmp_path):
 
         run = runs_service.create_run(conn, "dev", task["id"], slice_key="cycle-a")
         assert run["cycle_key"] == "cycle-a"
+        assert _legacy_value(
+            conn, "runs", "slice_key", "id=?", (run["id"],)) in (None, "")
 
-        ledger.emit_activity(conn, kind="comment", task_id=task["id"],
-                             role_slug="dev", slice_key="cycle-a")
+        activity_id = ledger.emit_activity(
+            conn, kind="comment", task_id=task["id"],
+            role_slug="dev", slice_key="cycle-a")
         conn.commit()
         assert _cycle_value(
-            conn, "activities", "cycle_key", "task_id=?", (task["id"],)) == "cycle-a"
+            conn, "activities", "cycle_key", "id=?", (activity_id,)) == "cycle-a"
+        assert _legacy_value(
+            conn, "activities", "slice_key", "id=?", (activity_id,)) in (None, "")
 
         note = memory.write_note(conn, "dev", "notes/dual.md", "body",
                                  task_id=task["id"], slice_key="cycle-a")
         assert _cycle_value(
             conn, "notes", "cycle_key", "id=?", (note["id"],)) == "cycle-a"
+        assert _legacy_value(
+            conn, "notes", "slice_key", "id=?", (note["id"],)) in (None, "")
 
         context_manifest.record(
             conn, run_id=run["id"], role_slug="dev", task_id=task["id"],
@@ -184,28 +199,41 @@ def test_service_writes_are_dual_written(tmp_path):
             slice_key="cycle-a")
         assert _cycle_value(
             conn, "context_manifests", "cycle_key", "run_id=?", (run["id"],)) == "cycle-a"
+        assert _legacy_value(
+            conn, "context_manifests", "slice_key", "run_id=?",
+            (run["id"],)) in (None, "")
 
         agent_inbox.commit(conn, "dev", task["id"], 1, slice_key="cycle-a")
         assert _cycle_value(
             conn, "role_inbox_cursors", "cycle_key",
-            "role_slug='dev' AND task_id=? AND slice_key='cycle-a'", (task["id"],)) == "cycle-a"
+            "role_slug='dev' AND task_id=?", (task["id"],)) == "cycle-a"
+        assert _legacy_value(
+            conn, "role_inbox_cursors", "slice_key",
+            "role_slug='dev' AND task_id=?", (task["id"],)) in (None, "")
 
         out = dispatch.create_dispatch(
             conn, source_task_id=task["id"], target_role="qa", message="help",
             requester="human", source_slice_key="cycle-a", source_step_id="s1")
         assert out["dispatch"]["source_cycle_key"] == "cycle-a"
+        assert out["dispatch"]["source_slice_key"] in (None, "")
         assert _cycle_value(
             conn, "tasks", "source_cycle_key", "id=?",
             (out["dispatch"]["target_task_id"],)) == "cycle-a"
+        assert _legacy_value(
+            conn, "tasks", "source_slice_key", "id=?",
+            (out["dispatch"]["target_task_id"],)) in (None, "")
         assert _cycle_value(
             conn, "task_dispatches", "source_cycle_key", "id=?",
             (out["dispatch"]["id"],)) == "cycle-a"
+        assert _legacy_value(
+            conn, "task_dispatches", "source_slice_key", "id=?",
+            (out["dispatch"]["id"],)) in (None, "")
     finally:
         conn.close()
 
 
-def test_subagent_write_is_dual_written(tmp_path):
-    """运行时 subagent 观测写入同时记录 cycle_key。"""
+def test_subagent_write_is_cycle_only(tmp_path):
+    """运行时 subagent 观测写入只记录 cycle_key。"""
     from anvil.services.daemon import DaemonManager
 
     db_path = str(tmp_path / "subagent-dual.db")
@@ -228,10 +256,129 @@ def test_subagent_write_is_dual_written(tmp_path):
     try:
         row = conn.execute(
             "SELECT slice_key, cycle_key FROM run_subagents WHERE run_id='R1'").fetchone()
-        assert row["slice_key"] == "cycle-a"
+        assert row["slice_key"] in (None, "")
         assert row["cycle_key"] == "cycle-a"
     finally:
         conn.close()
+
+
+def test_workflow_step_writes_are_cycle_only(tmp_path):
+    """workflow 落板只写 cycle_key；legacy slice_key 列为空。"""
+    from anvil.services import tasks as tasks_service
+    from anvil.services import workflow_definition as wf_service
+
+    conn = connect(str(tmp_path / "workflow-step.db"))
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO roles (slug, display_name, home_path, created_at, updated_at) "
+            "VALUES ('dev','Dev','/tmp/dev',?,?)", (now, now))
+        tasks_service.create(
+            conn, id="T-WF", title="wf", assignee="dev", assignees=["dev"])
+        conn.commit()
+
+        wf = wf_service.create_workflow(
+            conn, "T-WF",
+            {"steps": [{"id": "S1", "title": "实现", "role": "dev"}]})
+
+        row = conn.execute(
+            "SELECT slice_key, cycle_key FROM workflow_steps "
+            "WHERE workflow_id=? AND step_id='S1'", (wf["id"],)).fetchone()
+        assert row is not None
+        assert row["slice_key"] in (None, "")
+        assert row["cycle_key"] == "S1"
+    finally:
+        conn.close()
+
+
+# --- 守卫：应用写路径不得再写 legacy cycle 兼容列 -------------------------
+
+_LEGACY_WRITE_TARGETS = {
+    "runs": "slice_key",
+    "activities": "slice_key",
+    "notes": "slice_key",
+    "context_manifests": "slice_key",
+    "role_inbox_cursors": "slice_key",
+    "run_subagents": "slice_key",
+    "tasks": "source_slice_key",
+    "task_dispatches": "source_slice_key",
+    "workflow_steps": "slice_key",
+}
+
+# 迁移负责回填/加列，queries 是只读检测与回填助手；其余应用代码不得双写。
+_GUARD_EXEMPT = {"db/migrations.py", "db/queries.py"}
+
+
+def _resolve_sql(node, consts: dict[str, str]) -> str:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for part in node.values:
+            if isinstance(part, ast.Constant):
+                parts.append(str(part.value))
+            elif isinstance(part, ast.FormattedValue) and isinstance(part.value, ast.Name):
+                parts.append(consts.get(part.value.id, ""))
+        return "".join(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _resolve_sql(node.left, consts) + _resolve_sql(node.right, consts)
+    if isinstance(node, ast.Name):
+        return consts.get(node.id, "")
+    return ""
+
+
+def _legacy_write_violations(root) -> list[str]:
+    violations: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        if rel in _GUARD_EXEMPT:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        consts: dict[str, str] = {}
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)
+                    and isinstance(node.value, ast.Constant)
+                    and isinstance(node.value.value, str)):
+                consts[node.targets[0].id] = node.value.value
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            func = node.func
+            if not (isinstance(func, ast.Attribute)
+                    and func.attr in ("execute", "executemany")):
+                continue
+            sql = _resolve_sql(node.args[0], consts)
+            if not sql:
+                continue
+            for m in re.finditer(
+                    r"INSERT\s+(?:OR\s+\w+\s+)?INTO\s+([A-Za-z_]+)\s*\(([^)]*)\)",
+                    sql, re.IGNORECASE | re.DOTALL):
+                table, columns = m.group(1).lower(), m.group(2)
+                legacy = _LEGACY_WRITE_TARGETS.get(table)
+                if legacy and re.search(rf"\b{legacy}\b", columns):
+                    violations.append(
+                        f"{rel}: INSERT INTO {table} writes legacy {legacy}")
+                if legacy and re.search(rf"\b{legacy}\s*=", sql):
+                    violations.append(
+                        f"{rel}: INSERT INTO {table} upsert writes legacy {legacy}")
+            for m in re.finditer(
+                    r"UPDATE\s+([A-Za-z_]+)\s+SET\s+(.*?)(?:\bWHERE\b|$)",
+                    sql, re.IGNORECASE | re.DOTALL):
+                table, sets = m.group(1).lower(), m.group(2)
+                legacy = _LEGACY_WRITE_TARGETS.get(table)
+                if legacy and re.search(rf"\b{legacy}\s*=", sets):
+                    violations.append(
+                        f"{rel}: UPDATE {table} SET writes legacy {legacy}")
+    return violations
+
+
+def test_application_writes_do_not_touch_legacy_cycle_columns():
+    """应用代码（迁移/只读助手除外）只写 cycle_key，不再双写 legacy 列。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "backend" / "anvil"
+    assert _legacy_write_violations(root) == []
 
 
 def test_prefer_cycle_key_falls_back_to_slice_key():
@@ -353,8 +500,8 @@ def _dispatch_env(conn, *, task_id: str = "T-D") -> dict:
         conn, id=task_id, title="来源", assignee="dev", assignees=["dev", "qa"])
 
 
-def test_dispatch_accepts_cycle_key_and_dual_writes(tmp_path):
-    """派遣来源用 cycle_key 表达；两个列都写，旧读侧仍可读。"""
+def test_dispatch_writes_cycle_only(tmp_path):
+    """派遣来源只写 source_cycle_key，legacy 兼容列为空。"""
     from anvil.services import dispatch
 
     conn = connect(str(tmp_path / "dispatch-cycle.db"))
@@ -365,12 +512,18 @@ def test_dispatch_accepts_cycle_key_and_dual_writes(tmp_path):
             requester="human", source_cycle_key="cycle-z", source_step_id="s1")
         d = out["dispatch"]
         assert d["source_cycle_key"] == "cycle-z"
-        assert d["source_slice_key"] == "cycle-z"
+        assert d["source_slice_key"] in (None, "")
         assert out["task"]["source_cycle_key"] == "cycle-z"
-        assert out["task"]["source_slice_key"] == "cycle-z"
+        assert out["task"]["source_slice_key"] in (None, "")
         assert conn.execute(
             "SELECT source_cycle_key FROM task_dispatches WHERE id=?",
             (d["id"],)).fetchone()[0] == "cycle-z"
+        assert conn.execute(
+            "SELECT source_slice_key FROM task_dispatches WHERE id=?",
+            (d["id"],)).fetchone()[0] in (None, "")
+        assert conn.execute(
+            "SELECT source_slice_key FROM tasks WHERE id=?",
+            (d["target_task_id"],)).fetchone()[0] in (None, "")
 
         again = dispatch.create_dispatch(
             conn, source_task_id=task["id"], target_role="qa", message="help",
@@ -393,7 +546,7 @@ def test_dispatch_prefers_cycle_key_over_slice_key(tmp_path):
             source_cycle_key="cycle-new")
         d = out["dispatch"]
         assert d["source_cycle_key"] == "cycle-new"
-        assert d["source_slice_key"] == "slice-old"
+        assert d["source_slice_key"] in (None, "")
     finally:
         conn.close()
 
@@ -409,11 +562,13 @@ def test_dispatch_reads_legacy_slice_only_rows(tmp_path):
             conn, source_task_id=task["id"], target_role="qa", message="help",
             requester="human", source_slice_key="legacy-c", source_step_id="s1")
         target_id = first["dispatch"]["target_task_id"]
-        # 模拟 expand 前写入、未双写的旧行。
-        conn.execute("UPDATE task_dispatches SET source_cycle_key=NULL WHERE id=?",
-                     (first["dispatch"]["id"],))
-        conn.execute("UPDATE tasks SET source_cycle_key=NULL WHERE id=?",
-                     (target_id,))
+        # 模拟 expand 前写入、未双写的旧行（legacy 列有值，cycle 列为空）。
+        conn.execute(
+            "UPDATE task_dispatches SET source_cycle_key=NULL, source_slice_key=? "
+            "WHERE id=?", ("legacy-c", first["dispatch"]["id"]))
+        conn.execute(
+            "UPDATE tasks SET source_cycle_key=NULL, source_slice_key=? WHERE id=?",
+            ("legacy-c", target_id))
         conn.commit()
 
         rows = dispatch.list_dispatches(conn, task["id"])
@@ -651,7 +806,7 @@ def test_scheduler_recovery_prefers_cycle_key(tmp_path):
         ).fetchone()
         assert row is not None
         assert row["cycle_key"] == "cycle-new"
-        assert row["slice_key"] == "cycle-new"
+        assert row["slice_key"] in (None, "")
     finally:
         conn.close()
 

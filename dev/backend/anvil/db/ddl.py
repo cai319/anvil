@@ -705,15 +705,17 @@ CREATE TABLE IF NOT EXISTS action_cards (
     decided_at  TEXT
 );
 
--- Agent Inbox 拉模式 cursor（role × task × slice；两阶段：check 读、commit 提交）
--- slice_key='' 表示 task-wide；切片上下文用实际 slice key，避免 A/B 游标互相推进。
+-- Agent Inbox 拉模式 cursor（role × task × cycle；两阶段：check 读、commit 提交）
+-- cycle_key='' 表示 task-wide；切片上下文用实际 cycle key，避免 A/B 游标互相推进。
+-- slice_key 是只读兼容列（v1.67 expand，v1.71 停止应用写入，v1.72 删除）。
 CREATE TABLE IF NOT EXISTS role_inbox_cursors (
     role_slug        TEXT NOT NULL,
     task_id          TEXT NOT NULL,
-    slice_key        TEXT NOT NULL DEFAULT '',
+    slice_key        TEXT,
+    cycle_key        TEXT NOT NULL DEFAULT '',
     last_activity_id INTEGER NOT NULL DEFAULT 0,
     updated_at       TEXT NOT NULL,
-    PRIMARY KEY (role_slug, task_id, slice_key)
+    PRIMARY KEY (role_slug, task_id, cycle_key)
 );
 
 -- Agent 会话令牌（design §10 末段：X-Anvil-Session 校验该会话能否操作目标任务）

@@ -12,7 +12,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from .. import config, run_status
-from ..db import prefer_cycle_key
+from ..db import prefer_cycle_key, prefer_cycle_sql
 from ..util import ConflictError, jdumps, new_id, now_iso
 from . import context_router, ledger, roles as roles_service
 from . import runs as runs_service
@@ -83,17 +83,18 @@ def _return_point(conn: sqlite3.Connection, target_role: str) -> tuple[str | Non
             (target_role, context_key)).fetchone() if context_key else None
         q = ("SELECT id FROM runs WHERE task_id=? AND role_slug=? AND status='suspended'")
         params: list = [task_id, target_role]
+        cycle_expr = prefer_cycle_sql("slice_key")
         if slot is not None and slot["slice_id"]:
             q += " AND step_id=?"
             params.append(slot["slice_id"])
         elif slot is not None and slot["cycle_key"]:
-            q += " AND slice_key=?"
+            q += f" AND {cycle_expr}=?"
             params.append(slot["cycle_key"])
         elif slice_key:
-            q += " AND slice_key=?"
+            q += f" AND {cycle_expr}=?"
             params.append(slice_key)
         else:
-            q += " AND slice_key IS NULL"
+            q += f" AND {cycle_expr} IS NULL"
         row = conn.execute(q + " ORDER BY started_at DESC LIMIT 1", params).fetchone()
         run_id = row["id"] if row else None
     step_id = None
@@ -116,13 +117,11 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
                     reason_json: dict | None = None) -> dict:
     """原子创建派遣子任务 + 目标 run + task_dispatches 记录（不 pump）。
 
-    来源迭代用 ``source_cycle_key`` 表达；``source_slice_key`` 保留为旧别名。
-    两者同时提供时以 cycle_key 为准，DB 双列继续双写直到 T46。
+    来源迭代用 ``source_cycle_key`` 表达；``source_slice_key`` 保留为旧输入别名。
+    两者同时提供时以 cycle_key 为准；DB 只写 ``source_cycle_key``（#180）。
     """
-    # 旧调用方只传 slice_key：视为 cycle_key；新调用方只传 cycle_key 时，
-    # slice 兼容列也写同一个值，保证旧读侧不丢失归属。
+    # 旧调用方只传 slice_key：视为 cycle_key；legacy 列不再写入。
     source_cycle_key = str(source_cycle_key or source_slice_key or "").strip() or None
-    source_slice_key = str(source_slice_key or source_cycle_key or "").strip() or None
     target_role = str(target_role or "").strip()
     if not target_role:
         raise DispatchError("target_role is required")
@@ -209,22 +208,22 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
     )
     tid = task["id"]
     conn.execute(
-        "UPDATE tasks SET source_task_id=?, source_slice_key=?, source_cycle_key=?, "
+        "UPDATE tasks SET source_task_id=?, source_cycle_key=?, "
         "source_step_id=?, source_workflow_id=?, requested_by=?, "
         "dispatch_reason=?, dispatch_reason_json=?, updated_at=? WHERE id=?",
-        (source_task_id, source_slice_key, source_cycle_key, source_step_id,
+        (source_task_id, source_cycle_key, source_step_id,
          source_workflow_id, requester, reason_code, jdumps(reason_json or {}), now, tid),
     )
     try:
         conn.execute(
             "INSERT INTO task_dispatches "
-            "(id, source_task_id, source_workflow_id, source_step_id, source_slice_key, "
+            "(id, source_task_id, source_workflow_id, source_step_id, "
             " source_cycle_key, requester_run_id, requested_by, target_task_id, target_role, "
             " request_hash, return_context_key, return_run_id, return_step_id, "
             " reason_code, reason_json, status, attempts, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',0,?,?)",
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',0,?,?)",
             (dispatch_id, source_task_id, source_workflow_id,
-             source_step_id, source_slice_key, source_cycle_key, source_run_id, requester,
+             source_step_id, source_cycle_key, source_run_id, requester,
              tid, target_role, request_hash, return_context_key, return_run_id, return_step_id,
              reason_code, jdumps(reason_json or {}), now, now),
         )
@@ -596,11 +595,12 @@ def _find_suspended_run(conn: sqlite3.Connection, role_slug: str,
     q = ("SELECT id FROM runs WHERE task_id=? AND role_slug=? "
          "AND status='suspended'")
     params: list = [task_id, role_slug]
+    cycle_expr = prefer_cycle_sql("slice_key")
     if slice_key:
-        q += " AND slice_key=?"
+        q += f" AND {cycle_expr}=?"
         params.append(slice_key)
     else:
-        q += " AND slice_key IS NULL"
+        q += f" AND {cycle_expr} IS NULL"
     found = conn.execute(q + " ORDER BY started_at DESC LIMIT 1", params).fetchone()
     return found["id"] if found else None
 

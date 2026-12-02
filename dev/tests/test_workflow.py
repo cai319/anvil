@@ -666,7 +666,7 @@ def test_dynamic_slice_plan_expands_loops_and_rewires_final_step(conn):
     assert by_id["P1.auth.decide"]["kind"] == "decision"
     assert by_id["P1.auth.decide"]["on_reject"] == ["P1.auth.fix", "P1.auth.verify2"]
     assert by_id["P1.auth.decide"]["source_step_id"] == "P1"
-    assert by_id["P1.auth.decide"]["slice_key"] == "auth"
+    assert by_id["P1.auth.decide"]["cycle_key"] == "auth"
     # 下一片在上一片 decide 之后；最终步骤改挂到最后一片 decide
     assert by_id["P1.pay.execute"]["depends_on"] == ["P1.auth.decide"]
     assert by_id["F1"]["depends_on"] == ["P1.pay.decide"]
@@ -887,8 +887,8 @@ def test_advance_is_serialized(conn):
     assert started == ["S1"]
 
 
-def test_static_slice_steps_persist_slice_key(conn):
-    """静态 slices 也写 slice_key；source_step_id 只属于运行期动态切片。"""
+def test_static_slice_steps_persist_cycle_key(conn):
+    """静态 slices 也写 cycle_key；source_step_id 只属于运行期动态切片。"""
     definition = {"slices": [{
         "id": "A", "title": "模块 A",
         "execute_role": "developer", "verify_role": "tester",
@@ -898,7 +898,7 @@ def test_static_slice_steps_persist_slice_key(conn):
         conn, "T1", definition, enforce_role_coverage=False)
     assert wf["steps"]
     for step in wf["steps"]:
-        assert step["slice_key"] == "A"
+        assert step["cycle_key"] == "A"
         assert not step.get("source_step_id")
 
 
