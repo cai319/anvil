@@ -227,8 +227,7 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
         dispatch_service.clear_inbound_context_returns(conn, run_id)
     mgr = daemon_service.get_manager()
     _terminate(run)
-    # T42：run 生命周期读 cycle_key；旧行缺列时回退 slice_key。
-    run_cycle = run.get("cycle_key") or run.get("slice_key")
+    run_cycle = run.get("cycle_key")
     if mode == "session":
         # 丢弃任务上下文前先固化知识快照（full reset 会连 notes 一起清，不需要）。
         try:

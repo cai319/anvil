@@ -25,7 +25,7 @@ def test_findings_wake_does_not_resume_slice_run(tmp_path, monkeypatch):
             "INSERT INTO tasks (id,title,status,created_at,updated_at) "
             "VALUES ('T1','t','in_progress',?,?)", (now, now))
         conn.execute(
-            "INSERT INTO runs (id,role_slug,task_id,status,slice_key,step_id,started_at) "
+            "INSERT INTO runs (id,role_slug,task_id,status,cycle_key,step_id,started_at) "
             "VALUES ('R-SLICE','dev','T1','suspended','A','A.verify',?)", (now,))
         conn.commit()
         request = SimpleNamespace(

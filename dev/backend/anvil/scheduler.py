@@ -22,7 +22,7 @@ from pathlib import Path
 from . import config, run_status
 from . import shutdown as shutdown_service
 from .api.events import publish
-from .db import open_conn, prefer_cycle_sql
+from .db import open_conn
 from .platform import factory
 from .services import board as board_service
 from .services import daemon as daemon_service
@@ -494,7 +494,7 @@ class Scheduler:
                 return runs_service.create_run(
                     conn, role, task_id, prompt=prompt,
                     step_id=step["step_id"], workflow_id=_wid,
-                    slice_key=step.get("cycle_key") or step.get("slice_key"),
+                    slice_key=step.get("cycle_key"),
                     stage=step.get("stage"), origin="step")
 
             try:
@@ -706,7 +706,7 @@ class Scheduler:
                 return
             if tasks_service.waiting_for_human(
                     conn, req["task_id"], role,
-                    run.get("cycle_key") or run.get("slice_key"),
+                    run.get("cycle_key"),
                     step_id=run.get("step_id"), since=run.get("started_at")):
                 wake_service.mark(conn, req_id, "skipped", "waiting for human")
                 conn.commit()
@@ -885,7 +885,7 @@ class Scheduler:
         rows = conn.execute(
             f"""SELECT s.workflow_id, s.step_id, s.role_slug, s.run_id, s.last_nudge_at,
                       s.nudge_count, r.status AS run_status,
-                      {prefer_cycle_sql('slice_key', qualifier='r')} AS run_slice_key,
+                      r.cycle_key AS run_cycle_key,
                       r.suspend_kind AS run_suspend_kind,
                       r.recovery_exhausted AS run_recovery_exhausted,
                       w.task_id AS task_id,
@@ -942,14 +942,14 @@ class Scheduler:
             if not runs_service.suspended_auto_recoverable(conn, {
                 "task_id": r["task_id"], "role_slug": r["role_slug"],
                 "workflow_id": r["workflow_id"], "step_id": r["step_id"],
-                "slice_key": r["run_slice_key"],
+                "slice_key": r["run_cycle_key"],
                 "started_at": r["started_at"],
                 "suspend_kind": r["run_suspend_kind"],
             }):
                 continue
             # 等待另一个角色且对方仍在运行：同样不打断。
             if r["task_id"] and self._waiting_for_busy_role(
-                    conn, r["task_id"], r["role_slug"], r["run_slice_key"]):
+                    conn, r["task_id"], r["role_slug"], r["run_cycle_key"]):
                 continue
             last = r["last_act"] or r["started_at"]
             if not last:
@@ -1051,7 +1051,7 @@ class Scheduler:
             conn, "run.recovery_exhausted",
             task_id=run.get("task_id"), workflow_id=run.get("workflow_id"),
             step_id=run.get("step_id"),
-            slice_key=run.get("cycle_key") or run.get("slice_key"),
+            slice_key=run.get("cycle_key"),
             run_id=run["id"], actor_type="system", actor="scheduler",
             payload={
                 "reason": "system_restart_max_attempts",
@@ -1148,7 +1148,7 @@ class Scheduler:
                 conn, "run.restart_recovery",
                 task_id=run.get("task_id"), workflow_id=run.get("workflow_id"),
                 step_id=run.get("step_id"),
-                slice_key=run.get("cycle_key") or run.get("slice_key"),
+                slice_key=run.get("cycle_key"),
                 run_id=run_id, actor_type="system", actor="scheduler",
                 payload={"attempt": attempts,
                          "suspend_kind": runs_service.SUSPEND_SYSTEM_RESTART},
@@ -1186,7 +1186,7 @@ class Scheduler:
             run = dict(raw)
             role = run["role_slug"]
             task_id = run["task_id"]
-            slice_key = run.get("cycle_key") or run.get("slice_key")
+            slice_key = run.get("cycle_key")
             attempts = int(run.get("recovery_count") or 0) + 1
             fc = str(run.get("failure_class") or "")
             # 环境错误只有在修复后（金丝雀重新通过）才允许自动恢复；否则反复重试
@@ -1216,10 +1216,10 @@ class Scheduler:
                  "AND status IN ('created','projecting','running','submitted','reviewing')")
             params: list = [role, task_id, run["id"]]
             if slice_key:
-                q += f" AND {prefer_cycle_sql('slice_key')}=?"
+                q += " AND cycle_key=?"
                 params.append(slice_key)
             else:
-                q += f" AND {prefer_cycle_sql('slice_key')} IS NULL"
+                q += " AND cycle_key IS NULL"
             if conn.execute(q + " LIMIT 1", params).fetchone():
                 continue
             # 等 human 的 HITL 场景不自动重试。
@@ -1287,7 +1287,7 @@ class Scheduler:
             return
         pm = factory.get_platform()[0]
         rows = conn.execute(
-            "SELECT id, task_id, " + prefer_cycle_sql("slice_key") + " AS slice_key, "
+            "SELECT id, task_id, cycle_key AS cycle_key, "
             "step_id, stage, native_session_id, started_at, timeout_seconds "
             "FROM runs WHERE status='running' AND native_session_id IS NOT NULL"
         ).fetchall()
@@ -1332,7 +1332,7 @@ class Scheduler:
                     # 避免自动恢复后的新会话对历史一无所知。
                     mgr.reset_session(  # type: ignore[union-attr]
                         role, cic=True, task_id=r["task_id"],
-                        slice_key=r["slice_key"],
+                        slice_key=r["cycle_key"],
                         slice_id=str(r["step_id"] or "").strip() or None,
                         stage=r["stage"])
                     self._pump(r["id"], "process_exit", {
@@ -1500,8 +1500,7 @@ class Scheduler:
         if mgr is None or not getattr(mgr, "enabled", False):
             return
         rows = conn.execute(
-            "SELECT r.id, r.role_slug, r.task_id, "
-            + prefer_cycle_sql("slice_key", qualifier="r") + " AS slice_key, "
+            "SELECT r.id, r.role_slug, r.task_id, r.cycle_key AS cycle_key, "
             "r.step_id, r.stage, rs.updated_at "
             "FROM runs r "
             "JOIN role_sessions rs ON rs.role_slug=r.role_slug "
@@ -1536,7 +1535,7 @@ class Scheduler:
                 try:
                     mgr.mark_needs_fresh_context(
                         row["role_slug"], "run reaped: dead role process",
-                        task_id=row["task_id"], slice_key=row["slice_key"],
+                        task_id=row["task_id"], slice_key=row["cycle_key"],
                         slice_id=str(row["step_id"] or "").strip() or None,
                         stage=row["stage"])
                 except Exception:  # noqa: BLE001

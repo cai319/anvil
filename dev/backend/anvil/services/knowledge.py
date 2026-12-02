@@ -15,7 +15,6 @@ import sqlite3
 from datetime import datetime, timezone
 
 from .. import config
-from ..db import prefer_cycle_sql
 from ..util import jdumps, jloads, now_iso, read_text_file
 from . import knowledge_card, knowledge_completion
 
@@ -726,7 +725,7 @@ def latest_task_snapshot(conn: sqlite3.Connection, role_slug: str,
     """最近任务快照；slice_key 给定时只看本切片 + task-wide 快照。"""
     clause = ""
     params: list = [role_slug, task_id]
-    cycle_expr = prefer_cycle_sql("slice_key")
+    cycle_expr = "cycle_key"
     if slice_key:
         clause = f"AND ({cycle_expr}=? OR {cycle_expr} IS NULL) "
         params.append(slice_key)

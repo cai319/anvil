@@ -16,13 +16,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config
-from ..db import prefer_cycle_sql
 from ..util import jdumps, jloads, now_iso
 
 
 def _step_cycle(step: dict) -> str:
     """步骤所属 cycle：cycle_key 为权威字段，旧定义/旧行回退 slice_key。"""
-    return str(step.get("cycle_key") or step.get("slice_key") or "").strip()
+    return str(step.get("cycle_key") or "").strip()
 
 
 def _slice_cycle(step: dict) -> str:
@@ -226,10 +225,10 @@ def _slice_diff_total(conn: sqlite3.Connection, step: dict, own_total: int) -> i
     best = own_total
     for row in conn.execute(
             "SELECT step_id, diff_stats_json FROM workflow_steps "
-            f"WHERE workflow_id=? AND {prefer_cycle_sql('slice_key')}=? "
+            "WHERE workflow_id=? AND cycle_key=? "
             "AND diff_stats_json IS NOT NULL",
             (workflow_id, slice_key)).fetchall():
-        if not _is_implementation_step({"slice_key": slice_key,
+        if not _is_implementation_step({"cycle_key": slice_key,
                                         "step_id": row["step_id"]}):
             continue
         stats = jloads(row["diff_stats_json"], {}) or {}

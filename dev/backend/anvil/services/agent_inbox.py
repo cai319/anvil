@@ -20,11 +20,12 @@ def _effective_cycle(cycle_key: str | None, slice_key: str | None) -> str | None
     return cycle_key if cycle_key is not None else slice_key
 
 
-_EFFECTIVE_CYCLE = "COALESCE(NULLIF(cycle_key,''), NULLIF(slice_key,''))"
+# 只读 cycle_key；NULLIF 把空串归一为 task-wide（cursor 以 '' 表示 task-wide）。
+_EFFECTIVE_CYCLE = "NULLIF(cycle_key,'')"
 
 
 def _activity_scope(cycle_key: str | None) -> tuple[str, list]:
-    # 行内读取优先 cycle_key，缺失/空时回退 slice_key（旧数据兼容）。
+    # 行内只读 cycle_key（旧行升级时已回填）。
     if cycle_key:
         return (f"AND ({_EFFECTIVE_CYCLE}=? OR {_EFFECTIVE_CYCLE} IS NULL)",
                 [cycle_key])

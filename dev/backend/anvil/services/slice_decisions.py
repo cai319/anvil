@@ -128,7 +128,7 @@ def create(conn: sqlite3.Connection, *, task_id: str, workflow_id: str,
 
 _SELECT = (
     "SELECT d.*, s.role_slug AS role_slug, s.title AS slice_title, "
-    "s.cycle_key AS step_cycle_key, s.slice_key AS step_slice_key "
+    "s.cycle_key AS step_cycle_key "
     "FROM decision_requests d "
     "LEFT JOIN workflow_steps s ON s.workflow_id=d.workflow_id "
     "AND s.step_id=d.slice_id "
@@ -146,10 +146,9 @@ def _payload(row: sqlite3.Row) -> dict:
         answer = json.loads(raw_answer) if raw_answer else None
     except ValueError:
         answer = None
-    # 读取回退：decision 行缺 cycle_key（旧数据）时取所属 step 的 cycle，再退 slice。
+    # decision 行缺 cycle_key 时取所属 step 的 cycle_key（两列均为 cycle 语义）。
     step_cycle_key = d.pop("step_cycle_key", None)
-    step_slice_key = d.pop("step_slice_key", None)
-    cycle_key = d.get("cycle_key") or step_cycle_key or step_slice_key
+    cycle_key = d.get("cycle_key") or step_cycle_key
     return {
         "id": d["id"],
         "task_id": d["task_id"],

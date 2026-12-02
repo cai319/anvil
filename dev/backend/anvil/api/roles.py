@@ -9,7 +9,6 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .. import services
-from ..db import prefer_cycle_sql
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import RoleIn, RoleOut, RoleRuntimeStatusOut, ToolsIn
 from ..services import ledger, role_space, tokens as tokens_service, utility
@@ -545,15 +544,15 @@ def role_runtime(slug: str, conn=Depends(get_db),
             "active_subagents": [],
         }
 
-    # migrate（#102）：公开输出优先 cycle_key，旧 slice_key 继续保留。
-    st["current_cycle_key"] = (st.get("current_cycle_key")
-                               or st.get("current_slice_key"))
-    st["current_slice_key"] = (st.get("current_slice_key")
-                               or st.get("current_cycle_key"))
-    st["context_cycle_key"] = (st.get("context_cycle_key")
-                               or st.get("context_slice_key"))
-    st["context_slice_key"] = (st.get("context_slice_key")
-                               or st.get("context_cycle_key"))
+    # #181 contract：公开输出只暴露 cycle 字段。role_sessions.current_slice_key
+    # 是没有 cycle 兄弟列的 legacy DB 列（不扩 schema），这里仅在内部映射为
+    # current_cycle_key / context_cycle_key，且不再回吐 legacy 字段。
+    current_cycle = st.get("current_cycle_key") or st.get("current_slice_key")
+    context_cycle = st.get("context_cycle_key") or st.get("context_slice_key")
+    st.pop("current_slice_key", None)
+    st.pop("context_slice_key", None)
+    st["current_cycle_key"] = current_cycle
+    st["context_cycle_key"] = context_cycle
 
     def task_info(task_id):
         if not task_id:
@@ -587,7 +586,6 @@ def role_runtime(slug: str, conn=Depends(get_db),
     queue_contexts = [
         {
             "task_id": tid,
-            "slice_key": slice_key,
             "cycle_key": slice_key,
             "count": n,
             "ahead_count": context_first[(tid, slice_key)],
@@ -630,7 +628,7 @@ def role_runtime(slug: str, conn=Depends(get_db),
             step = conn.execute(
                 "SELECT ws.title FROM workflow_steps ws "
                 "JOIN workflows w ON w.id=ws.workflow_id "
-                f"WHERE w.task_id=? AND {prefer_cycle_sql('slice_key', qualifier='ws')}=? "
+                f"WHERE w.task_id=? AND ws.cycle_key=? "
                 "LIMIT 1",
                 (ctx_task_id, ctx_slice_key),
             ).fetchone()
@@ -638,7 +636,6 @@ def role_runtime(slug: str, conn=Depends(get_db),
         contexts.append({
             "context_key": key,
             "task_id": ctx_task_id,
-            "slice_key": ctx_slice_key,
             "cycle_key": ctx_slice_key,
             "slice_title": slice_title,
             "task_title": (info or {}).get("title", ctx_task_id or key),

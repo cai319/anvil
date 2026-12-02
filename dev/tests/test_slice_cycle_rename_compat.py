@@ -143,6 +143,81 @@ def test_backfill_fills_run_subagents_from_parent_run(tmp_path):
         conn.close()
 
 
+def test_backfilled_snapshot_services_read_via_cycle_key(tmp_path):
+    """升级回填后的旧库：任务/run/workflow/活动/派发/角色上下文都按 cycle_key 读取。"""
+    from anvil.services import dispatch
+    from anvil.services import runs as runs_service
+    from anvil.services import tasks as tasks_service
+    from anvil.services import workflow as workflow_service
+
+    path = str(tmp_path / "backfilled.db")
+    conn = connect(path)
+    try:
+        now = now_iso()
+        # 模拟升级前只有 legacy 列的行；重连时迁移会幂等回填 cycle_key。
+        conn.execute(
+            "INSERT INTO tasks (id, title, created_at, updated_at, source_slice_key) "
+            "VALUES ('T-old','old',?,?,'cycle-old')", (now, now))
+        conn.execute(
+            "INSERT INTO workflows (id, task_id, definition_json, created_at, updated_at) "
+            "VALUES ('W-old','T-old','{}',?,?)", (now, now))
+        conn.execute(
+            "INSERT INTO workflow_steps "
+            "(workflow_id, step_id, title, role_slug, slice_key, updated_at) "
+            "VALUES ('W-old','S-old','slice','dev','cycle-old',?)", (now,))
+        conn.execute(
+            "INSERT INTO runs "
+            "(id, role_slug, task_id, status, slice_key, step_id, workflow_id, started_at) "
+            "VALUES ('R-old','dev','T-old','suspended','cycle-old','S-old','W-old',?)",
+            (now,))
+        conn.execute(
+            "INSERT INTO activities (task_id, kind, created_at, slice_key) "
+            "VALUES ('T-old','comment',?,'cycle-old')", (now,))
+        conn.execute(
+            "INSERT INTO task_dispatches "
+            "(id, source_task_id, target_task_id, reason_code, reason_json, "
+            " created_at, updated_at, source_slice_key) "
+            "VALUES ('D-old','T-old','T-child','manual','{}',?,?,'cycle-old')",
+            (now, now))
+        conn.execute(
+            "INSERT INTO role_sessions "
+            "(role_slug, session_id, status, current_task_id, current_context_key, "
+            " current_slice_key, updated_at) "
+            "VALUES ('dev','sid','idle','T-old','T-old::slice::S-old','S-old',?)",
+            (now,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    conn = connect(path)  # 再次初始化触发幂等回填
+    try:
+        assert db.missing_cycle_key_counts(conn) == {}
+
+        task = tasks_service.get(conn, "T-old")
+        assert task is not None and task["source_cycle_key"] == "cycle-old"
+
+        run = runs_service.get_run(conn, "R-old")
+        assert run is not None and run["cycle_key"] == "cycle-old"
+
+        timeline = tasks_service.timeline(conn, "T-old")
+        assert timeline and timeline[0]["cycle_key"] == "cycle-old"
+
+        wf = workflow_service.get_workflow(conn, "W-old")
+        assert wf is not None
+        assert wf["steps"][0]["cycle_key"] == "cycle-old"
+
+        dispatches = dispatch.list_dispatches(conn, "T-old")
+        assert dispatches and dispatches[0]["source_cycle_key"] == "cycle-old"
+        # 角色上下文：role_sessions.current_slice_key 无 cycle 兄弟列（legacy
+        # 例外），公共 current_cycle_key 由它内部映射（见角色运行时 API 测试）。
+        role_row = conn.execute(
+            "SELECT current_slice_key FROM role_sessions WHERE role_slug='dev'"
+        ).fetchone()
+        assert role_row["current_slice_key"] == "S-old"
+    finally:
+        conn.close()
+
+
 def _cycle_value(conn, table: str, target: str, where: str, params=()):
     return conn.execute(
         f"SELECT {target} FROM {table} WHERE {where}", params).fetchone()[0]
@@ -381,12 +456,63 @@ def test_application_writes_do_not_touch_legacy_cycle_columns():
     assert _legacy_write_violations(root) == []
 
 
-def test_prefer_cycle_key_falls_back_to_slice_key():
-    assert db.prefer_cycle_key({"cycle_key": None, "slice_key": "old"})["cycle_key"] == "old"
-    assert db.prefer_cycle_key(
-        {"cycle_key": "new", "slice_key": "old"})["cycle_key"] == "new"
-    assert db.prefer_cycle_key(
-        {"source_slice_key": "old"})["source_cycle_key"] == "old"
+# --- 守卫：应用读路径不得再回退 legacy cycle 兼容列（#181） ----------------
+
+_READ_GUARD_EXEMPT = {"db/migrations.py"}
+
+# 显式的读回退：prefer 助手，或 cycle_key 与 legacy slice_key 的 COALESCE。
+# ``NULLIF(cycle_key,'')`` 单独使用是空值归一，不是 legacy 回退，允许。
+_READ_FALLBACK_PATTERNS = (
+    re.compile(r"prefer_cycle_key"),
+    re.compile(r"prefer_cycle_sql"),
+    re.compile(
+        r"COALESCE\s*\(\s*NULLIF\s*\(\s*(?:\w+\.)?(?:source_)?cycle_key\s*,"
+        r"\s*''\s*\)\s*,\s*(?:\w+\.)?(?:source_)?slice_key", re.IGNORECASE),
+    re.compile(
+        r"COALESCE\s*\(\s*(?:\w+\.)?(?:source_)?cycle_key\s*,"
+        r"\s*(?:\w+\.)?(?:source_)?slice_key", re.IGNORECASE),
+)
+
+
+def _read_fallback_violations(root) -> list[str]:
+    violations: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        if rel in _READ_GUARD_EXEMPT:
+            continue
+        text = path.read_text(encoding="utf-8")
+        for pattern in _READ_FALLBACK_PATTERNS:
+            for match in pattern.finditer(text):
+                line = text.count("\n", 0, match.start()) + 1
+                violations.append(f"{rel}:{line}: {match.group(0)}")
+    return violations
+
+
+def test_application_reads_do_not_fall_back_to_legacy_cycle_columns():
+    """应用层（迁移除外）只读 cycle_key，不存在 prefer/COALESCE 回退分支。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "backend" / "anvil"
+    assert _read_fallback_violations(root) == []
+
+
+def test_db_no_longer_exports_prefer_helpers():
+    assert not hasattr(db, "prefer_cycle_key")
+    assert not hasattr(db, "prefer_cycle_sql")
+
+
+def test_public_contract_strips_legacy_without_promoting():
+    """公开边界只删除 legacy 字段，不再从旧字段合成 cycle_key。"""
+    from anvil.public_contract import strip_deprecated_cycle_fields
+
+    assert strip_deprecated_cycle_fields({"slice_key": "old"}) == {}
+    assert strip_deprecated_cycle_fields(
+        {"source_slice_key": "old"}) == {}
+    assert strip_deprecated_cycle_fields(
+        {"cycle_key": "new", "slice_key": "old"}) == {"cycle_key": "new"}
+    assert strip_deprecated_cycle_fields(
+        {"source_cycle_key": "new", "source_slice_key": "old"}
+    ) == {"source_cycle_key": "new"}
 
 
 def test_api_schemas_expose_only_cycle_key():
@@ -551,8 +677,8 @@ def test_dispatch_prefers_cycle_key_over_slice_key(tmp_path):
         conn.close()
 
 
-def test_dispatch_reads_legacy_slice_only_rows(tmp_path):
-    """旧行只有 source_slice_key：读取回退，幂等复用仍命中。"""
+def test_dispatch_reads_backfilled_cycle_key_rows(tmp_path):
+    """升级回填后旧行读 cycle_key：幂等复用仍命中。"""
     from anvil.services import dispatch
 
     conn = connect(str(tmp_path / "dispatch-legacy.db"))
@@ -562,13 +688,13 @@ def test_dispatch_reads_legacy_slice_only_rows(tmp_path):
             conn, source_task_id=task["id"], target_role="qa", message="help",
             requester="human", source_slice_key="legacy-c", source_step_id="s1")
         target_id = first["dispatch"]["target_task_id"]
-        # 模拟 expand 前写入、未双写的旧行（legacy 列有值，cycle 列为空）。
+        # 模拟回填后的旧行：legacy 列保留，cycle 列已有值。
         conn.execute(
-            "UPDATE task_dispatches SET source_cycle_key=NULL, source_slice_key=? "
-            "WHERE id=?", ("legacy-c", first["dispatch"]["id"]))
+            "UPDATE task_dispatches SET source_cycle_key=?, source_slice_key=? "
+            "WHERE id=?", ("legacy-c", "legacy-c", first["dispatch"]["id"]))
         conn.execute(
-            "UPDATE tasks SET source_cycle_key=NULL, source_slice_key=? WHERE id=?",
-            ("legacy-c", target_id))
+            "UPDATE tasks SET source_cycle_key=?, source_slice_key=? WHERE id=?",
+            ("legacy-c", "legacy-c", target_id))
         conn.commit()
 
         rows = dispatch.list_dispatches(conn, task["id"])
@@ -584,8 +710,8 @@ def test_dispatch_reads_legacy_slice_only_rows(tmp_path):
         conn.close()
 
 
-def test_list_delegations_prefers_cycle_key(tmp_path):
-    """委派工单读取优先 source_cycle_key，旧行回退 source_slice_key。"""
+def test_list_delegations_reads_cycle_key(tmp_path):
+    """委派工单读取 source_cycle_key（升级回填后旧行也有该值）。"""
     from anvil.services import tasks as tasks_service
 
     conn = connect(str(tmp_path / "delegations.db"))
@@ -601,7 +727,8 @@ def test_list_delegations_prefers_cycle_key(tmp_path):
             parent_id="P-DEL", parent_step_id="s1", assignee="qa",
             created_by="agent:dev")
         conn.execute(
-            "UPDATE tasks SET source_slice_key='legacy-c' WHERE id='D-OLD'")
+            "UPDATE tasks SET source_slice_key='legacy-c', "
+            "source_cycle_key='legacy-c' WHERE id='D-OLD'")
         conn.execute(
             "UPDATE tasks SET source_slice_key='slice-old', "
             "source_cycle_key='cycle-new' WHERE id='D-NEW'")
@@ -696,13 +823,13 @@ def test_check_ledger_evidence_prefers_cycle_key(tmp_path):
         conn.close()
 
 
-def test_check_ledger_evidence_falls_back_to_slice_key(tmp_path):
-    """旧行只有 slice_key 时仍能正确归属。"""
+def test_check_ledger_evidence_reads_cycle_key_only(tmp_path):
+    """证据归属只读 step 的 cycle_key；legacy slice_key 不再参与读取。"""
     from anvil.services import check_ledger
 
     conn = connect(str(tmp_path / "ledger-legacy.db"))
     try:
-        _seed_workflow(conn, step_id="c1.scope", slice_key="legacy-cycle")
+        _seed_workflow(conn, step_id="c1.scope", cycle_key="legacy-cycle")
         job = {"id": "J1", "task_id": "T1",
                "spec_json": '{"lock_ref": {"workflow_id": "W1", "step_id": "c1.scope"}}'}
         check_ledger.record_check_run(conn, job, _FailedExecution())
@@ -756,8 +883,8 @@ def test_slice_decision_prefers_row_cycle_key_over_step(tmp_path):
         conn.close()
 
 
-def test_context_timeline_prefers_cycle_key(tmp_path):
-    """上下文时间线按 cycle_key 过滤活动；旧行回退 slice_key。"""
+def test_context_timeline_reads_cycle_key_only(tmp_path):
+    """上下文时间线按 cycle_key 过滤活动；legacy slice_key 不参与作用域。"""
     from anvil.services.daemon import DaemonManager
 
     db_path = str(tmp_path / "context-cycle.db")
@@ -768,13 +895,14 @@ def test_context_timeline_prefers_cycle_key(tmp_path):
             "INSERT INTO activities (task_id, kind, created_at, slice_key, cycle_key) "
             "VALUES ('T1','comment',?,'legacy-cycle','cycle-new')", (now_iso(),))
         conn.execute(
-            "INSERT INTO activities (task_id, kind, created_at, slice_key) "
-            "VALUES ('T1','comment',?,'only-legacy')", (now_iso(),))
+            "INSERT INTO activities (task_id, kind, created_at, slice_key, cycle_key) "
+            "VALUES ('T1','comment',?,'only-legacy','only-legacy')", (now_iso(),))
         conn.commit()
 
         mgr = DaemonManager(db_path, enabled=False)
+        # 两个活动都进入 task-wide 作用域；按 cycle_key 精确过滤各得其一。
         assert mgr._slot_seen_activity(conn, "dev", "T1", "cycle-new") >= 1
-        assert mgr._slot_seen_activity(conn, "dev", "T1", "only-legacy") >= 2
+        assert mgr._slot_seen_activity(conn, "dev", "T1", "only-legacy") >= 1
     finally:
         conn.close()
 

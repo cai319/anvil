@@ -9,7 +9,6 @@ import time
 from contextlib import contextmanager
 
 from .. import config, run_status
-from ..db import prefer_cycle_key
 from ..util import ConflictError, jloads, now_iso
 from ..workflow_payload import normalize_weight, normalize_workflow_payload
 from . import leases, ledger
@@ -22,8 +21,8 @@ STEP_DONE = ("approved", "skipped")
 
 
 def cycle_key_of(step: dict) -> str:
-    """slice 所属 cycle：显式 cycle_key → 兼容 slice_key → 平铺步骤自成一 cycle。"""
-    return str(step.get("cycle_key") or step.get("slice_key") or step.get("step_id") or "")
+    """slice 所属 cycle：显式 cycle_key → 平铺步骤自成一 cycle。"""
+    return str(step.get("cycle_key") or step.get("step_id") or "")
 
 
 def record_slice_completion(conn: sqlite3.Connection, wf: dict, step: dict,
@@ -261,7 +260,7 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
             "l.fence AS lease_fence FROM workflow_steps s "
             "LEFT JOIN leases l ON l.id=s.lease_id "
             "WHERE s.workflow_id=? ORDER BY s.rowid", (wid,)):
-        d = prefer_cycle_key(r)
+        d = dict(r)
         d["workflow_id"] = wid
         d["depends_on"] = jloads(d.get("depends_on_json") or "[]", [])
         d["acceptance"] = jloads(d.get("acceptance_json") or "[]", [])
@@ -312,7 +311,7 @@ def _step_activity(conn: sqlite3.Connection, task_id: str, role: str | None,
     ledger.emit(
         conn, f"step.{status}", task_id=task_id, workflow_id=workflow_id,
         execution_no=execution_no, step_id=step.get("step_id"),
-        slice_key=step.get("cycle_key") or step.get("slice_key"),
+        slice_key=step.get("cycle_key"),
         run_id=step.get("run_id"),
         actor_type="role" if role else "system", actor=role or "workflow",
         payload=payload, mirror_activity=True, activity_kind="step",

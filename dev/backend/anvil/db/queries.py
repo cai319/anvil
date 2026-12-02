@@ -18,9 +18,9 @@ def count_legacy_failed_workflows(conn: sqlite3.Connection) -> int:
     return int(row["n"]) if row else 0
 
 # --- slice_key → cycle_key expand（issue #98 / T41）--------------------------
-# Expand 阶段：所有仍以 slice_key 为权威的表补一个兼容 cycle_key 列并回填；
-# 写路径双写，读取用 COALESCE(cycle_key, slice_key) 回退。Contract（T46）之前
-# 不删除 slice_key，也不改变公开字段名。
+# Migrate 阶段：为历史表补齐 cycle_key 并回填。v1.71 contract（#180/#181）后，
+# 应用写路径只写 cycle_key、读路径只读 cycle_key；这里的回填/哨兵只服务于
+# 升级与运维诊断，不再被应用读取路径使用。legacy slice_key 列保留到 1.72。
 _SLICE_CYCLE_COMPAT_TABLES: tuple[tuple[str, str], ...] = (
     ("runs", "slice_key"),
     ("activities", "slice_key"),
@@ -99,24 +99,3 @@ def warn_missing_cycle_keys(conn: sqlite3.Connection) -> dict[str, int]:
             "slice/cycle expand incomplete: %d table(s) have slice_key without "
             "cycle_key: %s", len(counts), detail)
     return counts
-
-
-def prefer_cycle_key(row) -> dict:
-    """读取回退：优先 cycle_key，缺失时退回 slice_key（兼容旧行）。"""
-    data = dict(row)
-    if "slice_key" in data and not data.get("cycle_key"):
-        data["cycle_key"] = data.get("slice_key")
-    if "source_slice_key" in data and not data.get("source_cycle_key"):
-        data["source_cycle_key"] = data.get("source_slice_key")
-    return data
-
-
-def prefer_cycle_sql(column: str = "slice_key", *, qualifier: str = "") -> str:
-    """SQL 读取回退：优先 cycle_key，空值/缺失时退回兼容列（#100 / T43）。
-
-    与 :func:`prefer_cycle_key` 同一语义，供直接以 SQL 读取带 ``cycle_key``
-    的表时复用。``column`` 是可空兼容列名；``qualifier`` 用于 JOIN 中的表别名。
-    """
-    prefix = f"{qualifier}." if qualifier else ""
-    return (f"COALESCE(NULLIF({prefix}cycle_key,''), "
-            f"{prefix}{column})")

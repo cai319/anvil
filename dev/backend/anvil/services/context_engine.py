@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config, run_status
-from ..db import open_conn, prefer_cycle_sql
+from ..db import open_conn
 from ..util import jdumps, jloads, now_iso
 from . import ledger
 from . import wake_context
@@ -398,9 +398,9 @@ class ContextEngineMixin:
     def _activity_scope(task_id: str, slice_key: str | None) -> tuple[str, tuple]:
         """Task-wide comments are visible to every slice; other slices are not.
 
-        读取优先 ``cycle_key``（#100 / T43），旧行缺列时回退兼容 ``slice_key``。
+        只读 ``cycle_key``（#181 contract；旧行已回填）。
         """
-        expr = prefer_cycle_sql("slice_key")
+        expr = "cycle_key"
         if slice_key:
             return (f"task_id=? AND ({expr}=? OR {expr} IS NULL)",
                     (task_id, slice_key))
@@ -895,9 +895,7 @@ class ContextEngineMixin:
                 slice_row = conn.execute(
                     "SELECT ws.title FROM workflow_steps ws "
                     "JOIN workflows w ON w.id=ws.workflow_id "
-                    "WHERE w.task_id=? AND "
-                    + prefer_cycle_sql("slice_key", qualifier="ws")
-                    + "=? LIMIT 1",
+                    "WHERE w.task_id=? AND ws.cycle_key=? LIMIT 1",
                     (task_id, slice_key)).fetchone()
                 header += "\n- 当前切片：" + slice_key
                 if slice_row and slice_row["title"]:
@@ -914,11 +912,8 @@ class ContextEngineMixin:
                 dclause = "d.source_task_id=?"
                 dparams: list = [task_id]
                 if slice_key:
-                    # 读取优先 cycle_key，旧行回退 slice_key（T44 migrate）。
-                    dclause += (" AND (COALESCE(NULLIF(d.source_cycle_key,''), "
-                                "d.source_slice_key)=? "
-                                "OR (COALESCE(NULLIF(d.source_cycle_key,''), "
-                                "d.source_slice_key) IS NULL))")
+                    dclause += (" AND (NULLIF(d.source_cycle_key,'')=? "
+                                "OR NULLIF(d.source_cycle_key,'') IS NULL)")
                     dparams.append(slice_key)
                 drows = conn.execute(
                     "SELECT d.target_task_id, d.target_role, d.status, d.returned_at, "
@@ -1033,7 +1028,7 @@ class ContextEngineMixin:
                 step_params: list = [wf["id"]]
                 if slice_key:
                     # 只展示 task 级步骤与本切片；其他切片的执行细节不得串入。
-                    expr = prefer_cycle_sql("slice_key")
+                    expr = "cycle_key"
                     step_clause = (f" AND ({expr}=? OR {expr} IS NULL "
                                    f"OR {expr}='' OR kind='plan_slices')")
                     step_params.append(slice_key)

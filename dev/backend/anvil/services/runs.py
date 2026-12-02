@@ -15,7 +15,6 @@ import subprocess
 from pathlib import Path
 
 from .. import config, run_status
-from ..db import prefer_cycle_key
 from ..public_contract import strip_deprecated_cycle_fields
 from ..util import (decode_text_file, jdumps, jloads, new_id, now_iso,
                     safe_repo_segment, validate_repo_name)
@@ -107,7 +106,7 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
 
 def get_run(conn: sqlite3.Connection, rid: str) -> dict | None:
     r = conn.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
-    return prefer_cycle_key(r) if r else None
+    return dict(r) if r else None
 
 
 # Run-status category sets live in `anvil.run_status` (single source, T36).
@@ -136,7 +135,7 @@ def list_runs(conn: sqlite3.Connection, role_slug: str | None = None,
     if clauses:
         q += " WHERE " + " AND ".join(clauses)
     q += " ORDER BY started_at DESC"
-    return [prefer_cycle_key(r) for r in conn.execute(q, params)]
+    return [dict(r) for r in conn.execute(q, params)]
 
 
 _ANY_SLICE = object()
@@ -167,13 +166,13 @@ def find_active_run(conn: sqlite3.Connection, task_id: str,
         params.append(role_slug)
     if scope_key is not _ANY_SLICE:
         if scope_key is None:
-            q += " AND COALESCE(cycle_key, slice_key) IS NULL"
+            q += " AND cycle_key IS NULL"
         else:
-            q += " AND COALESCE(cycle_key, slice_key)=?"
+            q += " AND cycle_key=?"
             params.append(scope_key)
     q += " ORDER BY started_at DESC LIMIT 1"
     r = conn.execute(q, params).fetchone()
-    return prefer_cycle_key(r) if r else None
+    return dict(r) if r else None
 
 
 def find_running_step_run(conn: sqlite3.Connection, task_id: str,
@@ -195,13 +194,13 @@ def find_running_step_run(conn: sqlite3.Connection, task_id: str,
     params: list = [task_id, role_slug]
     if scope_key is not _ANY_SLICE:
         if scope_key is None:
-            q += " AND COALESCE(r.cycle_key, r.slice_key) IS NULL"
+            q += " AND r.cycle_key IS NULL"
         else:
-            q += " AND COALESCE(r.cycle_key, r.slice_key)=?"
+            q += " AND r.cycle_key=?"
             params.append(scope_key)
     q += " ORDER BY r.started_at DESC LIMIT 1"
     r = conn.execute(q, params).fetchone()
-    return prefer_cycle_key(r) if r else None
+    return dict(r) if r else None
 
 
 def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str | None = None,
@@ -221,8 +220,7 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     自动清空，避免 failed/completed 留下过期的挂起分类。
     """
     prev = conn.execute(
-        "SELECT status, task_id, role_slug, workflow_id, step_id, "
-        "       COALESCE(cycle_key, slice_key) AS cycle_key "
+        "SELECT status, task_id, role_slug, workflow_id, step_id, cycle_key "
         "FROM runs WHERE id=?",
         (run_id,),
     ).fetchone()
@@ -433,7 +431,7 @@ def _legacy_waiting_for_human(conn: sqlite3.Connection, run: dict) -> bool:
         return False
     try:
         return tasks_service.waiting_for_human(
-            conn, task_id, role, run.get("cycle_key") or run.get("slice_key"),
+            conn, task_id, role, run.get("cycle_key"),
             step_id=run.get("step_id"), since=run.get("started_at"))
     except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
         return False
@@ -772,4 +770,4 @@ def list_subagents(conn: sqlite3.Connection, *, run_id: str | None = None,
         f"SELECT * FROM run_subagents{where} "
         "ORDER BY started_at DESC, rowid DESC LIMIT ?",
         (*params, max(1, min(int(limit or 100), 500)))).fetchall()
-    return [strip_deprecated_cycle_fields(prefer_cycle_key(r)) for r in rows]
+    return [strip_deprecated_cycle_fields(dict(r)) for r in rows]

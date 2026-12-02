@@ -12,7 +12,6 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from .. import config, run_status
-from ..db import prefer_cycle_key, prefer_cycle_sql
 from ..util import ConflictError, jdumps, new_id, now_iso
 from . import context_router, ledger, roles as roles_service
 from . import runs as runs_service
@@ -57,14 +56,13 @@ def _dispatch_depth(conn: sqlite3.Connection, task_id: str) -> int:
 def _active_dispatch(conn: sqlite3.Connection, request_hash: str,
                      source_task_id: str, source_cycle_key: str | None,
                      target_role: str) -> dict | None:
-    # 读取优先 cycle_key，旧行回退 slice_key（expand 兼容）。
     row = conn.execute(
         "SELECT * FROM task_dispatches WHERE request_hash=? AND source_task_id=? "
-        "AND COALESCE(NULLIF(source_cycle_key,''), source_slice_key,'')=COALESCE(?,'') "
+        "AND COALESCE(source_cycle_key,'')=COALESCE(?,'') "
         "AND target_role=? "
         "AND status IN ('open','return_ready','returning') LIMIT 1",
         (request_hash, source_task_id, source_cycle_key, target_role)).fetchone()
-    return prefer_cycle_key(row) if row else None
+    return dict(row) if row else None
 
 
 def _return_point(conn: sqlite3.Connection, target_role: str) -> tuple[str | None, str | None, str | None]:
@@ -83,7 +81,7 @@ def _return_point(conn: sqlite3.Connection, target_role: str) -> tuple[str | Non
             (target_role, context_key)).fetchone() if context_key else None
         q = ("SELECT id FROM runs WHERE task_id=? AND role_slug=? AND status='suspended'")
         params: list = [task_id, target_role]
-        cycle_expr = prefer_cycle_sql("slice_key")
+        cycle_expr = "cycle_key"
         if slot is not None and slot["slice_id"]:
             q += " AND step_id=?"
             params.append(slot["slice_id"])
@@ -269,7 +267,7 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
     return {
         "task": tasks_service.get(conn, tid),
         "run": runs_service.get_run(conn, run["id"]),
-        "dispatch": prefer_cycle_key(dispatch_row) if dispatch_row else None,
+        "dispatch": dict(dispatch_row) if dispatch_row else None,
         "reused": False,
     }
 
@@ -323,7 +321,7 @@ def _notify_dispatch_completed(conn: sqlite3.Connection, d: dict,
     if d.get("result_notified_at"):
         return
     requester = str(d.get("requested_by") or "")
-    cycle_key = d.get("source_cycle_key") or d.get("source_slice_key")
+    cycle_key = d.get("source_cycle_key")
     if requester and requester != str(d.get("target_role") or ""):
         # 失败必须向上抛：result_notified_at 只能在 mention + ledger 都成功后写，
         # 否则 scheduler 的 retry_dispatch_notifications 无法补投。
@@ -367,7 +365,7 @@ def _return_state(conn: sqlite3.Connection, row: dict) -> tuple[bool | None, str
     if not run_id or not context_key:
         return False, "no_return_run"
     run = conn.execute(
-        "SELECT task_id, role_slug, slice_key, status, step_id, workflow_id, "
+        "SELECT task_id, role_slug, cycle_key, status, step_id, workflow_id, "
         "started_at, native_session_id FROM runs WHERE id=?", (run_id,)).fetchone()
     if run is None:
         return False, "return_run_missing"
@@ -382,7 +380,7 @@ def _return_state(conn: sqlite3.Connection, row: dict) -> tuple[bool | None, str
     if decision_service.pending_for_run(conn, dict(run)):
         return False, "return_run_waiting_human"
     if tasks_service.waiting_for_human(
-            conn, run["task_id"], run["role_slug"], run["slice_key"],
+            conn, run["task_id"], run["role_slug"], run["cycle_key"],
             step_id=run["step_id"], since=run["started_at"]):
         return False, "return_run_waiting_human"
     sid = str(run["native_session_id"] or "")
@@ -420,7 +418,7 @@ def on_task_done(conn: sqlite3.Connection, target_task_id: str) -> dict | None:
         (target_task_id,)).fetchone()
     if row is None:
         return None
-    d = prefer_cycle_key(row)
+    d = dict(row)
     summary = _result_summary(conn, target_task_id)
     ok, reason = _return_state(conn, d)
     now = now_iso()
@@ -451,7 +449,7 @@ def _task_title(conn: sqlite3.Connection, task_id: str) -> str:
 
 def _return_note(conn: sqlite3.Connection, d: dict, target_task_id: str) -> str:
     summary = _result_summary(conn, target_task_id)
-    cycle_key = d.get("source_cycle_key") or d.get("source_slice_key")
+    cycle_key = d.get("source_cycle_key")
     return (
         f"派遣任务 {target_task_id}「{_task_title(conn, target_task_id)}」已完成。\n"
         f"结果摘要：{summary}\n"
@@ -595,7 +593,7 @@ def _find_suspended_run(conn: sqlite3.Connection, role_slug: str,
     q = ("SELECT id FROM runs WHERE task_id=? AND role_slug=? "
          "AND status='suspended'")
     params: list = [task_id, role_slug]
-    cycle_expr = prefer_cycle_sql("slice_key")
+    cycle_expr = "cycle_key"
     if slice_key:
         q += f" AND {cycle_expr}=?"
         params.append(slice_key)
@@ -801,13 +799,13 @@ def rearm_context_return(conn: sqlite3.Connection, run_id: str) -> bool:
 
 def _context_for_run(conn: sqlite3.Connection, run_id: str) -> str | None:
     row = conn.execute(
-        "SELECT task_id, slice_key, step_id, stage FROM runs WHERE id=?",
+        "SELECT task_id, cycle_key, step_id, stage FROM runs WHERE id=?",
         (run_id,)).fetchone()
     if row is None or not row["task_id"]:
         return None
     from . import daemon as daemon_service
     return daemon_service.context_key(
-        row["task_id"], row["slice_key"], stage=row["stage"],
+        row["task_id"], row["cycle_key"], stage=row["stage"],
         slice_id=str(row["step_id"] or "").strip() or None)
 
 
@@ -875,7 +873,7 @@ def _context_return_valid(conn: sqlite3.Connection, ret: sqlite3.Row,
     if decision_service.pending_for_run(conn, dict(ret)):
         return False
     if tasks_service.waiting_for_human(
-            conn, ret["task_id"], ret["role_slug"], ret["slice_key"],
+            conn, ret["task_id"], ret["role_slug"], ret["cycle_key"],
             step_id=ret["step_id"], since=ret["started_at"]):
         return False
     return True
@@ -946,7 +944,7 @@ def resolve_context_returns(conn: sqlite3.Connection, pump) -> int:
         entries = kept
 
         ret = conn.execute(
-            "SELECT id, task_id, role_slug, slice_key, status, step_id, workflow_id, "
+            "SELECT id, task_id, role_slug, cycle_key, status, step_id, workflow_id, "
             "started_at, native_session_id FROM runs WHERE id=?", (ret_id,)).fetchone()
         if ret is None or ret["status"] in (
                 "completed", "failed", "abandoned", "submitted", "reviewing"):
@@ -1046,4 +1044,4 @@ def list_dispatches(conn: sqlite3.Connection, source_task_id: str) -> list[dict]
         "FROM task_dispatches d LEFT JOIN tasks t ON t.id=d.target_task_id "
         "WHERE d.source_task_id=? ORDER BY d.created_at DESC",
         (source_task_id,)).fetchall()
-    return [prefer_cycle_key(r) for r in rows]
+    return [dict(r) for r in rows]
