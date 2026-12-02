@@ -1581,9 +1581,12 @@ _register("roles", {
     "estimate_tools": ToolEstimateOut,
 })
 
-_register("tasks", {
+# Task routes are split by resource/action (#189); keys follow endpoint modules.
+_register("tasks.crud", {
     "task_status_summary": list[TaskStatusSummaryOut],
     "assign_existing_roles": PlannerRunOut,
+})
+_register("tasks.deliverables", {
     "get_task_deliverables": TaskDeliverablesOut,
     "create_task_deliverable": DeliverableOut,
     "update_task_deliverable": DeliverableOut,
@@ -1592,20 +1595,32 @@ _register("tasks", {
             "schema": {"type": "string", "format": "binary"}}},
         "response_class": "Response",
     },
+})
+_register("tasks.knowledge", {
     "explain_task_knowledge": dict,
     "approve_task_knowledge": TaskKnowledgeOut,
     "promote_task_knowledge": KnowledgeCardOut,
+})
+_register("tasks.timeline", {
     "task_activities": list[ActivityOut],
     "task_diff": TaskDiffOut,
     "task_config_snapshot": TaskConfigSnapshotOut,
     "task_bids": list[dict],
+})
+_register("tasks.lifecycle", {
     "archive_completed_tasks": ArchiveCompletedOut,
+})
+_register("tasks.knowledge_repos", {
     "get_task_knowledge_repos": TaskKnowledgeReposOut,
     "reauto_task_knowledge_repos": TaskKnowledgeReposOut,
     "accept_suggested_repo": TaskKnowledgeReposOut,
     "dismiss_suggested_repo": TaskKnowledgeReposOut,
+})
+_register("tasks.planning", {
     "plan_task": PlannerRunOut,
     "dispatch_task": PlannerRunOut,
+})
+_register("tasks.clarification", {
     "get_clarification": ClarificationStateOut,
     "start_clarification": PlannerRunOut,
     "save_clarification_draft": ClarificationStateOut,
@@ -1615,6 +1630,8 @@ _register("tasks", {
     "preview_workspace_brief": ClarificationBriefOut,
     "import_workspace_brief": ClarificationStateOut,
     "clarification_versions": list[dict],
+})
+_register("tasks.dispatches", {
     "create_dispatch": TaskDispatchOut,
 })
 
