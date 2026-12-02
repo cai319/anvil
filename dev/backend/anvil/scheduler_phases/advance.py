@@ -1,0 +1,326 @@
+"""advance phase domain (#191).
+
+Advances running workflows, renews step leases, and nudges stalled
+steps. Phase order and watchdog semantics are unchanged.
+"""
+from __future__ import annotations
+
+import logging
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+from .. import config, run_status
+from ..services import daemon as daemon_service
+from ..services import dispatch as dispatch_service
+from ..services import leases
+from ..services import ledger
+from ..services import runs as runs_service
+from ..services import slice_decisions
+from ..services import tasks as tasks_service
+from ..services import workflow as workflow_service
+from ..services import workflow_state
+from ..util import ConflictError, seconds_since
+from . import elapsed_seconds
+
+logger = logging.getLogger("anvil.scheduler")
+
+
+class AdvancePhases:
+    def _advance_workflows(self, conn) -> None:
+        """推进所有 running workflow：依赖满足且角色空闲的步骤创建 run。"""
+        self._renew_step_leases(conn)
+        leases.reap_expired(conn)
+        # A holder that never renewed loses the step; the retry path re-dispatches
+        # with a new fence so a zombie run cannot submit.
+        expired = conn.execute(
+            "SELECT s.workflow_id, s.step_id FROM workflow_steps s "
+            "JOIN leases l ON l.id=s.lease_id "
+            "WHERE s.status='running' AND l.status='expired'").fetchall()
+        for row in expired:
+            workflow_service.fail_step(
+                conn, row["workflow_id"], row["step_id"],
+                "lease_expired", "environment", failure_class="lease_expired")
+        for wf in conn.execute(
+                "SELECT w.id FROM workflows w JOIN tasks t ON t.id=w.task_id "
+                "WHERE w.status='running' "
+                "AND t.status NOT IN ('done','closed','in_review') "
+                "AND t.archived_at IS NULL").fetchall():
+            wid = wf["id"]
+
+            def starter(role, task_id, prompt, step, _wid=wid):
+                return runs_service.create_run(
+                    conn, role, task_id, prompt=prompt,
+                    step_id=step["step_id"], workflow_id=_wid,
+                    slice_key=step.get("cycle_key"),
+                    stage=step.get("stage"), origin="step")
+
+            try:
+                workflow_service.advance(conn, wid, starter=starter)
+            except Exception:  # noqa: BLE001 —— 单个 workflow 异常不阻断其它 workflow
+                logger.exception("advance workflow failed workflow=%s", wid)
+                try:
+                    conn.rollback()
+                except sqlite3.Error:
+                    pass
+        # run 失败/失联 → 步骤进入自动恢复队列（指数退避重试，不 @human）
+        rows = conn.execute(
+            """SELECT s.workflow_id, s.step_id, r.status AS rs, r.failure_class
+                 FROM workflow_steps s JOIN runs r ON r.id = s.run_id
+                WHERE s.status='running' AND r.status IN ('failed','abandoned')"""
+        ).fetchall()
+        for r in rows:
+            fc = r["failure_class"] or r["rs"]
+            category = (
+                "environment"
+                if fc in ("platform_timeout", "spawn_error", "runtime_env_error")
+                else "agent_error")
+            workflow_service.fail_step(conn, r["workflow_id"], r["step_id"], fc, category,
+                                       failure_class=fc)
+        self._nudge_stalled(conn)
+
+    def _waiting_for_busy_role(self, conn, task_id: str, role: str,
+                               slice_key: str | None = None) -> bool:
+        """角色最后一条 @ 指向另一个角色，且对方仍活跃 → 合法等待，不打断。
+
+        对方有活跃 run（同任务或其它任务）或进程正忙/有排队消息，说明它还在处理；
+        唤醒等待方只会重复 @、浪费一次 turn。对方空闲/失联时才唤醒等待方检查。
+        """
+        # 只取该角色最后一条 @（有界查询），不再把整段任务时间线载入内存。
+        last = tasks_service.last_mention(
+            conn, task_id, role, slice_key=slice_key)
+        if last is None:
+            return False
+        target = (last.get("payload") or {}).get("target")
+        if not target or target in ("human", role):
+            return False
+        # 对方已经 @ 回来 = 已响应
+        if tasks_service.has_mention_after(
+                conn, task_id, last, target=role, from_role=target,
+                slice_key=slice_key):
+            return False
+        if conn.execute(
+            "SELECT 1 FROM runs WHERE role_slug=? AND status IN "
+            f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
+            (target, *run_status.EXECUTING_RUN_STATUSES),
+        ).fetchone():
+            return True
+        mgr = self._get_daemon()
+        if mgr is not None and getattr(mgr, "enabled", False):
+            try:
+                st = mgr.status(target)
+            except Exception:  # noqa: BLE001
+                st = {}
+            if st.get("switching") or daemon_service.is_busy_or_queued(st):
+                return True
+        return False
+
+    def _awaiting_external_work(self, conn, run_id: str | None, role: str,
+                                workflow_id: str | None = None,
+                                step_id: str | None = None) -> bool:
+        """该 suspended run 是否在等 child task/临时切片处理完成，而不是步骤停滞。
+
+        等待必须有界：委派负责人长期无产出时恢复 nudge，由父 step 显式上报，
+        最终走 step_stalled 的失败路径，不能永久静默。
+        """
+        if not run_id:
+            return False
+        # 只有“回切已经就绪/正在投递”才短暂等待；open 派遣不阻塞来源 watchdog。
+        cutoff = (datetime.now(timezone.utc) - timedelta(
+            seconds=max(1, int(config.DISPATCH_RETURN_WAIT_SECONDS)))).isoformat()
+        if conn.execute(
+                "SELECT 1 FROM task_dispatches WHERE return_run_id=? "
+                "AND status IN ('return_ready','returning') "
+                "AND COALESCE(updated_at, created_at) >= ? LIMIT 1",
+                (run_id, cutoff)).fetchone():
+            return True
+        # 委派工单：负责人 todo/in_progress 时父 step 合法休眠；
+        # in_review 表示“等父 step 验收”，必须让父 step 被唤醒而不是继续抑制。
+        if workflow_id and step_id:
+            wf = workflow_service.get_workflow(conn, workflow_id)
+            if wf is not None and wf["status"] == "running":
+                wait = workflow_service.child_task_wait_state(
+                    conn, wf, step_id, run_id)
+                if wait["state"] == "delegation":
+                    oldest = min(
+                        (elapsed_seconds(c.get("created_at")) for c in wait["children"]),
+                        default=0.0)
+                    if oldest < config.DELEGATION_WAIT_SECONDS:
+                        return True
+                elif wait["state"] == "dispatch":
+                    return True
+        # 临时切片只有在标记仍“可推进”时才等待：attempts 耗尽或超过 TTL 后
+        # 必须放行，否则一条陈旧标记会永久抑制步骤 nudge。
+        dispatch_service.expire_stale_context_returns(conn, run_id)
+        if dispatch_service.context_return_is_blocking(conn, run_id):
+            return True
+        # 不再使用“角色有任意未完成 dispatched 任务”的角色级兜底；那会让无关派遣
+        # 永久阻塞来源 step。角色真正忙碌由下面的 active run / daemon 检查处理。
+        # 角色正在别的任务/上下文执行 turn：不要用看门狗把原切片拉回来。
+        if conn.execute(
+                "SELECT 1 FROM runs WHERE role_slug=? AND id<>? "
+                f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
+                (role, run_id)).fetchone():
+            return True
+        mgr = self._get_daemon()
+        if mgr is not None and getattr(mgr, "enabled", False):
+            try:
+                st = mgr.status(role)
+            except Exception:  # noqa: BLE001
+                st = {}
+            if st.get("switching") or daemon_service.is_busy_or_queued(st):
+                return True
+        return False
+
+    def _nudge_stalled(self, conn) -> None:
+        """步骤 run 挂起且长时间无活动 → 唤醒角色续跑；超过上限交给自动恢复（退避重排队）。"""
+        now = datetime.now(timezone.utc)
+        rows = conn.execute(
+            f"""SELECT s.workflow_id, s.step_id, s.role_slug, s.run_id, s.last_nudge_at,
+                      s.nudge_count, r.status AS run_status,
+                      r.cycle_key AS run_cycle_key,
+                      r.suspend_kind AS run_suspend_kind,
+                      r.recovery_exhausted AS run_recovery_exhausted,
+                      w.task_id AS task_id,
+                      (SELECT MAX(a.created_at) FROM activities a WHERE a.run_id=s.run_id) AS last_act,
+                      s.started_at
+                 FROM workflow_steps s
+                 JOIN workflows w ON w.id = s.workflow_id
+                 JOIN tasks t ON t.id = w.task_id
+                 LEFT JOIN runs r ON r.id = s.run_id
+                WHERE s.status='running' AND t.status NOT IN ('done','closed')
+                  AND t.archived_at IS NULL"""
+        ).fetchall()
+        for r in rows:
+            rs = r["run_status"]
+            # 仍在执行/投影/评审的 run 下面只会 continue；先跳过昂贵的外部等待
+            # 探测（会重新加载 workflow 定义），避免每 tick 的无谓读写。
+            if rs not in (None, "completed", "suspended"):
+                continue
+            if self._awaiting_external_work(
+                    conn, r["run_id"], r["role_slug"],
+                    workflow_id=r["workflow_id"], step_id=r["step_id"]):
+                continue
+            # slice 有 pending 决策：不是“卡住”，保持挂起，human 答复后由 mention
+            # 端点唤醒；也不得在此重置/advance，兄弟 slice 仍各自判断。
+            if slice_decisions.pending_for_slice(
+                    conn, r["workflow_id"], r["step_id"]):
+                continue
+            # run 丢失/已结束但步骤仍 running：重置为 pending，让 advance 重新启动
+            if rs is None or rs == "completed":
+                step_row = conn.execute(
+                    "SELECT lease_id FROM workflow_steps WHERE workflow_id=? AND step_id=?",
+                    (r["workflow_id"], r["step_id"])).fetchone()
+                reset = workflow_state.reset_step(
+                    conn, r["workflow_id"], r["step_id"],
+                    from_statuses=("running",),
+                    fields={"run_id": None, "started_at": None,
+                            "next_retry_at": None, "lease_id": None,
+                            "fence_token": 0}, now=now.isoformat())
+                if reset:
+                    leases.release(
+                        conn, step_row["lease_id"] if step_row else None,
+                        commit=False)
+                conn.commit()
+                continue
+            if rs != "suspended":
+                continue  # 仍在运行/投影中
+            # 重启恢复已达上限（environment + recovery_exhausted）：等人工处理，
+            # 看门狗不得再自动 resume，否则会绕过上限形成无限重启循环。
+            if int(r["run_recovery_exhausted"] or 0):
+                continue
+            # 等待人类决策不是“卡住”：保持挂起，human 回复后由 mention 端点唤醒。
+            # suspend_kind=waiting_human 是权威分类；即使 @human 提醒已被别的活动
+            # 隐藏，也不得走自动恢复。
+            if not runs_service.suspended_auto_recoverable(conn, {
+                "task_id": r["task_id"], "role_slug": r["role_slug"],
+                "workflow_id": r["workflow_id"], "step_id": r["step_id"],
+                "slice_key": r["run_cycle_key"],
+                "started_at": r["started_at"],
+                "suspend_kind": r["run_suspend_kind"],
+            }):
+                continue
+            # 等待另一个角色且对方仍在运行：同样不打断。
+            if r["task_id"] and self._waiting_for_busy_role(
+                    conn, r["task_id"], r["role_slug"], r["run_cycle_key"]):
+                continue
+            last = r["last_act"] or r["started_at"]
+            if not last:
+                continue
+            elapsed = seconds_since(last, now=now)
+            if elapsed is None:
+                continue
+            if elapsed < config.STEP_NUDGE_SECONDS:
+                continue
+            if r["last_nudge_at"]:
+                since = seconds_since(r["last_nudge_at"], now=now)
+                if since is None:
+                    since = config.STEP_NUDGE_SECONDS
+                if since < config.STEP_NUDGE_SECONDS:
+                    continue
+            if int(r["nudge_count"] or 0) >= config.STEP_MAX_NUDGES:
+                workflow_service.fail_step(
+                    conn, r["workflow_id"], r["step_id"],
+                    f"步骤停滞：{r['nudge_count']} 次唤醒后仍未提交", "environment",
+                    failure_class="step_stalled")
+                continue
+            # 放行 nudge 前再清一次过期标记，避免 resolver 与本路径双投递。
+            dispatch_service.expire_stale_context_returns(conn, r["run_id"])
+            nudge_no = int(r["nudge_count"] or 0) + 1
+            marker = f"step-nudge {r['step_id']} #{nudge_no}"
+            wait = {"state": "none", "children": []}
+            wf = workflow_service.get_workflow(conn, r["workflow_id"])
+            if wf is not None:
+                wait = workflow_service.child_task_wait_state(
+                    conn, wf, r["step_id"], r["run_id"])
+            if wait["state"] == "delegation_review":
+                ids = "、".join(c["id"] for c in wait["children"][:3])
+                detail = (f"委派 {ids} 已提交待验收：先执行 `anvil task delegation-accept` "
+                          "或 `delegation-reject`，再继续本步骤。")
+            elif wait["state"] == "delegation":
+                ids = "、".join(c["id"] for c in wait["children"][:3])
+                detail = (f"仍在等待委派 {ids}；若长期无产出，@human 说明情况并请求处理，"
+                          "不要重复创建同一委派。")
+            else:
+                detail = "请先检查最近反馈是否已处理，再继续或提交。"
+            dispatch_service.append_wake_note(
+                conn, r["run_id"],
+                f"[{marker}] 步骤 {r['step_id']} 已超过 "
+                f"{int(config.STEP_NUDGE_SECONDS)} 秒未推进；{detail}",
+                once_marker=marker)
+            conn.commit()
+            if not self._pump(r["run_id"], "resume"):
+                continue
+            workflow_state.record_step_nudge(
+                conn, r["workflow_id"], r["step_id"], now=now.isoformat())
+            ledger.emit_audit(
+                conn, role_slug=r["role_slug"],
+                task_id=r["task_id"],
+                action="step_nudge",
+                payload=__import__("json").dumps({"workflow_id": r["workflow_id"],
+                                           "step_id": r["step_id"]}, ensure_ascii=False),
+                now=now.isoformat())
+            conn.commit()
+
+    def _renew_step_leases(self, conn) -> None:
+        """步骤仍在执行（run running/suspended）时续租，避免长步骤 lease_expired。
+
+        lease 是 fencing 凭证，不是执行超时；只要 run 还活着就应续租。
+        真正的卡死由 monitor（进程/运行超时）与 step watchdog（nudge 上限）处理。
+        """
+        rows = conn.execute(
+            """SELECT s.lease_id
+                 FROM workflow_steps s
+                 JOIN runs r ON r.id=s.run_id
+                 JOIN leases l ON l.id=s.lease_id AND l.status='active'
+                WHERE s.status='running' AND r.status IN ('running','suspended')"""
+        ).fetchall()
+        renewed = False
+        for row in rows:
+            try:
+                leases.renew(conn, row["lease_id"], commit=False)
+                renewed = True
+            except ConflictError:
+                continue
+        if renewed:
+            conn.commit()
+

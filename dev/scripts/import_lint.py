@@ -53,6 +53,9 @@ LAYER_BY_PREFIX: dict[str, int] = {
     "anvil.main": 5,
     "anvil.server": 5,
     "anvil.scheduler": 5,
+    # Phase-domain mixins of the scheduler tick (#191). They are part of the
+    # compose layer, exactly like ``anvil.scheduler``.
+    "anvil.scheduler_phases": 5,
 }
 
 # Module-specific overrides. graph.render is a pure template/constant module

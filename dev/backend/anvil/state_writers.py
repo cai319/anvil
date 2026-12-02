@@ -283,7 +283,7 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
     # #183: status and non-status run writes all go through services.runs.
     "runs": (),
     "role_sessions": (
-        "anvil.scheduler",  # dead-session cleanup
+        "anvil.scheduler_phases.reap",  # #191: dead-session cleanup phase
         "anvil.services.daemon",
         "anvil.services.delivery_queue",
         "anvil.services.roles",
@@ -311,7 +311,7 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
         "anvil.services.reconcile",  # human-confirmed expired-token repair
     ),
     "settings": (
-        "anvil.scheduler",  # daily cleanup markers
+        "anvil.scheduler_phases.reconcile",  # #191: daily cleanup markers
         "anvil.services.governance",
         "anvil.services.features",
         "anvil.services.ledger",
