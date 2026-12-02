@@ -168,7 +168,7 @@ def test_v1686_snapshot_check_backup_migrate_are_consistent(tmp_path):
     assert check.exit_code == 3, _output(check)
     check_payload = json.loads(check.output)
     assert check_payload["current_version"] == 1
-    assert check_payload["expected_version"] == 2
+    assert check_payload["expected_version"] == db.SCHEMA_VERSION
     assert check_payload["pending"] is True
 
     backup = _invoke("--backup", "--db", str(path), "--json")
@@ -179,9 +179,9 @@ def test_v1686_snapshot_check_backup_migrate_are_consistent(tmp_path):
     assert migrated.exit_code == 0, _output(migrated)
     payload = json.loads(migrated.output)
     assert payload["before"] == 1
-    assert payload["current_version"] == 2
+    assert payload["current_version"] == db.SCHEMA_VERSION
     assert list((tmp_path / "backups").glob("anvil-pre-upgrade-*.db"))
 
     after = _invoke("--check", "--db", str(path), "--json")
     assert after.exit_code == 0, _output(after)
-    assert json.loads(after.output)["current_version"] == 2
+    assert json.loads(after.output)["current_version"] == db.SCHEMA_VERSION

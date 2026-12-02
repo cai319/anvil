@@ -2079,3 +2079,22 @@ def _migrate_schema_v170(conn: sqlite3.Connection) -> None:
     _migrate_manifest_overrun_v1(conn)
     _set_setting(conn, "schema.v170", "1")
     conn.commit()
+
+
+def _migrate_schema_v171(conn: sqlite3.Connection) -> None:
+    """v1.71 aggregate schema step (SCHEMA_VERSION 2 -> 3, #179).
+
+    Completes the expand half of the ``slice_key`` -> ``cycle_key`` contract by
+    backfilling every legacy compat table. The older ``slice_key`` columns stay
+    in place and readable for the one-release rollback window (removed in 1.72);
+    application read/write paths are unchanged by this ticket.
+
+    Called from ``init_schema`` and deliberately **not** short-circuited by its
+    own marker, mirroring the v1.70 step: the backfill only fills empty values,
+    so re-running it updates 0 rows, while a restart can repair rows that lost
+    their ``cycle_key``. The marker is bookkeeping only.
+    """
+    _migrate_slice_cycle_v2(conn)
+    backfill_slice_cycle_keys(conn)
+    _set_setting(conn, "schema.v171", "1")
+    conn.commit()
