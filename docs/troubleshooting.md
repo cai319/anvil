@@ -742,10 +742,14 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 ### WSL2 直跑探测失败 / 工具缺失
 
 - `strict.detail` 会指出缺失的工具或探针失败。WSL 内需预装 `unshare`、`setpriv`、
-  `prlimit`、`mount`、`setsid`、`ps`、`tar`、`cp`、`bash`、`timeout` 等；
-  Anvil 不会自动安装或修改发行版。
+  `prlimit`、`mount`、`setsid`、`ps`、`tar`、`cp`、`bash`、`timeout`、`wslpath`、
+  `test` 等；Anvil 不会自动安装或修改发行版。
+- **v1.72.1+ 使用 `wsl.exe --exec` 直接执行 argv**：`--` 只停止选项解析，参数仍会
+  被 WSL 默认 shell 二次展开，是“工具已安装却判缺失/含变量脚本损坏”的根因。
 - 以 root 手工确认 namespace 可用：
-  `wsl -d <distro> -u root -- unshare --mount --pid --fork --mount-proc --kill-child --propagation private -- true`。
+  `wsl -d <distro> -u root --exec unshare --mount --pid --fork --mount-proc --kill-child --propagation private -- true`。
+- 产物为空时先看作业 evidence 的 `runner.export_error` 与
+  `logs/export-error.txt`；v1.72.1+ 不再把 `tar ... .` 的 `./` 根目录成员判为不安全。
 - `/mnt` 在作业内被空 tmpfs 覆盖，`/mnt/c` 不可见是预期行为。需要 Windows 侧文件或
   测试代码时，在 PoC spec 的 `inputs` 中声明相对路径；未声明 `inputs` 的旧 spec 仍走
   全量快照兼容。
@@ -784,7 +788,12 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 
 ### 沙箱 HOME 重定向后 Claude/Codex 登录态丢失
 
-- 任务 run 的 `HOME` 指向 `<workspace>/.anvil/home`，宿主 `~/.claude` 不再可见。
+- 任务 run 的 `HOME` 指向 `<workspace>/.anvil/home`，宿主 `~/.claude` / `~/.codex`
+  不再可见。
+- **Codex（v1.72.1+）**：Anvil 会把宿主 `CODEX_HOME`（未设置时取
+  `%USERPROFILE%\.codex` / `$HOME/.codex`）作为路径透传给沙箱子进程；只透传路径，
+  不复制 `config.toml` / `auth.json`。目录不存在时不会设置 `CODEX_HOME`，否则 Codex
+  会直接报错。`CODEX_API_KEY` / `CODEX_ACCESS_TOKEN` 继续继承。
 - **Windows v1.68.4+（推荐给 settings 用户）**：如果 Claude Code 的网关/token
   配置写在宿主 `%USERPROFILE%\.claude\settings.json` / `settings.local.json` 的
   `env` 里，后端不需要再设环境变量；Anvil 会直接读取并桥接
@@ -802,6 +811,14 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 - 仍然报 `Not logged in` 时：确认宿主的本地代理已启动、settings 文件路径与启动
   后端的是同一个 Windows 用户；`127.0.0.1` 代理只在 Windows 宿主可用（WSL 严格档
   内需要换 host 网关地址）。`host-unsafe` 可临时恢复旧行为。
+- **宿主 Codex 会话标记**：`CODEX_SESSION_ID`、`CODEX_THREAD_ID`、
+  `CODEX_TOOL_CALL_ID`、`CODEX_CI`、`CODEX_SANDBOX*`、`CODEX_PERMISSION_PROFILE`
+  不会传给子 CLI；需要额外清洗时设置 `ANVIL_SANDBOX_STRIP_ENV`（逗号/空白分隔）。
+- **“Registered Core” 不是环境变量**：它是 Windows sandbox-service 对已注册包身份
+  的措辞，没有同名宿主变量可清洗。Windows desktop app 沙箱后无法执行 shell 对应
+  openai/codex issue #62397；v1.72.1+ 的 Codex 派发使用
+  `--dangerously-bypass-approvals-and-sandbox`，若仍失败请提供真机 `codex --version`
+  与父进程环境。
 - 安全边界：token 会进入沙箱环境，standard Windows 不是文件/网络安全边界；不可信
   代码必须走 WSL 严格档。
 - 角色会话 transcript 迁移失败时会自动改用 CIC 新会话，不会直接失败 run；审计出现

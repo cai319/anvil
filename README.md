@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.72.0（v1.72 交付件收敛：核心交付件优先、过程文件折叠；finding 详情新增关联产物区，显式 `finding_id` + POC artifacts 单 finding 隔离；`task_deliverables.finding_id`，`SCHEMA_VERSION` 3→4 迁移前自动备份；CLI `--finding` / `--no-finding`。附带修复：任务简报长文本换行；loop 规划不再套默认模板，缺 `body` 直接报错、由 Cindy 按任务设计阶段。包含 v1.71 契约收口与按任务并发、v1.70 状态可信与结构收敛、v1.68.6 WSL2 直跑、v1.68.x Windows 沙箱与交付件/问题板、v1.67 授权/CAS/UTC、v1.66 模板化提示词与 loop v2）
+- **当前版本**：v1.72.1（Windows WSL2 直跑改用 `--exec`、产物导出根目录与 `export_error` 修复、Codex 金丝雀/`CODEX_HOME`/宿主标记清洗、兼容矩阵按 `env_contract` 过滤。包含 v1.72 交付件收敛、v1.71 契约收口与按任务并发、v1.70 状态可信与结构收敛、v1.68.6 WSL2 直跑、v1.68.x Windows 沙箱与交付件/问题板、v1.67 授权/CAS/UTC、v1.66 模板化提示词与 loop v2）
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -852,6 +852,7 @@ anvil init
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [docs/v1.72.1-release.md](docs/v1.72.1-release.md)：v1.72.1 WSL 直跑/产物导出/Codex 自检修复、升级与冒烟清单
 - [docs/v1.72.0-release.md](docs/v1.72.0-release.md)：v1.72.0 交付件核心优先、finding 关联产物、简报/loop 修复、升级/回滚
 - [docs/v1.71.0-release.md](docs/v1.71.0-release.md)：v1.71.0 契约收口、单写者状态、按任务并发、模块拆分与测试治理、升级/回滚
 - [docs/v1.70.0-release.md](docs/v1.70.0-release.md)：v1.70.0 架构优化：P0 正确性、P1 性能与 P2 结构收敛、升级/备份/回滚
