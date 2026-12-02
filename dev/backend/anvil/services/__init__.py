@@ -33,7 +33,7 @@ _MODULES = frozenset({
     "templates", "tokens", "tool_import", "tooling", "utility", "wake",
     "wake_context", "weights", "work_items", "workflow", "workflow_common",
     "workflow_definition", "workflow_execution", "workflow_review",
-    "workflow_revision", "workspace", "workspace_knowledge",
+    "workflow_revision", "workflow_state", "workspace", "workspace_knowledge",
 })
 
 __all__ = sorted(_MODULES)

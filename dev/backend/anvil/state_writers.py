@@ -17,7 +17,8 @@ Scope note (keep this honest):
   facts. Some modules still contain direct SQL writes for legacy or
   transactional reasons (recorded in ``DIRECT_WRITE_EXCEPTIONS``). This module
   documents the boundary. v1.71 #183 consolidated every ``runs`` write into
-  ``services.runs`` (migrations excepted), so that table has no exceptions.
+  ``services.runs`` (migrations excepted), and #184 did the same for
+  ``workflows`` / ``workflow_steps`` via ``services.workflow_state``.
 * Reconcile reporting is read-only. Repairs run only through the human
   ``POST /api/v1/system/reconcile/repair`` endpoint (see
   ``services/reconcile.repair``), never from the scheduler tick.
@@ -98,20 +99,22 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         ),
     },
     "workflows": {
-        "writer": "anvil.services.workflow",
-        "fact": "workflows.status (running/done/terminated)",
-        "guard": "status-scoped UPDATE via workflow lifecycle lock",
+        "writer": "anvil.services.workflow_state.transition_workflow",
+        "fact": "workflows.status (running/done/terminated) and lifecycle metadata",
+        "guard": "status-scoped CAS via transition_workflow; terminal irreversibility",
         "tests": (
+            "tests/test_workflow_state.py",
             "tests/test_workflow.py",
             "tests/test_workflow_lock_critical.py",
             "tests/graph/test_state_cas.py",
         ),
     },
     "workflow_steps": {
-        "writer": "anvil.services.workflow",
+        "writer": "anvil.services.workflow_state.transition_step",
         "fact": "step status/slice/cycle/loop fields",
-        "guard": "status-scoped UPDATE; lease fence for running steps",
+        "guard": "status-scoped CAS via transition_step; lease fence for running steps",
         "tests": (
+            "tests/test_workflow_state.py",
             "tests/test_workflow.py",
             "tests/test_workflow_revision.py",
             "tests/test_workflow_lock_critical.py",
@@ -274,13 +277,9 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
 # v1.71 single-writer service/DAO boundary; do not add new entries without a
 # recovery plan. Adapter modules (``api/``) are intentionally NOT allowed here.
 DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
-    "workflow_steps": (
-        "anvil.scheduler",  # bounded retry reset of pending steps
-        "anvil.services.artifact_gate",
-        "anvil.services.lock_set",
-        "anvil.services.reviews",
-        "anvil.db",  # migrations
-    ),
+    # #184: workflow and step writes all go through services.workflow_state.
+    "workflows": (),
+    "workflow_steps": (),
     # #183: status and non-status run writes all go through services.runs.
     "runs": (),
     "role_sessions": (

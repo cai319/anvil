@@ -29,7 +29,7 @@ from .services import daemon as daemon_service
 from .services import dispatch as dispatch_service
 from .services import (governance, knowledge_completion, knowledge_harvest, leases,
                        ledger, runs as runs_service, sandbox as sandbox_service,
-                       slice_decisions, tasks as tasks_service)
+                       slice_decisions, tasks as tasks_service, workflow_state)
 from .services import wake as wake_service
 from .services import workflow as workflow_service
 from .util import ConflictError, now_iso, now_utc, seconds_since
@@ -637,12 +637,12 @@ class Scheduler:
                 (req["workflow_id"], req["step_id"])).fetchone()
             leases.release(
                 conn, lease_row["lease_id"] if lease_row else None, commit=False)
-            conn.execute(
-                "UPDATE workflow_steps SET status='pending', run_id=NULL, "
-                "started_at=NULL, next_retry_at=NULL, lease_id=NULL, "
-                "fence_token=0, updated_at=? "
-                "WHERE workflow_id=? AND step_id=? AND status='running'",
-                (now_iso(), req["workflow_id"], req["step_id"]))
+            workflow_state.reset_step(
+                conn, req["workflow_id"], req["step_id"],
+                from_statuses=("running",),
+                fields={"run_id": None, "started_at": None,
+                        "next_retry_at": None, "lease_id": None,
+                        "fence_token": 0})
             wake_service.mark(conn, req_id, "done", "step reset to pending")
             conn.commit()
             self._advance_workflows(conn)
@@ -918,13 +918,13 @@ class Scheduler:
                 step_row = conn.execute(
                     "SELECT lease_id FROM workflow_steps WHERE workflow_id=? AND step_id=?",
                     (r["workflow_id"], r["step_id"])).fetchone()
-                cur = conn.execute(
-                    "UPDATE workflow_steps SET status='pending', run_id=NULL, "
-                    "started_at=NULL, next_retry_at=NULL, lease_id=NULL, "
-                    "fence_token=0, updated_at=? "
-                    "WHERE workflow_id=? AND step_id=? AND status='running'",
-                    (now.isoformat(), r["workflow_id"], r["step_id"]))
-                if cur.rowcount == 1:
+                reset = workflow_state.reset_step(
+                    conn, r["workflow_id"], r["step_id"],
+                    from_statuses=("running",),
+                    fields={"run_id": None, "started_at": None,
+                            "next_retry_at": None, "lease_id": None,
+                            "fence_token": 0}, now=now.isoformat())
+                if reset:
                     leases.release(
                         conn, step_row["lease_id"] if step_row else None,
                         commit=False)
@@ -998,10 +998,8 @@ class Scheduler:
             conn.commit()
             if not self._pump(r["run_id"], "resume"):
                 continue
-            conn.execute(
-                "UPDATE workflow_steps SET last_nudge_at=?, nudge_count=nudge_count+1, updated_at=? "
-                "WHERE workflow_id=? AND step_id=?",
-                (now.isoformat(), now.isoformat(), r["workflow_id"], r["step_id"]))
+            workflow_state.record_step_nudge(
+                conn, r["workflow_id"], r["step_id"], now=now.isoformat())
             ledger.emit_audit(
                 conn, role_slug=r["role_slug"],
                 task_id=r["task_id"],

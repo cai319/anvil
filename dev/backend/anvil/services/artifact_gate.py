@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 
 from .. import config
 from ..util import jdumps, now_iso, safe_repo_segment, validate_repo_name
+from . import workflow_state
 
 ARTIFACT_SPEC_VERSION = 1
 
@@ -176,10 +177,8 @@ def verification_for_step(conn, wf: dict, step: dict) -> dict | None:
 
 def apply_verification(conn, workflow_id: str, step_id: str, verification: dict,
                        *, now: str | None = None) -> None:
-    conn.execute(
-        "UPDATE workflow_steps SET artifact_verify_json=?, updated_at=? "
-        "WHERE workflow_id=? AND step_id=?",
-        (jdumps(verification), now or now_iso(), workflow_id, step_id))
+    workflow_state.record_step_artifact_verification(
+        conn, workflow_id, step_id, jdumps(verification), now=now)
 
 
 def bundle(spec: dict | None, verification: dict | None) -> dict:
