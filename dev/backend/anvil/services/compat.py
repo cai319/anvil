@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from ..sandbox.policy import ENV_CONTRACT_VERSION
 from ..util import jloads, now_iso
 
 
@@ -25,8 +26,14 @@ def _version_key(value: str | None) -> str:
 def _status(entries: list[dict], detected_version: str | None) -> str:
     if not entries:
         return "missing"
+    # 只认可当前环境契约版本的金丝雀；旧契约证据继续展示，但不能让门禁报绿。
+    current_contract = [
+        e for e in entries
+        if str(e.get("env_contract") or "") == ENV_CONTRACT_VERSION]
+    if not current_contract:
+        return "stale"
     detected_key = _version_key(detected_version)
-    current = [e for e in entries
+    current = [e for e in current_contract
                if not detected_key
                or _version_key(e["cli_version"]) == detected_key]
     if not current:
@@ -42,7 +49,7 @@ def matrix(conn: sqlite3.Connection) -> dict:
         "FROM runtimes ORDER BY id").fetchall()
     rows = conn.execute(
         "SELECT runtime_id, cli_version, policy_digest, os, sandbox_backend, "
-        "ok, skipped, detail, checked_at FROM runtime_canaries "
+        "env_contract, ok, skipped, detail, checked_at FROM runtime_canaries "
         "ORDER BY runtime_id, checked_at DESC").fetchall()
     by_runtime: dict[str, list[dict]] = {}
     for row in rows:

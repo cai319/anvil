@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -54,7 +55,7 @@ class FakeAdapter:
     def cli_version(self, executable, definition):
         return self.version
 
-    def command(self, executable, *, nonce):
+    def command(self, executable, *, nonce, definition=None):
         return ["fake-runtime", nonce]
 
     def verify(self, probe_dir, nonce, output, returncode):
@@ -274,6 +275,79 @@ def test_dispatch_guard_reruns_canary_after_env_contract_upgrade(conn, monkeypat
         conn, runtime_id="claude-code", policy=frozen)
     assert ok, message
     assert adapter.verifications == 2, "升级后恢复的 run 必须重跑金丝雀"
+
+
+def test_codex_adapter_is_registered():
+    adapter = canary.adapter_for("codex-cli")
+    assert isinstance(adapter, canary.CodexCanaryAdapter)
+
+
+def test_codex_command_uses_yaml_canary_args():
+    adapter = canary.CodexCanaryAdapter()
+    args = adapter.command(
+        "/bin/codex", nonce="abc123",
+        definition={"canary": {"args": ["exec", "--json", "{{ prompt }}"]}})
+    assert args[:2] == ["exec", "--json"]
+    assert "abc123" in args[-1]
+    assert "{{" not in args[-1]
+
+
+def test_codex_verify_requires_marker_and_command_event(tmp_path):
+    adapter = canary.CodexCanaryAdapter()
+    nonce = "abc123"
+    marker = tmp_path / f"{canary.MARKER_PREFIX}{nonce}"
+    marker.write_text(nonce, encoding="utf-8")
+    event = json.dumps({
+        "type": "item.completed",
+        "item": {
+            "id": "item_0", "type": "command_execution",
+            "command": f"printf %s {nonce} > {canary.MARKER_PREFIX}{nonce}",
+            "exit_code": 0, "status": "completed",
+        },
+    })
+    ok, detail = adapter.verify(tmp_path, nonce, event, 0)
+    assert ok is True, detail
+
+    # 只有标记文件：可能是 apply_patch 等非 shell 工具创建的。
+    ok, detail = adapter.verify(tmp_path, nonce, "", 0)
+    assert ok is False
+    assert "command_execution" in detail
+
+    # 只有事件、没有标记文件。
+    marker.unlink()
+    ok, _ = adapter.verify(tmp_path, nonce, event, 0)
+    assert ok is False
+
+    # 事件成功但与 canary 标记无关。
+    marker.write_text(nonce, encoding="utf-8")
+    unrelated = json.dumps({
+        "type": "item.completed",
+        "item": {"type": "command_execution", "command": "echo hi",
+                 "exit_code": 0, "status": "completed"},
+    })
+    ok, _ = adapter.verify(tmp_path, nonce, unrelated, 0)
+    assert ok is False
+
+
+def test_canary_timeout_comes_from_runtime_definition(conn, monkeypatch):
+    captured = {}
+
+    monkeypatch.setattr(canary, "runtime_info", lambda _conn, rid: {
+        "runtime_id": rid, "display_name": rid, "executable": "/bin/echo",
+        "detected_version": "1.0.0",
+        "definition": {"canary": {"timeout_seconds": 180}},
+        "status": "ready",
+    })
+
+    def fake_execute(_conn, *, timeout, **_kw):
+        captured["timeout"] = timeout
+        return {"ok": True, "detail": "ok", "output_tail": "", "duration_ms": 1}
+
+    monkeypatch.setattr(canary, "_execute", fake_execute)
+    result = canary.run_canary(
+        conn, "codex-cli", adapter=FakeAdapter(), backend=FakeBackend())
+    assert result["ok"] is True
+    assert captured["timeout"] == 180.0
 
 
 def test_pre_upgrade_canary_row_without_env_contract_is_not_reused(conn):

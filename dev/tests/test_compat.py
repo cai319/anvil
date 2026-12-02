@@ -16,13 +16,16 @@ def _runtime(conn, rid: str, *, detected="1.2.3", enabled=1):
 
 
 def _canary(conn, rid: str, *, version="1.2.3", ok=1, skipped=0,
-            os_name="Darwin-25.0.0", backend="seatbelt"):
+            os_name="Darwin-25.0.0", backend="seatbelt",
+            env_contract=None):
+    if env_contract is None:
+        env_contract = compat.ENV_CONTRACT_VERSION
     conn.execute(
         "INSERT INTO runtime_canaries (id, runtime_id, cli_version, policy_digest, "
-        "os, sandbox_backend, ok, skipped, detail, checked_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (f"{rid}-{version}-{os_name}-{backend}", rid, version, "sha", os_name,
-         backend, ok, skipped, "probe", NOW))
+        "os, sandbox_backend, env_contract, ok, skipped, detail, checked_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (f"{rid}-{version}-{os_name}-{backend}-{env_contract}", rid, version,
+         "sha", os_name, backend, env_contract, ok, skipped, "probe", NOW))
     conn.commit()
 
 
@@ -74,6 +77,26 @@ def test_matrix_normalizes_cli_version_suffix(tmp_path):
         by_id = {r["runtime_id"]: r for r in compat.matrix(conn)["runtimes"]}
         assert by_id["cc-suffix"]["compatibility"] == "ok"
         assert by_id["cc-plain-canary"]["compatibility"] == "ok"
+    finally:
+        conn.close()
+
+
+def test_matrix_ignores_evidence_from_other_env_contract(tmp_path):
+    conn = connect(str(tmp_path / "env-contract.db"))
+    try:
+        _runtime(conn, "old-contract")
+        _canary(conn, "old-contract", env_contract="2026-12-01-old")
+        _runtime(conn, "current-contract")
+        _canary(conn, "current-contract")
+
+        result = compat.matrix(conn)
+        by_id = {r["runtime_id"]: r for r in result["runtimes"]}
+        assert by_id["old-contract"]["compatibility"] == "stale"
+        assert by_id["current-contract"]["compatibility"] == "ok"
+        assert result["gate"]["stale"] == ["old-contract"]
+        assert result["gate"]["ok"] is False
+        # 旧行仍保留在展示中，便于诊断。
+        assert by_id["old-contract"]["canaries"][0]["env_contract"] == "2026-12-01-old"
     finally:
         conn.close()
 

@@ -789,6 +789,8 @@ class RunnerResult:
     image: str | None = None
     backend: str = "unknown"
     error: str | None = None
+    # 产物导出/解包失败原因；只做可见性，不改变作业成败判定。
+    export_error: str | None = None
 
 
 class JobRunner(Protocol):
@@ -1152,6 +1154,7 @@ def execute_job(spec: dict, job_id: str, runner: JobRunner, *,
             "timed_out": result.timed_out,
             "signal": result.signal,
             "error": result.error,
+            "export_error": result.export_error,
         },
         "started_at": started,
         "finished_at": now_iso(),

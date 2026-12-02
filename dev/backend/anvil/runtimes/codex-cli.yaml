@@ -28,6 +28,9 @@ invocation:
   args:
     - "exec"
     - "--skip-git-repo-check"
+    # exec 默认 read-only + 审批请求直接拒绝；与 Claude 的 bypassPermissions 对齐。
+    # 自检路径另加 --json；普通派发保持纯文本输出，避免改变角色输出解析。
+    - "--dangerously-bypass-approvals-and-sandbox"
     - "{{ prompt }}"
   cwd: "{{ workspace_path }}"
   env:
@@ -60,3 +63,14 @@ health:
   expect_contains: "ANVIL_OK"
   timeout_seconds: 90
   args: ["exec", "--skip-git-repo-check", "{{ probe_prompt }}"]
+
+# 金丝雀：真实启动 Codex，要求 shell 工具写 nonce 文件，并用 JSONL 事件确认
+# command_execution 成功。args 是自检与派发共享的单一来源，仅额外加 --json。
+canary:
+  timeout_seconds: 180
+  args:
+    - "exec"
+    - "--skip-git-repo-check"
+    - "--dangerously-bypass-approvals-and-sandbox"
+    - "--json"
+    - "{{ prompt }}"

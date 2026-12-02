@@ -4,6 +4,34 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
+## 升级到 v1.72.1（WSL/产物导出与 Codex 自检修复）
+
+1. 停止后端并备份 `data/`（`tar -czf` 或 `anvil upgrade --backup`）。
+2. 更新代码/安装包并重建前端：
+   ```bash
+   cd dev
+   pip install -r backend/requirements.txt
+   pip install -e agentcli
+   cd frontend && npm run rebuild
+   ```
+3. 重启后端；**无 schema 变化**，不需要迁移。
+4. 自检：
+   ```bash
+   anvil --version                    # 预期 anvil 1.72.1
+   anvil sandbox self-check --force   # 环境契约已 bump，刷新金丝雀证据
+   anvil upgrade --doctor
+   ```
+5. 行为变化（详见 `docs/v1.72.1-release.md`）：
+   - WSL2 直跑统一使用 `wsl.exe --exec`，含中文/空格/`$`/引号的路径不再被
+     WSL 默认 shell 二次展开。
+   - 产物导出接受 `tar -C out -czf - .` 的根目录成员；导出/解包失败出现在
+     作业 evidence 的 `runner.export_error`。
+   - 新增 Codex 金丝雀适配器；宿主 `CODEX_HOME` 路径透传，不复制认证文件。
+   - 兼容矩阵只认可当前 `ENV_CONTRACT_VERSION` 的金丝雀证据。
+6. 环境契约版本变化会改变 `policy_digest`，升级后角色运行时可能重建一次；
+   Windows + WSL2 真机冒烟清单见发布说明。
+7. 回滚：停止后端，恢复升级前备份与旧代码、重建前端后启动；无 schema 版本差异。
+
 ## 升级到 v1.72.0（交付件核心优先与 finding 产物归位）
 
 1. 停止后端并备份 `data/`（`tar -czf` 或 `anvil upgrade --backup`）。

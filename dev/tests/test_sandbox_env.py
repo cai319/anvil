@@ -175,6 +175,80 @@ def test_apply_standard_env_injects_host_claude_settings(tmp_path, monkeypatch):
     assert out["ANTHROPIC_AUTH_TOKEN"] == "proxy-token"
 
 
+def test_apply_standard_env_strips_codex_host_markers(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    tmp = tmp_path / "tmp"
+    home.mkdir(); tmp.mkdir()
+    monkeypatch.setattr(env.config, "SANDBOX_STRIP_ENV", frozenset({"HOST_CUSTOM"}))
+    out = env.apply_standard_env({
+        "CODEX_SESSION_ID": "host-session",
+        "CODEX_THREAD_ID": "host-thread",
+        "CODEX_TOOL_CALL_ID": "host-call",
+        "CODEX_CI": "1",
+        "CODEX_PERMISSION_PROFILE": "host-profile",
+        "CODEX_SANDBOX_FUTURE": "1",
+        "CODEX_HOME": str(tmp_path / "codex-home"),
+        "CODEX_API_KEY": "key",
+        "CODEX_ACCESS_TOKEN": "token",
+        "HOST_CUSTOM": "x",
+        "PATH": "/usr/bin",
+    }, home=home, tmp=tmp)
+    for key in ("CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_TOOL_CALL_ID",
+                "CODEX_CI", "CODEX_PERMISSION_PROFILE", "CODEX_SANDBOX_FUTURE",
+                "HOST_CUSTOM"):
+        assert key not in out
+    assert out["CODEX_HOME"] == str(tmp_path / "codex-home")
+    assert out["CODEX_API_KEY"] == "key"
+    assert out["CODEX_ACCESS_TOKEN"] == "token"
+
+
+def test_apply_standard_env_bridges_existing_codex_home(tmp_path):
+    home = tmp_path / "home"
+    tmp = tmp_path / "tmp"
+    home.mkdir(); tmp.mkdir()
+    profile = tmp_path / "profile"
+    codex = profile / ".codex"
+    codex.mkdir(parents=True)
+    out = env.apply_standard_env(
+        {"USERPROFILE": str(profile), "PATH": "/usr/bin"},
+        home=home, tmp=tmp, runtime_id="codex-cli")
+    assert out["CODEX_HOME"] == str(codex)
+
+
+def test_apply_standard_env_explicit_codex_home_wins(tmp_path):
+    home = tmp_path / "home"
+    tmp = tmp_path / "tmp"
+    home.mkdir(); tmp.mkdir()
+    custom = tmp_path / "custom-codex"
+    custom.mkdir()
+    out = env.apply_standard_env(
+        {"CODEX_HOME": str(custom), "USERPROFILE": str(tmp_path / "profile")},
+        home=home, tmp=tmp, runtime_id="codex-cli")
+    assert out["CODEX_HOME"] == str(custom)
+
+
+def test_apply_standard_env_drops_missing_codex_home(tmp_path):
+    home = tmp_path / "home"
+    tmp = tmp_path / "tmp"
+    home.mkdir(); tmp.mkdir()
+    missing = tmp_path / "missing-codex"
+    out = env.apply_standard_env(
+        {"CODEX_HOME": str(missing), "USERPROFILE": str(tmp_path / "profile")},
+        home=home, tmp=tmp, runtime_id="codex-cli")
+    assert "CODEX_HOME" not in out
+
+
+def test_apply_standard_env_does_not_bridge_codex_home_for_other_runtimes(tmp_path):
+    home = tmp_path / "home"
+    tmp = tmp_path / "tmp"
+    home.mkdir(); tmp.mkdir()
+    profile = tmp_path / "profile"
+    (profile / ".codex").mkdir(parents=True)
+    out = env.apply_standard_env(
+        {"USERPROFILE": str(profile)}, home=home, tmp=tmp, runtime_id="claude-code")
+    assert "CODEX_HOME" not in out
+
+
 def test_apply_standard_env_injects_host_claude_token(tmp_path, monkeypatch):
     home = tmp_path / "home"
     tmp = tmp_path / "tmp"

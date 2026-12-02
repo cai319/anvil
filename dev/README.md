@@ -133,5 +133,5 @@ Windows 安装、运行时发现和 `claude.exe` 注意事项见根 README 的�
 - CLI：[docs/cli-reference.md](../docs/cli-reference.md)
 - 问题板：[docs/issue-board.md](../docs/issue-board.md)
 - 术语：本地 `GLOSSARY.md`（开发者契约，不随仓库发布）
-- 变更记录：`docs/v*-release.md`；最新 [v1.72.0](../docs/v1.72.0-release.md)
+- 变更记录：`docs/v*-release.md`；最新 [v1.72.1](../docs/v1.72.1-release.md)
 - 测试说明：[tests/README.md](tests/README.md)
