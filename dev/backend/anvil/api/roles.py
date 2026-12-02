@@ -9,6 +9,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .. import services
+from ..db import prefer_cycle_sql
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import RoleIn, RoleOut, RoleRuntimeStatusOut, ToolsIn
 from ..services import ledger, role_space, tokens as tokens_service, utility
@@ -629,7 +630,8 @@ def role_runtime(slug: str, conn=Depends(get_db),
             step = conn.execute(
                 "SELECT ws.title FROM workflow_steps ws "
                 "JOIN workflows w ON w.id=ws.workflow_id "
-                "WHERE w.task_id=? AND ws.slice_key=? LIMIT 1",
+                f"WHERE w.task_id=? AND {prefer_cycle_sql('slice_key', qualifier='ws')}=? "
+                "LIMIT 1",
                 (ctx_task_id, ctx_slice_key),
             ).fetchone()
             slice_title = step["title"] if step else None

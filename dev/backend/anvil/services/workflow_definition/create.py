@@ -252,10 +252,10 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
             "depends_on_json, acceptance_json, gate, reviewer, contract, kind, on_reject_json, "
             "max_rework, rework_count, decision_authority, risk_level, reversible, escalate_json, "
             "decision_question, decision_options_json, evidence_required, scope_paths_json, "
-            "subagent_hint, artifact_json, slice_key, stage, source_step_id, cycle_key, slice_kind, "
+            "subagent_hint, artifact_json, stage, source_step_id, cycle_key, slice_kind, "
             "body_step_id, loop_id, loop_header_id, parent_slice_id, slice_index, "
             "cycle_spec_json, status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, sid, str(s.get("title") or sid), role,
              _apply_entry(
                  str(s.get("instructions") or s.get("description") or ""),
@@ -268,9 +268,9 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
              jdumps(meta["decision_options"]),
              1 if (meta["evidence_required"] or (weight == "strict" and kind == "task")) else 0,
              jdumps(meta["scope_paths"]), meta["subagent_hint"],
-             jdumps(meta["artifact"] or {}), s.get("slice_key"),
+             jdumps(meta["artifact"] or {}),
              s.get("stage"), s.get("source_step_id"),
-             s.get("cycle_key") or s.get("slice_key"),
+             s.get("cycle_key") or s.get("slice_key") or sid,
              str(s.get("slice_kind") or "plain"),
              s.get("body_step_id"), s.get("loop_id"), s.get("loop_header_id"),
              s.get("parent_slice_id"), s.get("slice_index"),

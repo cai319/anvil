@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config
+from ..db import prefer_cycle_sql
 from ..util import (ConflictError, jdumps, jloads, new_id, now_iso,
                     read_text_file)
 from . import ledger
@@ -253,14 +254,14 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
         meta.get("module"), meta.get("confidence"), now, source,
         meta.get("content_hash"), card_title, card_tldr, jdumps(card_fields),
         practice_task_id, practice_run_id, outcome, verified_at, status,
-        jdumps(source_knowledge or []), meta.get("slice_key"), meta.get("slice_key"),
+        jdumps(source_knowledge or []), meta.get("slice_key"),
     )
     columns = (
         "id, role_slug, path, content, created_at, kind, scope, "
         "task_id, source_task, tags_json, repo, repo_id, module, confidence, updated_at, "
         "source, content_hash, title, tldr, fields_json, practice_task_id, "
         "practice_run_id, outcome, verified_at, status, source_knowledge_json, "
-        "slice_key, cycle_key"
+        "cycle_key"
     )
     placeholders = ",".join("?" for _ in values)
     if _notes_path_is_unique(conn):
@@ -278,7 +279,7 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
             "practice_run_id=excluded.practice_run_id, outcome=excluded.outcome, "
             "verified_at=excluded.verified_at, status=excluded.status, "
             "source_knowledge_json=excluded.source_knowledge_json, "
-            "slice_key=excluded.slice_key, cycle_key=excluded.cycle_key",
+            "cycle_key=excluded.cycle_key",
             values)
     else:
         conn.execute("DELETE FROM notes WHERE role_slug=? AND path=?",
@@ -657,8 +658,9 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
     if slice_key:
         lines.append(f"- 切片：{slice_key}")
     # 最近结论放在工作流进度之前：快照有长度上限时，优先保住角色自己的判断。
+    cycle_expr = prefer_cycle_sql("slice_key")
     act_clause, act_params = (
-        ("task_id=? AND (slice_key=? OR slice_key IS NULL)",
+        (f"task_id=? AND ({cycle_expr}=? OR {cycle_expr} IS NULL)",
          (task_id, slice_key)) if slice_key else ("task_id=?", (task_id,)))
     acts = conn.execute(
         "SELECT role_slug, kind, payload_json FROM activities "
@@ -682,8 +684,9 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
         step_clause = ""
         step_params: list = [wf["id"]]
         if slice_key:
-            step_clause = (" AND (slice_key=? OR slice_key IS NULL "
-                           "OR slice_key='' OR kind='plan_slices')")
+            step_expr = prefer_cycle_sql("slice_key")
+            step_clause = (f" AND ({step_expr}=? OR {step_expr} IS NULL "
+                           f"OR {step_expr}='' OR kind='plan_slices')")
             step_params.append(slice_key)
         steps = conn.execute(
             "SELECT step_id, title, role_slug, status, summary, feedback "

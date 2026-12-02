@@ -15,6 +15,7 @@ import tomllib
 from fnmatch import fnmatch
 from pathlib import Path
 
+from ..db import prefer_cycle_sql
 from ..util import now_iso
 from . import env_integrity
 
@@ -374,7 +375,8 @@ def for_slice(conn, workflow_id: str, slice_key: str | None
         return None
     row = conn.execute(
         "SELECT step_id, slice_lock_json FROM workflow_steps "
-        "WHERE workflow_id=? AND slice_key=? AND step_id LIKE '%.scope' "
+        f"WHERE workflow_id=? AND {prefer_cycle_sql('slice_key')}=? "
+        "AND step_id LIKE '%.scope' "
         "AND slice_lock_json IS NOT NULL ORDER BY rowid LIMIT 1",
         (workflow_id, slice_key)).fetchone()
     if row is None or not row["slice_lock_json"]:

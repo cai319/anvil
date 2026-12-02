@@ -48,7 +48,7 @@ def revision_env(tmp_path):
     # auth 已全部完成，pay 仍全部 pending；F1 依赖 pay.decide。
     conn.execute(
         "UPDATE workflow_steps SET status='approved' "
-        "WHERE workflow_id=? AND slice_key='auth'", (wf["id"],))
+        "WHERE workflow_id=? AND cycle_key='auth'", (wf["id"],))
     conn.commit()
     yield conn, wf["id"]
     conn.close()
@@ -405,7 +405,7 @@ def test_revision_cannot_remove_all_slices(revision_env):
     conn, wid = revision_env
     # 把 auth 也置回 pending，使全部切片可重建；全部删除仍应拒绝。
     conn.execute(
-        "UPDATE workflow_steps SET status='pending' WHERE workflow_id=? AND slice_key='auth'",
+        "UPDATE workflow_steps SET status='pending' WHERE workflow_id=? AND cycle_key='auth'",
         (wid,))
     conn.commit()
     impact = wf_service.preview_revision(conn, wid, {"remove_slices": ["auth", "pay"]})

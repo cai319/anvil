@@ -646,14 +646,19 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
 
 # ---- 显式 replan 与弱化检测（v1.62 #10）------------------------------------
 
+def _step_cycle(step: dict) -> str:
+    """步骤所属 cycle：cycle_key 为权威字段，旧定义/旧行回退 slice_key。"""
+    return str(step.get("cycle_key") or step.get("slice_key") or "").strip()
+
+
 def _slice_scope_step(wf: dict, step: dict) -> dict:
     """把任意切片步骤解析为该切片的 scope 步骤。"""
-    slice_key = str(step.get("slice_key") or "").strip()
+    slice_key = _step_cycle(step)
     if not slice_key:
         raise ConflictError("replan requires a slice step")
     scope = next(
         (s for s in wf["steps"]
-         if s.get("slice_key") == slice_key
+         if _step_cycle(s) == slice_key
          and str(s.get("step_id") or "").endswith(".scope")), None)
     if scope is None:
         raise ConflictError(f"slice {slice_key} has no scope step")
@@ -828,7 +833,7 @@ def _replan_slice_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         new_hash = slice_spec_service.spec_hash(baseline_spec)
 
         covered, job_ids = _red_evidence_ids(
-            conn, wf, str(scope.get("slice_key") or ""), red_evidence)
+            conn, wf, _step_cycle(scope), red_evidence)
         weakening = (slice_spec_service.weakening_diff(
             old_spec, baseline_spec, red_evidence=covered)
             if parsed_new is not None else [])
@@ -847,7 +852,7 @@ def _replan_slice_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 conn, "slice.human_approval_required",
                 task_id=wf["task_id"], workflow_id=wid,
                 execution_no=wf.get("execution_no"),
-                step_id=scope["step_id"], slice_key=scope.get("slice_key"),
+                step_id=scope["step_id"], slice_key=_step_cycle(scope),
                 actor_type="role", actor=role or "unknown",
                 payload={"action": "replan", "reason": reason,
                          "old_spec_hash": old_hash,
@@ -871,7 +876,7 @@ def _replan_slice_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             "WHERE workflow_id=? AND step_id=?",
             (wid, scope["step_id"]))
         _cancel_slice_check_jobs(
-            conn, wid, scope["step_id"], str(scope.get("slice_key") or ""), now)
+            conn, wid, scope["step_id"], _step_cycle(scope), now)
 
         updated = {
             "count": count + 1,
@@ -900,7 +905,7 @@ def _replan_slice_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             conn, "slice.replanned",
             task_id=wf["task_id"], workflow_id=wid,
             execution_no=wf.get("execution_no"),
-            step_id=scope["step_id"], slice_key=scope.get("slice_key"),
+            step_id=scope["step_id"], slice_key=_step_cycle(scope),
             actor_type="human" if actor_is_human else "role",
             actor=role or "system",
             payload={"reason": reason, "old_spec_hash": old_hash,

@@ -58,7 +58,8 @@ def test_dispatch_creates_non_blocking_child_task(env):
     assert task["type"] == "dispatch"
     assert task["assignee"] == "dev"
     assert task["source_task_id"] == source["id"]
-    assert task["source_slice_key"] == "A"
+    assert task["source_cycle_key"] == "A"
+    assert task["source_slice_key"] in (None, "")
     assert task["requested_by"] == "qa"
     assert task["dispatch_status"] == "open"
     # 继承来源任务的 repo/workspace；但对话上下文独立。

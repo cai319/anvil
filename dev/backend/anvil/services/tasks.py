@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import config, run_status
-from ..db import prefer_cycle_key
+from ..db import prefer_cycle_key, prefer_cycle_sql
 from ..util import (ConflictError, jdumps, jloads, new_id, now_iso, read_text_file,
                     safe_repo_segment, validate_component_id, validate_repo_name)
 from . import (delegation_lineage, governance, knowledge, knowledge_binding,
@@ -1904,6 +1904,7 @@ def _mention_scope_sql(slice_key: str | None, step_id: str | None,
     时间线行里 audit 的 step/slice 始终为 NULL，因此这些条件只约束 activities。
     """
     prefix = f"{alias}." if alias else ""
+    cycle_expr = prefer_cycle_sql("slice_key", qualifier=alias)
     clauses: list[str] = []
     params: list = []
     if step_id:
@@ -1912,15 +1913,15 @@ def _mention_scope_sql(slice_key: str | None, step_id: str | None,
         if slice_key:
             # 没有 step 坐标的历史事件按 cycle/slice 归属过滤。
             clauses.append(
-                f"({prefix}step_id IS NOT NULL OR {prefix}slice_key IS NULL "
-                f"OR {prefix}slice_key=?)")
+                f"({prefix}step_id IS NOT NULL OR {cycle_expr} IS NULL "
+                f"OR {cycle_expr}=?)")
             params.append(slice_key)
     elif slice_key:
         clauses.append(
-            f"({prefix}slice_key IS NULL OR {prefix}slice_key=?)")
+            f"({cycle_expr} IS NULL OR {cycle_expr}=?)")
         params.append(slice_key)
     else:
-        clauses.append(f"{prefix}slice_key IS NULL")
+        clauses.append(f"{cycle_expr} IS NULL")
     return clauses, params
 
 

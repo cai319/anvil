@@ -107,7 +107,7 @@ async def test_me_inbox_scopes_by_cycle_key(client, app):
     assert [i["text"] for i in legacy.json()["items"]] == texts
 
 
-async def test_me_inbox_commit_cycle_key_dual_writes_cursor(client, app):
+async def test_me_inbox_commit_cycle_key_writes_cycle_only_cursor(client, app):
     await client.post(f"{API}/tasks", json=task_payload(
         id="T-IB-COMMIT", assignees=["developer"]), headers=auth_headers())
     conn = open_conn(app.state.db_path)
@@ -141,7 +141,7 @@ async def test_me_inbox_commit_cycle_key_dual_writes_cursor(client, app):
     finally:
         conn.close()
     assert row is not None
-    assert row["slice_key"] == "A"
+    assert row["slice_key"] in (None, "")
     assert row["cycle_key"] == "A"
 
     a_after = await client.get(

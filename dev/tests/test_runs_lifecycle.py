@@ -33,13 +33,13 @@ def _run_keys(conn, rid):
         "SELECT slice_key, cycle_key FROM runs WHERE id=?", (rid,)).fetchone()
 
 
-def test_create_run_accepts_cycle_key_and_dual_writes(conn):
-    """T42 migrate：run 生命周期以 cycle_key 为主，写路径仍双写 slice_key。"""
+def test_create_run_writes_cycle_only(conn):
+    """#180：run 生命周期只写 cycle_key，legacy 兼容列为空。"""
     run = runs_service.create_run(conn, "qa-role", cycle_key="cycle-a")
     assert run["cycle_key"] == "cycle-a"
-    assert run["slice_key"] == "cycle-a"  # 兼容列继续写入
+    assert run["slice_key"] in (None, "")
     row = _run_keys(conn, run["id"])
-    assert row["slice_key"] == "cycle-a"
+    assert row["slice_key"] in (None, "")
     assert row["cycle_key"] == "cycle-a"
 
 
@@ -47,14 +47,14 @@ def test_create_run_prefers_cycle_key_over_slice_key(conn):
     run = runs_service.create_run(
         conn, "qa-role", cycle_key="new-cycle", slice_key="old-slice")
     assert run["cycle_key"] == "new-cycle"
-    assert run["slice_key"] == "new-cycle"
+    assert run["slice_key"] in (None, "")
     assert _run_keys(conn, run["id"])["cycle_key"] == "new-cycle"
 
 
 def test_create_run_slice_key_fallback_still_works(conn):
-    """旧调用点只传 slice_key 时仍按 cycle 语义落库并双写。"""
+    """旧调用点只传 slice_key 时仍按 cycle 语义落库（只写 cycle_key）。"""
     run = runs_service.create_run(conn, "qa-role", slice_key="legacy-cycle")
-    assert run["slice_key"] == "legacy-cycle"
+    assert run["slice_key"] in (None, "")
     assert run["cycle_key"] == "legacy-cycle"
     assert _run_keys(conn, run["id"])["cycle_key"] == "legacy-cycle"
 
@@ -81,7 +81,7 @@ def test_set_status_records_cycle_key_in_event_and_activity(conn):
 
     activity = conn.execute(
         "SELECT slice_key, cycle_key FROM activities WHERE kind='run'").fetchone()
-    assert activity["slice_key"] == "new-cycle"
+    assert activity["slice_key"] in (None, "")
     assert activity["cycle_key"] == "new-cycle"
 
 

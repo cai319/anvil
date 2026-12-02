@@ -40,11 +40,11 @@ def record(conn: sqlite3.Connection, *, run_id: str | None, role_slug: str,
         return None
     cur = conn.execute(
         "INSERT INTO context_manifests "
-        "(run_id, role_slug, task_id, slice_key, cycle_key, kind, stage, "
+        "(run_id, role_slug, task_id, cycle_key, kind, stage, "
         " budget_chars, total_chars, overrun_chars, blocks_json, omitted_json, "
         " created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (run_id, role_slug, task_id, slice_key, slice_key, kind, stage,
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (run_id, role_slug, task_id, slice_key, kind, stage,
          int(budget_chars),
          int(total_chars),
          max(0, int(overrun_chars)),
