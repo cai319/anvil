@@ -28,8 +28,6 @@ REEXPORTED = [
     (constants, "_setting"),
     (constants, "_has_column"),
     (queries, "count_legacy_failed_workflows"),
-    (queries, "prefer_cycle_key"),
-    (queries, "prefer_cycle_sql"),
     (queries, "backfill_slice_cycle_keys"),
     (queries, "missing_cycle_key_counts"),
     (queries, "warn_missing_cycle_keys"),
@@ -80,7 +78,9 @@ def test_cycle_backfill_query_helper_roundtrip(tmp_path):
         conn.close()
 
 
-def test_query_helper_is_importable_from_submodule():
-    from anvil.db.queries import prefer_cycle_key
+def test_query_helpers_are_importable_from_submodule():
+    # #181 removed the read-fallback helpers; migrate/sentinel helpers remain.
+    from anvil.db.queries import backfill_slice_cycle_keys, missing_cycle_key_counts
 
-    assert prefer_cycle_key({"slice_key": "s", "cycle_key": None})["cycle_key"] == "s"
+    assert callable(backfill_slice_cycle_keys)
+    assert callable(missing_cycle_key_counts)

@@ -63,6 +63,7 @@ from .migrations import (
     _migrate_dispatch_child_v1,
     _migrate_dispatch_notify_v1,
     _migrate_finding_external_submit_v1,
+    _migrate_inbox_cursor_cycle_v1,
     _migrate_issue_board_v1,
     _migrate_knowledge_completion_v1,
     _migrate_knowledge_hits_v1,
@@ -110,8 +111,6 @@ from .queries import (
     backfill_slice_cycle_keys,
     count_legacy_failed_workflows,
     missing_cycle_key_counts,
-    prefer_cycle_key,
-    prefer_cycle_sql,
     warn_missing_cycle_keys,
 )
 from .schema import (
@@ -157,6 +156,7 @@ __all__ = [
     "_migrate_dispatch_child_v1",
     "_migrate_dispatch_notify_v1",
     "_migrate_finding_external_submit_v1",
+    "_migrate_inbox_cursor_cycle_v1",
     "_migrate_issue_board_v1",
     "_migrate_knowledge_completion_v1",
     "_migrate_knowledge_hits_v1",
@@ -212,8 +212,6 @@ __all__ = [
     "logger",
     "missing_cycle_key_counts",
     "open_conn",
-    "prefer_cycle_key",
-    "prefer_cycle_sql",
     "schema_version",
     "warn_missing_cycle_keys",
 ]

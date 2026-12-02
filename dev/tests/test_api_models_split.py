@@ -1,0 +1,126 @@
+"""Ticket #188: split the OpenAPI contract models into a package by domain.
+
+The refactor moves model classes out of the ~2k-line ``anvil.api_models``
+module into ``anvil.api_models.<domain>`` while the legacy import path keeps
+exposing every public model, so route registration does not change.
+
+The generated OpenAPI document must stay byte-for-byte identical (canonical
+JSON). The digest below was captured from the pre-split module through the
+existing ``dev/backend/dump_openapi.py`` seam (327 paths / 290 schemas).
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import pkgutil
+from pathlib import Path
+
+from anvil import api_models
+
+# sha256 of canonical JSON (sort_keys=True, compact separators) dumped before
+# the split. A mismatch means a model, field, route, or schema changed.
+# Re-captured for v1.71.0: the only delta from the 1.70.0 digest is the
+# version-pinned `info.version` field ("1.70.0" -> "1.71.0").
+OPENAPI_SHA256 = "b5621748cb25a3dd50bb53f89d4071fe08100faf8cad38d735b26256a4330c8e"
+
+MAX_DOMAIN_MODULE_LINES = 700
+MIN_DOMAIN_MODULES = 12
+
+# Names that were reachable on the flat module and must remain reachable on the
+# package. Includes names that the flat module re-imported from ``anvil.schemas``.
+LEGACY_SURFACE = (
+    "ApiModel",
+    "ContractRouter",
+    "RESPONSE_MODELS",
+    "ActivityOut",
+    "PlannerRunOut",
+    "TaskDeliverablesOut",
+    "InboxOut",
+    "ActionCardOut",
+    "CheckLedgerReportOut",
+    "StepPacketOut",
+    "MeOut",
+    "NoteOut",
+    "KnowledgeCardOut",
+    "ChannelOut",
+    "TickOut",
+    "RunResetOut",
+    "SandboxJobOut",
+    "RoleVersionOut",
+    "RuntimeProposalOut",
+    "WorkflowTemplateOut",
+    "EventsStatsOut",
+    "RsiCandidateOut",
+    # Re-imported from anvil.schemas by the flat module.
+    "FindingBoardOut",
+    "FindingOut",
+    "FindingSummaryOut",
+    "RoleOut",
+    "RunOut",
+    "SubagentRecordOut",
+    "TaskDispatchOut",
+    "TaskKnowledgeOut",
+    "WorkflowOut",
+    "WorkspaceKnowledgeOut",
+)
+
+
+def _domain_module_names() -> list[str]:
+    return sorted(
+        info.name
+        for info in pkgutil.iter_modules(api_models.__path__)
+        if not info.name.startswith("_")
+    )
+
+
+def test_legacy_entry_point_is_a_package_split_by_domain():
+    assert hasattr(api_models, "__path__"), "anvil.api_models must be a package"
+    assert len(_domain_module_names()) >= MIN_DOMAIN_MODULES
+
+
+def test_no_single_module_is_a_god_module():
+    package_dir = Path(api_models.__file__).parent
+    sizes = {
+        path.name: len(path.read_text(encoding="utf-8").splitlines())
+        for path in package_dir.glob("*.py")
+    }
+    oversized = {name: n for name, n in sizes.items() if n > MAX_DOMAIN_MODULE_LINES}
+    assert oversized == {}, f"modules over {MAX_DOMAIN_MODULE_LINES} lines: {oversized}"
+
+
+def test_every_domain_model_is_reexported_from_the_legacy_path():
+    exported: list[tuple[str, str, object]] = []
+    for module_name in _domain_module_names():
+        module = importlib.import_module(f"anvil.api_models.{module_name}")
+        for name, value in vars(module).items():
+            if name.startswith("_"):
+                continue
+            if getattr(value, "__module__", None) == module.__name__:
+                exported.append((module_name, name, value))
+            elif getattr(value, "__module__", "").startswith(module.__name__):
+                exported.append((module_name, name, value))
+
+    assert exported, "no models found in domain modules"
+    missing = [
+        f"{module_name}.{name}"
+        for module_name, name, value in exported
+        if getattr(api_models, name, None) is not value
+    ]
+    assert missing == [], f"not re-exported from anvil.api_models: {missing}"
+
+
+def test_legacy_surface_still_resolves():
+    for name in LEGACY_SURFACE:
+        assert getattr(api_models, name, None) is not None, name
+
+
+def test_response_registry_is_unchanged():
+    assert len(api_models.RESPONSE_MODELS) == 290
+
+
+def test_generated_openapi_json_is_identical_to_pre_split(app):
+    spec = app.openapi()
+    canonical = json.dumps(
+        spec, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    assert hashlib.sha256(canonical.encode("utf-8")).hexdigest() == OPENAPI_SHA256

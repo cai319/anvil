@@ -40,6 +40,12 @@ pytest tests/api/test_inbox.py -q
 pytest tests/api/test_clarification_api.py -q
 ```
 
+## service / API 测试所有权
+
+每一对 service↔API 测试的契约归属（哪层拥有领域/持久化、哪层只保留 HTTP/序列化
+smoke）见 `tests/contract-ownership.md`。新增或修改测试时先查该表，避免同一领域
+规则在两个层次重复断言。
+
 ## 契约假设
 
 - **任务五态**：`todo/in_progress/in_review/done/closed`。`done` 是评审通过后的成功终态，

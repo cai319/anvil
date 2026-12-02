@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .. import config
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
-from . import ledger
+from . import ledger, workflow_state
 
 EVIDENCE_KINDS = {"file", "test", "command", "artifact", "url", "note"}
 EVIDENCE_TTL_HOURS = 24
@@ -171,7 +171,7 @@ def _dependency_integrity(conn: sqlite3.Connection, wf: dict,
     try:
         from . import lock_set
         return lock_set.dependency_integrity_for_slice(
-            conn, wf["id"], step.get("slice_key"))
+            conn, wf["id"], step.get("cycle_key"))
     except Exception:  # noqa: BLE001 —— 读取失败不阻塞评审包
         return None
 
@@ -442,10 +442,9 @@ def ensure_packet(conn: sqlite3.Connection, wf: dict, step: dict,
     submitted_at = now
     if current and current["status"] in ("pending_human", "pending_ai"):
         submitted_at = step.get("submitted_at") or current.get("created_at") or now
-    conn.execute(
-        "UPDATE workflow_steps SET packet_id=?, submitted_at=? "
-        "WHERE workflow_id=? AND step_id=?",
-        (packet_id, submitted_at, wf["id"], step["step_id"]))
+    workflow_state.record_step_packet(
+        conn, wf["id"], step["step_id"], packet_id=packet_id,
+        submitted_at=submitted_at)
     ledger.emit(
         conn, "gate.packet_created", task_id=wf["task_id"], workflow_id=wf["id"],
         execution_no=wf.get("execution_no"), step_id=step["step_id"],
@@ -516,9 +515,8 @@ def record_decision(conn: sqlite3.Connection, wf: dict, step: dict, *,
     if closes_packet:
         conn.execute(
             "UPDATE gate_packets SET status='decided' WHERE id=?", (packet["id"],))
-    conn.execute(
-        "UPDATE workflow_steps SET packet_id=? WHERE workflow_id=? AND step_id=?",
-        (packet["id"], wf["id"], step["step_id"]))
+    workflow_state.record_step_packet(
+        conn, wf["id"], step["step_id"], packet_id=packet["id"])
     ledger.emit(
         conn, "decision.recorded", task_id=wf["task_id"], workflow_id=wf["id"],
         execution_no=wf.get("execution_no"), step_id=step["step_id"],

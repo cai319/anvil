@@ -59,7 +59,6 @@ class SubagentTrackerMixin:
                     "native_session_id": session_id,
                     "parent_tool_use_id": parent_tool_use_id,
                     "cycle_key": cycle_key,
-                    "slice_key": cycle_key,
                     "step_id": step_id,
                 }
                 if self._subagent_terminal(run_id, tool_id):
@@ -168,7 +167,7 @@ class SubagentTrackerMixin:
             try:
                 now = now_iso()
                 run = conn.execute(
-                    "SELECT native_session_id, slice_key, cycle_key, step_id FROM runs WHERE id=?",
+                    "SELECT native_session_id, cycle_key, step_id FROM runs WHERE id=?",
                     (run_id,)).fetchone()
                 conn.execute(
                     "INSERT INTO run_subagents "
@@ -176,8 +175,8 @@ class SubagentTrackerMixin:
                     " description, prompt_summary, status, started_at, ended_at, "
                     " result_summary, context_available, subagent_type, "
                     " proc_generation, native_session_id, parent_tool_use_id, "
-                    " slice_key, cycle_key, step_id, interrupt_reason, updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                    " cycle_key, step_id, interrupt_reason, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(run_id, tool_use_id) DO UPDATE SET "
                     # 终态不可被重复 tool_use 重置；仅 running 行接受新状态。
                     "status=CASE WHEN run_subagents.status='running' "
@@ -200,7 +199,6 @@ class SubagentTrackerMixin:
                     "  run_subagents.native_session_id), "
                     "parent_tool_use_id=COALESCE(excluded.parent_tool_use_id, "
                     "  run_subagents.parent_tool_use_id), "
-                    "slice_key=COALESCE(excluded.slice_key, run_subagents.slice_key), "
                     "cycle_key=COALESCE(excluded.cycle_key, run_subagents.cycle_key), "
                     "step_id=COALESCE(excluded.step_id, run_subagents.step_id), "
                     "context_available=MAX(run_subagents.context_available, "
@@ -217,10 +215,8 @@ class SubagentTrackerMixin:
                      info.get("native_session_id") or (
                          run["native_session_id"] if run else None),
                      info.get("parent_tool_use_id"),
-                     info.get("slice_key") or (run["slice_key"] if run else None),
-                     info.get("cycle_key") or info.get("slice_key") or (
-                         run["cycle_key"] if run else None) or (
-                         run["slice_key"] if run else None),
+                     info.get("cycle_key") or (
+                         run["cycle_key"] if run else None),
                      info.get("step_id") or (run["step_id"] if run else None),
                      info.get("interrupt_reason"), now))
                 conn.commit()

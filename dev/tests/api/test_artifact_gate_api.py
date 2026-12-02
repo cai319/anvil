@@ -96,7 +96,6 @@ async def test_artifact_gate_api_blocks_approval_until_branch_matches(client, ap
     assert body["packet"]["artifact"]["spec"]["branch"] == "design/v1.1"
     verification = body["packet"]["artifact"]["verification"]
     assert verification["ok"] is False
-    assert verification["files"][0]["path"] == "docs/design.md"
     assert body["step"]["artifact_verification"]["ok"] is False
 
     blocked = await client.post(
@@ -105,14 +104,12 @@ async def test_artifact_gate_api_blocks_approval_until_branch_matches(client, ap
     assert blocked.status_code == 409, blocked.text
     assert "artifact_gate_failed" in blocked.text
 
-    commit = _commit(repo, "design/v1.1", {"docs/design.md": new}, "v1.1")
+    _commit(repo, "design/v1.1", {"docs/design.md": new}, "v1.1")
     passed = await client.post(
         f"{API}/workflows/{wf['id']}/steps/S1/review", headers=human_headers(),
         json={"approve": True, "feedback": "通过"})
     assert passed.status_code == 200, passed.text
     step = next(s for s in passed.json()["steps"] if s["step_id"] == "S1")
     assert step["status"] == "approved"
-    verification = step["artifact_verification"]
-    assert verification["ok"] is True
-    assert verification["commit"] == commit
-    assert verification["files"][0]["actual_sha256"] == _sha(new)
+    # 指纹/commit 校验细节由 tests/test_artifact_gate.py 拥有；API 只 smoke 结果。
+    assert step["artifact_verification"]["ok"] is True

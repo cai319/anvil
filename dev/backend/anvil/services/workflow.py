@@ -18,6 +18,7 @@ from __future__ import annotations
 # 兼容：调用方/测试仍可能访问 workflow.reviews 等子模块属性。
 from .. import config  # noqa: F401
 from . import dossier, leases, ledger, reviews, weights  # noqa: F401
+from . import workflow_state  # noqa: F401  (#184 canonical status writer)
 from .workflow_common import (  # noqa: F401
     STEP_DONE, _steps, get_workflow, get_for_task, list_for_task,
     _assert_current_run, _step_activity, _mention, open_delegations,
@@ -78,5 +79,6 @@ __all__ = [
     'renew_step_lease_for_run', 'submit_step', 'retry_step', 'check_step_run_restart',
     'rebind_run_to_step', 'fail_step', 'decide_step', 'escalate_step', 'review_step',
     'replan_slice', 'replan_step',
-    'gates', 'task_review_blocker', 'finalize_task_review_if_ready'
+    'gates', 'task_review_blocker', 'finalize_task_review_if_ready',
+    'workflow_state'
 ]

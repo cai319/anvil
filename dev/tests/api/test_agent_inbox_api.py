@@ -75,7 +75,7 @@ async def test_inbox_resolves_task_from_active_run(client, app):
 
 
 async def test_me_inbox_scopes_by_cycle_key(client, app):
-    """T42：收件箱 scope 用 cycle_key，旧 slice_key 参数仍兼容。"""
+    """收件箱 scope 用 cycle_key；legacy slice_key 参数 v1.71 #182 起 422。"""
     await client.post(f"{API}/tasks", json=task_payload(
         id="T-IB-CYCLE", assignees=["developer"]), headers=auth_headers())
     conn = open_conn(app.state.db_path)
@@ -103,11 +103,11 @@ async def test_me_inbox_scopes_by_cycle_key(client, app):
     legacy = await client.get(
         f"{API}/me/inbox?task_id=T-IB-CYCLE&slice_key=A",
         headers=auth_headers("developer"))
-    assert legacy.json()["cycle_key"] == "A"
-    assert [i["text"] for i in legacy.json()["items"]] == texts
+    assert legacy.status_code == 422, legacy.text
+    assert "cycle_key" in str(legacy.json()["detail"])
 
 
-async def test_me_inbox_commit_cycle_key_dual_writes_cursor(client, app):
+async def test_me_inbox_commit_cycle_key_writes_cycle_only_cursor(client, app):
     await client.post(f"{API}/tasks", json=task_payload(
         id="T-IB-COMMIT", assignees=["developer"]), headers=auth_headers())
     conn = open_conn(app.state.db_path)
@@ -131,18 +131,7 @@ async def test_me_inbox_commit_cycle_key_dual_writes_cursor(client, app):
     assert body["cycle_key"] == "A"
     assert "slice_key" not in body
     assert body["cursor"] == up_to
-
-    conn = open_conn(app.state.db_path)
-    try:
-        row = conn.execute(
-            "SELECT slice_key, cycle_key FROM role_inbox_cursors "
-            "WHERE role_slug='developer' AND task_id='T-IB-COMMIT' "
-            "AND COALESCE(cycle_key, slice_key)='A'").fetchone()
-    finally:
-        conn.close()
-    assert row is not None
-    assert row["slice_key"] == "A"
-    assert row["cycle_key"] == "A"
+    # cursor 行只写 cycle_key 的持久化由 tests/test_agent_inbox.py 拥有。
 
     a_after = await client.get(
         f"{API}/me/inbox?task_id=T-IB-COMMIT&cycle_key=A",
@@ -168,8 +157,8 @@ async def test_bound_session_uses_run_cycle_key(client, app):
         conn.execute(
             "INSERT INTO sessions (token, role_slug, run_id, task_id, created_at) "
             "VALUES ('tok-bound','developer','R-BOUND','T-BOUND',?)", (now_iso(),))
-        _activity(conn, "T-BOUND", "run-cycle-msg", slice_key="run-cycle")
-        _activity(conn, "T-BOUND", "other-cycle-msg", slice_key="legacy-cycle")
+        _activity(conn, "T-BOUND", "run-cycle-msg", cycle_key="run-cycle")
+        _activity(conn, "T-BOUND", "other-cycle-msg", cycle_key="legacy-cycle")
         conn.commit()
     finally:
         conn.close()
@@ -185,22 +174,22 @@ async def test_bound_session_uses_run_cycle_key(client, app):
     assert "other-cycle-msg" not in texts
 
 
-async def test_bound_session_falls_back_to_run_slice_key(client, app):
-    """旧 run 只有 slice_key 时，绑定会话仍能按 cycle 语义定 scope。"""
+async def test_bound_session_reads_run_cycle_key(client, app):
+    """绑定会话按 run 的 cycle_key 定 scope（回填后的旧 run 同样可读）。"""
     await client.post(f"{API}/tasks", json=task_payload(
         id="T-BOUND-LEGACY", assignees=["developer"]), headers=auth_headers())
     conn = open_conn(app.state.db_path)
     try:
         conn.execute(
-            "INSERT INTO runs (id, role_slug, task_id, status, started_at, slice_key) "
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, cycle_key) "
             "VALUES ('R-BOUND-LEGACY','developer','T-BOUND-LEGACY','suspended',?,"
             " 'legacy-cycle')", (now_iso(),))
         conn.execute(
             "INSERT INTO sessions (token, role_slug, run_id, task_id, created_at) "
             "VALUES ('tok-bound-legacy','developer','R-BOUND-LEGACY',"
             "'T-BOUND-LEGACY',?)", (now_iso(),))
-        _activity(conn, "T-BOUND-LEGACY", "legacy-msg", slice_key="legacy-cycle")
-        _activity(conn, "T-BOUND-LEGACY", "other-msg", slice_key="other-cycle")
+        _activity(conn, "T-BOUND-LEGACY", "legacy-msg", cycle_key="legacy-cycle")
+        _activity(conn, "T-BOUND-LEGACY", "other-msg", cycle_key="other-cycle")
         conn.commit()
     finally:
         conn.close()

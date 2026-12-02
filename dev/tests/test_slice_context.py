@@ -306,16 +306,16 @@ def test_cic_excludes_other_slice_raw_messages(tmp_path, monkeypatch):
         conn.execute(
             "INSERT INTO tasks (id,title,status,created_at,updated_at) "
             "VALUES ('T1','t','in_progress',?,?)", (now, now))
-        for kind, body, slice_key in (
+        for kind, body, cycle_key in (
             ("comment", "A-only-message", "A"),
             ("comment", "B-secret-message", "B"),
             ("comment", "TASK-WIDE-MESSAGE", None),
         ):
             conn.execute(
                 "INSERT INTO activities "
-                "(task_id,role_slug,kind,payload_json,slice_key,created_at) "
+                "(task_id,role_slug,kind,payload_json,cycle_key,created_at) "
                 "VALUES ('T1','dev',?,?,?,?)",
-                (kind, jdumps({"body": body}), slice_key, now))
+                (kind, jdumps({"body": body}), cycle_key, now))
         conn.commit()
 
         mgr = daemon_service.DaemonManager(str(tmp_path / "t.db"), enabled=False)

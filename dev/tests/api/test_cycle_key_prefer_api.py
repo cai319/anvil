@@ -1,7 +1,7 @@
-"""T45（#102）migrate + T46（#103）contract：公开 API 只用 ``cycle_key``。
+"""T45（#102）migrate + T46（#103）contract + #182 input rejection。
 
-请求体/查询参数仍接受 ``cycle_key`` 并优先于旧 ``slice_key`` 别名；响应在
-contract 阶段只暴露 ``cycle_key``，旧字段不再出现在公开输出中。
+``cycle_key`` 是唯一公开的 cycle 输入；响应只暴露 ``cycle_key``。v1.71 #182
+起 legacy ``slice_key`` 输入直接 422，不再静默接受或回退。
 """
 from __future__ import annotations
 
@@ -61,17 +61,15 @@ async def test_create_run_prefers_cycle_key(client):
     assert "slice_key" not in run
 
 
-async def test_create_run_cycle_key_wins_over_slice_key(client):
+async def test_create_run_rejects_slice_key_even_with_cycle_key(client):
     await _seed(client)
     r = await client.post(
         f"{API}/runs",
         json={"role_slug": "qa-role", "cycle_key": "new", "slice_key": "old"},
         headers=human_headers(),
     )
-    assert r.status_code == 201, r.text
-    run = r.json()
-    assert run["cycle_key"] == "new"
-    assert "slice_key" not in run
+    assert r.status_code == 422, r.text
+    assert "cycle_key" in str(r.json()["detail"])
 
 
 async def test_inbox_check_prefers_cycle_key(client, app):

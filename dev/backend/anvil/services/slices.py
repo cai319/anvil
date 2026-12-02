@@ -59,7 +59,7 @@ def _slice_payload(task_id: str, row: sqlite3.Row, fallback_index: int,
                    criteria: dict | None = None) -> dict:
     d = dict(row)
     step_id = str(d["step_id"])
-    cycle_key = str(d.get("cycle_key") or d.get("slice_key") or step_id)
+    cycle_key = str(d.get("cycle_key") or step_id)
     body_step_id = str(d.get("body_step_id") or step_id)
     loop_id = d.get("loop_id")
     kind = str(d.get("slice_kind") or ("loop_body" if loop_id else "plain"))
@@ -200,7 +200,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
                 seen_loops.add(step_id)
                 loop_order.append(step_id)
             continue
-        cycle_key = str(row["cycle_key"] or row["slice_key"] or step_id)
+        cycle_key = str(row["cycle_key"] or step_id)
         fallback_index = fallback_counters.get(cycle_key, 0)
         item = _slice_payload(
             task_id, row, fallback_index,

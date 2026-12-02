@@ -725,11 +725,12 @@ def latest_task_snapshot(conn: sqlite3.Connection, role_slug: str,
     """最近任务快照；slice_key 给定时只看本切片 + task-wide 快照。"""
     clause = ""
     params: list = [role_slug, task_id]
+    cycle_expr = "cycle_key"
     if slice_key:
-        clause = "AND (slice_key=? OR slice_key IS NULL) "
+        clause = f"AND ({cycle_expr}=? OR {cycle_expr} IS NULL) "
         params.append(slice_key)
     else:
-        clause = "AND slice_key IS NULL "
+        clause = f"AND {cycle_expr} IS NULL "
     row = conn.execute(
         "SELECT * FROM notes WHERE role_slug=? AND kind='task_snapshot' "
         "AND task_id=? AND scope='task' " + clause +

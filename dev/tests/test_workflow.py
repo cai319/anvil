@@ -197,6 +197,33 @@ def test_fail_step_ends_bound_run_so_advance_can_redispatch(conn):
     assert step["run_id"] == "r2"
 
 
+def test_fail_step_preserves_suspend_kind_and_system_workflow_actor(conn):
+    """#184 回归：步骤失败结束 suspended run 时保留 suspend_kind，actor=system/workflow。"""
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "x", "role": "dev"}]})
+    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, step_id, workflow_id, "
+        "suspend_kind, started_at) VALUES "
+        "('r1','dev','T1','suspended','S1',?,'environment',?)",
+        (wf["id"], now_iso()))
+    conn.commit()
+
+    wf_service.fail_step(conn, wf["id"], "S1", "lease_expired", "environment")
+
+    run = conn.execute(
+        "SELECT status, suspend_kind FROM runs WHERE id='r1'").fetchone()
+    assert run["status"] == "failed"
+    # 旧语义：步骤失败结束 run 不清除 suspend_kind。
+    assert run["suspend_kind"] == "environment"
+
+    event = conn.execute(
+        "SELECT actor_type, actor FROM events "
+        "WHERE event_type='run.status_changed'").fetchone()
+    assert event["actor_type"] == "system"
+    assert event["actor"] == "workflow"
+
+
 def test_fail_step_exhausted_marks_failed_without_human(conn, monkeypatch):
     """恢复预算耗尽后判失败，但只留非阻塞 comment，不产生待回复的 @human。"""
     monkeypatch.setattr(config, "AUTO_RECOVER_MAX_ATTEMPTS", 1)
@@ -666,7 +693,7 @@ def test_dynamic_slice_plan_expands_loops_and_rewires_final_step(conn):
     assert by_id["P1.auth.decide"]["kind"] == "decision"
     assert by_id["P1.auth.decide"]["on_reject"] == ["P1.auth.fix", "P1.auth.verify2"]
     assert by_id["P1.auth.decide"]["source_step_id"] == "P1"
-    assert by_id["P1.auth.decide"]["slice_key"] == "auth"
+    assert by_id["P1.auth.decide"]["cycle_key"] == "auth"
     # 下一片在上一片 decide 之后；最终步骤改挂到最后一片 decide
     assert by_id["P1.pay.execute"]["depends_on"] == ["P1.auth.decide"]
     assert by_id["F1"]["depends_on"] == ["P1.pay.decide"]
@@ -887,8 +914,8 @@ def test_advance_is_serialized(conn):
     assert started == ["S1"]
 
 
-def test_static_slice_steps_persist_slice_key(conn):
-    """静态 slices 也写 slice_key；source_step_id 只属于运行期动态切片。"""
+def test_static_slice_steps_persist_cycle_key(conn):
+    """静态 slices 也写 cycle_key；source_step_id 只属于运行期动态切片。"""
     definition = {"slices": [{
         "id": "A", "title": "模块 A",
         "execute_role": "developer", "verify_role": "tester",
@@ -898,7 +925,7 @@ def test_static_slice_steps_persist_slice_key(conn):
         conn, "T1", definition, enforce_role_coverage=False)
     assert wf["steps"]
     for step in wf["steps"]:
-        assert step["slice_key"] == "A"
+        assert step["cycle_key"] == "A"
         assert not step.get("source_step_id")
 
 

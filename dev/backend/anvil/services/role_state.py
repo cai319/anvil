@@ -29,7 +29,8 @@ def _workflow_signal(steps: list[dict], role: str, slice_key: str | None) -> dic
     selected = [
         s for s in steps
         if s.get("role_slug") == role
-        and (slice_key is None or (s.get("slice_key") or None) == slice_key)
+        and (slice_key is None
+             or (s.get("cycle_key") or None) == slice_key)
     ]
     return {
         "has_steps": bool(selected),
@@ -200,7 +201,7 @@ def task_role_states(conn, task_id: str, manager=None, *,
         d["target_task_id"] for d in dispatches if d.get("target_task_id"))
 
     runs = [dict(r) for r in conn.execute(
-        "SELECT id, role_slug, status, started_at, slice_key, workflow_id, step_id "
+        "SELECT id, role_slug, status, started_at, cycle_key, workflow_id, step_id "
         "FROM runs WHERE task_id=?", (task_id,)).fetchall()]
     claims = {c["role_slug"]: c["status"] for c in (task.get("role_claims") or [])}
     roles = list(dict.fromkeys([
@@ -246,7 +247,9 @@ def task_role_states(conn, task_id: str, manager=None, *,
         if run_status is None:
             role_runs = [
                 r for r in runs if r.get("role_slug") == role
-                and (not contexts or (r.get("slice_key") or None) == (wf_slice or None))
+                and (not contexts
+                     or (r.get("cycle_key") or None)
+                     == (wf_slice or None))
             ]
             # 角色有 workflow 步骤时，步骤状态是权威事实；不要被后来的回复/mention
             # run 覆盖（例如后端重启把一条已发出回复的 mention run 标成 failed，
@@ -254,7 +257,9 @@ def task_role_states(conn, task_id: str, manager=None, *,
             step_run_ids = {
                 str(s.get("run_id")) for s in steps
                 if s.get("role_slug") == role and s.get("run_id")
-                and (not contexts or (s.get("slice_key") or None) == (wf_slice or None))
+                and (not contexts
+                     or (s.get("cycle_key") or None)
+                     == (wf_slice or None))
             }
             step_runs = [r for r in role_runs if str(r.get("id")) in step_run_ids]
             candidates = step_runs or role_runs

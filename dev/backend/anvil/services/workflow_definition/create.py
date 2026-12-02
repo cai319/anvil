@@ -8,7 +8,7 @@ from ...definition_schema import (
 from ...util import (
     ConflictError, jdumps, new_id, now_iso,
 )
-from .. import dossier, leases, ledger, weights
+from .. import dossier, leases, ledger, weights, workflow_state
 from ..workflow_common import (
     close_step_delegations, get_workflow, workflow_lifecycle_lock,
 )
@@ -69,27 +69,22 @@ def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
     for lease in leases.for_workflow(conn, wid):
         if lease.get("status") == "active":
             leases.release(conn, lease["id"], commit=False)
-    conn.execute(
-        "UPDATE workflow_steps SET status='failed', failure_reason='terminated', "
-        "ended_at=?, updated_at=? WHERE workflow_id=? AND status IN ('running','submitted')",
-        (now, now, wid),
-    )
-    conn.execute(
-        "UPDATE workflow_steps SET status='skipped', failure_reason='terminated', "
-        "ended_at=?, updated_at=? WHERE workflow_id=? AND status IN ('pending','rejected')",
-        (now, now, wid),
-    )
+    workflow_state.transition_steps(
+        conn, wid, "failed", from_statuses=("running", "submitted"),
+        fields={"failure_reason": "terminated", "ended_at": now}, now=now)
+    workflow_state.transition_steps(
+        conn, wid, "skipped", from_statuses=("pending", "rejected"),
+        fields={"failure_reason": "terminated", "ended_at": now}, now=now)
     for row in conn.execute(
             "SELECT step_id FROM workflow_steps WHERE workflow_id=?", (wid,)).fetchall():
         close_step_delegations(
             conn, wid, row["step_id"], reason="execution_terminated")
     wf = conn.execute(
         "SELECT task_id, execution_no FROM workflows WHERE id=?", (wid,)).fetchone()
-    conn.execute(
-        "UPDATE workflows SET status='terminated', termination_reason=?, terminated_at=?, "
-        "finished_at=?, updated_at=? WHERE id=? AND status='running'",
-        (reason, now, now, now, wid),
-    )
+    workflow_state.transition_workflow(
+        conn, wid, "terminated", from_statuses=("running",),
+        fields={"termination_reason": reason, "terminated_at": now,
+                "finished_at": now}, now=now)
     if wf:
         ledger.emit(
             conn, "execution.terminated", task_id=wf["task_id"], workflow_id=wid,
@@ -252,10 +247,10 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
             "depends_on_json, acceptance_json, gate, reviewer, contract, kind, on_reject_json, "
             "max_rework, rework_count, decision_authority, risk_level, reversible, escalate_json, "
             "decision_question, decision_options_json, evidence_required, scope_paths_json, "
-            "subagent_hint, artifact_json, slice_key, stage, source_step_id, cycle_key, slice_kind, "
+            "subagent_hint, artifact_json, stage, source_step_id, cycle_key, slice_kind, "
             "body_step_id, loop_id, loop_header_id, parent_slice_id, slice_index, "
             "cycle_spec_json, status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, sid, str(s.get("title") or sid), role,
              _apply_entry(
                  str(s.get("instructions") or s.get("description") or ""),
@@ -268,9 +263,9 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
              jdumps(meta["decision_options"]),
              1 if (meta["evidence_required"] or (weight == "strict" and kind == "task")) else 0,
              jdumps(meta["scope_paths"]), meta["subagent_hint"],
-             jdumps(meta["artifact"] or {}), s.get("slice_key"),
+             jdumps(meta["artifact"] or {}),
              s.get("stage"), s.get("source_step_id"),
-             s.get("cycle_key") or s.get("slice_key"),
+             s.get("cycle_key") or s.get("slice_key") or sid,
              str(s.get("slice_kind") or "plain"),
              s.get("body_step_id"), s.get("loop_id"), s.get("loop_header_id"),
              s.get("parent_slice_id"), s.get("slice_index"),

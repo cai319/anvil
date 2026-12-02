@@ -54,6 +54,37 @@ async def test_role_runtime_fallback_keeps_current_slice(client, app):
     assert body["context_key"] == "T-CTX::slice::auth"
 
 
+async def test_role_runtime_active_subagents_expose_cycle_only(client, monkeypatch):
+    """#181 contract：runtime active_subagents[] 不回吐 legacy slice_key。"""
+    from anvil.services import daemon as daemon_service
+
+    await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
+    await client.post(f"{API}/roles", json=role_payload("dev"), headers=auth_headers())
+
+    class _Mgr:
+        enabled = True
+
+        def status(self, slug):
+            return {
+                "alive": True, "status": "busy", "pid": 1,
+                "current_task_id": None, "current_run_id": None,
+                "current_step_id": None, "context_task_id": None,
+                "queue_len": 0, "switching": False, "queue": [],
+                "active_subagents": [{
+                    "tool_use_id": "tu-1", "tool_name": "Task",
+                    "subagent_type": "Explore", "status": "running",
+                    "cycle_key": "A", "step_id": "S1",
+                }],
+            }
+
+    monkeypatch.setattr(daemon_service, "get_manager", lambda: _Mgr())
+    r = await client.get(f"{API}/roles/dev/runtime", headers=human_headers())
+    assert r.status_code == 200, r.text
+    sub = r.json()["active_subagents"][0]
+    assert sub["cycle_key"] == "A"
+    assert "slice_key" not in sub
+
+
 async def test_update_role_runtime_rejects_unknown(client):
     await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
     await client.post(f"{API}/roles", json=role_payload("dev"), headers=auth_headers())

@@ -2079,3 +2079,63 @@ def _migrate_schema_v170(conn: sqlite3.Connection) -> None:
     _migrate_manifest_overrun_v1(conn)
     _set_setting(conn, "schema.v170", "1")
     conn.commit()
+
+
+def _migrate_schema_v171(conn: sqlite3.Connection) -> None:
+    """v1.71 aggregate schema step (SCHEMA_VERSION 2 -> 3, #179).
+
+    Completes the expand half of the ``slice_key`` -> ``cycle_key`` contract by
+    backfilling every legacy compat table. The older ``slice_key`` columns stay
+    in place and readable for the v1.7x compatibility window (removed in the 1.8x
+    data-model cut); application read/write paths are unchanged by this ticket.
+
+    Called from ``init_schema`` and deliberately **not** short-circuited by its
+    own marker, mirroring the v1.70 step: the backfill only fills empty values,
+    so re-running it updates 0 rows, while a restart can repair rows that lost
+    their ``cycle_key``. The marker is bookkeeping only.
+    """
+    _migrate_slice_cycle_v2(conn)
+    backfill_slice_cycle_keys(conn)
+    _set_setting(conn, "schema.v171", "1")
+    conn.commit()
+
+
+def _migrate_inbox_cursor_cycle_v1(conn: sqlite3.Connection) -> None:
+    """v1.71 contract: inbox cursor identity moves from ``slice_key`` to ``cycle_key``.
+
+    ``role_inbox_cursors`` used ``(role, task, slice_key)`` as its primary key.
+    Once application writes stop populating the legacy alias (#180), keeping that
+    key would collapse every cycle cursor of a task into one row and cross-advance
+    A/B cursors. Rebuild the table with ``cycle_key`` as the identity; the legacy
+    ``slice_key`` column stays readable for the v1.7x compatibility window
+    (removed in the 1.8x data-model cut). Idempotent: returns once the new
+    primary key is present.
+    """
+    pk_cols = [row[1] for row in conn.execute("PRAGMA table_info(role_inbox_cursors)")
+               if row[5]]
+    if pk_cols == ["role_slug", "task_id", "cycle_key"]:
+        return
+    conn.execute("ALTER TABLE role_inbox_cursors RENAME TO role_inbox_cursors_v170")
+    conn.execute(
+        "CREATE TABLE role_inbox_cursors ("
+        " role_slug TEXT NOT NULL, task_id TEXT NOT NULL,"
+        " slice_key TEXT,"
+        " cycle_key TEXT NOT NULL DEFAULT '',"
+        " last_activity_id INTEGER NOT NULL DEFAULT 0,"
+        " updated_at TEXT NOT NULL,"
+        " PRIMARY KEY (role_slug, task_id, cycle_key))")
+    conn.execute(
+        "INSERT INTO role_inbox_cursors "
+        "(role_slug, task_id, slice_key, cycle_key, last_activity_id, updated_at) "
+        "SELECT role_slug, task_id, slice_key,"
+        " COALESCE(NULLIF(cycle_key,''), slice_key, ''),"
+        " last_activity_id, updated_at FROM role_inbox_cursors_v170")
+    conn.execute("DROP TABLE role_inbox_cursors_v170")
+    for stmt in (
+        "CREATE INDEX IF NOT EXISTS idx_role_inbox_cursors_task "
+        "ON role_inbox_cursors(role_slug, task_id)",
+        "CREATE INDEX IF NOT EXISTS idx_role_inbox_cursors_cycle "
+        "ON role_inbox_cursors(role_slug, task_id, cycle_key)",
+    ):
+        conn.execute(stmt)
+    conn.commit()

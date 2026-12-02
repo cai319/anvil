@@ -16,7 +16,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 from ..util import now_iso
-from . import env_integrity
+from . import env_integrity, workflow_state
 
 LOCK_VERSION = 1
 
@@ -374,7 +374,8 @@ def for_slice(conn, workflow_id: str, slice_key: str | None
         return None
     row = conn.execute(
         "SELECT step_id, slice_lock_json FROM workflow_steps "
-        "WHERE workflow_id=? AND slice_key=? AND step_id LIKE '%.scope' "
+        "WHERE workflow_id=? AND cycle_key=? "
+        "AND step_id LIKE '%.scope' "
         "AND slice_lock_json IS NOT NULL ORDER BY rowid LIMIT 1",
         (workflow_id, slice_key)).fetchone()
     if row is None or not row["slice_lock_json"]:
@@ -387,10 +388,9 @@ def for_slice(conn, workflow_id: str, slice_key: str | None
 
 
 def _write_lock(conn, workflow_id: str, step_id: str, lock: dict) -> None:
-    conn.execute(
-        "UPDATE workflow_steps SET slice_lock_json=? "
-        "WHERE workflow_id=? AND step_id=?",
-        (json.dumps(lock, ensure_ascii=False), workflow_id, step_id))
+    workflow_state.record_slice_lock(
+        conn, workflow_id, step_id, json.dumps(lock, ensure_ascii=False),
+        touch_updated_at=False)
 
 
 def set_dependency_integrity(conn, workflow_id: str, step_id: str,
@@ -451,7 +451,6 @@ def update_check_baseline(conn, *, workflow_id: str, step_id: str,
     known = [c["test_count_baseline"] for c in checks
              if c.get("test_count_baseline") is not None]
     lock["test_count_baseline"] = sum(known) if known else None
-    conn.execute(
-        "UPDATE workflow_steps SET slice_lock_json=? "
-        "WHERE workflow_id=? AND step_id=?",
-        (json.dumps(lock, ensure_ascii=False), workflow_id, step_id))
+    workflow_state.record_slice_lock(
+        conn, workflow_id, step_id, json.dumps(lock, ensure_ascii=False),
+        touch_updated_at=False)

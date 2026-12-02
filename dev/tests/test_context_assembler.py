@@ -287,11 +287,11 @@ def test_step_and_reply_manifests_record_packet_stage(conn):
         packet_id = context_assembler.record_packet(conn, packet)
         assert packet_id is not None
         row = conn.execute(
-            "SELECT kind, stage, slice_key FROM context_manifests WHERE id=?",
+            "SELECT kind, stage, cycle_key FROM context_manifests WHERE id=?",
             (packet_id,)).fetchone()
         assert row["kind"] == "packet"
         assert row["stage"] == stage
-        assert row["slice_key"] == "A"
+        assert row["cycle_key"] == "A"
 
 
 def test_packet_stage_detection_recognizes_step_and_reply(conn):

@@ -15,9 +15,10 @@ Scope note (keep this honest):
   therefore the ``workflow_steps`` writers below.
 * The map names the **canonical** writer for each table's lifecycle/status
   facts. Some modules still contain direct SQL writes for legacy or
-  transactional reasons (recorded in ``DIRECT_WRITE_EXCEPTIONS``). This ticket
-  documents the boundary; it does **not** move ownership. Consolidating the
-  remaining direct writes is deferred to v1.71 per spec #134.
+  transactional reasons (recorded in ``DIRECT_WRITE_EXCEPTIONS``). This module
+  documents the boundary. v1.71 #183 consolidated every ``runs`` write into
+  ``services.runs`` (migrations excepted), and #184 did the same for
+  ``workflows`` / ``workflow_steps`` via ``services.workflow_state``.
 * Reconcile reporting is read-only. Repairs run only through the human
   ``POST /api/v1/system/reconcile/repair`` endpoint (see
   ``services/reconcile.repair``), never from the scheduler tick.
@@ -98,20 +99,22 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         ),
     },
     "workflows": {
-        "writer": "anvil.services.workflow",
-        "fact": "workflows.status (running/done/terminated)",
-        "guard": "status-scoped UPDATE via workflow lifecycle lock",
+        "writer": "anvil.services.workflow_state.transition_workflow",
+        "fact": "workflows.status (running/done/terminated) and lifecycle metadata",
+        "guard": "status-scoped CAS via transition_workflow; terminal irreversibility",
         "tests": (
+            "tests/test_workflow_state.py",
             "tests/test_workflow.py",
             "tests/test_workflow_lock_critical.py",
             "tests/graph/test_state_cas.py",
         ),
     },
     "workflow_steps": {
-        "writer": "anvil.services.workflow",
+        "writer": "anvil.services.workflow_state.transition_step",
         "fact": "step status/slice/cycle/loop fields",
-        "guard": "status-scoped UPDATE; lease fence for running steps",
+        "guard": "status-scoped CAS via transition_step; lease fence for running steps",
         "tests": (
+            "tests/test_workflow_state.py",
             "tests/test_workflow.py",
             "tests/test_workflow_revision.py",
             "tests/test_workflow_lock_critical.py",
@@ -126,6 +129,7 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
             "tests/test_runs_lifecycle.py",
             "tests/graph/test_state_cas.py",
             "tests/graph/test_lifecycle_core.py",
+            "tests/test_state_writer_map.py",
         ),
     },
     "run_subagents": {
@@ -273,24 +277,13 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
 # v1.71 single-writer service/DAO boundary; do not add new entries without a
 # recovery plan. Adapter modules (``api/``) are intentionally NOT allowed here.
 DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
-    "workflow_steps": (
-        "anvil.scheduler",  # bounded retry reset of pending steps
-        "anvil.services.artifact_gate",
-        "anvil.services.lock_set",
-        "anvil.services.reviews",
-        "anvil.db",  # migrations
-    ),
-    "runs": (
-        "anvil.graph.nodes",  # lifecycle graph owns run transitions
-        "anvil.scheduler",  # restart recovery / counters
-        "anvil.services.dispatch",
-        "anvil.services.delivery_queue",
-        "anvil.services.context_engine",
-        "anvil.services.rsi",
-        "anvil.db",  # migrations
-    ),
+    # #184: workflow and step writes all go through services.workflow_state.
+    "workflows": (),
+    "workflow_steps": (),
+    # #183: status and non-status run writes all go through services.runs.
+    "runs": (),
     "role_sessions": (
-        "anvil.scheduler",  # dead-session cleanup
+        "anvil.scheduler_phases.reap",  # #191: dead-session cleanup phase
         "anvil.services.daemon",
         "anvil.services.delivery_queue",
         "anvil.services.roles",
@@ -318,7 +311,7 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
         "anvil.services.reconcile",  # human-confirmed expired-token repair
     ),
     "settings": (
-        "anvil.scheduler",  # daily cleanup markers
+        "anvil.scheduler_phases.reconcile",  # #191: daily cleanup markers
         "anvil.services.governance",
         "anvil.services.features",
         "anvil.services.ledger",

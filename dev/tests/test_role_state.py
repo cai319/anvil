@@ -64,9 +64,9 @@ def test_busy_elsewhere_released_return_pending_idle_todo():
 def test_slice_filter_only_counts_selected_slice():
     steps = [
         {"role_slug": "dev", "step_id": "S1.a.execute", "status": "running",
-         "slice_key": "a"},
+         "cycle_key": "a"},
         {"role_slug": "dev", "step_id": "S1.b.execute", "status": "pending",
-         "slice_key": "b"},
+         "cycle_key": "b"},
     ]
     # slice a 有 running 步骤但无 runtime 忙碌证据 → 不误判 working；
     # slice b 的 pending 只在选中 b 时影响状态。

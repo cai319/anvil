@@ -18,6 +18,18 @@ from pathlib import Path
 from .. import config
 from ..util import jdumps, jloads, now_iso
 
+
+def _step_cycle(step: dict) -> str:
+    """步骤所属 cycle：cycle_key 为权威字段，旧定义/旧行回退 slice_key。"""
+    return str(step.get("cycle_key") or "").strip()
+
+
+def _slice_cycle(step: dict) -> str:
+    """切片步骤的 cycle；平铺步骤自成一个 cycle（cycle_key == step_id），不算切片。"""
+    cycle = _step_cycle(step)
+    return "" if cycle == str(step.get("step_id") or "") else cycle
+
+
 # 评审包 risks / 决策升级触发器中的运行上限信号。
 ESCALATION_SIGNALS = frozenset({
     "diff_cap_exceeded",
@@ -168,7 +180,7 @@ def collect_numstat(conn: sqlite3.Connection, task_id: str, role: str | None,
 
 
 def _is_implementation_step(step: dict) -> bool:
-    if not str(step.get("slice_key") or "").strip():
+    if not _slice_cycle(step):
         return False
     if step.get("kind") in ("decision", "plan_slices"):
         return False
@@ -206,16 +218,17 @@ def _step_stats(conn: sqlite3.Connection, step: dict) -> dict:
 
 def _slice_diff_total(conn: sqlite3.Connection, step: dict, own_total: int) -> int:
     """切片内实现步骤的最大 diff 行数；decision/verify 的评审包据此展示超限。"""
-    slice_key = str(step.get("slice_key") or "").strip()
+    slice_key = _slice_cycle(step)
     workflow_id = step.get("workflow_id")
     if not slice_key or not workflow_id:
         return own_total
     best = own_total
     for row in conn.execute(
             "SELECT step_id, diff_stats_json FROM workflow_steps "
-            "WHERE workflow_id=? AND slice_key=? AND diff_stats_json IS NOT NULL",
+            "WHERE workflow_id=? AND cycle_key=? "
+            "AND diff_stats_json IS NOT NULL",
             (workflow_id, slice_key)).fetchall():
-        if not _is_implementation_step({"slice_key": slice_key,
+        if not _is_implementation_step({"cycle_key": slice_key,
                                         "step_id": row["step_id"]}):
             continue
         stats = jloads(row["diff_stats_json"], {}) or {}
@@ -234,7 +247,7 @@ def evaluate(conn: sqlite3.Connection, wf: dict, step: dict) -> dict:
         # decision / verify 步骤本身没有实现 diff，但同切片的超限仍须进入评审包。
         diff_total = _slice_diff_total(conn, step, diff_total)
     signals: list[str] = []
-    slice_key = str(step.get("slice_key") or "").strip()
+    slice_key = _slice_cycle(step)
     if config.RUN_CAP_ENFORCE:
         # 每片 diff 上限只约束切片步骤；静态工作流没有切片语义。
         if slice_key and diff_cap > 0 and diff_total > diff_cap:
@@ -302,7 +315,7 @@ def escalate(conn: sqlite3.Connection, wf: dict, step: dict, report: dict) -> bo
     ledger.emit(
         conn, "step.run_cap_exceeded", task_id=wf["task_id"],
         workflow_id=wf["id"], execution_no=wf.get("execution_no"),
-        step_id=step.get("step_id"), slice_key=step.get("slice_key"),
+        step_id=step.get("step_id"), slice_key=_step_cycle(step),
         run_id=step.get("run_id"), actor_type="system", actor="workflow",
         payload={"signals": signals, **report},
     )
@@ -314,10 +327,10 @@ def escalate(conn: sqlite3.Connection, wf: dict, step: dict, report: dict) -> bo
             "event": "run_cap_exceeded",
             "workflow_id": wf["id"],
             "step_id": step.get("step_id"),
-            "slice_key": step.get("slice_key"),
+            "slice_key": _step_cycle(step),
             "signals": signals,
         }),
         now=now_iso(), workflow_id=wf["id"], step_id=step.get("step_id"),
-        slice_key=step.get("slice_key"), execution_no=wf.get("execution_no"),
+        slice_key=_step_cycle(step), execution_no=wf.get("execution_no"),
     )
     return True

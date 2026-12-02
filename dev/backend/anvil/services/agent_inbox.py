@@ -20,21 +20,30 @@ def _effective_cycle(cycle_key: str | None, slice_key: str | None) -> str | None
     return cycle_key if cycle_key is not None else slice_key
 
 
+# 只读 cycle_key；NULLIF 把空串归一为 task-wide（cursor 以 '' 表示 task-wide）。
+_EFFECTIVE_CYCLE = "NULLIF(cycle_key,'')"
+
+
 def _activity_scope(cycle_key: str | None) -> tuple[str, list]:
-    # 行内读取优先 cycle_key，缺失时回退 slice_key（旧数据兼容）。
+    # 行内只读 cycle_key（旧行升级时已回填）。
     if cycle_key:
-        return ("AND (COALESCE(cycle_key, slice_key)=? OR slice_key IS NULL)", [cycle_key])
-    return ("AND COALESCE(cycle_key, slice_key) IS NULL", [])
+        return (f"AND ({_EFFECTIVE_CYCLE}=? OR {_EFFECTIVE_CYCLE} IS NULL)",
+                [cycle_key])
+    return (f"AND {_EFFECTIVE_CYCLE} IS NULL", [])
 
 
 def _cursor(conn: sqlite3.Connection, role: str, task_id: str,
             slice_key: str | None = None, *,
             cycle_key: str | None = None) -> int:
     effective = _effective_cycle(cycle_key, slice_key)
+    if _cycle_value(effective):
+        match, params = f"{_EFFECTIVE_CYCLE}=?", [str(effective)]
+    else:
+        match, params = f"{_EFFECTIVE_CYCLE} IS NULL", []
     row = conn.execute(
         "SELECT last_activity_id FROM role_inbox_cursors "
-        "WHERE role_slug=? AND task_id=? AND COALESCE(cycle_key, slice_key)=?",
-        (role, task_id, _cycle_value(effective)),
+        f"WHERE role_slug=? AND task_id=? AND {match}",
+        (role, task_id, *params),
     ).fetchone()
     return int(row["last_activity_id"]) if row else 0
 
@@ -106,11 +115,10 @@ def commit(conn: sqlite3.Connection, role: str, task_id: str, up_to: int,
     cur = max(_cursor(conn, role, task_id, cycle_key=effective), int(up_to))
     conn.execute(
         "INSERT INTO role_inbox_cursors "
-        "(role_slug, task_id, slice_key, cycle_key, last_activity_id, updated_at) "
-        "VALUES (?,?,?,?,?,?) ON CONFLICT(role_slug, task_id, slice_key) DO UPDATE SET "
-        "cycle_key=excluded.cycle_key, "
+        "(role_slug, task_id, cycle_key, last_activity_id, updated_at) "
+        "VALUES (?,?,?,?,?) ON CONFLICT(role_slug, task_id, cycle_key) DO UPDATE SET "
         "last_activity_id=excluded.last_activity_id, updated_at=excluded.updated_at",
-        (role, task_id, value, value, cur, now_iso()),
+        (role, task_id, value, cur, now_iso()),
     )
     conn.commit()
     return cur

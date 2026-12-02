@@ -1,38 +1,38 @@
-"""T46（#103）contract：公开 HTTP 响应只暴露 ``cycle_key``。
+"""v1.71 contract（#181）：公开 HTTP 响应只暴露 ``cycle_key``。
 
-数据库仍双写 ``slice_key`` 一个 release（见 ``db.py``）；这里只在公开边界把
-旧字段拿掉，避免内部兼容列泄漏到 API/CLI/前端。对缺失 ``cycle_key`` 的旧行，
-用同义旧字段补出 ``cycle_key``（读取回退），保证旧 workflow 仍可运行。
+应用读路径已经只读 ``cycle_key``（回填完成）；这里只在公开边界删除残留的
+legacy 字段，避免 DB 兼容列泄漏到 API/CLI/前端。**不再从旧字段合成**
+``cycle_key`` —— 旧行在升级时已完成回填。
 """
 from __future__ import annotations
 
-# legacy 字段 -> 公开的 cycle 字段（``source_`` 用于派遣/委派血缘）。
-_CYCLE_ALIASES = {
-    "slice_key": "cycle_key",
-    "source_slice_key": "source_cycle_key",
-    "current_slice_key": "current_cycle_key",
-    "context_slice_key": "context_cycle_key",
-}
+# v1.71 #182：输入边界收到 legacy ``slice_key`` 时的稳定迁移提示。
+LEGACY_CYCLE_INPUT_HINT = (
+    "legacy slice_key input is no longer accepted; send cycle_key instead "
+    "(migration: rename slice_key to cycle_key)"
+)
+
+# 仅用于移除；不做 legacy -> cycle 的提升。
+_LEGACY_CYCLE_FIELDS = frozenset({
+    "slice_key",
+    "source_slice_key",
+    "current_slice_key",
+    "context_slice_key",
+})
 
 
 def strip_deprecated_cycle_fields(value):
-    """递归移除旧字段，并在缺失时把值提升到对应的 ``*cycle_key``。
+    """递归移除 legacy cycle 字段，不做任何提升。
 
-    - ``{"slice_key": "A", "cycle_key": None}`` -> ``{"cycle_key": "A"}``
-    - 已双写的行只保留 ``cycle_key``，不改变其值。
+    - ``{"slice_key": "A", "cycle_key": None}`` -> ``{"cycle_key": None}``
+    - ``{"slice_key": "A"}`` -> ``{}``（不回填 cycle_key）
     """
     if isinstance(value, dict):
-        out = {}
-        for key, item in value.items():
-            if key in _CYCLE_ALIASES:
-                continue
-            out[key] = strip_deprecated_cycle_fields(item)
-        for legacy, public in _CYCLE_ALIASES.items():
-            if legacy not in value:
-                continue
-            if not out.get(public):
-                out[public] = value[legacy]
-        return out
+        return {
+            key: strip_deprecated_cycle_fields(item)
+            for key, item in value.items()
+            if key not in _LEGACY_CYCLE_FIELDS
+        }
     if isinstance(value, list):
         return [strip_deprecated_cycle_fields(item) for item in value]
     return value

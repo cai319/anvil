@@ -33,11 +33,11 @@ def _running_step(conn, task_id: str, step_id: str, run_id: str,
         "VALUES (?,?,'{}','running',?,?)", (wid, task_id, now, now))
     conn.execute(
         "INSERT INTO workflow_steps "
-        "(workflow_id,step_id,title,role_slug,status,slice_key,run_id,updated_at) "
+        "(workflow_id,step_id,title,role_slug,status,cycle_key,run_id,updated_at) "
         "VALUES (?,?,?,?,'running',?,?,?)",
         (wid, step_id, step_id, role, slice_key, run_id, now))
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,workflow_id,slice_key,"
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,workflow_id,cycle_key,"
         "started_at) VALUES (?,?,?,'suspended',?,?,?,?)",
         (run_id, role, task_id, step_id, wid, slice_key, now))
     conn.execute(
@@ -136,7 +136,7 @@ def test_context_return_resumes_original_slice_once(env):
     # A 是临时切过去复核的 run，记录回切目标 B。
     now = now_iso()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at,"
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at,"
         "context_return_context_key,context_return_run_id,context_return_after_turn) "
         "VALUES ('R-a','dev',?,'suspended','A.execute','A',?,?,?,1)",
         (task["id"], now, f"{task['id']}::slice::B", "R-b"))
@@ -202,7 +202,7 @@ def test_context_return_resumes_when_temporary_run_failed(env):
     _running_step(conn, task["id"], "B.execute", "R-b", "B")
     now = now_iso()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at,"
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at,"
         "context_return_context_key,context_return_run_id,context_return_after_turn,"
         "failure_class) VALUES ('R-a','dev',?,'failed','A.execute','A',?,?,?,1,"
         "'agent_error')",
@@ -230,7 +230,7 @@ def test_context_return_submitted_temporary_run_clears_without_wait(env):
     _running_step(conn, task["id"], "B.execute", "R-b", "B")
     now = now_iso()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at,"
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at,"
         "context_return_context_key,context_return_run_id,context_return_after_turn) "
         "VALUES ('R-a','dev',?,'submitted','A.execute','A',?,?,?,1)",
         (task["id"], now, f"{task['id']}::slice::B", "R-b"))
@@ -252,7 +252,7 @@ def test_multiple_context_returns_merge_into_one_pump(env):
     now = now_iso()
     for rid in ("R-a1", "R-a2"):
         conn.execute(
-            "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at,"
+            "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at,"
             "context_return_context_key,context_return_run_id,context_return_after_turn) "
             "VALUES (?,'dev',?,'suspended','A.execute','A',?,?,?,1)",
             (rid, task["id"], now, f"{task['id']}::slice::B", "R-b"))
@@ -279,7 +279,7 @@ def test_context_return_pump_failure_does_not_duplicate_note(env, monkeypatch):
     _running_step(conn, task["id"], "B.execute", "R-b", "B")
     now = now_iso()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at,"
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at,"
         "context_return_context_key,context_return_run_id,context_return_after_turn) "
         "VALUES ('R-a','dev',?,'suspended','A.execute','A',?,?,?,1)",
         (task["id"], now, f"{task['id']}::slice::B", "R-b"))
@@ -301,7 +301,7 @@ def test_context_return_missing_slot_does_not_pump(env):
         "DELETE FROM role_task_sessions WHERE role_slug='dev' AND task_id=?", (task["id"],))
     now = now_iso()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at,"
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at,"
         "context_return_context_key,context_return_run_id,context_return_after_turn) "
         "VALUES ('R-a','dev',?,'suspended','A.execute','A',?,?,?,1)",
         (task["id"], now, f"{task['id']}::slice::B", "R-b"))
@@ -382,7 +382,7 @@ def test_context_return_rearm_after_clear_resolves_again(env):
     _running_step(conn, task["id"], "B.execute", "R-b", "B")
     now = now_iso()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at) "
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at) "
         "VALUES ('R-a','dev',?,'suspended','A.execute','A',?)", (task["id"], now))
     conn.commit()
     key = f"{task['id']}::slice::B"
@@ -416,10 +416,10 @@ def test_context_return_rearm_updates_target(env):
     _running_step(conn, task["id"], "B.execute", "R-b", "B")
     now = now_iso()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at) "
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at) "
         "VALUES ('R-c','dev',?,'suspended','C.execute','C',?)", (task["id"], now))
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at) "
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at) "
         "VALUES ('R-a','dev',?,'suspended','A.execute','A',?)", (task["id"], now))
     conn.commit()
     key = f"{task['id']}::slice::B"
@@ -440,7 +440,7 @@ def test_context_return_same_target_rearm_keeps_ttl(env):
     _running_step(conn, task["id"], "B.execute", "R-b", "B")
     now = now_iso()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at) "
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at) "
         "VALUES ('R-a','dev',?,'suspended','A.execute','A',?)", (task["id"], now))
     conn.commit()
     key = f"{task['id']}::slice::B"
@@ -475,10 +475,10 @@ def test_context_return_pump_rearm_does_not_clear_new_target(env):
     _running_step(conn, task["id"], "B.execute", "R-b", "B")
     now = now_iso()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at) "
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at) "
         "VALUES ('R-c','dev',?,'suspended','C.execute','C',?)", (task["id"], now))
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at) "
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at) "
         "VALUES ('R-a','dev',?,'suspended','A.execute','A',?)", (task["id"], now))
     conn.commit()
     key = f"{task['id']}::slice::B"
@@ -509,7 +509,7 @@ def test_context_return_expires_when_target_stays_running(env):
     old = (datetime.now(timezone.utc) - timedelta(
         seconds=int(config.CONTEXT_RETURN_MAX_WAIT_SECONDS) + 60)).isoformat()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at,"
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at,"
         "context_return_context_key,context_return_run_id,context_return_after_turn,"
         "context_return_last_attempt_at) VALUES "
         "('R-a','dev',?,'suspended','A.execute','A',?,?,?,1,?)",
@@ -534,7 +534,7 @@ def test_context_return_blocking_uses_ttl_and_attempts(env):
     _running_step(conn, task["id"], "B.execute", "R-b", "B")
     now = now_iso()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at,"
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at,"
         "context_return_context_key,context_return_run_id,context_return_after_turn,"
         "context_return_last_attempt_at) VALUES "
         "('R-a','dev',?,'suspended','A.execute','A',?,?,?,1,?)",
@@ -555,7 +555,7 @@ def test_restart_clear_inbound_context_returns(env):
     _running_step(conn, task["id"], "B.execute", "R-b", "B")
     now = now_iso()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at,"
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at,"
         "context_return_context_key,context_return_run_id,context_return_after_turn,"
         "context_return_last_attempt_at) VALUES "
         "('R-a','dev',?,'suspended','A.execute','A',?,?,?,1,?)",
@@ -598,7 +598,7 @@ def test_rearm_context_return_without_target_clears(env):
     _running_step(conn, task["id"], "B.execute", "R-b", "B")
     now = now_iso()
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,step_id,slice_key,started_at,"
+        "INSERT INTO runs (id,role_slug,task_id,status,step_id,cycle_key,started_at,"
         "context_return_context_key,context_return_run_id,context_return_after_turn,"
         "context_return_last_attempt_at) VALUES "
         "('R-a','dev',?,'suspended','A.execute','A',?,?,?,1,?)",
