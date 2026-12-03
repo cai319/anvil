@@ -401,6 +401,20 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     if explicit_step:
         source_ctx = {**source_ctx, "step_id": explicit_step}
     sender = auth.role or "human"
+    clarify = (
+        target == "human" and sender != "human"
+        and str(task.get("clarification_status") or "none")
+        in services.clarification.ACTIVE_STATUSES
+    )
+    # 非澄清阶段的拍板问题必须走正式 decision（DecisionCard + 收件箱），
+    # 否则会被当成澄清问题，在简报确认后被锁定但仍留在收件箱。
+    if (target == "human" and sender != "human" and not body.get("decision")
+            and not clarify
+            and slice_decisions.QUESTION_BLOCK_RE.search(message)):
+        raise HTTPException(
+            status_code=422,
+            detail=("non-clarification human decisions must use --decision; "
+                    "plain mention cannot carry anvil-questions"))
     answered = None
     if not body.get("decision"):
         answered = _route_decision_answer(
@@ -439,7 +453,8 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         decision_id=decision_id,
         reply_to=answered["id"] if answered else None,
         step_id=mention_step_id,
-        run_id=source_ctx["run_id"])
+        run_id=source_ctx["run_id"],
+        clarify=clarify)
     # 澄清 in_progress 期间，任意 planner/onboarding→human mention 都消耗一轮；
     # 同一回合多条按 run_id 去重。human 的追问/补充/修正不计数。
     if target == "human" and auth.role and auth.role != "human":

@@ -275,6 +275,15 @@ def create_reply_run(conn: sqlite3.Connection, *,
     if not _authorized(conn, task_id, target_role, target):
         raise UnauthorizedReply(
             f"role {target_role!r} is not authorized for the target address")
+    # A pending human decision blocks role replies: otherwise Cindy can answer
+    # the role first and the human's decision becomes moot while still pending.
+    pending = conn.execute(
+        "SELECT id FROM decision_requests WHERE task_id=? AND state='pending' "
+        "LIMIT 1", (task_id,)).fetchone()
+    if pending is not None:
+        raise ReplyBlocked(
+            f"human decision {pending['id']} is pending; wait for the human "
+            "answer before replying to the role")
 
     queued = _target_busy(
         conn, task_id=task_id, target_role=target_role,

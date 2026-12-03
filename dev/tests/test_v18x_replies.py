@@ -264,3 +264,21 @@ def test_reply_run_is_delivered_as_reply_context_packet(env):
             "authorized_candidate"} <= names
     assert "REPLYUNIQUE" in packet.render()
     assert packet.address.attempt_id is None
+
+
+def test_reply_is_blocked_while_human_decision_pending(env):
+    """Cindy 不能在 human 拍板前先答复角色，否则决策会变成无效遗留。"""
+    conn, wid = env
+    session_slots.bind(
+        conn, role_slug="dev", task_id="T1", workflow_id=wid, slice_id="S1",
+        stage="work", session_id="sess-target", runtime_id="rt",
+        cwd="/tmp/ws", model_id="m")
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO decision_requests (id, task_id, workflow_id, execution_no, "
+        "slice_id, questions_json, state, created_at) "
+        "VALUES ('D-PENDING','T1',?,1,'S1','[]','pending',?)", (wid, now))
+    conn.commit()
+    with pytest.raises(replies.ReplyBlocked):
+        _run(conn, source_address=_addr(workflow_id=wid),
+             target_address=_addr(workflow_id=wid))

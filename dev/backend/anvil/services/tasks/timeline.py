@@ -109,7 +109,8 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             decision_id: str | None = None,
             reply_to: str | None = None,
             step_id: str | None = None,
-            run_id: str | None = None) -> dict:
+            run_id: str | None = None,
+            clarify: bool = False) -> dict:
     """向目标（如 `human`）发起 @提及，用于人工确认点（HITL）的通知。
 
     ``decision_id`` 仅用于 slice 级决策请求：时间线 payload 带上它，UI 据此
@@ -118,6 +119,10 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
     ``run_id`` 标识发送方所在的回合，用于同一回合多条 mention 的轮次去重。
     """
     payload: dict = {"target": target, "message": message}
+    # Only clarification-stage questions may render as the locked "澄清问题"
+    # card; a post-confirmation human question is a normal mention/decision.
+    if clarify:
+        payload["clarify"] = True
     if decision_id:
         payload["decision_id"] = decision_id
     if reply_to:

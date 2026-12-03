@@ -603,7 +603,8 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
               const role = ev.role ?? (isSystemNote ? "system" : "human");
               // 决策消息由 DecisionCard 呈现，避免同一问题块重复渲染两套卡。
               const showClarify = Boolean(
-                !decisionCard && clarifyParsed && clarifyParsed.questions.length > 0
+                d.clarify && !decisionCard && clarifyParsed
+                && clarifyParsed.questions.length > 0
                 && (role === "cindy" || role === (task?.planner || "cindy")));
               const isHuman = role === "human";
               const systemLabel = SYSTEM_SENDERS[role];

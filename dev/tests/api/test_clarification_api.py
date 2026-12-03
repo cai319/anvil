@@ -373,3 +373,39 @@ async def test_legacy_slices_brief_reads_as_loop(client, seeded, app):
     assert state["plan_shape"] == "loop"
     assert state["brief"]["plan_shape"] == "loop"
     assert state["ready"] is True
+
+
+async def test_clarify_flag_only_during_clarification_and_nonclarify_requires_decision(
+        client, seeded):
+    """澄清期问题可渲染澄清卡；确认后的拍板问题必须走 --decision。"""
+    tid = await _create_task(client, "T-QFLAG")
+    await _dispatch(client, tid)
+    question = (
+        "请确认范围\n\n```anvil-questions\n"
+        '{"questions":[{"text":"选哪个？","options":'
+        '[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],"recommend":"A"}]}'
+        "\n```")
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=auth_headers("pm"),
+        json={"target": "human", "message": question})
+    assert r.status_code == 200, r.text
+    timeline = (await client.get(
+        f"{API}/tasks/{tid}/timeline", headers=auth_headers())).json()
+    clarify_rows = [e for e in timeline
+                    if e.get("kind") == "mention"
+                    and e.get("payload", {}).get("clarify") is True]
+    assert len(clarify_rows) == 1
+
+    await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})
+    confirm = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"acknowledge_open_questions": True})
+    assert confirm.status_code == 200, confirm.text
+
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=auth_headers("pm"),
+        json={"target": "human", "message": question})
+    assert r.status_code == 422, r.text
+    assert "--decision" in r.text

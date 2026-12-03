@@ -61,7 +61,8 @@ export function renderMentionText(text: string, tokens: Map<string, string>): Re
 export function describe(
   ev: TimelineEvent,
   nameFor: (slug: string) => string = (slug) => slug,
-): { text: string; runStatus?: string; mention?: string; decisionId?: string } {
+): { text: string; runStatus?: string; mention?: string; decisionId?: string;
+     clarify?: boolean } {
   const p = ev.payload;
   switch (ev.kind) {
     case "comment":
@@ -73,7 +74,8 @@ export function describe(
       const body = stripLeadingMention(raw, [nameFor(target), target]);
       const decisionId = typeof p.decision_id === "string" && p.decision_id
         ? p.decision_id : undefined;
-      return { text: body, mention: target, decisionId };
+      return { text: body, mention: target, decisionId,
+               clarify: p.clarify === true };
     }
     case "submit":
       return { text: "提交了评审" + (p.summary ? `：${p.summary}` : "") };
