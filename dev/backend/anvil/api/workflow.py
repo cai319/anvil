@@ -643,4 +643,25 @@ def approve_workflow_revision(wid: str, conn=Depends(get_db),
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ConflictError as exc:
+        impact = getattr(exc, "impact", None)
+        if impact:
+            raise HTTPException(status_code=409,
+                                detail={"message": str(exc), "impact": impact})
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.post("/workflows/{wid}/reject")
+def reject_workflow_revision(wid: str, body: dict | None = None,
+                             conn=Depends(get_db),
+                             auth: Auth = Depends(require_human)):
+    """Human-only rejection of the latest draft workflow revision."""
+    try:
+        return workflow_contract_service.reject_revision(
+            conn, wid, actor="human",
+            reason=(body or {}).get("reason"))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))

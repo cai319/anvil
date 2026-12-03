@@ -20,9 +20,9 @@ from anvil import api_models
 
 # sha256 of canonical JSON (sort_keys=True, compact separators) dumped before
 # the split. A mismatch means a model, field, route, or schema changed.
-# Re-captured for v1.72.1: version-pinned `info.version` only (no model or
-# route changes in this release).
-OPENAPI_SHA256 = "15967c335b4a35eefcfb448dea97dd82811d446e1f9a4bb6ac4838c0abcfdf13"
+# Re-captured for v1.8x #229: added POST /workflows/{wid}/reject (contract
+# revision rejection); no model renames, only the new route.
+OPENAPI_SHA256 = "a3c7b8a7be3f4454443fde1f12fab4823c2db6ce0772f0588a69b3eaa6c7ea8e"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

@@ -1,5 +1,6 @@
 import { BASE, authFetch, json, req } from "./http";
 import type { Schemas } from "./http";
+import type { RoleSuggestionBlocker } from "./roles";
 import type { WorkflowStatus } from "../generated/statusVocabulary";
 
 /** 工作流步骤状态：由后端单一来源生成的枚举派生。 */
@@ -148,6 +149,53 @@ export interface WorkflowDossier {
 export type TaskWeightResult = Schemas["TaskWeightOut"];
 
 export type WorkflowHistoryItem = Required<Schemas["WorkflowHistoryOut"]>;
+
+/** Contract 层 Logical Step 行（GET /workflows/{wid}/contract）。 */
+export interface WorkflowContractLogicalStep {
+  logical_step_id?: string | null;
+  title?: string | null;
+  role_slug?: string | null;
+  role_binding_source?: string | null;
+  entry?: string[];
+  acceptance?: string[];
+}
+
+/** Contract 层 Step 行：Role + binding source，无 cycle。 */
+export interface WorkflowContractStep {
+  step_id?: string | null;
+  title?: string | null;
+  role_slug?: string | null;
+  role_binding_source?: string | null;
+  entry?: string[];
+  acceptance?: string[];
+  logical_steps?: WorkflowContractLogicalStep[];
+  loop_key?: string | null;
+}
+
+/** Workflow 契约读模型：Meeple→Role 绑定、approval 状态、Roster 与角色建议门禁。 */
+export interface WorkflowContract {
+  workflow_id: string;
+  task_id: string;
+  revision_id?: string;
+  revision_no?: number;
+  approved_revision_id?: string | null;
+  approved_by?: string | null;
+  approved_at?: string | null;
+  rejection_reason?: string | null;
+  revision_status: string;
+  /** 当前可编辑的 Meeple→Role 映射。 */
+  meeple_role_binding: Record<string, string>;
+  /** 冻结 revision 上的映射（未出现过时缺省）。 */
+  revision_binding?: Record<string, string>;
+  /** 每个 Meeple 的绑定来源；契约层只允许 workflow（cycle 只在 Split Plan）。 */
+  binding_sources?: Record<string, string>;
+  binding_changed?: boolean;
+  roster?: string[];
+  role_suggestion_blockers?: RoleSuggestionBlocker[];
+  steps: WorkflowContractStep[];
+  /** 契约读模型必须始终为 false。 */
+  has_cycles?: boolean;
+}
 
 /** 决策权限：由后端 OpenAPI 派生；空字符串表示「按步骤派生」。 */
 export type DecisionAuthority = NonNullable<
@@ -339,6 +387,16 @@ export const workflowsApi = {
     authFetch(`${BASE}/workflows/${wid}`).then((r) => json<Workflow>(r)),
   getWorkflowSlices: (wid: string): Promise<WorkflowSlices> =>
     authFetch(`${BASE}/workflows/${wid}/slices`).then((r) => json<WorkflowSlices>(r)),
+  getWorkflowContract: (wid: string): Promise<WorkflowContract> =>
+    authFetch(`${BASE}/workflows/${wid}/contract`).then((r) => json<WorkflowContract>(r)),
+  bindWorkflowRoles: (wid: string,
+    meepleRoleBinding: Record<string, string>): Promise<WorkflowContract> =>
+    req("POST", `/workflows/${wid}/bind-roles`,
+      { meeple_role_binding: meepleRoleBinding }).then((r) => json<WorkflowContract>(r)),
+  approveWorkflowRevision: (wid: string): Promise<WorkflowContract> =>
+    req("POST", `/workflows/${wid}/approve`, {}).then((r) => json<WorkflowContract>(r)),
+  rejectWorkflowRevision: (wid: string, reason?: string): Promise<WorkflowContract> =>
+    req("POST", `/workflows/${wid}/reject`, { reason }).then((r) => json<WorkflowContract>(r)),
   submitCycleSplitPlan: (wid: string, body: CycleSplitPlanSubmitBody): Promise<CycleSplitPlanRow> =>
     req("POST", `/workflows/${wid}/cycle-split-plans`, body)
       .then((r) => json<CycleSplitPlanRow>(r)),
