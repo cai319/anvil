@@ -394,7 +394,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
             );
           })}
           {drafts.filter((d) => d.status === "pending" && d.kind !== "role_suggestion").length > 0 && (
-            <section className="session-thread">
+            <section className="session-thread draft-review-panel">
               <h2 className="pane-title">工作流草案 · 待审批</h2>
               {drafts.filter((d) => d.status === "pending" && d.kind !== "role_suggestion").map((d) => (
                 <div key={d.id} className="card" style={{ marginBottom: 8 }}>

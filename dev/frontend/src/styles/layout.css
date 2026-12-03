@@ -364,6 +364,27 @@
   max-height: min(30vh, 300px);
   overflow-y: auto;
 }
+/* 待审批草案是任务详情里的主要决策面：给足高度，避免卡片被压成窄条。 */
+.task-main > .draft-review-panel {
+  min-height: 240px;
+  max-height: min(62vh, 780px);
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  overscroll-behavior: contain;
+}
+.draft-review-panel > .pane-title {
+  position: sticky;
+  top: -12px;
+  z-index: 1;
+  margin: 0 0 8px;
+  padding: 10px 0 6px;
+  background: var(--surface);
+}
+.draft-review-panel .card {
+  background: var(--bg-soft);
+}
 .task-side {
   position: sticky;
   top: 0;
