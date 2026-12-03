@@ -8,8 +8,8 @@ from ..deps import Auth, get_auth, get_db, require_human
 from ..workflow_payload import normalize_affected_steps
 from ..public_contract import strip_deprecated_cycle_fields
 from ..schemas import (
-    TaskLeasesOut, TaskWeightOut, WorkflowGraphOut, WorkflowHistoryOut,
-    WorkflowMetricsOut, WorkflowOut, WorkflowSlicesOut,
+    TaskLeasesOut, TaskWeightOut, WeightAuthoritiesOut, WorkflowGraphOut,
+    WorkflowHistoryOut, WorkflowMetricsOut, WorkflowOut, WorkflowSlicesOut,
 )
 from ..sandbox.errors import QuotaExceeded
 from ..services.tasks import ConflictError
@@ -276,6 +276,17 @@ def restart_workflow(tid: str, body: dict, conn=Depends(get_db),
     return new_wf
 
 
+@router.get("/tasks/{tid}/workflow-weight", response_model=WeightAuthoritiesOut)
+def get_workflow_weight(tid: str, conn=Depends(get_db),
+                        auth: Auth = Depends(get_auth)):
+    """Requested (task) vs effective (workflow) weight — one authority each."""
+    access.assert_task_read(conn, auth, tid)
+    try:
+        return weight_service.authorities(conn, tid)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="task not found")
+
+
 @router.post("/tasks/{tid}/workflow-weight", response_model=TaskWeightOut)
 def set_workflow_weight(tid: str, body: dict, conn=Depends(get_db),
                         auth: Auth = Depends(require_human)):
@@ -535,7 +546,7 @@ def retry_step(wid: str, sid: str, conn=Depends(get_db),
     return strip_deprecated_cycle_fields(wf)
 
 
-@router.get("/workflows/{wid}/flat-slices")
+@router.get("/workflows/{wid}/flat-slices", response_model=dict)
 def list_flat_slices(wid: str, conn=Depends(get_db),
                      auth: Auth = Depends(get_auth)):
     """v1.8x flat execution read model; flat Slices have no cycle."""
@@ -547,7 +558,7 @@ def list_flat_slices(wid: str, conn=Depends(get_db),
     return {"workflow_id": wid, "slices": [dict(row) for row in rows]}
 
 
-@router.get("/workflows/{wid}/contract")
+@router.get("/workflows/{wid}/contract", response_model=dict)
 def get_workflow_contract(wid: str, conn=Depends(get_db),
                           auth: Auth = Depends(get_auth)):
     """Contract-layer read model: Logical Step + Role, no cycles."""
@@ -559,7 +570,7 @@ def get_workflow_contract(wid: str, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
 
 
-@router.post("/workflows/{wid}/bind-roles")
+@router.post("/workflows/{wid}/bind-roles", response_model=dict)
 def bind_workflow_roles(wid: str, body: dict, conn=Depends(get_db),
                         auth: Auth = Depends(require_human)):
     """Write the single canonical Meeple->Role binding for the workflow."""
@@ -573,7 +584,7 @@ def bind_workflow_roles(wid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
 
 
-@router.post("/workflows/{wid}/cycle-split-plans", status_code=201)
+@router.post("/workflows/{wid}/cycle-split-plans", status_code=201, response_model=dict)
 def submit_cycle_split_plan(wid: str, body: dict, conn=Depends(get_db),
                             auth: Auth = Depends(get_auth)):
     """Producer submits a Cycle Split Plan (validated, not yet published)."""
@@ -591,7 +602,7 @@ def submit_cycle_split_plan(wid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
 
 
-@router.post("/cycle-split-plans/{plan_id}/publish")
+@router.post("/cycle-split-plans/{plan_id}/publish", response_model=dict)
 def publish_cycle_split_plan(plan_id: str, conn=Depends(get_db),
                              auth: Auth = Depends(get_auth)):
     """Publish a validated plan; cycles + materials become visible together."""
@@ -603,7 +614,7 @@ def publish_cycle_split_plan(plan_id: str, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
 
 
-@router.get("/cycle-split-plans/{plan_id}")
+@router.get("/cycle-split-plans/{plan_id}", response_model=dict)
 def get_cycle_split_plan(plan_id: str, conn=Depends(get_db),
                          auth: Auth = Depends(get_auth)):
     try:
@@ -612,7 +623,7 @@ def get_cycle_split_plan(plan_id: str, conn=Depends(get_db),
         raise HTTPException(status_code=404, detail=str(exc))
 
 
-@router.post("/cycle-split-plans/{plan_id}/instantiate")
+@router.post("/cycle-split-plans/{plan_id}/instantiate", response_model=dict)
 def instantiate_cycle_slices(plan_id: str, conn=Depends(get_db),
                              auth: Auth = Depends(get_auth)):
     try:
@@ -624,14 +635,14 @@ def instantiate_cycle_slices(plan_id: str, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
 
 
-@router.get("/workflows/{wid}/cycles/{cid}/slices")
+@router.get("/workflows/{wid}/cycles/{cid}/slices", response_model=dict)
 def get_cycle_slices(wid: str, cid: str, conn=Depends(get_db),
                      auth: Auth = Depends(get_auth)):
     return {"workflow_id": wid, "cycle_id": cid,
             "slices": loop_slices_service.cycle_slices(conn, wid, cid)}
 
 
-@router.post("/workflows/{wid}/approve")
+@router.post("/workflows/{wid}/approve", response_model=dict)
 def approve_workflow_revision(wid: str, conn=Depends(get_db),
                               auth: Auth = Depends(require_human)):
     """Human-only approval of the latest workflow revision."""

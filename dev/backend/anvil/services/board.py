@@ -39,6 +39,12 @@ def validate_role_suggestion_tree(conn: sqlite3.Connection, tree: dict) -> str:
             f"unsupported role_suggestion apply_mode: {raw or '<empty>'}")
     mode = role_suggestion_apply_mode(tree)
     requested = _authorized_slugs(tree)
+    # 自然人不是角色：human/workflow/system 永不进入 Roster 提案。
+    reserved = sorted(set(requested) & roles_service.RESERVED_SLUGS)
+    if reserved:
+        raise ConflictError(
+            "role_suggestion cannot use reserved slug(s): "
+            f"{', '.join(reserved)}; human is actor_type=human, not a role slug")
     if mode == ROLE_SUGGESTION_AUTHORIZE:
         if not requested:
             raise ConflictError("authorize role_suggestion requires requested_assignees")

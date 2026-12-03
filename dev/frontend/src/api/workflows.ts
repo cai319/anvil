@@ -147,6 +147,9 @@ export interface WorkflowDossier {
 
 export type TaskWeightResult = Schemas["TaskWeightOut"];
 
+/** Requested (task authority) vs effective (workflow authority) weight. */
+export type TaskWeightAuthorities = Schemas["WeightAuthoritiesOut"];
+
 export type WorkflowHistoryItem = Required<Schemas["WorkflowHistoryOut"]>;
 
 /** 决策权限：由后端 OpenAPI 派生；空字符串表示「按步骤派生」。 */
@@ -366,6 +369,8 @@ export const workflowsApi = {
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.blob();
   },
+  getTaskWorkflowWeight: (taskId: string): Promise<TaskWeightAuthorities> =>
+    req("GET", `/tasks/${taskId}/workflow-weight`).then((r) => json<TaskWeightAuthorities>(r)),
   setTaskWorkflowWeight: (taskId: string, weight: WorkflowWeight, reason?: string): Promise<TaskWeightResult> =>
     req("POST", `/tasks/${taskId}/workflow-weight`, { weight, reason }).then((r) => json<TaskWeightResult>(r)),
   clearTaskWorkflowWeight: (taskId: string): Promise<TaskWeightResult> =>

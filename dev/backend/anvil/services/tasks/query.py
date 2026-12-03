@@ -33,6 +33,8 @@ def _with_deps(conn: sqlite3.Connection, d: dict) -> dict:
         "SELECT depends_on FROM task_deps WHERE task_id=?", (d["id"],))]
     d["assignees"] = [x["role_slug"] for x in conn.execute(
         "SELECT role_slug FROM task_assignees WHERE task_id=? ORDER BY joined_at", (d["id"],))]
+    # v1.8x canonical alias: roster is the task_assignees set.
+    d["roster"] = list(d["assignees"])
     d["role_claims"] = _role_claims(conn, d["id"])
     return d
 
@@ -45,6 +47,10 @@ def _row(r) -> dict:
     d["intent_brief"] = jloads(d.pop("intent_brief_json", None), None)
     if "issue_board_enabled" in d:
         d["issue_board_enabled"] = bool(d["issue_board_enabled"])
+    # v1.8x canonical aliases: the task row is the requested-weight authority.
+    d["requested_weight"] = d.get("workflow_weight")
+    d["requested_weight_source"] = d.get("workflow_weight_source")
+    d["requested_weight_reason"] = d.get("workflow_weight_reason")
     return d
 
 def is_team_task(conn: sqlite3.Connection, tid: str) -> bool:
@@ -89,10 +95,13 @@ def get(conn: sqlite3.Connection, tid: str) -> dict | None:
         "SELECT depends_on FROM task_deps WHERE task_id=?", (tid,))]
     d["assignees"] = [x["role_slug"] for x in conn.execute(
         "SELECT role_slug FROM task_assignees WHERE task_id=? ORDER BY joined_at", (tid,))]
+    # v1.8x canonical aliases: roster ← task_assignees; board_reviewer_roles ← board reviewer rows.
+    d["roster"] = list(d["assignees"])
     d["role_claims"] = _role_claims(conn, tid)
     d["reviewer_roles"] = [x["role_slug"] for x in conn.execute(
         "SELECT role_slug FROM task_reviewers WHERE task_id=? ORDER BY added_at, role_slug",
         (tid,)).fetchall()]
+    d["board_reviewer_roles"] = list(d["reviewer_roles"])
     _attach_workspaces(conn, [d])
     ws = conn.execute(
         "SELECT source_repo, path, kind, status FROM task_workspaces WHERE task_id=?",

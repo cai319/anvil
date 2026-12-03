@@ -125,6 +125,8 @@ class TaskIn(BaseModel):
     acceptance: list[str] = Field(default_factory=list)
     assignee: str | None = None
     assignees: list[str] = Field(default_factory=list)
+    # v1.8x canonical input; merged into task_assignees (assignees stays legacy).
+    roster: list[str] | None = None
     plan_first: bool = False
     planner: str | None = None
     plan_seed: dict[str, Any] | None = None
@@ -380,6 +382,8 @@ class WorkflowStepOut(BaseModel):
     acceptance: list[str] = Field(default_factory=list)
     gate: bool = False
     reviewer: str | None = None
+    # v1.8x canonical single-value step verifier; ``reviewer`` stays legacy.
+    verifier_role: str | None = None
     contract: str | None = None
     failure_reason: str | None = None
     last_nudge_at: str | None = None
@@ -729,6 +733,35 @@ class TaskWeightOut(BaseModel):
     running_weight: Literal["light", "standard", "strict"] | None
 
 
+class RequestedWeightOut(BaseModel):
+    """Requested weight (task authority); ``None`` when the task made no request."""
+
+    weight: Literal["light", "standard", "strict"] | None = None
+    source: str | None = None
+    reason: str | None = None
+
+
+class EffectiveWeightOut(BaseModel):
+    """Effective weight (workflow execution authority)."""
+
+    weight: Literal["light", "standard", "strict"] | None = None
+    source: str | None = None
+    reason: str | None = None
+    workflow_id: str
+    execution_no: int = 1
+
+
+class WeightAuthoritiesOut(BaseModel):
+    """``GET /tasks/{tid}/workflow-weight``: one authority per field."""
+
+    task_id: str
+    requested: RequestedWeightOut = Field(default_factory=RequestedWeightOut)
+    effective: EffectiveWeightOut | None = None
+    running_workflow_id: str | None = None
+    running_execution_no: int | None = None
+    running_weight: Literal["light", "standard", "strict"] | None = None
+
+
 class TaskOut(BaseModel):
     id: str
     title: str
@@ -748,12 +781,18 @@ class TaskOut(BaseModel):
     acceptance: list[str] = Field(default_factory=list)
     assignee: str | None = None
     assignees: list[str] = Field(default_factory=list)
+    # v1.8x canonical: roster is the task_assignees set; assignee(s) stay legacy.
+    roster: list[str] = Field(default_factory=list)
     plan_first: bool = False
     planner: str | None = None
     plan_seed: PlanSeedOut | None = None
     workflow_weight: str | None = None
     workflow_weight_source: str | None = None
     workflow_weight_reason: str | None = None
+    # Requested weight aliases (task authority); effective lives on the workflow.
+    requested_weight: str | None = None
+    requested_weight_source: str | None = None
+    requested_weight_reason: str | None = None
     clarification_status: str = "none"
     intent_brief: dict | None = None
     intent_brief_version: int = 0
@@ -784,6 +823,8 @@ class TaskOut(BaseModel):
     knowledge_binding_state: str | None = None
     issue_board_enabled: bool = False
     reviewer_roles: list[str] = Field(default_factory=list)
+    # v1.8x canonical set view of the board reviewer rows; reviewer_roles stays legacy.
+    board_reviewer_roles: list[str] = Field(default_factory=list)
     created_at: str
     updated_at: str
     archived_at: str | None = None
@@ -848,6 +889,8 @@ class FindingSummaryOut(BaseModel):
     task_status: str
     board: FindingBoardOut
     reviewers: list[str] = Field(default_factory=list)
+    # v1.8x canonical set view; ``reviewers`` stays legacy.
+    board_reviewer_roles: list[str] = Field(default_factory=list)
     counts: dict[str, int] = Field(default_factory=dict)
     severity_counts: dict[str, int] = Field(default_factory=dict)
     total: int = 0
