@@ -26,6 +26,9 @@ def _migrate_backend():
   anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db
   anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db --dry-run \\
       --report migrate-report.json --quarantine migrate-quarantine.json
+  anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db --reconcile
+  anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \\
+      --import-native-sessions --verify-native-sessions
 """,
 )
 def migrate_1_8x_cmd(
@@ -37,13 +40,25 @@ def migrate_1_8x_cmd(
         None, "--report", help="迁移报告 JSON 输出路径"),
     quarantine: str = typer.Option(
         None, "--quarantine", help="歧义行隔离清单 JSON 输出路径"),
+    reconcile: bool = typer.Option(
+        True, "--reconcile/--no-reconcile",
+        help="完成后对账行数/关系/逻辑摘要；不一致时非零退出"),
+    import_native_sessions: bool = typer.Option(
+        False, "--import-native-sessions",
+        help="可选导入 native CLI 会话身份（默认不迁；token/环境变量始终排除）"),
+    verify_native_sessions: bool = typer.Option(
+        False, "--verify-native-sessions",
+        help="显式确认可恢复源库的活跃 native 会话；否则导入时失败关闭"),
     json_out: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     db_module = _migrate_backend()
     try:
         summary = db_module.migrate_offline(
             source, target, dry_run=dry_run,
-            report_path=report, quarantine_path=quarantine)
+            report_path=report, quarantine_path=quarantine,
+            reconcile=reconcile,
+            import_native_sessions=import_native_sessions,
+            verify_native_sessions=verify_native_sessions)
     except db_module.MigrationError as exc:
         _usage_error(str(exc), "检查 --from/--to 路径与源库 schema 版本。")
     except Exception as exc:  # noqa: BLE001 —— 离线迁移必须显式失败
@@ -52,6 +67,8 @@ def migrate_1_8x_cmd(
 
     if json_out:
         typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+        if not summary.get("ok", True):
+            raise typer.Exit(1)
         return
     mode = "dry-run" if dry_run else "applied"
     typer.echo(f"migration: {mode}")
@@ -63,7 +80,27 @@ def migrate_1_8x_cmd(
         suffix = f" written={written}" if written is not None else ""
         typer.echo(f"  {name}: planned={planned}{suffix}")
     typer.echo(f"quarantined: {summary['quarantined']}")
+    native = summary.get("native_sessions") or {}
+    if native:
+        typer.echo(
+            f"native sessions: {native.get('mode')} "
+            f"(source={native.get('source_sessions', 0)}, "
+            f"active={native.get('active_sessions', 0)})")
+    reconciliation = summary.get("reconciliation") or {}
+    if reconciliation:
+        state = "ok" if reconciliation.get("ok") else "FAILED"
+        typer.echo(f"reconcile: {state}")
+        for mismatch in reconciliation.get("mismatches") or []:
+            detail = mismatch.get("table") or mismatch.get("relationship") \
+                or mismatch.get("kind")
+            typer.echo(
+                f"  - {mismatch.get('kind')}: {detail}", err=True)
     if report:
         typer.echo(f"report: {report}")
     if quarantine:
         typer.echo(f"quarantine: {quarantine}")
+    if not summary.get("ok", True):
+        typer.echo(
+            "error: reconciliation found unreconciled data; target must not "
+            "be switched to", err=True)
+        raise typer.Exit(1)

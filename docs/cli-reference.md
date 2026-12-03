@@ -772,6 +772,22 @@ anvil action list
   按来源任务上下文补全字段，同时把过长标题/正文/字段改写为概括内容
   （title ≤80、tldr ≤200、正文 ≤4000、单字段 ≤2000 字）；提交时同样执行必须条款。
 
+## 10.1 离线 v4 → v5 迁移：`anvil migrate-1.8x`
+
+```bash
+anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \
+  [--dry-run] [--report report.json] [--quarantine quarantine.json] \
+  [--reconcile | --no-reconcile] \
+  [--import-native-sessions [--verify-native-sessions]]
+```
+
+- 源库只读、目标库单独写入；重跑幂等，可从中断处继续。
+- 默认执行行数/关系/逻辑摘要对账；`reconciliation.mismatches` 非空时非零退出。
+- native session 默认不导入；导入活跃会话必须显式 `--verify-native-sessions`，
+  且 token、环境变量等凭证永远不会复制。
+- 回退边界、对账字段与 Windows 路径说明见
+  [`docs/migration-v1.8x.md`](migration-v1.8x.md)。
+
 ## 11. 常见错误与处理
 
 | 错误 | 含义 | 下一步 |
