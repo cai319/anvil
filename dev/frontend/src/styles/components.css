@@ -3401,75 +3401,207 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 }
 .split-plan-load input { min-width: 220px; }
 
-/* ===== Workflow 契约视图（issue #229） ===== */
+/* ===== Workflow 契约视图（issue #229） =====
+ * 与其他工作流子面板（循环列表 / Split Plan / 执行看板）共用同一套
+ * --fs-sm / --fs-meta / --fs-hint 尺度：面板正文 sm，标签与 ID meta，
+ * 嵌套逻辑步骤 hint。这里显式重置 white-space，避免 pages.css 的
+ * 历史 pre-wrap 让结构化节点出现莫名的缩进与换行。
+ */
 .wf-contract {
   margin: 8px 0 12px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border: var(--stroke) solid var(--ink-900);
   border-radius: var(--radius-sm);
   background: var(--paper-3);
   color: var(--text-on-paper);
   box-shadow: var(--shadow-1);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  white-space: normal;
 }
 .wf-contract > summary {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 8px 12px;
   cursor: pointer;
   color: var(--text-on-paper);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+}
+.wf-contract-summary-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.wf-contract-summary-main .wf-loop-mark {
+  font-weight: 700;
+}
+.wf-contract-summary-meta {
+  color: var(--text-on-paper-muted);
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+}
+.wf-contract-summary-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 .wf-contract .muted { color: var(--text-on-paper-muted); }
 .wf-contract-body {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 10px;
+  gap: 14px;
+  margin-top: 12px;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
 }
+.wf-contract-body > p { margin: 0; }
 .wf-contract-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: 6px 8px;
+  padding: 6px 9px;
   border-radius: 6px;
   background: var(--paper-2);
   color: var(--text-on-paper-muted);
   font-size: var(--fs-hint);
+  line-height: 1.45;
+}
+.wf-contract-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--paper-2);
+}
+.wf-contract-section:first-of-type {
+  padding-top: 0;
+  border-top: 0;
 }
 .wf-contract-section h4 {
-  margin: 0 0 6px;
-  font-size: var(--fs-body);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-on-paper-soft);
+  font-size: var(--fs-meta);
+  font-weight: 700;
+  letter-spacing: .02em;
+  line-height: 1.35;
+}
+.wf-contract-section h4 .muted {
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.wf-contract-section > p {
+  margin: 0;
+  font-size: var(--fs-hint);
 }
 .wf-contract-mapping,
 .wf-contract-steps {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 .wf-contract-mapping-row,
 .wf-contract-step,
 .wf-contract-logical-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
+  min-width: 0;
   border-radius: 6px;
   background: var(--paper-2);
 }
+.wf-contract-mapping-row {
+  display: grid;
+  grid-template-columns: clamp(88px, 7vw, 120px) auto minmax(140px, 1fr) auto;
+  grid-template-areas: "key arrow role tags";
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+}
+.wf-contract-mapping-row > .wf-contract-key { grid-area: key; }
+.wf-contract-mapping-row > .wf-contract-arrow { grid-area: arrow; }
+.wf-contract-mapping-row > .wf-contract-role-cell { grid-area: role; }
+.wf-contract-mapping-row > .wf-contract-row-tags { grid-area: tags; }
+.wf-contract-step {
+  display: grid;
+  grid-template-columns: clamp(88px, 7vw, 120px) minmax(0, 1fr) auto;
+  grid-template-areas: "key title side";
+  align-items: start;
+  gap: 8px;
+  padding: 8px 9px;
+}
+.wf-contract-step > .wf-contract-key { grid-area: key; }
+.wf-contract-step > .wf-contract-step-title { grid-area: title; }
+.wf-contract-step > .wf-contract-step-side { grid-area: side; }
+.wf-contract .wf-contract-key {
+  min-width: 0;
+  color: var(--text-on-paper-muted);
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wf-contract-role-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.wf-contract-role-cell > .muted.mono { color: var(--text-on-paper-muted); }
+.wf-contract-step-title,
+.wf-contract-logical-title {
+  min-width: 0;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.wf-contract-step-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+.wf-contract-step-side .muted { font-size: var(--fs-meta); }
+.wf-contract-row-tags,
+.wf-contract-logical-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
 .wf-contract-arrow { color: var(--text-on-paper-muted); }
 .wf-contract-logical {
+  grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   width: 100%;
   margin: 2px 0 0 12px;
 }
 .wf-contract-logical-row {
+  display: grid;
+  grid-template-columns: clamp(112px, 9vw, 150px) minmax(0, 1fr) minmax(100px, 1fr) auto;
+  grid-template-areas: "key title role tags";
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
   background: var(--paper-3);
-  font-size: var(--fs-hint);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
 }
+.wf-contract-logical-row > .wf-contract-key { grid-area: key; }
+.wf-contract-logical-row > .wf-contract-logical-title { grid-area: title; }
+.wf-contract-logical-row > .wf-role { grid-area: role; }
+.wf-contract-logical-row > .wf-contract-logical-tags { grid-area: tags; }
 .wf-contract-roster {
   display: flex;
   flex-wrap: wrap;
@@ -3477,46 +3609,62 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 }
 .wf-contract-blockers {
   margin: 0;
-  padding-left: 20px;
+  padding: 0;
+  list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+}
+.wf-contract-blockers li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--paper-2);
+}
+.wf-contract-blockers .muted {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .wf-contract-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--paper-2);
 }
 .wf-contract-actions input { min-width: 180px; }
-.wf-contract-editor {
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--paper-2);
-}
-.wf-contract-editor > summary {
-  cursor: pointer;
-  color: var(--text-on-paper);
-}
-.wf-contract-editor-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
-}
-.wf-contract-editor-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.wf-contract-editor-row input,
-.wf-contract-editor-row select { min-width: 160px; }
-.wf-contract-editor-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.wf-contract-actions .muted { font-size: var(--fs-hint); }
+
+@media (max-width: 760px) {
+  .wf-contract { padding: 10px 11px; }
+  .wf-contract-mapping-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "key tags"
+      "role role";
+  }
+  .wf-contract-mapping-row > .wf-contract-arrow { display: none; }
+  .wf-contract-step {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "key side"
+      "title title";
+  }
+  .wf-contract-logical-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "key tags"
+      "title title"
+      "role role";
+  }
+  .wf-contract-logical-row > .wf-contract-logical-tags {
+    justify-content: flex-end;
+  }
 }
 
 /* Execution view (#230): canonical cycle groups + slice cards. */

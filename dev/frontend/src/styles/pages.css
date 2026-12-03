@@ -876,7 +876,6 @@ dd { margin: 0; }
   color: var(--muted); margin: 4px 0 8px; }
 .wf-matrix-cell { background: var(--surface-2, var(--ink-700)); border: 1px solid var(--border);
   border-radius: 6px; padding: 2px 8px; }
-.wf-contract { white-space: pre-wrap; }
 
 /* ---- 长路径 / 长英文换行（会话、侧栏、工作流、收件箱）------------------- */
 .thread-text { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }

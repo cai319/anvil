@@ -1466,6 +1466,14 @@ select { height: var(--control-h); }
   }
   .workflow-view.is-graph { overflow: hidden; }
   .workflow-view.is-list { overflow-y: auto; }
+  .workflow-view.is-exec { overflow-y: auto; }
+  /* 图谱模式外层锁高，契约正文必须在面板内滚动，否则绑定/步骤一多就会溢出窗口。 */
+  .workflow-view.is-graph .wf-contract-body {
+    max-height: min(48vh, 520px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 4px;
+  }
   .workflow-view.is-graph > .wf-summary,
   .workflow-view.is-graph > .role-picker { flex: none; }
   .workflow-view.is-graph > .wf-graph-wrap {
@@ -3930,4 +3938,20 @@ select:not([multiple]) {
   height: auto;
   padding: 1px 6px;
   font-size: var(--fs-hint);
+}
+
+/* ── 工作流契约面板：统一尺度（必须无 layer）─────────────────
+   components.css 位于 @layer legacy，压不过本文件里的 .mono /
+   .wf-loop-mark；这里的字号覆盖必须留在无 layer 的最后一层。 */
+.wf-contract-summary-main .wf-loop-mark { font-size: var(--fs-sm); }
+.wf-contract .wf-contract-key,
+.wf-contract-role-cell > .muted.mono { font-size: var(--fs-meta); }
+.wf-contract .badge { text-transform: none; }
+.wf-contract-roster .chip {
+  height: auto;
+  padding: 2px 9px;
+  border: 1.5px solid var(--ink-900);
+  background: var(--paper-2);
+  color: var(--text-on-paper-soft);
+  font-weight: 700;
 }

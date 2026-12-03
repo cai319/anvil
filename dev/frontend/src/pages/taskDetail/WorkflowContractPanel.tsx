@@ -3,12 +3,7 @@ import { api } from "../../api/client";
 import type { WorkflowContract } from "../../api/workflows";
 import { Icon } from "../../components/Icon";
 import { formatDateTime } from "../../time";
-import {
-  bindingMapFromRows,
-  bindingRowsFrom,
-  workflowContractView,
-  type BindingRow,
-} from "../../workflowContract";
+import { workflowContractView } from "../../workflowContract";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
 /**
@@ -22,10 +17,8 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
   const [contract, setContract] = useState<WorkflowContract | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"bind" | "approve" | "reject" | null>(null);
+  const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [rows, setRows] = useState<BindingRow[]>([]);
-  const [rowErrors, setRowErrors] = useState<string[]>([]);
   const [rejectReason, setRejectReason] = useState("");
 
   const roleName = useCallback((slug: string) => (
@@ -49,41 +42,18 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
     setContract(null);
     setLoadError(null);
     setActionError(null);
-    setRowErrors([]);
     setRejectReason("");
     if (!wid || isViewingHistory) return;
     void loadContract();
   }, [wid, isViewingHistory, loadContract]);
 
-  useEffect(() => {
-    setRows(bindingRowsFrom(contract));
-  }, [contract]);
-
   const view = useMemo(() => workflowContractView(contract), [contract]);
-  const rosterSet = useMemo(() => new Set(view.roster), [view.roster]);
-  const rosterRoleOptions = view.roster;
 
   const applyResult = (next: WorkflowContract): void => {
     setContract(next);
     setActionError(null);
-    setRowErrors([]);
-    // 执行看板上的角色/状态投影也依赖服务端数据，绑定或审批后一起刷新。
+    // 执行看板上的角色/状态投影也依赖服务端数据，审批后一起刷新。
     void refreshWorkflow();
-  };
-
-  const saveBindings = async (): Promise<void> => {
-    const parsed = bindingMapFromRows(rows);
-    setRowErrors(parsed.errors);
-    if (parsed.errors.length > 0) return;
-    setBusy("bind");
-    setActionError(null);
-    try {
-      applyResult(await api.bindWorkflowRoles(wid, parsed.mapping));
-    } catch (error) {
-      setActionError(`保存绑定失败：${String(error)}`);
-    } finally {
-      setBusy(null);
-    }
   };
 
   const approve = async (): Promise<void> => {
@@ -115,11 +85,6 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
   // 历史执行视图只读；契约只属于当前 revision。
   if (!displayWorkflow || isViewingHistory) return null;
 
-  const currentRows = bindingRowsFrom(contract);
-  const editorDirty = rows.length !== currentRows.length
-    || rows.some((row, index) => row.meepleKey !== currentRows[index]?.meepleKey
-      || row.roleSlug !== currentRows[index]?.roleSlug);
-
   return (
     <details
       className="wf-contract"
@@ -127,23 +92,27 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
       open={view.status !== "approved" || view.blockers.length > 0}
     >
       <summary>
-        <span className="wf-loop-mark">
-          <Icon name="file-text" size={12} /> 工作流契约
-        </span>
-        <span className={`status tone-${view.statusTone}`} data-testid="contract-status">
-          {view.statusLabel}
-        </span>
-        <span className="muted">
-          revision {view.revisionNo ?? "—"} · Meeple {view.mapping.length} · Roster {view.roster.length}
-        </span>
-        <span className="badge" title="契约层只展示 Logical Step + Role，不含 cycle/slice 实例">
-          无 cycle
-        </span>
-        {view.blockers.length > 0 && (
-          <span className="badge gate-stale" data-testid="contract-blocker-badge">
-            角色建议阻塞 {view.blockers.length}
+        <span className="wf-contract-summary-main">
+          <span className="wf-loop-mark">
+            <Icon name="file-text" size={12} /> 工作流契约
           </span>
-        )}
+          <span className={`status tone-${view.statusTone}`} data-testid="contract-status">
+            {view.statusLabel}
+          </span>
+          <span className="wf-contract-summary-meta">
+            revision {view.revisionNo ?? "—"} · Meeple {view.mapping.length} · Roster {view.roster.length}
+          </span>
+        </span>
+        <span className="wf-contract-summary-tags">
+          <span className="badge" title="契约层只展示 Logical Step + Role，不含 cycle/slice 实例">
+            无 cycle
+          </span>
+          {view.blockers.length > 0 && (
+            <span className="badge gate-stale" data-testid="contract-blocker-badge">
+              角色建议阻塞 {view.blockers.length}
+            </span>
+          )}
+        </span>
       </summary>
 
       <div className="wf-contract-body">
@@ -181,27 +150,36 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
               <h4>Meeple → Role 绑定</h4>
               {view.mapping.length === 0 ? (
                 <p className="muted" data-testid="contract-no-mapping">
-                  还没有 Meeple 绑定。下面是只读的 Logical Step + Role；如需引入
-                  Meeple 插槽，可在「编辑绑定」中新增。
+                  还没有 Meeple 绑定。绑定由 Cindy 在规划阶段决定，这里只读展示；
+                  需要调整请回到工作流定义修改并重新提交审批。
                 </p>
               ) : (
                 <div className="wf-contract-mapping" data-testid="contract-mapping">
                   {view.mapping.map((row) => (
                     <div key={row.meepleKey} className="wf-contract-mapping-row">
-                      <span className="mono">{row.meepleKey}</span>
-                      <span className="wf-contract-arrow">→</span>
-                      <span>{roleName(row.roleSlug)}</span>
-                      <span className="muted mono">{row.roleSlug}</span>
-                      <span className="badge">{row.sourceLabel}</span>
-                      {row.changed && <span className="badge gate-risk">未批准改动</span>}
-                      {!row.inRoster && (
-                        <span className="badge gate-stale" title="目标角色不在任务 Roster，批准会被拒绝">
-                          不在 Roster
-                        </span>
-                      )}
+                      <span className="wf-contract-key mono" title={row.meepleKey}>{row.meepleKey}</span>
+                      <span className="wf-contract-arrow" aria-hidden="true">→</span>
+                      <span className="wf-contract-role-cell">
+                        <span>{roleName(row.roleSlug)}</span>
+                        <span className="muted mono">{row.roleSlug}</span>
+                      </span>
+                      <span className="wf-contract-row-tags">
+                        <span className="badge">{row.sourceLabel}</span>
+                        {row.changed && <span className="badge gate-risk">未批准改动</span>}
+                        {!row.inRoster && (
+                          <span className="badge gate-stale" title="目标角色不在任务 Roster，批准会被拒绝">
+                            不在 Roster
+                          </span>
+                        )}
+                      </span>
                     </div>
                   ))}
                 </div>
+              )}
+              {view.mapping.length > 0 && (
+                <p className="muted">
+                  绑定由 Cindy 在工作流定义中调整；重新提交 revision 后，由自然人在这里批准。
+                </p>
               )}
             </section>
 
@@ -226,7 +204,7 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
                 <ul className="wf-contract-blockers">
                   {view.blockers.map((blocker) => (
                     <li key={blocker.draftId}>
-                      <span className="mono">{blocker.draftId}</span>
+                      <span className="wf-contract-key mono" title={blocker.draftId}>{blocker.draftId}</span>
                       <span className={`status ${blocker.status === "pending" ? "tone-yellow" : "tone-gray"}`}>
                         {blocker.status === "pending" ? "待人工处理" : "待落实"}
                       </span>
@@ -245,20 +223,24 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
                 <div className="wf-contract-steps" data-testid="contract-steps">
                   {view.steps.map((step) => (
                     <div key={step.stepId} className="wf-contract-step">
-                      <span className="mono">{step.stepId}</span>
-                      <strong>{step.title}</strong>
-                      <span className="wf-role">{roleName(step.roleSlug)}</span>
-                      <span className="badge">{step.bindingSourceLabel}</span>
-                      {step.loopKey && <span className="muted">loop {step.loopKey}</span>}
+                      <span className="wf-contract-key mono" title={step.stepId}>{step.stepId}</span>
+                      <span className="wf-contract-step-title">{step.title}</span>
+                      <span className="wf-contract-step-side">
+                        <span className="wf-role">{roleName(step.roleSlug)}</span>
+                        <span className="badge">{step.bindingSourceLabel}</span>
+                        {step.loopKey && <span className="muted">loop {step.loopKey}</span>}
+                      </span>
                       {step.logicalSteps.length > 0 && (
                         <div className="wf-contract-logical">
                           {step.logicalSteps.map((logical) => (
                             <div key={`${step.stepId}:${logical.logicalStepId}`}
                               className="wf-contract-logical-row">
-                              <span className="mono">{logical.logicalStepId}</span>
-                              <span>{logical.title}</span>
+                              <span className="wf-contract-key mono" title={logical.logicalStepId}>{logical.logicalStepId}</span>
+                              <span className="wf-contract-logical-title">{logical.title}</span>
                               <span className="wf-role">{roleName(logical.roleSlug)}</span>
-                              <span className="badge">{logical.bindingSourceLabel}</span>
+                              <span className="wf-contract-logical-tags">
+                                <span className="badge">{logical.bindingSourceLabel}</span>
+                              </span>
                             </div>
                           ))}
                         </div>
@@ -276,7 +258,7 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
                 {busy === "approve" ? "批准中…" : "批准 revision"}
               </button>
               <button className="small" disabled={!view.canReject || busy !== null}
-                title="驳回后需要修改绑定并重新批准"
+                title="驳回后需要回到工作流定义调整并重新批准"
                 onClick={() => void reject()}>
                 {busy === "reject" ? "驳回中…" : "驳回 revision"}
               </button>
@@ -289,67 +271,6 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
                 </span>
               )}
             </section>
-
-            <details className="wf-contract-editor">
-              <summary>
-                编辑绑定
-                {editorDirty && <span className="badge gate-risk">有未保存改动</span>}
-              </summary>
-              <div className="wf-contract-editor-body">
-                {rows.map((row, index) => {
-                  const inRoster = rosterSet.has(row.roleSlug);
-                  return (
-                    <div key={`binding-${index}`} className="wf-contract-editor-row">
-                      <input value={row.meepleKey}
-                        placeholder="meeple_key"
-                        onChange={(event) => {
-                          const next = [...rows];
-                          next[index] = { ...row, meepleKey: event.target.value };
-                          setRows(next);
-                        }} />
-                      <span className="wf-contract-arrow">→</span>
-                      <select value={row.roleSlug}
-                        onChange={(event) => {
-                          const next = [...rows];
-                          next[index] = { ...row, roleSlug: event.target.value };
-                          setRows(next);
-                        }}>
-                        <option value="">选择角色</option>
-                        {rosterRoleOptions.map((slug) => (
-                          <option key={slug} value={slug}>{roleName(slug)}</option>
-                        ))}
-                      </select>
-                      {row.roleSlug && !inRoster && (
-                        <span className="badge gate-stale">不在 Roster</span>
-                      )}
-                    </div>
-                  );
-                })}
-                <div className="wf-contract-editor-actions">
-                  <button className="small" disabled={busy !== null}
-                    onClick={() => setRows([...rows, { meepleKey: "meeple_", roleSlug: "" }])}>
-                    添加绑定
-                  </button>
-                  <button className="small primary" disabled={busy !== null || rows.length === 0}
-                    onClick={() => void saveBindings()}>
-                    {busy === "bind" ? "保存中…" : "保存绑定"}
-                  </button>
-                  <span className="muted">
-                    保存绑定会把该 revision 退回待批准；批准后执行才读取新映射。
-                  </span>
-                </div>
-                {rosterRoleOptions.length === 0 && (
-                  <p className="muted">Roster 为空，无法保存绑定；先解决角色建议。</p>
-                )}
-                {rowErrors.length > 0 && (
-                  <ul className="split-plan-errors" data-testid="contract-binding-errors">
-                    {rowErrors.map((error, index) => (
-                      <li key={`${error}:${index}`}>{error}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            </details>
           </>
         )}
       </div>
