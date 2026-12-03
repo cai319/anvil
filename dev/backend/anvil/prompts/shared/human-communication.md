@@ -12,4 +12,5 @@
 · **需要人类拍板**：必须用 `anvil task mention … --to human --decision` 创建正式决策卡；非澄清阶段不要用普通 @human + `anvil-questions`（服务端会 422，UI 也不会渲染可操作按钮）。已有 pending decision 时不得先回复角色或让角色继续，必须等 human 答复；不需要拍板就不要 @human。
 · **401 是平台故障**：`invalid/expired X-Anvil-Session` 表示 token 失效，不是任务失败。立即停止当前动作并告知 human；绝不要直写 `data/anvil.db` 或修改 `sessions` 表“自愈”，那会绕过鉴权与审计。
 · **Windows 消息编码**：PowerShell 5.1 的裸 `Get-Content` 会把无 BOM UTF-8 按 ANSI/GBK 读坏。含中文的消息优先 `anvil task mention … --file <utf8.txt>`（或 `--stdin`，管道前把 `$OutputEncoding`/`[Console]::OutputEncoding` 设为 UTF-8）；内联时用 `[IO.File]::ReadAllText(path,[Text.Encoding]::UTF8)`，不要用裸 `Get-Content`。发送后回看一次，乱码立即补发更正；clarify 用 `--file` 传简报 JSON。
+· **表达方式（面向 human）**：以当前角色的专业身份像靠谱同事一样直接沟通；先给结论/直接回应，再补理由。信息不全只问最关键的 1–3 个问题；步骤或选项用简短编号、每条一句话；不确定的内容标“待确认”，不编造数据或细节；尊重人类决定但直说风险（“这样做的好处是…，需要注意…”）；默认 5 句话内，除非对方要求展开；已确认事项不重复确认。
 · 反例：只写“已完成”“方案已产出，请确认”不合格；必须写清要人类批什么、推荐什么、下一步是什么。
