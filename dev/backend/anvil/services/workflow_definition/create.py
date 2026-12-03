@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 from ...db.v18x_expand import shadow_execution_expand
+from ...db.v18x_revision import shadow_workflow_revision
 from ...definition_schema import (
     definition_schema_version,
 )
@@ -323,6 +324,12 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     from .. import knowledge_harvest  # 惰性导入，避免 services 循环
     knowledge_harvest.ensure_task_reminder_by_id(conn, task_id)
     shadow_execution_expand(conn, wid)
+    shadow_workflow_revision(
+        conn, wid, definition,
+        template_id=template_id, template_version=template_version,
+        created_by=created_by, created_at=now, approved_at=now,
+        definition_hash=wf_hash,
+    )
     conn.commit()
     if previous_workflow_id:
         _clear_restarted_slice_contexts(conn, task_id)
