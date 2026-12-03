@@ -68,7 +68,8 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
     drafts, setDrafts, dispatchNote, setDispatchNote, tlKind, setTlKind, tlLimit,
     setTlLimit, workflow, plannerActive, planningActive, refresh, refreshWorkflow, act,
     busy, decisionsById, answerDecision, panel, scrollToBottom, scrollToTop,
-    onThreadScroll, threadRef, pinnedRef,
+    onThreadScroll, threadRef, pinnedRef, highlightKey, finishHighlight,
+    autoScrollingRef,
   } = model;
 
   const assignableRoles = roles.filter((r) => !r.deleted && !isOnboardingRole(r));
@@ -280,13 +281,9 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
   });
   const visibleTimeline = filteredTimeline.slice(-tlLimit);
   // Inbox「去回复」带 ?highlight=activity-<id>：先把目标消息纳入窗口，再滚动高亮。
-  const highlightKey = useMemo(() => {
-    try {
-      return new URLSearchParams(window.location.search).get("highlight");
-    } catch {
-      return null;
-    }
-  }, []);
+  useEffect(() => {
+    if (highlightKey) setTlKind("all");
+  }, [highlightKey, setTlKind]);
   useEffect(() => {
     if (!highlightKey) return;
     const index = filteredTimeline.findIndex((ev) => ev.key === highlightKey);
@@ -297,22 +294,67 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
   }, [highlightKey, timeline, filteredTimeline.length, tlLimit, setTlLimit]);
   useEffect(() => {
     if (!highlightKey) return;
-    const el = document.getElementById(highlightKey);
-    if (!el) return;
-    el.classList.add("is-highlighted");
-    // 先立即滚一次；再在布局稳定后补滚，避免扩窗后容器尺寸变化把目标顶走。
-    const scroll = () => el.scrollIntoView({ block: "center" });
-    scroll();
-    const raf = window.requestAnimationFrame(scroll);
-    const retry = window.setTimeout(scroll, 120);
-    const clearTimer = window.setTimeout(
-      () => el.classList.remove("is-highlighted"), 3000);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      window.clearTimeout(retry);
-      window.clearTimeout(clearTimer);
+    let cancelled = false;
+    let tries = 0;
+    let poll: number | undefined;
+    let settle: number | undefined;
+    let raf = 0;
+    let retryTimer: number | undefined;
+
+    const scrollInThread = (el: HTMLElement) => {
+      const container = threadRef.current;
+      if (!container) {
+        el.scrollIntoView({ block: "center" });
+        return;
+      }
+      const c = container.getBoundingClientRect();
+      const e = el.getBoundingClientRect();
+      const top = container.scrollTop + (e.top - c.top)
+        - container.clientHeight / 2 + el.offsetHeight / 2;
+      container.scrollTo({ top: Math.max(0, top), behavior: "auto" });
     };
-  }, [highlightKey, visibleTimeline.length]);
+
+    const finish = (el: HTMLElement) => {
+      el.classList.add("is-highlighted");
+      autoScrollingRef.current = true;
+      const scroll = () => {
+        if (!cancelled) scrollInThread(el);
+      };
+      scroll();
+      raf = window.requestAnimationFrame(scroll);
+      retryTimer = window.setTimeout(scroll, 120);
+      window.setTimeout(() => { autoScrollingRef.current = false; }, 300);
+      window.setTimeout(
+        () => el.classList.remove("is-highlighted"), 3000);
+      // 高亮保留，但清掉 URL 与滚动抑制，恢复后续自动跟随。
+      settle = window.setTimeout(() => {
+        if (!cancelled) finishHighlight();
+      }, 600);
+    };
+
+    const tick = () => {
+      if (cancelled) return;
+      const el = document.getElementById(highlightKey);
+      if (el) {
+        finish(el);
+        return;
+      }
+      tries += 1;
+      if (tries < 25) poll = window.setTimeout(tick, 100);
+      else finishHighlight();  // 目标已不存在：释放滚动抑制
+    };
+    tick();
+
+    return () => {
+      cancelled = true;
+      if (poll !== undefined) window.clearTimeout(poll);
+      if (settle !== undefined) window.clearTimeout(settle);
+      // clearTimer 故意不取消：finishHighlight 会触发本 cleanup，但高亮应保留 3 秒。
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      window.cancelAnimationFrame(raf);
+      autoScrollingRef.current = false;
+    };
+  }, [highlightKey, finishHighlight, autoScrollingRef, threadRef]);
   // 澄清问题卡是历史消息：刷新/重进后不能仅靠组件内 sent 状态锁定。
   // 一条 Cindy 问题消息之后出现人类回复，视为该问题已回答；之后的新问题不受影响。
   const answeredClarifyKeys = useMemo(() => {
