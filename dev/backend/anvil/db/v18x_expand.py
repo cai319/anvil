@@ -22,6 +22,7 @@ _EXECUTION_SCHEMA = (
         step_id TEXT NOT NULL,
         logical_step_id TEXT,
         cycle_id TEXT,
+        cycle_key TEXT,
         loop_item_id TEXT,
         slice_kind TEXT NOT NULL,
         slice_index INTEGER,
@@ -108,6 +109,22 @@ def ensure_execution_expand(conn: sqlite3.Connection) -> None:
     if not _has_column(conn, "workflow_slices", "cycle_blocked_by_json"):
         _add_column(conn, "workflow_slices",
                     "cycle_blocked_by_json TEXT NOT NULL DEFAULT '[]'")
+    if not _has_column(conn, "workflow_slices", "cycle_key"):
+        _add_column(conn, "workflow_slices", "cycle_key TEXT")
+    # #240: legacy-expanded workflows have no ``cycles`` row yet, so the
+    # readable Cycle key lives on the Slice. Backfill it from the definition /
+    # compatibility column once; loop Slices only (flat Slices have no Cycle).
+    try:
+        conn.execute(
+            "UPDATE workflow_slices SET cycle_key = ("
+            " SELECT CASE WHEN ws.cycle_key IS NOT NULL AND ws.cycle_key<>''"
+            "             THEN ws.cycle_key ELSE ws.slice_key END"
+            " FROM workflow_steps ws"
+            " WHERE ws.workflow_id=workflow_slices.workflow_id"
+            "   AND ws.step_id=workflow_slices.slice_id)"
+            " WHERE slice_kind='loop_slice' AND cycle_key IS NULL")
+    except sqlite3.OperationalError:
+        pass
 
 
 def _hid(prefix: str, *parts: object) -> str:
@@ -261,12 +278,13 @@ def shadow_execution_expand(conn: sqlite3.Connection, workflow_id: str,
         ) else 0
         conn.execute(
             "INSERT INTO workflow_slices (id, workflow_id, slice_id, step_id, "
-            "logical_step_id, cycle_id, loop_item_id, slice_kind, slice_index, "
-            "is_entry_slice, title, role_slug, meeple_key, role_binding_source, "
-            "instructions, entry_json, acceptance_json, depends_on_json, "
-            "definition_depends_on_json, verifier_role, contract, gate, subagent_hint, "
-            "status, run_id, lease_id, fence_token, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "logical_step_id, cycle_id, cycle_key, loop_item_id, slice_kind, "
+            "slice_index, is_entry_slice, title, role_slug, meeple_key, "
+            "role_binding_source, instructions, entry_json, acceptance_json, "
+            "depends_on_json, definition_depends_on_json, verifier_role, "
+            "contract, gate, subagent_hint, status, run_id, lease_id, "
+            "fence_token, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 _hid("wfs_", workflow_id, step_id),
                 workflow_id,
@@ -274,6 +292,7 @@ def shadow_execution_expand(conn: sqlite3.Connection, workflow_id: str,
                 loop_id or step_id,
                 logical_step_id or None,
                 cycle_id,
+                cycle_key or None,
                 loop_item_id,
                 slice_kind,
                 slice_index,

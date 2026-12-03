@@ -304,19 +304,6 @@ def _slice_row(conn: sqlite3.Connection, *, workflow_id: str | None,
     return dict(row) if row is not None else None
 
 
-def _legacy_slice_row(conn: sqlite3.Connection, *, workflow_id: str | None,
-                      slice_id: str | None) -> dict | None:
-    if not slice_id:
-        return None
-    if workflow_id:
-        row = conn.execute(
-            "SELECT * FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-            (workflow_id, slice_id)).fetchone()
-        if row is not None:
-            return dict(row)
-    return None
-
-
 def _task_id_for_workflow(conn: sqlite3.Connection,
                           workflow_id: str | None) -> str | None:
     if not workflow_id:
@@ -326,19 +313,11 @@ def _task_id_for_workflow(conn: sqlite3.Connection,
     return row["task_id"] if row is not None else None
 
 
-def _classify_slice(row: dict | None, legacy: dict | None,
-                    *, stage: str) -> str:
+def _classify_slice(row: dict | None, *, stage: str) -> str:
     if stage in ("reply",):
         return ADDRESS_REPLY_RUN
     if row is None:
-        # Legacy fallback: infer from workflow_steps.
-        if legacy is None:
-            return ADDRESS_FLAT_SLICE
-        kind = str(legacy.get("slice_kind") or "plain")
-        if kind == "loop_body":
-            index = legacy.get("slice_index")
-            return (ADDRESS_LOOP_FIRST_SLICE if index in (0, "0")
-                    else ADDRESS_LOOP_SUBSEQUENT_SLICE)
+        # No canonical Slice row: address migration is the compatibility path.
         return ADDRESS_FLAT_SLICE
     slice_kind = str(row.get("slice_kind") or "flat")
     if slice_kind == "flat":
@@ -382,10 +361,6 @@ def resolve_address(conn: sqlite3.Connection, *, run_id: str | None = None,
     stage = str(stage or ("work" if slice_id else "")).strip()
 
     row = _slice_row(conn, workflow_id=workflow_id, slice_id=slice_id)
-    legacy = None
-    if row is None and slice_id:
-        legacy = _legacy_slice_row(
-            conn, workflow_id=workflow_id, slice_id=slice_id)
     if row is not None:
         workflow_id = workflow_id or row.get("workflow_id")
         slice_id = slice_id or row.get("slice_id")
@@ -400,16 +375,19 @@ def resolve_address(conn: sqlite3.Connection, *, run_id: str | None = None,
     elif not slice_id and not address_type:
         kind = ADDRESS_TASK_CLARIFY
     else:
-        kind = _classify_slice(row, legacy, stage=stage)
+        kind = _classify_slice(row, stage=stage)
     if address_type:
         kind = address_type
 
-    loop_item_id = (row or {}).get("loop_item_id") or (legacy or {}).get("loop_id")
+    loop_item_id = (row or {}).get("loop_item_id")
     cycle_id = (row or {}).get("cycle_id")
-    logical_step_id = (
-        (row or {}).get("logical_step_id")
-        or (legacy or {}).get("body_step_id"))
-    cycle_key = (legacy or {}).get("cycle_key")
+    logical_step_id = (row or {}).get("logical_step_id")
+    cycle_key = None
+    if cycle_id:
+        cycle_row = conn.execute(
+            "SELECT cycle_key FROM cycles WHERE cycle_id=?",
+            (cycle_id,)).fetchone()
+        cycle_key = cycle_row["cycle_key"] if cycle_row is not None else None
     return ContextAddress(
         address_type=kind,
         task_id=task_id,

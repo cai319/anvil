@@ -10,8 +10,6 @@ from .common import (
     _call_via_entry as _call,
     _emit,
     _read_text_file,
-    _reject_cycle_alias,
-    _reject_slice_alias,
     _usage_error,
     AGENT_SLUG,
     DEFAULT_TASK,
@@ -124,14 +122,6 @@ def task_cmd(
     logical_step_id: str = typer.Option(
         None, "--logical-step-id",
         help="mention/dispatch：来源逻辑步骤的 canonical id",
-        rich_help_panel="执行 / 协作"),
-    slice_alias: str = typer.Option(
-        None, "--slice", hidden=True, callback=_reject_slice_alias,
-        help="已移除；请使用 --slice-id / --cycle-id",
-        rich_help_panel="执行 / 协作"),
-    cycle_alias: str = typer.Option(
-        None, "--cycle", hidden=True, callback=_reject_cycle_alias,
-        help="已移除；请使用 --cycle-id",
         rich_help_panel="执行 / 协作"),
     context_mode: str = typer.Option(
         None, "--context-mode",

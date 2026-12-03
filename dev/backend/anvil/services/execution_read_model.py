@@ -171,7 +171,8 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
     limit_sql, limit_params = _limit_clause(limit, offset)
     rows = conn.execute(
         "SELECT ws.slice_id, ws.step_id, ws.logical_step_id, ws.cycle_id, "
-        "c.cycle_key, ws.loop_item_id, ws.is_entry_slice, ws.status, "
+        "COALESCE(c.cycle_key, ws.cycle_key) AS cycle_key, "
+        "ws.loop_item_id, ws.is_entry_slice, ws.status, "
         "ws.role_slug, ws.title, ws.slice_kind, ws.slice_index, "
         "ws.depends_on_json, ws.cycle_blocked_by_json "
         "FROM workflow_slices ws LEFT JOIN cycles c ON c.cycle_id=ws.cycle_id"

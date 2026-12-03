@@ -5,7 +5,7 @@
 - **slice**：``workflow_steps`` 的一行，即界面上的一个块；
 - **cycle**：同一个 loop 内、同一 ``cycle_key`` 的一组 slice（loop 的一次迭代）；
 - **loop**：step 的规划模式，聚合多个 cycle。一个 workflow 可以有多个 loop，
-  且 loop body 可以再声明 loop（嵌套）；读模型用 ``parent_loop_id``/``depth``
+  且 loop body 可以再声明 loop（嵌套）；读模型用 ``parent_loop_item_id``/``depth``
   暴露层级，外层 loop 的状态与计数覆盖嵌套子树。
 
 本模块只读；不改变调度或执行行为。``pending_decision_*`` 来自 slice 级人工
@@ -160,7 +160,7 @@ def _loop_specs_by_id(definition: dict) -> dict[str, dict]:
 def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
     """返回 ``{workflow_id, task_id, loops, cycles, slices}``；workflow 不存在返回 None。
 
-    loops 按 ``loop_id`` 分组并暴露 ``parent_loop_id``/``depth``；外层 loop 的
+    loops 按 ``loop_item_id`` 分组并暴露 ``parent_loop_item_id``/``depth``；外层 loop 的
     slice/done 计数与状态覆盖嵌套子树，便于 UI 聚合展示。
     """
     wf = conn.execute(

@@ -38,16 +38,6 @@ def _slice_where(role: str, task_id: str, slice_id: str,
     return activity_where(_slice_viewer(role, task_id, slice_id, cycle_key))
 
 
-def _cycle_value(cycle_key: str | None) -> str:
-    """'' = task-wide；其它 = cycle key。"""
-    return str(cycle_key or "")
-
-
-def _effective_cycle(cycle_key: str | None, slice_key: str | None) -> str | None:
-    """输入归一：cycle_key 优先，未显式给出时退回旧 slice_key。"""
-    return cycle_key if cycle_key is not None else slice_key
-
-
 # 只读 cycle_key；NULLIF 把空串归一为 task-wide（cursor 以 '' 表示 task-wide）。
 _EFFECTIVE_CYCLE = "NULLIF(cycle_key,'')"
 
@@ -60,23 +50,34 @@ def _activity_scope(cycle_key: str | None) -> tuple[str, list]:
     return (f"AND {_EFFECTIVE_CYCLE} IS NULL", [])
 
 
-def _cursor(conn: sqlite3.Connection, role: str, task_id: str,
-            slice_key: str | None = None, *,
+def _cycle_cursor(conn: sqlite3.Connection, role: str, task_id: str,
+                  cycle_key: str | None) -> int:
+    """Canonical cycle/task cursor from ``context_inbox_cursors`` (#240).
+
+    The legacy ``role_inbox_cursors`` table is migration-only; active reads and
+    writes go through the explicit cursor table.
+    """
+    from ..db.v18x_inbox import ensure_inbox_expand
+    ensure_inbox_expand(conn)
+    if cycle_key:
+        row = conn.execute(
+            "SELECT last_activity_id FROM context_inbox_cursors "
+            "WHERE role_slug=? AND task_id=? AND scope='cycle' AND cycle_key=?",
+            (role, task_id, str(cycle_key))).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT last_activity_id FROM context_inbox_cursors "
+            "WHERE role_slug=? AND task_id=? AND scope='task'",
+            (role, task_id)).fetchone()
+    return int(row["last_activity_id"]) if row else 0
+
+
+def _cursor(conn: sqlite3.Connection, role: str, task_id: str, *,
             cycle_key: str | None = None,
             slice_id: str | None = None) -> int:
     if slice_id:
         return _slice_cursor(conn, role, slice_id)
-    effective = _effective_cycle(cycle_key, slice_key)
-    if _cycle_value(effective):
-        match, params = f"{_EFFECTIVE_CYCLE}=?", [str(effective)]
-    else:
-        match, params = f"{_EFFECTIVE_CYCLE} IS NULL", []
-    row = conn.execute(
-        "SELECT last_activity_id FROM role_inbox_cursors "
-        f"WHERE role_slug=? AND task_id=? AND {match}",
-        (role, task_id, *params),
-    ).fetchone()
-    return int(row["last_activity_id"]) if row else 0
+    return _cycle_cursor(conn, role, task_id, cycle_key)
 
 
 def _text(row) -> str:
@@ -92,15 +93,15 @@ def _text(row) -> str:
 
 
 def items(conn: sqlite3.Connection, role: str, task_id: str, limit: int = 30,
-          slice_key: str | None = None, *,
+          *,
           cycle_key: str | None = None,
           slice_id: str | None = None) -> list[dict]:
     """cursor 之后、非自己发出的评论/@/步骤事件。
 
     ``slice_id`` 存在时走 per-Slice cursor + visibility 投影：兄弟 Slice 的
-    原始消息不会进入（spec §4.8）。否则保持旧 cycle/task 行为。
+    原始消息不会进入（spec §4.8）。否则按 canonical cycle/task cursor 读取。
     """
-    effective = _effective_cycle(cycle_key, slice_key)
+    effective = cycle_key
     if slice_id:
         cur = _slice_cursor(conn, role, slice_id)
         where, where_params = _slice_where(role, task_id, slice_id, effective)
@@ -144,10 +145,10 @@ def items(conn: sqlite3.Connection, role: str, task_id: str, limit: int = 30,
 
 
 def unread_count(conn: sqlite3.Connection, role: str, task_id: str,
-                 slice_key: str | None = None, *,
+                 *,
                  cycle_key: str | None = None,
                  slice_id: str | None = None) -> int:
-    effective = _effective_cycle(cycle_key, slice_key)
+    effective = cycle_key
     if slice_id:
         cur = _slice_cursor(conn, role, slice_id)
         where, where_params = _slice_where(role, task_id, slice_id, effective)
@@ -181,37 +182,28 @@ def unread_count(conn: sqlite3.Connection, role: str, task_id: str,
 
 
 def commit(conn: sqlite3.Connection, role: str, task_id: str, up_to: int,
-           slice_key: str | None = None, *,
+           *,
            cycle_key: str | None = None,
            slice_id: str | None = None) -> int:
     """提交 cursor（只前进不回退）；cycle 与 task-wide 各自独立。
 
     ``slice_id`` 存在时只推进该 Slice 的显式 cursor；绝不推进兄弟 Slice
-    或旧 cycle cursor（#222）。
+    或 cycle cursor（#222）。所有 cursor 都落在 canonical
+    ``context_inbox_cursors``（#240）。
     """
-    effective = _effective_cycle(cycle_key, slice_key)
+    from ..db.v18x_inbox import shadow_inbox_cursor
+
+    effective = cycle_key
+    updated_at = now_iso()
     if slice_id:
         cur = max(_slice_cursor(conn, role, slice_id), int(up_to))
-        updated_at = now_iso()
-        from ..db.v18x_inbox import shadow_inbox_cursor
         shadow_inbox_cursor(
             conn, role_slug=role, task_id=task_id, slice_id=slice_id,
             cycle_key=effective or None, last_activity_id=cur,
             updated_at=updated_at)
         conn.commit()
         return cur
-    value = _cycle_value(effective)
     cur = max(_cursor(conn, role, task_id, cycle_key=effective), int(up_to))
-    updated_at = now_iso()
-    conn.execute(
-        "INSERT INTO role_inbox_cursors "
-        "(role_slug, task_id, cycle_key, last_activity_id, updated_at) "
-        "VALUES (?,?,?,?,?) ON CONFLICT(role_slug, task_id, cycle_key) DO UPDATE SET "
-        "last_activity_id=excluded.last_activity_id, updated_at=excluded.updated_at",
-        (role, task_id, value, cur, updated_at),
-    )
-    # v1.8x #211 shadow: explicit cursor row; old cycle cursor remains authoritative.
-    from ..db.v18x_inbox import shadow_inbox_cursor
     shadow_inbox_cursor(
         conn, role_slug=role, task_id=task_id,
         cycle_key=effective or None, last_activity_id=cur,

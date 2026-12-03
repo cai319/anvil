@@ -1155,6 +1155,8 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     conn.execute("DELETE FROM activities WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM sessions WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM role_inbox_cursors WHERE task_id=?", (tid,))
+    # #240: canonical cursors are authoritative; clear them with the task too.
+    conn.execute("DELETE FROM context_inbox_cursors WHERE task_id=?", (tid,))
     # 任务上下文槽（daemon 未启用/角色已停机时也要清，避免孤儿槽被下次同名任务复用）
     conn.execute(
         "DELETE FROM role_task_sessions WHERE task_id=? OR task_key=?", (tid, tid))

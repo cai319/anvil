@@ -530,12 +530,12 @@ class DeliveryQueueMixin:
         if not item.task_id:
             return text[:start] + text[end:]
         unread = agent_inbox.unread_count(
-            conn, r.role, item.task_id, slice_key=item.slice_key,
+            conn, r.role, item.task_id, cycle_key=item.slice_key,
             slice_id=item.slice_id)
         if not unread:
             return text[:start] + text[end:]
         items = agent_inbox.items(
-            conn, r.role, item.task_id, limit=3, slice_key=item.slice_key,
+            conn, r.role, item.task_id, limit=3, cycle_key=item.slice_key,
             slice_id=item.slice_id)
         lines = "\n".join(f"- [{i['role']}] {i['text'][:300]}" for i in items)
         block = (

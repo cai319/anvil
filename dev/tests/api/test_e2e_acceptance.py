@@ -310,7 +310,16 @@ async def test_acceptance_decision_on_s3_blocks_only_s3_path(client, app):
     decision = pending[0]
     assert decision["slice_id"] == "deliver.S3.implement"
     assert decision["cycle_key"] == "S3"
-    assert decision["loop_item_id"] == "deliver"
+    # #240: decision coordinates come from the canonical workflow_slices row.
+    conn = open_conn(app.state.db_path)
+    try:
+        canonical = conn.execute(
+            "SELECT loop_item_id FROM workflow_slices "
+            "WHERE workflow_id=? AND slice_id=?",
+            (wf["id"], "deliver.S3.implement")).fetchone()
+    finally:
+        conn.close()
+    assert decision["loop_item_id"] == canonical["loop_item_id"]
 
     # 读模型把 pending 决策挂到精确 slice 与 cycle 上。
     body = await _slices(client, wf["id"])

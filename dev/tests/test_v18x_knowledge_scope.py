@@ -148,7 +148,7 @@ async def test_api_note_visibility_cycle_key_and_task_isolation(client):
         json={
             "path": "knowledge/TA/decision.md", "content": "APIVISJWT strict",
             "kind": "decision", "scope": "task", "task_id": "TA",
-            "cycle_key": "C1",
+            "cycle_id": "C1",
         },
         headers=auth_headers())
     assert created.status_code == 200, created.text

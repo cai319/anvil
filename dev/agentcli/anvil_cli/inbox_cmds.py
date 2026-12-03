@@ -9,8 +9,6 @@ from .common import (
     app,
     _call_via_entry as _call,
     _emit,
-    _reject_cycle_alias,
-    _reject_slice_alias,
     DEFAULT_TASK,
     HELP_CTX,
 )
@@ -31,12 +29,6 @@ def inbox_check(
         help="只看该迭代（cycle）canonical id（默认取当前 run 的迭代）"),
     slice_id: str = typer.Option(
         None, "--slice-id", help="只看该 slice 的未读消息"),
-    slice_alias: str = typer.Option(
-        None, "--slice", hidden=True, callback=_reject_slice_alias,
-        help="已移除；请使用 --slice-id / --cycle-id"),
-    cycle_alias: str = typer.Option(
-        None, "--cycle", hidden=True, callback=_reject_cycle_alias,
-        help="已移除；请使用 --cycle-id"),
     task_wide: bool = typer.Option(False, "--task-wide", help="显式拉取整个任务的消息"),
     limit: int = typer.Option(30, "--limit"),
     json_out: bool = typer.Option(False, "--json"),
@@ -79,12 +71,6 @@ def inbox_commit(
         help="提交该迭代（cycle）的 cursor（canonical id）"),
     slice_id: str = typer.Option(
         None, "--slice-id", help="提交该 slice 的 cursor"),
-    slice_alias: str = typer.Option(
-        None, "--slice", hidden=True, callback=_reject_slice_alias,
-        help="已移除；请使用 --slice-id / --cycle-id"),
-    cycle_alias: str = typer.Option(
-        None, "--cycle", hidden=True, callback=_reject_cycle_alias,
-        help="已移除；请使用 --cycle-id"),
     task_wide: bool = typer.Option(False, "--task-wide", help="提交整个任务的 cursor"),
     json_out: bool = typer.Option(False, "--json"),
 ):
