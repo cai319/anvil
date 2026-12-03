@@ -249,6 +249,8 @@ class Scheduler(
                 ("reap_orphaned_step_runs",
                  lambda: self._reap_orphaned_step_runs(conn)),
                 ("reap_stalled_phases", lambda: self._reap_stalled_phases(conn)),
+                ("reap_context_slots",
+                 lambda: self._reap_context_slots(conn)),
             )),
             ("reconcile", (
                 ("cleanup_workspaces", lambda: self._cleanup_workspaces(conn)),

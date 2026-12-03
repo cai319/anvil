@@ -7,7 +7,15 @@ needed by the v1.8x context model.
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
+
+from .constants import _add_column
+
+#: TTL for a recoverable session binding, measured from its last legal use
+#: (spec §4.9): Slice bindings live 14 days, Task/global bindings 30 days.
+SLOT_TTL_DAYS = {"slice": 14, "reply": 14, "task": 30, "global": 30}
 
 
 _CONTEXT_SCHEMA = (
@@ -29,6 +37,7 @@ _CONTEXT_SCHEMA = (
         cwd TEXT,
         workspace_path TEXT,
         model_id TEXT,
+        permissions_json TEXT,              -- canonical JSON array (resume predicate)
         status TEXT NOT NULL DEFAULT 'idle',
         context_tokens INTEGER,
         last_seen_activity_id INTEGER NOT NULL DEFAULT 0,
@@ -46,11 +55,6 @@ _CONTEXT_SCHEMA = (
         WHERE scope='task'
     """,
     """
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_context_slots_slice
-        ON context_slots(role_slug, slice_id, stage)
-        WHERE scope='slice'
-    """,
-    """
     CREATE UNIQUE INDEX IF NOT EXISTS uq_context_slots_global
         ON context_slots(role_slug)
         WHERE scope='global'
@@ -62,18 +66,92 @@ _CONTEXT_SCHEMA = (
     """,
 )
 
+# Slice identity is ``(workflow_id, slice_id, stage)`` (spec §4.9 / Appendix C):
+# ``role_slug`` is a resume predicate, not part of the Slice key. The index is
+# rebuilt because #210 shipped the older ``(role_slug, slice_id, stage)`` form.
+_SLICE_SLOT_INDEX = """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_context_slots_slice
+        ON context_slots(workflow_id, slice_id, stage)
+        WHERE scope='slice'
+"""
+
 
 def ensure_context_expand(conn: sqlite3.Connection) -> None:
     for statement in _CONTEXT_SCHEMA:
         conn.execute(statement)
+    # Additive column for databases created before #224.
+    _add_column(conn, "context_slots", "permissions_json TEXT")
+    # Rebuild the Slice index only when it still carries the #210 shape.
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' "
+        "AND name='uq_context_slots_slice'").fetchone()
+    if row is None or "workflow_id" not in (row["sql"] or ""):
+        conn.execute("DROP INDEX IF EXISTS uq_context_slots_slice")
+        conn.execute(_SLICE_SLOT_INDEX)
+
+
+def slot_scope(*, reply_run_id: str | None = None,
+               slice_id: str | None = None,
+               task_id: str | None = None) -> str:
+    """Derive the slot scope from the available coordinates (spec §4.9)."""
+    if reply_run_id:
+        return "reply"
+    if slice_id:
+        return "slice"
+    if task_id:
+        return "task"
+    return "global"
+
+
+def slot_ttl_days(scope: str) -> int:
+    return int(SLOT_TTL_DAYS.get(scope, SLOT_TTL_DAYS["global"]))
+
+
+def slot_expiry(scope: str, now: str | datetime | None = None) -> str:
+    """ISO expiry ``now + TTL(scope)``; ``now`` defaults to the current UTC."""
+    if now is None:
+        moment = datetime.now(timezone.utc)
+    elif isinstance(now, datetime):
+        moment = now
+    else:
+        moment = datetime.fromisoformat(str(now))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return (moment + timedelta(days=slot_ttl_days(scope))).isoformat()
+
+
+def permissions_json(permissions) -> str | None:
+    """Canonical JSON array for the permission set (``None`` stays unknown)."""
+    if permissions is None:
+        return None
+    return json.dumps(sorted({str(p) for p in permissions}))
+
+
+def resolve_workflow_id(conn: sqlite3.Connection,
+                        slice_id: str | None) -> str | None:
+    """Resolve a Slice's workflow when the writer only knows the Slice id."""
+    if not slice_id:
+        return None
+    for table, column in (("workflow_slices", "slice_id"),
+                          ("workflow_steps", "step_id")):
+        try:
+            row = conn.execute(
+                f"SELECT workflow_id FROM {table} WHERE {column}=? "
+                "ORDER BY created_at DESC LIMIT 1", (slice_id,)).fetchone()
+        except sqlite3.OperationalError:
+            continue
+        if row is not None and row["workflow_id"]:
+            return row["workflow_id"]
+    return None
 
 
 def _slot_id(role_slug: str, task_id: str | None, slice_id: str | None,
-             stage: str | None, reply_run_id: str | None) -> str:
+             stage: str | None, reply_run_id: str | None,
+             workflow_id: str | None = None) -> str:
     if reply_run_id:
-        raw = f"reply|{role_slug}|{reply_run_id}"
+        raw = f"reply|{reply_run_id}"
     elif slice_id:
-        raw = f"slice|{role_slug}|{task_id or ''}|{slice_id}|{stage or ''}"
+        raw = f"slice|{workflow_id or ''}|{slice_id}|{stage or 'work'}"
     elif task_id:
         raw = f"task|{role_slug}|{task_id}|{stage or ''}"
     else:
@@ -96,10 +174,13 @@ def shadow_context_slot(conn: sqlite3.Connection, *,
                         cwd: str | None = None,
                         workspace_path: str | None = None,
                         model_id: str | None = None,
+                        permissions_json: str | None = None,
                         status: str = "idle",
                         context_tokens: int | None = None,
                         last_seen_activity_id: int = 0,
                         last_active_at: str | None = None,
+                        last_used_at: str | None = None,
+                        expires_at: str | None = None,
                         last_error: str | None = None,
                         created_at: str,
                         updated_at: str) -> str:
@@ -108,26 +189,30 @@ def shadow_context_slot(conn: sqlite3.Connection, *,
     Scope is derived from the available coordinates: reply > slice > task >
     global. The caller must still write ``role_task_sessions``; this helper is
     shadow-only.
+
+    ``last_used_at``/``expires_at`` carry the #224 TTL window; when omitted the
+    last legal use defaults to ``updated_at`` and the previous expiry (if any)
+    is preserved rather than cleared.
     """
     ensure_context_expand(conn)
-    if reply_run_id:
-        scope = "reply"
-    elif slice_id:
-        scope = "slice"
-    elif task_id:
-        scope = "task"
-    else:
-        scope = "global"
-    slot_id = _slot_id(role_slug, task_id, slice_id, stage, reply_run_id)
+    scope = slot_scope(reply_run_id=reply_run_id, slice_id=slice_id,
+                       task_id=task_id)
+    if scope == "slice":
+        # Business Slices only use stage=work (spec §4.9).
+        stage = "work"
+    last_used_at = last_used_at or updated_at
+    slot_id = _slot_id(role_slug, task_id, slice_id, stage, reply_run_id,
+                       workflow_id)
     conn.execute(
         """
         INSERT INTO context_slots (
             slot_id, role_slug, scope, task_id, workflow_id, slice_id, stage,
             cycle_id, cycle_key, loop_item_id, reply_run_id, session_id,
-            runtime_id, cwd, workspace_path, model_id, status, context_tokens,
+            runtime_id, cwd, workspace_path, model_id, permissions_json,
+            status, context_tokens,
             last_seen_activity_id, last_active_at, last_used_at, expires_at,
             last_error, created_at, updated_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(slot_id) DO UPDATE SET
             task_id=excluded.task_id,
             workflow_id=COALESCE(excluded.workflow_id, context_slots.workflow_id),
@@ -142,6 +227,8 @@ def shadow_context_slot(conn: sqlite3.Connection, *,
             cwd=COALESCE(excluded.cwd, context_slots.cwd),
             workspace_path=COALESCE(excluded.workspace_path, context_slots.workspace_path),
             model_id=COALESCE(excluded.model_id, context_slots.model_id),
+            permissions_json=COALESCE(excluded.permissions_json,
+                                      context_slots.permissions_json),
             status=excluded.status,
             context_tokens=excluded.context_tokens,
             last_seen_activity_id=CASE
@@ -150,13 +237,15 @@ def shadow_context_slot(conn: sqlite3.Connection, *,
                 ELSE context_slots.last_seen_activity_id END,
             last_active_at=excluded.last_active_at,
             last_used_at=excluded.last_used_at,
+            expires_at=COALESCE(excluded.expires_at, context_slots.expires_at),
             last_error=excluded.last_error,
             updated_at=excluded.updated_at
         """,
         (slot_id, role_slug, scope, task_id, workflow_id, slice_id, stage,
          cycle_id, cycle_key, loop_item_id, reply_run_id, session_id,
-         runtime_id, cwd, workspace_path, model_id, status, context_tokens,
-         last_seen_activity_id, last_active_at, updated_at, None,
+         runtime_id, cwd, workspace_path, model_id, permissions_json,
+         status, context_tokens,
+         last_seen_activity_id, last_active_at, last_used_at, expires_at,
          last_error, created_at, updated_at),
     )
     return slot_id
@@ -189,7 +278,9 @@ def shadow_context_clear(conn: sqlite3.Connection, *, role_slug: str,
         params.append(task_id)
     if stage is not None:
         clauses.append("stage=?")
-        params.append(stage)
+        # Slice slots are always stored at stage=work; a clear for the same
+        # Slice must match regardless of the stage label the caller parsed.
+        params.append("work" if slice_id is not None else stage)
     if slices_only:
         clauses.append("slice_id IS NOT NULL")
     conn.execute(

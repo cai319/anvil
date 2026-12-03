@@ -1715,6 +1715,112 @@ class ReconcileRepairOut(BaseModel):
     after: ReconcileReportOut
 
 
+# v1.8x #224: per-Slice context slots, resume predicate, TTL/reaper.
+class ContextSlotOut(BaseModel):
+    slot_id: str
+    role_slug: str
+    scope: str
+    task_id: str | None = None
+    workflow_id: str | None = None
+    slice_id: str | None = None
+    stage: str | None = None
+    cycle_id: str | None = None
+    cycle_key: str | None = None
+    loop_item_id: str | None = None
+    reply_run_id: str | None = None
+    session_id: str = ""
+    runtime_id: str | None = None
+    cwd: str | None = None
+    workspace_path: str | None = None
+    model_id: str | None = None
+    permissions: list[str] = Field(default_factory=list)
+    status: str = "idle"
+    context_tokens: int | None = None
+    last_seen_activity_id: int = 0
+    last_active_at: str | None = None
+    last_used_at: str | None = None
+    expires_at: str | None = None
+    last_error: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class ContextSlotListOut(BaseModel):
+    slots: list[ContextSlotOut] = Field(default_factory=list)
+
+
+class ContextSlotBindIn(BaseModel):
+    role_slug: str
+    task_id: str | None = None
+    workflow_id: str | None = None
+    slice_id: str | None = None
+    stage: str | None = None
+    reply_run_id: str | None = None
+    session_id: str = ""
+    runtime_id: str | None = None
+    cwd: str | None = None
+    workspace_path: str | None = None
+    model_id: str | None = None
+    permissions: list[str] | None = None
+    status: str = "idle"
+    last_error: str | None = None
+    now: str | None = None
+
+
+class ContextSlotBindOut(BaseModel):
+    slot_id: str
+    scope: str
+    status: str
+    last_used_at: str | None = None
+    expires_at: str | None = None
+
+
+class ContextSlotDecisionIn(BaseModel):
+    role_slug: str
+    task_id: str | None = None
+    workflow_id: str | None = None
+    slice_id: str | None = None
+    stage: str | None = None
+    reply_run_id: str | None = None
+    runtime_id: str | None = None
+    cwd: str | None = None
+    model_id: str | None = None
+    permissions: list[str] | None = None
+    requested: str | None = None
+    handoff_available: bool = False
+    now: str | None = None
+
+
+class ContextSlotDecisionOut(BaseModel):
+    scope: str
+    slot_id: str | None = None
+    requested_mode: str
+    actual_mode: str
+    mode: str
+    reason: str
+    blockers: list[str] = Field(default_factory=list)
+    recovery_point_verified: bool = False
+    recovery_location: str | None = None
+    slot: ContextSlotOut | None = None
+
+
+class ContextSlotReapIn(BaseModel):
+    now: str | None = None
+
+
+class ContextSlotReapedOut(BaseModel):
+    slot_id: str
+    role_slug: str
+    scope: str
+    reason: str
+    event_id: int | None = None
+
+
+class ContextSlotReapOut(BaseModel):
+    count: int = 0
+    reaped: list[ContextSlotReapedOut] = Field(default_factory=list)
+
+
 class RuntimeCanaryOut(BaseModel):
     runtime_id: str | None = None
     cli_version: str
