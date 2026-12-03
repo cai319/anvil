@@ -13,9 +13,7 @@ from ..services import (knowledge_card, knowledge_clean, knowledge_quality,
 from ..util import ConflictError
 from . import access
 
-from ..api_models import ContractRouter
-
-router = ContractRouter()
+router = APIRouter()
 
 _KNOWLEDGE_STATUSES = {"draft", "proposed", "approved", "rejected", "deprecated", "expired"}
 _TASK_KNOWLEDGE_STATUSES = {"active", "proposed", "archived"}

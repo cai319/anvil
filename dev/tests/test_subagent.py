@@ -29,11 +29,7 @@ def test_track_subagent_start_and_result(tmp_path):
     }
     mgr._track_subagent(role, event)  # noqa: SLF001
     assert role.active_subagents["tu-1"]["subagent_type"] == "Explore"
-    active = mgr.status("dev")["active_subagents"][0]
-    assert active["description"] == "搜索调用点"
-    # #181 contract：active_subagents 只暴露 cycle 字段，不再回吐 legacy slice_key。
-    assert "slice_key" not in active
-    assert "cycle_key" in active
+    assert mgr.status("dev")["active_subagents"][0]["description"] == "搜索调用点"
     row = open_conn(str(tmp_path / "sub.db")).execute(
         "SELECT status, description FROM run_subagents WHERE run_id='R1'"
     ).fetchone()
@@ -332,18 +328,16 @@ def test_subagent_protocol_survives_task_description_in_projection(tmp_path):
     assert "conclusion" in text
 
 
-def _seed_run(conn, *, run_id="R1", status="running", session="sess-1",
-              cycle_key="A"):
+def _seed_run(conn, *, run_id="R1", status="running", session="sess-1"):
     from anvil.util import now_iso
     now = now_iso()
     conn.execute(
         "INSERT OR IGNORE INTO tasks (id,title,status,created_at,updated_at) "
         "VALUES ('T1','t','in_progress',?,?)", (now, now))
-    # 真实升级后 run 已有 backfill 的 cycle_key；legacy slice_key 仍保留可读。
     conn.execute(
         "INSERT OR REPLACE INTO runs (id,role_slug,task_id,status,native_session_id,"
-        "cycle_key,slice_key,step_id,started_at) VALUES (?,?,?,?,?,?,'A','S1',?)",
-        (run_id, "dev", "T1", status, session, cycle_key, now))
+        "slice_key,step_id,started_at) VALUES (?,?,?,?,?,'A','S1',?)",
+        (run_id, "dev", "T1", status, session, now))
     conn.commit()
 
 
@@ -379,50 +373,8 @@ def test_subagent_records_full_runtime_attribution(tmp_path):
     assert row["subagent_type"] == "Explore"
     assert row["proc_generation"] == 3
     assert row["native_session_id"] == "sess-1"
-    assert row["slice_key"] in (None, "")
-    assert row["cycle_key"] == "A"
+    assert row["slice_key"] == "A"
     assert row["step_id"] == "S1"
-    conn.close()
-
-
-def test_subagent_records_prefer_run_cycle_key(tmp_path):
-    """子代理记录优先父 run 的 cycle_key，只写 cycle 列。"""
-    conn, mgr = _manager(tmp_path)
-    _seed_run(conn)
-    conn.execute("UPDATE runs SET cycle_key='cycle-new' WHERE id='R1'")
-    conn.commit()
-
-    role = mgr._role("dev")
-    role.current_run_id = "R1"
-    role.current_task_id = "T1"
-    role.current_step_id = "S1"
-    mgr._track_subagent(role, _tool_use())  # noqa: SLF001
-
-    row = open_conn(str(tmp_path / "sub.db")).execute(
-        "SELECT slice_key, cycle_key FROM run_subagents WHERE run_id='R1'").fetchone()
-    assert row["cycle_key"] == "cycle-new"
-    assert row["slice_key"] in (None, "")
-    conn.close()
-
-
-def test_subagent_app_ignores_legacy_run_slice_key(tmp_path):
-    """应用层只读 runs.cycle_key；legacy slice_key 列仍可读但不参与归属。"""
-    conn, mgr = _manager(tmp_path)
-    _seed_run(conn, cycle_key=None)  # legacy 列 slice_key='A'，cycle_key 为空
-
-    role = mgr._role("dev")
-    role.current_run_id = "R1"
-    role.current_task_id = "T1"
-    role.current_step_id = "S1"
-    mgr._track_subagent(role, _tool_use())  # noqa: SLF001
-
-    row = open_conn(str(tmp_path / "sub.db")).execute(
-        "SELECT slice_key, cycle_key FROM run_subagents WHERE run_id='R1'").fetchone()
-    assert row["cycle_key"] in (None, "")
-    # legacy DB 列保留可读（回滚/兼容老数据）。
-    legacy = conn.execute(
-        "SELECT slice_key FROM runs WHERE id='R1'").fetchone()
-    assert legacy["slice_key"] == "A"
     conn.close()
 
 

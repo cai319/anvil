@@ -11,11 +11,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from .. import config
-from .. import shutdown as shutdown_service
 from ..db import open_conn
-from ..sandbox.ports import SpawnRequest
 from ..util import decode_child_output, jdumps, now_iso
-from . import runtime_errors, sandbox as sandbox_service
 from .daemon_common import (
     _Role, _SpawnSpec, _attachment_chars, _clean_env,
     _is_context_overflow, _is_payload_overflow, clear_session,
@@ -70,7 +67,6 @@ class RuntimeProcessMixin:
 
     def shutdown(self) -> None:
         # 停机路径：不触发 on_exit（否则会把 run 标 failed/abandoned，与 suspend 语义冲突）
-        shutdown_service.begin_shutdown()
         self._shutting_down = True
         self._stop.set()
         for r in list(self._roles.values()):
@@ -103,90 +99,15 @@ class RuntimeProcessMixin:
 
         # 二进制管道：由 _reader_loop 统一按 UTF-8/本地编码回退解码，
         # 避免 Windows text 模式按 GBK 解码或把 \n 改写成 \r\n。
-        # v1.60 M0：整个角色进程经沙箱后端启动；Host 后端行为等价旧 Popen。
-        from ..sandbox import env as sandbox_env
-        from ..sandbox import instances as sandbox_instances
-        from ..sandbox.ports import SandboxPolicy
-
-        backend = sandbox_service.get_backend()
-        policy_obj = None
-        if isinstance(spec.sandbox_policy, dict) and spec.sandbox_policy:
-            try:
-                policy_obj = SandboxPolicy(**spec.sandbox_policy)
-            except Exception:  # noqa: BLE001 —— 坏快照退回默认策略
-                policy_obj = None
-        resources = dict(policy_obj.resources) if policy_obj else {}
-        instance_id = ""
-        iid = sandbox_service.new_instance_id()
-        root_dir = ""
-        if config.SANDBOX_ENABLED and config.SANDBOX_MODE != "host-unsafe":
-            try:
-                root_dir = str(sandbox_instances.prepare(r.role, iid))
-            except Exception as exc:  # noqa: BLE001
-                self._log(r.role, f"[anvil] sandbox instance dir failed: {exc}")
-        try:
-            caps = backend.capabilities().as_dict()
-        except Exception:  # noqa: BLE001 —— 能力探测失败不阻断启动
-            caps = {}
-        try:
-            instance_id = sandbox_service.create_instance(
-                conn, role_slug=r.role,
-                scope_kind="role_session",
-                scope_id=r.context_key or f"role:{r.role}",
-                backend=getattr(backend, "name", "host"),
-                profile=(policy_obj.profile if policy_obj else "standard"),
-                capabilities=caps,
-                root_dir=root_dir or None,
-                rss_limit_mib=int(resources.get("rss_mib") or 0) or None,
-                pids_limit=int(resources.get("pids") or 0) or None,
-                disk_limit_mib=int(resources.get("disk_mib") or 0) or None,
-                workspace_path=spec.workspace_path or spec.cwd,
-                instance_id=iid,
-            )
-        except Exception as exc:  # noqa: BLE001 —— 观测表问题不能阻断执行
-            self._log(r.role, f"[anvil] sandbox instance record failed: {exc}")
-            instance_id = ""
-        if config.SANDBOX_ENABLED and config.SANDBOX_MODE != "host-unsafe":
-            try:
-                home, tmp = sandbox_env.prepare_home(
-                    spec.workspace_path or spec.cwd,
-                    str(config.AGENTS_DIR / r.role),
-                    root_dir or None,
-                )
-                merged_env = sandbox_env.apply_standard_env(
-                    merged_env, home=home, tmp=tmp,
-                    inject_claude_auth=spec.runtime_id == "claude-code",
-                    runtime_id=spec.runtime_id)
-            except Exception as exc:  # noqa: BLE001 —— 环境重定向失败不阻断启动
-                self._log(r.role, f"[anvil] sandbox env redirect failed: {exc}")
-        req = SpawnRequest(
-            executable=spec.executable, args=args, cwd=spec.cwd,
-            env=merged_env, instance_id=instance_id or None,
-            instance_dir=root_dir or None,
-            workspace_path=spec.workspace_path or spec.cwd,
-            role_slug=r.role, policy=policy_obj,
+        kwargs: dict = dict(
+            cwd=spec.cwd, env=merged_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
         )
         try:
-            sp = backend.spawn_persistent(req)
-        except Exception:
-            if instance_id:
-                try:
-                    sandbox_service.finish_instance(
-                        conn, instance_id, exit_reason="spawn_error")
-                except Exception:  # noqa: BLE001
-                    pass
-            raise
-        proc = sp.popen
-        r.sandbox_instance_id = instance_id or None
-        r.sandbox_backend = getattr(backend, "name", None)
-        r.sandbox_policy_digest = spec.sandbox_policy_digest
-        if instance_id:
-            try:
-                sandbox_service.bind_instance(
-                    conn, instance_id, pid=proc.pid,
-                    native_handle=sp.native_handle, root_dir=root_dir or None)
-            except Exception:  # noqa: BLE001
-                pass
+            proc = subprocess.Popen(
+                [spec.executable, *args], start_new_session=True, **kwargs)
+        except TypeError:  # Windows 不支持 start_new_session
+            proc = subprocess.Popen([spec.executable, *args], **kwargs)
         r.proc = proc
         r.proc_generation += 1
         # 新进程不继承上一代的溢出标记。
@@ -251,27 +172,6 @@ class RuntimeProcessMixin:
                     continue
                 if r.proc is not proc:
                     return
-                # 工具级启动失败（EPERM/ENOENT/sandbox deny）：这是环境坏了，不是
-                # “等待下一条消息”。立即终止进程并给 run 打 runtime_env_error，
-                # 让 process_exit 判失败，而不是在 55 秒后静默 suspend。
-                env_reason = runtime_errors.runtime_env_error_from_event(ev)
-                if env_reason:
-                    with r.lock:
-                        if r.proc is not proc:
-                            return
-                        r.runtime_env_error = env_reason
-                        r.runtime_env_error_run = r.current_run_id
-                    self._append_run_log(
-                        r, f"[anvil] runtime environment error: {env_reason}")
-                    self._log(
-                        r.role,
-                        "[anvil] runtime environment error; stopping role process: "
-                        + env_reason)
-                    try:
-                        proc.terminate()
-                    except Exception:  # noqa: BLE001
-                        pass
-                    break
                 self._track_subagent(r, ev, proc)
                 self._append_run_log(r, self._format_event(ev))
                 # 图片/附件不计 token，但会计入请求体；累计到阈值时主动换新会话，
@@ -432,8 +332,6 @@ class RuntimeProcessMixin:
         overflow_run_id: str | None = None
         overflow_reason: str | None = None
         exit_run_id: str | None = None
-        env_error: str | None = None
-        env_error_run: str | None = None
         was_current = False
         suppress = False
         reset_key: str | None = None
@@ -443,13 +341,8 @@ class RuntimeProcessMixin:
                 return
             was_current = True
             suppress = bool(r.suppress_exit)
-            # 启动失败是环境错误：不复用坏上下文，下一轮走新会话（CIC）。
-            env_error = r.runtime_env_error
-            env_error_run = r.runtime_env_error_run or r.current_run_id
-            r.runtime_env_error = None
-            r.runtime_env_error_run = None
             auto_reset = (
-                (code not in (None, 0) or bool(env_error))
+                code not in (None, 0)
                 and not suppress
                 and not self._shutting_down
                 and config.RESET_SESSION_ON_FAILURE
@@ -482,22 +375,9 @@ class RuntimeProcessMixin:
         conn = open_conn(self.db_path)
         try:
             note = f"auto reset after exit code {code}" if auto_reset else None
-            if env_error:
-                note = f"runtime_env_error: {env_error}"
             if overflow_run_id:
                 note = f"context overflow ({overflow_reason}) run={overflow_run_id}"
             self._db_upsert(conn, r, status="dead", pid=None, error=note)
-            if r.sandbox_instance_id:
-                exit_reason = (
-                    "exit_0" if code == 0
-                    else ("eof" if code is None else f"exit_{code}"))
-                try:
-                    sandbox_service.finish_instance(
-                        conn, r.sandbox_instance_id, exit_reason=exit_reason)
-                except Exception:  # noqa: BLE001 —— 观测失败不改变退出语义
-                    pass
-                r.sandbox_instance_id = None
-                r.sandbox_backend = None
             if reset_key:
                 # 只清当前任务的槽；其它任务的上下文不受影响。
                 clear_session(conn, r.role, note or "auto reset after failure",
@@ -515,16 +395,6 @@ class RuntimeProcessMixin:
         elif self.on_exit and not self._shutting_down and not suppress:
             try:
                 # 只把实际执行的 run 交给编排器；排队 run 由 queue recovery 处理。
-                # 环境错误即使 CLI 退出码为 0 也必须作为失败泵入。
-                target_run = env_error_run or exit_run_id
-                if env_error:
-                    self.on_exit(r.role, 0 if code is None else code, target_run,
-                                 failure_class="runtime_env_error",
-                                 failure_message=env_error)
-                else:
-                    self.on_exit(r.role, 0 if code is None else code, target_run)
-            except TypeError:
-                # 兼容测试/旧注入回调的三参签名。
                 self.on_exit(r.role, 0 if code is None else code, exit_run_id)
             except Exception:  # noqa: BLE001
                 pass
@@ -679,7 +549,6 @@ class RuntimeProcessMixin:
         proc = r.proc
         if proc is None:
             return
-        instance_id = r.sandbox_instance_id
         # 先与进程失联：旧 reader 仍可能有缓冲事件，必须立即停止回写共享状态，
         # 否则上下文切换后旧 turn 的 result 会修改新任务的 current_run/tokens。
         r.proc = None
@@ -690,34 +559,23 @@ class RuntimeProcessMixin:
         r.busy = False
         r.busy_since = None
         try:
-            sandbox_service.terminate_process(proc, graceful=graceful)
-        except Exception:  # noqa: BLE001 —— 后端异常不能留下不可回收的进程
+            if graceful and proc.stdin:
+                proc.stdin.close()
+            proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
             try:
-                if graceful and getattr(proc, "stdin", None):
-                    proc.stdin.close()
-                proc.wait(timeout=5)
+                proc.terminate()
+                proc.wait(timeout=3)
             except Exception:  # noqa: BLE001
                 try:
-                    proc.terminate()
-                    proc.wait(timeout=3)
+                    proc.kill()
                 except Exception:  # noqa: BLE001
-                    try:
-                        proc.kill()
-                    except Exception:  # noqa: BLE001
-                        pass
+                    pass
         conn = open_conn(self.db_path)
         try:
             self._db_upsert(conn, r, status="dead", pid=None)
-            if instance_id:
-                try:
-                    sandbox_service.finish_instance(
-                        conn, instance_id, exit_reason="killed")
-                except Exception:  # noqa: BLE001
-                    pass
         finally:
             conn.close()
-        r.sandbox_instance_id = None
-        r.sandbox_backend = None
 
     @staticmethod
     def _assistant_text(ev: dict) -> str:

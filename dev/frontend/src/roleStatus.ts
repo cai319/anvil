@@ -1,5 +1,4 @@
 import type { RoleRuntimeStatus, Task, Workflow, WorkflowStep } from "./api/client";
-import type { RunStatus, TaskRoleState, WorkflowStepStatus } from "./generated/statusVocabulary";
 
 /** 五色语义：橙=处理中，黄=等人工，红=需关注，绿=空闲/成功，灰=未开始/未参与/已结束。 */
 export type StatusTone = "orange" | "yellow" | "red" | "green" | "gray";
@@ -34,8 +33,7 @@ function workflowRoleSignal(
   sliceKey?: string | null,
 ): WorkflowRoleSignal {
   const steps = (workflow?.steps ?? []).filter((s) => s.role_slug === role
-    && (sliceKey === undefined
-      || (s.cycle_key ?? null) === (sliceKey ?? null)));
+    && (sliceKey === undefined || (s.slice_key ?? null) === (sliceKey ?? null)));
   return {
     hasSteps: steps.length > 0,
     failed: steps.some((s) => s.status === "failed"),
@@ -50,7 +48,7 @@ function workflowRoleSignal(
   };
 }
 
-interface TaskRoleStateInput {
+export interface TaskRoleStateInput {
   task: Task;
   role: string;
   runtime?: RoleRuntimeStatus;
@@ -58,7 +56,7 @@ interface TaskRoleStateInput {
   /** 当前任务 + 它的委派/派遣子任务；排队和上下文按这个集合归属。 */
   relatedTaskIds?: string[];
   sliceKey?: string | null;
-  runStatus?: RunStatus | null;
+  runStatus?: string | null;
   returnPending?: boolean;
 }
 
@@ -115,7 +113,7 @@ export function taskRoleState(input: TaskRoleStateInput): RoleStatus {
     busyElsewhere,
   };
 
-  let key: TaskRoleState;
+  let key: string;
   if (workingHere) key = "working";
   else if (taskClosed) key = "closed";
   else if (taskDone) key = "done";
@@ -154,13 +152,9 @@ function make(
   };
 }
 
-/** 生成词表之外的纯前端过渡态（加载/切换/离线）。 */
-type LocalRoleStateKey = "loading" | "switching" | "suspended" | "offline";
-type RoleStatusKey = TaskRoleState | LocalRoleStateKey;
-
 /** 状态 key → 展示文案；服务端推导与前端 fallback 共用。 */
 function statusByKey(
-  key: RoleStatusKey,
+  key: string,
   base: Pick<RoleStatus, "queued" | "workingHere" | "busyElsewhere">,
   opts: { queued?: number; currentStepId?: string | null; busyElsewhere?: boolean } = {},
 ): RoleStatus {
@@ -188,7 +182,7 @@ function statusByKey(
     case "released":
       return make("released", "已释放", "gray", "已释放任务认领", base);
     case "return_pending":
-      return make("return_pending", "等待回切", "orange", "等待派遣任务回切原迭代", base);
+      return make("return_pending", "等待回切", "orange", "等待派遣任务回切原切片", base);
     case "idle":
       return make("idle", "空闲", "green", "空闲 · 本任务上下文已保留", base);
     case "todo":
@@ -208,8 +202,8 @@ function statusByKey(
   }
 }
 
-interface ServerRoleStateInput {
-  state: TaskRoleState;
+export interface ServerRoleStateInput {
+  state: string;
   queued: number;
   working_here: boolean;
   busy_elsewhere: boolean;
@@ -233,9 +227,9 @@ export function roleStatusFromServer(input: ServerRoleStateInput): RoleStatus {
   );
 }
 
-interface GlobalRoleStateInput {
+export interface GlobalRoleStateInput {
   runtime?: RoleRuntimeStatus;
-  latestRunStatus?: RunStatus | null;
+  latestRunStatus?: string | null;
 }
 
 /** 全局角色状态：回答“角色整体上现在是否在工作”。 */
@@ -282,7 +276,7 @@ export function globalRoleState(input: GlobalRoleStateInput): RoleStatus {
 }
 
 /** workflow step 的 tone；供 slice 圆点/节点和兼容旧状态类使用。 */
-export function workflowStepTone(status: WorkflowStepStatus): StatusTone {
+export function workflowStepTone(status: WorkflowStep["status"]): StatusTone {
   switch (status) {
     case "running": return "orange";
     case "submitted": return "yellow";

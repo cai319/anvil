@@ -5,42 +5,16 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatch
 
-from .. import config, run_status
-from ..util import ConflictError, jdumps, jloads, now_iso
-from . import leases, ledger, reviews, slice_decisions, workflow_state
+from .. import config
+from ..util import ConflictError, jdumps, now_iso
+from . import leases, ledger, reviews
 from .workflow_common import (
-    STEP_DONE, _assert_current_run, _assert_delegations_done,
+    RUN_ACTIVE, STEP_DONE, _assert_current_run, _assert_delegations_done,
     _step_activity, close_step_delegations, get_workflow,
-    reconcile_loop_headers, record_slice_completion, workflow_lifecycle_lock,
+    workflow_lifecycle_lock,
 )
-from .workflow_definition import LOOP_HINT_PHASES, _loop_spec
+from .workflow_definition import _loop_spec
 from .workflow_review import _finalize_if_done
-
-
-def _step_cycle(step: dict) -> str:
-    """步骤所属 cycle：cycle_key 为权威字段，旧定义/旧行回退 slice_key。"""
-    return str(step.get("cycle_key") or "").strip()
-
-
-def _slice_stage_ids(workflow: dict, slice_prefix: str) -> list[str]:
-    """该切片实际定义的直接阶段 id（来自当前 workflow 行，按声明顺序）。
-
-    不同任务的 loop body 可以完全不同；提示词只描述本 workflow 实际展开的
-    阶段，不再假设固定的 execute → verify → fix → verify2 → decide。
-    """
-    stages: list[str] = []
-    prefix = slice_prefix + "."
-    for other in workflow.get("steps") or []:
-        step_id = str(other.get("step_id") or "")
-        if not step_id.startswith(prefix):
-            continue
-        suffix = step_id[len(prefix):]
-        if not suffix or "." in suffix:
-            # 只取该切片的直接阶段；嵌套 loop 的内部步骤不计入。
-            continue
-        if suffix not in stages:
-            stages.append(suffix)
-    return stages
 
 
 def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
@@ -77,23 +51,6 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
             contracts_block += "上游契约：\n" + "\n".join(f"- {c}" for c in dep_contracts) + "\n"
         if contract:
             contracts_block += f"本步骤契约：\n{contract}\n"
-    artifact_spec = step.get("artifact") or {}
-    artifact_block = ""
-    if artifact_spec:
-        artifact_lines = [
-            f"- 共享分支：{artifact_spec.get('branch')}"
-            "（canonical 交付根；任务工作区只是工作副本）"
-        ]
-        if artifact_spec.get("commit"):
-            artifact_lines.append(f"- 期望 commit：{artifact_spec['commit']}")
-        for item in artifact_spec.get("files") or []:
-            artifact_lines.append(
-                f"- 必需文件：{item.get('path')}（sha256 {item.get('sha256')}）")
-        artifact_block = (
-            "\n## 产物落盘要求（共享分支 canonical）\n"
-            "设计/契约产物必须提交并推送到下列共享分支；任务工作区的改动不算交付。"
-            "提交/审批时引擎会校验分支、commit 与文件 sha256，缺失或不匹配会阻止通过。\n"
-            + "\n".join(artifact_lines) + "\n")
     title = (task or {}).get("title") or ""
     desc = (task or {}).get("description") or ""
     mention_cmd = (f"anvil task mention {task['id']} --to cindy"
@@ -107,8 +64,7 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
         f"验收标准：\n{acceptance}\n\n"
         f"任务背景：\n{desc}\n\n"
         f"步骤说明：\n{step['instructions'] or '（无额外说明，按标题与验收标准执行）'}\n"
-        f"{contracts_block}"
-        f"{artifact_block}\n"
+        f"{contracts_block}\n"
     )
     feedback = (step.get("feedback") or "").strip()
     feedback_block = ""
@@ -139,10 +95,7 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
             "先确认该原因是否已消除；环境/进程类问题可直接继续，"
             "任务本身的问题请在 comment 中说明并调整方案。\n")
 
-    # 平铺步骤自成一个 cycle（cycle_key == step_id），不是切片闭环。
-    slice_key = _step_cycle(step)
-    if slice_key == str(step.get("step_id") or ""):
-        slice_key = ""
+    slice_key = str(step.get("slice_key") or "").strip()
     if slice_key:
         source = str(step.get("source_step_id") or "").strip()
         if not source:
@@ -157,92 +110,32 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
         slice_label = ""
     loop_block = ""
     if slice_prefix:
-        stage_ids = _slice_stage_ids(workflow, slice_prefix)
-        stage_text = " → ".join(stage_ids) if stage_ids else "（以 workflow 定义为准）"
         loop_block = (
             f"\n## 所属切片 {slice_label} 的闭环\n"
-            f"本切片实际定义的阶段：{stage_text}。"
-            "不同任务的阶段由规划者按需设计，可能不同。"
+            "scope → execute → verify → fix → verify2 → decide。"
             "你只负责其中一步；整片步骤完成后再由决策角色评估，approve 后才进入下一片。"
-            "如果决策打回，被退回的步骤会带着反馈重跑。\n"
+            "如果决策打回，fix/verify2 会带着反馈重跑。\n"
         )
 
     if step.get("kind") == "plan_slices":
-        loop = (workflow.get("definition") or {}).get("loop")
-        if not isinstance(loop, dict):
-            # 新模型（T21）：盘点步骤产出运行时 cycles，供后续 step-level loop
-            # 通过 `cycles.from_step` 消费；不再套用顶层 loop 模板。
-            producer_block = (
-                "\n## 盘点与 cycles 职责\n"
-                "你负责基于对项目的实际理解（目录结构、模块边界、依赖关系、风险面）"
-                "把工作拆成若干可独立验收的 cycles（迭代单元）。先盘点项目并用 "
-                "`anvil task comment` 发布盘点结论；本步骤只做盘点与拆分，不执行"
-                "具体工作。\n"
-                "写好后执行：\n"
-                f"`anvil step plan {workflow['id']} {step['step_id']} --file <cycles.json>`\n"
-                "JSON 格式：{\"rationale\":\"盘点依据\",\"cycles\":[{\"key\":\"auth\","
-                "\"title\":\"认证模块\",\"delivers\":[\"用户可完成登录\"],"
-                "\"acceptance\":[\"认证用例通过\"],\"entry\":[\"依赖已就绪\"],"
-                "\"blocked_by\":[]}]}。\n"
-                "规则：\n"
-                "- 每个 cycle 必须写非空 `delivers` 与 `acceptance`；\n"
-                "- `blocked_by` 只能引用更早的 cycle key，未阻塞的 cycle 可并行；\n"
-                "- 最多 50 个 cycles；\n"
-                "- cycles 只描述迭代单元，**不得指定角色或 loop 阶段**（不要写 "
-                "role/execute_role/verify_role/decide 等），角色与阶段来自 workflow 中"
-                "消费这些 cycles 的 step-level loop 的 `body`；该 body 由规划者为"
-                "本任务设计，不是固定模板，每个 cycle 都会按它展开；\n"
-                "- 服务端会把 cycles 存到本步骤，供后续 loop 通过 "
-                "`cycles.from_step` 引用；\n"
-                "- 项目为空或没有可拆分范围时，提交空 cycles 并在 "
-                "`no_cycles_reason` 中说明原因；\n"
-                "- 不要调用 `anvil step submit` / `anvil task submit` / "
-                "`anvil task claim`。\n"
-            )
-            return base + producer_block + feedback_block + recovery_block
-        phase_labels = {
-            "scope": "切片范围（可选）", "execute": "执行", "verify": "验证",
-            "fix": "修复", "verify2": "复验", "decide": "决策",
-        }
-        # 旧兼容顶层 loop：服务端只生成 execute/verify/fix/verify2/decide
-        # （fix/verify2 未声明时继承 execute/verify）。提示词按该 loop 实际声明
-        # 的阶段与角色描述，并明确它只为兼容保留。
-        execute_role = str(_loop_spec(loop, "execute").get("role") or "")
-        verify_role = str(_loop_spec(loop, "verify").get("role") or "")
-        decision_role = str(_loop_spec(loop, "decide").get("role") or "")
-        default_roles = {
-            "scope": decision_role,
-            "execute": execute_role,
-            "verify": verify_role,
-            "fix": execute_role,
-            "verify2": verify_role,
-            "decide": decision_role,
-        }
+        loop = (workflow.get("definition") or {}).get("loop") or {}
         phase_lines: list[str] = []
-        generated: list[str] = []
-        for phase in LOOP_HINT_PHASES:
-            spec = loop.get(phase)
-            declared = isinstance(spec, dict)
-            if phase == "scope" and not declared:
+        for phase, label in (
+            ("scope", "切片范围（可选）"), ("execute", "执行"), ("verify", "验证"),
+            ("fix", "修复"), ("verify2", "复验"), ("decide", "决策"),
+        ):
+            spec = _loop_spec(loop, phase)
+            if not spec and phase == "scope":
                 continue
-            role = str((spec.get("role") if declared else "") or default_roles[phase])
-            label = phase_labels[phase]
-            suffix = "" if declared else "（未显式声明，默认继承）"
-            title = str(spec.get("title") or "").strip() if declared else ""
-            phase_lines.append(
-                f"- {label}: 角色 {role}{suffix}" + (f" · {title}" if title else ""))
-            generated.append(phase)
-        sequence = " → ".join(generated)
+            role = str(spec.get("role") or ("<由切片指定>" if phase != "decide" else ""))
+            title = str(spec.get("title") or "").strip()
+            phase_lines.append(f"- {label}: 角色 {role}" + (f" · {title}" if title else ""))
         loop_block = (
-            "\n## 切片计划职责（旧兼容 loop，仅为兼容保留）\n"
-            "当前 workflow 使用旧版顶层 loop 模板。新任务不应再规划这种固定形状；"
-            "应由 Cindy 使用 `kind=plan_slices` 生产步骤 + step-level consumer loop"
-            "（`cycles: {\"from_step\": \"<生产步骤>\"}`），并为该任务设计自定义 `body`。\n"
+            "\n## 切片计划职责\n"
             "你负责基于对项目的实际理解（目录结构、模块边界、依赖关系、风险面）把项目切成"
             "若干可独立闭环的切片。先盘点项目并用 `anvil task comment` 发布盘点结论；"
             "本步骤只做切片，不执行切片内的具体工作。\n"
-            + ("本 loop 实际声明的阶段：\n" + "\n".join(phase_lines) + "\n"
-               if phase_lines else "")
+            + ("已定义的闭环模板：\n" + "\n".join(phase_lines) + "\n" if phase_lines else "")
             + "切片写好后执行：\n"
             f"`anvil step plan {workflow['id']} {step['step_id']} --file <slices.json>`\n"
             "JSON 格式：{\"rationale\":\"切片依据\",\"slices\":[{\"id\":\"auth\","
@@ -250,19 +143,16 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
             "\"objective\":\"...\",\"instructions\":\"...\",\"acceptance\":[...],"
             "\"execute_steps\":[{\"id\":\"static\","
             "\"title\":\"静态审计\",\"instructions\":\"...\",\"acceptance\":[...]}]}]}。\n"
-            f"每提交一个 slice 就代表一轮完整 loop（{sequence}）；"
+            "每提交一个 slice 就代表一轮完整 loop（scope → execute → verify → fix → verify2 → decide）；"
             "slices 的数量就是你反馈的 loop 轮数。\n"
             "切片只描述工作范围、粒度与轮数，**不得指定角色或 loop 阶段**"
             "（不要写 execute_role/verify_role/fix_role/verify2_role/decision_role/lead_role，"
-            "也不要给 execute_steps 写 role）；角色由 Cindy 在 workflow 的 loop 定义中声明，"
-            "服务端会按该定义展开。\n"
-            "切片可写 `entry`（本片入口准则）与 `acceptance`（本片追加出口准则）；"
-            "它们会与 loop 阶段的 entry/acceptance 合并，阶段准则不可删除或弱化。"
-            "不需要回看任务简报：简报验收已由 Cindy 在 workflow 中承接。\n"
+            "也不要给 execute_steps 写 role）；角色由 Cindy 在 workflow 的 loop 模板中定义，"
+            "服务端会套用该模板。\n"
             f"如果你认为 loop 结构（阶段/角色/轮次）需要调整，用 `{mention_cmd} \"具体诉求\"` "
             "反馈，然后停止本轮等待 Cindy 的新 workflow；不要在旧模板下继续提交切片计划。\n"
-            "切片 id 只能使用字母/数字/_/-，且不得重复。服务端会为每片按上述阶段生成 "
-            f"{sequence} 闭环；下一片在上一片决策通过后开始。\n"
+            "切片 id 只能使用字母/数字/_/-，且不得重复。服务端会为每片自动生成 "
+            "execute → verify → fix → verify2 → decide 闭环；下一片在上一片决策通过后开始。\n"
             "如果项目为空或没有可审计范围，可提交空 slices 并在 rationale 中说明。\n"
             "不要调用 `anvil step submit` / `anvil task submit` / `anvil task claim`。\n"
         )
@@ -315,13 +205,6 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
             "你是本切片的决策角色。只审阅依赖步骤的产出、证据与验收标准，"
             "不要亲自实现具体工作。决策前逐条核对验收标准；通过时写明放行依据与剩余风险，"
             "打回时逐条列出必须修改的问题、验收口径与复验要求。\n"
-            "\n## 逐项验收判定\n"
-            "引擎已在 verify 阶段重跑锁定检查并写入绿跑证据（验收证据只由引擎产生）。"
-            "验收项 verdict 为 met / unmet / n.a.；引擎检查失败的项是 unmet，"
-            "无法判定（harness 错误、未跑完）的项是 unknown。存在 unmet 或 unknown 时不能通过。"
-            "manual 项必须由你判定，用 --verdicts-file 提交："
-            "[{\"id\":\"m1\",\"status\":\"met|unmet|n.a.\",\"evidence_refs\":[\"...\"]}]；"
-            "漏交 manual 项会保持 unknown 并阻止通过；引擎 verdict 不可覆盖。\n"
             f"重做次数：{step.get('rework_count', 0)} / {step.get('max_rework', 0)}\n"
             f"可打回的目标步骤（on_reject）：\n{target_block}\n"
             f"决策权限：{reviews.authority_of(step)}"
@@ -330,7 +213,7 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
             + recovery_block
             + "\n完成后执行：\n"
             f"- 通过：`anvil step decide {workflow['id']} {step['step_id']} "
-            "--approve --feedback \"结论\" --verdicts-file verdicts.json`\n"
+            "--approve --feedback \"结论\"`\n"
             f"- 打回：`anvil step decide {workflow['id']} {step['step_id']} "
             "--reject --feedback \"具体问题与修改要求\"`\n"
             f"- 证据不足/风险超限：`anvil step escalate {workflow['id']} {step['step_id']} "
@@ -338,47 +221,16 @@ def step_prompt(workflow: dict, step: dict, task: dict | None) -> str:
             "不要调用 `anvil step submit` / `anvil task submit` / `anvil task claim`。\n"
         )
 
-    is_scope = bool(_step_cycle(step)) and step["step_id"].endswith(".scope")
-    slice_spec_block = ""
-    if is_scope:
-        slice_spec_block = (
-            "\n## 切片 spec（scope 提交必填）\n"
-            "scope 阶段用结构化 spec 固化本切片的执行契约，供引擎在 base 上跑红校验。\n"
-            "JSON 字段：acceptance（数组，每项 {id?, kind, criterion, verification|evidence}，"
-            "kind 只能是 test/command/file_assert/manual）、seam、out_of_scope、contract、"
-            "deliverables、stubs（[{path, signatures:[...]}]）。\n"
-            "test 项用结构化验证方式：{\"pytest\":{\"paths\":[\"tests/...\"],"
-            "\"args\":[\"-q\"],\"plugins\":[]}}；绿地切片先写抛 NotImplementedError 的 "
-            "接口 stub，再写测试。"
-            "command 项用 {\"cmd\":\"python -m app --check\",\"exit_code\":1}，"
-            "必须声明断言失败退出码，否则不可锁定；"
-            "file_assert 项用 {\"path\":\"reports/out.md\",\"contains\":\"PASS\"}，"
-            "由引擎原生判定文件缺失/内容不符（红）与匹配（绿）；"
-            "manual 项用 {\"judge\":\"human|decide\",\"method\":\"...\"}，"
-            "不由引擎执行，留给 decide 阶段判定。"
-            "未知字段与非法 kind 会被服务端拒绝。\n")
     submit_cmd = (f"anvil step submit {workflow['id']} {step['step_id']} "
                   "--summary \"完成摘要\"")
-    if is_scope:
-        submit_cmd = (f"anvil step submit {workflow['id']} {step['step_id']} "
-                      "--summary \"完成摘要\" --slice-spec-file slice-spec.json")
     if step.get("evidence_required"):
         submit_cmd += " --evidence-file evidence.json"
     submit_cmd += ' --changed-paths "src/a.py,src/b.py"'
-    verify_block = ""
-    if (_step_cycle(step)
-            and step["step_id"].endswith((".verify", ".verify2"))):
-        verify_block = (
-            "\n## 验证职责\n"
-            "你只整理与复核验收证据，不要提交“通过/已通过”结论；引擎会在本步骤提交后"
-            "重跑锁定检查，逐项判定由 decide 记录。报告独立复核的证据、问题与无法复现项即可。\n")
     return (
         base
         + loop_block
         + evidence_block
         + dep_results_block
-        + slice_spec_block
-        + verify_block
         + feedback_block
         + recovery_block
         + f"\n完成后必须执行：`{submit_cmd}`。\n"
@@ -426,7 +278,7 @@ def explain_dispatch(conn: sqlite3.Connection, wf: dict) -> dict:
                 reasons.append(f"role_busy_step={busy['step_id']}:{busy['status']}")
             run = conn.execute(
                 "SELECT id, status, task_id, step_id FROM runs WHERE role_slug=? "
-                f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) "
+                "AND status IN ('created','projecting','running') "
                 "ORDER BY started_at DESC LIMIT 1", (role,)).fetchone()
             if run:
                 reasons.append(
@@ -477,9 +329,6 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
     wf = get_workflow(conn, wid)
     if not wf or wf["status"] != "running":
         return {"started": [], "done": wf is not None and wf["status"] == "done"}
-    # loop header 是聚合节点：先按 slice 状态收口，再让依赖它的下游步骤可派发。
-    if reconcile_loop_headers(conn, wid):
-        wf = get_workflow(conn, wid)
     steps = wf["steps"]
     by_id = {s["step_id"]: s for s in steps}
     task = conn.execute("SELECT * FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
@@ -502,31 +351,14 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 pass
         if any(by_id.get(d, {}).get("status") not in STEP_DONE for d in s["depends_on"]):
             continue
-        # 绿跑尚未终态时先不派发 decide（含 human authority 的开包）：等到
-        # 作业结束后调度器下一轮 advance 自然重派，判定链看到的是终态证据。
-        if s.get("kind") == "decision":
-            pending_green = _pending_green_checks(conn, wf, s)
-            if pending_green:
-                ledger.emit(
-                    conn, "dispatch.deferred", task_id=wf["task_id"],
-                    workflow_id=wid, execution_no=wf.get("execution_no"),
-                    step_id=s["step_id"], slice_key=s.get("cycle_key"),
-                    actor_type="system", actor="scheduler",
-                    payload={"reason": "green_checks_pending",
-                             "jobs": pending_green})
-                continue
         # human authority decision: no AI decider run at all — dependencies are
         # enough to open the packet and put it in the human inbox.
         if s.get("kind") == "decision" and reviews.authority_of(s) == "human":
             now = now_iso()
-            if not workflow_state.transition_step(
-                    conn, wid, s["step_id"], "submitted",
-                    from_statuses=("pending",),
-                    fields={"submitted_at": now},
-                    expressions=(("summary=COALESCE(summary, ?)",
-                                  ("等待人工决策",)),),
-                    now=now):
-                continue  # 并发写者已推进该步骤，不重复开包
+            conn.execute(
+                "UPDATE workflow_steps SET status='submitted', submitted_at=?, updated_at=?, "
+                "summary=COALESCE(summary, ?) WHERE workflow_id=? AND step_id=?",
+                (now, now, "等待人工决策", wid, s["step_id"]))
             reviews.ensure_packet(
                 conn, wf, {**s, "summary": None, "status": "submitted"},
                 created_by="system", commit=False)
@@ -540,11 +372,12 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         role_row = roles_service.get(conn, role)
         if role_row is not None and not role_row.get("enabled", True):
             fail_now = now_iso()
-            workflow_state.transition_step(
-                conn, wid, s["step_id"], "failed", from_statuses=("pending",),
-                fields={"failure_reason": "role_unavailable",
-                        "summary": f"角色 {role} 已禁用，无法派发",
-                        "ended_at": fail_now}, now=fail_now)
+            conn.execute(
+                "UPDATE workflow_steps SET status='failed', "
+                "failure_reason='role_unavailable', summary=?, ended_at=?, "
+                "updated_at=? WHERE workflow_id=? AND step_id=? AND status='pending'",
+                (f"角色 {role} 已禁用，无法派发", fail_now, fail_now, wid,
+                 s["step_id"]))
             _step_activity(
                 conn, wf["task_id"], role, s, "failed",
                 f"角色 {role} 已禁用，无法派发；启用角色后人工重试该步骤。")
@@ -563,28 +396,9 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         ).fetchone():
             continue
         if conn.execute(
-            "SELECT 1 FROM runs WHERE role_slug=? AND status IN "
-            f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
-            (role, *run_status.EXECUTING_RUN_STATUSES),
+            "SELECT 1 FROM runs WHERE role_slug=? AND status IN (?,?,?)",
+            (role, *RUN_ACTIVE),
         ).fetchone():
-            continue
-        # 运行时环境门禁：不可用组合不派发。检查读金丝雀缓存，缓存缺失/键变化时
-        # 才真实跑一次（有模型成本）；失败保持 pending，并给出可操作原因。
-        from . import sandbox as sandbox_service
-        ready, reason = sandbox_service.runtime_dispatch_guard(
-            conn, role_slug=role, task=dict(task) if task else None)
-        if not ready:
-            if str(s.get("failure_reason") or "") != reason:
-                workflow_state.update_step_fields(
-                    conn, wid, s["step_id"], {"failure_reason": reason},
-                    from_statuses=("pending",))
-                ledger.emit(
-                    conn, "dispatch.deferred", task_id=wf["task_id"],
-                    workflow_id=wid, execution_no=wf.get("execution_no"),
-                    step_id=s["step_id"], slice_key=s.get("cycle_key"),
-                    actor_type="system", actor="scheduler",
-                    payload={"role": role, "reason": "runtime_unavailable",
-                             "detail": reason})
             continue
         if task:
             from . import governance
@@ -606,13 +420,13 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
         except ConflictError:
             continue
         now = now_iso()
-        claimed = workflow_state.transition_step(
-            conn, wid, s["step_id"], "running", from_statuses=("pending",),
-            fields={"run_id": None, "started_at": now, "ended_at": None,
-                    "summary": None, "failure_reason": None,
-                    "next_retry_at": None, "lease_id": lease["id"],
-                    "fence_token": int(lease["fence"])}, now=now)
-        if not claimed:
+        claimed = conn.execute(
+            "UPDATE workflow_steps SET status='running', run_id=NULL, started_at=?, "
+            "ended_at=NULL, summary=NULL, failure_reason=NULL, next_retry_at=NULL, "
+            "lease_id=?, fence_token=?, updated_at=? "
+            "WHERE workflow_id=? AND step_id=? AND status='pending'",
+            (now, lease["id"], int(lease["fence"]), now, wid, s["step_id"]))
+        if claimed.rowcount != 1:
             leases.release(conn, lease["id"])
             continue
         prompt = step_prompt(wf, s, dict(task) if task else None)
@@ -623,13 +437,15 @@ def _advance_locked(conn: sqlite3.Connection, wid: str, starter=None) -> dict:
                 run_id = (run or {}).get("id")
         except BaseException:
             leases.release(conn, lease["id"])
-            workflow_state.reset_step(
-                conn, wid, s["step_id"], from_statuses=("running",),
-                fields={"lease_id": None, "fence_token": 0, "started_at": None})
+            conn.execute(
+                "UPDATE workflow_steps SET status='pending', lease_id=NULL, fence_token=0, "
+                "started_at=NULL, updated_at=? WHERE workflow_id=? AND step_id=?",
+                (now_iso(), wid, s["step_id"]))
             conn.commit()
             raise
         if run_id:
-            workflow_state.bind_step_run(conn, wid, s["step_id"], run_id)
+            conn.execute("UPDATE workflow_steps SET run_id=? WHERE workflow_id=? AND step_id=?",
+                         (run_id, wid, s["step_id"]))
             leases.bind_run(conn, lease["id"], run_id)
         _step_activity(
             conn, wf["task_id"], role, s, "running",
@@ -687,264 +503,25 @@ def renew_step_lease_for_run(conn: sqlite3.Connection, run_id: str | None,
     return True
 
 
-def _slice_execute_scope_paths(conn: sqlite3.Connection, wf: dict,
-                               step: dict) -> list[str]:
-    """本切片 execute 可修改的路径：运行期切片取 plan 的 scope_paths；静态切片取自身。"""
-    paths: list[str] = []
-    source = step.get("source_step_id")
-    slice_key = step.get("cycle_key")
-    if source:
-        row = conn.execute(
-            "SELECT plan_json FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-            (wf["id"], source)).fetchone()
-        if row is not None and row["plan_json"]:
-            plan = jloads(row["plan_json"], {})
-            for raw_slice in plan.get("slices") or []:
-                if (isinstance(raw_slice, dict)
-                        and str(raw_slice.get("id")) == str(slice_key)):
-                    paths.extend(str(p) for p in raw_slice.get("scope_paths") or [])
-                    break
-    paths.extend(str(p) for p in step.get("scope_paths") or [])
-    return paths
-
-
-def _is_dependency_path(path: str) -> bool:
-    from . import env_integrity
-    return env_integrity.is_dependency_file(path)
-
-
-def _slice_lock_for_step(conn: sqlite3.Connection, wid: str,
-                         step: dict) -> dict | None:
-    """同一 slice 的 scope 步骤持久化的锁定集合。"""
-    slice_key = _step_cycle(step)
-    if not slice_key:
-        return None
-    row = conn.execute(
-        "SELECT slice_lock_json FROM workflow_steps WHERE workflow_id=? "
-        f"AND cycle_key=?AND step_id LIKE '%.scope' "
-        "AND slice_lock_json IS NOT NULL ORDER BY rowid LIMIT 1",
-        (wid, slice_key)).fetchone()
-    if row is None or not row["slice_lock_json"]:
-        return None
-    return jloads(row["slice_lock_json"], {}) or None
-
-
-def _slice_final_verify(conn: sqlite3.Connection, wid: str, step: dict) -> bool:
-    """本步骤是否是切片 decide 之前的最终验证门（verify / verify2）。
-
-    绿跑必须覆盖 decide 将要判定的代码状态；fix 之后的 verify2 才是最终门，
-    light 强度没有 fix/verify2 时 decide 直接依赖 verify。
-    """
-    slice_key = _step_cycle(step)
-    if not slice_key or step.get("kind") == "decision":
-        return False
-    row = conn.execute(
-        "SELECT depends_on_json FROM workflow_steps WHERE workflow_id=? "
-        f"AND cycle_key=?AND kind='decision' "
-        "ORDER BY rowid LIMIT 1",
-        (wid, slice_key)).fetchone()
-    if row is None:
-        return False
-    return step["step_id"] in set(jloads(row["depends_on_json"], []))
-
-
-def _pending_green_checks(conn: sqlite3.Connection, wf: dict,
-                          step: dict) -> list[str]:
-    """本切片仍未终态的绿跑作业。
-
-    decide 必须在绿跑终态后才派发：queued/running 在判定链里映射为 unknown，
-    提前派发会让 decide 卡在 verdict_unknown 且不会自动重派。
-    """
-    slice_key = _step_cycle(step)
-    if not slice_key:
-        return []
-    rows = conn.execute(
-        "SELECT id, spec_json FROM sandbox_jobs WHERE task_id=? AND kind='check' "
-        "AND status IN ('queued','running','waiting_approval')",
-        (str(wf["task_id"]),)).fetchall()
-    pending: list[str] = []
-    for row in rows:
-        spec = jloads(row["spec_json"] or "{}", {})
-        ref = spec.get("green_ref") if isinstance(spec, dict) else None
-        if not isinstance(ref, dict):
-            continue
-        if (str(ref.get("workflow_id") or "") == str(wf["id"])
-                and str(ref.get("slice_key") or "") == slice_key):
-            pending.append(str(row["id"]))
-    return pending
-
-
-def _maybe_create_green_checks(conn: sqlite3.Connection, wf: dict,
-                               step: dict, role: str | None,
-                               commit: bool = True) -> None:
-    """切片最终验证门提交后，由引擎在 final 代码上重跑锁定检查。"""
-    if not _slice_final_verify(conn, wf["id"], step):
-        return
-    from . import lock_set
-    from . import sandbox as sandbox_service
-    slice_key = _step_cycle(step)
-    found = lock_set.for_slice(conn, wf["id"], slice_key)
-    if found is None:
-        return
-    lock, scope_step_id = found
-    row = conn.execute(
-        "SELECT slice_spec_json FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-        (wf["id"], scope_step_id)).fetchone()
-    if row is None or not row["slice_spec_json"]:
-        return
-    spec = jloads(row["slice_spec_json"], {})
-    if not isinstance(spec, dict) or not spec:
-        return
-    sandbox_service.create_slice_green_checks(
-        conn, task_id=str(wf["task_id"]), workflow_id=wf["id"],
-        slice_key=slice_key, scope_step_id=scope_step_id, spec=spec,
-        lock=lock, run_id=step.get("run_id"), actor_role=role, commit=commit)
-
-
-def _submit_prepare_fingerprint(step: dict) -> tuple:
-    """提交准备所依赖的步骤字段指纹；锁内发现变化则重新准备。"""
-    return (
-        jdumps(step.get("artifact") or None),
-        _step_cycle(step),
-        jdumps(step.get("slice_spec") or None),
-        jdumps(step.get("slice_replan") or None),
-        str(step.get("source_step_id") or ""),
-        bool(step.get("gate")),
-    )
-
-
-def _compute_submit_artifacts(conn: sqlite3.Connection, wf: dict, step: dict,
-                              task_row, *, role: str,
-                              changed_paths: list | None,
-                              slice_spec: dict | None) -> dict:
-    """提交的只读准备：git/文件系统校验、切片解析与 numstat。
-
-    只读取 DB / 外部仓库 / 工作区，不写任何状态。切片的解析类错误先捕获为
-    ``slice_error``，由调用方在锁内、与旧实现相同的顺序抛出。真正依赖当前
-    状态（步骤状态、租约、路径占用）的守卫仍在 ``_submit_step_locked`` 内
-    重新检查，因此并发与失败语义不变。
-    """
-    task = dict(task_row) if task_row else {}
-    artifact_spec = step.get("artifact")
-    artifact_verify = None
-    artifact_evidence: list = []
-    if artifact_spec:
-        from . import artifact_gate
-        artifact_verify = artifact_gate.verify_spec(artifact_spec, task=task)
-        artifact_evidence = [artifact_gate.evidence_entry(artifact_verify)]
-    parsed_spec = None
-    slice_spec_json = None
-    slice_error: ConflictError | None = None
-    replan = step.get("slice_replan") or {}
-    step_id = str(step.get("step_id") or "")
-    if slice_spec is not None:
-        if not _step_cycle(step) or not step_id.endswith(".scope"):
-            slice_error = ConflictError(
-                "slice_spec is only accepted when submitting a slice scope step")
-        else:
-            from . import slice_spec as slice_spec_service
-            try:
-                parsed_spec = slice_spec_service.parse_slice_spec(slice_spec)
-            except slice_spec_service.SliceSpecError as exc:
-                slice_error = ConflictError(f"slice_spec_invalid: {exc}")
-                slice_error.__cause__ = exc
-            if parsed_spec is not None:
-                # 锁定前校验：command 未声明断言失败退出码的 spec 不可锁定。
-                violations = slice_spec_service.lock_violations(parsed_spec)
-                if violations:
-                    slice_error = ConflictError(
-                        f"slice_spec_unlockable: {violations[0]}")
-            if parsed_spec is not None and slice_error is None:
-                # replan 后重新提交的 spec 不得偷偷弱化：对比上次批准的基线
-                # spec，任何新增弱化仍需人工批准或附新的引擎红证据。
-                baseline = (
-                    replan.get("baseline_spec")
-                    if isinstance(replan, dict) else None)
-                if isinstance(baseline, dict) and baseline:
-                    changes = slice_spec_service.weakening_diff(
-                        baseline, parsed_spec,
-                        red_evidence=replan.get("red_evidence_checks") or [])
-                    if changes:
-                        detail = ", ".join(
-                            f"{c['id']}:{c['type']}" for c in changes)
-                        slice_error = ConflictError(
-                            "replan_weakening_requires_human: " + detail)
-            if parsed_spec is not None and slice_error is None:
-                slice_spec_json = jdumps(parsed_spec)
-    elif replan:
-        # replan 必须重跑红校验：scope 重新提交时必须带新的切片 spec。
-        slice_error = ConflictError(
-            "slice_spec_required: resubmit the slice spec after a replan "
-            "so red checks are re-run")
-    elif (step.get("source_step_id")
-          and _step_cycle(step)
-          and step_id.endswith(".scope")):
-        # 运行期动态切片的 scope 必须带结构化 spec，否则会绕过锁定、红跑与
-        # decide 逐项判定。存量静态切片（无 source_step_id）保持 legacy 路径。
-        slice_error = ConflictError(
-            "slice_spec_required: a runtime slice scope step must submit "
-            "a slice spec so red checks, lock and verdicts apply")
-    changed = [leases.normalize_path(p) for p in (changed_paths or [])]
-    # v1.62 #13：提交时记录本次改动的 git numstat（不信任自报数量）。
-    from . import run_caps
-    diff_stats = run_caps.collect_numstat(
-        conn, wf["task_id"], role, changed, run_id=step.get("run_id"),
-        base_branch=(task_row["base_branch"] if task_row else None))
-    return {
-        "fingerprint": _submit_prepare_fingerprint(step),
-        "artifact_verify": artifact_verify,
-        "artifact_evidence": artifact_evidence,
-        "parsed_spec": parsed_spec,
-        "slice_spec_json": slice_spec_json,
-        "slice_error": slice_error,
-        "changed": changed,
-        "diff_stats": diff_stats,
-    }
-
-
 def submit_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str,
                 summary: str | None, run_id: str | None = None,
                 evidence: list | None = None,
-                changed_paths: list | None = None,
-                slice_spec: dict | None = None,
-                candidate_version_ref: str | None = None) -> dict:
-    """角色提交当前步骤（anvil step submit）。gate 步骤进入人工审核。
-
-    只读准备（git/产物/slice/numstat 等）在全局生命周期锁之外完成，锁内只做
-    状态守卫与短写事务，从而缩小临界区；并发语义由锁内重新检查 + CAS 保证。
-    """
+                changed_paths: list | None = None) -> dict:
+    """角色提交当前步骤（anvil step submit）。gate 步骤进入人工审核。"""
     wf = get_workflow(conn, wid)
     task_id = wf["task_id"] if wf else None
-    prepared = None
-    # 仅在明显可提交时做准备；其它状态仍由锁内守卫返回规范错误。
-    if (getattr(config, "WORKFLOW_LOCK_PREPARE_OUTSIDE", True)
-            and wf is not None and wf.get("status") == "running"):
-        step = next((s for s in wf["steps"] if s["step_id"] == step_id), None)
-        if step is not None and step.get("status") == "running":
-            task_row = conn.execute(
-                "SELECT * FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
-            prepared = _compute_submit_artifacts(
-                conn, wf, step, task_row, role=role,
-                changed_paths=changed_paths, slice_spec=slice_spec)
     # 与 decide/review/terminate 共用 task 生命周期锁：提交与决策/终止不能并发
     # 把 approved 覆盖回 submitted，也不能在 terminated workflow 上写提交。
     with workflow_lifecycle_lock(
-            conn, task_id, required=True, wait_seconds=2.0,
-            operation="submit_step"):
+            conn, task_id, required=True, wait_seconds=2.0):
         return _submit_step_locked(
-            conn, wid, step_id, role, summary, run_id, evidence, changed_paths,
-            slice_spec, prepared=prepared,
-            candidate_version_ref=candidate_version_ref)
+            conn, wid, step_id, role, summary, run_id, evidence, changed_paths)
 
 
 def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: str,
                         summary: str | None, run_id: str | None = None,
                         evidence: list | None = None,
-                        changed_paths: list | None = None,
-                        slice_spec: dict | None = None,
-                        prepared: dict | None = None,
-                        candidate_version_ref: str | None = None) -> dict:
-    from . import run_caps
+                        changed_paths: list | None = None) -> dict:
     from . import runs as runs_service
 
     wf = get_workflow(conn, wid)
@@ -956,9 +533,6 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     step = next((s for s in wf["steps"] if s["step_id"] == step_id), None)
     if step is None:
         raise LookupError(step_id)
-    blocked = slice_decisions.blocked_for_slice(conn, wid, step_id)
-    if blocked:
-        raise ConflictError(blocked)
     _assert_current_run(step, run_id)
     _assert_delegations_done(conn, wf, step_id)
     leases.assert_step(conn, step, run_id)
@@ -979,54 +553,7 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     if step.get("evidence_required") and not normalized:
         raise ConflictError(
             f"evidence_required: step {step_id} requires at least one evidence item")
-    # #33 产物落盘门禁：设计/契约步骤按共享分支校验 branch/commit/文件指纹。
-    # 提交前完成校验（失败即不落库），门步骤记录证据后进入人工审核再复验。
-    task_row = conn.execute(
-        "SELECT * FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
-    # 只读准备通常已在锁外完成；若锁内发现依赖字段已被并发改写则就地重算。
-    if (prepared is not None
-            and prepared.get("fingerprint") != _submit_prepare_fingerprint(step)):
-        prepared = None
-    if prepared is None:
-        prepared = _compute_submit_artifacts(
-            conn, wf, step, task_row, role=role,
-            changed_paths=changed_paths, slice_spec=slice_spec)
-    artifact_spec = step.get("artifact")
-    artifact_verify = prepared["artifact_verify"]
-    artifact_evidence = prepared["artifact_evidence"]
-    if artifact_spec and not step["gate"] and not artifact_verify["ok"]:
-        from . import artifact_gate
-        raise ConflictError(artifact_gate.failure_message(artifact_verify))
-    # 切片解析/锁定错误在旧实现中的位置抛出，保持失败顺序一致。
-    slice_error = prepared["slice_error"]
-    if slice_error is not None:
-        raise slice_error
-    parsed_spec = prepared["parsed_spec"]
-    slice_spec_json = prepared["slice_spec_json"]
-    # scope 锁定时固定锁定集合并校验与 execute scope_paths 不相交；冲突不落库。
-    # 该步骤会写 base 快照（文件系统），必须在全局锁内完成，不能移到锁外准备。
-    slice_lock_json = None
-    if parsed_spec is not None:
-        from . import lock_set as lock_set_service
-        workspace = config.TASK_WORKSPACES_DIR / str(wf["task_id"])
-        execute_paths = _slice_execute_scope_paths(conn, wf, step)
-        base_snapshot = (workspace / ".anvil" / "slice-base"
-                         / _step_cycle(step))
-        try:
-            lock = lock_set_service.build(
-                workspace, parsed_spec, execute_paths=execute_paths,
-                base_snapshot=base_snapshot)
-        except lock_set_service.LockConflict as exc:
-            raise ConflictError(f"lock_scope_conflict: {exc}") from exc
-        # manual 占比在 scope 锁定重算；超过 30% 时该片 decide authority 切 human。
-        from . import slice_verdicts
-        manual = slice_verdicts.manual_ratio(parsed_spec)
-        lock["manual"] = manual
-        if manual["authority"] == "human":
-            workflow_state.set_slice_decision_authority(
-                conn, wid, _step_cycle(step), "human")
-        slice_lock_json = jdumps(lock)
-    changed = prepared["changed"]
+    changed = [leases.normalize_path(p) for p in (changed_paths or [])]
     if changed:
         conflicts = leases.check_paths(conn, wf["task_id"], changed, holder=role)
         if conflicts:
@@ -1036,57 +563,17 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
                    if scope and not any(fnmatch(p, pattern) for pattern in scope)]
         if outside:
             raise ConflictError(f"scope_violation: {outside[0]} is outside step scope")
-        # execute / fix 不得修改锁定集合：测试文件、运行器配置、stub 签名、
-        # 检查目录内新增文件。scope 自身正在写这些文件，跳过。
-        if not step_id.endswith(".scope"):
-            lock = _slice_lock_for_step(conn, wid, step)
-            if lock:
-                from . import lock_set as lock_set_service
-                workspace = config.TASK_WORKSPACES_DIR / str(wf["task_id"])
-                try:
-                    lock_set_service.enforce_changes(lock, workspace, changed)
-                except lock_set_service.LockConflict as exc:
-                    raise ConflictError(f"lock_violation: {exc}") from exc
-    diff_stats = prepared["diff_stats"]
     now = now_iso()
-    # v1.8x #226: bind the submitted artifact to an immutable candidate. A
-    # mutable path/branch is rejected here, before any state is written.
-    candidate_id = None
-    if candidate_version_ref:
-        from . import evidence_release
-        candidate = evidence_release.register_candidate_ref(
-            conn, wid, candidate_version_ref, slice_id=step_id,
-            created_by=role, now=now, commit=False)
-        candidate_id = candidate["candidate_version_id"]
     # CAS：只有仍处于 running 的步骤才能提交，避免与 fail/terminate/rework 竞态
     # 把已结束步骤写回 submitted（形成 orphan run / 重复 packet）。
-    submitted = workflow_state.transition_step(
-        conn, wid, step_id, "submitted", from_statuses=("running",),
-        fields={"summary": summary,
-                "evidence_json": jdumps(normalized or step.get("evidence") or []),
-                "diff_stats_json": jdumps(diff_stats),
-                **({"candidate_version_id": candidate_id}
-                   if candidate_id else {})},
-        expressions=(
-            ("artifact_verify_json=COALESCE(?, artifact_verify_json)",
-             (jdumps(artifact_verify) if artifact_verify is not None else None,)),
-            ("slice_spec_json=COALESCE(?, slice_spec_json)", (slice_spec_json,)),
-            ("slice_lock_json=COALESCE(?, slice_lock_json)", (slice_lock_json,)),
-        ),
-        now=now,
+    cur = conn.execute(
+        "UPDATE workflow_steps SET status='submitted', summary=?, evidence_json=?, "
+        "updated_at=? WHERE workflow_id=? AND step_id=? AND status='running'",
+        (summary, jdumps(normalized or step.get("evidence") or []), now, wid, step_id),
     )
-    if not submitted:
+    if cur.rowcount != 1:
         raise ConflictError(
             f"step {step_id} state changed while submitting; refresh and retry")
-    # v1.8x #213 shadow: agent evidence is input only; old evidence field remains authoritative.
-    from ..db.v18x_evidence import shadow_agent_evidence
-    shadow_agent_evidence(
-        conn, task_id=wf["task_id"], workflow_id=wid, slice_id=step_id,
-        run_id=step["run_id"], attempt_id=step["run_id"],
-        candidate_version_id=candidate_id,
-        payload=normalized or step.get("evidence") or [],
-        submitted_at=now,
-    )
     if step["run_id"]:
         runs_service.set_status(
             conn, step["run_id"], "completed", ended_at=now,
@@ -1094,48 +581,18 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     if step["gate"]:
         # 审核门条目由收件箱聚合（kind=gate），这里只记时间线，不重复发 mention
         _step_activity(conn, wf["task_id"], role, step, "submitted", summary)
-        workflow_state.touch_workflow(conn, wid, now=now)
+        conn.execute("UPDATE workflows SET updated_at=? WHERE id=?", (now, wid))
         # 运行期可能已生成过空包；提交时必须用最终证据强制刷新。
-        packet_evidence = list(normalized or step.get("evidence") or [])
-        packet_evidence.extend(artifact_evidence)
         reviews.ensure_packet(conn, wf, {
-            **step, "summary": summary, "evidence": packet_evidence,
-            "artifact_verification": artifact_verify,
-            "diff_stats": diff_stats, "status": "submitted"},
-            created_by=role, force=True)
+            **step, "summary": summary, "evidence": normalized or step.get("evidence") or [],
+            "status": "submitted"}, created_by=role, force=True)
     else:
-        workflow_state.transition_step(
-            conn, wid, step_id, "approved", from_statuses=("submitted",),
-            fields={"ended_at": now}, now=now)
+        conn.execute(
+            "UPDATE workflow_steps SET status='approved', ended_at=?, updated_at=? "
+            "WHERE workflow_id=? AND step_id=?", (now, now, wid, step_id))
         _step_activity(conn, wf["task_id"], role, step, "approved", summary)
-    # 运行上限超限：升级人工（收件箱 + 评审包 risk），不硬失败、不阻塞推进。
-    cap_report = run_caps.evaluate(conn, wf, {**step, "diff_stats": diff_stats})
-    run_caps.escalate(conn, wf, {**step, "diff_stats": diff_stats}, cap_report)
     leases.release(conn, step.get("lease_id"), commit=False)
-    # 提交与随之产生的检查作业必须在同一事务里：配额不足等失败时整体回滚，
-    # 不留下「步骤已提交、作业只建了一半」的状态。作业创建使用 commit=False。
-    if parsed_spec is not None:
-        # 引擎在 base 上按切片 spec 的 test 项创建红跑作业；证据只由引擎写入。
-        from . import sandbox as sandbox_service
-        sandbox_service.create_slice_checks(
-            conn, task_id=wf["task_id"], step_id=step_id,
-            slice_key=_step_cycle(step), spec=parsed_spec,
-            workflow_id=wid, run_id=step.get("run_id"), actor_role=role,
-            actor_is_human=False, commit=False)
-    elif (_step_cycle(step)
-          and any(_is_dependency_path(p) for p in changed)):
-        # 执行/修复改动了依赖声明：记录 delta；测试闭包变化升级人工。
-        from . import sandbox as sandbox_service
-        sandbox_service.evaluate_dependencies(
-            conn, task_id=wf["task_id"], workflow_id=wid,
-            slice_key=_step_cycle(step), actor_role=role,
-            commit=False)
-    # 最终验证门提交：引擎在 final 代码上重跑锁定检查（绿跑）。
-    _maybe_create_green_checks(conn, wf, step, role, commit=False)
     conn.commit()
-    if not step["gate"]:
-        # 提交即通过：slice 完成，压缩本 cycle 的进度供后续 slice 种子化。
-        record_slice_completion(conn, wf, step, role)
     _finalize_if_done(conn, wid)
     return get_workflow(conn, wid)  # type: ignore[return-value]
 
@@ -1181,42 +638,31 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
                 if (target.get("status") or "") == "running":
                     raise ConflictError(
                         f"rework target {tid} is running; wait for it to finish")
-                workflow_state.reset_step(
-                    conn, wid, tid, status_exclude=("running",),
-                    allow_terminal_source=True,
-                    fields={"run_id": None, "started_at": None, "ended_at": None,
-                            "summary": None, "failure_reason": None,
-                            "recovery_count": 0, "next_retry_at": None,
-                            "nudge_count": 0, "last_nudge_at": None,
-                            "lease_id": None, "fence_token": 0}, now=now)
-                slice_decisions.cancel_for_slice(
-                    conn, wid, tid, reason="slice_rework")
+                conn.execute(
+                    "UPDATE workflow_steps SET status='pending', run_id=NULL, "
+                    "started_at=NULL, ended_at=NULL, summary=NULL, failure_reason=NULL, "
+                    "recovery_count=0, next_retry_at=NULL, nudge_count=0, "
+                    "last_nudge_at=NULL, lease_id=NULL, fence_token=0, updated_at=? "
+                    "WHERE workflow_id=? AND step_id=?",
+                    (now, wid, tid))
                 conn.execute(
                     "UPDATE gate_packets SET status='superseded' "
                     "WHERE workflow_id=? AND step_id=? "
                     "AND status IN ('pending_human','pending_ai')",
                     (wid, tid))
                 leases.release(conn, target.get("lease_id"), commit=False)
-        workflow_state.reset_step(
-            conn, wid, step_id, from_statuses=("failed", "rejected"),
-            fields={"run_id": None, "started_at": None, "ended_at": None,
-                    "summary": None, "recovery_count": 0, "next_retry_at": None,
-                    "nudge_count": 0, "last_nudge_at": None,
-                    "lease_id": None, "fence_token": 0}, now=now)
-        slice_decisions.cancel_for_slice(conn, wid, step_id, reason="slice_rework")
+        conn.execute(
+            "UPDATE workflow_steps SET status='pending', run_id=NULL, started_at=NULL, "
+            "ended_at=NULL, summary=NULL, recovery_count=0, next_retry_at=NULL, "
+            "nudge_count=0, last_nudge_at=NULL, lease_id=NULL, fence_token=0, "
+            "updated_at=? WHERE workflow_id=? AND step_id=?",
+            (now, wid, step_id))
         if step and step.get("kind") == "decision":
-            workflow_state.reset_rework_count(conn, wid, step_id)
+            conn.execute(
+                "UPDATE workflow_steps SET rework_count=0 "
+                "WHERE workflow_id=? AND step_id=?", (wid, step_id))
         if step:
             leases.release(conn, step.get("lease_id"), commit=False)
-            # 人工重试计入「人工返工」指标；与 reject / reopen 同源可审计。
-            ledger.emit(
-                conn, "step.retried", task_id=wf["task_id"], workflow_id=wid,
-                execution_no=wf.get("execution_no"), step_id=step_id,
-                slice_key=step.get("cycle_key"), actor_type="human",
-                actor="human",
-                payload={"prev_status": step.get("status"),
-                         "failure_reason": step.get("failure_reason")},
-            )
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -1282,16 +728,13 @@ def rebind_run_to_step(conn: sqlite3.Connection, wid: str, step_id: str,
         meta={"task_id": wf["task_id"], "workflow_id": wid, "step_id": step_id},
         commit=False)
     now = now_iso()
-    workflow_state.transition_step(
-        conn, wid, step_id, "running",
-        from_statuses=("failed", "rejected", "pending"),
-        fields={"run_id": run_id, "started_at": now, "ended_at": None,
-                "next_retry_at": None, "recovery_count": 0, "nudge_count": 0,
-                "last_nudge_at": None, "lease_id": lease["id"],
-                "fence_token": int(lease["fence"])},
-        expressions=(("rework_count=CASE WHEN kind='decision' THEN 0 "
-                      "ELSE rework_count END", ()),),
-        now=now)
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', run_id=?, started_at=?, "
+        "ended_at=NULL, next_retry_at=NULL, recovery_count=0, nudge_count=0, "
+        "last_nudge_at=NULL, lease_id=?, fence_token=?, updated_at=?, "
+        "rework_count=CASE WHEN kind='decision' THEN 0 ELSE rework_count END "
+        "WHERE workflow_id=? AND step_id=?",
+        (run_id, now, lease["id"], int(lease["fence"]), now, wid, step_id))
     ledger.emit(
         conn, "step.run_rebound", task_id=wf["task_id"], workflow_id=wid,
         execution_no=wf.get("execution_no"), step_id=step_id, run_id=run_id,
@@ -1311,8 +754,7 @@ def _retry_backoff_seconds(attempt: int) -> float:
 
 
 def _end_run_for_step(conn: sqlite3.Connection, wf: dict, step: dict, *,
-                      now: str, failure_class: str | None = None,
-                      failure_message: str | None = None) -> None:
+                      now: str, failure_class: str | None = None) -> None:
     """步骤失败/重排时结束其关联 run，避免残留 running 占住角色、阻断 advance 重派。"""
     run_id = step.get("run_id")
     if not run_id:
@@ -1322,17 +764,18 @@ def _end_run_for_step(conn: sqlite3.Connection, wf: dict, step: dict, *,
         return
     # 步骤结束/重排：清掉指向旧 run 的入站回切标记。
     from . import dispatch as dispatch_service
-    from . import runs as runs_service  # 惰性导入避免循环
     dispatch_service.clear_inbound_context_returns(conn, run_id)
-    # CAS：只结束仍活跃的 run；终态（完成/放弃/已失败）不被覆盖。
-    runs_service.set_status(
-        conn, run_id, "failed", ended_at=now,
-        failure_class=failure_class, failure_message=failure_message,
-        from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False,
-        # 旧语义：工作流步骤失败结束 run 时保留原 suspend_kind，且事件
-        # 记为 system/workflow；活动归属仍指向步骤角色。
+    conn.execute(
+        "UPDATE runs SET status='failed', ended_at=?, "
+        "failure_class=COALESCE(?, failure_class) WHERE id=?",
+        (now, failure_class, run_id))
+    ledger.emit(
+        conn, "run.status_changed", task_id=wf["task_id"], workflow_id=wf["id"],
+        execution_no=wf.get("execution_no"), step_id=step["step_id"], run_id=run_id,
         actor_type="system", actor="workflow",
-        activity_role=step["role_slug"], clear_suspend_kind=False)
+        payload={"status": "failed", "prev": row["status"]},
+        mirror_activity=True, activity_kind="run", activity_role=step["role_slug"],
+    )
 
 
 def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
@@ -1353,22 +796,20 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
     now = now_iso()
     # 先结束旧 run 再清 run_id：否则旧 run 仍是活跃态，advance 会一直跳过该角色。
     _end_run_for_step(conn, wf, step, now=now,
-                      failure_class=failure_class or category,
-                      failure_message=reason)
+                      failure_class=failure_class or category)
     recovery = int(step.get("recovery_count") or 0) + 1
     max_attempts = max(1, int(config.AUTO_RECOVER_MAX_ATTEMPTS))
     if config.AUTO_RECOVER_ENABLED and recovery <= max_attempts:
         delay = _retry_backoff_seconds(recovery)
         next_at = (datetime.now(timezone.utc)
                    + timedelta(seconds=delay)).isoformat()
-        retried = workflow_state.reset_step(
-            conn, wid, step_id, from_statuses=("running",),
-            fields={"run_id": None, "started_at": None, "ended_at": None,
-                    "summary": reason, "failure_reason": category,
-                    "recovery_count": recovery, "next_retry_at": next_at,
-                    "lease_id": None, "fence_token": 0, "nudge_count": 0,
-                    "last_nudge_at": None}, now=now)
-        if not retried:
+        cur = conn.execute(
+            "UPDATE workflow_steps SET status='pending', run_id=NULL, started_at=NULL, "
+            "ended_at=NULL, summary=?, failure_reason=?, recovery_count=?, next_retry_at=?, "
+            "lease_id=NULL, fence_token=0, nudge_count=0, last_nudge_at=NULL, updated_at=? "
+            "WHERE workflow_id=? AND step_id=? AND status='running'",
+            (reason, category, recovery, next_at, now, wid, step_id))
+        if cur.rowcount != 1:
             # 步骤已被提交/决策抢先推进：保留旧 run 收尾，但不再改写新状态。
             conn.commit()
             return
@@ -1378,12 +819,13 @@ def fail_step(conn: sqlite3.Connection, wid: str, step_id: str, reason: str,
         leases.release(conn, step.get("lease_id"), commit=False)
         conn.commit()
         return
-    failed = workflow_state.transition_step(
-        conn, wid, step_id, "failed", from_statuses=("running",),
-        fields={"summary": reason, "failure_reason": category,
-                "recovery_count": recovery, "next_retry_at": None,
-                "lease_id": None, "fence_token": 0, "ended_at": now}, now=now)
-    if not failed:
+    cur = conn.execute(
+        "UPDATE workflow_steps SET status='failed', summary=?, failure_reason=?, "
+        "recovery_count=?, next_retry_at=NULL, lease_id=NULL, fence_token=0, "
+        "ended_at=?, updated_at=? "
+        "WHERE workflow_id=? AND step_id=? AND status='running'",
+        (reason, category, recovery, now, now, wid, step_id))
+    if cur.rowcount != 1:
         conn.commit()
         return
     _step_activity(conn, wf["task_id"], step["role_slug"], step, "failed", reason,

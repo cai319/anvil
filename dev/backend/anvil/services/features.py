@@ -115,18 +115,6 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="context",
     ),
     FeatureFlag(
-        key="planning_v2",
-        attr="PLANNING_V2",
-        title="规划链路 v2",
-        summary="Cindy 使用模板化协议、单次上下文包、loop v2 与运行时切片。",
-        description=(
-            "开启后：Cindy 使用外置 Markdown 模板、冷/热唤醒上下文包、loop kind/硬上限、"
-            "plan_shape flat/loop/auto 与 plan_slices 运行时 cycles。关闭后：上下文装配与"
-            "澄清轮次回退到旧路径；提示词已外置为模板，完整回退到 v1.65 仍需版本回滚。"
-        ),
-        category="context",
-    ),
-    FeatureFlag(
         key="deferred_projection",
         attr="DEFERRED_PROJECTION",
         title="延迟投影",
@@ -312,56 +300,6 @@ FLAGS: tuple[FeatureFlag, ...] = (
             "关闭后：Cindy 回到直接规划，已有澄清状态不影响已启动的 run。"
         ),
         category="workflow",
-    ),
-    FeatureFlag(
-        key="restart_recovery_recurring",
-        attr="RESTART_RECOVERY_RECURRING",
-        title="重启恢复每 tick 重试（v1.70）",
-        summary="后端重启后被跳过的 run 在后续 tick 继续恢复；关闭回到一次性启动恢复。",
-        description=(
-            "开启（默认）：重启恢复是每 tick 的常规阶段，角色忙/退避未到/pump 瞬态失败"
-            "而跳过的 run 会在后续 tick 继续尝试，并保留每角色串行、3 次上限与指数退避。"
-            "关闭：回到 v1.69 的一次性启动恢复（成功恢复一个 run 后本进程不再重试），"
-            "仅用于回滚排障；被跳过的 run 可能永久停在 suspended。"
-        ),
-        category="rollback",
-    ),
-    FeatureFlag(
-        key="strict_state_cas",
-        attr="STRICT_STATE_CAS",
-        title="严格状态 CAS（v1.70）",
-        summary="run/task 状态迁移必须命中允许的来源状态；关闭回到旧的无守卫写入。",
-        description=(
-            "开启（默认）：所有带 from_statuses 的状态迁移做 compare-and-set，"
-            "终态不可被并发覆盖/复活。关闭：忽略 from_statuses 直接写目标状态，"
-            "回到 v1.69 行为，仅用于回滚排障，会重新引入取消/完成被覆盖的风险。"
-        ),
-        category="rollback",
-    ),
-    FeatureFlag(
-        key="sse_event_driven",
-        attr="SSE_EVENT_DRIVEN",
-        title="SSE 事件驱动（v1.70）",
-        summary="有界队列、按状态变化发布；关闭回到每 5 秒无条件广播。",
-        description=(
-            "开启（默认）：每个订阅有界队列，tick 合并、仅状态变化时发布，空闲只发"
-            "keep-alive；慢客户端不会导致内存增长。关闭：回到 v1.69 的无界队列与"
-            "每 5 秒无条件 tick 广播，仅用于回滚排障。"
-        ),
-        category="rollback",
-    ),
-    FeatureFlag(
-        key="sandbox",
-        attr="SANDBOX_ENABLED",
-        title="执行沙箱",
-        summary="角色执行与 PoC 运行使用 OS 级沙箱边界。",
-        description=(
-            "开启后：角色进程经平台沙箱启动（macOS Seatbelt / Windows 命名 Job），"
-            "工作区写范围、资源上限与 Anvil 秘密读拒绝生效；严格档缺失时阻止 PoC/动态验证。"
-            "关闭后：退回宿主直跑（等同 host-unsafe），安全边界消失；仅用于排障。"
-            "环境变量 ANVIL_SANDBOX=host-unsafe 优先于本开关。"
-        ),
-        category="security",
     ),
 )
 

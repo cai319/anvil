@@ -25,7 +25,7 @@ def test_delete_task_snapshots_knowledge_before_cleanup(tmp_path, monkeypatch):
     conn.commit()
     tasks_service.comment(conn, tid, "dev", "关键结论：删除前必须保留")
 
-    assert tasks_service.delete(conn, tid, force=True, role="human") is True
+    assert tasks_service.delete(conn, tid, force=True) is True
 
     snapshots = list(
         (config.AGENTS_DIR / "dev" / "notes" / "knowledge" / tid)
@@ -45,12 +45,9 @@ def test_delete_task_snapshots_knowledge_before_cleanup(tmp_path, monkeypatch):
     assert conn.execute(
         "SELECT 1 FROM role_inbox_cursors WHERE task_id=?", (tid,)).fetchone() is None
     audit = conn.execute(
-        "SELECT role_slug, payload_json FROM audit "
-        "WHERE task_id=? AND action='delete'",
+        "SELECT payload_json FROM audit WHERE task_id=? AND action='delete'",
         (tid,)).fetchone()
     assert audit is not None
-    # 删除者身份不能被参与 run 的角色覆盖（RTP-8FD）。
-    assert audit["role_slug"] == "human"
     assert '"consolidated_roles": ["dev"]' in audit["payload_json"]
     conn.close()
 

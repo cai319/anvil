@@ -6,9 +6,7 @@ from fastapi import APIRouter, Depends
 from .. import services
 from ..deps import Auth, require_human, get_db
 
-from ..api_models import ContractRouter
-
-router = ContractRouter()
+router = APIRouter()
 
 
 @router.get("/inbox")

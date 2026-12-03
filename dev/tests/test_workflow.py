@@ -19,8 +19,6 @@ from anvil.services import tasks as tasks_service
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
-from tests.conftest import advance_workflow as _advance, find_step as _step
-
 pytest.importorskip("anvil.graph")
 
 WF = {
@@ -44,6 +42,17 @@ def conn(tmp_path):
     c.commit()
     yield c
     c.close()
+
+
+def _advance(conn, wf):
+    started = []
+
+    def starter(role, task_id, prompt, step):
+        started.append(step["step_id"])
+        return {"id": f"run-{step['step_id']}"}
+
+    wf_service.advance(conn, wf["id"], starter=starter)
+    return started
 
 
 def test_dependency_progression_and_gate(conn):
@@ -195,33 +204,6 @@ def test_fail_step_ends_bound_run_so_advance_can_redispatch(conn):
                 if s["step_id"] == "S1")
     assert step["status"] == "running"
     assert step["run_id"] == "r2"
-
-
-def test_fail_step_preserves_suspend_kind_and_system_workflow_actor(conn):
-    """#184 回归：步骤失败结束 suspended run 时保留 suspend_kind，actor=system/workflow。"""
-    wf = wf_service.create_workflow(conn, "T1", {"steps": [
-        {"id": "S1", "title": "x", "role": "dev"}]})
-    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
-    conn.execute(
-        "INSERT INTO runs (id, role_slug, task_id, status, step_id, workflow_id, "
-        "suspend_kind, started_at) VALUES "
-        "('r1','dev','T1','suspended','S1',?,'environment',?)",
-        (wf["id"], now_iso()))
-    conn.commit()
-
-    wf_service.fail_step(conn, wf["id"], "S1", "lease_expired", "environment")
-
-    run = conn.execute(
-        "SELECT status, suspend_kind FROM runs WHERE id='r1'").fetchone()
-    assert run["status"] == "failed"
-    # 旧语义：步骤失败结束 run 不清除 suspend_kind。
-    assert run["suspend_kind"] == "environment"
-
-    event = conn.execute(
-        "SELECT actor_type, actor FROM events "
-        "WHERE event_type='run.status_changed'").fetchone()
-    assert event["actor_type"] == "system"
-    assert event["actor"] == "workflow"
 
 
 def test_fail_step_exhausted_marks_failed_without_human(conn, monkeypatch):
@@ -540,6 +522,10 @@ SLICED = {
 }
 
 
+def _step(wf: dict, sid: str) -> dict:
+    return next(s for s in wf["steps"] if s["step_id"] == sid)
+
+
 def _finish(conn, wf: dict, sid: str, summary: str = "done") -> dict:
     step = _step(wf_service.get_workflow(conn, wf["id"]), sid)
     return wf_service.submit_step(conn, wf["id"], sid, step["role_slug"], summary)
@@ -596,13 +582,13 @@ def test_step_transitions_publish_activities(conn):
     payloads = [json.loads(r["payload_json"]) for r in conn.execute(
         "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='step' ORDER BY id"
     ).fetchall()]
-    assert any(p["slice_id"] == "A.scope" and p["status"] == "running" for p in payloads)
+    assert any(p["step"] == "A.scope" and p["status"] == "running" for p in payloads)
 
     wf = _finish(conn, wf, "A.scope", "范围确认")
     payloads = [json.loads(r["payload_json"]) for r in conn.execute(
         "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='step' ORDER BY id"
     ).fetchall()]
-    assert any(p["slice_id"] == "A.scope" and p["status"] == "approved"
+    assert any(p["step"] == "A.scope" and p["status"] == "approved"
                and p.get("summary") == "范围确认" for p in payloads)
 
 
@@ -693,7 +679,7 @@ def test_dynamic_slice_plan_expands_loops_and_rewires_final_step(conn):
     assert by_id["P1.auth.decide"]["kind"] == "decision"
     assert by_id["P1.auth.decide"]["on_reject"] == ["P1.auth.fix", "P1.auth.verify2"]
     assert by_id["P1.auth.decide"]["source_step_id"] == "P1"
-    assert by_id["P1.auth.decide"]["cycle_key"] == "auth"
+    assert by_id["P1.auth.decide"]["slice_key"] == "auth"
     # 下一片在上一片 decide 之后；最终步骤改挂到最后一片 decide
     assert by_id["P1.pay.execute"]["depends_on"] == ["P1.auth.decide"]
     assert by_id["F1"]["depends_on"] == ["P1.pay.decide"]
@@ -807,9 +793,7 @@ def test_dynamic_workflow_must_cover_all_bound_roles(conn):
             "from": "P1",
             "execute": {"role": "developer"},
             "verify": {"role": "pm"},
-            # decide 必须与 verify 分离（v1.62）；这里用未绑定角色，只为验证
-            # 任务绑定角色覆盖检查仍会报告 tester。
-            "decide": {"role": "lead"},
+            "decide": {"role": "pm"},
         },
     }
     with pytest.raises(ConflictError, match="missing: tester"):
@@ -835,6 +819,13 @@ def test_dynamic_slice_plan_rejects_unknown_dependency(conn):
     with pytest.raises(ConflictError, match="unknown dependency"):
         wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", bad)
     assert _step(wf_service.get_workflow(conn, wf["id"]), "P1")["status"] == "running"
+
+
+def test_plan_slices_requires_loop_template(conn):
+    definition = {"steps": [{"id": "P1", "title": "切片", "role": "lead",
+                             "kind": "plan_slices"}]}
+    with pytest.raises(ConflictError, match="requires a top-level `loop`"):
+        wf_service.create_workflow(conn, "T1", definition)
 
 
 def test_plan_slices_step_cannot_submit(conn):
@@ -914,8 +905,8 @@ def test_advance_is_serialized(conn):
     assert started == ["S1"]
 
 
-def test_static_slice_steps_persist_cycle_key(conn):
-    """静态 slices 也写 cycle_key；source_step_id 只属于运行期动态切片。"""
+def test_static_slice_steps_persist_slice_key(conn):
+    """静态 slices 也写 slice_key；source_step_id 只属于运行期动态切片。"""
     definition = {"slices": [{
         "id": "A", "title": "模块 A",
         "execute_role": "developer", "verify_role": "tester",
@@ -925,7 +916,7 @@ def test_static_slice_steps_persist_cycle_key(conn):
         conn, "T1", definition, enforce_role_coverage=False)
     assert wf["steps"]
     for step in wf["steps"]:
-        assert step["cycle_key"] == "A"
+        assert step["slice_key"] == "A"
         assert not step.get("source_step_id")
 
 

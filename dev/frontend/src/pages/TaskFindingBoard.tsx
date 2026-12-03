@@ -3,17 +3,11 @@ import {
   api, type Finding, type FindingBoard, type FindingExportResult,
   type FindingSchema, type FindingSummary, type IssueTrackerSettings,
 } from "../api/client";
-import { isPageVisible, useLiveRefresh } from "../useLiveRefresh";
+import { useLiveRefresh } from "../useLiveRefresh";
 import { FindingDrawer, FINDING_STATUS_LABEL, riskLabel, severityLabel, sortFindings } from "../components/FindingDrawer";
 import { Icon } from "../components/Icon";
 import { confirmDialog } from "../components/dialogs";
 import { formatDateTime } from "../time";
-import {
-  DEFAULT_LIST_LIMIT,
-  DEFAULT_LIST_STEP,
-  growWindowLimit,
-  headWindow,
-} from "../listWindow";
 
 const STATUS_FILTERS: { key: string; label: string }[] = [
   { key: "", label: "全部状态" },
@@ -34,16 +28,10 @@ const SEVERITY_FILTERS: { key: string; label: string }[] = [
 ];
 
 /** 任务问题板：展示审核者填写的 finding，并由自然人逐条确认。 */
-export function TaskFindingBoard({
-  taskId, onChanged, initialFindingId, onSummary, terminal = false,
-}: {
+export function TaskFindingBoard({ taskId, onChanged, initialFindingId }: {
   taskId: string;
   onChanged: () => void;
   initialFindingId?: string | null;
-  /** 把 listFindings 返回的 summary 上送父级，避免父级再发一次 getFindingSummary。 */
-  onSummary?: (summary: FindingSummary) => void;
-  /** 终态任务停止轮询，只保留 finding SSE 事件补拉。 */
-  terminal?: boolean;
 }) {
   const [items, setItems] = useState<Finding[]>([]);
   const [summary, setSummary] = useState<FindingSummary | null>(null);
@@ -59,7 +47,6 @@ export function TaskFindingBoard({
   const [bulkBusy, setBulkBusy] = useState(false);
   const [exportResult, setExportResult] = useState<FindingExportResult | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
-  const [findingLimit, setFindingLimit] = useState(DEFAULT_LIST_LIMIT);
 
   const load = useCallback((silent = false) => {
     if (!silent) setLoading(true);
@@ -71,28 +58,25 @@ export function TaskFindingBoard({
       setItems(data.items || []);
       setSummary(data);
       setSchema(s);
-      // 列表响应自带 summary；上送父级后，父级无需再单独拉 getFindingSummary。
-      onSummary?.(data);
     }).catch((e) => setError(String(e)))
       .finally(() => { if (!silent) setLoading(false); });
-  }, [taskId, schema, onSummary]);
+  }, [taskId, schema]);
 
   useEffect(() => {
     setSelected(initialFindingId || null);
   }, [initialFindingId, taskId]);
 
   useEffect(() => {
-    if (isPageVisible()) load();
+    load();
     // schema 只加载一次；load 内部复用已加载的 schema，避免循环。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [taskId]);
 
   // CLI/其他角色写入 finding 后，列表与统计要实时刷新，不能等用户切页。
-  // 后台页签不拉取；终态任务停止轮询，仅靠 finding 事件补拉。
   useLiveRefresh(() => load(true), {
     match: (ev) => ev.topic === "task"
       && ev.payload.id === taskId && ev.payload.kind === "finding",
-    pollMs: terminal ? null : 30_000,
+    pollMs: 30_000,
     initial: false,
   });
 
@@ -121,8 +105,6 @@ export function TaskFindingBoard({
     }
     return true;
   }));
-  // 大问题板只渲染窗口内的条目，其余通过“显示更多”展开。
-  const filteredPage = headWindow(filtered, findingLimit);
 
   const board: FindingBoard | null = summary?.board ?? null;
   const counts = summary?.counts || {};
@@ -191,9 +173,8 @@ export function TaskFindingBoard({
           )}
           <div className="finding-board-reviewers">
             <span className="muted">审核者</span>
-            {(summary?.board_reviewer_roles ?? summary?.reviewers)?.length ? (
-              (summary?.board_reviewer_roles ?? summary?.reviewers ?? []).map(
-                (r) => <span key={r} className="chip">{r}</span>)
+            {summary?.reviewers?.length ? (
+              summary.reviewers.map((r) => <span key={r} className="chip">{r}</span>)
             ) : (
               <span className="muted">尚未指定（Cindy 规划时指定）</span>
             )}
@@ -346,7 +327,7 @@ export function TaskFindingBoard({
           )}
 
           <div className="finding-list">
-            {filteredPage.visible.map((f) => (
+            {filtered.map((f) => (
               <button type="button" key={f.id} className={`finding-card is-${f.status}`}
                 onClick={() => setSelected(f.id)}>
                 <span className={`finding-sev is-${f.severity}`}>
@@ -366,14 +347,6 @@ export function TaskFindingBoard({
                     </span>
                     <span className="finding-tag">{riskLabel(schema, f.risk_type)}</span>
                     <span className="finding-tag">置信度 {f.confidence}%</span>
-                    {f.verification && f.verification.status !== "none" && (
-                      <span className={`finding-verification is-${f.verification.status}`}>
-                        {f.verification.status === "verified" ? "已验证"
-                          : f.verification.status === "pending" ? "PoC 运行中"
-                          : f.verification.status === "failed" ? "PoC 失败"
-                          : "PoC 阻塞"}
-                      </span>
-                    )}
                     {f.external_id && (
                       <span className="finding-tag finding-external-badge">外部 #{f.external_id}</span>
                     )}
@@ -383,13 +356,6 @@ export function TaskFindingBoard({
                 <span className="finding-card-arrow" aria-hidden="true">›</span>
               </button>
             ))}
-            {filteredPage.hidden > 0 && (
-              <button type="button" className="small finding-list-more"
-                onClick={() => setFindingLimit(growWindowLimit(
-                  findingLimit, filtered.length, DEFAULT_LIST_STEP))}>
-                显示更多 {filteredPage.hidden} 条
-              </button>
-            )}
           </div>
         </>
       )}

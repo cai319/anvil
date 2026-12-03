@@ -7,7 +7,7 @@
  * - 打开后的防护窗口内（含触摸双 tap 可能产生的 detail=1）也不关闭。
  * 防护窗口结束后，遮罩点击恢复正常。
  */
-const BACKDROP_GUARD_MS = 900;
+export const BACKDROP_GUARD_MS = 900;
 
 export function canCloseOnBackdrop(
   openedAt: number,

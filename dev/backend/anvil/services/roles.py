@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml  # type: ignore
 
-from .. import config, run_status
+from .. import config
 from ..util import ConflictError, jdumps, jloads, now_iso, read_text_file
 
 logger = logging.getLogger("anvil.roles")
@@ -623,10 +623,11 @@ def delete(conn: sqlite3.Connection, slug: str) -> bool:
         raise ConflictError("built-in onboarding assistant cannot be deleted")
 
     # 有活跃 run 时拒绝删除：用户应先释放会话，避免留下一张幽灵实时会话卡。
+    from . import runs as runs_service  # 惰性导入，避免 runs -> roles 循环依赖
     active = conn.execute(
         "SELECT id FROM runs WHERE role_slug=? AND status IN ("
-        + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES) + ")",
-        (slug, *run_status.ACTIVE_RUN_STATUSES),
+        + ",".join("?" * len(runs_service.ACTIVE_RUN_STATUSES)) + ")",
+        (slug, *runs_service.ACTIVE_RUN_STATUSES),
     ).fetchall()
     if active:
         raise ConflictError(
@@ -916,7 +917,6 @@ def effective_config(conn: sqlite3.Connection, slug: str) -> dict | None:
         "workspace": definition.get("workspace"),
         "tools": tools,
         "concurrency": definition.get("concurrency"),
-        "sandbox": definition.get("sandbox") or {},
         "system_prompt": definition.get("system_prompt"),
         "responsibilities": definition.get("responsibilities") or [],
     }

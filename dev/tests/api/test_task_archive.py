@@ -5,9 +5,12 @@ import pytest
 
 from tests.conftest import API, auth_headers, human_headers, role_payload, runtime_payload, task_payload
 
-from tests.api.conftest import seed_runtime_role as _seed
-
 pytestmark = pytest.mark.usefixtures("client")
+
+
+async def _seed(client):
+    await client.post(f"{API}/runtimes", json=runtime_payload())
+    await client.post(f"{API}/roles", json=role_payload())
 
 
 async def _done_task(client, tid: str):

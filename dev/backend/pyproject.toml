@@ -4,8 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "anvil"
-version = "1.80.0"
-authors = [{ name = "ikaruga 00818083" }]
+version = "1.51.1"
 description = "Anvil backend (FastAPI)"
 requires-python = ">=3.11"
 dependencies = [
@@ -23,6 +22,3 @@ windows = ["pywin32>=306"]
 
 [tool.setuptools.packages.find]
 include = ["anvil*"]
-
-[tool.setuptools.package-data]
-"anvil.prompts" = ["*.md", "shared/*.md", "stages/*.md", "workflow/*.md"]

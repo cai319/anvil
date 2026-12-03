@@ -36,8 +36,8 @@ ROLE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
 ROLE_SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 STEP_FIELDS = {
     "id", "title", "kind", "role_slot", "reviewer_slot", "depends_on",
-    "instructions", "entry", "acceptance", "gate", "contract", "on_reject",
-    "max_rework", "subagent_hint",
+    "instructions", "acceptance", "gate", "contract", "on_reject", "max_rework",
+    "subagent_hint",
 }
 
 
@@ -55,11 +55,6 @@ def _definition_hash(definition: dict) -> str:
 
 def _slots(definition: dict) -> dict[str, dict]:
     out: dict[str, dict] = {}
-    if definition.get("schema_version") == 2:
-        for raw in definition.get("meeple_slots") or []:
-            if isinstance(raw, dict) and str(raw.get("meeple_key") or ""):
-                out[str(raw["meeple_key"])] = raw
-        return out
     for raw in definition.get("role_slots") or []:
         if isinstance(raw, dict) and str(raw.get("key") or ""):
             out[str(raw["key"])] = raw
@@ -72,17 +67,6 @@ def _steps(definition: dict) -> list[dict]:
 
 def used_slot_keys(definition: dict) -> set[str]:
     used: set[str] = set()
-    if definition.get("schema_version") == 2:
-        for step in _steps(definition):
-            for field in ("meeple_slot", "verifier_meeple", "reviewer_meeple"):
-                if step.get(field):
-                    used.add(str(step[field]))
-            loop = step.get("loop")
-            if isinstance(loop, dict):
-                for logical in loop.get("body") or []:
-                    if isinstance(logical, dict) and logical.get("meeple_slot"):
-                        used.add(str(logical["meeple_slot"]))
-        return used
     for step in _steps(definition):
         if step.get("role_slot"):
             used.add(str(step["role_slot"]))
@@ -335,10 +319,7 @@ def _substitute(value, mapping: dict[str, str]):
 
 
 def compile_definition(definition: dict, role_mapping: dict[str, str]) -> dict:
-    """把 role_slot / meeple_slot 模板编译成 workflow definition。"""
-    if definition.get("schema_version") == 2:
-        from .template_v2 import compile_template_v2
-        return compile_template_v2(definition, role_mapping)
+    """把 role_slot 模板编译成 workflow 引擎可直接消费的 definition。"""
     slots = _slots(definition)
     used = used_slot_keys(definition)
     missing = sorted(k for k in used if not role_mapping.get(k))
@@ -378,17 +359,10 @@ def compile_definition(definition: dict, role_mapping: dict[str, str]) -> dict:
 
 def validate_template(conn: sqlite3.Connection, definition: dict,
                       layout: dict | None = None) -> list[dict]:
-    if definition.get("schema_version") == 2:
-        from .template_v2 import validate_template_v2
-        return validate_template_v2(definition)
     issues = _shape_issues(definition, layout)
     if any(i["severity"] == "error" for i in issues):
         return issues
     compiled = compile_definition(definition, _synthetic_mapping(definition))
-    # 新模板必须分离 decide/verify：忽略仅用于存量套用的放行标记，防止
-    # 模板定义自带标记绕过“新模板”规则。
-    from .workflow_definition import LEGACY_EQUAL_ROLE_MARKER
-    compiled.pop(LEGACY_EQUAL_ROLE_MARKER, None)
     try:
         workflow_service.validate_definition(conn, compiled)
     except ConflictError as exc:
@@ -805,35 +779,9 @@ def _fill_bound_role_defaults(conn: sqlite3.Connection, definition: dict,
     return out
 
 
-def _mark_legacy_equal_loop(definition: dict) -> dict:
-    """存量模板编译后如果 decide==verify，打上仅服务端使用的放行标记。
-
-    新模板在发布校验时已强制 decide≠verify；升级前发布、或以相同实际角色
-    映射的存量模板继续可用，decide 步骤改走 stage 槽。标记只影响校验放行，
-    不改变运行行为。
-    """
-    loop = definition.get("loop")
-    if not isinstance(loop, dict):
-        return definition
-
-    def role(phase: str) -> str:
-        spec = loop.get(phase)
-        return str(spec.get("role") or "").strip() if isinstance(spec, dict) else ""
-
-    decide, verify = role("decide"), role("verify")
-    if decide and decide == verify:
-        from .workflow_definition import LEGACY_EQUAL_ROLE_MARKER
-        definition[LEGACY_EQUAL_ROLE_MARKER] = True
-    return definition
-
-
 def validate_mapping(conn: sqlite3.Connection, definition: dict,
                      role_mapping: dict[str, str],
-                     task: dict | None = None,
-                     *, allow_equal_decide_verify: bool = False) -> list[dict]:
-    if definition.get("schema_version") == 2:
-        from .template_v2 import validate_mapping_v2
-        return validate_mapping_v2(conn, definition, role_mapping, task)
+                     task: dict | None = None) -> list[dict]:
     issues: list[dict] = []
     slots = _slots(definition)
     used = used_slot_keys(definition)
@@ -856,9 +804,7 @@ def validate_mapping(conn: sqlite3.Connection, definition: dict,
                                  f"onboarding 助理不能用于工作流: {role}", slot_key=key))
     try:
         compiled = compile_definition(definition, role_mapping)
-        _mark_legacy_equal_loop(compiled)
-        workflow_service.validate_definition(
-            conn, compiled, allow_equal_decide_verify=allow_equal_decide_verify)
+        workflow_service.validate_definition(conn, compiled)
     except ConflictError as exc:
         issues.append(_issue("error", "workflow_invalid", str(exc)))
     if task is not None and not any(i["severity"] == "error" for i in issues):
@@ -880,14 +826,6 @@ def _workflow_roles(definition: dict) -> set[str]:
             roles.add(str(step["role"]))
         if step.get("reviewer"):
             roles.add(str(step["reviewer"]))
-        nested = step.get("loop")
-        if isinstance(nested, dict):
-            for logical in nested.get("body") or []:
-                if isinstance(logical, dict) and logical.get("role"):
-                    roles.add(str(logical["role"]))
-            for role in (nested.get("roles") or {}).values():
-                if role:
-                    roles.add(str(role))
     loop = definition.get("loop")
     if isinstance(loop, dict):
         for phase in LOOP_PHASES:
@@ -914,7 +852,6 @@ def preview_apply(conn: sqlite3.Connection, task_id: str, tid: str,
     issues = validate_mapping(conn, ver["definition"], role_mapping, task)
     try:
         resolved = compile_definition(ver["definition"], role_mapping)
-        _mark_legacy_equal_loop(resolved)
     except ConflictError as exc:
         resolved = None
         issues.append(_issue("error", "compile_failed", str(exc)))
@@ -927,7 +864,7 @@ def preview_apply(conn: sqlite3.Connection, task_id: str, tid: str,
                  "assignees": task.get("assignees") or []},
         "issues": issues,
         "definition": resolved,
-        "meeple_role_binding": role_mapping,
+        "role_mapping": role_mapping,
         "task_roles": list(task.get("assignees") or []),
         "uncovered_assignees": [
             r for r in (task.get("assignees") or [])
@@ -989,19 +926,9 @@ def apply_to_task(conn: sqlite3.Connection, task_id: str, tid: str,
         tasks_service.add_assignees(conn, task_id, mapped_roles)
         task = tasks_service.get(conn, task_id) or task
     resolved = compile_definition(ver["definition"], role_mapping)
-    _mark_legacy_equal_loop(resolved)
-    if acknowledge_uncovered:
-        # 明确知会覆盖缺口：标记随草案/definition 持久化，供后续审批与 plan gate
-        # 识别；agent 不能在 board.create_draft 里自带该标记。
-        resolved = dict(resolved)
-        resolved["brief_coverage_acknowledged"] = True
-    else:
-        # 已确认的意图简报是本次规划的意图源；模板直接套用同样不得静默漏项。
-        workflow_service.enforce_brief_coverage(conn, task_id, resolved)
     resolved["template"] = {
         "id": template["id"], "version": ver["version"], "name": template["name"],
-        "meeple_role_binding": role_mapping, "applied_by": actor,
-        "applied_at": now_iso(),
+        "role_mapping": role_mapping, "applied_by": actor, "applied_at": now_iso(),
     }
     if mode == "draft":
         from . import board as board_service
@@ -1036,8 +963,8 @@ def set_plan_seed(conn: sqlite3.Connection, task_id: str, tid: str,
         raise ConflictError("template is not enabled as a Cindy seed")
     seed = {"template_id": tid, "version": ver["version"], "name": template["name"],
             "set_by": created_by, "set_at": now_iso()}
-    tasks_service.update_task_fields(
-        conn, task_id, fields={"plan_seed_json": jdumps(seed)}, now=now_iso())
+    conn.execute("UPDATE tasks SET plan_seed_json=?, updated_at=? WHERE id=?",
+                 (jdumps(seed), now_iso(), task_id))
     conn.commit()
     return seed
 
@@ -1045,8 +972,8 @@ def set_plan_seed(conn: sqlite3.Connection, task_id: str, tid: str,
 def clear_plan_seed(conn: sqlite3.Connection, task_id: str) -> None:
     if tasks_service.get(conn, task_id) is None:
         raise LookupError(task_id)
-    tasks_service.update_task_fields(
-        conn, task_id, fields={"plan_seed_json": None}, now=now_iso())
+    conn.execute("UPDATE tasks SET plan_seed_json=NULL, updated_at=? WHERE id=?",
+                 (now_iso(), task_id))
     conn.commit()
 
 
@@ -1107,9 +1034,6 @@ def import_definition(conn: sqlite3.Connection, definition: dict, *,
                       name: str, created_by: str = "human") -> dict:
     """把已落/草案 workflow definition 转成 role-slot 模板草稿。"""
     normalized = workflow_service.normalize_definition(conn, deepcopy(definition))
-    # 导入会生成新模板：即使来源是存量相等模板，也必须先分离 decide/verify。
-    from .workflow_definition import LEGACY_EQUAL_ROLE_MARKER
-    normalized.pop(LEGACY_EQUAL_ROLE_MARKER, None)
     workflow_service.validate_definition(conn, normalized)
     steps = [deepcopy(s) for s in (normalized.get("steps") or normalized.get("children") or [])
              if isinstance(s, dict)]
@@ -1290,3 +1214,28 @@ def import_draft(conn: sqlite3.Connection, draft_id: str,
     )
 
 
+def draft_to_editor(conn: sqlite3.Connection, draft_id: str) -> dict:
+    from . import board as board_service
+    draft = board_service.get_draft(conn, draft_id)
+    if draft is None:
+        raise LookupError(draft_id)
+    if (draft.get("kind") or "tasks") != "workflow":
+        raise ConflictError("draft is not a workflow draft")
+    task = tasks_service.get(conn, draft.get("source_task")) if draft.get("source_task") else {}
+    # 用临时转换得到 Meeple 映射；不落库。
+    # 转换会创建模板，因此这里复用一个轻量转换：构造模板后立即给出草稿视图，
+    # 前端保存草案时通过 PATCH 回到原草案。
+    converted = import_definition(
+        conn, draft.get("tree") or {}, source_kind="import_draft",
+        source_ref={"draft_id": draft_id, "task_id": draft.get("source_task")},
+        name=f"{(task or {}).get('title') or draft.get('goal') or '工作流'} · 草案",
+        created_by="human",
+    )
+    return {
+        "draft": draft,
+        "task": task,
+        "template": converted,
+        "definition": (converted.get("draft") or {}).get("definition") or {},
+        "layout": (converted.get("draft") or {}).get("layout") or {},
+        "role_mapping": {},
+    }

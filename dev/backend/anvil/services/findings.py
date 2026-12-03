@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from ..util import ConflictError, new_id, now_iso
+from ..util import ConflictError, jloads, new_id, now_iso
 
 RISK_TYPES: dict[str, str] = {
     "injection": "注入",
@@ -75,6 +75,7 @@ FIELD_SPECS: dict[str, dict] = {
 FIELD_ORDER = tuple(FIELD_SPECS)
 REQUIRED_FIELDS = tuple(k for k, v in FIELD_SPECS.items() if v.get("required"))
 STATUSES = ("draft", "submitted", "confirmed", "false_positive", "changes_requested")
+BOARD_STATUSES = ("in_progress", "completed")
 
 
 class FindingValidationError(ConflictError):
@@ -107,85 +108,7 @@ def schema() -> dict:
 
 
 def _row(row) -> dict | None:
-    return _decorate(dict(row)) if row is not None else None
-
-
-def _decorate(item: dict) -> dict:
-    """Expose the stable ``finding_id`` alias and legacy slice fallback (#232).
-
-    ``finding_id`` is the canonical identity of the row (alias of ``id``);
-    artifacts and deliverables link by it. ``slice_id`` supersedes ``step_id``
-    for new reads, but legacy rows created before #232 keep only ``step_id``.
-    """
-    item["finding_id"] = item.get("id")
-    if item.get("slice_id") is None:
-        item["slice_id"] = item.get("step_id")
-    item.setdefault("cycle_id", None)
-    item.setdefault("loop_item_id", None)
-    return item
-
-
-def _slice_coordinates(conn: sqlite3.Connection, workflow_id: str | None,
-                       slice_id: str | None) -> dict:
-    """Project cycle/loop coordinates from the execution shadow table.
-
-    Only unambiguous ``(workflow_id, slice_id)`` matches are used; flat or
-    unresolved rows keep NULL cycle/loop (never guessed).
-    """
-    coords = {"slice_id": slice_id, "cycle_id": None, "loop_item_id": None}
-    if not workflow_id or not slice_id:
-        return coords
-    try:
-        row = conn.execute(
-            "SELECT slice_id, cycle_id, loop_item_id FROM workflow_slices "
-            "WHERE workflow_id=? AND slice_id=? LIMIT 1",
-            (workflow_id, slice_id)).fetchone()
-    except sqlite3.OperationalError:
-        row = None
-    if row is not None:
-        coords["slice_id"] = row["slice_id"] or slice_id
-        coords["cycle_id"] = row["cycle_id"]
-        coords["loop_item_id"] = row["loop_item_id"]
-    return coords
-
-
-def verification_for(conn: sqlite3.Connection,
-                     finding_ids: list[str]) -> dict[str, dict]:
-    """由成功的 PoC 作业派生 finding 验证状态；不改手工 poc_status。"""
-    ids = [str(f) for f in finding_ids if f]
-    if not ids:
-        return {}
-    marks = ",".join("?" for _ in ids)
-    try:
-        rows = conn.execute(
-            "SELECT finding_id, id, status, created_at, finished_at "
-            f"FROM sandbox_jobs WHERE finding_id IN ({marks}) "
-            "ORDER BY created_at DESC, id DESC", ids).fetchall()
-    except sqlite3.OperationalError:
-        return {}
-    grouped: dict[str, list] = {}
-    for row in rows:
-        grouped.setdefault(str(row["finding_id"]), []).append(row)
-    out: dict[str, dict] = {}
-    for fid, jobs in grouped.items():
-        statuses = {job["status"] for job in jobs}
-        if "succeeded" in statuses:
-            status = "verified"
-        elif statuses & {"queued", "waiting_approval", "running"}:
-            status = "pending"
-        elif "blocked" in statuses:
-            status = "blocked"
-        elif statuses & {"failed", "canceled", "rejected"}:
-            status = "failed"
-        else:
-            status = "none"
-        latest = jobs[0]
-        out[fid] = {
-            "status": status,
-            "job_id": latest["id"],
-            "updated_at": latest["finished_at"] or latest["created_at"],
-        }
-    return out
+    return dict(row) if row is not None else None
 
 
 def _task(conn: sqlite3.Connection, task_id: str):
@@ -353,11 +276,7 @@ def get_finding(conn: sqlite3.Connection, finding_id: str,
         return None
     if task_id is not None and row["task_id"] != task_id:
         return None
-    item = _row(row)
-    if item is not None:
-        item["verification"] = verification_for(
-            conn, [finding_id]).get(finding_id, {"status": "none"})
-    return item
+    return _row(row)
 
 
 def list_findings(conn: sqlite3.Connection, task_id: str, *,
@@ -386,13 +305,7 @@ def list_findings(conn: sqlite3.Connection, task_id: str, *,
         f"SELECT * FROM task_findings WHERE {' AND '.join(clauses)} "
         "ORDER BY updated_at DESC, id DESC LIMIT ?", params
     ).fetchall()
-    items = [_row(r) for r in rows]
-    marks = verification_for(conn, [str(i["id"]) for i in items if i])
-    for item in items:
-        if item is not None:
-            item["verification"] = marks.get(
-                str(item["id"]), {"status": "none"})
-    return items
+    return [_row(r) for r in rows]
 
 
 def _infer_run_context(conn: sqlite3.Connection, task_id: str,
@@ -408,9 +321,7 @@ def _infer_run_context(conn: sqlite3.Connection, task_id: str,
 
 def create_finding(conn: sqlite3.Connection, task_id: str, role: str,
                    payload: dict, *, workflow_id: str | None = None,
-                   step_id: str | None = None, run_id: str | None = None,
-                   slice_id: str | None = None, cycle_id: str | None = None,
-                   loop_item_id: str | None = None) -> dict:
+                   step_id: str | None = None, run_id: str | None = None) -> dict:
     _enabled_task(conn, task_id)
     _require_reviewer(conn, task_id, role)
     _writable_board(conn, task_id, role)
@@ -418,19 +329,12 @@ def create_finding(conn: sqlite3.Connection, task_id: str, role: str,
     if not fields.get("title"):
         raise FindingValidationError(["title"], ["问题标题不能为空"])
     ctx_wf, ctx_step, ctx_run = _infer_run_context(conn, task_id, role)
-    wid = workflow_id or ctx_wf
-    legacy_step = step_id or ctx_step
-    canonical_slice = slice_id or legacy_step
-    coords = _slice_coordinates(conn, wid, canonical_slice)
     fid = new_id()
     now = now_iso()
     values = {
         "id": fid, "task_id": task_id, "author_role": role,
-        "workflow_id": wid,
-        "step_id": legacy_step,
-        "slice_id": coords["slice_id"],
-        "cycle_id": cycle_id or coords["cycle_id"],
-        "loop_item_id": loop_item_id or coords["loop_item_id"],
+        "workflow_id": workflow_id or ctx_wf,
+        "step_id": step_id or ctx_step,
         "run_id": run_id or ctx_run,
         "status": "draft", "version": 1,
         "created_at": now, "updated_at": now,
@@ -459,13 +363,6 @@ def update_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
             f"finding is {finding['status']}; only draft/changes_requested can be edited")
     _writable_board(conn, task_id, role)
     fields = _validate_partial(payload)
-    # Execution coordinates are not finding form fields; accept them as an
-    # explicit patch. ``step_id`` also backfills ``slice_id`` for legacy clients.
-    for key in ("slice_id", "cycle_id", "loop_item_id"):
-        if key in payload:
-            fields[key] = payload[key]
-    if "step_id" in payload and "slice_id" not in payload:
-        fields["slice_id"] = payload["step_id"]
     if not fields:
         return finding
     sets = ", ".join(f"{key}=?" for key in fields)
@@ -515,13 +412,6 @@ def delete_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
         if finding["status"] not in ("draft", "changes_requested"):
             raise ConflictError(
                 "only draft/changes_requested findings can be deleted")
-    # 交付件只解绑、不删除：删除 finding 后它们回到任务交付件页。
-    try:
-        conn.execute(
-            "UPDATE task_deliverables SET finding_id=NULL, updated_at=? "
-            "WHERE task_id=? AND finding_id=?", (now_iso(), task_id, finding_id))
-    except sqlite3.OperationalError:
-        pass
     conn.execute("DELETE FROM task_findings WHERE id=?", (finding_id,))
     _audit(conn, by, task_id, "finding.delete",
            {"finding_id": finding_id, "title": finding["title"]})
@@ -697,14 +587,11 @@ def board_summary(conn: sqlite3.Connection, task_id: str) -> dict:
                     and counts["draft"] == 0 and counts["changes_requested"] == 0)
     all_decided = total == 0 or (
         counts["confirmed"] + counts["false_positive"] == total)
-    reviewers = reviewer_roles(conn, task_id)
     return {
         "task_id": task_id,
         "task_status": task["status"],
         "board": board,
-        "reviewers": reviewers,
-        # v1.8x canonical set view; ``reviewers`` stays legacy.
-        "board_reviewer_roles": list(reviewers),
+        "reviewers": reviewer_roles(conn, task_id),
         "counts": counts,
         "severity_counts": severity,
         "total": total,
@@ -736,18 +623,16 @@ def assert_ready_for_task_review(conn: sqlite3.Connection, task_id: str) -> None
     _ = task
 
 
-def _validated_reviewer_roles(conn: sqlite3.Connection, task_id: str,
-                              roles: list[str]) -> list[str]:
-    """校验 reviewer 角色（存在/启用/非 onboarding，且被运行中 workflow 覆盖）。"""
+def add_reviewers(conn: sqlite3.Connection, task_id: str, roles: list[str],
+                  *, by: str = "human", source: str = "human") -> dict:
+    _enabled_task(conn, task_id)
     from . import roles as roles_service
+    from . import tasks as tasks_service
     from . import workflow as workflow_service
     clean = list(dict.fromkeys(str(r).strip() for r in roles if str(r).strip()))
     if not clean:
         raise FindingValidationError(["roles"], ["至少指定一个 reviewer 角色"])
     for slug in clean:
-        if slug in roles_service.RESERVED_SLUGS:
-            raise ConflictError(
-                f"{slug} is a natural person/system actor, not a review role")
         role = roles_service.get(conn, slug)
         if role is None:
             raise ConflictError(f"role {slug} does not exist")
@@ -770,14 +655,6 @@ def _validated_reviewer_roles(conn: sqlite3.Connection, task_id: str,
             raise ConflictError(
                 "running workflow must cover reviewer(s): " + ", ".join(missing)
                 + "; revise/replan the workflow first")
-    return clean
-
-
-def _write_reviewers(conn: sqlite3.Connection, task_id: str, clean: list[str],
-                     *, by: str, source: str, commit: bool = True) -> None:
-    from . import tasks as tasks_service
-    # add_assignees 内部会 commit；调用方若需要与其它写入同事务，可传 commit=False，
-    # 把最后的 reviewers/flag 变更留到调用方统一提交。
     tasks_service.add_assignees(conn, task_id, clean)
     now = now_iso()
     for slug in clean:
@@ -786,59 +663,8 @@ def _write_reviewers(conn: sqlite3.Connection, task_id: str, clean: list[str],
             "VALUES (?,?,?,?)", (task_id, slug, source, now))
     _audit(conn, by, task_id, "finding_board.reviewers_add",
            {"roles": clean, "source": source})
-    if commit:
-        conn.commit()
-
-
-def add_reviewers(conn: sqlite3.Connection, task_id: str, roles: list[str],
-                  *, by: str = "human", source: str = "human") -> dict:
-    _enabled_task(conn, task_id)
-    clean = _validated_reviewer_roles(conn, task_id, roles)
-    _write_reviewers(conn, task_id, clean, by=by, source=source)
+    conn.commit()
     return board_summary(conn, task_id)
-
-
-# 后启用问题板时交给 planner（Cindy）选择 reviewer 的硬约束。创建任务流程里
-# Cindy 本来就在规划阶段选 reviewer；后启用沿用同一行为，只是这次只做这一步。
-# 该标记用于让 run 图在 submit 后自动结单，不进入人工评审（它没有 workflow 草案）。
-LATE_BOARD_MARKER = "[anvil:late-board]"
-LATE_BOARD_REVIEWER_CONSTRAINT = """\
-本任务由 human 在任务档案中后启用问题板。现在只做一件事：为本任务选择问题板审查角色（reviewer）并落库。
-
-- 从任务现有参与角色与系统角色中挑选审核、审计、安全、测试类角色；不要新建角色，不要提交角色建议。
-- **审查者必须独立于实现者，也必须独立于发现问题/提交 finding 的角色**；不能选负责实现或发现问题的人。
-- 若任务已有 running workflow，reviewer 必须已被该 workflow 的步骤/角色覆盖；没有完全合适的角色时，选择最接近的现有审核角色，并在给 human 的说明里标注风险，不要静默留空。
-- 如果现有角色里没有任何独立于实现者/发现问题者的可用审查角色，**不要强行绑定冲突角色**；用 `anvil task mention $ANVIL_TASK_ID --to human "缺少独立审查角色：…；建议补充…"` 说明缺口并结束，等待 human 补充角色。
-- 找到合适角色后执行 `anvil task reviewers $ANVIL_TASK_ID --assignees <slug>[,<slug>]` 落库，然后 `anvil task mention $ANVIL_TASK_ID --to human "已为问题板选择审查角色：…；理由：…"` 并结束。
-- 不要创建或修订 workflow 草案，不要 claim/start 任何步骤，不要实现任务。
-"""
-
-
-def enable_board(conn: sqlite3.Connection, task_id: str,
-                 *, by: str = "human") -> bool:
-    """后启用问题板：只打开 board，reviewer 由 planner 选择。
-
-    允许非归档任务（含 workflow 运行中、in_review、done）。不再由 human
-    指定 reviewer；调用方在同一事务中启动 planner run，失败时 rollback，
-    不会留下“已启用但没人负责选 reviewer”的状态。返回本次是否新启用。
-    """
-    task = conn.execute(
-        "SELECT id, issue_board_enabled, archived_at FROM tasks WHERE id=?",
-        (task_id,),
-    ).fetchone()
-    if task is None:
-        raise LookupError(task_id)
-    if task["archived_at"]:
-        raise ConflictError("archived task cannot enable the issue board")
-    if task["issue_board_enabled"]:
-        return False
-    from .tasks.transition import update_task_fields
-    update_task_fields(
-        conn, task_id,
-        fields={"issue_board_enabled": 1, "plan_first": 1}, now=now_iso())
-    _audit(conn, by, task_id, "finding_board.enable",
-           {"roles": [], "reviewer_source": "planner"})
-    return True
 
 
 def remove_reviewer(conn: sqlite3.Connection, task_id: str, role: str,

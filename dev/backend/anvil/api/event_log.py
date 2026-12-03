@@ -7,9 +7,7 @@ from ..deps import Auth, get_auth, get_db
 from ..services import ledger
 from . import access
 
-from ..api_models import ContractRouter
-
-router = ContractRouter()
+router = APIRouter()
 
 
 @router.get("/tasks/{tid}/events")

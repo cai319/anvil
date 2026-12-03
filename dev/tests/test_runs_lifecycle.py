@@ -5,7 +5,6 @@ import sqlite3
 
 import pytest
 
-from anvil import run_status
 from anvil.db import connect
 from anvil.services import runs as runs_service
 
@@ -26,68 +25,6 @@ def _mk_run(conn: sqlite3.Connection, rid="R1", role="qa-role", task="T1",
         "VALUES (?,?,?,?,?,?)", (rid, role, task, status, started, sid),
     )
     conn.commit()
-
-
-def _run_keys(conn, rid):
-    return conn.execute(
-        "SELECT slice_key, cycle_key FROM runs WHERE id=?", (rid,)).fetchone()
-
-
-def test_create_run_writes_cycle_only(conn):
-    """#180：run 生命周期只写 cycle_key，legacy 兼容列为空。"""
-    run = runs_service.create_run(conn, "qa-role", cycle_key="cycle-a")
-    assert run["cycle_key"] == "cycle-a"
-    assert run["slice_key"] in (None, "")
-    row = _run_keys(conn, run["id"])
-    assert row["slice_key"] in (None, "")
-    assert row["cycle_key"] == "cycle-a"
-
-
-def test_create_run_prefers_cycle_key_over_slice_key(conn):
-    run = runs_service.create_run(
-        conn, "qa-role", cycle_key="new-cycle", slice_key="old-slice")
-    assert run["cycle_key"] == "new-cycle"
-    assert run["slice_key"] in (None, "")
-    assert _run_keys(conn, run["id"])["cycle_key"] == "new-cycle"
-
-
-def test_create_run_slice_key_fallback_still_works(conn):
-    """旧调用点只传 slice_key 时仍按 cycle 语义落库（只写 cycle_key）。"""
-    run = runs_service.create_run(conn, "qa-role", slice_key="legacy-cycle")
-    assert run["slice_key"] in (None, "")
-    assert run["cycle_key"] == "legacy-cycle"
-    assert _run_keys(conn, run["id"])["cycle_key"] == "legacy-cycle"
-
-
-def test_set_status_records_cycle_key_in_event_and_activity(conn):
-    """T42：run 生命周期事件以 cycle_key 归属，缺列旧行回退 slice_key。"""
-    import json
-
-    conn.execute(
-        "INSERT INTO runs (id, role_slug, task_id, status, started_at, slice_key, cycle_key) "
-        "VALUES ('R1','qa-role','T1','running','2026-01-01T00:00:00+00:00',"
-        " 'legacy-slice','new-cycle')")
-    conn.commit()
-
-    assert runs_service.set_status(conn, "R1", "suspended") is True
-
-    event = conn.execute(
-        "SELECT slice_key, payload_json FROM events "
-        "WHERE event_type='run.status_changed'").fetchone()
-    payload = json.loads(event["payload_json"])
-    # events.slice_key 是 append-only 账本列（保留）；公开 payload 只暴露 cycle_key。
-    assert event["slice_key"] == "new-cycle"
-    assert payload["cycle_key"] == "new-cycle"
-    assert "slice_key" not in payload
-
-    activity = conn.execute(
-        "SELECT slice_key, cycle_key FROM activities WHERE kind='run'").fetchone()
-    assert activity["slice_key"] in (None, "")
-    assert activity["cycle_key"] == "new-cycle"
-
-    timeline = runs_service.run_timeline(conn, "R1")
-    assert timeline and timeline[-1]["payload"]["cycle_key"] == "new-cycle"
-    assert "slice_key" not in timeline[-1]["payload"]
 
 
 def test_register_context_overflow_missing_run(conn):
@@ -215,7 +152,7 @@ def test_list_runs_active_filter(conn):
     _mk_run(conn, rid="R2", status="completed")
     _mk_run(conn, rid="R3", status="suspended")
     _mk_run(conn, rid="R4", status="failed")
-    rows = runs_service.list_runs(conn, statuses=run_status.ACTIVE_RUN_STATUSES)
+    rows = runs_service.list_runs(conn, statuses=runs_service.ACTIVE_RUN_STATUSES)
     assert {r["id"] for r in rows} == {"R1", "R3"}
 
 
@@ -231,34 +168,6 @@ def test_heal_stale_runs_suspends_orphans(conn, monkeypatch):
     assert out["healed"] == 2
     assert runs_service.get_run(conn, "R1")["status"] == "suspended"
     assert runs_service.get_run(conn, "R2")["status"] == "suspended"
-
-
-def test_set_status_commit_false_joins_caller_transaction(conn):
-    """#183：事务内调用方可以用 commit=False 把状态迁移并入 BEGIN IMMEDIATE。"""
-    _mk_run(conn, status="running")
-    conn.execute("BEGIN IMMEDIATE")
-    assert runs_service.set_status(
-        conn, "R1", "completed", ended_at="2026-01-02T00:00:00+00:00",
-        from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False) is True
-    conn.rollback()
-    row = conn.execute("SELECT status FROM runs WHERE id='R1'").fetchone()
-    assert row["status"] == "running"
-    assert conn.execute(
-        "SELECT COUNT(*) AS n FROM events WHERE event_type='run.status_changed'"
-    ).fetchone()["n"] == 0
-
-
-def test_abandon_active_runs_for_task_cas_only_active(conn):
-    """#183：任务关闭只放弃活跃 run；终态与其它任务的 run 保持不变。"""
-    _mk_run(conn, rid="A", task="T1", status="running")
-    _mk_run(conn, rid="B", task="T1", status="completed")
-    _mk_run(conn, rid="C", task="T2", status="running")
-    assert runs_service.abandon_active_runs_for_task(conn, "T1") == 1
-    statuses = {
-        r["id"]: r["status"]
-        for r in conn.execute("SELECT id, status FROM runs").fetchall()
-    }
-    assert statuses == {"A": "abandoned", "B": "completed", "C": "running"}
 
 
 def test_set_status_cas_rejects_terminal_revival(conn):
@@ -336,84 +245,3 @@ def test_threshold_rotation_breaker_fails_after_limit(tmp_path):
         assert r["failure_class"] == "context_rotation_loop"
     finally:
         check.close()
-
-
-# ---- Ticket #21：重启不是 agent 失败 ----------------------------------------
-
-def test_suspend_active_marks_system_restart_without_budget(conn, monkeypatch):
-    """干净停机挂起：system_restart、无失败归因/结束时间、不消耗恢复预算。"""
-    _mk_run(conn, rid="R1", status="running", sid="pg:111")
-    conn.execute("UPDATE runs SET recovery_count=2 WHERE id='R1'")
-    conn.commit()
-    monkeypatch.setattr(
-        "anvil.platform.factory.get_platform",
-        lambda: (type("PM", (), {"terminate": staticmethod(lambda s: None),
-                                  "probe": staticmethod(lambda s: type("P", (), {"alive": True})())})(),),
-    )
-    assert runs_service.suspend_active(conn) == 1
-    r = runs_service.get_run(conn, "R1")
-    assert r["status"] == "suspended"
-    assert r["suspend_kind"] == runs_service.SUSPEND_SYSTEM_RESTART
-    assert r["failure_class"] is None
-    assert r["ended_at"] is None
-    assert r["recovery_count"] == 2  # 重启不是失败，不消费预算
-
-
-def test_heal_stale_runs_marks_system_restart(conn, monkeypatch):
-    """崩溃遗留的活跃 run 启动自愈为 system_restart（可自动恢复）。"""
-    _mk_run(conn, rid="R1", status="running", sid="pg:111")
-    monkeypatch.setattr(
-        "anvil.platform.factory.get_platform",
-        lambda: (type("PM", (), {"terminate": staticmethod(lambda s: None),
-                                  "probe": staticmethod(lambda s: type("P", (), {"alive": False})())})(),),
-    )
-    assert runs_service.heal_stale_runs(conn)["healed"] == 1
-    r = runs_service.get_run(conn, "R1")
-    assert r["status"] == "suspended"
-    assert r["suspend_kind"] == runs_service.SUSPEND_SYSTEM_RESTART
-    assert r["failure_class"] is None
-    assert r["ended_at"] is None
-
-
-def test_pump_role_exit_skips_during_shutdown(tmp_path):
-    """停机期间 reader 泵出的 process_exit 不得把 run 判死。"""
-    from anvil import shutdown as shutdown_service
-    from anvil.main import _pump_role_exit
-
-    db_path = str(tmp_path / "shutdown.db")
-    conn = connect(db_path)
-    _mk_run(conn, rid="R1", status="running")
-    conn.close()
-
-    class _Orch:
-        def __init__(self):
-            self.pumped = []
-
-        def pump(self, db_path, run_id, event, payload):
-            self.pumped.append((run_id, event, payload))
-
-    orch = _Orch()
-    shutdown_service.begin_shutdown()
-    _pump_role_exit(db_path, orch, "qa-role", 143, "R1")
-    assert orch.pumped == []
-
-
-# ---- Terminal transitions (#237) -----------------------------------------
-
-
-def test_terminal_run_cannot_be_revived_without_explicit_override(conn):
-    from anvil.util import ConflictError
-
-    _mk_run(conn, status="failed")
-    with pytest.raises(ConflictError):
-        runs_service.set_status(conn, "R1", "created")
-    assert conn.execute(
-        "SELECT status FROM runs WHERE id='R1'").fetchone()["status"] == "failed"
-
-
-def test_terminal_run_revival_requires_allow_terminal_source(conn):
-    _mk_run(conn, status="failed")
-    assert runs_service.set_status(
-        conn, "R1", "created", allow_terminal_source=True) is True
-    assert conn.execute(
-        "SELECT status FROM runs WHERE id='R1'").fetchone()["status"] == "created"

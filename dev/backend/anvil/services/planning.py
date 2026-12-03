@@ -12,9 +12,10 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from .. import config, run_status
+from .. import config
 from ..util import ConflictError, now_iso
 from . import clarification as clarification_service
+from . import repo_catalog
 from . import roles as roles_service
 from . import runs as runs_service
 from . import runtime as runtime_service
@@ -65,9 +66,8 @@ def build_roster(conn: sqlite3.Connection, task_id: str,
         except (TypeError, ValueError):
             max_parallel = None
         active_runs = conn.execute(
-            "SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN "
-            f"({run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)})",
-            (slug, *run_status.ACTIVE_RUN_STATUSES),
+            "SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN (?,?,?,?,?,?)",
+            (slug, *runs_service.ACTIVE_RUN_STATUSES),
         ).fetchone()["n"]
         workspace = definition.get("workspace") or {}
         repos = workspace.get("repos") if isinstance(workspace, dict) else []
@@ -169,14 +169,66 @@ def _task_size_block(task: dict) -> str:
         "审计", "安全", "渗透", "代码审查", "review", "audit", "security"))
     if wide_scope or audit_like:
         parts.append(
-            "- 规模提示：scope 较宽或审计/审查类任务，必须组织为可迭代的交付 loop："
-            "优先把交付 step 规划成 step-level loop（cycles = sub-issues 或任务拆分 artifact，"
-            "body 必须为该任务设计：可能需要实现 + 验证 + 决策，也可能完全不同；"
-            "测试在 slice 内立即完成；验证跨 sub-module 时嵌套 loop；可选集成 loop 用 "
-            "depends_on 指向交付 loop）。切片必须由执行角色在运行时盘点后才确定时，用 "
-            "plan_slices + loop 组织：一个 `kind=plan_slices` 生产步骤 + 一个 step-level "
-            "consumer loop（`cycles: {\"from_step\": \"<生产步骤>\"}`），consumer 的 body "
-            "由你按任务设计，服务端不会套用固定模板。不要由规划者预先切分。")
+            "- 规模提示：scope 较宽或审计/审查类任务，必须用 plan_slices + loop 组织："
+            "由执行角色在运行时盘点项目后切片，服务端按 loop 模板为每片生成"
+            "execute → verify → fix → verify2 → decide 小闭环。不要由规划者预先切分。")
+    return "\n".join(parts)
+
+
+def _task_knowledge_block(conn: sqlite3.Connection, task: dict) -> str:
+    parts: list[str] = []
+    if task.get("repo"):
+        parts.append(f"- 执行 repo：{task['repo']}")
+    if task.get("workspace_id"):
+        try:
+            ws = conn.execute(
+                "SELECT name, repo, description FROM workspaces WHERE id=?",
+                (task["workspace_id"],)).fetchone()
+        except sqlite3.Error:
+            ws = None
+        if ws is not None:
+            parts.append(f"- 频道：{ws['name'] or task['workspace_id']}"
+                         + (f"（repo={ws['repo']}）" if ws["repo"] else ""))
+            if ws["description"]:
+                parts.append(f"- 频道描述：{str(ws['description'])[:300]}")
+    if task.get("base_branch"):
+        parts.append(f"- base_branch：{task['base_branch']}")
+    if task.get("tags"):
+        parts.append("- 当前 tags：" + "、".join(str(x) for x in task["tags"]))
+    else:
+        parts.append("- 当前 tags：（空，请根据任务内容生成 2-6 个）")
+    bindings = task.get("knowledge_repos") or []
+    if bindings:
+        applied = [b["repo"] for b in bindings if b.get("status") == "applied"]
+        suggested = [b["repo"] for b in bindings if b.get("status") == "suggested"]
+        if applied:
+            parts.append("- 已自动绑定知识仓库：" + "、".join(applied))
+        if suggested:
+            parts.append("- 待确认建议：" + "、".join(suggested))
+    if task.get("parent_id"):
+        parent = tasks_service.get(conn, task["parent_id"]) or {}
+        parts.append(f"- 父任务：{parent.get('title') or task['parent_id']}"
+                     + (f"（repo={parent['repo']}）" if parent.get("repo") else ""))
+    if task.get("description"):
+        parts.append("- 任务描述（截断）：" + str(task["description"])[:1200])
+    try:
+        from . import task_knowledge as task_knowledge_service
+        from . import workspace_knowledge as workspace_knowledge_service
+        channel_knowledge = workspace_knowledge_service.render_for_task(
+            conn, task, budget_chars=config.CHANNEL_KNOWLEDGE_PLANNING_CHARS)
+        if channel_knowledge:
+            parts.append("\n" + channel_knowledge)
+        if task.get("id"):
+            task_shared = task_knowledge_service.render_for_task(
+                conn, task["id"], budget_chars=1200)
+            if task_shared:
+                parts.append("\n" + task_shared)
+    except Exception:  # noqa: BLE001 —— 知识注入失败不阻断规划
+        pass
+    catalog = repo_catalog.build_catalog(conn, exclude_task_id=task.get("id"))
+    rendered = repo_catalog.render_catalog_for_prompt(catalog)
+    if rendered:
+        parts.append("\n知识仓库目录（只能从这里选择；shared 不是候选）：\n" + rendered)
     return "\n".join(parts)
 
 
@@ -192,30 +244,7 @@ def _workflow_summary(wf: dict) -> str:
             if isinstance(spec, dict):
                 phases.append(f"{phase}={spec.get('role') or '-'}")
         if phases:
-            lines.append("- 旧兼容顶层 loop 的实际阶段：" + "；".join(phases))
-    # step-level loop：列出本任务实际声明的 body 阶段 id 与角色，而不是固定阶段名。
-    for step in definition.get("steps") or definition.get("children") or []:
-        if not isinstance(step, dict):
-            continue
-        step_loop = step.get("loop")
-        if not isinstance(step_loop, dict):
-            continue
-        body = [b for b in (step_loop.get("body") or []) if isinstance(b, dict)]
-        body_desc = " → ".join(
-            f"{b.get('id')}={b.get('role') or '-'}"
-            for b in body if b.get("id")) or "（未声明）"
-        cycles = step_loop.get("cycles")
-        if isinstance(cycles, dict) and cycles.get("from_step"):
-            source = f"from_step={cycles['from_step']}"
-        elif isinstance(cycles, dict) and cycles.get("artifact"):
-            source = f"artifact={cycles['artifact']}"
-        elif isinstance(cycles, list):
-            source = f"{len(cycles)} 个显式 cycles"
-        else:
-            source = "-"
-        lines.append(
-            f"- step-level loop {step.get('id')}（kind="
-            f"{step_loop.get('kind') or '-'}，cycles {source}）：body {body_desc}")
+            lines.append("- loop 模板：" + "；".join(phases))
     steps = wf.get("steps") or []
     static = [s for s in steps if not s.get("slice_key")]
     for s in static[:40]:
@@ -226,12 +255,12 @@ def _workflow_summary(wf: dict) -> str:
         lines.append(f"- 其余 {len(static) - 40} 个静态步骤省略")
     slice_steps = len(steps) - len(static)
     if slice_steps:
-        lines.append(f"- 已展开切片步骤：{slice_steps} 个（按 loop 定义展开，未逐条列出）")
+        lines.append(f"- 已展开切片步骤：{slice_steps} 个（按 loop 模板生成，未逐条列出）")
     lines.append(
         "- 如需调整：能用增量修订表达（增删改未来切片、patch 仍 pending 的静态步骤）时，"
         "先用 `anvil workflow revise <workflow-id> --file revision.json --preview` 判断；"
         "safe 则提交修订草案，人工批准后原地应用、不重启。"
-        "只有影响 running/submitted/approved 步骤或 loop 定义本身时，才提交新的 workflow 草案"
+        "只有影响 running/submitted/approved 步骤或 loop 模板本身时，才提交新的 workflow 草案"
         "（人工批准后会终止当前执行并重新开始）。")
     return "\n".join(lines)
 
@@ -253,16 +282,7 @@ def _brief_block(task: dict) -> str:
             ("acceptance", "验收标准"), ("assumptions", "假设"),
             ("open_questions", "开放问题"), ("risks", "风险")):
         values = brief.get(key) or []
-        if not values:
-            continue
-        if key == "acceptance":
-            numbered = "\n".join(
-                f"  {index}. {value}" for index, value in enumerate(values, 1))
-            lines.append(
-                "- 验收标准（必须逐条映射到 step/loop 阶段的 acceptance，"
-                "或在草案根级 deferred 写明理由；序号可直接用于 brief_refs）：\n"
-                + numbered)
-        else:
+        if values:
             lines.append(f"- {label}：" + "；".join(str(v) for v in values))
     if brief.get("weight"):
         lines.append(
@@ -275,8 +295,6 @@ def _brief_block(task: dict) -> str:
                if brief.get("plan_shape_rationale") else ""))
     lines.append(
         "- 规则：不得重复拷问已确认内容；遵守确认的强度与计划形态；"
-        "每个静态 step 与 loop 的每个阶段都要写 entry（入口准则）与 acceptance（出口准则）；"
-        "简报验收必须逐条覆盖或显式 deferred，运行期切片只继承阶段准则、不回看简报；"
         "若本轮 human 消息与简报冲突，不要产草案，先 `anvil task mention --to human` "
         "说明冲突并等待重新澄清。")
     return "\n".join(lines)
@@ -338,12 +356,10 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
     if replace_active:
         for row in conn.execute(
             "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
-            f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
+            "AND status NOT IN ('completed','failed','abandoned')",
             (task_id, planner),
         ).fetchall():
-            runs_service.set_status(
-                conn, row["id"], "abandoned", ended_at=now_iso(),
-                from_statuses=run_status.ACTIVE_RUN_STATUSES)
+            runs_service.set_status(conn, row["id"], "abandoned", ended_at=now_iso())
     else:
         existing = runs_service.find_active_run(conn, task_id, planner, slice_key=None)
         if existing:
@@ -351,22 +367,47 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
             # 否则会复用挂起的澄清会话，任务看起来“已确认但没有人在规划”。
             if str(existing.get("origin") or "") == "clarify":
                 runs_service.set_status(
-                    conn, existing["id"], "abandoned", ended_at=now_iso(),
-                    from_statuses=run_status.ACTIVE_RUN_STATUSES)
+                    conn, existing["id"], "abandoned", ended_at=now_iso())
             else:
                 return existing
 
-    # run 只保存最小阶段输入；简报、Roster、知识、时间线、契约由上下文装配器
-    # 在每次冷唤醒时从 DB 实时读取（见 services.context_assembler）。
+    roster = build_roster(conn, task_id, assignees)
     prompt = (
         PLAN_MARKER + "\n"
         + PLANNING_PROTOCOL
         + "\n\n" + REVISION_PROTOCOL
+        + "\n\n## 参与角色（Roster）\n"
+        + render_roster(conn, task_id, roster)
     )
+    size_block = _task_size_block(task)
+    if size_block:
+        prompt += "\n\n## 任务规模信息（用于判断是否需要切片）\n" + size_block
+    knowledge_block = _task_knowledge_block(conn, task)
+    if knowledge_block:
+        prompt += "\n\n## 任务知识与仓库上下文\n" + knowledge_block
+    brief_block = _brief_block(task)
+    if brief_block:
+        prompt += "\n\n## 已确认任务简报（必须遵守）\n" + brief_block
+    role_authorization = _role_authorization_block(conn, task_id, assignees)
+    if role_authorization:
+        prompt += "\n\n## 已批准但未完成的角色追加（必须处理）\n" + role_authorization
+    try:
+        from . import templates as template_service
+        seed_block = template_service.render_seed_for_prompt(conn, task)
+    except Exception:  # noqa: BLE001 —— 模板种子失败不应阻断规划
+        seed_block = ""
+    if seed_block:
+        prompt += "\n\n## 工作流模板种子（建议骨架，需结合任务调整）\n" + seed_block
     if extra_constraint.strip():
         prompt += "\n\n## 规划约束（必须遵守）\n" + extra_constraint.strip()
-    run = runs_service.create_run(
-        conn, planner, task_id, prompt=prompt, stage="planning")
+    try:
+        from . import workflow as workflow_service
+        wf = workflow_service.get_for_task(conn, task_id)
+    except Exception:  # noqa: BLE001 —— 摘要失败不影响规划
+        wf = None
+    if wf:
+        prompt += "\n\n## 当前 workflow（只读参考；如需调整请提交新草案）\n" + _workflow_summary(wf)
+    run = runs_service.create_run(conn, planner, task_id, prompt=prompt)
     if orchestrator:
         try:
             orchestrator.pump(db_path, run["id"], "wake", {})

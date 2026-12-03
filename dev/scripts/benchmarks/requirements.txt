@@ -1,3 +1,0 @@
-# Optional dependencies for scripts/benchmarks/coverage_snapshot.py.
-coverage>=7.0
-pytest-cov>=5.0

@@ -1,20 +1,16 @@
 # 问题板（Issue Board）
 
-> 作者 / 维护者：ikaruga 00818083
-
 问题板是任务级可选能力：新建任务时勾选「启用问题板」，该任务详情增加一个「问题板」页签，
 集中收集本任务排查出的**安全问题**。审核者通过 CLI 按固定字段填写 finding；自然人在页面上
 逐条确认「真实问题 / 误报」，全部确认且问题板完成后任务才能最终通过。
 
-任务创建后也可从任务档案侧栏后启用（任意非归档任务均可，包括 `todo` 规划期、workflow
-运行中、`in_review` 与 `done`；归档任务拒绝）：human 只负责开板，reviewer 由 planner/Cindy
-选择。未启用问题板的任务行为完全不变。
+未启用问题板的任务行为完全不变。
 
 ## 1. 角色与权限
 
 | 动作 | 谁可以 | 入口 |
 |---|---|---|
-| 启用问题板 | 人类（创建任务 / PATCH 任务 / 后启用） | Web 新建任务、任务档案侧栏、`POST/PATCH /tasks`、`POST /tasks/{id}/issue-board/enable` |
+| 启用问题板 | 人类（创建任务 / PATCH 任务） | Web 新建任务、`POST/PATCH /tasks` |
 | 指定 reviewer | planner/Cindy、onboarding 助理、human | `POST /tasks/{id}/reviewers`、`anvil task reviewers` |
 | 创建/编辑/提交 finding | `task_reviewers`（Agent，含其 run token） | `anvil finding add/update/submit` |
 | 标记问题板完成 | `task_reviewers`（workflow 已结束） | `anvil finding complete --summary` |
@@ -25,13 +21,8 @@
 - Agent 创建子任务时不能启用问题板；启用后任务强制 `plan_first=True`，由 Cindy 规划。
   首次规划若满足条件会先进入 Cindy 澄清；未确认/过期简报无法创建 workflow 草案。
 - reviewer 必须是已存在、启用、非 onboarding 角色，且**每个** reviewer 都出现在当前
-  running workflow 的角色集合中；否则 workflow 草案创建/批准会被 409 拒绝。新增 reviewer
-  时若已有 running workflow 且该角色未被覆盖，同样 409。
-- 后启用问题板时，human 不选择 reviewer；planner/Cindy 从现有角色中选择，审查者必须
-  独立于实现者与发现问题者。reviewer 落库后按阶段唤醒：结果评审（`in_review`/`done`）
-  立即派 findings run；workflow 运行中若 reviewer 还有未完成步骤，则交给该步骤处理
-  （步骤协议注入 finding 写入），步骤已过或没有对应步骤时立即唤醒；`todo` 规划期不触发。
-  workflow 完成但问题板未完成、或人工退回/重开问题板时仍会自动唤醒 reviewer。
+  workflow 的角色集合中；否则 workflow 草案创建/批准会被 409 拒绝。新增 reviewer 时若已有
+  running workflow 且该角色未被覆盖，同样 409。
 - v1.51 起，pending `role_suggestion` 会阻止 workflow / workflow_revision 审批；
   `authorize` 建议批准后由 planner 创建/绑定角色，完成前审批保持锁定。
 
@@ -62,16 +53,6 @@
 后端字段/枚举的单一来源是 `services/findings.py` 的 `FIELD_SPECS`，API 与前端通过
 `GET /tasks/{id}/findings/schema` 读取；CLI `anvil finding template` 提供同一份字段清单
 和枚举，提交时仍由后端权威校验。
-
-### 2.1 受控 PoC 与「已验证」
-
-- `poc_status` 仍是**手工字段**（provided / not_verified / not_applicable），后端不自动
-  改写。
-- finding 额外返回派生字段 `verification`：`verified | pending | failed | blocked | none`，
-  由绑定该 finding 的 `sandbox_jobs` 推导（任一 succeeded → verified；运行中 → pending；
-  全部结束无成功 → failed）。没有作业时为 `none`。
-- finding 抽屉可新建 PoC 作业并查看日志/证据/产物；safe 作业自动执行，relaxed 需 human
-  在收件箱批准。成功作业在问题板显示「已验证」chip，供 reviewer 判断是否确认。
 
 ## 3. 状态机
 
@@ -121,9 +102,7 @@ in_progress ──reviewer complete（workflow 已结束 + 无 draft/changes_req
 4. 用 `anvil task reviewers <task-id> --assignees <role>` 指定；
 5. workflow 必须覆盖 reviewer：flat steps 优先给 reviewer 的步骤 `gate=1`；
    plan_slices/loop 内禁止 gate，由任务最终评审承担 human 审核；
-6. 不允许静默启用一个无人填写的问题板；
-7. 已确认简报的 acceptance 必须在静态步骤或 loop 阶段的出口准则中覆盖，或在草案根级
-   `deferred` 写明理由；未覆盖的草案在创建/编辑/审批时返回 409（v1.65.0）。
+6. 不允许静默启用一个无人填写的问题板。
 
 ## 5. API
 
@@ -146,7 +125,6 @@ POST   /tasks/{tid}/findings/complete              reviewer
 POST   /tasks/{tid}/findings/reopen                human
 POST   /tasks/{tid}/reviewers                      planner/onboarding/human
 DELETE /tasks/{tid}/reviewers/{role}               human；不能删最后一个
-POST   /tasks/{tid}/issue-board/enable             human；后启用（Cindy 选 reviewer）
 ```
 
 submit 缺字段返回 422，`detail.missing_fields` 列出待补字段；task review 闸门返回 409。
@@ -158,8 +136,6 @@ submit 缺字段返回 422，`detail.missing_fields` 列出待补字段；task r
   `anvil task reviewers`，`anvil task create --issue-board`。详见 `docs/cli-reference.md` §5.2。
 - 前端：
   - 新建任务勾选「启用问题板（安全审计 findings）」；
-  - 任务档案侧栏提供后启用入口：已启用直接打开 findings 页签；未启用时 human 点「启用
-    问题板」，Cindy 随后选择 reviewer；reviewer 未落库前显示等待状态，可刷新或重新请求；
   - 任务详情条件显示「问题板」页签，待确认数量徽标；支持
     `/tasks/{id}?tab=findings&finding={fid}` 深链；
   - 页签内展示 board 状态、reviewer、状态/等级统计、筛选与搜索、finding 列表；
@@ -186,9 +162,7 @@ submit 缺字段返回 422，`detail.missing_fields` 列出待补字段；task r
 - `tests/test_migrations_issue_board.py`：空库 / v1.30.9 升级 / 幂等。
 - `tests/api/test_issue_board_api.py`：端到端、PoC 豁免与误报、退回重评、inbox、
   workflow 覆盖 reviewer、flag/reviewer 权限。
-- `tests/api/test_issue_board_enable.py`：后启用、Cindy 选 reviewer、按 workflow 阶段唤醒、
-  results review 立即唤醒、todo 不触发、running reviewer 未覆盖 409。
 - `tests/test_workflow.py`：workflow/问题板完成顺序无关、reviewer 必须被 workflow 覆盖。
 - `tests/cli/test_cli_contract.py`：finding 命令映射、模板字段、`--issue-board` 透传。
 - v1.51 交叉覆盖：`tests/api/test_clarification_api.py`、`tests/api/test_role_gate_api.py`；
-  全量基线 **2114 passed / 77 skipped**。
+  全量基线 **1266 passed / 63 skipped**。

@@ -7,9 +7,7 @@ from .. import services
 from ..deps import Auth, get_auth, get_db
 from ..util import ConflictError
 
-from ..api_models import ContractRouter
-
-router = ContractRouter()
+router = APIRouter()
 
 
 def _is_agent(auth: Auth) -> bool:

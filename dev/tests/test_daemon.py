@@ -34,7 +34,6 @@ turn_delay = float(os.environ.get("FAKE_TURN_DELAY", "0.2"))
 context_error = os.environ.get("FAKE_CONTEXT_ERROR", "")
 attachment_chars = int(os.environ.get("FAKE_ATTACHMENT_CHARS", "0"))
 result_text = os.environ.get("FAKE_RESULT_TEXT", "OK")
-tool_error = os.environ.get("FAKE_TOOL_ERROR", "")
 warn_line = os.environ.get("FAKE_WARN_LINE", "")
 exit_once_file = os.environ.get("FAKE_EXIT_ONCE_FILE", "")
 exit_after = float(os.environ.get("FAKE_EXIT_AFTER", "0"))
@@ -96,12 +95,6 @@ for line in sys.stdin:
         ]
     print(json.dumps({"type": "user", "message": {"content": [
         {"type": "tool_result", "content": tool_content}]}}), flush=True)
-    if tool_error:
-        print(json.dumps({"type": "user", "message": {"content": [
-            {"type": "tool_result", "is_error": True,
-             "content": [{"type": "text", "text": tool_error}]}]}}), flush=True)
-        time.sleep(30)
-        continue
     result = {"type": "result", "subtype": "success", "result": result_text}
     if result_usage:
         result["usage"] = json.loads(result_usage)
@@ -706,13 +699,7 @@ def test_planned_kill_marks_switching_during_kill(env, monkeypatch, action):
     assert not worker.is_alive()
 
 
-@pytest.mark.parametrize(
-    "force, run_status",
-    [(True, None), (False, "completed")],
-    ids=["running-force", "completed-no-force"],
-)
-def test_delete_task_kills_persistent_role_process(env, monkeypatch,
-                                                   force, run_status):
+def test_delete_task_kills_persistent_role_process(env, monkeypatch):
     """删除任务必须终止常驻角色进程（native_session_id=rs:<role>）。"""
     conn, mgr, fake, log = env
     from anvil.services import daemon as daemon_service
@@ -726,10 +713,28 @@ def test_delete_task_kills_persistent_role_process(env, monkeypatch,
     assert _wait(lambda: mgr.status("qa-role")["alive"])
     # 一轮结束后进程空闲；删除任务也应立即释放它。
     assert _wait(lambda: mgr.status("qa-role")["status"] == "idle")
-    if run_status is not None:
-        runs_service.set_status(conn, run["id"], run_status)
 
-    tasks_service.delete(conn, task["id"], force=force)
+    tasks_service.delete(conn, task["id"], force=True)
+
+    assert tasks_service.get(conn, task["id"]) is None
+    assert _wait(lambda: not mgr.status("qa-role")["alive"])
+
+
+def test_delete_completed_task_kills_idle_persistent_role_process(env, monkeypatch):
+    """删除已完成任务也应释放该任务的空闲角色进程（无需 force）。"""
+    conn, mgr, fake, log = env
+    from anvil.services import daemon as daemon_service
+    from anvil.services import tasks as tasks_service
+
+    monkeypatch.setattr(daemon_service, "get_manager", lambda: mgr)
+    task = tasks_service.create(conn, title="completed task")
+    run = runs_service.create_run(conn, "qa-role", task_id=task["id"])
+    runs_service.mark_spawned(conn, run["id"], "rs:qa-role")
+    _deliver(mgr, conn, fake, log, run["id"], "work", task_id=task["id"])
+    assert _wait(lambda: mgr.status("qa-role")["status"] == "idle")
+    runs_service.set_status(conn, run["id"], "completed")
+
+    tasks_service.delete(conn, task["id"])
 
     assert tasks_service.get(conn, task["id"]) is None
     assert _wait(lambda: not mgr.status("qa-role")["alive"])
@@ -1255,26 +1260,6 @@ def test_exit_callback_carries_only_current_run(env):
     assert _run_status(mgr.db_path, rb["id"]) == "suspended"
 
 
-def test_tool_eperm_exit_callback_carries_runtime_env_error(env):
-    """工具级 EPERM 启动失败：reader 立即终止进程并上报 runtime_env_error。"""
-    conn, mgr, fake, log = env
-    seen: list[tuple] = []
-    mgr.on_exit = lambda role, code, run_id, failure_class=None, failure_message=None: (
-        seen.append((role, code, run_id, failure_class, failure_message)))
-    run = runs_service.create_run(conn, "qa-role", task_id=None)
-    _deliver(mgr, conn, fake, log, run["id"], "first", extra_env={
-        "FAKE_TOOL_ERROR": (
-            "EPERM: operation not permitted, mkdir '/private/tmp/claude-501/x'"),
-    })
-    assert _wait(lambda: seen, timeout=10), "EPERM 应触发 on_exit"
-    role, _code, run_id, failure_class, failure_message = seen[0]
-    assert role == "qa-role" and run_id == run["id"]
-    assert failure_class == "runtime_env_error"
-    assert "EPERM" in failure_message
-    # 进程被终止且上下文按失败处理（不 --resume 坏会话）。
-    assert _wait(lambda: not mgr.status("qa-role")["alive"], timeout=5)
-
-
 def test_terminal_queued_run_is_not_delivered(env):
     """排队期间 run 已 failed/abandoned：flush 必须丢弃，不能把角色设为 busy。"""
     conn, mgr, fake, log = env
@@ -1402,13 +1387,6 @@ def test_context_switch_marks_old_running_run_suspended(env, monkeypatch):
 
     assert mgr._switch_context_inner(conn, r, item, "__global__") is True
     assert _run_status(mgr.db_path, run["id"]) == "suspended"
-    # 正常上下文切换不是后端重启：不能用 system_restart 抹黑恢复队列/UI。
-    conn2 = open_conn(mgr.db_path)
-    try:
-        row = runs_service.get_run(conn2, run["id"])
-    finally:
-        conn2.close()
-    assert row["suspend_kind"] == runs_service.SUSPEND_IDLE
 
 
 def test_delivery_refresh_drops_committed_unread_block(tmp_path):
@@ -1506,23 +1484,21 @@ def test_delivery_without_on_render_clears_wake_note(env):
     assert row["wake_note"] is None
 
 
-def test_delivery_render_failure_does_not_redeliver_wake_note(env):
-    """渲染失败退回入队快照时，快照已含 wake_note，必须消费它避免下一次重复投递。"""
+def test_delivery_render_failure_preserves_wake_note(env):
+    """渲染失败退回快照且不消费 wake_note，并写 delivery.render_failed 审计。"""
     conn, mgr, fake, log = env
     mgr.on_render = lambda run_id: (_ for _ in ()).throw(RuntimeError("boom"))
     task = tasks_service.create(conn, title="t")
     run = runs_service.create_run(conn, "qa-role", task_id=task["id"])
-    note = "[一次性] note"
-    conn.execute("UPDATE runs SET wake_note=? WHERE id=?", (note, run["id"]))
+    conn.execute("UPDATE runs SET wake_note='[一次性] note' WHERE id=?",
+                 (run["id"],))
     conn.commit()
 
-    # 入队快照本身就包含 wake_note（真实 spawn 的 prompt 由 _prompt_for_run 渲染）。
-    _deliver(mgr, conn, fake, log, run["id"],
-             f"## 回到原切片上下文\n{note}\n\nwork", task_id=task["id"])
+    _deliver(mgr, conn, fake, log, run["id"], "work", task_id=task["id"])
     assert _wait(lambda: _run_status(mgr.db_path, run["id"]) == "suspended")
     row = conn.execute("SELECT wake_note FROM runs WHERE id=?",
                        (run["id"],)).fetchone()
-    assert row["wake_note"] is None
+    assert row["wake_note"] == "[一次性] note"
     assert conn.execute(
         "SELECT 1 FROM audit WHERE action='delivery.render_failed' LIMIT 1"
     ).fetchone() is not None
@@ -1544,26 +1520,3 @@ def test_agent_env_strips_human_auth(monkeypatch):
     assert env["FOO"] == "bar"
     assert "ANVIL_AUTH_TOKEN" not in env
     assert "ANVIL_TEST_AUTH" not in env
-
-
-def test_spawn_records_sandbox_instance(env):
-    """M0：持久进程 spawn 必须落一条 sandbox_instances，并回填到 run。"""
-    conn, mgr, fake, log = env
-    run = runs_service.create_run(conn, "qa-role", task_id=None)
-    _deliver(mgr, conn, fake, log, run["id"], "hello")
-
-    def has_instance():
-        row = conn.execute(
-            "SELECT COUNT(*) AS n FROM sandbox_instances").fetchone()
-        return int(row["n"] or 0) >= 1
-
-    assert _wait(has_instance)
-    row = conn.execute(
-        "SELECT * FROM sandbox_instances ORDER BY created_at DESC, rowid DESC LIMIT 1"
-    ).fetchone()
-    assert row["role_slug"] == "qa-role"
-    assert row["backend"] in ("host", "windows_job")
-    assert row["status"] in ("starting", "running", "exited")
-    run_row = conn.execute(
-        "SELECT sandbox_instance_id FROM runs WHERE id=?", (run["id"],)).fetchone()
-    assert run_row["sandbox_instance_id"] == row["id"]

@@ -11,21 +11,8 @@ import webbrowser
 import uvicorn
 
 from . import config, logging_setup
-from . import shutdown as shutdown_service
 from .main import create_app
 from .version import VERSION
-
-
-class _ShutdownAwareServer(uvicorn.Server):
-    """uvicorn 的 SIGTERM/SIGINT 处理入口先打停机标记。
-
-    信号到 lifespan 关闭之间仍可能有 monitor/reader 巡检；先标记可避免把正常停机
-    退出误判成 ``failed/agent_exit_143``。
-    """
-
-    def handle_exit(self, sig, frame):  # type: ignore[override]
-        shutdown_service.begin_shutdown()
-        super().handle_exit(sig, frame)
 
 
 def main() -> None:
@@ -38,9 +25,7 @@ def main() -> None:
     app = create_app({"scheduler_enabled": True, "file_logging": True})
     url = f"http://{config.HOST}:{config.PORT}"
     threading.Timer(1.5, lambda: webbrowser.open(url)).start()
-    server = _ShutdownAwareServer(uvicorn.Config(
-        app, host=config.HOST, port=config.PORT, log_level="info"))
-    server.run()
+    uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="info")
 
 
 if __name__ == "__main__":

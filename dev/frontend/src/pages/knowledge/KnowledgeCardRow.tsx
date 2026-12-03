@@ -21,7 +21,7 @@ function fmtDate(value?: string | null): string {
   return value ? value.slice(0, 10) : "";
 }
 
-function KnowledgeBadges({ kind, authority, status, expired, reviewAt, conflicts }: {
+export function KnowledgeBadges({ kind, authority, status, expired, reviewAt, conflicts }: {
   kind: WorkspaceKnowledge["kind"];
   authority?: WorkspaceKnowledge["authority"];
   status?: KnowledgeStatus;

@@ -8,21 +8,13 @@ import {
   type WorkflowHistoryItem,
   type WorkflowMetrics,
 } from "../api/client";
-import type { WorkflowStepStatus } from "../generated/statusVocabulary";
-import { queries } from "../queries";
 import { PageHeader } from "../components/ui";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
 import { formatClock, formatDateTime, formatDuration, secondsBetween } from "../time";
-import { STATUS_META, isLoopHeader } from "../workflowGroups";
+import { STATUS_META } from "../workflowGroups";
 import { METRIC_TIPS } from "../metricsHelp";
-import { runStatusShortLabel } from "../statusPresentation";
-import {
-  DEFAULT_LIST_LIMIT,
-  DEFAULT_LIST_STEP,
-  growWindowLimit,
-  tailWindow,
-} from "../listWindow";
+import { runStatusShortLabel } from "../statusVocabulary";
 
 const fmt = (value?: number) => (value ?? 0).toLocaleString("en-US");
 
@@ -48,7 +40,7 @@ const STEP_LABEL: Record<string, string> = {
   running: "开始执行",
   submitted: "提交待审",
   approved: "通过",
-  planned: "循环计划完成",
+  planned: "切片完成",
   retrying: "自动重试",
   rework: "打回返工",
   rework_exhausted: "返工耗尽",
@@ -67,6 +59,8 @@ function stepStatus(status: string): WorkflowStepStatus {
   if (status in STATUS_META) return status as WorkflowStepStatus;
   return "pending";
 }
+
+type WorkflowStepStatus = "pending" | "running" | "submitted" | "approved" | "rejected" | "failed" | "skipped";
 
 function nameOf(ev: TimelineEvent, roleNames: Map<string, string>): string {
   const slug = ev.role || "system";
@@ -127,7 +121,6 @@ export function TaskReplay({ id }: { id: string }) {
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
   const [metrics, setMetrics] = useState<WorkflowMetrics | null>(null);
   const [cursor, setCursor] = useState(0);
-  const [eventLimit, setEventLimit] = useState(DEFAULT_LIST_LIMIT);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(4);
   const [error, setError] = useState<string | null>(null);
@@ -139,7 +132,7 @@ export function TaskReplay({ id }: { id: string }) {
     Promise.all([
       api.getTask(id),
       api.getTaskTimeline(id),
-      queries.roles({ includeDeleted: true }),
+      api.listRoles({ includeDeleted: true }),
       api.listTaskWorkflows(id),
     ]).then(async ([t, tl, rs, hs]) => {
       if (!alive) return;
@@ -189,32 +182,23 @@ export function TaskReplay({ id }: { id: string }) {
     });
   }, [cursor, playing, events.length]);
 
-  const replaySteps = useMemo(
-    () => (workflow?.steps || []).filter((s) => !isLoopHeader(s)),
-    [workflow],
-  );
-
   const stepStates = useMemo(() => {
     const map = new Map<string, WorkflowStepStatus>();
-    for (const s of replaySteps) map.set(s.step_id, "pending");
+    for (const s of workflow?.steps || []) map.set(s.step_id, "pending");
     for (const ev of events.slice(0, cursor)) {
       if (ev.kind !== "step") continue;
-      // v1.8x: canonical execution identity is slice_id; legacy events carry step.
-      const payload = ev.payload as Record<string, unknown>;
-      const sid = String(payload.slice_id ?? payload.step ?? "");
+      const sid = String(ev.payload.step ?? "");
       if (!sid || !map.has(sid)) continue;
       map.set(sid, stepStatus(String(ev.payload.status ?? "")));
     }
     return map;
-  }, [replaySteps, events, cursor]);
+  }, [workflow, events, cursor]);
 
   const visible = events.slice(0, cursor);
-  // 回放只需保留最近的窗口，跳到结尾时不能把全部历史一次性塞进 DOM。
-  const rendered = tailWindow(visible, eventLimit);
   const doneCount = [...stepStates.values()].filter(
     (s) => s === "approved" || s === "skipped").length;
-  const progress = replaySteps.length
-    ? Math.round((doneCount / replaySteps.length) * 100) : 0;
+  const progress = workflow?.steps.length
+    ? Math.round((doneCount / workflow.steps.length) * 100) : 0;
   const playbackTime = current?.ts || task?.created_at || null;
   const tokenExec = metrics?.tokens.total_tokens
     ?? ((metrics?.tokens.input_tokens ?? 0) + (metrics?.tokens.output_tokens ?? 0));
@@ -315,17 +299,10 @@ export function TaskReplay({ id }: { id: string }) {
               </p>
             </div>
           )}
-          {rendered.hidden > 0 && (
-            <button type="button" className="small"
-              onClick={() => setEventLimit(growWindowLimit(
-                eventLimit, visible.length, DEFAULT_LIST_STEP))}>
-              显示更早的 {rendered.hidden} 条事件
-            </button>
-          )}
-          {rendered.visible.map((ev, i) => {
+          {visible.map((ev, i) => {
             const role = ev.role || "system";
             const roleMeta = roleBySlug.get(role);
-            const isCurrent = i === rendered.visible.length - 1;
+            const isCurrent = i === visible.length - 1;
             const compact = ev.kind === "run" || ev.kind === "heartbeat";
             const body = eventBody(ev);
             const long = body.length > 280;
@@ -379,15 +356,15 @@ export function TaskReplay({ id }: { id: string }) {
               </div>
               <div className="replay-progress">
                 <span><i style={{ width: `${progress}%` }} /></span>
-                <strong>{doneCount}/{replaySteps.length}</strong>
+                <strong>{doneCount}/{workflow.steps.length}</strong>
               </div>
               <div className="replay-steps">
-                {replaySteps.map((s) => {
+                {workflow.steps.map((s) => {
                   const status = stepStates.get(s.step_id) || "pending";
                   const meta = STATUS_META[status];
                   return (
                     <div key={s.step_id}
-                      className={`replay-step ${current?.step_id === s.step_id || (current?.kind === "step" && String((current.payload as Record<string, unknown>).slice_id ?? (current.payload as Record<string, unknown>).step ?? "") === s.step_id) ? "is-current" : ""}`}>
+                      className={`replay-step ${current?.step_id === s.step_id || (current?.kind === "step" && current.payload.step === s.step_id) ? "is-current" : ""}`}>
                       <i style={{ background: meta.color }} />
                       <span className="mono">{s.step_id}</span>
                       <span className="replay-step-title" title={s.title}>{s.title}</span>

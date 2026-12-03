@@ -1,54 +1,5 @@
-"""Domain services package.
+from . import actions, agent_inbox, board, child_tasks, clarification, context_explain, context_manifest, context_router, dispatch, experience_capture, features, findings, issue_tracker, knowledge_clean, knowledge_completion, knowledge_harvest, knowledge_quality, governance, harvest, inbox, knowledge, knowledge_binding, knowledge_card, knowledge_repos, knowledge_stats, memory, planning, reminders, repo_catalog, repo_knowledge, roles, runtime, runs, task_knowledge, task_workspace, tasks, tool_import, tooling, utility, work_items, workspace, workspace_knowledge
 
-Submodules are loaded lazily (PEP 562) instead of eagerly importing every
-service from this ``__init__``. ``from anvil.services import runs``,
-``import anvil.services.runs`` and ``anvil.services.runs`` all keep working;
-only the import happens on first use. This keeps ``import anvil.services``
-cheap and avoids the eager package-wide dependency fan-out (v1.70 P2-3).
-"""
-from __future__ import annotations
-
-import importlib
-
-_MODULES = frozenset({
-    "actions", "agent_inbox", "artifact_gate", "artifact_sync", "board",
-    "check_ledger", "child_tasks", "clarification", "compat",
-    "context_assembler", "context_engine", "context_explain",
-    "context_manifest", "context_packet", "context_router", "daemon",
-    "daemon_common",
-    "delegation_lineage", "delegation_requests", "deliverables",
-    "delivery_queue", "dispatch", "dossier", "env_integrity",
-    "evidence_release", "eval_runner",
-    "eval_suite", "experience_capture", "features", "finding_artifacts",
-    "findings", "governance",
-    "harvest", "inbox", "issue_tracker", "knowledge", "knowledge_binding",
-    "knowledge_card", "knowledge_card_store", "knowledge_clean",
-    "knowledge_completion", "knowledge_harvest", "knowledge_quality",
-    "knowledge_repos", "knowledge_stats", "leases", "ledger", "lock_set",
-    "memory", "metrics", "planning", "planning_eval", "proposals",
-    "reconcile", "reminders", "replies", "replay", "repo_catalog", "repo_knowledge",
-    "reviews", "role_eval", "role_export", "role_space", "role_state",
-    "roles", "rsi", "rsi_operators", "run_caps", "runs", "runtime",
-    "runtime_errors", "runtime_process", "runtime_proposals",
-    "runtime_signals", "sandbox", "sandbox_worker", "slice_criteria",
-    "slice_decisions", "slice_spec", "slice_verdicts", "slices", "starvation",
-    "subagent_tracker", "task_knowledge", "task_workspace", "tasks",
-    "templates", "tokens", "tool_import", "tooling", "utility", "wake",
-    "wake_context", "weights", "work_items", "workflow", "workflow_common",
-    "workflow_definition", "workflow_execution", "workflow_review",
-    "workflow_revision", "workflow_state", "workspace", "workspace_knowledge",
-})
-
-__all__ = sorted(_MODULES)
-
-
-def __getattr__(name: str):
-    if name in _MODULES:
-        module = importlib.import_module(f".{name}", __name__)
-        globals()[name] = module
-        return module
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | _MODULES)
+__all__ = ["actions", "agent_inbox", "board", "child_tasks", "clarification", "context_explain", "context_manifest", "context_router", "dispatch", "experience_capture", "features", "findings", "issue_tracker", "knowledge_clean", "knowledge_completion", "knowledge_harvest", "knowledge_quality", "governance", "harvest", "inbox", "knowledge", "knowledge_binding", "knowledge_card", "knowledge_repos", "knowledge_stats", "memory", "planning", "reminders", "repo_catalog", "repo_knowledge", "roles", "runtime", "runs", "task_knowledge", "task_workspace", "tasks",
+           "tool_import", "tooling", "utility", "work_items", "workspace",
+           "workspace_knowledge"]

@@ -1,17 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLiveRefresh } from "../../useLiveRefresh";
 import { api, type Channel, type TaskKnowledge } from "../../api/client";
 import { EmptyState } from "../../components/ui";
-import {
-  DEFAULT_LIST_LIMIT,
-  DEFAULT_LIST_STEP,
-  growWindowLimit,
-  headWindow,
-} from "../../listWindow";
 import { TaskKnowledgeRow } from "./KnowledgeCardRow";
 import { useDebouncedValue } from "./useDebouncedValue";
 
-export function TaskKnowledgeTab({ channels }: { channels: Channel[] }) {
+export function TaskKnowledgeTab({ channels, onTotal }: {
+  channels: Channel[];
+  onTotal: (total: number) => void;
+}) {
   const [cards, setCards] = useState<TaskKnowledge[]>([]);
   const [total, setTotal] = useState(0);
   const [query, setQuery] = useState("");
@@ -20,9 +17,9 @@ export function TaskKnowledgeTab({ channels }: { channels: Channel[] }) {
   const [workspaceId, setWorkspaceId] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
-  const [limit, setLimit] = useState(DEFAULT_LIST_LIMIT);
   const [error, setError] = useState<string | null>(null);
-  const page = headWindow(cards, limit);
+  const onTotalRef = useRef(onTotal);
+  useEffect(() => { onTotalRef.current = onTotal; }, [onTotal]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -36,6 +33,7 @@ export function TaskKnowledgeTab({ channels }: { channels: Channel[] }) {
       });
       setCards(page.items);
       setTotal(page.total);
+      onTotalRef.current(page.total);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -95,18 +93,10 @@ export function TaskKnowledgeTab({ channels }: { channels: Channel[] }) {
           hint="任务参与角色可在任务详情页写入任务知识。" />
       ) : (
         <ul className="knowledge-record-list">
-          {page.visible.map((card) => (
+          {cards.map((card) => (
             <TaskKnowledgeRow key={card.id} card={card}
               busy={busy === card.id} onApprove={approve} />
           ))}
-          {page.hidden > 0 && (
-            <li>
-              <button type="button" className="small"
-                onClick={() => setLimit(growWindowLimit(limit, cards.length, DEFAULT_LIST_STEP))}>
-                显示更多 {page.hidden} 条
-              </button>
-            </li>
-          )}
         </ul>
       )}
     </div>

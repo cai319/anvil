@@ -16,8 +16,6 @@ import pytest
 os.environ.setdefault("ANVIL_TEST_AUTH", "1")
 # 默认关闭知识 repo 绑定，避免测试扫描真实 data/repos；特性测试显式开启并改 REPOS_DIR。
 os.environ.setdefault("ANVIL_KNOWLEDGE_BINDING_MODE", "off")
-# 测试默认不走平台沙箱（不建 Seatbelt profile、不改 HOME）；沙箱后端用测试直接实例化。
-os.environ.setdefault("ANVIL_SANDBOX", "host-unsafe")
 
 # 后端 M1 落地前跳过；落地后移除这行 importorskip 即可。
 app_factory = pytest.importorskip(
@@ -44,9 +42,6 @@ def _isolate_data_dirs(tmp_path, monkeypatch):
     monkeypatch.setattr(app_config, "ROLE_EVAL_DIR", data / "eval")
     monkeypatch.setattr(app_config, "RUNTIME_PROPOSALS_DIR", data / "runtime-proposals")
     monkeypatch.setattr(app_config, "ROLE_IMPORTS_DIR", data / "imports")
-    monkeypatch.setattr(app_config, "SANDBOX_INSTANCES_DIR", data / "sandbox" / "instances")
-    monkeypatch.setattr(app_config, "SANDBOX_JOBS_DIR", data / "sandbox" / "jobs")
-    monkeypatch.setattr(app_config, "SANDBOX_PROBES_DIR", data / "sandbox" / "probes")
     monkeypatch.setattr(app_config, "SQLITE_PATH", data / "anvil.db")
     return data
 
@@ -55,12 +50,9 @@ def _isolate_data_dirs(tmp_path, monkeypatch):
 def _reset_feature_flags():
     """功能开关是进程级 config；每个用例前后恢复启动默认值，避免跨用例泄漏。"""
     from anvil.services import features as feature_service
-    from anvil import shutdown as shutdown_service
     feature_service.reset_runtime()
-    shutdown_service.reset_shutdown()
     yield
     feature_service.reset_runtime()
-    shutdown_service.reset_shutdown()
 
 
 @pytest.fixture
@@ -136,58 +128,3 @@ def task_payload(id_: str = "T-0001", **kw) -> dict:
     }
     p.update(kw)
     return p
-
-
-# ---- 共享测试 helper（原多个测试文件各有一份完全相同的实现） --------------
-# 后端 import 放在函数内，保持本模块在 anvil.main 缺失时仍走 importorskip。
-
-
-def seed_task_row(conn, tid: str = "T1") -> None:
-    """插入一条最小 task 行（x4 组）。"""
-    from anvil.util import now_iso
-    now = now_iso()
-    conn.execute(
-        "INSERT INTO tasks (id,title,status,created_at,updated_at) "
-        "VALUES (?,?, 'todo',?,?)",
-        (tid, "t", now, now),
-    )
-    conn.commit()
-
-
-def advance_workflow(conn, wf):
-    """推进 workflow 直到当前可推进步骤启动，返回启动过的 step id（x4 组）。"""
-    from anvil.services import workflow as wf_service
-    started = []
-
-    def starter(role, task_id, prompt, step):
-        started.append(step["step_id"])
-        return {"id": f"run-{step['step_id']}"}
-
-    wf_service.advance(conn, wf["id"], starter=starter)
-    return started
-
-
-def advance_workflow_n(conn, wid, n):
-    """按序号启动下一步的简化推进（x4 组）。"""
-    from anvil.services import workflow as wf_service
-    wf_service.advance(conn, wid, starter=lambda *a: {"id": f"r{n}"})
-
-
-def run_check_jobs(conn, db_path, runner):
-    """跑完沙箱检查作业队列（x4 组）。"""
-    from anvil.services.sandbox_worker import SandboxJobWorker
-    worker = SandboxJobWorker(db_path, runner=runner)
-    while worker.run_once(conn):
-        pass
-
-
-def find_step(wf, sid):
-    """从内存 workflow dict 中按 step id 找 step（x4 组）。"""
-    return next(s for s in wf["steps"] if s["step_id"] == sid)
-
-
-def get_workflow_step(conn, wid, step_id):
-    """从库中读取 workflow 后按 step id 找 step（x3 组）。"""
-    from anvil.services import workflow as wf_service
-    return next(s for s in wf_service.get_workflow(conn, wid)["steps"]
-                if s["step_id"] == step_id)

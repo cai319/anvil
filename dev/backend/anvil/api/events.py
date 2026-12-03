@@ -1,198 +1,40 @@
 """SSE 事件流（§10 /api/v1/events）+ 极简进程内事件总线。
 
-同步代码（端点/调度器线程）通过 `publish()` 广播；每个 SSE 连接持有一个**有界**
-`asyncio.Queue` 订阅，由 `call_soon_threadsafe` 从任意线程投递。生成器用异步等待
-代替 1 秒轮询，空闲时只发 keep-alive。
-
-背压策略（v1.70 P1-4 / #156）：
-- 每订阅队列有上限（默认 256），慢客户端不会导致内存增长；
-- `tick` 在未消费前合并为一条（状态刷新信号幂等），溢出时淘汰最旧消息保证可达；
-- 非 tick 消息在队列满时直接丢弃并计数；
-- `stats()` 暴露订阅数、队列深度、丢弃/合并计数。
+同步代码（端点/调度器线程）通过 `publish()` 广播；SSE 生成器用线程安全的 `queue.Queue`
+订阅。为不阻塞事件循环，用非阻塞 `get_nowait` 轮询 + 定期 keep-alive（不再每连接开线程）。
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import queue
 import threading
+import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
-from .. import config
-from ..deps import Auth, get_auth, get_event_auth
-from ..event_catalog import EVENT_SCHEMA_VERSION
+from ..deps import Auth, get_event_auth
 from ..util import now_iso
 
-from ..api_models import ContractRouter
+router = APIRouter()
 
-router = ContractRouter()
-
-_KEEPALIVE_SECONDS = 15
-_LEGACY_TICK_SECONDS = 5.0
-_DEFAULT_QUEUE_MAXSIZE = 256
-
-
-def _event_driven() -> bool:
-    """v1.70 rollback flag: event-driven SSE (default) vs legacy 5s tick."""
-    return bool(getattr(config, "SSE_EVENT_DRIVEN", True))
-
-
-def _event_json(topic: str, payload: dict | None = None) -> str:
-    """Serialize one SSE envelope with the published event schema version."""
-    return json.dumps(
-        {"topic": topic, "payload": payload or {},
-         "event_schema_version": EVENT_SCHEMA_VERSION, "at": now_iso()},
-        ensure_ascii=False,
-    )
-
-
-def _timeout_frame(event_driven: bool) -> str:
-    """Payload emitted when no queued event arrives within the stream timeout.
-
-    Event-driven mode sends a keep-alive comment. The legacy path sends an
-    unconditional ``tick`` event every ``_LEGACY_TICK_SECONDS`` (v1.69).
-    """
-    if event_driven:
-        return ": keep-alive\n\n"
-    return f"data: {_event_json('tick')}\n\n"
-
+_subscribers: set[queue.Queue] = set()
 _guard = threading.Lock()
-_subscribers: set["_Subscription"] = set()
-
-# 进程级累计计数：订阅断开后仍可读，便于发现“慢客户端被丢弃了多少”。
-_counter_lock = threading.Lock()
-_published_total = 0
-_dropped_total = 0
-_coalesced_total = 0
-
-
-class _Subscription:
-    """单个 SSE 连接的订阅：有界 asyncio 队列 + tick 合并状态。
-
-    `offer()` 只会运行在订阅所属事件循环线程（经 `call_soon_threadsafe` 调度）；
-    队列的消费也发生在线程，因此 `_tick_pending` 无需额外加锁。
-    """
-
-    __slots__ = ("loop", "queue", "_tick_pending")
-
-    def __init__(self, loop: asyncio.AbstractEventLoop, maxsize: int) -> None:
-        self.loop = loop
-        self.queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue(maxsize=maxsize)
-        self._tick_pending = False
-
-    def offer(self, topic: str, text: str) -> None:
-        global _dropped_total, _coalesced_total
-        if topic == "tick":
-            if self._tick_pending:
-                with _counter_lock:
-                    _coalesced_total += 1
-                return
-            self._tick_pending = True
-            if self.queue.full():
-                # 刷新信号优先：淘汰最旧事件，避免慢客户端永远收不到 tick。
-                try:
-                    self.queue.get_nowait()
-                    with _counter_lock:
-                        _dropped_total += 1
-                except asyncio.QueueEmpty:  # pragma: no cover —— full 后不应为空
-                    pass
-            self.queue.put_nowait((topic, text))
-            return
-        if self.queue.full():
-            with _counter_lock:
-                _dropped_total += 1
-            return
-        self.queue.put_nowait((topic, text))
-
-    async def get(self, timeout: float | None = None) -> str:
-        if timeout is None:
-            topic, text = await self.queue.get()
-        else:
-            topic, text = await asyncio.wait_for(self.queue.get(), timeout)
-        if topic == "tick":
-            self._tick_pending = False
-        return text
-
-    def get_nowait(self) -> str | None:
-        try:
-            topic, text = self.queue.get_nowait()
-        except asyncio.QueueEmpty:
-            return None
-        if topic == "tick":
-            self._tick_pending = False
-        return text
-
-    def close(self) -> None:
-        unsubscribe(self)
-
-
-def subscribe(maxsize: int | None = None) -> _Subscription:
-    """注册一个订阅；必须在事件循环内调用（SSE 生成器所在循环）。
-
-    事件驱动模式（默认）使用有界队列；旧路径（``SSE_EVENT_DRIVEN=False``）
-    使用 ``maxsize=0`` 的无界队列，等价于 v1.69 行为。
-    """
-    loop = asyncio.get_running_loop()
-    if not _event_driven():
-        maxsize = 0
-    elif maxsize is None:
-        maxsize = int(getattr(config, "SSE_QUEUE_MAX_SIZE", _DEFAULT_QUEUE_MAXSIZE))
-    sub = _Subscription(loop, max(0, int(maxsize)))
-    with _guard:
-        _subscribers.add(sub)
-    return sub
-
-
-def unsubscribe(sub: _Subscription) -> None:
-    with _guard:
-        _subscribers.discard(sub)
+_KEEPALIVE_SECONDS = 15
+_POLL_SECONDS = 1.0
 
 
 def publish(topic: str, payload: dict | None = None) -> None:
     """线程安全地广播一条事件。topic 与设计 §11.2 一致（task/run/activity/cost/proposal）。"""
-    global _published_total
-    msg = _event_json(topic, payload)
+    msg = json.dumps({"topic": topic, "payload": payload or {}, "at": now_iso()}, ensure_ascii=False)
     with _guard:
         subs = list(_subscribers)
-        with _counter_lock:
-            _published_total += 1
-    for sub in subs:
+    for q in subs:
         try:
-            sub.loop.call_soon_threadsafe(sub.offer, topic, msg)
-        except RuntimeError:
-            # 订阅方事件循环已关闭：清理，避免保留死订阅。
-            unsubscribe(sub)
-
-
-def stats() -> dict:
-    """订阅与背压可观测性：订阅数、当前队列深度、容量、丢弃/合并累计。"""
-    with _guard:
-        subs = list(_subscribers)
-    with _counter_lock:
-        dropped = _dropped_total
-        coalesced = _coalesced_total
-        published = _published_total
-    default_capacity = int(
-        getattr(config, "SSE_QUEUE_MAX_SIZE", _DEFAULT_QUEUE_MAXSIZE))
-    return {
-        "mode": "event" if _event_driven() else "legacy_tick",
-        "subscribers": len(subs),
-        "queue_depth": sum(sub.queue.qsize() for sub in subs),
-        "capacity": max(
-            (sub.queue.maxsize for sub in subs), default=default_capacity),
-        "dropped": dropped,
-        "coalesced": coalesced,
-        "published": published,
-    }
-
-
-@router.get("/events/stats")
-def events_stats(auth: Auth = Depends(get_auth)):
-    """SSE 背压指标；与事件流一致仅对人类 UI 可见。"""
-    if auth.role != "human":
-        raise HTTPException(status_code=403, detail="events stats is human-only")
-    return stats()
+            q.put_nowait(msg)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 @router.get("/events")
@@ -200,23 +42,27 @@ async def events(auth: Auth = Depends(get_event_auth)):
     # 事件流包含全任务/角色活动；只给人类 UI，Agent 通过自己的 run 日志/收件箱取数。
     if auth.role != "human":
         raise HTTPException(status_code=403, detail="events stream is human-only")
-    sub = subscribe()
-
-    event_driven = _event_driven()
-    timeout = _KEEPALIVE_SECONDS if event_driven else _LEGACY_TICK_SECONDS
+    q: queue.Queue = queue.Queue()
+    with _guard:
+        _subscribers.add(q)
 
     async def stream():
-        yield f"event: connected\ndata: {_event_json('connected')}\n\n"
+        yield f"event: connected\ndata: {json.dumps({'topic': 'connected', 'payload': {}, 'at': now_iso()})}\n\n"
+        last_keepalive = time.monotonic()
         try:
             while True:
                 try:
-                    msg = await sub.get(timeout=timeout)
-                except asyncio.TimeoutError:
-                    yield _timeout_frame(event_driven)
+                    msg = q.get_nowait()
+                except queue.Empty:
+                    await asyncio.sleep(_POLL_SECONDS)
+                    if time.monotonic() - last_keepalive >= _KEEPALIVE_SECONDS:
+                        yield ": keep-alive\n\n"
+                        last_keepalive = time.monotonic()
                     continue
                 yield f"data: {msg}\n\n"
         finally:
-            sub.close()
+            with _guard:
+                _subscribers.discard(q)
 
     return StreamingResponse(
         stream(), media_type="text/event-stream",

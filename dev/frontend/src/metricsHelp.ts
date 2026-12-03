@@ -28,5 +28,5 @@ export const METRIC_TIPS = {
   executionTokens:
     "仅直接挂在 workflow 步骤上的 run 的 Token 总量 = 输入 + 输出 + 缓存读取 + 缓存写入。它是任务 Token 的子集，不包含规划、最终验收等未挂步骤的 run。",
   generatedSlices:
-    "运行期由 plan_slices 循环展开生成的 slice 块数量。计划图里没有这些节点，它们会出现在 planned/actual diff 中。",
+    "运行期由 plan_slices 展开生成的切片步骤数。计划图里没有这些节点，它们会出现在 planned/actual diff 中。",
 } as const;

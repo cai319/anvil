@@ -9,7 +9,7 @@ import { subscribeEvents, type AnvilEvent } from "./api/client";
  * - 轮询作为半开连接/漏事件的兜底（仅页面可见时执行）；
  * - 重连成功后服务端会发一条合成的 `connected` 事件，强制补拉一次。
  */
-interface LiveRefreshOptions {
+export interface LiveRefreshOptions {
   /** 只响应这些 topic；省略表示全部。 */
   topics?: readonly string[];
   /** 自定义匹配（优先于 topics）。 */
@@ -31,16 +31,6 @@ interface LiveRefreshOptions {
 const DEFAULT_POLL_MS = 30_000;
 const DEFAULT_TICK_GAP_MS = 10_000;
 const DEFAULT_MIN_GAP_MS = 1_000;
-// 兜底：请求本身已有超时，但若某个 refresh 仍不 settle，不能让 inFlight 永久卡住刷新。
-const SETTLE_WATCHDOG_MS = 45_000;
-
-/**
- * 页面是否可见。后台/最小化的浏览器页签不发起任何刷新（含 SSE/tick 触发），
- * 等切回前台时由 visibilitychange 统一补拉一次。
- */
-export function isPageVisible(): boolean {
-  return typeof document === "undefined" || document.visibilityState !== "hidden";
-}
 
 export function useLiveRefresh(
   refresh: () => void | Promise<unknown>,
@@ -60,27 +50,13 @@ export function useLiveRefresh(
   const run = useCallback(() => {
     if (!alive.current) return;
     if (optsRef.current.enabled === false) return;
-    // 门控所有刷新来源（SSE、tick、轮询、重连、初次加载），后台页签不拉数据。
-    if (!isPageVisible()) {
-      // 不保留 pending：切回前台时 onVisible 会补拉一次最新数据。
-      pending.current = false;
-      return;
-    }
     if (inFlight.current) {
       pending.current = true;
       return;
     }
     inFlight.current = true;
     lastRun.current = Date.now();
-    let settled = false;
-    let watchdog: ReturnType<typeof setTimeout> | null = null;
     const finish = () => {
-      if (settled) return;
-      settled = true;
-      if (watchdog !== null) {
-        clearTimeout(watchdog);
-        watchdog = null;
-      }
       inFlight.current = false;
       if (!alive.current) return;
       if (pending.current) {
@@ -88,7 +64,6 @@ export function useLiveRefresh(
         run();
       }
     };
-    watchdog = setTimeout(finish, SETTLE_WATCHDOG_MS);
     try {
       Promise.resolve(refreshRef.current()).then(finish, finish);
     } catch {
@@ -98,8 +73,6 @@ export function useLiveRefresh(
 
   const schedule = useCallback((minGap: number) => {
     if (!alive.current) return;
-    // 后台页签不排定时器；切回前台时 onVisible 会重新安排。
-    if (!isPageVisible()) return;
     const elapsed = Date.now() - lastRun.current;
     if (elapsed >= minGap) {
       run();
@@ -155,11 +128,11 @@ export function useLiveRefresh(
     let timer: ReturnType<typeof setInterval> | null = null;
     if (poll && poll > 0) {
       timer = setInterval(() => {
-        if (isPageVisible()) run();
+        if (document.visibilityState === "visible") run();
       }, poll);
     }
     const onVisible = () => {
-      if (isPageVisible()) schedule(minGap);
+      if (document.visibilityState === "visible") schedule(minGap);
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);

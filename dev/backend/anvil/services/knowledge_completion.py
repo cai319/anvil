@@ -5,10 +5,11 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from ..util import new_id, now_iso
 
+ACTIVE_JOB_STATUSES = ("queued", "running")
 COMPLETION_JOB_TTL_SECONDS = 24 * 3600
 
 

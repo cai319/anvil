@@ -4,7 +4,6 @@ from __future__ import annotations
 import platform
 
 from .base import CredentialStore, ProcessManager
-from .sandbox_manager import SandboxProcessManager
 
 
 def _make() -> tuple[ProcessManager, CredentialStore]:
@@ -12,11 +11,11 @@ def _make() -> tuple[ProcessManager, CredentialStore]:
     if system == "Darwin":
         from .darwin import DarwinCredentialStore, DarwinProcessManager
 
-        return SandboxProcessManager(DarwinProcessManager()), DarwinCredentialStore()
+        return DarwinProcessManager(), DarwinCredentialStore()
     if system == "Windows":
         from .windows import WindowsCredentialStore, WindowsProcessManager
 
-        return SandboxProcessManager(WindowsProcessManager()), WindowsCredentialStore()
+        return WindowsProcessManager(), WindowsCredentialStore()
     raise RuntimeError(f"Unsupported platform: {system}")
 
 

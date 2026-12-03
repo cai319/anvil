@@ -5,17 +5,30 @@
 """
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
 from pathlib import Path
 
-from ..util import jdumps, new_id, now_iso
-from . import knowledge_card, knowledge_card_store, knowledge_quality, ledger
+from ..util import jdumps, jloads, new_id, now_iso
+from . import knowledge_card, knowledge_quality, ledger
 from .tasks import ConflictError, get as get_task
 
 
 def _row(row: sqlite3.Row | None) -> dict | None:
-    return knowledge_card_store.map_row(
-        row, table="task_knowledge", completeness_fallback=True)
+    if row is None:
+        return None
+    d = dict(row)
+    d["fields"] = jloads(d.pop("fields_json", "{}"), {})
+    d["tags"] = jloads(d.pop("tags_json", "[]"), [])
+    stored_quality = jloads(d.pop("quality_json", "{}"), {})
+    d["quality"] = knowledge_quality.evaluate_row(d, "task_knowledge")
+    if isinstance(stored_quality, dict) and stored_quality.get("llm"):
+        d["quality"]["llm"] = stored_quality["llm"]
+    d["legacy"] = bool(d["quality"].get("legacy"))
+    d["completeness"] = d.get("completeness") or knowledge_card.completeness(
+        d.get("kind") or "", d["fields"])
+    return d
 
 
 def get(conn: sqlite3.Connection, knowledge_id: str) -> dict | None:
@@ -59,6 +72,12 @@ def list_for_task(conn: sqlite3.Connection, task_id: str, *,
     return [_row(r) for r in rows]  # type: ignore[list-item]
 
 
+def _like_pattern(text: str) -> str:
+    escaped = (str(text).replace("\\", "\\\\")
+               .replace("%", "\\%").replace("_", "\\_"))
+    return f"%{escaped}%"
+
+
 def list_all(conn: sqlite3.Connection, *, status: str | None = None,
              workspace_id: str | None = None, q: str | None = None,
              limit: int = 200, offset: int = 0) -> dict:
@@ -74,7 +93,7 @@ def list_all(conn: sqlite3.Connection, *, status: str | None = None,
         clauses.append("t.workspace_id=?")
         params.append(workspace_id)
     if q and str(q).strip():
-        pattern = knowledge_card_store.like_pattern(str(q).strip())
+        pattern = _like_pattern(str(q).strip())
         clauses.append(
             "(tk.title LIKE ? ESCAPE '\\' OR tk.tldr LIKE ? ESCAPE '\\' "
             "OR tk.body_md LIKE ? ESCAPE '\\' OR tk.tags_json LIKE ? ESCAPE '\\' "
@@ -128,14 +147,27 @@ def _write_card_file(conn: sqlite3.Connection, task_id: str, record: dict) -> st
     status = str(record.get("status") or "active")
     if status in ("proposed", "draft"):
         target_dir = target_dir.parent / "drafts"
+    target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / f"{record['id']}.md"
-    meta = knowledge_card_store.card_meta(
-        record, status=status,
-        extra={"task_id": task_id,
-               "repo": (binding or {}).get("repo"),
-               "repo_id": (binding or {}).get("repo_id"),
-               "source_role": record.get("source_role")})
-    return knowledge_card_store.write_card_file(target, record, meta)
+    meta = {
+        "id": record["id"], "task_id": task_id,
+        "repo": (binding or {}).get("repo"),
+        "repo_id": (binding or {}).get("repo_id"),
+        "kind": record.get("kind"), "title": record.get("title"),
+        "tldr": record.get("tldr"), "tags": record.get("tags") or [],
+        "fields": record.get("fields") or {},
+        "completeness": record.get("completeness", 0),
+        "quality_score": record.get("quality_score", 0),
+        "status": record.get("status") or "active",
+        "source_role": record.get("source_role"),
+        "review_at": record.get("review_at"),
+        "created_at": record.get("created_at"),
+    }
+    text = f"<!-- anvil: {json.dumps(meta, ensure_ascii=False)} -->\n{record.get('body_md') or ''}\n"
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, target)
+    return str(target)
 
 
 def create(conn: sqlite3.Connection, task_id: str, *,
@@ -305,15 +337,35 @@ def render_for_task(conn: sqlite3.Connection, task_id: str, *,
     if not config.TASK_KNOWLEDGE_ENABLED:
         return ""
     cards = list_for_task(conn, task_id, include_subtasks=True)
-
-    def _line(card: dict) -> str:
+    lines: list[str] = []
+    used = 0
+    now = now_iso()
+    hit_ids: list[str] = []
+    for card in cards:
+        # 历史/异常数据里可能有不完整卡：保留在任务知识页，但不注入上下文。
+        if card.get("legacy") or knowledge_card.submission_errors(
+                str(card.get("kind") or ""), card.get("title") or "",
+                card.get("tldr") or "", card.get("body_md") or "",
+                card.get("fields") or {}):
+            continue
         origin = (f"来自子任务 {card['source_subtask_id']}"
                   if card.get("source_subtask_id") else "任务共享")
-        return f"- [{origin}] {card['title']}：{card['tldr']}"
-
-    return knowledge_card_store.render_scope_block(
-        conn, table="task_knowledge", cards=cards, budget_chars=budget_chars,
-        line_for=_line, header="## 任务共享知识")
+        line = f"- [{origin}] {card['title']}：{card['tldr']}"
+        if used + len(line) + 1 > budget_chars:
+            break
+        lines.append(line)
+        hit_ids.append(card["id"])
+        used += len(line) + 1
+    if not lines:
+        return ""
+    for knowledge_id in hit_ids:
+        conn.execute(
+            "UPDATE task_knowledge SET hit_count=COALESCE(hit_count,0)+1, "
+            "last_hit_at=? WHERE id=?",
+            (now, knowledge_id),
+        )
+    conn.commit()
+    return "## 任务共享知识\n" + "\n".join(lines)
 
 
 def archive_for_task(conn: sqlite3.Connection, task_id: str) -> None:

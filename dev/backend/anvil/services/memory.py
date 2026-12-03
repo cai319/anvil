@@ -21,7 +21,6 @@ from ..util import (ConflictError, jdumps, jloads, new_id, now_iso,
                     read_text_file)
 from . import ledger
 from . import knowledge as knowledge_service
-from . import wake_context
 from . import (knowledge_binding, knowledge_card, knowledge_completion,
                knowledge_repos, repo_catalog, repo_knowledge)
 
@@ -117,8 +116,6 @@ def append_memory(conn: sqlite3.Connection, role: str, content: str, *,
             "id": existing["id"], "card_id": existing["id"],
             "role_slug": role, "content": text, "owner": role,
             "status": existing["status"], "path": existing["path"],
-            "scope": "role", "cycle_key": None,
-            "visibility": knowledge_service.visibility_for_scope("role"),
             "deduped": True,
         }
 
@@ -261,8 +258,7 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
         "id, role_slug, path, content, created_at, kind, scope, "
         "task_id, source_task, tags_json, repo, repo_id, module, confidence, updated_at, "
         "source, content_hash, title, tldr, fields_json, practice_task_id, "
-        "practice_run_id, outcome, verified_at, status, source_knowledge_json, "
-        "cycle_key"
+        "practice_run_id, outcome, verified_at, status, source_knowledge_json, slice_key"
     )
     placeholders = ",".join("?" for _ in values)
     if _notes_path_is_unique(conn):
@@ -280,7 +276,7 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
             "practice_run_id=excluded.practice_run_id, outcome=excluded.outcome, "
             "verified_at=excluded.verified_at, status=excluded.status, "
             "source_knowledge_json=excluded.source_knowledge_json, "
-            "cycle_key=excluded.cycle_key",
+            "slice_key=excluded.slice_key",
             values)
     else:
         conn.execute("DELETE FROM notes WHERE role_slug=? AND path=?",
@@ -296,10 +292,8 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
     return {
         "id": row["id"] if row else nid, "role_slug": role, "path": clean_path,
         "kind": meta["kind"], "scope": meta["scope"],
-        "visibility": knowledge_service.visibility_for_scope(meta["scope"]),
         "task_id": meta.get("task_id"), "source_task": meta.get("source_task"),
         "slice_key": meta.get("slice_key"),
-        "cycle_key": meta.get("slice_key"),
         "tags": meta.get("tags") or [], "repo": meta.get("repo"),
         "repo_id": meta.get("repo_id"),
         "module": meta.get("module"), "confidence": meta.get("confidence"),
@@ -353,15 +347,12 @@ def search_memory(conn: sqlite3.Connection, role: str, q: str,
             (_fts_query(q), role, limit),
         ).fetchall()
         memories = [{"role_slug": r["role_slug"], "content": r["content"],
-                     "score": r["score"], "owner": "self",
-                     "visibility": knowledge_service.visibility_for_scope("role")}
-                    for r in rows]
+                     "score": r["score"], "owner": "self"} for r in rows]
     except sqlite3.OperationalError:
         like = f"%{q}%"
         memories = [
             {"role_slug": r["role_slug"], "content": r["content"],
-             "score": None, "owner": "self",
-             "visibility": knowledge_service.visibility_for_scope("role")}
+             "score": None, "owner": "self"}
             for r in conn.execute(
                 "SELECT role_slug, content, created_at FROM memories "
                 "WHERE owner = ? AND status='active' AND content LIKE ? "
@@ -387,7 +378,6 @@ def search_memory(conn: sqlite3.Connection, role: str, q: str,
             "role_slug": role, "content": h["content"], "score": h["score"],
             "owner": "self", "kind": h["kind"], "path": h["path"],
             "scope": h["scope"], "task_id": h["task_id"],
-            "cycle_key": h.get("cycle_key"), "visibility": h.get("visibility"),
             "snippet": h["snippet"],
         } for h in hits]
     except sqlite3.OperationalError:
@@ -411,19 +401,12 @@ def principles_path(role: str) -> Path:
     return config.AGENTS_DIR / role / "PRINCIPLES.md"
 
 
-def read_principles(role: str, max_chars: int | None = None, *,
-                    memo=None) -> str:
+def read_principles(role: str, max_chars: int | None = None) -> str:
     """读角色耐久准则；缺失时回退 MEMORY.md 的**头部** 2KB（legacy）。
 
     与旧的 read_memory_file（尾部）不同：准则文件是整理过的固定块，取全文；
     legacy MEMORY.md 取头部，避免把最近追加的任务流水账当成准则。
-
-    ``memo``（``WakeMemo``）在同一唤醒内复用首次读取结果：投影与上下文包
-    共享一次文件读取；只在默认上限时启用，显式 ``max_chars`` 保持旧语义。
     """
-    if memo is not None and max_chars is None:
-        return memo.cached(
-            ("principles", str(role)), lambda: read_principles(role))
     limit = int(max_chars or config.MEMORY_PRINCIPLES_MAX_CHARS)
     p = principles_path(role)
     try:
@@ -619,6 +602,16 @@ def migrate_memory_file(conn: sqlite3.Connection, role: str, *,
     }
 
 
+def read_memory_file(role: str, max_chars: int = 4000) -> str:
+    """读角色 MEMORY.md（尾部 max_chars）；仅保留给 legacy/清理逻辑。"""
+    p = config.AGENTS_DIR / role / "MEMORY.md"
+    try:
+        text = read_text_file(p)
+    except OSError:
+        return ""
+    return text[-max_chars:] if len(text) > max_chars else text
+
+
 def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None,
                         trigger: str, run_id: str | None = None,
                         slice_key: str | None = None) -> dict | None:
@@ -664,9 +657,8 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
     if slice_key:
         lines.append(f"- 切片：{slice_key}")
     # 最近结论放在工作流进度之前：快照有长度上限时，优先保住角色自己的判断。
-    cycle_expr = "cycle_key"
     act_clause, act_params = (
-        (f"task_id=? AND ({cycle_expr}=? OR {cycle_expr} IS NULL)",
+        ("task_id=? AND (slice_key=? OR slice_key IS NULL)",
          (task_id, slice_key)) if slice_key else ("task_id=?", (task_id,)))
     acts = conn.execute(
         "SELECT role_slug, kind, payload_json FROM activities "
@@ -690,9 +682,8 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
         step_clause = ""
         step_params: list = [wf["id"]]
         if slice_key:
-            step_expr = "cycle_key"
-            step_clause = (f" AND ({step_expr}=? OR {step_expr} IS NULL "
-                           f"OR {step_expr}='' OR kind='plan_slices')")
+            step_clause = (" AND (slice_key=? OR slice_key IS NULL "
+                           "OR slice_key='' OR kind='plan_slices')")
             step_params.append(slice_key)
         steps = conn.execute(
             "SELECT step_id, title, role_slug, status, summary, feedback "
@@ -729,77 +720,13 @@ def consolidate_context(conn: sqlite3.Connection, role: str, task_id: str | None
     return {**note, "chars": len(content), "trigger": safe_trigger}
 
 
-def record_cycle_summary(conn: sqlite3.Connection, task_id: str | None,
-                         workflow_id: str | None, cycle_key: str | None,
-                         role: str, *, trigger: str = "slice-approved",
-                         loop_id: str | None = None) -> dict | None:
-    """把一个 cycle 的已完成 slice 压缩成可种子化的 cycle 摘要（issue #24）。
-
-    slice 完成时调用：确定性路径 + replace，重复完成同一 cycle 只更新同一份摘要。
-    摘要以 ``task_snapshot`` 写入并带 ``slice_key=cycle_key``，新 slice 的 CIC
-    会按 cycle 注入它（以及工作流进度块）完成种子化。
-
-    多个/嵌套 loop 里不同 loop 可能出现同名 cycle；``loop_id`` 用于把摘要限定
-    在所属 loop，避免不同 loop 的进度互相覆盖。
-    """
-    cycle = str(cycle_key or "").strip()
-    if not task_id or not workflow_id or not cycle:
-        return None
-    loop = str(loop_id or "").strip()
-    sql = (
-        "SELECT step_id, title, role_slug, status, summary, feedback "
-        "FROM workflow_steps WHERE workflow_id=? "
-        "AND COALESCE(NULLIF(cycle_key,''), step_id)=?")
-    params: list = [workflow_id, cycle]
-    if loop:
-        sql += " AND COALESCE(loop_id,'')=?"
-        params.append(loop)
-    sql += " ORDER BY COALESCE(slice_index, 0), rowid"
-    rows = conn.execute(sql, params).fetchall()
-    done = [r for r in rows if str(r["status"] or "") in ("approved", "skipped")]
-    if not done:
-        return None
-    task = conn.execute(
-        "SELECT title, tags_json, repo FROM tasks WHERE id=?", (task_id,)).fetchone()
-    task_tags = [str(t) for t in jloads(task["tags_json"], [])] if task else []
-    safe_task = knowledge_service.task_path_segment(task_id)
-    safe_cycle = re.sub(r"[^A-Za-z0-9_-]", "_", cycle)[:64]
-    safe_loop = re.sub(r"[^A-Za-z0-9_-]", "_", loop)[:64] if loop else ""
-    lines = [
-        "# Cycle 摘要",
-        f"- 任务：{task['title'] if task else task_id}（{task_id}）",
-        f"- Cycle：{cycle}",
-        f"- 完成：{len(done)}/{len(rows)} slice",
-        "",
-        "## 已完成的 slice",
-    ]
-    for r in rows:
-        line = f"- [{r['status']}] {r['step_id']} {r['title']}（{r['role_slug']}）"
-        if r["summary"]:
-            line += f"：{str(r['summary'])[:400]}"
-        if r["feedback"]:
-            line += f"；反馈：{str(r['feedback'])[:200]}"
-        lines.append(line)
-    content = "\n".join(lines)[:12000]
-    suffix = f"{safe_loop}-{safe_cycle}" if safe_loop else safe_cycle
-    return write_note(
-        conn, role, f"knowledge/{safe_task}/cycle-{suffix}-summary.md",
-        content, kind="task_snapshot", scope="task", task_id=task_id,
-        slice_key=cycle, tags=[*task_tags, "cycle-summary"],
-        repo=task["repo"] if task else None, mode="replace",
-        source="consolidate")
-
-
 def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
-                     *, task_id: str | None = None, memo=None) -> dict:
+                     *, task_id: str | None = None) -> dict:
     """组装投影上下文：MEMORY + 可复用知识 + 共享经验。
 
     任务隔离：task-scoped 只取当前 task；其它任务的行绝不进入投影。任务快照不进
     投影（one-shot 无 CIC 时由步骤 prompt 的检索提示覆盖），避免把历史快照当成
     当前事实。
-
-    ``memo``（``WakeMemo``）与投递上下文包共享：同一唤醒内原则、能力、知识
-    渲染与共享经验只计算一次；命中先累积，唤醒末尾统一批量写回。
     """
     task = dict(task or {})
     task_id = task_id or task.get("id")
@@ -809,13 +736,13 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
         conn, task if task.get("id") else None)
     repos = scope.get("repos")
     query = " ".join([title, *[str(t) for t in tags]]).strip()
-    task_hits = wake_context.search(
-        conn, memo, role, query, task_id=task_id, scope="auto",
+    task_hits = knowledge_service.search_knowledge(
+        conn, role, query, task_id=task_id, scope="auto",
         limit=6, snippet_chars=800, repo_scope="bound_or_shared",
         repos=repos, min_score=config.KNOWLEDGE_MIN_SCORE,
         allow_empty=False) if query else []
-    role_hits = wake_context.search(
-        conn, memo, role, query, task_id=None, scope="role",
+    role_hits = knowledge_service.search_knowledge(
+        conn, role, query, task_id=None, scope="role",
         limit=6, snippet_chars=800, repo_scope="bound_or_shared",
         repos=repos, min_score=config.KNOWLEDGE_MIN_SCORE,
         allow_empty=False) if query else []
@@ -829,7 +756,7 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
         if len(merged) >= 8:
             break
     if merged:
-        wake_context.add_note_hits(memo, conn, [hit["id"] for hit in merged])
+        knowledge_service.record_hits(conn, [hit["id"] for hit in merged])
     notes_text = knowledge_service.format_hits(
         merged, max_item_chars=800, max_total_chars=4000)
     channel_knowledge = ""
@@ -839,15 +766,10 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
         try:
             from . import task_knowledge as task_knowledge_service
             from . import workspace_knowledge as workspace_knowledge_service
-            channel_budget = config.CHANNEL_KNOWLEDGE_CIC_CHARS
-            channel_knowledge = wake_context.cached(
-                memo, wake_context.channel_key(task, channel_budget),
-                lambda: workspace_knowledge_service.render_for_task(
-                    conn, task, budget_chars=channel_budget))
-            task_knowledge = wake_context.cached(
-                memo, wake_context.task_knowledge_key(task_id, 800),
-                lambda: task_knowledge_service.render_for_task(
-                    conn, task_id, budget_chars=800))
+            channel_knowledge = workspace_knowledge_service.render_for_task(
+                conn, task, budget_chars=config.CHANNEL_KNOWLEDGE_CIC_CHARS)
+            task_knowledge = task_knowledge_service.render_for_task(
+                conn, task_id, budget_chars=800)
             repo_ids = []
             for name in repos or []:
                 if not name or name == "shared":
@@ -855,17 +777,11 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
                 repo_row = knowledge_repos.get(conn, name)
                 if repo_row is not None:
                     repo_ids.append(repo_row["id"])
-            topic_knowledge = wake_context.cached(
-                memo, wake_context.topic_knowledge_key(task_id, repo_ids, 2000),
-                lambda: repo_knowledge.render_for_task(
-                    conn, task, repo_ids, budget_chars=2000))
+            topic_knowledge = repo_knowledge.render_for_task(
+                conn, task, repo_ids, budget_chars=2000)
         except Exception:  # noqa: BLE001 —— 投影失败不阻断 run
             pass
-    lessons = wake_context.cached(
-        memo,
-        wake_context.lessons_key(tags, task.get("repo"), repos, 8),
-        lambda: shared_lessons(
-            conn, tags, repo=task.get("repo"), repos=repos, limit=8))
+    lessons = shared_lessons(conn, tags, repo=task.get("repo"), repos=repos, limit=8)
     lesson_lines: list[str] = []
     lesson_ids: list[str] = []
     used = 0
@@ -876,22 +792,18 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
         lesson_lines.append(line)
         lesson_ids.append(lesson["id"])
         used += len(line) + 1
-    wake_context.add_lesson_hits(memo, conn, lesson_ids)
+    record_lesson_hits(conn, lesson_ids)
     capabilities = ""
     try:
         from . import roles as roles_service
-        capabilities = wake_context.cached(
-            memo, wake_context.capabilities_key(role),
-            lambda: roles_service.capability_summary(conn, role))
+        capabilities = roles_service.capability_summary(conn, role)
     except Exception:  # noqa: BLE001 —— 能力清单失败不阻断投影
         pass
-    # 投影只注入耐久准则；完整 MEMORY.md 不再进入上下文（经验卡按相关性检索）。
-    # 一次调用只读一次：memory/principles 两个键复用同一文本。
-    principles = read_principles(role, memo=memo)
     return {
-        "memory": principles,
+        # 投影只注入耐久准则；完整 MEMORY.md 不再进入上下文（经验卡按相关性检索）。
+        "memory": read_principles(role),
         "capabilities": capabilities,
-        "principles": principles,
+        "principles": read_principles(role),
         # 保留键位以兼容 project_instruction 调用方；按计划投影不注入任务快照。
         "snapshot": "",
         "notes": [notes_text] if notes_text else [],
@@ -904,25 +816,18 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
     }
 
 
-def record_lesson_hits(conn: sqlite3.Connection, lesson_ids: list[str], *,
-                       commit: bool = True) -> int:
-    """记录共享经验被实际加入上下文的命中；列表浏览/搜索不应调用。
-
-    与知识命中一致：单条 ``UPDATE ... WHERE id IN (...)``；``commit=False``
-    时由调用方在唤醒末尾统一提交。
-    """
+def record_lesson_hits(conn: sqlite3.Connection, lesson_ids: list[str]) -> int:
+    """记录共享经验被实际加入上下文的命中；列表浏览/搜索不应调用。"""
     ids = list(dict.fromkeys(str(x) for x in lesson_ids if x))
     if not ids:
         return 0
     now = now_iso()
-    placeholders = ",".join("?" for _ in ids)
-    conn.execute(
-        "UPDATE lessons SET hit_count=COALESCE(hit_count,0)+1, last_hit_at=? "
-        f"WHERE id IN ({placeholders})",
-        [now, *ids],
-    )
-    if commit:
-        conn.commit()
+    for lesson_id in ids:
+        conn.execute(
+            "UPDATE lessons SET hit_count=COALESCE(hit_count,0)+1, last_hit_at=? WHERE id=?",
+            (now, lesson_id),
+        )
+    conn.commit()
     return len(ids)
 
 
@@ -1180,6 +1085,8 @@ def shared_lessons(conn: sqlite3.Connection, tags: list[str] | None = None,
     return out
 
 
+
+
 def _safe_repo(repo: str) -> str:
     """repo 名称来自 API/Agent，限制为单段安全字符，避免路径穿越。"""
     from ..util import safe_component
@@ -1205,6 +1112,14 @@ def _append_lesson_file(repo: str, content: str, tags: list[str], source_task: s
     source = f" (source: {source_task})" if source_task else ""
     with open(target, "a", encoding="utf-8") as fh:
         fh.write(f"\n- {content} {tag_text}{source}\n")
+
+
+def list_shared_lesson_lines(repo: str = "shared") -> list[str]:
+    p = _lesson_path(repo)
+    try:
+        return [ln for ln in read_text_file(p).splitlines() if ln.strip()]
+    except OSError:
+        return []
 
 
 # ---- proposals（角色演化审批，§9） ----------------------------------------
@@ -1338,6 +1253,17 @@ def _read_home_file(role: str, rel_path: str) -> str:
         return read_text_file(target)
     except OSError:
         return ""
+
+
+def _append_to_home_file(role: str, rel_path: str, content: str) -> None:
+    """追加写文件（文件是真相）；失败不吞 OSError，直接抛出。"""
+    home = (config.AGENTS_DIR / role).resolve()
+    target = (home / rel_path).resolve()
+    if not target.is_relative_to(home):
+        raise ValueError("path escapes role home")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with open(target, "a", encoding="utf-8") as fh:
+        fh.write("\n" + content + "\n")
 
 
 def _replace_home_file(role: str, rel_path: str, content: str) -> None:

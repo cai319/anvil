@@ -61,7 +61,7 @@ export const KNOWLEDGE_QUALITY_FIELDS: { key: string; label: string; hint: strin
   { key: "effect_type", label: "效果类型", hint: "avoid_error / reduce_rework / speed / compliance / quality / other。" },
 ];
 
-const QUALITY_FIELD_LABEL: Record<string, string> = {
+export const QUALITY_FIELD_LABEL: Record<string, string> = {
   use_when: "使用场景", expected_effect: "作用效果", evidence: "证据与来源",
   preconditions: "前置条件", exclusions: "不适用/反例", effect_type: "效果类型",
   scope: "适用范围", rule: "规则", rationale: "理由", examples: "示例",
@@ -129,6 +129,10 @@ export const AUTHORITY_LABEL: Record<KnowledgeAuthority, string> = {
   normative: "约束（必须遵守）",
   reference: "参考",
 };
+
+export function kindLabel(kind: KnowledgeKind): string {
+  return KNOWLEDGE_KIND_LABEL[kind] ?? kind;
+}
 
 /** 新增知识卡表单的字段说明：悬停提示“这是做什么的、该怎么填”。 */
 export const KNOWLEDGE_FIELD_HINT: Record<string, string> = {

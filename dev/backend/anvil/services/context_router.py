@@ -144,7 +144,7 @@ def _is_participant(conn: sqlite3.Connection, task_id: str | None, role: str,
          "WHERE w.task_id=? AND ws.role_slug=?")
     params: list = [task_id, role]
     if slice_key:
-        q += f" AND ws.cycle_key=?"
+        q += " AND ws.slice_key=?"
         params.append(slice_key)
     return conn.execute(q + " LIMIT 1", params).fetchone() is not None
 
@@ -155,8 +155,7 @@ def _has_slice_role(conn: sqlite3.Connection, task_id: str | None, role: str,
         return False
     return conn.execute(
         "SELECT 1 FROM workflow_steps ws JOIN workflows w ON w.id=ws.workflow_id "
-        f"WHERE w.task_id=? AND ws.cycle_key=? "
-        "AND ws.role_slug=? LIMIT 1",
+        "WHERE w.task_id=? AND ws.slice_key=? AND ws.role_slug=? LIMIT 1",
         (task_id, slice_key, role)).fetchone() is not None
 
 
@@ -179,7 +178,7 @@ def _scope_text(conn: sqlite3.Connection, task_id: str | None,
     if slice_key:
         q = ("SELECT ws.title, ws.instructions, ws.scope_paths_json "
              "FROM workflow_steps ws JOIN workflows w ON w.id=ws.workflow_id "
-             f"WHERE w.task_id=? AND ws.cycle_key=?")
+             "WHERE w.task_id=? AND ws.slice_key=?")
         for row in conn.execute(q, (task_id, slice_key)).fetchall():
             parts.extend([str(row["title"] or ""), str(row["instructions"] or "")])
             try:

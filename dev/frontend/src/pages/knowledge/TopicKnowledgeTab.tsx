@@ -1,11 +1,5 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useLiveRefresh } from "../../useLiveRefresh";
-import {
-  DEFAULT_LIST_LIMIT,
-  DEFAULT_LIST_STEP,
-  growWindowLimit,
-  headWindow,
-} from "../../listWindow";
 import {
   api,
   type Channel,
@@ -319,7 +313,10 @@ function QualitySummaryPanel({
   );
 }
 
-export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
+export function TopicKnowledgeTab({ channels, onTotal }: {
+  channels: Channel[];
+  onTotal: (total: number) => void;
+}) {
   const [repos, setRepos] = useState<TopicRepo[]>([]);
   const [selectedRepo, setSelectedRepo] = useState("");
   const [cards, setCards] = useState<RepoCard[]>([]);
@@ -347,14 +344,10 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
     card: RepoCard; preview: Record<string, unknown>;
   } | null>(null);
   const [cleanBusy, setCleanBusy] = useState(false);
-  const [queueLimit, setQueueLimit] = useState(DEFAULT_LIST_LIMIT);
-  const [taskQueueLimit, setTaskQueueLimit] = useState(DEFAULT_LIST_LIMIT);
-  const [cardLimit, setCardLimit] = useState(DEFAULT_LIST_LIMIT);
+  const onTotalRef = useRef(onTotal);
+  useEffect(() => { onTotalRef.current = onTotal; }, [onTotal]);
 
   const selected = repos.find((r) => r.display_name === selectedRepo);
-  const queueWindow = headWindow(queue, queueLimit);
-  const taskQueueWindow = headWindow(taskQueue, taskQueueLimit);
-  const cardWindow = headWindow(cards, cardLimit);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -398,6 +391,10 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
         data.flags.find((flag) => flag.key === "knowledge_llm_cleaning")?.value)))
       .catch(() => setLlmEnabled(false));
   }, []);
+  useEffect(() => {
+    onTotalRef.current(queue.length + taskQueue.length);
+  }, [queue.length, taskQueue.length]);
+
   useEffect(() => {
     // 选中的库被合并/删除后回落到“全部主题”。
     if (!loading && selectedRepo && !repos.some((r) => r.display_name === selectedRepo)) {
@@ -647,7 +644,7 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
               <>
                 <h4 className="knowledge-list-title">主题知识库草稿 {queue.length}</h4>
                 <ul className="knowledge-record-list">
-                  {queueWindow.visible.map((card) => (
+                  {queue.map((card) => (
                     <RepoCardRow
                       key={card.id}
                       card={card}
@@ -673,15 +670,6 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
                       }}
                     />
                   ))}
-                  {queueWindow.hidden > 0 && (
-                    <li>
-                      <button type="button" className="small"
-                        onClick={() => setQueueLimit(growWindowLimit(
-                          queueLimit, queue.length, DEFAULT_LIST_STEP))}>
-                        显示更多 {queueWindow.hidden} 条
-                      </button>
-                    </li>
-                  )}
                 </ul>
               </>
             )}
@@ -690,7 +678,7 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
               <>
                 <h4 className="knowledge-list-title">任务级草稿 {taskQueue.length}</h4>
                 <ul className="knowledge-record-list">
-                  {taskQueueWindow.visible.map((card) => (
+                  {taskQueue.map((card) => (
                     <TaskQueueRow
                       key={card.id}
                       card={card}
@@ -710,15 +698,6 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
                       }}
                     />
                   ))}
-                  {taskQueueWindow.hidden > 0 && (
-                    <li>
-                      <button type="button" className="small"
-                        onClick={() => setTaskQueueLimit(growWindowLimit(
-                          taskQueueLimit, taskQueue.length, DEFAULT_LIST_STEP))}>
-                        显示更多 {taskQueueWindow.hidden} 条
-                      </button>
-                    </li>
-                  )}
                 </ul>
               </>
             )}
@@ -735,7 +714,7 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
             hint="任务完成、失败或返工时会生成任务级草稿；批准后可晋升到这里。" />
         ) : (
           <ul className="knowledge-record-list">
-            {cardWindow.visible.map((card) => (
+            {cards.map((card) => (
               <RepoCardRow
                 key={card.id}
                 card={card}
@@ -759,15 +738,6 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
                 }}
               />
             ))}
-            {cardWindow.hidden > 0 && (
-              <li>
-                <button type="button" className="small"
-                  onClick={() => setCardLimit(growWindowLimit(
-                    cardLimit, cards.length, DEFAULT_LIST_STEP))}>
-                  显示更多 {cardWindow.hidden} 张
-                </button>
-              </li>
-            )}
           </ul>
         )}
       </section>

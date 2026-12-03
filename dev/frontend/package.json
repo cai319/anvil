@@ -1,16 +1,13 @@
 {
   "name": "anvil-frontend",
   "private": true,
-  "version": "1.80.0",
-  "author": "ikaruga 00818083",
+  "version": "1.51.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "clean": "node --input-type=module -e \"import { rmSync } from 'node:fs'; for (const p of ['dist', 'node_modules/.vite']) rmSync(p, { recursive: true, force: true });\"",
     "rebuild": "npm run clean && npm run build",
     "build": "tsc && vite build",
-    "test": "vitest run",
-    "test:watch": "vitest",
     "preview": "vite preview",
     "dump:api": "../.venv/bin/python ../backend/dump_openapi.py openapi.json",
     "gen:api": "openapi-typescript openapi.json -o src/api/schema.d.ts",
@@ -27,7 +24,6 @@
     "@vitejs/plugin-react": "^4.3.4",
     "openapi-typescript": "^7.13.0",
     "typescript": "^5.6.3",
-    "vite": "^5.4.11",
-    "vitest": "^2.1.9"
+    "vite": "^5.4.11"
   }
 }

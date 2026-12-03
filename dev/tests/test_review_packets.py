@@ -12,7 +12,13 @@ from anvil.services import reviews
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
-from tests.conftest import seed_task_row as _task
+
+def _task(conn, tid: str = "T1") -> None:
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,created_at,updated_at) VALUES (?,?, 'todo',?,?)",
+        (tid, "t", now, now))
+    conn.commit()
 
 
 def test_gate_submit_creates_packet_and_records_decision(tmp_path):

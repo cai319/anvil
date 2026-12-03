@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type Channel, type Role, type RoleRuntimeStatus, type Run, type Task, type TaskRoleState, type TaskRoleStatusSummary, type Workflow } from "../api/client";
-import { queries } from "../queries";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { navigate } from "../router";
 import { formatClock, formatDateTime, formatRelative, parseTime, useNow } from "../time";
@@ -10,20 +9,9 @@ import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ui";
 import { globalRoleState, roleStatusFromServer, taskRoleState, type StatusTone } from "../roleStatus";
-import { TASK_STATUS_META, runStatusLabel } from "../statusPresentation";
-import {
-  TASK_STATUSES,
-  type RunStatus,
-  type TaskStatus,
-} from "../generated/statusVocabulary";
-import { loadPhase } from "../loadState";
-import {
-  DEFAULT_LIST_LIMIT,
-  DEFAULT_LIST_STEP,
-  growWindowLimit,
-  headWindow,
-} from "../listWindow";
+import { TASK_STATUS_META, runStatusLabel } from "../statusVocabulary";
 
+const COLUMNS: Task["status"][] = ["todo", "in_progress", "in_review", "done", "closed"];
 const MAX_CARD_TAGS = 2;
 interface Activity {
   time: string;
@@ -57,7 +45,7 @@ function TaskRoleAvatar({
   runtime?: RoleRuntimeStatus;
   relatedTaskIds: string[];
   workflow?: Pick<Workflow, "status" | "steps"> | null;
-  runStatus?: RunStatus | null;
+  runStatus?: string | null;
   serverStates?: Record<string, TaskRoleState>;
 }) {
   const role = roles.find((r) => r.slug === slug);
@@ -101,7 +89,7 @@ function describe(a: Record<string, unknown>): Activity {
   };
 }
 
-async function moveTask(task: Task, target: TaskStatus): Promise<unknown> {
+async function moveTask(task: Task, target: Task["status"]): Promise<unknown> {
   const s = task.status;
   if (s === target) return task;
   if (s === "todo" && target === "in_progress") {
@@ -121,7 +109,6 @@ async function moveTask(task: Task, target: TaskStatus): Promise<unknown> {
 
 export function Lobby() {
   const [tasks, setTasks] = useState<Task[]>([]);
-  const [loaded, setLoaded] = useState(false);
   const [roles, setRoles] = useState<Role[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
@@ -137,7 +124,6 @@ export function Lobby() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
-  const [cardLimit, setCardLimit] = useState(DEFAULT_LIST_LIMIT);
   const panel = usePanelLayout({ storageKey: "lobby" });
   const now = useNow(30_000); // 运行时长按系统当前时间刷新
 
@@ -196,7 +182,7 @@ export function Lobby() {
   }, [tasks]);
 
   const runStatusByTaskRole = useMemo(() => {
-    const out = new Map<string, { status: RunStatus; started: string }>();
+    const out = new Map<string, { status: string; started: string }>();
     for (const r of runs) {
       if (!r.task_id) continue;
       const key = `${r.task_id}:${r.role_slug}`;
@@ -211,7 +197,7 @@ export function Lobby() {
 
   // 终态 run 不在 active runs 里；用批量摘要补上“最近一次 run”，大厅才能显示失败/等待人工。
   const latestRunStatusByRole = useMemo(() => {
-    const out = new Map<string, { status: RunStatus; started: string }>();
+    const out = new Map<string, { status: string; started: string }>();
     for (const summary of taskSummaries.values()) {
       for (const [role, info] of Object.entries(summary.run_statuses)) {
         const started = info.started_at ?? "";
@@ -242,16 +228,13 @@ export function Lobby() {
       // 先只拉任务卡必需的数据，任务一返回就渲染；角色运行时和逐任务状态
       // 放到第二批异步补齐，避免它们拖慢首屏。
       const [t, r, n, cs] = await Promise.all([
-        queries.tasks(),
-        queries.roles({ includeDeleted: true }),
+        api.listTasks(),
+        api.listRoles({ includeDeleted: true }),
         api.listActiveRuns(),
-        queries.channels().catch(() => [] as Channel[]),
+        api.listChannels().catch(() => [] as Channel[]),
       ]);
       setTasks(t);
       setRoles(r);
-      // 任务列表成功返回后才允许展示空态；同时清掉上一次的瞬时错误。
-      setLoaded(true);
-      setError(null);
       const activeSlugs = new Set(r.filter((role) => !role.deleted).map((role) => role.slug));
       setRuns(n.filter((run) => activeSlugs.has(run.role_slug)));
       setChannels(cs);
@@ -302,7 +285,7 @@ export function Lobby() {
       const p = ev.payload as Record<string, unknown>;
       setActivity((prev) =>
         [
-          { time: ev.at, role: null, task: String(p.id ?? ""), action: `任务 ${TASK_STATUS_META[String(p.status) as TaskStatus]?.label ?? p.status}` },
+          { time: ev.at, role: null, task: String(p.id ?? ""), action: `任务 ${TASK_STATUS_META[String(p.status) as Task["status"]]?.label ?? p.status}` },
           ...prev,
         ].slice(0, 100)
       );
@@ -322,7 +305,7 @@ export function Lobby() {
     }
   };
 
-  const onDrop = async (target: TaskStatus) => {
+  const onDrop = async (target: Task["status"]) => {
     if (!dragId) return;
     const task = tasks.find((t) => t.id === dragId);
     setDragId(null);
@@ -333,16 +316,15 @@ export function Lobby() {
   // 大厅固定展示全部未归档任务（归档由后端默认过滤）；频道内任务在频道页查看。
   // workflow 步骤不是 task，这里只展示高层任务。
   const boardTasksByStatus = useMemo(() => {
-    const grouped = Object.fromEntries(
-      TASK_STATUSES.map((status) => [status, [] as Task[]]),
-    ) as Record<TaskStatus, Task[]>;
+    const grouped: Record<Task["status"], Task[]> = {
+      todo: [], in_progress: [], in_review: [], done: [], closed: [],
+    };
     for (const task of tasks) {
       if (task.parent_id) continue;
       grouped[task.status]?.push(task);
     }
     return grouped;
   }, [tasks]);
-  const tasksPhase = loadPhase({ loaded, error, count: tasks.length });
   const channelName = (id?: string | null) => {
     if (!id) return "未归属频道";
     return channels.find((c) => c.id === id)?.name ?? id.slice(0, 8);
@@ -388,10 +370,7 @@ export function Lobby() {
         {/* 中栏：任务看板 */}
         <section className="lobby-main">
           <div className="kanban">
-            {TASK_STATUSES.map((status) => {
-              const columnTasks = boardTasksByStatus[status];
-              const columnWindow = headWindow(columnTasks, cardLimit);
-              return (
+            {COLUMNS.map((status) => (
               <div
                 key={status}
                 className="kanban-col"
@@ -400,9 +379,9 @@ export function Lobby() {
               >
                 <h2>
                   {TASK_STATUS_META[status].label}
-                  <span className="n">{columnTasks.length}</span>
+                  <span className="n">{boardTasksByStatus[status].length}</span>
                 </h2>
-                {columnWindow.visible.map((t) => {
+                {boardTasksByStatus[status].map((t) => {
                   const summary = taskSummaries.get(t.id);
                   return (
                   <div
@@ -503,36 +482,22 @@ export function Lobby() {
                       </div>
                     )}
                     {status === "todo" && (t.assignees?.length ?? 0) > 0 && (
-                      t.planning_active
-                        || t.clarification_status === "in_progress"
-                        || t.clarification_status === "stale" ? (
-                        <div className="card-meta" style={{ marginTop: 2 }}>
-                          <span className="muted">
-                            {t.clarification_status === "in_progress"
-                              ? "Cindy 正在澄清需求…"
-                              : t.clarification_status === "stale"
-                                ? "简报待重新确认"
-                                : "Cindy 正在规划工作流…"}
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="card-actions">
-                          <button
-                            className="small"
-                            onClick={() => act(t.id, () => moveTask(t, "in_progress"))}
-                            disabled={busy === t.id}
-                            title={t.assignees.length >= 2
-                              ? "先由 Cindy 澄清需求并规划工作流，批准后按依赖执行"
-                              : "直接启动该角色执行"}
-                          >{t.assignees.length >= 2
-                              ? (t.clarification_status === "confirmed"
-                                  ? "启动（Cindy 规划）"
-                                  : t.clarification_status === "skipped"
-                                    ? "启动（直接规划）"
-                                    : "启动（Cindy 澄清）")
-                              : "启动并执行"}</button>
-                        </div>
-                      )
+                      <div className="card-actions">
+                        <button
+                          className="small"
+                          onClick={() => act(t.id, () => moveTask(t, "in_progress"))}
+                          disabled={busy === t.id}
+                          title={t.assignees.length >= 2
+                            ? "先由 Cindy 澄清需求并规划工作流，批准后按依赖执行"
+                            : "直接启动该角色执行"}
+                        >{t.assignees.length >= 2
+                            ? (t.clarification_status === "confirmed"
+                                ? "启动（Cindy 规划）"
+                                : t.clarification_status === "skipped"
+                                  ? "启动（直接规划）"
+                                  : "启动（Cindy 澄清）")
+                            : "启动并执行"}</button>
+                      </div>
                     )}
                     {status === "in_review" && (
                       <div className="card-actions">
@@ -543,23 +508,11 @@ export function Lobby() {
                   </div>
                   );
                 })}
-                {columnWindow.hidden > 0 && (
-                  <button type="button" className="small kanban-more"
-                    onClick={() => setCardLimit(growWindowLimit(
-                      cardLimit, Math.max(...TASK_STATUSES.map(
-                        (s) => boardTasksByStatus[s].length)), DEFAULT_LIST_STEP))}>
-                    显示更多 {columnWindow.hidden} 张
-                  </button>
-                )}
-                {columnTasks.length === 0 && tasksPhase === "loading" && (
-                  <p className="muted kanban-empty">加载中…</p>
-                )}
-                {columnTasks.length === 0 && tasksPhase === "empty" && (
+                {boardTasksByStatus[status].length === 0 && (
                   <p className="muted kanban-empty">暂无任务</p>
                 )}
               </div>
-              );
-            })}
+            ))}
           </div>
         </section>
 

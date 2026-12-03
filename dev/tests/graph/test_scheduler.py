@@ -1,9 +1,6 @@
 """后台调度器测试：派发唤醒→spawn、monitor→process_exit、lease 回收。"""
 from __future__ import annotations
 
-import logging
-import sqlite3
-
 from anvil import config
 from anvil.db import open_conn
 from anvil.scheduler import Scheduler
@@ -153,57 +150,6 @@ def test_finalize_ready_tasks_moves_done_workflow_task_to_review(tmp_path, monke
     assert task["status"] == "in_review"
 
 
-class _RollbackRaises:
-    """sqlite3.Connection.rollback 不可赋值：用代理只覆写 rollback 以覆盖 except 分支。"""
-
-    def __init__(self, conn, exc: Exception):
-        self._conn = conn
-        self._exc = exc
-
-    def execute(self, *args, **kwargs):
-        return self._conn.execute(*args, **kwargs)
-
-    def rollback(self):
-        raise self._exc
-
-
-def test_finalize_ready_tasks_rollback_error_does_not_mask_failure(
-        tmp_path, monkeypatch, caplog):
-    """rollback 自身抛 sqlite3.Error 时不得变成 NameError；原失败仍记录。"""
-    from anvil.services import workflow as wf_service
-    from anvil.scheduler_phases import finalize as finalize_mod
-
-    env = make_env(tmp_path, monkeypatch)
-    conn = open_conn(env["db_path"])
-    conn.execute(
-        "INSERT INTO tasks (id, title, status, scope_paths_json, acceptance_json, "
-        "created_at, updated_at) VALUES "
-        "('T-DONE','t','todo','[]','[]','2026-01-01T00:00:00','2026-01-01T00:00:00')")
-    conn.commit()
-    wf = wf_service.create_workflow(conn, "T-DONE", {"steps": [
-        {"id": "S1", "title": "x", "role": "dev"}]})
-    conn.execute(
-        "UPDATE workflow_steps SET status='approved' WHERE workflow_id=?", (wf["id"],))
-    conn.execute("UPDATE workflows SET status='done' WHERE id=?", (wf["id"],))
-    conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T-DONE'")
-    conn.commit()
-
-    def boom(*_args, **_kwargs):
-        raise RuntimeError("finalize failed")
-
-    monkeypatch.setattr(
-        finalize_mod.workflow_service, "finalize_task_review_if_ready", boom)
-    proxy = _RollbackRaises(conn, sqlite3.Error("no transaction"))
-
-    with caplog.at_level(logging.ERROR, logger="anvil.scheduler"):
-        Scheduler(env["db_path"], env["orch"])._finalize_ready_tasks(proxy)
-    conn.close()
-
-    # 没有 NameError，且原始失败仍被 logger.exception 记录。
-    messages = [rec.getMessage() for rec in caplog.records]
-    assert any("finalize ready task failed" in msg for msg in messages), messages
-
-
 def test_nudge_does_not_overwrite_submitted_step(tmp_path, monkeypatch):
     """nudge 读到 running 后、写 pending 前，若角色已 submit，CAS 必须放弃重置。"""
     from anvil.services import workflow as wf_service
@@ -233,12 +179,9 @@ def test_nudge_does_not_overwrite_submitted_step(tmp_path, monkeypatch):
     orig_execute = conn.execute
 
     def hooked_execute(sql, *args, **kwargs):
-        params = args[0] if args and isinstance(args[0], (tuple, list)) else args
         if not fired["v"] and isinstance(sql, str) \
-                and "SET status=?" in sql \
-                and "status IN (?)" in sql \
-                and params and params[0] == "pending" \
-                and "running" in params:
+                and "SET status='pending'" in sql \
+                and "status='running'" in sql:
             fired["v"] = True
             other = open_conn(env["db_path"])
             try:
@@ -320,8 +263,9 @@ def test_lease_reclaim_abandons_run(tmp_path, monkeypatch):
     assert r["status"] == "abandoned"
 
 
-def _seed_reconcile_drift(env) -> None:
-    """任务 in_review，负责人 run 仍 running，协作角色 run 也 running。"""
+def test_reconcile_only_submits_owner_run(tmp_path, monkeypatch):
+    """任务 in_review 时，只能 pump 负责人 assignee 的 run，不能误推协作角色的 run。"""
+    env = make_env(tmp_path, monkeypatch)
     conn = open_conn(env["db_path"])
     conn.execute(
         "INSERT INTO tasks (id, title, status, assignee, scope_paths_json, acceptance_json, created_at, updated_at) "
@@ -338,98 +282,14 @@ def _seed_reconcile_drift(env) -> None:
     conn.commit()
     conn.close()
 
-
-def _run_status(env, run_id: str) -> str:
-    conn = open_conn(env["db_path"])
-    try:
-        return conn.execute(
-            "SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()["status"]
-    finally:
-        conn.close()
-
-
-def test_reconcile_steady_state_writes_nothing(tmp_path, monkeypatch):
-    """稳态（task in_progress + owner run running）对账不写行、不 pump 图。"""
-    env = make_env(tmp_path, monkeypatch)
-    conn = open_conn(env["db_path"])
-    conn.execute(
-        "INSERT INTO tasks (id, title, status, assignee, scope_paths_json, acceptance_json, created_at, updated_at) "
-        "VALUES ('T-OK','t','in_progress','dev','[]','[]','2026-01-01T00:00:00','2026-01-01T00:00:00')")
-    conn.execute(
-        "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
-        "VALUES ('R-OK','dev','T-OK','running','2026-01-01T00:00:00')")
-    conn.commit()
-
-    class _NoCalls:
-        def pump(self, *a, **k):  # pragma: no cover - 不应被调用
-            raise AssertionError("steady-state reconcile must not pump")
-
-        def resume_review(self, *a, **k):  # pragma: no cover - 不应被调用
-            raise AssertionError("steady-state reconcile must not resume")
-
-    sched = Scheduler(env["db_path"], _NoCalls())
-    before = (
-        [tuple(r) for r in conn.execute(
-            "SELECT id, status, ended_at FROM runs ORDER BY id")],
-        [tuple(r) for r in conn.execute(
-            "SELECT id, status FROM tasks ORDER BY id")],
-        conn.total_changes,
-    )
-    sched._reconcile(conn)
-    after = (
-        [tuple(r) for r in conn.execute(
-            "SELECT id, status, ended_at FROM runs ORDER BY id")],
-        [tuple(r) for r in conn.execute(
-            "SELECT id, status FROM tasks ORDER BY id")],
-        conn.total_changes,
-    )
-    conn.close()
-    assert after == before
-
-
-def test_reconcile_is_read_only_and_reports_owner_drift(tmp_path, monkeypatch):
-    """#164：稳态 tick 内对账只报告漂移，不自动 pump；报告只认负责人 run。"""
-    from anvil.services import reconcile as reconcile_service
-
-    env = make_env(tmp_path, monkeypatch)
-    _seed_reconcile_drift(env)
-
     Scheduler(env["db_path"], env["orch"]).tick_once()
 
-    # 只读：负责人和协作角色的 run 都不被 tick 推进。
-    assert _run_status(env, "R-OWN") == "running"
-    assert _run_status(env, "R-OTHER") == "running"
-
     conn = open_conn(env["db_path"])
-    try:
-        report = reconcile_service.report(conn)
-    finally:
-        conn.close()
-    assert report["counts"]["state_drift"] == 1
-    assert [r["run_id"] for r in report["state_drift"]] == ["R-OWN"]
-
-
-def test_reconcile_legacy_flag_only_submits_owner_run(tmp_path, monkeypatch):
-    """回退开关打开时才在 tick 内自动修复，且只 pump 负责人 assignee 的 run。"""
-    env = make_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(config, "SCHEDULER_RECONCILE_AUTO_REPAIR", True)
-    _seed_reconcile_drift(env)
-
-    class _Orch:
-        def __init__(self):
-            self.pumped: list[tuple[str, str]] = []
-
-        def pump(self, db_path, run_id, event, payload):
-            self.pumped.append((run_id, event))
-
-        def resume_review(self, db_path, run_id, approve):  # pragma: no cover
-            return False
-
-    orch = _Orch()
-    Scheduler(env["db_path"], orch).tick_once()
-
-    assert orch.pumped == [("R-OWN", "submit")]
-    assert _run_status(env, "R-OTHER") == "running"
+    own = conn.execute("SELECT status FROM runs WHERE id='R-OWN'").fetchone()["status"]
+    other = conn.execute("SELECT status FROM runs WHERE id='R-OTHER'").fetchone()["status"]
+    conn.close()
+    assert own in ("submitted", "reviewing")
+    assert other == "running"
 
 
 def test_reap_dead_persistent_run(tmp_path, monkeypatch):
@@ -456,11 +316,7 @@ def test_reap_dead_persistent_run(tmp_path, monkeypatch):
         @staticmethod
         def status(role):
             return {"alive": False}
-        @staticmethod
-        def clear_current(role, run_id):
-            return True
-        def mark_needs_fresh_context(self, role, note="", task_id=None, slice_key=None,
-                                     slice_id=None, all_slices=False, stage=None):
+        def mark_needs_fresh_context(self, role, note="", task_id=None, slice_key=None, all_slices=False):
             self.fresh.append(role)
 
     mgr = _Mgr()
@@ -497,8 +353,7 @@ def test_reap_keeps_live_persistent_run(tmp_path, monkeypatch):
         def status(role):
             return {"alive": True, "status": "busy", "current_run_id": "R-LIVE",
                     "queue_len": 0}
-        def mark_needs_fresh_context(self, role, note="", task_id=None, slice_key=None,
-                                     slice_id=None, all_slices=False, stage=None):
+        def mark_needs_fresh_context(self, role, note="", task_id=None, slice_key=None, all_slices=False):
             self.fresh.append(role)
 
     mgr = _Mgr()
@@ -535,8 +390,7 @@ def test_reap_suspends_run_not_currently_processed(tmp_path, monkeypatch):
         def status(role):
             return {"alive": True, "status": "idle", "current_run_id": None,
                     "queue_len": 0}
-        def mark_needs_fresh_context(self, role, note="", task_id=None, slice_key=None,
-                                     slice_id=None, all_slices=False, stage=None):
+        def mark_needs_fresh_context(self, role, note="", task_id=None, slice_key=None, all_slices=False):
             self.fresh.append(role)
 
     mgr = _Mgr()
@@ -845,16 +699,12 @@ def test_recover_failed_dispatch_run_before_claim(tmp_path, monkeypatch):
 
 
 def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
-    """P1.14：阶段收敛为 12 个域入口，顺序必须逐项不变。
-
-    重启恢复是每 tick 的常规阶段且必须早于 advance（#137）。
-    """
+    """P1.14：22 个阶段收敛为 ≤12 个域入口，顺序必须逐项不变。"""
     env = make_env(tmp_path, monkeypatch)
     sched = Scheduler(env["db_path"], env["orch"])
     domains = sched._phase_domains(None)  # 只构造，不执行
     names = [name for _, phases in domains for name, _ in phases]
     assert names == [
-        "resume_restarted_runs",
         "governance",
         "advance_workflows",
         "flush_wake_requests",
@@ -879,16 +729,13 @@ def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
         "release_requested_claims",
         "reap_orphaned_step_runs",
         "reap_stalled_phases",
-        "reap_context_slots",
         "cleanup_workspaces",
-        "cleanup_sandbox",
         "reconcile",
     ]
     assert len(domains) <= 12
     assert [domain for domain, _ in domains] == [
-        "restart_recovery", "governance", "advance", "wake", "maintenance",
-        "evolution", "finalize", "dispatch", "recovery", "monitor", "reap",
-        "reconcile",
+        "governance", "advance", "wake", "maintenance", "evolution",
+        "finalize", "dispatch", "recovery", "monitor", "reap", "reconcile",
     ]
 
 
@@ -955,36 +802,3 @@ def test_rsi_dispatch_creates_reflection_run(tmp_path, monkeypatch):
     runs = _runs(env)
     assert any(r["origin"] == "rsi_reflect" and r["role_slug"] == "dev"
                for r in runs)
-
-
-# ---- Ticket #21：重启不是 agent 失败 ----------------------------------------
-
-def test_monitor_skips_while_shutting_down(tmp_path, monkeypatch):
-    """停机标记生效后 monitor 早退：不把已死进程判失败、不消耗恢复预算。"""
-    from datetime import datetime, timedelta, timezone
-
-    from anvil import shutdown as shutdown_service
-    from anvil.services import runs as runs_service
-
-    env = make_env(tmp_path, monkeypatch)
-    conn = open_conn(env["db_path"])
-    run = runs_service.create_run(conn, "dev", task_id=None)
-    old = (datetime.now(timezone.utc)
-           - timedelta(seconds=config.RUN_DEAD_GRACE_SECONDS + 60)).isoformat()
-    conn.execute(
-        "UPDATE runs SET status='running', native_session_id='pg:12345', "
-        "started_at=?, timeout_seconds=3600, recovery_count=0 WHERE id=?",
-        (old, run["id"]))
-    conn.commit()
-    env["fake"].alive = False
-    env["fake"].exit_code = 143
-
-    sched = Scheduler(env["db_path"], env["orch"])
-    sched.begin_shutdown()
-    sched._monitor(conn)
-    r = runs_service.get_run(conn, run["id"])
-    conn.close()
-
-    assert r["status"] == "running"      # 未被 process_exit 判死
-    assert r["failure_class"] is None
-    assert r["recovery_count"] == 0      # 未消耗失败/恢复预算

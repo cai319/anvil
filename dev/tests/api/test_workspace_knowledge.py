@@ -7,8 +7,6 @@ import pytest
 
 from tests.conftest import API, auth_headers, human_headers, role_payload, runtime_payload, task_payload
 
-from tests.api.conftest import seed_runtime_role as _seed
-
 pytestmark = pytest.mark.usefixtures("client")
 
 FULL_CONVENTION = {
@@ -23,6 +21,11 @@ FULL_CONVENTION = {
     "evidence": "评审 diff 与 OpenAPI 变更记录",
     "effect_type": "reduce_rework",
 }
+
+
+async def _seed(client):
+    await client.post(f"{API}/runtimes", json=runtime_payload())
+    await client.post(f"{API}/roles", json=role_payload())
 
 
 async def _workspace(client, *, repo="repo-a", knowledge_repo="kb-a",

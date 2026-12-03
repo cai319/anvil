@@ -2,7 +2,7 @@
 
 CLI Agent 仍作为子进程执行（design §1.2「Agent 是驾驶员」）；LangGraph 提供持久化
 状态机（SqliteSaver 检查点）+ 人机审批（interrupt/Command）。任务 5 态状态机留在
-`services.tasks`，图节点只经 `services.runs` 写 run 状态。
+`services.tasks`，图节点只 `UPDATE runs`。
 """
 from __future__ import annotations
 

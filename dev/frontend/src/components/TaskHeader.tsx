@@ -1,12 +1,9 @@
 import type { Task } from "../api/client";
 import { UNBOUND_CHANNEL_VIEW } from "../channelView";
-import { DISPATCH_STATUS_META, TASK_STATUS_META } from "../statusPresentation";
+import { DISPATCH_STATUS_META, TASK_STATUS_META } from "../statusVocabulary";
 import { Icon } from "./Icon";
 
 export function TaskHeader({ task }: { task: Task }) {
-  const assignees = task.assignees ?? [];
-  // assignee 通常也在 assignees 里；重复渲染会让领队名字出现两次。
-  const rosterHasLead = Boolean(task.assignee && assignees.includes(task.assignee));
   return (
     <div className="session-head">
       <div className="session-title">
@@ -19,8 +16,7 @@ export function TaskHeader({ task }: { task: Task }) {
           <a className="chip" href={`/tasks/${task.source_task_id}`}
             title="派遣子任务的来源任务（parent_id 指向来源 task）">
             来自任务 {task.source_task_id.slice(0, 8)}
-            {task.source_cycle_key
-              ? ` / 迭代 ${task.source_cycle_key}` : ""}
+            {task.source_slice_key ? ` / 切片 ${task.source_slice_key}` : ""}
           </a>
         )}
         {task.dispatch_status && task.dispatch_status !== "none" && (
@@ -43,11 +39,11 @@ export function TaskHeader({ task }: { task: Task }) {
             <Icon name="hash" /> 未归属频道
           </a>
         )}
-        {task.assignee && !rosterHasLead && (
+        {task.assignee && (
           <span className="session-meta-item"><Icon name="user" /> {task.assignee}</span>
         )}
-        {assignees.length > 0 ? (
-          <span className="session-meta-item"><Icon name="users" /> {assignees.join("、")}</span>
+        {task.assignees?.length > 0 ? (
+          <span className="session-meta-item"><Icon name="users" /> {task.assignees.join("、")}</span>
         ) : !task.assignee ? (
           <span className="muted">未指派</span>
         ) : null}

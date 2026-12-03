@@ -20,12 +20,12 @@ def _seed(app) -> None:
             "VALUES ('T1','任务','in_progress',?,?)", (now, now))
         conn.execute(
             "INSERT INTO runs (id,role_slug,task_id,status,native_session_id,"
-            "cycle_key,step_id,started_at) VALUES "
+            "slice_key,step_id,started_at) VALUES "
             "('R1','dev','T1','running','sess-1','A','S1',?)", (now,))
         conn.execute(
             "INSERT INTO run_subagents (id,run_id,role_slug,task_id,tool_use_id,"
             "tool_name,subagent_type,status,started_at,updated_at,proc_generation,"
-            "native_session_id,parent_tool_use_id,cycle_key,step_id) "
+            "native_session_id,parent_tool_use_id,slice_key,step_id) "
             "VALUES ('S1','R1','dev','T1','tu-1','Task','Explore','completed',?,?,2,"
             "'sess-1','ptu-1','A','S1')", (now, now))
         conn.execute(
@@ -59,8 +59,7 @@ async def test_subagent_read_endpoints(client, app):
         assert row["subagent_type"] == "Explore"
         assert row["proc_generation"] == 2
         assert row["parent_tool_use_id"] == "ptu-1"
-        assert row["cycle_key"] == "A" and row["step_id"] == "S1"
-        assert "slice_key" not in row
+        assert row["slice_key"] == "A" and row["step_id"] == "S1"
 
     filtered = await client.get(
         f"{API}/roles/dev/subagents?status=running", headers=human_headers())

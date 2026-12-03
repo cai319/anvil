@@ -8,7 +8,7 @@ const PRESET_SET = new Set<string>(AVATAR_PRESETS);
 const DEFAULT_PRESET_COUNT = 15;
 
 /** Stable mapping: same slug always gets the same default avatar. */
-function defaultAvatarFor(slug: string): string {
+export function defaultAvatarFor(slug: string): string {
   let h = 2166136261;
   for (const ch of slug) {
     h ^= ch.charCodeAt(0);
@@ -23,7 +23,7 @@ export function initialFor(name: string, slug: string): string {
   return chars[0]?.toUpperCase() ?? "?";
 }
 
-type ResolvedAvatar =
+export type ResolvedAvatar =
   | { kind: "image"; src: string; presetId: string }
   | { kind: "initials" };
 

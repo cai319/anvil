@@ -12,18 +12,10 @@ import {
   type Task,
   type WorkspaceKnowledge,
 } from "../api/client";
-import { queries } from "../queries";
 import { PageHeader } from "../components/ui";
-import { NewTaskModal } from "./NewTaskModal";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { confirmDialog } from "../components/dialogs";
-import {
-  UNBOUND_CHANNEL_VIEW,
-  channelSelectionSearch,
-  parseChannelSelection,
-  type ChannelSelectionPatch,
-} from "../channelView";
-import { createLatestRequestGate } from "../requestSequence";
+import { UNBOUND_CHANNEL_VIEW } from "../channelView";
 import {
   AUTHORITY_LABEL,
   KNOWLEDGE_CARD_FIELDS,
@@ -34,7 +26,7 @@ import {
   KNOWLEDGE_STATUS_LABEL,
 } from "../knowledgeCard";
 import { KnowledgeFieldList } from "./knowledge/KnowledgeDetail";
-import { TASK_STATUS_META } from "../statusPresentation";
+import { TASK_STATUS_META } from "../statusVocabulary";
 
 type Tab = "overview" | "tasks" | "knowledge" | "assets" | "participants" | "settings";
 
@@ -120,7 +112,6 @@ export function Channels() {
   const [busy, setBusy] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newRepo, setNewRepo] = useState("");
   const [newKnowledgeRepo, setNewKnowledgeRepo] = useState("");
@@ -142,81 +133,50 @@ export function Channels() {
 
   const isUnbound = selected === UNBOUND_CHANNEL_VIEW;
   const selectedChannel = isUnbound ? null : channels.find((c) => c.id === selected) ?? null;
-  // 请求序号：只有最新一次频道详情请求可以写状态，避免慢响应覆盖新频道。
-  const detailGate = useRef(createLatestRequestGate()).current;
 
   const refreshChannels = () =>
-    queries.channels().then(setChannels).catch((e) => setError(String(e)));
+    api.listChannels().then(setChannels).catch((e) => setError(String(e)));
 
   const refreshDetail = (id: string) => {
-    const token = detailGate.begin();
     if (id === UNBOUND_CHANNEL_VIEW) {
       // 未绑定频道只展示任务；不建立频道知识/资产/参与角色作用域。
-      return queries.tasks({ include_archived: true })
+      return api.listTasks({ include_archived: true })
         .then((all) => {
-          if (!detailGate.isCurrent(token)) return;
           setTasks(all.filter((t) => !t.workspace_id));
           setParticipants([]);
           setKnowledge([]);
           setReview(null);
         })
-        .catch((e) => {
-          if (detailGate.isCurrent(token)) setError(String(e));
-        });
+        .catch((e) => setError(String(e)));
     }
     return Promise.all([
       api.listParticipants(id),
       api.listWorkspaceKnowledge(id),
       api.reviewWorkspaceKnowledge(id),
-      queries.tasks({ workspace_id: id, include_archived: true }),
+      api.listTasks({ workspace_id: id, include_archived: true }),
     ])
       .then(([p, k, r, t]) => {
-        if (!detailGate.isCurrent(token)) return;
         setParticipants(p);
         setKnowledge(k);
         setReview(r);
         setTasks(t);
       })
-      .catch((e) => {
-        if (detailGate.isCurrent(token)) setError(String(e));
-      });
-  };
-
-  /** 选择同步到 URL；深链刷新后仍停留在同一频道/页签。 */
-  const syncChannelUrl = (patch: ChannelSelectionPatch) => {
-    try {
-      const url = new URL(window.location.href);
-      url.search = channelSelectionSearch(url.search, patch);
-      window.history.replaceState({}, "", url);
-    } catch {
-      // 地址栏同步失败不影响频道选择
-    }
-  };
-
-  const selectChannel = (id: string | null) => {
-    setSelected(id);
-    syncChannelUrl({ channel: id });
-  };
-
-  const selectTab = (next: Tab) => {
-    setTab(next);
-    syncChannelUrl({ tab: next });
+      .catch((e) => setError(String(e)));
   };
 
   useEffect(() => {
     // 支持从任务详情深链：/channels?channel=<id>&tab=knowledge
-    const route = parseChannelSelection(window.location.search, TABS.map((t) => t.key));
-    if (route.channel) setSelected(route.channel);
-    if (route.tab) setTab(route.tab as Tab);
+    const params = new URLSearchParams(window.location.search);
+    const wanted = params.get("channel");
+    const wantedTab = params.get("tab") as Tab | null;
+    if (wanted) setSelected(wanted);
+    if (wantedTab && TABS.some((t) => t.key === wantedTab)) setTab(wantedTab);
     refreshChannels();
-    queries.roles().then(setRoles).catch(() => {});
+    api.listRoles().then(setRoles).catch(() => {});
   }, []);
 
   useEffect(() => {
-    if (!selected) {
-      detailGate.invalidate();
-      return;
-    }
+    if (!selected) return;
     refreshDetail(selected);
     setRoleSlug("");
     setHarvestTask("");
@@ -276,8 +236,8 @@ export function Channels() {
       setNewKnowledgeRepo("");
       setNewDescription("");
       setCreateOpen(false);
-      selectChannel(c.id);
-      selectTab("overview");
+      setSelected(c.id);
+      setTab("overview");
     });
 
   const saveChannel = () =>
@@ -363,7 +323,7 @@ export function Channels() {
       if (!ok) return;
       void run(async () => {
         await api.deleteChannel(selected);
-        selectChannel(null);
+        setSelected(null);
       });
     });
   };
@@ -428,7 +388,7 @@ export function Channels() {
       <div className="roles-layout">
         <ul className="roles-list channels-list">
           <li className={isUnbound ? "active" : ""}>
-            <a href="#" onClick={(e) => { e.preventDefault(); selectChannel(UNBOUND_CHANNEL_VIEW); }}>
+            <a href="#" onClick={(e) => { e.preventDefault(); setSelected(UNBOUND_CHANNEL_VIEW); }}>
               <span className="channel-list-name"># 无主题</span>
               <small className="muted">未绑定频道的任务</small>
             </a>
@@ -436,7 +396,7 @@ export function Channels() {
           {channels.length === 0 && <li className="muted">暂无其他频道。</li>}
           {channels.map((c) => (
             <li key={c.id} className={selected === c.id ? "active" : ""}>
-              <a href="#" onClick={(e) => { e.preventDefault(); selectChannel(c.id); }}>
+              <a href="#" onClick={(e) => { e.preventDefault(); setSelected(c.id); }}>
                 <span className="channel-list-name">{c.name}</span>
                 <small className="muted">
                   {c.participant_count ?? c.member_count} 参与 · {c.task_count} 任务
@@ -484,7 +444,7 @@ export function Channels() {
               <div className="tabs">
                 {TABS.map((t) => (
                   <button key={t.key} className={tab === t.key ? "active" : ""}
-                    onClick={() => selectTab(t.key)}>
+                    onClick={() => setTab(t.key)}>
                     {t.label}
                     {t.key === "tasks" && tasks.length > 0 && (
                       <span className="tab-count">{tasks.length}</span>
@@ -533,8 +493,7 @@ export function Channels() {
                       <button type="button" className="primary" onClick={saveChannel} disabled={busy}>
                         保存频道信息
                       </button>
-                      <button type="button" onClick={() => setNewTaskOpen(true)}>新建任务</button>
-                      <button type="button" onClick={() => selectTab("tasks")}>查看全部任务</button>
+                      <button type="button" onClick={() => setTab("tasks")}>查看全部任务</button>
                     </div>
                   </>
                 )}
@@ -745,21 +704,6 @@ export function Channels() {
           )}
         </div>
       </div>
-
-      {newTaskOpen && selectedChannel && (
-        <NewTaskModal
-          roles={roles}
-          channels={channels}
-          defaultChannelId={selectedChannel.id}
-          onClose={() => setNewTaskOpen(false)}
-          onCreated={() => {
-            setNewTaskOpen(false);
-            if (selected) refreshDetail(selected);
-            refreshChannels();
-            selectTab("tasks");
-          }}
-        />
-      )}
 
       {createOpen && (
         <div className="modal-overlay"

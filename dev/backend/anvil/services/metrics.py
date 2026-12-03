@@ -35,8 +35,6 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
     for row in conn.execute(
             "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid", (wid,)):
         d = dict(row)
-        if str(d.get("slice_kind") or "") == "loop_header":
-            continue  # 聚合节点不是 slice/步骤，不计入步骤指标
         d["depends_on"] = jloads(d.pop("depends_on_json", "[]"), [])
         d["gate"] = bool(d["gate"])
         d["kind"] = d.get("kind") or "task"
@@ -188,119 +186,6 @@ def _usage(conn: sqlite3.Connection, wid: str, task_id: str) -> dict:
     }
 
 
-def stage_slot_stats(conn: sqlite3.Connection,
-                     workflow_id: str | None = None) -> dict:
-    """统计 stage 上下文槽的触发次数，作为存量模板迁移依据。
-
-    `decide_steps`：已生成、带 stage 的步骤数（模板迁移的存量面）。
-    `runs`：实际进入 stage 槽的 run 数（真实触发次数）。
-    `workflows`：涉及 stage 槽的 workflow 数。
-    `by_role`：按角色统计的 stage run 数。
-    上下文隔离只避免同一会话自判，不代表同一模型不会犯同类错误。
-    """
-    step_where = "COALESCE(stage,'')<>''"
-    run_where = "COALESCE(stage,'')<>''"
-    step_params: list = []
-    run_params: list = []
-    if workflow_id:
-        step_where += " AND workflow_id=?"
-        run_where += " AND workflow_id=?"
-        step_params.append(workflow_id)
-        run_params.append(workflow_id)
-    step_row = conn.execute(
-        f"SELECT COUNT(*) AS n, COUNT(DISTINCT workflow_id) AS w "
-        f"FROM workflow_steps WHERE {step_where}", step_params).fetchone()
-    run_row = conn.execute(
-        f"SELECT COUNT(*) AS n FROM runs WHERE {run_where}", run_params).fetchone()
-    by_role = {
-        str(r["role_slug"]): int(r["n"])
-        for r in conn.execute(
-            f"SELECT role_slug, COUNT(*) AS n FROM runs WHERE {run_where} "
-            "GROUP BY role_slug ORDER BY role_slug", run_params).fetchall()
-    }
-    return {
-        "decide_steps": int(step_row["n"] or 0),
-        "runs": int(run_row["n"] or 0),
-        "workflows": int(step_row["w"] or 0),
-        "by_role": by_role,
-    }
-
-
-def _delegation_metrics(conn: sqlite3.Connection, wf: dict,
-                        steps: list[dict]) -> dict:
-    """委派/产物可观测性（#37）。
-
-    - post_approval_artifact_sync：委派的 artifact_step 已通过（产物已落盘但仍需同步）。
-    - create_blocked：父 step 角色/创建窗口拒绝的创建尝试（events 账本）。
-    - starvation_seconds：仍被治理闸门阻塞的委派累计等待秒数（task_starvation）。
-    - request→create latency：已消费请求从登记到创建委派的耗时。
-    """
-    step_meta = {
-        str(s["step_id"]): (s["status"], s.get("ended_at")) for s in steps
-    }
-    rows = conn.execute(
-        "SELECT status, artifact_step_id, created_at FROM tasks "
-        "WHERE parent_id=? AND type='delegation' "
-        "AND (parent_workflow_id IS NULL OR parent_workflow_id=?)",
-        (wf["task_id"], wf["id"])).fetchall()
-    total = len(rows)
-
-    def _created_post_approval(row) -> bool:
-        status, ended_at = step_meta.get(str(row["artifact_step_id"] or ""), (None, None))
-        if status not in ("approved", "skipped"):
-            return False
-        ended = _parse(ended_at)
-        if ended is None:
-            return True  # 旧数据没有 ended_at：按 artifact 已通过处理
-        created = _parse(row["created_at"])
-        return created is not None and created >= ended
-
-    artifact_sync = sum(1 for r in rows if r["artifact_step_id"] and _created_post_approval(r))
-    blocked = conn.execute(
-        "SELECT COUNT(*) AS n FROM events "
-        "WHERE event_type='delegation.create_blocked' AND workflow_id=?",
-        (wf["id"],)).fetchone()["n"]
-    requests = {"pending": 0, "consumed": 0, "cancelled": 0}
-    starvation = 0.0
-    max_starvation = 0.0
-    latency_total = 0.0
-    latency_max = 0.0
-    latency_count = 0
-    now = datetime.now(timezone.utc).isoformat()
-    for r in conn.execute(
-            "SELECT s.first_seen_at FROM task_starvation s "
-            "JOIN tasks t ON t.id=s.task_id "
-            "WHERE t.parent_id=? AND t.type='delegation' "
-            "AND t.status NOT IN ('done','closed') "
-            "AND (t.parent_workflow_id IS NULL OR t.parent_workflow_id=?)",
-            (wf["task_id"], wf["id"])).fetchall():
-        age = _seconds(r["first_seen_at"], now)
-        starvation += age
-        max_starvation = max(max_starvation, age)
-    for r in conn.execute(
-            "SELECT status, created_at, consumed_at FROM delegation_requests "
-            "WHERE workflow_id=?", (wf["id"],)).fetchall():
-        status = str(r["status"] or "pending")
-        requests[status] = requests.get(status, 0) + 1
-        if status == "consumed" and r["consumed_at"]:
-            latency = _seconds(r["created_at"], r["consumed_at"])
-            latency_total += latency
-            latency_max = max(latency_max, latency)
-            latency_count += 1
-    return {
-        "total": total,
-        "post_approval_artifact_sync": artifact_sync,
-        "create_blocked": int(blocked or 0),
-        "requests": requests,
-        "starvation_seconds": round(starvation, 1),
-        "max_starvation_seconds": round(max_starvation, 1),
-        "request_create_latency_seconds": round(latency_total, 1),
-        "avg_request_create_seconds": (
-            round(latency_total / latency_count, 1) if latency_count else 0.0),
-        "max_request_create_seconds": round(latency_max, 1),
-    }
-
-
 def compute(conn: sqlite3.Connection, wid: str) -> dict:
     wf = _workflow(conn, wid)
     if wf is None:
@@ -408,8 +293,6 @@ def compute(conn: sqlite3.Connection, wid: str) -> dict:
             "active_seconds": round(active_seconds, 1),
         },
         "evidence": {"packets": evidence},
-        "delegations": _delegation_metrics(conn, wf, steps),
-        "stage_slot": stage_slot_stats(conn, wid),
         "tokens": _usage(conn, wid, wf["task_id"]),
     }
 
@@ -451,7 +334,7 @@ def actual_graph(conn: sqlite3.Connection, wid: str) -> dict:
             "decision_authority": s.get("decision_authority") or "",
             "status": s["status"],
             "run_id": s.get("run_id"),
-            "cycle_key": s.get("cycle_key"),
+            "slice_key": s.get("slice_key"),
             "source_step_id": s.get("source_step_id"),
             "rework_count": s.get("rework_count") or 0,
             "origin": "generated" if s.get("source_step_id") else "actual",

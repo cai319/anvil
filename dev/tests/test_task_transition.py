@@ -74,9 +74,7 @@ def test_task_status_sql_is_centralized():
     root = Path(__file__).resolve().parents[1] / "backend" / "anvil"
     offenders = []
     for path in root.rglob("*.py"):
-        # The tasks service package (tasks/) owns this write via transition.py;
-        # tests/test_task_service_split.py pins it to that module.
-        if path.name == "tasks.py" or path.parent.name in ("tasks", "db"):
+        if path.name in ("tasks.py", "db.py"):
             continue
         if "UPDATE tasks SET status" in path.read_text(encoding="utf-8"):
             offenders.append(str(path.relative_to(root)))
@@ -90,7 +88,7 @@ def test_no_runtime_dispatch_status_mirror_writes():
     root = Path(__file__).resolve().parents[1] / "backend" / "anvil"
     offenders = []
     for path in root.rglob("*.py"):
-        if path.parent.name == "db":  # 历史 migration 保留（db 包）
+        if path.name == "db.py":  # 历史 migration 保留
             continue
         if "UPDATE tasks SET dispatch_status" in path.read_text(encoding="utf-8"):
             offenders.append(str(path.relative_to(root)))
@@ -102,33 +100,3 @@ def test_run_status_enum_includes_suspended():
     from anvil.schemas import RunStatus
 
     assert RunStatus("suspended") is RunStatus.suspended
-
-
-def test_update_task_fields_is_the_canonical_non_status_writer(conn):
-    task = tasks_service.create(conn, title="meta")
-    changed = tasks_service.update_task_fields(
-        conn, task["id"], fields={"planner": "cindy", "repo": "r1"})
-    assert changed == 1
-    after = tasks_service.get(conn, task["id"])
-    assert after["planner"] == "cindy" and after["repo"] == "r1"
-    assert after["status"] == "todo"
-    conn.commit()
-
-
-def test_update_task_fields_rejects_smuggled_status(conn):
-    task = tasks_service.create(conn, title="guard")
-    with pytest.raises(ValueError):
-        tasks_service.update_task_fields(
-            conn, task["id"], fields={"status": "done"})
-    assert tasks_service.get(conn, task["id"])["status"] == "todo"
-
-
-def test_update_task_fields_bulk_requires_scope(conn):
-    tasks_service.create(conn, title="bulk")
-    with pytest.raises(ValueError):
-        tasks_service.update_task_fields(conn, None, fields={"repo": "r"})
-    changed = tasks_service.update_task_fields(
-        conn, None, fields={"repo": "r"}, extra_where="title=?",
-        extra_params=("bulk",), touch_updated_at=False)
-    assert changed == 1
-    conn.commit()

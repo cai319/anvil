@@ -67,7 +67,7 @@ async def test_run_out_keeps_all_lifecycle_fields(client, app):
     assert run["status"] == "running"
     for key in ("profile_snapshot", "worktree_path", "native_session_id",
                 "log_path", "prompt", "step_id", "workflow_id",
-                "failure_class", "cycle_key", "dispatch_id", "origin",
+                "failure_class", "slice_key", "dispatch_id", "origin",
                 "context_return_context_key", "context_return_run_id",
                 "context_return_after_turn", "context_returned_at",
                 "recovery_count", "next_retry_at", "recovered_by",

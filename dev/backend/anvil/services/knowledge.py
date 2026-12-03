@@ -13,6 +13,7 @@ import math
 import re
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 
 from .. import config
 from ..util import jdumps, jloads, now_iso, read_text_file
@@ -23,31 +24,8 @@ NOTE_KINDS = {
     "module_knowledge", "decision", "note", "personal_lesson",
 }
 NOTE_SCOPES = {"task", "role", "unclassified"}
-
-# v1.8x #235 decision (spec §6 Out of Scope): knowledge/memory stays task-scoped.
-# Cycle/slice-specific knowledge is out of scope for v1.8x and must flow through
-# Cycle Entry Materials and the published Working Set — never a new knowledge
-# store. Note scopes therefore stay {task, role, unclassified}; there is no
-# cycle/slice scope.
-KNOWLEDGE_SCOPE_DECISION = (
-    "v1.8x keeps knowledge/memory task-scoped; cycle/slice-specific knowledge "
-    "is out of scope and goes through materials/Working Set, not a new store."
-)
-
-# Context visibility for a knowledge row (spec Appendix A: task|cycle|slice|private).
-# Task-scoped notes are visible to the whole task; role-scoped and unclassified
-# notes are private to the owning role. No knowledge row is cycle/slice-scoped
-# in v1.8x, so those two visibility values never apply here.
-_VISIBILITY_BY_SCOPE = {
-    "task": "task",
-    "role": "private",
-    "unclassified": "private",
-}
-
-
-def visibility_for_scope(scope: str | None) -> str:
-    """Map a note scope to the v1.8x context visibility vocabulary."""
-    return _VISIBILITY_BY_SCOPE.get(str(scope or ""), "private")
+ROLE_KINDS = ("vulnerability_pattern", "failure_scenario", "module_knowledge",
+              "decision", "note", "personal_lesson")
 
 _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9_./\-一-鿿]+$")
 _TEXT_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|[㐀-鿿]+")
@@ -262,6 +240,14 @@ def _like_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def _scope_clause(scope: str, task_id: str | None) -> tuple[str, list]:
+    if scope == "task":
+        return ("n.scope='task' AND n.task_id=?", [task_id])
+    if scope == "role":
+        return ("n.scope='role'", [])
+    return ("(n.scope='role' OR (n.scope='task' AND n.task_id=?))", [task_id])
+
+
 def _base_where(role: str, task_id: str | None, scope: str,
                 kinds: tuple[str, ...] | None, tags: tuple[str, ...] | None,
                 repo: str | None, module: str | None,
@@ -334,12 +320,9 @@ def _row_hit(row, snippet: str, score: float, why: list[str],
             row["kind"], title or "", tldr or "", row["content"] or "", fields,
             strict_kind=False)
         ready = not submission_errors
-    cycle_key = row["cycle_key"] if "cycle_key" in row.keys() else None
-    visibility = visibility_for_scope(row["scope"])
     return {
         "id": row["id"], "path": row["path"], "kind": row["kind"],
         "scope": row["scope"], "task_id": row["task_id"],
-        "cycle_key": cycle_key, "visibility": visibility,
         "source_task": row["source_task"], "tags": tags,
         "repo": row["repo"],
         "repo_id": row["repo_id"] if "repo_id" in row.keys() else None,
@@ -361,7 +344,6 @@ def _row_hit(row, snippet: str, score: float, why: list[str],
         "provenance": {
             "id": row["id"], "path": row["path"], "kind": row["kind"],
             "scope": row["scope"], "task_id": row["task_id"],
-            "cycle_key": cycle_key, "visibility": visibility,
             "source_task": row["source_task"], "tags": tags,
             "repo": row["repo"],
             "repo_id": row["repo_id"] if "repo_id" in row.keys() else None,
@@ -436,6 +418,10 @@ def _bound_repo_refs(conn, task_id: str | None) -> tuple[list[str], list[str]]:
     names = [str(r["repo"]) for r in rows if r["repo"]]
     ids = [str(r["repo_id"]) for r in rows if r["repo_id"]]
     return names, ids
+
+
+def _bound_repos(conn, task_id: str | None) -> list[str]:
+    return _bound_repo_refs(conn, task_id)[0]
 
 
 def scope_repos(conn, task_id: str | None, task_repo: str | None) -> list[str] | None:
@@ -754,12 +740,11 @@ def latest_task_snapshot(conn: sqlite3.Connection, role_slug: str,
     """最近任务快照；slice_key 给定时只看本切片 + task-wide 快照。"""
     clause = ""
     params: list = [role_slug, task_id]
-    cycle_expr = "cycle_key"
     if slice_key:
-        clause = f"AND ({cycle_expr}=? OR {cycle_expr} IS NULL) "
+        clause = "AND (slice_key=? OR slice_key IS NULL) "
         params.append(slice_key)
     else:
-        clause = f"AND {cycle_expr} IS NULL "
+        clause = "AND slice_key IS NULL "
     row = conn.execute(
         "SELECT * FROM notes WHERE role_slug=? AND kind='task_snapshot' "
         "AND task_id=? AND scope='task' " + clause +
@@ -884,25 +869,18 @@ def _format_hit(hit: dict, max_chars: int = 500) -> str:
     return f"- [{meta}] {str(hit.get('snippet') or '')[:max_chars]} (path: {hit.get('path')})"
 
 
-def record_hits(conn: sqlite3.Connection, note_ids: list[str], *,
-                commit: bool = True) -> int:
-    """记录角色知识被实际加入上下文的命中；UI 搜索不应调用。
-
-    命中合并为单条 ``UPDATE ... WHERE id IN (...)``，避免逐条写放大；
-    ``commit=False`` 时把提交延后给调用方（一次唤醒只提交一次）。
-    """
+def record_hits(conn: sqlite3.Connection, note_ids: list[str]) -> int:
+    """记录角色知识被实际加入上下文的命中；UI 搜索不应调用。"""
     ids = list(dict.fromkeys(str(x) for x in note_ids if x))
     if not ids:
         return 0
     now = now_iso()
-    placeholders = ",".join("?" for _ in ids)
-    conn.execute(
-        "UPDATE notes SET hit_count=COALESCE(hit_count,0)+1, last_hit_at=? "
-        f"WHERE id IN ({placeholders})",
-        [now, *ids],
-    )
-    if commit:
-        conn.commit()
+    for note_id in ids:
+        conn.execute(
+            "UPDATE notes SET hit_count=COALESCE(hit_count,0)+1, last_hit_at=? WHERE id=?",
+            (now, note_id),
+        )
+    conn.commit()
     return len(ids)
 
 
@@ -1191,3 +1169,6 @@ def reindex_notes(conn: sqlite3.Connection, role_slug: str, *,
     return {"role": role_slug, "scanned": scanned, "updated": updated,
             "skipped": skipped, "dry_run": dry_run}
 
+
+# 设计文档中的名字；保留别名避免调用方按旧名导入失败。
+reindex_role_notes = reindex_notes

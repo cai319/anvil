@@ -172,17 +172,17 @@ def set_manual(conn: sqlite3.Connection, task_id: str, values: Any, *,
              1.0, 1.0, "[]", ref.get("reason") or "人工指定",
              "shared", repo_row["id"], 1 if idx == 0 else 0, now, now),
         )
-    from .tasks.transition import update_task_fields
     if refs:
-        update_task_fields(
-            conn, task_id,
-            fields={"repo": refs[0]["repo"], "knowledge_mode": "bound"}, now=now)
+        conn.execute(
+            "UPDATE tasks SET repo=?, knowledge_mode='bound', updated_at=? WHERE id=?",
+            (refs[0]["repo"], now, task_id))
     else:
-        update_task_fields(
-            conn, task_id, fields={"repo": None, "knowledge_mode": "temp"}, now=now)
+        conn.execute(
+            "UPDATE tasks SET repo=NULL, knowledge_mode='temp', updated_at=? WHERE id=?",
+            (now, task_id))
     if lock:
-        update_task_fields(
-            conn, task_id, fields={"knowledge_repos_locked": 1}, now=now)
+        conn.execute("UPDATE tasks SET knowledge_repos_locked=1, updated_at=? WHERE id=?",
+                     (now, task_id))
     _audit(conn, task_id, "task.knowledge_bind_manual",
            {"source": source, "repos": refs, "locked": lock})
     if commit:
@@ -298,10 +298,9 @@ def auto_bind(conn: sqlite3.Connection, task: dict, *, commit: bool = True) -> d
             conn.execute(
                 "UPDATE task_knowledge_repos SET is_primary=CASE WHEN repo=? THEN 1 ELSE 0 END "
                 "WHERE task_id=?", (primary, task_id))
-            from .tasks.transition import update_task_fields
-            update_task_fields(
-                conn, task_id,
-                fields={"repo": primary, "knowledge_mode": "bound"}, now=now_iso())
+            conn.execute(
+                "UPDATE tasks SET repo=?, knowledge_mode='bound', updated_at=? WHERE id=?",
+                (primary, now_iso(), task_id))
         else:
             create_mode = str(getattr(config, "KNOWLEDGE_REPO_CREATE_MODE", "auto")).lower()
             threshold = float(getattr(config, "KNOWLEDGE_REPO_CREATE_THRESHOLD", 0.5))
@@ -317,10 +316,9 @@ def auto_bind(conn: sqlite3.Connection, task: dict, *, commit: bool = True) -> d
                 except Exception:  # noqa: BLE001 —— 建目录失败不阻断任务
                     pass
             elif not applied:
-                from .tasks.transition import update_task_fields
-                update_task_fields(
-                    conn, task_id,
-                    fields={"repo": None, "knowledge_mode": "temp"}, now=now_iso())
+                conn.execute(
+                    "UPDATE tasks SET repo=NULL, knowledge_mode='temp', updated_at=? "
+                    "WHERE id=?", (now_iso(), task_id))
 
         _audit(conn, task_id, "task.knowledge_bind", {
             "mode": mode,
@@ -358,9 +356,8 @@ def apply_cindy_draft(conn: sqlite3.Connection, task_id: str, tree: dict, *,
     tags = knowledge_service.normalize_tags(tree.get("tags") or [])
     current_tags = jloads(task["tags_json"] or "[]", [])
     if tags and not current_tags:
-        from .tasks.transition import update_task_fields
-        update_task_fields(
-            conn, task_id, fields={"tags_json": jdumps(tags)}, now=now_iso())
+        conn.execute("UPDATE tasks SET tags_json=?, updated_at=? WHERE id=?",
+                     (jdumps(tags), now_iso(), task_id))
         _audit(conn, task_id, "task.tags_cindy", {"tags": tags})
     if "knowledge_repos" not in tree:
         if commit:
@@ -387,10 +384,9 @@ def apply_cindy_draft(conn: sqlite3.Connection, task_id: str, tree: dict, *,
         conn.execute(
             "UPDATE task_knowledge_repos SET is_primary=CASE WHEN repo=? THEN 1 ELSE 0 END "
             "WHERE task_id=?", (primary, task_id))
-        from .tasks.transition import update_task_fields
-        update_task_fields(
-            conn, task_id,
-            fields={"repo": primary, "knowledge_mode": "bound"}, now=now_iso())
+        conn.execute(
+            "UPDATE tasks SET repo=?, knowledge_mode='bound', updated_at=? WHERE id=?",
+            (primary, now_iso(), task_id))
     _audit(conn, task_id, "task.knowledge_bind_cindy", {
         "repos": refs, "tags": tags,
     })

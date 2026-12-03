@@ -9,9 +9,7 @@ from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import TaskOut
 from . import events
 
-from ..api_models import ContractRouter
-
-router = ContractRouter()
+router = APIRouter()
 
 
 @router.post("/control/tick")

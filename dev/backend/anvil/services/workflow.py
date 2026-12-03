@@ -18,14 +18,12 @@ from __future__ import annotations
 # 兼容：调用方/测试仍可能访问 workflow.reviews 等子模块属性。
 from .. import config  # noqa: F401
 from . import dossier, leases, ledger, reviews, weights  # noqa: F401
-from . import workflow_state  # noqa: F401  (#184 canonical status writer)
 from .workflow_common import (  # noqa: F401
-    STEP_DONE, _steps, get_workflow, get_for_task, list_for_task,
+    RUN_ACTIVE, STEP_DONE, _steps, get_workflow, get_for_task, list_for_task,
     _assert_current_run, _step_activity, _mention, open_delegations,
     child_task_wait_state, _assert_delegations_done, _close_child_task_rows,
     close_step_delegations, _transitive_downstream, _held_lifecycles,
-    workflow_lifecycle_lock, lifecycle_lock_metrics,
-    reset_lifecycle_lock_metrics, logger
+    workflow_lifecycle_lock, logger
 )
 
 from .workflow_definition import (  # noqa: F401
@@ -38,8 +36,7 @@ from .workflow_definition import (  # noqa: F401
     _workflow_roles, _validate_issue_board, _participant_roles, _definition_roles,
     definition_roles,
     preview_participant_sync, sync_workflow_participants, validate_role_coverage,
-    validate_definition, reject_legacy_top_level_loop, enforce_brief_coverage,
-    terminate_running_workflows, _terminate_running_workflow,
+    validate_definition, terminate_running_workflows, _terminate_running_workflow,
     _clear_restarted_slice_contexts, create_workflow, _create_workflow_locked
 )
 
@@ -60,25 +57,21 @@ from .workflow_execution import (  # noqa: F401
 
 from .workflow_review import (  # noqa: F401
     decide_step, _decide_step_locked, escalate_step, _escalate_step_locked,
-    review_step, _review_step_locked, replan_slice, replan_step,
-    _replan_slice_locked, gates, task_review_blocker,
+    review_step, _review_step_locked, gates, task_review_blocker,
     finalize_task_review_if_ready, _finalize_if_done
 )
 
 __all__ = [
-    'STEP_DONE', 'get_workflow', 'get_for_task', 'list_for_task',
+    'RUN_ACTIVE', 'STEP_DONE', 'get_workflow', 'get_for_task', 'list_for_task',
     'open_delegations', 'child_task_wait_state', 'close_step_delegations',
     'workflow_lifecycle_lock', 'logger', 'normalize_definition', 'LOOP_PHASES',
     'LOOP_HINT_PHASES', 'SLICE_ID_RE', 'LOOP_RESERVED_IDS', 'SLICE_COLLAB_RULE',
     'apply_slice_plan', 'preview_participant_sync', 'sync_workflow_participants',
     'definition_roles', 'validate_role_coverage', 'validate_definition',
-    'reject_legacy_top_level_loop', 'enforce_brief_coverage',
     'terminate_running_workflows',
     'create_workflow', 'RevisionConflict', 'preview_revision', 'apply_revision',
     'explain_dispatch', 'step_prompt', 'advance', 'resume_runs_for_task',
     'renew_step_lease_for_run', 'submit_step', 'retry_step', 'check_step_run_restart',
     'rebind_run_to_step', 'fail_step', 'decide_step', 'escalate_step', 'review_step',
-    'replan_slice', 'replan_step',
-    'gates', 'task_review_blocker', 'finalize_task_review_if_ready',
-    'workflow_state'
+    'gates', 'task_review_blocker', 'finalize_task_review_if_ready'
 ]

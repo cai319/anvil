@@ -3,38 +3,13 @@ from __future__ import annotations
 
 import time
 
-from .. import config, run_status
 from ..db import open_conn
 from ..util import jdumps, now_iso
 from . import ledger
-from .wake_context import WakeMemo
 from .daemon_common import (
     _DeliveryError, _Queued, _Role, _SpawnSpec, clear_session, context_key,
     context_parts, frame_user_message, logger, task_id_of,
 )
-
-
-def _queue_rank(item: "_Queued", now: float) -> int:
-    """有效优先级：原始 priority 按等待时长老化（数值越小越先投递）。
-
-    老化确保持续到来的高优先级消息（return/delegation）不会把普通步骤
-    永久压在队尾；同有效优先级仍由稳定排序保持 FIFO。
-    """
-    priority = int(getattr(item, "priority", 100))
-    interval = float(config.DELIVERY_QUEUE_AGING_SECONDS or 0)
-    step = int(config.DELIVERY_QUEUE_AGING_STEP or 0)
-    if interval <= 0 or step <= 0:
-        return priority
-    enqueued = float(getattr(item, "enqueued_at", now))
-    age = max(0.0, now - enqueued)
-    boost = int(age // interval) * step
-    return max(0, priority - boost)
-
-
-def order_queue(items, *, now: float | None = None) -> list:
-    """按「优先级 + 等待时长老化」排序（稳定排序，等键保持 FIFO）。"""
-    stamp = time.time() if now is None else now
-    return sorted(items, key=lambda item: _queue_rank(item, stamp))
 
 
 class DeliveryQueueMixin:
@@ -43,14 +18,11 @@ class DeliveryQueueMixin:
                            prompt: str, run_id: str | None = None,
                            task_id: str | None = None,
                            slice_key: str | None = None,
-                           slice_id: str | None = None,
-                           stage: str | None = None,
                            priority: int = 100,
                            model_pool: list[str] | None = None,
                            context_window_floor: int | None = None,
                            runtime_id: str | None = None,
-                           workspace_path: str | None = None,
-                           sandbox_policy: dict | None = None) -> dict:
+                           workspace_path: str | None = None) -> dict:
         """确保角色进程存活（必要时 --resume/新建）并投递一条消息。
 
         消息按 task_id 进入角色队列；如果角色正忙（或前面排着别的任务），
@@ -64,17 +36,12 @@ class DeliveryQueueMixin:
             context_window_floor=(int(context_window_floor)
                                   if context_window_floor not in (None, "", 0) else None),
             runtime_id=runtime_id, workspace_path=workspace_path,
-            sandbox_policy=dict(sandbox_policy or {}),
-            sandbox_policy_digest=(str(sandbox_policy.get("policy_digest"))
-                                   if isinstance(sandbox_policy, dict)
-                                   and sandbox_policy.get("policy_digest") else None),
         )
         r = self._role(role)
         with r.lock:
             self._deliver_locked(conn, r, _Queued(
                 text=prompt, run_id=run_id, task_id=task_id, spec=spec,
-                slice_key=slice_key, slice_id=slice_id, stage=stage,
-                priority=priority,
+                slice_key=slice_key, priority=priority,
                 wake_note=self._run_wake_note(conn, run_id)))
             queued = any(item.run_id == run_id for item in r.queue) if run_id else bool(r.queue)
             run_status = None
@@ -98,6 +65,22 @@ class DeliveryQueueMixin:
                 "run_status": run_status,
                 "error": delivery_error,
             }
+
+    def deliver(self, conn, role: str, prompt: str, run_id: str | None = None,
+                task_id: str | None = None, slice_key: str | None = None,
+                priority: int = 100) -> bool:
+        """向已存在的常驻进程投递消息（无进程返回 False，由调用方走 spawn 路径）。"""
+        r = self._roles.get(role)
+        if r is None or r.proc is None or r.proc.poll() is not None:
+            return False
+        with r.lock:
+            spec = r.loaded_spec or _SpawnSpec(
+                executable="", args_new=[], args_resume=[], ctx={}, cwd="", env={})
+            self._deliver_locked(conn, r, _Queued(
+                text=prompt, run_id=run_id, task_id=task_id, spec=spec,
+                slice_key=slice_key, priority=priority,
+                wake_note=self._run_wake_note(conn, run_id)))
+            return True
 
     def cancel_task(self, role: str, task_id: str) -> bool:
         """任务删除：丢弃该任务的消息、删除其上下文槽。
@@ -148,7 +131,7 @@ class DeliveryQueueMixin:
                 cur = conn.execute(
                     "UPDATE role_sessions SET status='dead', pid=NULL, busy_since=NULL, "
                     "current_task_id=NULL, current_run_id=NULL, current_step_id=NULL, "
-                    "current_context_key=NULL, current_slice_key=NULL, current_stage=NULL, "
+                    "current_context_key=NULL, current_slice_key=NULL, "
                     "updated_at=? WHERE role_slug=? AND current_run_id=?",
                     (now_iso(), role, run_id))
                 conn.commit()
@@ -192,7 +175,7 @@ class DeliveryQueueMixin:
                 cur = conn.execute(
                     "UPDATE role_sessions SET status='dead', busy_since=NULL, "
                     "current_task_id=NULL, current_run_id=NULL, current_step_id=NULL, "
-                    "current_context_key=NULL, current_slice_key=NULL, current_stage=NULL, "
+                    "current_context_key=NULL, current_slice_key=NULL, "
                     "updated_at=? WHERE role_slug=? AND current_run_id=?",
                     (now_iso(), role, run_id))
                 conn.commit()
@@ -235,18 +218,16 @@ class DeliveryQueueMixin:
                     queued.text = item.text
                     queued.spec = item.spec
                     queued.slice_key = item.slice_key
-                    queued.slice_id = item.slice_id
-                    queued.stage = item.stage
                     queued.task_id = item.task_id
                     queued.wake_note = item.wake_note
                     queued.priority = min(int(queued.priority), int(item.priority))
-                    r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
+                    r.queue.sort(key=lambda q: int(q.priority))
                     if not r.busy:
                         self._flush_next_locked(conn, r)
                     return
         r.queue.append(item)
         # 稳定排序：同 priority 内保持 FIFO；return/step 可以插到普通 mention 前。
-        r.queue.sort(key=lambda q: _queue_rank(q, time.time()))
+        r.queue.sort(key=lambda q: int(q.priority))
         if not r.busy:
             self._flush_next_locked(conn, r)
 
@@ -296,7 +277,7 @@ class DeliveryQueueMixin:
             runs_service.set_status(
                 conn, item.run_id, "failed", ended_at=now_iso(),
                 failure_class="delivery_error",
-                from_statuses=run_status.ACTIVE_RUN_STATUSES,
+                from_statuses=runs_service.ACTIVE_RUN_STATUSES,
             )
         self._audit_session(
             conn, r.role, item.task_id, "queue.delivery_failed",
@@ -314,18 +295,14 @@ class DeliveryQueueMixin:
         """FIFO 处理队列；跳过已终态/不可投递 run，单条投递失败不阻塞后续消息。"""
         while r.queue:
             item = r.queue.pop(0)
-            # 一次唤醒的上下文去重缓存：投影与上下文包共享，末尾统一提交命中。
-            item.wake_memo = WakeMemo()
             if not self._run_dispatchable(conn, item.run_id):
                 self._queue_drop(conn, r, item, "run is terminal or not dispatchable")
                 continue
-            target_key = context_key(item.task_id, item.slice_key,
-                                     stage=item.stage, slice_id=item.slice_id)
+            target_key = context_key(item.task_id, item.slice_key)
             same_context = (
                 r.proc is not None
                 and r.proc.poll() is None
                 and r.context_key == target_key
-                and r.sandbox_policy_digest == item.spec.sandbox_policy_digest
             )
             try:
                 if same_context:
@@ -350,8 +327,7 @@ class DeliveryQueueMixin:
         try:
             self.on_project(
                 r.role, item.run_id, item.task_id,
-                item.spec.workspace_path or item.spec.cwd,
-                memo=getattr(item, "wake_memo", None))
+                item.spec.workspace_path or item.spec.cwd)
             r.last_projected_run_id = item.run_id
         except Exception:  # noqa: BLE001 —— 投影失败不阻断消息
             self._log(r.role, f"[anvil] projection failed for run {item.run_id}")
@@ -364,8 +340,7 @@ class DeliveryQueueMixin:
 
     def _switch_context_locked(self, conn, r: _Role, item: _Queued) -> bool:
         """在 turn 边界切换任务上下文：保存当前槽 → 重开进程 → 恢复目标槽。"""
-        target_key = context_key(item.task_id, item.slice_key,
-                                 stage=item.stage, slice_id=item.slice_id)
+        target_key = context_key(item.task_id, item.slice_key)
         # 1) 保存当前上下文
         if r.context_key:
             self._slot_persist(r, status="idle", conn=conn)
@@ -377,39 +352,6 @@ class DeliveryQueueMixin:
         finally:
             r.switching = False
 
-    def _seed_slot_from_legacy_cycle(self, conn, r: _Role, item: _Queued,
-                                     target_key: str):
-        """旧 per-cycle 槽 → 新 per-slice 槽的非破坏性种子化。
-
-        旧槽保留（不删除、不清 session）；新槽只继承 workspace/cwd/model 等
-        稳定投影，不直接复用旧 native session（否则同一 cycle 的多个 slice
-        会共享一份对话）。知识/摘要由 CIC 按 cycle 注入。
-        """
-        legacy_key = context_key(item.task_id, item.slice_key, stage=item.stage)
-        legacy = self._slot_load(conn, r.role, legacy_key)
-        if legacy is None:
-            return None
-        now = now_iso()
-        conn.execute(
-            "INSERT INTO role_task_sessions "
-            "(role_slug, task_key, task_id, slice_key, cycle_key, slice_id, "
-            " session_id, runtime_id, cwd, workspace_path, model_id, status, "
-            " context_tokens, last_seen_activity_id, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,'',?,?,?,?, 'idle', 0, 0, ?,?) "
-            "ON CONFLICT(role_slug, task_key) DO NOTHING",
-            (r.role, target_key, item.task_id, item.slice_id, item.slice_key,
-             item.slice_id, legacy["runtime_id"], legacy["cwd"],
-             legacy["workspace_path"], legacy["model_id"], now, now))
-        conn.commit()
-        self._audit_session(
-            conn, r.role, item.task_id, "context.legacy_seeded",
-            {"legacy_key": legacy_key, "target_key": target_key,
-             "cycle_key": item.slice_key, "slice_id": item.slice_id})
-        self._log(
-            r.role,
-            f"[anvil] seed per-slice context {target_key} from legacy {legacy_key}")
-        return self._slot_load(conn, r.role, target_key)
-
     def _switch_context_inner(self, conn, r: _Role, item: _Queued,
                               target_key: str) -> bool:
         if r.proc is not None and r.proc.poll() is None:
@@ -420,24 +362,16 @@ class DeliveryQueueMixin:
             self._clear_current_locked(r)
             # 计划内切走旧上下文：旧 run 不能永久停在 running，否则依赖它
             # 结束的 resolver/看门狗会一直等一个已经不在执行的 turn。
-            # 这是正常上下文切换而非后端重启：用 idle 标记，避免混入
-            # system_restart 恢复队列、消耗恢复预算并误导 UI。
             if old_run_id:
                 from . import runs as runs_service
                 runs_service.set_status(
-                    conn, old_run_id, "suspended", from_statuses=("running",),
-                    suspend_kind=runs_service.SUSPEND_IDLE)
+                    conn, old_run_id, "suspended", from_statuses=("running",))
             # 旧槽只是释放进程，session 仍可恢复：槽状态回到 idle。
             if r.context_key:
                 self._slot_persist(r, status="idle", conn=conn)
         # 3) 加载目标槽
         row = self._slot_load(conn, r.role, target_key)
-        if row is None and item.slice_id and item.slice_key \
-                and item.slice_id != item.slice_key:
-            row = self._seed_slot_from_legacy_cycle(conn, r, item, target_key)
         r.context_key = target_key
-        r.current_slice_id = item.slice_id
-        r.current_slice_key = item.slice_key
         r.loaded_spec = item.spec
         r.slot_seen_activity = int(row["last_seen_activity_id"] or 0) if row else 0
         r.model_id = (row["model_id"] if row else None)
@@ -466,7 +400,7 @@ class DeliveryQueueMixin:
                 from . import memory as memory_service
                 memory_service.consolidate_context(
                     conn, r.role, item.task_id, rotate_reason, None,
-                    slice_key=item.slice_key)
+                    slice_key=context_parts(target_key)[1])
             except Exception:  # noqa: BLE001 —— 快照失败不阻断恢复
                 self._log(r.role, f"[anvil] knowledge snapshot failed ({rotate_reason})")
         r.session_id = row["session_id"] if resume else None
@@ -476,11 +410,9 @@ class DeliveryQueueMixin:
             # 否则首个无 usage 的 synthetic/API 事件会再次触发硬阈值轮换，形成死循环。
             r.context_tokens = 0
         if resume:
-            target_task_id = context_parts(target_key)[0]
-            # 交接按 cycle 过滤：上下文 identity 是 step_id，但时间线/inbox 属于 cycle。
+            target_task_id, target_slice_key = context_parts(target_key)
             r.handoff_pending = self._slot_handoff(
-                conn, r.role, target_task_id, item.slice_key, r.slot_seen_activity,
-                slice_id=item.slice_id)
+                conn, r.role, target_task_id, target_slice_key, r.slot_seen_activity)
         self._log(
             r.role,
             f"[anvil] context switch → {target_key} "
@@ -530,13 +462,11 @@ class DeliveryQueueMixin:
         if not item.task_id:
             return text[:start] + text[end:]
         unread = agent_inbox.unread_count(
-            conn, r.role, item.task_id, cycle_key=item.slice_key,
-            slice_id=item.slice_id)
+            conn, r.role, item.task_id, slice_key=item.slice_key)
         if not unread:
             return text[:start] + text[end:]
         items = agent_inbox.items(
-            conn, r.role, item.task_id, limit=3, cycle_key=item.slice_key,
-            slice_id=item.slice_id)
+            conn, r.role, item.task_id, limit=3, slice_key=item.slice_key)
         lines = "\n".join(f"- [{i['role']}] {i['text'][:300]}" for i in items)
         block = (
             "<!-- ANVIL:UNREAD_START -->\n"
@@ -561,19 +491,15 @@ class DeliveryQueueMixin:
                 {"run_id": item.run_id})
             return False
         self._project_before_delivery(conn, r, item)
-        memo = getattr(item, "wake_memo", None)
         spec = item.spec
         r.loaded_spec = spec
         if spec.model_pool:
             r.model_pool = list(spec.model_pool)
         if spec.context_window_floor:
             r.context_window_floor = spec.context_window_floor
-        # 上下文已按任务/切片切换；_context_hint 不应再提示“任务已切换，建议重置”。
+        # 上下文已按任务切换；_context_hint 不应再提示“任务已切换，建议重置”。
         r.last_task_id = item.task_id
         r.last_slice_key = item.slice_key
-        r.last_slice_id = item.slice_id
-        r.current_slice_id = item.slice_id
-        r.current_slice_key = item.slice_key
         task_prefix = (
             f"当前任务 ID：{item.task_id}\n"
             "（环境变量 ANVIL_TASK_ID 可能已过期，请以此为准）\n\n"
@@ -581,153 +507,39 @@ class DeliveryQueueMixin:
         if item.slice_key:
             task_prefix += (f"当前切片：{item.slice_key}\n"
                             "（本切片的会话上下文与其他切片隔离）\n\n")
-        packet_text = None
-        rendered_note = self._run_wake_note(conn, item.run_id) if item.run_id else None
         if r.cic_pending:
-            # v1.8x #221：Slice 冷唤醒优先使用公开 context_packet（按地址
-            # 必选/可选区块）。默认关闭；必选输入缺失时记录 blocked 清单并
-            # 回退旧链路，避免阻塞存量执行。
-            cold_packet_done = False
-            if (getattr(config, "CONTEXT_PACKET_V18X", False)
-                    and item.slice_id):
-                from . import context_packet
-                try:
-                    cold = context_packet.build_context_packet(
-                        conn, run_id=item.run_id, task_id=item.task_id,
-                        role_slug=r.role, slice_id=item.slice_id,
-                        stage=item.stage or None, warm=False,
-                        wake_note=rendered_note)
-                except context_packet.MissingRequiredInput as exc:
-                    cold = None
-                    try:
-                        blocked = context_packet.build_context_packet(
-                            conn, run_id=item.run_id, task_id=item.task_id,
-                            role_slug=r.role, slice_id=item.slice_id,
-                            stage=item.stage or None, warm=False,
-                            wake_note=rendered_note, allow_blocked=True)
-                        context_packet.record(conn, blocked)
-                        conn.commit()
-                    except Exception:  # noqa: BLE001
-                        pass
-                    self._audit_session(
-                        conn, r.role, item.task_id, "context_packet.blocked",
-                        {"run_id": item.run_id, "missing": exc.missing})
-                if cold is not None:
-                    if memo is not None:
-                        memo.flush(conn, commit=False)
-                    context_packet.record(conn, cold)
-                    conn.commit()
-                    packet_text = cold.render()
-                    r.cic_pending = False
-                    cold_packet_done = True
-            if not cold_packet_done:
-                # 规划/澄清冷唤醒：由上下文装配器产出唯一一个上下文包，替代
-                # “CIC + run prompt” 的双份注入。
-                stage = None
-                if item.run_id and getattr(config, "CONTEXT_ASSEMBLER_V2", True):
-                    from . import context_assembler
-                    stage = context_assembler.packet_stage_for_run(
-                        conn, item.run_id)
-                if stage:
-                    packet = context_assembler.build_wake_packet(
-                        conn, run_id=item.run_id, role=r.role,
-                        task_id=item.task_id, stage=stage, warm=False,
-                        slice_key=item.slice_key, wake_note=rendered_note,
-                        memo=memo)
-                    if memo is not None:
-                        # 命中批量写与包的 manifest 落库共用同一次提交。
-                        memo.flush(conn, commit=False)
-                    context_assembler.record_packet(conn, packet)
-                    conn.commit()
-                    packet_text = packet.render()
-                    r.cic_pending = False
-                else:
-                    prefix = self._build_cic(
-                        conn, r.role, item.task_id, run_id=item.run_id,
-                        slice_key=item.slice_key, memo=memo,
-                        slice_id=item.slice_id) + "\n\n" + task_prefix
-                    r.cic_pending = False
-        elif item.run_id:
-            # warm 唤醒：native session 已存在且 cic_pending=false，只投递增量
-            # （wake note / 新未读 / 简报-workflow 状态），不重复完整上下文包。
-            warm_packet_done = False
-            row = conn.execute(
-                "SELECT native_session_id FROM runs WHERE id=?",
-                (item.run_id,)).fetchone()
-            if (getattr(config, "CONTEXT_PACKET_V18X", False)
-                    and item.slice_id and row is not None
-                    and row["native_session_id"]):
-                from . import context_packet
-                try:
-                    warm = context_packet.build_context_packet(
-                        conn, run_id=item.run_id, task_id=item.task_id,
-                        role_slug=r.role, slice_id=item.slice_id,
-                        stage=item.stage or None, warm=True,
-                        wake_note=rendered_note)
-                    context_packet.record(conn, warm)
-                    conn.commit()
-                    packet_text = warm.render()
-                    warm_packet_done = True
-                except Exception:  # noqa: BLE001 —— 回退旧增量包
-                    warm_packet_done = False
-            if not warm_packet_done:
-                from . import context_assembler
-                stage = None
-                if getattr(config, "CONTEXT_ASSEMBLER_V2", True):
-                    stage = context_assembler.packet_stage_for_run(
-                        conn, item.run_id)
-                if stage and row is not None and row["native_session_id"]:
-                    packet = context_assembler.build_wake_packet(
-                        conn, run_id=item.run_id, role=r.role,
-                        task_id=item.task_id, stage=stage, warm=True,
-                        slice_key=item.slice_key, slice_id=item.slice_id,
-                        wake_note=rendered_note, memo=memo)
-                    context_assembler.record_packet(conn, packet)
-                    conn.commit()
-                    packet_text = packet.render()
-                else:
-                    prefix = (r.handoff_pending
-                              + self._context_hint(
-                                  r, item.task_id, item.slice_key,
-                                  slice_id=item.slice_id)
-                              + task_prefix)
+            prefix = self._build_cic(
+                conn, r.role, item.task_id, run_id=item.run_id,
+                slice_key=item.slice_key) + "\n\n" + task_prefix
+            r.cic_pending = False
         else:
             prefix = (r.handoff_pending
-                      + self._context_hint(r, item.task_id, item.slice_key,
-                                           slice_id=item.slice_id)
+                      + self._context_hint(r, item.task_id, item.slice_key)
                       + task_prefix)
         r.handoff_pending = ""
         # 入队时的 text 只是快照；真正写 stdin 前重算一遍，纳入排队期间新增的
-        # wake_note / 未读 / continuation 头。渲染失败退回快照（快照已含入队时的
-        # wake_note，投递后即消费）；排队期间追加的新 note 仍保留给下一次投递。
-        if packet_text is not None:
-            text = packet_text
-            rendered_ok = True
-        else:
-            rendered_ok = not item.run_id
-            text = prefix + item.text
-            if item.run_id:
-                if self.on_render is None:
-                    # 没有重渲染回调：入队快照就是权威内容（仍做未读块刷新）。
+        # wake_note / 未读 / continuation 头。渲染失败退回快照，并保留 wake_note
+        # 供下一次投递消费（at-least-once）。
+        rendered_ok = not item.run_id
+        rendered_note = self._run_wake_note(conn, item.run_id) if item.run_id else None
+        text = prefix + item.text
+        if item.run_id:
+            if self.on_render is None:
+                # 没有重渲染回调：入队快照就是权威内容（仍做未读块刷新）。
+                rendered_ok = True
+            else:
+                try:
+                    rendered = self.on_render(item.run_id)
+                except Exception as exc:  # noqa: BLE001
+                    self._audit_session(
+                        conn, r.role, item.task_id, "delivery.render_failed",
+                        {"run_id": item.run_id, "error": str(exc)[:300]})
+                    rendered = None
+                if rendered:
+                    text = prefix + rendered
                     rendered_ok = True
-                else:
-                    try:
-                        rendered = self.on_render(item.run_id)
-                    except Exception as exc:  # noqa: BLE001
-                        self._audit_session(
-                            conn, r.role, item.task_id, "delivery.render_failed",
-                            {"run_id": item.run_id, "error": str(exc)[:300]})
-                        rendered = None
-                    if rendered:
-                        text = prefix + rendered
-                        rendered_ok = True
-            if self.on_render is None or not rendered_ok:
-                text = self._refresh_unread_block(conn, r, item, text)
-
-        # 唤醒装配完成：投影与上下文包累积的知识/经验命中合并成一次批量写，
-        # 在这里统一提交（装配中途不再各自 commit，减少写锁占用）。
-        if memo is not None:
-            memo.flush(conn)
+        if self.on_render is None or not rendered_ok:
+            text = self._refresh_unread_block(conn, r, item, text)
 
         # 排队期间被标记 suspended/created 的 run，真正投递时恢复 running。
         # 已 running 的排队 run 不重复写；状态迁移必须走 set_status 以写 ledger。
@@ -743,20 +555,15 @@ class DeliveryQueueMixin:
                         "SELECT status FROM runs WHERE id=?", (item.run_id,)).fetchone()
                     if again is None or again["status"] != "running":
                         return False
-            runs_service.mark_delivery_started(
-                conn, item.run_id, started_at=now_iso())
+            conn.execute(
+                "UPDATE runs SET started_at=COALESCE(started_at, ?), ended_at=NULL "
+                "WHERE id=?", (now_iso(), item.run_id))
             conn.commit()
 
         r.busy = True
         r.busy_since = time.time()
         r.current_run_id = item.run_id
         r.current_task_id = item.task_id
-        if item.run_id and r.sandbox_instance_id:
-            try:
-                runs_service.set_sandbox_instance(
-                    conn, item.run_id, r.sandbox_instance_id)
-            except Exception:  # noqa: BLE001 —— 观测列写入失败不阻断投递
-                pass
         row = (conn.execute("SELECT log_path, step_id FROM runs WHERE id=?",
                             (item.run_id,)).fetchone() if item.run_id else None)
         r.current_log_path = row["log_path"] if row else None
@@ -765,8 +572,7 @@ class DeliveryQueueMixin:
         # 投递成功后才推进「已看到」游标；失败时保留旧游标，下次恢复能补上未送达事件。
         seen = max(
             int(r.slot_seen_activity or 0),
-            self._slot_seen_activity(conn, r.role, item.task_id, item.slice_key,
-                                     slice_id=item.slice_id))
+            self._slot_seen_activity(conn, r.role, item.task_id, item.slice_key))
         self._slot_persist(r, status="busy", conn=conn)
         self._append_run_log(r, f"\n===== USER（上下文/提示词） @ {now_iso()} =====\n{text}\n")
         self._db_upsert(conn, r, status="busy")
@@ -776,22 +582,16 @@ class DeliveryQueueMixin:
                 r.proc.stdin.flush()
                 r.slot_seen_activity = seen
                 self._slot_persist(r, status="busy", conn=conn)
-                if item.run_id:
-                    # wake_note 是“投递即消费”的一次性 continuation。按写前读到的
-                    # 原文 CAS，不清掉渲染后追加的新 note。渲染失败退回入队快照时，
-                    # 快照已包含入队时的 note，也必须消费它，否则下一次唤醒会重复投递。
-                    if packet_text is not None or self.on_render is None or rendered_ok:
-                        expected = (
-                            rendered_note
-                            if (self.on_render is not None or packet_text is not None)
-                            else item.wake_note)
-                        consume = True
-                    else:
-                        expected = item.wake_note
-                        consume = bool(item.wake_note and item.wake_note in item.text)
-                    if consume:
-                        runs_service.consume_wake_note(conn, item.run_id, expected)
-                        conn.commit()
+                if item.run_id and rendered_ok:
+                    # wake_note 是“投递即消费”的一次性 continuation；渲染失败时
+                    # 快照可能没包含它，保守保留。按入队/渲染时读到的原文做 CAS，
+                    # 不清掉渲染后追加的新 note。
+                    expected = rendered_note if self.on_render is not None else item.wake_note
+                    conn.execute(
+                        "UPDATE runs SET wake_note=NULL WHERE id=? "
+                        "AND COALESCE(wake_note,'')=COALESCE(?,'')",
+                        (item.run_id, expected))
+                    conn.commit()
             else:
                 raise _DeliveryError("role process is not writable")
         except (BrokenPipeError, OSError, _DeliveryError) as exc:

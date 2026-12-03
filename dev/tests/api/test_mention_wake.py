@@ -146,8 +146,9 @@ async def test_reject_workflow_draft_wakes_its_author(client, app, seeded):
     r = await client.post(f"{API}/tasks", headers=auth_headers(),
                           json=task_payload(id="T-REJECT-WAKE", assignee="pm"))
     assert r.status_code == 201, r.text
-    created = await client.post(f"{API}/board/drafts", headers=auth_headers("cindy"), json={
+    created = await client.post(f"{API}/board/drafts", headers=auth_headers("pm"), json={
         "goal": "重新规划", "source_task": "T-REJECT-WAKE", "kind": "workflow",
+        "created_by": "agent:cindy",
         "tree": {"steps": [{"id": "S1", "title": "x", "role": "pm"}]}})
     assert created.status_code == 201, created.text
     rejected = await client.post(f"{API}/board/drafts/reject", headers=human_headers(),

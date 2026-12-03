@@ -1,7 +1,9 @@
 """频道知识：知识卡 CRUD、审批、版本快照、冲突/老化、从任务收割。"""
 from __future__ import annotations
 
+import json
 import math
+import os
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -9,7 +11,7 @@ from pathlib import Path
 
 from .. import config
 from ..util import jdumps, jloads, new_id, now_iso
-from . import knowledge_card, knowledge_card_store, knowledge_quality
+from . import knowledge_card, knowledge_quality
 from .knowledge import tokenize_for_match
 from .tasks import ConflictError, get as get_task
 
@@ -32,14 +34,21 @@ _COMPACT_RE = re.compile(r"\s+")
 
 
 def _row(row: sqlite3.Row | None) -> dict | None:
-    d = knowledge_card_store.map_row(
-        row, table="workspace_knowledge",
-        json_columns=("fields_json", "tags_json", "related_json",
-                      "conflicts_json", "source_knowledge_json"))
-    if d is None:
+    if row is None:
         return None
+    d = dict(row)
+    d["fields"] = jloads(d.pop("fields_json", "{}"), {})
+    d["tags"] = jloads(d.pop("tags_json", "[]"), [])
+    d["related"] = jloads(d.pop("related_json", "[]"), [])
+    d["conflicts"] = jloads(d.pop("conflicts_json", "[]"), [])
+    d["source_knowledge"] = jloads(d.pop("source_knowledge_json", "[]"), [])
     d["is_expired"] = _is_expired(d.get("expires_at"))
     d["freshness"] = freshness(d)
+    stored_quality = jloads(d.pop("quality_json", "{}"), {})
+    d["quality"] = knowledge_quality.evaluate_row(d, "workspace_knowledge")
+    if isinstance(stored_quality, dict) and stored_quality.get("llm"):
+        d["quality"]["llm"] = stored_quality["llm"]
+    d["legacy"] = bool(d["quality"].get("legacy"))
     return d
 
 
@@ -217,6 +226,12 @@ def list_for_workspace(conn: sqlite3.Connection, workspace_id: str, *,
     return cards
 
 
+def _like_pattern(text: str) -> str:
+    escaped = (str(text).replace("\\", "\\\\")
+               .replace("%", "\\%").replace("_", "\\_"))
+    return f"%{escaped}%"
+
+
 def list_all(conn: sqlite3.Connection, *, status: str | None = None,
              kind: str | None = None, workspace_id: str | None = None,
              q: str | None = None, limit: int = 200, offset: int = 0) -> dict:
@@ -235,7 +250,7 @@ def list_all(conn: sqlite3.Connection, *, status: str | None = None,
         clauses.append("wk.workspace_id=?")
         params.append(workspace_id)
     if q and str(q).strip():
-        pattern = knowledge_card_store.like_pattern(str(q).strip())
+        pattern = _like_pattern(str(q).strip())
         clauses.append(
             "(wk.title LIKE ? ESCAPE '\\' OR wk.tldr LIKE ? ESCAPE '\\' "
             "OR wk.body_md LIKE ? ESCAPE '\\' OR wk.tags_json LIKE ? ESCAPE '\\' "
@@ -262,12 +277,19 @@ def list_all(conn: sqlite3.Connection, *, status: str | None = None,
 
 
 def _snapshot(conn: sqlite3.Connection, knowledge: dict) -> None:
-    knowledge_card_store.snapshot_card(
-        conn, table="workspace_knowledge_versions", card=knowledge,
-        created_at=knowledge.get("created_at"),
-        created_by=knowledge.get("created_by"),
-        extra={"source_subtask_id": knowledge.get("source_subtask_id"),
-               "origin": knowledge.get("origin", "human")})
+    conn.execute(
+        "INSERT OR REPLACE INTO workspace_knowledge_versions "
+        "(knowledge_id, version, title, tldr, body_md, fields_json, authority, status, "
+        "source_task_id, source_subtask_id, origin, created_at, created_by) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            knowledge["id"], knowledge["version"], knowledge["title"], knowledge["tldr"],
+            knowledge["body_md"], jdumps(knowledge["fields"]), knowledge["authority"],
+            knowledge["status"], knowledge.get("source_task_id"),
+            knowledge.get("source_subtask_id"), knowledge.get("origin", "human"),
+            knowledge["created_at"], knowledge.get("created_by"),
+        ),
+    )
 
 
 def _default_authority(kind: str) -> str:
@@ -292,22 +314,31 @@ def _write_card_file(card: dict, status: str | None = None) -> str:
     ws_id = str(card.get("workspace_id") or "")
     if not ws_id or not card.get("id"):
         return ""
-    sub = knowledge_card_store.card_subdir(status)
-    target = channel_knowledge_dir(ws_id) / sub / f"{card['id']}.md"
-    meta = knowledge_card_store.card_meta(
-        card, status=status,
-        extra={
-            "workspace_id": ws_id, "repo": card.get("repo"),
-            "authority": card.get("authority"),
-            "source_task_id": card.get("source_task_id"),
-            "source_subtask_id": card.get("source_subtask_id"),
-            "version": card.get("version", 1),
-            "expires_at": card.get("expires_at"),
-            "approved_at": card.get("approved_at"),
-        })
-    knowledge_card_store.write_card_file(target, card, meta)
-    other = channel_knowledge_dir(ws_id) / (
-        "proposed" if sub == "cards" else "cards") / target.name
+    sub = "cards" if status in ("approved", "active") else "proposed"
+    target_dir = channel_knowledge_dir(ws_id) / sub
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / f"{card['id']}.md"
+    meta = {
+        "id": card["id"], "workspace_id": ws_id,
+        "repo": card.get("repo"), "kind": card.get("kind"),
+        "authority": card.get("authority"), "status": status,
+        "title": card.get("title"), "tldr": card.get("tldr"),
+        "tags": card.get("tags") or [], "fields": card.get("fields") or {},
+        "completeness": card.get("completeness", 0),
+        "quality_score": card.get("quality_score", 0),
+        "source_task_id": card.get("source_task_id"),
+        "source_subtask_id": card.get("source_subtask_id"),
+        "version": card.get("version", 1),
+        "review_at": card.get("review_at"),
+        "expires_at": card.get("expires_at"),
+        "created_at": card.get("created_at"),
+        "approved_at": card.get("approved_at"),
+    }
+    text = f"<!-- anvil: {json.dumps(meta, ensure_ascii=False)} -->\n{card.get('body_md') or ''}\n"
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, target)
+    other = channel_knowledge_dir(ws_id) / ("proposed" if sub == "cards" else "cards") / target.name
     if other.exists():
         try:
             other.unlink()
@@ -320,8 +351,14 @@ def _remove_card_files(workspace_id: str, card_id: str) -> None:
     """删除/驳回后移除两种状态目录的文件，避免 reindex 把卡“复活”。"""
     if not workspace_id or not card_id:
         return
-    knowledge_card_store.remove_card_copies(
-        channel_knowledge_dir(workspace_id), card_id)
+    for sub in ("cards", "proposed"):
+        target = channel_knowledge_dir(workspace_id) / sub / f"{card_id}.md"
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
 
 
 def create(conn: sqlite3.Connection, workspace_id: str, *,
@@ -715,18 +752,36 @@ def render_for_task(conn: sqlite3.Connection, task: dict, *,
         return (0 if normative else 1, kind_order.get(card["kind"], 9),
                 -float(card.get("freshness") or 0))
     cards.sort(key=_key)
-
-    def _line(card: dict) -> str:
+    lines: list[str] = []
+    used = 0
+    for card in cards:
+        # 历史审批但字段不完整的卡保留展示与补全入口，不进入自动注入。
+        if card.get("legacy") or knowledge_card.submission_errors(
+                str(card.get("kind") or ""), card.get("title") or "",
+                card.get("tldr") or "", card.get("body_md") or "",
+                card.get("fields") or {}):
+            continue
         bound = bool(ws_id and card["workspace_id"] == ws_id)
         normative = bound and card["authority"] == "normative" and card["kind"] == "convention"
         label = "约束（必须遵守）" if normative else "参考"
-        return f"- [{label}] {card['title']}：{card['tldr']}"
-
-    return knowledge_card_store.render_scope_block(
-        conn, table="workspace_knowledge", cards=cards,
-        budget_chars=budget_chars, line_for=_line,
-        header=("## 频道知识（已批准）\n"
-                "- 标记为「约束（必须遵守）」的条目必须执行；「参考」条目仅作提示。"))
+        line = f"- [{label}] {card['title']}：{card['tldr']}"
+        if used + len(line) + 1 > budget_chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+        card["last_hit_at"] = now_iso()
+        conn.execute(
+            "UPDATE workspace_knowledge SET last_hit_at=?, hit_count=hit_count+1 WHERE id=?",
+            (card["last_hit_at"], card["id"]),
+        )
+    if not lines:
+        return ""
+    conn.commit()
+    return (
+        "## 频道知识（已批准）\n"
+        "- 标记为「约束（必须遵守）」的条目必须执行；「参考」条目仅作提示。\n"
+        + "\n".join(lines)
+    )
 
 
 def harvest_from_task(conn: sqlite3.Connection, workspace_id: str, task_id: str, *,
@@ -776,3 +831,19 @@ def harvest_from_task(conn: sqlite3.Connection, workspace_id: str, task_id: str,
     )
 
 
+def export_files(conn: sqlite3.Connection, workspace_id: str | None = None) -> dict:
+    """把 DB 中的频道知识卡导出为文件（文件真相）；用于迁移/修复。"""
+    sql = "SELECT * FROM workspace_knowledge"
+    params: list = []
+    if workspace_id:
+        sql += " WHERE workspace_id=?"
+        params.append(workspace_id)
+    rows = conn.execute(sql, params).fetchall()
+    written = 0
+    for row in rows:
+        card = _row(row)
+        if card is None:
+            continue
+        _write_card_file(card, card.get("status"))
+        written += 1
+    return {"exported": written}

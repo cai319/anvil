@@ -7,13 +7,9 @@ import {
   type Role,
   type RoleSuggestionOutcome,
 } from "../api/client";
-import { queries } from "../queries";
-import { isIssueBoardConflict, parseRevisionConflict } from "../api/errors";
-import { loadPhase } from "../loadState";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { completionLabel } from "../knowledgeCard";
 import { formatDateTime } from "../time";
-import { taskDeliverablesHref, taskTabHref } from "../taskTab";
 import { toolingHref } from "./tooling/toolingRoute";
 import { PageHeader } from "../components/ui";
 import { GateReviewDrawer } from "../components/GateReviewDrawer";
@@ -28,37 +24,31 @@ import {
 const KIND_LABEL: Record<InboxItem["kind"], string> = {
   review: "评审",
   delegation: "委派验收",
-  delegation_request: "待创建委派",
   mention: "@我",
   draft: "草案",
   lesson: "经验",
   proposal: "提案",
   gate: "审核门",
   decision: "决策",
-  slice_decision: "待决策",
   action: "操作申请",
   finding: "问题板",
   rsi_candidate: "角色演化",
   runtime_proposal: "运行时提案",
-  poc_job: "PoC 审批",
 };
 
 const KIND_COLOR: Record<InboxItem["kind"], string> = {
   review: "#b91c1c",
   delegation: "#0369a1",
-  delegation_request: "#0e7490",
   mention: "#1d4ed8",
   draft: "#6b21a8",
   lesson: "#166534",
   proposal: "#854d0e",
   gate: "#92400e",
   decision: "#0f766e",
-  slice_decision: "#c2410c",
   action: "#be185d",
   finding: "#a16207",
   rsi_candidate: "#0369a1",
   runtime_proposal: "#7c3aed",
-  poc_job: "#be185d",
 };
 
 type Tab = "all" | InboxItem["kind"];
@@ -67,19 +57,16 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "all", label: "全部" },
   { key: "review", label: "评审" },
   { key: "delegation", label: "委派验收" },
-  { key: "delegation_request", label: "待创建委派" },
   { key: "mention", label: "@我" },
   { key: "draft", label: "草案" },
   { key: "lesson", label: "经验" },
   { key: "proposal", label: "提案" },
   { key: "gate", label: "审核门" },
   { key: "decision", label: "决策" },
-  { key: "slice_decision", label: "待决策" },
   { key: "action", label: "操作申请" },
   { key: "finding", label: "问题板" },
   { key: "rsi_candidate", label: "角色演化" },
   { key: "runtime_proposal", label: "运行时提案" },
-  { key: "poc_job", label: "PoC 审批" },
 ];
 
 function roleBlockerText(blockers: InboxDraftMeta["role_suggestion_blockers"]): string {
@@ -119,22 +106,18 @@ function roleOutcomeNotice(outcomes: Record<string, RoleSuggestionOutcome> | und
 
 export function Inbox() {
   const [items, setItems] = useState<InboxItem[]>([]);
-  const [loaded, setLoaded] = useState(false);
   const [tab, setTab] = useState<Tab>("all");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [boardBlock, setBoardBlock] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [reviewTarget, setReviewTarget] = useState<
-    { wid: string; sid: string; taskId: string | null } | null
-  >(null);
+  const [reviewTarget, setReviewTarget] = useState<{ wid: string; sid: string } | null>(null);
   const [lessonDetail, setLessonDetail] = useState<Lesson | null>(null);
   const [roles, setRoles] = useState<Role[]>([]);
 
   const refresh = async () => {
     try {
       const [body, pendingLessons] = await Promise.all([
-        queries.inbox(),
+        api.getInbox(),
         api.listLessons("pending").catch(() => [] as Lesson[]),
       ]);
       const byId = new Map(pendingLessons.map((lesson) => [lesson.id, lesson]));
@@ -151,9 +134,6 @@ export function Inbox() {
           meta: { ...item.meta, lesson_id: lid, lesson },
         };
       }));
-      // 成功加载后才能判定“空态”；同时清掉上一次的瞬时错误。
-      setLoaded(true);
-      setError(null);
     } catch (e) {
       setError(String(e));
     }
@@ -161,7 +141,7 @@ export function Inbox() {
 
   useEffect(() => {
     refresh();
-    queries.roles().then(setRoles).catch(() => setRoles([]));
+    api.listRoles().then(setRoles).catch(() => setRoles([]));
   }, []);
 
   useLiveRefresh(refresh, {
@@ -198,28 +178,15 @@ export function Inbox() {
     }
   };
 
-  const act = async <T,>(id: string, fn: () => Promise<T>,
-                         taskId?: string): Promise<T | undefined> => {
+  const act = async <T,>(id: string, fn: () => Promise<T>): Promise<T | undefined> => {
     setBusyId(id);
     setError(null);
-    setBoardBlock(null);
     try {
       const result = await fn();
       await refresh();
       return result;
     } catch (e) {
-      const revisionNotice = parseRevisionConflict(e);
-      if (revisionNotice) {
-        // 修订 409 是可恢复的状态变化：提示等待/重新预览，并刷新收件箱。
-        setNotice(revisionNotice);
-        await refresh();
-      } else if (taskId && isIssueBoardConflict(e)) {
-        // 最终评审被问题板闸门拦住：给出可操作入口，而不是抛原始 409。
-        setBoardBlock(taskId);
-        await refresh();
-      } else {
-        setError(String(e));
-      }
+      setError(String(e));
       return undefined;
     } finally {
       setBusyId(null);
@@ -227,7 +194,6 @@ export function Inbox() {
   };
 
   const shown = tab === "all" ? items : items.filter((i) => i.kind === tab);
-  const inboxPhase = loadPhase({ loaded, error, count: shown.length });
   const countOf = (k: Tab) => (k === "all" ? items.length : items.filter((i) => i.kind === k).length);
 
   const approveDraftItem = (it: InboxItem, raw: string) => {
@@ -322,11 +288,9 @@ export function Inbox() {
         return (
           <>
             <button className="primary small" disabled={disabled}
-              onClick={() => act(it.id, () => api.reviewTask(it.task_id!, true),
-                it.task_id ?? undefined)}>通过</button>
+              onClick={() => act(it.id, () => api.reviewTask(it.task_id!, true))}>通过</button>
             <button className="small danger" disabled={disabled}
               onClick={() => act(it.id, () => api.reviewTask(it.task_id!, false))}>驳回</button>
-            <a className="small" href={taskDeliverablesHref(it.task_id!)}>查看交付件</a>
             <a className="small" href={`/tasks/${it.task_id}`}>看详情</a>
           </>
         );
@@ -356,17 +320,6 @@ export function Inbox() {
       case "mention":
         return (
           <a className="small button-like" href={`/tasks/${it.task_id}`}>去回复（会话上下文在任务详情）</a>
-        );
-      case "slice_decision":
-        return (
-          <>
-            {it.meta?.group && (
-              <span className="muted small">分组：{it.meta.group}</span>
-            )}
-            {it.task_id && (
-              <a className="small button-like" href={`/tasks/${it.task_id}`}>去答复</a>
-            )}
-          </>
         );
       case "draft": {
         const isRoleSuggestion = it.meta?.draft_kind === "role_suggestion";
@@ -467,24 +420,6 @@ export function Inbox() {
           </>
         );
       }
-      case "poc_job": {
-        const jobId = it.meta?.job_id;
-        return (
-          <>
-            <button className="primary small" disabled={disabled || !jobId}
-              onClick={() => { if (jobId) void act(it.id, () => api.approvePocJob(jobId)); }}>
-              批准
-            </button>
-            <button className="small danger" disabled={disabled || !jobId}
-              onClick={() => { if (jobId) void act(it.id, () => api.rejectPocJob(jobId)); }}>
-              驳回
-            </button>
-            {it.task_id && (
-              <a className="small" href={`/tasks/${it.task_id}?tab=findings`}>看 finding</a>
-            )}
-          </>
-        );
-      }
       case "finding":
         return (
           <>
@@ -499,7 +434,7 @@ export function Inbox() {
         return (
           <>
             <button className="primary small" disabled={disabled}
-              onClick={() => setReviewTarget({ wid, sid, taskId: it.task_id })}>打开审查材料</button>
+              onClick={() => setReviewTarget({ wid, sid })}>打开审查材料</button>
             {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看工作流</a>}
           </>
         );
@@ -516,13 +451,6 @@ export function Inbox() {
 
       {error && <p className="error">{error}</p>}
       {notice && <p className="inbox-notice">{notice}</p>}
-      {boardBlock && (
-        <p className="inbox-notice">
-          该任务的问题板尚未完成，请先
-          <a href={taskTabHref(boardBlock, "findings")}>打开问题板</a>
-          完成并结单后再通过。
-        </p>
-      )}
 
       <div className="role-picker" style={{ marginBottom: 12 }}>
         {TABS.map((t) => (
@@ -533,8 +461,7 @@ export function Inbox() {
         ))}
       </div>
 
-      {inboxPhase === "loading" && <p className="muted">加载中…</p>}
-      {inboxPhase === "empty" && <p className="muted">没有待处理的事项 —— 所有 agent 各自运转中。</p>}
+      {shown.length === 0 && <p className="muted">没有待处理的事项 —— 所有 agent 各自运转中。</p>}
 
       {shown.map((it) => (
         <div key={it.id} className="card inbox-item" style={{ borderLeft: `3px solid ${KIND_COLOR[it.kind]}` }}>
@@ -569,25 +496,6 @@ export function Inbox() {
           </div>
           {it.kind !== "lesson" && (
             <div className="muted inbox-detail" title={it.detail}>{it.detail}</div>
-          )}
-          {it.kind === "delegation_request" && (
-            <div className="inbox-lesson-meta">
-              <span className="inbox-meta-chip">状态 {it.meta?.status ?? "pending"}</span>
-              {it.meta?.lineage && (
-                <>
-                  <span className="inbox-meta-sep">·</span>
-                  <span className="inbox-meta-muted">{it.meta.lineage}</span>
-                </>
-              )}
-              {it.meta?.reason && (
-                <>
-                  <span className="inbox-meta-sep">·</span>
-                  <span className="inbox-meta-muted" title={it.meta.reason}>
-                    {it.meta.reason}
-                  </span>
-                </>
-              )}
-            </div>
           )}
           {(it.meta?.role_suggestion_blockers?.length ?? 0) > 0 && (
             <div className="inbox-blocker">
@@ -676,7 +584,6 @@ export function Inbox() {
         <GateReviewDrawer
           wid={reviewTarget.wid}
           sid={reviewTarget.sid}
-          taskId={reviewTarget.taskId}
           onClose={() => setReviewTarget(null)}
           onDone={() => { setReviewTarget(null); refresh(); }}
         />

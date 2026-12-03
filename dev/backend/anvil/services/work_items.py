@@ -48,7 +48,7 @@ def _wake(conn: sqlite3.Connection):
             summary=f"{r['reason']}：{r['note']}",
             payload={"reason": r["reason"], "note": r["note"],
                      "workflow_id": r["workflow_id"], "step_id": r["step_id"],
-                     "cycle_key": r["slice_key"]})
+                     "slice_key": r["slice_key"]})
 
 
 def _reminders(conn: sqlite3.Connection):

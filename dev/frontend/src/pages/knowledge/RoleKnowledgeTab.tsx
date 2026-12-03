@@ -1,11 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLiveRefresh } from "../../useLiveRefresh";
-import {
-  DEFAULT_LIST_LIMIT,
-  DEFAULT_LIST_STEP,
-  growWindowLimit,
-  headWindow,
-} from "../../listWindow";
 import {
   api, type KnowledgeHit, type Role, type RoleKnowledgeIndex,
 } from "../../api/client";
@@ -43,7 +37,10 @@ function RepoSource({ repo, display }: {
   );
 }
 
-export function RoleKnowledgeTab({ roles }: { roles: Role[] }) {
+export function RoleKnowledgeTab({ roles, onTotal }: {
+  roles: Role[];
+  onTotal: (total: number) => void;
+}) {
   const [roleSlug, setRoleSlug] = useState("");
   const [query, setQuery] = useState("");
   const debouncedQuery = useDebouncedValue(query);
@@ -56,9 +53,8 @@ export function RoleKnowledgeTab({ roles }: { roles: Role[] }) {
   const [requesting, setRequesting] = useState(false);
   const [completionNotice, setCompletionNotice] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
-  const [limit, setLimit] = useState(DEFAULT_LIST_LIMIT);
-  const hitsPage = headWindow(hits, limit);
-  const recentPage = headWindow(index?.recent ?? [], limit);
+  const onTotalRef = useRef(onTotal);
+  useEffect(() => { onTotalRef.current = onTotal; }, [onTotal]);
 
   useEffect(() => {
     if (!roleSlug && roles.length > 0) setRoleSlug(roles[0].slug);
@@ -82,6 +78,7 @@ export function RoleKnowledgeTab({ roles }: { roles: Role[] }) {
           if (!alive) return;
           setIndex(result);
           setHits([]);
+          onTotalRef.current(result.total_role);
         }
       } catch (e) {
         if (alive) setError(String(e));
@@ -193,7 +190,7 @@ export function RoleKnowledgeTab({ roles }: { roles: Role[] }) {
           <EmptyState icon="search" title="没有匹配的角色知识" hint="换一个关键词试试。" />
         ) : (
           <ul className="knowledge-record-list">
-            {hitsPage.visible.map((hit) => (
+            {hits.map((hit) => (
               <li key={hit.id} className="knowledge-record">
                 <div className="knowledge-record-head">
                   <div className="knowledge-record-main">
@@ -223,14 +220,6 @@ export function RoleKnowledgeTab({ roles }: { roles: Role[] }) {
                 </div>
               </li>
             ))}
-            {hitsPage.hidden > 0 && (
-              <li>
-                <button type="button" className="small"
-                  onClick={() => setLimit(growWindowLimit(limit, hits.length, DEFAULT_LIST_STEP))}>
-                  显示更多 {hitsPage.hidden} 条
-                </button>
-              </li>
-            )}
           </ul>
         )
       ) : index ? (
@@ -248,7 +237,7 @@ export function RoleKnowledgeTab({ roles }: { roles: Role[] }) {
               hint="角色通过实践后的提炼写入 notes。" />
           ) : (
             <ul className="knowledge-record-list">
-              {recentPage.visible.map((note) => (
+              {index.recent.map((note) => (
                 <li key={note.id} className="knowledge-record">
                   <div className="knowledge-record-head">
                     <div className="knowledge-record-main">
@@ -277,15 +266,6 @@ export function RoleKnowledgeTab({ roles }: { roles: Role[] }) {
                   </div>
                 </li>
               ))}
-              {recentPage.hidden > 0 && (
-                <li>
-                  <button type="button" className="small"
-                    onClick={() => setLimit(growWindowLimit(
-                      limit, index.recent.length, DEFAULT_LIST_STEP))}>
-                    显示更多 {recentPage.hidden} 条
-                  </button>
-                </li>
-              )}
             </ul>
           )}
         </>

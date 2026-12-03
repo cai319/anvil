@@ -11,7 +11,7 @@ import sqlite3
 from pathlib import Path
 
 from .. import config
-from ..util import ConflictError, jloads, new_id, now_iso
+from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import knowledge, repo_catalog
 
 
@@ -135,6 +135,14 @@ def list_task_bindings(conn: sqlite3.Connection, task_id: str) -> list[dict]:
     return out
 
 
+def primary_binding(conn: sqlite3.Connection, task_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM task_knowledge_repos WHERE task_id=? "
+        "AND status='applied' ORDER BY is_primary DESC, score DESC, repo LIMIT 1",
+        (task_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
 def _set_primary(conn: sqlite3.Connection, task_id: str, repo: str, *,
                  scope: str, path: str | None = None,
                  mode: str = "bound") -> None:
@@ -159,9 +167,9 @@ def _set_primary(conn: sqlite3.Connection, task_id: str, repo: str, *,
             "UPDATE task_knowledge_repos SET is_primary=1, scope=?, repo_id=?, "
             "path=COALESCE(path, ?), updated_at=? WHERE task_id=? AND repo=?",
             (scope, key, path, now, task_id, repo))
-    from .tasks.transition import update_task_fields
-    update_task_fields(
-        conn, task_id, fields={"repo": repo, "knowledge_mode": mode}, now=now)
+    conn.execute(
+        "UPDATE tasks SET repo=?, knowledge_mode=?, updated_at=? WHERE id=?",
+        (repo, mode, now, task_id))
 
 
 def bind_shared(conn: sqlite3.Connection, task_id: str, name: str, *,
@@ -234,13 +242,20 @@ def create_local_for_task(conn: sqlite3.Connection, task: dict, *,
     conn.execute(
         "UPDATE task_knowledge_repos SET is_primary=0 WHERE task_id=? AND repo<>?",
         (task["id"], name))
-    from .tasks.transition import update_task_fields
-    update_task_fields(
-        conn, task["id"], fields={"repo": name, "knowledge_mode": "local"},
-        now=now)
+    conn.execute(
+        "UPDATE tasks SET repo=?, knowledge_mode='local', updated_at=? WHERE id=?",
+        (name, now, task["id"]))
     if commit:
         conn.commit()
     return {"repo": name, "repo_id": key, "path": str(local), "scope": "local"}
+
+
+def local_knowledge_path(conn: sqlite3.Connection, task_id: str) -> str:
+    row = conn.execute(
+        "SELECT path FROM task_knowledge_repos WHERE task_id=? AND scope='local' "
+        "AND status='applied' ORDER BY is_primary DESC, score DESC LIMIT 1",
+        (task_id,)).fetchone()
+    return str(row["path"]) if row is not None and row["path"] else ""
 
 
 def rename(conn: sqlite3.Connection, name: str, new_name: str, *,
@@ -278,12 +293,10 @@ def rename(conn: sqlite3.Connection, name: str, new_name: str, *,
         except sqlite3.OperationalError:
             pass
     try:
-        from .tasks.transition import update_task_fields
-        update_task_fields(
-            conn, None, fields={"repo": new_display},
-            extra_where="repo=?", extra_params=(repo["display_name"],),
-            touch_updated_at=False)
-    except (sqlite3.OperationalError, ValueError):
+        conn.execute(
+            "UPDATE tasks SET repo=? WHERE repo=?",
+            (new_display, repo["display_name"]))
+    except sqlite3.OperationalError:
         pass
     if commit:
         conn.commit()
@@ -325,11 +338,9 @@ def merge(conn: sqlite3.Connection, source: str, target: str, *,
             conn.execute(
                 "DELETE FROM task_knowledge_repos WHERE task_id=? AND repo=?",
                 (row["task_id"], row["repo"]))
-    from .tasks.transition import update_task_fields
-    update_task_fields(
-        conn, None, fields={"repo": dst["display_name"]},
-        extra_where="repo=?", extra_params=(src["display_name"],),
-        touch_updated_at=False)
+    conn.execute(
+        "UPDATE tasks SET repo=? WHERE repo=?",
+        (dst["display_name"], src["display_name"]))
     conn.execute(
         "UPDATE knowledge_repos SET status='merged', merged_into=?, updated_at=? "
         "WHERE id=?", (dst["id"], now, src["id"]))

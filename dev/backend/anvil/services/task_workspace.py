@@ -58,8 +58,12 @@ def resolve_for_task(conn: sqlite3.Connection, task_id: str, *,
 
 
 def _root() -> Path:
-    # 环境变量解析集中在 config；调用时读取 DATA_DIR 以保持测试隔离。
-    return config.task_workspaces_root()
+    # 测试会 monkeypatch config.DATA_DIR；此时模块级 TASK_WORKSPACES_DIR 仍是旧值，
+    # 因此优先用显式环境变量，否则从当前 DATA_DIR 派生，保证测试隔离。
+    env = os.environ.get("ANVIL_TASK_WORKSPACES_DIR")
+    if env:
+        return Path(env).expanduser()
+    return Path(config.DATA_DIR) / "task-workspaces"
 
 
 def path_for(task_id: str) -> Path:

@@ -1,13 +1,11 @@
 import { useEffect, useState } from "react";
 import { api, type Role, type RoleRuntimeStatus, type Run, type Task } from "../api/client";
-import { queries } from "../queries";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { formatClock, parseTime, useNow } from "../time";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
-import { ErrorNotice } from "../components/ErrorNotice";
 import { globalRoleState } from "../roleStatus";
-import { runStatusLabel } from "../statusPresentation";
+import { runStatusLabel } from "../statusVocabulary";
 
 function fmtDuration(start: string | null, end: string | null, now = Date.now()): string {
   const a = parseTime(start);
@@ -28,13 +26,11 @@ export function AgentSessions({ slug }: { slug: string }) {
   const now = useNow(30_000); // 运行时长按系统当前时间刷新
 
   const refresh = () =>
-    Promise.all([api.getRole(slug), api.listRoleRuns(slug), queries.tasks()])
+    Promise.all([api.getRole(slug), api.listRoleRuns(slug), api.listTasks()])
       .then(([r, rns, ts]) => {
         setRole(r);
         setRuns(rns);
         setTasks(new Map(ts.map((t) => [t.id, t])));
-        // 成功加载后清除旧的瞬时错误，页面可自愈。
-        setError(null);
       })
       .catch((e) => setError(String(e)))
       .finally(() => {
@@ -52,17 +48,8 @@ export function AgentSessions({ slug }: { slug: string }) {
     initial: false,
   });
 
-  // 首次加载失败也保留外壳并给出重试，而不是整页错误/永久加载中。
-  if (!role) {
-    return (
-      <div className="session">
-        <p className="session-back"><a href="/"><Icon name="chevron-left" /> 任务大厅</a></p>
-        {error
-          ? <ErrorNotice message={error} onRetry={() => { setError(null); void refresh(); }} />
-          : <p className="muted">加载中…</p>}
-      </div>
-    );
-  }
+  if (error) return <p className="error">{error}</p>;
+  if (!role) return <p className="muted">加载中…</p>;
 
   // 全局角色状态：只看角色整体是否在工作，历史 run 不单独染色。
   const latestRun = [...runs]
@@ -77,9 +64,6 @@ export function AgentSessions({ slug }: { slug: string }) {
 
   return (
     <div className="session">
-      {error && (
-        <ErrorNotice message={error} onRetry={() => { setError(null); void refresh(); }} />
-      )}
       <p className="session-back"><a href="/"><Icon name="chevron-left" /> 任务大厅</a></p>
 
       <div className="session-head">

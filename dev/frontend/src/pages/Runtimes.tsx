@@ -12,27 +12,6 @@ const STATUS_LABEL: Record<string, string> = {
 
 const VERSION_REGEX = "regex:(\\d+\\.\\d+\\.\\d+)";
 
-const COMPAT_HELP: Record<string, string> = {
-  ok: "当前检测到的 CLI 版本有成功且未跳过的 canary。",
-  missing: "该运行时没有任何 canary 记录。",
-  stale: "有 canary 记录，但没有覆盖当前检测到的 CLI 版本；对比右侧「最近 canary」。",
-  failed: "当前检测到的 CLI 版本有 canary 记录，但执行失败或被跳过。",
-};
-
-function compatGateTitle(gate: {
-  ok: boolean;
-  missing?: string[];
-  stale?: string[];
-  failed?: string[];
-}): string {
-  if (gate.ok) return "所有启用的运行时都有当前 CLI 版本的成功 canary。";
-  return [
-    `缺失：${(gate.missing ?? []).join("、") || "—"}`,
-    `陈旧：${(gate.stale ?? []).join("、") || "—"}`,
-    `失败：${(gate.failed ?? []).join("、") || "—"}`,
-  ].join("；");
-}
-
 /** Claude 风格的最小运行时模板；用户可按自己的 CLI 调整 executable / args。 */
 function runtimeTemplate(id = "codeagent", command = "codeagent"): string {
   return `id: ${id}
@@ -87,8 +66,6 @@ interface EditorState {
 
 export function Runtimes() {
   const [runtimes, setRuntimes] = useState<Runtime[]>([]);
-  const [compat, setCompat] = useState<
-    Awaited<ReturnType<typeof api.getRuntimeCompatibility>> | null>(null);
   const [defaultId, setDefaultId] = useState<string | null>(null);
   const [defaultAvailable, setDefaultAvailable] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -104,11 +81,6 @@ export function Runtimes() {
     } catch (e) {
       setError(String(e));
       return;
-    }
-    try {
-      setCompat(await api.getRuntimeCompatibility());
-    } catch {
-      setCompat(null);  // 旧后端没有矩阵接口；不阻断列表
     }
     // 旧后端没有 /runtimes/default；不要让这个 404 阻断运行时列表与扫描。
     try {
@@ -291,58 +263,6 @@ export function Runtimes() {
         </tbody>
       </table>
       </div>
-
-      {compat && (
-        <section className="governance-limits" style={{ marginTop: 18 }}>
-          <div className="governance-panel-head">
-            <h2>兼容性矩阵 / 发布门禁</h2>
-            <span
-              className={compat.gate.ok ? "muted" : "error"}
-              title={compatGateTitle(compat.gate)}
-            >
-              {compat.gate.ok ? "通过" : "未通过"}
-            </span>
-          </div>
-          <div className="table-scroll">
-            <table className="board">
-              <thead>
-                <tr>
-                  <th>运行时</th><th>检测版本</th>
-                  <th title="ok：当前版本 canary 通过；missing：无记录；stale：无当前版本记录；failed：当前版本 canary 失败或跳过">
-                    兼容性
-                  </th>
-                  <th>最近 canary</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(compat.runtimes ?? []).map((r) => {
-                  const latest = r.canaries?.[0];
-                  return (
-                    <tr key={r.runtime_id}>
-                      <td>{r.display_name}</td>
-                      <td>{r.detected_version ?? "—"}</td>
-                      <td>
-                        <span
-                          className={`status status-${r.compatibility === "ok" ? "ready" : "unhealthy"}`}
-                          title={COMPAT_HELP[r.compatibility] ?? r.compatibility}
-                        >
-                          {r.compatibility}
-                        </span>
-                      </td>
-                      <td className="muted">
-                        {latest
-                          ? `${latest.cli_version} · ${latest.os} / ${latest.sandbox_backend} · `
-                            + (latest.ok ? "ok" : "failed")
-                          : "无记录"}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
 
       {editor && (
         <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setEditor(null)}>

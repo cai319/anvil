@@ -24,6 +24,24 @@ export function PageHeader({
   );
 }
 
+export function SectionHeader({
+  title,
+  count,
+  actions,
+}: {
+  title: ReactNode;
+  count?: number;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="section-header">
+      <h2 className="section-title">{title}</h2>
+      {count != null && <span className="count">{count}</span>}
+      {actions && <span className="actions">{actions}</span>}
+    </div>
+  );
+}
+
 export function EmptyState({
   icon = "inbox",
   title,
@@ -45,3 +63,12 @@ export function EmptyState({
   );
 }
 
+export function StatusPill({
+  status,
+  label,
+}: {
+  status: string;
+  label?: ReactNode;
+}) {
+  return <span className={`status status-${status}`}>{label ?? status}</span>;
+}

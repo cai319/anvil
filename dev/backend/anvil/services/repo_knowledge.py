@@ -10,15 +10,16 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
 from pathlib import Path
 
 from .. import config
-from ..util import (ConflictError, jdumps, new_id, now_iso,
+from ..util import (ConflictError, jdumps, jloads, new_id, now_iso,
                     read_text_file)
-from . import (knowledge, knowledge_card, knowledge_card_store,
-               knowledge_quality, knowledge_repos, ledger)
+from . import knowledge, knowledge_card, knowledge_quality, knowledge_repos, ledger
 
 
 def repo_dir(repo_id: str) -> Path:
@@ -34,29 +35,36 @@ def repo_dir(repo_id: str) -> Path:
 
 
 def _card_paths(repo_id: str, card_id: str, status: str) -> Path:
-    sub = knowledge_card_store.card_subdir(status)
+    sub = "cards" if status in ("approved", "active") else "proposed"
     return repo_dir(repo_id) / sub / f"{card_id}.md"
 
 
 def _write_card_file(repo_id: str, card: dict, status: str) -> str:
     target = _card_paths(repo_id, card["id"], status)
-    meta = knowledge_card_store.card_meta(
-        card, status=status,
-        created_at=card.get("created_at") or now_iso(),
-        extra={
-            "repo_id": repo_id, "repo": card.get("repo"),
-            "authority": card.get("authority", "reference"),
-            "confidence": card.get("confidence", 0.5),
-            "source_task_id": card.get("source_task_id"),
-            "source_step_id": card.get("source_step_id"),
-            "source_role": card.get("source_role"),
-            "source_event": card.get("source_event"),
-            "content_hash": card.get("content_hash"),
-            "version": card.get("version", 1),
-            "expires_at": card.get("expires_at"),
-            "updated_at": now_iso(),
-        })
-    knowledge_card_store.write_card_file(target, card, meta)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "id": card["id"], "repo_id": repo_id, "repo": card.get("repo"),
+        "kind": card.get("kind"), "authority": card.get("authority", "reference"),
+        "status": status, "title": card.get("title"), "tldr": card.get("tldr"),
+        "tags": card.get("tags") or [], "fields": card.get("fields") or {},
+        "completeness": card.get("completeness", 0),
+        "quality_score": card.get("quality_score", 0),
+        "confidence": card.get("confidence", 0.5),
+        "source_task_id": card.get("source_task_id"),
+        "source_step_id": card.get("source_step_id"),
+        "source_role": card.get("source_role"),
+        "source_event": card.get("source_event"),
+        "content_hash": card.get("content_hash"),
+        "version": card.get("version", 1),
+        "review_at": card.get("review_at"),
+        "expires_at": card.get("expires_at"),
+        "created_at": card.get("created_at") or now_iso(),
+        "updated_at": now_iso(),
+    }
+    text = f"<!-- anvil: {json.dumps(meta, ensure_ascii=False)} -->\n{card.get('body_md') or ''}\n"
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, target)
     # approved 后移除 proposed 副本，避免 reindex 把旧状态读回来。
     other = _card_paths(
         repo_id, card["id"],
@@ -73,14 +81,31 @@ def _remove_card_file(repo_id: str, card_id: str) -> None:
     """驳回/废弃后移除文件副本，避免 reindex 把旧状态读回来。"""
     if not repo_id or not card_id:
         return
-    knowledge_card_store.remove_card_copies(repo_dir(repo_id), card_id)
+    for sub in ("cards", "proposed"):
+        target = repo_dir(repo_id) / sub / f"{card_id}.md"
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
 
 
 def _row(row: sqlite3.Row | None) -> dict | None:
-    return knowledge_card_store.map_row(
-        row, table="repo_knowledge",
-        json_columns=("fields_json", "tags_json", "conflicts_json"),
-        completeness_fallback=True)
+    if row is None:
+        return None
+    d = dict(row)
+    d["fields"] = jloads(d.pop("fields_json", "{}"), {})
+    d["tags"] = jloads(d.pop("tags_json", "[]"), [])
+    d["conflicts"] = jloads(d.pop("conflicts_json", "[]"), [])
+    stored_quality = jloads(d.pop("quality_json", "{}"), {})
+    d["quality"] = knowledge_quality.evaluate_row(d, "repo_knowledge")
+    if isinstance(stored_quality, dict) and stored_quality.get("llm"):
+        d["quality"]["llm"] = stored_quality["llm"]
+    d["legacy"] = bool(d["quality"].get("legacy"))
+    d["completeness"] = d.get("completeness") or knowledge_card.completeness(
+        d.get("kind") or "", d["fields"])
+    return d
 
 
 def get(conn: sqlite3.Connection, card_id: str) -> dict | None:
@@ -298,10 +323,16 @@ def approve(conn: sqlite3.Connection, card_id: str, *,
 
 def _snapshot(conn: sqlite3.Connection, card_id: str, version: int,
               card: dict, actor: str) -> None:
-    knowledge_card_store.snapshot_card(
-        conn, table="repo_knowledge_versions", card={**card, "id": card_id},
-        version=version, created_by=actor,
-        extra={"source_step_id": card.get("source_step_id")})
+    conn.execute(
+        "INSERT OR REPLACE INTO repo_knowledge_versions "
+        "(knowledge_id, version, title, tldr, body_md, fields_json, authority, "
+        " status, source_task_id, source_step_id, created_at, created_by) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (card_id, version, card.get("title"), card.get("tldr"),
+         card.get("body_md"), jdumps(card.get("fields") or {}),
+         card.get("authority"), card.get("status"), card.get("source_task_id"),
+         card.get("source_step_id"), now_iso(), actor),
+    )
 
 
 def reject(conn: sqlite3.Connection, card_id: str, *,
@@ -347,30 +378,44 @@ def render_for_task(conn: sqlite3.Connection, task: dict, repo_ids: list[str], *
         [*ids, now_iso(), max(1, min(50, int(limit or 8)))]).fetchall()
     if not rows:
         return ""
-
-    def _line(card: dict) -> str:
+    lines = ["## 主题知识库（已批准）"]
+    used = 0
+    for row in rows:
+        card = _row(row) or {}
+        # 历史审批但字段不完整的卡保留展示与补全入口，不进入自动注入。
+        if card.get("legacy") or knowledge_card.submission_errors(
+                str(card.get("kind") or ""), card.get("title") or "",
+                card.get("tldr") or "", card.get("body_md") or "",
+                card.get("fields") or {}):
+            continue
         tags = ",".join(card.get("tags") or [])[:80]
         label = "约束（必须遵守）" if card.get("authority") == "normative" else "参考"
-        return (f"- [{label} · {card.get('kind')}"
+        line = (f"- [{label} · {card.get('kind')}"
                 + (f" · tags={tags}" if tags else "")
                 + f"] {card.get('title')}：{card.get('tldr')} "
                   f"(card:{card.get('id')})")
-
-    text = knowledge_card_store.render_scope_block(
-        conn, table="repo_knowledge", cards=[_row(r) or {} for r in rows],
-        budget_chars=budget_chars, line_for=_line,
-        header="## 主题知识库（已批准）")
-    # 原实现只要查到行就会提交；无卡可注入时也保持这一提交语义。
-    if not text:
-        conn.commit()
-    return text
+        if used + len(line) + 1 > budget_chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+        conn.execute(
+            "UPDATE repo_knowledge SET hit_count=hit_count+1, last_hit_at=? WHERE id=?",
+            (now_iso(), card.get("id")))
+    conn.commit()
+    return "\n".join(lines) if len(lines) > 1 else ""
 
 
 def record_hits(conn: sqlite3.Connection, card_ids: list[str]) -> int:
-    count = knowledge_card_store.record_hits(conn, "repo_knowledge", card_ids)
-    if count:
-        conn.commit()
-    return count
+    ids = list(dict.fromkeys(str(x) for x in card_ids if x))
+    if not ids:
+        return 0
+    now = now_iso()
+    for cid in ids:
+        conn.execute(
+            "UPDATE repo_knowledge SET hit_count=COALESCE(hit_count,0)+1, "
+            "last_hit_at=? WHERE id=?", (now, cid))
+    conn.commit()
+    return len(ids)
 
 
 def reindex(conn: sqlite3.Connection, repo_id: str | None = None) -> dict:

@@ -48,7 +48,7 @@ def revision_env(tmp_path):
     # auth 已全部完成，pay 仍全部 pending；F1 依赖 pay.decide。
     conn.execute(
         "UPDATE workflow_steps SET status='approved' "
-        "WHERE workflow_id=? AND cycle_key='auth'", (wf["id"],))
+        "WHERE workflow_id=? AND slice_key='auth'", (wf["id"],))
     conn.commit()
     yield conn, wf["id"]
     conn.close()
@@ -405,7 +405,7 @@ def test_revision_cannot_remove_all_slices(revision_env):
     conn, wid = revision_env
     # 把 auth 也置回 pending，使全部切片可重建；全部删除仍应拒绝。
     conn.execute(
-        "UPDATE workflow_steps SET status='pending' WHERE workflow_id=? AND cycle_key='auth'",
+        "UPDATE workflow_steps SET status='pending' WHERE workflow_id=? AND slice_key='auth'",
         (wid,))
     conn.commit()
     impact = wf_service.preview_revision(conn, wid, {"remove_slices": ["auth", "pay"]})
@@ -742,38 +742,6 @@ def test_external_node_rejects_dispatched_target(revision_env):
         b["step_id"] == "P1.pay.static" for b in impact["blocked_by"])
 
 
-def test_overlapping_external_nodes_dedupe_stale_blocked_by(revision_env):
-    """两个重叠 external node 命中同一步骤时，stale 的 blocked_by 每步只留一次。"""
-    conn, wid = revision_env
-    _add_role(conn)
-    intent = {"external_nodes": [
-        # 目标切片 pay，下游覆盖 F1。
-        {"id": "fuzz_pay", "title": "支付片下游 fuzz", "role": "fuzzer",
-         "depends_on": ["P1"], "target_slice_id": "pay",
-         "restart_scope": "downstream"},
-        # 直接目标 F1，与上一节点的下游范围重叠。
-        {"id": "fuzz_f1", "title": "最终报告 fuzz", "role": "fuzzer",
-         "depends_on": ["P1"], "target_step_id": "F1",
-         "restart_scope": "target"},
-    ]}
-    impact = wf_service.preview_revision(conn, wid, intent)
-    assert impact["safe"] is True, impact
-    assert impact["classification"] == "safe_external"
-
-    # 待审期间重叠步骤开始执行；批准时重新分类为 stale。
-    conn.execute(
-        "UPDATE workflow_steps SET status='running', run_id='run-f1' "
-        "WHERE workflow_id=? AND step_id='F1'", (wid,))
-    conn.commit()
-    with pytest.raises(wf_service.RevisionConflict) as excinfo:
-        wf_service.apply_revision(conn, wid, intent, actor="human")
-    stale = excinfo.value.impact
-    assert stale["classification"] == "stale"
-    f1_entries = [b["step_id"] for b in stale["blocked_by"]
-                  if b.get("step_id") == "F1"]
-    assert f1_entries == ["F1"]
-
-
 def test_finalize_and_external_apply_do_not_interleave_badly(
         revision_env, monkeypatch):
     """A 已进入 BEGIN IMMEDIATE 时启动 B 的 external apply；B 必须等 A 收口后
@@ -848,58 +816,3 @@ def test_external_dep_survives_slice_rebuild(revision_env):
     steps = _steps(conn, wid)
     assert "EXT.dtfuzz" in steps["P1.pay.static"]["depends_on"]
     assert steps["EXT.dtfuzz"]["status"] == "pending"
-
-
-BRIEF_REVISION = {
-    "goal": "认证与支付",
-    "true_intent": "t",
-    "acceptance": ["认证可用"],
-    "non_goals": [],
-}
-BRIEF_PLAN = {"slices": [
-    {"id": "auth", "title": "认证", "scope_paths": ["src/auth/**"],
-     "brief_refs": ["认证可用"]},
-    {"id": "pay", "title": "支付", "scope_paths": ["src/pay/**"]},
-]}
-
-
-def _brief_revision_env(tmp_path, tid="T-BRIEF-REV"):
-    conn = connect(str(tmp_path / f"{tid}.db"))
-    now = now_iso()
-    conn.execute(
-        "INSERT INTO tasks (id,title,status,clarification_status,intent_brief_json,"
-        "created_at,updated_at) VALUES (?,?, 'in_progress','confirmed',?,?,?)",
-        (tid, "rev", json.dumps(BRIEF_REVISION), now, now))
-    conn.commit()
-    wf = wf_service.create_workflow(conn, tid, WF)
-    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
-    wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", BRIEF_PLAN)
-    return conn, wf["id"]
-
-
-def test_revision_that_drops_brief_coverage_is_rejected(tmp_path):
-    """修订清空唯一切片的 brief_refs 后，已确认简报验收失去覆盖，必须拒绝。"""
-    conn, wid = _brief_revision_env(tmp_path)
-    try:
-        impact = wf_service.preview_revision(conn, wid, {
-            "update_slices": [{"id": "auth", "patch": {"brief_refs": []}}],
-        })
-        assert impact["safe"] is False
-        assert impact["classification"] == "invalid"
-        assert "brief coverage" in impact["summary"]
-        assert "认证可用" in impact["summary"]
-    finally:
-        conn.close()
-
-
-def test_revision_can_relocate_brief_coverage_by_index(tmp_path):
-    """修订可把覆盖移到另一片，按 brief_refs 序号匹配（优先于原文）。"""
-    conn, wid = _brief_revision_env(tmp_path, "T-BRIEF-IDX")
-    try:
-        impact = wf_service.preview_revision(conn, wid, {
-            "remove_slices": ["auth"],
-            "update_slices": [{"id": "pay", "patch": {"brief_refs": ["1"]}}],
-        })
-        assert impact["safe"] is True, impact
-    finally:
-        conn.close()

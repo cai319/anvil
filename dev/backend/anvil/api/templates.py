@@ -11,9 +11,7 @@ from ..util import ConflictError
 from ..services import ledger
 from ..services import templates as template_service
 
-from ..api_models import ContractRouter
-
-router = ContractRouter()
+router = APIRouter()
 
 
 def _audit(conn: sqlite3.Connection, request: Request, action: str, payload: dict) -> None:
@@ -36,7 +34,7 @@ def _audit(conn: sqlite3.Connection, request: Request, action: str, payload: dic
 
 @router.get("/workflow-templates")
 def list_templates(q: str | None = None, status: str | None = None,
-                   conn=Depends(get_db), auth: Auth = Depends(require_human)):
+                   conn=Depends(get_db)):
     return template_service.list_templates(conn, q=q, status=status)
 
 
@@ -248,23 +246,12 @@ def rollback(tid: str, body: dict, request: Request, conn=Depends(get_db),
     return result
 
 
-def _meeple_binding_input(body: dict) -> dict:
-    """v1.8x #227: canonical input is ``meeple_role_binding``; reject legacy."""
-    if "role_mapping" in body:
-        raise HTTPException(
-            status_code=422,
-            detail="legacy role_mapping input is no longer accepted; send "
-                   "meeple_role_binding instead")
-    value = body.get("meeple_role_binding") or {}
-    return value
-
-
 @router.post("/workflow-templates/{tid}/preview-apply")
 def preview_apply(tid: str, body: dict, conn=Depends(get_db)):
     try:
         return template_service.preview_apply(
             conn, str(body.get("task_id") or ""), tid,
-            body.get("version"), _meeple_binding_input(body))
+            body.get("version"), body.get("role_mapping") or {})
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ConflictError as exc:
@@ -277,7 +264,7 @@ def apply_template(task_id: str, body: dict, request: Request,
     try:
         result = template_service.apply_to_task(
             conn, task_id, str(body.get("template_id") or ""),
-            body.get("version"), _meeple_binding_input(body),
+            body.get("version"), body.get("role_mapping") or {},
             restart_running=bool(body.get("restart_running")),
             restart_reason=body.get("restart_reason"),
             restart_note=body.get("restart_note"),
@@ -292,8 +279,7 @@ def apply_template(task_id: str, body: dict, request: Request,
         raise HTTPException(status_code=409, detail=str(exc))
     _audit(conn, request, "workflow.apply_template", {
         "task_id": task_id, "template_id": body.get("template_id"),
-        "version": body.get("version"),
-        "meeple_role_binding": body.get("meeple_role_binding"),
+        "version": body.get("version"), "role_mapping": body.get("role_mapping"),
         "restart_running": bool(body.get("restart_running")),
         "restart_reason": body.get("restart_reason"),
     })

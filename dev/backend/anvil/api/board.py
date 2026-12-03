@@ -10,9 +10,7 @@ from ..services.tasks import ConflictError
 from ..util import jdumps, now_iso
 from . import access, events
 
-from ..api_models import ContractRouter
-
-router = ContractRouter()
+router = APIRouter()
 
 
 def _can_access_draft(conn, auth: Auth, draft: dict) -> bool:
@@ -111,9 +109,12 @@ def create_draft(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth
             raise HTTPException(
                 status_code=403,
                 detail="agent draft must reference a task or workspace it participates in")
-    # created_by 只能来自认证主体：请求体中的 created_by 不可信，忽略之。
-    created_by = ("human" if auth.role in (None, "human")
-                  else f"agent:{auth.role}")
+    if access.is_agent(auth):
+        # 真实 Agent 不能伪造 created_by；测试旁路仍按声明的角色记录，覆盖审批校验链路。
+        created_by = f"agent:{auth.role}"
+    else:
+        created_by = body.get("created_by") or (
+            f"agent:{auth.role}" if auth.role and auth.role != "human" else "human")
     try:
         draft = services.board.create_draft(
             conn, goal=goal, tree=tree, created_by=created_by,
@@ -129,41 +130,6 @@ def create_draft(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth
         "draft_id": draft.get("id"),
     })
     return draft
-
-
-@router.post("/board/drafts/validate", response_model=dict)
-def validate_draft(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
-    """Dry-run the exact draft-creation constraints without writing.
-
-    A planner must get ``ok`` here before creating the draft and asking a human
-    to review it, so validation errors do not surface as approval-time 409s.
-    """
-    tree = body.get("tree")
-    if not isinstance(tree, dict):
-        raise HTTPException(status_code=422, detail="tree is required")
-    if access.is_agent(auth):
-        source_task = str(body.get("source_task") or "").strip()
-        workspace_id = str(body.get("workspace_id") or "").strip()
-        if source_task:
-            access.assert_task_read(conn, auth, source_task)
-        elif workspace_id:
-            access.assert_workspace_write(conn, auth, workspace_id)
-        else:
-            raise HTTPException(
-                status_code=403,
-                detail="agent draft must reference a task or workspace it participates in")
-    created_by = ("human" if auth.role in (None, "human")
-                  else f"agent:{auth.role}")
-    try:
-        return services.board.validate_draft(
-            conn,
-            kind=str(body.get("kind") or "tasks"),
-            tree=tree,
-            created_by=created_by,
-            source_task=body.get("source_task"),
-        )
-    except ConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc))
 
 
 def _audit_human_decision(conn, task_id: str | None, action: str,

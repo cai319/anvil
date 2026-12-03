@@ -12,11 +12,9 @@ from .. import config, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import WorkspaceKnowledgeOut
 from . import access
-from ..util import now_iso, read_text_file, safe_repo_segment
+from ..util import now_iso, read_text_file
 
-from ..api_models import ContractRouter
-
-router = ContractRouter()
+router = APIRouter()
 
 
 # ---- 频道（workspace）CRUD ---------------------------------------------
@@ -44,12 +42,10 @@ def list_workspaces(conn=Depends(get_db), auth: Auth = Depends(get_auth)):
 
 
 @router.get("/workspaces/{ws_id}")
-def get_workspace(ws_id: str, conn=Depends(get_db),
-                  auth: Auth = Depends(get_auth)):
+def get_workspace(ws_id: str, conn=Depends(get_db)):
     channel = services.workspace.get_channel(conn, ws_id)
     if channel is None:
         raise HTTPException(status_code=404, detail="workspace not found")
-    access.assert_workspace_read(conn, auth, ws_id)
     return channel
 
 
@@ -85,9 +81,9 @@ def delete_workspace(ws_id: str, conn=Depends(get_db),
         "(SELECT id FROM workspace_knowledge WHERE workspace_id=?)", (ws_id,)
     )
     conn.execute("DELETE FROM workspace_knowledge WHERE workspace_id=?", (ws_id,))
-    services.tasks.update_task_fields(
-        conn, None, fields={"workspace_id": None},
-        extra_where="workspace_id=?", extra_params=(ws_id,), now=now_iso(),
+    conn.execute(
+        "UPDATE tasks SET workspace_id=NULL, updated_at=? WHERE workspace_id=?",
+        (now_iso(), ws_id),
     )
     conn.execute("UPDATE board_drafts SET workspace_id=NULL WHERE workspace_id=?", (ws_id,))
     conn.commit()
@@ -391,7 +387,8 @@ def merge_workspace(ws_id: str, body: dict, conn=Depends(get_db),
     if not branch:
         raise HTTPException(status_code=422, detail="branch is required")
     repo_name = channel.get("repo") or ws_id
-    root = config.REPOS_DIR / safe_repo_segment(repo_name)
+    safe_repo = re.sub(r"[^A-Za-z0-9_.-]", "_", repo_name or "")
+    root = config.REPOS_DIR / safe_repo
     if not (root / ".git").exists():
         raise HTTPException(status_code=422, detail=f"repo {repo_name} is not a git checkout")
 

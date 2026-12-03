@@ -256,20 +256,3 @@ def test_dossier_persisted_on_termination(tmp_path):
     assert row is not None
     assert row["status"] == "terminated"
     assert "planned" in row["dossier_json"]
-
-
-def test_metrics_and_dossier_exclude_loop_header(tmp_path):
-    """loop header 是聚合节点，不是 slice/步骤，不计入步骤指标或执行档案。"""
-    conn = _conn(tmp_path)
-    wf = wf_service.create_workflow(conn, "T1", {"steps": [
-        {"id": "S1", "title": "实现", "role": "dev"}]})
-    conn.execute(
-        "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
-        "kind, status, slice_kind, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-        (wf["id"], "loop.header", "交付循环", "dev", "task", "approved",
-         "loop_header", now_iso()))
-    conn.commit()
-    m = metrics.compute(conn, wf["id"])
-    assert m["steps"]["total"] == 1
-    dossier = dossier_service.get(conn, wf["id"])
-    assert [s["step_id"] for s in dossier["steps"]] == ["S1"]

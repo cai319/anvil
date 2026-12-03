@@ -15,8 +15,6 @@ from anvil.db import open_conn
 from anvil.util import now_iso
 from tests.conftest import API, app_factory, auth_headers, role_payload, runtime_payload, human_headers  # noqa: E402
 
-from tests.api.conftest import seed_echo_runtime_role as _seed
-
 LESSON_FIELDS = {
     "use_when": "同类任务", "expected_effect": "减少返工", "evidence": "任务记录",
     "observation": "测试观察", "lesson": "测试经验", "applicability": "同类任务",
@@ -39,6 +37,12 @@ def app(tmp_path, monkeypatch):
     return app_factory.create_app(
         {"db_url": f"sqlite+aiosqlite:///{tmp_path}/test.db", "test_auth": True}
     )
+
+
+async def _seed(client):
+    await client.post(f"{API}/runtimes", json=runtime_payload(executable_path="/bin/echo"),
+                      headers=auth_headers())
+    await client.post(f"{API}/roles", json=role_payload(), headers=auth_headers())
 
 
 # ---- Reminder（§6.4） -----------------------------------------------------
@@ -114,6 +118,18 @@ async def test_reminder_when_condition_fires(client):
 
 
 # ---- 记忆 / shared lessons（§8） ------------------------------------------
+
+
+async def test_memory_append_and_fts_search(client):
+    await _seed(client)
+    await client.post(f"{API}/me/memory", json={"content": "alembic migration gotcha"},
+                      headers=auth_headers())
+    hits = (await client.get(f"{API}/me/memory/search", params={"q": "alembic"},
+                             headers=auth_headers())).json()
+    assert any("alembic" in h["content"] for h in hits)
+    card_dir = Path(config.AGENTS_DIR) / "qa-role" / "notes" / "memory" / "cards"
+    assert any("alembic migration gotcha" in p.read_text(encoding="utf-8")
+               for p in card_dir.glob("*.md"))
 
 
 async def test_lesson_approval_writes_shared_file_and_respects_cap(client, monkeypatch):

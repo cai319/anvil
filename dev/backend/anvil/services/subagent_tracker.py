@@ -26,19 +26,8 @@ class SubagentTrackerMixin:
             task_id = r.current_task_id
             generation = int(r.proc_generation or 0)
             session_id = r.session_id
-            # #236 R3: the context key's slice segment is the per-Slice
-            # identity (step_id) for a per-slice slot; the Cycle coordinate is
-            # tracked separately on the runtime role. Never store the step id
-            # as the subagent's Cycle (a flat Slice has no Cycle at all).
-            if r.current_slice_id is not None:
-                slice_id = r.current_slice_id
-                cycle_key = r.current_slice_key if r.current_task_id else None
-            else:
-                slice_id = slice_key_of(r.context_key)
-                cycle_key = (
-                    r.current_slice_key or slice_key_of(r.context_key)
-                    if r.current_task_id else None)
-            step_id = r.current_step_id or slice_id
+            step_id = r.current_step_id
+            slice_key = slice_key_of(r.context_key) if r.current_task_id else None
         if not run_id:
             return
         parent_tool_use_id = str(ev.get("parent_tool_use_id") or "") or None
@@ -67,7 +56,7 @@ class SubagentTrackerMixin:
                     "proc_generation": generation,
                     "native_session_id": session_id,
                     "parent_tool_use_id": parent_tool_use_id,
-                    "cycle_key": cycle_key,
+                    "slice_key": slice_key,
                     "step_id": step_id,
                 }
                 if self._subagent_terminal(run_id, tool_id):
@@ -176,7 +165,7 @@ class SubagentTrackerMixin:
             try:
                 now = now_iso()
                 run = conn.execute(
-                    "SELECT native_session_id, cycle_key, step_id FROM runs WHERE id=?",
+                    "SELECT native_session_id, slice_key, step_id FROM runs WHERE id=?",
                     (run_id,)).fetchone()
                 conn.execute(
                     "INSERT INTO run_subagents "
@@ -184,9 +173,8 @@ class SubagentTrackerMixin:
                     " description, prompt_summary, status, started_at, ended_at, "
                     " result_summary, context_available, subagent_type, "
                     " proc_generation, native_session_id, parent_tool_use_id, "
-                    " cycle_key, step_id, interrupt_reason, visibility, "
-                    " updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                    " slice_key, step_id, interrupt_reason, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(run_id, tool_use_id) DO UPDATE SET "
                     # 终态不可被重复 tool_use 重置；仅 running 行接受新状态。
                     "status=CASE WHEN run_subagents.status='running' "
@@ -209,7 +197,7 @@ class SubagentTrackerMixin:
                     "  run_subagents.native_session_id), "
                     "parent_tool_use_id=COALESCE(excluded.parent_tool_use_id, "
                     "  run_subagents.parent_tool_use_id), "
-                    "cycle_key=COALESCE(excluded.cycle_key, run_subagents.cycle_key), "
+                    "slice_key=COALESCE(excluded.slice_key, run_subagents.slice_key), "
                     "step_id=COALESCE(excluded.step_id, run_subagents.step_id), "
                     "context_available=MAX(run_subagents.context_available, "
                     "  excluded.context_available), "
@@ -225,10 +213,9 @@ class SubagentTrackerMixin:
                      info.get("native_session_id") or (
                          run["native_session_id"] if run else None),
                      info.get("parent_tool_use_id"),
-                     info.get("cycle_key") or (
-                         run["cycle_key"] if run else None),
+                     info.get("slice_key") or (run["slice_key"] if run else None),
                      info.get("step_id") or (run["step_id"] if run else None),
-                     info.get("interrupt_reason"), "slice", now))
+                     info.get("interrupt_reason"), now))
                 conn.commit()
             finally:
                 conn.close()

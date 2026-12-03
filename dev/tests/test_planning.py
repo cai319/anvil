@@ -122,21 +122,7 @@ def test_task_size_block_flags_audit_and_wide_scope():
         {"title": "大型项目代码安全审计", "scope_paths": []})
     assert "plan_slices + loop" in planning._task_size_block(
         {"title": "普通任务", "scope_paths": ["a/**", "b/**", "c/**"]})
-    assert "交付 loop" in planning._task_size_block(
-        {"title": "大型项目代码安全审计", "scope_paths": []})
     assert planning._task_size_block({"title": "普通任务"}) == ""
-
-
-def test_planning_protocol_teaches_delivery_loop_heuristics():
-    """交付 loop：cycles=sub-issues，body 含实现/验证/决策，禁止平级全局 dev/test loop。"""
-    from anvil.graph.render import PLANNING_PROTOCOL
-
-    for needle in (
-            "交付 loop", "step-level loop", "sub-issues", "cycles",
-            "task-split artifact", "实现 + 验证", "slice 内立即",
-            "平级", "全局 dev/test", "嵌套", "sub-module",
-            "集成 loop", "depends_on", "交付 loop header"):
-        assert needle in PLANNING_PROTOCOL, needle
 
 
 def test_running_workflow_cannot_be_replaced(tmp_path):

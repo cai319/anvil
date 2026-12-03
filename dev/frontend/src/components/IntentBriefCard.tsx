@@ -25,25 +25,9 @@ const WEIGHT_LABEL: Record<WorkflowWeight, string> = {
 
 const SHAPE_LABEL: Record<ClarificationPlanShape, string> = {
   flat: "扁平静态步骤",
-  loop: "循环迭代",
+  slices: "切片 + 闭环",
   auto: "自动判断",
 };
-
-const SHAPE_OPTIONS: {
-  value: ClarificationPlanShape;
-  label: string;
-  hint: string;
-}[] = [
-  { value: "auto", label: "自动判断", hint: "由 Cindy 按任务范围与审计要求判断" },
-  { value: "flat", label: "扁平静态步骤", hint: "纯静态步骤，不允许任何 loop" },
-  { value: "loop", label: "循环迭代", hint: "至少包含一个 step-level loop" },
-];
-
-/** 旧后端可能仍返回只读的 slices；读侧映射为 loop。 */
-function normalizeShape(shape?: string | null): ClarificationPlanShape {
-  if (shape === "flat" || shape === "loop" || shape === "auto") return shape;
-  return "auto";
-}
 
 function listText(values?: string[]): string {
   return (values ?? []).filter(Boolean).join("；");
@@ -91,16 +75,13 @@ function BriefSummary({
 }
 
 export function IntentBriefCard({
-  taskId, state, planningActive, draftPending, hasWorkflow, pendingQuestions,
-  onChanged,
+  taskId, state, planningActive, draftPending, hasWorkflow, onChanged,
 }: {
   taskId: string;
   state: ClarificationState | null;
   planningActive: boolean;
   draftPending: boolean;
   hasWorkflow: boolean;
-  /** Cindy 已发出问题，但问题消息尚未进入时间线：保持沙漏，避免误以为已轮到我方。 */
-  pendingQuestions?: boolean;
   onChanged: () => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -111,12 +92,6 @@ export function IntentBriefCard({
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [workspacePreview, setWorkspacePreview] = useState<{
-    exists: boolean;
-    relative_path: string | null;
-    brief: IntentBrief | null;
-    error: string | null;
-  } | null>(null);
   const weightTouched = useRef(false);
   const shapeTouched = useRef(false);
   const lastScope = useRef("");
@@ -127,7 +102,6 @@ export function IntentBriefCard({
     setAckOpen(false);
     setEditing(false);
     setError(null);
-    setWorkspacePreview(null);
   }, [state?.task_id, state?.status, state?.brief_version]);
 
   // 换任务或状态变化时回到紧凑栏；用户主动展开/编辑才占用会话高度。
@@ -149,7 +123,8 @@ export function IntentBriefCard({
         || state.brief?.weight || "standard");
     }
     if (!shapeTouched.current) {
-      setPlanShape(normalizeShape(state.plan_shape ?? state.brief?.plan_shape));
+      setPlanShape((state.plan_shape as ClarificationPlanShape)
+        || state.brief?.plan_shape || "auto");
     }
   }, [state?.task_id, state?.status, state?.brief_version,
       state?.weight, state?.plan_shape]);
@@ -158,8 +133,7 @@ export function IntentBriefCard({
   // 无简报时不显示卡片：任务启动按钮就是「Cindy 先澄清再规划」的唯一入口。
   if (state.status === "none") return null;
 
-  const thinking = busy || state.thinking || Boolean(pendingQuestions);
-  const thinkingLabel = pendingQuestions ? "Cindy 正在整理澄清问题" : "Cindy 正在思考";
+  const thinking = busy || state.thinking;
   const active = state.status === "in_progress" || state.status === "stale";
   const openQuestions = state.brief?.open_questions ?? [];
 
@@ -195,29 +169,6 @@ export function IntentBriefCard({
     const brief = parseDraft();
     if (!brief) return;
     void run(() => api.saveClarificationDraft(taskId, brief));
-  };
-
-  // 工作区 brief.json 只做“查看 → 人工导入为草稿”，绝不会自动进入 DB。
-  const previewWorkspaceBrief = () => {
-    setBusy(true);
-    setError(null);
-    void api.previewWorkspaceBrief(taskId)
-      .then((preview) => {
-        setWorkspacePreview(preview);
-        if (preview.error) setError(preview.error);
-        setExpanded(true);
-      })
-      .catch((e) => setError(String(e)))
-      .finally(() => setBusy(false));
-  };
-
-  const importWorkspaceBrief = () => {
-    const brief = workspacePreview?.brief;
-    if (!brief) return;
-    void run(async () => {
-      await api.importWorkspaceBrief(taskId, brief);
-      setWorkspacePreview(null);
-    });
   };
 
   const confirm = () => {
@@ -256,18 +207,12 @@ export function IntentBriefCard({
     <section className={`intent-brief-card is-${state.status}`}>
       <div className="ibc-bar">
         <div className="ibc-bar-main">
-          <span className="ibc-bar-heading">
-            <strong>任务简报</strong>
-            <span className="badge">{STATUS_LABEL[state.status] ?? state.status}</span>
-            {state.brief_version > 0 && (
-              <span className="muted ibc-version">v{state.brief_version}</span>
-            )}
-          </span>
+          <strong>任务简报</strong>
+          <span className="badge">{STATUS_LABEL[state.status] ?? state.status}</span>
           {state.status === "in_progress" && (
             <span className="muted"
-              title={`${state.max_rounds} 轮是 Cindy 主动提问的软上限，不是固定议程：`
-                + "每轮最多 3 个问题；简报足够完整会提前结束；"
-                + "已达上限后只收束、不再开新问题。human 的追问与修正不消耗轮次。"}>
+              title={`${state.max_rounds} 轮是软上限，不是固定议程：每轮最多 3 个问题；`
+                + "简报足够完整会提前结束；最后一轮只收束、不再开新问题。"}>
               第 {Math.max(1, state.round)} 轮（上限 {state.max_rounds}）
             </span>
           )}
@@ -278,10 +223,13 @@ export function IntentBriefCard({
             <span className="ibc-warn-dot" title="有开放问题需展开简报接受" />
           )}
           {thinking && (
-            <span className="ibc-thinking" title={thinkingLabel}
-              aria-label={thinkingLabel}>
+            <span className="ibc-thinking" title="Cindy 正在思考"
+              aria-label="Cindy 正在思考">
               <Icon name="hourglass" size={15} className="ibc-hourglass" />
             </span>
+          )}
+          {state.brief_version > 0 && (
+            <span className="muted ibc-version">v{state.brief_version}</span>
           )}
         </div>
 
@@ -301,28 +249,18 @@ export function IntentBriefCard({
                     <option value="strict">严格</option>
                   </select>
                 </label>
-                <label className="field-inline"
-                  title={state.brief?.plan_shape_rationale || "计划形态"}>
+                <label className="field-inline" title="计划形态">
                   形态
                   <select className="ibc-control" value={planShape} disabled={busy}
                     onChange={(e) => {
                       shapeTouched.current = true;
                       setPlanShape(e.target.value as ClarificationPlanShape);
                     }}>
-                    {SHAPE_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}
-                        title={option.hint}>
-                        {option.label}
-                      </option>
-                    ))}
+                    <option value="auto">自动判断</option>
+                    <option value="flat">扁平静态步骤</option>
+                    <option value="slices">切片 + 闭环</option>
                   </select>
                 </label>
-                {state.brief?.plan_shape_rationale && (
-                  <span className="muted ibc-rationale"
-                    title={state.brief.plan_shape_rationale}>
-                    {state.brief.plan_shape_rationale}
-                  </span>
-                )}
               </>
             ) : (
               <>
@@ -348,11 +286,6 @@ export function IntentBriefCard({
               <button className="small ibc-control" disabled={busy}
                 onClick={() => { setExpanded(true); setEditing((v) => !v); }}>
                 {editing ? "完成编辑" : "编辑"}
-              </button>
-              <button className="small ibc-control" disabled={busy}
-                title="只读查看工作区里的 brief.json；导入后仍需结构化确认"
-                onClick={previewWorkspaceBrief}>
-                查看工作区简报
               </button>
               {state.status === "in_progress" && editing && (
                 <button className="small ibc-control" disabled={busy} onClick={saveDraft}>
@@ -424,36 +357,6 @@ export function IntentBriefCard({
           {editing && (active || state.status === "confirmed") && (
             <textarea className="ibc-editor mono" value={draftText} disabled={busy}
               onChange={(e) => setDraftText(e.target.value)} rows={12} />
-          )}
-        </div>
-      )}
-
-      {expanded && workspacePreview && (
-        <div className="ibc-body">
-          <p className="muted">
-            工作区简报
-            {workspacePreview.relative_path
-              ? `（${workspacePreview.relative_path}，只读预览）` : ""}
-          </p>
-          {workspacePreview.exists && workspacePreview.brief ? (
-            <>
-              <textarea className="ibc-editor mono" readOnly rows={12}
-                value={JSON.stringify(workspacePreview.brief, null, 2)} />
-              {state.status === "in_progress" ? (
-                <button className="small ibc-control" disabled={busy}
-                  onClick={importWorkspaceBrief}>
-                  导入为草稿（仍需确认）
-                </button>
-              ) : (
-                <p className="muted">
-                  先启动澄清，才能把工作区简报导入为草稿。
-                </p>
-              )}
-            </>
-          ) : (
-            <p className="muted">
-              {workspacePreview.error || "工作区没有 brief.json。"}
-            </p>
           )}
         </div>
       )}
