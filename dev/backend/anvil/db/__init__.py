@@ -119,6 +119,10 @@ from .queries import (
 from .schema import (
     init_schema,
 )
+from .v18x_migrate import (
+    MigrationError,
+    migrate_offline,
+)
 
 __all__ = [
     "FTS_SCHEMA",
@@ -128,6 +132,8 @@ __all__ = [
     "SCHEMA_VERSION_KEY",
     "SchemaVersionError",
     "TASK_DELIVERABLES_SCHEMA",
+    "MigrationError",
+    "migrate_offline",
     "_SLICE_CYCLE_COMPAT_TABLES",
     "_SQLITE_SYNC_LEVELS",
     "_add_column",

@@ -30,6 +30,7 @@ from .common import (  # noqa: F401
 from .epilogs import KNOWLEDGE_ACTIONS  # noqa: F401
 
 from . import upgrade_cmds  # noqa: F401,E402
+from . import migrate_cmds  # noqa: F401,E402
 from . import identity_cmds  # noqa: F401,E402
 from . import rsi_cmds  # noqa: F401,E402
 from . import runtime_cmds  # noqa: F401,E402
