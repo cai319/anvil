@@ -136,6 +136,29 @@ def workflow_bind_roles(
         typer.echo(f"绑定已写入：{workflow_id}")
 
 
+@workflow_app.command("split-plan")
+def workflow_split_plan(
+    workflow_id: str = typer.Argument(..., help="工作流 ID"),
+    file: str = typer.Option(..., "--file", help="Split Plan JSON 文件"),
+    publish: bool = typer.Option(False, "--publish", help="提交后立即发布"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """提交 Cycle Split Plan；可选立即发布。"""
+    try:
+        payload = json.loads(_read_text_file(file))
+    except (OSError, json.JSONDecodeError) as exc:
+        _usage_error(f"无法读取计划文件: {exc}", "检查 --file 路径与 JSON 语法。")
+    if not isinstance(payload, dict):
+        _usage_error("计划文件必须是 JSON 对象")
+    out = _call("POST", f"/api/v1/workflows/{workflow_id}/cycle-split-plans", payload)
+    if publish:
+        out = _call("POST", f"/api/v1/cycle-split-plans/{out.get('plan_id')}/publish", {})
+    if json_out:
+        _emit(out, True)
+    else:
+        typer.echo(f"plan {out.get('plan_id')} state={out.get('state')}")
+
+
 @workflow_app.command("approve")
 def workflow_approve(
     workflow_id: str = typer.Argument(..., help="工作流 ID"),
