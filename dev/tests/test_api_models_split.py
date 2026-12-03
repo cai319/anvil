@@ -30,7 +30,9 @@ from anvil import api_models
 # Re-captured for #234: SandboxJobOut gains sandbox_tier/poc_job_id plus
 # workflow/slice/cycle/loop/run/attempt coordinate fields (additive).
 # Re-captured for #224: added context-slot bind/decision/list/reap routes.
-OPENAPI_SHA256 = "3d301c5be7f6f17a8a16823634e89863c5e4db4ecf42c1c037e0215e7ab948d7"
+# Re-captured for #223: added entry-material delivery/read, Working Set submit
+# and Working Set binding routes.
+OPENAPI_SHA256 = "8428da71f3c78c4764c1354008a393fa797405898f8579f18623b514ec828adb"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
