@@ -297,11 +297,16 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
     if (!highlightKey) return;
     const el = document.getElementById(highlightKey);
     if (!el) return;
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
     el.classList.add("is-highlighted");
-    const timer = window.setTimeout(
+    // 等一帧让扩窗/布局稳定；优先即时滚动，避免 smooth 被容器尺寸变化打断。
+    const scrollTimer = window.setTimeout(
+      () => el.scrollIntoView({ block: "center" }), 60);
+    const clearTimer = window.setTimeout(
       () => el.classList.remove("is-highlighted"), 3000);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
   }, [highlightKey, visibleTimeline.length]);
   // 澄清问题卡是历史消息：刷新/重进后不能仅靠组件内 sent 状态锁定。
   // 一条 Cindy 问题消息之后出现人类回复，视为该问题已回答；之后的新问题不受影响。

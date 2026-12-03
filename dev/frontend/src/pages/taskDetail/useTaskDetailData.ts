@@ -63,8 +63,17 @@ export function useTaskDetailData(id: string) {
   const [tlKind, setTlKind] = useState<TimelineFilter>(DEFAULT_TL_KIND);
   const [tlLimit, setTlLimit] = useState(40);
   const threadRef = useRef<HTMLElement>(null);
-  const pinnedRef = useRef(true);          // 用户是否停留在底部
-  const initialScrollRef = useRef(true);   // 刚打开任务/切回会话时强制滚到底
+  // ?highlight=activity-<id> 从收件箱深链进入：不要先滚到底，否则会把
+  // 目标 @human 消息顶走，导致定位不准确。
+  const highlightRequested = useMemo(() => {
+    try {
+      return new URLSearchParams(window.location.search).has("highlight");
+    } catch {
+      return false;
+    }
+  }, []);
+  const pinnedRef = useRef(!highlightRequested);          // 用户是否停留在底部
+  const initialScrollRef = useRef(!highlightRequested);   // 刚打开任务/切回会话时强制滚到底
   const autoScrollingRef = useRef(false);  // 程序化滚动期间忽略 onScroll 的“用户滚动”判定
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
   const [workflowHistory, setWorkflowHistory] = useState<WorkflowHistoryItem[]>([]);
@@ -427,8 +436,9 @@ export function useTaskDetailData(id: string) {
 
   // 打开任务、切回「会话」或切换筛选时，默认显示最后一条消息。
   useEffect(() => {
-    pinnedRef.current = true;
-    initialScrollRef.current = true;
+    pinnedRef.current = !highlightRequested;
+    initialScrollRef.current = !highlightRequested;
+    if (highlightRequested) return;
     if (tab === "chat") {
       scrollToBottom("auto");
       // 线程已挂载时这次就是首次定位；清掉 initial，避免用户随后向上
@@ -437,7 +447,7 @@ export function useTaskDetailData(id: string) {
     } else {
       setMention(null);  // 离开会话页签时关闭联想
     }
-  }, [id, tab, tlKind, scrollToBottom]);
+  }, [id, tab, tlKind, scrollToBottom, highlightRequested]);
 
   const selectTab = useCallback((next: TaskTab) => {
     setTab(next);
@@ -471,14 +481,14 @@ export function useTaskDetailData(id: string) {
   // 用户主动向上翻看历史时不打断。
   useEffect(() => {
     if (tab !== "chat" || !task || task.id !== id) return;
-    if (timeline.length === 0) return;
+    if (timeline.length === 0 || highlightRequested) return;
     if (initialScrollRef.current) {
       initialScrollRef.current = false;
       scrollToBottom("auto");
     } else if (pinnedRef.current) {
       scrollToBottom("smooth");
     }
-  }, [timeline.length, tab, task?.id, id, scrollToBottom]);
+  }, [timeline.length, tab, task?.id, id, scrollToBottom, highlightRequested]);
 
   const onThreadScroll = useCallback(() => {
     if (autoScrollingRef.current) return;  // 程序化滚动不改写“用户是否在底部”
@@ -493,6 +503,7 @@ export function useTaskDetailData(id: string) {
     const el = threadRef.current;
     if (!el) return;
     const ro = new ResizeObserver(() => {
+      if (highlightRequested) return;
       if (initialScrollRef.current || pinnedRef.current) {
         el.scrollTop = el.scrollHeight;
         initialScrollRef.current = false;
@@ -500,7 +511,7 @@ export function useTaskDetailData(id: string) {
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [tab, task?.id]);
+  }, [tab, task?.id, highlightRequested]);
 
 
   // 描述被 6 行截断时显示“展开全文”；用实际布局高度判断，避免按字符数误判。
