@@ -194,7 +194,7 @@ async def test_acceptance_delivery_loop_expands_to_48_slices(client, app):
     assert [c["cycle_key"] for c in body["cycles"]] == CYCLE_IDS
     assert len(body["loops"]) == 1
     loop = body["loops"][0]
-    assert loop["loop_id"] == "deliver"
+    assert loop["loop_item_id"] == "deliver"
     assert loop["cycles"] == CYCLE_IDS
     assert loop["body"] == BODY_STEP_IDS
     assert loop["slice_count"] == 48
@@ -208,10 +208,10 @@ async def test_acceptance_delivery_loop_expands_to_48_slices(client, app):
             step_id = f"deliver.{cycle}.{body_step}"
             item = by_id[step_id]
             assert item["slice_kind"] == "loop_body"
-            assert item["loop_id"] == "deliver"
-            assert item["loop_header_id"] == "deliver"
+            assert item["loop_item_id"] == "deliver"
+            assert item["loop_item_id"] == "deliver"
             assert item["cycle_key"] == cycle
-            assert item["body_step_id"] == body_step
+            assert item["logical_step_id"] == body_step
             assert item["role_slug"] == STEP_ROLES[body_step]
             assert item["status"] == "pending"
 
@@ -310,7 +310,7 @@ async def test_acceptance_decision_on_s3_blocks_only_s3_path(client, app):
     decision = pending[0]
     assert decision["slice_id"] == "deliver.S3.implement"
     assert decision["cycle_key"] == "S3"
-    assert decision["loop_id"] == "deliver"
+    assert decision["loop_item_id"] == "deliver"
 
     # 读模型把 pending 决策挂到精确 slice 与 cycle 上。
     body = await _slices(client, wf["id"])
@@ -530,7 +530,7 @@ async def test_acceptance_legacy_workflow_stays_readable_and_runnable(client, ap
     assert by_id["P1.auth.execute"]["slice_kind"] == "plain"
     assert by_id["P1.auth.execute"]["cycle_key"] == "auth"
     assert by_id["P1.pay.execute"]["cycle_key"] == "pay"
-    assert by_id["P1.auth.execute"]["loop_id"] is None
+    assert by_id["P1.auth.execute"]["loop_item_id"] is None
     assert all(s["slice_kind"] == "plain" for s in body["slices"])
     assert body["loops"] == []
     for item in body["slices"]:

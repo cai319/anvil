@@ -86,10 +86,10 @@ async def test_flat_workflow_exposes_one_slice_per_step(client, app):
         s = by_step[step_id]
         assert s["slice_kind"] == "plain"
         assert s["cycle_key"] == step_id      # 无 slice_key 的平铺步骤自成一个 cycle
-        assert s["body_step_id"] == step_id
+        assert s["logical_step_id"] == step_id
+        assert s["slice_id"] == step_id
         assert s["parent_slice_id"] is None
-        assert s["loop_id"] is None
-        assert s["loop_header_id"] is None
+        assert s["loop_item_id"] is None
         assert s["slice_index"] == 0
         assert s["status"] == "pending"
         assert s["run_id"] is None
@@ -123,7 +123,7 @@ async def test_sliced_workflow_groups_steps_into_cycles(client, app):
     assert {c["slice_count"] for c in body["cycles"]} == {6}
     for slice_ in body["slices"]:
         assert slice_["cycle_key"] in ("A", "B")
-        assert slice_["body_step_id"] == slice_["step_id"]
+        assert slice_["logical_step_id"] == slice_["step_id"]
         assert slice_["slice_kind"] == "plain"
         # per-slice 上下文：key 用 step_id（slice 行），而不是 cycle。
         assert slice_["context_key"] == f"T-SLICED::slice::{slice_['step_id']}"
@@ -306,9 +306,9 @@ async def test_loop_rows_aggregate_without_treating_header_as_slice(client, app)
     ]
     assert [c["cycle_key"] for c in body["cycles"]] == ["a", "b"]
     assert body["loops"] == [{
-        "loop_id": "L1",
+        "loop_item_id": "L1",
         "kind": None,
-        "parent_loop_id": None,
+        "parent_loop_item_id": None,
         "depth": 0,
         "status": "running",
         "cycles": ["a", "b"],
@@ -372,9 +372,9 @@ async def test_loop_read_model_exposes_kind_cycles_and_concurrency(client, app):
     body = await _slices(client, "W-KIND")
 
     assert body["loops"] == [{
-        "loop_id": "deliver",
+        "loop_item_id": "deliver",
         "kind": "delivery",
-        "parent_loop_id": None,
+        "parent_loop_item_id": None,
         "depth": 0,
         "status": "pending",
         "cycles": ["c1", "c2"],

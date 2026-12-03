@@ -67,7 +67,7 @@ class TemplateApplyPreviewOut(ApiModel):
     task: dict | None = None
     issues: list[TemplateIssueOut] = Field(default_factory=list)
     definition: dict | None = None
-    role_mapping: dict[str, str] = Field(default_factory=dict)
+    meeple_role_binding: dict[str, str] = Field(default_factory=dict)
     task_roles: list[str] = Field(default_factory=list)
     uncovered_assignees: list[str] = Field(default_factory=list)
     conflicts: dict | None = None

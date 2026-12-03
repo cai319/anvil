@@ -159,7 +159,7 @@ def _payload(row: sqlite3.Row) -> dict:
         "slice_title": d.get("slice_title"),
         "parent_slice_id": d.get("parent_slice_id"),
         "cycle_key": cycle_key,
-        "loop_id": d.get("loop_id"),
+        "loop_item_id": d.get("loop_item_id") or d.get("loop_id"),
         "run_id": d.get("run_id"),
         "questions": questions,
         "state": d["state"],

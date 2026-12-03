@@ -1,7 +1,7 @@
 """Workflow 端点：任务工作流查询、角色步骤提交、人工 gate 审核/重试。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from .. import services
 from ..deps import Auth, get_auth, get_db, require_human
@@ -27,6 +27,7 @@ from ..services import execution_read_model as execution_read_model_service
 from ..services import loop_slices as loop_slices_service
 from ..services import working_set as working_set_service
 from . import access, events
+from .cycle_input import reject_legacy_execution_query
 
 from ..api_models import ContractRouter
 
@@ -92,18 +93,22 @@ def get_slices(wid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
 
 @router.get("/workflows/{wid}/cycles", response_model=dict)
 def get_execution_cycles(
-        wid: str,
+        wid: str, request: Request,
         loop_item_id: str | None = None,
         cycle_id: str | None = None,
-        cycle_key: str | None = None,
         limit: int | None = Query(None, ge=1, le=1000),
         offset: int = Query(0, ge=0),
         conn=Depends(get_db), auth: Auth = Depends(get_auth)):
-    """Canonical execution Cycles with status aggregated from Slice statuses."""
+    """Canonical execution Cycles with status aggregated from Slice statuses.
+
+    v1.8x #227: address cycles by ``cycle_id``; ``cycle_key`` is a response
+    label only and is rejected as a request filter.
+    """
+    reject_legacy_execution_query(request)
     _assert_workflow_task(conn, wid, auth)
     return execution_read_model_service.list_cycles(
         conn, wid, loop_item_id=loop_item_id, cycle_id=cycle_id,
-        cycle_key=cycle_key, limit=limit, offset=offset)
+        limit=limit, offset=offset)
 
 
 @router.get("/workflows/{wid}/execution-slices", response_model=dict)
@@ -609,7 +614,12 @@ def get_workflow_contract(wid: str, conn=Depends(get_db),
 def bind_workflow_roles(wid: str, body: dict, conn=Depends(get_db),
                         auth: Auth = Depends(require_human)):
     """Write the single canonical Meeple->Role binding for the workflow."""
-    mapping = body.get("meeple_role_binding") or body.get("role_mapping") or {}
+    if "role_mapping" in body:
+        raise HTTPException(
+            status_code=422,
+            detail="legacy role_mapping input is no longer accepted; send "
+                   "meeple_role_binding instead")
+    mapping = body.get("meeple_role_binding") or {}
     try:
         return workflow_contract_service.bind_roles(
             conn, wid, mapping, actor="human")

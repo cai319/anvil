@@ -338,92 +338,92 @@
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/schemas.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/cycle_input.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/findings.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/memory.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/roles.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/runs.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/tasks/_core.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/tasks/claims.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/tasks/conversation.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/tasks/decisions.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/tasks/dispatches.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/tasks/planning.py"
         },
         {
           "surface": "api",
           "name": "slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/public_contract.py"
         },
         {
@@ -496,22 +496,22 @@
         {
           "surface": "api",
           "name": "source_slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/tasks/decisions.py"
         },
         {
           "surface": "api",
           "name": "source_slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/tasks/dispatches.py"
         },
         {
           "surface": "api",
           "name": "source_slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/public_contract.py"
         },
         {
@@ -535,15 +535,15 @@
         {
           "surface": "api",
           "name": "current_slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/roles.py"
         },
         {
           "surface": "api",
           "name": "current_slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/public_contract.py"
         },
         {
@@ -560,15 +560,15 @@
         {
           "surface": "api",
           "name": "context_slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/roles.py"
         },
         {
           "surface": "api",
           "name": "context_slice_key",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/public_contract.py"
         }
       ]
@@ -593,8 +593,8 @@
         {
           "surface": "api",
           "name": "body_step_id",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/schemas.py"
         },
         {
@@ -610,12 +610,6 @@
           "reason": "v1.7x compatibility; remove in #228/#229/#230",
           "remove_in": "#228/#229/#230",
           "path": "frontend/src/workflowView.ts"
-        },
-        {
-          "surface": "openapi",
-          "name": "body_step_id",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227"
         },
         {
           "surface": "db",
@@ -636,6 +630,20 @@
           "reason": "offline v4→v5 converter must read legacy source columns; canonical names are written to the target",
           "remove_in": "n/a (migration-only reader)",
           "path": "backend/anvil/db/v18x_migrate.py"
+        },
+        {
+          "surface": "api",
+          "name": "body_step_id",
+          "path": "backend/anvil/api/cycle_input.py",
+          "reason": "v1.8x #227 legacy rejection map; names are rejected, never emitted",
+          "remove_in": "#240"
+        },
+        {
+          "surface": "api",
+          "name": "body_step_id",
+          "path": "backend/anvil/public_contract.py",
+          "reason": "v1.8x #227 legacy rejection map; names are rejected, never emitted",
+          "remove_in": "#240"
         }
       ]
     },
@@ -746,22 +754,16 @@
         {
           "surface": "api",
           "name": "role_mapping",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api_models/templates.py"
         },
         {
           "surface": "api",
           "name": "role_mapping",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/templates.py"
-        },
-        {
-          "surface": "openapi",
-          "name": "role_mapping",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227"
         },
         {
           "surface": "db",
@@ -774,8 +776,8 @@
           "surface": "api",
           "name": "role_mapping",
           "path": "backend/anvil/api/workflow.py",
-          "reason": "v1.7x input alias accepted during expand; remove in #227",
-          "remove_in": "#227"
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238"
         }
       ]
     },
@@ -867,8 +869,8 @@
         {
           "surface": "api",
           "name": "loop_header_id",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/schemas.py"
         },
         {
@@ -886,12 +888,6 @@
           "path": "frontend/src/workflowView.ts"
         },
         {
-          "surface": "openapi",
-          "name": "loop_header_id",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227"
-        },
-        {
           "surface": "db",
           "name": "loop_header_id",
           "reason": "v1.7x compatibility; remove in #208/#238",
@@ -903,6 +899,20 @@
           "reason": "offline v4→v5 converter must read legacy source columns; canonical names are written to the target",
           "remove_in": "n/a (migration-only reader)",
           "path": "backend/anvil/db/v18x_migrate.py"
+        },
+        {
+          "surface": "api",
+          "name": "loop_header_id",
+          "path": "backend/anvil/api/cycle_input.py",
+          "reason": "v1.8x #227 legacy rejection map; names are rejected, never emitted",
+          "remove_in": "#240"
+        },
+        {
+          "surface": "api",
+          "name": "loop_header_id",
+          "path": "backend/anvil/public_contract.py",
+          "reason": "v1.8x #227 legacy rejection map; names are rejected, never emitted",
+          "remove_in": "#240"
         }
       ]
     },
@@ -926,15 +936,15 @@
         {
           "surface": "api",
           "name": "loop_id",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/schemas.py"
         },
         {
           "surface": "api",
           "name": "loop_id",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/tasks/decisions.py"
         },
         {
@@ -987,12 +997,6 @@
           "path": "frontend/src/workflowView.ts"
         },
         {
-          "surface": "openapi",
-          "name": "loop_id",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227"
-        },
-        {
           "surface": "db",
           "name": "loop_id",
           "reason": "v1.7x compatibility; remove in #208/#238",
@@ -1011,6 +1015,20 @@
           "reason": "offline v4→v5 converter must read legacy source columns; canonical names are written to the target",
           "remove_in": "n/a (migration-only reader)",
           "path": "backend/anvil/db/v18x_migrate.py"
+        },
+        {
+          "surface": "api",
+          "name": "loop_id",
+          "path": "backend/anvil/api/cycle_input.py",
+          "reason": "v1.8x #227 legacy rejection map; names are rejected, never emitted",
+          "remove_in": "#240"
+        },
+        {
+          "surface": "api",
+          "name": "loop_id",
+          "path": "backend/anvil/public_contract.py",
+          "reason": "v1.8x #227 legacy rejection map; names are rejected, never emitted",
+          "remove_in": "#240"
         }
       ]
     },
@@ -1027,15 +1045,15 @@
         {
           "surface": "api",
           "name": "task_reviewers",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "backend/anvil/api/access.py"
         },
         {
           "surface": "cli",
           "name": "task_reviewers",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227",
+          "reason": "v1.7x DB compatibility column/token; public API/CLI surface is canonical since #227; remove in #238",
+          "remove_in": "#238",
           "path": "agentcli/anvil_cli/epilogs.py"
         },
         {
@@ -1101,13 +1119,24 @@
   ],
   "legacy_cli_options": {
     "--slice": {
-      "replacement": "--cycle-id or --slice-id",
+      "replacement": "--slice-id or --cycle-id",
       "allowlist": [
         {
           "surface": "cli",
           "name": "--slice",
-          "reason": "v1.7x compatibility; remove in #227",
-          "remove_in": "#227"
+          "reason": "v1.8x #227 rejected legacy flag; exits 2 with canonical hint",
+          "remove_in": "#240"
+        }
+      ]
+    },
+    "--cycle": {
+      "replacement": "--cycle-id",
+      "allowlist": [
+        {
+          "surface": "cli",
+          "name": "--cycle",
+          "reason": "v1.8x #227 rejected legacy flag; exits 2 with canonical hint",
+          "remove_in": "#240"
         }
       ]
     }

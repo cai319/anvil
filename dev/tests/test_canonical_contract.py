@@ -19,6 +19,20 @@ def test_registry_is_machine_readable():
     assert registry["surfaces"]
 
 
+def test_every_legacy_allowlist_entry_has_a_removal_ticket():
+    registry = contract_audit.load_registry()
+    missing: list[str] = []
+    for name, spec in registry["legacy"].items():
+        for entry in spec.get("allowlist", []):
+            if not entry.get("remove_in"):
+                missing.append(f"{name}:{entry.get('surface')}:{entry.get('path')}")
+    for opt, spec in registry.get("legacy_cli_options", {}).items():
+        for entry in spec.get("allowlist", []):
+            if not entry.get("remove_in"):
+                missing.append(f"{opt}:cli")
+    assert missing == [], f"legacy allowlists missing remove_in: {missing}"
+
+
 def test_required_v18x_fields_are_registered():
     registry = contract_audit.load_registry()
     missing = [
@@ -84,6 +98,48 @@ def test_no_unallowlisted_legacy_options_in_cli():
         "legacy CLI options outside explicit allowlist:\n"
         + contract_audit.format_findings(bad)
     )
+
+
+def test_canonical_cli_flags_are_registered():
+    """v1.8x #227: public execution flags use canonical names."""
+    import typer.main
+
+    from anvil_cli.main import app as cli_app
+
+    options: set[str] = set()
+
+    def walk(command):
+        options.update(str(opt) for param in getattr(command, "params", [])
+                       for opt in (getattr(param, "opts", None) or []))
+        for sub in (getattr(command, "commands", {}) or {}).values():
+            walk(sub)
+
+    walk(typer.main.get_command(cli_app))
+    assert {"--slice-id", "--cycle-id", "--loop-item-id",
+            "--logical-step-id"} <= options
+
+
+def test_openapi_public_surface_has_no_legacy_execution_names(app):
+    spec = app.openapi()
+
+    def walk(value, names):
+        if isinstance(value, dict):
+            props = value.get("properties")
+            if isinstance(props, dict):
+                names.update(str(key) for key in props)
+            for key, item in value.items():
+                if key == "properties" and isinstance(item, dict):
+                    continue
+                walk(item, names)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item, names)
+
+    names: set[str] = set()
+    walk(spec, names)
+    legacy = {"slice_key", "body_step_id", "loop_id", "loop_header_id",
+              "role_mapping"}
+    assert names & legacy == set()
 
 
 def test_unknown_new_field_fails():

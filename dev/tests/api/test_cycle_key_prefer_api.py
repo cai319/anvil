@@ -1,7 +1,7 @@
-"""T45（#102）migrate + T46（#103）contract + #182 input rejection。
+"""v1.8x #227: canonical execution inputs, cycle_key only as a response label.
 
-``cycle_key`` 是唯一公开的 cycle 输入；响应只暴露 ``cycle_key``。v1.71 #182
-起 legacy ``slice_key`` 输入直接 422，不再静默接受或回退。
+公共请求只接受 ``cycle_id`` / ``slice_id`` 等 canonical 坐标；响应保留
+``cycle_key`` 作为可读标签。任何 legacy 执行输入直接 422，不再静默接受或回退。
 """
 from __future__ import annotations
 
@@ -48,11 +48,11 @@ async def _task(client) -> str:
     return r.json()["id"]
 
 
-async def test_create_run_prefers_cycle_key(client):
+async def test_create_run_accepts_cycle_id(client):
     await _seed(client)
     r = await client.post(
         f"{API}/runs",
-        json={"role_slug": "qa-role", "cycle_key": "c1"},
+        json={"role_slug": "qa-role", "cycle_id": "c1"},
         headers=human_headers(),
     )
     assert r.status_code == 201, r.text
@@ -65,21 +65,21 @@ async def test_create_run_rejects_slice_key_even_with_cycle_key(client):
     await _seed(client)
     r = await client.post(
         f"{API}/runs",
-        json={"role_slug": "qa-role", "cycle_key": "new", "slice_key": "old"},
+        json={"role_slug": "qa-role", "cycle_id": "new", "slice_key": "old"},
         headers=human_headers(),
     )
     assert r.status_code == 422, r.text
-    assert "cycle_key" in str(r.json()["detail"])
+    assert "slice_id" in str(r.json()["detail"])
 
 
-async def test_inbox_check_prefers_cycle_key(client, app):
+async def test_inbox_check_accepts_cycle_id(client, app):
     await _seed(client)
     tid = await _task(client)
     headers = _agent_session(app, "qa-role", tid)
 
     r = await client.get(
         f"{API}/me/inbox",
-        params={"task_id": tid, "cycle_key": "A"},
+        params={"task_id": tid, "cycle_id": "A"},
         headers=headers,
     )
     assert r.status_code == 200, r.text
@@ -88,14 +88,14 @@ async def test_inbox_check_prefers_cycle_key(client, app):
     assert "slice_key" not in body
 
 
-async def test_inbox_commit_prefers_cycle_key(client, app):
+async def test_inbox_commit_accepts_cycle_id(client, app):
     await _seed(client)
     tid = await _task(client)
     headers = _agent_session(app, "qa-role", tid)
 
     r = await client.post(
         f"{API}/me/inbox/commit",
-        json={"task_id": tid, "up_to": 1, "cycle_key": "A"},
+        json={"task_id": tid, "up_to": 1, "cycle_id": "A"},
         headers=headers,
     )
     assert r.status_code == 200, r.text
@@ -104,7 +104,7 @@ async def test_inbox_commit_prefers_cycle_key(client, app):
     assert "slice_key" not in body
 
 
-async def test_note_write_prefers_cycle_key(client, app):
+async def test_note_write_accepts_cycle_id(client, app):
     await _seed(client)
     tid = await _task(client)
     headers = _agent_session(app, "qa-role", tid)
@@ -112,7 +112,7 @@ async def test_note_write_prefers_cycle_key(client, app):
     r = await client.post(
         f"{API}/me/notes",
         json={"path": "notes/t45.md", "content": "body", "scope": "task",
-              "task_id": tid, "cycle_key": "A"},
+              "task_id": tid, "cycle_id": "A"},
         headers=headers,
     )
     assert r.status_code == 200, r.text
@@ -121,14 +121,14 @@ async def test_note_write_prefers_cycle_key(client, app):
     assert "slice_key" not in note
 
 
-async def test_mention_prefers_cycle_key(client, app):
+async def test_mention_accepts_cycle_id(client, app):
     await _seed(client)
     tid = await _task(client)
     headers = _agent_session(app, "qa-role", tid)
 
     r = await client.post(
         f"{API}/tasks/{tid}/mention",
-        json={"target": "dev-role", "message": "请看", "cycle_key": "A"},
+        json={"target": "dev-role", "message": "请看", "cycle_id": "A"},
         headers=headers,
     )
     assert r.status_code in (200, 201), r.text
@@ -140,14 +140,14 @@ async def test_mention_prefers_cycle_key(client, app):
     assert any(e.get("cycle_key") == "A" for e in events), events
 
 
-async def test_dispatch_prefers_cycle_key(client, app):
+async def test_dispatch_accepts_cycle_id(client, app):
     await _seed(client)
     tid = await _task(client)
     headers = _agent_session(app, "qa-role", tid)
 
     r = await client.post(
         f"{API}/tasks/{tid}/dispatches",
-        json={"target_role": "dev-role", "message": "独立领域", "cycle_key": "A"},
+        json={"target_role": "dev-role", "message": "独立领域", "cycle_id": "A"},
         headers=headers,
     )
     assert r.status_code == 201, r.text

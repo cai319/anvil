@@ -39,7 +39,9 @@ from anvil import api_models
 # Agent/Acceptance evidence, and release/verify routes.
 # Re-captured for #231: EventLedgerRowOut publishes canonical coordinates and
 # manifest_schema_version is exposed on ContextManifestOut (additive fields).
-OPENAPI_SHA256 = "027759c8e4d7f4b5bd60e75164f2d7b668dbab10159a72f6b28fda16c914c25b"
+# Re-captured for #227: canonical API/CLI switch (GET /system/meta, canonical
+# logical_step_id/loop_item_id/meeple_role_binding public fields).
+OPENAPI_SHA256 = "1c26088e46ee355b205938f0d165ea15bbd113054156bb9a8c49d371e8508e2e"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

@@ -406,9 +406,10 @@ def _slice_decisions(conn: sqlite3.Connection) -> list[dict]:
                 "workflow_id": d["workflow_id"],
                 "slice_id": d["slice_id"],
                 "cycle_key": d.get("cycle_key"),
-                "loop_id": d.get("loop_id"),
+                "loop_item_id": d.get("loop_item_id") or d.get("loop_id"),
                 # 分组键：loop 聚合优先，否则按 cycle。
-                "group": d.get("loop_id") or d.get("cycle_key") or d["slice_id"],
+                "group": (d.get("loop_item_id") or d.get("loop_id")
+                          or d.get("cycle_key") or d["slice_id"]),
                 "role_slug": d.get("role_slug"),
                 "question_count": len(questions),
                 "state": d["state"],

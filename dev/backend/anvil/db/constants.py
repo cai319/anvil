@@ -12,6 +12,13 @@ logger = logging.getLogger("anvil.db")
 # for a v1.71 (`schema.version=3`) database before the column/index migration.
 SCHEMA_VERSION = 4
 
+# v1.8x #227: target on-disk model written by the offline v4 -> v5 converter
+# (#238). The online build still reads/writes v4 until the conversion runs, but
+# `anvil upgrade --check` and `/system/meta` must report conversion state.
+TARGET_SCHEMA_VERSION = 5
+V18X_CONVERSION_STATUS = "requires-1.8x-conversion"
+V18X_CONVERSION_UP_TO_DATE = "up-to-date"
+
 SCHEMA_VERSION_KEY = "schema.version"
 
 

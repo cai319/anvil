@@ -60,18 +60,19 @@ def _slice_payload(task_id: str, row: sqlite3.Row, fallback_index: int,
     d = dict(row)
     step_id = str(d["step_id"])
     cycle_key = str(d.get("cycle_key") or step_id)
-    body_step_id = str(d.get("body_step_id") or step_id)
-    loop_id = d.get("loop_id")
-    kind = str(d.get("slice_kind") or ("loop_body" if loop_id else "plain"))
+    logical_step_id = str(d.get("body_step_id") or step_id)
+    loop_item_id = d.get("loop_id")
+    kind = str(d.get("slice_kind")
+               or ("loop_body" if loop_item_id else "plain"))
     index = d.get("slice_index")
     return {
         "step_id": step_id,
+        "slice_id": step_id,
         "title": d.get("title"),
         "role_slug": d.get("role_slug"),
         "cycle_key": cycle_key,
-        "loop_id": loop_id,
-        "loop_header_id": d.get("loop_header_id"),
-        "body_step_id": body_step_id,
+        "loop_item_id": loop_item_id,
+        "logical_step_id": logical_step_id,
         "parent_slice_id": d.get("parent_slice_id"),
         "slice_kind": kind,
         "slice_index": fallback_index if index is None else int(index),
@@ -232,7 +233,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
             "cycle_key": key[1],
             "title": spec.get("title") or row_spec.get("title")
             or next((item["title"] for item in items if item["title"]), None),
-            "loop_id": key[0],
+            "loop_item_id": key[0],
             "status": aggregate_status(statuses),
             "slice_count": len(items),
             "done_count": done,
@@ -267,7 +268,7 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
 
     own_slices: dict[str, list[dict]] = {}
     for item in slices:
-        loop_id = item["loop_id"]
+        loop_id = item["loop_item_id"]
         if loop_id:
             own_slices.setdefault(str(loop_id), []).append(item)
 
@@ -291,13 +292,13 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         body: list[str] = list(spec.get("body") or [])
         if not body:
             for item in own:
-                body_step = item["body_step_id"]
+                body_step = item["logical_step_id"]
                 if body_step and body_step not in body:
                     body.append(body_step)
         loops.append({
-            "loop_id": loop_id,
+            "loop_item_id": loop_id,
             "kind": spec.get("kind"),
-            "parent_loop_id": parent_of.get(loop_id),
+            "parent_loop_item_id": parent_of.get(loop_id),
             "depth": depth_of(loop_id),
             "status": aggregate_status(statuses) if statuses else "pending",
             "cycles": loop_cycles,

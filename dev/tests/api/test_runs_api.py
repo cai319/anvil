@@ -15,15 +15,15 @@ def _no_spawn(app):
     app.state.orchestrator = None
 
 
-async def test_start_run_accepts_cycle_key_and_returns_cycle_only(client):
-    """API 契约：创建 run 以 cycle_key 为入口，响应只暴露 cycle_key。
+async def test_start_run_accepts_cycle_id_and_returns_cycle_label(client):
+    """API 契约：创建 run 以 cycle_id 为入口，响应只暴露 cycle_key。
 
     持久化列（不写 legacy slice_key）由 ``test_runs_lifecycle`` 拥有；这里只做
     响应序列化 smoke，避免在 API 层重复断言存储细节。
     """
     created = await client.post(
         f"{API}/runs",
-        json={"role_slug": "qa-role", "cycle_key": "cycle-api"},
+        json={"role_slug": "qa-role", "cycle_id": "cycle-api"},
         headers=human_headers(),
     )
     assert created.status_code == 201, created.text
@@ -32,7 +32,7 @@ async def test_start_run_accepts_cycle_key_and_returns_cycle_only(client):
     assert "slice_key" not in run
 
 
-async def test_start_run_cycle_key_is_idempotent_and_slice_key_rejected(client):
+async def test_start_run_cycle_id_is_idempotent_and_legacy_rejected(client):
     """同一逻辑 cycle 重复指派复用活跃 run；legacy slice_key 直接 422。"""
     await client.post(
         f"{API}/tasks", json=task_payload(id_="T-RUN-IDEM", assignees=["qa-role"]),
@@ -41,7 +41,7 @@ async def test_start_run_cycle_key_is_idempotent_and_slice_key_rejected(client):
     first = await client.post(
         f"{API}/runs",
         json={"role_slug": "qa-role", "task_id": "T-RUN-IDEM",
-              "cycle_key": "shared-cycle"},
+              "cycle_id": "shared-cycle"},
         headers=human_headers(),
     )
     assert first.status_code == 201, first.text
@@ -53,12 +53,12 @@ async def test_start_run_cycle_key_is_idempotent_and_slice_key_rejected(client):
         headers=human_headers(),
     )
     assert legacy.status_code == 422, legacy.text
-    assert "cycle_key" in str(legacy.json()["detail"])
+    assert "slice_id" in str(legacy.json()["detail"])
 
     preferred = await client.post(
         f"{API}/runs",
         json={"role_slug": "qa-role", "task_id": "T-RUN-IDEM",
-              "cycle_key": "shared-cycle"},
+              "cycle_id": "shared-cycle"},
         headers=human_headers(),
     )
     assert preferred.json()["id"] == first.json()["id"]

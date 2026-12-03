@@ -134,11 +134,11 @@ async def test_loop_step_expands_to_header_and_slices(client, app):
     by_step = {s["step_id"]: s for s in body["slices"]}
     for slice_ in body["slices"]:
         assert slice_["slice_kind"] == "loop_body"
-        assert slice_["loop_id"] == "deliver"
-        assert slice_["loop_header_id"] == "deliver"
+        assert slice_["loop_item_id"] == "deliver"
+        assert slice_["loop_item_id"] == "deliver"
         assert slice_["parent_slice_id"] is None
         assert slice_["cycle_key"].startswith("c")
-        assert slice_["body_step_id"] in ("implement", "test")
+        assert slice_["logical_step_id"] in ("implement", "test")
         assert slice_["context_key"] == f"T-LOOP-EXPAND::slice::{slice_['step_id']}"
 
     # cycle 内切片顺序由 body 依赖决定。
@@ -148,16 +148,16 @@ async def test_loop_step_expands_to_header_and_slices(client, app):
     # cycles：3 个，每个 2 个 slice。
     assert [c["cycle_key"] for c in body["cycles"]] == ["c1", "c2", "c3"]
     for cycle in body["cycles"]:
-        assert cycle["loop_id"] == "deliver"
+        assert cycle["loop_item_id"] == "deliver"
         assert cycle["slice_count"] == 2
         assert cycle["done_count"] == 0
         assert cycle["status"] == "pending"
 
     # loops：1 个，聚合 3 个 cycle 与 body 逻辑步骤。
     assert body["loops"] == [{
-        "loop_id": "deliver",
+        "loop_item_id": "deliver",
         "kind": None,
-        "parent_loop_id": None,
+        "parent_loop_item_id": None,
         "depth": 0,
         "status": "pending",
         "cycles": ["c1", "c2", "c3"],
@@ -236,9 +236,9 @@ async def test_v2_default_body_expands_to_header_and_twelve_slices(client, app):
     assert [s["step_id"] for s in body["slices"]] == expected
     # 读模型聚合：1 个 loop、3 个 cycle、每个 cycle 4 个 slice。
     assert body["loops"] == [{
-        "loop_id": "deliver",
+        "loop_item_id": "deliver",
         "kind": "delivery",
-        "parent_loop_id": None,
+        "parent_loop_item_id": None,
         "depth": 0,
         "status": "pending",
         "cycles": ["c1", "c2", "c3"],
@@ -384,7 +384,7 @@ async def test_multiple_loops_expand_independently(client, app):
     assert r.status_code == 200, r.text
     body = r.json()
     assert [s["step_id"] for s in body["slices"]] == ["L1.a.x", "L2.b.y"]
-    assert [loop["loop_id"] for loop in body["loops"]] == ["L1", "L2"]
+    assert [loop["loop_item_id"] for loop in body["loops"]] == ["L1", "L2"]
 
 
 async def test_loop_accepts_declared_parallel_cycles(client, app):

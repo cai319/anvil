@@ -58,7 +58,7 @@ async def test_template_publish_and_apply(client, seeded):
     preview = await client.post(f"{API}/workflow-templates/{tid}/preview-apply",
                                 headers=human_headers(), json={
         "task_id": "T-TPL", "version": 1,
-        "role_mapping": {"executor": "developer"},
+        "meeple_role_binding": {"executor": "developer"},
     })
     assert preview.status_code == 200, preview.text
     assert preview.json()["issues"] == []
@@ -66,7 +66,7 @@ async def test_template_publish_and_apply(client, seeded):
     applied = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
                                 headers=human_headers(), json={
         "template_id": tid, "version": 1,
-        "role_mapping": {"executor": "developer"},
+        "meeple_role_binding": {"executor": "developer"},
     })
     assert applied.status_code == 200, applied.text
     wf = applied.json()["workflow"]
@@ -79,7 +79,7 @@ async def test_template_publish_and_apply(client, seeded):
     blocked = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
                                 headers=human_headers(), json={
         "template_id": tid, "version": 1,
-        "role_mapping": {"executor": "developer"},
+        "meeple_role_binding": {"executor": "developer"},
     })
     assert blocked.status_code == 409, blocked.text
     assert "workflow replacement is not allowed" in blocked.text
@@ -87,7 +87,7 @@ async def test_template_publish_and_apply(client, seeded):
     restarted = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
                                   headers=human_headers(), json={
         "template_id": tid, "version": 1,
-        "role_mapping": {"executor": "developer"},
+        "meeple_role_binding": {"executor": "developer"},
         "restart_running": True,
         "restart_reason": "重新执行测试",
     })
@@ -131,7 +131,7 @@ async def test_template_apply_enforces_brief_coverage(client, seeded, app):
         conn.close()
 
     payload = {"template_id": tid, "version": 1,
-               "role_mapping": {"executor": "developer"}}
+               "meeple_role_binding": {"executor": "developer"}}
     blocked = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
                                 headers=human_headers(), json=payload)
     assert blocked.status_code == 409, blocked.text
@@ -177,7 +177,7 @@ async def test_meeple_bound_role_is_used_when_mapping_missing(client, seeded):
                               headers=human_headers(), json={})).status_code == 200
     applied = await client.post(f"{API}/tasks/T-BOUND/workflow/from-template",
                                 headers=human_headers(), json={
-        "template_id": tid, "version": 1, "role_mapping": {},
+        "template_id": tid, "version": 1, "meeple_role_binding": {},
     })
     assert applied.status_code == 200, applied.text
     wf = applied.json()["workflow"]
@@ -197,7 +197,7 @@ async def test_draft_apply_with_pending_draft_does_not_mutate_assignees(client, 
     r = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
                           headers=human_headers(), json={
         "template_id": template["id"], "version": 1,
-        "role_mapping": {"executor": "tester"}, "mode": "draft",
+        "meeple_role_binding": {"executor": "tester"}, "mode": "draft",
         "acknowledge_uncovered": True,
     })
     assert r.status_code == 409, r.text
@@ -349,7 +349,7 @@ async def test_v2_template_publish_apply_rollback(client, seeded):
     mapping = {"meeple_impl": "developer", "meeple_verify": "tester"}
     preview = await client.post(f"{API}/workflow-templates/{tid}/preview-apply",
                                 headers=human_headers(), json={
-        "task_id": "T-TPL", "version": 1, "role_mapping": mapping,
+        "task_id": "T-TPL", "version": 1, "meeple_role_binding": mapping,
     })
     assert preview.status_code == 200, preview.text
     assert preview.json()["issues"] == []
@@ -359,7 +359,7 @@ async def test_v2_template_publish_apply_rollback(client, seeded):
 
     applied = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
                                 headers=human_headers(), json={
-        "template_id": tid, "version": 1, "role_mapping": mapping,
+        "template_id": tid, "version": 1, "meeple_role_binding": mapping,
     })
     assert applied.status_code == 200, applied.text
     wf = applied.json()["workflow"]

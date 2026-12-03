@@ -8,7 +8,7 @@ from ...deps import Auth, get_auth, get_db
 from ...public_contract import strip_deprecated_cycle_fields
 from ...schemas import DepIn, TaskDispatchOut, TaskOut
 from .. import events
-from ..cycle_input import reject_legacy_slice_key
+from ..cycle_input import reject_legacy_execution_inputs
 from ._core import _assert_session_task, router
 
 
@@ -29,7 +29,7 @@ def create_dispatch(tid: str, body: dict, request: Request, conn=Depends(get_db)
     与现有 `POST /{tid}/dispatch`（启动/规划）区分：这里的目标角色在全新上下文
     工作，来源 task 只保留软关联，不阻塞、不共享对话。
     """
-    reject_legacy_slice_key(body)
+    reject_legacy_execution_inputs(body)
     _assert_session_task(conn, auth, tid)
     if body.get("repo") or body.get("workspace_id") or body.get("base_branch"):
         raise HTTPException(
@@ -41,9 +41,11 @@ def create_dispatch(tid: str, body: dict, request: Request, conn=Depends(get_db)
     if not target_role or not message:
         raise HTTPException(status_code=422, detail="target_role and message are required")
     source_run_id = body.get("source_run_id") or auth.run_id
-    # v1.71 #182：唯一输入是 cycle_key（legacy slice_key 已在上方 422 拒绝）。
-    source_slice_key = str(body.get("cycle_key") or "").strip() or None
-    source_step_id = str(body.get("source_step_id") or "").strip() or None
+    # v1.8x #227：公开输入是 cycle_id（legacy 执行输入已在上方 422 拒绝）。
+    source_slice_key = str(body.get("cycle_id") or "").strip() or None
+    source_step_id = str(
+        body.get("source_step_id") or body.get("slice_id")
+        or body.get("logical_step_id") or "").strip() or None
     if source_run_id:
         run = conn.execute(
             "SELECT task_id, cycle_key, step_id FROM runs WHERE id=?",

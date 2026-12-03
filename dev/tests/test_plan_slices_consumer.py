@@ -223,7 +223,7 @@ def test_consumer_read_model_exposes_produced_cycles(conn):
     wf = wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", PRODUCED)
 
     body = slices_service.read_model(conn, wf["id"])
-    assert [loop["loop_id"] for loop in body["loops"]] == ["deliver"]
+    assert [loop["loop_item_id"] for loop in body["loops"]] == ["deliver"]
     assert body["loops"][0]["cycles"] == ["auth", "pay"]
     assert body["loops"][0]["body"] == list(DELIVERY_BODY)
     by_cycle = {c["cycle_key"]: c for c in body["cycles"]}
@@ -231,7 +231,7 @@ def test_consumer_read_model_exposes_produced_cycles(conn):
     assert by_cycle["auth"]["acceptance"] == ["认证用例通过"]
     assert by_cycle["pay"]["blocked_by"] == ["auth"]
     auth_slices = [s for s in body["slices"]
-                   if s["loop_id"] == "deliver" and s["cycle_key"] == "auth"]
+                   if s["loop_item_id"] == "deliver" and s["cycle_key"] == "auth"]
     assert len(auth_slices) == len(DELIVERY_BODY)
     assert all(s["cycle_spec"]["key"] == "auth" for s in auth_slices)
 

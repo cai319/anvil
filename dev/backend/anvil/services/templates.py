@@ -927,7 +927,7 @@ def preview_apply(conn: sqlite3.Connection, task_id: str, tid: str,
                  "assignees": task.get("assignees") or []},
         "issues": issues,
         "definition": resolved,
-        "role_mapping": role_mapping,
+        "meeple_role_binding": role_mapping,
         "task_roles": list(task.get("assignees") or []),
         "uncovered_assignees": [
             r for r in (task.get("assignees") or [])
@@ -1000,7 +1000,8 @@ def apply_to_task(conn: sqlite3.Connection, task_id: str, tid: str,
         workflow_service.enforce_brief_coverage(conn, task_id, resolved)
     resolved["template"] = {
         "id": template["id"], "version": ver["version"], "name": template["name"],
-        "role_mapping": role_mapping, "applied_by": actor, "applied_at": now_iso(),
+        "meeple_role_binding": role_mapping, "applied_by": actor,
+        "applied_at": now_iso(),
     }
     if mode == "draft":
         from . import board as board_service

@@ -61,6 +61,30 @@ def test_check_current_database(tmp_path):
     assert payload["pending"] is False
 
 
+def test_check_reports_v4_to_v5_conversion_required(tmp_path):
+    """v1.8x #227: current v4 data still needs the offline v4 -> v5 converter."""
+    path = _new_db(tmp_path)
+    result = _invoke("--check", "--db", str(path), "--json")
+    assert result.exit_code == 0, _output(result)
+    payload = json.loads(result.output)
+    assert payload["current_version"] == db.SCHEMA_VERSION
+    assert payload["target_version"] == db.TARGET_SCHEMA_VERSION
+    assert payload["conversion_required"] is True
+    assert payload["conversion_status"] == "requires-1.8x-conversion"
+
+    human = _invoke("--check", "--db", str(path))
+    assert "requires-1.8x-conversion" in _output(human)
+
+
+def test_check_reports_conversion_up_to_date_for_v5_database(tmp_path):
+    path = _new_db(tmp_path)
+    _set_version(path, db.TARGET_SCHEMA_VERSION)
+    result = _invoke("--check", "--db", str(path), "--json")
+    payload = json.loads(result.output)
+    assert payload["conversion_required"] is False
+    assert payload["conversion_status"] == "up-to-date"
+
+
 def test_check_pending_database_exits_conflict(tmp_path):
     path = _new_db(tmp_path)
     _set_version(path, 0)
