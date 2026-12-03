@@ -583,13 +583,40 @@ def _find_suspended_run(conn: sqlite3.Connection, role_slug: str,
     q = ("SELECT id FROM runs WHERE task_id=? AND role_slug=? "
          "AND status='suspended'")
     params: list = [task_id, role_slug]
-    cycle_expr = "cycle_key"
-    if slice_key:
-        q += f" AND {cycle_expr}=?"
-        params.append(slice_key)
+    # A per-slice context key carries the Slice identity (step_id) in its
+    # slice segment. Resolve explicit slot columns first so a suspended run
+    # with cycle_key='A', step_id='A.execute' is found from
+    # 'T1::slice::A.execute' (#236 R4). Never treat the step id as a Cycle.
+    slot = conn.execute(
+        "SELECT slice_id, cycle_key FROM role_task_sessions "
+        "WHERE role_slug=? AND task_key=?",
+        (role_slug, context_key)).fetchone()
+    order = "started_at DESC"
+    if slot is not None and (slot["slice_id"] or slot["cycle_key"]):
+        sid = str(slot["slice_id"] or "")
+        ckey = str(slot["cycle_key"] or "")
+        if sid and ckey and sid != ckey:
+            # Per-slice slot: prefer the exact Slice, fall back to its Cycle.
+            q += " AND (step_id=? OR cycle_key=?)"
+            params.extend([sid, ckey])
+            order = "CASE WHEN step_id=? THEN 0 ELSE 1 END, started_at DESC"
+            params.append(sid)
+        elif sid:
+            # Flat Slice slots can carry the same value in both columns.
+            q += " AND (step_id=? OR cycle_key=?)"
+            params.extend([sid, sid])
+        else:
+            q += " AND cycle_key=?"
+            params.append(ckey)
+    elif slice_key:
+        # Legacy fallback: the slice segment may be either coordinate
+        # depending on the producer. Match both without guessing.
+        q += " AND (step_id=? OR cycle_key=?)"
+        params.extend([slice_key, slice_key])
     else:
-        q += f" AND {cycle_expr} IS NULL"
-    found = conn.execute(q + " ORDER BY started_at DESC LIMIT 1", params).fetchone()
+        q += " AND cycle_key IS NULL"
+    found = conn.execute(
+        q + f" ORDER BY {order} LIMIT 1", params).fetchone()
     return found["id"] if found else None
 
 

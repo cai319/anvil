@@ -25,13 +25,32 @@ def evolving(conn, role: str) -> dict[str, Any]:
     return {"evolving": True, "run_id": str(row["id"])}
 
 
-def _workflow_signal(steps: list[dict], role: str, slice_key: str | None) -> dict[str, bool]:
-    selected = [
-        s for s in steps
-        if s.get("role_slug") == role
-        and (slice_key is None
-             or (s.get("cycle_key") or None) == slice_key)
-    ]
+def _role_steps(steps: list[dict], role: str, slice_key: str | None,
+                slice_id: str | None = None) -> list[dict]:
+    """Select the role's steps for the active address.
+
+    ``slice_id`` is the physical Slice identity (``workflow_steps.step_id``).
+    An exact Slice match wins; legacy per-Cycle contexts (where the slot's
+    ``slice_id`` column was backfilled from the Cycle key) fall back to the
+    Cycle filter instead of silently matching nothing.
+    """
+    role_steps = [s for s in steps if s.get("role_slug") == role]
+    if slice_id is not None:
+        exact = [s for s in role_steps
+                 if str(s.get("step_id")) == str(slice_id)]
+        if exact:
+            return exact
+    if slice_key is not None:
+        return [s for s in role_steps
+                if (s.get("cycle_key") or None) == slice_key]
+    if slice_id is not None:
+        return []
+    return role_steps
+
+
+def _workflow_signal(steps: list[dict], role: str, slice_key: str | None,
+                     slice_id: str | None = None) -> dict[str, bool]:
+    selected = _role_steps(steps, role, slice_key, slice_id)
     return {
         "has_steps": bool(selected),
         "failed": any(s.get("status") == "failed" for s in selected),
@@ -63,9 +82,10 @@ def derive_task_role_state(
     related_task_ids: set[str] | list[str],
     has_context: bool,
     pending_decision: bool = False,
+    slice_id: str | None = None,
 ) -> dict[str, Any]:
     """返回 {state, queued, working_here, busy_elsewhere}。状态优先级与前端一致。"""
-    signal = _workflow_signal(steps, role, slice_key)
+    signal = _workflow_signal(steps, role, slice_key, slice_id=slice_id)
     related = set(related_task_ids)
     busy = bool(runtime.get("alive") and runtime.get("status") == "busy")
     busy_task = runtime.get("current_task_id")
@@ -164,7 +184,16 @@ def _contexts_from_rows(rows: list[dict], task_id: str) -> list[dict]:
             if tid == daemon_service.GLOBAL_TASK_KEY:
                 tid = None
         if tid == task_id:
-            contexts.append({**row, "task_id": tid, "slice_key": slice_key})
+            # ``slice_key`` in role_task_sessions is legacy: for per-Slice rows
+            # it holds the step id, while the explicit ``cycle_key`` column
+            # holds the Cycle. Expose both coordinates separately so callers
+            # never conflate them (R7/R10).
+            cycle_key = row.get("cycle_key") or slice_key
+            slice_id = row.get("slice_id") or slice_key
+            contexts.append({
+                **row, "task_id": tid, "slice_key": slice_key,
+                "cycle_key": cycle_key, "slice_id": slice_id,
+            })
     return contexts
 
 
@@ -225,18 +254,26 @@ def task_role_states(conn, task_id: str, manager=None, *,
             contexts = _task_contexts(conn, role, task_id)
         has_context = any(c.get("session_id") for c in contexts)
         wf_slice = None
+        wf_slice_id = None
         if contexts:
             wanted_key = runtime.get("context_key")
             wanted_slice = runtime.get("context_slice_key")
+            wanted_slice_id = runtime.get("context_slice_id")
             chosen = next(
                 (c for c in contexts if wanted_key and c.get("context_key") == wanted_key),
                 None)
+            if chosen is None and wanted_slice_id is not None:
+                chosen = next(
+                    (c for c in contexts
+                     if (c.get("slice_id") or None) == wanted_slice_id), None)
             if chosen is None and wanted_slice is not None:
                 chosen = next(
                     (c for c in contexts
-                     if (c.get("slice_key") or None) == wanted_slice), None)
+                     if (c.get("cycle_key") or c.get("slice_key") or None)
+                     == wanted_slice), None)
             chosen = chosen or contexts[0]
-            wf_slice = chosen.get("slice_key")
+            wf_slice = chosen.get("cycle_key") or chosen.get("slice_key")
+            wf_slice_id = chosen.get("slice_id")
 
         run_status = None
         latest_run = None
@@ -255,11 +292,10 @@ def task_role_states(conn, task_id: str, manager=None, *,
             # run 覆盖（例如后端重启把一条已发出回复的 mention run 标成 failed，
             # 会让已 approved 的角色无端显示“失败，需要处理”）。
             step_run_ids = {
-                str(s.get("run_id")) for s in steps
-                if s.get("role_slug") == role and s.get("run_id")
-                and (not contexts
-                     or (s.get("cycle_key") or None)
-                     == (wf_slice or None))
+                str(s.get("run_id")) for s in (
+                    _role_steps(steps, role, wf_slice, wf_slice_id)
+                    if contexts else steps)
+                if s.get("run_id")
             }
             step_runs = [r for r in role_runs if str(r.get("id")) in step_run_ids]
             candidates = step_runs or role_runs
@@ -298,6 +334,7 @@ def task_role_states(conn, task_id: str, manager=None, *,
             steps=steps,
             role=role,
             slice_key=wf_slice,
+            slice_id=wf_slice_id,
             run_status=run_status,
             return_pending=return_pending,
             runtime=runtime,
