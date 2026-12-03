@@ -12,3 +12,12 @@ describe("stripSliceCriteria", () => {
     expect(stripSliceCriteria("  正常消息  ")).toBe("正常消息");
   });
 });
+
+describe("stripInternalMarkers", () => {
+  it("removes all anvil fences, plan markers and managed HTML blocks", async () => {
+    const { stripInternalMarkers } = await import("./internalMarkers");
+    const text = "[anvil:clarify]\n正文\n```anvil-questions\nnot json\n```\n"
+      + "<!-- ANVIL:UNREAD_START -->注入块<!-- ANVIL:UNREAD_END -->\n结束";
+    expect(stripInternalMarkers(text)).toBe("正文\n\n\n结束");
+  });
+});

@@ -826,7 +826,8 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                           {renderMentionText(
                             decisionCard
                               ? decisionCard.text
-                              : clarifyParsed ? clarifyParsed.text : d.text,
+                              : clarifyParsed ? clarifyParsed.text
+                                : stripSliceCriteria(d.text),
                             roleTokens)}
                         </>
                       ) : (

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import { formatDateTime } from "../time";
 import { PageHeader } from "../components/ui";
+import { stripInternalMarkers } from "../internalMarkers";
 import { Icon } from "../components/Icon";
 
 /** 活动历史：完整审计记录（实时看板只显示最近 30 分钟，历史集中在这里）。 */
@@ -41,8 +42,8 @@ export function ActivityHistory() {
   const describe = (p: Record<string, unknown>) => {
     if (!p || Object.keys(p).length === 0) return "";
     if (p.summary) return `summary: ${String(p.summary).slice(0, 60)}`;
-    if (p.message) return String(p.message).slice(0, 60);
-    if (p.body) return String(p.body).slice(0, 60);
+    if (p.message) return stripInternalMarkers(String(p.message)).slice(0, 60);
+    if (p.body) return stripInternalMarkers(String(p.body)).slice(0, 60);
     if (p.approve !== undefined) return p.approve ? "通过" : "驳回";
     if (p.reason) return String(p.reason).slice(0, 60);
     return JSON.stringify(p).slice(0, 60);

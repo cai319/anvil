@@ -8,6 +8,7 @@ import { isPageVisible, useLiveRefresh } from "../useLiveRefresh";
 import { roleStatusFromServer, taskRoleState } from "../roleStatus";
 import { refreshCadence } from "./taskDetail/taskRefreshPlan";
 import { formatClock, formatShort } from "../time";
+import { stripInternalMarkers } from "../internalMarkers";
 import { HEADER_ONLY_RUN_LOG_HINT, isHeaderOnlyRunLog } from "../runLog";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
@@ -19,10 +20,10 @@ import { CYCLE_TERM } from "../sliceModel";
 function describeEvent(ev: TimelineEvent): string {
   const p = ev.payload ?? {};
   switch (ev.kind) {
-    case "comment": return String(p.body ?? "");
+    case "comment": return stripInternalMarkers(String(p.body ?? ""));
     case "mention": {
       const target = p.target === "human" ? "你（自然人）" : (p.target ?? "human");
-      return `@${target}：${p.message ?? ""}`;
+      return `@${target}：${stripInternalMarkers(String(p.message ?? ""))}`;
     }
     case "submit": return `提交：${p.summary ?? ""}`;
     case "review": return p.approve ? "评审通过" : "评审驳回";

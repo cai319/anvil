@@ -6,6 +6,8 @@
  * 时间线 payload。没有合法问题块时返回通用卡。
  */
 
+import { stripInternalMarkers } from "./internalMarkers";
+
 interface DecisionOption {
   key: string;
   text: string;
@@ -85,10 +87,10 @@ export function parseDecisionCard(message: string, decisionId: string): Decision
   const raw = message || "";
   const match = raw.match(BLOCK_RE);
   if (!match) {
-    return { text: raw.trim(), questions: [], decisionId, generic: true };
+    return { text: stripInternalMarkers(raw), questions: [], decisionId, generic: true };
   }
-  const text = (raw.slice(0, match.index ?? 0)
-    + raw.slice((match.index ?? 0) + match[0].length)).trim();
+  const text = stripInternalMarkers(raw.slice(0, match.index ?? 0)
+    + raw.slice((match.index ?? 0) + match[0].length));
   let payload: unknown;
   try {
     payload = JSON.parse(match[1].trim());

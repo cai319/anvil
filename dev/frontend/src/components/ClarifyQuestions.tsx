@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
+import { stripInternalMarkers } from "../internalMarkers";
 
 interface ClarifyQuestionOption {
   key: string;
@@ -49,20 +50,21 @@ export function parseClarifyQuestions(message: string): {
   questions: ClarifyQuestion[];
 } {
   const match = message.match(BLOCK_RE);
-  if (!match) return { text: message, questions: [] };
+  if (!match) return { text: stripInternalMarkers(message), questions: [] };
   let data: unknown;
   try {
     data = JSON.parse(match[1].trim());
   } catch {
-    return { text: message, questions: [] };
+    return { text: stripInternalMarkers(message), questions: [] };
   }
   const raw = (data as { questions?: unknown })?.questions;
-  if (!Array.isArray(raw)) return { text: message, questions: [] };
+  if (!Array.isArray(raw)) return { text: stripInternalMarkers(message), questions: [] };
   const questions = raw.map(normalizeQuestion).filter(
     (q): q is ClarifyQuestion => q !== null).slice(0, 3);
-  if (questions.length === 0) return { text: message, questions: [] };
+  if (questions.length === 0) return { text: stripInternalMarkers(message), questions: [] };
   const start = match.index ?? 0;
-  const text = (message.slice(0, start) + message.slice(start + match[0].length)).trim();
+  const text = stripInternalMarkers(
+    message.slice(0, start) + message.slice(start + match[0].length));
   return { text, questions };
 }
 

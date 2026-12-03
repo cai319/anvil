@@ -135,8 +135,25 @@ def for_slices(conn: sqlite3.Connection, task_id: str,
     }
 
 
+_ANY_INTERNAL_FENCE = re.compile(
+    r"```[ \t]*anvil-[a-z0-9-]+[^\n]*\r?\n?(.*?)```", re.IGNORECASE | re.DOTALL)
+_PAIRED_HTML_BLOCK = re.compile(
+    r"<!--\s*ANVIL:([A-Z0-9_]+)_START\s*-->.*?"
+    r"<!--\s*ANVIL:\1_END\s*-->", re.IGNORECASE | re.DOTALL)
+_HTML_MARKER = re.compile(r"<!--\s*/?ANVIL:[^>]*-->", re.IGNORECASE)
+_NAMED_HTML_BLOCK = re.compile(
+    r"<!--\s*ANVIL:([A-Z0-9_:]+):BEGIN\s*-->.*?"
+    r"<!--\s*ANVIL:\1:END\s*-->", re.IGNORECASE | re.DOTALL)
+_PLAN_MARKER = re.compile(r"^\s*\[anvil:[a-z-]+\]\s*", re.IGNORECASE)
+
+
 def strip_block(text: object) -> str:
-    """Remove the internal criteria fence from user-visible text."""
+    """Remove internal engine markers/fences from user-visible text."""
     if not isinstance(text, str):
         return ""
-    return _BLOCK_RE.sub("", text).strip()
+    out = _PAIRED_HTML_BLOCK.sub("", text)
+    out = _NAMED_HTML_BLOCK.sub("", out)
+    out = _ANY_INTERNAL_FENCE.sub("", out)
+    out = _HTML_MARKER.sub("", out)
+    out = _PLAN_MARKER.sub("", out)
+    return out.strip()

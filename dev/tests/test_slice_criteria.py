@@ -231,3 +231,15 @@ def test_strip_block_keeps_message_without_marker():
     assert "anvil-slice-criteria" not in out
     assert out.startswith("审查完成。")
     assert out.endswith("结论见文件。")
+
+
+def test_strip_block_removes_all_internal_markers():
+    from anvil.services import slice_criteria
+    text = ("[anvil:clarify]\n正文\n```anvil-questions\n{}\n```\n"
+            "<!-- ANVIL:UNREAD_START -->注入<!-- ANVIL:UNREAD_END -->\n结束")
+    out = slice_criteria.strip_block(text)
+    assert "anvil-" not in out
+    assert "ANVIL:" not in out
+    assert "注入" not in out
+    assert out.startswith("正文")
+    assert out.endswith("结束")
