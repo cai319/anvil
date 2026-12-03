@@ -5,7 +5,7 @@ import {
   type Role, type Run, type Task, type TaskChild, type TaskDecision, type TaskDeliverables,
   type TaskDispatch, type TaskLeases, type TaskRoleState, type TimelineEvent, type Workflow,
   type WorkflowGraphResponse, type WorkflowHistoryItem, type WorkflowMetrics,
-  type WorkflowSlices, type WorkflowStep, type WorkflowTemplate,
+  type WorkflowSlices, type WorkflowStep,
 } from "../../api/client";
 import { queries } from "../../queries";
 import { isNotFound, parseRevisionConflict } from "../../api/errors";
@@ -116,8 +116,6 @@ export function useTaskDetailData(id: string) {
   const workflowReqRef = useRef(0);
   const workflowDetailsReqRef = useRef(0);
   const [reserveInput, setReserveInput] = useState("");
-  const [showWeight, setShowWeight] = useState(false);
-  const [dossierBusy, setDossierBusy] = useState(false);
   const [reviewStep, setReviewStep] = useState<WorkflowStep | null>(null);
   const [delegations, setDelegations] = useState<Delegation[]>([]);
   const [dispatches, setDispatches] = useState<TaskDispatch[]>([]);
@@ -131,8 +129,6 @@ export function useTaskDetailData(id: string) {
   const [planningActive, setPlanningActive] = useState(false);
   const [runs, setRuns] = useState<Run[]>([]);
   const [wfView, setWfView] = useState<"graph" | "list" | "exec">("graph");
-  const [seedTemplates, setSeedTemplates] = useState<WorkflowTemplate[]>([]);
-  const [seedId, setSeedId] = useState("");
   const [roleStates, setRoleStates] = useState<Record<string, TaskRoleState>>({});
   const [decisions, setDecisions] = useState<TaskDecision[]>([]);
   const [busy, setBusy] = useState(false);
@@ -393,13 +389,9 @@ export function useTaskDetailData(id: string) {
     window.setTimeout(() => { autoScrollingRef.current = false; }, 500);
   }, []);
 
-  /** 角色列表与工作流种子模板：随 bootstrap 只拉一次。 */
+  /** 角色列表：随 bootstrap 只拉一次。 */
   const loadMeta = useCallback(() => Promise.all([
     queries.roles({ includeDeleted: true }).then(setRoles).catch(() => {}),
-    api.listWorkflowTemplates(undefined, "active").then((list) => {
-      setSeedTemplates(list.filter((item) => item.published_version
-        && (item.use_mode === "seed" || item.use_mode === "both")));
-    }).catch(() => setSeedTemplates([])),
   ]), []);
 
   /**
@@ -458,10 +450,6 @@ export function useTaskDetailData(id: string) {
     tickMinGapMs: cadence.tickMinGapMs,
     pollMs: cadence.pollMs,
   });
-
-  useEffect(() => {
-    setSeedId(task?.plan_seed?.template_id || seedTemplates[0]?.id || "");
-  }, [task?.plan_seed?.template_id, seedTemplates]);
 
   // 打开任务、切回「会话」或切换筛选时，默认显示最后一条消息。
   useEffect(() => {
@@ -745,8 +733,6 @@ export function useTaskDetailData(id: string) {
     graphDiff, setGraphDiff,
     taskLeases, setTaskLeases,
     reserveInput, setReserveInput,
-    showWeight, setShowWeight,
-    dossierBusy, setDossierBusy,
     reviewStep, setReviewStep,
     delegations, setDelegations,
     dispatches, setDispatches,
@@ -757,8 +743,6 @@ export function useTaskDetailData(id: string) {
     planningActive, setPlanningActive,
     runs, setRuns,
     wfView, setWfView,
-    seedTemplates, setSeedTemplates,
-    seedId, setSeedId,
     roleStates, setRoleStates,
     decisions, setDecisions,
     busy, setBusy,

@@ -22,13 +22,13 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
   const task = model.task;
   if (!task) return null;
   const {
-    id, busy, act, setBusy, setError, workflow, setWorkflow, displayWorkflow,
+    id, busy, act, workflow, setWorkflow, displayWorkflow,
     isViewingHistory, workflowHistory, viewingWorkflow, setViewingWorkflow,
     workflowLoaded, workflowError, workflowMetrics, graphDiff, taskLeases,
     workflowView, loopConcurrency, timeline,
-    reserveInput, setReserveInput, dossierBusy, setDossierBusy, seedTemplates,
-    seedId, setSeedId, wfView, setWfView, roles, children, runs, setReviewStep,
-    setShowWeight, setRuntimeFocus, selectTab, refreshWorkflow,
+    reserveInput, setReserveInput,
+    wfView, setWfView, roles, children, runs, setReviewStep,
+    setRuntimeFocus, selectTab, refreshWorkflow,
   } = model;
 
   // 历史执行也要显示挂起状态：查看旧执行时用 viewingWorkflow 的步骤。
@@ -224,61 +224,6 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
 
   return (
     <div className={`workflow-view ${wfView === "graph" ? "is-graph" : wfView === "exec" ? "is-exec" : "is-list"}`}>
-      <div className="wf-template-actions">
-        {displayWorkflow && (
-          <button className="small" disabled={busy}
-            onClick={async () => {
-              setBusy(true); setError(null);
-              try {
-                await api.importWorkflowTemplate("workflow", displayWorkflow.id, task.title);
-                window.location.href = "/templates";
-              } catch (e) { setError(String(e)); setBusy(false); }
-            }}>保存为模板</button>
-        )}
-        {displayWorkflow && (
-          <>
-            <button className="small" disabled={busy}
-              title="主决策在澄清阶段的简报卡；此处只影响下一次执行"
-              onClick={() => setShowWeight(true)}>高级：调整流程强度</button>
-            <button className="small" disabled={dossierBusy}
-              onClick={async () => {
-                setDossierBusy(true); setError(null);
-                try {
-                  const blob = await api.downloadWorkflowDossier(displayWorkflow.id, "md");
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = `dossier-${displayWorkflow.id.slice(0, 8)}.md`;
-                  a.click();
-                  URL.revokeObjectURL(url);
-                } catch (e) { setError(String(e)); }
-                finally { setDossierBusy(false); }
-              }}>{dossierBusy ? "导出中…" : "导出执行档案"}</button>
-            <a className="small button-like"
-              href={`/tasks/${id}/dossier?workflow_id=${displayWorkflow.id}`}>
-              查看执行档案
-            </a>
-          </>
-        )}
-        <span className="wf-template-actions-divider" />
-        <span className="muted">规划种子：{task.plan_seed?.name || "无"}</span>
-        <select value={seedId} onChange={(e) => setSeedId(e.target.value)} disabled={!seedTemplates.length}>
-          {seedTemplates.length === 0 && <option value="">暂无可用模板</option>}
-          {seedTemplates.map((item) => (
-            <option key={item.id} value={item.id}>{item.name} · v{item.published_version}</option>
-          ))}
-        </select>
-        <button className="small" disabled={busy || !seedId}
-          onClick={() => act(async () => {
-            const item = seedTemplates.find((t) => t.id === seedId);
-            if (!item?.published_version) return;
-            await api.setPlanSeed(id, item.id, item.published_version);
-          })}>设为种子</button>
-        {task.plan_seed && (
-          <button className="small" disabled={busy}
-            onClick={() => act(() => api.clearPlanSeed(id))}>清除种子</button>
-        )}
-      </div>
       {!displayWorkflow && !workflowLoaded && !workflowError && (
         <p className="muted">正在加载工作流…</p>
       )}

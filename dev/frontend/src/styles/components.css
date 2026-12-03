@@ -3408,6 +3408,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
  * 历史 pre-wrap 让结构化节点出现莫名的缩进与换行。
  */
 .wf-contract {
+  --wf-contract-key-col: clamp(104px, 8vw, 144px);
   margin: 8px 0 12px;
   padding: 12px 14px;
   border: var(--stroke) solid var(--ink-900);
@@ -3486,16 +3487,25 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 }
 .wf-contract-section h4 {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   margin: 0;
-  color: var(--text-on-paper-soft);
-  font-size: var(--fs-meta);
-  font-weight: 700;
-  letter-spacing: .02em;
+  color: var(--ink-900);
+  font-size: var(--fs-sm);
+  font-weight: 800;
+  letter-spacing: .01em;
   line-height: 1.35;
 }
+.wf-contract-section h4::before {
+  content: "";
+  flex: none;
+  width: 3px;
+  height: 1em;
+  border-radius: 2px;
+  background: var(--ink-900);
+}
 .wf-contract-section h4 .muted {
+  font-size: var(--fs-meta);
   font-weight: 400;
   letter-spacing: 0;
 }
@@ -3518,27 +3528,41 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 }
 .wf-contract-mapping-row {
   display: grid;
-  grid-template-columns: clamp(88px, 7vw, 120px) auto minmax(140px, 1fr) auto;
-  grid-template-areas: "key arrow role tags";
+  grid-template-columns: var(--wf-contract-key-col) minmax(140px, 1fr) auto;
+  grid-template-areas: "key role tags";
   align-items: center;
   gap: 8px;
   padding: 7px 9px;
 }
-.wf-contract-mapping-row > .wf-contract-key { grid-area: key; }
-.wf-contract-mapping-row > .wf-contract-arrow { grid-area: arrow; }
+.wf-contract-mapping-row > .wf-contract-key-cell { grid-area: key; }
 .wf-contract-mapping-row > .wf-contract-role-cell { grid-area: role; }
 .wf-contract-mapping-row > .wf-contract-row-tags { grid-area: tags; }
+.wf-contract-key-cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.wf-contract-key-cell > .wf-contract-key { flex: 0 1 auto; }
+.wf-contract-step-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 .wf-contract-step {
   display: grid;
-  grid-template-columns: clamp(88px, 7vw, 120px) minmax(0, 1fr) auto;
-  grid-template-areas: "key title side";
-  align-items: start;
+  grid-template-columns:
+    var(--wf-contract-key-col) minmax(0, 2fr) minmax(96px, 1fr) auto;
+  grid-template-areas: "key title role tags";
+  align-items: center;
   gap: 8px;
   padding: 8px 9px;
 }
 .wf-contract-step > .wf-contract-key { grid-area: key; }
 .wf-contract-step > .wf-contract-step-title { grid-area: title; }
-.wf-contract-step > .wf-contract-step-side { grid-area: side; }
+.wf-contract-step > .wf-contract-role-cell { grid-area: role; }
+.wf-contract-step > .wf-contract-step-tags { grid-area: tags; }
 .wf-contract .wf-contract-key {
   min-width: 0;
   color: var(--text-on-paper-muted);
@@ -3554,6 +3578,9 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   gap: 6px;
   min-width: 0;
 }
+.wf-contract-mapping-row .wf-contract-role-cell > span:first-child {
+  font-weight: 650;
+}
 .wf-contract-role-cell > .muted.mono { color: var(--text-on-paper-muted); }
 .wf-contract-step-title,
 .wf-contract-logical-title {
@@ -3561,15 +3588,11 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   font-weight: 650;
   overflow-wrap: anywhere;
 }
-.wf-contract-step-side {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  min-width: 0;
+.wf-contract-arrow {
+  flex: none;
+  color: var(--text-on-paper-muted);
 }
-.wf-contract-step-side .muted { font-size: var(--fs-meta); }
+.wf-contract-step-tags,
 .wf-contract-row-tags,
 .wf-contract-logical-tags {
   display: flex;
@@ -3577,30 +3600,40 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   align-items: center;
   justify-content: flex-end;
   gap: 5px;
+  min-width: 0;
 }
-.wf-contract-arrow { color: var(--text-on-paper-muted); }
+.wf-contract-loop-tag {
+  padding: 1px 6px;
+  border: 1px solid var(--paper-2);
+  border-radius: 4px;
+  background: var(--paper-3);
+  color: var(--text-on-paper-muted);
+  font-size: var(--fs-meta);
+  line-height: 1.35;
+  white-space: nowrap;
+}
 .wf-contract-logical {
-  grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  width: 100%;
-  margin: 2px 0 0 12px;
 }
 .wf-contract-logical-row {
   display: grid;
-  grid-template-columns: clamp(112px, 9vw, 150px) minmax(0, 1fr) minmax(100px, 1fr) auto;
+  grid-template-columns:
+    var(--wf-contract-key-col) minmax(0, 2fr) minmax(96px, 1fr) auto;
   grid-template-areas: "key title role tags";
   align-items: center;
   gap: 8px;
-  padding: 5px 8px;
+  /* 3px 轨道 + 6px 内边距 = 外层 step 的 9px，保证两类行的标题列严格对齐。 */
+  padding: 5px 9px 5px 6px;
+  border-left: 3px solid var(--paper-2);
   background: var(--paper-3);
   font-size: var(--fs-meta);
   line-height: 1.45;
 }
 .wf-contract-logical-row > .wf-contract-key { grid-area: key; }
 .wf-contract-logical-row > .wf-contract-logical-title { grid-area: title; }
-.wf-contract-logical-row > .wf-role { grid-area: role; }
+.wf-contract-logical-row > .wf-contract-role-cell { grid-area: role; }
 .wf-contract-logical-row > .wf-contract-logical-tags { grid-area: tags; }
 .wf-contract-roster {
   display: flex;
@@ -3648,12 +3681,12 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
       "key tags"
       "role role";
   }
-  .wf-contract-mapping-row > .wf-contract-arrow { display: none; }
   .wf-contract-step {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
-      "key side"
-      "title title";
+      "key tags"
+      "title title"
+      "role role";
   }
   .wf-contract-logical-row {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -3662,7 +3695,8 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
       "title title"
       "role role";
   }
-  .wf-contract-logical-row > .wf-contract-logical-tags {
+  .wf-contract-step-tags,
+  .wf-contract-logical-tags {
     justify-content: flex-end;
   }
 }

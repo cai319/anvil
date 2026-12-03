@@ -157,8 +157,10 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
                 <div className="wf-contract-mapping" data-testid="contract-mapping">
                   {view.mapping.map((row) => (
                     <div key={row.meepleKey} className="wf-contract-mapping-row">
-                      <span className="wf-contract-key mono" title={row.meepleKey}>{row.meepleKey}</span>
-                      <span className="wf-contract-arrow" aria-hidden="true">→</span>
+                      <span className="wf-contract-key-cell">
+                        <span className="wf-contract-key mono" title={row.meepleKey}>{row.meepleKey}</span>
+                        <span className="wf-contract-arrow" aria-hidden="true">→</span>
+                      </span>
                       <span className="wf-contract-role-cell">
                         <span>{roleName(row.roleSlug)}</span>
                         <span className="muted mono">{row.roleSlug}</span>
@@ -222,14 +224,22 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
               ) : (
                 <div className="wf-contract-steps" data-testid="contract-steps">
                   {view.steps.map((step) => (
-                    <div key={step.stepId} className="wf-contract-step">
-                      <span className="wf-contract-key mono" title={step.stepId}>{step.stepId}</span>
-                      <span className="wf-contract-step-title">{step.title}</span>
-                      <span className="wf-contract-step-side">
-                        <span className="wf-role">{roleName(step.roleSlug)}</span>
-                        <span className="badge">{step.bindingSourceLabel}</span>
-                        {step.loopKey && <span className="muted">loop {step.loopKey}</span>}
-                      </span>
+                    <div key={step.stepId} className="wf-contract-step-group">
+                      <div className="wf-contract-step">
+                        <span className="wf-contract-key mono" title={step.stepId}>{step.stepId}</span>
+                        <span className="wf-contract-step-title">{step.title}</span>
+                        <span className="wf-contract-role-cell">
+                          <span className="wf-role">{roleName(step.roleSlug)}</span>
+                        </span>
+                        <span className="wf-contract-step-tags">
+                          <span className="badge">{step.bindingSourceLabel}</span>
+                          {step.loopKey && (
+                            <span className="wf-contract-loop-tag muted" title={step.loopKey}>
+                              loop {step.loopKey}
+                            </span>
+                          )}
+                        </span>
+                      </div>
                       {step.logicalSteps.length > 0 && (
                         <div className="wf-contract-logical">
                           {step.logicalSteps.map((logical) => (
@@ -237,7 +247,9 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
                               className="wf-contract-logical-row">
                               <span className="wf-contract-key mono" title={logical.logicalStepId}>{logical.logicalStepId}</span>
                               <span className="wf-contract-logical-title">{logical.title}</span>
-                              <span className="wf-role">{roleName(logical.roleSlug)}</span>
+                              <span className="wf-contract-role-cell">
+                                <span className="wf-role">{roleName(logical.roleSlug)}</span>
+                              </span>
                               <span className="wf-contract-logical-tags">
                                 <span className="badge">{logical.bindingSourceLabel}</span>
                               </span>

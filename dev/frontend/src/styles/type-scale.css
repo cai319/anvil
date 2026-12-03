@@ -2571,21 +2571,6 @@ select { height: var(--control-h); }
 }
 
 /* ── 工作流模板操作与套用弹窗 ───────────────────── */
-.wf-template-actions {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin: 4px 0 10px;
-}
-.wf-template-actions select { max-width: 260px; }
-.wf-template-actions-divider {
-  width: 1px;
-  height: 18px;
-  margin: 0 3px;
-  background: var(--border);
-}
 .wft-notice {
   margin: 6px 2px 0;
   color: var(--yellow);

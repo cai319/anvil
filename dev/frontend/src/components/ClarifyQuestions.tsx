@@ -173,6 +173,11 @@ export function ClarifyQuestions({
         {!allAnswered && !locked && (
           <span className="muted">请为每个问题选择一个选项</span>
         )}
+        {!locked && (
+          <span className="muted cq-lock-note">
+            选项是建议；也可以直接在会话框用文字回答或补充。
+          </span>
+        )}
         {lockNote && <span className="muted cq-lock-note">{lockNote}</span>}
       </div>
       {error && <p className="error">{error}</p>}

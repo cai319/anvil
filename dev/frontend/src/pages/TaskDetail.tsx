@@ -5,7 +5,6 @@ import { TaskFindingBoard } from "./TaskFindingBoard";
 import { SubtasksPanel } from "../components/SubtasksPanel";
 import { CheckJobsPanel } from "../components/CheckJobsPanel";
 import { GateReviewDrawer } from "../components/GateReviewDrawer";
-import { WorkflowWeightDialog } from "../components/WorkflowWeightDialog";
 import { TaskDetailHeader } from "./taskDetail/TaskDetailHeader";
 import { TaskChatPanel } from "./taskDetail/TaskChatPanel";
 import { TaskDeliverablesPanel } from "./taskDetail/TaskDeliverablesPanel";
@@ -82,18 +81,6 @@ export function TaskDetail({ id }: { id: string }) {
           taskId={id}
           onClose={() => model.setReviewStep(null)}
           onDone={(wf) => { model.setWorkflow(wf); model.refreshWorkflow(); }}
-        />
-      )}
-      {model.showWeight && (
-        <WorkflowWeightDialog
-          taskId={id}
-          current={model.workflow}
-          onClose={() => model.setShowWeight(false)}
-          onApplied={(wf) => {
-            if (wf) model.setWorkflow(wf);
-            model.setViewingWorkflow(null);
-            model.refreshWorkflow();
-          }}
         />
       )}
     </div>
