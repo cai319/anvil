@@ -278,7 +278,9 @@ def shadow_context_clear(conn: sqlite3.Connection, *, role_slug: str,
         params.append(task_id)
     if stage is not None:
         clauses.append("stage=?")
-        params.append(stage)
+        # Slice slots are always stored at stage=work; a clear for the same
+        # Slice must match regardless of the stage label the caller parsed.
+        params.append("work" if slice_id is not None else stage)
     if slices_only:
         clauses.append("slice_id IS NOT NULL")
     conn.execute(

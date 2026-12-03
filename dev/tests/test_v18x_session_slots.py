@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from anvil.db import connect
+from anvil.db.v18x_context import shadow_context_clear
 from anvil.services import session_slots
 
 
@@ -157,6 +158,21 @@ def test_slice_key_includes_workflow_and_task_key_includes_role(tmp_path):
         t_rev = _bind(conn, role_slug="reviewer", task_id="T9", slice_id=None,
                       stage="planning", session_id="s-rev")
         assert t_dev != t_rev
+    finally:
+        conn.close()
+
+
+def test_slice_clear_matches_the_normalized_work_stage(tmp_path):
+    conn = connect(str(tmp_path / "slots.db"))
+    try:
+        _bind(conn, slice_id="S1", stage="verify")
+        row = conn.execute(
+            "SELECT stage FROM context_slots WHERE slice_id='S1'").fetchone()
+        assert row["stage"] == "work"
+        shadow_context_clear(conn, role_slug="developer", task_id="T1",
+                             slice_id="S1", stage="verify")
+        assert conn.execute(
+            "SELECT 1 FROM context_slots WHERE slice_id='S1'").fetchone() is None
     finally:
         conn.close()
 
