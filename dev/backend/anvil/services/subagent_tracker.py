@@ -175,8 +175,9 @@ class SubagentTrackerMixin:
                     " description, prompt_summary, status, started_at, ended_at, "
                     " result_summary, context_available, subagent_type, "
                     " proc_generation, native_session_id, parent_tool_use_id, "
-                    " cycle_key, step_id, interrupt_reason, updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                    " cycle_key, step_id, interrupt_reason, visibility, "
+                    " updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(run_id, tool_use_id) DO UPDATE SET "
                     # 终态不可被重复 tool_use 重置；仅 running 行接受新状态。
                     "status=CASE WHEN run_subagents.status='running' "
@@ -218,7 +219,7 @@ class SubagentTrackerMixin:
                      info.get("cycle_key") or (
                          run["cycle_key"] if run else None),
                      info.get("step_id") or (run["step_id"] if run else None),
-                     info.get("interrupt_reason"), now))
+                     info.get("interrupt_reason"), "slice", now))
                 conn.commit()
             finally:
                 conn.close()

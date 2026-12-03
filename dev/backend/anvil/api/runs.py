@@ -8,7 +8,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from .. import config, run_status, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..platform import factory
-from ..schemas import ContextManifestOut, RunOut, SubagentRecordOut
+from ..schemas import (
+    ContextManifestOut,
+    RunOut,
+    RunVisibilityOut,
+    SubagentRecordOut,
+)
 from ..public_contract import strip_deprecated_cycle_fields
 from ..util import ConflictError, now_iso, now_utc
 from . import access
@@ -124,6 +129,30 @@ def run_timeline(rid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth))
         raise HTTPException(status_code=404, detail="run not found")
     access.assert_run_read(conn, auth, run)
     return services.runs.run_timeline(conn, rid)
+
+
+@router.get("/runs/{rid}/visibility", response_model=RunVisibilityOut)
+def run_visibility(rid: str, path: str | None = None, conn=Depends(get_db),
+                   auth: Auth = Depends(get_auth)):
+    """该 run 地址的统一可见性投影；可选授权一次运行时文件读取。
+
+    CIC/timeline/inbox/subagent/file 共用同一套 task|cycle|slice|private 规则
+    （v1.8x #222）。``path`` 存在时返回该路径是否可读及命中的可见性级别。
+    """
+    run = services.runs.get_run(conn, rid)
+    if run is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    access.assert_run_read(conn, auth, run)
+    from ..services import visibility
+    viewer = visibility.viewer_for_run(conn, run)
+    out = {
+        "viewer": viewer.as_dict(),
+        "visibility_values": list(visibility.VISIBILITIES),
+        "subagent_output_reusable": visibility.subagent_output_reusable(),
+    }
+    if path:
+        out["file"] = visibility.authorize_file_read(conn, viewer, path)
+    return out
 
 
 @router.get("/runs/{rid}/subagents", response_model=list[SubagentRecordOut])

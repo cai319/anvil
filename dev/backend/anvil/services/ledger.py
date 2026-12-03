@@ -31,6 +31,7 @@ def emit(conn: sqlite3.Connection, event_type: str, *,
          mirror_activity: bool = False,
          activity_kind: str | None = None,
          activity_role: str | None = None,
+         visibility: str | None = None,
          mirror_audit: bool = False,
          audit_action: str | None = None) -> int:
     """写入一条事件；可选同步写 activities 旧投影。"""
@@ -48,13 +49,18 @@ def emit(conn: sqlite3.Connection, event_type: str, *,
         role_value = (
             None if activity_role is ACTIVITY_ROLE_NULL else
             (activity_role or (actor if actor_type == "role" else "workflow")))
+        from .visibility import default_activity_visibility, normalize
+        vis = normalize(
+            visibility,
+            default=default_activity_visibility(
+                step_id=step_id, cycle_key=slice_key))
         conn.execute(
             "INSERT INTO activities (task_id, role_slug, run_id, kind, payload_json, "
-            "created_at, event_id, workflow_id, step_id, cycle_key, execution_no) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "created_at, event_id, workflow_id, step_id, cycle_key, execution_no, "
+            "visibility) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (task_id, role_value,
              run_id, activity_kind or event_type.split(".", 1)[0], jdumps(payload or {}),
-             now, event_id, workflow_id, step_id, slice_key, execution_no),
+             now, event_id, workflow_id, step_id, slice_key, execution_no, vis),
         )
     if mirror_audit:
         cur_audit = conn.execute(
@@ -152,7 +158,8 @@ def emit_activity(conn: sqlite3.Connection, *, kind: str,
                   workflow_id: str | None = None,
                   step_id: str | None = None,
                   slice_key: str | None = None,
-                  execution_no: int | None = None) -> int:
+                  execution_no: int | None = None,
+                  visibility: str | None = None) -> int:
     """activities 的唯一写者：先写 events，再写带 event_id 的投影。
 
     activities 仍是会话时间线的权威投影；events 是全局 append-only 事实账本。
@@ -174,12 +181,16 @@ def emit_activity(conn: sqlite3.Connection, *, kind: str,
          slice_key, run_id, actor_type, role_slug, payload_json),
     )
     event_id = int(cur.lastrowid)
+    from .visibility import default_activity_visibility, normalize
+    vis = normalize(
+        visibility,
+        default=default_activity_visibility(step_id=step_id, cycle_key=slice_key))
     cur = conn.execute(
         "INSERT INTO activities (task_id, role_slug, run_id, kind, payload_json, "
-        "created_at, event_id, workflow_id, step_id, cycle_key, execution_no) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        "created_at, event_id, workflow_id, step_id, cycle_key, execution_no, "
+        "visibility) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         (task_id, role_slug, run_id, kind, payload_json, stamp, event_id,
-         workflow_id, step_id, slice_key, execution_no),
+         workflow_id, step_id, slice_key, execution_no, vis),
     )
     return int(cur.lastrowid)
 

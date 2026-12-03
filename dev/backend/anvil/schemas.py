@@ -1855,3 +1855,21 @@ class RuntimeCompatibilityMatrixOut(BaseModel):
     generated_at: str
     runtimes: list[RuntimeCompatibilityItemOut] = Field(default_factory=list)
     gate: RuntimeCompatibilityGateOut
+
+
+class FileAccessOut(BaseModel):
+    """v1.8x #222: one runtime file read authorized by the visibility projection."""
+
+    allowed: bool
+    visibility: str | None = None
+    reason: str | None = None
+    path: str
+
+
+class RunVisibilityOut(BaseModel):
+    """v1.8x #222: a run address's unified visibility projection."""
+
+    viewer: dict[str, Any] = Field(default_factory=dict)
+    visibility_values: list[str] = Field(default_factory=list)
+    subagent_output_reusable: bool = False
+    file: FileAccessOut | None = None

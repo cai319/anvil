@@ -218,6 +218,7 @@ class _Block:
     source: str | None = None
     version: str | None = None
     digest: str | None = None
+    read_only: bool = False
 
     def manifest(self, *, injected: bool, chars: int, reason: str,
                  truncated: bool = False) -> dict:
@@ -230,6 +231,7 @@ class _Block:
             "version": self.version,
             "digest": self.digest,
             "required": self.required,
+            "read_only": self.read_only,
             "chars": chars,
             "injected": injected,
             "reason": reason,
@@ -734,11 +736,13 @@ def _workflow_status_block(conn: sqlite3.Connection,
 
 
 def _optional_context(conn: sqlite3.Connection, role: str,
-                      task_id: str | None, slice_key: str | None) -> tuple[str, str]:
+                      task_id: str | None, slice_key: str | None,
+                      *, slice_id: str | None = None) -> tuple[str, str]:
     """知识/时间线可选块：复用 CIC 的块构建逻辑。"""
     from .context_engine import build_context_blocks
     try:
-        raw = build_context_blocks(conn, role, task_id, slice_key=slice_key)
+        raw = build_context_blocks(conn, role, task_id, slice_key=slice_key,
+                                   slice_id=slice_id)
     except Exception:  # noqa: BLE001 —— 可选块失败不阻断包
         return "", ""
     knowledge: list[str] = []
@@ -755,6 +759,35 @@ def _optional_context(conn: sqlite3.Connection, role: str,
         else:
             knowledge.append(text)
     return "\n\n".join(knowledge), "\n\n".join(timeline)
+
+
+def _subagent_hint_enabled(conn: sqlite3.Connection, *,
+                           workflow_id: str | None,
+                           slice_id: str | None) -> bool:
+    """Cindy 是否在 workflow step 标记了 subagent_hint（spec §4.8）。"""
+    if not slice_id:
+        return False
+    if workflow_id:
+        row = conn.execute(
+            "SELECT subagent_hint FROM workflow_steps "
+            "WHERE workflow_id=? AND step_id=?", (workflow_id, slice_id)).fetchone()
+        if row is not None:
+            return bool(row["subagent_hint"])
+    row = conn.execute(
+        "SELECT subagent_hint FROM workflow_steps WHERE step_id=? "
+        "ORDER BY updated_at DESC LIMIT 1", (slice_id,)).fetchone()
+    return bool(row and row["subagent_hint"])
+
+
+def _render_subagent_hint(run: str | None = None) -> str:
+    """只读 Subagent Hint 区块；绝不复用兄弟片的 raw subagent 输出。"""
+    lines = [
+        "## 子代理调查提示（只读）",
+        "- 本步骤允许运行时启动子代理做只读调查（检索、取证、审计）。",
+        "- 只能使用委派任务与本次地址允许的物料；不得读取兄弟 Slice 历史或整目录。",
+        "- 子代理产出只以摘要/证据进入 Working Set；后续 Slice 不复用原始输出。",
+    ]
+    return "\n".join(lines)
 
 
 # ---- 组装 -----------------------------------------------------------------
@@ -856,7 +889,8 @@ def build_context_packet(
                 "wake_note", "## 回到原切片上下文\n" + str(wake_note).strip(),
                 kind="stage"))
         unread = context_assembler._warm_unread_block(
-            conn, role, address.task_id, optional_slice_key)
+            conn, role, address.task_id, optional_slice_key,
+            slice_id=address.slice_id)
         if unread:
             blocks.append(_Block("unread", unread, kind="unread"))
         state = context_assembler._warm_state_block(
@@ -1117,6 +1151,15 @@ def build_context_packet(
         else:
             missing.append("reply_scope")
 
+    # Subagent Hint: read-only block for hinted Slice addresses only. It never
+    # carries raw sibling/subagent output (spec §4.8).
+    if _subagent_hint_enabled(
+            conn, workflow_id=address.workflow_id, slice_id=address.slice_id):
+        blocks.append(_Block(
+            "subagent_hint", _render_subagent_hint(), required=True,
+            kind="subagent_hint", scope="slice", source=address.slice_id,
+            read_only=True))
+
     # Optional status/knowledge/timeline blocks (trimmed with a reason).
     status_text = _workflow_status_block(conn, address.workflow_id)
     if status_text:
@@ -1125,7 +1168,8 @@ def build_context_packet(
             kind="status", scope="workflow", source=address.workflow_id))
     if address.address_type != ADDRESS_REPLY_RUN:
         knowledge_text, timeline_text = _optional_context(
-            conn, role, address.task_id, optional_slice_key)
+            conn, role, address.task_id, optional_slice_key,
+            slice_id=address.slice_id)
         # Verify/loop 片禁止注入兄弟/实现者原始对话；只保留结构化知识。
         if address.address_type in (
                 ADDRESS_LOOP_FIRST_SLICE, ADDRESS_LOOP_SUBSEQUENT_SLICE,
