@@ -70,6 +70,23 @@ def _insert(conn: sqlite3.Connection, fields: dict) -> None:
         f"INSERT OR IGNORE INTO check_ledger ({','.join(columns)}) "
         f"VALUES ({placeholders})",
         [fields[column] for column in columns])
+    if fields.get("record_type") == RECORD_RUN and fields.get("classification"):
+        # v1.8x #213 shadow: engine check is acceptance evidence input; the
+        # existing check_ledger row remains authoritative.
+        from ..db.v18x_evidence import shadow_acceptance_evidence
+        shadow_acceptance_evidence(
+            conn,
+            task_id=fields.get("task_id"),
+            workflow_id=fields.get("workflow_id"),
+            slice_id=fields.get("step_id"),
+            run_id=fields.get("run_id"),
+            attempt_id=fields.get("run_id"),
+            rule_id=fields.get("check_id"),
+            scope=fields.get("scope_step_id"),
+            result=str(fields.get("classification")),
+            verified_at=fields.get("created_at") or now_iso(),
+            details=fields,
+        )
 
 
 def _workflow_info(conn: sqlite3.Connection, workflow_id: str | None) -> dict:

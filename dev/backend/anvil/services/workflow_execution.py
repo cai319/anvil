@@ -1064,6 +1064,14 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     if not submitted:
         raise ConflictError(
             f"step {step_id} state changed while submitting; refresh and retry")
+    # v1.8x #213 shadow: agent evidence is input only; old evidence field remains authoritative.
+    from ..db.v18x_evidence import shadow_agent_evidence
+    shadow_agent_evidence(
+        conn, task_id=wf["task_id"], workflow_id=wid, slice_id=step_id,
+        run_id=step["run_id"], attempt_id=step["run_id"],
+        payload=normalized or step.get("evidence") or [],
+        submitted_at=now,
+    )
     if step["run_id"]:
         runs_service.set_status(
             conn, step["run_id"], "completed", ended_at=now,
