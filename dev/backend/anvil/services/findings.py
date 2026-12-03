@@ -642,11 +642,14 @@ def board_summary(conn: sqlite3.Connection, task_id: str) -> dict:
                     and counts["draft"] == 0 and counts["changes_requested"] == 0)
     all_decided = total == 0 or (
         counts["confirmed"] + counts["false_positive"] == total)
+    reviewers = reviewer_roles(conn, task_id)
     return {
         "task_id": task_id,
         "task_status": task["status"],
         "board": board,
-        "reviewers": reviewer_roles(conn, task_id),
+        "reviewers": reviewers,
+        # v1.8x canonical set view; ``reviewers`` stays legacy.
+        "board_reviewer_roles": list(reviewers),
         "counts": counts,
         "severity_counts": severity,
         "total": total,
@@ -687,6 +690,9 @@ def _validated_reviewer_roles(conn: sqlite3.Connection, task_id: str,
     if not clean:
         raise FindingValidationError(["roles"], ["至少指定一个 reviewer 角色"])
     for slug in clean:
+        if slug in roles_service.RESERVED_SLUGS:
+            raise ConflictError(
+                f"{slug} is a natural person/system actor, not a review role")
         role = roles_service.get(conn, slug)
         if role is None:
             raise ConflictError(f"role {slug} does not exist")

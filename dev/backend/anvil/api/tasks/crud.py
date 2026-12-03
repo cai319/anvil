@@ -60,7 +60,8 @@ def _record_delegation_block(conn, step, actor: str | None, reason: str,
             conn, "delegation.create_blocked",
             task_id=body.parent_id, workflow_id=step["workflow_id"],
             step_id=step["step_id"],
-            actor_type="role" if actor and actor != "human" else "system",
+            actor_type=("human" if actor == "human"
+                        else "role" if actor else "system"),
             actor=actor or "anonymous",
             payload={
                 "reason": reason,
@@ -77,6 +78,11 @@ def _record_delegation_block(conn, step, actor: str | None, reason: str,
 def create_task(body: TaskIn, conn=Depends(get_db),
                 auth: Auth = Depends(get_auth)):
     is_real_agent = bool(auth.role and auth.role != "human" and not auth.test_bypass)
+    # v1.8x canonical input: ``roster`` is merged into task_assignees; the
+    # legacy ``assignees``/``assignee`` fields keep working unchanged.
+    if body.roster:
+        body.assignees = list(dict.fromkeys(
+            [*(body.assignees or []), *body.roster]))
     if auth.task_id and body.parent_id and body.parent_id != auth.task_id:
         raise HTTPException(
             status_code=403, detail="session is bound to another task")

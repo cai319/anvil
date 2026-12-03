@@ -264,6 +264,8 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
         d["acceptance"] = jloads(d.get("acceptance_json") or "[]", [])
         d["gate"] = bool(d["gate"])
         d["kind"] = d.get("kind") or "task"
+        # v1.8x canonical single-value verifier; ``reviewer`` stays legacy.
+        d["verifier_role"] = d.get("reviewer")
         d["on_reject"] = jloads(d.get("on_reject_json") or "[]", [])
         d["max_rework"] = int(d.get("max_rework") or 0)
         d["rework_count"] = int(d.get("rework_count") or 0)

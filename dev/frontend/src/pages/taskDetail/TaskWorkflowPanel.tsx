@@ -86,7 +86,9 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               </span>
             )}
             <span className="wf-role">{st.role_slug}</span>
-            {st.reviewer && <span className="wf-role">验证：{st.reviewer}</span>}
+            {(st.verifier_role ?? st.reviewer) && (
+              <span className="wf-role">验证：{st.verifier_role ?? st.reviewer}</span>
+            )}
             {st.gate && <span className="badge wf-gate">审核门</span>}
             {st.kind === "decision" && (
               <span className={`badge wf-gate ${stepAuthority(st) === "joint" ? "is-joint" : ""}`}>

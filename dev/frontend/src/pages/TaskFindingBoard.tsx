@@ -191,8 +191,9 @@ export function TaskFindingBoard({
           )}
           <div className="finding-board-reviewers">
             <span className="muted">审核者</span>
-            {summary?.reviewers?.length ? (
-              summary.reviewers.map((r) => <span key={r} className="chip">{r}</span>)
+            {(summary?.board_reviewer_roles ?? summary?.reviewers)?.length ? (
+              (summary?.board_reviewer_roles ?? summary?.reviewers ?? []).map(
+                (r) => <span key={r} className="chip">{r}</span>)
             ) : (
               <span className="muted">尚未指定（Cindy 规划时指定）</span>
             )}

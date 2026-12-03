@@ -1,5 +1,7 @@
-import { useState } from "react";
-import { api, type Workflow, type WorkflowWeight } from "../api/client";
+import { useEffect, useState } from "react";
+import {
+  api, type TaskWeightAuthorities, type Workflow, type WorkflowWeight,
+} from "../api/client";
 import { Icon } from "./Icon";
 import { confirmDialog } from "./dialogs";
 
@@ -20,7 +22,19 @@ export function WorkflowWeightDialog({ taskId, current, onClose, onApplied }: {
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.setTaskWorkflowWeight>> | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [authorities, setAuthorities] = useState<TaskWeightAuthorities | null>(null);
   const running = current?.status === "running";
+
+  useEffect(() => {
+    let alive = true;
+    api.getTaskWorkflowWeight(taskId)
+      .then((out) => { if (alive) setAuthorities(out); })
+      .catch(() => { /* 读权威失败不阻塞修改 */ });
+    return () => { alive = false; };
+  }, [taskId, result]);
+
+  const requested = authorities?.requested?.weight;
+  const effective = authorities?.effective?.weight ?? current?.weight ?? null;
 
   const save = async () => {
     setBusy(true); setError(null);
@@ -79,7 +93,9 @@ export function WorkflowWeightDialog({ taskId, current, onClose, onApplied }: {
         <div className="modal-flex-body">
         {error && <p className="error">{error}</p>}
         <p className="muted">
-          当前执行：{current?.weight ? WEIGHT_META[current.weight].label : "未设置"}
+          请求强度：{requested ? WEIGHT_META[requested].label : "未指定（按定义/启发式）"}
+          {" · "}
+          生效强度：{effective ? WEIGHT_META[effective].label : "未设置"}
           {current?.weight_source ? `（${current.weight_source}）` : ""}
           {running ? " · 运行中，修改只对下一次执行生效" : ""}
         </p>
