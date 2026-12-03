@@ -205,6 +205,9 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             continue
         p = jloads(r["payload_json"], {})
         msg = str(p.get("message", ""))
+        from . import slice_criteria
+        display_msg = (slice_criteria.strip_block(msg)
+                       or "（已记录本 slice 准则）")
         # 非澄清阶段的问题块必须走正式 decision；历史遗留的普通 @human +
         # anvil-questions 既不可操作也不应继续占用收件箱。
         if (not p.get("clarify") and not p.get("decision_id")
@@ -260,7 +263,7 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             meta["action_hint"] = "confirm_brief"
         item = {
             "id": f"mention:{tid}:{r['aid']}", "kind": "mention",
-            "title": f"{who}：{p.get('message', '')}",
+            "title": f"{who}：{display_msg}",
             "detail": detail,
             "task_id": tid,
             "created_at": r["created_at"],

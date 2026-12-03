@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { BoardDraft, TimelineEvent, WorkflowStep } from "../../api/client";
 import { parseTaskTab, type TaskTab } from "../../taskTab";
 import { stripLeadingMention } from "../../decisionCard";
+import { stripSliceCriteria } from "../../internalMarkers";
 import { delegationTimelineText } from "../../delegationObservability";
 import { runStatusLabel } from "../../statusPresentation";
 
@@ -66,10 +67,10 @@ export function describe(
   const p = ev.payload;
   switch (ev.kind) {
     case "comment":
-      return { text: String(p.body ?? "") };
+      return { text: stripSliceCriteria(String(p.body ?? "")) };
     case "mention": {
       const target = String(p.target ?? "human");
-      const raw = String(p.message ?? "");
+      const raw = stripSliceCriteria(String(p.message ?? ""));
       // 正文可能以昵称或 slug 开头；优先匹配更长的显示名，并检查边界。
       const body = stripLeadingMention(raw, [nameFor(target), target]);
       const decisionId = typeof p.decision_id === "string" && p.decision_id

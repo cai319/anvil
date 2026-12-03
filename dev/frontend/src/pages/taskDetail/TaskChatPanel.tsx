@@ -12,6 +12,7 @@ import { formatClock } from "../../time";
 import { CYCLE_TERM } from "../../sliceModel";
 import { cyclePhaseOf } from "../../workflowView";
 import { runStatusLabel } from "../../statusPresentation";
+import { stripSliceCriteria } from "../../internalMarkers";
 import { TaskSidePanel } from "./TaskSidePanel";
 import {
   MENTION_BOUNDARY, SYSTEM_SENDERS, TL_FILTERS, describe, draftBlockerText,
@@ -728,7 +729,8 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
               const decisionCard = d.decisionId
                 ? parseDecisionCard(d.text, d.decisionId) : null;
               const p = ev.payload as Record<string, unknown>;
-              const noteBody = ev.kind === "comment" ? String(p.body ?? "") : "";
+              const noteBody = ev.kind === "comment"
+                ? stripSliceCriteria(String(p.body ?? "")) : "";
               const noteAuthor = typeof p.author === "string" && p.author ? p.author : null;
               // 系统备注（context note）以 role_slug=NULL 存储，不能 fallback 成自然人。
               const isSystemNote = !ev.role && ev.kind === "comment"

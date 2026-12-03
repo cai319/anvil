@@ -222,3 +222,12 @@ def test_missing_or_invalid_criteria_does_not_block_step_submit(conn, comment):
     step = next(s for s in submitted["steps"]
                 if s["step_id"] == "deliver.c1.implement")
     assert step["status"] in ("approved", "submitted")
+
+
+def test_strip_block_keeps_message_without_marker():
+    from anvil.services import slice_criteria
+    text = "审查完成。\n```anvil-slice-criteria\n{\"entry\":[\"a\"]}\n```\n结论见文件。"
+    out = slice_criteria.strip_block(text)
+    assert "anvil-slice-criteria" not in out
+    assert out.startswith("审查完成。")
+    assert out.endswith("结论见文件。")

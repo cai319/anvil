@@ -133,3 +133,10 @@ def for_slices(conn: sqlite3.Connection, task_id: str,
         step: parse(first_block[step]) if step in first_block else missing()
         for step in stages
     }
+
+
+def strip_block(text: object) -> str:
+    """Remove the internal criteria fence from user-visible text."""
+    if not isinstance(text, str):
+        return ""
+    return _BLOCK_RE.sub("", text).strip()
