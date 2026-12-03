@@ -5,6 +5,8 @@ import type { Lesson } from "./lessons";
 import type { RoleSuggestionBlocker } from "./roles";
 
 export interface InboxDraftMeta {
+  /** mention：对应 activities.id（时间线 key = activity-<id>） */
+  activity_id?: string;
   // 待创建委派请求（#37）
   request_id?: string;
   status?: string;

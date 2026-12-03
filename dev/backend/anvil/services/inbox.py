@@ -255,16 +255,17 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
         detail = ("系统通知，请处理" if is_system
                   else "请在任务简报卡确认或跳过" if needs_brief_confirm
                   else "需要你回复后 agent 才继续")
-        meta = {"action_hint": "confirm_brief"} if needs_brief_confirm else None
+        meta: dict = {"activity_id": str(r["aid"])}
+        if needs_brief_confirm:
+            meta["action_hint"] = "confirm_brief"
         item = {
             "id": f"mention:{tid}:{r['aid']}", "kind": "mention",
             "title": f"{who}：{p.get('message', '')}",
             "detail": detail,
             "task_id": tid,
             "created_at": r["created_at"],
+            "meta": meta,
         }
-        if meta:
-            item["meta"] = meta
         out.append(item)
     return out
 
