@@ -70,7 +70,10 @@ export function describe(
       return { text: stripSliceCriteria(String(p.body ?? "")) };
     case "mention": {
       const target = String(p.target ?? "human");
-      const raw = stripSliceCriteria(String(p.message ?? ""));
+      // 这里不能提前 stripInternalMarkers：anvil-questions 是澄清/决策卡的
+      // 数据来源，必须原样交给 parseClarifyQuestions / parseDecisionCard。
+      // 只有最终渲染的普通正文才在 UI 分支里做内部标记清理。
+      const raw = String(p.message ?? "");
       // 正文可能以昵称或 slug 开头；优先匹配更长的显示名，并检查边界。
       const body = stripLeadingMention(raw, [nameFor(target), target]);
       const decisionId = typeof p.decision_id === "string" && p.decision_id
