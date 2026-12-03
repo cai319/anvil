@@ -602,10 +602,16 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
               const noteStep = typeof p.for_step === "string" ? p.for_step : null;
               const role = ev.role ?? (isSystemNote ? "system" : "human");
               // 决策消息由 DecisionCard 呈现，避免同一问题块重复渲染两套卡。
+              const isPlannerMessage = role === "cindy"
+                || role === (task?.planner || "cindy");
+              // 新消息带 clarify 标记；旧数据没有标记，仅在澄清仍进行中且
+              // 发送者是 planner 时按澄清问题处理，避免已确认后被锁定。
+              const isClarifyMessage = d.clarify === true
+                || (d.clarify === undefined && isPlannerMessage
+                    && clarification?.status === "in_progress");
               const showClarify = Boolean(
-                d.clarify && !decisionCard && clarifyParsed
-                && clarifyParsed.questions.length > 0
-                && (role === "cindy" || role === (task?.planner || "cindy")));
+                isClarifyMessage && !decisionCard && clarifyParsed
+                && clarifyParsed.questions.length > 0 && isPlannerMessage);
               const isHuman = role === "human";
               const systemLabel = SYSTEM_SENDERS[role];
               // 聊天框用户名显示昵称；后台仍保留 slug 作为身份。

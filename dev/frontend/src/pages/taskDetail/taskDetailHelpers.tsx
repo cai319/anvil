@@ -75,7 +75,7 @@ export function describe(
       const decisionId = typeof p.decision_id === "string" && p.decision_id
         ? p.decision_id : undefined;
       return { text: body, mention: target, decisionId,
-               clarify: p.clarify === true };
+               clarify: typeof p.clarify === "boolean" ? p.clarify : undefined };
     }
     case "submit":
       return { text: "提交了评审" + (p.summary ? `：${p.summary}` : "") };
