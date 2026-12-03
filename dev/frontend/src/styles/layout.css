@@ -367,8 +367,8 @@
 /* 待审批草案是任务详情里的主要决策面：给足高度，避免卡片被压成窄条。 */
 .task-main > .draft-review-panel {
   flex: 0 1 auto;
-  min-height: 280px;
-  max-height: min(72vh, 900px);
+  min-height: 240px;
+  max-height: min(58vh, 760px);
   overflow-y: auto;
   padding: 10px 12px;
   border: 1px solid var(--border);
