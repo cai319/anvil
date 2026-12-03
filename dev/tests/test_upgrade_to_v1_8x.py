@@ -81,3 +81,47 @@ def test_non_interactive_requires_explicit_flags(monkeypatch):
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
     with pytest.raises(up.UpgradeError):
         up.choose_backup(_args(None, backup=None, yes=False))
+
+
+def test_migration_error_never_deletes_original(tmp_path, monkeypatch):
+    source = _v4_db(tmp_path / "anvil.db")
+
+    def boom(*args, **kwargs):
+        raise up.UpgradeError("模拟迁移失败")
+
+    monkeypatch.setattr(up, "run_migration", boom)
+    with pytest.raises(up.UpgradeError):
+        up.upgrade(_args(tmp_path, backup=False))
+    assert source.is_file()
+    assert up.schema_version(source) == 4
+    assert not list(tmp_path.glob(f"{up.BACKUP_PREFIX}*.db"))
+
+
+def test_post_swap_verification_failure_restores_original(tmp_path):
+    source = _v4_db(tmp_path / "anvil.db")
+    work = tmp_path / "work"
+    work.mkdir()
+    target = _v4_db(work / "anvil.db")  # deliberately not v5
+    with pytest.raises(up.UpgradeError):
+        up.install_target(source, target, work)
+    assert source.is_file()
+    assert up.schema_version(source) == 4
+
+
+def test_failed_cleanup_keeps_original_copy(tmp_path, monkeypatch):
+    """Even if deleting the temporary original fails, it must not be lost."""
+    source = _v4_db(tmp_path / "anvil.db")
+    monkeypatch.setattr(up, "run_migration", _fake_migration)
+    real_unlink = Path.unlink
+
+    def guarded(self, *args, **kwargs):
+        if self.name == "original-live.db":
+            raise OSError("denied")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", guarded)
+    up.upgrade(_args(tmp_path, backup=False))
+    assert up.schema_version(source) == 5
+    kept = list(tmp_path.glob(".v18x-upgrade-*/original-live.db"))
+    assert len(kept) == 1
+    assert up.schema_version(kept[0]) == 4

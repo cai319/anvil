@@ -36,6 +36,8 @@ powershell -ExecutionPolicy Bypass -File dev\scripts\upgrade-v1.8x.ps1
 - 转换到临时目标库并校验 `schema.version=5`，失败时原库完全不动；
 - 成功后原位替换 `anvil.db`：选 1 保留
   `anvil-v4-backup-<时间戳>.db`；选 2 删除原 v4 库；
+- **任何报错都不会删除原库**：转换失败、切换失败、切换后校验失败都会自动恢复
+  原 `anvil.db`；即使只是临时副本清理失败，也会保留原库副本而不是丢弃；
 - 报告/隔离清单写到数据目录，`agents/`、`repos/`、`task-workspaces/` 不被修改。
 
 自动化/无人值守：

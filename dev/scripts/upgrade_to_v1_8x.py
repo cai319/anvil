@@ -216,13 +216,40 @@ def choose_backup(args: argparse.Namespace) -> bool:
     return True
 
 
-def swap_in_place(source: Path, target: Path) -> None:
-    """Atomically replace the live database with the verified v5 target."""
-    os.replace(target, source)
-    for suffix in ("-wal", "-shm"):
-        companion = Path(str(source) + suffix)
-        if companion.exists():
-            companion.unlink()
+def install_target(source: Path, target: Path, work: Path) -> Path:
+    """Replace the live DB with the verified v5 target, with rollback on error.
+
+    The original file is first moved aside *inside the same filesystem*. Any
+    failure after that point (including post-swap verification) restores it.
+    The returned path still holds the original until the caller confirms the
+    whole upgrade succeeded.
+    """
+    rollback = work / "original-live.db"
+    os.replace(source, rollback)
+    try:
+        os.replace(target, source)
+        for suffix in ("-wal", "-shm"):
+            companion = Path(str(source) + suffix)
+            if companion.exists():
+                companion.unlink()
+        if schema_version(source) != TARGET_VERSION:
+            raise UpgradeError("切换后校验失败：目标库不是 schema v5")
+    except Exception:
+        # Never leave the user without the original database.
+        try:
+            if source.exists():
+                source.unlink()
+            for suffix in ("-wal", "-shm"):
+                companion = Path(str(source) + suffix)
+                if companion.exists():
+                    companion.unlink()
+            os.replace(rollback, source)
+        except Exception as restore_exc:  # noqa: BLE001
+            raise UpgradeError(
+                "切换失败且自动恢复失败；原库保存在 "
+                f"{rollback}，请手工恢复（{restore_exc}）") from restore_exc
+        raise
+    return rollback
 
 
 def upgrade(args: argparse.Namespace) -> dict:
@@ -248,6 +275,8 @@ def upgrade(args: argparse.Namespace) -> dict:
     quarantine = data_dir / f"migrate-v5-quarantine-{stamp}.json"
     work = Path(tempfile.mkdtemp(prefix=".v18x-upgrade-", dir=data_dir))
     target = work / "anvil.db"
+    success = False
+    keep_work = False
     try:
         if backup_path is not None:
             backup_database(source, backup_path)
@@ -259,14 +288,24 @@ def upgrade(args: argparse.Namespace) -> dict:
         print(f"迁移中：{source} -> {target}")
         run_migration(command, source, target, report, quarantine)
         checkpoint(target)
-        swap_in_place(source, target)
+        original = install_target(source, target, work)
+        # The swap and post-swap verification succeeded. Only now may the
+        # original be removed (no-backup choice).
+        try:
+            original.unlink()
+        except OSError as exc:  # keep it rather than fail the upgrade
+            keep_work = True
+            print(f"提示：原库临时副本未能删除，保留在 {original}（{exc}）")
+        success = True
     except Exception:
-        # The live database is only replaced after a verified target. If the
-        # swap itself failed midway, keep whatever the original state is and
-        # leave the temp dir for diagnosis.
+        # Never delete the original on any error. If install_target already
+        # restored it, source is v4 again; otherwise it was never touched.
+        print("升级失败：原 v1.7x 数据库未被删除。", file=sys.stderr)
+        print(f"临时目录保留用于诊断：{work}", file=sys.stderr)
         raise
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if success and not keep_work:
+            shutil.rmtree(work, ignore_errors=True)
 
     print(f"升级完成：{source} 已是 schema v5。")
     print(f"迁移报告：{report}")
