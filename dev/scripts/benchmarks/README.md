@@ -323,3 +323,41 @@ ANVIL_WORKFLOW_LOCK_SCOPE=global
 
 回退后行为与 v1.70 一致（单个进程级 `RLock`）；DB lease、CAS、状态转换均不变。
 v1.72 再评估是否删除 global 路径。
+
+## 11. v1.8x 性能与隔离门禁（#241）
+
+`scripts/benchmarks/v18x_perf.py` 构造一个固定的 **200-Slice** fixture（50 个
+cycle × 4 个逻辑步骤；无网络、无真实模型），测量并输出 JSON 报告：
+
+| 指标 | 口径 | 预算（p95） |
+|---|---|---|
+| `cold_packet` | 每个 Slice 的完整 Context Packet | 25 ms |
+| `warm_packet` | 热唤醒增量包（wake note + 未读 + 状态） | 20 ms |
+| `spawn` | 无 Slot 时 `decide(fresh)` + `bind` | 15 ms |
+| `resume` | 有效 Slot 的 `decide(resume)` | 10 ms |
+| `recovery` | 原生会话丢失后降级 `fresh_with_handoff` | 10 ms |
+| `rework` | Slice 重做后的冷包重建 | 25 ms |
+| `isolation` | 跨 Slice raw 泄漏数 | **必须 = 0（独立门禁）** |
+
+固定采样口径（报告 `meta` 中记录）：fixture 内容确定性、单个 warm SQLite
+连接、1 轮 warm-up、5 轮测量；p95 取线性插值。预算约为本机 p95 的 50–1000 倍，
+足以容忍共享 CI runner 抖动，同时仍能拦住 N+1 / 二次方级别的数量级回归。
+**性能通过不能抵消隔离失败**：`gate.isolation` 是独立键，单独断言。
+
+运行：
+
+```bash
+cd dev
+# 打印报告（退出码 0=全部通过，1=有门禁失败）
+python -m scripts.benchmarks.v18x_perf
+
+# 归档 JSON，便于 nightly 对比
+python -m scripts.benchmarks.v18x_perf --output /tmp/v18x-perf.json
+
+# pytest 门禁（默认套件会跳过，保持快速）
+ANVIL_PERF=1 python3 -m pytest -m perf \
+  tests/test_v18x_perf.py tests/test_v18x_isolation_gate.py
+```
+
+pytest marker `perf` 已在 `dev/pytest.ini` 注册；`ANVIL_PERF=1` 未设置时两个
+测量用例 skip，仅保留毫秒级的 fixture/门禁形状单测。完整运行约 2–3 秒。
