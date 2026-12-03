@@ -181,9 +181,18 @@ def transition_steps(
     sets, values = _assignment_sets(
         status=target, fields=fields, expressions=expressions,
         forbidden=_FORBIDDEN_STEP_COLUMNS, now=now, touch_updated_at=True)
+    matched = [
+        str(row[0]) for row in conn.execute(
+            f"SELECT step_id FROM workflow_steps WHERE workflow_id=?{clause}",
+            (workflow_id, *params))
+    ]
     cur = conn.execute(
         f"UPDATE workflow_steps SET {', '.join(sets)} WHERE workflow_id=?{clause}",
         (*values, workflow_id, *params))
+    if cur.rowcount:
+        from ..db.v18x_expand import sync_flat_slice
+        for step_id in matched:
+            sync_flat_slice(conn, workflow_id, step_id)
     return cur.rowcount
 
 
@@ -242,6 +251,11 @@ def update_step_fields(
         f"UPDATE workflow_steps SET {', '.join(sets)} "
         f"WHERE workflow_id=? AND step_id=?{clause}",
         (*values, workflow_id, step_id, *params))
+    if cur.rowcount:
+        # v1.8x #242: Slice lifecycle mirrors every step-field write
+        # (run_id/lease/fence), not just status transitions.
+        from ..db.v18x_expand import sync_flat_slice
+        sync_flat_slice(conn, workflow_id, step_id)
     return cur.rowcount
 
 

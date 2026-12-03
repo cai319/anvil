@@ -41,7 +41,9 @@ from anvil import api_models
 # manifest_schema_version is exposed on ContextManifestOut (additive fields).
 # Re-captured for #227: canonical API/CLI switch (GET /system/meta, canonical
 # logical_step_id/loop_item_id/meeple_role_binding public fields).
-OPENAPI_SHA256 = "1c26088e46ee355b205938f0d165ea15bbd113054156bb9a8c49d371e8508e2e"
+# Re-captured for v1.80.0 (#242): version-pinned `info.version` only; no model
+# or route changes in the release ticket.
+OPENAPI_SHA256 = "d2c5b4f8299c4d1012ae4c073411440a34afa08533d0ef4a79cbb98f9025bb1e"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

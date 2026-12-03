@@ -12,8 +12,10 @@ import pytest
 pytest.importorskip("anvil.main")
 
 from anvil.db import init_schema, open_conn  # noqa: E402
+from anvil.db.v18x_expand import backfill_execution_expand  # noqa: E402
 from anvil.scheduler import Scheduler  # noqa: E402
 from anvil.services import workflow as wf_service  # noqa: E402
+from anvil.services import workflow_state  # noqa: E402
 from anvil.util import now_iso  # noqa: E402
 from tests.conftest import (  # noqa: E402
     auth_headers, role_payload, runtime_payload, task_payload,
@@ -160,9 +162,9 @@ async def test_scheduler_advance_is_visible_in_read_model(client, app):
     # 人工评审通过后（调度器/评审写入的状态），下一轮推进 S2。
     conn = open_conn(app.state.db_path)
     try:
-        conn.execute(
-            "UPDATE workflow_steps SET status='approved' "
-            "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+        workflow_state.transition_step(
+            conn, wf["id"], "S1", "approved", allow_any_status=True,
+            allow_terminal_source=True)
         conn.commit()
     finally:
         conn.close()
@@ -208,6 +210,21 @@ def _seed_legacy_rows(app) -> None:
         conn.commit()
     finally:
         conn.close()
+    _force_backfill(app)
+
+
+def _force_backfill(app) -> None:
+    """Legacy rows seeded directly into workflow_steps after startup.
+
+    v1.8x reads the canonical execution tables; force the one-time backfill so
+    these hand-written legacy fixtures are mirrored before reading.
+    """
+    conn = open_conn(app.state.db_path)
+    try:
+        backfill_execution_expand(conn, force=True)
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _slice_columns(app) -> list[tuple]:
@@ -246,6 +263,7 @@ async def test_backfill_is_idempotent_and_legacy_rows_are_readable(client, app):
     finally:
         conn.close()
     assert _slice_columns(app) == first
+    _force_backfill(app)
 
     body = await _slices(client, "W-LEGACY")
     assert [s["step_id"] for s in body["slices"]] == [
@@ -294,6 +312,7 @@ def _seed_loop_rows(app) -> None:
         conn.commit()
     finally:
         conn.close()
+    _force_backfill(app)
 
 
 async def test_loop_rows_aggregate_without_treating_header_as_slice(client, app):
@@ -363,6 +382,7 @@ def _seed_loop_kind_rows(app) -> None:
         conn.commit()
     finally:
         conn.close()
+    _force_backfill(app)
 
 
 async def test_loop_read_model_exposes_kind_cycles_and_concurrency(client, app):

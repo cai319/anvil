@@ -660,12 +660,16 @@ curl -H "X-Anvil-Session: <human-token>" \
 
 ### `anvil upgrade --check` 返回 3
 
-- `pending=true`：数据库需要迁移，运行 `anvil upgrade --migrate`（会先备份）。
+- `pending=true`（v1.8x）：数据库是 v4/更早，v1.8x **不会在线迁移**；`--migrate`
+  会失败关闭。停止服务并备份后运行 `anvil migrate-1.8x --from <v4.db> --to <v5.db>`，
+  再把 `ANVIL_SQLITE_PATH` 指向新的 v5 库。
+- `conversion_status=requires-1.8x-conversion`：同上；`up-to-date` 表示已是 v5。
 - `newer=true`：数据库版本高于当前 Anvil 构建；不要用旧版本打开新库。改用匹配版本，
   或按 `docs/operations.md` 恢复迁移前备份。
 
 ### 迁移失败 / 启动被拒绝
 
+v1.8x 的旧库会在启动前失败关闭（不写库）；离线转换失败不会修改源库。v1.7x 的在线
 迁移失败会恢复 `data/backups/anvil-pre-upgrade-<UTC>.db` 并拒绝启动。确认备份文件存在后，
 停后端，把备份复制回 `anvil.db`，删除 `anvil.db-wal` / `anvil.db-shm`，再用旧版本启动。
 不要手工删除 `schema.version` 试图绕过版本守卫。

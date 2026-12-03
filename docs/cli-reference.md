@@ -42,20 +42,22 @@ pip install --force-reinstall <anvil-cli-wheel-or-sdist>
 读取 `ANVIL_SQLITE_PATH`，或由后端配置推导默认 `data/anvil.db`，也可用 `--db` 显式指定。
 
 ```bash
-anvil upgrade --check [--json]    # 当前/期望版本、是否待迁移；待迁移或版本过高退出 3
-anvil upgrade --backup [--json]   # 在线备份，输出备份路径
-anvil upgrade --migrate [--json]  # 先备份再应用幂等迁移；失败回滚并非零退出
+anvil upgrade --check [--json]    # 版本/转换状态；v4 为 requires-1.8x-conversion，退出 3
+anvil upgrade --backup [--json]   # 只读在线备份，输出备份路径（不改 schema）
+anvil upgrade --migrate [--json]  # 仅 v5 可用；v4/更早失败关闭，退出 3
 anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与运行态对账
 ```
 
 规则：
 
 - 四个动作互斥；不传动作时默认 `--check`。
-- 数据库版本高于当前 Anvil 构建时，`--check`/`--migrate` 返回 3，后端也会拒绝启动；
-  不要用旧版本打开新库，改用匹配版本或恢复备份。
-- 启动时检测到旧库会先写 `backups/anvil-pre-upgrade-<UTC>.db`，再跑迁移；迁移失败
-  自动恢复该备份。
-- `--doctor` 默认只报告，不改运行态；`--migrate` 才写 schema。
+- v1.8x 起 `schema.version=5`：新/空库直接初始化到 v5；**已存在的 v4 或更早数据库
+  不会在线迁移**，启动与 `--migrate` 都失败关闭，并提示
+  `anvil migrate-1.8x --from <v4.db> --to <v5.db>`。源库保持只读不动。
+- `--check` 的 `conversion_status`：v4/更早为 `requires-1.8x-conversion`，v5 为
+  `up-to-date`；转换后必须用新目标库启动，不要把 1.7x 指向 v5 库。
+- 数据库版本高于当前构建时，`--check`/`--migrate` 返回 3，后端也会拒绝启动。
+- `--doctor` 默认只报告，不改运行态；v5 的 `--migrate` 只做幂等 schema 初始化。
 
 ## 1. 身份与环境
 
@@ -786,7 +788,9 @@ anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \
   [--import-native-sessions [--verify-native-sessions]]
 ```
 
-- 源库只读、目标库单独写入；重跑幂等，可从中断处继续。
+- 只接受 v4（`schema.version<=4`）源库；目标必须是新的 v5 文件，源库只读不动。
+- 重跑幂等，可从中断处继续；歧义行进入 quarantine，不猜测地址。
+- v5 目标库不能被 1.7x 打开；不要让两个版本指向同一个在线库。
 - 默认执行行数/关系/逻辑摘要对账；`reconciliation.mismatches` 非空时非零退出。
 - native session 默认不导入；导入活跃会话必须显式 `--verify-native-sessions`，
   且 token、环境变量等凭证永远不会复制。
@@ -816,11 +820,12 @@ anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \
 | `409 workflow approval blocked by role suggestions` | 存在未解决的 `role_suggestion` | 先批准/驳回角色建议；`authorize` 还需 planner 完成创建/绑定 |
 | `409` 其他 | 状态冲突 | 先 show/查询当前状态，再决定是否重试 |
 | `403 this operation requires a human` | 人类专属操作 | 用 `mention --to human` 或 `action prepare` |
+| `ConversionRequiredError` / `requires-1.8x-conversion` | 用户拿 v4/更早数据库启动 1.8x | 停止服务并备份，运行 `anvil migrate-1.8x --from <v4.db> --to <v5.db>`，切换 `ANVIL_SQLITE_PATH` 到新库 |
 
 ## 12. 最小自检
 
 ```bash
-anvil --version             # 预期 anvil 1.72.1
+anvil --version             # 预期 anvil 1.80.0
 anvil -h                    # 命令总览与规则
 anvil task -h               # 任务动作与示例
 anvil task clarify -h       # 规划前简报草稿

@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 
 from ..util import ConflictError, jdumps, jloads, now_iso
+from ..db.v18x_expand import shadow_execution_expand
 from . import dossier, ledger, weights, workflow_state
 from .workflow_common import (
     _transitive_downstream, get_workflow, workflow_lifecycle_lock,
@@ -847,6 +848,8 @@ def _insert_revision_steps(conn: sqlite3.Connection, wid: str,
              hint,
              "pending", now),
         )
+    # v1.8x #242: revision-generated steps become canonical Slices immediately.
+    shadow_execution_expand(conn, wid)
 
 
 def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
@@ -963,6 +966,8 @@ def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
                  "definition_hash": wf.get("definition_hash"),
                  "external_nodes": [node["step_id"] for node in nodes],
                  "restart_steps": state["restart_steps"]})
+    # v1.8x #242: refresh canonical execution rows after inserted nodes/resets.
+    shadow_execution_expand(conn, wid)
     dossier.persist(conn, wid, commit=False)
     conn.commit()
     return get_workflow(conn, wid)  # type: ignore[return-value]
