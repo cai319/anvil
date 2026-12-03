@@ -163,7 +163,23 @@ anvil init
 > 拒绝执行，并提示使用离线转换。v5 数据库**不能**被 1.7x 打开；不要同时让 1.7x 与 1.8x
 > 指向同一个在线数据库。
 
-升级步骤（**目标库必须是新文件，源库保持只读不动**）：
+**一键升级（推荐）**：仓库自带脚本自动完成检查、备份选择、离线转换、校验和原位切换。
+
+```bash
+# macOS / Linux（仓库根目录）
+bash dev/scripts/upgrade-v1.8x.sh
+
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -File dev\scripts\upgrade-v1.8x.ps1
+```
+
+也可直接双击 `dev/scripts/upgrade-v1.8x.command`（macOS）或
+`dev/scripts/upgrade-v1.8x.bat`（Windows）。脚本只问一次：
+`1) 备份后升级` 或 `2) 不备份，升级成功后删除原库`；转换失败时原库不动。
+无人值守可用 `python dev/scripts/upgrade_to_v1_8x.py --yes --backup`（或 `--no-backup`）。
+详见 [docs/migration-v1.8x.md](docs/migration-v1.8x.md) 第 0 节。
+
+手工升级步骤（**目标库必须是新文件，源库保持只读不动**）：
 
 1. **停止所有 Anvil 进程与 Agent 子进程**，确认没有进程在写 `data/anvil.db`。
 2. **备份整个数据目录**（至少 `data/`：`anvil.db`、`agents/`、`repos/`、`runtimes/`、

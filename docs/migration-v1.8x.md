@@ -7,6 +7,47 @@
 本文说明 v1.8x 迁移工具的**回退边界**、对账输出、Windows 路径处理，以及 native
 session / secrets 策略。命令位于 `anvil migrate-1.8x`。
 
+## 0. 一键升级脚本（推荐）
+
+仓库提供 `dev/scripts/upgrade_to_v1_8x.py` 及同目录包装脚本，自动完成
+“检查 → 备份选择 → 离线转换 → 校验 → 原位切换”：
+
+```bash
+# macOS / Linux（在仓库根目录）
+bash dev/scripts/upgrade-v1.8x.sh
+
+# 任意平台（Python 3.11+）
+python dev/scripts/upgrade_to_v1_8x.py
+```
+
+```powershell
+# Windows
+powershell -ExecutionPolicy Bypass -File dev\scripts\upgrade-v1.8x.ps1
+```
+
+也可以直接双击：macOS 打开 `dev/scripts/upgrade-v1.8x.command`，Windows 打开
+`dev/scripts/upgrade-v1.8x.bat`；按提示选一次即可完成全部步骤。
+
+脚本行为：
+
+- 自动定位 `data/anvil.db`（也支持 `--data-dir` / `--db` / `ANVIL_SQLITE_PATH`）；
+- 检查 7317 端口是否有服务在运行，要求先停止 Anvil；
+- **只问一次**：`1) 备份后升级` 或 `2) 不备份，升级成功后删除原库`；
+- 转换到临时目标库并校验 `schema.version=5`，失败时原库完全不动；
+- 成功后原位替换 `anvil.db`：选 1 保留
+  `anvil-v4-backup-<时间戳>.db`；选 2 删除原 v4 库；
+- 报告/隔离清单写到数据目录，`agents/`、`repos/`、`task-workspaces/` 不被修改。
+
+自动化/无人值守：
+
+```bash
+# 备份后升级
+python dev/scripts/upgrade_to_v1_8x.py --yes --backup
+
+# 不备份并删除原库（不可恢复）
+python dev/scripts/upgrade_to_v1_8x.py --yes --no-backup
+```
+
 ## 1. 写入边界
 
 - **只写目标库**：源库以 SQLite `mode=ro` + `PRAGMA query_only=ON` 打开，转换前后
