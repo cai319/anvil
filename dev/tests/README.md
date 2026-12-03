@@ -30,7 +30,9 @@ pytest tests/ -q
 
 - `dev/.venv` 未安装 `langgraph` 时，依赖 LangGraph 的用例会在 `conftest` 中跳过；
 - CLI 契约测试需要 `ANVIL_BIN=$(which anvil)`；
-- 模型协作评测需要 `ANVIL_COLLAB_EVAL_CMD`。
+- 模型协作评测需要 `ANVIL_COLLAB_EVAL_CMD`；
+- v1.8x 性能/隔离门禁（`-m perf`）需要 `ANVIL_PERF=1`，默认套件跳过；
+  见 `scripts/benchmarks/README.md` §11。
 
 只跑某个模块：
 
