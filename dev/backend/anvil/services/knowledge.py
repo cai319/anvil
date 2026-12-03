@@ -24,6 +24,31 @@ NOTE_KINDS = {
 }
 NOTE_SCOPES = {"task", "role", "unclassified"}
 
+# v1.8x #235 decision (spec §6 Out of Scope): knowledge/memory stays task-scoped.
+# Cycle/slice-specific knowledge is out of scope for v1.8x and must flow through
+# Cycle Entry Materials and the published Working Set — never a new knowledge
+# store. Note scopes therefore stay {task, role, unclassified}; there is no
+# cycle/slice scope.
+KNOWLEDGE_SCOPE_DECISION = (
+    "v1.8x keeps knowledge/memory task-scoped; cycle/slice-specific knowledge "
+    "is out of scope and goes through materials/Working Set, not a new store."
+)
+
+# Context visibility for a knowledge row (spec Appendix A: task|cycle|slice|private).
+# Task-scoped notes are visible to the whole task; role-scoped and unclassified
+# notes are private to the owning role. No knowledge row is cycle/slice-scoped
+# in v1.8x, so those two visibility values never apply here.
+_VISIBILITY_BY_SCOPE = {
+    "task": "task",
+    "role": "private",
+    "unclassified": "private",
+}
+
+
+def visibility_for_scope(scope: str | None) -> str:
+    """Map a note scope to the v1.8x context visibility vocabulary."""
+    return _VISIBILITY_BY_SCOPE.get(str(scope or ""), "private")
+
 _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9_./\-一-鿿]+$")
 _TEXT_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|[㐀-鿿]+")
 _WS_RE = re.compile(r"\s+")
@@ -309,9 +334,12 @@ def _row_hit(row, snippet: str, score: float, why: list[str],
             row["kind"], title or "", tldr or "", row["content"] or "", fields,
             strict_kind=False)
         ready = not submission_errors
+    cycle_key = row["cycle_key"] if "cycle_key" in row.keys() else None
+    visibility = visibility_for_scope(row["scope"])
     return {
         "id": row["id"], "path": row["path"], "kind": row["kind"],
         "scope": row["scope"], "task_id": row["task_id"],
+        "cycle_key": cycle_key, "visibility": visibility,
         "source_task": row["source_task"], "tags": tags,
         "repo": row["repo"],
         "repo_id": row["repo_id"] if "repo_id" in row.keys() else None,
@@ -333,6 +361,7 @@ def _row_hit(row, snippet: str, score: float, why: list[str],
         "provenance": {
             "id": row["id"], "path": row["path"], "kind": row["kind"],
             "scope": row["scope"], "task_id": row["task_id"],
+            "cycle_key": cycle_key, "visibility": visibility,
             "source_task": row["source_task"], "tags": tags,
             "repo": row["repo"],
             "repo_id": row["repo_id"] if "repo_id" in row.keys() else None,
