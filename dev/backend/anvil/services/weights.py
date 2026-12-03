@@ -172,16 +172,20 @@ def set_task_weight(conn: sqlite3.Connection, task_id: str, weight: str | None,
     task = conn.execute("SELECT id FROM tasks WHERE id=?", (task_id,)).fetchone()
     if task is None:
         raise LookupError(task_id)
+    from .tasks.transition import update_task_fields
     if normalized is None:
-        conn.execute(
-            "UPDATE tasks SET workflow_weight=NULL, workflow_weight_source=NULL, "
-            "workflow_weight_reason=NULL, updated_at=? WHERE id=?",
-            (now_iso(), task_id))
+        update_task_fields(
+            conn, task_id,
+            fields={"workflow_weight": None, "workflow_weight_source": None,
+                    "workflow_weight_reason": None},
+            now=now_iso())
     else:
-        conn.execute(
-            "UPDATE tasks SET workflow_weight=?, workflow_weight_source='human', "
-            "workflow_weight_reason=?, updated_at=? WHERE id=?",
-            (normalized, (reason or "").strip() or "人工指定", now_iso(), task_id))
+        update_task_fields(
+            conn, task_id,
+            fields={"workflow_weight": normalized,
+                    "workflow_weight_source": "human",
+                    "workflow_weight_reason": (reason or "").strip() or "人工指定"},
+            now=now_iso())
     running = conn.execute(
         "SELECT id, execution_no, weight FROM workflows WHERE task_id=? "
         "AND status='running' ORDER BY created_at DESC, rowid DESC LIMIT 1",

@@ -212,9 +212,11 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
         ).fetchone()
         task_row = conn.execute("SELECT assignee FROM tasks WHERE id=?", (c["task_id"],)).fetchone()
         if task_row and task_row["assignee"] == c["role_slug"]:
-            conn.execute(
-                "UPDATE tasks SET assignee=?, updated_at=? WHERE id=?",
-                (other["role_slug"] if other else None, now, c["task_id"]),
+            from .tasks.transition import update_task_fields
+            update_task_fields(
+                conn, c["task_id"],
+                fields={"assignee": other["role_slug"] if other else None},
+                now=now,
             )
         ledger.emit_audit(
             conn, role_slug=c["role_slug"],
@@ -367,8 +369,8 @@ def _renew_lease(conn: sqlite3.Connection, now: str, task_id: str,
             "UPDATE task_role_claims SET lease_expires_at=?, updated_at=? "
             "WHERE task_id=? AND role_slug=?", (lease, now, task_id, role_slug))
         return
-    conn.execute("UPDATE tasks SET lease_expires_at=?, updated_at=? WHERE id=?",
-                 (lease, now, task_id))
+    from .tasks.transition import update_task_fields
+    update_task_fields(conn, task_id, fields={"lease_expires_at": lease}, now=now)
     conn.execute(
         "UPDATE task_role_claims SET lease_expires_at=?, updated_at=? "
         "WHERE task_id=? AND status='working'", (lease, now, task_id))

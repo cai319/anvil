@@ -246,7 +246,10 @@ def assign_roles(conn: sqlite3.Connection, tid: str, roles: list[str]) -> dict:
         conn.execute("INSERT INTO task_assignees (task_id, role_slug, joined_at) VALUES (?,?,?)", (tid, a, now))
     _init_role_claims(conn, tid, roles, now)
     # 重新绑定团队时，todo 任务清空 assignee（lead），让派发的 agent 能 claim
-    conn.execute("UPDATE tasks SET assignee=NULL WHERE id=? AND status='todo'", (tid,))
+    from .transition import update_task_fields
+    update_task_fields(
+        conn, tid, fields={"assignee": None}, extra_where="status='todo'",
+        touch_updated_at=False)
     conn.commit()
     return get(conn, tid)
 

@@ -299,9 +299,8 @@ def update(conn: sqlite3.Connection, tid: str, **fields) -> dict | None:
         from .transition import transition_task
         transition_task(conn, tid, str(new_status), fields=assign, now=now)
     else:
-        assign["updated_at"] = now
-        cols = ", ".join(f"{c}=?" for c in assign)
-        conn.execute(f"UPDATE tasks SET {cols} WHERE id=?", (*assign.values(), tid))
+        from .transition import update_task_fields
+        update_task_fields(conn, tid, fields=assign, now=now)
     conn.commit()
     if any(field in fields for field in (
             "title", "description", "type", "repo", "scope_paths",

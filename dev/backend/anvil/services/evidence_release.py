@@ -666,21 +666,25 @@ def release_candidate(
         (release_id,)).fetchone()
     if existing is not None:
         return _release_dict(existing)
-    conn.execute(
-        "INSERT INTO evidence_releases "
-        "(release_id, workflow_id, slice_id, candidate_version_id, "
-        "revision_id, rule_ids_json, evidence_ids_json, checks_json, status, "
-        "digest, released_by, released_at, invalidated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
-        (release_id, workflow_id, evaluation["scope"], candidate_id,
-         evaluation["revision_id"], _json(evaluation["rule_ids"]),
-         _json(evaluation["evidence_ids"]), _json(evaluation["checks"]),
-         "released", evaluation["digest"], str(released_by), stamp))
-    for evidence_id in evaluation["evidence_ids"]:
+    try:
         conn.execute(
-            "UPDATE acceptance_evidence SET release_id=? WHERE evidence_id=?",
-            (release_id, evidence_id))
-    conn.commit()
+            "INSERT INTO evidence_releases "
+            "(release_id, workflow_id, slice_id, candidate_version_id, "
+            "revision_id, rule_ids_json, evidence_ids_json, checks_json, status, "
+            "digest, released_by, released_at, invalidated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+            (release_id, workflow_id, evaluation["scope"], candidate_id,
+             evaluation["revision_id"], _json(evaluation["rule_ids"]),
+             _json(evaluation["evidence_ids"]), _json(evaluation["checks"]),
+             "released", evaluation["digest"], str(released_by), stamp))
+        for evidence_id in evaluation["evidence_ids"]:
+            conn.execute(
+                "UPDATE acceptance_evidence SET release_id=? WHERE evidence_id=?",
+                (release_id, evidence_id))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
     row = conn.execute(
         "SELECT * FROM evidence_releases WHERE release_id=?",
         (release_id,)).fetchone()

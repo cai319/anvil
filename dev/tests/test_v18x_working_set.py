@@ -18,6 +18,7 @@ Public seams under test:
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import pytest
 
@@ -442,3 +443,59 @@ def _ws_count(conn, cycle_id: str) -> int:
     return conn.execute(
         "SELECT COUNT(*) FROM cycle_working_sets WHERE cycle_id=?",
         (cycle_id,)).fetchone()[0]
+
+
+# ---- Transaction boundaries (#237) ---------------------------------------
+
+
+def test_failed_publish_rolls_back_and_keeps_previous_version_published(tmp_path):
+    conn, wid = _conn(tmp_path)
+    try:
+        cycle, _materials, slices = _published(conn, wid)
+        entry = next(row for row in slices.values() if row["is_entry_slice"])
+        first = ws_service.publish_working_set(
+            conn, cycle["cycle_id"], WS_CONTENT, source_slice_id=entry["slice_id"])
+        assert first["version"] == 1
+
+        # Force the next INSERT (after the supersede UPDATE) to fail. The whole
+        # publish transaction must roll back, leaving version 1 published.
+        conn.execute(
+            "CREATE TRIGGER fail_ws_insert BEFORE INSERT ON cycle_working_sets "
+            "BEGIN SELECT RAISE(ABORT, 'boom'); END")
+        with pytest.raises(sqlite3.IntegrityError):
+            ws_service.publish_working_set(
+                conn, cycle["cycle_id"], {**WS_CONTENT, "scope": "changed"},
+                source_slice_id=entry["slice_id"])
+
+        rows = conn.execute(
+            "SELECT working_set_id, version, status FROM cycle_working_sets "
+            "WHERE cycle_id=? ORDER BY version", (cycle["cycle_id"],)).fetchall()
+        assert [(row["version"], row["status"]) for row in rows] == [(1, "published")]
+        assert rows[0]["working_set_id"] == first["working_set_id"]
+    finally:
+        conn.close()
+
+
+def test_double_publish_supersedes_once_without_losing_versions(tmp_path):
+    conn, wid = _conn(tmp_path)
+    try:
+        cycle, _materials, slices = _published(conn, wid)
+        entry = next(row for row in slices.values() if row["is_entry_slice"])
+        first = ws_service.publish_working_set(
+            conn, cycle["cycle_id"], WS_CONTENT, source_slice_id=entry["slice_id"])
+        second = ws_service.publish_working_set(
+            conn, cycle["cycle_id"], {**WS_CONTENT, "scope": "v2"},
+            source_slice_id=entry["slice_id"])
+        assert (first["version"], second["version"]) == (1, 2)
+        rows = conn.execute(
+            "SELECT version, status, superseded_by FROM cycle_working_sets "
+            "WHERE cycle_id=? ORDER BY version", (cycle["cycle_id"],)).fetchall()
+        assert [(row["version"], row["status"]) for row in rows] == [
+            (1, "superseded"), (2, "published")]
+        assert rows[0]["superseded_by"] == second["working_set_id"]
+        published = conn.execute(
+            "SELECT COUNT(*) FROM cycle_working_sets WHERE cycle_id=? "
+            "AND status='published'", (cycle["cycle_id"],)).fetchone()[0]
+        assert published == 1
+    finally:
+        conn.close()

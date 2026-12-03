@@ -379,12 +379,17 @@ def start(conn: sqlite3.Connection, task_id: str, *,
     if status not in ("none", "stale", "skipped"):
         raise ConflictError(f"task {task_id} clarification is {status}")
     now = now_iso()
-    cur = conn.execute(
-        "UPDATE tasks SET clarification_status='in_progress', "
-        "clarification_round=0, clarification_confirmed_at=NULL, updated_at=? "
-        "WHERE id=? AND COALESCE(clarification_status,'none')=?",
-        (now, task_id, status))
-    if cur.rowcount != 1:
+    changed = tasks_service.update_task_fields(
+        conn, task_id,
+        fields={
+            "clarification_status": "in_progress",
+            "clarification_round": 0,
+            "clarification_confirmed_at": None,
+        },
+        extra_where="COALESCE(clarification_status,'none')=?",
+        extra_params=(status,),
+        now=now)
+    if changed != 1:
         raise ConflictError("clarification state changed; retry")
     ledger.emit(
         conn, "clarification.started", task_id=task_id,
@@ -405,11 +410,12 @@ def save_draft(conn: sqlite3.Connection, task_id: str, brief: dict, *,
     normalized["basis_hash"] = basis_hash(task)
     version = _next_version(task)
     now = now_iso()
-    cur = conn.execute(
-        "UPDATE tasks SET intent_brief_json=?, intent_brief_version=?, updated_at=? "
-        "WHERE id=? AND clarification_status='in_progress'",
-        (jdumps(normalized), version, now, task_id))
-    if cur.rowcount != 1:
+    changed = tasks_service.update_task_fields(
+        conn, task_id,
+        fields={"intent_brief_json": jdumps(normalized),
+                "intent_brief_version": version},
+        extra_where="clarification_status='in_progress'", now=now)
+    if changed != 1:
         raise ConflictError("clarification state changed; retry")
     _record_version(conn, task_id, version, "draft", normalized, actor, reason)
     ledger.emit(
@@ -451,15 +457,20 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
     weight_value = normalized["weight"]
     weight_reason = "澄清阶段确认：" + (
         normalized.get("weight_rationale") or "human 在澄清阶段确认")
-    cur = conn.execute(
-        "UPDATE tasks SET clarification_status='confirmed', intent_brief_json=?, "
-        "intent_brief_version=?, clarification_confirmed_at=?, "
-        "clarification_basis_hash=?, workflow_weight=?, "
-        "workflow_weight_source='human', workflow_weight_reason=?, updated_at=? "
-        "WHERE id=? AND clarification_status=?",
-        (jdumps(normalized), version, now, normalized["basis_hash"],
-         weight_value, weight_reason, now, task_id, status))
-    if cur.rowcount != 1:
+    changed = tasks_service.update_task_fields(
+        conn, task_id,
+        fields={
+            "clarification_status": "confirmed",
+            "intent_brief_json": jdumps(normalized),
+            "intent_brief_version": version,
+            "clarification_confirmed_at": now,
+            "clarification_basis_hash": normalized["basis_hash"],
+            "workflow_weight": weight_value,
+            "workflow_weight_source": "human",
+            "workflow_weight_reason": weight_reason,
+        },
+        extra_where="clarification_status=?", extra_params=(status,), now=now)
+    if changed != 1:
         raise ConflictError("clarification state changed; retry")
     _record_version(conn, task_id, version, "confirmed", normalized, actor, reason)
     ledger.emit(
@@ -484,12 +495,16 @@ def skip(conn: sqlite3.Connection, task_id: str, *,
     if not isinstance(brief, dict):
         brief = {}
     version = _next_version(task)
-    cur = conn.execute(
-        "UPDATE tasks SET clarification_status='skipped', intent_brief_version=?, "
-        "clarification_confirmed_at=?, clarification_basis_hash=?, updated_at=? "
-        "WHERE id=? AND clarification_status=?",
-        (version, now, basis_hash(task), now, task_id, status))
-    if cur.rowcount != 1:
+    changed = tasks_service.update_task_fields(
+        conn, task_id,
+        fields={
+            "clarification_status": "skipped",
+            "intent_brief_version": version,
+            "clarification_confirmed_at": now,
+            "clarification_basis_hash": basis_hash(task),
+        },
+        extra_where="clarification_status=?", extra_params=(status,), now=now)
+    if changed != 1:
         raise ConflictError("clarification state changed; retry")
     _record_version(conn, task_id, version, "skipped", brief, actor, reason)
     ledger.emit(
@@ -522,14 +537,19 @@ def update_brief(conn: sqlite3.Connection, task_id: str, brief: dict, *,
     weight_value = normalized["weight"]
     weight_reason = "澄清阶段确认：" + (
         normalized.get("weight_rationale") or "human 编辑简报后确认")
-    cur = conn.execute(
-        "UPDATE tasks SET intent_brief_json=?, intent_brief_version=?, "
-        "clarification_confirmed_at=?, clarification_basis_hash=?, "
-        "workflow_weight=?, workflow_weight_source='human', "
-        "workflow_weight_reason=?, updated_at=? WHERE id=? AND clarification_status='confirmed'",
-        (jdumps(normalized), version, now, normalized["basis_hash"],
-         weight_value, weight_reason, now, task_id))
-    if cur.rowcount != 1:
+    changed = tasks_service.update_task_fields(
+        conn, task_id,
+        fields={
+            "intent_brief_json": jdumps(normalized),
+            "intent_brief_version": version,
+            "clarification_confirmed_at": now,
+            "clarification_basis_hash": normalized["basis_hash"],
+            "workflow_weight": weight_value,
+            "workflow_weight_source": "human",
+            "workflow_weight_reason": weight_reason,
+        },
+        extra_where="clarification_status='confirmed'", now=now)
+    if changed != 1:
         raise ConflictError("clarification state changed; retry")
     _record_version(conn, task_id, version, "human_edit", normalized, actor, reason)
     ledger.emit(
@@ -648,11 +668,11 @@ def mark_stale(conn: sqlite3.Connection, task_id: str, *,
     if current == task.get("clarification_basis_hash"):
         return None
     now = now_iso()
-    cur = conn.execute(
-        "UPDATE tasks SET clarification_status='stale', updated_at=? "
-        "WHERE id=? AND clarification_status=?",
-        (now, task_id, status))
-    if cur.rowcount != 1:
+    changed = tasks_service.update_task_fields(
+        conn, task_id,
+        fields={"clarification_status": "stale"},
+        extra_where="clarification_status=?", extra_params=(status,), now=now)
+    if changed != 1:
         return None
     ledger.emit(
         conn, "clarification.stale", task_id=task_id,
@@ -861,10 +881,11 @@ def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
         return current
     actual = count_question_rounds(conn, task)
     if actual != current:
-        conn.execute(
-            "UPDATE tasks SET clarification_round=? "
-            "WHERE id=? AND clarification_status='in_progress'",
-            (actual, task["id"]))
+        tasks_service.update_task_fields(
+            conn, task["id"],
+            fields={"clarification_round": actual},
+            extra_where="clarification_status='in_progress'",
+            touch_updated_at=False)
         conn.commit()
     return actual
 
@@ -939,11 +960,10 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
             return dict(existing)
 
     now = now_iso()
-    cur = conn.execute(
-        "UPDATE tasks SET updated_at=? "
-        "WHERE id=? AND clarification_status='in_progress'",
-        (now, task_id))
-    if cur.rowcount != 1:
+    changed = tasks_service.update_task_fields(
+        conn, task_id,
+        extra_where="clarification_status='in_progress'", now=now)
+    if changed != 1:
         raise ConflictError("clarification state changed; retry")
     task = _require_task(conn, task_id)
     round_no = sync_question_rounds(conn, task)

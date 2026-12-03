@@ -428,9 +428,8 @@ def _late_board_planner(conn, task: dict) -> str:
         planner = services.roles.ensure_onboarding(conn)["slug"]
     if task.get("planner") != planner:
         from ..util import now_iso
-        conn.execute(
-            "UPDATE tasks SET planner=?, updated_at=? WHERE id=?",
-            (planner, now_iso(), task["id"]))
+        services.tasks.update_task_fields(
+            conn, task["id"], fields={"planner": planner}, now=now_iso())
     return planner
 
 

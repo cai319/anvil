@@ -335,7 +335,8 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
     # CAS：仅活跃态 + failed 可复位；completed/abandoned 是不可逆终态。
     if not services.runs.set_status(
             conn, run_id, "created",
-            from_statuses=run_status.RESTARTABLE_RUN_STATUSES):
+            from_statuses=run_status.RESTARTABLE_RUN_STATUSES,
+            allow_terminal_source=True):
         raise HTTPException(
             status_code=409,
             detail="run finished while resetting; cannot revive terminal run")

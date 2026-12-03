@@ -832,9 +832,10 @@ def enable_board(conn: sqlite3.Connection, task_id: str,
         raise ConflictError("archived task cannot enable the issue board")
     if task["issue_board_enabled"]:
         return False
-    conn.execute(
-        "UPDATE tasks SET issue_board_enabled=1, plan_first=1, updated_at=? "
-        "WHERE id=?", (now_iso(), task_id))
+    from .tasks.transition import update_task_fields
+    update_task_fields(
+        conn, task_id,
+        fields={"issue_board_enabled": 1, "plan_first": 1}, now=now_iso())
     _audit(conn, by, task_id, "finding_board.enable",
            {"roles": [], "reviewer_source": "planner"})
     return True

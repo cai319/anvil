@@ -136,9 +136,8 @@ def _clarification_planner(conn, task: dict) -> str:
     if planner:
         return planner
     planner = services.roles.ensure_onboarding(conn)["slug"]
-    conn.execute(
-        "UPDATE tasks SET planner=?, updated_at=? WHERE id=?",
-        (planner, now_iso(), task["id"]))
+    services.tasks.update_task_fields(
+        conn, task["id"], fields={"planner": planner}, now=now_iso())
     conn.commit()
     return planner
 

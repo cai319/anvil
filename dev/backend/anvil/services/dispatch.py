@@ -205,12 +205,18 @@ def create_dispatch(conn: sqlite3.Connection, *, source_task_id: str,
         commit=False,
     )
     tid = task["id"]
-    conn.execute(
-        "UPDATE tasks SET source_task_id=?, source_cycle_key=?, "
-        "source_step_id=?, source_workflow_id=?, requested_by=?, "
-        "dispatch_reason=?, dispatch_reason_json=?, updated_at=? WHERE id=?",
-        (source_task_id, source_cycle_key, source_step_id,
-         source_workflow_id, requester, reason_code, jdumps(reason_json or {}), now, tid),
+    tasks_service.update_task_fields(
+        conn, tid,
+        fields={
+            "source_task_id": source_task_id,
+            "source_cycle_key": source_cycle_key,
+            "source_step_id": source_step_id,
+            "source_workflow_id": source_workflow_id,
+            "requested_by": requester,
+            "dispatch_reason": reason_code,
+            "dispatch_reason_json": jdumps(reason_json or {}),
+        },
+        now=now,
     )
     try:
         conn.execute(
@@ -422,8 +428,7 @@ def on_task_done(conn: sqlite3.Connection, target_task_id: str) -> dict | None:
     conn.execute(
         "UPDATE task_dispatches SET status=?, updated_at=? WHERE id=?",
         (status, now, d["id"]))
-    conn.execute(
-        "UPDATE tasks SET updated_at=? WHERE id=?", (now, target_task_id))
+    tasks_service.update_task_fields(conn, target_task_id, now=now)
     if ok:
         append_wake_note(conn, d["return_run_id"],
                          _return_note(conn, d, target_task_id))
@@ -468,9 +473,7 @@ def _promote_open_returns(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "UPDATE task_dispatches SET status='return_ready', updated_at=? WHERE id=?",
                 (now, d["id"]))
-            conn.execute(
-                "UPDATE tasks SET updated_at=? WHERE id=?",
-                (now, d["target_task_id"]))
+            tasks_service.update_task_fields(conn, d["target_task_id"], now=now)
             append_wake_note(conn, d["return_run_id"],
                              _return_note(conn, d, d["target_task_id"]))
             status = "return_ready"
@@ -478,9 +481,7 @@ def _promote_open_returns(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "UPDATE task_dispatches SET status='no_return', updated_at=? WHERE id=?",
                 (now, d["id"]))
-            conn.execute(
-                "UPDATE tasks SET updated_at=? WHERE id=?",
-                (now, d["target_task_id"]))
+            tasks_service.update_task_fields(conn, d["target_task_id"], now=now)
             status = "no_return"
         _notify_dispatch_completed(conn, d, d["target_task_id"], summary, status, reason)
         conn.commit()
@@ -507,9 +508,8 @@ def resolve_dispatch_returns(conn: sqlite3.Connection, pump,
             conn.execute(
                 "UPDATE task_dispatches SET status='no_return', updated_at=? WHERE id=?",
                 (now_iso(), d["id"]))
-            conn.execute(
-                "UPDATE tasks SET updated_at=? WHERE id=?",
-                (now_iso(), d["target_task_id"]))
+            tasks_service.update_task_fields(
+                conn, d["target_task_id"], now=now_iso())
             conn.commit()
             continue
         if ok is None:
@@ -520,9 +520,8 @@ def resolve_dispatch_returns(conn: sqlite3.Connection, pump,
             conn.execute(
                 "UPDATE task_dispatches SET status='no_return', updated_at=? WHERE id=?",
                 (now_iso(), d["id"]))
-            conn.execute(
-                "UPDATE tasks SET updated_at=? WHERE id=?",
-                (now_iso(), d["target_task_id"]))
+            tasks_service.update_task_fields(
+                conn, d["target_task_id"], now=now_iso())
             conn.commit()
             continue
         cur = conn.execute(
@@ -552,17 +551,15 @@ def resolve_dispatch_returns(conn: sqlite3.Connection, pump,
                 conn.execute(
                     "UPDATE task_dispatches SET status='returned', returned_at=?, "
                     "updated_at=? WHERE id=?", (now, now, s["id"]))
-                conn.execute(
-                    "UPDATE tasks SET updated_at=? WHERE id=?",
-                    (now, s["target_task_id"]))
+                tasks_service.update_task_fields(
+                    conn, s["target_task_id"], now=now)
             done += 1
         elif attempts >= max(0, int(limit)):
             conn.execute(
                 "UPDATE task_dispatches SET status='no_return', updated_at=? WHERE id=?",
                 (now_iso(), d["id"]))
-            conn.execute(
-                "UPDATE tasks SET updated_at=? WHERE id=?",
-                (now_iso(), d["target_task_id"]))
+            tasks_service.update_task_fields(
+                conn, d["target_task_id"], now=now_iso())
         else:
             conn.execute(
                 "UPDATE task_dispatches SET status='return_ready', updated_at=? WHERE id=?",

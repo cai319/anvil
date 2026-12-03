@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import pathlib
 import re
 
@@ -13,6 +14,7 @@ from anvil import state_writers
 
 DEV_ROOT = pathlib.Path(__file__).resolve().parents[1]
 BACKEND_ROOT = DEV_ROOT / "backend" / "anvil"
+MANIFEST_PATH = DEV_ROOT / "contracts" / "state_writers.json"
 
 
 def _resolve(dotted: str):
@@ -238,3 +240,146 @@ def test_scheduler_does_not_write_task_workflow_or_run_status_directly():
         "scheduler must use services.tasks.transition_task / "
         "services.runs.set_status / services.workflow writers:\n"
         + "\n".join(offenders))
+
+
+# ---------------------------------------------------------------------------
+# #237: checked-in manifest + generic second-writer guard
+# ---------------------------------------------------------------------------
+
+def _normalize(value):
+    """Tuples become lists so the Python constant and JSON artifact compare."""
+    if isinstance(value, dict):
+        return {key: _normalize(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize(item) for item in value]
+    return value
+
+
+def test_checked_in_json_manifest_matches_python_source():
+    """``contracts/state_writers.json`` is the checked-in, machine-readable copy."""
+    assert MANIFEST_PATH.exists(), f"missing writer manifest {MANIFEST_PATH}"
+    data = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    assert data["schema_version"] == 1
+    assert data["required_state_tables"] == list(
+        state_writers.REQUIRED_STATE_TABLES)
+    assert _normalize(data["writers"]) == _normalize(
+        state_writers.STATE_TABLE_WRITERS)
+    assert _normalize(data["direct_write_exceptions"]) == _normalize(
+        state_writers.DIRECT_WRITE_EXCEPTIONS)
+    assert _normalize(data["adapter_forbidden_writes"]) == _normalize(
+        state_writers.ADAPTER_FORBIDDEN_WRITES)
+
+
+def _runtime_module(rel: pathlib.Path) -> str:
+    parts = rel.with_suffix("").parts
+    return "anvil." + ".".join(parts)
+
+
+_STATE_UPDATE = re.compile(
+    r"UPDATE\s+(?P<table>[a-z_][a-z0-9_]*)\b", re.IGNORECASE)
+
+
+def _state_stmt_offenders(root: pathlib.Path) -> list[str]:
+    """Direct UPDATEs of a declared state column outside the canonical module.
+
+    ``db/`` is exempt: migrations/bootstrap/backfill are not runtime writers.
+    """
+    offenders: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root)
+        if rel.parts[:1] == ("db",):
+            continue
+        module = _runtime_module(rel)
+        text = path.read_text(encoding="utf-8")
+        for match in _STATE_UPDATE.finditer(text):
+            entry = state_writers.STATE_TABLE_WRITERS.get(match.group("table"))
+            columns = tuple((entry or {}).get("state_columns") or ())
+            if not columns:
+                continue
+            segment = text[match.end(): match.end() + 900]
+            lower = segment.lower()
+            set_idx = lower.find("set")
+            if set_idx < 0:
+                continue
+            where_idx = lower.find("where", set_idx)
+            clause = segment[set_idx: where_idx if where_idx >= 0 else len(segment)]
+            if not any(re.search(rf"\b{column}\s*=", clause, re.IGNORECASE)
+                       for column in columns):
+                continue
+            if module not in tuple(entry.get("modules") or ()):
+                line = text[: match.start()].count("\n") + 1
+                offenders.append(
+                    f"{rel.as_posix()}:{line}: UPDATE {match.group('table')} "
+                    f"writes {columns} (canonical module {entry.get('modules')})")
+    return offenders
+
+
+def test_every_state_column_has_exactly_one_runtime_writer_module():
+    """A second module that updates a declared state column fails this test."""
+    offenders = _state_stmt_offenders(BACKEND_ROOT)
+    assert offenders == [], (
+        "each state column must be written by its canonical module only:\n"
+        + "\n".join(offenders))
+
+
+def test_state_column_guard_scanner_is_not_vacuous(tmp_path):
+    (tmp_path / "services").mkdir()
+    (tmp_path / "db").mkdir()
+    (tmp_path / "services" / "cycle_split_plan.py").write_text(
+        "SQL = \"UPDATE cycle_split_plans SET state='published' WHERE plan_id=?\"\n",
+        encoding="utf-8")
+    (tmp_path / "services" / "other.py").write_text(
+        "SQL = \"UPDATE cycle_split_plans SET state='published' WHERE plan_id=?\"\n",
+        encoding="utf-8")
+    (tmp_path / "services" / "metadata.py").write_text(
+        "SQL = \"UPDATE cycle_split_plans SET published_at=? WHERE plan_id=?\"\n",
+        encoding="utf-8")
+    (tmp_path / "db" / "migrations.py").write_text(
+        "SQL = \"UPDATE cycle_split_plans SET state='published'\"\n",
+        encoding="utf-8")
+    offenders = _state_stmt_offenders(tmp_path)
+    assert offenders == [
+        "services/other.py:1: UPDATE cycle_split_plans writes "
+        "('state',) (canonical module ('anvil.services.cycle_split_plan',))"]
+
+
+_TASK_UPDATE = re.compile(r"UPDATE\s+tasks\b", re.IGNORECASE)
+_TASK_WRITER_MODULES = ("services/tasks/transition.py",)
+
+
+def _direct_task_write_offenders(root: pathlib.Path) -> list[str]:
+    """Every runtime ``UPDATE tasks`` outside the canonical task writer."""
+    offenders: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root)
+        if rel.parts[:1] == ("db",):
+            continue
+        if rel.as_posix() in _TASK_WRITER_MODULES:
+            continue
+        text = path.read_text(encoding="utf-8")
+        for match in _TASK_UPDATE.finditer(text):
+            line = text[: match.start()].count("\n") + 1
+            offenders.append(f"{rel.as_posix()}:{line}")
+    return offenders
+
+
+def test_task_rows_are_only_written_by_the_canonical_task_writer():
+    """#237: all direct ``UPDATE tasks`` calls consolidated behind transition.py."""
+    offenders = _direct_task_write_offenders(BACKEND_ROOT)
+    assert offenders == [], (
+        "tasks rows must be written through "
+        "anvil.services.tasks.transition (transition_task / update_task_fields):\n"
+        + "\n".join(offenders))
+
+
+def test_task_write_guard_scanner_is_not_vacuous(tmp_path):
+    (tmp_path / "services" / "tasks").mkdir(parents=True)
+    (tmp_path / "db").mkdir()
+    (tmp_path / "services" / "tasks" / "transition.py").write_text(
+        "SQL = \"UPDATE tasks SET status=? WHERE id=?\"\n", encoding="utf-8")
+    (tmp_path / "db" / "migrations.py").write_text(
+        "SQL = \"UPDATE tasks SET status='closed'\"\n", encoding="utf-8")
+    (tmp_path / "services" / "clarification.py").write_text(
+        "SQL = \"UPDATE tasks SET planner=? WHERE id=?\"\n", encoding="utf-8")
+    assert _direct_task_write_offenders(tmp_path) == [
+        "services/clarification.py:1"]

@@ -102,3 +102,33 @@ def test_run_status_enum_includes_suspended():
     from anvil.schemas import RunStatus
 
     assert RunStatus("suspended") is RunStatus.suspended
+
+
+def test_update_task_fields_is_the_canonical_non_status_writer(conn):
+    task = tasks_service.create(conn, title="meta")
+    changed = tasks_service.update_task_fields(
+        conn, task["id"], fields={"planner": "cindy", "repo": "r1"})
+    assert changed == 1
+    after = tasks_service.get(conn, task["id"])
+    assert after["planner"] == "cindy" and after["repo"] == "r1"
+    assert after["status"] == "todo"
+    conn.commit()
+
+
+def test_update_task_fields_rejects_smuggled_status(conn):
+    task = tasks_service.create(conn, title="guard")
+    with pytest.raises(ValueError):
+        tasks_service.update_task_fields(
+            conn, task["id"], fields={"status": "done"})
+    assert tasks_service.get(conn, task["id"])["status"] == "todo"
+
+
+def test_update_task_fields_bulk_requires_scope(conn):
+    tasks_service.create(conn, title="bulk")
+    with pytest.raises(ValueError):
+        tasks_service.update_task_fields(conn, None, fields={"repo": "r"})
+    changed = tasks_service.update_task_fields(
+        conn, None, fields={"repo": "r"}, extra_where="title=?",
+        extra_params=("bulk",), touch_updated_at=False)
+    assert changed == 1
+    conn.commit()
