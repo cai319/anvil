@@ -37,6 +37,7 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "run_subagents",
     "role_sessions",
     "role_task_sessions",
+    "context_slots",
     "wake_requests",
     "leases",
     "delegation_requests",
@@ -154,6 +155,18 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "tests": (
             "tests/test_slice_context.py",
             "tests/test_daemon.py",
+        ),
+    },
+    "context_slots": {
+        "writer": "anvil.services.session_slots",
+        "fact": "explicit per-Slice/Task/global session binding, resume fields, "
+                "TTL and reaping",
+        "guard": "slot keyed by (workflow_id,slice_id,work) / "
+                 "(role,task,stage) / role-global; resume predicate + TTL; "
+                 "active slots never reaped",
+        "tests": (
+            "tests/test_v18x_session_slots.py",
+            "tests/api/test_v18x_session_slots_api.py",
         ),
     },
     "wake_requests": {
@@ -299,6 +312,10 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
         "anvil.services.reconcile",  # human-confirmed legacy-slot repair
         "anvil.main",  # startup orphan cleanup
         "anvil.db",  # migrations
+    ),
+    "context_slots": (
+        "anvil.db",  # additive upsert/clear helpers (shadow writer)
+        "anvil.services.context_engine",  # runtime mirror of the loaded slot
     ),
     "task_reviewers": (
         "anvil.services.tasks",  # cascade delete on task delete

@@ -29,9 +29,10 @@ from anvil import api_models
 # Re-captured for #221: added GET /runs/{rid}/context-packet (Context Packet).
 # Re-captured for #234: SandboxJobOut gains sandbox_tier/poc_job_id plus
 # workflow/slice/cycle/loop/run/attempt coordinate fields (additive).
+# Re-captured for #224: added context-slot bind/decision/list/reap routes.
 # Re-captured for #223: added entry-material delivery/read, Working Set submit
 # and Working Set binding routes.
-OPENAPI_SHA256 = "dff1b270348180a606395344eec58a7a880f076aa86a45aa1847a3cdfd0aa2a8"
+OPENAPI_SHA256 = "8428da71f3c78c4764c1354008a393fa797405898f8579f18623b514ec828adb"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
