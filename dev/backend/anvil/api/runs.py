@@ -389,3 +389,21 @@ def context_manifest(rid: str, kind: str | None = None,
     if not rows:
         raise HTTPException(status_code=404, detail="context manifest not found")
     return rows
+
+
+@router.get("/runs/{rid}/context-packet", response_model=ContextManifestOut)
+def context_packet(rid: str, conn=Depends(get_db),
+                   auth: Auth = Depends(get_auth)):
+    """v1.8x 公开上下文包（``context_packet``）；``CIC`` 仅内部名。
+
+    返回该 run 最近一次按地址组装的上下文包 manifest：完整地址、区块
+    （scope/source/version/digest）、裁剪、session mode、恢复与候选版本。
+    """
+    run = services.runs.get_run(conn, rid)
+    if run is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    access.assert_run_read(conn, auth, run)
+    rows = services.context_packet.list_for_run(conn, rid)
+    if not rows:
+        raise HTTPException(status_code=404, detail="context packet not found")
+    return rows[0]

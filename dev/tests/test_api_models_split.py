@@ -20,9 +20,9 @@ from anvil import api_models
 
 # sha256 of canonical JSON (sort_keys=True, compact separators) dumped before
 # the split. A mismatch means a model, field, route, or schema changed.
-# Re-captured for v1.72.1: version-pinned `info.version` only (no model or
-# route changes in this release).
-OPENAPI_SHA256 = "15967c335b4a35eefcfb448dea97dd82811d446e1f9a4bb6ac4838c0abcfdf13"
+# Re-captured for v1.8x #221: adds the public
+# ``GET /runs/{rid}/context-packet`` route (Context Packet manifest).
+OPENAPI_SHA256 = "302d4164b7dea64d4ec15b5946ac791b9d42d38a0b8dfd16355840d7e46a5dce"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

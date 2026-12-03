@@ -16,7 +16,8 @@ from ..util import jdumps, jloads, now_iso
 _ALLOWED = {
     "name", "layer", "kind", "source_id", "source_ids", "path", "scope",
     "tags", "score", "chars", "injected", "reason", "priority", "order",
-    "truncated",
+    "truncated", "required", "source", "version", "digest", "delivery",
+    "address_type",
 }
 
 
@@ -34,21 +35,49 @@ def record(conn: sqlite3.Connection, *, run_id: str | None, role_slug: str,
            omitted: list[dict] | None = None,
            slice_key: str | None = None,
            stage: str | None = None,
-           overrun_chars: int = 0) -> int | None:
+           overrun_chars: int = 0,
+           # v1.8x #221 Context Packet manifest metadata（旧调用保持默认）。
+           workflow_id: str | None = None,
+           loop_item_id: str | None = None,
+           cycle_id: str | None = None,
+           slice_id: str | None = None,
+           logical_step_id: str | None = None,
+           attempt_id: str | None = None,
+           address_type: str | None = None,
+           context_packet: dict | None = None,
+           requested_session_mode: str | None = None,
+           actual_session_mode: str | None = None,
+           recovery_point_verified: bool = False,
+           recovery_location: str | None = None,
+           candidate_version_id: str | None = None,
+           missing_required: list[str] | None = None,
+           delivery_status: str | None = None) -> int | None:
     if not config.CONTEXT_MANIFEST_ENABLED:
         return None
     cur = conn.execute(
         "INSERT INTO context_manifests "
         "(run_id, role_slug, task_id, cycle_key, kind, stage, "
         " budget_chars, total_chars, overrun_chars, blocks_json, omitted_json, "
+        " workflow_id, loop_item_id, cycle_id, slice_id, logical_step_id, "
+        " attempt_id, address_type, context_packet_json, requested_session_mode, "
+        " actual_session_mode, recovery_point_verified, recovery_location, "
+        " candidate_version_id, missing_required_json, delivery_status, "
         " created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (run_id, role_slug, task_id, slice_key, kind, stage,
          int(budget_chars),
          int(total_chars),
          max(0, int(overrun_chars)),
          jdumps([_clean_block(b) for b in (blocks or [])]),
          jdumps([_clean_block(b) for b in (omitted or [])]),
+         workflow_id, loop_item_id, cycle_id, slice_id, logical_step_id,
+         attempt_id, address_type,
+         jdumps(context_packet or {}),
+         requested_session_mode, actual_session_mode,
+         1 if recovery_point_verified else 0, recovery_location,
+         candidate_version_id,
+         jdumps(list(missing_required or [])),
+         delivery_status,
          now_iso()),
     )
     return int(cur.lastrowid) if cur.lastrowid is not None else None
@@ -68,6 +97,8 @@ def list_for_run(conn: sqlite3.Connection, run_id: str, *,
         d = dict(row)
         d["blocks"] = jloads(d.pop("blocks_json", "[]"), [])
         d["omitted"] = jloads(d.pop("omitted_json", "[]"), [])
+        d["context_packet"] = jloads(d.pop("context_packet_json", "{}"), {})
+        d["missing_required"] = jloads(d.pop("missing_required_json", "[]"), [])
         out.append(d)
     return out
 

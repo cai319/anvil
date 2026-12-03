@@ -1042,6 +1042,13 @@ class ContextManifestBlockOut(BaseModel):
     source_ids: list[str | int] = Field(default_factory=list)
     priority: int | None = None
     order: int | None = None
+    # v1.8x context_packet: 必选/来源/版本/digest/裁剪。
+    required: bool | None = None
+    source: str | None = None
+    version: str | None = None
+    digest: str | None = None
+    truncated: bool | None = None
+    delivery: str | None = None
 
 
 class ContextManifestOut(BaseModel):
@@ -1057,6 +1064,23 @@ class ContextManifestOut(BaseModel):
     blocks: list[ContextManifestBlockOut] = Field(default_factory=list)
     omitted: list[ContextManifestBlockOut] = Field(default_factory=list)
     created_at: str
+    # v1.8x #221 full Context Address + delivery/session/recovery metadata.
+    workflow_id: str | None = None
+    loop_item_id: str | None = None
+    cycle_id: str | None = None
+    slice_id: str | None = None
+    logical_step_id: str | None = None
+    attempt_id: str | None = None
+    address_type: str | None = None
+    requested_session_mode: str | None = None
+    actual_session_mode: str | None = None
+    recovery_point_verified: bool = False
+    recovery_location: str | None = None
+    candidate_version_id: str | None = None
+    overrun_chars: int = 0
+    missing_required: list[str] = Field(default_factory=list)
+    delivery_status: str | None = None
+    context_packet: dict = Field(default_factory=dict)
 
 
 class TimelineEventOut(BaseModel):
