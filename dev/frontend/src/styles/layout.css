@@ -366,13 +366,15 @@
 }
 /* 待审批草案是任务详情里的主要决策面：给足高度，避免卡片被压成窄条。 */
 .task-main > .draft-review-panel {
-  min-height: 240px;
-  max-height: min(62vh, 780px);
-  padding: 12px 14px;
+  min-height: 200px;
+  max-height: min(52vh, 640px);
+  padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
   overscroll-behavior: contain;
+  /* 比正文小一号：草案摘要更紧凑，一屏能看到更多步骤与操作。 */
+  font-size: var(--fs-card-meta);
 }
 .draft-review-panel > .pane-title {
   position: sticky;
