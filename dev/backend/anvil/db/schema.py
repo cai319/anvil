@@ -9,6 +9,7 @@ from .fts import (
     _ensure_notes_fts,
     _rebuild_memory_fts_once,
 )
+from .v18x_expand import ensure_execution_expand
 from .migrations import (
     _ensure_notes_path_unique,
     _migrate_artifact_gate_v1,
@@ -461,6 +462,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_inbox_cursor_cycle_v1(conn)
     # v1.72 SCHEMA_VERSION=4 aggregate step: explicit deliverable -> finding link.
     _migrate_schema_v172(conn)
+    # v1.8x #208 expand: additive execution shadow tables; old reads stay authoritative.
+    ensure_execution_expand(conn)
     conn.commit()
     # 启动哨兵：升级/双写遗漏时发现「只有 slice_key、没有 cycle_key」的旧行。
     queries.warn_missing_cycle_keys(conn)

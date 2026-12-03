@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from ...db.v18x_expand import shadow_execution_expand
 from ...definition_schema import (
     definition_schema_version,
 )
@@ -321,6 +322,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     # 工作流落板执行后才创建知识收割提醒；子任务/未规划任务不创建。
     from .. import knowledge_harvest  # 惰性导入，避免 services 循环
     knowledge_harvest.ensure_task_reminder_by_id(conn, task_id)
+    shadow_execution_expand(conn, wid)
     conn.commit()
     if previous_workflow_id:
         _clear_restarted_slice_contexts(conn, task_id)
