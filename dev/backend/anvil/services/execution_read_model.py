@@ -103,8 +103,9 @@ def list_cycles(conn: sqlite3.Connection, workflow_id: str, *,
     limit, offset = _page(limit, offset)
     limit_sql, limit_params = _limit_clause(limit, offset)
     rows = conn.execute(
-        "SELECT cycle_id, cycle_key, loop_item_id, title, blocked_by_json, "
-        "entry_logical_step_id, state, split_plan_id FROM cycles" + where
+        "SELECT cycle_id, cycle_key, loop_item_id, title, delivers_json, "
+        "acceptance_json, entry_json, blocked_by_json, entry_logical_step_id, "
+        "state, split_plan_id FROM cycles" + where
         + " ORDER BY cycle_key, cycle_id" + limit_sql,
         params + limit_params).fetchall()
 
@@ -124,6 +125,9 @@ def list_cycles(conn: sqlite3.Connection, workflow_id: str, *,
             "done_count": sum(1 for value in values if value in STEP_DONE),
             "entry_slice_id": entry_slices.get(cid),
             "entry_logical_step_id": row["entry_logical_step_id"],
+            "delivers": jloads(row["delivers_json"], []),
+            "acceptance": jloads(row["acceptance_json"], []),
+            "entry": jloads(row["entry_json"], []),
             "blocked_by": jloads(row["blocked_by_json"], []),
             "split_plan_id": row["split_plan_id"],
         })

@@ -153,6 +153,30 @@ def test_cycle_and_loop_status_aggregate_from_slices(tmp_path):
         conn.close()
 
 
+def test_cycles_expose_deliverables_acceptance_and_entry(tmp_path):
+    conn, wid = _conn(tmp_path)
+    try:
+        plan = plan_service.submit_split_plan(conn, wid, "L1", "P1", {
+            "cycles": [{
+                "cycle_key": "C1", "title": "认证",
+                "delivers": ["登录接口"],
+                "acceptance": ["登录成功"],
+                "entry": ["brief.md"],
+                "materials": [{"kind": "file", "ref": "docs/brief.md"}],
+                "slice_order": ["impl"],
+                "logical_steps": [{"logical_step_id": "impl", "title": "实现"}],
+            }],
+        })
+        plan_service.publish_split_plan(conn, plan["plan_id"])
+        cycle = execution_read_model.list_cycles(conn, wid)["cycles"][0]
+        assert cycle["delivers"] == ["登录接口"]
+        assert cycle["acceptance"] == ["登录成功"]
+        assert cycle["entry"] == ["brief.md"]
+        assert cycle["blocked_by"] == []
+    finally:
+        conn.close()
+
+
 def test_slice_filters_and_pagination(tmp_path):
     conn, wid = _conn(tmp_path)
     try:
