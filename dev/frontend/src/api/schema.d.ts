@@ -10361,6 +10361,22 @@ export interface components {
             created_by_type?: string | null;
             /** Tier */
             tier?: string | null;
+            /** Sandbox Tier */
+            sandbox_tier?: string | null;
+            /** Poc Job Id */
+            poc_job_id?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Attempt Id */
+            attempt_id?: string | null;
             /** Profile */
             profile?: string | null;
             /** Spec */

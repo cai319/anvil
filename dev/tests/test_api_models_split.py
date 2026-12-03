@@ -27,7 +27,9 @@ from anvil import api_models
 # Re-captured for the #229 merge: added POST /workflows/{wid}/reject
 # (contract revision rejection); no model renames, only the new route.
 # Re-captured for #221: added GET /runs/{rid}/context-packet (Context Packet).
-OPENAPI_SHA256 = "93a402fa7c6e9477dedd3bb37d59fcb848f69290ab16b8a1a79496ad38337762"
+# Re-captured for #234: SandboxJobOut gains sandbox_tier/poc_job_id plus
+# workflow/slice/cycle/loop/run/attempt coordinate fields (additive).
+OPENAPI_SHA256 = "ce31ba64c16922348812fab5c857b2e4c7706e217af7061feee1a555168a18e8"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

@@ -39,6 +39,14 @@ class SandboxJobOut(ApiModel):
     created_by: str | None = None
     created_by_type: str | None = None
     tier: str | None = None
+    sandbox_tier: str | None = None
+    poc_job_id: str | None = None
+    workflow_id: str | None = None
+    slice_id: str | None = None
+    cycle_id: str | None = None
+    loop_item_id: str | None = None
+    run_id: str | None = None
+    attempt_id: str | None = None
     profile: str | None = None
     spec: dict | None = None
     spec_hash: str | None = None

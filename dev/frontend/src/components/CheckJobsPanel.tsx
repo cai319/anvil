@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type PocArtifact, type PocJob } from "../api/client";
 import { sandboxJobStatusLabel } from "../sandboxJobStatus";
+import { sandboxJobCoordinates, sandboxJobTier } from "../sandboxJobMeta";
 
 const KIND_TEMPLATES: Record<string, Record<string, unknown>> = {
   test: {
@@ -196,7 +197,7 @@ export function CheckJobsPanel({ taskId }: { taskId: string }) {
                   </span>
                 )}
                 <span className="muted">
-                  {job.spec?.check?.kind || "check"} · 网络 {job.spec?.network || "none"} · {job.tier || "standard"}
+                  {job.spec?.check?.kind || "check"} · 网络 {job.spec?.network || "none"} · {sandboxJobTier(job)}
                 </span>
                 <span className="muted mono">{job.id.slice(0, 14)}</span>
               </div>
@@ -227,6 +228,11 @@ export function CheckJobsPanel({ taskId }: { taskId: string }) {
                   </span>
                 )}
                 {job.failure_reason && <span className="error">{job.failure_reason}</span>}
+                {sandboxJobCoordinates(job).map((coord) => (
+                  <span key={coord.key} className="muted mono" title={coord.value}>
+                    {coord.label} {coord.value.slice(0, 10)}
+                  </span>
+                ))}
                 <span className="muted">{job.created_at}</span>
               </div>
               <div className="toolbar">
