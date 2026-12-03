@@ -1,7 +1,7 @@
 """Workflow 端点：任务工作流查询、角色步骤提交、人工 gate 审核/重试。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from .. import services
 from ..deps import Auth, get_auth, get_db, require_human
@@ -23,6 +23,7 @@ from ..services import slices as slices_service
 from ..services import weights as weight_service
 from ..services import workflow_contract as workflow_contract_service
 from ..services import cycle_split_plan as split_plan_service
+from ..services import execution_read_model as execution_read_model_service
 from ..services import loop_slices as loop_slices_service
 from . import access, events
 
@@ -86,6 +87,39 @@ def get_slices(wid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     if payload is None:
         raise HTTPException(status_code=404, detail="workflow not found")
     return payload
+
+
+@router.get("/workflows/{wid}/cycles")
+def get_execution_cycles(
+        wid: str,
+        loop_item_id: str | None = None,
+        cycle_id: str | None = None,
+        cycle_key: str | None = None,
+        limit: int | None = Query(None, ge=1, le=1000),
+        offset: int = Query(0, ge=0),
+        conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """Canonical execution Cycles with status aggregated from Slice statuses."""
+    _assert_workflow_task(conn, wid, auth)
+    return execution_read_model_service.list_cycles(
+        conn, wid, loop_item_id=loop_item_id, cycle_id=cycle_id,
+        cycle_key=cycle_key, limit=limit, offset=offset)
+
+
+@router.get("/workflows/{wid}/execution-slices")
+def get_execution_slices(
+        wid: str,
+        cycle_id: str | None = None,
+        slice_id: str | None = None,
+        loop_item_id: str | None = None,
+        status: str | None = None,
+        limit: int | None = Query(None, ge=1, le=1000),
+        offset: int = Query(0, ge=0),
+        conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """Canonical execution Slices; flat Slices have a null Cycle."""
+    _assert_workflow_task(conn, wid, auth)
+    return execution_read_model_service.list_slices(
+        conn, wid, cycle_id=cycle_id, slice_id=slice_id,
+        loop_item_id=loop_item_id, status=status, limit=limit, offset=offset)
 
 
 @router.get("/workflows/{wid}/metrics", response_model=WorkflowMetricsOut)
