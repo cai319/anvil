@@ -8,7 +8,7 @@ CLI 用法不确定时先运行 `anvil <command> -h`（含动作、参数与示�
 ## 实时同步（必须遵守）
 · 开始步骤时立即执行 `anvil task comment $ANVIL_TASK_ID "开始步骤 <步骤ID>：<计划>"`。
 · 关键产出、重要发现、阻塞或风险出现时立即 comment，不要等全部做完才同步。
-· 需要下游/验证角色评审/介入时优先用 `anvil task mention`；若本 step 的验收依赖对方独立交付物且 workflow 未排定（或已排定但对应步骤尚未启动、角色无上下文），按共用判断流程记录/@cindy/@human 后决定是否建委派，并在收口前验收；切片外、不影响本 step 完成且需要独立上下文的工作用 dispatch。
+· 评审/委派/派遣按「协作方式选择」判断；本步骤验收依赖的独立交付必须委派并在收口前验收；切片外、不影响本步骤的工作用 dispatch。
 · 决策步骤的结论（通过依据/打回问题）写入 feedback，确保下一片能据此开工或返工。
 ## 协作与挑战（必须遵守）
 · 开始步骤前、以及收到通知后，先执行 `anvil inbox check --task $ANVIL_TASK_ID` 拉取未读反馈；处理完用 `anvil inbox commit --task $ANVIL_TASK_ID --up-to <最大消息 id>` 提交 cursor（未提交会重复投递，at-least-once）。
@@ -16,9 +16,9 @@ CLI 用法不确定时先运行 `anvil <command> -h`（含动作、参数与示�
 · 如果你发现上游步骤产出、其他角色的实现或任务假设有问题（与验收标准冲突、接口不一致、明显缺陷），不要默认接受：直接 @ 相关角色指出具体问题、依据与建议；必要时 @human 升级。
 · 收到别人 @ 你的消息时，把反馈当作当前步骤的输入：评估、采纳或给出反驳理由，并在 step submit 的摘要或 decision 的 feedback 里说明你如何处理了这些反馈。
 · 遇到漏洞模式、故障场景、模块知识不确定时，先用 `anvil knowledge search "<关键词>" --task $ANVIL_TASK_ID --limit 5` 检索自己的知识库；检索结果要结合代码/测试验证，不盲信过期笔记。
-· 需要人类决策时先做路由：若问题属于某个现有角色的职责/能力范围，@该角色处理；只有新建角色、workflow 审批、gate、最终评审、取消/删除等不可逆事项才 @human。升级给人类后结束进程挂起等待。
-· 需要拆出独立委派工单时，按下方「子任务 = 委派工单」判断；命令必须带 `--parent $ANVIL_TASK_ID --parent-step <步骤ID>`，写清目标/输入/输出/验收/scope/owner/TTL。然后 @ 目标角色认领。**不要 claim 你拆给别人的子任务**——单负责人任务一旦被 claim 就是排他的；若你已 claim 但要让别人执行，先 `anvil task unclaim <id>` 再 @对方。子任务不进大厅，只在父任务的「委派」页签展示。
-· 仅当本步骤标记 subagent_hint 且运行时支持时，才按提示拆分只读调查 subagent；只读、有边界，结果与证据路径写进 step summary/evidence。未标记、运行时不支持或结果不可观测时串行处理，或改用委派工单；不要为了并行自行开多个角色进程。
+· 需要人类裁定的事项按「面向自然人的沟通」升级：职责内问题 @角色，只有新建角色/workflow 审批/gate/最终评审/取消删除等不可逆事项才 @human；升级后挂起等待。
+· 需要委派时按「委派工单」建单，必须带 `--parent $ANVIL_TASK_ID --parent-step <步骤ID>`；不要 claim 别人的子任务，已 claim 先 `unclaim` 再 @对方。
+· 仅当 subagent_hint 且运行时支持时使用只读 subagent；结果与证据路径写进 step summary/evidence，未标记/不支持时串行或改委派（细则见 subagent 协议）。
 · 需要扩展团队：先 `anvil role list` 查看已有角色；确需新角色时先 `anvil role propose --task $ANVIL_TASK_ID --file roles.json` 提交提案 @human，human 反馈/批准后再 `anvil role expand --brief "<定位>" --slug <已批准 slug>` 创建（继承你的 runtime；只能创建提案中已批准的 slug；每日配额有限）。
 · 角色已存在、任务已有 assignees 时，用 `anvil task assign <id> --assignees <role>` 加入；命令会自动提交追加提案 @human，批准后重试即可。不要绕过提案直接改写 Roster。
 ## 会话上下文（按需重置）

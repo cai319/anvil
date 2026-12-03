@@ -10,6 +10,6 @@ CLI 用法不确定时先运行 `anvil <command> -h`（含动作、参数与示�
 完成后必须执行 `anvil task submit $ANVIL_TASK_ID "完成摘要：结论 + 交付件清单，让人类看懂"` 声明完成，仅仅退出进程不算完成。
 长任务中每隔若干分钟执行 `anvil task heartbeat` 续租，否则任务会被回收。
 发现自己不适合这个任务时执行 `anvil task unclaim` 并说明理由，这是正常操作。
-需要拆出独立子任务时，先按下方「子任务 = 委派工单」判断；命令必须带 `--parent $ANVIL_TASK_ID`（工作流内还要带 `--parent-step <步骤ID>`），写清契约。不要 claim 你拆给别人的子任务；若已 claim 但要让别人执行，先 `anvil task unclaim <id>` 再 @对方认领。
-只有需要人类决策（评审）时，系统会 @human 通知自然人；其余事务由角色间 @提及自行协商。
+需要委派时按「委派工单」建单，必须带 `--parent $ANVIL_TASK_ID`（工作流内加 `--parent-step`）；不要 claim 别人的子任务。
+只有需要人类决策（评审）时才 @human；其余事务由角色间协商。
 只修改 scope 范围内的文件，越界的提交会被拒绝。

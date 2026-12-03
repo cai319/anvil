@@ -165,8 +165,8 @@ def test_step_prompt_uses_agent_inbox_and_stays_small(conn):
     prompt = nodes._prompt_for_run(conn, run, {"title": "跳棋", "description": "实现"})
     assert "## 未读会话" in prompt and "anvil inbox check" in prompt
     # 不把全量历史 push 进上下文（含协作/委派/派遣与人类沟通协议头）。
-    # v1.80 在人类沟通协议中加入 Windows 编码规则，基线相应 +~300 字符。
-    assert len(prompt) < 10600
+    # v1.80.1 在人类沟通协议中加入 grill 选项/文字答复规则，基线相应上调。
+    assert len(prompt) < 10750
 
 
 def test_projected_protocol_matches_run_kind(conn):
@@ -236,7 +236,7 @@ def test_step_prompt_includes_knowledge_hint(conn, tmp_path, monkeypatch):
     assert "JWT algorithm confusion" in prompt
     assert "anvil knowledge search" in prompt
     # 交付件显式登记要求并入共享 manifest（#109），步骤 prompt 基线随之 +62 字符。
-    assert len(prompt) < 9700  # v1.80: execution/role-dialogue reporting rules
+    assert len(prompt) < 9900  # v1.80.1: grill options + free-text answer rules
 
 
 def test_non_step_prompt_uses_compact_knowledge_hint(conn, tmp_path, monkeypatch):

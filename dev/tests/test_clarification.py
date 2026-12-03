@@ -568,3 +568,5 @@ def test_clarify_protocol_has_structured_questions():
     from anvil.graph import render
     assert "anvil-questions" in render.CLARIFY_PROTOCOL
     assert '"recommend"' in render.CLARIFY_PROTOCOL
+    assert "2–4" in render.CLARIFY_PROTOCOL
+    assert "文字回答" in render.CLARIFY_PROTOCOL
