@@ -3186,6 +3186,12 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   background: rgba(34, 211, 238, 0.06);
 }
 .deliverable-role { font-size: var(--fs-hint); }
+/* v1.8x #232 execution coordinates (cycle / loop / slice). */
+.deliverable-coords {
+  font-size: var(--fs-hint);
+  font-family: var(--font-mono, monospace);
+  opacity: 0.75;
+}
 .deliverable-desc {
   margin: 0;
   font-size: var(--fs-sm);

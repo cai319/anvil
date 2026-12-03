@@ -54,6 +54,8 @@ export type TaskLeases = Required<Schemas["TaskLeasesOut"]>;
 
 export interface DeliverableItem {
   id: string;
+  /** 稳定身份（= id）；v1.8x canonical 别名。 */
+  deliverable_id?: string | null;
   kind: "file" | "artifact" | "url" | "note" | string;
   ref: string;
   title: string;
@@ -69,6 +71,12 @@ export interface DeliverableItem {
   category?: "core" | "process" | null;
   /** 显式挂到 finding 的交付件；任务页会过滤掉。 */
   finding_id?: string | null;
+  /** v1.8x 执行坐标；flat 交付件没有 cycle/loop。 */
+  workflow_id?: string | null;
+  slice_id?: string | null;
+  cycle_id?: string | null;
+  loop_item_id?: string | null;
+  run_id?: string | null;
   created_by?: string | null;
   created_at?: string | null;
 }

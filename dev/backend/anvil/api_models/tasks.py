@@ -70,6 +70,9 @@ class PlannerRunOut(ApiModel):
 
 class DeliverableOut(ApiModel):
     id: str
+    # v1.8x #232: stable identity is ``id``; ``deliverable_id`` is the
+    # canonical API alias (spec Appendix A / registry #67).
+    deliverable_id: str | None = None
     kind: str
     ref: str | None = None
     title: str | None = None
@@ -82,6 +85,12 @@ class DeliverableOut(ApiModel):
     origin: str | None = None
     category: str | None = None
     finding_id: str | None = None
+    # Execution coordinates; flat slices leave cycle/loop NULL.
+    workflow_id: str | None = None
+    slice_id: str | None = None
+    cycle_id: str | None = None
+    loop_item_id: str | None = None
+    run_id: str | None = None
     created_by: str | None = None
     created_at: str | None = None
 

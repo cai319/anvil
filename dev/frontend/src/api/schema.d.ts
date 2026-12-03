@@ -7010,6 +7010,8 @@ export interface components {
         DeliverableOut: {
             /** Id */
             id: string;
+            /** Deliverable Id */
+            deliverable_id?: string | null;
             /** Kind */
             kind: string;
             /** Ref */
@@ -7037,6 +7039,16 @@ export interface components {
             category?: string | null;
             /** Finding Id */
             finding_id?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
             /** Created By */
             created_by?: string | null;
             /** Created At */
@@ -7455,6 +7467,8 @@ export interface components {
         FindingOut: {
             /** Id */
             id: string;
+            /** Finding Id */
+            finding_id?: string | null;
             /** Task Id */
             task_id: string;
             /** Author Role */
@@ -7463,6 +7477,12 @@ export interface components {
             workflow_id?: string | null;
             /** Step Id */
             step_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
             /** Run Id */
             run_id?: string | null;
             /** Title */
