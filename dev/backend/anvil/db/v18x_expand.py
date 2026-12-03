@@ -10,6 +10,8 @@ import hashlib
 import json
 import sqlite3
 
+from .constants import _set_setting, _setting
+
 
 _EXECUTION_SCHEMA = (
     """
@@ -80,6 +82,21 @@ _EXECUTION_SCHEMA = (
         UNIQUE(workflow_id, path)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS workflow_shadow_quarantine (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workflow_id TEXT NOT NULL,
+        source_table TEXT NOT NULL,
+        source_pk TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        raw_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_workflow_shadow_quarantine_workflow
+        ON workflow_shadow_quarantine(workflow_id, id)
+    """,
 )
 
 
@@ -114,7 +131,8 @@ def _entry_from_cycle_spec(value: object) -> str:
     return "[]"
 
 
-def shadow_execution_expand(conn: sqlite3.Connection, workflow_id: str) -> None:
+def shadow_execution_expand(conn: sqlite3.Connection, workflow_id: str,
+                            skip_step_ids: set[str] | None = None) -> None:
     """Mirror v1.7x workflow_steps into the additive execution tables.
 
     Idempotent for a workflow: the shadow rows are replaced from the current
@@ -128,6 +146,8 @@ def shadow_execution_expand(conn: sqlite3.Connection, workflow_id: str) -> None:
             (workflow_id,),
         )
     ]
+    if skip_step_ids:
+        rows = [row for row in rows if row.get("step_id") not in skip_step_ids]
     conn.execute("DELETE FROM workflow_slices WHERE workflow_id=?", (workflow_id,))
     conn.execute("DELETE FROM workflow_nodes WHERE workflow_id=?", (workflow_id,))
 
@@ -275,6 +295,71 @@ def shadow_execution_expand(conn: sqlite3.Connection, workflow_id: str) -> None:
                 row.get("updated_at") or row.get("created_at") or "",
             ),
         )
+
+
+def backfill_execution_expand(conn: sqlite3.Connection, *,
+                              force: bool = False) -> dict:
+    """One-time idempotent backfill of the additive execution tables.
+
+    Rows that cannot be mapped without guessing (loop_body without loop_id or
+    cycle key) are written to ``workflow_shadow_quarantine`` and skipped. The
+    v1.7x ``workflow_steps`` table is never modified.
+    """
+    ensure_execution_expand(conn)
+    marker = "schema.v18x_execution_backfill_v1"
+    if _setting(conn, marker) and not force:
+        return {"skipped": True, "workflows": 0, "quarantined": 0}
+
+    workflows = [
+        row[0] for row in conn.execute(
+            "SELECT DISTINCT workflow_id FROM workflow_steps ORDER BY workflow_id")
+    ]
+    quarantined = 0
+    old_count = 0
+    new_count = 0
+    for workflow_id in workflows:
+        rows = [
+            dict(row) for row in conn.execute(
+                "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY step_id",
+                (workflow_id,),
+            )
+        ]
+        ambiguous: list[dict] = []
+        for row in rows:
+            if (str(row.get("slice_kind") or "plain") == "loop_body"
+                    and (not row.get("loop_id")
+                         or not (row.get("cycle_key") or row.get("slice_key")))):
+                ambiguous.append(row)
+        conn.execute(
+            "DELETE FROM workflow_shadow_quarantine WHERE workflow_id=?",
+            (workflow_id,),
+        )
+        for row in ambiguous:
+            conn.execute(
+                "INSERT INTO workflow_shadow_quarantine "
+                "(workflow_id, source_table, source_pk, reason, raw_json, created_at) "
+                "VALUES (?,?,?,?,?,datetime('now'))",
+                (workflow_id, "workflow_steps", str(row.get("step_id") or ""),
+                 "loop_body missing loop_id or cycle_key",
+                 json.dumps(row, ensure_ascii=False, default=str)),
+            )
+        quarantined += len(ambiguous)
+        shadow_execution_expand(
+            conn, workflow_id,
+            skip_step_ids={str(row.get("step_id") or "") for row in ambiguous},
+        )
+        report = reconcile_execution_expand(conn, workflow_id)
+        old_count += report["old_count"]
+        new_count += report["new_count"]
+
+    _set_setting(conn, marker, str(len(workflows)))
+    return {
+        "skipped": False,
+        "workflows": len(workflows),
+        "quarantined": quarantined,
+        "old_count": old_count,
+        "new_count": new_count,
+    }
 
 
 def reconcile_execution_expand(conn: sqlite3.Connection, workflow_id: str) -> dict:
