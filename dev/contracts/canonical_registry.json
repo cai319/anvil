@@ -1,0 +1,1012 @@
+{
+  "version": 1,
+  "description": "v1.8x canonical concept/field registry. Paths are relative to dev/.",
+  "canonical": {
+    "task_id": {
+      "layer": "X",
+      "kind": "id"
+    },
+    "workflow_id": {
+      "layer": "W/E",
+      "kind": "id"
+    },
+    "step_id": {
+      "layer": "T/W",
+      "kind": "id"
+    },
+    "logical_step_id": {
+      "layer": "T/W/E",
+      "kind": "id"
+    },
+    "slice_id": {
+      "layer": "E",
+      "kind": "id"
+    },
+    "cycle_id": {
+      "layer": "E",
+      "kind": "id"
+    },
+    "cycle_key": {
+      "layer": "E",
+      "kind": "key"
+    },
+    "loop_item_id": {
+      "layer": "E",
+      "kind": "id"
+    },
+    "loop_key": {
+      "layer": "T/W",
+      "kind": "key"
+    },
+    "attempt_id": {
+      "layer": "E",
+      "kind": "id"
+    },
+    "run_id": {
+      "layer": "E",
+      "kind": "id"
+    },
+    "run_kind": {
+      "layer": "E",
+      "kind": "enum"
+    },
+    "meeple_key": {
+      "layer": "T",
+      "kind": "key"
+    },
+    "meeple_slot": {
+      "layer": "T",
+      "kind": "ref"
+    },
+    "meeple_slots": {
+      "layer": "T",
+      "kind": "array"
+    },
+    "verifier_meeple": {
+      "layer": "T",
+      "kind": "ref"
+    },
+    "reviewer_meeple": {
+      "layer": "T",
+      "kind": "ref"
+    },
+    "meeple_role_binding": {
+      "layer": "W",
+      "kind": "map"
+    },
+    "workflow_meeple_bindings": {
+      "layer": "W",
+      "kind": "table"
+    },
+    "workflow_revision_meeple_bindings": {
+      "layer": "W",
+      "kind": "table"
+    },
+    "role_slug": {
+      "layer": "W/E",
+      "kind": "slug"
+    },
+    "role_binding_source": {
+      "layer": "E",
+      "kind": "enum"
+    },
+    "roster": {
+      "layer": "W",
+      "kind": "array"
+    },
+    "verifier_role": {
+      "layer": "W/E",
+      "kind": "slug"
+    },
+    "board_reviewer_role": {
+      "layer": "D",
+      "kind": "slug"
+    },
+    "board_reviewer_roles": {
+      "layer": "D",
+      "kind": "array"
+    },
+    "actor_type": {
+      "layer": "X",
+      "kind": "enum"
+    },
+    "approved_revision_id": {
+      "layer": "W",
+      "kind": "id"
+    },
+    "workflow_revisions": {
+      "layer": "W",
+      "kind": "table"
+    },
+    "intent_brief_version": {
+      "layer": "W",
+      "kind": "int"
+    },
+    "cycle_production": {
+      "layer": "W",
+      "kind": "enum"
+    },
+    "cycle_split_plans": {
+      "layer": "E",
+      "kind": "table"
+    },
+    "cycles": {
+      "layer": "E",
+      "kind": "table"
+    },
+    "cycle_materials": {
+      "layer": "E",
+      "kind": "table"
+    },
+    "entry_material_deliveries": {
+      "layer": "E",
+      "kind": "table"
+    },
+    "entry_material_reads": {
+      "layer": "E",
+      "kind": "table"
+    },
+    "cycle_working_sets": {
+      "layer": "E",
+      "kind": "table"
+    },
+    "working_set_bindings": {
+      "layer": "E",
+      "kind": "table"
+    },
+    "working_set_id": {
+      "layer": "E",
+      "kind": "id"
+    },
+    "working_set_version": {
+      "layer": "E",
+      "kind": "int"
+    },
+    "is_entry_slice": {
+      "layer": "E",
+      "kind": "bool"
+    },
+    "slice_index": {
+      "layer": "E",
+      "kind": "int"
+    },
+    "slice_kind": {
+      "layer": "E",
+      "kind": "enum"
+    },
+    "context_slots": {
+      "layer": "C",
+      "kind": "table"
+    },
+    "context_inbox_cursors": {
+      "layer": "C",
+      "kind": "table"
+    },
+    "context_packet": {
+      "layer": "C",
+      "kind": "json"
+    },
+    "context_manifests": {
+      "layer": "C",
+      "kind": "table"
+    },
+    "candidate_version_id": {
+      "layer": "E",
+      "kind": "id"
+    },
+    "candidate_version_ref": {
+      "layer": "E",
+      "kind": "ref"
+    },
+    "candidate_versions": {
+      "layer": "E",
+      "kind": "table"
+    },
+    "agent_evidence": {
+      "layer": "E",
+      "kind": "table"
+    },
+    "acceptance_evidence": {
+      "layer": "E",
+      "kind": "table"
+    },
+    "visibility": {
+      "layer": "C",
+      "kind": "enum"
+    },
+    "workflow_weight": {
+      "layer": "W",
+      "kind": "enum"
+    },
+    "workflow_weight_source": {
+      "layer": "W",
+      "kind": "enum"
+    },
+    "workflow_weight_rationale": {
+      "layer": "W",
+      "kind": "string"
+    },
+    "sandbox_tier": {
+      "layer": "S",
+      "kind": "enum"
+    },
+    "poc_job_id": {
+      "layer": "S",
+      "kind": "id"
+    },
+    "deliverable_id": {
+      "layer": "D",
+      "kind": "id"
+    },
+    "finding_id": {
+      "layer": "D",
+      "kind": "id"
+    },
+    "context_address": {
+      "layer": "C",
+      "kind": "json"
+    },
+    "reply_scope": {
+      "layer": "E",
+      "kind": "enum"
+    },
+    "reply_to": {
+      "layer": "E",
+      "kind": "id"
+    },
+    "source_context_address": {
+      "layer": "E",
+      "kind": "json"
+    },
+    "target_context_address": {
+      "layer": "E",
+      "kind": "json"
+    },
+    "handled_in_context_address": {
+      "layer": "E",
+      "kind": "json"
+    },
+    "attempt_context_policy": {
+      "layer": "E",
+      "kind": "enum"
+    },
+    "requested_session_mode": {
+      "layer": "E",
+      "kind": "enum"
+    },
+    "actual_session_mode": {
+      "layer": "E",
+      "kind": "enum"
+    },
+    "recovery_point_verified": {
+      "layer": "E",
+      "kind": "bool"
+    },
+    "recovery_location": {
+      "layer": "E",
+      "kind": "string"
+    }
+  },
+  "legacy": {
+    "slice_key": {
+      "replacement": "slice_id or cycle_id",
+      "allowlist": [
+        {
+          "surface": "db",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/ddl.py"
+        },
+        {
+          "surface": "db",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/migrations.py"
+        },
+        {
+          "surface": "db",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/queries.py"
+        },
+        {
+          "surface": "db",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/schema.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/schemas.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/cycle_input.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/findings.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/memory.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/roles.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/runs.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/tasks/_core.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/tasks/claims.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/tasks/conversation.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/tasks/decisions.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/tasks/dispatches.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/tasks/planning.py"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/public_contract.py"
+        },
+        {
+          "surface": "db",
+          "name": "slice_key",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238"
+        }
+      ]
+    },
+    "source_slice_key": {
+      "replacement": "source_slice_id or source_cycle_id",
+      "allowlist": [
+        {
+          "surface": "db",
+          "name": "source_slice_key",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/migrations.py"
+        },
+        {
+          "surface": "db",
+          "name": "source_slice_key",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/queries.py"
+        },
+        {
+          "surface": "api",
+          "name": "source_slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/tasks/decisions.py"
+        },
+        {
+          "surface": "api",
+          "name": "source_slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/tasks/dispatches.py"
+        },
+        {
+          "surface": "api",
+          "name": "source_slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/public_contract.py"
+        },
+        {
+          "surface": "db",
+          "name": "source_slice_key",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238"
+        }
+      ]
+    },
+    "current_slice_key": {
+      "replacement": "current_slice_id or current_cycle_id",
+      "allowlist": [
+        {
+          "surface": "db",
+          "name": "current_slice_key",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/migrations.py"
+        },
+        {
+          "surface": "api",
+          "name": "current_slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/roles.py"
+        },
+        {
+          "surface": "api",
+          "name": "current_slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/public_contract.py"
+        },
+        {
+          "surface": "db",
+          "name": "current_slice_key",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238"
+        }
+      ]
+    },
+    "context_slice_key": {
+      "replacement": "context_slice_id or context_cycle_id",
+      "allowlist": [
+        {
+          "surface": "api",
+          "name": "context_slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/roles.py"
+        },
+        {
+          "surface": "api",
+          "name": "context_slice_key",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/public_contract.py"
+        }
+      ]
+    },
+    "body_step_id": {
+      "replacement": "logical_step_id",
+      "allowlist": [
+        {
+          "surface": "db",
+          "name": "body_step_id",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/ddl.py"
+        },
+        {
+          "surface": "db",
+          "name": "body_step_id",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/migrations.py"
+        },
+        {
+          "surface": "api",
+          "name": "body_step_id",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/schemas.py"
+        },
+        {
+          "surface": "frontend",
+          "name": "body_step_id",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/sliceModel.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "body_step_id",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/workflowView.ts"
+        },
+        {
+          "surface": "openapi",
+          "name": "body_step_id",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227"
+        },
+        {
+          "surface": "db",
+          "name": "body_step_id",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238"
+        }
+      ]
+    },
+    "role_slots": {
+      "replacement": "meeple_slots",
+      "allowlist": [
+        {
+          "surface": "frontend",
+          "name": "role_slots",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/api/workflowTemplates.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slots",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/pages/workflowTemplates/WorkflowInspector.tsx"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slots",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/pages/workflowTemplates/useWorkflowTemplatesWorkspace.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slots",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/pages/workflowTemplates/workflowView.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slots",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/templates/editorModel.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slots",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/templates/templateDiff.ts"
+        }
+      ]
+    },
+    "role_slot": {
+      "replacement": "meeple_slot",
+      "allowlist": [
+        {
+          "surface": "frontend",
+          "name": "role_slot",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/api/workflowTemplates.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slot",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/pages/workflowTemplates/WorkflowInspector.tsx"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slot",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/pages/workflowTemplates/workflowView.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slot",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/templates/editorModel.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slot",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/templates/templateDiff.ts"
+        }
+      ]
+    },
+    "role_mapping": {
+      "replacement": "meeple_role_binding",
+      "allowlist": [
+        {
+          "surface": "api",
+          "name": "role_mapping",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api_models/templates.py"
+        },
+        {
+          "surface": "api",
+          "name": "role_mapping",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/templates.py"
+        },
+        {
+          "surface": "openapi",
+          "name": "role_mapping",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227"
+        }
+      ]
+    },
+    "role_source": {
+      "replacement": "role_binding_source",
+      "allowlist": []
+    },
+    "bound_role": {
+      "replacement": "workflow meeple_role_binding",
+      "allowlist": [
+        {
+          "surface": "frontend",
+          "name": "bound_role",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/api/workflowTemplates.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "bound_role",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/pages/workflowTemplates/WorkflowInspector.tsx"
+        }
+      ]
+    },
+    "reviewer_slot": {
+      "replacement": "verifier_meeple or reviewer_meeple",
+      "allowlist": [
+        {
+          "surface": "frontend",
+          "name": "reviewer_slot",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/api/workflowTemplates.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "reviewer_slot",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/pages/workflowTemplates/WorkflowInspector.tsx"
+        },
+        {
+          "surface": "frontend",
+          "name": "reviewer_slot",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/templates/editorModel.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "reviewer_slot",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/templates/templateDiff.ts"
+        }
+      ]
+    },
+    "default_role": {
+      "replacement": "meeple_role_binding",
+      "allowlist": []
+    },
+    "loop_header_id": {
+      "replacement": "loop_item_id",
+      "allowlist": [
+        {
+          "surface": "db",
+          "name": "loop_header_id",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/ddl.py"
+        },
+        {
+          "surface": "db",
+          "name": "loop_header_id",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/migrations.py"
+        },
+        {
+          "surface": "api",
+          "name": "loop_header_id",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/schemas.py"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_header_id",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/sliceModel.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_header_id",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/workflowView.ts"
+        },
+        {
+          "surface": "openapi",
+          "name": "loop_header_id",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227"
+        },
+        {
+          "surface": "db",
+          "name": "loop_header_id",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238"
+        }
+      ]
+    },
+    "loop_id": {
+      "replacement": "loop_item_id",
+      "allowlist": [
+        {
+          "surface": "db",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/ddl.py"
+        },
+        {
+          "surface": "db",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/migrations.py"
+        },
+        {
+          "surface": "api",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/schemas.py"
+        },
+        {
+          "surface": "api",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/tasks/decisions.py"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/api/inbox.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/api/tasks.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/pages/WorkflowGraph.tsx"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/pages/taskDetail/useTaskDetailData.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/sliceModel.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/workflowGroups.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #228/#229/#230",
+          "remove_in": "#228/#229/#230",
+          "path": "frontend/src/workflowView.ts"
+        },
+        {
+          "surface": "openapi",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227"
+        },
+        {
+          "surface": "db",
+          "name": "loop_id",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238"
+        }
+      ]
+    },
+    "task_reviewers": {
+      "replacement": "task_board_reviewers",
+      "allowlist": [
+        {
+          "surface": "db",
+          "name": "task_reviewers",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238",
+          "path": "backend/anvil/db/ddl.py"
+        },
+        {
+          "surface": "api",
+          "name": "task_reviewers",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "backend/anvil/api/access.py"
+        },
+        {
+          "surface": "cli",
+          "name": "task_reviewers",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227",
+          "path": "agentcli/anvil_cli/epilogs.py"
+        },
+        {
+          "surface": "db",
+          "name": "task_reviewers",
+          "reason": "v1.7x compatibility; remove in #208/#238",
+          "remove_in": "#208/#238"
+        }
+      ]
+    }
+  },
+  "required_canonical": [
+    "slice_id",
+    "cycle_id",
+    "cycle_key",
+    "loop_item_id",
+    "logical_step_id",
+    "step_id",
+    "attempt_id",
+    "run_kind",
+    "meeple_key",
+    "meeple_slot",
+    "meeple_slots",
+    "meeple_role_binding",
+    "role_binding_source",
+    "roster",
+    "verifier_role",
+    "board_reviewer_roles",
+    "actor_type",
+    "approved_revision_id",
+    "workflow_revisions",
+    "cycle_split_plans",
+    "cycles",
+    "cycle_materials",
+    "entry_material_deliveries",
+    "entry_material_reads",
+    "cycle_working_sets",
+    "working_set_bindings",
+    "is_entry_slice",
+    "slice_index",
+    "slice_kind",
+    "context_slots",
+    "context_inbox_cursors",
+    "context_packet",
+    "context_manifests",
+    "candidate_versions",
+    "agent_evidence",
+    "acceptance_evidence",
+    "visibility",
+    "workflow_weight",
+    "sandbox_tier",
+    "poc_job_id",
+    "deliverable_id",
+    "finding_id",
+    "reply_scope",
+    "reply_to",
+    "source_context_address",
+    "target_context_address",
+    "handled_in_context_address",
+    "attempt_context_policy"
+  ],
+  "legacy_cli_options": {
+    "--slice": {
+      "replacement": "--cycle-id or --slice-id",
+      "allowlist": [
+        {
+          "surface": "cli",
+          "name": "--slice",
+          "reason": "v1.7x compatibility; remove in #227",
+          "remove_in": "#227"
+        }
+      ]
+    }
+  },
+  "surfaces": {
+    "db": [
+      "backend/anvil/db"
+    ],
+    "api": [
+      "backend/anvil/schemas.py",
+      "backend/anvil/api_models",
+      "backend/anvil/api",
+      "backend/anvil/public_contract.py"
+    ],
+    "cli": [
+      "agentcli/anvil_cli"
+    ],
+    "frontend": [
+      "frontend/src"
+    ],
+    "events": [
+      "backend/anvil/sse_events.py"
+    ]
+  },
+  "exclude_globs": [
+    "**/__pycache__/**",
+    "**/node_modules/**",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/schema.d.ts",
+    "**/*.generated.ts"
+  ]
+}
