@@ -16,6 +16,8 @@ from .v18x_revision import ensure_revision_expand
 from .v18x_evidence import ensure_evidence_expand
 from .v18x_split_plan import ensure_split_plan_expand
 from .v18x_working_set import ensure_working_set_expand
+from .v18x_sandbox import ensure_sandbox_expand
+from .v18x_deliverable_coords import ensure_deliverable_coords
 from .migrations import (
     _ensure_notes_path_unique,
     _migrate_artifact_gate_v1,
@@ -487,6 +489,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
     ensure_split_plan_expand(conn)
     # v1.8x #223: entry material deliveries/reads + Cycle Working Set tables.
     ensure_working_set_expand(conn)
+    # v1.8x #232: stable deliverable/finding identity + execution coordinates.
+    ensure_deliverable_coords(conn)
+    # v1.8x #234: canonical sandbox tier + execution coordinates; tier stays readable.
+    ensure_sandbox_expand(conn)
     conn.commit()
     # 启动哨兵：升级/双写遗漏时发现「只有 slice_key、没有 cycle_key」的旧行。
     queries.warn_missing_cycle_keys(conn)

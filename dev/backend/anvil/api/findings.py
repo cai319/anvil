@@ -245,7 +245,9 @@ def create_finding(tid: str, body: FindingIn, conn=Depends(get_db),
     try:
         finding = findings_service.create_finding(
             conn, tid, auth.role or "", body.model_dump(),
-            workflow_id=body.workflow_id, step_id=body.step_id, run_id=body.run_id)
+            workflow_id=body.workflow_id, step_id=body.step_id,
+            run_id=body.run_id, slice_id=body.slice_id, cycle_id=body.cycle_id,
+            loop_item_id=body.loop_item_id)
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
     _publish_finding(tid, "create", finding.get("id"))

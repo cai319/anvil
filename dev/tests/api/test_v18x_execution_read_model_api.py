@@ -51,6 +51,9 @@ PLAN = {
     "cycles": [
         {
             "cycle_key": "C1", "title": "C1",
+            "delivers": ["登录接口"],
+            "acceptance": ["登录成功"],
+            "entry": ["brief.md"],
             "materials": [{"kind": "note", "ref": "n1"}],
             "slice_order": ["impl", "verify"],
             "entry_logical_step_id": "impl",
@@ -107,6 +110,10 @@ async def test_cycles_endpoint_lists_canonical_cycles(client, app):
                 "slice_count", "done_count", "entry_slice_id"} <= set(cycle)
         assert cycle["loop_item_id"] == "L1"
         assert cycle["entry_slice_id"]
+    c1 = next(c for c in body["cycles"] if c["cycle_key"] == "C1")
+    assert c1["delivers"] == ["登录接口"]
+    assert c1["acceptance"] == ["登录成功"]
+    assert c1["entry"] == ["brief.md"]
     c2 = next(c for c in body["cycles"] if c["cycle_key"] == "C2")
     assert c2["blocked_by"] == ["C1"]
     _assert_no_legacy_keys(body)

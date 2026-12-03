@@ -3186,6 +3186,12 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   background: rgba(34, 211, 238, 0.06);
 }
 .deliverable-role { font-size: var(--fs-hint); }
+/* v1.8x #232 execution coordinates (cycle / loop / slice). */
+.deliverable-coords {
+  font-size: var(--fs-hint);
+  font-family: var(--font-mono, monospace);
+  opacity: 0.75;
+}
 .deliverable-desc {
   margin: 0;
   font-size: var(--fs-sm);
@@ -3512,3 +3518,172 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   align-items: center;
   gap: 8px;
 }
+
+/* Execution view (#230): canonical cycle groups + slice cards. */
+.exec-board {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+.exec-board-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.exec-board-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.exec-board-title h3 {
+  margin: 0;
+  font-size: var(--fs-h3, 1.05rem);
+}
+.exec-kicker {
+  font-size: var(--fs-hint);
+  letter-spacing: .08em;
+  color: var(--text-on-paper-muted);
+}
+.exec-counts { font-size: var(--fs-hint); }
+.exec-note {
+  margin: 0;
+  font-size: var(--fs-hint);
+  line-height: 1.45;
+}
+.exec-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 18px 12px;
+  border: 1.5px dashed var(--ink-900);
+  border-radius: 8px;
+  text-align: center;
+}
+.exec-empty p { margin: 0; }
+.exec-empty span { font-size: var(--fs-hint); }
+
+.exec-cycle-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 10px;
+}
+.exec-cycle-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1.5px solid var(--ink-900);
+  border-radius: 6px;
+  background: var(--paper-2);
+  color: var(--text-on-paper);
+}
+.exec-cycle-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.exec-cycle-key {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--yellow);
+  color: var(--ink-900);
+  font-weight: 700;
+}
+.exec-id {
+  font-size: 11px;
+  color: var(--text-on-paper-muted);
+  overflow-wrap: anywhere;
+}
+.exec-progress { font-size: var(--fs-hint); }
+.exec-cycle-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.exec-entry-badge {
+  border: 1px solid var(--green);
+  color: var(--green);
+}
+.exec-ws { color: var(--text-on-paper-muted); }
+.exec-ws.is-available {
+  border-color: var(--green);
+  color: var(--green);
+}
+.exec-evidence.tone-green,
+.exec-candidate.tone-green { border-color: var(--green); color: var(--green); }
+.exec-evidence.tone-red,
+.exec-candidate.tone-red { border-color: var(--red); color: var(--red); }
+.exec-subissue {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: rgba(139, 132, 150, .08);
+}
+.exec-subissue h5 {
+  margin: 0 0 3px;
+  font-size: var(--fs-hint);
+  color: var(--text-on-paper-muted);
+}
+.exec-subissue ul {
+  margin: 0;
+  padding-left: 16px;
+  font-size: var(--fs-hint);
+}
+.exec-subissue p { margin: 0; font-size: var(--fs-hint); }
+.exec-blockers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.exec-slice-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.exec-slice {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px;
+  border: 1px solid rgba(139, 132, 150, .35);
+  border-radius: 5px;
+  background: var(--paper-1, transparent);
+}
+.exec-slice-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.exec-slice-name { font-weight: 600; }
+.exec-role { font-size: var(--fs-hint); }
+.exec-slice-ids {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.exec-deps {
+  font-size: var(--fs-hint);
+  overflow-wrap: anywhere;
+}
+.exec-slice-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.exec-slice-empty { font-size: var(--fs-hint); }
+.exec-flat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.exec-flat h4 { margin: 0; }

@@ -836,10 +836,17 @@ FindingStatusLiteral = Literal[
 
 class FindingOut(BaseModel):
     id: str
+    # v1.8x #232: stable identity is ``id``; ``finding_id`` is the canonical
+    # API alias (spec Appendix A / registry #70). Artifacts link by this id.
+    finding_id: str | None = None
     task_id: str
     author_role: str
     workflow_id: str | None = None
     step_id: str | None = None
+    # Execution coordinates; ``slice_id`` supersedes ``step_id`` for new reads.
+    slice_id: str | None = None
+    cycle_id: str | None = None
+    loop_item_id: str | None = None
     run_id: str | None = None
     title: str
     risk_type: str
@@ -1517,6 +1524,10 @@ class FindingIn(BaseModel):
     confidence: int = 0
     workflow_id: str | None = None
     step_id: str | None = None
+    # v1.8x #232 execution coordinates; slice_id supersedes step_id.
+    slice_id: str | None = None
+    cycle_id: str | None = None
+    loop_item_id: str | None = None
     run_id: str | None = None
 
 
@@ -1540,6 +1551,9 @@ class FindingPatch(BaseModel):
     confidence: int | None = None
     workflow_id: str | None = None
     step_id: str | None = None
+    slice_id: str | None = None
+    cycle_id: str | None = None
+    loop_item_id: str | None = None
     run_id: str | None = None
 
 
