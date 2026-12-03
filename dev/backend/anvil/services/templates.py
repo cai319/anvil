@@ -55,6 +55,11 @@ def _definition_hash(definition: dict) -> str:
 
 def _slots(definition: dict) -> dict[str, dict]:
     out: dict[str, dict] = {}
+    if definition.get("schema_version") == 2:
+        for raw in definition.get("meeple_slots") or []:
+            if isinstance(raw, dict) and str(raw.get("meeple_key") or ""):
+                out[str(raw["meeple_key"])] = raw
+        return out
     for raw in definition.get("role_slots") or []:
         if isinstance(raw, dict) and str(raw.get("key") or ""):
             out[str(raw["key"])] = raw
@@ -67,6 +72,17 @@ def _steps(definition: dict) -> list[dict]:
 
 def used_slot_keys(definition: dict) -> set[str]:
     used: set[str] = set()
+    if definition.get("schema_version") == 2:
+        for step in _steps(definition):
+            for field in ("meeple_slot", "verifier_meeple", "reviewer_meeple"):
+                if step.get(field):
+                    used.add(str(step[field]))
+            loop = step.get("loop")
+            if isinstance(loop, dict):
+                for logical in loop.get("body") or []:
+                    if isinstance(logical, dict) and logical.get("meeple_slot"):
+                        used.add(str(logical["meeple_slot"]))
+        return used
     for step in _steps(definition):
         if step.get("role_slot"):
             used.add(str(step["role_slot"]))
@@ -319,7 +335,10 @@ def _substitute(value, mapping: dict[str, str]):
 
 
 def compile_definition(definition: dict, role_mapping: dict[str, str]) -> dict:
-    """把 role_slot 模板编译成 workflow 引擎可直接消费的 definition。"""
+    """把 role_slot / meeple_slot 模板编译成 workflow definition。"""
+    if definition.get("schema_version") == 2:
+        from .template_v2 import compile_template_v2
+        return compile_template_v2(definition, role_mapping)
     slots = _slots(definition)
     used = used_slot_keys(definition)
     missing = sorted(k for k in used if not role_mapping.get(k))
@@ -359,6 +378,9 @@ def compile_definition(definition: dict, role_mapping: dict[str, str]) -> dict:
 
 def validate_template(conn: sqlite3.Connection, definition: dict,
                       layout: dict | None = None) -> list[dict]:
+    if definition.get("schema_version") == 2:
+        from .template_v2 import validate_template_v2
+        return validate_template_v2(definition)
     issues = _shape_issues(definition, layout)
     if any(i["severity"] == "error" for i in issues):
         return issues
@@ -809,6 +831,9 @@ def validate_mapping(conn: sqlite3.Connection, definition: dict,
                      role_mapping: dict[str, str],
                      task: dict | None = None,
                      *, allow_equal_decide_verify: bool = False) -> list[dict]:
+    if definition.get("schema_version") == 2:
+        from .template_v2 import validate_mapping_v2
+        return validate_mapping_v2(conn, definition, role_mapping, task)
     issues: list[dict] = []
     slots = _slots(definition)
     used = used_slot_keys(definition)
@@ -855,6 +880,14 @@ def _workflow_roles(definition: dict) -> set[str]:
             roles.add(str(step["role"]))
         if step.get("reviewer"):
             roles.add(str(step["reviewer"]))
+        nested = step.get("loop")
+        if isinstance(nested, dict):
+            for logical in nested.get("body") or []:
+                if isinstance(logical, dict) and logical.get("role"):
+                    roles.add(str(logical["role"]))
+            for role in (nested.get("roles") or {}).values():
+                if role:
+                    roles.add(str(role))
     loop = definition.get("loop")
     if isinstance(loop, dict):
         for phase in LOOP_PHASES:
