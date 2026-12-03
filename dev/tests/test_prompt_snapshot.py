@@ -21,13 +21,13 @@ PROTOCOL_HASHES = {
     "SUBAGENT_AUDIT_PROTOCOL": "5315c430bd2e187b0cfe7392b1aebc149cc25f3e3c0014e80297b077be7db066",
     "DISPATCH_PROTOCOL": "103b24169422fbd1ac49f50ee5d8846ad95419536c9d55a34585697cecb742dd",
     "REPLY_DELEGATION_PROTOCOL": "8dc2a3d261ebe5d8c31c905f3c1028fb729354497dc4d1cb6e3eaf539ce83c1e",
-    "PROTOCOL": "43674435b557b0564941a6a6cb74b3bb371eb2647630129be8e42d110f129cfd",
-    "REPLY_PROTOCOL": "70116e603a3dba12c514d3c34b3fbc0b7183070136cd10f6993335e19a4695da",
-    "STEP_PROTOCOL": "448df22bad6d26782f21876adf270862d0a0d30b1ca163093913d1556453faed",
+    "PROTOCOL": "4cfab30abc7a83ba52a73b40d1c6a5670d8fcefef66503a757027fc94fb59d1a",
+    "REPLY_PROTOCOL": "70aee4c85cea3d7103b04032c78fdb9ce3029f430a0b7e7fb1d18d6979a03758",
+    "STEP_PROTOCOL": "6ff05ffc05a22f6468afbbf8461d1c987e5afedd5de3c890ec7ce62e4a714024",
     "FINDING_WRITE_PROTOCOL": "3351d2138dbf79535ecb270f7fbf883d33b4e0463f5cd9b831d444ba3c3cba88",
     "FINDING_PROTOCOL": "fed4acb9d895e71adca970b94a917f78347f102795c9e6895f239bacf2f69cff",
     "STEP_FINDING_PROTOCOL": "068aba37f396c6c234dd39c3fb65e7384f055e6aa37470c3bcd5e35c49b901ae",
-    "PLANNING_PROTOCOL": "ea4cead359a2e132a77ee57f07334c132e2313ca932ae762d700c7bd89bb117f",
+    "PLANNING_PROTOCOL": "359fb2d64341c26ff2bd072bdf8ad24f76a55060bb35536f06655afedd1a000b",
     "REVISION_PROTOCOL": "2b528956dc6c6b021fff68ecb7d9494aeba5407e6780afcfd56fb605ee9ec934",
 }
 
@@ -102,3 +102,16 @@ def test_run_prompt_kind_is_single_source(tmp_path):
         assert nodes._protocol_for_run(conn, {"prompt": "普通任务"}) == render.PROTOCOL
     finally:
         conn.close()
+
+
+def test_execution_and_role_dialogue_rules_are_injected():
+    from anvil.graph import render
+    for name in ("STEP_PROTOCOL", "PROTOCOL"):
+        text = getattr(render, name)
+        assert "事务处理发言规范" in text
+        assert "已完成／进行中／受阻" in text
+        assert "【观点】【依据】【请求对方】" in text
+    for name in ("STEP_PROTOCOL", "PROTOCOL", "PLANNING_PROTOCOL",
+                 "REPLY_PROTOCOL"):
+        assert "角色间对话规范" in getattr(render, name)
+    assert "【结论】" in render.REPLY_PROTOCOL

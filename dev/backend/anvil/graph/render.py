@@ -20,6 +20,8 @@ DELIVERABLE_MANIFEST = prompt_text("shared/deliverable-manifest")
 
 # 面向自然人：所有可能向人类发消息的 run 都注入；协议自律优先，硬校验只兜底。
 HUMAN_COMMUNICATION_PROTOCOL = prompt_text("shared/human-communication")
+EXECUTION_REPORT_PROTOCOL = prompt_text("shared/execution-reporting")
+ROLE_DIALOGUE_PROTOCOL = prompt_text("shared/role-dialogue")
 
 # 子任务 = 委派工单：默认不建；只有跨角色/跨 turn 的强依赖才拆。
 COLLABORATION_PROTOCOL = prompt_text("shared/collaboration")
@@ -45,6 +47,7 @@ PROTOCOL = (
 ) + ("\n\n" + COLLABORATION_PROTOCOL + "\n" + DELEGATION_PROTOCOL + "\n"
      + DISPATCH_PROTOCOL + "\n"
      + DELIVERABLE_MANIFEST + "\n" + HUMAN_COMMUNICATION_PROTOCOL + "\n"
+     + EXECUTION_REPORT_PROTOCOL + "\n" + ROLE_DIALOGUE_PROTOCOL + "\n"
      + ATTACHMENT_BUDGET)
 
 # v1.50 RSI 反思：一次性 no-task run，只读证据，严格 JSON 输出。
@@ -56,7 +59,8 @@ RSI_REFLECT_PROTOCOL = (
 REPLY_PROTOCOL = (
     prompt_text("stages/reply")
 ) + ("\n\n" + REPLY_DELEGATION_PROTOCOL + "\n" + DISPATCH_PROTOCOL
-     + "\n" + DELIVERABLE_MANIFEST + "\n" + HUMAN_COMMUNICATION_PROTOCOL)
+     + "\n" + DELIVERABLE_MANIFEST + "\n" + HUMAN_COMMUNICATION_PROTOCOL
+     + "\n" + ROLE_DIALOGUE_PROTOCOL)
 
 # 工作流步骤协议：角色执行一个 workflow step（不是整个 task）。
 STEP_PROTOCOL = (
@@ -64,6 +68,7 @@ STEP_PROTOCOL = (
 ) + ("\n\n" + COLLABORATION_PROTOCOL + "\n" + DELEGATION_PROTOCOL + "\n"
      + DISPATCH_PROTOCOL + "\n"
      + DELIVERABLE_MANIFEST + "\n" + HUMAN_COMMUNICATION_PROTOCOL + "\n"
+     + EXECUTION_REPORT_PROTOCOL + "\n" + ROLE_DIALOGUE_PROTOCOL + "\n"
      + ATTACHMENT_BUDGET)
 
 # 问题板（Issue Board）：reviewer 在任务内填写结构化安全 findings。
@@ -85,7 +90,7 @@ STEP_FINDING_PROTOCOL = FINDING_WRITE_PROTOCOL + (
 # P1-0 计划先行：规划者（leader）的专用协议。规划 → 草案 → @human → 挂起；不亲自实现。
 PLANNING_PROTOCOL = (
     prompt_text("stages/planning")
-) + "\n\n" + HUMAN_COMMUNICATION_PROTOCOL
+) + "\n\n" + HUMAN_COMMUNICATION_PROTOCOL + "\n" + ROLE_DIALOGUE_PROTOCOL
 
 # 规划前澄清协议：只澄清意图、产出任务简报；不规划、不实现、不建草案。
 CLARIFY_PROTOCOL = (
