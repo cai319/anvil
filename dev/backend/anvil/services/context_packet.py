@@ -17,10 +17,10 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .. import config
-from ..util import jloads, now_iso
+from ..util import jloads
 
 ADDRESS_FLAT_SLICE = "flat_slice"
 ADDRESS_LOOP_FIRST_SLICE = "loop_first_slice"
