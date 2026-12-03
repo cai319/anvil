@@ -3,6 +3,8 @@
 
 export type SseTopic = "connected" | "tick" | "task" | "proposal";
 
+export const EVENT_SCHEMA_VERSION = 2;
+
 export interface ConnectedPayload {
   task_id?: string | null;
   workflow_id?: string | null;

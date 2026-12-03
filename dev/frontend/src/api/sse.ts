@@ -6,13 +6,14 @@ import {
   type SseStatus,
   type SseStatusEvent,
 } from "./sseState";
-import type {
-  AnvilEvent,
-  ConnectedPayload,
-  ProposalPayload,
-  SseTopic,
-  TaskPayload,
-  TickPayload,
+import {
+  EVENT_SCHEMA_VERSION,
+  type AnvilEvent,
+  type ConnectedPayload,
+  type ProposalPayload,
+  type SseTopic,
+  type TaskPayload,
+  type TickPayload,
 } from "./sseEvents.generated";
 
 export type { AnvilEvent, SseTopic } from "./sseEvents.generated";
@@ -43,15 +44,19 @@ export function parseAnvilEvent(raw: unknown): AnvilEvent | null {
   const topic = rawTopic as SseTopic;
   const payload = isRecord(raw.payload) ? raw.payload : {};
   const at = typeof raw.at === "string" ? raw.at : "";
+  const eventSchemaVersion =
+    typeof raw.event_schema_version === "number"
+      ? raw.event_schema_version
+      : EVENT_SCHEMA_VERSION;
   switch (topic) {
     case "connected":
-      return { topic, payload: payload as ConnectedPayload, at };
+      return { topic, payload: payload as ConnectedPayload, event_schema_version: eventSchemaVersion, at };
     case "tick":
-      return { topic, payload: payload as TickPayload, at };
+      return { topic, payload: payload as TickPayload, event_schema_version: eventSchemaVersion, at };
     case "task":
-      return { topic, payload: payload as TaskPayload, at };
+      return { topic, payload: payload as TaskPayload, event_schema_version: eventSchemaVersion, at };
     case "proposal":
-      return { topic, payload: payload as ProposalPayload, at };
+      return { topic, payload: payload as ProposalPayload, event_schema_version: eventSchemaVersion, at };
     default:
       return null;
   }
@@ -160,7 +165,12 @@ function ensureEventSource(): EventSource | null {
     retryAttempt = 0;
     setSseStatus("connected");
     if (everConnected) {
-      notifyEvent({ topic: "connected", payload: {}, at: new Date().toISOString() });
+      notifyEvent({
+        topic: "connected",
+        payload: {},
+        event_schema_version: EVENT_SCHEMA_VERSION,
+        at: new Date().toISOString(),
+      });
     }
     everConnected = true;
   });

@@ -38,6 +38,18 @@ describe("parseAnvilEvent", () => {
     const ev = parseAnvilEvent({ topic: "proposal", at: "x" });
     expect(ev?.payload).toEqual({});
   });
+
+  it("preserves the envelope schema version and defaults it when absent", () => {
+    const withVersion = parseAnvilEvent({
+      topic: "task",
+      payload: {},
+      event_schema_version: 7,
+      at: "x",
+    });
+    expect(withVersion?.event_schema_version).toBe(7);
+    const withoutVersion = parseAnvilEvent({ topic: "task", payload: {}, at: "x" });
+    expect(withoutVersion?.event_schema_version).toBe(2);
+  });
 });
 
 describe("AnvilEvent is a discriminated union on topic", () => {
@@ -45,6 +57,7 @@ describe("AnvilEvent is a discriminated union on topic", () => {
     const ev: AnvilEvent = {
       topic: "task",
       payload: { id: "T-1" },
+      event_schema_version: 2,
       at: "x",
     };
     if (ev.topic === "task") {

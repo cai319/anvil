@@ -192,6 +192,8 @@ def render_frontend_ts() -> str:
         "",
         f"export type SseTopic = {topic_union};",
         "",
+        f"export const EVENT_SCHEMA_VERSION = {EVENT_SCHEMA_VERSION};",
+        "",
     ]
     for topic in SSE_EVENT_TOPICS:
         chunks.append(_render_payload(
