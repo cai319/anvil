@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { api, isOnboardingRole, type Role } from "../../api/client";
 import { IntentBriefCard } from "../../components/IntentBriefCard";
 import { ClarifyQuestions, parseClarifyQuestions } from "../../components/ClarifyQuestions";
@@ -19,6 +19,46 @@ import {
 } from "./taskDetailHelpers";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
+/** 直接回复某条 @human：自动路由回发送者，不用用户手写 @。 */
+function HumanReplyBox({ taskId, target, onSent }: {
+  taskId: string;
+  target: string;
+  onSent: () => void;
+}) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const send = () => {
+    const message = text.trim();
+    if (!message || busy) return;
+    setBusy(true);
+    setError(null);
+    void api.mentionTask(taskId, target, message)
+      .then(() => { setText(""); onSent(); })
+      .catch((e) => setError(String(e)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="human-reply-box">
+      <input
+        value={text}
+        placeholder={`直接回复 ${target}（也可在下方输入框 @ 回复）`}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            send();
+          }
+        }}
+        disabled={busy}
+      />
+      <button className="small primary" onClick={send}
+        disabled={busy || !text.trim()}>回复</button>
+      {error && <span className="error small">{error}</span>}
+    </div>
+  );
+}
+
 export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
   // 父级已保证 task 非空（否则不会渲染本面板）；这里用断言避免在 hooks 之前提前返回。
   const task = model.task!;
@@ -32,6 +72,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
   } = model;
 
   const assignableRoles = roles.filter((r) => !r.deleted && !isOnboardingRole(r));
+  const pendingDrafts = drafts.filter((d) => d.status === "pending");
 
   // 优先联想任务参与角色；Cindy（onboarding 助理）和 task.planner 指向的真实角色始终加入：
   // 系统 @human 通知由它们发出，human 需要能直接 @ 回去答复。
@@ -744,10 +785,91 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                         />
                       );
                     })()}
+                    {d.mention === "human" && !decisionCard && !showClarify
+                      && !SYSTEM_SENDERS[role] && role !== "human" && (
+                      <HumanReplyBox taskId={id} target={role}
+                        onSent={() => { void refresh(); }} />
+                    )}
                   </div>
                 </div>
               );
             })}
+
+            {(pendingDrafts.length > 0 || task.status === "in_review") && (
+              <div className="chat-human-actions">
+                {pendingDrafts.map((draft) => (
+                  <div className="chat-action-card" key={draft.id}>
+                    <div>
+                      <strong>
+                        {draft.kind === "role_suggestion"
+                          ? "待审批的角色建议"
+                          : draft.kind === "workflow_revision"
+                            ? "待审批的工作流修订"
+                            : "待审批的工作流草案"}
+                      </strong>
+                      <span className="muted"> · {draft.goal}</span>
+                    </div>
+                    <div className="card-actions">
+                      <button className="small primary" disabled={busy}
+                        onClick={() => act(async () => {
+                          if (draft.kind === "workflow"
+                              && workflow?.status === "running") {
+                            const ok = await confirmDialog({
+                              title: "终止当前执行并重新开始？",
+                              message: "批准后会终止当前执行并从头开始；旧执行保留为历史。",
+                              confirmLabel: "终止并重跑",
+                              danger: true,
+                            });
+                            if (!ok) return;
+                            await api.approveDraft([draft.id], {
+                              restart_running: true,
+                              restart_reason: "从任务会话交互卡批准草案",
+                            });
+                          } else {
+                            await api.approveDraft([draft.id]);
+                          }
+                          await Promise.all([
+                            refresh(), refreshWorkflow(),
+                            api.listDrafts(id).then(setDrafts).catch(() => {}),
+                          ]);
+                        })}>批准并启动</button>
+                      <button className="small danger" disabled={busy}
+                        onClick={() => {
+                          void (async () => {
+                            const ok = await confirmDialog({
+                              title: "驳回这份草案？",
+                              message: "驳回后 Cindy 会根据任务状态决定是否重新规划。",
+                              confirmLabel: "驳回",
+                              danger: true,
+                            });
+                            if (!ok) return;
+                            await act(async () => {
+                              await api.rejectDraft(draft.id);
+                              await Promise.all([
+                                refresh(),
+                                api.listDrafts(id).then(setDrafts).catch(() => {}),
+                              ]);
+                            });
+                          })();
+                        }}>驳回</button>
+                      <a className="small" href="/inbox">在收件箱处理</a>
+                    </div>
+                  </div>
+                ))}
+                {task.status === "in_review" && (
+                  <div className="chat-action-card">
+                    <div><strong>该任务等待你评审</strong></div>
+                    <div className="card-actions">
+                      <button className="small primary" disabled={busy}
+                        onClick={() => act(() => api.reviewTask(id, true))}>通过</button>
+                      <button className="small danger" disabled={busy}
+                        onClick={() => act(() => api.reviewTask(id, false))}>驳回</button>
+                      <a className="small" href="/inbox">在收件箱处理</a>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           {/* 评论 / @提及 框 */}

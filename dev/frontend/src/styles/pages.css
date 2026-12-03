@@ -277,6 +277,48 @@ dd { margin: 0; }
   0% { background: rgba(250, 204, 21, 0.32); }
   100% { background: rgba(250, 204, 21, 0.14); }
 }
+/* 会话内的人机交互：快速回复与待审批操作卡。 */
+.human-reply-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+.human-reply-box input {
+  flex: 1 1 14rem;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: 12px;
+}
+.chat-human-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 4px;
+}
+.chat-action-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.chat-action-card .card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 .thread-avatar {
   width: 32px; height: 32px; border-radius: 9px; flex: none;
   display: grid; place-items: center;
