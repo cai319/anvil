@@ -117,6 +117,8 @@ def append_memory(conn: sqlite3.Connection, role: str, content: str, *,
             "id": existing["id"], "card_id": existing["id"],
             "role_slug": role, "content": text, "owner": role,
             "status": existing["status"], "path": existing["path"],
+            "scope": "role", "cycle_key": None,
+            "visibility": knowledge_service.visibility_for_scope("role"),
             "deduped": True,
         }
 
@@ -294,6 +296,7 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
     return {
         "id": row["id"] if row else nid, "role_slug": role, "path": clean_path,
         "kind": meta["kind"], "scope": meta["scope"],
+        "visibility": knowledge_service.visibility_for_scope(meta["scope"]),
         "task_id": meta.get("task_id"), "source_task": meta.get("source_task"),
         "slice_key": meta.get("slice_key"),
         "cycle_key": meta.get("slice_key"),
@@ -350,12 +353,15 @@ def search_memory(conn: sqlite3.Connection, role: str, q: str,
             (_fts_query(q), role, limit),
         ).fetchall()
         memories = [{"role_slug": r["role_slug"], "content": r["content"],
-                     "score": r["score"], "owner": "self"} for r in rows]
+                     "score": r["score"], "owner": "self",
+                     "visibility": knowledge_service.visibility_for_scope("role")}
+                    for r in rows]
     except sqlite3.OperationalError:
         like = f"%{q}%"
         memories = [
             {"role_slug": r["role_slug"], "content": r["content"],
-             "score": None, "owner": "self"}
+             "score": None, "owner": "self",
+             "visibility": knowledge_service.visibility_for_scope("role")}
             for r in conn.execute(
                 "SELECT role_slug, content, created_at FROM memories "
                 "WHERE owner = ? AND status='active' AND content LIKE ? "
@@ -381,6 +387,7 @@ def search_memory(conn: sqlite3.Connection, role: str, q: str,
             "role_slug": role, "content": h["content"], "score": h["score"],
             "owner": "self", "kind": h["kind"], "path": h["path"],
             "scope": h["scope"], "task_id": h["task_id"],
+            "cycle_key": h.get("cycle_key"), "visibility": h.get("visibility"),
             "snippet": h["snippet"],
         } for h in hits]
     except sqlite3.OperationalError:
