@@ -47,6 +47,10 @@ def step_submit(
     slice_spec_file: str = typer.Option(
         "", "--slice-spec-file",
         help="切片 spec JSON 文件（仅 slice scope 步骤；提交后引擎在 base 上跑红校验）"),
+    candidate_version_ref: str = typer.Option(
+        "", "--candidate-version-ref",
+        help="不可变候选引用：git:<sha> / artifact:<digest> / manifest:<sha256>；"
+             "可变路径或分支会被拒绝"),
     json_out: bool = typer.Option(False, "--json"),
 ):
     """提交当前工作流步骤（完成后必须调用；不要用 task submit）。"""
@@ -70,6 +74,8 @@ def step_submit(
         if not isinstance(body["slice_spec"], dict):
             _usage_error("--slice-spec-file 顶层必须是 JSON 对象",
                          "字段：acceptance/seam/out_of_scope/contract/deliverables/stubs。")
+    if candidate_version_ref:
+        body["candidate_version_ref"] = candidate_version_ref
     out = _call("POST", f"/api/v1/workflows/{workflow_id}/steps/{step_id}/submit", body)
     if json_out:
         _emit(out, True)

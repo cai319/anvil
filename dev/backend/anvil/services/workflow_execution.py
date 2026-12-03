@@ -906,7 +906,8 @@ def submit_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str,
                 summary: str | None, run_id: str | None = None,
                 evidence: list | None = None,
                 changed_paths: list | None = None,
-                slice_spec: dict | None = None) -> dict:
+                slice_spec: dict | None = None,
+                candidate_version_ref: str | None = None) -> dict:
     """角色提交当前步骤（anvil step submit）。gate 步骤进入人工审核。
 
     只读准备（git/产物/slice/numstat 等）在全局生命周期锁之外完成，锁内只做
@@ -932,7 +933,8 @@ def submit_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str,
             operation="submit_step"):
         return _submit_step_locked(
             conn, wid, step_id, role, summary, run_id, evidence, changed_paths,
-            slice_spec, prepared=prepared)
+            slice_spec, prepared=prepared,
+            candidate_version_ref=candidate_version_ref)
 
 
 def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: str,
@@ -940,7 +942,8 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
                         evidence: list | None = None,
                         changed_paths: list | None = None,
                         slice_spec: dict | None = None,
-                        prepared: dict | None = None) -> dict:
+                        prepared: dict | None = None,
+                        candidate_version_ref: str | None = None) -> dict:
     from . import run_caps
     from . import runs as runs_service
 
@@ -1046,13 +1049,24 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
                     raise ConflictError(f"lock_violation: {exc}") from exc
     diff_stats = prepared["diff_stats"]
     now = now_iso()
+    # v1.8x #226: bind the submitted artifact to an immutable candidate. A
+    # mutable path/branch is rejected here, before any state is written.
+    candidate_id = None
+    if candidate_version_ref:
+        from . import evidence_release
+        candidate = evidence_release.register_candidate_ref(
+            conn, wid, candidate_version_ref, slice_id=step_id,
+            created_by=role, now=now, commit=False)
+        candidate_id = candidate["candidate_version_id"]
     # CAS：只有仍处于 running 的步骤才能提交，避免与 fail/terminate/rework 竞态
     # 把已结束步骤写回 submitted（形成 orphan run / 重复 packet）。
     submitted = workflow_state.transition_step(
         conn, wid, step_id, "submitted", from_statuses=("running",),
         fields={"summary": summary,
                 "evidence_json": jdumps(normalized or step.get("evidence") or []),
-                "diff_stats_json": jdumps(diff_stats)},
+                "diff_stats_json": jdumps(diff_stats),
+                **({"candidate_version_id": candidate_id}
+                   if candidate_id else {})},
         expressions=(
             ("artifact_verify_json=COALESCE(?, artifact_verify_json)",
              (jdumps(artifact_verify) if artifact_verify is not None else None,)),
@@ -1069,6 +1083,7 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     shadow_agent_evidence(
         conn, task_id=wf["task_id"], workflow_id=wid, slice_id=step_id,
         run_id=step["run_id"], attempt_id=step["run_id"],
+        candidate_version_id=candidate_id,
         payload=normalized or step.get("evidence") or [],
         submitted_at=now,
     )

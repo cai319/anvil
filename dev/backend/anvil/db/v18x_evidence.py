@@ -9,6 +9,8 @@ import hashlib
 import json
 import sqlite3
 
+from .constants import _add_column, _has_column
+
 
 _EVIDENCE_SCHEMA = (
     """
@@ -67,12 +69,39 @@ _EVIDENCE_SCHEMA = (
     "ON agent_evidence(workflow_id, slice_id, submitted_at)",
     "CREATE INDEX IF NOT EXISTS idx_acceptance_evidence_slice "
     "ON acceptance_evidence(workflow_id, slice_id, verified_at)",
+    # #226: release transaction receipts. Only a fully verified candidate gets
+    # a row; rejected attempts leave no half-written state.
+    """
+    CREATE TABLE IF NOT EXISTS evidence_releases (
+        release_id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL,
+        slice_id TEXT,
+        candidate_version_id TEXT NOT NULL,
+        revision_id TEXT NOT NULL,
+        rule_ids_json TEXT NOT NULL DEFAULT '[]',
+        evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+        checks_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'released',
+        digest TEXT,
+        released_by TEXT NOT NULL,
+        released_at TEXT NOT NULL,
+        invalidated_at TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_evidence_releases_workflow "
+    "ON evidence_releases(workflow_id, released_at)",
 )
 
 
 def ensure_evidence_expand(conn: sqlite3.Connection) -> None:
     for statement in _EVIDENCE_SCHEMA:
         conn.execute(statement)
+    # v1.8x #226 additive columns on the #213 shadow tables.
+    _add_column(conn, "candidate_versions", "revision_id TEXT")
+    _add_column(conn, "candidate_versions",
+                "artifacts_json TEXT NOT NULL DEFAULT '[]'")
+    _add_column(conn, "acceptance_evidence", "release_id TEXT")
+    _add_column(conn, "workflow_steps", "candidate_version_id TEXT")
 
 
 def _hid(prefix: str, *parts: object) -> str:

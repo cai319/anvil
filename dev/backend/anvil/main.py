@@ -28,7 +28,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from . import config, run_status
 from . import shutdown as shutdown_service
 from .api import (
-    actions, agent_inbox, board, check_jobs, context_slots, event_log, events, feature_flags, findings, governance, inbox, knowledge_repos, memory, poc_jobs, reminders, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
+    actions, agent_inbox, board, check_jobs, context_slots, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, poc_jobs, reminders, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
 )
 from .db import connect, open_conn
 from .deps import close_request_conn, token_is_valid
@@ -441,6 +441,8 @@ def create_app(
     app.include_router(agent_inbox.router, prefix="/api/v1", tags=["agent-inbox"])
     app.include_router(actions.router, prefix="/api/v1", tags=["actions"])
     app.include_router(workflow.router, prefix="/api/v1", tags=["workflow"])
+    app.include_router(
+        evidence_release.router, prefix="/api/v1", tags=["evidence-release"])
     app.include_router(memory.router, prefix="/api/v1", tags=["memory"])
     app.include_router(knowledge_repos.router, prefix="/api/v1/knowledge", tags=["knowledge-repos"])
     app.include_router(workspaces.router, prefix="/api/v1", tags=["workspaces"])

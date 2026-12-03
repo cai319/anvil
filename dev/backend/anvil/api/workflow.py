@@ -452,7 +452,7 @@ def submit_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
         wf = services.workflow.submit_step(
             conn, wid, sid, auth.role or "", body.get("summary"), auth.run_id,
             body.get("evidence"), body.get("changed_paths"),
-            body.get("slice_spec"))
+            body.get("slice_spec"), body.get("candidate_version_ref"))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except QuotaExceeded as exc:
