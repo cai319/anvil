@@ -32,7 +32,8 @@ from anvil import api_models
 # Re-captured for #224: added context-slot bind/decision/list/reap routes.
 # Re-captured for #223: added entry-material delivery/read, Working Set submit
 # and Working Set binding routes.
-OPENAPI_SHA256 = "8428da71f3c78c4764c1354008a393fa797405898f8579f18623b514ec828adb"
+# Re-captured for #222: added GET /runs/{rid}/visibility (typed projection).
+OPENAPI_SHA256 = "58a8fbf823e52f48e4f11f05c0f5e60a68122d290ea03c011c4649641e04b436"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

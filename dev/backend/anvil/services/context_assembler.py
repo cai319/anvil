@@ -196,7 +196,7 @@ def _dedupe_blocks_by_name(blocks) -> list[dict]:
 
 def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
                   slice_key: str | None, budget_chars: int,
-                  *, memo=None) -> tuple[str, str]:
+                  *, memo=None, slice_id: str | None = None) -> tuple[str, str]:
     """知识/时间线各打包一次，复用 CIC 的块构建逻辑。
 
     知识块与时间线块先按 name 去重，再从同一个 ``budget_chars`` 预算里分配：
@@ -206,9 +206,12 @@ def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
     from . import knowledge as knowledge_service
     from .context_engine import build_context_blocks
 
+    kwargs = {"slice_key": slice_key, "memo": memo}
+    if slice_id:
+        kwargs["slice_id"] = slice_id
     blocks = _dedupe_blocks_by_name(
         block for block in build_context_blocks(
-            conn, role, task_id, slice_key=slice_key, memo=memo)
+            conn, role, task_id, **kwargs)
         if block.get("name") != "current_task")  # 任务契约单独构建，避免重复
     knowledge_blocks: list[dict] = []
     timeline_blocks: list[dict] = []
@@ -303,17 +306,19 @@ def _plan_stage_input(conn: sqlite3.Connection, task: dict | None,
 
 
 def _warm_unread_block(conn: sqlite3.Connection, role: str,
-                       task_id: str | None, slice_key: str | None) -> str:
+                       task_id: str | None, slice_key: str | None,
+                       *, slice_id: str | None = None) -> str:
     """warm 唤醒只带**新未读**（拉模式指针），不带完整时间线 transcript。"""
     if not task_id:
         return ""
     from . import agent_inbox
 
-    count = agent_inbox.unread_count(conn, role, task_id, slice_key=slice_key)
+    count = agent_inbox.unread_count(
+        conn, role, task_id, slice_key=slice_key, slice_id=slice_id)
     if not count:
         return ""
     items = agent_inbox.items(
-        conn, role, task_id, limit=3, slice_key=slice_key)
+        conn, role, task_id, limit=3, slice_key=slice_key, slice_id=slice_id)
     lines = "\n".join(f"- [{i['role']}] {i['text'][:300]}" for i in items)
     return (
         f"## 未读会话（{count} 条，最近 {len(items)} 条）\n{lines}\n\n"
@@ -363,13 +368,15 @@ def _warm_state_block(conn: sqlite3.Connection, task: dict | None,
 
 def _build_warm_sections(conn: sqlite3.Connection, *, role: str,
                          task: dict | None, task_id: str | None,
-                         slice_key: str | None, wake_note: str | None) -> list[dict]:
+                         slice_key: str | None, wake_note: str | None,
+                         slice_id: str | None = None) -> list[dict]:
     """warm 包只含增量区块：wake note、新未读、简报/workflow 状态。"""
     sections: list[dict] = []
     if wake_note and str(wake_note).strip():
         sections.append(_section(
             "wake_note", "stage", "## 回到原切片上下文\n" + str(wake_note).strip()))
-    unread = _warm_unread_block(conn, role, task_id, slice_key)
+    unread = _warm_unread_block(conn, role, task_id, slice_key,
+                                slice_id=slice_id)
     if unread:
         sections.append(_section("unread", "unread", unread))
     state = _warm_state_block(conn, task, task_id)
@@ -385,6 +392,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
                       role: str, task_id: str | None, stage: str,
                       warm: bool = False, prompt: str | None = None,
                       slice_key: str | None = None,
+                      slice_id: str | None = None,
                       wake_note: str | None = None,
                       budget_chars: int | None = None,
                       memo=None) -> WakePacket:
@@ -416,7 +424,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         # warm 唤醒：只投递增量，不重复完整上下文包。
         sections = _build_warm_sections(
             conn, role=role, task=task, task_id=task_id,
-            slice_key=slice_key, wake_note=wake_note)
+            slice_key=slice_key, wake_note=wake_note, slice_id=slice_id)
         text = "\n\n".join(
             section.pop("text") for section in sections if section["text"])
         return WakePacket(
@@ -475,7 +483,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
 
     # 第一遍沿用历史分配（知识+时间线共享全部预算），保证未超预算时内容不变。
     knowledge_text, timeline_text = _pack_context(
-        conn, role, task_id, slice_key, budget, memo=memo)
+        conn, role, task_id, slice_key, budget, memo=memo, slice_id=slice_id)
     sections, text = _assemble(knowledge_text, timeline_text)
     overrun = max(0, len(text) - budget)
     if overrun:
@@ -484,7 +492,8 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         reserve = 4 if fixed_texts else 2
         remaining = max(0, budget - fixed_len - reserve)
         knowledge_text, timeline_text = _pack_context(
-            conn, role, task_id, slice_key, remaining, memo=memo)
+            conn, role, task_id, slice_key, remaining, memo=memo,
+            slice_id=slice_id)
         sections, text = _assemble(knowledge_text, timeline_text)
         overrun = max(0, len(text) - budget)
 

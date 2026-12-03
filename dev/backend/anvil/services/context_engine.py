@@ -412,11 +412,16 @@ class ContextEngineMixin:
         ).fetchone()
 
     def _slot_seen_activity(self, conn, role: str, task_id: str | None,
-                            slice_key: str | None = None) -> int:
+                            slice_key: str | None = None, *,
+                            slice_id: str | None = None) -> int:
         """当前上下文已见的最大活动 id；__global__ 槽不跟踪任务时间线。"""
         if not task_id:
             return 0
-        clause, params = self._activity_scope(task_id, slice_key)
+        if slice_id:
+            clause, params = self._visibility_scope(
+                role, task_id, slice_key, slice_id)
+        else:
+            clause, params = self._activity_scope(task_id, slice_key)
         row = conn.execute(
             f"SELECT COALESCE(MAX(id),0) AS m FROM activities WHERE {clause}",
             params,
@@ -435,12 +440,26 @@ class ContextEngineMixin:
                     (task_id, slice_key))
         return (f"task_id=? AND {expr} IS NULL", (task_id,))
 
+    @staticmethod
+    def _visibility_scope(role: str, task_id: str, cycle_key: str | None,
+                          slice_id: str) -> tuple[str, list]:
+        """#222 统一可见性投影：task/cycle/slice/private。"""
+        from .visibility import ViewerScope, activity_where
+        return activity_where(ViewerScope(
+            task_id=task_id, role_slug=role, cycle_key=cycle_key or None,
+            slice_id=slice_id))
+
     def _slot_handoff(self, conn, role: str, task_id: str | None,
-                      slice_key: str | None, since_id: int) -> str:
+                      slice_key: str | None, since_id: int, *,
+                      slice_id: str | None = None) -> str:
         """恢复会话时注入「离开期间的新进展」，避免角色用过时状态继续工作。"""
         if not task_id:
             return ""
-        clause, params = self._activity_scope(task_id, slice_key)
+        if slice_id:
+            clause, params = self._visibility_scope(
+                role, task_id, slice_key, slice_id)
+        else:
+            clause, params = self._activity_scope(task_id, slice_key)
         rows = conn.execute(
             f"""SELECT id, role_slug, kind, payload_json, created_at
                  FROM activities
@@ -867,7 +886,8 @@ class ContextEngineMixin:
             conn.close()
 
     def _context_blocks(self, conn, role: str, task_id: str | None,
-                        slice_key: str | None = None, memo=None) -> list[dict]:
+                        slice_key: str | None = None, memo=None, *,
+                        slice_id: str | None = None) -> list[dict]:
         """构建 CIC 与上下文包共用的原始块（任务头、知识、时间线、准则）。
 
         只产出块，不做预算打包：CIC 与上下文装配器各自决定如何分节、
@@ -1133,7 +1153,8 @@ class ContextEngineMixin:
         if task is not None:
             try:
                 unread = agent_inbox.unread_count(
-                    conn, role, task_id, slice_key=slice_key)
+                    conn, role, task_id, slice_key=slice_key,
+                    slice_id=slice_id)
             except Exception:  # noqa: BLE001 —— 游标异常不阻断 CIC
                 unread = 0
             if unread:
@@ -1149,7 +1170,11 @@ class ContextEngineMixin:
                     "name": "unread_inbox", "layer": "L1", "kind": "inbox",
                     "scope": "task", "source_ids": [task_id],
                 })
-            clause, params = self._activity_scope(task_id, slice_key)
+            if slice_id:
+                clause, params = self._visibility_scope(
+                    role, task_id, slice_key, slice_id)
+            else:
+                clause, params = self._activity_scope(task_id, slice_key)
             rows = conn.execute(
                 "SELECT id, role_slug, kind, payload_json FROM activities "
                 f"WHERE {clause} AND kind IN ('comment','mention','step') "
@@ -1228,12 +1253,14 @@ class ContextEngineMixin:
 
     def _build_cic(self, conn, role: str, task_id: str | None,
                    run_id: str | None = None,
-                   slice_key: str | None = None, memo=None) -> str:
+                   slice_key: str | None = None, memo=None, *,
+                   slice_id: str | None = None) -> str:
         """Constructed Initial Context：任务知识 + 可复用知识 + 最近消息/动作。"""
         from . import knowledge as knowledge_service
 
         blocks = self._context_blocks(
-            conn, role, task_id, slice_key=slice_key, memo=memo)
+            conn, role, task_id, slice_key=slice_key, memo=memo,
+            slice_id=slice_id)
         budget_chars = max(1000, int(config.CIC_COLD_BUDGET_CHARS or 32000))
         text, manifest = knowledge_service.pack_blocks_with_manifest(
             blocks, budget_chars)
@@ -1252,11 +1279,13 @@ class ContextEngineMixin:
 
 def build_context_blocks(conn, role: str, task_id: str | None,
                          *, slice_key: str | None = None,
-                         memo=None) -> list[dict]:
+                         memo=None, slice_id: str | None = None) -> list[dict]:
     """模块级入口：上下文装配器复用同一份 CIC 块构建逻辑（知识/时间线）。
 
-    ``memo`` 让同一次唤醒的投影复用这里已算出的知识/原则块。
+    ``memo`` 让同一次唤醒的投影复用这里已算出的知识/原则块；``slice_id``
+    启用 #222 的 per-Slice 可见性投影。
     """
     mixin = ContextEngineMixin()
     return mixin._context_blocks(
-        conn, role, task_id, slice_key=slice_key, memo=memo)
+        conn, role, task_id, slice_key=slice_key, memo=memo,
+        slice_id=slice_id)
