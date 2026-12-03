@@ -25,6 +25,7 @@ def _packets(conn: sqlite3.Connection, wid: str) -> list[dict]:
             item = dict(dec)
             item["reasons"] = jloads(item.pop("reasons_json", "[]"), [])
             item["rework_targets"] = jloads(item.pop("rework_targets_json", "[]"), [])
+            item["verdicts"] = jloads(item.pop("verdicts_json", "[]"), [])
             d["decisions"].append(item)
         out.append(d)
     return out
@@ -35,6 +36,8 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
     for row in conn.execute(
             "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid", (wid,)):
         d = dict(row)
+        if str(d.get("slice_kind") or "") == "loop_header":
+            continue  # 聚合节点不是 slice/步骤，不进入执行档案
         d["depends_on"] = jloads(d.pop("depends_on_json", "[]"), [])
         d["acceptance"] = jloads(d.pop("acceptance_json", "[]"), [])
         d["evidence"] = jloads(d.pop("evidence_json", "[]"), [])
@@ -155,6 +158,11 @@ def render_md(dossier: dict) -> str:
             lines.append(
                 f"- 决策：{dec.get('decider')} {dec.get('decision')} "
                 f"{dec.get('feedback') or ''}".rstrip())
+            for verdict in dec.get("verdicts") or []:
+                refs = "、".join(verdict.get("evidence_refs") or [])
+                lines.append(
+                    f"  · {verdict.get('id')} {verdict.get('status')}"
+                    + (f"（证据 {refs}）" if refs else ""))
         lines.append("")
     lines += ["## 计划 vs 实际", ""]
     diff = dossier.get("diff") or {}

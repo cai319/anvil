@@ -1,0 +1,156 @@
+"""restart_recovery phase domain (#191).
+
+Resumes runs suspended by a backend restart. Must stay ahead of advance: the
+advance watchdog would otherwise wake suspended ``system_restart`` runs first
+and bypass the recovery attempt budget.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+
+from .. import config, run_status
+from ..services import daemon as daemon_service
+from ..services import dispatch as dispatch_service
+from ..services import ledger
+from ..services import runs as runs_service
+from ..services import slice_decisions
+from ..util import seconds_since
+
+logger = logging.getLogger("anvil.scheduler")
+
+
+class RestartRecoveryPhases:
+    def _exhaust_restart_recovery(self, conn, run: dict) -> None:
+        """连续重启自动恢复超限：转 environment 并写系统通知，不标 failed。"""
+        max_attempts = max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS))
+        runs_service.mark_recovery_exhausted(
+            conn, run["id"], suspend_kind=runs_service.SUSPEND_ENVIRONMENT,
+            from_statuses=("suspended",))
+        ledger.emit(
+            conn, "run.recovery_exhausted",
+            task_id=run.get("task_id"), workflow_id=run.get("workflow_id"),
+            step_id=run.get("step_id"),
+            slice_key=run.get("cycle_key"),
+            run_id=run["id"], actor_type="system", actor="scheduler",
+            payload={
+                "reason": "system_restart_max_attempts",
+                "attempts": int(run.get("recovery_count") or 0),
+                "max_attempts": max_attempts,
+                "body": (f"后端重启后的自动恢复已达上限（{max_attempts} 次），"
+                         "该 run 已转为 environment 等待人工处理；未被标记为失败。"),
+            },
+            mirror_activity=True, activity_kind="comment",
+            activity_role="system")
+        conn.commit()
+
+    def _role_busy_or_queued(self, conn, role: str, run_id: str) -> bool:
+        """该角色是否已在执行/排队别的 run（同一角色串行，重启恢复不得叠跑）。"""
+        if conn.execute(
+                "SELECT 1 FROM runs WHERE role_slug=? AND id<>? "
+                f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)}) LIMIT 1",
+                (role, run_id)).fetchone():
+            return True
+        mgr = self._get_daemon()
+        if mgr is not None and getattr(mgr, "enabled", False):
+            try:
+                st = mgr.status(role)
+            except Exception:  # noqa: BLE001
+                st = {}
+            if st.get("switching") or daemon_service.is_busy_or_queued(st):
+                return True
+        return False
+
+    def _resume_restarted_runs(self, conn) -> None:
+        """每 tick 恢复 `suspended/system_restart` 的步骤与非步骤 run。
+
+        这是常规调度阶段（早于 advance），不再是一次性启动恢复：角色忙/排队、
+        退避未到、pump 瞬态失败而跳过的 run 会在后续 tick 继续尝试。保留
+        「同 tick 同角色只恢复一个」的串行规则，每次实际 resume 令
+        ``runs.recovery_count`` +1，沿用 3 次上限与指数退避；超限转 environment
+        并写系统通知（不标 failed），避免无限重启循环。
+        """
+        if not config.RUN_AUTO_RECOVER_ENABLED:
+            return
+        recurring = bool(getattr(config, "RESTART_RECOVERY_RECURRING", True))
+        if not recurring and self._startup_recovery_done:
+            return
+        max_attempts = max(1, int(config.RUN_AUTO_RECOVER_MAX_ATTEMPTS))
+        rows = conn.execute(
+            "SELECT r.* FROM runs r LEFT JOIN tasks t ON t.id=r.task_id "
+            "WHERE r.status='suspended' AND r.suspend_kind=? "
+            "AND (t.id IS NULL OR (t.status NOT IN ('done','closed') "
+            "AND t.archived_at IS NULL)) "
+            "ORDER BY r.started_at",
+            (runs_service.SUSPEND_SYSTEM_RESTART,)).fetchall()
+        resumed_roles: set[str] = set()
+        now_dt = datetime.now(timezone.utc)
+        for raw in rows:
+            run = dict(raw)
+            run_id = run["id"]
+            role = run["role_slug"]
+            attempts = int(run.get("recovery_count") or 0) + 1
+            # 步骤 run 必须仍与 running step 绑定；孤立的旧 run 交给 reap 路径处理。
+            if run.get("step_id"):
+                step = conn.execute(
+                    "SELECT status, run_id FROM workflow_steps "
+                    "WHERE workflow_id=? AND step_id=?",
+                    (run.get("workflow_id"), run["step_id"])).fetchone()
+                if (step is None or step["status"] != "running"
+                        or step["run_id"] != run_id):
+                    continue
+                # 该 slice 在等人工决策：重启恢复不得绕过 HITL。
+                if slice_decisions.pending_for_slice(
+                        conn, run.get("workflow_id"), run["step_id"]):
+                    continue
+            if not runs_service.suspended_auto_recoverable(conn, run):
+                continue
+            # 上限优先于角色忙判断：已达上限的 run 不该再等角色空闲。
+            if attempts > max_attempts:
+                self._exhaust_restart_recovery(conn, run)
+                continue
+            if role in resumed_roles or self._role_busy_or_queued(
+                    conn, role, run_id):
+                continue
+            # 首次恢复立即执行；后续恢复沿用指数退避（以 started_at 为上次尝试时间）。
+            if attempts >= 2:
+                last = run.get("ended_at") or run.get("started_at")
+                if last:
+                    elapsed = seconds_since(last, now=now_dt)
+                    if elapsed is not None and elapsed < (
+                            self._run_recovery_backoff(attempts)):
+                        continue
+            dispatch_service.append_wake_note(
+                conn, run_id,
+                f"[后端重启自动恢复 #{attempts}] 服务已重启，本次运行已自动恢复。"
+                "请先检查已完成的现场，再继续未完成的工作；不要重复提交已完成内容。",
+                once_marker=f"restart-recovery {run_id} #{attempts}")
+            conn.commit()
+            if not self._pump(run_id, "resume"):
+                # 失败尝试也计入恢复预算与退避：持久 pump 失败不能每 5 秒无限重试。
+                # 用 ended_at 记录本次失败时间，下一 tick 的指数退避以它为起点；
+                # 达到上限转 environment 并写通知（不标 failed）。
+                runs_service.record_recovery_attempt(
+                    conn, run_id, attempts, ended_at=now_dt.isoformat())
+                conn.commit()
+                if attempts >= max_attempts:
+                    self._exhaust_restart_recovery(
+                        conn, {**run, "recovery_count": attempts})
+                continue
+            runs_service.increment_recovery_count(conn, run_id)
+            ledger.emit(
+                conn, "run.restart_recovery",
+                task_id=run.get("task_id"), workflow_id=run.get("workflow_id"),
+                step_id=run.get("step_id"),
+                slice_key=run.get("cycle_key"),
+                run_id=run_id, actor_type="system", actor="scheduler",
+                payload={"attempt": attempts,
+                         "suspend_kind": runs_service.SUSPEND_SYSTEM_RESTART},
+                mirror_activity=True, activity_kind="run", activity_role=role)
+            resumed_roles.add(role)
+            conn.commit()
+            if not recurring:
+                # v1.69 回滚路径：成功恢复一次即视为“启动恢复完成”，后续 tick
+                # 不再重试因角色忙/退避被跳过的 run。
+                self._startup_recovery_done = True
+                break

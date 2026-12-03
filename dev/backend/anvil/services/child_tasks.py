@@ -9,6 +9,7 @@ from __future__ import annotations
 import sqlite3
 
 from . import dispatch as dispatch_service
+from . import starvation as starvation_service
 from . import tasks as tasks_service
 
 RELATION_DELEGATION = "delegation"
@@ -18,7 +19,8 @@ DISPATCH_TASK_TYPES = ("dispatch", "dispatched")
 
 def _latest_run(conn: sqlite3.Connection, task_id: str):
     return conn.execute(
-        "SELECT id, status, failure_class FROM runs WHERE task_id=? "
+        "SELECT id, status, failure_class, failure_message, suspend_kind "
+        "FROM runs WHERE task_id=? "
         "ORDER BY started_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
 
 
@@ -48,7 +50,7 @@ def _base(*, relation_type: str, relation_id, task_id: str, title, status, type_
           due_at, acceptance: list, scope_paths: list, description,
           submitted_summary, run, created_at, updated_at, blocking: bool,
           dispatch_status, return_pending: bool, return_context_key,
-          returned_at, raw: dict) -> dict:
+          returned_at, blocked_reason, blocked_since, raw: dict) -> dict:
     return {
         "relation_type": relation_type,
         "relation_id": relation_id,
@@ -69,24 +71,35 @@ def _base(*, relation_type: str, relation_id, task_id: str, title, status, type_
         "run_id": run["id"] if run is not None else None,
         "run_status": run["status"] if run is not None else None,
         "run_failure_class": run["failure_class"] if run is not None else None,
+        "run_failure_message": (run["failure_message"]
+                                if run is not None and "failure_message" in run.keys()
+                                else None),
+        "run_suspend_kind": (run["suspend_kind"]
+                             if run is not None and "suspend_kind" in run.keys()
+                             else None),
         "blocking": blocking,
         "dispatch_status": dispatch_status,
         "return_pending": return_pending,
         "return_context_key": return_context_key,
         "returned_at": returned_at,
+        "blocked_reason": blocked_reason,
+        "blocked_since": blocked_since,
         "created_at": created_at,
         "updated_at": updated_at,
         "raw": raw,
     }
 
 
-def _delegation_child(d: dict) -> dict:
+def _delegation_child(conn: sqlite3.Connection, d: dict) -> dict:
     # list_delegations 已带最新 run 的三列，避免重复查询。
     run = None
     if d.get("run_id"):
         run = {"id": d["run_id"], "status": d.get("run_status"),
-               "failure_class": d.get("run_failure_class")}
-    return _base(
+               "failure_class": d.get("run_failure_class"),
+               "failure_message": d.get("run_failure_message"),
+               "suspend_kind": d.get("run_suspend_kind")}
+    blocked = starvation_service.get(conn, d["id"])
+    child = _base(
         relation_type=RELATION_DELEGATION,
         relation_id=None,
         task_id=d["id"],
@@ -111,8 +124,19 @@ def _delegation_child(d: dict) -> dict:
         return_pending=False,
         return_context_key=None,
         returned_at=None,
+        blocked_reason=(blocked or {}).get("reason"),
+        blocked_since=(blocked or {}).get("first_seen_at"),
         raw=d,
     )
+    child.update({
+        "artifact_step_id": d.get("artifact_step_id"),
+        "blocking_step_id": d.get("blocking_step_id"),
+        "artifact_step_title": d.get("artifact_step_title"),
+        "blocking_step_title": d.get("blocking_step_title"),
+        "lineage": d.get("lineage"),
+        "reason": d.get("reason"),
+    })
+    return child
 
 
 def _dispatch_child(conn: sqlite3.Connection, d: dict) -> dict:
@@ -146,6 +170,8 @@ def _dispatch_child(conn: sqlite3.Connection, d: dict) -> dict:
         return_pending=status in ("return_ready", "returning"),
         return_context_key=d.get("return_context_key"),
         returned_at=d.get("returned_at"),
+        blocked_reason=None,
+        blocked_since=None,
         raw=d,
     )
 
@@ -154,7 +180,14 @@ def list_children(conn: sqlite3.Connection, parent_id: str) -> dict:
     """父任务下所有委派/派遣子任务的统一投影（不含 plain 子任务）。"""
     delegations = tasks_service.list_delegations(conn, parent_id)
     dispatches = dispatch_service.list_dispatches(conn, parent_id)
-    items = [_delegation_child(d) for d in delegations]
+    items = [_delegation_child(conn, d) for d in delegations]
+    for item in items:
+        item.setdefault("artifact_step_id", None)
+        item.setdefault("blocking_step_id", None)
+        item.setdefault("artifact_step_title", None)
+        item.setdefault("blocking_step_title", None)
+        item.setdefault("lineage", None)
+        item.setdefault("reason", None)
     items.extend(_dispatch_child(conn, d) for d in dispatches)
     items.sort(key=lambda item: (item.get("created_at") or "", item["task_id"]))
     return {

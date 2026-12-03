@@ -1,0 +1,1035 @@
+{
+  "inventory": [
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "create_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "create_task",
+      "path": "",
+      "response_model": "TaskOut",
+      "status_code": 201
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "assign_roles",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "assign_roles",
+      "path": "/{tid}/assign",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "assign_existing_roles",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "assign_existing_roles",
+      "path": "/{tid}/assign-existing",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "list_tasks",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "list_tasks",
+      "path": "",
+      "response_model": "list",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "task_status_summary",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "task_status_summary",
+      "path": "/status-summary",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "task_role_states_batch",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "task_role_states_batch",
+      "path": "/role-states",
+      "response_model": "TaskRoleStatesBatchOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "task_role_states",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "task_role_states",
+      "path": "/{tid}/role-states",
+      "response_model": "TaskRoleStatesOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "get_task",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "get_task",
+      "path": "/{tid}",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "get_task_deliverables",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "get_task_deliverables",
+      "path": "/{tid}/deliverables",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "create_task_deliverable",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "create_task_deliverable",
+      "path": "/{tid}/deliverables",
+      "response_model": null,
+      "status_code": 201
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "update_task_deliverable",
+      "include_in_schema": true,
+      "methods": [
+        "PATCH"
+      ],
+      "name": "update_task_deliverable",
+      "path": "/{tid}/deliverables/{did}",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "delete_task_deliverable",
+      "include_in_schema": true,
+      "methods": [
+        "DELETE"
+      ],
+      "name": "delete_task_deliverable",
+      "path": "/{tid}/deliverables/{did}",
+      "response_model": null,
+      "status_code": 204
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "get_task_deliverable_file",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "get_task_deliverable_file",
+      "path": "/{tid}/deliverables/{did}/file",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "explain_task_knowledge",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "explain_task_knowledge",
+      "path": "/{tid}/knowledge/explain",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "list_task_knowledge",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "list_task_knowledge",
+      "path": "/{tid}/knowledge",
+      "response_model": "list",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "create_task_knowledge",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "create_task_knowledge",
+      "path": "/{tid}/knowledge",
+      "response_model": "TaskKnowledgeOut",
+      "status_code": 201
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "approve_task_knowledge",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "approve_task_knowledge",
+      "path": "/{tid}/knowledge/{kid}/approve",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "update_task_knowledge",
+      "include_in_schema": true,
+      "methods": [
+        "PATCH"
+      ],
+      "name": "update_task_knowledge",
+      "path": "/{tid}/knowledge/{kid}",
+      "response_model": "TaskKnowledgeOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "promote_task_knowledge",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "promote_task_knowledge",
+      "path": "/{tid}/knowledge/{kid}/promote",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "delete_task_knowledge",
+      "include_in_schema": true,
+      "methods": [
+        "DELETE"
+      ],
+      "name": "delete_task_knowledge",
+      "path": "/{tid}/knowledge/{kid}",
+      "response_model": null,
+      "status_code": 204
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "task_timeline",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "task_timeline",
+      "path": "/{tid}/timeline",
+      "response_model": "list",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "task_activities",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "task_activities",
+      "path": "/{tid}/activities",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "task_diff",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "task_diff",
+      "path": "/{tid}/diff",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "task_config_snapshot",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "task_config_snapshot",
+      "path": "/{tid}/config-snapshot",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "task_bids",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "task_bids",
+      "path": "/{tid}/bids",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "delete_task",
+      "include_in_schema": true,
+      "methods": [
+        "DELETE"
+      ],
+      "name": "delete_task",
+      "path": "/{tid}",
+      "response_model": null,
+      "status_code": 204
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "cancel_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "cancel_task",
+      "path": "/{tid}/cancel",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "reopen_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "reopen_task",
+      "path": "/{tid}/reopen",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "archive_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "archive_task",
+      "path": "/{tid}/archive",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "unarchive_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "unarchive_task",
+      "path": "/{tid}/unarchive",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "archive_completed_tasks",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "archive_completed_tasks",
+      "path": "/archive-completed",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "patch_task",
+      "include_in_schema": true,
+      "methods": [
+        "PATCH"
+      ],
+      "name": "patch_task",
+      "path": "/{tid}",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "get_task_knowledge_repos",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "get_task_knowledge_repos",
+      "path": "/{tid}/knowledge-repos",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "reauto_task_knowledge_repos",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "reauto_task_knowledge_repos",
+      "path": "/{tid}/knowledge-repos/auto",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "accept_suggested_repo",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "accept_suggested_repo",
+      "path": "/{tid}/knowledge-repos/{repo}/accept",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "dismiss_suggested_repo",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "dismiss_suggested_repo",
+      "path": "/{tid}/knowledge-repos/{repo}/dismiss",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "claim_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "claim_task",
+      "path": "/{tid}/claim",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "unclaim_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "unclaim_task",
+      "path": "/{tid}/unclaim",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "heartbeat_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "heartbeat_task",
+      "path": "/{tid}/heartbeat",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "submit_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "submit_task",
+      "path": "/{tid}/submit",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "review_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "review_task",
+      "path": "/{tid}/review",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "list_task_subagents",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "list_task_subagents",
+      "path": "/{tid}/subagents",
+      "response_model": "list",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "list_children",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "list_children",
+      "path": "/{tid}/children",
+      "response_model": "TaskChildrenOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "list_delegations",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "list_delegations",
+      "path": "/{tid}/delegations",
+      "response_model": "list",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "list_delegation_requests",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "list_delegation_requests",
+      "path": "/{tid}/delegation-requests",
+      "response_model": "list",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "create_delegation_request",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "create_delegation_request",
+      "path": "/{tid}/delegation-requests",
+      "response_model": "DelegationRequestOut",
+      "status_code": 201
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "accept_delegation",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "accept_delegation",
+      "path": "/{tid}/delegation/accept",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "reject_delegation",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "reject_delegation",
+      "path": "/{tid}/delegation/reject",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "context_note_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "context_note_task",
+      "path": "/{tid}/note",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "comment_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "comment_task",
+      "path": "/{tid}/comment",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "mention_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "mention_task",
+      "path": "/{tid}/mention",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "list_decisions",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "list_decisions",
+      "path": "/{tid}/decisions",
+      "response_model": "list",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "plan_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "plan_task",
+      "path": "/{tid}/plan",
+      "response_model": null,
+      "status_code": 201
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "dispatch_task",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "dispatch_task",
+      "path": "/{tid}/dispatch",
+      "response_model": null,
+      "status_code": 201
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "get_clarification",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "get_clarification",
+      "path": "/{tid}/clarification",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "start_clarification",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "start_clarification",
+      "path": "/{tid}/clarification/start",
+      "response_model": null,
+      "status_code": 201
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "save_clarification_draft",
+      "include_in_schema": true,
+      "methods": [
+        "PUT"
+      ],
+      "name": "save_clarification_draft",
+      "path": "/{tid}/clarification/draft",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "confirm_clarification",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "confirm_clarification",
+      "path": "/{tid}/clarification/confirm",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "skip_clarification",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "skip_clarification",
+      "path": "/{tid}/clarification/skip",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "edit_clarification_brief",
+      "include_in_schema": true,
+      "methods": [
+        "PUT"
+      ],
+      "name": "edit_clarification_brief",
+      "path": "/{tid}/clarification/brief",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "preview_workspace_brief",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "preview_workspace_brief",
+      "path": "/{tid}/clarification/workspace-brief",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db",
+        "anvil.deps.require_human"
+      ],
+      "endpoint": "import_workspace_brief",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "import_workspace_brief",
+      "path": "/{tid}/clarification/import",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "clarification_versions",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "clarification_versions",
+      "path": "/{tid}/clarification/versions",
+      "response_model": null,
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "add_deps",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "add_deps",
+      "path": "/{tid}/deps",
+      "response_model": "TaskOut",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "create_dispatch",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "create_dispatch",
+      "path": "/{tid}/dispatches",
+      "response_model": null,
+      "status_code": 201
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "list_dispatches",
+      "include_in_schema": true,
+      "methods": [
+        "GET"
+      ],
+      "name": "list_dispatches",
+      "path": "/{tid}/dispatches",
+      "response_model": "list",
+      "status_code": null
+    },
+    {
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "endpoint": "consume_delegation_request",
+      "include_in_schema": true,
+      "methods": [
+        "POST"
+      ],
+      "name": "consume_delegation_request",
+      "path": "/delegation-requests/{rid}/consume",
+      "response_model": "TaskOut",
+      "status_code": null
+    }
+  ],
+  "openapi_path_count": 87,
+  "openapi_schema_count": 57,
+  "openapi_task_contract_sha256": "b8b3d59db950ba86fd1b0d45080b81f0bac3b5d98111ca92835b363ef68efa50"
+}

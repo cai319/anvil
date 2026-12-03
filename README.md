@@ -1,14 +1,16 @@
 # Anvil · 本地多 Agent 编排系统
 
+> 作者 / 维护者：ikaruga 00818083
+
 Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已安装的 CLI Agent（Claude Code、Codex CLI、Gemini CLI 等）抽象成长期存在的**角色**；Cindy 先澄清意图、再规划工作流，角色执行步骤，人类在关键节点审批。数据、记忆和日志都留在本机。
 
 - **后端**：FastAPI + SQLite（WAL）+ 文件系统
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.51.1（Cindy 规划前澄清、角色建议门禁、收件箱与工具治理改进）
+- **当前版本**：v1.80.0（v1.8x 执行模型：显式 Slice/Cycle/Loop、离线 v4→v5 转换、canonical 读模型、Context Packet/CIC、证据与发布；`schema.version=5` 数据库只能由 1.8x 打开。升级必须先做离线转换，见 [从 v1.7x 升级到 v1.8x](#25-从-v17x-升级到-v18x)）
 
-> 内部架构、设计、ADR 与实现状态文档仅本地保留，不随仓库发布。
+> 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
 ## 目录
 
@@ -28,9 +30,22 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **角色**：独立私有 home（`instruction.md`、`PRINCIPLES.md`、`memory/cards/`、`notes/`、日志），绑定自己的运行时和技能/MCP。角色级思考强度 `low | medium | high | max`：Cindy 默认 `max`，其他角色默认 `high`，通过 Claude Code `--effort` 注入。
 - **常驻会话**：每个角色一个长期存活的 CLI 进程；唤醒 = 投递消息；空闲 15 分钟退出，下次 `--resume` 恢复。
 - **上下文与模型窗口**：自动识别实际模型与窗口；支持 `model_pool` / 窗口下限；角色可自主重置上下文。
-- **规划前澄清**：Cindy 首次规划前分轮提问（每轮 1–3 问，第 6 轮起收束），产出可确认的任务简报；未确认或过期时服务端拒绝 workflow / workflow_revision 草案。已有 workflow、已执行、非 `todo` 任务不进入澄清。
+- **规划前澄清**：Cindy 首次规划前分轮提问（每轮 1–3 问，Cindy 主动提问最多 10 轮，第 10 轮后收束；human 的追问与修正不消耗轮次），产出可确认的任务简报；未确认或过期时服务端拒绝 workflow / workflow_revision 草案。已有 workflow、已执行、非 `todo` 任务不进入澄清。
 - **任务与工作流**：任务板、认领/租约、多角色协作；Cindy 规划 workflow，人类批准后按依赖执行。角色建议必须先于 workflow 审批解决：pending 建议阻塞审批，`authorize` 建议批准后由 planner 创建/绑定角色，完成前审批保持锁定。
 - **切片闭环**：`plan_slices + loop`。Cindy 定义 loop 的角色/阶段；运行期切片只决定粒度与轮数，不能覆盖角色。
+- **Slice/Cycle/Loop 与 slice 级决策（v1.63.0）**：slice = 一个 step 实例/块；cycle = loop 的一次迭代（原 `slice_key` 分组）；loop = step 的规划模式，支持多个/嵌套 loop。每个 slice 独立上下文；角色用 `anvil task mention --to human --decision` 发起 slice 级决策，human 用 `--reply-to <decision_id>` 答复；pending 只阻塞该 slice 及其依赖后继。`GET /workflows/{wid}/slices` 查看 slice/cycle/loop，`GET /tasks/{tid}/decisions` 查询决策。后端重启不再把运行中 run 判成 agent 失败，自动恢复有上限。
+- **引擎执行验收检查（v1.62）**：切片 scope 用结构化 spec 声明验收项（test / command / file_assert / manual），引擎在 base 上跑红、在 verify 上跑绿；只有断言失败算合法红，导入/收集、超时、信号等 harness 错误不消耗 fix 预算。锁定集合固定测试文件、运行器配置、测试依赖组与 stub 签名，execute 不能改考题；decide 逐项记录 `met / unmet / n.a.`，存在 `unknown` 不允许通过；manual 占比超过 30% 时该片判权归 human。
+- **升级与运行时可靠性（v1.64.0）**：数据库记录 `schema.version`，旧库迁移前自动备份、失败恢复；`anvil upgrade --check|--backup|--migrate|--doctor` 本地完成升级与自检。`anvil runtime matrix` 汇总 runtime × CLI 版本 × OS/沙箱后端的 canary 矩阵与发布门禁；治理页「运行态对账」展示过期 token、陈旧 run/workflow、缺失 runtime、旧上下文槽，并由 human 明确授权修复。打包版提供蓝绿升级脚本与容器升级 runbook。
+- **工作流入口/出口准则与简报覆盖（v1.65.0）**：Cindy 为每个静态步骤与 loop 阶段声明入口准则 `entry` 与出口准则 `acceptance`；阶段准则自动合并进每个生成切片，切片只能追加、不能弱化。已确认简报的验收必须在 workflow 草案层被出口准则覆盖，或在根级 `deferred` 写明理由；未覆盖的草案在创建、编辑、审批与模板直接套用时返回 409。plan gate 将 workflow 层覆盖计入矩阵（`source=workflow`），并识别根级延期与 human 明确知会。
+- **HITL 等待与角色状态修复（v1.64.1）**：知会式 `@human` 之后若角色又收到新的 `@` 工作请求，legacy 等待自动解除，不再压住后续 run；角色状态优先采用 workflow 步骤 run，避免已 approved 的步骤被后来失败的 mention run 误显示为失败。
+- **Cindy 规划链路 v2（v1.66.0）**：提示词外置为随包 Markdown 模板；冷唤醒使用单次上下文包（warm 只给增量，`CLAUDE.md` 只留契约，简报实时读取）；loop 新增 kind/roles、默认 body 与 3/2/6/50/200 上限；cycle 必填交付物/验收，支持 blocked_by DAG 与迭代准则；新简报使用 `plan_shape = flat/loop/auto`，`plan_slices` 降级为运行时 cycles 生产者，消费者 loop 用 `cycles.from_step` 展开；澄清任意 mention 计轮；新定义 `schema_version=2` 严格校验。开关：`ANVIL_PLANNING_V2` 及子开关。
+- **项目清障与 cycle_key 契约（v1.67.0）**：修复进程退出 CAS、读接口授权、UTC 时间、租约/wake note/reset；前端消费 slices 读模型、展示并行 cycle、拆分 TaskDetail、类型从 OpenAPI 派生；运行状态/知识卡/归一化/环境变量收敛，删除死代码；`slice_key → cycle_key` 完成 expand–migrate–contract，公开契约只留 `cycle_key`，DB 继续双写一个 release。
+- **任务交付件与问题板后启用（v1.68.0）**：每个任务新增「交付件」页签，自动聚合工作流证据、切片声明与设计产物，并支持执行角色显式登记（`anvil task deliverable add|list|update|remove`）；页面只读展示，文件经鉴权端点打开，URL 直达；最终评审收件箱/抽屉可深链到交付件页面。交付件按属性分类登记（源码/设计/问题清单/测试/产物/证据/配置，5–15 类，每任务最多 50 条），不逐文件堆叠。任务档案侧栏可在任意非归档任务上启用问题板（workflow 运行中、`in_review`、`done`，以及 `todo` 规划期）；human 只负责开板，reviewer 由 Cindy 按现有角色规划，审查者独立于实现者/发现问题者；reviewer 落库后按 workflow 阶段唤醒（结果评审立即，运行中等到对应步骤，步骤已过则立即）。
+- **Windows 沙箱与修订 409 修复（v1.68.1）**：源码/pip Windows 安装改用绝对脚本路径启动 Job Object launcher，任务 cwd 不再需要 `import anvil`；冻结 exe 无独立 launcher 脚本时明确报错，不再静默起第二个 server。严格档标记为可选（普通任务派发只需标准档金丝雀），并补充 WSL2 一次性 provisioning 步骤。工作流修订 `requires_restart` 的 `blocked_by` 按 step_id 去重；前端把修订 409 渲染为可操作提示并自动刷新，任务详情不再因审批 409 整页卸载。
+- **Windows 沙箱 Claude 登录态自动修复（v1.68.2）**：Windows 沙箱在启动 Claude Code canary/角色时，如果宿主没有显式 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` / `CLAUDE_CODE_OAUTH_TOKEN`，会自动从 `%USERPROFILE%\.claude\.credentials.json`（或 `CLAUDE_CONFIG_DIR`）读取 OAuth access token 并注入沙箱子进程，修复 HOME/`CLAUDE_CONFIG_DIR` 重定向后的 `Not logged in`。策略 digest 带环境契约版本，升级后旧 canary 缓存自动失效并重跑。
+- **Windows 本地代理/自定义 token 自动桥接（v1.68.3）**：长期方案是在启动后端的终端显式设置持久网关凭证（`ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` 等），显式 env 原样透传且优先级最高。作为兜底，Claude Code 把 `ANTHROPIC_*` 和模型名写在宿主 `.claude/settings.json` 的 `env` 时，沙箱会把它们桥接进 Claude 子进程；`settings.local.json` 覆盖 `settings.json`，无代理配置时才回退到 OAuth token。会话级 `127.0.0.1` 代理不建议长期写死。
+- **Windows settings.json 读取加固（v1.68.4）**：如果你只在 Claude Code 的 `settings.json` 里配置网关和 token（不设置后端环境变量），Anvil 会直接读取并注入沙箱；v1.68.4 兼容 Windows PowerShell/编辑器写入的 UTF-8 BOM，并桥接 `settings.json` 里的 `CLAUDE_CODE_OAUTH_TOKEN`。只要后端与 Claude Code 用同一个 Windows 用户启动即可，无需额外 env。
+- **WSL2 provisioning 兼容 apt 代理（v1.68.5）**：WSL 默认发行版可能预置了失效/会话级 apt 代理。`anvil sandbox provision --consent` 现在先按现有代理执行 `apt-get update`；失败时清除 `http(s)_proxy` 并用 `Acquire::http/https/ftp::Proxy=false` 直连重试，安装工具链同样使用该回退，不再因遗留代理直接失败。
 - **记忆与知识**：`PRINCIPLES.md`（耐久准则）+ 角色经验卡 + FTS5 + 分层知识作用域
   （频道 / 主题知识库 / 任务级知识库 / 角色 / 共享）；知识卡模板、审批、版本、过期/复核/冲突检测；
   角色知识必须经过“成功实践 + 提炼”门控。任务起始上下文以角色画像与能力为主，历史知识按
@@ -130,10 +145,73 @@ anvil init
 
 > Windows 优先使用原生 `claude.exe`，不要用 `claude.cmd`（`cmd.exe` 可能破坏 UTF-8 中文参数）。
 > 若运行时显示 `missing`，把运行时目录加入 PATH，重新打开终端后再执行 `anvil init`。
+>
+> **Windows 支持状态**：standard 档目前只有 Job Object 的进程树/进程数/Job 内存限制，
+> 没有文件写范围、敏感文件读拒绝或网络隔离；只适合可信本地模式。strict 使用 WSL2
+> 直跑：`/mnt` 被隐藏、`/src`/`/job` 只读、PoC 以 nobody 运行，但**不做网络隔离**，
+> 工具需在 WSL 内预装。Windows 真机 live 作业验收仍未自动化；打包版还需确认 sandbox
+> launcher 在冻结 exe 下可用。未完成 QA 前不要把 Windows 实例用于不可信代码。
 
 ### 2.4 停止
 
 后端终端按 `Ctrl+C`。Anvil 会终止活跃 Agent 子进程，把未完成运行标记为 `suspended`，并保留角色 `session_id`。
+
+### 2.5 从 v1.7x 升级到 v1.8x
+
+> **重要**：v1.8x 使用 `schema.version=5`。旧的 v1.7x 数据库（`schema.version=4` 或更早）
+> **不会在线迁移**：1.8x 启动时检测到旧库会**失败关闭**，`anvil upgrade --migrate` 也会
+> 拒绝执行，并提示使用离线转换。v5 数据库**不能**被 1.7x 打开；不要同时让 1.7x 与 1.8x
+> 指向同一个在线数据库。
+
+升级步骤（**目标库必须是新文件，源库保持只读不动**）：
+
+1. **停止所有 Anvil 进程与 Agent 子进程**，确认没有进程在写 `data/anvil.db`。
+2. **备份整个数据目录**（至少 `data/`：`anvil.db`、`agents/`、`repos/`、`runtimes/`、
+   `task-workspaces/`）到带时间戳的位置，并记录当前版本与 db 路径。
+3. **离线转换到新目标路径**（不要覆盖源库）：
+
+   ```bash
+   # macOS / Linux
+   anvil migrate-1.8x --from /path/to/data/anvil.db \
+       --to /path/to/data-v5/anvil.db \
+       --report /path/to/migrate-report.json \
+       --quarantine /path/to/migrate-quarantine.json
+   ```
+
+   ```powershell
+   # Windows（路径可用反斜杠；含空格/中文的路径请加引号，JSON 报告为 UTF-8）
+   anvil migrate-1.8x --from "C:\Users\<你>\anvil\data\anvil.db" `
+       --to "C:\Users\<你>\anvil\data-v5\anvil.db" `
+       --report "C:\Users\<你>\anvil\migrate-report.json" `
+       --quarantine "C:\Users\<你>\anvil\migrate-quarantine.json"
+   ```
+
+   转换器以只读方式打开源库，写入独立 v5 目标库；歧义行进入 quarantine/报告，
+   不会猜测地址。转换消耗时间与数据量成正比，期间不要启动旧版本写入源库。
+4. **切换数据目录/db 路径**：把 `ANVIL_DATA_DIR` 指向新目录（或把 `ANVIL_SQLITE_PATH`
+   指向新的 `anvil.db`），并确保新目录中 `agents/`、`repos/`、`runtimes/` 等与 v5 库配套。
+   不要修改源库，也不要让 1.7x 继续指向新库。
+5. **启动 1.8x 后验证**：
+
+   ```bash
+   anvil upgrade --check                    # 期望 current_version=5 / conversion: up-to-date
+   curl -s http://127.0.0.1:7317/api/v1/system/meta   # 需要鉴权头；conversion_status=up-to-date
+   ```
+
+   治理页/`/system/meta` 还会展示 `schema_version`、`target_schema_version`、事件 schema
+   与 API 版本，便于与 [兼容矩阵](docs/compatibility-v1.8x.md) 对照。
+6. **保留源库用于回退**：源 v4 库在切换前从未被修改，可直接作为回退点。切回旧版本前
+   必须停止 1.8x；但注意 v5 库在切换后若接收了新事实（新任务/run/证据/知识），再切回
+   v4 会**丢失这些新增事实**。回退边界与对账字段见
+   [docs/migration-v1.8x.md](docs/migration-v1.8x.md)。
+
+Windows 补充：
+
+- 路径统一按 UTF-8 处理，支持空格、`#`、中文目录；`file:` URI 的盘符与分隔符由转换器
+  规范化，无需手工转义。
+- 若曾在 Windows 上用 WSL2 运行旧版本，请分别确认 `%USERPROFILE%`（Windows）与
+  WSL 内数据目录都已停止写入；转换只应对一个确定的源库执行。
+- 不要把 v5 目标库放在同步盘/网络盘上边转换边写入；先完成转换与对账，再切换。
 
 ## 3. 使用指南
 
@@ -183,6 +261,7 @@ anvil init
   流程强度（`light | standard | strict`）与计划形态（`flat | slices | auto`）。
   流程强度与计划形态在简报卡确认，影响本次 workflow；工作流页只保留「高级：调整流程强度」；
 - 大型任务用 `plan_slices + loop`：切片计划步骤只产出“这一片做什么、多少轮”，不写角色；
+  v1.63.0 起新规划优先使用 step 级 loop（见 [docs/v1.63.0-release.md](docs/v1.63.0-release.md)）；`plan_slices + loop` 作为 legacy 兼容继续可用；
 - 任务绑定的**每个角色**都必须出现在静态步骤或 loop 阶段中；
 - 执行角色需要调整 loop 结构时，执行：
 
@@ -191,6 +270,31 @@ anvil init
   ```
 
   Cindy 重新提交草案；新草案待审期间，旧 loop 下的 `step plan` 会被拒绝。
+
+**v1.62 切片验收链**（`plan_slices + loop`，按依赖顺序）：
+
+1. **plan 门（可选）**：`plan_slices` 可设为人工门。提交后只保存 `plan_json` 并生成评审包，
+   展示切片表、Brief 覆盖矩阵（每条 Brief acceptance 被切片覆盖或被显式 deferred）、
+   manual 预估与 enabling 标记；human 批准后才展开切片，未批准不产生可执行步骤。
+2. **scope 锁定**：scope 步骤用 `--slice-spec-file` 提交结构化切片 spec（验收项、seam、
+   out-of-scope、contract、交付物、stub 签名）。引擎锁定测试文件、运行器配置段、
+   测试依赖组与 stub 签名 AST 哈希；execute 的 `scope_paths` 必须与锁定集合不相交。
+   绿地切片写统一抛 `NotImplementedError` 的接口 stub。
+3. **引擎红校验**：引擎在 base 提交上执行 test / command / file_assert 检查并记录证据
+   （命令、退出码、信号、超时、junit 摘要、收集数、环境哈希）。只有
+   `AssertionError` / `NotImplementedError` 算合法红；其他失败是 harness 错误。
+4. **execute**：只填实现，不改锁定文件与签名；生产依赖可变化但会被记录，测试依赖闭包
+   变化及反事实检验异常会升级人工。
+5. **verify 绿跑**：引擎在 verify 阶段重跑同一检查，测试数少于基线或新增 skip 直接判失败；
+   verify 只整理证据，不做通过判定。
+6. **decide 逐项判定**：decision 步骤用 `--verdicts-file` 记录每项 `met / unmet / n.a.`
+   与证据引用；存在 `unknown` 或 `unmet` 时阻止通过。manual 项由 decide 判定。
+7. **显式 replan**：验收口径需要调整时用 `anvil step replan`，必须写原因；删除检查、
+   把检查降为 manual、修改断言但无新红证据属于弱化，需 human 批准。每片最多 1 次，
+   重开后必须重新提交 spec 并重跑红校验。
+
+新 loop 模板要求 `decide.role ≠ verify.role`；存量 decide=verify 模板使用按阶段隔离的
+上下文槽（role, task, slice, stage），避免同一会话自写自判。
 
 ### 3.4 收件箱与人工确认
 
@@ -258,8 +362,8 @@ planner 才创建/绑定角色，完成前 workflow 审批保持锁定。
   - 等其它角色（run=`suspended`）：5 秒 tick 只续租和做健康检查；对方仍有活跃 run
     或正忙时不唤醒等待方；对方空闲/失联超过 `ANVIL_STEP_NUDGE_SECONDS` 才唤醒等待方
     检查 inbox/重新询问。
-  - 等 human（run=`suspended`）：`_waiting_for_human` 命中后不自动重试，human 回复后
-    由 mention 端点唤醒。
+  - 等 human（run=`suspended`）：`_waiting_for_human` 命中后不自动重试；human 回复，
+    或该角色收到新的 `@` 工作请求后，由 mention 端点唤醒/解除等待。
   - 等模型/工具返回（run=`running`、进程 busy）：5 秒 tick 只做 liveness 检查；
     超过 run 级 timeout（默认 3600 秒）才重置会话并进入自动恢复。
   - 等待期间任务/角色租约会自动续租，不会因为 30 分钟没 heartbeat 被判失联。
@@ -297,8 +401,13 @@ anvil task mention $ANVIL_TASK_ID --to <role> "请确认接口"  # 也可用 --m
 anvil task clarify $ANVIL_TASK_ID --file brief.json  # Cindy：更新规划前简报草稿
 anvil task submit $ANVIL_TASK_ID "完成摘要"
 anvil step submit <workflow-id> <step-id> --summary "步骤完成"
+anvil step submit <workflow-id> <scope-step> --summary "切片 spec" --slice-spec-file spec.json
 anvil step plan <workflow-id> <plan-step-id> --file slices.json
 anvil step decide <workflow-id> <decision-step-id> --approve|--reject --feedback "结论"
+anvil step decide <workflow-id> <decision-step-id> --approve --verdicts-file verdicts.json
+anvil step replan <workflow-id> <slice-step> --reason "..." [--slice-spec-file spec-v2.json] [--approve]
+anvil workflow ledger <workflow-id> [--json]
+anvil check template|run|list|show|result|logs|artifacts|cancel
 anvil board draft --task $ANVIL_TASK_ID --goal "..." --tree-file wf.json --kind workflow
 anvil self reset-context --task $ANVIL_TASK_ID --reason "..."
 anvil role list [--json]
@@ -486,6 +595,12 @@ anvil runtime export <RTP-id>
 | `ANVIL_DEFAULT_RUNTIME` | `claude-code` | 默认运行时 |
 | `ANVIL_DEFAULT_PERMISSION_MODE` | `bypassPermissions` | 角色默认权限模式 |
 | `ANVIL_PERSISTENT_RUNTIME` | `auto` | `auto`/`1`/`0`：常驻会话开关 |
+| `ANVIL_SANDBOX` | `enforce` | 执行沙箱模式；`host-unsafe` 显式关闭（审计 + 常驻警示） |
+| `ANVIL_SANDBOX_IMAGE` | `anvil-toolchain:1.60.0` | 严格档工具链镜像（Docker/Podman） |
+| `ANVIL_WSL_DISTRO` | WSL 默认发行版 | Windows WSL2 严格档使用的发行版 |
+| `ANVIL_DIFF_CAP_LINES` | `400` | 每片 diff 行数上限（0=不限）；超限升级人工，不硬失败 |
+| `ANVIL_TASK_DURATION_CAP_SECONDS` | `0` | 每任务总时长上限（秒；0=只记录、不升级） |
+| `ANVIL_RUN_CAP_ENFORCE` | `1` | `1`=超限升级人工；`0`=只记录不执行（试点阶段一） |
 | `ANVIL_IDLE_RELEASE_MINUTES` | `15` | 空闲释放时间 |
 | `ANVIL_RESET_SESSION_ON_FAILURE` | `1` | 非零退出后丢弃旧 session |
 | `ANVIL_CIC_THRESHOLD_TOKENS` | `0` | 冷唤醒阈值；`0`=按模型窗口自动，`>0`=绝对覆盖 |
@@ -584,9 +699,25 @@ cd dev
 pytest tests/ -q
 ```
 
-当前基线：**1266 passed + 63 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
-`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.51.1 覆盖新增的澄清、角色思考强度、
-角色建议门禁、收件箱提醒生命周期、功能开关默认恢复、工具治理与大厅性能。
+当前基线：**2921 passed + 79 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
+`ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.70.0 覆盖重启恢复/CAS/终态
+守卫/对账只读/stage 重置/读接口授权/canary 版本化、热路径索引与有界查询、SSE 事件
+驱动、前端刷新门控与缓存、模块拆分与契约类型；v1.68.6 覆盖 WSL2 直跑、
+按需 `inputs` 与取消/残留清理；v1.68.5 覆盖 WSL2 provisioning apt 代理回退；
+v1.68.4 覆盖 Windows Claude settings.json BOM/OAuth token 读取；v1.68.3
+覆盖 Windows Claude settings.json 本地代理/API 桥接；v1.68.2 覆盖 Windows Claude
+OAuth token 自动桥接；v1.68.1 覆盖 Windows launcher 绝对路径/冻结报错、严格档可选与
+修订 blocked_by 去重；v1.68.0 覆盖交付件聚合/显式登记与
+问题板后启用；v1.67.0 覆盖授权/CAS/UTC 与 cycle_key 契约；v1.66.0 覆盖 Cindy 规划链路 v2；
+v1.65.0 覆盖工作流入口/出口准则与简报覆盖门禁；v1.64.1 修复 HITL 等待解除与角色状态
+步骤优先；v1.64.0 覆盖 schema/upgrade、运行时兼容矩阵与运行态对账；
+v1.63.0 覆盖 slice/cycle/loop、per-slice 上下文与 slice 级人工决策；v1.62.1 修复
+角色运行时临时目录与宿主会话环境；v1.62.0 覆盖引擎执行验收检查与切片契约锁定
+（红/绿校验、合法红与 harness 分类、锁定集合、plan 门禁与覆盖矩阵、逐项判定与
+manual 比例、replan 弱化检测、检查台账、diff/时长运行上限）；v1.60.2 修复下拉居中、
+澄清问题送达提示与轮次口径；v1.60.1 修复角色下拉与 PoC 实时日志；v1.60.0 覆盖执行
+沙箱与受控 PoC；v1.51.1 覆盖新增的澄清、角色思考强度、角色建议门禁、收件箱提醒
+生命周期、功能开关默认恢复、工具治理与大厅性能。
 
 CLI 契约测试需要安装 `anvil` 并指定可执行文件：
 
@@ -750,8 +881,16 @@ anvil init
   `VITE_ANVIL_TOKEN`，或写入 localStorage `anvil-session`）；CLI 从 `ANVIL_TOKEN`、
   `ANVIL_TOKEN_FILE` 或 `data/auth-token` 自动读取。
 - 人类 secret 不会注入 Agent 子进程环境；Agent 只持有绑定角色/任务的运行级 session
-  token，不能调用审批、删除、运行时/MCP 配置等 HITL 端点。若 Agent 与 Anvil 使用同一
-  OS 用户且能读取 `data/auth-token`，仍需独立用户/容器形成强隔离。
+  token，不能调用审批、删除、运行时/MCP 配置等 HITL 端点。
+- **执行沙箱（v1.60）**：角色执行默认进入 OS 沙箱。macOS standard 档限制工作区写范围、
+  资源上限与进程树，并在能力允许时拒绝读取 human token、数据库、备份、其他任务/
+  角色数据；strict 档（PoC/动态验证）一次性运行、默认断网、只读源码快照。
+  standard 档网络不限制，不可信代码必须进 strict。检查作业（`anvil check`）走
+  standard 档且默认 `network=none`，需要联网时按 ADR-0003 人工批准。
+  **Windows standard 当前只提供 Job Object 的进程树/进程数/Job 内存上限；**
+  AppContainer/受限令牌的文件写范围与读拒绝尚未实现，因此 Windows standard 只能作为
+  可信本地模式的资源隔离，不是文件/网络安全边界。`ANVIL_SANDBOX=host-unsafe`
+  显式关闭沙箱并常驻警示（见 [v1.60.0 发布说明](docs/v1.60.0-release.md)）。
 - Web/API 响应带 `X-Frame-Options: DENY` 与 `Content-Security-Policy: frame-ancestors 'none'`。
 - 运行时/MCP 的注册、探测与 health，以及角色创建、workspace 合并等操作只接受自然人身份。
 - 数据库每天自动备份到 `data/backups/anvil-YYYYMMDD.db`，默认保留 7 天。
@@ -766,11 +905,36 @@ anvil init
 
 > 内部规划、设计、ADR、实现状态与问题分析文档仅本地保留，不随仓库发布
 > （`.gitignore` 已排除 `docs/adr/`、`docs/superpowers/`、`docs/design/` 等）；
-> 发布说明、CLI 参考、GLOSSARY、运维、故障排查与问题板文档随仓库发布。
+> 发布说明、CLI 参考、运维、故障排查与问题板文档随仓库发布；GLOSSARY 是本地开发者契约，不随仓库发布。
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
-- [GLOSSARY.md](GLOSSARY.md)：领域术语（任务简报、澄清、角色建议门禁、思考强度等）
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [docs/v1.80.0-release.md](docs/v1.80.0-release.md)：v1.80.0 v1.8x 执行模型、破坏性变更、升级与回退边界
+- [docs/compatibility-v1.8x.md](docs/compatibility-v1.8x.md)：v1.8x 兼容性矩阵（DB/API/CLI/事件/Manifest/离线转换）
+- [docs/v1.80.0-acceptance.md](docs/v1.80.0-acceptance.md)：v1.80.0 验收报告（CTX/R/P、迁移、Windows、性能门禁）
+- [docs/migration-v1.8x.md](docs/migration-v1.8x.md)：离线 v4→v5 转换、对账与回退边界
+- [docs/v1.72.1-release.md](docs/v1.72.1-release.md)：v1.72.1 WSL 直跑/产物导出/Codex 自检修复、升级与冒烟清单
+- [docs/v1.72.0-release.md](docs/v1.72.0-release.md)：v1.72.0 交付件核心优先、finding 关联产物、简报/loop 修复、升级/回滚
+- [docs/v1.71.0-release.md](docs/v1.71.0-release.md)：v1.71.0 契约收口、单写者状态、按任务并发、模块拆分与测试治理、升级/回滚
+- [docs/v1.70.0-release.md](docs/v1.70.0-release.md)：v1.70.0 架构优化：P0 正确性、P1 性能与 P2 结构收敛、升级/备份/回滚
+- [docs/v1.68.6-release.md](docs/v1.68.6-release.md)：v1.68.6 WSL2 直跑、按需 inputs 与取消/清理
+- [docs/v1.68.5-release.md](docs/v1.68.5-release.md)：v1.68.5 WSL2 provisioning apt 代理回退
+- [docs/v1.68.4-release.md](docs/v1.68.4-release.md)：v1.68.4 Windows settings.json 读取加固（BOM/OAuth token）
+- [docs/v1.68.3-release.md](docs/v1.68.3-release.md)：v1.68.3 Windows 沙箱桥接本地代理/API settings env
+- [docs/v1.68.2-release.md](docs/v1.68.2-release.md)：v1.68.2 Windows 沙箱 Claude OAuth token 自动注入
+- [docs/v1.68.1-release.md](docs/v1.68.1-release.md)：v1.68.1 Windows launcher、严格档可选与修订 409 修复
+- [docs/v1.68.0-release.md](docs/v1.68.0-release.md)：v1.68.0 任务交付件页面、显式登记与问题板后启用
+- [docs/v1.67.0-release.md](docs/v1.67.0-release.md)：v1.67.0 项目清障、前端结构与 cycle_key 契约
+- [docs/v1.66.0-release.md](docs/v1.66.0-release.md)：v1.66.0 Cindy 规划链路 v2、loop v2 与上下文包
+- [docs/v1.65.0-release.md](docs/v1.65.0-release.md)：v1.65.0 工作流入口/出口准则、简报覆盖门禁与模板工作台
+- [docs/v1.64.1-release.md](docs/v1.64.1-release.md)：v1.64.1 修复 HITL 等待解除与角色状态步骤优先
+- [docs/v1.64.0-release.md](docs/v1.64.0-release.md)：v1.64.0 schema/upgrade、运行时兼容矩阵、运行态对账与打包升级
+- [docs/v1.63.0-release.md](docs/v1.63.0-release.md)：v1.63.0 slice/cycle/loop 模型、per-slice 上下文、slice 级人工决策与重启韧性
+- [docs/v1.62.1-release.md](docs/v1.62.1-release.md)：v1.62.1 修复角色运行时临时目录与宿主会话环境（Claude Code EPERM）
+- [docs/v1.62.0-release.md](docs/v1.62.0-release.md)：v1.62.0 引擎执行验收检查、切片契约锁定、plan 门禁、逐项判定、replan 与运行上限
+- [docs/v1.60.2-release.md](docs/v1.60.2-release.md)：v1.60.2 修复下拉菜单居中、澄清问题送达提示与澄清轮次口径
+- [docs/v1.60.1-release.md](docs/v1.60.1-release.md)：v1.60.1 修复任务角色下拉与 PoC 实时日志
+- [docs/v1.60.0-release.md](docs/v1.60.0-release.md)：v1.60.0 执行沙箱、受控 PoC、Windows WSL2 严格档、MCP/RSI 沙箱化
 - [docs/v1.51.1-release.md](docs/v1.51.1-release.md)：v1.51.1 Cindy 规划前澄清、角色思考强度、角色建议门禁、收件箱与工具治理
 - [docs/v1.50.1-release.md](docs/v1.50.1-release.md)：v1.50.1 任务会话默认「对话」、面向自然人的沟通规范
 - [docs/v1.50.0-release.md](docs/v1.50.0-release.md)：v1.50.0 角色 RSI、隐藏回放评估与运行时改进提案

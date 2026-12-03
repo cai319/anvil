@@ -94,9 +94,9 @@ async def test_context_note_visible_to_future_slice_and_not_human_reply(client, 
     conn = open_conn(app.state.db_path)
     try:
         # 未来 slice 的角色能看到 note。
-        assert agent_inbox.unread_count(conn, "qa", "T-NOTE", slice_key="B") >= 1
+        assert agent_inbox.unread_count(conn, "qa", "T-NOTE", cycle_key="B") >= 1
         texts = "\n".join(x["text"] for x in agent_inbox.items(
-            conn, "qa", "T-NOTE", slice_key="B"))
+            conn, "qa", "T-NOTE", cycle_key="B"))
         assert "先验收委派 C1" in texts
         # system note 不是人类回复，HITL 等待状态不被破坏。
         assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is True
@@ -141,5 +141,22 @@ async def test_context_note_permission_and_future_prompt(client, app):
             workflow_id=wf["id"])
         prompt = nodes._prompt_for_run(conn, run, {"title": "t", "description": "d"})
         assert "workflow-only 角色的备注" in prompt
+    finally:
+        conn.close()
+
+
+async def test_waiting_for_human_clears_when_role_is_mentioned_again(client, app):
+    """知会式 @human 不应压住后续 @本角色的新请求。"""
+    from anvil.services import tasks as tasks_service
+
+    await _seed(client)
+    await _task(client)
+    conn = open_conn(app.state.db_path)
+    try:
+        tasks_service.mention(conn, "T-NOTE", "dev", "human", "无异议不用回复")
+        assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is True
+
+        tasks_service.mention(conn, "T-NOTE", "qa", "dev", "请处理 S2 errata")
+        assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is False
     finally:
         conn.close()

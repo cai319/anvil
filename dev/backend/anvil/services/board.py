@@ -9,6 +9,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from .. import config
+from ..definition_schema import definition_schema_version
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import ledger
 
@@ -38,6 +39,12 @@ def validate_role_suggestion_tree(conn: sqlite3.Connection, tree: dict) -> str:
             f"unsupported role_suggestion apply_mode: {raw or '<empty>'}")
     mode = role_suggestion_apply_mode(tree)
     requested = _authorized_slugs(tree)
+    # 自然人不是角色：human/workflow/system 永不进入 Roster 提案。
+    reserved = sorted(set(requested) & roles_service.RESERVED_SLUGS)
+    if reserved:
+        raise ConflictError(
+            "role_suggestion cannot use reserved slug(s): "
+            f"{', '.join(reserved)}; human is actor_type=human, not a role slug")
     if mode == ROLE_SUGGESTION_AUTHORIZE:
         if not requested:
             raise ConflictError("authorize role_suggestion requires requested_assignees")
@@ -125,15 +132,13 @@ def decompose(conn: sqlite3.Connection, goal: str, workspace_id: str | None = No
     return get_draft(conn, did)  # type: ignore[return-value]
 
 
-def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
-                 created_by: str = "orchestrator", workspace_id: str | None = None,
-                 source_task: str | None = None, kind: str = "tasks",
-                 enforce_role_coverage: bool = True) -> dict:
-    """agent（planner）或人创建工作流草案（P1-0 计划先行）。
+def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
+                   created_by: str, source_task: str | None,
+                   enforce_role_coverage: bool = True) -> dict:
+    """Run every draft constraint without writing.
 
-    tree 节点字段：id/title/type/role/depends_on/acceptance/scope_paths/description；
-    树级 leader 与 feedback_rules 落板时并入子任务描述。
-    kind: tasks | workflow | role_suggestion。
+    Shared by ``create_draft`` and ``validate_draft`` so a planner can prove a
+    draft will be accepted before asking a human to review it.
     """
     kind = str(kind or "tasks")
     if kind not in DRAFT_KINDS:
@@ -142,6 +147,12 @@ def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
         raise ConflictError(f"{kind} draft requires source_task")
     if kind == "role_suggestion":
         validate_role_suggestion_tree(conn, tree)
+    if (kind == "workflow" and str(created_by).startswith("agent:")
+            and isinstance(tree, dict)
+            and tree.get("brief_coverage_acknowledged")):
+        raise ConflictError(
+            "brief coverage acknowledgment is human-only; remove the marker and "
+            "cover the confirmed brief acceptance, or ask a human to acknowledge it")
     if kind in ("workflow", "workflow_revision") and source_task:
         from . import clarification
         clarification.assert_workflow_allowed(conn, source_task)
@@ -169,7 +180,10 @@ def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
             tree = clarification.apply_confirmed_weight(conn, source_task, tree)
         tree = workflow_service.normalize_definition(conn, tree)
         if source_task:
+            # 新简报不再接受顶层 loop；legacy slices 简报豁免（T21）。
+            workflow_service.reject_legacy_top_level_loop(conn, source_task, tree)
             clarification.enforce_plan_shape(conn, source_task, tree)
+            workflow_service.enforce_brief_coverage(conn, source_task, tree)
         workflow_service.validate_definition(
             conn, tree, task_id=source_task,
             require_subagent_decisions=not str(created_by).startswith("human"))
@@ -186,11 +200,63 @@ def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
                     tree["template_seed"] = seed
             except (sqlite3.Error, TypeError):
                 pass
+    return tree
+
+
+def validate_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
+                   created_by: str, source_task: str | None,
+                   enforce_role_coverage: bool = True) -> dict:
+    """Validate a draft exactly as ``create_draft`` would, without writing.
+
+    Besides creation constraints, report approval blockers (pending role
+    suggestions) so the planner resolves them before pinging a human; otherwise
+    the human's approve action would 409.
+    """
+    prepared = _prepare_draft(
+        conn, kind=kind, tree=tree, created_by=created_by,
+        source_task=source_task,
+        enforce_role_coverage=enforce_role_coverage)
+    kind = str(kind or "tasks")
+    if kind in ("workflow", "workflow_revision") and source_task:
+        blockers = role_suggestion_blockers(
+            conn, source_task, include_unconsumed=(kind == "workflow"))
+        if blockers:
+            raise RoleSuggestionGateError(blockers)
+    return {
+        "ok": True,
+        "kind": kind,
+        "definition_schema_version": (
+            definition_schema_version(prepared)
+            if kind == "workflow" and isinstance(prepared, dict) else None),
+        "normalized_tree": prepared,
+    }
+
+
+def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
+                 created_by: str = "orchestrator", workspace_id: str | None = None,
+                 source_task: str | None = None, kind: str = "tasks",
+                 enforce_role_coverage: bool = True) -> dict:
+    """agent（planner）或人创建工作流草案（P1-0 计划先行）。
+
+    tree 节点字段：id/title/type/role/depends_on/acceptance/scope_paths/description；
+    树级 leader 与 feedback_rules 落板时并入子任务描述。
+    kind: tasks | workflow | role_suggestion。
+    """
+    kind = str(kind or "tasks")
+    tree = _prepare_draft(
+        conn, kind=kind, tree=tree, created_by=created_by,
+        source_task=source_task,
+        enforce_role_coverage=enforce_role_coverage)
+    tree_version = (
+        definition_schema_version(tree)
+        if kind == "workflow" and isinstance(tree, dict) else None)
     did = new_id()
     conn.execute(
-        "INSERT INTO board_drafts (id, workspace_id, goal, tree_json, status, created_by, created_at, source_task, kind) "
-        "VALUES (?,?,?,?,?,?,?,?,?)",
-        (did, workspace_id, goal, jdumps(tree), "pending", created_by, now_iso(), source_task, kind),
+        "INSERT INTO board_drafts (id, workspace_id, goal, tree_json, status, created_by, "
+        "created_at, source_task, kind, tree_schema_version) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (did, workspace_id, goal, jdumps(tree), "pending", created_by, now_iso(),
+         source_task, kind, tree_version),
     )
     conn.commit()
     return get_draft(conn, did)  # type: ignore[return-value]
@@ -343,13 +409,22 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
     if not source_task:
         raise ConflictError("workflow draft missing source_task")
     from . import workflow as workflow_service
+    if str(by).startswith("agent:") and tree.get("brief_coverage_acknowledged"):
+        raise ConflictError(
+            "brief coverage acknowledgment is human-only; remove the marker")
     tree = workflow_service.normalize_definition(conn, tree)
+    # 新简报不再接受顶层 loop；legacy slices 简报豁免（T21）。
+    workflow_service.reject_legacy_top_level_loop(conn, source_task, tree)
+    # 人工编辑同样受已确认 plan_shape 约束（创建/更新/审批三处一致）。
+    from . import clarification as clarification_service
+    clarification_service.enforce_plan_shape(conn, source_task, tree)
+    workflow_service.enforce_brief_coverage(conn, source_task, tree)
     workflow_service.validate_definition(conn, tree, task_id=source_task)
     workflow_service.validate_role_coverage(conn, source_task, tree)
     conn.execute(
         "UPDATE board_drafts SET goal=COALESCE(?, goal), workspace_id=COALESCE(?, workspace_id), "
-        "tree_json=? WHERE id=?",
-        (goal, workspace_id, jdumps(tree), did),
+        "tree_json=?, tree_schema_version=? WHERE id=?",
+        (goal, workspace_id, jdumps(tree), definition_schema_version(tree), did),
     )
     ledger.emit_activity(
         conn, task_id=source_task,
@@ -885,6 +960,10 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
                 raise ConflictError(
                     "task already has a running workflow; workflow replacement is not allowed. "
                     "Confirm restart_running to terminate the current execution and restart.")
+            # 审批是最后一道门：重新校验已确认 plan_shape，防止创建后人工改坏结构。
+            from . import clarification as clarification_service
+            clarification_service.enforce_plan_shape(
+                conn, draft["source_task"], draft["tree"])
             blockers = role_suggestion_blockers(
                 conn, draft["source_task"], include_unconsumed=True)
             if blockers:
@@ -903,6 +982,10 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
                         f"workflow draft {did} 不能批准：{exc}。"
                         "请驳回草案让作者重新提交，或在草案里补全各 loop 阶段的 "
                         "subagent_hint: true/false。") from exc
+            # 审批是最后一道门：确认草案的出口准则仍覆盖已确认简报（人工可编辑草案）。
+            # 放在任何副作用之前，避免门禁失败时留下半套绑定。
+            workflow_service.enforce_brief_coverage(
+                conn, draft["source_task"], draft["tree"])
             try:
                 knowledge_binding.apply_cindy_draft(conn, draft["source_task"], draft["tree"])
             except Exception as exc:  # noqa: BLE001 —— 绑定失败不阻断审批

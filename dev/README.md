@@ -1,8 +1,10 @@
 # Anvil — 开发者指南
 
+> 作者 / 维护者：ikaruga 00818083
+
 Anvil 是本地运行的多 Agent 编排服务；产品功能、安装（含 Windows）、使用与运维以根 [README](../README.md) 为准。
 
-> 内部规划、设计、ADR、实现状态与问题分析文档仅本地保留，不随仓库发布；v1.51 的
+> 内部规划、设计、ADR、实现状态、问题分析与术语表文档仅本地保留，不随仓库发布；v1.51 的
 > 澄清、角色门禁、工具治理与大厅性能设计稿在 `docs/superpowers/`，ADR 在 `docs/adr/`，
 > 均已加入 `.gitignore`。
 
@@ -14,6 +16,20 @@ Anvil 是本地运行的多 Agent 编排服务；产品功能、安装（含 Win
 - `tests/` — 后端单元/服务、L2 API 集成、LangGraph、CLI 契约与评测套件
 - 数据目录与源码分离：`ANVIL_DATA_DIR` 默认 `../data`，含 `agents/<slug>/`、
   `repos/`、`runtimes/*.yaml`、`anvil.db`
+
+## 数据库 schema（v1.8x）
+
+- 新建/空数据库直接初始化到 `schema.version=5`。
+- 已存在的 v4（或更早）数据库**不会在线迁移**：`db.connect` 与
+  `anvil upgrade --migrate` 都会失败关闭，并给出离线转换命令。源库保持不动。
+- 从 v1.7x 升级：停止服务 → 备份 `data/` → 对新目标路径执行
+  `anvil migrate-1.8x --from <v4.db> --to <v5.db>` → 切换 `ANVIL_DATA_DIR` /
+  `ANVIL_SQLITE_PATH` → `anvil upgrade --check`（期望 `conversion: up-to-date`）
+  与 `GET /api/v1/system/meta` 验证。完整步骤、Windows 路径与回退边界见根
+  [README 的升级章节](../README.md#25-从-v17x-升级到-v18x) 与
+  [`docs/migration-v1.8x.md`](../docs/migration-v1.8x.md)。
+- v5 数据库不能被 1.7x 打开；不要让两个版本指向同一个在线库。
+- 转换器/兼容性细节见 [`docs/compatibility-v1.8x.md`](../docs/compatibility-v1.8x.md)。
 
 ## 本地开发
 
@@ -57,9 +73,27 @@ pip install pytest pytest-asyncio
 pytest tests/ -q
 ```
 
-当前基线：**1266 passed / 63 skipped**。`dev/.venv` 必须安装 `langgraph`，否则
+当前基线：**2921 passed / 79 skipped**。`dev/.venv` 必须安装 `langgraph`，否则
 `conftest` 的 `importorskip` 会静默跳过全部用例；CLI 契约测试需要 `ANVIL_BIN`，
 模型评测需要 `ANVIL_COLLAB_EVAL_CMD`。
+
+### 导入依赖检查
+
+后端模块分层（core → infra → services → graph → api → compose）由
+`scripts/import_lint.py` 固化；它同时检查函数内懒导入的越层与包级全量导入：
+
+```bash
+cd dev
+python -m scripts.import_lint
+```
+
+`tests/test_import_lint.py` 会在 pytest 中跑同一检查，新增越层导入直接失败。
+
+### 性能基准与可观测性
+
+v1.70 的种子库、调度/读接口/唤醒计时、慢 SQL 开关、覆盖率快照与前端请求计时
+helper 在 `scripts/benchmarks/`，运行与解读方式见
+[`scripts/benchmarks/README.md`](scripts/benchmarks/README.md)。
 
 ### CLI
 
@@ -74,6 +108,13 @@ anvil task clarify $ANVIL_TASK_ID --file brief.json   # 仅更新简报草稿；
 anvil rsi show --role <slug>
 anvil runtime proposals
 anvil role export <slug> --version <n>
+
+# v1.62：引擎执行验收检查 / 切片 spec / 检查台账
+anvil step submit <wf> <scope-step> --summary "切片 spec" --slice-spec-file spec.json
+anvil step decide <wf> <decision-step> --approve --verdicts-file verdicts.json
+anvil step replan <wf> <slice-step> --reason "..."
+anvil check template|run|list|show|result|logs|artifacts|cancel
+anvil workflow ledger <wf> [--json]
 ```
 
 角色思考强度通过「角色 → 运行时」或 `PUT /roles/{slug}/runtime` 配置（`effort` 字段），
@@ -105,6 +146,6 @@ Windows 安装、运行时发现和 `claude.exe` 注意事项见根 README 的�
 - 产品、安装、使用与运维：根 [README](../README.md)
 - CLI：[docs/cli-reference.md](../docs/cli-reference.md)
 - 问题板：[docs/issue-board.md](../docs/issue-board.md)
-- 术语：[GLOSSARY.md](../GLOSSARY.md)
-- 变更记录：`docs/v*-release.md`；最新 [v1.51.1](../docs/v1.51.1-release.md)
+- 术语：本地 `GLOSSARY.md`（开发者契约，不随仓库发布）
+- 变更记录：`docs/v*-release.md`；最新 [v1.72.1](../docs/v1.72.1-release.md)
 - 测试说明：[tests/README.md](tests/README.md)

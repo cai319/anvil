@@ -14,7 +14,7 @@ import re
 import sqlite3
 
 from .. import config
-from ..util import ConflictError, jdumps, jloads, now_iso
+from ..util import ConflictError, jdumps, now_iso
 from . import knowledge_card, knowledge_quality, ledger, repo_knowledge, utility
 
 PROMPT_VERSION = "knowledge-clean-v1"
@@ -241,25 +241,3 @@ def apply_preview(conn: sqlite3.Connection, card_id: str, cleaned: dict, *,
     return updated
 
 
-def clean_batch(conn: sqlite3.Connection, *, repo: str | None = None,
-                status: str = "proposed", limit: int = 5,
-                dry_run: bool = True, runtime_id: str | None = None) -> dict:
-    if not _enabled():
-        raise ConflictError("LLM knowledge cleaning is disabled")
-    limit = max(1, min(20, int(limit or 5)))
-    cards = repo_knowledge.list_cards(
-        conn, repo=repo, status=status, limit=limit)
-    results = []
-    for card in cards:
-        try:
-            preview = build_preview(
-                conn, card["id"], runtime_id=runtime_id)
-            item = {"card_id": card["id"], "ok": True, "preview": preview}
-            if not dry_run:
-                item["applied"] = apply_preview(
-                    conn, card["id"], preview, actor="human")
-            results.append(item)
-        except Exception as exc:  # noqa: BLE001 —— 单卡失败不阻断批次
-            results.append({"card_id": card.get("id"), "ok": False,
-                            "error": str(exc)})
-    return {"dry_run": dry_run, "count": len(results), "results": results}

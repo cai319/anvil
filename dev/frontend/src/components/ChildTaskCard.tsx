@@ -1,14 +1,15 @@
 import { useState } from "react";
 import {
-  api, type Delegation, type Task, type TaskChild, type TaskDispatch,
+  api, type Delegation, type TaskChild, type TaskDispatch,
 } from "../api/client";
-import { DISPATCH_STATUS_META } from "../statusVocabulary";
+import { DISPATCH_STATUS_META } from "../statusPresentation";
+import type { TaskStatus } from "../generated/statusVocabulary";
 import { formatClock, formatDateTime } from "../time";
 import { confirmDialog, promptDialog } from "./dialogs";
 
-export type ChildState = {
+type ChildState = {
   label: string;
-  cls: "todo" | "in_progress" | "in_review" | "done" | "closed";
+  cls: TaskStatus;
 };
 
 /** 委派/派遣共用同一套状态词表；差异只在待验收/待回切等关系语义。 */
@@ -20,6 +21,7 @@ export function childState(c: TaskChild): ChildState {
     return { label: c.relation_type === "delegation" ? "已取消" : "已终止", cls: "closed" };
   if (c.status === "in_review")
     return { label: c.relation_type === "delegation" ? "待验收" : "待评审", cls: "in_review" };
+  if (c.blocked_reason) return { label: "被治理阻塞", cls: "closed" };
   if (c.run_status === "failed" || c.run_status === "abandoned")
     return { label: "异常", cls: "closed" };
   if (c.run_status === "running") return { label: "进行中", cls: "in_progress" };
@@ -43,6 +45,12 @@ export function childFromDelegation(d: Delegation): TaskChild {
     created_by: d.created_by,
     parent_step_id: d.parent_step_id,
     step_title: d.step_title,
+    artifact_step_id: d.artifact_step_id,
+    blocking_step_id: d.blocking_step_id,
+    artifact_step_title: d.artifact_step_title,
+    blocking_step_title: d.blocking_step_title,
+    lineage: d.lineage,
+    reason: d.reason,
     due_at: d.due_at,
     acceptance: d.acceptance ?? [],
     scope_paths: d.scope_paths ?? [],
@@ -51,11 +59,15 @@ export function childFromDelegation(d: Delegation): TaskChild {
     run_id: d.run_id,
     run_status: d.run_status,
     run_failure_class: d.run_failure_class,
+    run_failure_message: d.run_failure_message,
+    run_suspend_kind: d.run_suspend_kind,
     blocking: true,
     dispatch_status: null,
     return_pending: false,
     return_context_key: null,
     returned_at: null,
+    blocked_reason: null,
+    blocked_since: null,
     created_at: d.created_at,
     updated_at: d.updated_at,
     raw: d,
@@ -68,7 +80,7 @@ export function childFromDispatch(d: TaskDispatch): TaskChild {
     relation_id: d.id,
     task_id: d.target_task_id,
     title: d.target_title || d.target_task_id,
-    status: (d.target_status as Task["status"]) || "todo",
+    status: (d.target_status as TaskStatus) || "todo",
     type: "dispatch",
     assignee: d.target_role,
     assignees: d.target_role ? [d.target_role] : [],
@@ -77,6 +89,12 @@ export function childFromDispatch(d: TaskDispatch): TaskChild {
       : null,
     parent_step_id: d.source_step_id,
     step_title: null,
+    artifact_step_id: null,
+    blocking_step_id: null,
+    artifact_step_title: null,
+    blocking_step_title: null,
+    lineage: null,
+    reason: null,
     due_at: null,
     acceptance: [],
     scope_paths: [],
@@ -85,11 +103,15 @@ export function childFromDispatch(d: TaskDispatch): TaskChild {
     run_id: null,
     run_status: null,
     run_failure_class: null,
+    run_failure_message: null,
+    run_suspend_kind: null,
     blocking: false,
     dispatch_status: d.status,
     return_pending: d.status === "return_ready" || d.status === "returning",
     return_context_key: d.return_context_key,
     returned_at: d.returned_at,
+    blocked_reason: null,
+    blocked_since: null,
     created_at: d.created_at,
     updated_at: d.updated_at,
     raw: d,
@@ -161,7 +183,11 @@ export function ChildTaskCard({ c, onChanged }: { c: TaskChild; onChanged: () =>
         </span>
         <span className={`status status-${state.cls}`}>{state.label}</span>
         {c.run_failure_class && (
-          <span className="badge badge-in_progress" title="失败分类">{c.run_failure_class}</span>
+          <span className="badge badge-in_progress"
+            title={c.run_failure_message || "失败分类"}>
+            {c.run_failure_class === "runtime_env_error"
+              ? "运行时环境错误" : c.run_failure_class}
+          </span>
         )}
       </div>
       <div className="delegation-meta">
@@ -176,6 +202,12 @@ export function ChildTaskCard({ c, onChanged }: { c: TaskChild; onChanged: () =>
         )}
         {c.created_at && <span className="muted">{formatClock(c.created_at)}</span>}
       </div>
+      {isDelegation && c.lineage && (
+        <div className="muted wf-deps">
+          血缘：{c.lineage}
+          {c.reason ? ` · ${c.reason}` : ""}
+        </div>
+      )}
       {c.acceptance?.length > 0 && (
         <div className="delegation-acceptance">验收：{c.acceptance.join("；")}</div>
       )}
@@ -184,6 +216,11 @@ export function ChildTaskCard({ c, onChanged }: { c: TaskChild; onChanged: () =>
       )}
       {c.submitted_summary && (
         <div className="delegation-result">结果：{c.submitted_summary}</div>
+      )}
+      {c.blocked_reason && (
+        <div className="delegation-blocked" title={c.blocked_reason}>
+          被治理阻塞：{c.blocked_reason}
+        </div>
       )}
       {!isDelegation && c.return_context_key && (
         <div className="muted mono" title="完成后回切的上下文">回切：{c.return_context_key}</div>

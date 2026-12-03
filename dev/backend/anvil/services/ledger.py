@@ -8,10 +8,93 @@ from __future__ import annotations
 
 import sqlite3
 
+from .. import event_catalog
+from ..event_catalog import EVENT_SCHEMA_VERSION
 from ..util import jdumps, jloads, now_iso
 
 
 ACTIVITY_ROLE_NULL = object()  # 显式写入 activities.role_slug=NULL（system 作者）
+
+
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    try:
+        return any(
+            row[1] == column
+            for row in conn.execute(f"PRAGMA table_info({table})"))
+    except sqlite3.OperationalError:  # pragma: no cover - table absent
+        return False
+
+
+def _resolve_event_coords(
+        conn: sqlite3.Connection, *,
+        workflow_id: str | None, step_id: str | None,
+        slice_id: str | None, cycle_id: str | None,
+        loop_item_id: str | None, run_id: str | None,
+        attempt_id: str | None) -> dict:
+    """Project legacy step/slice_key into canonical event coordinates.
+
+    ``slice_id`` is the execution identity and equals the legacy ``step_id``
+    for pre-v1.8x rows (spec Appendix F.1). Cycle/loop are copied only from an
+    unambiguous ``workflow_slices`` row; ``attempt_id`` is the work run id and
+    is never set for reply runs.
+    """
+    slice_id = slice_id or step_id
+    coords = {
+        "slice_id": slice_id,
+        "cycle_id": cycle_id,
+        "loop_item_id": loop_item_id,
+        "attempt_id": attempt_id,
+    }
+    if workflow_id and slice_id and (
+            coords["cycle_id"] is None or coords["loop_item_id"] is None):
+        try:
+            row = conn.execute(
+                "SELECT slice_id, cycle_id, loop_item_id FROM workflow_slices "
+                "WHERE workflow_id=? AND slice_id=? LIMIT 1",
+                (workflow_id, slice_id)).fetchone()
+        except sqlite3.OperationalError:  # pragma: no cover - pre-#208 db
+            row = None
+        if row is not None:
+            coords["slice_id"] = row["slice_id"] or slice_id
+            if coords["cycle_id"] is None:
+                coords["cycle_id"] = row["cycle_id"]
+            if coords["loop_item_id"] is None:
+                coords["loop_item_id"] = row["loop_item_id"]
+    if coords["attempt_id"] is None and run_id:
+        is_reply = False
+        if _has_column(conn, "runs", "run_kind"):
+            try:
+                row = conn.execute(
+                    "SELECT run_kind FROM runs WHERE id=?", (run_id,)).fetchone()
+            except sqlite3.OperationalError:  # pragma: no cover
+                row = None
+            is_reply = row is not None and row["run_kind"] == "reply"
+        if not is_reply:
+            coords["attempt_id"] = run_id
+    return coords
+
+
+def _assert_canonical_event(
+        event_type: str, *, payload: dict | None,
+        coords: dict) -> None:
+    """Fail closed when an event would publish a forbidden legacy name.
+
+    Full required-coordinate/payload validation is available through
+    :func:`publish_event`; ordinary legacy emit sites only need the forbidden
+    checks so the expand phase does not break old callers.
+    """
+    spec = event_catalog.spec_for(event_type)
+    if spec is None:
+        return
+    payload = payload or {}
+    for key in spec.forbidden_payload():
+        if key in payload:
+            raise event_catalog.EventContractError(
+                f"{event_type} ({spec.surface}) must not publish {key!r}")
+    for key in spec.forbidden_coordinates():
+        if coords.get(key):
+            raise event_catalog.EventContractError(
+                f"{spec.surface} event {event_type} must not carry {key!r}")
 
 
 def emit(conn: sqlite3.Connection, event_type: str, *,
@@ -21,6 +104,14 @@ def emit(conn: sqlite3.Connection, event_type: str, *,
          step_id: str | None = None,
          slice_key: str | None = None,
          run_id: str | None = None,
+         # v1.8x canonical coordinates (#231). ``step_id`` remains the legacy
+         # definition coordinate and a write-only alias during the expand.
+         slice_id: str | None = None,
+         cycle_id: str | None = None,
+         loop_item_id: str | None = None,
+         attempt_id: str | None = None,
+         event_schema_version: int = EVENT_SCHEMA_VERSION,
+         strict: bool = False,
          actor_type: str = "system",
          actor: str | None = None,
          payload: dict | None = None,
@@ -31,30 +122,64 @@ def emit(conn: sqlite3.Connection, event_type: str, *,
          mirror_activity: bool = False,
          activity_kind: str | None = None,
          activity_role: str | None = None,
+         visibility: str | None = None,
          mirror_audit: bool = False,
          audit_action: str | None = None) -> int:
-    """写入一条事件；可选同步写 activities 旧投影。"""
+    """写入一条事件；可选同步写 activities 旧投影。
+
+    The published surface is canonical: ``slice_id``/``cycle_id``/
+    ``loop_item_id``/``attempt_id`` are persisted and returned, while the
+    legacy ``step_id``/``slice_key`` arguments are only mapped into
+    compatibility columns. ``strict=True`` (or :func:`publish_event`) runs the
+    full catalog validation (required coordinates + payload schema).
+    """
+    coords = _resolve_event_coords(
+        conn, workflow_id=workflow_id, step_id=step_id, slice_id=slice_id,
+        cycle_id=cycle_id, loop_item_id=loop_item_id, run_id=run_id,
+        attempt_id=attempt_id)
+    spec = event_catalog.spec_for(event_type)
+    if spec is not None and spec.surface == "definition":
+        # Definition events keep step_id (a definition node) but must not
+        # carry physical execution coordinates.
+        coords.update(slice_id=None, cycle_id=None, loop_item_id=None,
+                      attempt_id=None)
+    if strict:
+        event_catalog.validate_event(
+            event_type, payload=payload,
+            coordinates={**coords, "task_id": task_id,
+                         "workflow_id": workflow_id,
+                         "run_id": run_id, "step_id": step_id})
+    else:
+        _assert_canonical_event(event_type, payload=payload, coords=coords)
     now = now_iso()
     cur = conn.execute(
         "INSERT INTO events (ts, event_type, task_id, workflow_id, execution_no, "
         "step_id, slice_key, run_id, actor_type, actor, causation_id, correlation_id, "
-        "source, source_id, payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "source, source_id, payload_json, slice_id, cycle_id, loop_item_id, "
+        "attempt_id, schema_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (now, event_type, task_id, workflow_id, execution_no, step_id, slice_key,
          run_id, actor_type, actor, causation_id, correlation_id, source, source_id,
-         jdumps(payload or {})),
+         jdumps(payload or {}), coords["slice_id"], coords["cycle_id"],
+         coords["loop_item_id"], coords["attempt_id"],
+         int(event_schema_version)),
     )
     event_id = int(cur.lastrowid)
     if mirror_activity:
         role_value = (
             None if activity_role is ACTIVITY_ROLE_NULL else
             (activity_role or (actor if actor_type == "role" else "workflow")))
+        from .visibility import default_activity_visibility, normalize
+        vis = normalize(
+            visibility,
+            default=default_activity_visibility(
+                step_id=step_id, cycle_key=slice_key))
         conn.execute(
             "INSERT INTO activities (task_id, role_slug, run_id, kind, payload_json, "
-            "created_at, event_id, workflow_id, step_id, slice_key, execution_no) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "created_at, event_id, workflow_id, step_id, cycle_key, execution_no, "
+            "visibility) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (task_id, role_value,
              run_id, activity_kind or event_type.split(".", 1)[0], jdumps(payload or {}),
-             now, event_id, workflow_id, step_id, slice_key, execution_no),
+             now, event_id, workflow_id, step_id, slice_key, execution_no, vis),
         )
     if mirror_audit:
         cur_audit = conn.execute(
@@ -69,10 +194,76 @@ def emit(conn: sqlite3.Connection, event_type: str, *,
     return event_id
 
 
+def publish_event(conn: sqlite3.Connection, event_type: str, *,
+                  task_id: str | None = None,
+                  workflow_id: str | None = None,
+                  slice_id: str | None = None,
+                  cycle_id: str | None = None,
+                  loop_item_id: str | None = None,
+                  logical_step_id: str | None = None,
+                  run_id: str | None = None,
+                  attempt_id: str | None = None,
+                  payload: dict | None = None,
+                  **kwargs) -> int:
+    """Canonical publish entry point for v1.8x event types.
+
+    Runs the full catalog validation (required coordinates + payload schema)
+    before writing. New code should prefer this over the legacy ``emit``;
+    existing v1.7x call sites continue to use ``emit`` during the expand.
+    """
+    coords = {
+        "task_id": task_id,
+        "workflow_id": workflow_id,
+        "slice_id": slice_id,
+        "cycle_id": cycle_id,
+        "loop_item_id": loop_item_id,
+        "logical_step_id": logical_step_id,
+        "run_id": run_id,
+        "attempt_id": attempt_id,
+    }
+    event_catalog.validate_event(event_type, payload=payload,
+                                 coordinates=coords)
+    return emit(conn, event_type, task_id=task_id, workflow_id=workflow_id,
+                slice_id=slice_id, cycle_id=cycle_id,
+                loop_item_id=loop_item_id, run_id=run_id,
+                attempt_id=attempt_id, payload=payload, strict=True,
+                **kwargs)
+
+
 def _row(r: sqlite3.Row) -> dict:
+    """Project an event row onto the canonical published surface.
+
+    Execution events expose ``slice_id``/``cycle_id``/``loop_item_id``/
+    ``attempt_id`` and never ``step_id``/``slice_key``. Definition events keep
+    ``step_id`` (a definition node, clearly separated from execution).
+    """
     d = dict(r)
-    d["payload"] = jloads(d.pop("payload_json", "{}"), {})
-    return d
+    payload = jloads(d.pop("payload_json", "{}"), {})
+    surface = event_catalog.surface_for(d.get("event_type"))
+    out = {
+        "id": d.get("id"),
+        "ts": d.get("ts"),
+        "event_type": d.get("event_type"),
+        "event_schema_version": int(d.get("schema_version") or 1),
+        "task_id": d.get("task_id"),
+        "workflow_id": d.get("workflow_id"),
+        "execution_no": d.get("execution_no"),
+        "run_id": d.get("run_id"),
+        "slice_id": d.get("slice_id"),
+        "cycle_id": d.get("cycle_id"),
+        "loop_item_id": d.get("loop_item_id"),
+        "attempt_id": d.get("attempt_id"),
+        "actor_type": d.get("actor_type"),
+        "actor": d.get("actor"),
+        "causation_id": d.get("causation_id"),
+        "correlation_id": d.get("correlation_id"),
+        "source": d.get("source"),
+        "source_id": d.get("source_id"),
+        "payload": payload,
+    }
+    if surface == "definition":
+        out["step_id"] = d.get("step_id")
+    return out
 
 
 def list_task_events(conn: sqlite3.Connection, task_id: str, *,
@@ -152,7 +343,8 @@ def emit_activity(conn: sqlite3.Connection, *, kind: str,
                   workflow_id: str | None = None,
                   step_id: str | None = None,
                   slice_key: str | None = None,
-                  execution_no: int | None = None) -> int:
+                  execution_no: int | None = None,
+                  visibility: str | None = None) -> int:
     """activities 的唯一写者：先写 events，再写带 event_id 的投影。
 
     activities 仍是会话时间线的权威投影；events 是全局 append-only 事实账本。
@@ -160,22 +352,36 @@ def emit_activity(conn: sqlite3.Connection, *, kind: str,
     stamp = now or now_iso()
     payload_json = _payload_json(payload)
     event_type = _activity_event_type(kind, jloads(payload_json, {}))
-    actor_type = ("role" if role_slug and role_slug not in
-                  ("workflow", "human", "system") else "system")
+    coords = _resolve_event_coords(
+        conn, workflow_id=workflow_id, step_id=step_id, slice_id=None,
+        cycle_id=None, loop_item_id=None, run_id=run_id, attempt_id=None)
+    # Humans are ``actor_type=human`` (never a role_slug); system pseudo-actors
+    # (workflow/system) stay system. See v1.8x #48.
+    actor_type = (
+        "human" if role_slug == "human"
+        else "role" if role_slug and role_slug not in ("workflow", "system")
+        else "system")
     cur = conn.execute(
         "INSERT INTO events (ts, event_type, task_id, workflow_id, execution_no, "
-        "step_id, slice_key, run_id, actor_type, actor, payload_json) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        "step_id, slice_key, run_id, actor_type, actor, payload_json, slice_id, "
+        "cycle_id, loop_item_id, attempt_id, schema_version) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (stamp, event_type, task_id, workflow_id, execution_no, step_id,
-         slice_key, run_id, actor_type, role_slug, payload_json),
+         slice_key, run_id, actor_type, role_slug, payload_json,
+         coords["slice_id"], coords["cycle_id"], coords["loop_item_id"],
+         coords["attempt_id"], EVENT_SCHEMA_VERSION),
     )
     event_id = int(cur.lastrowid)
+    from .visibility import default_activity_visibility, normalize
+    vis = normalize(
+        visibility,
+        default=default_activity_visibility(step_id=step_id, cycle_key=slice_key))
     cur = conn.execute(
         "INSERT INTO activities (task_id, role_slug, run_id, kind, payload_json, "
-        "created_at, event_id, workflow_id, step_id, slice_key, execution_no) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        "created_at, event_id, workflow_id, step_id, cycle_key, execution_no, "
+        "visibility) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         (task_id, role_slug, run_id, kind, payload_json, stamp, event_id,
-         workflow_id, step_id, slice_key, execution_no),
+         workflow_id, step_id, slice_key, execution_no, vis),
     )
     return int(cur.lastrowid)
 
@@ -205,9 +411,9 @@ def emit_audit(conn: sqlite3.Connection, *, role_slug: str | None,
     event_task = task_id if event_task_id is _UNSET_EVENT_TASK else event_task_id
     conn.execute(
         "INSERT INTO events (ts, event_type, task_id, actor_type, actor, source, "
-        "source_id, payload_json) VALUES (?,?,?,?,?,?,?,?)",
+        "source_id, payload_json, schema_version) VALUES (?,?,?,?,?,?,?,?,?)",
         (stamp, f"audit.{action}", event_task, actor_type, role_slug, "audit",
-         audit_id, payload_json),
+         audit_id, payload_json, EVENT_SCHEMA_VERSION),
     )
     return audit_id
 

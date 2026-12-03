@@ -47,7 +47,7 @@ def _add_slice(app, tid: str, *, role: str = "qa-role", slice_key: str = "A") ->
             "VALUES (?,?,'{}','running',?,?)", (wid, tid, now, now))
         conn.execute(
             "INSERT INTO workflow_steps "
-            "(workflow_id,step_id,title,role_slug,status,slice_key,updated_at) "
+            "(workflow_id,step_id,title,role_slug,status,cycle_key,updated_at) "
             "VALUES (?,?,?,?,'pending',?,?)",
             (wid, f"{slice_key}.execute", "执行", role, slice_key, now))
         conn.commit()
@@ -71,7 +71,7 @@ async def test_create_and_list_dispatch(client, app):
         json={
             "target_role": "dev-role",
             "message": "处理另一个独立领域的问题",
-            "slice_key": "A",
+            "cycle_id": "A",
             "acceptance": ["可复现", "修复完成"],
         },
         headers=headers,
@@ -83,7 +83,10 @@ async def test_create_and_list_dispatch(client, app):
     assert target["parent_id"] == tid
     assert target["type"] == "dispatch"
     assert target["source_task_id"] == tid
-    assert target["source_slice_key"] == "A"
+    # T46 contract：派遣来源只公开 cycle_key。
+    assert target["source_cycle_key"] == "A"
+    assert "source_slice_key" not in target
+    assert data["dispatch"]["source_cycle_key"] == "A"
     assert target["requested_by"] == "qa-role"
     assert data["dispatch"]["status"] == "open"
     assert data["run"]["origin"] == "dispatch"
@@ -98,7 +101,7 @@ async def test_create_and_list_dispatch(client, app):
     again = await client.post(
         f"{API}/tasks/{tid}/dispatches",
         json={"target_role": "dev-role",
-              "message": "处理另一个独立领域的问题", "slice_key": "A"},
+              "message": "处理另一个独立领域的问题", "cycle_id": "A"},
         headers=headers,
     )
     assert again.status_code == 201, again.text
@@ -143,7 +146,7 @@ async def test_human_mention_dispatches_even_when_agent_auto_flag_off(client, ap
         resp = await client.post(
             f"{API}/tasks/{tid}/mention",
             json={"target": "dev-role", "message": "完全无关的领域问题",
-                  "slice_key": "A"},
+                  "cycle_id": "A"},
             headers=human_headers(),
         )
         assert resp.status_code == 200, resp.text
@@ -179,7 +182,7 @@ async def test_agent_auto_dispatch_respects_flag_but_explicit_mode_bypasses(clie
         headers = _agent_session(app, "qa-role", tid)
         resp = await client.post(
             f"{API}/tasks/{tid}/mention",
-            json={"target": "dev-role", "message": "无关问题", "slice_key": "A"},
+            json={"target": "dev-role", "message": "无关问题", "cycle_id": "A"},
             headers=headers,
         )
         assert resp.status_code == 200, resp.text
@@ -194,7 +197,7 @@ async def test_agent_auto_dispatch_respects_flag_but_explicit_mode_bypasses(clie
         resp2 = await client.post(
             f"{API}/tasks/{tid}/mention",
             json={"target": "dev-role", "message": "显式独立工作",
-                  "slice_key": "A", "context_mode": "dispatch"},
+                  "cycle_id": "A", "context_mode": "dispatch"},
             headers=headers,
         )
         assert resp2.status_code == 200, resp2.text

@@ -22,7 +22,7 @@ WF_TREE = {
 @pytest.fixture
 async def seeded(client):
     await client.post("/api/v1/runtimes", json=runtime_payload(), headers=auth_headers())
-    for slug in ("pm", "developer"):
+    for slug in ("pm", "developer", "lead"):
         await client.post("/api/v1/roles", json=role_payload(slug), headers=auth_headers())
 
 
@@ -50,6 +50,31 @@ async def test_approve_workflow_draft_creates_workflow_not_tasks(client, seeded)
     assert [t["id"] for t in tasks] == ["T-WF"]
     # 任务进入进行中
     assert tasks[0]["status"] == "in_progress"
+
+
+async def test_workflow_history_marks_waiting_human(client, seeded, app):
+    """历史执行行可区分“执行中”和“等待人工回复”。"""
+    did = await _draft(client)
+    await client.post("/api/v1/board/drafts/approve", headers=human_headers(),
+                      json={"draft_ids": [did]})
+    wid = (await client.get("/api/v1/tasks/T-WF/workflow",
+                            headers=auth_headers())).json()["id"]
+    conn = open_conn(app.state.db_path)
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, suspend_kind, "
+        "started_at, step_id, workflow_id) VALUES (?,?,?,?,?,?,?,?)",
+        ("R-WAIT", "pm", "T-WF", "suspended", "waiting_human",
+         "2026-01-01T00:00:00+00:00", "S1", wid))
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', run_id='R-WAIT' "
+        "WHERE workflow_id=? AND step_id='S1'", (wid,))
+    conn.commit()
+    conn.close()
+
+    history = await client.get("/api/v1/tasks/T-WF/workflows",
+                               headers=auth_headers())
+    assert history.status_code == 200, history.text
+    assert history.json()[0]["waiting_human_count"] == 1
 
 
 async def test_approve_workflow_draft_on_closed_task_is_rejected(client, seeded):
@@ -95,19 +120,52 @@ async def test_step_submit_gate_and_review(client, seeded, app):
     assert all(i["kind"] != "gate" for i in inbox["items"])
 
 
-async def test_mention_on_workflow_creates_reply_run(client, seeded):
+async def test_step_submit_quota_maps_to_429(client, seeded, monkeypatch):
+    """检查作业配额耗尽时提交端点返回 429，而不是 500。"""
+    import anvil.api.workflow as workflow_api
+    from anvil.sandbox.errors import QuotaExceeded
+
     did = await _draft(client)
     await client.post("/api/v1/board/drafts/approve", headers=human_headers(),
                       json={"draft_ids": [did]})
-    r = await client.post("/api/v1/tasks/T-WF/mention",
-                          headers={"X-Anvil-Session": "test-session", "X-Anvil-Role": "pm"},
-                          json={"target": "developer", "message": "接口缺少 moveId，请确认"})
+    wid = (await client.get("/api/v1/tasks/T-WF/workflow",
+                            headers=auth_headers())).json()["id"]
+
+    def quota_exceeded(*args, **kwargs):
+        raise QuotaExceeded("task has 20 queued check jobs (limit 20)")
+
+    monkeypatch.setattr(
+        workflow_api.services.workflow, "submit_step", quota_exceeded)
+    r = await client.post(
+        f"/api/v1/workflows/{wid}/steps/S1/submit",
+        headers=auth_headers("pm"), json={"summary": "done"})
+    assert r.status_code == 429, r.text
+
+
+async def test_replan_api_forwards_human_approve_flag(client, seeded, monkeypatch):
+    """CLI --approve 必须真正传到服务层，而不是被端点丢弃。"""
+    import anvil.api.workflow as workflow_api
+
+    did = await _draft(client)
+    await client.post("/api/v1/board/drafts/approve", headers=human_headers(),
+                      json={"draft_ids": [did]})
+    wid = (await client.get("/api/v1/tasks/T-WF/workflow",
+                            headers=auth_headers())).json()["id"]
+    captured: dict = {}
+
+    def fake_replan(conn, wid_, sid, role, reason, **kwargs):
+        captured.update({"wid": wid_, "sid": sid, "role": role,
+                         "reason": reason, **kwargs})
+        return {"id": wid_, "task_id": "T-WF", "steps": []}
+
+    monkeypatch.setattr(
+        workflow_api.services.workflow, "replan_slice", fake_replan)
+    r = await client.post(
+        f"/api/v1/workflows/{wid}/steps/S1/replan", headers=human_headers(),
+        json={"reason": "口径调整", "approve": True})
     assert r.status_code == 200, r.text
-    runs = (await client.get("/api/v1/runs?task_id=T-WF", headers=human_headers())).json()
-    reply = [x for x in runs if x["role_slug"] == "developer"
-             and (x.get("prompt") or "").startswith("[anvil:reply]")]
-    assert len(reply) == 1
-    assert "接口缺少 moveId" in reply[0]["prompt"]
+    assert captured["approve"] is True
+    assert captured["actor_is_human"] is True
 
 
 DECISION_TREE = {
@@ -179,7 +237,8 @@ DYNAMIC_TREE = {
         "verify": {"role": "pm", "subagent_hint": False},
         "fix": {"role": "developer", "subagent_hint": False},
         "verify2": {"role": "pm", "subagent_hint": False},
-        "decide": {"role": "pm", "max_rework": 2, "subagent_hint": False},
+        # v1.62：新 loop 模板要求 decide.role != verify.role。
+        "decide": {"role": "lead", "max_rework": 2, "subagent_hint": False},
     },
 }
 
@@ -276,7 +335,8 @@ async def test_plan_slices_api_expands_runtime_plan(client, seeded, app):
     assert steps["P1"]["status"] == "approved"
     assert steps["F1"]["depends_on"] == ["P1.pay.decide"]
     assert steps["P1.auth.decide"]["kind"] == "decision"
-    assert steps["P1.auth.decide"]["slice_key"] == "auth"
+    assert steps["P1.auth.decide"]["cycle_key"] == "auth"
+    assert "slice_key" not in steps["P1.auth.decide"]
 
     # 幂等：重复提交不会重复生成
     r = await client.post(f"/api/v1/workflows/{wid}/steps/P1/plan",
@@ -374,3 +434,51 @@ async def test_slice_draft_expands_to_loop_and_serial_chain_is_rejected(client, 
         "goal": "串行草案", "source_task": "T-SLICE", "kind": "workflow", "tree": serial})
     assert r.status_code == 409, r.text
     assert "flat serial chain" in r.text
+
+
+async def test_validate_draft_is_a_true_dry_run(client, seeded):
+    """board validate 跑与 create 相同的约束，但不写入草案。"""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-VAL", assignees=["pm", "developer"]), headers=auth_headers())
+    r = await client.post("/api/v1/board/drafts/validate",
+                          headers=auth_headers("pm"), json={
+        "goal": "跳棋", "source_task": "T-VAL",
+        "kind": "workflow", "tree": WF_TREE})
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True
+    drafts = (await client.get("/api/v1/board/drafts",
+                               params={"source_task": "T-VAL"},
+                               headers=auth_headers())).json()
+    assert drafts == []
+
+
+async def test_validate_draft_reports_constraint_errors_without_writing(client, seeded):
+    """校验失败返回 409，且不会留下半成品草案；Cindy 先修再提交。"""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-BAD", assignees=["pm", "developer"]), headers=auth_headers())
+    r = await client.post("/api/v1/board/drafts/validate",
+                          headers=auth_headers("pm"), json={
+        "goal": "坏草案", "source_task": "T-BAD",
+        "kind": "workflow", "tree": {"steps": []}})
+    assert r.status_code == 409, r.text
+    drafts = (await client.get("/api/v1/board/drafts",
+                               params={"source_task": "T-BAD"},
+                               headers=auth_headers())).json()
+    assert drafts == []
+
+
+async def test_task_list_exposes_planning_active(client, seeded, app):
+    """大厅据 planning_active 隐藏已无意义的“启动（Cindy 规划）”。"""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-PLAN", assignees=["pm", "developer"]), headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
+        "VALUES (?,?,?,?,?)",
+        ("R-PLAN", "cindy", "T-PLAN", "running",
+         "2026-01-01T00:00:00+00:00"))
+    conn.commit()
+    conn.close()
+    tasks = (await client.get("/api/v1/tasks", headers=auth_headers())).json()
+    row = next(t for t in tasks if t["id"] == "T-PLAN")
+    assert row["planning_active"] is True

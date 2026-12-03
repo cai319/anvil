@@ -8,7 +8,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config
+from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import ledger
 
@@ -66,55 +66,67 @@ def update_limits(conn: sqlite3.Connection, *, max_parallel_system=None,
     return get_limits(conn)
 
 
-def runtime_of_role(conn: sqlite3.Connection, role: str) -> str | None:
-    row = conn.execute("SELECT definition_json FROM roles WHERE slug=?", (role,)).fetchone()
-    if not row:
+def _load_role_definitions(conn: sqlite3.Connection) -> dict[str, dict]:
+    """一次读取全部角色定义；调度 tick 内复用，避免逐候选查 roles（N+1）。"""
+    return {
+        str(row["slug"]): jloads(row["definition_json"], {})
+        for row in conn.execute("SELECT slug, definition_json FROM roles")
+    }
+
+
+def _runtime_from_definition(definition: dict | None) -> str | None:
+    if not definition:
         return None
-    definition = jloads(row["definition_json"], {})
     rt = definition.get("runtime")
     if isinstance(rt, dict):
         return rt.get("id")
     return rt or None
 
 
+def runtime_of_role(conn: sqlite3.Connection, role: str,
+                    *, role_definitions: dict[str, dict] | None = None) -> str | None:
+    if role_definitions is not None:
+        return _runtime_from_definition(role_definitions.get(role))
+    row = conn.execute("SELECT definition_json FROM roles WHERE slug=?", (role,)).fetchone()
+    if not row:
+        return None
+    return _runtime_from_definition(jloads(row["definition_json"], {}))
+
+
 # 并发额度只统计真正占用进程的阶段；suspended/submitted/reviewing 都是空闲等待，
 # 不应把角色/系统额度占满（design §5.6 “同时最多几个运行”）。
-CONCURRENCY_RUN_STATUSES = ("created", "projecting", "running")
+# 集合来自 `anvil.run_status.EXECUTING_RUN_STATUSES`（单一来源，T36）。
 
 
 def _active_run_rows(conn: sqlite3.Connection):
     """当前活跃 run（正在创建/投影/运行）；空闲 claim 与挂起会话不占并发额度。"""
     return conn.execute(
-        "SELECT role_slug, task_id FROM runs WHERE status IN (?,?,?)",
-        CONCURRENCY_RUN_STATUSES,
+        "SELECT role_slug, task_id FROM runs WHERE status IN "
+        f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
+        run_status.EXECUTING_RUN_STATUSES,
     ).fetchall()
 
 
-def _active_pairs(conn: sqlite3.Connection) -> set[tuple[str, str | None]]:
-    """活跃工作单元 (role, task)：以 run 为准；空闲 claim 不占并发额度。"""
-    pairs: set[tuple[str, str | None]] = set()
-    for r in _active_run_rows(conn):
-        if r["role_slug"]:
-            pairs.add((r["role_slug"], r["task_id"]))
-    return pairs
-
-
-def _active_count(conn: sqlite3.Connection, runtime_id: str | None = None) -> int:
+def _active_count(conn: sqlite3.Connection, runtime_id: str | None = None,
+                  *, role_definitions: dict[str, dict] | None = None) -> int:
     rows = _active_run_rows(conn)
     if runtime_id is None:
         return len(rows)
-    roles = {r["role_slug"] for r in rows if r["role_slug"]}
-    by_runtime = {role: runtime_of_role(conn, role) for role in roles}
+    # 一次取角色定义后按 runtime 归属计数；不再为每个角色单独查 roles。
+    definitions = (role_definitions if role_definitions is not None
+                   else _load_role_definitions(conn))
     return sum(
         1 for r in rows
-        if r["role_slug"] and by_runtime.get(r["role_slug"]) == runtime_id
+        if r["role_slug"]
+        and _runtime_from_definition(definitions.get(r["role_slug"])) == runtime_id
     )
 
 
 def _role_active_count(conn: sqlite3.Connection, role: str) -> int:
     row = conn.execute(
-        "SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN (?,?,?)",
-        (role, *CONCURRENCY_RUN_STATUSES),
+        "SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN "
+        f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
+        (role, *run_status.EXECUTING_RUN_STATUSES),
     ).fetchone()
     return int(row["n"])
 
@@ -160,8 +172,11 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
         from . import runs as runs_service
         for run in conn.execute(
             "SELECT id FROM runs WHERE task_id=? AND status NOT IN "
-            "('completed','failed','abandoned')", (tid,)).fetchall():
-            runs_service.set_status(conn, run["id"], "abandoned", ended_at=now)
+            f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
+            (tid,)).fetchall():
+            runs_service.set_status(
+                conn, run["id"], "abandoned", ended_at=now,
+                from_statuses=run_status.ACTIVE_RUN_STATUSES)
         conn.execute(
             "UPDATE task_role_claims SET status='released', lease_expires_at=NULL, updated_at=? "
             "WHERE task_id=? AND status='working'", (now, tid)
@@ -186,18 +201,22 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
         from . import runs as runs_service
         for run in conn.execute(
             "SELECT id FROM runs WHERE task_id=? AND role_slug=? AND status NOT IN "
-            "('completed','failed','abandoned')",
+            f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
             (c["task_id"], c["role_slug"])).fetchall():
-            runs_service.set_status(conn, run["id"], "abandoned", ended_at=now)
+            runs_service.set_status(
+                conn, run["id"], "abandoned", ended_at=now,
+                from_statuses=run_status.ACTIVE_RUN_STATUSES)
         other = conn.execute(
             "SELECT role_slug FROM task_role_claims WHERE task_id=? AND status='working' "
             "ORDER BY claimed_at LIMIT 1", (c["task_id"],)
         ).fetchone()
         task_row = conn.execute("SELECT assignee FROM tasks WHERE id=?", (c["task_id"],)).fetchone()
         if task_row and task_row["assignee"] == c["role_slug"]:
-            conn.execute(
-                "UPDATE tasks SET assignee=?, updated_at=? WHERE id=?",
-                (other["role_slug"] if other else None, now, c["task_id"]),
+            from .tasks.transition import update_task_fields
+            update_task_fields(
+                conn, c["task_id"],
+                fields={"assignee": other["role_slug"] if other else None},
+                now=now,
             )
         ledger.emit_audit(
             conn, role_slug=c["role_slug"],
@@ -212,11 +231,18 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
     from . import reminders as reminders_service  # 惰性导入避免循环
     fired = reminders_service.fire_due_reminders(conn)
 
+    # 父 workflow 已收口 / 任务已终态的 pending 委派请求无法再消费，统一取消。
+    from . import delegation_requests as delegation_requests_service
+    delegation_requests_service.cancel_stale(conn, now=now)
+
     # 扫 todo → wake eligible agent。依赖感知：只派发「所有 depends_on 均已 done/closed」的任务
     # （下游等上游完成才开工）。有显式绑定角色的按角色派发；无角色的自动挑 eligible agent。
     woken = 0
     starved = 0
     if dispatch:
+        from . import starvation as starvation_service
+        # 预加载一次角色定义：逐个候选反复查 roles 是 tick 内的 N+1。
+        role_definitions = _load_role_definitions(conn)
         for t in conn.execute(
             "SELECT * FROM tasks WHERE status='todo' AND archived_at IS NULL "
             "AND NOT EXISTS ("
@@ -234,24 +260,38 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                 if not auto_ok:
                     continue
                 woke = False
+                blocked: list[str] = []
                 for role in roles:
-                    if not _claim_allowed(conn, task_dict, role):
+                    denial = _claim_denial(
+                        conn, task_dict, role,
+                        role_definitions=role_definitions)
+                    if denial is not None:
+                        blocked.append(f"{role}: {denial}")
                         continue
                     if _wake(conn, role, t["id"]):
                         woken += 1
                         woke = True
                 if not woke:
+                    reason = ("; ".join(blocked)
+                              or "assigned roles blocked by governance gates")
                     ledger.emit_audit(
                         conn, role_slug=None,
                         task_id=t["id"],
                         action="starvation",
-                        payload=jdumps({"reason": "assigned roles blocked by governance gates"}),
+                        payload=jdumps({"reason": reason}),
                         now=now)
+                    # 委派被治理闸门卡住：记录首次阻塞时刻；超阈值升级为可见告警。
+                    if str(t["type"] or "") == "delegation":
+                        starvation_service.record(conn, t["id"], reason, now)
+                        starvation_service.maybe_alert(conn, t["id"], now)
                     starved += 1
+                else:
+                    starvation_service.clear(conn, t["id"])
                 continue
             if plans_only and not config.AUTO_DISPATCH:
                 continue  # 后台调度器不自动认领无主任务（避免绕过人工派发）
-            role = _pick_eligible_agent(conn, task_dict)
+            role = _pick_eligible_agent(
+                conn, task_dict, role_definitions=role_definitions)
             if role:
                 if _wake(conn, role, t["id"]):
                     woken += 1
@@ -264,6 +304,7 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                     payload=jdumps({"reason": "no eligible agent"}),
                     now=now)
                 starved += 1
+        starvation_service.prune(conn)
     conn.commit()
     return {"reclaimed": len(rows), "woken": woken, "starved": starved, "reminders_fired": fired}
 
@@ -281,7 +322,8 @@ def _run_liveness(conn: sqlite3.Connection, task_id: str,
     - 没有非终态 run：不续租，按原逻辑回收。
     """
     q = ("SELECT id, status, native_session_id FROM runs WHERE task_id=? "
-         "AND status NOT IN ('completed','failed','abandoned')")
+         "AND status NOT IN "
+         f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})")
     params: list = [task_id]
     if role_slug:
         q += " AND role_slug=?"
@@ -327,8 +369,8 @@ def _renew_lease(conn: sqlite3.Connection, now: str, task_id: str,
             "UPDATE task_role_claims SET lease_expires_at=?, updated_at=? "
             "WHERE task_id=? AND role_slug=?", (lease, now, task_id, role_slug))
         return
-    conn.execute("UPDATE tasks SET lease_expires_at=?, updated_at=? WHERE id=?",
-                 (lease, now, task_id))
+    from .tasks.transition import update_task_fields
+    update_task_fields(conn, task_id, fields={"lease_expires_at": lease}, now=now)
     conn.execute(
         "UPDATE task_role_claims SET lease_expires_at=?, updated_at=? "
         "WHERE task_id=? AND status='working'", (lease, now, task_id))
@@ -339,7 +381,8 @@ def _terminate_runs(conn: sqlite3.Connection, task_id: str, role_slug: str | Non
     from ..platform import factory  # 惰性导入避免循环
 
     q = ("SELECT native_session_id FROM runs WHERE task_id=? "
-         "AND status NOT IN ('completed','failed','abandoned')")
+         "AND status NOT IN "
+         f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})")
     params: list = [task_id]
     if role_slug:
         q += " AND role_slug=?"
@@ -390,15 +433,25 @@ def _cleaner_check(conn: sqlite3.Connection) -> int:
     return n
 
 
-def _claim_allowed(conn: sqlite3.Connection, task: dict, role: str) -> bool:
+def _claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
+                   *, role_definitions: dict[str, dict] | None = None) -> bool:
+    return _claim_denial(
+        conn, task, role, role_definitions=role_definitions) is None
+
+
+def _claim_denial(conn: sqlite3.Connection, task: dict, role: str,
+                  *, role_definitions: dict[str, dict] | None = None) -> str | None:
+    """返回治理闸门的拒绝原因（None = 允许），供饥饿告警展示具体原因。"""
     try:
-        check_claim_allowed(conn, task, role)
-        return True
-    except ConflictError:
-        return False
+        check_claim_allowed(
+            conn, task, role, role_definitions=role_definitions)
+        return None
+    except ConflictError as exc:
+        return str(exc)
 
 
-def _pick_eligible_agent(conn: sqlite3.Connection, task: dict) -> str | None:
+def _pick_eligible_agent(conn: sqlite3.Connection, task: dict,
+                         *, role_definitions: dict[str, dict] | None = None) -> str | None:
     """匹配 eligible agent：频道成员（write/admin）∩ 四层闸门；不满足就换下一个。"""
     if task.get("archived_at"):
         return None
@@ -412,7 +465,8 @@ def _pick_eligible_agent(conn: sqlite3.Connection, task: dict) -> str | None:
     if not rows:
         rows = conn.execute("SELECT slug FROM roles WHERE enabled=1 ORDER BY slug").fetchall()
     for r in rows:
-        if _claim_allowed(conn, task, r["slug"]):
+        if _claim_allowed(
+                conn, task, r["slug"], role_definitions=role_definitions):
             return r["slug"]
     return None
 
@@ -467,12 +521,15 @@ def set_freeze(conn: sqlite3.Connection, frozen: bool) -> dict:
     return {"frozen": frozen}
 
 
-def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str) -> None:
+def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
+                        *, role_definitions: dict[str, dict] | None = None) -> None:
     """认领前的治理闸门：全场冻结 / 每日 Token 预算达限 / 并发达限 → ConflictError(409)。"""
     if is_frozen(conn):
         raise ConflictError("global freeze active")
 
     limits = get_limits(conn)
+    if role_definitions is None:
+        role_definitions = _load_role_definitions(conn)
 
     # 每日 Token 闸门（软闸门：未设阈值 = 不限）
     budget = limits["daily_token_budget"]
@@ -480,15 +537,19 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str) -> None
         raise ConflictError(f"daily token budget {budget} exhausted")
 
     # 并发闸门：角色级 max_parallel（按活跃 run 计数；空闲 claim 不占额度）
-    max_parallel = _role_max_parallel(conn, role)
+    max_parallel = _role_max_parallel(
+        conn, role, role_definitions=role_definitions)
     if max_parallel is not None:
         active = _role_active_count(conn, role)
         if active >= max_parallel:
             raise ConflictError(f"role {role} concurrency limit {max_parallel} reached")
 
     # 并发闸门：运行时级（避免同一订阅被打爆）
-    runtime_id = runtime_of_role(conn, role)
-    if runtime_id and _active_count(conn, runtime_id) >= limits["max_parallel_runtime"]:
+    runtime_id = runtime_of_role(
+        conn, role, role_definitions=role_definitions)
+    if (runtime_id and _active_count(
+            conn, runtime_id, role_definitions=role_definitions)
+            >= limits["max_parallel_runtime"]):
         raise ConflictError(
             f"runtime {runtime_id} concurrency limit {limits['max_parallel_runtime']} reached"
         )
@@ -560,11 +621,18 @@ def role_can_write(conn: sqlite3.Connection, role: str | None, repo: str | None)
     return False
 
 
-def _role_max_parallel(conn: sqlite3.Connection, role: str) -> int | None:
-    row = conn.execute("SELECT definition_json FROM roles WHERE slug=?", (role,)).fetchone()
-    if not row:
-        return None
-    definition = jloads(row["definition_json"], {})
+def _role_max_parallel(conn: sqlite3.Connection, role: str,
+                       *, role_definitions: dict[str, dict] | None = None) -> int | None:
+    if role_definitions is not None:
+        definition = role_definitions.get(role)
+        if definition is None:
+            return None
+    else:
+        row = conn.execute(
+            "SELECT definition_json FROM roles WHERE slug=?", (role,)).fetchone()
+        if not row:
+            return None
+        definition = jloads(row["definition_json"], {})
     concurrency = definition.get("concurrency") or {}
     # design §5.6：角色级默认 2
     return concurrency.get("max_parallel", 2)

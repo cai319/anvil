@@ -25,7 +25,7 @@ export const PROPOSAL_TERMINAL_STATUSES = new Set([
   "closed", "rejected", "duplicate", "wontfix", "stale",
 ]);
 
-export const PROPOSAL_TRANSITIONS: Record<string, string[]> = {
+const PROPOSAL_TRANSITIONS: Record<string, string[]> = {
   draft: ["open", "triaged", "rejected", "duplicate", "wontfix", "stale"],
   open: ["triaged", "accepted", "rejected", "duplicate", "wontfix", "stale"],
   triaged: ["accepted", "rejected", "duplicate", "wontfix", "stale"],
@@ -56,7 +56,7 @@ export const PROPOSAL_TRANSITION_LABEL: Record<string, string> = {
   stale: "标记过期",
 };
 
-export const PROPOSAL_COMPONENT_LABEL: Record<string, string> = {
+const PROPOSAL_COMPONENT_LABEL: Record<string, string> = {
   skill: "Skill",
   mcp_server: "MCP Server",
   runtime_yaml: "运行时 YAML",
@@ -69,7 +69,7 @@ export const PROPOSAL_COMPONENT_LABEL: Record<string, string> = {
   other: "其他",
 };
 
-export const PROPOSAL_SEVERITY_ORDER = [
+const PROPOSAL_SEVERITY_ORDER = [
   "blocker", "critical", "major", "high", "medium", "minor", "low", "info",
 ];
 

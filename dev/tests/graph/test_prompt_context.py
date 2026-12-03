@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -88,6 +89,25 @@ def test_protocols_require_human_readable_messages():
         assert needle in render.HUMAN_COMMUNICATION_PROTOCOL
 
 
+def test_protocol_blocks_do_not_double_blank_lines():
+    """协议块拼接：块自带尾部换行，分隔符不应再叠加出多余空行。
+
+    回归：以前用 ``block + "\\n\\n" + next`` 会产生 ``\\n\\n\\n``，在提示词里多出
+    一整行空白；统一改为单个换行分隔。
+    """
+    for protocol in (render.PROTOCOL, render.STEP_PROTOCOL,
+                     render.REPLY_PROTOCOL, render.FINDING_PROTOCOL,
+                     render.PLANNING_PROTOCOL):
+        assert "\n\n\n" not in protocol
+
+
+def test_human_protocol_documents_slice_decision_flag():
+    """角色必须知道用 ``--decision`` 在 slice 上请求人工决策。"""
+    assert "--decision" in render.HUMAN_COMMUNICATION_PROTOCOL
+    assert "anvil-questions" in render.HUMAN_COMMUNICATION_PROTOCOL
+    assert "--decision" in render.STEP_PROTOCOL
+
+
 def test_await_review_notifies_human_with_task_title(tmp_path, monkeypatch):
     """普通任务提交进入评审时，@human 通知要带任务名和明确的评审动作。"""
     db_path = str(tmp_path / "g.db")
@@ -144,7 +164,9 @@ def test_step_prompt_uses_agent_inbox_and_stays_small(conn):
                                   workflow_id="wf-1")
     prompt = nodes._prompt_for_run(conn, run, {"title": "跳棋", "description": "实现"})
     assert "## 未读会话" in prompt and "anvil inbox check" in prompt
-    assert len(prompt) < 9000  # 不把全量历史 push 进上下文（含协作/委派/派遣与人类沟通协议头）
+    # 不把全量历史 push 进上下文（含协作/委派/派遣与人类沟通协议头）。
+    # v1.80 在人类沟通协议中加入 Windows 编码规则，基线相应 +~300 字符。
+    assert len(prompt) < 9800
 
 
 def test_projected_protocol_matches_run_kind(conn):
@@ -213,7 +235,8 @@ def test_step_prompt_includes_knowledge_hint(conn, tmp_path, monkeypatch):
     assert "漏洞模式 1" in prompt
     assert "JWT algorithm confusion" in prompt
     assert "anvil knowledge search" in prompt
-    assert len(prompt) < 8000
+    # 交付件显式登记要求并入共享 manifest（#109），步骤 prompt 基线随之 +62 字符。
+    assert len(prompt) < 9000  # v1.80: +Windows 编码规则
 
 
 def test_non_step_prompt_uses_compact_knowledge_hint(conn, tmp_path, monkeypatch):
@@ -250,6 +273,45 @@ def test_context_for_task_excludes_snapshot_and_other_tasks(conn, tmp_path, monk
     assert "ROLEONLYUNIQUE" in joined
     assert "SNAPSHOTONLYUNIQUE" not in joined
     assert len(joined) <= 4000
+
+
+def test_workspace_projection_is_contract_only(tmp_path, monkeypatch):
+    """工作区 CLAUDE.md 只写稳定角色/任务契约，不写阶段协议。
+
+    反向断言：投影文件不得包含任何阶段协议文本（此处以步骤协议为例）。
+    """
+    from anvil.services import task_workspace
+
+    data = tmp_path / "data"
+    (data / "agents" / "dev").mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+
+    db = str(tmp_path / "projection.db")
+    conn = connect(db)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,description,status,created_at,updated_at) "
+        "VALUES ('T1','跳棋','实现跳棋','in_progress',?,?)", (now, now))
+    conn.commit()
+    run = runs_service.create_run(
+        conn, "dev", "T1", prompt="## 工作流步骤 S3：实现",
+        step_id="S3", workflow_id="wf-1")
+    ws = task_workspace.resolve(conn, "T1")
+    conn.close()
+    assert ws
+
+    assert nodes.project_run_by_path(db, run["id"]) is True
+    text = (Path(ws) / "CLAUDE.md").read_text(encoding="utf-8")
+
+    # 稳定契约（任务身份 + managed block）仍在
+    assert "<!-- ANVIL:BEGIN -->" in text
+    assert "跳棋" in text and "实现跳棋" in text
+    # 反向断言：投影不含步骤阶段协议
+    assert render.STEP_PROTOCOL not in text
+    assert "anvil step submit" not in text
+    assert "## 完成方式" not in text
+    assert "## 协议" not in text
 
 
 def test_project_instruction_uses_given_protocol(tmp_path):

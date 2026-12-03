@@ -8,12 +8,16 @@ from pathlib import Path
 
 from .. import config
 from ..db import open_conn
+from ..db.v18x_context import (
+    resolve_workflow_id, shadow_context_slot, slot_expiry, slot_scope,
+)
 from ..util import jdumps, jloads, now_iso
 from . import ledger
+from . import wake_context
 from .daemon_common import (
     _ALL_SLOTS, _MODEL_VARIANT_SUFFIX, _Role, _hard_limit_for, clear_session,
     clear_slice_sessions, context_key, context_parts, logger, slice_key_of,
-    task_id_of,
+    stage_of, task_id_of,
 )
 
 
@@ -39,12 +43,15 @@ class ContextEngineMixin:
                 "current_run_id": None,
                 "current_step_id": None,
                 "current_slice_key": None,
+                "current_slice_id": None,
                 "context_task_id": None,
                 "context_slice_key": None,
+                "context_slice_id": None,
                 "context_key": None,
                 "queue_len": 0,
                 "queue": [],
                 "switching": False,
+                "runtime_env_error": None,
                 "active_subagents": [],
             }
         alive = r.proc is not None and r.proc.poll() is None
@@ -60,11 +67,29 @@ class ContextEngineMixin:
             "current_run_id": r.current_run_id,
             "current_task_id": r.current_task_id,
             "current_step_id": r.current_step_id,
-            "current_slice_key": slice_key_of(r.context_key) if r.current_task_id else None,
+            # #236 R1: the context key's slice segment is the per-Slice
+            # identity (step_id) when a Slice is tracked. The *cycle*
+            # coordinate is tracked separately on the runtime role; never
+            # report the step id as a Cycle/<current_cycle_key>. Legacy slots
+            # (no explicit slice id) keep their key's segment as the Cycle.
+            "current_slice_key": (
+                r.current_slice_key
+                if r.current_slice_id is not None
+                else slice_key_of(r.context_key))
+            if r.current_task_id else None,
+            "current_slice_id": (
+                r.current_slice_id or slice_key_of(r.context_key))
+            if r.current_task_id else None,
             "context_task_id": task_id_of(r.context_key),
-            "context_slice_key": slice_key_of(r.context_key),
+            "context_slice_key": (
+                r.current_slice_key
+                if r.current_slice_id is not None
+                else slice_key_of(r.context_key)),
+            "context_slice_id": (
+                r.current_slice_id or slice_key_of(r.context_key)),
             "context_key": r.context_key,
             "switching": bool(r.switching),
+            "runtime_env_error": r.runtime_env_error,
             "queue_len": len(r.queue),
             "queue": [
                 {"run_id": q.run_id, "task_id": q.task_id, "slice_key": q.slice_key}
@@ -97,20 +122,25 @@ class ContextEngineMixin:
 
     def reset_session(self, role: str, cic: bool = False,
                       task_id=_ALL_SLOTS, slice_key: str | None = None,
-                      all_slices: bool = False) -> None:
+                      slice_id: str | None = None,
+                      all_slices: bool = False,
+                      stage: str | None = None) -> None:
         """清空上下文槽并释放进程；下一次唤醒新建上下文。
 
         - `task_id` 省略：清空该角色的**所有 task/slice 槽**（角色级 reset）；
         - 指定 task_id + slice_key：只清该 slice；
         - 指定 task_id 且 slice_key=None：只清 task 级槽；
         - `all_slices=True`：清该 task 的全部 slice 槽（任务级重置）。
+        - `stage`：把清理范围收窄到 ``(task, slice_id, stage)`` 槽，例如 decide
+          阶段独立槽；不传时保持原有精确槽行为。
         daemon 只在被清槽正是当前加载槽时才杀进程；其它槽清了也不影响当前工作。
 
         cic=True 时，下一次唤醒先注入 CIC（MEMORY 头 + 最近消息/动作），适合
         角色自主决定“换新上下文，但保留必要交接”的场景。
         """
         clear_all = task_id is _ALL_SLOTS
-        key = None if clear_all else context_key(task_id, slice_key)
+        key = None if clear_all else context_key(
+            task_id, slice_key, slice_id=slice_id, stage=stage)
         r = self._roles.get(role)
         if r is not None:
             with r.lock:
@@ -119,13 +149,31 @@ class ContextEngineMixin:
                     r.queue.clear()
                 elif all_slices:
                     r.queue = [q for q in r.queue if q.task_id != task_id]
+                elif stage is not None:
+                    # 按 (task, slice_id, stage) 维度清队列，不依赖 opaque key 形态。
+                    r.queue = [
+                        q for q in r.queue
+                        if not (q.task_id == task_id and q.stage == stage
+                                and (slice_id is None
+                                     or q.slice_id == slice_id))]
                 else:
                     r.queue = [
                         q for q in r.queue
-                        if context_key(q.task_id, q.slice_key) != key]
-                active = clear_all or (
-                    task_id_of(r.context_key) == task_id if all_slices
-                    else r.context_key == key)
+                        if context_key(q.task_id, q.slice_key,
+                                       slice_id=q.slice_id, stage=q.stage) != key]
+                if clear_all:
+                    active = True
+                elif all_slices:
+                    active = task_id_of(r.context_key) == task_id
+                elif stage is not None:
+                    active = (
+                        r.context_key is not None
+                        and task_id_of(r.context_key) == task_id
+                        and stage_of(r.context_key) == stage
+                        and (slice_id is None
+                             or slice_key_of(r.context_key) == slice_id))
+                else:
+                    active = r.context_key == key
                 if active:
                     r.suppress_exit = True
                     # 计划内重置同样有杀人窗口；monitor 不能误判为进程死亡。
@@ -155,7 +203,10 @@ class ContextEngineMixin:
             clear_session(
                 conn, role, "session reset",
                 task_key_value=_ALL_SLOTS if clear_all else key,
-                all_slices=all_slices)
+                all_slices=all_slices,
+                task_id=None if clear_all else task_id,
+                slice_id=slice_id,
+                stage=stage)
         finally:
             conn.close()
 
@@ -197,12 +248,15 @@ class ContextEngineMixin:
     def mark_needs_fresh_context(self, role: str, note: str = "fresh context required",
                                  task_id=_ALL_SLOTS,
                                  slice_key: str | None = None,
-                                 all_slices: bool = False) -> None:
+                                 slice_id: str | None = None,
+                                 all_slices: bool = False,
+                                 stage: str | None = None) -> None:
         """标记上下文槽下次唤醒使用全新 CIC 会话（不杀进程、不清排队消息）。
 
         task_id 省略时作用于当前加载槽；指定 task_id + slice 时只作用于该 slice；
         指定 task_id 且 slice=None 时只作用于 task 级槽；`all_slices=True`
-        才作用于该 task 的所有 slice。
+        才作用于该 task 的所有 slice。传 `stage` 时按 ``(task, slice_id, stage)``
+        列定位，例如 decide 阶段独立槽；不传时保持原有精确 key 行为。
         """
         r = self._role(role)
         with r.lock:
@@ -213,8 +267,17 @@ class ContextEngineMixin:
                 key = None
                 active = task_id_of(r.context_key) == task_id
             else:
-                key = context_key(task_id, slice_key)
-                active = r.context_key == key
+                key = context_key(task_id, slice_key, slice_id=slice_id,
+                                  stage=stage)
+                if stage is not None:
+                    active = (
+                        r.context_key is not None
+                        and task_id_of(r.context_key) == task_id
+                        and stage_of(r.context_key) == stage
+                        and (slice_id is None
+                             or slice_key_of(r.context_key) == slice_id))
+                else:
+                    active = r.context_key == key
             if active:
                 r.session_id = None
                 r.cic_pending = True
@@ -223,8 +286,16 @@ class ContextEngineMixin:
                 r.loaded_spec = None
                 r.context_key = None if task_id is _ALL_SLOTS else r.context_key
         conn = open_conn(self.db_path)
+        stage_scoped = (stage is not None and task_id is not _ALL_SLOTS
+                        and not all_slices)
         try:
-            if key is not None:
+            if stage_scoped and key is not None:
+                conn.execute(
+                    "UPDATE role_task_sessions SET session_id='', context_tokens=NULL, "
+                    "last_error=?, updated_at=? WHERE role_slug=? AND task_id=? "
+                    "AND slice_id IS ? AND stage IS ?",
+                    (note, now_iso(), role, task_id, slice_id, stage))
+            elif key is not None:
                 conn.execute(
                     "UPDATE role_task_sessions SET session_id='', context_tokens=NULL, "
                     "last_error=?, updated_at=? WHERE role_slug=? AND task_key=?",
@@ -237,7 +308,7 @@ class ContextEngineMixin:
             if active:
                 conn.execute(
                     "UPDATE role_sessions SET session_id='', last_context_tokens=NULL, "
-                    "current_context_key=NULL, current_slice_key=NULL, "
+                    "current_context_key=NULL, current_slice_key=NULL, current_stage=NULL, "
                     "last_error=?, updated_at=? WHERE role_slug=?",
                     (note, now_iso(), role))
             conn.commit()
@@ -269,15 +340,28 @@ class ContextEngineMixin:
             datetime.fromtimestamp(r.last_active, tz=timezone.utc).isoformat()
             if r.last_active else now)
         task_id, slice_key = context_parts(key)
+        stage = stage_of(key)
+        # per-slice identity（step_id）与所属 cycle 分别落列，便于按 cycle 查询；
+        # 旧槽没有显式 slice id 时退化为 key 的 slice 段本身（旧语义即 cycle）。
+        if r.current_slice_id is not None:
+            slice_id = r.current_slice_id
+            cycle_key = r.current_slice_key  # flat Slice: no Cycle
+        else:
+            slice_id = slice_key
+            cycle_key = r.current_slice_key or slice_key
         conn.execute(
             """INSERT INTO role_task_sessions
-                   (role_slug, task_key, task_id, slice_key, session_id, runtime_id,
+                   (role_slug, task_key, task_id, slice_key, slice_id, cycle_key,
+                    stage, session_id, runtime_id,
                     cwd, workspace_path, model_id, status, context_tokens,
                     last_seen_activity_id, last_active_at, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(role_slug, task_key) DO UPDATE SET
                    task_id=excluded.task_id,
                    slice_key=excluded.slice_key,
+                   slice_id=excluded.slice_id,
+                   cycle_key=excluded.cycle_key,
+                   stage=excluded.stage,
                    session_id=excluded.session_id,
                    runtime_id=COALESCE(excluded.runtime_id, role_task_sessions.runtime_id),
                    cwd=COALESCE(excluded.cwd, role_task_sessions.cwd),
@@ -292,11 +376,38 @@ class ContextEngineMixin:
                        ELSE role_task_sessions.last_seen_activity_id END,
                    last_active_at=excluded.last_active_at,
                    updated_at=excluded.updated_at""",
-            (r.role, key, task_id, slice_key, r.session_id or "",
+            (r.role, key, task_id, slice_key, slice_id, cycle_key,
+             stage, r.session_id or "",
              spec.runtime_id if spec else None,
              spec.cwd if spec else None, spec.workspace_path if spec else None,
              r.model_id, slot_status, int(r.context_tokens or 0),
              int(r.slot_seen_activity or 0), last_active, now, now),
+        )
+        # v1.8x #210/#224 shadow: explicit context-slot address, workflow
+        # coordinate and TTL window. ``role_task_sessions`` stays authoritative.
+        shadow_scope = slot_scope(slice_id=slice_id, task_id=task_id)
+        shadow_context_slot(
+            conn,
+            role_slug=r.role,
+            task_id=task_id,
+            workflow_id=(
+                resolve_workflow_id(conn, slice_id) if slice_id else None),
+            slice_id=slice_id,
+            stage=stage,
+            cycle_key=cycle_key,
+            session_id=r.session_id or "",
+            runtime_id=spec.runtime_id if spec else None,
+            cwd=spec.cwd if spec else None,
+            workspace_path=spec.workspace_path if spec else None,
+            model_id=r.model_id,
+            status=slot_status,
+            context_tokens=int(r.context_tokens or 0),
+            last_seen_activity_id=int(r.slot_seen_activity or 0),
+            last_active_at=last_active,
+            last_used_at=now,
+            expires_at=slot_expiry(shadow_scope, now),
+            created_at=now,
+            updated_at=now,
         )
         # 同步角色级镜像：当前加载槽的 session / 水位。
         # idle/dead 槽不能把 current_* 写回角色镜像；只有 starting/busy 才代表执行绑定。
@@ -309,11 +420,13 @@ class ContextEngineMixin:
             "UPDATE role_sessions SET session_id=?, model_id=COALESCE(?, model_id), "
             "last_context_tokens=?, current_task_id=?, current_run_id=?, "
             "current_step_id=?, current_context_key=?, current_slice_key=?, "
-            "updated_at=? WHERE role_slug=?",
+            "current_stage=?, updated_at=? WHERE role_slug=?",
             (r.session_id or "", r.model_id, int(r.context_tokens or 0),
              current_task, current_run, current_step,
              r.context_key if current_task else None,
-             slice_key if current_task else None, now, r.role),
+             # Cycle identity, not the per-Slice step id in the context key.
+             cycle_key if current_task else None,
+             stage if current_task else None, now, r.role),
         )
 
     def _slot_load(self, conn, role: str, key: str):
@@ -323,11 +436,16 @@ class ContextEngineMixin:
         ).fetchone()
 
     def _slot_seen_activity(self, conn, role: str, task_id: str | None,
-                            slice_key: str | None = None) -> int:
+                            slice_key: str | None = None, *,
+                            slice_id: str | None = None) -> int:
         """当前上下文已见的最大活动 id；__global__ 槽不跟踪任务时间线。"""
         if not task_id:
             return 0
-        clause, params = self._activity_scope(task_id, slice_key)
+        if slice_id:
+            clause, params = self._visibility_scope(
+                role, task_id, slice_key, slice_id)
+        else:
+            clause, params = self._activity_scope(task_id, slice_key)
         row = conn.execute(
             f"SELECT COALESCE(MAX(id),0) AS m FROM activities WHERE {clause}",
             params,
@@ -336,18 +454,36 @@ class ContextEngineMixin:
 
     @staticmethod
     def _activity_scope(task_id: str, slice_key: str | None) -> tuple[str, tuple]:
-        """Task-wide comments are visible to every slice; other slices are not."""
+        """Task-wide comments are visible to every slice; other slices are not.
+
+        只读 ``cycle_key``（#181 contract；旧行已回填）。
+        """
+        expr = "cycle_key"
         if slice_key:
-            return ("task_id=? AND (slice_key=? OR slice_key IS NULL)",
+            return (f"task_id=? AND ({expr}=? OR {expr} IS NULL)",
                     (task_id, slice_key))
-        return ("task_id=? AND slice_key IS NULL", (task_id,))
+        return (f"task_id=? AND {expr} IS NULL", (task_id,))
+
+    @staticmethod
+    def _visibility_scope(role: str, task_id: str, cycle_key: str | None,
+                          slice_id: str) -> tuple[str, list]:
+        """#222 统一可见性投影：task/cycle/slice/private。"""
+        from .visibility import ViewerScope, activity_where
+        return activity_where(ViewerScope(
+            task_id=task_id, role_slug=role, cycle_key=cycle_key or None,
+            slice_id=slice_id))
 
     def _slot_handoff(self, conn, role: str, task_id: str | None,
-                      slice_key: str | None, since_id: int) -> str:
+                      slice_key: str | None, since_id: int, *,
+                      slice_id: str | None = None) -> str:
         """恢复会话时注入「离开期间的新进展」，避免角色用过时状态继续工作。"""
         if not task_id:
             return ""
-        clause, params = self._activity_scope(task_id, slice_key)
+        if slice_id:
+            clause, params = self._visibility_scope(
+                role, task_id, slice_key, slice_id)
+        else:
+            clause, params = self._activity_scope(task_id, slice_key)
         rows = conn.execute(
             f"""SELECT id, role_slug, kind, payload_json, created_at
                  FROM activities
@@ -384,6 +520,9 @@ class ContextEngineMixin:
         r.context_key = None
         r.last_task_id = None
         r.last_slice_key = None
+        r.last_slice_id = None
+        r.current_slice_key = None
+        r.current_slice_id = None
         r.loaded_spec = None
         r.session_id = None
         r.context_tokens = 0
@@ -457,14 +596,16 @@ class ContextEngineMixin:
         return _hard_limit_for(self._context_window(r))
 
     def _context_hint(self, r: _Role, task_id: str | None,
-                      slice_key: str | None = None) -> str:
+                      slice_key: str | None = None,
+                      slice_id: str | None = None) -> str:
         """给角色的会话决策提示：只在切换任务/切片或上下文占用较高时出现。"""
         tokens = int(r.context_tokens or 0)
         active_window = self._active_context_window(r)
         window = self._context_window(r)
         threshold = self._cic_threshold(r)
-        last_context = context_key(r.last_task_id, r.last_slice_key)
-        current_context = context_key(task_id, slice_key)
+        last_context = context_key(r.last_task_id, r.last_slice_key,
+                                   slice_id=r.last_slice_id)
+        current_context = context_key(task_id, slice_key, slice_id=slice_id)
         changed = bool(r.last_task_id and task_id and last_context != current_context)
         high = tokens >= self._hint_threshold(r)
         payload = int(r.payload_chars or 0)
@@ -649,7 +790,7 @@ class ContextEngineMixin:
             from . import memory as memory_service
             snap = memory_service.consolidate_context(
                 conn, r.role, r.current_task_id, trigger, r.current_run_id,
-                slice_key=slice_key_of(r.context_key))
+                slice_key=r.current_slice_key)
             if snap:
                 self._log(r.role,
                           f"[anvil] knowledge snapshot saved: {snap.get('path')}")
@@ -693,8 +834,24 @@ class ContextEngineMixin:
                         conn, run_id, "completed", ended_at=now_iso(),
                         from_statuses=("running",))
                 else:
+                    # 分类挂起：等人回复（不自动恢复）与其它空闲/系统原因分开。
+                    # 新 slice 级 pending 决策优先；旧 role+cycle 等待按当前
+                    # slice/execution 收窄，避免陈旧分类或兄弟 slice 误伤。
+                    kind = runs_service.SUSPEND_IDLE
+                    if task_id:
+                        try:
+                            run_row = conn.execute(
+                                "SELECT * FROM runs WHERE id=?", (run_id,)
+                            ).fetchone()
+                            if run_row is not None:
+                                probe = dict(run_row)
+                                probe["suspend_kind"] = None
+                                kind = runs_service.suspend_kind_for(conn, probe)
+                        except Exception:  # noqa: BLE001 —— 分类失败退回 idle
+                            kind = runs_service.SUSPEND_IDLE
                     runs_service.set_status(
-                        conn, run_id, "suspended", from_statuses=("running",))
+                        conn, run_id, "suspended", from_statuses=("running",),
+                        suspend_kind=kind)
             with r.lock:
                 if proc is not None and r.proc is not proc:
                     return
@@ -744,25 +901,24 @@ class ContextEngineMixin:
                 else:
                     # 正常结束且未触发轮换：连续计数归零。
                     if run_id:
-                        conn.execute(
-                            "UPDATE runs SET context_rotation_count=0 WHERE id=? "
-                            "AND status NOT IN ('completed','failed','abandoned')",
-                            (run_id,))
+                        from . import runs as runs_service
+                        runs_service.reset_context_rotation_count(conn, run_id)
                         conn.commit()
                     self._flush_next_locked(conn, r)
                 self._release_reminder_process(conn, r, run_id, reminder_row)
         finally:
             conn.close()
 
-    def _build_cic(self, conn, role: str, task_id: str | None,
-                   run_id: str | None = None,
-                   slice_key: str | None = None) -> str:
-        """Constructed Initial Context：任务知识 + 可复用知识 + 最近消息/动作。
+    def _context_blocks(self, conn, role: str, task_id: str | None,
+                        slice_key: str | None = None, memo=None, *,
+                        slice_id: str | None = None) -> list[dict]:
+        """构建 CIC 与上下文包共用的原始块（任务头、知识、时间线、准则）。
 
-        三条负规则：不宣布重置、不列未决问题清单、超过 2 小时的内容只给指针。
-        task-scoped 内容只允许当前 task_id；role-scoped 可复用知识可跨任务。
-        slice 上下文只注入本切片（及 task-wide）的原始消息；其他切片只允许
-        以蒸馏后的知识/决策进入。
+        只产出块，不做预算打包：CIC 与上下文装配器各自决定如何分节、
+        打包与记录 manifest。三条负规则：不宣布重置、不列未决问题清单、
+        超过 2 小时的内容只给指针。task-scoped 内容只允许当前 task_id；
+        role-scoped 可复用知识可跨任务；slice 上下文只注入本切片
+        （及 task-wide）的原始消息。
         """
         from . import knowledge as knowledge_service  # 惰性导入避免循环
         from . import agent_inbox
@@ -784,7 +940,9 @@ class ContextEngineMixin:
         blocks: list[dict] = []
         try:
             from . import roles as roles_service
-            capabilities = roles_service.capability_summary(conn, role)
+            capabilities = wake_context.cached(
+                memo, wake_context.capabilities_key(role),
+                lambda: roles_service.capability_summary(conn, role))
             if capabilities:
                 blocks.append({
                     "priority": 6, "order": 8, "cap": 900, "min": 120,
@@ -808,7 +966,7 @@ class ContextEngineMixin:
                 slice_row = conn.execute(
                     "SELECT ws.title FROM workflow_steps ws "
                     "JOIN workflows w ON w.id=ws.workflow_id "
-                    "WHERE w.task_id=? AND ws.slice_key=? LIMIT 1",
+                    "WHERE w.task_id=? AND ws.cycle_key=? LIMIT 1",
                     (task_id, slice_key)).fetchone()
                 header += "\n- 当前切片：" + slice_key
                 if slice_row and slice_row["title"]:
@@ -825,7 +983,8 @@ class ContextEngineMixin:
                 dclause = "d.source_task_id=?"
                 dparams: list = [task_id]
                 if slice_key:
-                    dclause += " AND (d.source_slice_key=? OR d.source_slice_key IS NULL)"
+                    dclause += (" AND (NULLIF(d.source_cycle_key,'')=? "
+                                "OR NULLIF(d.source_cycle_key,'') IS NULL)")
                     dparams.append(slice_key)
                 drows = conn.execute(
                     "SELECT d.target_task_id, d.target_role, d.status, d.returned_at, "
@@ -850,15 +1009,22 @@ class ContextEngineMixin:
             except Exception:  # noqa: BLE001 —— 派遣信息失败不阻断 CIC
                 pass
 
-            channel_knowledge = workspace_knowledge_service.render_for_task(
-                conn, dict(task), budget_chars=config.CHANNEL_KNOWLEDGE_CIC_CHARS)
+            channel_budget = config.CHANNEL_KNOWLEDGE_CIC_CHARS
+            task_view = dict(task)
+            channel_knowledge = wake_context.cached(
+                memo, wake_context.channel_key(task_view, channel_budget),
+                lambda: workspace_knowledge_service.render_for_task(
+                    conn, task_view, budget_chars=channel_budget))
             if channel_knowledge:
                 blocks.append({
                     "priority": 45, "order": 35, "cap": config.CHANNEL_KNOWLEDGE_CIC_CHARS,
                     "min": 200, "text": channel_knowledge,
                     "name": "channel_knowledge", "layer": "L1", "kind": "channel_knowledge",
                 })
-            task_shared = task_knowledge_service.render_for_task(conn, task_id, budget_chars=800)
+            task_shared = wake_context.cached(
+                memo, wake_context.task_knowledge_key(task_id, 800),
+                lambda: task_knowledge_service.render_for_task(
+                    conn, task_id, budget_chars=800))
             if task_shared:
                 blocks.append({
                     "priority": 42, "order": 36, "cap": 800, "min": 150, "text": task_shared,
@@ -875,8 +1041,11 @@ class ContextEngineMixin:
                     repo_row = knowledge_repos_service.get(conn, name)
                     if repo_row is not None:
                         repo_ids.append(repo_row["id"])
-                topic_text = repo_knowledge_service.render_for_task(
-                    conn, dict(task), repo_ids, budget_chars=2000)
+                topic_text = wake_context.cached(
+                    memo,
+                    wake_context.topic_knowledge_key(task_id, repo_ids, 2000),
+                    lambda: repo_knowledge_service.render_for_task(
+                        conn, dict(task), repo_ids, budget_chars=2000))
                 if topic_text:
                     blocks.append({
                         "priority": 35, "order": 50, "cap": 2500, "min": 200,
@@ -900,13 +1069,14 @@ class ContextEngineMixin:
 
             query = " ".join([str(task["title"] or ""), *tags,
                               str(task["repo"] or "")]).strip()
-            hits = knowledge_service.search_knowledge(
-                conn, role, query, task_id=task_id, scope="auto",
+            hits = wake_context.search(
+                conn, memo, role, query, task_id=task_id, scope="auto",
                 limit=5, snippet_chars=600, repo_scope="bound_or_shared",
                 repos=repos, min_score=config.KNOWLEDGE_MIN_SCORE,
                 allow_empty=False) if query else []
             if hits:
-                knowledge_service.record_hits(conn, [hit["id"] for hit in hits])
+                wake_context.add_note_hits(
+                    memo, conn, [hit["id"] for hit in hits])
             hit_text = knowledge_service.format_hits(
                 hits, max_item_chars=600, max_total_chars=4000)
             if hit_text:
@@ -929,8 +1099,9 @@ class ContextEngineMixin:
                 step_params: list = [wf["id"]]
                 if slice_key:
                     # 只展示 task 级步骤与本切片；其他切片的执行细节不得串入。
-                    step_clause = (" AND (slice_key=? OR slice_key IS NULL "
-                                   "OR slice_key='' OR kind='plan_slices')")
+                    expr = "cycle_key"
+                    step_clause = (f" AND ({expr}=? OR {expr} IS NULL "
+                                   f"OR {expr}='' OR kind='plan_slices')")
                     step_params.append(slice_key)
                 steps = conn.execute(
                     "SELECT step_id, title, role_slug, status, summary, feedback "
@@ -958,12 +1129,13 @@ class ContextEngineMixin:
                     })
         else:
             # 无任务（reminder/直聊）：只取 role-scoped 的最近知识，不碰 task scope。
-            hits = knowledge_service.search_knowledge(
-                conn, role, "", task_id=None, scope="role",
+            hits = wake_context.search(
+                conn, memo, role, "", task_id=None, scope="role",
                 limit=5, snippet_chars=300, repo_scope="bound_or_shared",
                 repos=repos, min_score=0.0, allow_empty=True)
             if hits:
-                knowledge_service.record_hits(conn, [hit["id"] for hit in hits])
+                wake_context.add_note_hits(
+                    memo, conn, [hit["id"] for hit in hits])
             hit_text = knowledge_service.format_hits(
                 hits, max_item_chars=400, max_total_chars=1800)
             if hit_text:
@@ -975,11 +1147,14 @@ class ContextEngineMixin:
                     "source_ids": [hit.get("id") for hit in hits if hit.get("id")],
                 })
 
-        lessons = memory_service.shared_lessons(
-            conn, tags, limit=8, repo=(task["repo"] if task else None),
-            repos=repos)
+        lesson_repo = task["repo"] if task else None
+        lessons = wake_context.cached(
+            memo, wake_context.lessons_key(tags, lesson_repo, repos, 8),
+            lambda: memory_service.shared_lessons(
+                conn, tags, limit=8, repo=lesson_repo, repos=repos))
         if lessons:
-            memory_service.record_lesson_hits(conn, [x["id"] for x in lessons])
+            wake_context.add_lesson_hits(
+                memo, conn, [x["id"] for x in lessons])
             lesson_lines = [f"- {str(x.get('content') or '')[:500]}" for x in lessons]
             blocks.append({
                 "priority": 60, "order": 60, "cap": 1500, "min": 200,
@@ -989,7 +1164,8 @@ class ContextEngineMixin:
             })
 
         # 耐久准则：小预算、始终注入；完整 MEMORY.md 不再进入上下文。
-        principles = memory_service.read_principles(role).strip()
+        # 同一唤醒内投影与投递共享一次读取（memoize）。
+        principles = memory_service.read_principles(role, memo=memo).strip()
         if principles:
             blocks.append({
                 "priority": 8, "order": 10, "cap": 2048, "min": 400,
@@ -1001,7 +1177,8 @@ class ContextEngineMixin:
         if task is not None:
             try:
                 unread = agent_inbox.unread_count(
-                    conn, role, task_id, slice_key=slice_key)
+                    conn, role, task_id, cycle_key=slice_key,
+                    slice_id=slice_id)
             except Exception:  # noqa: BLE001 —— 游标异常不阻断 CIC
                 unread = 0
             if unread:
@@ -1017,7 +1194,11 @@ class ContextEngineMixin:
                     "name": "unread_inbox", "layer": "L1", "kind": "inbox",
                     "scope": "task", "source_ids": [task_id],
                 })
-            clause, params = self._activity_scope(task_id, slice_key)
+            if slice_id:
+                clause, params = self._visibility_scope(
+                    role, task_id, slice_key, slice_id)
+            else:
+                clause, params = self._activity_scope(task_id, slice_key)
             rows = conn.execute(
                 "SELECT id, role_slug, kind, payload_json FROM activities "
                 f"WHERE {clause} AND kind IN ('comment','mention','step') "
@@ -1092,6 +1273,18 @@ class ContextEngineMixin:
                 "scope": "role_or_task",
             })
 
+        return blocks
+
+    def _build_cic(self, conn, role: str, task_id: str | None,
+                   run_id: str | None = None,
+                   slice_key: str | None = None, memo=None, *,
+                   slice_id: str | None = None) -> str:
+        """Constructed Initial Context：任务知识 + 可复用知识 + 最近消息/动作。"""
+        from . import knowledge as knowledge_service
+
+        blocks = self._context_blocks(
+            conn, role, task_id, slice_key=slice_key, memo=memo,
+            slice_id=slice_id)
         budget_chars = max(1000, int(config.CIC_COLD_BUDGET_CHARS or 32000))
         text, manifest = knowledge_service.pack_blocks_with_manifest(
             blocks, budget_chars)
@@ -1106,3 +1299,17 @@ class ContextEngineMixin:
         except Exception:  # noqa: BLE001 —— manifest 失败不影响 CIC
             pass
         return text
+
+
+def build_context_blocks(conn, role: str, task_id: str | None,
+                         *, slice_key: str | None = None,
+                         memo=None, slice_id: str | None = None) -> list[dict]:
+    """模块级入口：上下文装配器复用同一份 CIC 块构建逻辑（知识/时间线）。
+
+    ``memo`` 让同一次唤醒的投影复用这里已算出的知识/原则块；``slice_id``
+    启用 #222 的 per-Slice 可见性投影。
+    """
+    mixin = ContextEngineMixin()
+    return mixin._context_blocks(
+        conn, role, task_id, slice_key=slice_key, memo=memo,
+        slice_id=slice_id)

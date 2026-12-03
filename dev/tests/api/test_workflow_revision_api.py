@@ -48,7 +48,7 @@ async def _seed(client, app, tid="T-REV"):
         wf_service.apply_slice_plan(conn, wf["id"], "P1", "qa-role", PLAN)
         conn.execute(
             "UPDATE workflow_steps SET status='approved' "
-            "WHERE workflow_id=? AND slice_key='auth'", (wf["id"],))
+            "WHERE workflow_id=? AND cycle_key='auth'", (wf["id"],))
         conn.commit()
         wid = wf["id"]
     finally:
@@ -292,8 +292,8 @@ async def test_external_node_revision_api_roundtrip(client, app):
 
     wf = (await client.get(f"{API}/workflows/{wid}", headers=auth_headers())).json()
     steps = {s["step_id"]: s for s in wf["steps"]}
-    assert steps["EXT.dtfuzz"]["kind"] == "external"
+    # external node 的 kind/依赖重连属于 revision 领域不变量，由
+    # tests/test_workflow_revision.py 拥有；API 只 smoke 新步骤已落库。
     assert steps["EXT.dtfuzz"]["status"] == "pending"
-    assert "EXT.dtfuzz" in steps["P1.pay.static"]["depends_on"]
 
 

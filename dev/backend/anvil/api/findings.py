@@ -13,7 +13,9 @@ from ..services import findings as findings_service
 from ..services.tasks import ConflictError
 from . import access, events
 
-router = APIRouter()
+from ..api_models import ContractRouter, FindingArtifactsOut
+
+router = ContractRouter()
 
 
 def _publish_finding(tid: str, action: str,
@@ -77,7 +79,11 @@ def _wake_finding_reviewer(request: Request, conn, tid: str, role: str,
     orch = getattr(request.app.state, "orchestrator", None)
     # 问题板是 task 级工作：只能复用 task-level run，绝不 resume 某个 slice step run。
     active = services.runs.find_active_run(conn, tid, role, slice_key=None)
-    if active:
+    # 只有同角色的 findings run 才值得 resume/review；旧的 mention/reply/step run
+    # 不能吞掉问题板请求（真实案例：suspended 的 mention run 让 reviewer 永不被唤醒）。
+    active_is_findings = bool(active) and str(
+        active.get("prompt") or "").startswith("[anvil:findings]")
+    if active and active_is_findings:
         status = str(active.get("status") or "")
         if status == "reviewing":
             if orch:
@@ -101,7 +107,9 @@ def _wake_finding_reviewer(request: Request, conn, tid: str, role: str,
         prompt=("[anvil:findings] 问题板需要复核/更新。\n"
                 f"{message}\n\n"
                 "请读取现有 findings，更新或新增条目，完成后执行 "
-                "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。"))
+                "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。\n"
+                "如果检查后没有发现问题，也必须直接执行 finding complete，"
+                "并在 summary 写明“未发现问题”，不要留下未完成的问题板。"))
     if orch:
         try:
             orch.pump(request.app.state.db_path, run["id"], "wake", {})
@@ -150,6 +158,21 @@ def reopen_finding_board(tid: str, body: FindingDecisionIn, request: Request,
                                (body.note or "").strip() or "问题板已退回，请复核 findings。")
     _publish_finding(tid, "board_reopen")
     return board
+
+
+@router.get("/tasks/{tid}/findings/{fid}/artifacts",
+            response_model=FindingArtifactsOut)
+def get_finding_artifacts(tid: str, fid: str, conn=Depends(get_db),
+                          auth: Auth = Depends(get_auth)):
+    """该 finding 的关联产物：显式交付件 + 名下 POC 作业 artifacts。
+
+    只按 ``finding_id`` 精确归集，不按 step/file_path 反查，确保单一 finding
+    隔离；finding 不属于该任务时返回 404。
+    """
+    access.assert_task_read(conn, auth, tid)
+    if findings_service.get_finding(conn, fid, tid) is None:
+        raise HTTPException(status_code=404, detail="finding not found")
+    return services.finding_artifacts.read_model(conn, tid, fid)
 
 
 @router.get("/tasks/{tid}/findings", response_model=FindingSummaryOut)
@@ -222,7 +245,9 @@ def create_finding(tid: str, body: FindingIn, conn=Depends(get_db),
     try:
         finding = findings_service.create_finding(
             conn, tid, auth.role or "", body.model_dump(),
-            workflow_id=body.workflow_id, step_id=body.step_id, run_id=body.run_id)
+            workflow_id=body.workflow_id, step_id=body.step_id,
+            run_id=body.run_id, slice_id=body.slice_id, cycle_id=body.cycle_id,
+            loop_item_id=body.loop_item_id)
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
     _publish_finding(tid, "create", finding.get("id"))
@@ -337,9 +362,48 @@ def delete_finding(tid: str, fid: str, conn=Depends(get_db),
     return None
 
 
+_STEP_TERMINAL = ("approved", "skipped", "failed")
+
+
+def _maybe_wake_board_reviewers(request: Request, conn, tid: str,
+                                task: dict, summary: dict) -> None:
+    """后启用问题板后，按 workflow 所处阶段决定是否立即唤醒 reviewer。
+
+    - 结果评审阶段（in_review/done）：立即唤醒整理问题；
+    - workflow 运行中：reviewer 还有 pending/running/submitted 对应步骤时，
+      交给该步骤处理（步骤协议会注入 finding 写入）；对应步骤已过或不存在时
+      立即唤醒；
+    - todo/closed：不触发，保持创建任务流程与人工回退/重开路径。
+    """
+    if not task.get("issue_board_enabled"):
+        return
+    if summary["board"].get("status") == "completed":
+        return
+    status = str(task.get("status") or "")
+    if status in ("todo", "closed"):
+        return
+    wf = conn.execute(
+        "SELECT id, status FROM workflows WHERE task_id=? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (tid,)).fetchone()
+    running = status == "in_progress" and wf is not None and wf["status"] == "running"
+    roles = list(summary.get("reviewers") or [])
+    for role in roles:
+        if running:
+            steps = conn.execute(
+                "SELECT status FROM workflow_steps WHERE workflow_id=? AND role_slug=?",
+                (wf["id"], role)).fetchall()
+            if steps and any(r["status"] not in _STEP_TERMINAL for r in steps):
+                continue  # 还有该角色的处理环节；等步骤自己处理 findings
+        # 结果评审/已过环节/没有对应步骤：立即唤醒 reviewer。
+        _wake_finding_reviewer(
+            request, conn, tid, role,
+            "问题板已启用，请检查任务产出并整理 findings。"
+            "如果检查后没有发现问题，也请直接完成问题板并在 summary 写明。")
+
+
 @router.post("/tasks/{tid}/reviewers")
-def set_reviewers(tid: str, body: ReviewersIn, conn=Depends(get_db),
-                  auth: Auth = Depends(get_auth)):
+def set_reviewers(tid: str, body: ReviewersIn, request: Request,
+                  conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     access.assert_task_read(conn, auth, tid)
     task = services.tasks.get(conn, tid)
     if task is None:
@@ -351,8 +415,78 @@ def set_reviewers(tid: str, body: ReviewersIn, conn=Depends(get_db),
             conn, tid, body.roles, by=auth.role or "human", source=source)
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
+    _maybe_wake_board_reviewers(request, conn, tid, task, result)
     _publish_finding(tid, "reviewers")
     return result
+
+
+def _late_board_planner(conn, task: dict) -> str:
+    """后启用问题板的 reviewer 规划者：任务 planner，缺省/失效时回退 Cindy。"""
+    planner = str(task.get("planner") or "").strip()
+    role = services.roles.get(conn, planner) if planner else None
+    if role is None or not role.get("enabled", True):
+        planner = services.roles.ensure_onboarding(conn)["slug"]
+    if task.get("planner") != planner:
+        from ..util import now_iso
+        services.tasks.update_task_fields(
+            conn, task["id"], fields={"planner": planner}, now=now_iso())
+    return planner
+
+
+@router.post("/tasks/{tid}/issue-board/enable")
+def enable_issue_board(tid: str, request: Request, conn=Depends(get_db),
+                       auth: Auth = Depends(require_human)):
+    """后启用问题板（仅 human）：打开 board，并由 planner（Cindy）选择 reviewer。
+
+    与创建任务流程一致：human 不选 review role，Cindy 从现有角色中挑选，
+    且审查者必须独立于实现者/发现问题者。允许非归档任务，包括 workflow
+    运行中、in_review 与 done。已启用且已有 reviewer 时只是幂等打开。
+    """
+    task = services.tasks.get(conn, tid)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    if task.get("archived_at"):
+        raise HTTPException(
+            status_code=409, detail="archived task cannot enable the issue board")
+    if task.get("issue_board_enabled") and findings_service.reviewer_roles(conn, tid):
+        return findings_service.board_summary(conn, tid)
+
+    was_enabled = bool(task.get("issue_board_enabled"))
+    planner = _late_board_planner(conn, task)
+    try:
+        findings_service.enable_board(conn, tid, by=auth.role or "human")
+        existing = services.runs.find_active_run(
+            conn, tid, planner, slice_key=None)
+        # 本次才开板：任何在跑的 planner 都不知道问题板，重启并带上 reviewer 约束。
+        # 已开板但 reviewer 未落库：复用正在规划的 run；回复/澄清 run 不能吞掉请求。
+        if existing is None:
+            replace = False
+        elif not was_enabled:
+            replace = True
+        else:
+            replace = not str(existing.get("prompt") or "").startswith(
+                services.planning.PLAN_MARKER)
+        services.planning.start_planner_run(
+            conn,
+            request.app.state.db_path,
+            getattr(request.app.state, "orchestrator", None),
+            tid,
+            planner,
+            extra_constraint=(
+                findings_service.LATE_BOARD_MARKER + "\n"
+                + findings_service.LATE_BOARD_REVIEWER_CONSTRAINT),
+            replace_active=replace,
+        )
+        conn.commit()
+    except (LookupError, ConflictError) as exc:
+        conn.rollback()
+        raise _conflict(exc, not_found=True)
+    except Exception:
+        conn.rollback()
+        raise
+    _publish_finding(tid, "enable")
+    events.publish("task", {"id": tid, "kind": "plan", "planner": planner})
+    return findings_service.board_summary(conn, tid)
 
 
 @router.delete("/tasks/{tid}/reviewers/{role}", status_code=200)

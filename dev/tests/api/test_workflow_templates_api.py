@@ -1,9 +1,12 @@
 """Workflow template studio: versioning, import, apply and draft editing."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 pytest.importorskip("anvil.main")
+from anvil.db import open_conn
 from tests.conftest import API, auth_headers, human_headers, role_payload, runtime_payload, task_payload
 
 
@@ -55,7 +58,7 @@ async def test_template_publish_and_apply(client, seeded):
     preview = await client.post(f"{API}/workflow-templates/{tid}/preview-apply",
                                 headers=human_headers(), json={
         "task_id": "T-TPL", "version": 1,
-        "role_mapping": {"executor": "developer"},
+        "meeple_role_binding": {"executor": "developer"},
     })
     assert preview.status_code == 200, preview.text
     assert preview.json()["issues"] == []
@@ -63,7 +66,7 @@ async def test_template_publish_and_apply(client, seeded):
     applied = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
                                 headers=human_headers(), json={
         "template_id": tid, "version": 1,
-        "role_mapping": {"executor": "developer"},
+        "meeple_role_binding": {"executor": "developer"},
     })
     assert applied.status_code == 200, applied.text
     wf = applied.json()["workflow"]
@@ -76,7 +79,7 @@ async def test_template_publish_and_apply(client, seeded):
     blocked = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
                                 headers=human_headers(), json={
         "template_id": tid, "version": 1,
-        "role_mapping": {"executor": "developer"},
+        "meeple_role_binding": {"executor": "developer"},
     })
     assert blocked.status_code == 409, blocked.text
     assert "workflow replacement is not allowed" in blocked.text
@@ -84,7 +87,7 @@ async def test_template_publish_and_apply(client, seeded):
     restarted = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
                                   headers=human_headers(), json={
         "template_id": tid, "version": 1,
-        "role_mapping": {"executor": "developer"},
+        "meeple_role_binding": {"executor": "developer"},
         "restart_running": True,
         "restart_reason": "重新执行测试",
     })
@@ -108,6 +111,43 @@ async def test_template_publish_and_apply(client, seeded):
                                headers=human_headers(), json={"version": 1})
     assert rolled.status_code == 200, rolled.text
     assert rolled.json()["draft_version"] == 2
+
+
+@pytest.mark.asyncio
+async def test_template_apply_enforces_brief_coverage(client, seeded, app):
+    template = await _published_template(client)
+    tid = template["id"]
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE tasks SET clarification_status='confirmed', intent_brief_json=? "
+            "WHERE id='T-TPL'",
+            (json.dumps({
+                "goal": "g", "true_intent": "t",
+                "acceptance": ["模板未覆盖的验收"],
+            }),))
+        conn.commit()
+    finally:
+        conn.close()
+
+    payload = {"template_id": tid, "version": 1,
+               "meeple_role_binding": {"executor": "developer"}}
+    blocked = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
+                                headers=human_headers(), json=payload)
+    assert blocked.status_code == 409, blocked.text
+    assert "brief coverage" in blocked.text
+
+    # 草案模式下的明确知会也必须生效，而不是被 create_draft 再次拦截。
+    draft = await client.post(
+        f"{API}/tasks/T-TPL/workflow/from-template", headers=human_headers(),
+        json={**payload, "mode": "draft", "acknowledge_uncovered": True})
+    assert draft.status_code == 200, draft.text
+
+    applied = await client.post(
+        f"{API}/tasks/T-TPL/workflow/from-template", headers=human_headers(),
+        json={**payload, "acknowledge_uncovered": True,
+              "reject_pending_drafts": True})
+    assert applied.status_code == 200, applied.text
 
 
 @pytest.mark.asyncio
@@ -137,7 +177,7 @@ async def test_meeple_bound_role_is_used_when_mapping_missing(client, seeded):
                               headers=human_headers(), json={})).status_code == 200
     applied = await client.post(f"{API}/tasks/T-BOUND/workflow/from-template",
                                 headers=human_headers(), json={
-        "template_id": tid, "version": 1, "role_mapping": {},
+        "template_id": tid, "version": 1, "meeple_role_binding": {},
     })
     assert applied.status_code == 200, applied.text
     wf = applied.json()["workflow"]
@@ -157,7 +197,7 @@ async def test_draft_apply_with_pending_draft_does_not_mutate_assignees(client, 
     r = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
                           headers=human_headers(), json={
         "template_id": template["id"], "version": 1,
-        "role_mapping": {"executor": "tester"}, "mode": "draft",
+        "meeple_role_binding": {"executor": "tester"}, "mode": "draft",
         "acknowledge_uncovered": True,
     })
     assert r.status_code == 409, r.text
@@ -257,3 +297,78 @@ async def test_template_mutations_require_human(client, seeded):
     r = await client.post(f"{API}/workflow-templates", headers=auth_headers("pm"),
                           json={"name": "agent 模板"})
     assert r.status_code == 403
+
+
+def template_v2_definition() -> dict:
+    """v2 模板：切片计划 + 交付循环（Meeple/Logical Step，无 Role/cycle）。"""
+    return {
+        "schema_version": 2,
+        "meeple_slots": [
+            {"meeple_key": "meeple_impl", "label": "实现者"},
+            {"meeple_key": "meeple_verify", "label": "验证者"},
+        ],
+        "steps": [
+            {"step_id": "S1", "kind": "split_plan", "title": "切片计划",
+             "meeple_slot": "meeple_impl", "entry": [], "acceptance": []},
+            {"step_id": "S2", "kind": "loop", "title": "交付",
+             "split_plan_producer_step_id": "S1", "depends_on": ["S1"],
+             "loop": {
+                 "loop_key": "L1", "loop_kind": "delivery",
+                 "body": [
+                     {"logical_step_id": "L1_impl", "title": "实现",
+                      "meeple_slot": "meeple_impl", "entry": ["计划已确认"],
+                      "acceptance": ["实现完成"]},
+                     {"logical_step_id": "L1_verify", "title": "验证",
+                      "meeple_slot": "meeple_verify", "depends_on": ["L1_impl"],
+                      "entry": ["实现完成"], "acceptance": ["验证通过"]},
+                 ],
+             }},
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_v2_template_publish_apply_rollback(client, seeded):
+    """#228: v2 模板端到端创建/发布/套用/回滚，且不暴露 Role/cycle。"""
+    r = await client.post(f"{API}/workflow-templates", headers=human_headers(), json={
+        "name": "v2 模板", "definition": template_v2_definition(), "use_mode": "both",
+    })
+    assert r.status_code == 201, r.text
+    tid = r.json()["id"]
+    draft = r.json()["draft"]
+    assert draft["definition"]["schema_version"] == 2
+    assert "role_slots" not in draft["definition"]
+    assert "cycle" not in json.dumps(draft["definition"])
+    assert draft["validation"] == []
+
+    published = await client.post(f"{API}/workflow-templates/{tid}/publish",
+                                  headers=human_headers(), json={})
+    assert published.status_code == 200, published.text
+    assert published.json()["published_version"] == 1
+
+    mapping = {"meeple_impl": "developer", "meeple_verify": "tester"}
+    preview = await client.post(f"{API}/workflow-templates/{tid}/preview-apply",
+                                headers=human_headers(), json={
+        "task_id": "T-TPL", "version": 1, "meeple_role_binding": mapping,
+    })
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["issues"] == []
+    compiled = preview.json()["definition"]
+    assert "role_slots" not in compiled
+    assert compiled["steps"][1]["loop"]["cycles"] == {"from_step": "S1"}
+
+    applied = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
+                                headers=human_headers(), json={
+        "template_id": tid, "version": 1, "meeple_role_binding": mapping,
+    })
+    assert applied.status_code == 200, applied.text
+    wf = applied.json()["workflow"]
+    assert [step["step_id"] for step in wf["steps"]] == ["S1", "S2"]
+    assert wf["steps"][0]["role_slug"] == "developer"
+
+    rolled = await client.post(f"{API}/workflow-templates/{tid}/rollback",
+                               headers=human_headers(), json={"version": 1})
+    assert rolled.status_code == 200, rolled.text
+    assert rolled.json()["draft_version"] == 2
+    assert rolled.json()["draft"]["definition"]["schema_version"] == 2
+

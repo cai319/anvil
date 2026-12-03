@@ -11,7 +11,7 @@ from .. import config
 from ..db import open_conn
 from ..util import now_iso
 from .daemon_common import (  # noqa: F401
-    CONTEXT_SEP, GLOBAL_TASK_KEY, _ALL_SLOTS, _CONTEXT_OVERFLOW_MARKERS, _DeliveryError, _MODEL_VARIANT_SUFFIX, _PAYLOAD_OVERFLOW_MARKERS, _Queued, _Role, _SESSION_ENV_KEYS, _SpawnSpec, _USAGE_CAMEL, _aggregate_model_usage, _attachment_chars, _clean_env, _hard_limit_for, _is_context_overflow, _is_payload_overflow, clear_session, clear_slice_sessions, context_key, context_parts, extract_turn_usage, extract_usage, frame_user_message, logger, slice_key_of, task_id_of, task_key,
+    CONTEXT_SEP, CONTEXT_STAGE_SEP, GLOBAL_TASK_KEY, _ALL_SLOTS, _CONTEXT_OVERFLOW_MARKERS, _DeliveryError, _MODEL_VARIANT_SUFFIX, _PAYLOAD_OVERFLOW_MARKERS, _Queued, _Role, _SESSION_ENV_KEYS, _SpawnSpec, _USAGE_CAMEL, _aggregate_model_usage, _attachment_chars, _clean_env, _hard_limit_for, _is_context_overflow, _is_payload_overflow, clear_session, clear_slice_sessions, context_key, context_parts, context_parts_full, extract_turn_usage, extract_usage, frame_user_message, logger, slice_key_of, stage_of, task_id_of, task_key,
 )
 from .context_engine import ContextEngineMixin
 from .delivery_queue import DeliveryQueueMixin
@@ -19,18 +19,35 @@ from .runtime_process import RuntimeProcessMixin
 from .subagent_tracker import SubagentTrackerMixin
 
 
+def is_busy_or_queued(status: dict | None) -> bool:
+    """daemon status 表示角色进程活着且正忙，或仍有排队消息等待投递。
+
+    scheduler / api 原先各自内联同一判断：``alive and (status == "busy" or
+    queue_len > 0)``。集中到一处，避免语义漂移。进程已死时即使 status 仍是
+    ``busy`` 也不算忙（由调用方决定如何回收）。
+    """
+    st = status or {}
+    return bool(st.get("alive")) and (
+        st.get("status") == "busy" or int(st.get("queue_len") or 0) > 0)
+
+
 class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
                     RuntimeProcessMixin, SubagentTrackerMixin):
     """角色进程与投递会话管理器。"""
 
     def __init__(self, db_path: str, enabled: bool = True,
-                 idle_release_minutes: float | None = None) -> None:
+                 idle_release_minutes: float | None = None,
+                 max_roles: int | None = None) -> None:
         self.db_path = db_path
         self.enabled = enabled
         self.idle_release_minutes = (
             idle_release_minutes if idle_release_minutes is not None
             else config.ROLE_IDLE_RELEASE_MINUTES
         )
+        # P2-3 内存边界：角色表按 LRU 淘汰死亡且空闲的条目；活跃条目保留，
+        # 因此上限是软约束（并发活跃角色数本身有系统级 MAX_ROLES 约束）。
+        self.max_roles = max(1, int(
+            config.DAEMON_ROLE_TABLE_MAX if max_roles is None else max_roles))
         # 回调(role, exit_code, current_run_id)：由 create_app 注入，只泵实际执行的 run。
         self.on_exit = None
         # 回调(role, run_id, reason)：上下文溢出被主动/被动终止后，由 create_app
@@ -40,7 +57,8 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
         # 由 create_app 注入，避免 daemon 反向依赖 graph/nodes。
         self.on_project = None
         # 回调(run_id) -> prompt：写 stdin 前按最新 DB 重算提示词（wake_note/未读/
-        # continuation 头）。失败时退回入队快照，且不消费 wake_note。
+        # continuation 头）。失败时退回入队快照；快照已含的 wake_note 仍会消费，
+        # 避免下一次唤醒重复投递。
         self.on_render = None
         self._roles: dict[str, _Role] = {}
         self._guard = threading.Lock()
@@ -56,7 +74,53 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
 
     def _role(self, role: str) -> _Role:
         with self._guard:
-            return self._roles.setdefault(role, _Role(role=role))
+            r = self._roles.get(role)
+            if r is None:
+                r = _Role(role=role)
+                self._roles[role] = r
+            # 访问时也尝试回收：早先因活跃而无法淘汰的条目在变为空闲后
+            # 可以在下一次访问时被清理。
+            self._evict_roles_locked(protect=role)
+            return r
+
+    @staticmethod
+    def _role_evictable(r: _Role) -> bool:
+        """只有进程已死且没有待办/绑定的角色才能从内存表移除。
+
+        会话/槽状态已持久化在 role_sessions / role_task_sessions；下次访问会
+        新建空 _Role 并从 DB 恢复槽，因此淘汰不改变对外行为。
+        """
+        proc = r.proc
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    return False
+            except Exception:  # noqa: BLE001 —— 无法探测则保守保留
+                return False
+        reader = r.reader
+        if reader is not None and reader.is_alive():
+            return False
+        return not (r.busy or r.queue or r.switching or r.active_subagents
+                    or r.current_run_id or r.current_task_id)
+
+    def _evict_roles_locked(self, protect: str | None = None) -> None:
+        """角色表超过 ``max_roles`` 时按最久未活跃淘汰空闲条目。"""
+        if len(self._roles) <= self.max_roles:
+            return
+        candidates = sorted(
+            (r for r in self._roles.values() if r.role != protect),
+            key=lambda r: r.last_active or 0.0,
+        )
+        for r in candidates:
+            if len(self._roles) <= self.max_roles:
+                break
+            if not r.lock.acquire(blocking=False):
+                continue
+            try:
+                if r.role in self._roles and self._role_evictable(r):
+                    del self._roles[r.role]
+            finally:
+                r.lock.release()
 
     def _db_upsert(self, conn, r: _Role, status: str, pid: int | None = -1,
                    error: str | None = None) -> None:
@@ -73,8 +137,8 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             "INSERT INTO role_sessions (role_slug, session_id, token, model_id, pid, status, "
             "busy_since, last_active_at, last_context_tokens, last_error, "
             "current_task_id, current_run_id, current_step_id, current_context_key, "
-            "current_slice_key, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "current_slice_key, sandbox_instance_id, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(role_slug) DO UPDATE SET session_id=excluded.session_id, token=excluded.token, "
             "model_id=COALESCE(excluded.model_id, role_sessions.model_id), "
             "pid=excluded.pid, status=excluded.status, busy_since=excluded.busy_since, "
@@ -83,13 +147,15 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             "last_error=excluded.last_error, current_task_id=excluded.current_task_id, "
             "current_run_id=excluded.current_run_id, current_step_id=excluded.current_step_id, "
             "current_context_key=excluded.current_context_key, "
-            "current_slice_key=excluded.current_slice_key, updated_at=excluded.updated_at",
+            "current_slice_key=excluded.current_slice_key, "
+            "sandbox_instance_id=excluded.sandbox_instance_id, "
+            "updated_at=excluded.updated_at",
             (r.role, r.session_id or "", r.token, r.model_id, pid, status,
              datetime.fromtimestamp(busy_since, tz=timezone.utc).isoformat() if busy_since else None,
              datetime.fromtimestamp(r.last_active, tz=timezone.utc).isoformat() if r.last_active else None,
              r.context_tokens or None, error,
              current_task, current_run, current_step, current_context, current_slice,
-             now_iso()),
+             r.sandbox_instance_id, now_iso()),
         )
         conn.commit()
         # 当前任务上下文槽同步（session/水位/状态）；没有加载槽时跳过。
@@ -125,10 +191,15 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             conn.execute(
                 "UPDATE role_sessions SET status='dead', pid=NULL, busy_since=NULL, "
                 "current_task_id=NULL, current_run_id=NULL, current_step_id=NULL, "
-                "current_context_key=NULL, current_slice_key=NULL, "
+                "current_context_key=NULL, current_slice_key=NULL, current_stage=NULL, "
                 "updated_at=? WHERE status IN ('starting','idle','busy')", (now_iso(),))
             conn.execute("UPDATE role_task_sessions SET status='dead', updated_at=? "
                          "WHERE status IN ('idle','busy')", (now_iso(),))
+            try:
+                from . import sandbox as sandbox_service
+                sandbox_service.reconcile_startup(conn)
+            except Exception:  # noqa: BLE001 —— 观测表问题不能阻断启动
+                pass
             conn.commit()
         finally:
             conn.close()
@@ -145,9 +216,20 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             pass
 
 
-# ---- 全局单例（create_app 初始化；测试不启用） -------------------------------
+# ---- 进程级当前 manager（create_app 初始化/注入；测试可用 fake 替换） ----------
 
 _manager: DaemonManager | None = None
+
+
+def bind_manager(manager: DaemonManager | None) -> DaemonManager | None:
+    """把 manager 绑定为当前应用的 daemon（create_app 注入路径使用）。
+
+    API/服务层仍通过 `get_manager()` 读取，因此注入 fake 后无需测试再改模块全局；
+    生产默认由 `init_manager` 绑定真实的 `DaemonManager`。
+    """
+    global _manager
+    _manager = manager
+    return _manager
 
 
 def init_manager(db_path: str, enabled: bool) -> DaemonManager:

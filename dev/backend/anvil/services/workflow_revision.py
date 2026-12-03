@@ -4,13 +4,14 @@ from __future__ import annotations
 import sqlite3
 
 from ..util import ConflictError, jdumps, jloads, now_iso
-from . import dossier, ledger, weights
+from ..db.v18x_expand import shadow_execution_expand
+from . import dossier, ledger, weights, workflow_state
 from .workflow_common import (
     _transitive_downstream, get_workflow, workflow_lifecycle_lock,
 )
 from .workflow_definition import (
     SLICE_ID_RE, _dynamic_slice_steps, _effective_hint, _participant_roles,
-    _validate_generated_deps, validate_role_coverage,
+    _validate_generated_deps, build_plan_review, validate_role_coverage,
 )
 
 
@@ -32,9 +33,50 @@ def _slice_last_step(steps: list[dict], plan_step_id: str) -> str | None:
     if not steps:
         return None
     for step in reversed(steps):
-        if step.get("step_id") == f"{plan_step_id}.{step.get('slice_key')}.decide":
+        cycle = step.get("cycle_key") or step.get("slice_key")
+        if step.get("step_id") == f"{plan_step_id}.{cycle}.decide":
             return step["step_id"]
     return steps[-1]["step_id"]
+
+
+def _definition_with_patched_acceptance(wf: dict, patched: dict[str, dict]) -> dict:
+    """把静态步骤 patch 的 acceptance 套到 definition 上，用于覆盖校验。"""
+    definition = dict(wf.get("definition") or {})
+    key = "steps" if "steps" in definition else "children"
+    raw_steps = definition.get(key)
+    if not isinstance(raw_steps, list):
+        return definition
+    steps = [dict(step) if isinstance(step, dict) else step for step in raw_steps]
+    by_id = {str(step.get("id")): step for step in steps if isinstance(step, dict)}
+    changed = False
+    for sid, fields in patched.items():
+        if "acceptance" not in fields:
+            continue
+        step = by_id.get(sid)
+        if step is None:
+            continue
+        step["acceptance"] = list(fields.get("acceptance") or [])
+        changed = True
+    if changed:
+        definition[key] = steps
+    return definition
+
+
+def _dedupe_blocked(blocked: list[dict]) -> list[dict]:
+    """按非空 step_id 去重 blocked_by，保留首次出现顺序。
+
+    重叠旁路节点（一个覆盖下游切片、一个直接命中同一步骤）会把同一步骤
+    标记多次；对外只需每个步骤出现一次。缺少 step_id 的条目原样保留。
+    """
+    seen: set[str] = set()
+    unique: list[dict] = []
+    for entry in blocked:
+        step_id = str((entry or {}).get("step_id") or "")
+        if not step_id or step_id not in seen:
+            unique.append(entry)
+        if step_id:
+            seen.add(step_id)
+    return unique
 
 
 def _step_fields_from_patch(fields: dict) -> dict:
@@ -221,7 +263,7 @@ def _external_revision_context(conn: sqlite3.Connection, wf: dict,
         return {}, {
             "classification": "requires_restart", "safe": False,
             "summary": "目标或下游步骤正在运行，请等它们完成后再提交旁路验证节点",
-            "blocked_by": blocked,
+            "blocked_by": _dedupe_blocked(blocked),
             "affected_steps": sorted(
                 {x["step_id"] for x in blocked if x.get("step_id")}),
         }
@@ -321,7 +363,9 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
     by_slice: dict[str, list[dict]] = {}
     for step in wf["steps"]:
         if step.get("source_step_id") == plan_step["step_id"]:
-            by_slice.setdefault(str(step.get("slice_key") or ""), []).append(step)
+            by_slice.setdefault(
+                str(step.get("cycle_key") or step.get("slice_key") or ""), []
+            ).append(step)
     for raw in slices:
         sid = str(raw.get("id") or "")
         if not sid or sid not in by_slice:
@@ -377,6 +421,11 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
             return {}, {"classification": "invalid", "safe": False,
                         "summary": "external_deps is controlled by external_nodes; "
                                    "use an external node instead",
+                        "blocked_by": [], "affected_steps": []}
+        if raw.get("enabling") or "enables" in raw:
+            return {}, {"classification": "invalid", "safe": False,
+                        "summary": "enabling slices can only be declared at plan "
+                                   "approval; runtime revision cannot add or enable them",
                         "blocked_by": [], "affected_steps": []}
     for item in updates:
         patch = item.get("patch") or {}
@@ -470,6 +519,11 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
                             "summary": "external_deps is controlled by external_nodes; "
                                        "use an external node instead",
                             "blocked_by": [], "affected_steps": []}
+            if patch.get("enabling") or "enables" in patch:
+                return {}, {"classification": "invalid", "safe": False,
+                            "summary": "enabling slices can only be declared at plan "
+                                       "approval; runtime revision cannot add or enable them",
+                            "blocked_by": [], "affected_steps": []}
             for raw in tail:
                 if str(raw.get("id")) == sid:
                     raw.update(patch)
@@ -485,7 +539,8 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
             generated = _dynamic_slice_steps(
                 conn, plan_step["step_id"], loop, tail, stable_ids,
                 weight=str(wf.get("weight") or "standard"),
-                previous_decide=last_stable_decide)
+                previous_decide=last_stable_decide,
+                known_slice_ids={str(raw.get("id") or "") for raw in slices})
             _validate_generated_deps(generated, stable_ids)
         except ConflictError as exc:
             return {}, {"classification": "invalid", "safe": False,
@@ -599,8 +654,28 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
         return {}, {"classification": "requires_restart", "safe": False,
                     "summary": "修订影响已开始/已完成的步骤，需重启或放弃；"
                                "如只是想补验证节点，可改用 external_nodes",
-                    "blocked_by": blocked,
+                    "blocked_by": _dedupe_blocked(blocked),
                     "affected_steps": sorted({x["step_id"] for x in blocked if x["step_id"]})}
+
+    # 修订也执行简报覆盖校验：删除/改写切片验收、或 patch 静态步骤 acceptance
+    # 后，已确认简报的每条验收仍须被覆盖或显式延期。匹配优先 brief_refs 序号，
+    # 其次原文；这与 plan 审批使用同一份 build_plan_review。
+    review = build_plan_review(
+        conn, {**wf, "definition": _definition_with_patched_acceptance(wf, patched)},
+        {**plan, "slices": new_slices})
+    uncovered = [entry for entry in (review.get("coverage") or [])
+                 if entry.get("status") == "uncovered"]
+    if uncovered:
+        return {}, {
+            "classification": "invalid", "safe": False,
+            "summary": "brief coverage: revision leaves confirmed brief acceptance "
+                       "uncovered: "
+                       + "; ".join(f"#{entry['index']} {entry['acceptance']}"
+                                   for entry in uncovered)
+                       + ". Keep it covered (brief_refs index or text) or defer it "
+                         "with a reason.",
+            "blocked_by": [], "affected_steps": [],
+        }
 
     # 预览阶段校验 patch/切片后的完整依赖图与 on_reject 目标，避免批准后才失败。
     final_ids = ((set(stable_ids) | {g["id"] for g in generated})
@@ -754,9 +829,9 @@ def _insert_revision_steps(conn: sqlite3.Connection, wid: str,
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
             "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
-            "kind, on_reject_json, max_rework, rework_count, source_step_id, slice_key, "
-            "evidence_required, subagent_hint, status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "kind, on_reject_json, max_rework, rework_count, source_step_id, cycle_key, "
+            "stage, evidence_required, subagent_hint, status, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, raw_step["id"], raw_step.get("title") or raw_step["id"],
              raw_step.get("role") or "", raw_step.get("instructions") or "",
              jdumps(raw_step.get("depends_on") or []),
@@ -766,11 +841,15 @@ def _insert_revision_steps(conn: sqlite3.Connection, wid: str,
              raw_step.get("kind") or "task",
              jdumps(raw_step.get("on_reject") or []),
              int(raw_step.get("max_rework") or 0), 0,
-             raw_step.get("source_step_id"), raw_step.get("slice_key"),
+             raw_step.get("source_step_id"),
+             raw_step.get("cycle_key") or raw_step.get("slice_key") or raw_step["id"],
+             raw_step.get("stage"),
              1 if raw_step.get("evidence_required") else 0,
              hint,
              "pending", now),
         )
+    # v1.8x #242: revision-generated steps become canonical Slices immediately.
+    shadow_execution_expand(conn, wid)
 
 
 def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
@@ -783,13 +862,14 @@ def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
             "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
-            "kind, on_reject_json, max_rework, rework_count, source_step_id, slice_key, "
+            "kind, on_reject_json, max_rework, rework_count, source_step_id, cycle_key, "
             "evidence_required, subagent_hint, status, updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, node["step_id"], node["title"], node["role"],
              node["instructions"], jdumps(node["depends_on"]),
              jdumps(node["acceptance"]), 0, None, node["contract"],
-             "external", jdumps([]), 0, 0, None, None,
+             "external", jdumps([]), 0, 0, None,
+             node.get("cycle_key") or node.get("slice_key") or node["step_id"],
              1 if node["evidence_required"] else 0, node["subagent_hint"],
              "pending", now),
         )
@@ -801,32 +881,26 @@ def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
         for ext_id in ext_ids:
             if ext_id not in deps:
                 deps.append(ext_id)
-        conn.execute(
-            "UPDATE workflow_steps SET depends_on_json=?, updated_at=? "
-            "WHERE workflow_id=? AND step_id=?",
-            (jdumps(deps), now, wid, entry))
+        workflow_state.record_step_dependencies(
+            conn, wid, entry, jdumps(deps), now=now)
     for sid in state["restart_steps"]:
-        conn.execute(
-            "UPDATE workflow_steps SET status='pending', run_id=NULL, started_at=NULL, "
-            "ended_at=NULL, summary=NULL, recovery_count=0, next_retry_at=NULL, "
-            "nudge_count=0, last_nudge_at=NULL, lease_id=NULL, fence_token=0, "
-            "updated_at=? WHERE workflow_id=? AND step_id=?",
-            (now, wid, sid))
+        workflow_state.reset_step(
+            conn, wid, sid, allow_any_status=True, allow_terminal_source=True,
+            fields={"run_id": None, "started_at": None, "ended_at": None,
+                    "summary": None, "recovery_count": 0, "next_retry_at": None,
+                    "nudge_count": 0, "last_nudge_at": None,
+                    "lease_id": None, "fence_token": 0}, now=now)
         conn.execute(
             "UPDATE gate_packets SET status='superseded' "
             "WHERE workflow_id=? AND step_id=? "
             "AND status IN ('pending_human','pending_ai')",
             (wid, sid))
-        conn.execute(
-            "UPDATE workflow_steps SET rework_count=0 "
-            "WHERE workflow_id=? AND step_id=? AND kind='decision'", (wid, sid))
+        workflow_state.reset_rework_count(
+            conn, wid, sid, extra_where="kind='decision'")
     if state.get("workflow_was_done"):
-        conn.execute(
-            "UPDATE workflows SET status='running', finished_at=NULL, updated_at=? "
-            "WHERE id=?", (now, wid))
+        workflow_state.reopen_workflow(conn, wid, now=now)
     else:
-        conn.execute(
-            "UPDATE workflows SET updated_at=? WHERE id=?", (now, wid))
+        workflow_state.touch_workflow(conn, wid, now=now)
     if state.get("task_was_in_review"):
         from . import tasks as tasks_service
         tasks_service.transition_task(
@@ -864,10 +938,8 @@ def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
     old_summary = str(state["plan_step"].get("summary") or "").strip()
     summary = (old_summary + "；" if old_summary else "") + \
         "外挂节点：" + "、".join(node["title"] for node in nodes)
-    conn.execute(
-        "UPDATE workflow_steps SET plan_json=?, summary=?, updated_at=? "
-        "WHERE workflow_id=? AND step_id=?",
-        (jdumps(plan), summary, now, wid, state["plan_step"]["step_id"]))
+    workflow_state.record_step_plan(
+        conn, wid, state["plan_step"]["step_id"], jdumps(plan), summary, now=now)
     _validate_runtime_graph(conn, wid)
     if draft_id:
         cur = conn.execute(
@@ -894,6 +966,8 @@ def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
                  "definition_hash": wf.get("definition_hash"),
                  "external_nodes": [node["step_id"] for node in nodes],
                  "restart_steps": state["restart_steps"]})
+    # v1.8x #242: refresh canonical execution rows after inserted nodes/resets.
+    shadow_execution_expand(conn, wid)
     dossier.persist(conn, wid, commit=False)
     conn.commit()
     return get_workflow(conn, wid)  # type: ignore[return-value]
@@ -1007,10 +1081,8 @@ def _apply_revision_locked(conn: sqlite3.Connection, wid: str, intent: dict,
                     continue
                 new_deps = [new_last_decide if str(d) == str(old_last) else d
                             for d in deps if new_last_decide or str(d) != str(old_last)]
-                conn.execute(
-                    "UPDATE workflow_steps SET depends_on_json=?, updated_at=? "
-                    "WHERE workflow_id=? AND step_id=?",
-                    (jdumps(new_deps), now, wid, st["step_id"]))
+                workflow_state.record_step_dependencies(
+                    conn, wid, st["step_id"], jdumps(new_deps), now=now)
 
         # pending 静态步骤 patch + 同步 definition（保证 planned graph/dossier 一致）。
         definition = dict(wf.get("definition") or {})
@@ -1055,11 +1127,8 @@ def _apply_revision_locked(conn: sqlite3.Connection, wid: str, intent: dict,
                     where=f"revision patch {sid}", task_id=wf.get("task_id"),
                     workflow_id=wid)
             if db_fields:
-                sets = ", ".join(f"{k}=?" for k in db_fields)
-                conn.execute(
-                    f"UPDATE workflow_steps SET {sets}, updated_at=? "
-                    "WHERE workflow_id=? AND step_id=?",
-                    (*db_fields.values(), now, wid, sid))
+                workflow_state.record_step_definition_fields(
+                    conn, wid, sid, db_fields, now=now)
                 dstep = def_by_id.get(sid)
                 if dstep is not None:
                     if "title" in fields:
@@ -1087,15 +1156,11 @@ def _apply_revision_locked(conn: sqlite3.Connection, wid: str, intent: dict,
         plan["slices"] = state["new_slices"]
         plan.setdefault("rationale", "workflow revision")
         summary = f"切片计划：{len(state['new_slices'])} 片（修订）"
-        conn.execute(
-            "UPDATE workflow_steps SET plan_json=?, summary=?, updated_at=? "
-            "WHERE workflow_id=? AND step_id=?",
-            (jdumps(plan), summary, now, wid, plan_step["step_id"]))
+        workflow_state.record_step_plan(
+            conn, wid, plan_step["step_id"], jdumps(plan), summary, now=now)
         new_hash = weights.definition_hash(definition)
-        conn.execute(
-            "UPDATE workflows SET definition_json=?, definition_hash=?, updated_at=? "
-            "WHERE id=?",
-            (jdumps(definition), new_hash, now, wid))
+        workflow_state.record_workflow_definition(
+            conn, wid, jdumps(definition), new_hash, now=now)
         if draft_id:
             cur = conn.execute(
                 "UPDATE board_drafts SET status='approved', decided_at=? "

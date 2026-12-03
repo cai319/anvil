@@ -1,5 +1,4 @@
 import type {
-  TemplateLoop,
   TemplateRoleSlot,
   TemplateStep,
   WorkflowTemplateDefinition,
@@ -19,7 +18,7 @@ export function meepleKey(role: string): string {
   return `role_${role}`;
 }
 
-export const DEFAULT_SLOTS: TemplateRoleSlot[] = [
+const DEFAULT_SLOTS: TemplateRoleSlot[] = [
   { key: "role_executor", label: "执行者", role: "executor", suggested_roles: ["developer"] },
   { key: "role_verifier", label: "验证者", role: "verifier", suggested_roles: ["tester"] },
   { key: "role_decider", label: "决策者", role: "decider", suggested_roles: ["pm"] },
@@ -33,7 +32,7 @@ export function cloneDefinition(definition: WorkflowTemplateDefinition): Workflo
   return JSON.parse(JSON.stringify(definition)) as WorkflowTemplateDefinition;
 }
 
-export function stepMap(definition: WorkflowTemplateDefinition): Map<string, TemplateStep> {
+function stepMap(definition: WorkflowTemplateDefinition): Map<string, TemplateStep> {
   return new Map((definition.steps || []).map((step) => [step.id, step]));
 }
 
@@ -101,7 +100,7 @@ export function usedSlots(definition: WorkflowTemplateDefinition): string[] {
   return [...out];
 }
 
-export const LOOP_PHASE_ORDER = ["scope", "execute", "verify", "fix", "verify2", "decide"] as const;
+const LOOP_PHASE_ORDER = ["scope", "execute", "verify", "fix", "verify2", "decide"] as const;
 
 export function addStep(definition: WorkflowTemplateDefinition,
                         kind: TemplateStep["kind"] = "task"): WorkflowTemplateDefinition {
@@ -206,7 +205,7 @@ export function ancestorsOf(definition: WorkflowTemplateDefinition, id: string):
   return seen;
 }
 
-export function hasCycle(definition: WorkflowTemplateDefinition): boolean {
+function hasCycle(definition: WorkflowTemplateDefinition): boolean {
   const state = new Map<string, number>();
   const visit = (id: string): boolean => {
     if (state.get(id) === 1) return true;
@@ -219,22 +218,6 @@ export function hasCycle(definition: WorkflowTemplateDefinition): boolean {
     return false;
   };
   return (definition.steps || []).some((step) => visit(step.id));
-}
-
-export function defaultLoopFor(stepId: string, slots: TemplateRoleSlot[]): TemplateLoop {
-  const executor = slots.find((slot) => roleNameOf(slot) === "executor")?.key
-    || slots[0]?.key || "role_executor";
-  const verifier = slots.find((slot) => roleNameOf(slot) === "verifier")?.key || executor;
-  const decider = slots.find((slot) => roleNameOf(slot) === "decider")?.key || executor;
-  return {
-    from: stepId,
-    scope: { role_slot: decider, title: "切片范围确认" },
-    execute: { role_slot: executor, title: "切片执行" },
-    verify: { role_slot: verifier, title: "独立验证" },
-    fix: { role_slot: executor, title: "修复与补证" },
-    verify2: { role_slot: verifier, title: "复验" },
-    decide: { role_slot: decider, title: "切片决策", max_rework: 2 },
-  };
 }
 
 /** 把运行时/草案里的具体角色 definition 转成可编辑的 role-slot 模板。 */
@@ -296,6 +279,7 @@ export function definitionFromConcrete(concrete: Record<string, unknown>): {
       kind: (raw.kind as TemplateStep["kind"]) || "task",
       depends_on: (raw.depends_on as string[]) || [],
       instructions: raw.instructions ? String(raw.instructions) : undefined,
+      entry: (raw.entry as string[]) || [],
       acceptance: (raw.acceptance as string[]) || [],
       gate: Boolean(raw.gate),
       contract: raw.contract ? String(raw.contract) : null,
@@ -317,6 +301,7 @@ export function definitionFromConcrete(concrete: Record<string, unknown>): {
             role_slot: loopSlots.get(name) || "",
             title: spec.title ? String(spec.title) : undefined,
             instructions: spec.instructions ? String(spec.instructions) : undefined,
+            entry: (spec.entry as string[]) || [],
             acceptance: (spec.acceptance as string[]) || [],
             max_rework: spec.max_rework == null ? undefined : Number(spec.max_rework),
             subagent_hint: spec.subagent_hint === true,

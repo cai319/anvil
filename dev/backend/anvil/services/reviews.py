@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .. import config
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
-from . import ledger
+from . import ledger, workflow_state
 
 EVIDENCE_KINDS = {"file", "test", "command", "artifact", "url", "note"}
 EVIDENCE_TTL_HOURS = 24
@@ -117,10 +117,6 @@ def normalize_evidence(items) -> list[dict]:
     return out
 
 
-def evidence_digest(evidence: list[dict]) -> str:
-    return _digest(evidence)
-
-
 def packet_has_stale_evidence(packet: dict | None) -> bool:
     """按当前时间重新判断证据新鲜度，不能只依赖建包时冻结的 fresh 标记。"""
     now = datetime.now(timezone.utc)
@@ -145,6 +141,8 @@ def packet_has_stale_evidence(packet: dict | None) -> bool:
 
 def escalation_triggers(step: dict, packet: dict | None) -> list[str]:
     """Triggers that must stop an AI approval and hand the decision to a human."""
+    from . import env_integrity
+
     triggers = set(str(x) for x in jloads(step.get("escalate_json") or "[]", []))
     if not step.get("reversible", True):
         triggers.add("irreversible_action")
@@ -158,7 +156,39 @@ def escalation_triggers(step: dict, packet: dict | None) -> list[str]:
         triggers.add("evidence_stale")
     if any(a.get("status") == "unmet" for a in (packet or {}).get("acceptance") or []):
         triggers.add("acceptance_unmet")
+    # 依赖完整性信号（测试闭包变化 / 反事实检查失效 / harness 错误）与运行上限
+    # （diff 行数 / 任务时长）必须升级人工。
+    from . import run_caps
+    escalations = env_integrity.ESCALATION_SIGNALS | run_caps.ESCALATION_SIGNALS
+    for risk in (packet or {}).get("risks") or []:
+        if isinstance(risk, str) and risk in escalations:
+            triggers.add(risk)
     return sorted(triggers)
+
+
+def _dependency_integrity(conn: sqlite3.Connection, wf: dict,
+                          step: dict) -> dict | None:
+    try:
+        from . import lock_set
+        return lock_set.dependency_integrity_for_slice(
+            conn, wf["id"], step.get("cycle_key"))
+    except Exception:  # noqa: BLE001 —— 读取失败不阻塞评审包
+        return None
+
+
+def _dependency_evidence(report: dict) -> dict:
+    from . import env_integrity
+
+    label = env_integrity.describe(report)
+    return {
+        "id": "engine:dependency_integrity",
+        "kind": "note",
+        "ref": "slice_lock.dependency_integrity",
+        "label": label[:240],
+        "digest": hashlib.sha256(jdumps(report).encode("utf-8")).hexdigest(),
+        "captured_at": report.get("checked_at") or now_iso(),
+        "fresh": True,
+    }
 
 
 def authority_of(step: dict) -> str:
@@ -189,7 +219,14 @@ def _options(step: dict) -> list[dict]:
     ]
 
 
-def _acceptance(step: dict, evidence: list[dict]) -> list[dict]:
+def _acceptance(conn: sqlite3.Connection, wf: dict, step: dict,
+                evidence: list[dict]) -> list[dict]:
+    # 切片决策：按引擎绿跑证据与 decide 的 manual 判定逐项给 verdict。
+    from . import slice_verdicts
+
+    verdicts = slice_verdicts.build_verdicts(conn, wf, step)
+    if verdicts is not None:
+        return verdicts
     refs = [str(e.get("id")) for e in evidence if e.get("id")]
     out = []
     for item in jloads(step.get("acceptance_json") or "[]", []):
@@ -266,9 +303,38 @@ def latest_packet(conn: sqlite3.Connection, workflow_id: str, step_id: str) -> d
         return None
     d = dict(row)
     for key in ("options_json", "acceptance_json", "evidence_json", "upstream_json",
-                "risks_json", "recommendation_json"):
-        d[key[:-5]] = jloads(d.pop(key), [] if key != "recommendation_json" else {})
+                "risks_json"):
+        d[key[:-5]] = jloads(d.pop(key), [])
+    for key in ("recommendation_json", "plan_review_json", "artifact_json"):
+        d[key[:-5]] = jloads(d.pop(key), {})
     return d
+
+
+def set_packet_artifact(conn: sqlite3.Connection, packet_id: str,
+                        bundle: dict, *, evidence_entry: dict | None = None) -> None:
+    """刷新评审包冻结的 artifact spec + 校验快照（审批复验时用）。
+
+    复验会改变结论（失败→成功），因此同一 `id` 的 engine artifact evidence
+    也要替换，不能让评审包继续展示旧的失败证据。
+    """
+    if evidence_entry is None:
+        conn.execute(
+            "UPDATE gate_packets SET artifact_json=? WHERE id=?",
+            (jdumps(bundle), packet_id))
+        return
+    row = conn.execute(
+        "SELECT evidence_json FROM gate_packets WHERE id=?", (packet_id,)
+    ).fetchone()
+    if row is None:
+        return
+    entries = jloads(row["evidence_json"] or "[]", [])
+    marker = evidence_entry.get("id")
+    entries = [e for e in entries if e.get("id") != marker]
+    entries.append(evidence_entry)
+    conn.execute(
+        "UPDATE gate_packets SET artifact_json=?, evidence_json=?, "
+        "evidence_digest=? WHERE id=?",
+        (jdumps(bundle), jdumps(entries), _digest(entries), packet_id))
 
 
 def decisions_for_step(conn: sqlite3.Connection, workflow_id: str, step_id: str) -> list[dict]:
@@ -281,13 +347,14 @@ def decisions_for_step(conn: sqlite3.Connection, workflow_id: str, step_id: str)
         d = dict(row)
         d["reasons"] = jloads(d.pop("reasons_json"), [])
         d["rework_targets"] = jloads(d.pop("rework_targets_json"), [])
+        d["verdicts"] = jloads(d.pop("verdicts_json", "[]"), [])
         out.append(d)
     return out
 
 
 def ensure_packet(conn: sqlite3.Connection, wf: dict, step: dict,
                   created_by: str = "system", *, commit: bool = True,
-                  force: bool = False) -> dict:
+                  force: bool = False, plan_review: dict | None = None) -> dict:
     current = latest_packet(conn, wf["id"], step["step_id"])
     if current and current["status"] in ("pending_human", "pending_ai") and not force:
         return current
@@ -314,8 +381,40 @@ def ensure_packet(conn: sqlite3.Connection, wf: dict, step: dict,
     risks = jloads(step.get("escalate_json") or "[]", [])
     if not isinstance(risks, list):
         risks = []
+    # 依赖 delta 与反事实结论进入评审包，作为评审触发项。
+    integrity = _dependency_integrity(conn, wf, step)
+    if integrity and integrity.get("changed"):
+        for risk in ("dependency_delta", *(integrity.get("signals") or [])):
+            if risk not in risks:
+                risks.append(risk)
+        if integrity.get("pytest11") and "dependency_pytest11_plugin" not in risks:
+            risks.append("dependency_pytest11_plugin")
+        evidence.append(_dependency_evidence(integrity))
+        evidence = evidence[:MAX_EVIDENCE_ITEMS]
+    # 运行上限（diff 行数 / 任务时长）超限作为评审触发项与证据展示（v1.62 #13）。
+    from . import run_caps
+    cap_report = run_caps.evaluate(conn, wf, step)
+    if cap_report.get("signals"):
+        for signal in cap_report["signals"]:
+            if signal not in risks:
+                risks.append(signal)
+        evidence.append(run_caps.evidence_entry(cap_report))
+        evidence = evidence[:MAX_EVIDENCE_ITEMS]
+    # 引擎绿跑证据与 manual 占比随评审包展示，供逐项 verdict 引用。
+    from . import slice_verdicts
+    for item in slice_verdicts.engine_evidence(conn, wf, step):
+        if item not in evidence:
+            evidence.append(item)
+    evidence = evidence[:MAX_EVIDENCE_ITEMS]
+    if plan_review is None:
+        # 刷新 packet 时保留已算好的切片表 / 覆盖矩阵，避免只刷新证据就丢掉。
+        plan_review = (current or {}).get("plan_review") or {}
     packet_id = new_id()
     now = now_iso()
+    artifact_bundle = {
+        "spec": step.get("artifact"),
+        "verification": step.get("artifact_verification"),
+    }
     previous_recommendation = {}
     if current and current["status"] in ("pending_human", "pending_ai"):
         previous_recommendation = current.get("recommendation") or {}
@@ -325,25 +424,27 @@ def ensure_packet(conn: sqlite3.Connection, wf: dict, step: dict,
     conn.execute(
         "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, step_id, kind, "
         "revision, status, authority, question, options_json, acceptance_json, evidence_json, "
-        "upstream_json, risks_json, recommendation_json, evidence_digest, sla_seconds, "
-        "deadline_at, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "upstream_json, risks_json, recommendation_json, plan_review_json, artifact_json, "
+        "evidence_digest, "
+        "sla_seconds, deadline_at, created_by, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (packet_id, wf["task_id"], wf["id"], int(wf.get("execution_no") or 1),
          step["step_id"], "gate" if step.get("gate") else "decision", revision,
          "pending_human" if authority in ("human", "joint") else "pending_ai",
          authority, _question(step), jdumps(_options(step)),
-         jdumps(_acceptance(step, evidence)), jdumps(evidence), jdumps(upstream),
-         jdumps(risks), jdumps(previous_recommendation), _digest(evidence),
-         24 * 3600, _deadline(), created_by, now),
+         jdumps(_acceptance(conn, wf, step, evidence)), jdumps(evidence), jdumps(upstream),
+         jdumps(risks), jdumps(previous_recommendation), jdumps(plan_review),
+         jdumps(artifact_bundle),
+         _digest(evidence), 24 * 3600, _deadline(), created_by, now),
     )
     # A forced refresh supersedes a packet that is still pending; the human has
     # been waiting since the original submission, not since the refresh click.
     submitted_at = now
     if current and current["status"] in ("pending_human", "pending_ai"):
         submitted_at = step.get("submitted_at") or current.get("created_at") or now
-    conn.execute(
-        "UPDATE workflow_steps SET packet_id=?, submitted_at=? "
-        "WHERE workflow_id=? AND step_id=?",
-        (packet_id, submitted_at, wf["id"], step["step_id"]))
+    workflow_state.record_step_packet(
+        conn, wf["id"], step["step_id"], packet_id=packet_id,
+        submitted_at=submitted_at)
     ledger.emit(
         conn, "gate.packet_created", task_id=wf["task_id"], workflow_id=wf["id"],
         execution_no=wf.get("execution_no"), step_id=step["step_id"],
@@ -365,6 +466,7 @@ def record_decision(conn: sqlite3.Connection, wf: dict, step: dict, *,
                     rework_targets: list[str] | None = None,
                     override_reason: str | None = None,
                     packet_id: str | None = None,
+                    verdicts: list[dict] | None = None,
                     closes_packet: bool = True,
                     commit: bool = True) -> dict:
     packet = latest_packet(conn, wf["id"], step["step_id"])
@@ -381,23 +483,40 @@ def record_decision(conn: sqlite3.Connection, wf: dict, step: dict, *,
     except (TypeError, ValueError):
         pass
     decision_id = new_id()
+    verdicts_json = None
+    if verdicts is not None:
+        verdicts_json = jdumps(verdicts)
+        # 逐项 verdict 与证据引用回写到 packet，评审包/UI 与档案同步可见。
+        conn.execute(
+            "UPDATE gate_packets SET acceptance_json=? WHERE id=?",
+            (verdicts_json, packet["id"]))
     conn.execute(
         "INSERT INTO decisions (id, packet_id, task_id, workflow_id, execution_no, step_id, "
         "authority, decider_type, decider, decision, feedback, reasons_json, "
-        "rework_targets_json, evidence_digest, override_reason, latency_seconds, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "rework_targets_json, evidence_digest, override_reason, latency_seconds, "
+        "verdicts_json, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (decision_id, packet["id"], wf["task_id"], wf["id"],
          int(wf.get("execution_no") or 1), step["step_id"], packet["authority"],
          actor_type, actor, decision, feedback, jdumps(reasons or []),
          jdumps(rework_targets or []), packet.get("evidence_digest"),
-         override_reason, latency, now),
+         override_reason, latency,
+         verdicts_json if verdicts_json is not None else "[]", now),
     )
+    if verdicts is not None:
+        # 逐项 verdict 进入结构化检查台账，供 N_total / 有效红等指标复算。
+        try:
+            from . import check_ledger
+            check_ledger.record_verdicts(
+                conn, wf=wf, step=step, decision_id=decision_id,
+                verdicts=verdicts)
+        except Exception:  # noqa: BLE001 —— 台账失败不得影响决策记录
+            pass
     if closes_packet:
         conn.execute(
             "UPDATE gate_packets SET status='decided' WHERE id=?", (packet["id"],))
-    conn.execute(
-        "UPDATE workflow_steps SET packet_id=? WHERE workflow_id=? AND step_id=?",
-        (packet["id"], wf["id"], step["step_id"]))
+    workflow_state.record_step_packet(
+        conn, wf["id"], step["step_id"], packet_id=packet["id"])
     ledger.emit(
         conn, "decision.recorded", task_id=wf["task_id"], workflow_id=wf["id"],
         execution_no=wf.get("execution_no"), step_id=step["step_id"],
@@ -494,5 +613,6 @@ def human_decision_items(conn: sqlite3.Connection) -> list[dict]:
         d["upstream"] = jloads(d.pop("upstream_json", "[]"), [])
         d["risks"] = jloads(d.pop("risks_json", "[]"), [])
         d["recommendation"] = jloads(d.pop("recommendation_json", "{}"), {})
+        d["plan_review"] = jloads(d.pop("plan_review_json", "{}"), {})
         out.append(d)
     return out

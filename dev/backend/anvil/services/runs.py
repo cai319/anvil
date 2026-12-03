@@ -14,8 +14,10 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-from .. import config
-from ..util import decode_text_file, jdumps, jloads, new_id, now_iso
+from .. import config, run_status
+from ..public_contract import strip_deprecated_cycle_fields
+from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
+                    now_iso, safe_repo_segment, validate_repo_name)
 from . import ledger
 from . import roles as roles_service
 from . import tasks as tasks_service
@@ -27,14 +29,27 @@ RUN_LOG_TAIL_BYTES = 200_000
 def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = None,
                prompt: str | None = None, step_id: str | None = None,
                workflow_id: str | None = None, slice_key: str | None = None,
+               stage: str | None = None,
                dispatch_id: str | None = None,
                origin: str | None = None,
-               commit: bool = True) -> dict:
+               commit: bool = True, *,
+               cycle_key: str | None = None) -> dict:
     """冻结快照 + 插入 run（status='created'）+ best-effort worktree + 建日志文件。不拉起子进程。
 
     `prompt` 用于无任务的 run（reminder / 直接消息），有任务时由任务内容组装提示。
+    `cycle_key` 是 run 的 cycle 归属（T42 起为权威字段）；旧调用点可继续传
+    `slice_key`（按 cycle_key 语义落库）。v1.71 起只写 cycle_key；legacy 列只读。
     """
+    effective_cycle = cycle_key if cycle_key is not None else slice_key
     effective = roles_service.effective_config(conn, role_slug) or {}
+    # v1.60：在 run 创建瞬间冻结沙箱策略（限额/网络/来源），后续执行只读快照。
+    try:
+        from ..sandbox import policy as sandbox_policy
+        policy_task = tasks_service.get(conn, task_id) if task_id else None
+        effective["sandbox_policy"] = sandbox_policy.as_dict(
+            sandbox_policy.resolve_for_run(effective, policy_task))
+    except Exception:  # noqa: BLE001 —— 策略解析失败不阻断建 run；spawn 时会再解析
+        pass
     payload = jdumps(effective)
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     conn.execute(
@@ -48,8 +63,8 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     log_path.parent.mkdir(parents=True, exist_ok=True)
     if not log_path.exists():
         log_path.write_text(
-            f"# run {rid}  role={role_slug}  task={task_id}  slice={slice_key or '-'}"
-            f"  started={now_iso()}\n", encoding="utf-8")
+            f"# run {rid}  role={role_slug}  task={task_id}  "
+            f"cycle={effective_cycle or '-'}  started={now_iso()}\n", encoding="utf-8")
     active_version = conn.execute(
         "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
         "AND status='active' ORDER BY version DESC LIMIT 1",
@@ -63,12 +78,12 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         pass
     conn.execute(
         "INSERT INTO runs (id, role_slug, task_id, status, profile_snapshot, worktree_path, "
-        "log_path, prompt, step_id, workflow_id, slice_key, dispatch_id, origin, "
+        "log_path, prompt, step_id, workflow_id, cycle_key, stage, dispatch_id, origin, "
         "role_space_version, working_set_hash, started_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (rid, role_slug, task_id, "created", digest, str(worktree), str(log_path), prompt,
-         step_id, workflow_id, slice_key, dispatch_id, origin, role_space_version,
-         working_set_hash, now_iso()),
+         step_id, workflow_id, effective_cycle, stage, dispatch_id, origin,
+         role_space_version, working_set_hash, now_iso()),
     )
     if commit:
         conn.commit()
@@ -89,9 +104,33 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     return get_run(conn, rid)  # type: ignore[return-value]
 
 
-def start_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = None) -> dict:
-    """兼容旧调用点：等价于 create_run。"""
-    return create_run(conn, role_slug, task_id)
+def mark_reply_run(conn: sqlite3.Connection, run_id: str, *,
+                   source_context_address: str | None = None,
+                   target_context_address: str | None = None,
+                   target_role_slug: str | None = None,
+                   handled_in_context_address: str | None = None,
+                   reply_scope: str | None = None,
+                   reply_to: str | None = None,
+                   message: str | None = None,
+                   candidate_version_id: str | None = None,
+                   commit: bool = True) -> bool:
+    """Tag an existing run as ``run_kind=reply`` with explicit addresses.
+
+    Reply runs stay outside the work Attempt/step binding; this helper only
+    writes the reply metadata columns. The caller owns the transaction when
+    ``commit=False``.
+    """
+    cur = conn.execute(
+        "UPDATE runs SET run_kind='reply', source_context_address=?, "
+        "target_context_address=?, target_role_slug=?, "
+        "handled_in_context_address=?, reply_scope=?, reply_to=?, message=?, "
+        "candidate_version_id=? WHERE id=?",
+        (source_context_address, target_context_address, target_role_slug,
+         handled_in_context_address, reply_scope, reply_to, message,
+         candidate_version_id, run_id))
+    if commit:
+        conn.commit()
+    return bool(cur.rowcount)
 
 
 def get_run(conn: sqlite3.Connection, rid: str) -> dict | None:
@@ -99,20 +138,15 @@ def get_run(conn: sqlite3.Connection, rid: str) -> dict | None:
     return dict(r) if r else None
 
 
-# 活跃会话（进程可能活着）：主页「实时会话」只展示这些。
-ACTIVE_RUN_STATUSES = ("created", "projecting", "running", "submitted", "reviewing", "suspended")
-# Run 终态：进入后不得再被投递/复活（人工 reopen 必须走显式路径）。
-TERMINAL_RUN_STATUSES = ("completed", "failed", "abandoned")
-# 只有这些状态可以被角色队列投递；submitted/reviewing 是控制面 HITL 状态。
-DISPATCHABLE_RUN_STATUSES = ("created", "projecting", "running", "suspended")
+# Run-status category sets live in `anvil.run_status` (single source, T36).
 
 
 def is_terminal_status(status: str | None) -> bool:
-    return str(status or "") in TERMINAL_RUN_STATUSES
+    return str(status or "") in run_status.TERMINAL_RUN_STATUSES
 
 
 def is_dispatchable_status(status: str | None) -> bool:
-    return str(status or "") in DISPATCHABLE_RUN_STATUSES
+    return str(status or "") in run_status.DISPATCHABLE_RUN_STATUSES
 
 
 def list_runs(conn: sqlite3.Connection, role_slug: str | None = None,
@@ -136,53 +170,63 @@ def list_runs(conn: sqlite3.Connection, role_slug: str | None = None,
 _ANY_SLICE = object()
 
 
+def _effective_scope(slice_key, cycle_key):
+    """输入归一：cycle_key 优先，未显式给出时退回旧 slice_key。"""
+    return cycle_key if cycle_key is not _ANY_SLICE else slice_key
+
+
 def find_active_run(conn: sqlite3.Connection, task_id: str,
                     role_slug: str | None = None,
-                    slice_key=_ANY_SLICE) -> dict | None:
-    """任务当前非终态 run（可按角色/切片过滤，取最新一个）。
+                    slice_key=_ANY_SLICE, *,
+                    cycle_key=_ANY_SLICE) -> dict | None:
+    """任务当前非终态 run（可按角色/cycle 过滤，取最新一个）。
 
-    注意：切片化后同一角色可能同时有多个 suspended run（不同 slice）。
-    需要精确上下文时必须传 slice_key；省略表示“任意 slice 的最新一个”，
-    只适合展示/兼容路径，不应当作唯一活跃 run 的依据。
-    slice_key=None 只匹配 task 级 run。
+    注意：切片化后同一角色可能同时有多个 suspended run（不同 cycle）。
+    需要精确上下文时必须传 cycle_key（旧调用点仍可传 slice_key）；省略表示
+    “任意 cycle 的最新一个”，只适合展示/兼容路径，不应当作唯一活跃 run 的依据。
+    cycle_key=None 只匹配 task 级 run。
     """
-    q = "SELECT * FROM runs WHERE task_id=? AND status NOT IN ('completed','failed','abandoned')"
+    scope_key = _effective_scope(slice_key, cycle_key)
+    q = ("SELECT * FROM runs WHERE task_id=? AND status NOT IN "
+         f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})")
     params: list = [task_id]
     if role_slug:
         q += " AND role_slug=?"
         params.append(role_slug)
-    if slice_key is not _ANY_SLICE:
-        if slice_key is None:
-            q += " AND slice_key IS NULL"
+    if scope_key is not _ANY_SLICE:
+        if scope_key is None:
+            q += " AND cycle_key IS NULL"
         else:
-            q += " AND slice_key=?"
-            params.append(slice_key)
+            q += " AND cycle_key=?"
+            params.append(scope_key)
     q += " ORDER BY started_at DESC LIMIT 1"
     r = conn.execute(q, params).fetchone()
     return dict(r) if r else None
 
 
 def find_running_step_run(conn: sqlite3.Connection, task_id: str,
-                          role_slug: str, slice_key=_ANY_SLICE) -> dict | None:
+                          role_slug: str, slice_key=_ANY_SLICE, *,
+                          cycle_key=_ANY_SLICE) -> dict | None:
     """该角色当前 running workflow step 的 run（步骤仍 running 且 run 可投递）。
 
     mention 路由优先落在步骤 run，而不是新建/复用 reply run；步骤 run 若在
     created/projecting/running，调用方仍可把它作为 context_return 目标。
     """
+    scope_key = _effective_scope(slice_key, cycle_key)
     q = ("SELECT r.* FROM runs r "
          "JOIN workflow_steps ws ON ws.workflow_id=r.workflow_id "
          "AND ws.step_id=r.step_id "
          "JOIN workflows w ON w.id=ws.workflow_id "
          "WHERE w.task_id=? AND ws.status='running' AND ws.run_id=r.id "
          "AND r.role_slug=? "
-         "AND r.status IN ('created','projecting','running','suspended')")
+         f"AND r.status IN ({run_status.sql_list(run_status.DISPATCHABLE_RUN_STATUSES)})")
     params: list = [task_id, role_slug]
-    if slice_key is not _ANY_SLICE:
-        if slice_key is None:
-            q += " AND r.slice_key IS NULL"
+    if scope_key is not _ANY_SLICE:
+        if scope_key is None:
+            q += " AND r.cycle_key IS NULL"
         else:
-            q += " AND r.slice_key=?"
-            params.append(slice_key)
+            q += " AND r.cycle_key=?"
+            params.append(scope_key)
     q += " ORDER BY r.started_at DESC LIMIT 1"
     r = conn.execute(q, params).fetchone()
     return dict(r) if r else None
@@ -190,37 +234,82 @@ def find_running_step_run(conn: sqlite3.Connection, task_id: str,
 
 def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str | None = None,
                failure_class: str | None = None,
-               from_statuses: tuple[str, ...] | list[str] | None = None) -> bool:
+               from_statuses: tuple[str, ...] | list[str] | None = None,
+               failure_message: str | None = None,
+               suspend_kind: str | None = None,
+               commit: bool = True, *,
+               actor_type: str | None = None,
+               actor: str | None = None,
+               activity_role: str | None = None,
+               clear_suspend_kind: bool = True,
+               allow_terminal_source: bool = False) -> bool:
     """迁移 run 状态，并把迁移作为 activity 事件落库（供任务时间线/会话视图消费）。
 
     `from_statuses` 提供 compare-and-set 语义：只有当前状态在允许集合内才写入，
     否则返回 False。用于 turn 结束、投递、溢出恢复等可能与 scheduler 竞争的路径。
+    v1.70 回滚开关 ``config.STRICT_STATE_CAS=False`` 会忽略 ``from_statuses``
+    恢复旧的无守卫写入（仅用于排障；默认开启）。
 
-    failure_class 仅在显式传入时更新（不清空语义：终态后再迁移不抹掉失败归因）。
+    failure_class / failure_message 仅在显式传入时更新（不清空语义：终态后再迁移
+    不抹掉失败归因）。``suspend_kind`` 只在 ``status='suspended'`` 时保留；其它状态
+    默认自动清空（``clear_suspend_kind=True``），避免 failed/completed 留下过期的
+    挂起分类。工作流步骤失败结束 run 的旧语义需要保留挂起分类时传
+    ``clear_suspend_kind=False``。
+
+    ``actor_type`` / ``actor`` / ``activity_role`` 覆盖 ``run.status_changed`` 事件的
+    参与者投影；省略时沿用历史行为（有角色的 run 记 role/角色名）。
+
+    ``commit=False`` 供已持有 ``BEGIN IMMEDIATE`` 的调用方把状态迁移并入同一事务；
+    默认提交，保持既有调用点语义。
+
+    终态（completed/failed/abandoned）默认不可复活：从终态迁出必须显式传
+    ``allow_terminal_source=True``（人工 restart 路径），否则抛 ConflictError 且不写。
     """
     prev = conn.execute(
-        "SELECT status, task_id, role_slug, workflow_id, step_id, slice_key "
+        "SELECT status, task_id, role_slug, workflow_id, step_id, cycle_key "
         "FROM runs WHERE id=?",
         (run_id,),
     ).fetchone()
     if prev is None:
         return False
+    terminal_source = (
+        str(prev["status"]) in run_status.TERMINAL_RUN_STATUSES
+        and str(prev["status"]) != str(status))
+    if terminal_source and not allow_terminal_source:
+        # A status-scoped CAS that excludes the terminal source already rejects
+        # the move by matching zero rows; only an unbounded (or explicitly
+        # terminal-allowing) transition would revive a terminal run.
+        strict = bool(getattr(config, "STRICT_STATE_CAS", True))
+        allowed = tuple(str(s) for s in (from_statuses or ()))
+        if not strict or from_statuses is None or str(prev["status"]) in allowed:
+            raise ConflictError(
+                f"run {run_id} is {prev['status']}; terminal runs cannot be revived")
     where = "id=?"
     params: list = [run_id]
-    if from_statuses:
+    if from_statuses and bool(getattr(config, "STRICT_STATE_CAS", True)):
         allowed = tuple(str(s) for s in from_statuses)
         where += " AND status IN (" + ",".join("?" * len(allowed)) + ")"
         params.extend(allowed)
+    sets = ["status=?", "ended_at=?"]
+    values: list = [status, ended_at]
     if failure_class is not None:
-        cur = conn.execute(
-            f"UPDATE runs SET status=?, ended_at=?, failure_class=? WHERE {where}",
-            (status, ended_at, failure_class, *params))
-    else:
-        cur = conn.execute(
-            f"UPDATE runs SET status=?, ended_at=? WHERE {where}",
-            (status, ended_at, *params))
+        sets.append("failure_class=?")
+        values.append(failure_class)
+    if failure_message is not None:
+        sets.append("failure_message=?")
+        values.append(failure_message)
+    if status == "suspended":
+        if suspend_kind is not None:
+            sets.append("suspend_kind=?")
+            values.append(suspend_kind)
+    elif clear_suspend_kind:
+        sets.append("suspend_kind=NULL")
+    cur = conn.execute(
+        f"UPDATE runs SET {', '.join(sets)} WHERE {where}",
+        (*values, *params))
     if cur.rowcount != 1:
-        conn.commit()
+        if commit:
+            conn.commit()
         return False
     if prev and prev["status"] != status:
         execution_no = None
@@ -232,16 +321,216 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
         ledger.emit(
             conn, "run.status_changed", task_id=prev["task_id"],
             workflow_id=prev["workflow_id"], execution_no=execution_no,
-            step_id=prev["step_id"], run_id=run_id,
-            actor_type="role" if prev["role_slug"] else "system",
-            actor=prev["role_slug"],
+            step_id=prev["step_id"], run_id=run_id, slice_key=prev["cycle_key"],
+            actor_type=(actor_type if actor_type is not None else
+                        ("role" if prev["role_slug"] else "system")),
+            actor=actor if actor is not None else prev["role_slug"],
             payload={"status": status, "prev": prev["status"],
-                     "slice_key": prev["slice_key"]},
+                     "cycle_key": prev["cycle_key"]},
             mirror_activity=True, activity_kind="run",
-            activity_role=prev["role_slug"],
+            activity_role=(activity_role if activity_role is not None
+                           else prev["role_slug"]),
         )
-    conn.commit()
+    if commit:
+        conn.commit()
     return True
+
+
+def abandon_active_runs_for_task(conn: sqlite3.Connection, task_id: str, *,
+                                 failure_class: str | None = None,
+                                 commit: bool = True) -> int:
+    """把一个任务下所有活跃 run 迁移为 abandoned（任务关闭/委派收口专用）。
+
+    选择候选行再逐条走 ``set_status`` 的 CAS，保证并发终态（例如刚好 completed）
+    不会被覆盖。``commit=False`` 让调用方把迁移并入自己的事务。
+    """
+    rows = conn.execute(
+        "SELECT id FROM runs WHERE task_id=? AND status IN ("
+        + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES) + ")",
+        (task_id, *run_status.ACTIVE_RUN_STATUSES)).fetchall()
+    now = now_iso()
+    abandoned = 0
+    for row in rows:
+        if set_status(
+            conn, row["id"], "abandoned", ended_at=now,
+            failure_class=failure_class,
+            from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False,
+        ):
+            abandoned += 1
+    if commit:
+        conn.commit()
+    return abandoned
+
+
+def append_wake_note(conn: sqlite3.Connection, run_id: str | None, note: str,
+                     *, once_marker: str | None = None) -> None:
+    """追加一次性 continuation；多个派遣结果不会被 COALESCE 吞掉。
+
+    ``once_marker`` 用于 scheduler 重试：同一 marker 已存在时不再重复追加。
+    调用方负责 commit（与既有 dispatch 行为一致）。
+    """
+    if not run_id or not note.strip():
+        return
+    row = conn.execute(
+        "SELECT wake_note FROM runs WHERE id=?", (run_id,)).fetchone()
+    if row is None:
+        return
+    existing = str(row["wake_note"] or "").strip()
+    if once_marker and once_marker in existing:
+        return
+    merged = (existing + "\n\n" + note.strip()) if existing else note.strip()
+    conn.execute("UPDATE runs SET wake_note=? WHERE id=?", (merged, run_id))
+
+
+def clear_wake_note(conn: sqlite3.Connection, run_id: str) -> None:
+    """投递/恢复完成后消费一次性 wake note。"""
+    conn.execute("UPDATE runs SET wake_note=NULL WHERE id=?", (run_id,))
+
+
+def consume_wake_note(conn: sqlite3.Connection, run_id: str,
+                      expected: str | None) -> bool:
+    """按写前读到的原文 CAS 清空 wake note；不清掉渲染后追加的新 note。"""
+    cur = conn.execute(
+        "UPDATE runs SET wake_note=NULL WHERE id=? "
+        "AND COALESCE(wake_note,'')=COALESCE(?,'')",
+        (run_id, expected))
+    return cur.rowcount > 0
+
+
+def touch_context_return(conn: sqlite3.Connection, run_id: str) -> None:
+    """同一目标重复 arm：只恢复可见性，不刷新 armed_at/attempts/backoff。"""
+    conn.execute(
+        "UPDATE runs SET context_return_after_turn=1, context_returned_at=NULL "
+        "WHERE id=?", (run_id,))
+
+
+def arm_context_return(conn: sqlite3.Connection, run_id: str, *,
+                       return_run_id: str, armed_at: str,
+                       context_key: str | None = None) -> None:
+    """（重新）arm 上下文回切：重置目标、TTL 与 attempts。
+
+    ``context_key`` 仅在目标变化时传入；同一上下文重新指向目标时保留原 key。
+    """
+    sets = ["context_return_run_id=?", "context_return_after_turn=1",
+            "context_returned_at=NULL", "context_return_attempts=0",
+            "context_return_last_attempt_at=NULL", "context_return_armed_at=?"]
+    values: list = [return_run_id, armed_at]
+    if context_key is not None:
+        sets.insert(0, "context_return_context_key=?")
+        values.insert(0, context_key)
+    conn.execute(
+        f"UPDATE runs SET {', '.join(sets)} WHERE id=?", (*values, run_id))
+
+
+def clear_context_return(conn: sqlite3.Connection, run_id: str, now: str) -> None:
+    conn.execute(
+        "UPDATE runs SET context_return_after_turn=0, context_returned_at=? WHERE id=?",
+        (now, run_id))
+
+
+def clear_context_return_if_current(conn: sqlite3.Connection, run_id: str, *,
+                                    armed_at: str, now: str) -> bool:
+    """代际 CAS：只有 armed_at 仍是快照值时才清，避免清掉刚被重新 arm 的目标。"""
+    cur = conn.execute(
+        "UPDATE runs SET context_return_after_turn=0, context_returned_at=? "
+        "WHERE id=? AND context_return_after_turn=1 "
+        "AND IFNULL(context_return_armed_at,'')=?",
+        (now, run_id, armed_at))
+    return cur.rowcount > 0
+
+
+def claim_context_return_attempt(conn: sqlite3.Connection, run_id: str, *,
+                                 attempts: int, attempted_at: str, armed_at: str,
+                                 from_statuses: tuple[str, ...]) -> bool:
+    """占用一次回切尝试；armed_at 代际 CAS 防止覆盖并发二次 arm。"""
+    allowed = tuple(str(s) for s in from_statuses)
+    cur = conn.execute(
+        "UPDATE runs SET context_return_attempts=?, "
+        "context_return_last_attempt_at=? "
+        "WHERE id=? AND context_return_after_turn=1 "
+        "AND context_returned_at IS NULL "
+        "AND status IN (" + ",".join("?" * len(allowed)) + ") "
+        "AND IFNULL(context_return_armed_at,'')=?",
+        (attempts, attempted_at, run_id, *allowed, armed_at))
+    return cur.rowcount > 0
+
+
+def mark_delivery_started(conn: sqlite3.Connection, run_id: str, *,
+                          started_at: str | None = None) -> None:
+    """投递时补 started_at 并清 ended_at（续跑重新计时）。"""
+    conn.execute(
+        "UPDATE runs SET started_at=COALESCE(started_at, ?), ended_at=NULL "
+        "WHERE id=?", (started_at or now_iso(), run_id))
+
+
+def reset_context_rotation_count(conn: sqlite3.Connection, run_id: str) -> bool:
+    """正常 turn 结束后把连续上下文轮换计数归零（终态行不修改）。"""
+    cur = conn.execute(
+        "UPDATE runs SET context_rotation_count=0 WHERE id=? "
+        f"AND status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
+        (run_id,))
+    return cur.rowcount > 0
+
+
+def clear_recovery_markers(conn: sqlite3.Connection, run_id: str) -> None:
+    """人工重启：清理旧的失败/恢复标记，避免 UI 继续显示失败徽标。"""
+    conn.execute(
+        "UPDATE runs SET failure_class=NULL, ended_at=NULL, "
+        "recovery_exhausted=0, next_retry_at=NULL, recovered_by=NULL "
+        "WHERE id=?", (run_id,))
+
+
+def mark_recovery_exhausted(conn: sqlite3.Connection, run_id: str, *,
+                            suspend_kind: str | None = None,
+                            from_statuses: tuple[str, ...] | None = None) -> None:
+    """标记恢复预算耗尽；可同时把 suspend_kind 改为 environment。"""
+    sets = ["recovery_exhausted=1"]
+    values: list = []
+    if suspend_kind is not None:
+        sets.insert(0, "suspend_kind=?")
+        values.append(suspend_kind)
+    where = "id=?"
+    params: list = [run_id]
+    if from_statuses:
+        allowed = tuple(str(s) for s in from_statuses)
+        where += " AND status IN (" + ",".join("?" * len(allowed)) + ")"
+        params.extend(allowed)
+    conn.execute(
+        f"UPDATE runs SET {', '.join(sets)} WHERE {where}", (*values, *params))
+
+
+def record_recovery_attempt(conn: sqlite3.Connection, run_id: str, attempt: int,
+                            *, ended_at: str | None = None) -> None:
+    """记录一次自动恢复尝试（失败 pump 时可写入本次失败时间用于退避）。"""
+    if ended_at is None:
+        conn.execute(
+            "UPDATE runs SET recovery_count=? WHERE id=?", (attempt, run_id))
+    else:
+        conn.execute(
+            "UPDATE runs SET recovery_count=?, ended_at=? WHERE id=?",
+            (attempt, ended_at, run_id))
+
+
+def increment_recovery_count(conn: sqlite3.Connection, run_id: str) -> None:
+    conn.execute(
+        "UPDATE runs SET recovery_count=recovery_count+1 WHERE id=?", (run_id,))
+
+
+def link_recovery_run(conn: sqlite3.Connection, run_id: str, *,
+                      recovered_run_id: str, attempt: int,
+                      wake_note: str | None = None) -> None:
+    """把新恢复 run 关联回旧 run，并写入自动恢复 note。"""
+    conn.execute(
+        "UPDATE runs SET recovery_count=?, recovery_of_run_id=?, "
+        "wake_note=? WHERE id=?",
+        (attempt, recovered_run_id, wake_note, run_id))
+
+
+def mark_recovered_by(conn: sqlite3.Connection, run_id: str,
+                      recovered_by: str) -> None:
+    conn.execute(
+        "UPDATE runs SET recovered_by=?, next_retry_at=NULL WHERE id=?",
+        (recovered_by, run_id))
 
 
 def mark_spawned(conn: sqlite3.Connection, run_id: str, native_session_id: str,
@@ -270,7 +559,7 @@ def note_context_rotation(conn: sqlite3.Connection, run_id: str, *,
         conn.execute("UPDATE runs SET context_rotation_count=? WHERE id=?", (count, run_id))
         if set_status(conn, run_id, "failed", ended_at=now_iso(),
                       failure_class="context_rotation_loop",
-                      from_statuses=ACTIVE_RUN_STATUSES):
+                      from_statuses=run_status.ACTIVE_RUN_STATUSES):
             ledger.emit_audit(
                 conn, role_slug=row["role_slug"],
                 task_id=row["task_id"],
@@ -301,7 +590,7 @@ def reset_run_for_redelivery(conn: sqlite3.Connection, run_id: str, *,
         conn.execute("UPDATE runs SET context_rotation_count=? WHERE id=?", (count, run_id))
         if set_status(conn, run_id, "failed", ended_at=now_iso(),
                       failure_class="context_rotation_loop",
-                      from_statuses=ACTIVE_RUN_STATUSES):
+                      from_statuses=run_status.ACTIVE_RUN_STATUSES):
             ledger.emit_audit(
                 conn, role_slug=row["role_slug"],
                 task_id=row["task_id"],
@@ -315,12 +604,12 @@ def reset_run_for_redelivery(conn: sqlite3.Connection, run_id: str, *,
     cur = conn.execute(
         "UPDATE runs SET context_rotation_count=?, native_session_id=NULL, "
         "started_at=?, ended_at=NULL WHERE id=? AND status NOT IN "
-        "('completed','failed','abandoned')",
+        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
         (count, now_iso(), run_id))
     conn.commit()
     if cur.rowcount != 1:
         return "skip"
-    if not set_status(conn, run_id, "created", from_statuses=ACTIVE_RUN_STATUSES):
+    if not set_status(conn, run_id, "created", from_statuses=run_status.ACTIVE_RUN_STATUSES):
         return "skip"
     ledger.emit_audit(
         conn, role_slug=row["role_slug"],
@@ -346,7 +635,7 @@ def register_context_overflow(conn: sqlite3.Connection, run_id: str, *,
     cur = conn.execute(
         "UPDATE runs SET context_reset_count=?, native_session_id=NULL, "
         "started_at=?, ended_at=NULL WHERE id=? AND status NOT IN "
-        "('completed','failed','abandoned')",
+        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
         (attempt, now_iso(), run_id),
     )
     conn.commit()
@@ -354,12 +643,12 @@ def register_context_overflow(conn: sqlite3.Connection, run_id: str, *,
         return "skip"
     outcome = "retry" if attempt <= max(0, int(max_retries)) else "failed"
     if outcome == "retry":
-        if not set_status(conn, run_id, "created", from_statuses=ACTIVE_RUN_STATUSES):
+        if not set_status(conn, run_id, "created", from_statuses=run_status.ACTIVE_RUN_STATUSES):
             outcome = "skip"
     else:
         if not set_status(conn, run_id, "failed", ended_at=now_iso(),
                           failure_class="context_overflow",
-                          from_statuses=ACTIVE_RUN_STATUSES):
+                          from_statuses=run_status.ACTIVE_RUN_STATUSES):
             outcome = "skip"
     ledger.emit_audit(
         conn, role_slug=row["role_slug"],
@@ -370,6 +659,82 @@ def register_context_overflow(conn: sqlite3.Connection, run_id: str, *,
         now=now_iso())
     conn.commit()
     return outcome
+
+
+SUSPEND_WAITING_HUMAN = "waiting_human"
+SUSPEND_ENVIRONMENT = "environment"
+SUSPEND_SYSTEM_RESTART = "system_restart"
+SUSPEND_IDLE = "idle"
+
+
+def _slice_has_pending_decision(conn: sqlite3.Connection, run: dict) -> bool:
+    """slice 级 pending 决策优先于旧的 role+slice_key 判断。"""
+    workflow_id = run.get("workflow_id")
+    step_id = run.get("step_id")
+    if not workflow_id or not step_id:
+        return False
+    try:
+        from . import slice_decisions
+        return slice_decisions.pending_for_slice(
+            conn, workflow_id, step_id) is not None
+    except Exception:  # noqa: BLE001 —— 查询失败不影响分类
+        return False
+
+
+def _legacy_waiting_for_human(conn: sqlite3.Connection, run: dict) -> bool:
+    """旧 role+cycle 等待，按 slice/本次 execution 收窄（新决策路径优先）。"""
+    task_id = run.get("task_id")
+    role = run.get("role_slug")
+    if not task_id or not role:
+        return False
+    try:
+        return tasks_service.waiting_for_human(
+            conn, task_id, role, run.get("cycle_key"),
+            step_id=run.get("step_id"), since=run.get("started_at"))
+    except Exception:  # noqa: BLE001 —— 分类失败按普通挂起处理
+        return False
+
+
+def suspend_kind_for(conn: sqlite3.Connection, run: dict) -> str:
+    """挂起原因分类：等人回复 / 环境 / 系统重启 / 空闲等待。
+
+    ``waiting_human`` 是旧分类，可能因 human 已回复或新一次 execution 取代而失效；
+    遇到显式 ``waiting_human`` 时重新校验，避免陈旧分类永久阻塞。新 slice 级
+    ``decision_requests`` 始终优先。
+    """
+    explicit = str(run.get("suspend_kind") or "")
+    if explicit == SUSPEND_WAITING_HUMAN:
+        if _slice_has_pending_decision(conn, run):
+            return SUSPEND_WAITING_HUMAN
+        if _legacy_waiting_for_human(conn, run):
+            return SUSPEND_WAITING_HUMAN
+        # 只有在具备 task/role 上下文、能确认等待已消失时才降级；上下文不足
+        # （例如只传 suspend_kind 的分类调用）保持原分类，避免误自动恢复。
+        if run.get("task_id") and run.get("role_slug"):
+            return SUSPEND_IDLE
+        return SUSPEND_WAITING_HUMAN
+    if explicit:
+        return explicit
+    if _slice_has_pending_decision(conn, run):
+        return SUSPEND_WAITING_HUMAN
+    if _legacy_waiting_for_human(conn, run):
+        return SUSPEND_WAITING_HUMAN
+    return SUSPEND_IDLE
+
+
+def suspended_auto_recoverable(conn: sqlite3.Connection, run: dict) -> bool:
+    """suspended run 是否允许调度器自动唤醒。
+
+    ``waiting_human`` 必须由 human 的回复/评审推动，绝不能走自动恢复；
+    environment/system_restart/idle 可在环境修复或外部事件后恢复。
+    """
+    if _slice_has_pending_decision(conn, run):
+        return False
+    if suspend_kind_for(conn, run) == SUSPEND_WAITING_HUMAN:
+        return False
+    if _legacy_waiting_for_human(conn, run):
+        return False
+    return True
 
 
 def suspend_active(conn: sqlite3.Connection) -> int:
@@ -389,7 +754,9 @@ def suspend_active(conn: sqlite3.Connection) -> int:
                 pm.terminate(r["native_session_id"])
             except Exception:  # noqa: BLE001 —— 停机路径尽力而为
                 pass
-        set_status(conn, r["id"], "suspended")
+        set_status(conn, r["id"], "suspended",
+                   suspend_kind=SUSPEND_SYSTEM_RESTART,
+                   from_statuses=("running", "projecting"))
         n += 1
     conn.commit()
     return n
@@ -412,7 +779,9 @@ def heal_stale_runs(conn: sqlite3.Connection) -> dict:
                     terminated += 1
             except Exception:  # noqa: BLE001
                 pass
-        set_status(conn, r["id"], "suspended")
+        set_status(conn, r["id"], "suspended",
+                   suspend_kind=SUSPEND_SYSTEM_RESTART,
+                   from_statuses=("running", "projecting"))
         healed += 1
     conn.commit()
     return {"healed": healed, "terminated": terminated}
@@ -428,8 +797,8 @@ def abandon_orphan_active_runs(conn: sqlite3.Connection) -> int:
         "SELECT r.id, r.native_session_id FROM runs r "
         "LEFT JOIN roles ro ON ro.slug=r.role_slug "
         "WHERE ro.slug IS NULL AND r.status IN ("
-        + ",".join("?" * len(ACTIVE_RUN_STATUSES)) + ")",
-        ACTIVE_RUN_STATUSES,
+        + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES) + ")",
+        run_status.ACTIVE_RUN_STATUSES,
     ).fetchall()
     if not rows:
         return 0
@@ -448,7 +817,7 @@ def abandon_orphan_active_runs(conn: sqlite3.Connection) -> int:
                 pass
         if set_status(
             conn, rid, "abandoned", ended_at=now_iso(),
-            failure_class="role_missing", from_statuses=ACTIVE_RUN_STATUSES,
+            failure_class="role_missing", from_statuses=run_status.ACTIVE_RUN_STATUSES,
         ):
             abandoned += 1
     return abandoned
@@ -456,6 +825,13 @@ def abandon_orphan_active_runs(conn: sqlite3.Connection) -> int:
 
 def set_native_session(conn: sqlite3.Connection, run_id: str, native_session_id: str | None) -> None:
     conn.execute("UPDATE runs SET native_session_id=? WHERE id=?", (native_session_id, run_id))
+    conn.commit()
+
+
+def set_sandbox_instance(conn: sqlite3.Connection, run_id: str,
+                         instance_id: str | None) -> None:
+    """只写 run 的沙箱实例引用；绝不触碰 status/CAS。"""
+    conn.execute("UPDATE runs SET sandbox_instance_id=? WHERE id=?", (instance_id, run_id))
     conn.commit()
 
 
@@ -589,9 +965,11 @@ def _create_worktree(conn: sqlite3.Connection, run_id: str, role_slug: str, task
         or (task or {}).get("repo")
     if not repo_name:
         return False
-    repo_path = config.REPOS_DIR / "".join(
-        ch if (ch.isalnum() or ch in "._-") else "_" for ch in repo_name
-    )
+    try:
+        validate_repo_name(repo_name)
+    except ValueError:
+        return False
+    repo_path = config.REPOS_DIR / safe_repo_segment(str(repo_name))
     if not (repo_path / ".git").exists():
         return False
     branch = f"agent/{role_slug}/{task_id}"
@@ -600,9 +978,34 @@ def _create_worktree(conn: sqlite3.Connection, run_id: str, role_slug: str, task
             ["git", "-C", str(repo_path), "worktree", "add", "-b", branch, str(worktree)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
         )
+        _exclude_sandbox_home(worktree)
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+def _exclude_sandbox_home(worktree: Path) -> None:
+    """把 `.anvil/` 写入 worktree 的 git exclude，避免沙箱 HOME 污染状态/提交。"""
+    try:
+        rel = subprocess.run(
+            ["git", "-C", str(worktree), "rev-parse", "--git-path", "info/exclude"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=10,
+        )
+        if rel.returncode != 0 or not (rel.stdout or "").strip():
+            return
+        path = Path(rel.stdout.strip())
+        if not path.is_absolute():
+            path = worktree / path
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        if ".anvil/" not in existing.splitlines():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as fh:
+                if existing and not existing.endswith("\n"):
+                    fh.write("\n")
+                fh.write(".anvil/\n")
+    except Exception:  # noqa: BLE001 —— 排除失败仍由 diff 过滤兜底
+        pass
 
 
 def list_subagents(conn: sqlite3.Connection, *, run_id: str | None = None,
@@ -625,4 +1028,4 @@ def list_subagents(conn: sqlite3.Connection, *, run_id: str | None = None,
         f"SELECT * FROM run_subagents{where} "
         "ORDER BY started_at DESC, rowid DESC LIMIT ?",
         (*params, max(1, min(int(limit or 100), 500)))).fetchall()
-    return [dict(r) for r in rows]
+    return [strip_deprecated_cycle_fields(dict(r)) for r in rows]

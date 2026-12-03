@@ -1,0 +1,220 @@
+"""Instantiate Loop Slices from a published Cycle Split Plan (#219).
+
+Each ``cycle x Logical Step`` pair becomes a distinct Slice. Intra-cycle
+dependencies point at sibling Slice IDs; cross-cycle blockers point at Cycle
+IDs. Exactly one Slice per Cycle is the entry Slice.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+
+from ..util import ConflictError, now_iso
+
+
+def _hid(prefix: str, *parts: object) -> str:
+    raw = "|".join(str(part or "") for part in parts)
+    return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def _loop_external_deps(conn: sqlite3.Connection, workflow_id: str,
+                        loop_item_id: str) -> list[str]:
+    """Return the loop step's external definition dependencies (e.g. ["S1"])."""
+    try:
+        row = conn.execute(
+            "SELECT depends_on_json FROM workflow_nodes "
+            "WHERE workflow_id=? AND loop_item_id=? AND node_kind='loop_step' "
+            "LIMIT 1", (workflow_id, loop_item_id)).fetchone()
+    except sqlite3.Error:
+        row = None
+    if row is not None:
+        try:
+            value = json.loads(row["depends_on_json"] or "[]")
+        except (TypeError, ValueError):
+            value = []
+        if isinstance(value, list):
+            return [str(dep) for dep in value if str(dep).strip()]
+    # Pre-v5 workflows may not have workflow_nodes yet; match the legacy header
+    # by reconstructing its loop_item_id from the step id.
+    for header in conn.execute(
+            "SELECT step_id, depends_on_json FROM workflow_steps "
+            "WHERE workflow_id=? AND slice_kind='loop_header'",
+            (workflow_id,)).fetchall():
+        if _hid("loop_", workflow_id, header["step_id"]) != loop_item_id:
+            continue
+        try:
+            value = json.loads(header["depends_on_json"] or "[]")
+        except (TypeError, ValueError):
+            value = []
+        if isinstance(value, list):
+            return [str(dep) for dep in value if str(dep).strip()]
+    return []
+
+
+def _step_slice_ids(conn: sqlite3.Connection, workflow_id: str,
+                    step_id: str) -> list[str]:
+    """Resolve a definition step dependency to existing Slice ids."""
+    rows = conn.execute(
+        "SELECT slice_id FROM workflow_slices WHERE workflow_id=? AND step_id=? "
+        "ORDER BY slice_index, slice_id", (workflow_id, step_id)).fetchall()
+    return [str(row["slice_id"]) for row in rows]
+
+
+def _logical_steps(cycle: dict) -> list[dict]:
+    raw = cycle.get("logical_steps")
+    if isinstance(raw, list) and raw:
+        return [step for step in raw if isinstance(step, dict)]
+    order = cycle.get("slice_order") or []
+    return [
+        {"logical_step_id": str(step_id), "title": str(step_id)}
+        for step_id in order
+    ]
+
+
+def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dict]:
+    plan = conn.execute(
+        "SELECT * FROM cycle_split_plans WHERE plan_id=?", (plan_id,)).fetchone()
+    if plan is None:
+        raise LookupError(plan_id)
+    if plan["state"] != "published":
+        raise ConflictError("plan must be published before instantiating slices")
+    plan_data = json.loads(plan["plan_json"] or "{}")
+    plan_cycles = {
+        str(cycle.get("cycle_key") or cycle.get("key") or ""): cycle
+        for cycle in (plan_data.get("cycles") or [])
+        if isinstance(cycle, dict)
+    }
+    cycles = []
+    for row in conn.execute(
+            "SELECT * FROM cycles WHERE split_plan_id=? ORDER BY cycle_key",
+            (plan_id,)):
+        cycle = dict(row)
+        source = plan_cycles.get(str(cycle["cycle_key"]), {})
+        cycle.update({key: value for key, value in source.items()
+                      if key not in cycle or cycle.get(key) in (None, "", "{}", "[]")})
+        cycles.append(cycle)
+    cycle_by_key = {cycle["cycle_key"]: cycle for cycle in cycles}
+    now = now_iso()
+    created: list[dict] = []
+    for cycle in cycles:
+        cycle_id = cycle["cycle_id"]
+        workflow_id = cycle["workflow_id"]
+        loop_item_id = cycle["loop_item_id"]
+        blocked_by = [
+            cycle_by_key[key]["cycle_id"]
+            for key in (json.loads(cycle["blocked_by_json"] or "[]") or [])
+            if key in cycle_by_key
+        ]
+        logical_steps = _logical_steps(cycle)
+        if not logical_steps:
+            continue
+        entry_id = str(cycle.get("entry_logical_step_id") or "")
+        if not entry_id or entry_id not in {str(s.get("logical_step_id")) for s in logical_steps}:
+            entry_id = str(logical_steps[0].get("logical_step_id"))
+        overrides = json.loads(cycle.get("role_overrides_json") or "{}") if cycle.get(
+            "role_overrides_json") else {}
+        if not isinstance(overrides, dict):
+            overrides = {}
+        # The loop step's own depends_on (e.g. the upstream plan step S1) must
+        # gate every cycle's entry Slice; intra-cycle deps alone are not enough.
+        external_step_ids = _loop_external_deps(conn, workflow_id, loop_item_id)
+        external_slice_ids: list[str] = []
+        for dep_step in external_step_ids:
+            external_slice_ids.extend(
+                _step_slice_ids(conn, workflow_id, dep_step))
+        slice_ids: dict[str, str] = {}
+        for index, logical in enumerate(logical_steps):
+            lid = str(logical.get("logical_step_id") or "")
+            if not lid:
+                continue
+            slice_id = _hid("sl_", workflow_id, cycle_id, lid)
+            slice_ids[lid] = slice_id
+        for index, logical in enumerate(logical_steps):
+            lid = str(logical.get("logical_step_id") or "")
+            if not lid:
+                continue
+            slice_id = slice_ids[lid]
+            definition_deps = [
+                str(dep) for dep in (logical.get("depends_on") or [])
+                if str(dep) != lid
+            ]
+            deps = [
+                slice_ids[str(dep)]
+                for dep in definition_deps
+                if str(dep) in slice_ids
+            ]
+            if lid == entry_id:
+                # Entry Slice of each cycle waits for the loop's external
+                # predecessors, resolved to canonical slice ids.
+                deps = list(dict.fromkeys([*deps, *external_slice_ids]))
+                definition_deps = list(dict.fromkeys(
+                    [*definition_deps, *external_step_ids]))
+            role = str(
+                logical.get("role_slug")
+                or overrides.get(lid)
+                or cycle.get("default_role")
+                or "unassigned")
+            values = (
+                _hid("wfs_", workflow_id, slice_id, lid),
+                workflow_id,
+                slice_id,
+                loop_item_id,
+                lid,
+                cycle_id,
+                loop_item_id,
+                "loop_slice",
+                index,
+                1 if lid == entry_id else 0,
+                str(logical.get("title") or lid),
+                role,
+                "cycle" if overrides.get(lid) else "workflow",
+                logical.get("instructions"),
+                json.dumps(logical.get("entry") or cycle.get("entry_json") or [],
+                           ensure_ascii=False),
+                json.dumps(logical.get("acceptance") or cycle.get("acceptance_json") or [],
+                           ensure_ascii=False),
+                json.dumps(deps, ensure_ascii=False),
+                json.dumps(definition_deps, ensure_ascii=False),
+                json.dumps(blocked_by, ensure_ascii=False),
+                logical.get("verifier_role"),
+                logical.get("contract"),
+                1 if logical.get("gate") else 0,
+                1 if logical.get("subagent_hint") else 0,
+                "pending",
+                now,
+                now,
+            )
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO workflow_slices "
+                "(id, workflow_id, slice_id, step_id, logical_step_id, cycle_id, "
+                "loop_item_id, slice_kind, slice_index, is_entry_slice, title, "
+                "role_slug, role_binding_source, instructions, entry_json, "
+                "acceptance_json, depends_on_json, definition_depends_on_json, "
+                "cycle_blocked_by_json, verifier_role, contract, gate, "
+                "subagent_hint, status, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                values,
+            )
+            if cur.rowcount:
+                created.append({
+                    "slice_id": slice_id,
+                    "cycle_id": cycle_id,
+                    "logical_step_id": lid,
+                    "is_entry_slice": 1 if lid == entry_id else 0,
+                    "depends_on": deps,
+                    "cycle_blocked_by": blocked_by,
+                })
+    return created
+
+
+def cycle_slices(conn: sqlite3.Connection, workflow_id: str, cycle_id: str) -> list[dict]:
+    return [
+        dict(row) for row in conn.execute(
+            "SELECT slice_id, step_id, logical_step_id, cycle_id, loop_item_id, "
+            "slice_index, is_entry_slice, title, role_slug, role_binding_source, "
+            "depends_on_json, cycle_blocked_by_json, status, run_id, lease_id, "
+            "fence_token FROM workflow_slices "
+            "WHERE workflow_id=? AND cycle_id=? ORDER BY slice_index, slice_id",
+            (workflow_id, cycle_id))
+    ]

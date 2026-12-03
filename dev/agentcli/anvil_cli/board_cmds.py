@@ -1,0 +1,84 @@
+"""Anvil CLI: plan-first workflow drafts."""
+from __future__ import annotations
+
+import json
+
+import typer
+
+from .common import (
+    app,
+    _call_via_entry as _call,
+    _emit,
+    _read_text_file,
+    AGENT_SLUG,
+    HELP_CTX,
+)
+
+board_app = typer.Typer(help="工作流草案（计划先行）", context_settings=HELP_CTX)
+app.add_typer(board_app, name="board")
+
+
+@board_app.command("validate")
+def board_validate(
+    task: str = typer.Option(..., "--task", help="关联的主任务 id（通常为 $ANVIL_TASK_ID）"),
+    tree_file: str = typer.Option(..., "--tree-file", help="工作流/角色建议 JSON 文件路径"),
+    kind: str = typer.Option(
+        "workflow", "--kind",
+        help="workflow（步骤状态机）/ role_suggestion（角色建议）/ tasks（旧子任务树）"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """提交前校验草案约束；通过后才允许 board draft 与 @human 评审。"""
+    tree = json.loads(_read_text_file(tree_file))
+    created_by = f"agent:{AGENT_SLUG}" if AGENT_SLUG else "human"
+    out = _call("POST", "/api/v1/board/drafts/validate", {
+        "tree": tree, "source_task": task, "created_by": created_by, "kind": kind,
+    })
+    if json_out:
+        _emit(out, True)
+    else:
+        typer.echo("草案校验通过（未写入）。现在可以执行 anvil board draft。")
+
+
+@board_app.command("draft")
+def board_draft(
+    task: str = typer.Option(..., "--task", help="关联的主任务 id（通常为 $ANVIL_TASK_ID）"),
+    goal: str = typer.Option(..., "--goal", help="目标一句话"),
+    tree_file: str = typer.Option(..., "--tree-file", help="工作流/子任务树 JSON 文件路径"),
+    kind: str = typer.Option(
+        "tasks", "--kind",
+        help="workflow（步骤状态机）/ role_suggestion（角色建议）/ tasks（旧子任务树）"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """planner 提交工作流草案（步骤/分工/依赖/审核门/反馈路径）。"""
+    tree = json.loads(_read_text_file(tree_file))
+    created_by = f"agent:{AGENT_SLUG}" if AGENT_SLUG else "human"
+    out = _call("POST", "/api/v1/board/drafts", {
+        "goal": goal, "tree": tree, "source_task": task, "created_by": created_by,
+        "kind": kind,
+    })
+    if json_out:
+        _emit(out, True)
+    else:
+        typer.echo(f"草案已创建：{out['id']}（pending，等待人工批准）")
+
+
+@board_app.command("drafts")
+def board_drafts(
+    task: str = typer.Option("", "--task", help="按关联任务过滤"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """列出工作流草案。"""
+    params = {"source_task": task} if task else None
+    drafts = _call("GET", "/api/v1/board/drafts", params=params)
+    if json_out:
+        _emit(drafts, True)
+        return
+    if not drafts:
+        typer.echo("（无草案）")
+        return
+    for d in drafts:
+        src = d.get("source_task") or "-"
+        kind = d.get("kind") or "tasks"
+        typer.echo(
+            f"{d['id']}  {d['status']:9s}  {kind:15s}  task={src}  "
+            f"{d['goal']}  by={d['created_by']}")

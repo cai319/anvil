@@ -249,6 +249,12 @@ def test_migration_assigns_legacy_notes_to_role_scope(tmp_path, monkeypatch):
     db_path = tmp_path / "legacy.db"
     raw = sqlite3.connect(db_path)
     raw.execute(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, "
+        "updated_at TEXT NOT NULL)")
+    raw.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES "
+        "('schema.version','5','2026-01-01T00:00:00+00:00')")
+    raw.execute(
         "CREATE TABLE notes (id TEXT PRIMARY KEY, role_slug TEXT NOT NULL, "
         "path TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)")
     raw.execute(

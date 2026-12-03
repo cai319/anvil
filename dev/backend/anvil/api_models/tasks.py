@@ -1,0 +1,129 @@
+"""Task, planning and clarification response models."""
+from __future__ import annotations
+
+from pydantic import Field
+
+from .base import ApiModel
+from ..schemas import RunOut
+
+
+class TaskKnowledgeReposOut(ApiModel):
+    task_id: str
+    locked: bool = False
+    state: str | None = None
+    repos: list[dict] = Field(default_factory=list)
+    scope: dict | list | None = None
+
+
+class ClarificationBriefOut(ApiModel):
+    goal: str | None = None
+    true_intent: str | None = None
+    non_goals: list[str] | None = None
+    constraints: list[str] | None = None
+    acceptance: list[str] | None = None
+    assumptions: list[str] | None = None
+    open_questions: list[str] | None = None
+    weight: str | None = None
+    weight_rationale: str | None = None
+    plan_shape: str | None = None
+    plan_shape_rationale: str | None = None
+    risks: list[str] | None = None
+    basis_hash: str | None = None
+    confirmed_at: str | None = None
+    confirmed_by: str | None = None
+
+
+class ClarificationStateOut(ApiModel):
+    task_id: str
+    status: str
+    round: int = 0
+    max_rounds: int | None = None
+    brief: ClarificationBriefOut | None = None
+    brief_version: int = 0
+    ready: bool = False
+    weight: str | None = None
+    weight_source: str | None = None
+    plan_shape: str | None = None
+    stale_reason: str | None = None
+    waiting_for_human: bool = False
+    thinking: bool = False
+    can_start: bool = False
+    can_confirm: bool = False
+    can_skip: bool = False
+    can_edit: bool = False
+
+
+class PlannerRunOut(ApiModel):
+    """Union of the plan/dispatch/mention planner outcomes."""
+
+    mode: str | None = None
+    planner: str | None = None
+    clarification: ClarificationStateOut | None = None
+    run: RunOut | None = None
+    draft_id: str | None = None
+    draft_kind: str | None = None
+    status: str | None = None
+    task_id: str | None = None
+    requested_assignees: list[str] | None = None
+    message: str | None = None
+
+
+class DeliverableOut(ApiModel):
+    id: str
+    # v1.8x #232: stable identity is ``id``; ``deliverable_id`` is the
+    # canonical API alias (spec Appendix A / registry #67).
+    deliverable_id: str | None = None
+    kind: str
+    ref: str | None = None
+    title: str | None = None
+    description: str | None = None
+    source: str | None = None
+    step_id: str | None = None
+    step_title: str | None = None
+    role: str | None = None
+    openable: bool = False
+    origin: str | None = None
+    category: str | None = None
+    finding_id: str | None = None
+    # Execution coordinates; flat slices leave cycle/loop NULL.
+    workflow_id: str | None = None
+    slice_id: str | None = None
+    cycle_id: str | None = None
+    loop_item_id: str | None = None
+    run_id: str | None = None
+    created_by: str | None = None
+    created_at: str | None = None
+
+
+class TaskDeliverablesOut(ApiModel):
+    task_id: str
+    count: int = 0
+    core_count: int = 0
+    process_count: int = 0
+    items: list[DeliverableOut] = Field(default_factory=list)
+    by_kind: dict[str, int] = Field(default_factory=dict)
+    by_category: dict[str, int] = Field(default_factory=dict)
+
+
+class TaskStatusSummaryOut(ApiModel):
+    task_id: str
+    workflow: dict | None = None
+    run_statuses: dict[str, dict] = Field(default_factory=dict)
+
+
+class TaskDiffOut(ApiModel):
+    files: list | None = None
+    out_of_scope: list | None = None
+    diff: str | None = None
+    stat: str | None = None
+
+
+class TaskConfigSnapshotOut(ApiModel):
+    task_id: str | None = None
+    snapshot: dict | None = None
+    created_at: str | None = None
+
+
+class ArchiveCompletedOut(ApiModel):
+    archived: int = 0
+    ids: list[str] = Field(default_factory=list)
