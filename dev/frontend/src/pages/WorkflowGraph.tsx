@@ -60,7 +60,7 @@ function buildVisualModel(workflow: Workflow): VisualNode[] {
     const s = stepById.get(stepId);
     if (!s) return `step:${stepId}`;
     // loop-mode：header 与 body 都归属同一个循环节点。
-    if (s.loop_id) return `loop:${s.loop_id}`;
+    if (s.loop_item_id) return `loop:${s.loop_item_id}`;
     return isDynamicStep(s) ? `loop:${s.source_step_id}` : `step:${s.step_id}`;
   };
 

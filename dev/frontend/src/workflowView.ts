@@ -154,8 +154,10 @@ interface WorkflowSlicesSliceInput {
   role_slug?: string | null;
   cycle_key?: string | null;
   loop_id?: string | null;
+  loop_item_id?: string | null;
   loop_header_id?: string | null;
   body_step_id?: string | null;
+  logical_step_id?: string | null;
   parent_slice_id?: string | null;
   slice_kind?: string | null;
   slice_index?: number | null;
@@ -175,6 +177,7 @@ interface WorkflowSlicesCycleInput {
   cycle_key?: string | null;
   title?: string | null;
   loop_id?: string | null;
+  loop_item_id?: string | null;
   status?: string | null;
   slice_count?: number | null;
   done_count?: number | null;
@@ -187,7 +190,8 @@ interface WorkflowSlicesCycleInput {
 }
 
 interface WorkflowSlicesLoopInput {
-  loop_id: string;
+  loop_id?: string | null;
+  loop_item_id?: string | null;
   kind?: string | null;
   parent_loop_id?: string | null;
   depth?: number;
@@ -255,8 +259,8 @@ function toViewSlice(slice: WorkflowSlicesSliceInput): WorkflowViewSlice {
     title: textOrNull(slice.title),
     role_slug: textOrNull(slice.role_slug),
     cycle_key: text(slice.cycle_key) || text(slice.step_id),
-    loop_id: textOrNull(slice.loop_id),
-    body_step_id: textOrNull(slice.body_step_id),
+    loop_id: textOrNull(slice.loop_item_id ?? slice.loop_id),
+    body_step_id: textOrNull(slice.logical_step_id ?? slice.body_step_id),
     slice_kind: sliceKindOf(slice),
     slice_index: count(slice.slice_index),
     status: text(slice.status) || "pending",
@@ -284,8 +288,8 @@ function toViewStepSlice(step: WorkflowStep): WorkflowViewSlice {
     title: textOrNull(step.title),
     role_slug: textOrNull(step.role_slug),
     cycle_key: text(step.cycle_key) || step.step_id,
-    loop_id: textOrNull(step.loop_id),
-    body_step_id: textOrNull(step.body_step_id),
+    loop_id: textOrNull(step.loop_item_id),
+    body_step_id: textOrNull(step.logical_step_id),
     slice_kind: sliceKindOf(step),
     slice_index: count(step.slice_index),
     status: text(step.status) || "pending",
@@ -359,7 +363,7 @@ function viewFromSlices(
 
   const cycles: WorkflowViewCycle[] = (input.cycles ?? []).map((cycle) => {
     const cycleKey = text(cycle.cycle_key);
-    const loopId = textOrNull(cycle.loop_id);
+    const loopId = textOrNull(cycle.loop_item_id ?? cycle.loop_id);
     const cycleSlices = byCycle.get(cycleIdentity(loopId, cycleKey)) ?? [];
     return {
       cycle_key: cycleKey,
@@ -380,7 +384,7 @@ function viewFromSlices(
   });
 
   const loops: WorkflowViewLoop[] = (input.loops ?? []).map((loop) => {
-    const loopId = text(loop.loop_id);
+    const loopId = text(loop.loop_item_id ?? loop.loop_id);
     const loopCycleKeys = (loop.cycles ?? []).map(text);
     const loopCycles = cycles.filter((cycle) => {
       if (cycle.loop_id) return cycle.loop_id === loopId;

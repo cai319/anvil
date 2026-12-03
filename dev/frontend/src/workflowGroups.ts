@@ -129,7 +129,7 @@ export function isDynamicStep(step: WorkflowStep): boolean {
 
 /** loop 聚合键：旧动态切片用 source_step_id，新 loop-mode 用 loop_id。 */
 export function loopKeyOf(step: WorkflowStep): string {
-  return step.source_step_id || step.loop_id || "";
+  return step.source_step_id || step.loop_item_id || "";
 }
 
 /** 该步骤所属 cycle。 */
