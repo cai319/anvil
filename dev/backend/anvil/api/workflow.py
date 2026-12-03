@@ -23,6 +23,7 @@ from ..services import slices as slices_service
 from ..services import weights as weight_service
 from ..services import workflow_contract as workflow_contract_service
 from ..services import cycle_split_plan as split_plan_service
+from ..services import loop_slices as loop_slices_service
 from . import access, events
 
 from ..api_models import ContractRouter
@@ -609,6 +610,25 @@ def get_cycle_split_plan(plan_id: str, conn=Depends(get_db),
         return split_plan_service._published(conn, plan_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/cycle-split-plans/{plan_id}/instantiate")
+def instantiate_cycle_slices(plan_id: str, conn=Depends(get_db),
+                             auth: Auth = Depends(get_auth)):
+    try:
+        return {"created": loop_slices_service.instantiate_cycle_slices(
+            conn, plan_id)}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.get("/workflows/{wid}/cycles/{cid}/slices")
+def get_cycle_slices(wid: str, cid: str, conn=Depends(get_db),
+                     auth: Auth = Depends(get_auth)):
+    return {"workflow_id": wid, "cycle_id": cid,
+            "slices": loop_slices_service.cycle_slices(conn, wid, cid)}
 
 
 @router.post("/workflows/{wid}/approve")

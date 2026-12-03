@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import sqlite3
 
+from .constants import _add_column, _has_column
+
 
 _SPLIT_PLAN_SCHEMA = (
     """
@@ -33,6 +35,7 @@ _SPLIT_PLAN_SCHEMA = (
         acceptance_json TEXT NOT NULL DEFAULT '[]',
         entry_json TEXT NOT NULL DEFAULT '[]',
         blocked_by_json TEXT NOT NULL DEFAULT '[]',
+        role_overrides_json TEXT NOT NULL DEFAULT '{}',
         state TEXT NOT NULL DEFAULT 'published',
         split_plan_id TEXT NOT NULL,
         entry_logical_step_id TEXT,
@@ -64,3 +67,6 @@ _SPLIT_PLAN_SCHEMA = (
 def ensure_split_plan_expand(conn: sqlite3.Connection) -> None:
     for statement in _SPLIT_PLAN_SCHEMA:
         conn.execute(statement)
+    if not _has_column(conn, "cycles", "role_overrides_json"):
+        _add_column(conn, "cycles",
+                    "role_overrides_json TEXT NOT NULL DEFAULT '{}'")
