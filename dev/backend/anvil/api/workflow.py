@@ -534,6 +534,18 @@ def retry_step(wid: str, sid: str, conn=Depends(get_db),
     return strip_deprecated_cycle_fields(wf)
 
 
+@router.get("/workflows/{wid}/flat-slices")
+def list_flat_slices(wid: str, conn=Depends(get_db),
+                     auth: Auth = Depends(get_auth)):
+    """v1.8x flat execution read model; flat Slices have no cycle."""
+    rows = conn.execute(
+        "SELECT slice_id, step_id, title, role_slug, status, run_id, lease_id, "
+        "fence_token, cycle_id, logical_step_id, is_entry_slice "
+        "FROM workflow_slices WHERE workflow_id=? AND slice_kind='flat' "
+        "ORDER BY slice_id", (wid,)).fetchall()
+    return {"workflow_id": wid, "slices": [dict(row) for row in rows]}
+
+
 @router.get("/workflows/{wid}/contract")
 def get_workflow_contract(wid: str, conn=Depends(get_db),
                           auth: Auth = Depends(get_auth)):
