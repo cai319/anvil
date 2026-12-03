@@ -11,6 +11,7 @@ from .fts import (
 )
 from .v18x_expand import backfill_execution_expand, ensure_execution_expand
 from .v18x_context import ensure_context_expand
+from .v18x_inbox import ensure_inbox_expand
 from .migrations import (
     _ensure_notes_path_unique,
     _migrate_artifact_gate_v1,
@@ -469,6 +470,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     backfill_execution_expand(conn)
     # v1.8x #210: explicit context-slot shadow table; old slot table stays authoritative.
     ensure_context_expand(conn)
+    # v1.8x #211: explicit inbox-cursor shadow table; old cycle cursor stays authoritative.
+    ensure_inbox_expand(conn)
     conn.commit()
     # 启动哨兵：升级/双写遗漏时发现「只有 slice_key、没有 cycle_key」的旧行。
     queries.warn_missing_cycle_keys(conn)
