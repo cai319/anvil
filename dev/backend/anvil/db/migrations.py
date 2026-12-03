@@ -447,6 +447,36 @@ def _migrate_context_packet_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_context_packet_v2(conn: sqlite3.Connection) -> None:
+    """Context Packet manifest (#221): full address + delivery/session/recovery.
+
+    Additive columns only; legacy ``kind=cic|projection|packet`` rows keep NULL
+    in the new columns. Idempotent and does not bump SCHEMA_VERSION.
+    """
+    if _setting(conn, "schema.context_packet_v2"):
+        return
+    for spec in (
+        "workflow_id TEXT",
+        "loop_item_id TEXT",
+        "cycle_id TEXT",
+        "slice_id TEXT",
+        "logical_step_id TEXT",
+        "attempt_id TEXT",
+        "address_type TEXT",
+        "context_packet_json TEXT NOT NULL DEFAULT '{}'",
+        "requested_session_mode TEXT",
+        "actual_session_mode TEXT",
+        "recovery_point_verified INTEGER NOT NULL DEFAULT 0",
+        "recovery_location TEXT",
+        "candidate_version_id TEXT",
+        "missing_required_json TEXT NOT NULL DEFAULT '[]'",
+        "delivery_status TEXT",
+    ):
+        _add_column(conn, "context_manifests", spec)
+    _set_setting(conn, "schema.context_packet_v2", "1")
+    conn.commit()
+
+
 def _migrate_context_stage_v1(conn: sqlite3.Connection) -> None:
     """上下文键可选 stage 维度：显式列 + 从已写入的 key 回填。幂等。
 

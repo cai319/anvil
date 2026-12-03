@@ -99,6 +99,35 @@ describe("toFindingArtifactsView", () => {
     expect(view.pocJobs).toHaveLength(0);
   });
 
+  it("maps stable finding id and execution coordinates", () => {
+    const view = toFindingArtifactsView({
+      deliverables: [{
+        id: "dlv_poc", deliverable_id: "dlv_poc", kind: "file", ref: "poc/repro.py",
+        finding_id: "F1", workflow_id: "W1", slice_id: "S1", cycle_id: "C1",
+        loop_item_id: "L1", run_id: "R1", origin: "explicit", openable: true,
+      }],
+    }, "T1");
+    expect(view.deliverables[0]).toMatchObject({
+      deliverableId: "dlv_poc",
+      findingId: "F1",
+      workflowId: "W1",
+      sliceId: "S1",
+      cycleId: "C1",
+      loopItemId: "L1",
+      runId: "R1",
+    });
+  });
+
+  it("falls back deliverable_id to id and omits blank coordinates", () => {
+    const view = toFindingArtifactsView({
+      deliverables: [{ id: "dlv_legacy", kind: "file", ref: "poc/x.py" }],
+    }, "T1");
+    const item = view.deliverables[0];
+    expect(item.deliverableId).toBe("dlv_legacy");
+    expect(item.findingId).toBeNull();
+    expect(item.sliceId).toBeNull();
+  });
+
   it("formats artifact sizes", () => {
     expect(formatArtifactSize(128)).toBe("128B");
   });

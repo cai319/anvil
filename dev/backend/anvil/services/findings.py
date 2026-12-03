@@ -107,7 +107,46 @@ def schema() -> dict:
 
 
 def _row(row) -> dict | None:
-    return dict(row) if row is not None else None
+    return _decorate(dict(row)) if row is not None else None
+
+
+def _decorate(item: dict) -> dict:
+    """Expose the stable ``finding_id`` alias and legacy slice fallback (#232).
+
+    ``finding_id`` is the canonical identity of the row (alias of ``id``);
+    artifacts and deliverables link by it. ``slice_id`` supersedes ``step_id``
+    for new reads, but legacy rows created before #232 keep only ``step_id``.
+    """
+    item["finding_id"] = item.get("id")
+    if item.get("slice_id") is None:
+        item["slice_id"] = item.get("step_id")
+    item.setdefault("cycle_id", None)
+    item.setdefault("loop_item_id", None)
+    return item
+
+
+def _slice_coordinates(conn: sqlite3.Connection, workflow_id: str | None,
+                       slice_id: str | None) -> dict:
+    """Project cycle/loop coordinates from the execution shadow table.
+
+    Only unambiguous ``(workflow_id, slice_id)`` matches are used; flat or
+    unresolved rows keep NULL cycle/loop (never guessed).
+    """
+    coords = {"slice_id": slice_id, "cycle_id": None, "loop_item_id": None}
+    if not workflow_id or not slice_id:
+        return coords
+    try:
+        row = conn.execute(
+            "SELECT slice_id, cycle_id, loop_item_id FROM workflow_slices "
+            "WHERE workflow_id=? AND slice_id=? LIMIT 1",
+            (workflow_id, slice_id)).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    if row is not None:
+        coords["slice_id"] = row["slice_id"] or slice_id
+        coords["cycle_id"] = row["cycle_id"]
+        coords["loop_item_id"] = row["loop_item_id"]
+    return coords
 
 
 def verification_for(conn: sqlite3.Connection,
@@ -369,7 +408,9 @@ def _infer_run_context(conn: sqlite3.Connection, task_id: str,
 
 def create_finding(conn: sqlite3.Connection, task_id: str, role: str,
                    payload: dict, *, workflow_id: str | None = None,
-                   step_id: str | None = None, run_id: str | None = None) -> dict:
+                   step_id: str | None = None, run_id: str | None = None,
+                   slice_id: str | None = None, cycle_id: str | None = None,
+                   loop_item_id: str | None = None) -> dict:
     _enabled_task(conn, task_id)
     _require_reviewer(conn, task_id, role)
     _writable_board(conn, task_id, role)
@@ -377,12 +418,19 @@ def create_finding(conn: sqlite3.Connection, task_id: str, role: str,
     if not fields.get("title"):
         raise FindingValidationError(["title"], ["问题标题不能为空"])
     ctx_wf, ctx_step, ctx_run = _infer_run_context(conn, task_id, role)
+    wid = workflow_id or ctx_wf
+    legacy_step = step_id or ctx_step
+    canonical_slice = slice_id or legacy_step
+    coords = _slice_coordinates(conn, wid, canonical_slice)
     fid = new_id()
     now = now_iso()
     values = {
         "id": fid, "task_id": task_id, "author_role": role,
-        "workflow_id": workflow_id or ctx_wf,
-        "step_id": step_id or ctx_step,
+        "workflow_id": wid,
+        "step_id": legacy_step,
+        "slice_id": coords["slice_id"],
+        "cycle_id": cycle_id or coords["cycle_id"],
+        "loop_item_id": loop_item_id or coords["loop_item_id"],
         "run_id": run_id or ctx_run,
         "status": "draft", "version": 1,
         "created_at": now, "updated_at": now,
@@ -411,6 +459,13 @@ def update_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
             f"finding is {finding['status']}; only draft/changes_requested can be edited")
     _writable_board(conn, task_id, role)
     fields = _validate_partial(payload)
+    # Execution coordinates are not finding form fields; accept them as an
+    # explicit patch. ``step_id`` also backfills ``slice_id`` for legacy clients.
+    for key in ("slice_id", "cycle_id", "loop_item_id"):
+        if key in payload:
+            fields[key] = payload[key]
+    if "step_id" in payload and "slice_id" not in payload:
+        fields["slice_id"] = payload["step_id"]
     if not fields:
         return finding
     sets = ", ".join(f"{key}=?" for key in fields)

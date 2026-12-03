@@ -44,6 +44,8 @@ export interface FindingPocArtifact {
 
 export interface FindingPocJob {
   id: string;
+  poc_job_id?: string | null;
+  sandbox_tier?: string | null;
   status: string;
   profile?: string | null;
   created_at?: string | null;
@@ -94,6 +96,14 @@ export interface PocJob {
   id: string;
   kind?: string;
   tier?: string | null;
+  sandbox_tier?: string | null;
+  poc_job_id?: string | null;
+  workflow_id?: string | null;
+  slice_id?: string | null;
+  cycle_id?: string | null;
+  loop_item_id?: string | null;
+  run_id?: string | null;
+  attempt_id?: string | null;
   status: string;
   profile: string;
   task_id?: string | null;

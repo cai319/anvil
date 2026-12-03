@@ -798,7 +798,7 @@ def _maybe_create_green_checks(conn: sqlite3.Connection, wf: dict,
     sandbox_service.create_slice_green_checks(
         conn, task_id=str(wf["task_id"]), workflow_id=wf["id"],
         slice_key=slice_key, scope_step_id=scope_step_id, spec=spec,
-        lock=lock, actor_role=role, commit=commit)
+        lock=lock, run_id=step.get("run_id"), actor_role=role, commit=commit)
 
 
 def _submit_prepare_fingerprint(step: dict) -> tuple:
@@ -1105,7 +1105,8 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
         sandbox_service.create_slice_checks(
             conn, task_id=wf["task_id"], step_id=step_id,
             slice_key=_step_cycle(step), spec=parsed_spec,
-            workflow_id=wid, actor_role=role, actor_is_human=False, commit=False)
+            workflow_id=wid, run_id=step.get("run_id"), actor_role=role,
+            actor_is_human=False, commit=False)
     elif (_step_cycle(step)
           and any(_is_dependency_path(p) for p in changed)):
         # 执行/修复改动了依赖声明：记录 delta；测试闭包变化升级人工。
