@@ -2285,6 +2285,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workflows/{wid}/cycles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Execution Cycles
+         * @description Canonical execution Cycles with status aggregated from Slice statuses.
+         *
+         *     v1.8x #227: address cycles by ``cycle_id``; ``cycle_key`` is a response
+         *     label only and is rejected as a request filter.
+         */
+        get: operations["get_execution_cycles_api_v1_workflows__wid__cycles_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/execution-slices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Execution Slices
+         * @description Canonical execution Slices; flat Slices have a null Cycle.
+         */
+        get: operations["get_execution_slices_api_v1_workflows__wid__execution_slices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workflows/{wid}/metrics": {
         parameters: {
             query?: never;
@@ -2714,6 +2757,453 @@ export interface paths {
          * @description 人工重试失败/驳回的步骤。
          */
         post: operations["retry_step_api_v1_workflows__wid__steps__sid__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/flat-slices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Flat Slices
+         * @description v1.8x flat execution read model; flat Slices have no cycle.
+         */
+        get: operations["list_flat_slices_api_v1_workflows__wid__flat_slices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/contract": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Workflow Contract
+         * @description Contract-layer read model: Logical Step + Role, no cycles.
+         */
+        get: operations["get_workflow_contract_api_v1_workflows__wid__contract_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/bind-roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bind Workflow Roles
+         * @description Write the single canonical Meeple->Role binding for the workflow.
+         */
+        post: operations["bind_workflow_roles_api_v1_workflows__wid__bind_roles_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/cycle-split-plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Cycle Split Plan
+         * @description Producer submits a Cycle Split Plan (validated, not yet published).
+         */
+        post: operations["submit_cycle_split_plan_api_v1_workflows__wid__cycle_split_plans_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cycle-split-plans/{plan_id}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish Cycle Split Plan
+         * @description Publish a validated plan; cycles + materials become visible together.
+         */
+        post: operations["publish_cycle_split_plan_api_v1_cycle_split_plans__plan_id__publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cycle-split-plans/{plan_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Cycle Split Plan */
+        get: operations["get_cycle_split_plan_api_v1_cycle_split_plans__plan_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cycle-split-plans/{plan_id}/instantiate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Instantiate Cycle Slices */
+        post: operations["instantiate_cycle_slices_api_v1_cycle_split_plans__plan_id__instantiate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/cycles/{cid}/slices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Cycle Slices */
+        get: operations["get_cycle_slices_api_v1_workflows__wid__cycles__cid__slices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/slices/{sid}/entry-materials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Entry Materials
+         * @description Entry materials with this Slice/attempt's delivery and read facts.
+         */
+        get: operations["get_entry_materials_api_v1_slices__sid__entry_materials_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/slices/{sid}/entry-material-deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Entry Material Delivery
+         * @description Record the engine's inline/reference delivery of one entry material.
+         */
+        post: operations["record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/slices/{sid}/entry-material-reads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Entry Material Read
+         * @description Record an actual read; a listed reference alone is not a read.
+         */
+        post: operations["record_entry_material_read_api_v1_slices__sid__entry_material_reads_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/slices/{sid}/working-set": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Working Set
+         * @description First-Slice completion gate: reads required, then structural publish.
+         */
+        post: operations["submit_working_set_api_v1_slices__sid__working_set_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/slices/{sid}/working-set-binding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bind Working Set
+         * @description Bind one published Working Set version for a subsequent Slice.
+         */
+        post: operations["bind_working_set_api_v1_slices__sid__working_set_binding_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cycles/{cid}/working-sets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Cycle Working Sets */
+        get: operations["list_cycle_working_sets_api_v1_cycles__cid__working_sets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Workflow Revision
+         * @description Human-only approval of the latest workflow revision.
+         */
+        post: operations["approve_workflow_revision_api_v1_workflows__wid__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject Workflow Revision
+         * @description Human-only rejection of the latest draft workflow revision.
+         */
+        post: operations["reject_workflow_revision_api_v1_workflows__wid__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Candidates */
+        get: operations["list_candidates_api_v1_workflows__wid__candidates_get"];
+        put?: never;
+        /**
+         * Register Candidate
+         * @description Register an immutable candidate reference for a workflow/slice.
+         */
+        post: operations["register_candidate_api_v1_workflows__wid__candidates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Evidence
+         * @description Agent Evidence and Acceptance Evidence are returned as separate lists.
+         */
+        get: operations["get_evidence_api_v1_workflows__wid__evidence_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/evidence/agent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Agent Evidence
+         * @description Submit Agent Evidence: input only, never a gate result.
+         */
+        post: operations["record_agent_evidence_api_v1_workflows__wid__evidence_agent_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/evidence/acceptance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Acceptance Evidence
+         * @description Engine-only Acceptance Evidence; agents cannot record a pass.
+         */
+        post: operations["record_acceptance_evidence_api_v1_workflows__wid__evidence_acceptance_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Releases */
+        get: operations["list_releases_api_v1_workflows__wid__releases_get"];
+        put?: never;
+        /**
+         * Release Candidate
+         * @description Human-gated release transaction: candidate = revision = rules = evidence.
+         */
+        post: operations["release_candidate_api_v1_workflows__wid__releases_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/releases/{release_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Release */
+        get: operations["get_release_api_v1_workflows__wid__releases__release_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{wid}/releases/{release_id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify Release
+         * @description Re-check the released target is still the accepted candidate/revision.
+         */
+        post: operations["verify_release_api_v1_workflows__wid__releases__release_id__verify_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4103,6 +4593,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/meta": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Meta
+         * @description Read-only compatibility probe: schema/definition/API/event versions.
+         */
+        get: operations["get_meta_api_v1_system_meta_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/reconcile": {
         parameters: {
             query?: never;
@@ -4143,6 +4653,114 @@ export interface paths {
          *     该动作仍只对 human 开放，scheduler tick 不会自动调用。
          */
         post: operations["repair_reconcile_api_v1_system_reconcile_repair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/context-slots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Context Slots */
+        get: operations["list_context_slots_api_v1_context_slots_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/context-slots/bind": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bind Context Slot */
+        post: operations["bind_context_slot_api_v1_context_slots_bind_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/context-slots/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decide Context Slot */
+        post: operations["decide_context_slot_api_v1_context_slots_decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/context-slots/reap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reap Context Slots */
+        post: operations["reap_context_slots_api_v1_context_slots_reap_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/replies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Task Reply
+         * @description Create an explicit reply run addressed by ``reply_scope``.
+         */
+        post: operations["create_task_reply_api_v1_tasks__tid__replies_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mentions/{mention_id}/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reply To Mention
+         * @description Reply to a recorded mention activity through the canonical endpoint.
+         */
+        post: operations["reply_to_mention_api_v1_mentions__mention_id__reply_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4268,6 +4886,29 @@ export interface paths {
          * @description 该 run 的生命周期迁移事件（运行会话追溯）。
          */
         get: operations["run_timeline_api_v1_runs__rid__timeline_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{rid}/visibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Run Visibility
+         * @description 该 run 地址的统一可见性投影；可选授权一次运行时文件读取。
+         *
+         *     CIC/timeline/inbox/subagent/file 共用同一套 task|cycle|slice|private 规则
+         *     （v1.8x #222）。``path`` 存在时返回该路径是否可读及命中的可见性级别。
+         */
+        get: operations["run_visibility_api_v1_runs__rid__visibility_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4408,6 +5049,29 @@ export interface paths {
          * @description 本次 run 的 CIC/投影上下文清单（只含来源/预算元数据，不含正文）。
          */
         get: operations["context_manifest_api_v1_runs__rid__context_manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{rid}/context-packet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Context Packet
+         * @description v1.8x 公开上下文包（``context_packet``）；``CIC`` 仅内部名。
+         *
+         *     返回该 run 最近一次按地址组装的上下文包 manifest：完整地址、区块
+         *     （scope/source/version/digest）、裁剪、session mode、恢复与候选版本。
+         */
+        get: operations["context_packet_api_v1_runs__rid__context_packet_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5401,6 +6065,29 @@ export interface paths {
         head?: never;
         /** Update Draft */
         patch: operations["update_draft_api_v1_board_drafts__did__patch"];
+        trace?: never;
+    };
+    "/api/v1/board/drafts/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate Draft
+         * @description Dry-run the exact draft-creation constraints without writing.
+         *
+         *     A planner must get ``ok`` here before creating the draft and asking a human
+         *     to review it, so validation errors do not surface as approval-time 409s.
+         */
+        post: operations["validate_draft_api_v1_board_drafts_validate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/board/drafts/{did}/participants": {
@@ -6702,11 +7389,28 @@ export interface components {
             priority?: number | null;
             /** Order */
             order?: number | null;
+            /** Required */
+            required?: boolean | null;
+            /** Source */
+            source?: string | null;
+            /** Version */
+            version?: string | null;
+            /** Digest */
+            digest?: string | null;
+            /** Truncated */
+            truncated?: boolean | null;
+            /** Delivery */
+            delivery?: string | null;
         };
         /** ContextManifestOut */
         ContextManifestOut: {
             /** Id */
             id: number;
+            /**
+             * Manifest Schema Version
+             * @default 2
+             */
+            manifest_schema_version: number;
             /** Run Id */
             run_id?: string | null;
             /** Role Slug */
@@ -6735,6 +7439,252 @@ export interface components {
             omitted?: components["schemas"]["ContextManifestBlockOut"][];
             /** Created At */
             created_at: string;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Logical Step Id */
+            logical_step_id?: string | null;
+            /** Attempt Id */
+            attempt_id?: string | null;
+            /** Address Type */
+            address_type?: string | null;
+            /** Requested Session Mode */
+            requested_session_mode?: string | null;
+            /** Actual Session Mode */
+            actual_session_mode?: string | null;
+            /**
+             * Recovery Point Verified
+             * @default false
+             */
+            recovery_point_verified: boolean;
+            /** Recovery Location */
+            recovery_location?: string | null;
+            /** Candidate Version Id */
+            candidate_version_id?: string | null;
+            /**
+             * Overrun Chars
+             * @default 0
+             */
+            overrun_chars: number;
+            /** Missing Required */
+            missing_required?: string[];
+            /** Delivery Status */
+            delivery_status?: string | null;
+            /** Context Packet */
+            context_packet?: {
+                [key: string]: unknown;
+            };
+        };
+        /** ContextSlotBindIn */
+        ContextSlotBindIn: {
+            /** Role Slug */
+            role_slug: string;
+            /** Task Id */
+            task_id?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Stage */
+            stage?: string | null;
+            /** Reply Run Id */
+            reply_run_id?: string | null;
+            /**
+             * Session Id
+             * @default
+             */
+            session_id: string;
+            /** Runtime Id */
+            runtime_id?: string | null;
+            /** Cwd */
+            cwd?: string | null;
+            /** Workspace Path */
+            workspace_path?: string | null;
+            /** Model Id */
+            model_id?: string | null;
+            /** Permissions */
+            permissions?: string[] | null;
+            /**
+             * Status
+             * @default idle
+             */
+            status: string;
+            /** Last Error */
+            last_error?: string | null;
+            /** Now */
+            now?: string | null;
+        };
+        /** ContextSlotBindOut */
+        ContextSlotBindOut: {
+            /** Slot Id */
+            slot_id: string;
+            /** Scope */
+            scope: string;
+            /** Status */
+            status: string;
+            /** Last Used At */
+            last_used_at?: string | null;
+            /** Expires At */
+            expires_at?: string | null;
+        };
+        /** ContextSlotDecisionIn */
+        ContextSlotDecisionIn: {
+            /** Role Slug */
+            role_slug: string;
+            /** Task Id */
+            task_id?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Stage */
+            stage?: string | null;
+            /** Reply Run Id */
+            reply_run_id?: string | null;
+            /** Runtime Id */
+            runtime_id?: string | null;
+            /** Cwd */
+            cwd?: string | null;
+            /** Model Id */
+            model_id?: string | null;
+            /** Permissions */
+            permissions?: string[] | null;
+            /** Requested */
+            requested?: string | null;
+            /**
+             * Handoff Available
+             * @default false
+             */
+            handoff_available: boolean;
+            /** Now */
+            now?: string | null;
+        };
+        /** ContextSlotDecisionOut */
+        ContextSlotDecisionOut: {
+            /** Scope */
+            scope: string;
+            /** Slot Id */
+            slot_id?: string | null;
+            /** Requested Mode */
+            requested_mode: string;
+            /** Actual Mode */
+            actual_mode: string;
+            /** Mode */
+            mode: string;
+            /** Reason */
+            reason: string;
+            /** Blockers */
+            blockers?: string[];
+            /**
+             * Recovery Point Verified
+             * @default false
+             */
+            recovery_point_verified: boolean;
+            /** Recovery Location */
+            recovery_location?: string | null;
+            slot?: components["schemas"]["ContextSlotOut"] | null;
+        };
+        /** ContextSlotListOut */
+        ContextSlotListOut: {
+            /** Slots */
+            slots?: components["schemas"]["ContextSlotOut"][];
+        };
+        /** ContextSlotOut */
+        ContextSlotOut: {
+            /** Slot Id */
+            slot_id: string;
+            /** Role Slug */
+            role_slug: string;
+            /** Scope */
+            scope: string;
+            /** Task Id */
+            task_id?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Stage */
+            stage?: string | null;
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Cycle Key */
+            cycle_key?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
+            /** Reply Run Id */
+            reply_run_id?: string | null;
+            /**
+             * Session Id
+             * @default
+             */
+            session_id: string;
+            /** Runtime Id */
+            runtime_id?: string | null;
+            /** Cwd */
+            cwd?: string | null;
+            /** Workspace Path */
+            workspace_path?: string | null;
+            /** Model Id */
+            model_id?: string | null;
+            /** Permissions */
+            permissions?: string[];
+            /**
+             * Status
+             * @default idle
+             */
+            status: string;
+            /** Context Tokens */
+            context_tokens?: number | null;
+            /**
+             * Last Seen Activity Id
+             * @default 0
+             */
+            last_seen_activity_id: number;
+            /** Last Active At */
+            last_active_at?: string | null;
+            /** Last Used At */
+            last_used_at?: string | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Last Error */
+            last_error?: string | null;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** ContextSlotReapIn */
+        ContextSlotReapIn: {
+            /** Now */
+            now?: string | null;
+        };
+        /** ContextSlotReapOut */
+        ContextSlotReapOut: {
+            /**
+             * Count
+             * @default 0
+             */
+            count: number;
+            /** Reaped */
+            reaped?: components["schemas"]["ContextSlotReapedOut"][];
+        };
+        /** ContextSlotReapedOut */
+        ContextSlotReapedOut: {
+            /** Slot Id */
+            slot_id: string;
+            /** Role Slug */
+            role_slug: string;
+            /** Scope */
+            scope: string;
+            /** Reason */
+            reason: string;
+            /** Event Id */
+            event_id?: number | null;
         };
         /** DecisionOptionOut */
         DecisionOptionOut: {
@@ -6800,8 +7750,8 @@ export interface components {
             parent_slice_id?: string | null;
             /** Cycle Key */
             cycle_key?: string | null;
-            /** Loop Id */
-            loop_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
             /** Run Id */
             run_id?: string | null;
             /** Questions */
@@ -7099,6 +8049,25 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * EffectiveWeightOut
+         * @description Effective weight (workflow execution authority).
+         */
+        EffectiveWeightOut: {
+            /** Weight */
+            weight?: ("light" | "standard" | "strict") | null;
+            /** Source */
+            source?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Workflow Id */
+            workflow_id: string;
+            /**
+             * Execution No
+             * @default 1
+             */
+            execution_no: number;
+        };
         /** EvalIn */
         EvalIn: {
             /** Suite Id */
@@ -7171,22 +8140,60 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** EventLedgerRowOut */
+        /**
+         * EventLedgerRowOut
+         * @description Canonical published event row (v1.8x #231).
+         *
+         *     Execution events carry ``slice_id``/``cycle_id``/``loop_item_id``/
+         *     ``attempt_id`` and never ``step_id``/``slice_key``. ``step_id`` is only
+         *     present for definition-surface events.
+         */
         EventLedgerRowOut: {
             /** Id */
             id: number | string;
+            /** Ts */
+            ts?: string | null;
+            /** Event Type */
+            event_type?: string | null;
+            /**
+             * Event Schema Version
+             * @default 2
+             */
+            event_schema_version: number;
             /** Task Id */
             task_id?: string | null;
             /** Workflow Id */
             workflow_id?: string | null;
-            /** Event Type */
-            event_type?: string | null;
+            /** Execution No */
+            execution_no?: number | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
+            /** Attempt Id */
+            attempt_id?: string | null;
+            /** Step Id */
+            step_id?: string | null;
+            /** Actor Type */
+            actor_type?: string | null;
+            /** Actor */
+            actor?: string | null;
+            /** Causation Id */
+            causation_id?: number | null;
+            /** Correlation Id */
+            correlation_id?: string | null;
+            /** Source */
+            source?: string | null;
+            /** Source Id */
+            source_id?: number | null;
             /** Payload */
             payload?: {
                 [key: string]: unknown;
             } | null;
-            /** Created At */
-            created_at?: string | null;
         } & {
             [key: string]: unknown;
         };
@@ -7263,6 +8270,20 @@ export interface components {
             flags: components["schemas"]["FeatureFlagOut"][];
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * FileAccessOut
+         * @description v1.8x #222: one runtime file read authorized by the visibility projection.
+         */
+        FileAccessOut: {
+            /** Allowed */
+            allowed: boolean;
+            /** Visibility */
+            visibility?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Path */
+            path: string;
         };
         /** FindingArtifactsOut */
         FindingArtifactsOut: {
@@ -7460,6 +8481,12 @@ export interface components {
             workflow_id?: string | null;
             /** Step Id */
             step_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
             /** Run Id */
             run_id?: string | null;
         };
@@ -7595,6 +8622,12 @@ export interface components {
             workflow_id?: string | null;
             /** Step Id */
             step_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
             /** Run Id */
             run_id?: string | null;
         };
@@ -8403,6 +9436,92 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** MentionReplyIn */
+        MentionReplyIn: {
+            /** Target */
+            target?: string | null;
+            /**
+             * Message
+             * @default
+             */
+            message: string;
+            /**
+             * Reply Scope
+             * @default slice
+             */
+            reply_scope: string;
+            /** Reply To */
+            reply_to?: string | null;
+            /** Source Address */
+            source_address?: {
+                [key: string]: unknown;
+            } | null;
+            /** Target Address */
+            target_address?: {
+                [key: string]: unknown;
+            } | null;
+            /** Handled In Address */
+            handled_in_address?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Allow Temporary
+             * @default false
+             */
+            allow_temporary: boolean;
+            /** Candidate Version Id */
+            candidate_version_id?: string | null;
+            /** Workflow Id */
+            workflow_id?: string | null;
+            /** Cycle Id */
+            cycle_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
+            /** Slice Id */
+            slice_id?: string | null;
+        };
+        /** MentionReplyOut */
+        MentionReplyOut: {
+            /** Run Id */
+            run_id: string;
+            /**
+             * Run Kind
+             * @default reply
+             */
+            run_kind: string;
+            /** Status */
+            status: string;
+            /**
+             * Queued
+             * @default false
+             */
+            queued: boolean;
+            /**
+             * Temporary
+             * @default false
+             */
+            temporary: boolean;
+            /** Task Id */
+            task_id: string;
+            /** Target Role Slug */
+            target_role_slug: string;
+            /** Reply Scope */
+            reply_scope: string;
+            /** Reply To */
+            reply_to?: string | null;
+            /** Source Context Address */
+            source_context_address?: {
+                [key: string]: unknown;
+            };
+            /** Target Context Address */
+            target_context_address?: {
+                [key: string]: unknown;
+            };
+            /** Handled In Context Address */
+            handled_in_context_address?: {
+                [key: string]: unknown;
+            };
+        };
         /** ModelPoolWindowOut */
         ModelPoolWindowOut: {
             /** Model */
@@ -8463,8 +9582,8 @@ export interface components {
             scope?: string | null;
             /** Task Id */
             task_id?: string | null;
-            /** Cycle Key */
-            cycle_key?: string | null;
+            /** Cycle Id */
+            cycle_id?: string | null;
             /** Source Task */
             source_task?: string | null;
             /** Tags */
@@ -8926,6 +10045,18 @@ export interface components {
             workspace_id?: string | null;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * RequestedWeightOut
+         * @description Requested weight (task authority); ``None`` when the task made no request.
+         */
+        RequestedWeightOut: {
+            /** Weight */
+            weight?: ("light" | "standard" | "strict") | null;
+            /** Source */
+            source?: string | null;
+            /** Reason */
+            reason?: string | null;
         };
         /** ReservationsOut */
         ReservationsOut: {
@@ -10042,6 +11173,24 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * RunVisibilityOut
+         * @description v1.8x #222: a run address's unified visibility projection.
+         */
+        RunVisibilityOut: {
+            /** Viewer */
+            viewer?: {
+                [key: string]: unknown;
+            };
+            /** Visibility Values */
+            visibility_values?: string[];
+            /**
+             * Subagent Output Reusable
+             * @default false
+             */
+            subagent_output_reusable: boolean;
+            file?: components["schemas"]["FileAccessOut"] | null;
+        };
         /** RuntimeCanaryOut */
         RuntimeCanaryOut: {
             /** Runtime Id */
@@ -10809,6 +11958,36 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * SystemMetaOut
+         * @description v1.8x #227: compatibility probe for schema/definition/API/event versions.
+         */
+        SystemMetaOut: {
+            /** Schema Version */
+            schema_version: number;
+            /** Database Schema Version */
+            database_schema_version?: number | null;
+            /** Target Schema Version */
+            target_schema_version: number;
+            /** Definition Schema Version */
+            definition_schema_version: number;
+            /** Api Version */
+            api_version: string;
+            /** Event Schema Version */
+            event_schema_version: number;
+            /** Build Version */
+            build_version: string;
+            /**
+             * Conversion Required
+             * @default false
+             */
+            conversion_required: boolean;
+            /**
+             * Conversion Status
+             * @default up-to-date
+             */
+            conversion_status: string;
+        };
         /** TaskChildOut */
         TaskChildOut: {
             /**
@@ -11339,6 +12518,11 @@ export interface components {
              * @default none
              */
             clarification_status: string;
+            /**
+             * Planning Active
+             * @default false
+             */
+            planning_active: boolean;
             /** Intent Brief */
             intent_brief?: {
                 [key: string]: unknown;
@@ -11537,53 +12721,6 @@ export interface components {
             [key: string]: unknown;
         };
         /**
-         * RequestedWeightOut
-         * @description Requested weight (task authority); ``None`` when the task made no request.
-         */
-        RequestedWeightOut: {
-            /** Weight */
-            weight?: ("light" | "standard" | "strict") | null;
-            /** Source */
-            source?: string | null;
-            /** Reason */
-            reason?: string | null;
-        };
-        /**
-         * EffectiveWeightOut
-         * @description Effective weight (workflow execution authority).
-         */
-        EffectiveWeightOut: {
-            /** Weight */
-            weight?: ("light" | "standard" | "strict") | null;
-            /** Source */
-            source?: string | null;
-            /** Reason */
-            reason?: string | null;
-            /** Workflow Id */
-            workflow_id: string;
-            /**
-             * Execution No
-             * @default 1
-             */
-            execution_no: number;
-        };
-        /**
-         * WeightAuthoritiesOut
-         * @description ``GET /tasks/{tid}/workflow-weight``: one authority per field.
-         */
-        WeightAuthoritiesOut: {
-            /** Task Id */
-            task_id: string;
-            requested?: components["schemas"]["RequestedWeightOut"];
-            effective?: components["schemas"]["EffectiveWeightOut"] | null;
-            /** Running Workflow Id */
-            running_workflow_id?: string | null;
-            /** Running Execution No */
-            running_execution_no?: number | null;
-            /** Running Weight */
-            running_weight?: ("light" | "standard" | "strict") | null;
-        };
-        /**
          * TaskWeightOut
          * @description 任务级流程强度覆盖（POST/DELETE /tasks/{tid}/workflow-weight）。
          *
@@ -11650,8 +12787,8 @@ export interface components {
             definition?: {
                 [key: string]: unknown;
             } | null;
-            /** Role Mapping */
-            role_mapping?: {
+            /** Meeple Role Binding */
+            meeple_role_binding?: {
                 [key: string]: string;
             };
             /** Task Roles */
@@ -11967,6 +13104,22 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * WeightAuthoritiesOut
+         * @description ``GET /tasks/{tid}/workflow-weight``: one authority per field.
+         */
+        WeightAuthoritiesOut: {
+            /** Task Id */
+            task_id: string;
+            requested?: components["schemas"]["RequestedWeightOut"];
+            effective?: components["schemas"]["EffectiveWeightOut"] | null;
+            /** Running Workflow Id */
+            running_workflow_id?: string | null;
+            /** Running Execution No */
+            running_execution_no?: number | null;
+            /** Running Weight */
+            running_weight?: ("light" | "standard" | "strict") | null;
+        };
         /** WorkItemOut */
         WorkItemOut: {
             /** Id */
@@ -12012,8 +13165,8 @@ export interface components {
             cycle_key: string;
             /** Title */
             title?: string | null;
-            /** Loop Id */
-            loop_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
             /**
              * Status
              * @default pending
@@ -12185,12 +13338,12 @@ export interface components {
         };
         /** WorkflowLoopOut */
         WorkflowLoopOut: {
-            /** Loop Id */
-            loop_id: string;
+            /** Loop Item Id */
+            loop_item_id: string;
             /** Kind */
             kind?: ("delivery" | "verification" | "integration" | "refactor") | null;
-            /** Parent Loop Id */
-            parent_loop_id?: string | null;
+            /** Parent Loop Item Id */
+            parent_loop_item_id?: string | null;
             /**
              * Depth
              * @default 0
@@ -12616,18 +13769,18 @@ export interface components {
         WorkflowSliceOut: {
             /** Step Id */
             step_id: string;
+            /** Slice Id */
+            slice_id?: string | null;
             /** Title */
             title?: string | null;
             /** Role Slug */
             role_slug?: string | null;
             /** Cycle Key */
             cycle_key?: string | null;
-            /** Loop Id */
-            loop_id?: string | null;
-            /** Loop Header Id */
-            loop_header_id?: string | null;
-            /** Body Step Id */
-            body_step_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
+            /** Logical Step Id */
+            logical_step_id?: string | null;
             /** Parent Slice Id */
             parent_slice_id?: string | null;
             /**
@@ -12741,12 +13894,10 @@ export interface components {
             stage?: string | null;
             /** Cycle Key */
             cycle_key?: string | null;
-            /** Loop Id */
-            loop_id?: string | null;
-            /** Loop Header Id */
-            loop_header_id?: string | null;
-            /** Body Step Id */
-            body_step_id?: string | null;
+            /** Loop Item Id */
+            loop_item_id?: string | null;
+            /** Logical Step Id */
+            logical_step_id?: string | null;
             /** Parent Slice Id */
             parent_slice_id?: string | null;
             /**
@@ -17935,7 +19086,8 @@ export interface operations {
             query?: {
                 task_id?: string | null;
                 limit?: number;
-                cycle_key?: string | null;
+                cycle_id?: string | null;
+                slice_id?: string | null;
                 task_wide?: boolean;
             };
             header?: {
@@ -18268,6 +19420,90 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowSlicesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_execution_cycles_api_v1_workflows__wid__cycles_get: {
+        parameters: {
+            query?: {
+                loop_item_id?: string | null;
+                cycle_id?: string | null;
+                limit?: number | null;
+                offset?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_execution_slices_api_v1_workflows__wid__execution_slices_get: {
+        parameters: {
+            query?: {
+                cycle_id?: string | null;
+                slice_id?: string | null;
+                loop_item_id?: string | null;
+                status?: string | null;
+                limit?: number | null;
+                offset?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -19244,6 +20480,982 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_flat_slices_api_v1_workflows__wid__flat_slices_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_workflow_contract_api_v1_workflows__wid__contract_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bind_workflow_roles_api_v1_workflows__wid__bind_roles_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_cycle_split_plan_api_v1_workflows__wid__cycle_split_plans_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    publish_cycle_split_plan_api_v1_cycle_split_plans__plan_id__publish_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cycle_split_plan_api_v1_cycle_split_plans__plan_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    instantiate_cycle_slices_api_v1_cycle_split_plans__plan_id__instantiate_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cycle_slices_api_v1_workflows__wid__cycles__cid__slices_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_entry_materials_api_v1_slices__sid__entry_materials_get: {
+        parameters: {
+            query?: {
+                attempt_id?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_entry_material_delivery_api_v1_slices__sid__entry_material_deliveries_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_entry_material_read_api_v1_slices__sid__entry_material_reads_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_working_set_api_v1_slices__sid__working_set_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bind_working_set_api_v1_slices__sid__working_set_binding_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_cycle_working_sets_api_v1_cycles__cid__working_sets_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                cid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_workflow_revision_api_v1_workflows__wid__approve_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_workflow_revision_api_v1_workflows__wid__reject_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_candidates_api_v1_workflows__wid__candidates_get: {
+        parameters: {
+            query?: {
+                slice_id?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_candidate_api_v1_workflows__wid__candidates_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_evidence_api_v1_workflows__wid__evidence_get: {
+        parameters: {
+            query?: {
+                slice_id?: string | null;
+                include_invalidated?: boolean;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_agent_evidence_api_v1_workflows__wid__evidence_agent_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_acceptance_evidence_api_v1_workflows__wid__evidence_acceptance_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_releases_api_v1_workflows__wid__releases_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    release_candidate_api_v1_workflows__wid__releases_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_release_api_v1_workflows__wid__releases__release_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+                release_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    verify_release_api_v1_workflows__wid__releases__release_id__verify_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                wid: string;
+                release_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -22646,6 +24858,38 @@ export interface operations {
             };
         };
     };
+    get_meta_api_v1_system_meta_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemMetaOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_reconcile_api_v1_system_reconcile_get: {
         parameters: {
             query?: never;
@@ -22703,6 +24947,225 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReconcileRepairOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_context_slots_api_v1_context_slots_get: {
+        parameters: {
+            query?: {
+                role_slug?: string | null;
+                scope?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextSlotListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bind_context_slot_api_v1_context_slots_bind_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContextSlotBindIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextSlotBindOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    decide_context_slot_api_v1_context_slots_decision_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContextSlotDecisionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextSlotDecisionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reap_context_slots_api_v1_context_slots_reap_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ContextSlotReapIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextSlotReapOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_task_reply_api_v1_tasks__tid__replies_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MentionReplyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionReplyOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reply_to_mention_api_v1_mentions__mention_id__reply_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                mention_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MentionReplyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionReplyOut"];
                 };
             };
             /** @description Validation Error */
@@ -23028,6 +25491,42 @@ export interface operations {
             };
         };
     };
+    run_visibility_api_v1_runs__rid__visibility_get: {
+        parameters: {
+            query?: {
+                path?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                rid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunVisibilityOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     run_subagents_api_v1_runs__rid__subagents_get: {
         parameters: {
             query?: {
@@ -23260,6 +25759,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ContextManifestOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    context_packet_api_v1_runs__rid__context_packet_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                rid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextManifestOut"];
                 };
             };
             /** @description Validation Error */
@@ -25505,6 +28038,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BoardDraftOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    validate_draft_api_v1_board_drafts_validate_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

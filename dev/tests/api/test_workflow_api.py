@@ -465,3 +465,20 @@ async def test_validate_draft_reports_constraint_errors_without_writing(client, 
                                params={"source_task": "T-BAD"},
                                headers=auth_headers())).json()
     assert drafts == []
+
+
+async def test_task_list_exposes_planning_active(client, seeded, app):
+    """大厅据 planning_active 隐藏已无意义的“启动（Cindy 规划）”。"""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-PLAN", assignees=["pm", "developer"]), headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
+        "VALUES (?,?,?,?,?)",
+        ("R-PLAN", "cindy", "T-PLAN", "running",
+         "2026-01-01T00:00:00+00:00"))
+    conn.commit()
+    conn.close()
+    tasks = (await client.get("/api/v1/tasks", headers=auth_headers())).json()
+    row = next(t for t in tasks if t["id"] == "T-PLAN")
+    assert row["planning_active"] is True

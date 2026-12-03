@@ -805,6 +805,9 @@ class TaskOut(BaseModel):
     requested_weight_source: str | None = None
     requested_weight_reason: str | None = None
     clarification_status: str = "none"
+    # True while Cindy/planner has an active planning run or a pending draft;
+    # the lobby must not offer the now-meaningless "start planning" action.
+    planning_active: bool = False
     intent_brief: dict | None = None
     intent_brief_version: int = 0
     clarification_round: int = 0

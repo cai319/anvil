@@ -503,22 +503,36 @@ export function Lobby() {
                       </div>
                     )}
                     {status === "todo" && (t.assignees?.length ?? 0) > 0 && (
-                      <div className="card-actions">
-                        <button
-                          className="small"
-                          onClick={() => act(t.id, () => moveTask(t, "in_progress"))}
-                          disabled={busy === t.id}
-                          title={t.assignees.length >= 2
-                            ? "先由 Cindy 澄清需求并规划工作流，批准后按依赖执行"
-                            : "直接启动该角色执行"}
-                        >{t.assignees.length >= 2
-                            ? (t.clarification_status === "confirmed"
-                                ? "启动（Cindy 规划）"
-                                : t.clarification_status === "skipped"
-                                  ? "启动（直接规划）"
-                                  : "启动（Cindy 澄清）")
-                            : "启动并执行"}</button>
-                      </div>
+                      t.planning_active
+                        || t.clarification_status === "in_progress"
+                        || t.clarification_status === "stale" ? (
+                        <div className="card-meta" style={{ marginTop: 2 }}>
+                          <span className="muted">
+                            {t.clarification_status === "in_progress"
+                              ? "Cindy 正在澄清需求…"
+                              : t.clarification_status === "stale"
+                                ? "简报待重新确认"
+                                : "Cindy 正在规划工作流…"}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="card-actions">
+                          <button
+                            className="small"
+                            onClick={() => act(t.id, () => moveTask(t, "in_progress"))}
+                            disabled={busy === t.id}
+                            title={t.assignees.length >= 2
+                              ? "先由 Cindy 澄清需求并规划工作流，批准后按依赖执行"
+                              : "直接启动该角色执行"}
+                          >{t.assignees.length >= 2
+                              ? (t.clarification_status === "confirmed"
+                                  ? "启动（Cindy 规划）"
+                                  : t.clarification_status === "skipped"
+                                    ? "启动（直接规划）"
+                                    : "启动（Cindy 澄清）")
+                              : "启动并执行"}</button>
+                        </div>
+                      )
                     )}
                     {status === "in_review" && (
                       <div className="card-actions">

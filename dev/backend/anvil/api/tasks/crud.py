@@ -6,7 +6,7 @@ import shlex
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from ... import services
+from ... import run_status, services
 from ...deps import Auth, get_auth, get_db, require_human
 from ...schemas import (
     TaskIn, TaskOut, TaskRoleStatesBatchOut, TaskRoleStatesOut,
@@ -365,6 +365,29 @@ def list_tasks(status: str | None = Query(default=None), assignee: str | None = 
         else:
             tasks = [t for t in tasks
                      if access.can_task_read(conn, auth, t["id"])]
+    if tasks:
+        # One batch for the lobby: a task is "planning" while the planner has a
+        # non-terminal run or a pending draft. The start button is meaningless
+        # then and clicking it used to surface a 409.
+        ids = [t["id"] for t in tasks]
+        placeholders = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            f"""SELECT DISTINCT r.task_id FROM runs r
+                JOIN tasks t ON t.id = r.task_id
+                WHERE r.task_id IN ({placeholders})
+                  AND r.status NOT IN ({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})
+                  AND (r.role_slug = t.planner OR r.role_slug = ?)""",
+            (*ids, services.roles.ONBOARDING_SLUG),
+        ).fetchall()
+        planning = {str(r["task_id"]) for r in rows}
+        rows = conn.execute(
+            f"""SELECT DISTINCT source_task FROM board_drafts
+                WHERE source_task IN ({placeholders}) AND status='pending'""",
+            ids,
+        ).fetchall()
+        planning.update(str(r["source_task"]) for r in rows)
+        for t in tasks:
+            t["planning_active"] = str(t["id"]) in planning
     return tasks
 
 
