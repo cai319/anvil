@@ -151,15 +151,19 @@ def publish_split_plan(conn: sqlite3.Connection, plan_id: str) -> dict:
                 "INSERT INTO cycles "
                 "(cycle_id, workflow_id, loop_item_id, cycle_key, title, "
                 "delivers_json, acceptance_json, entry_json, blocked_by_json, "
-                "state, split_plan_id, entry_logical_step_id, created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "role_overrides_json, state, split_plan_id, "
+                "entry_logical_step_id, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (cycle_id, row["workflow_id"], row["loop_item_id"], key,
                  str(cycle.get("title") or key),
                  json.dumps(cycle.get("delivers") or [], ensure_ascii=False),
                  json.dumps(cycle.get("acceptance") or [], ensure_ascii=False),
                  json.dumps(cycle.get("entry") or [], ensure_ascii=False),
                  json.dumps(cycle.get("blocked_by") or [], ensure_ascii=False),
-                 "published", plan_id, str(order[0]) if order else None, now),
+                 json.dumps(cycle.get("role_overrides") or {}, ensure_ascii=False),
+                 "published", plan_id,
+                 str(cycle.get("entry_logical_step_id")
+                     or (order[0] if order else "") or "") or None, now),
             )
             for material in cycle.get("materials") or []:
                 ref = str(material.get("ref") or "")
@@ -178,6 +182,8 @@ def publish_split_plan(conn: sqlite3.Connection, plan_id: str) -> dict:
         conn.execute(
             "UPDATE cycle_split_plans SET state='published', published_at=? "
             "WHERE plan_id=?", (now, plan_id))
+        from .loop_slices import instantiate_cycle_slices
+        instantiate_cycle_slices(conn, plan_id)
         conn.commit()
     except BaseException:
         conn.rollback()

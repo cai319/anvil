@@ -10,7 +10,7 @@ import hashlib
 import json
 import sqlite3
 
-from .constants import _set_setting, _setting
+from .constants import _add_column, _has_column, _set_setting, _setting
 
 
 _EXECUTION_SCHEMA = (
@@ -35,6 +35,7 @@ _EXECUTION_SCHEMA = (
         acceptance_json TEXT NOT NULL DEFAULT '[]',
         depends_on_json TEXT NOT NULL DEFAULT '[]',
         definition_depends_on_json TEXT NOT NULL DEFAULT '[]',
+        cycle_blocked_by_json TEXT NOT NULL DEFAULT '[]',
         verifier_role TEXT,
         contract TEXT,
         gate INTEGER NOT NULL DEFAULT 0,
@@ -104,6 +105,9 @@ def ensure_execution_expand(conn: sqlite3.Connection) -> None:
     """Create the additive v1.8x execution tables if they do not exist."""
     for statement in _EXECUTION_SCHEMA:
         conn.execute(statement)
+    if not _has_column(conn, "workflow_slices", "cycle_blocked_by_json"):
+        _add_column(conn, "workflow_slices",
+                    "cycle_blocked_by_json TEXT NOT NULL DEFAULT '[]'")
 
 
 def _hid(prefix: str, *parts: object) -> str:
