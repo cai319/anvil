@@ -32,6 +32,80 @@ export interface WorkflowSlices {
   slices: WorkflowSlice[];
 }
 
+/** Cycle Split Plan 提交体（POST /workflows/{wid}/cycle-split-plans）。 */
+export interface CycleSplitPlanSubmitBody {
+  loop_item_id: string;
+  producer_slice_id: string;
+  plan: unknown;
+}
+
+/** 发布后的 cycle 行（GET /cycle-split-plans/{id} 的 `cycles`）。 */
+export interface CycleSplitPlanCycleRow {
+  cycle_id: string;
+  workflow_id?: string;
+  loop_item_id?: string | null;
+  cycle_key: string;
+  title?: string | null;
+  delivers_json?: string | string[] | null;
+  acceptance_json?: string | string[] | null;
+  entry_json?: string | string[] | null;
+  blocked_by_json?: string | string[] | null;
+  role_overrides_json?: string | Record<string, string> | null;
+  state?: string | null;
+  split_plan_id?: string | null;
+  entry_logical_step_id?: string | null;
+  created_at?: string | null;
+}
+
+/** 物料行（GET /cycle-split-plans/{id} 的 `materials`）。 */
+export interface CycleSplitPlanMaterialRow {
+  material_id?: string;
+  plan_id?: string;
+  cycle_id?: string;
+  kind?: string | null;
+  ref?: string | null;
+  digest?: string | null;
+  archived_path?: string | null;
+  must_read?: number | boolean | null;
+  created_at?: string | null;
+}
+
+/** 计划行：提交/查询/发布共用。 */
+export interface CycleSplitPlanRow {
+  plan_id: string;
+  workflow_id: string;
+  loop_item_id: string;
+  producer_slice_id: string;
+  plan_hash: string;
+  state: string;
+  plan_json: string;
+  created_by?: string | null;
+  created_at?: string | null;
+  published_at?: string | null;
+  cycles?: CycleSplitPlanCycleRow[];
+  materials?: CycleSplitPlanMaterialRow[];
+}
+
+/** cycle 切片只读行（GET /workflows/{wid}/cycles/{cid}/slices）。 */
+export interface CycleSliceRow {
+  slice_id: string;
+  step_id?: string | null;
+  logical_step_id?: string | null;
+  cycle_id?: string | null;
+  loop_item_id?: string | null;
+  slice_index?: number | null;
+  is_entry_slice?: number | boolean | null;
+  title?: string | null;
+  role_slug?: string | null;
+  role_binding_source?: string | null;
+  depends_on_json?: string | null;
+  cycle_blocked_by_json?: string | null;
+  status?: string | null;
+  run_id?: string | null;
+  lease_id?: string | null;
+  fence_token?: number | null;
+}
+
 /** 任务流程强度：由后端 OpenAPI（WorkflowOut.weight）派生。 */
 export type WorkflowWeight = NonNullable<Schemas["WorkflowOut"]["weight"]>;
 
@@ -268,6 +342,18 @@ export const workflowsApi = {
     authFetch(`${BASE}/workflows/${wid}`).then((r) => json<Workflow>(r)),
   getWorkflowSlices: (wid: string): Promise<WorkflowSlices> =>
     authFetch(`${BASE}/workflows/${wid}/slices`).then((r) => json<WorkflowSlices>(r)),
+  submitCycleSplitPlan: (wid: string, body: CycleSplitPlanSubmitBody): Promise<CycleSplitPlanRow> =>
+    req("POST", `/workflows/${wid}/cycle-split-plans`, body)
+      .then((r) => json<CycleSplitPlanRow>(r)),
+  getCycleSplitPlan: (planId: string): Promise<CycleSplitPlanRow> =>
+    authFetch(`${BASE}/cycle-split-plans/${planId}`)
+      .then((r) => json<CycleSplitPlanRow>(r)),
+  publishCycleSplitPlan: (planId: string): Promise<CycleSplitPlanRow> =>
+    req("POST", `/cycle-split-plans/${planId}/publish`, {})
+      .then((r) => json<CycleSplitPlanRow>(r)),
+  getCycleSlices: (wid: string, cid: string): Promise<{ slices: CycleSliceRow[] }> =>
+    authFetch(`${BASE}/workflows/${wid}/cycles/${cid}/slices`)
+      .then((r) => json<{ slices: CycleSliceRow[] }>(r)),
   listTaskWorkflows: (taskId: string): Promise<WorkflowHistoryItem[]> =>
     authFetch(`${BASE}/tasks/${taskId}/workflows`).then((r) => json<WorkflowHistoryItem[]>(r)),
   getWorkflowMetrics: (wid: string): Promise<WorkflowMetrics> =>

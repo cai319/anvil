@@ -1,4 +1,5 @@
-import type { WorkflowTemplateDefinition } from "../api/client";
+import type { WorkflowTemplateDefinition, WorkflowTemplateDefinitionV2 } from "../api/client";
+import { isV2Definition } from "./v2EditorModel";
 
 export type TemplateDiffLine = {
   kind: "added" | "removed" | "changed";
@@ -26,6 +27,10 @@ function compareField(lines: TemplateDiffLine[], nodeId: string, field: string,
 /** 粗略的语义 diff：以步骤/Meeple/loop 为主要单位，供人工审阅 AI 原稿与修订。 */
 export function diffTemplate(before: WorkflowTemplateDefinition | null | undefined,
                              after: WorkflowTemplateDefinition | null | undefined): TemplateDiffLine[] {
+  if (isV2Definition(before) || isV2Definition(after)) {
+    return diffTemplateV2(isV2Definition(before) ? before : null,
+      isV2Definition(after) ? after : null);
+  }
   const lines: TemplateDiffLine[] = [];
   if (!before || !after) {
     return before ? [{ kind: "removed", text: "整个模板被移除" }]
@@ -83,5 +88,63 @@ export function diffTemplate(before: WorkflowTemplateDefinition | null | undefin
   }
   compareField(lines, "template", "feedback_rules", before.feedback_rules, after.feedback_rules);
   compareField(lines, "template", "verification", before.verification, after.verification);
+  return lines;
+}
+
+/** v2 差异：以 Meeple / Step / Logical Step 为单位，不出现 Role 或 cycle。 */
+function diffTemplateV2(before: WorkflowTemplateDefinitionV2 | null,
+                        after: WorkflowTemplateDefinitionV2 | null): TemplateDiffLine[] {
+  const lines: TemplateDiffLine[] = [];
+  if (!before || !after) {
+    return before ? [{ kind: "removed", text: "整个模板被移除" }]
+      : after ? [{ kind: "added", text: "整个模板被新增" }] : [];
+  }
+  const beforeSlots = new Map(before.meeple_slots.map((slot) => [slot.meeple_key, slot]));
+  const afterSlots = new Map(after.meeple_slots.map((slot) => [slot.meeple_key, slot]));
+  for (const [key, slot] of afterSlots) {
+    const old = beforeSlots.get(key);
+    if (!old) lines.push({ kind: "added", text: `Meeple + ${slot.label} (${key})` });
+    else compareField(lines, key, "label", old.label, slot.label, `Meeple ${key} 名称`);
+  }
+  for (const [key, slot] of beforeSlots) {
+    if (!afterSlots.has(key)) lines.push({ kind: "removed", text: `Meeple − ${slot.label} (${key})` });
+  }
+  const beforeSteps = new Map(before.steps.map((step) => [step.step_id, step]));
+  const afterSteps = new Map(after.steps.map((step) => [step.step_id, step]));
+  for (const [id, step] of afterSteps) {
+    const old = beforeSteps.get(id);
+    if (!old) {
+      lines.push({ kind: "added", nodeId: id, text: `步骤 + ${id} ${step.title || ""}` });
+      continue;
+    }
+    for (const field of ["title", "kind", "meeple_slot", "entry", "acceptance",
+      "depends_on", "split_plan_producer_step_id"] as const) {
+      compareField(lines, id, field, old[field], step[field]);
+    }
+    const beforeLogical = new Map((old.loop?.body || []).map((item) => [item.logical_step_id, item]));
+    const afterLogical = new Map((step.loop?.body || []).map((item) => [item.logical_step_id, item]));
+    for (const [lid, logical] of afterLogical) {
+      const oldItem = beforeLogical.get(lid);
+      if (!oldItem) {
+        lines.push({ kind: "added", nodeId: id,
+          text: `Logical Step + ${id}.${lid} ${logical.title || ""}` });
+        continue;
+      }
+      for (const field of ["title", "meeple_slot", "entry", "acceptance", "depends_on"] as const) {
+        compareField(lines, `${id}.${lid}`, field, oldItem[field], logical[field]);
+      }
+    }
+    for (const [lid, logical] of beforeLogical) {
+      if (!afterLogical.has(lid)) {
+        lines.push({ kind: "removed", nodeId: id,
+          text: `Logical Step − ${id}.${lid} ${logical.title || ""}` });
+      }
+    }
+  }
+  for (const [id, step] of beforeSteps) {
+    if (!afterSteps.has(id)) {
+      lines.push({ kind: "removed", nodeId: id, text: `步骤 − ${id} ${step.title || ""}` });
+    }
+  }
   return lines;
 }
