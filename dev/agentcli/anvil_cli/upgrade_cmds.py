@@ -86,12 +86,25 @@ def upgrade_cmd(
             typer.echo(f"error: 读取 schema 版本失败: {exc}", err=True)
             raise typer.Exit(1)
         expected = db_module.SCHEMA_VERSION
+        target = getattr(
+            db_module, "TARGET_SCHEMA_VERSION", db_module.SCHEMA_VERSION)
         newer = current is not None and current > expected
         pending = current is None or current < expected
+        # v1.8x #227: v4 (or older) data still needs the offline v4 -> v5
+        # conversion; report it even when the online schema is current.
+        conversion_required = current is None or current < target
+        conversion_status = (
+            getattr(db_module, "V18X_CONVERSION_STATUS",
+                    "requires-1.8x-conversion")
+            if conversion_required else
+            getattr(db_module, "V18X_CONVERSION_UP_TO_DATE", "up-to-date"))
         payload = {
             "command": "check", "db": str(path), "exists": path.exists(),
             "current_version": current, "expected_version": expected,
+            "target_version": target,
             "pending": pending, "newer": newer,
+            "conversion_required": conversion_required,
+            "conversion_status": conversion_status,
             "ok": not pending and not newer,
         }
         lines = [
@@ -101,6 +114,8 @@ def upgrade_cmd(
             "status: "
             + ("newer than this build" if newer else
                "migration pending" if pending else "up to date"),
+            f"conversion: {conversion_status} "
+            f"(schema v{current if current is not None else '?'} -> v{target})",
         ]
         _upgrade_emit(payload, json_out, lines)
         raise typer.Exit(0 if payload["ok"] else 3)

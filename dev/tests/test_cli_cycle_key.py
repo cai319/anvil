@@ -1,8 +1,9 @@
-"""T45（#102）rename + v1.71 #182：CLI 只接受 ``--cycle``。
+"""v1.8x #227：CLI 只接受 canonical 执行坐标 flags。
 
-在 CLI 公开接缝（命令参数 → 请求 payload/params）验证：``--cycle`` 正常
-发送 ``cycle_key``；legacy ``--slice`` 已移除，退出码 2 并提示改用
-``--cycle``，不会发出请求。
+在 CLI 公开接缝（命令参数 → 请求 payload/params）验证：``--cycle-id`` /
+``--slice-id`` / ``--loop-item-id`` / ``--logical-step-id`` 正常发送 canonical
+字段；legacy ``--slice`` 与 ``--cycle`` 已移除，退出码 2 并提示改用 canonical
+flags，不会发出请求。
 """
 from __future__ import annotations
 
@@ -22,11 +23,10 @@ def captured(monkeypatch):
         calls.append({"method": method, "path": path, "body": body,
                       "params": params})
         if path.endswith("/me/inbox"):
-            return {"task_id": "T1", "cycle_key": "A", "slice_key": "A",
+            return {"task_id": "T1", "cycle_key": "A",
                     "cursor": 0, "unread": 0, "items": []}
         if path.endswith("/me/inbox/commit"):
-            return {"task_id": "T1", "cycle_key": "A", "slice_key": "A",
-                    "cursor": 1}
+            return {"task_id": "T1", "cycle_key": "A", "cursor": 1}
         return {"ok": True}
 
     monkeypatch.setattr(cli, "_call", fake_call)
@@ -36,18 +36,39 @@ def captured(monkeypatch):
 @pytest.mark.parametrize(
     "argv",
     [
-        ["task", "dispatch", "T1", "--to", "dev-role", "--cycle", "A", "msg"],
-        ["task", "mention", "T1", "--to", "dev-role", "--cycle", "A", "hi"],
-        ["inbox", "commit", "--up-to", "3", "--task", "T1", "--cycle", "A"],
+        ["task", "dispatch", "T1", "--to", "dev-role", "--cycle-id", "A", "msg"],
+        ["task", "mention", "T1", "--to", "dev-role", "--cycle-id", "A", "hi"],
+        ["inbox", "commit", "--up-to", "3", "--task", "T1", "--cycle-id", "A"],
     ],
     ids=["dispatch-cycle", "mention-cycle", "commit-cycle"],
 )
-def test_cycle_flag_sends_cycle_key(captured, argv):
+def test_cycle_id_flag_sends_canonical_field(captured, argv):
     r = runner.invoke(cli.app, argv)
     assert r.exit_code == 0, r.output
     payload = captured[-1]["body"]
-    assert payload["cycle_key"] == "A"
+    assert payload["cycle_id"] == "A"
+    assert "cycle_key" not in payload
     assert "slice_key" not in payload
+
+
+@pytest.mark.parametrize(
+    "argv,expected_payload",
+    [
+        (["task", "dispatch", "T1", "--to", "dev-role", "--slice-id", "S1",
+          "--loop-item-id", "L1", "--logical-step-id", "impl", "msg"],
+         {"slice_id": "S1", "loop_item_id": "L1", "logical_step_id": "impl"}),
+        (["task", "mention", "T1", "--to", "dev-role", "--slice-id", "S1",
+          "--loop-item-id", "L1", "--logical-step-id", "impl", "hi"],
+         {"slice_id": "S1", "loop_item_id": "L1", "logical_step_id": "impl"}),
+    ],
+    ids=["dispatch", "mention"],
+)
+def test_canonical_coordinate_flags(captured, argv, expected_payload):
+    r = runner.invoke(cli.app, argv)
+    assert r.exit_code == 0, r.output
+    payload = captured[-1]["body"]
+    for key, value in expected_payload.items():
+        assert payload[key] == value
 
 
 @pytest.mark.parametrize(
@@ -60,25 +81,54 @@ def test_cycle_flag_sends_cycle_key(captured, argv):
     ],
     ids=["dispatch", "mention", "inbox-check", "inbox-commit"],
 )
-def test_slice_alias_rejected_with_cycle_hint(captured, argv):
+def test_slice_alias_rejected_with_canonical_hint(captured, argv):
     r = runner.invoke(cli.app, argv)
     assert r.exit_code == 2, r.output
     text = r.output + (getattr(r, "stderr", "") or "")
-    assert "--cycle" in text
+    assert "--slice-id" in text or "--cycle-id" in text
     assert captured == []
 
 
-def test_inbox_check_accepts_cycle_and_prints_it(captured):
-    r = runner.invoke(cli.app, ["inbox", "check", "--task", "T1", "--cycle", "A"])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["task", "dispatch", "T1", "--to", "dev-role", "--cycle", "A", "msg"],
+        ["task", "mention", "T1", "--to", "dev-role", "--cycle", "A", "hi"],
+        ["inbox", "check", "--task", "T1", "--cycle", "A"],
+        ["inbox", "commit", "--up-to", "3", "--task", "T1", "--cycle", "A"],
+    ],
+    ids=["dispatch", "mention", "inbox-check", "inbox-commit"],
+)
+def test_cycle_alias_rejected_with_cycle_id_hint(captured, argv):
+    r = runner.invoke(cli.app, argv)
+    assert r.exit_code == 2, r.output
+    text = r.output + (getattr(r, "stderr", "") or "")
+    assert "--cycle-id" in text
+    assert captured == []
+
+
+def test_inbox_check_accepts_cycle_id_and_prints_it(captured):
+    r = runner.invoke(
+        cli.app, ["inbox", "check", "--task", "T1", "--cycle-id", "A"])
     assert r.exit_code == 0, r.output
     params = captured[-1]["params"]
-    assert params["cycle_key"] == "A"
-    assert "slice_key" not in params
+    assert params["cycle_id"] == "A"
+    assert "cycle_key" not in params
     assert "A" in r.output
 
 
+def test_inbox_check_accepts_slice_id(captured):
+    r = runner.invoke(
+        cli.app,
+        ["inbox", "check", "--task", "T1", "--cycle-id", "A",
+         "--slice-id", "S1"])
+    assert r.exit_code == 0, r.output
+    params = captured[-1]["params"]
+    assert params["slice_id"] == "S1"
+
+
 def test_inbox_check_renders_cycle_from_cycle_key_only(monkeypatch):
-    """Contract（T46）：CLI 只读 cycle_key，响应里没有旧 slice_key 也能显示迭代。"""
+    """CLI 只读响应里的 cycle_key 标签，不参与请求输入。"""
     def fake_call(method, path, body=None, params=None):
         assert path.endswith("/me/inbox")
         return {"unread": 0, "cursor": 0, "cycle_key": "A", "items": []}
@@ -90,7 +140,7 @@ def test_inbox_check_renders_cycle_from_cycle_key_only(monkeypatch):
 
 
 def test_step_show_renders_cycle_from_cycle_key_only(monkeypatch):
-    """Contract（T46）：step show 只用 cycle_key 渲染 cycle 信息。"""
+    """step show 只用响应里的 cycle_key 标签渲染 cycle 信息。"""
     def fake_call(method, path, body=None, params=None):
         return {
             "id": "WF-1", "status": "running", "updated_at": "t",

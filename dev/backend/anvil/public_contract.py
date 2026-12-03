@@ -8,9 +8,28 @@ from __future__ import annotations
 
 # v1.71 #182：输入边界收到 legacy ``slice_key`` 时的稳定迁移提示。
 LEGACY_CYCLE_INPUT_HINT = (
-    "legacy slice_key input is no longer accepted; send cycle_key instead "
-    "(migration: rename slice_key to cycle_key)"
+    "legacy slice_key input is no longer accepted; send slice_id or cycle_id "
+    "instead (migration: rename slice_key to slice_id/cycle_id)"
 )
+
+# v1.8x #227：公共执行输入只接受 canonical 坐标。旧名在 HTTP 边界显式 422，
+# 不再静默忽略；DB 兼容列/只读回退仍由 migration/read-only 层处理。
+LEGACY_EXECUTION_INPUTS: dict[str, str] = {
+    "slice_key": "slice_id",
+    "body_step_id": "logical_step_id",
+    "loop_id": "loop_item_id",
+    "loop_header_id": "loop_item_id",
+    "cycle_key": "cycle_id",
+}
+
+
+def legacy_execution_input_hint(name: str) -> str:
+    """稳定迁移提示：同时点名旧字段与 canonical 目标。"""
+    replacement = LEGACY_EXECUTION_INPUTS.get(name, "the canonical id")
+    return (
+        f"legacy {name} input is no longer accepted; send {replacement} instead "
+        f"(migration: rename {name} to {replacement})"
+    )
 
 # 仅用于移除；不做 legacy -> cycle 的提升。
 _LEGACY_CYCLE_FIELDS = frozenset({

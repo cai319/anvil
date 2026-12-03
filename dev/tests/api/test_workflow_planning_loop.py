@@ -165,8 +165,8 @@ async def test_nested_verification_loop_under_verify_step_is_accepted(client, ap
         "deliver.sub-1.verify.module-a.check",
         "deliver.sub-1.verify.module-b.check",
     ]
-    loops = {loop["loop_id"]: loop for loop in body["loops"]}
-    assert loops["deliver.sub-1.verify"]["parent_loop_id"] == "deliver"
+    loops = {loop["loop_item_id"]: loop for loop in body["loops"]}
+    assert loops["deliver.sub-1.verify"]["parent_loop_item_id"] == "deliver"
 
 
 async def test_integration_loop_depending_on_delivery_loop_is_accepted(client, app):
@@ -200,7 +200,7 @@ async def test_integration_loop_depending_on_delivery_loop_is_accepted(client, a
     ]}
     wf = _create_workflow(app, "T-PLAN-INTEGRATION", definition)
     body = await _slices(client, wf["id"])
-    loops = {loop["loop_id"]: loop for loop in body["loops"]}
+    loops = {loop["loop_item_id"]: loop for loop in body["loops"]}
     assert set(loops) == {"deliver", "integrate"}
     r = await client.get(f"/api/v1/workflows/{wf['id']}", headers=auth_headers())
     assert r.status_code == 200, r.text

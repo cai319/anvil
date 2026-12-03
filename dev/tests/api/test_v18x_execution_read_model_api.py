@@ -17,7 +17,7 @@ REQUIRED_SLICE_KEYS = {
     "slice_id", "cycle_id", "cycle_key", "loop_item_id", "logical_step_id",
     "step_id", "is_entry_slice", "status", "role_slug",
 }
-LEGACY_KEYS = {"slice_key", "body_step_id"}
+LEGACY_KEYS = {"slice_key", "body_step_id", "loop_id", "loop_header_id"}
 
 
 def _assert_no_legacy_keys(value):

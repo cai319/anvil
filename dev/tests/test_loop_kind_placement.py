@@ -178,9 +178,9 @@ def test_top_level_integration_after_delivery_expands_and_is_exposed(conn):
     ]
 
     read = slices_service.read_model(conn, wf["id"])
-    loops = {loop["loop_id"]: loop for loop in read["loops"]}
+    loops = {loop["loop_item_id"]: loop for loop in read["loops"]}
     assert loops["integrate"]["kind"] == "integration"
-    assert loops["integrate"]["parent_loop_id"] is None
+    assert loops["integrate"]["parent_loop_item_id"] is None
     assert loops["integrate"]["body"] == ["verify", "decide"]
     assert loops["deliver"]["kind"] == "delivery"
 
@@ -212,10 +212,10 @@ def test_nested_verification_inside_delivery_expands_and_is_exposed(conn):
     ]
 
     read = slices_service.read_model(conn, wf["id"])
-    loops = {loop["loop_id"]: loop for loop in read["loops"]}
+    loops = {loop["loop_item_id"]: loop for loop in read["loops"]}
     nested = loops["deliver.c1.verify"]
     assert nested["kind"] == "verification"
-    assert nested["parent_loop_id"] == "deliver"
+    assert nested["parent_loop_item_id"] == "deliver"
     assert nested["depth"] == 1
     assert nested["body"] == ["verify", "fix"]
 

@@ -37,7 +37,9 @@ from anvil import api_models
 # MentionReplyIn/MentionReplyOut schemas.
 # Re-captured for #226: added candidate registration/list, separated
 # Agent/Acceptance evidence, and release/verify routes.
-OPENAPI_SHA256 = "ecfd73cca4cad5c8ed273572c864bf80d3ca2d016f8c60f24104f1082463210b"
+# Re-captured for #227: canonical API/CLI switch (GET /system/meta, canonical
+# logical_step_id/loop_item_id/meeple_role_binding public fields).
+OPENAPI_SHA256 = "aa5bf7baf0bd74a4b28569d6f9ecc042c6c24c5ecd8ca0d2a8c010b80559155d"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

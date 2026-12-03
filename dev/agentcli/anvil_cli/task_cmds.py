@@ -10,6 +10,7 @@ from .common import (
     _call_via_entry as _call,
     _emit,
     _read_text_file,
+    _reject_cycle_alias,
     _reject_slice_alias,
     _usage_error,
     AGENT_SLUG,
@@ -108,13 +109,29 @@ def task_cmd(
                            help="mention/dispatch：目标角色或 human（写给 human 时"
                                 "用平实、自包含的说明：诉求/背景/选项/交付件/下一步）",
                            rich_help_panel="执行 / 协作"),
-    cycle_key: str = typer.Option(
-        None, "--cycle",
-        help="mention/dispatch：来源迭代（cycle）key",
+    cycle_id: str = typer.Option(
+        None, "--cycle-id",
+        help="mention/dispatch：来源迭代（cycle）canonical id",
+        rich_help_panel="执行 / 协作"),
+    slice_id: str = typer.Option(
+        None, "--slice-id",
+        help="mention/dispatch：来源 slice 的 canonical id",
+        rich_help_panel="执行 / 协作"),
+    loop_item_id: str = typer.Option(
+        None, "--loop-item-id",
+        help="mention/dispatch：来源 loop 实例的 canonical id",
+        rich_help_panel="执行 / 协作"),
+    logical_step_id: str = typer.Option(
+        None, "--logical-step-id",
+        help="mention/dispatch：来源逻辑步骤的 canonical id",
         rich_help_panel="执行 / 协作"),
     slice_alias: str = typer.Option(
         None, "--slice", hidden=True, callback=_reject_slice_alias,
-        help="已移除；请使用 --cycle",
+        help="已移除；请使用 --slice-id / --cycle-id",
+        rich_help_panel="执行 / 协作"),
+    cycle_alias: str = typer.Option(
+        None, "--cycle", hidden=True, callback=_reject_cycle_alias,
+        help="已移除；请使用 --cycle-id",
         rich_help_panel="执行 / 协作"),
     context_mode: str = typer.Option(
         None, "--context-mode",
@@ -387,7 +404,7 @@ def task_cmd(
             _usage_error(
                 "task dispatch 需要 --to <role>",
                 "例如 `anvil task dispatch $ANVIL_TASK_ID --to dev "
-                "-m \"处理另一个领域的问题\" --cycle A`。")
+                "-m \"处理另一个领域的问题\" --cycle-id C1`。")
         if not body_text:
             _usage_error(
                 "task dispatch 需要请求正文",
@@ -395,8 +412,14 @@ def task_cmd(
         payload = {
             "target_role": to.strip(),
             "message": body_text,
-            "cycle_key": (cycle_key or "").strip() or None,
+            "cycle_id": (cycle_id or "").strip() or None,
         }
+        if slice_id:
+            payload["slice_id"] = slice_id.strip()
+        if loop_item_id:
+            payload["loop_item_id"] = loop_item_id.strip()
+        if logical_step_id:
+            payload["logical_step_id"] = logical_step_id.strip()
         if title:
             payload["title"] = title
         if acceptance:
@@ -439,8 +462,14 @@ def task_cmd(
                 "例如 `anvil task mention T-0001 --to tester \"请复核\"`；"
                 "@ 文本不会唤醒角色。")
         payload = {"target": to, "message": body_text}
-        if cycle_key:
-            payload["cycle_key"] = cycle_key.strip()
+        if cycle_id:
+            payload["cycle_id"] = cycle_id.strip()
+        if slice_id:
+            payload["slice_id"] = slice_id.strip()
+        if loop_item_id:
+            payload["loop_item_id"] = loop_item_id.strip()
+        if logical_step_id:
+            payload["logical_step_id"] = logical_step_id.strip()
         if context_mode:
             payload["context_mode"] = context_mode.strip()
         if decision:

@@ -9,7 +9,7 @@ from ...schemas import DecisionRequestOut, TaskOut
 from ...services import ledger, slice_decisions
 from ...util import jdumps, now_iso
 from .. import access, events
-from ..cycle_input import reject_legacy_slice_key
+from ..cycle_input import reject_legacy_execution_inputs
 from ._core import (
     _assert_session_task, _assignee_slugs, _auth_run_context,
     _clarify_if_needed, _held_response, _start_planner_run,
@@ -377,7 +377,7 @@ def _wake_answered_decision(conn, request: Request, decision: dict,
 @router.post("/{tid}/mention", response_model=TaskOut)
 def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     """@提及某角色，注入注意事项/上下文；@的是角色时唤醒该角色（raft inbox：@ 即拉入）。"""
-    reject_legacy_slice_key(body)
+    reject_legacy_execution_inputs(body)
     _assert_session_task(conn, auth, tid)
     task = services.tasks.get(conn, tid)
     if task is None:
@@ -388,10 +388,13 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     target = str(body.get("target") or "human")
     message = _strip_leading_mention(conn, str(body.get("message") or ""), target)
     source_ctx = _auth_run_context(conn, auth, tid)
-    # v1.71 #182：唯一输入是 cycle_key（legacy slice_key 已在上方 422 拒绝）。
-    explicit_slice = str(body.get("cycle_key") or "").strip() or None
+    # v1.8x #227：公开输入是 cycle_id / slice_id（legacy 输入已在上方 422 拒绝）。
+    explicit_slice = str(body.get("cycle_id") or "").strip() or None
     if explicit_slice:
         source_ctx = {**source_ctx, "slice_key": explicit_slice}
+    explicit_step = str(body.get("slice_id") or "").strip() or None
+    if explicit_step:
+        source_ctx = {**source_ctx, "step_id": explicit_step}
     sender = auth.role or "human"
     answered = None
     if not body.get("decision"):

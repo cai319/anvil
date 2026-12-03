@@ -4,7 +4,14 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from .status_vocab import (
     CLAIM_STATUSES,
@@ -16,7 +23,11 @@ from .status_vocab import (
     WorkflowStepStatus,
 )
 from .workflow_payload import normalize_workflow_payload
-from .public_contract import LEGACY_CYCLE_INPUT_HINT, strip_deprecated_cycle_fields
+from .public_contract import (
+    LEGACY_EXECUTION_INPUTS,
+    legacy_execution_input_hint,
+    strip_deprecated_cycle_fields,
+)
 
 # TaskStatus / RunStatus / WorkflowStepStatus 由 anvil.status_vocab 定义并在此
 # 重新导出，保证旧导入路径 (`anvil.schemas.RunStatus`) 继续可用。
@@ -398,10 +409,15 @@ class WorkflowStepOut(BaseModel):
     source_step_id: str | None = None
     stage: str | None = None
     # slice/cycle/loop 读模型（issue #25）：loop-mode 展开后的行坐标。
+    # v1.8x #227：公开字段使用 loop_item_id / logical_step_id；legacy
+    # loop_id/loop_header_id/body_step_id 仅作为入参读取别名。
     cycle_key: str | None = None
-    loop_id: str | None = None
-    loop_header_id: str | None = None
-    body_step_id: str | None = None
+    loop_item_id: str | None = Field(
+        None, validation_alias=AliasChoices(
+            "loop_item_id", "loop_id", "loop_header_id"))
+    logical_step_id: str | None = Field(
+        None, validation_alias=AliasChoices(
+            "logical_step_id", "body_step_id"))
     parent_slice_id: str | None = None
     slice_kind: Literal["plain", "loop_body", "loop_header"] = "plain"
     slice_index: int | None = None
@@ -453,12 +469,16 @@ class WorkflowSliceOut(BaseModel):
     """一个 slice（workflow_steps 行）；不含多个逻辑 step。"""
 
     step_id: str
+    slice_id: str | None = None
     title: str | None = None
     role_slug: str | None = None
     cycle_key: str | None = None
-    loop_id: str | None = None
-    loop_header_id: str | None = None
-    body_step_id: str | None = None
+    loop_item_id: str | None = Field(
+        None, validation_alias=AliasChoices(
+            "loop_item_id", "loop_id", "loop_header_id"))
+    logical_step_id: str | None = Field(
+        None, validation_alias=AliasChoices(
+            "logical_step_id", "body_step_id"))
     parent_slice_id: str | None = None
     slice_kind: Literal["plain", "loop_body", "loop_header"] = "plain"
     slice_index: int = 0
@@ -477,7 +497,8 @@ class WorkflowSliceOut(BaseModel):
 class WorkflowCycleOut(BaseModel):
     cycle_key: str
     title: str | None = None
-    loop_id: str | None = None
+    loop_item_id: str | None = Field(
+        None, validation_alias=AliasChoices("loop_item_id", "loop_id"))
     status: str = "pending"
     slice_count: int = 0
     done_count: int = 0
@@ -494,9 +515,12 @@ class WorkflowCycleOut(BaseModel):
 
 
 class WorkflowLoopOut(BaseModel):
-    loop_id: str
+    loop_item_id: str = Field(
+        validation_alias=AliasChoices("loop_item_id", "loop_id"))
     kind: Literal["delivery", "verification", "integration", "refactor"] | None = None
-    parent_loop_id: str | None = None
+    parent_loop_item_id: str | None = Field(
+        None, validation_alias=AliasChoices(
+            "parent_loop_item_id", "parent_loop_id"))
     depth: int = 0
     status: str = "pending"
     cycles: list[str] = Field(default_factory=list)
@@ -1162,7 +1186,8 @@ class DecisionRequestOut(BaseModel):
     slice_title: str | None = None
     parent_slice_id: str | None = None
     cycle_key: str | None = None
-    loop_id: str | None = None
+    loop_item_id: str | None = Field(
+        None, validation_alias=AliasChoices("loop_item_id", "loop_id"))
     run_id: str | None = None
     questions: list[dict[str, Any]] = Field(default_factory=list)
     state: Literal["pending", "answered", "superseded", "cancelled"] = "pending"
@@ -1599,10 +1624,12 @@ class MemoryAppendIn(BaseModel):
 class NoteWriteIn(BaseModel):
     @model_validator(mode="before")
     @classmethod
-    def _reject_legacy_slice_key(cls, data):
-        """v1.71 #182：legacy ``slice_key`` 输入显式拒绝（模型里不再声明该字段）。"""
-        if isinstance(data, dict) and "slice_key" in data:
-            raise ValueError(LEGACY_CYCLE_INPUT_HINT)
+    def _reject_legacy_execution_inputs(cls, data):
+        """v1.8x #227：legacy 执行输入显式拒绝（模型里不声明旧字段）。"""
+        if isinstance(data, dict):
+            for name in LEGACY_EXECUTION_INPUTS:
+                if name in data:
+                    raise ValueError(legacy_execution_input_hint(name))
         return data
 
     path: str
@@ -1610,7 +1637,7 @@ class NoteWriteIn(BaseModel):
     kind: str | None = None
     scope: str | None = None
     task_id: str | None = None
-    cycle_key: str | None = None
+    cycle_id: str | None = None
     source_task: str | None = None
     tags: list[str] = Field(default_factory=list)
     repo: str | None = None
@@ -1706,6 +1733,20 @@ class ReconcileReportOut(BaseModel):
     missing_or_disabled_runtimes: list[ReconcileRuntimeRefOut] = Field(
         default_factory=list)
     state_drift: list[ReconcileStateDriftOut] = Field(default_factory=list)
+
+
+class SystemMetaOut(BaseModel):
+    """v1.8x #227: compatibility probe for schema/definition/API/event versions."""
+
+    schema_version: int
+    database_schema_version: int | None = None
+    target_schema_version: int
+    definition_schema_version: int
+    api_version: str
+    event_schema_version: int
+    build_version: str
+    conversion_required: bool = False
+    conversion_status: str = "up-to-date"
 
 
 class ReconcileRepairOut(BaseModel):

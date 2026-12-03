@@ -75,7 +75,7 @@ async def test_inbox_resolves_task_from_active_run(client, app):
 
 
 async def test_me_inbox_scopes_by_cycle_key(client, app):
-    """收件箱 scope 用 cycle_key；legacy slice_key 参数 v1.71 #182 起 422。"""
+    """收件箱 scope 用 cycle_id；legacy 执行输入 v1.8x #227 起 422。"""
     await client.post(f"{API}/tasks", json=task_payload(
         id="T-IB-CYCLE", assignees=["developer"]), headers=auth_headers())
     conn = open_conn(app.state.db_path)
@@ -89,7 +89,7 @@ async def test_me_inbox_scopes_by_cycle_key(client, app):
         conn.close()
 
     r = await client.get(
-        f"{API}/me/inbox?task_id=T-IB-CYCLE&cycle_key=A",
+        f"{API}/me/inbox?task_id=T-IB-CYCLE&cycle_id=A",
         headers=auth_headers("developer"))
     assert r.status_code == 200, r.text
     body = r.json()
@@ -104,7 +104,8 @@ async def test_me_inbox_scopes_by_cycle_key(client, app):
         f"{API}/me/inbox?task_id=T-IB-CYCLE&slice_key=A",
         headers=auth_headers("developer"))
     assert legacy.status_code == 422, legacy.text
-    assert "cycle_key" in str(legacy.json()["detail"])
+    assert "slice_key" in str(legacy.json()["detail"])
+    assert "slice_id" in str(legacy.json()["detail"])
 
 
 async def test_me_inbox_commit_cycle_key_writes_cycle_only_cursor(client, app):
@@ -119,12 +120,12 @@ async def test_me_inbox_commit_cycle_key_writes_cycle_only_cursor(client, app):
         conn.close()
 
     checked = await client.get(
-        f"{API}/me/inbox?task_id=T-IB-COMMIT&cycle_key=A",
+        f"{API}/me/inbox?task_id=T-IB-COMMIT&cycle_id=A",
         headers=auth_headers("developer"))
     up_to = checked.json()["items"][-1]["id"]
     committed = await client.post(
         f"{API}/me/inbox/commit",
-        json={"task_id": "T-IB-COMMIT", "up_to": up_to, "cycle_key": "A"},
+        json={"task_id": "T-IB-COMMIT", "up_to": up_to, "cycle_id": "A"},
         headers=auth_headers("developer"))
     assert committed.status_code == 200, committed.text
     body = committed.json()
@@ -134,10 +135,10 @@ async def test_me_inbox_commit_cycle_key_writes_cycle_only_cursor(client, app):
     # cursor 行只写 cycle_key 的持久化由 tests/test_agent_inbox.py 拥有。
 
     a_after = await client.get(
-        f"{API}/me/inbox?task_id=T-IB-COMMIT&cycle_key=A",
+        f"{API}/me/inbox?task_id=T-IB-COMMIT&cycle_id=A",
         headers=auth_headers("developer"))
     b_after = await client.get(
-        f"{API}/me/inbox?task_id=T-IB-COMMIT&cycle_key=B",
+        f"{API}/me/inbox?task_id=T-IB-COMMIT&cycle_id=B",
         headers=auth_headers("developer"))
     assert a_after.json()["unread"] == 0
     assert b_after.json()["unread"] == 1

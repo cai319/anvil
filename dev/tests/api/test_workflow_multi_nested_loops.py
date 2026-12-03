@@ -150,13 +150,13 @@ async def test_two_loops_expand_and_integration_waits_for_delivery(client, app):
         "deliver.c2.implement", "deliver.c2.test",
         "integrate.i1.run",
     ]
-    loops = {loop["loop_id"]: loop for loop in body["loops"]}
+    loops = {loop["loop_item_id"]: loop for loop in body["loops"]}
     assert set(loops) == {"deliver", "integrate"}
     assert loops["deliver"]["cycles"] == ["c1", "c2"]
     assert loops["deliver"]["body"] == ["implement", "test"]
     assert loops["integrate"]["cycles"] == ["i1"]
-    assert loops["deliver"]["parent_loop_id"] is None
-    assert loops["integrate"]["parent_loop_id"] is None
+    assert loops["deliver"]["parent_loop_item_id"] is None
+    assert loops["integrate"]["parent_loop_item_id"] is None
 
     # 交付 loop 未完成前，集成 loop 的 slice 不能被派发。
     _scheduler_advance(app)
@@ -182,7 +182,7 @@ async def test_two_loops_expand_and_integration_waits_for_delivery(client, app):
     await _submit(client, wf["id"], "integrate.i1.run", "pm")
 
     body = await _slices(client, wf["id"])
-    loops = {loop["loop_id"]: loop for loop in body["loops"]}
+    loops = {loop["loop_item_id"]: loop for loop in body["loops"]}
     assert loops["deliver"]["status"] == "approved"
     assert loops["integrate"]["status"] == "approved"
     conn = open_conn(app.state.db_path)
@@ -204,9 +204,9 @@ async def test_nested_loop_expands_under_parent_slice_with_unique_contexts(clien
     assert set(headers) == {"deliver", "deliver.c1.verify", "deliver.c2.verify"}
     assert headers["deliver"]["parent_slice_id"] is None
     assert headers["deliver.c1.verify"]["parent_slice_id"] == "deliver"
-    assert headers["deliver.c1.verify"]["loop_id"] == "deliver.c1.verify"
+    assert headers["deliver.c1.verify"]["loop_item_id"] == "deliver.c1.verify"
     assert headers["deliver.c1.verify"]["cycle_key"] == "c1"
-    assert headers["deliver.c1.verify"]["body_step_id"] == "verify"
+    assert headers["deliver.c1.verify"]["logical_step_id"] == "verify"
 
     body = await _slices(client, wf["id"])
     step_ids = [s["step_id"] for s in body["slices"]]
@@ -227,20 +227,20 @@ async def test_nested_loop_expands_under_parent_slice_with_unique_contexts(clien
         if ".verify." in slice_["step_id"]:
             expected = ("deliver.c1.verify" if ".c1." in slice_["step_id"]
                         else "deliver.c2.verify")
-            assert slice_["loop_id"] == expected
+            assert slice_["loop_item_id"] == expected
         else:
-            assert slice_["loop_id"] == "deliver"
+            assert slice_["loop_item_id"] == "deliver"
     # context key 按 slice 行唯一。
     keys = [s["context_key"] for s in body["slices"]]
     assert len(keys) == len(set(keys)) == 6
     for slice_ in body["slices"]:
         assert slice_["context_key"] == f"T-NESTED::slice::{slice_['step_id']}"
 
-    loops = {loop["loop_id"]: loop for loop in body["loops"]}
+    loops = {loop["loop_item_id"]: loop for loop in body["loops"]}
     assert set(loops) == {"deliver", "deliver.c1.verify", "deliver.c2.verify"}
-    assert loops["deliver"]["parent_loop_id"] is None
+    assert loops["deliver"]["parent_loop_item_id"] is None
     assert loops["deliver"]["depth"] == 0
-    assert loops["deliver.c1.verify"]["parent_loop_id"] == "deliver"
+    assert loops["deliver.c1.verify"]["parent_loop_item_id"] == "deliver"
     assert loops["deliver.c1.verify"]["depth"] == 1
     assert loops["deliver.c1.verify"]["body"] == ["check"]
     assert loops["deliver.c1.verify"]["cycles"] == ["m1", "m2"]
@@ -263,9 +263,9 @@ async def test_nested_loop_expands_under_parent_slice_with_unique_contexts(clien
         await _submit(client, wf["id"], step_id, role)
 
     body = await _slices(client, wf["id"])
-    loops = {loop["loop_id"]: loop for loop in body["loops"]}
+    loops = {loop["loop_item_id"]: loop for loop in body["loops"]}
     for loop in loops.values():
-        assert loop["status"] == "approved", loop["loop_id"]
+        assert loop["status"] == "approved", loop["loop_item_id"]
     assert loops["deliver"]["done_count"] == 6
     conn = open_conn(app.state.db_path)
     try:
@@ -313,7 +313,7 @@ async def test_serial_cycles_chain_but_parallel_cycles_overlap(client, app):
     # 并行：c2 的首个 slice 不必等 c1 完成；不同角色可同时运行。
     assert by_step["deliver.c1.test"]["status"] == "running"
     assert by_step["deliver.c2.implement"]["status"] == "running"
-    loops = {loop["loop_id"]: loop for loop in
+    loops = {loop["loop_item_id"]: loop for loop in
              (await _slices(client, parallel["id"]))["loops"]}
     assert loops["deliver"]["concurrency"] == "parallel"
 

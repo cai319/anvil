@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from ..deps import Auth, get_db, require_human
-from ..schemas import ReconcileRepairOut, ReconcileReportOut
+from .. import db
+from ..definition_schema import DEFINITION_SCHEMA_V2
+from ..deps import Auth, get_auth, get_db, require_human
+from ..schemas import ReconcileRepairOut, ReconcileReportOut, SystemMetaOut
 from ..services import reconcile
+from ..version import API_VERSION, EVENT_SCHEMA_VERSION, VERSION
 
 from ..api_models import ContractRouter
 
@@ -13,6 +16,31 @@ router = ContractRouter()
 REPAIR_ACTIONS = (
     "expired_tokens", "stale_runs", "stale_workflows", "legacy_context_slots",
     "state_drift")
+
+
+def _conversion_status(current: int | None) -> tuple[bool, str]:
+    """v1.8x #227: a v4 (or older) database still needs v4 -> v5 conversion."""
+    if current is not None and current >= db.TARGET_SCHEMA_VERSION:
+        return False, db.V18X_CONVERSION_UP_TO_DATE
+    return True, db.V18X_CONVERSION_STATUS
+
+
+@router.get("/system/meta", response_model=SystemMetaOut)
+def get_meta(conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """Read-only compatibility probe: schema/definition/API/event versions."""
+    current = db.schema_version(conn)
+    conversion_required, conversion_status = _conversion_status(current)
+    return {
+        "schema_version": db.SCHEMA_VERSION,
+        "database_schema_version": current,
+        "target_schema_version": db.TARGET_SCHEMA_VERSION,
+        "definition_schema_version": DEFINITION_SCHEMA_V2,
+        "api_version": API_VERSION,
+        "event_schema_version": EVENT_SCHEMA_VERSION,
+        "build_version": VERSION,
+        "conversion_required": conversion_required,
+        "conversion_status": conversion_status,
+    }
 
 
 @router.get("/system/reconcile", response_model=ReconcileReportOut)

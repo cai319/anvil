@@ -535,13 +535,15 @@ def test_request_handlers_do_not_read_legacy_slice_key_input():
     assert _input_read_violations(root) == []
 
 
-def test_note_write_model_declares_only_cycle_key():
-    """边界模型不再声明 slice_key；legacy 输入由校验器显式拒绝。"""
+def test_note_write_model_declares_only_canonical_inputs():
+    """边界模型不再声明 legacy 执行输入；legacy 输入由校验器显式拒绝。"""
     from anvil import schemas
 
     props = schemas.NoteWriteIn.model_json_schema()["properties"]
-    assert "cycle_key" in props
-    assert "slice_key" not in props
+    assert "cycle_id" in props
+    for legacy in ("cycle_key", "slice_key", "body_step_id", "loop_id",
+                   "loop_header_id"):
+        assert legacy not in props
 
 
 def test_public_contract_strips_legacy_without_promoting():
@@ -584,10 +586,10 @@ async def test_api_responses_expose_only_cycle_key(client, app):
     from anvil.services import tasks as tasks_service
     from anvil.util import now_iso
 
-    # v1.71 #182：请求只接受 cycle_key；响应也只出现 cycle_key。
+    # v1.8x #227：请求只接受 cycle_id；响应只暴露 cycle_key 标签。
     created = await client.post(
         "/api/v1/runs",
-        json={"role_slug": "qa-role", "cycle_key": "cycle-api"},
+        json={"role_slug": "qa-role", "cycle_id": "cycle-api"},
         headers=human_headers(),
     )
     assert created.status_code == 201, created.text

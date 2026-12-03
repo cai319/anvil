@@ -130,7 +130,7 @@ async def test_decision_created_from_slice_run_with_coordinates(client, seeded):
     assert item["slice_id"] == "S1"
     assert item["parent_slice_id"] is None
     assert item["cycle_key"] == "S1"
-    assert item["loop_id"] is None
+    assert item["loop_item_id"] is None
     assert item["run_id"] == setup["run_id"]
     assert item["questions"][0]["recommend"] == "A"
     assert [o["key"] for o in item["questions"][0]["options"]] == ["A", "B"]

@@ -9,6 +9,7 @@ from .common import (
     app,
     _call_via_entry as _call,
     _emit,
+    _reject_cycle_alias,
     _reject_slice_alias,
     DEFAULT_TASK,
     HELP_CTX,
@@ -25,20 +26,27 @@ app.add_typer(inbox_app, name="inbox")
 @inbox_app.command("check")
 def inbox_check(
     task: str = typer.Option(DEFAULT_TASK, "--task", help="任务 id（默认 $ANVIL_TASK_ID）"),
-    cycle_key: str = typer.Option(
-        None, "--cycle",
-        help="只看该迭代（cycle）（默认取当前 run 的迭代）"),
+    cycle_id: str = typer.Option(
+        None, "--cycle-id",
+        help="只看该迭代（cycle）canonical id（默认取当前 run 的迭代）"),
+    slice_id: str = typer.Option(
+        None, "--slice-id", help="只看该 slice 的未读消息"),
     slice_alias: str = typer.Option(
         None, "--slice", hidden=True, callback=_reject_slice_alias,
-        help="已移除；请使用 --cycle"),
+        help="已移除；请使用 --slice-id / --cycle-id"),
+    cycle_alias: str = typer.Option(
+        None, "--cycle", hidden=True, callback=_reject_cycle_alias,
+        help="已移除；请使用 --cycle-id"),
     task_wide: bool = typer.Option(False, "--task-wide", help="显式拉取整个任务的消息"),
     limit: int = typer.Option(30, "--limit"),
     json_out: bool = typer.Option(False, "--json"),
 ):
     """拉取 cursor 之后的未读消息（不推进 cursor）。"""
     params: dict = {"task_id": task, "limit": limit}
-    if cycle_key:
-        params["cycle_key"] = cycle_key
+    if cycle_id:
+        params["cycle_id"] = cycle_id
+    if slice_id:
+        params["slice_id"] = slice_id
     if task_wide:
         params["task_wide"] = "true"
     out = _call("GET", "/api/v1/me/inbox", params=params)
@@ -55,7 +63,7 @@ def inbox_check(
     else:
         commit_extra = ""
         if out_cycle:
-            commit_extra += f" --cycle {out_cycle}"
+            commit_extra += f" --cycle-id {out_cycle}"
         elif task_wide:
             commit_extra += " --task-wide"
         typer.echo(f"处理完后：anvil inbox commit --task {task}{commit_extra} "
@@ -66,19 +74,26 @@ def inbox_check(
 def inbox_commit(
     up_to: int = typer.Option(..., "--up-to", help="已处理到的最大消息 id"),
     task: str = typer.Option(DEFAULT_TASK, "--task", help="任务 id（默认 $ANVIL_TASK_ID）"),
-    cycle_key: str = typer.Option(
-        None, "--cycle",
-        help="提交该迭代（cycle）的 cursor"),
+    cycle_id: str = typer.Option(
+        None, "--cycle-id",
+        help="提交该迭代（cycle）的 cursor（canonical id）"),
+    slice_id: str = typer.Option(
+        None, "--slice-id", help="提交该 slice 的 cursor"),
     slice_alias: str = typer.Option(
         None, "--slice", hidden=True, callback=_reject_slice_alias,
-        help="已移除；请使用 --cycle"),
+        help="已移除；请使用 --slice-id / --cycle-id"),
+    cycle_alias: str = typer.Option(
+        None, "--cycle", hidden=True, callback=_reject_cycle_alias,
+        help="已移除；请使用 --cycle-id"),
     task_wide: bool = typer.Option(False, "--task-wide", help="提交整个任务的 cursor"),
     json_out: bool = typer.Option(False, "--json"),
 ):
     """提交 cursor（只前进；崩溃未提交会重复投递，at-least-once）。"""
     payload: dict = {"task_id": task, "up_to": up_to}
-    if cycle_key:
-        payload["cycle_key"] = cycle_key
+    if cycle_id:
+        payload["cycle_id"] = cycle_id
+    if slice_id:
+        payload["slice_id"] = slice_id
     if task_wide:
         payload["task_wide"] = True
     out = _call("POST", "/api/v1/me/inbox/commit", payload)

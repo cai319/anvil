@@ -83,7 +83,7 @@ async def test_legacy_plan_slices_workflow_stays_plain_slices_and_cycles(
     assert by_id["P1.auth.execute"]["cycle_key"] == "auth"
     assert by_id["P1.pay.execute"]["cycle_key"] == "pay"
     assert all(s["slice_kind"] == "plain" for s in body["slices"])
-    assert all(s["loop_id"] is None for s in body["slices"])
+    assert all(s["loop_item_id"] is None for s in body["slices"])
     # 旧 workflow 级 loop 模板不冒充 step 级 loop。
     assert body["loops"] == []
     # 每行独立上下文（per-slice），key 用 step_id。

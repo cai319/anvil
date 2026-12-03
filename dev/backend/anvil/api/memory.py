@@ -282,8 +282,8 @@ def write_note(body: NoteWriteIn, conn=Depends(get_db), auth: Auth = Depends(get
         raise HTTPException(status_code=422, detail=f"invalid note kind: {body.kind}")
     if scope not in services.knowledge.NOTE_SCOPES:
         raise HTTPException(status_code=422, detail=f"invalid note scope: {scope}")
-    # v1.71 #182：唯一输入是 cycle_key（legacy slice_key 由模型直接 422）。
-    slice_key = body.cycle_key
+    # v1.8x #227：公开输入是 cycle_id（legacy 执行输入由模型直接 422）。
+    slice_key = body.cycle_id
     if slice_key is None and scope == "task" and auth.run_id:
         run = conn.execute(
             "SELECT task_id, cycle_key FROM runs WHERE id=?",
