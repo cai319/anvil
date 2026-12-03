@@ -157,6 +157,11 @@ def task_cmd(
         help="clarify：任务简报 JSON；comment/mention/dispatch：消息正文文件"
              "（自动识别 UTF-8/UTF-16/GBK，Windows 上优先用此通道）",
         rich_help_panel="执行 / 协作"),
+    criteria_file: str = typer.Option(
+        None, "--criteria-file",
+        help="comment：slice 细化准则 JSON（entry/acceptance）；内部存储，"
+             "不要写进可见正文",
+        rich_help_panel="执行 / 协作"),
     message: str = typer.Option(None, "--message", "-m",
                                 help="comment/mention：正文（等价位置参数 body）",
                                 rich_help_panel="执行 / 协作"),
@@ -481,7 +486,21 @@ def task_cmd(
             typer.echo(
                 "warning: 评论中的 @ 只是文本，不会唤醒角色；请改用 "
                 "`anvil task mention <task-id> --to <role> \"...\"`。", err=True)
+        if criteria_file and not body_text:
+            body_text = "准则已记录"
         payload = {"body": body_text}
+        if criteria_file:
+            try:
+                criteria = json.loads(_read_text_file(criteria_file))
+            except json.JSONDecodeError as exc:
+                _usage_error(
+                    f"--criteria-file 不是合法 JSON: {exc}",
+                    '传 {"entry":["..."],"acceptance":["..."]}。')
+            if not isinstance(criteria, dict):
+                _usage_error(
+                    "--criteria-file 必须是 JSON 对象",
+                    '例如 {"entry":["开始条件"],"acceptance":["完成标准"]}。')
+            payload["criteria"] = criteria
         if expect_activity:
             payload["expect_activity_id"] = expect_activity
         if force:

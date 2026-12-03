@@ -78,15 +78,8 @@ def _criteria_list(value: object) -> list[str] | None:
     return out
 
 
-def parse(text: object) -> dict:
-    """解析消息里的准则块；返回 present/entry/acceptance/invalid/warning。"""
-    raw = extract_block(text)
-    if raw is None:
-        return missing()
-    try:
-        data = json.loads(raw)
-    except (TypeError, ValueError):
-        return _invalid()
+def parse_data(data: object) -> dict:
+    """Parse the structured criteria object itself."""
     if not isinstance(data, dict):
         return _invalid()
     if "entry" not in data and "acceptance" not in data:
@@ -98,6 +91,18 @@ def parse(text: object) -> dict:
     if not entry and not acceptance:
         return _invalid()
     return _result(present=True, entry=entry, acceptance=acceptance)
+
+
+def parse(text: object) -> dict:
+    """解析消息里的准则块；返回 present/entry/acceptance/invalid/warning。"""
+    raw = extract_block(text)
+    if raw is None:
+        return missing()
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return _invalid()
+    return parse_data(data)
 
 
 def for_slices(conn: sqlite3.Connection, task_id: str,
@@ -115,6 +120,7 @@ def for_slices(conn: sqlite3.Connection, task_id: str,
         "WHERE task_id=? AND kind='comment' AND step_id IS NOT NULL "
         "ORDER BY id", (task_id,)).fetchall()
     first_block: dict[str, str] = {}
+    first_data: dict[str, dict] = {}
     for row in rows:
         step = str(row["step_id"])
         expected = stages.get(step)
@@ -125,12 +131,19 @@ def for_slices(conn: sqlite3.Connection, task_id: str,
             continue
         if role in _NON_WORK_ROLES:
             continue
-        body = jloads(row["payload_json"] or "{}", {}).get("body")
+        payload = jloads(row["payload_json"] or "{}", {})
+        criteria = payload.get("criteria")
+        if isinstance(criteria, dict):
+            first_data.setdefault(step, criteria)
+            continue
+        body = payload.get("body")
         if not isinstance(body, str) or BLOCK_MARKER not in body:
             continue
         first_block.setdefault(step, body)
     return {
-        step: parse(first_block[step]) if step in first_block else missing()
+        step: (parse_data(first_data[step]) if step in first_data
+               else parse(first_block[step]) if step in first_block
+               else missing())
         for step in stages
     }
 

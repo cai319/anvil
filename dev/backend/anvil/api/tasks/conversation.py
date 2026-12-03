@@ -42,6 +42,12 @@ def context_note_task(tid: str, body: dict, conn=Depends(get_db),
 @router.post("/{tid}/comment", response_model=TaskOut)
 def comment_task(tid: str, body: CommentIn, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     _assert_session_task(conn, auth, tid)
+    if (auth.role and auth.role != "human"
+            and "```anvil-slice-criteria" in body.body):
+        raise HTTPException(
+            status_code=422,
+            detail=("do not paste the anvil-slice-criteria block into a visible "
+                    "comment; use anvil task comment --criteria-file <json>"))
     held = _held_response(conn, tid, auth, body.model_dump())
     if held is not None:
         return held
@@ -50,7 +56,7 @@ def comment_task(tid: str, body: CommentIn, conn=Depends(get_db), auth: Auth = D
         result = services.tasks.comment(
             conn, tid, auth.role or "human", body.body,
             slice_key=ctx["slice_key"], step_id=ctx["step_id"],
-            run_id=ctx["run_id"])
+            run_id=ctx["run_id"], criteria=body.criteria)
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
     events.publish("task", {"id": tid, "kind": "comment"})

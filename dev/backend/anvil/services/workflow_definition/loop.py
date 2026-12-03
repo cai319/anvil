@@ -925,12 +925,11 @@ def _cycle_requirements_block(loop: dict, *, cycle_entry: list[str],
     # T16：把细化结果记录成结构化 comment，供读模型/看板解析；缺失只提醒。
     lines.extend([
         "",
-        "首轮请用一条 `anvil task comment` 记录本 slice 细化后的准则"
-        "（系统解析后与 cycle 要求一起在看板展示；缺失只提醒，不阻断提交）：",
-        "",
-        "```anvil-slice-criteria",
-        '{"entry":["..."],"acceptance":["..."]}',
-        "```",
+        "首轮请把本 slice 细化后的准则写入 JSON 文件，并用"
+        " `anvil task comment ... --criteria-file <criteria.json> \"准则已记录\"`"
+        " 提交（系统内部存储并在看板展示；缺失只提醒，不阻断提交）。",
+        "不要把 `anvil-slice-criteria` 块、内部命令或 JSON 原样写进评论/消息正文；"
+        "可见正文只写接收方需要知道的结论、进展或请求。",
     ])
     return "\n".join(lines)
 

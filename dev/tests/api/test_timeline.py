@@ -71,3 +71,25 @@ async def test_mention_wakes_target_role(client):
     assert r.status_code == 200
     runs = (await client.get(f"{API}/runs", headers=human_headers())).json()
     assert any(run["task_id"] == "T-WAKE" and run["role_slug"] == "developer" for run in runs)
+
+
+async def test_comment_criteria_is_hidden_and_visible_block_rejected(client):
+    await _seed(client)
+    ok = await client.post(
+        f"{API}/tasks/T-TL/comment",
+        json={"body": "准则已记录",
+              "criteria": {"entry": ["开始"], "acceptance": ["完成"]}},
+        headers=auth_headers("qa-role"))
+    assert ok.status_code == 200, ok.text
+    tl = (await client.get(
+        f"{API}/tasks/T-TL/timeline", headers=auth_headers())).json()
+    comment = next(e for e in tl if e["kind"] == "comment")
+    assert comment["payload"]["body"] == "准则已记录"
+    assert "anvil-slice-criteria" not in str(comment["payload"])
+
+    bad = await client.post(
+        f"{API}/tasks/T-TL/comment",
+        json={"body": "```anvil-slice-criteria\n{}\n```"},
+        headers=auth_headers("qa-role"))
+    assert bad.status_code == 422
+    assert "--criteria-file" in bad.text

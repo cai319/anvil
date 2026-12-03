@@ -243,3 +243,19 @@ def test_strip_block_removes_all_internal_markers():
     assert "注入" not in out
     assert out.startswith("正文")
     assert out.endswith("结束")
+
+
+def test_hidden_criteria_payload_is_parsed_without_visible_block(conn):
+    tasks_service.comment(
+        conn, "T1", "developer", "准则已记录",
+        slice_key="c1", step_id="deliver.c1.implement",
+        criteria={"entry": ["隐藏入口"], "acceptance": ["隐藏验收"]})
+    criteria = slice_criteria.for_slices(
+        conn, "T1", {"deliver.c1.implement": "developer"})
+    item = criteria["deliver.c1.implement"]
+    assert item["present"] is True
+    assert item["entry"] == ["隐藏入口"]
+    assert item["acceptance"] == ["隐藏验收"]
+    timeline = tasks_service.timeline(conn, "T1")
+    body = next(e for e in timeline if e["kind"] == "comment")["payload"]["body"]
+    assert "anvil-slice-criteria" not in body

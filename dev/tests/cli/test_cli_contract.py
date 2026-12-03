@@ -582,3 +582,16 @@ def test_task_mention_stdin_reads_utf8(mock_backend):
              mock_backend, input_text=text)
     assert r.returncode == EXIT["ok"], r.stderr
     assert _Handler.bodies[-1]["message"] == text
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+def test_task_comment_criteria_file_is_structured(mock_backend, tmp_path):
+    p = tmp_path / "criteria.json"
+    p.write_text(json.dumps({"entry": ["开始"], "acceptance": ["完成"]},
+                            ensure_ascii=False), encoding="utf-8")
+    r = _run(["task", "comment", "T-0001", "准则已记录",
+              "--criteria-file", str(p)], mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    body = _Handler.bodies[-1]
+    assert body["body"] == "准则已记录"
+    assert body["criteria"] == {"entry": ["开始"], "acceptance": ["完成"]}

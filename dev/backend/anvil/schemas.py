@@ -1591,6 +1591,7 @@ class DepIn(BaseModel):
 
 class CommentIn(BaseModel):
     body: str
+    criteria: dict | None = None           # slice 细化准则（内部存储，不显示在正文）
     expect_activity_id: int | None = None  # Held Draft：发送时依据的最新活动 id
     force: bool = False                    # 知情越过 held
 
