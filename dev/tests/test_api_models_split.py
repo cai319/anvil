@@ -22,8 +22,9 @@ from anvil import api_models
 # the split. A mismatch means a model, field, route, or schema changed.
 # Re-captured for v1.8x: #221 adds the public
 # ``GET /runs/{rid}/context-packet`` route (Context Packet manifest); the
-# integration tip also adds the #233 weight/roster/reviewer contract fields.
-OPENAPI_SHA256 = "6aae8d72e27f882b131da84b7415703f5631ebf03b96c1ca3bb7c7c664265965"
+# integration tip also adds the #233 weight/roster/reviewer contract fields
+# and the #229 workflow contract rejection route.
+OPENAPI_SHA256 = "8acb2733fa7d5c6a46f10f573ab6207ca89936814c1ac6d4698182fd9e2dac6e"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
