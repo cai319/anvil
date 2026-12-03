@@ -800,7 +800,7 @@ def _subagent_hint_enabled(conn: sqlite3.Connection, *,
     return bool(row and row["subagent_hint"])
 
 
-def _render_subagent_hint(run: str | None = None) -> str:
+def _render_subagent_hint() -> str:
     """只读 Subagent Hint 区块；绝不复用兄弟片的 raw subagent 输出。"""
     lines = [
         "## 子代理调查提示（只读）",

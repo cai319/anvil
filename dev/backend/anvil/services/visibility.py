@@ -16,7 +16,6 @@ predicates so the five paths cannot drift apart.
 from __future__ import annotations
 
 import fnmatch
-import json
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
@@ -241,8 +240,7 @@ def authorize_file_read(conn: sqlite3.Connection, viewer: ViewerScope,
 
     # 1) Explicitly authorized Cycle materials cross Slice boundaries.
     for material in _authorized_material_paths(conn, viewer):
-        if target == material or _inside(target, material if material.is_dir()
-                                           else material.parent):
+        if target == material or (material.is_dir() and _inside(target, material)):
             return {"allowed": True, "visibility": VISIBILITY_CYCLE,
                     "reason": "authorized_material", "path": str(target)}
 
