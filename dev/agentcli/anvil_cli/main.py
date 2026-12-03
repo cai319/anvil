@@ -46,6 +46,7 @@ from . import action_cmds  # noqa: F401,E402
 from . import inbox_cmds  # noqa: F401,E402
 from . import subagent_cmds  # noqa: F401,E402
 from . import workflow_cmds  # noqa: F401,E402
+from . import template_cmds  # noqa: F401,E402
 from . import step_cmds  # noqa: F401,E402
 from . import lease_cmds  # noqa: F401,E402
 from . import board_cmds  # noqa: F401,E402
