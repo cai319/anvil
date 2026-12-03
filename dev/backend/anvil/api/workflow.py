@@ -89,7 +89,7 @@ def get_slices(wid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     return payload
 
 
-@router.get("/workflows/{wid}/cycles")
+@router.get("/workflows/{wid}/cycles", response_model=dict)
 def get_execution_cycles(
         wid: str,
         loop_item_id: str | None = None,
@@ -105,7 +105,7 @@ def get_execution_cycles(
         cycle_key=cycle_key, limit=limit, offset=offset)
 
 
-@router.get("/workflows/{wid}/execution-slices")
+@router.get("/workflows/{wid}/execution-slices", response_model=dict)
 def get_execution_slices(
         wid: str,
         cycle_id: str | None = None,

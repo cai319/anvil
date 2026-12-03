@@ -26,7 +26,7 @@ from anvil import api_models
 # authorities schemas, and roster/verifier field additions.
 # Re-captured for the #229 merge: added POST /workflows/{wid}/reject
 # (contract revision rejection); no model renames, only the new route.
-OPENAPI_SHA256 = "a2d79234ed95bf46a38d7c080b56b172bd7f81915847995bcb941daee92c26fe"
+OPENAPI_SHA256 = "ffdd9a550f6ba8f417755093ce608584ac4af7d43684dff33479f616cebafb33"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
