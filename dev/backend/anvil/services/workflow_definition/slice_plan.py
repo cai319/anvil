@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 from ... import run_status
+from ...db.v18x_expand import shadow_execution_expand
 from ...util import (
     ConflictError, jdumps, jloads, now_iso,
 )
@@ -609,6 +610,9 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
             new_deps = [d for d in deps if str(d) != step_id]
         workflow_state.record_step_dependencies(
             conn, wid, row["step_id"], jdumps(new_deps), now=now)
+    # v1.8x #242: keep the canonical execution tables in sync as runtime
+    # slices are added; reads no longer fall back to workflow_steps.
+    shadow_execution_expand(conn, wid)
     return last_decide
 
 
@@ -701,6 +705,8 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
              raw.get("parent_slice_id"), raw.get("slice_index"),
              jdumps(raw.get("cycle_spec") or {}), "pending", now),
         )
+    # v1.8x #242: runtime consumer loops become canonical Slices immediately.
+    shadow_execution_expand(conn, wid)
 
 
 def _expand_runtime_consumer_loops(conn: sqlite3.Connection, wf: dict,

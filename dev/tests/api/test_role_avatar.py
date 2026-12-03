@@ -354,6 +354,12 @@ def test_legacy_roles_table_gets_avatar_column(tmp_path):
         "enabled INTEGER NOT NULL DEFAULT 1)"
     )
     raw.execute(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, "
+        "updated_at TEXT NOT NULL)")
+    raw.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES "
+        "('schema.version','5','2026-01-01T00:00:00+00:00')")
+    raw.execute(
         "INSERT INTO roles (slug, display_name, avatar_color, home_path, "
         "definition_json, created_at, updated_at, enabled) "
         "VALUES ('legacy-role', 'Legacy Role', '#123456', ?, "

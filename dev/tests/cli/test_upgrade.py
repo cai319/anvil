@@ -56,19 +56,23 @@ def test_check_current_database(tmp_path):
     result = _invoke("--check", "--db", str(path), "--json")
     assert result.exit_code == 0, _output(result)
     payload = json.loads(result.output)
-    assert payload["current_version"] == db.SCHEMA_VERSION
+    assert payload["current_version"] == db.SCHEMA_VERSION == 5
     assert payload["expected_version"] == db.SCHEMA_VERSION
     assert payload["pending"] is False
+    assert payload["conversion_required"] is False
+    assert payload["conversion_status"] == "up-to-date"
 
 
 def test_check_reports_v4_to_v5_conversion_required(tmp_path):
-    """v1.8x #227: current v4 data still needs the offline v4 -> v5 converter."""
+    """v1.8x #242: v4 data needs the offline v4 -> v5 converter; no online path."""
     path = _new_db(tmp_path)
+    _set_version(path, 4)
     result = _invoke("--check", "--db", str(path), "--json")
-    assert result.exit_code == 0, _output(result)
+    assert result.exit_code == 3, _output(result)
     payload = json.loads(result.output)
-    assert payload["current_version"] == db.SCHEMA_VERSION
-    assert payload["target_version"] == db.TARGET_SCHEMA_VERSION
+    assert payload["current_version"] == 4
+    assert payload["target_version"] == db.TARGET_SCHEMA_VERSION == 5
+    assert payload["pending"] is True
     assert payload["conversion_required"] is True
     assert payload["conversion_status"] == "requires-1.8x-conversion"
 
@@ -80,6 +84,7 @@ def test_check_reports_conversion_up_to_date_for_v5_database(tmp_path):
     path = _new_db(tmp_path)
     _set_version(path, db.TARGET_SCHEMA_VERSION)
     result = _invoke("--check", "--db", str(path), "--json")
+    assert result.exit_code == 0, _output(result)
     payload = json.loads(result.output)
     assert payload["conversion_required"] is False
     assert payload["conversion_status"] == "up-to-date"
@@ -120,22 +125,22 @@ def test_backup_creates_openable_database(tmp_path):
         conn.close()
 
 
-def test_migrate_updates_version_and_creates_backup(tmp_path):
+def test_migrate_fails_closed_for_a_v4_database(tmp_path):
+    """`--migrate` must not migrate in place; the offline converter is the path."""
     path = _new_db(tmp_path)
-    _set_version(path, 0)
-    result = _invoke("--migrate", "--db", str(path), "--json")
-    assert result.exit_code == 0, _output(result)
-    payload = json.loads(result.output)
-    assert payload["current_version"] == db.SCHEMA_VERSION
+    _set_version(path, 4)
+    result = _invoke("--migrate", "--db", str(path))
+    assert result.exit_code == 3, _output(result)
+    assert "anvil migrate-1.8x" in _output(result)
     conn = sqlite3.connect(str(path))
     try:
         row = conn.execute(
             "SELECT value FROM settings WHERE key=?",
             (db.SCHEMA_VERSION_KEY,)).fetchone()
-        assert row[0] == str(db.SCHEMA_VERSION)
+        assert row[0] == "4"
     finally:
         conn.close()
-    assert list((tmp_path / "backups").glob("anvil-pre-upgrade-*.db"))
+    assert not list((tmp_path / "backups").glob("anvil-pre-upgrade-*.db"))
 
 
 def test_doctor_reports_integrity_and_version(tmp_path):
@@ -183,29 +188,32 @@ def test_migrate_requires_existing_database(tmp_path):
     assert "不存在" in _output(result)
 
 
-def test_v1686_snapshot_check_backup_migrate_are_consistent(tmp_path):
-    """#review-B7: a real v1.68.6 DB reports a pending migration, --migrate
-    backs up first, and both --check and the DB agree on version 2."""
+def test_v1686_snapshot_reports_conversion_and_refuses_online_migrate(tmp_path):
+    """A real v1.68.6 DB is fail-closed: --check points at the converter and
+    --migrate exits 3 without touching the source database."""
     path = _restore_snapshot(tmp_path)
 
     check = _invoke("--check", "--db", str(path), "--json")
     assert check.exit_code == 3, _output(check)
     check_payload = json.loads(check.output)
     assert check_payload["current_version"] == 1
-    assert check_payload["expected_version"] == db.SCHEMA_VERSION
+    assert check_payload["expected_version"] == db.SCHEMA_VERSION == 5
     assert check_payload["pending"] is True
+    assert check_payload["conversion_required"] is True
+    assert check_payload["conversion_status"] == "requires-1.8x-conversion"
 
     backup = _invoke("--backup", "--db", str(path), "--json")
     assert backup.exit_code == 0, _output(backup)
     assert Path(json.loads(backup.output)["backup"]).exists()
 
-    migrated = _invoke("--migrate", "--db", str(path), "--json")
-    assert migrated.exit_code == 0, _output(migrated)
-    payload = json.loads(migrated.output)
-    assert payload["before"] == 1
-    assert payload["current_version"] == db.SCHEMA_VERSION
-    assert list((tmp_path / "backups").glob("anvil-pre-upgrade-*.db"))
+    migrated = _invoke("--migrate", "--db", str(path))
+    assert migrated.exit_code == 3, _output(migrated)
+    assert "anvil migrate-1.8x" in _output(migrated)
 
-    after = _invoke("--check", "--db", str(path), "--json")
-    assert after.exit_code == 0, _output(after)
-    assert json.loads(after.output)["current_version"] == db.SCHEMA_VERSION
+    conn = sqlite3.connect(str(path))
+    try:
+        assert conn.execute(
+            "SELECT value FROM settings WHERE key=?",
+            (db.SCHEMA_VERSION_KEY,)).fetchone()[0] == "1"
+    finally:
+        conn.close()

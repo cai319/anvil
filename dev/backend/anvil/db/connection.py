@@ -11,6 +11,8 @@ from pathlib import Path
 from .constants import (
     SCHEMA_VERSION,
     SCHEMA_VERSION_KEY,
+    V18X_MIGRATE_COMMAND,
+    ConversionRequiredError,
     SchemaVersionError,
     _set_setting,
     _setting,
@@ -170,22 +172,31 @@ def _raw_connect(path: str) -> sqlite3.Connection:
     return conn
 
 
-def connect(path: str) -> sqlite3.Connection:
-    """建库/升级（含建表）。仅在 create_app 时调用一次，建表后即关。
+def _conversion_required(path: str, current: int | None) -> ConversionRequiredError:
+    seen = "missing" if current is None else f"schema.version={current}"
+    return ConversionRequiredError(
+        f"database {path} uses the pre-v1.8x schema ({seen}). This Anvil "
+        f"build only opens schema v{SCHEMA_VERSION}; online v4 -> v5 migration "
+        "is intentionally disabled. Convert a copy offline first:\n"
+        f"  {V18X_MIGRATE_COMMAND}\n"
+        "The source database is left untouched. Then point ANVIL_SQLITE_PATH "
+        "(or --db) at the new v5 file. v5 databases cannot be opened by 1.7x.",
+        current_version=current, path=path)
 
+
+def connect(path: str) -> sqlite3.Connection:
+    """建库（含建表）。仅在 create_app 时调用一次，建表后即关。
+
+    - 新库/空库：直接按当前版本（v5）初始化。
+    - 已存在且 schema.version 低于 v5（包括无版本键的旧库）：**失败关闭**，
+      抛出 :class:`ConversionRequiredError`，不做在线迁移/备份/写入。
     - 数据库版本高于代码版本：启动前拒绝，不执行任何 schema 写入。
-    - 无版本/旧版本：先在线备份，再跑幂等迁移，成功后写回当前版本。
-    - 迁移失败：恢复迁移前备份并拒绝启动。
+    - 初始化失败：清理本次新建的半成品库文件后拒绝启动。
     """
     target = None if path == ":memory:" else Path(path)
     existed = bool(
         target is not None and target.exists() and target.stat().st_size > 0)
     conn = _raw_connect(path)
-    if path != ":memory:":
-        # journal_mode 是库级持久属性：只在初始化时切换 WAL 一次；
-        # 请求连接（open_conn）不再重复设置。
-        conn.execute("PRAGMA journal_mode=WAL;")
-    backup: Path | None = None
     try:
         current = schema_version(conn)
         if current is not None and current > SCHEMA_VERSION:
@@ -193,9 +204,17 @@ def connect(path: str) -> sqlite3.Connection:
                 f"database schema version {current} is newer than this "
                 f"Anvil build ({SCHEMA_VERSION}); upgrade Anvil or use a "
                 "matching database backup")
-        pending = current is None or current < SCHEMA_VERSION
-        if pending and existed and target is not None:
-            backup = _backup_database(conn, target)
+        if current is not None and current < SCHEMA_VERSION:
+            raise _conversion_required(path, current)
+        if current is None and existed:
+            # A non-empty database without a version key predates versioned
+            # migrations; it must go through the same offline conversion.
+            raise _conversion_required(path, None)
+        if path != ":memory:":
+            # journal_mode 是库级持久属性：只在初始化时切换 WAL 一次；
+            # 请求连接（open_conn）不再重复设置。放在版本守卫之后，确保旧库
+            # 在失败关闭前不会被写入任何 schema/头部状态。
+            conn.execute("PRAGMA journal_mode=WAL;")
         try:
             schema.init_schema(conn)
             legacy_failed = count_legacy_failed_workflows(conn)
@@ -203,18 +222,15 @@ def connect(path: str) -> sqlite3.Connection:
                 logger.warning(
                     "found %d workflow row(s) with non-existent status='failed'; "
                     "reads alias them to 'terminated' (no rewrite)", legacy_failed)
-            if pending:
-                _set_setting(conn, SCHEMA_VERSION_KEY, str(SCHEMA_VERSION))
-                conn.commit()
+            _set_setting(conn, SCHEMA_VERSION_KEY, str(SCHEMA_VERSION))
+            conn.commit()
         except BaseException:
             try:
                 conn.rollback()
             except sqlite3.Error:
                 pass
             conn.close()
-            if backup is not None and target is not None:
-                _restore_database(target, backup)
-            elif target is not None and not existed:
+            if target is not None and not existed:
                 _remove_db_files(target)
             raise
         if target is not None:

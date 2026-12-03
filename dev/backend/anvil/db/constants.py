@@ -8,22 +8,40 @@ from datetime import datetime, timezone
 logger = logging.getLogger("anvil.db")
 
 # v1.72 aggregate schema step: `task_deliverables.finding_id` links an explicit
-# deliverable to a single finding. Bumping to 4 makes the pre-upgrade backup fire
-# for a v1.71 (`schema.version=3`) database before the column/index migration.
-SCHEMA_VERSION = 4
+# deliverable to a single finding.
+#
+# v1.8x #242: the execution model moved to the explicit v5 schema written by the
+# offline v4 -> v5 converter (#238). An existing v4 (or older) database is NOT
+# upgraded in place: startup and `anvil upgrade --migrate` fail closed and point
+# the operator at `anvil migrate-1.8x`. New/empty databases initialize at v5.
+SCHEMA_VERSION = 5
 
-# v1.8x #227: target on-disk model written by the offline v4 -> v5 converter
-# (#238). The online build still reads/writes v4 until the conversion runs, but
-# `anvil upgrade --check` and `/system/meta` must report conversion state.
+# v1.8x #227: target on-disk model written by the offline v4 -> v5 converter.
+# Online builds only open databases that already carry this version.
 TARGET_SCHEMA_VERSION = 5
 V18X_CONVERSION_STATUS = "requires-1.8x-conversion"
 V18X_CONVERSION_UP_TO_DATE = "up-to-date"
+V18X_MIGRATE_COMMAND = "anvil migrate-1.8x --from <v4.db> --to <v5.db>"
 
 SCHEMA_VERSION_KEY = "schema.version"
 
 
 class SchemaVersionError(RuntimeError):
     """数据库 schema 版本高于当前代码可理解的版本。"""
+
+
+class ConversionRequiredError(SchemaVersionError):
+    """An existing pre-v5 database must be converted offline before startup.
+
+    Carries the on-disk version (``None`` for a legacy database without a
+    ``schema.version`` key) so callers/CLI can render the exact commands.
+    """
+
+    def __init__(self, message: str, *, current_version: int | None = None,
+                 path: str | None = None):
+        super().__init__(message)
+        self.current_version = current_version
+        self.path = path
 
 
 def _setting(conn: sqlite3.Connection, key: str) -> str | None:

@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.72.1（Windows WSL2 直跑改用 `--exec`、产物导出根目录与 `export_error` 修复、Codex 金丝雀/`CODEX_HOME`/宿主标记清洗、兼容矩阵按 `env_contract` 过滤。包含 v1.72 交付件收敛、v1.71 契约收口与按任务并发、v1.70 状态可信与结构收敛、v1.68.6 WSL2 直跑、v1.68.x Windows 沙箱与交付件/问题板、v1.67 授权/CAS/UTC、v1.66 模板化提示词与 loop v2）
+- **当前版本**：v1.80.0（v1.8x 执行模型：显式 Slice/Cycle/Loop、离线 v4→v5 转换、canonical 读模型、Context Packet/CIC、证据与发布；`schema.version=5` 数据库只能由 1.8x 打开。升级必须先做离线转换，见 [从 v1.7x 升级到 v1.8x](#25-从-v17x-升级到-v18x)）
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -155,6 +155,63 @@ anvil init
 ### 2.4 停止
 
 后端终端按 `Ctrl+C`。Anvil 会终止活跃 Agent 子进程，把未完成运行标记为 `suspended`，并保留角色 `session_id`。
+
+### 2.5 从 v1.7x 升级到 v1.8x
+
+> **重要**：v1.8x 使用 `schema.version=5`。旧的 v1.7x 数据库（`schema.version=4` 或更早）
+> **不会在线迁移**：1.8x 启动时检测到旧库会**失败关闭**，`anvil upgrade --migrate` 也会
+> 拒绝执行，并提示使用离线转换。v5 数据库**不能**被 1.7x 打开；不要同时让 1.7x 与 1.8x
+> 指向同一个在线数据库。
+
+升级步骤（**目标库必须是新文件，源库保持只读不动**）：
+
+1. **停止所有 Anvil 进程与 Agent 子进程**，确认没有进程在写 `data/anvil.db`。
+2. **备份整个数据目录**（至少 `data/`：`anvil.db`、`agents/`、`repos/`、`runtimes/`、
+   `task-workspaces/`）到带时间戳的位置，并记录当前版本与 db 路径。
+3. **离线转换到新目标路径**（不要覆盖源库）：
+
+   ```bash
+   # macOS / Linux
+   anvil migrate-1.8x --from /path/to/data/anvil.db \
+       --to /path/to/data-v5/anvil.db \
+       --report /path/to/migrate-report.json \
+       --quarantine /path/to/migrate-quarantine.json
+   ```
+
+   ```powershell
+   # Windows（路径可用反斜杠；含空格/中文的路径请加引号，JSON 报告为 UTF-8）
+   anvil migrate-1.8x --from "C:\Users\<你>\anvil\data\anvil.db" `
+       --to "C:\Users\<你>\anvil\data-v5\anvil.db" `
+       --report "C:\Users\<你>\anvil\migrate-report.json" `
+       --quarantine "C:\Users\<你>\anvil\migrate-quarantine.json"
+   ```
+
+   转换器以只读方式打开源库，写入独立 v5 目标库；歧义行进入 quarantine/报告，
+   不会猜测地址。转换消耗时间与数据量成正比，期间不要启动旧版本写入源库。
+4. **切换数据目录/db 路径**：把 `ANVIL_DATA_DIR` 指向新目录（或把 `ANVIL_SQLITE_PATH`
+   指向新的 `anvil.db`），并确保新目录中 `agents/`、`repos/`、`runtimes/` 等与 v5 库配套。
+   不要修改源库，也不要让 1.7x 继续指向新库。
+5. **启动 1.8x 后验证**：
+
+   ```bash
+   anvil upgrade --check                    # 期望 current_version=5 / conversion: up-to-date
+   curl -s http://127.0.0.1:7317/api/v1/system/meta   # 需要鉴权头；conversion_status=up-to-date
+   ```
+
+   治理页/`/system/meta` 还会展示 `schema_version`、`target_schema_version`、事件 schema
+   与 API 版本，便于与 [兼容矩阵](docs/compatibility-v1.8x.md) 对照。
+6. **保留源库用于回退**：源 v4 库在切换前从未被修改，可直接作为回退点。切回旧版本前
+   必须停止 1.8x；但注意 v5 库在切换后若接收了新事实（新任务/run/证据/知识），再切回
+   v4 会**丢失这些新增事实**。回退边界与对账字段见
+   [docs/migration-v1.8x.md](docs/migration-v1.8x.md)。
+
+Windows 补充：
+
+- 路径统一按 UTF-8 处理，支持空格、`#`、中文目录；`file:` URI 的盘符与分隔符由转换器
+  规范化，无需手工转义。
+- 若曾在 Windows 上用 WSL2 运行旧版本，请分别确认 `%USERPROFILE%`（Windows）与
+  WSL 内数据目录都已停止写入；转换只应对一个确定的源库执行。
+- 不要把 v5 目标库放在同步盘/网络盘上边转换边写入；先完成转换与对账，再切换。
 
 ## 3. 使用指南
 
@@ -642,7 +699,7 @@ cd dev
 pytest tests/ -q
 ```
 
-当前基线：**2356 passed + 77 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
+当前基线：**2921 passed + 79 skipped**（CLI 契约需要 `ANVIL_BIN`，模型评测需要
 `ANVIL_COLLAB_EVAL_CMD`；未设置时相关用例跳过）。v1.70.0 覆盖重启恢复/CAS/终态
 守卫/对账只读/stage 重置/读接口授权/canary 版本化、热路径索引与有界查询、SSE 事件
 驱动、前端刷新门控与缓存、模块拆分与契约类型；v1.68.6 覆盖 WSL2 直跑、
@@ -852,6 +909,10 @@ anvil init
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [docs/v1.80.0-release.md](docs/v1.80.0-release.md)：v1.80.0 v1.8x 执行模型、破坏性变更、升级与回退边界
+- [docs/compatibility-v1.8x.md](docs/compatibility-v1.8x.md)：v1.8x 兼容性矩阵（DB/API/CLI/事件/Manifest/离线转换）
+- [docs/v1.80.0-acceptance.md](docs/v1.80.0-acceptance.md)：v1.80.0 验收报告（CTX/R/P、迁移、Windows、性能门禁）
+- [docs/migration-v1.8x.md](docs/migration-v1.8x.md)：离线 v4→v5 转换、对账与回退边界
 - [docs/v1.72.1-release.md](docs/v1.72.1-release.md)：v1.72.1 WSL 直跑/产物导出/Codex 自检修复、升级与冒烟清单
 - [docs/v1.72.0-release.md](docs/v1.72.0-release.md)：v1.72.0 交付件核心优先、finding 关联产物、简报/loop 修复、升级/回滚
 - [docs/v1.71.0-release.md](docs/v1.71.0-release.md)：v1.71.0 契约收口、单写者状态、按任务并发、模块拆分与测试治理、升级/回滚

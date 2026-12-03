@@ -15,19 +15,28 @@ async def test_system_meta_returns_all_versions(client):
     assert r.status_code == 200, r.text
     body = r.json()
 
-    assert body["schema_version"] >= 4
+    assert body["schema_version"] == 5
     assert body["target_schema_version"] == 5
     assert body["definition_schema_version"] == DEFINITION_SCHEMA_V2
     assert body["api_version"] == API_VERSION
     assert body["event_schema_version"] == EVENT_SCHEMA_VERSION
     assert body["build_version"]
-    assert body["database_schema_version"] == body["schema_version"]
+    assert body["database_schema_version"] == body["schema_version"] == 5
 
 
-async def test_system_meta_reports_v4_to_v5_conversion(client):
+async def test_system_meta_reports_v5_as_up_to_date(client):
     body = (await client.get(f"{API}/system/meta", headers=auth_headers())).json()
-    assert body["conversion_required"] is True
-    assert body["conversion_status"] == "requires-1.8x-conversion"
+    assert body["conversion_required"] is False
+    assert body["conversion_status"] == "up-to-date"
+
+
+def test_system_meta_reports_a_v4_database_as_conversion_required():
+    """The probe must keep flagging a v4 database as needing conversion."""
+    from anvil.api.system import _conversion_status
+
+    assert _conversion_status(4) == (True, "requires-1.8x-conversion")
+    assert _conversion_status(None) == (True, "requires-1.8x-conversion")
+    assert _conversion_status(5) == (False, "up-to-date")
 
 
 async def test_system_meta_is_documented_with_a_typed_response(app):

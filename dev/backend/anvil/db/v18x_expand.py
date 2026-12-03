@@ -11,6 +11,7 @@ import json
 import sqlite3
 
 from .constants import _add_column, _has_column, _set_setting, _setting
+from .v18x_split_plan import ensure_split_plan_expand
 
 
 _EXECUTION_SCHEMA = (
@@ -161,9 +162,10 @@ def shadow_execution_expand(conn: sqlite3.Connection, workflow_id: str,
     it does not change any v1.7x read path.
     """
     ensure_execution_expand(conn)
+    ensure_split_plan_expand(conn)
     rows = [
         dict(row) for row in conn.execute(
-            "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY step_id",
+            "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid",
             (workflow_id,),
         )
     ]
@@ -254,7 +256,13 @@ def shadow_execution_expand(conn: sqlite3.Connection, workflow_id: str,
         if old_slice_kind != "loop_body":
             loop_id = ""
             logical_step_id = ""
-            cycle_key = ""
+            # Flat Slices have no Cycle (``cycle_id`` stays null). A legacy
+            # ``slice_key`` grouping (static slices) is preserved as a label so
+            # the public Slice/Cycle read model keeps grouping them; a standalone
+            # step's self-key is omitted to keep the canonical API's flat
+            # Slice ``cycle_key`` null.
+            label = str(row.get("cycle_key") or row.get("slice_key") or "")
+            cycle_key = label if label and label != step_id else ""
         loop_item_id = _hid("loop_", workflow_id, loop_id) if loop_id else None
         cycle_id = (
             _hid("cyc_", workflow_id, loop_id, cycle_key)
@@ -318,6 +326,87 @@ def shadow_execution_expand(conn: sqlite3.Connection, workflow_id: str,
                 row.get("updated_at") or row.get("created_at") or "",
             ),
         )
+    _persist_cycle_rows(conn, workflow_id, rows)
+
+
+def _cycle_spec(row: dict) -> dict:
+    try:
+        value = json.loads(row.get("cycle_spec_json") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _persist_cycle_rows(conn: sqlite3.Connection, workflow_id: str,
+                        rows: list[dict]) -> None:
+    """Persist canonical ``cycles`` metadata for loop Slices (#242).
+
+    The offline converter writes these rows for v4 data; fresh v1.8x workflows
+    get them here so the Slice/Cycle read model never has to fall back to the
+    legacy ``workflow_steps`` table for delivers/acceptance/blocked_by.
+    """
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for row in rows:
+        if str(row.get("slice_kind") or "") != "loop_body":
+            continue
+        loop_id = str(row.get("loop_id") or "")
+        cycle_key = str(row.get("cycle_key") or row.get("slice_key") or "")
+        if loop_id and cycle_key:
+            groups.setdefault((loop_id, cycle_key), []).append(row)
+    if not groups:
+        return
+    known = {key for key in groups}
+    for (loop_id, cycle_key), members in groups.items():
+        spec = _cycle_spec(members[0])
+        cycle_id = _hid("cyc_", workflow_id, loop_id, cycle_key)
+        blocked_by = [
+            _hid("cyc_", workflow_id, loop_id, str(blocker))
+            for blocker in (spec.get("blocked_by") or [])
+            if (loop_id, str(blocker)) in known
+        ]
+        entry = next(
+            (row for row in members
+             if row.get("slice_index") is not None
+             and int(row.get("slice_index")) == 0), None)
+        created_at = next(
+            (str(row.get("created_at") or row.get("updated_at") or "")
+             for row in members if row.get("created_at") or row.get("updated_at")),
+            "")
+        loop_item_id = _hid("loop_", workflow_id, loop_id)
+        split_plan_id = _hid("sp_", workflow_id, loop_id, cycle_key)
+        values = (
+            cycle_id,
+            workflow_id,
+            loop_item_id,
+            cycle_key,
+            str(spec.get("title") or cycle_key),
+            json.dumps(spec.get("delivers") or [], ensure_ascii=False),
+            json.dumps(spec.get("acceptance") or [], ensure_ascii=False),
+            json.dumps(spec.get("entry") or [], ensure_ascii=False),
+            json.dumps(blocked_by, ensure_ascii=False),
+            "{}",
+            "published",
+            split_plan_id,
+            (str(entry.get("body_step_id") or "") if entry else None),
+            created_at,
+        )
+        # A real Split Plan already owns ``(loop_item_id, cycle_key)``. Never
+        # delete or overwrite it: shadow cycles are best-effort labels for
+        # legacy workflows, so ignore uniqueness conflicts and only refresh a
+        # row that this shadow path created.
+        conn.execute(
+            "INSERT OR IGNORE INTO cycles (cycle_id, workflow_id, loop_item_id, "
+            "cycle_key, title, delivers_json, acceptance_json, entry_json, "
+            "blocked_by_json, role_overrides_json, state, split_plan_id, "
+            "entry_logical_step_id, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", values)
+        conn.execute(
+            "UPDATE cycles SET title=?, delivers_json=?, acceptance_json=?, "
+            "entry_json=?, blocked_by_json=?, entry_logical_step_id=? "
+            "WHERE cycle_id=? AND split_plan_id=?",
+            (values[4], values[5], values[6], values[7], values[8], values[12],
+             cycle_id, split_plan_id),
+        )
 
 
 def backfill_execution_expand(conn: sqlite3.Connection, *,
@@ -343,7 +432,7 @@ def backfill_execution_expand(conn: sqlite3.Connection, *,
     for workflow_id in workflows:
         rows = [
             dict(row) for row in conn.execute(
-                "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY step_id",
+                "SELECT * FROM workflow_steps WHERE workflow_id=? ORDER BY rowid",
                 (workflow_id,),
             )
         ]
@@ -387,23 +476,35 @@ def backfill_execution_expand(conn: sqlite3.Connection, *,
 
 def sync_flat_slice(conn: sqlite3.Connection, workflow_id: str,
                     slice_id: str) -> None:
-    """Mirror a flat step's lifecycle fields into its shadow Slice row."""
-    ensure_execution_expand(conn)
+    """Mirror a step's lifecycle fields into its canonical Slice row.
+
+    v1.8x #242: the legacy ``workflow_steps`` table remains the scheduler's
+    write surface for compatibility, but reads come from ``workflow_slices``.
+    Every lifecycle write therefore mirrors status/run/lease/fence for *both*
+    flat and loop Slices; the function name is kept for the existing call
+    sites (``workflow_state`` is the single writer).
+
+    This runs on the hot step-update path, so it deliberately does **not**
+    re-apply the execution schema; ``db.connect`` initializes it. A raw
+    connection without init simply has nothing to mirror into.
+    """
     row = conn.execute(
-        "SELECT * FROM workflow_steps WHERE workflow_id=? AND step_id=?",
+        "SELECT status, run_id, lease_id, fence_token, updated_at "
+        "FROM workflow_steps WHERE workflow_id=? AND step_id=?",
         (workflow_id, slice_id)).fetchone()
     if row is None:
         return
-    if str(row["slice_kind"] or "plain") != "plain":
+    try:
+        conn.execute(
+            "UPDATE workflow_slices SET status=?, run_id=?, lease_id=?, "
+            "fence_token=?, updated_at=? WHERE workflow_id=? AND slice_id=?"
+            " AND slice_kind IN ('flat','loop_slice')",
+            (row["status"], row["run_id"], row["lease_id"],
+             int(row["fence_token"] or 0), row["updated_at"],
+             workflow_id, slice_id),
+        )
+    except sqlite3.OperationalError:
         return
-    conn.execute(
-        "UPDATE workflow_slices SET status=?, run_id=?, lease_id=?, "
-        "fence_token=?, updated_at=? WHERE workflow_id=? AND slice_id=? "
-        "AND slice_kind='flat'",
-        (row["status"], row["run_id"], row["lease_id"],
-         int(row["fence_token"] or 0), row["updated_at"],
-         workflow_id, slice_id),
-    )
 
 
 def reconcile_execution_expand(conn: sqlite3.Connection, workflow_id: str) -> dict:

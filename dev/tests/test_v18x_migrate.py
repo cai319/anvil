@@ -48,6 +48,13 @@ def _step(conn, wid, step_id, *, kind="plain", title=None, role="r1",
 def _seed_v4(path: Path) -> Path:
     conn = db.connect(str(path))
     try:
+        # v1.8x #242: db.connect now bootstraps v5. Emulate a real v4 source
+        # for the offline converter: stamp schema.version=4 (the converter
+        # clones the executable tables, so the empty v5 tables are harmless).
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES "
+            "('schema.version','4',?) ON CONFLICT(key) DO UPDATE SET "
+            "value=excluded.value, updated_at=excluded.updated_at", (NOW,))
         conn.execute(
             "INSERT INTO tasks (id, title, status, created_at, updated_at) "
             "VALUES ('T1','迁移任务','todo',?,?)", (NOW, NOW))
@@ -357,6 +364,10 @@ def _seed_ambiguous_v4(path: Path) -> Path:
     """Minimal fixture where slice_key collides with a step and a cycle."""
     conn = db.connect(str(path))
     try:
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES "
+            "('schema.version','4',?) ON CONFLICT(key) DO UPDATE SET "
+            "value=excluded.value, updated_at=excluded.updated_at", (NOW,))
         conn.execute(
             "INSERT INTO tasks (id, title, status, created_at, updated_at) "
             "VALUES ('T1','歧义任务','todo',?,?)", (NOW, NOW))

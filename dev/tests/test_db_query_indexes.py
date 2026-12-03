@@ -125,6 +125,18 @@ def test_legacy_snapshot_gains_hot_path_indexes(tmp_path, name):
     target = tmp_path / f"{name}.db"
     with gzip.open(FIXTURES / f"{name}.db.gz", "rb") as src:
         target.write_bytes(src.read())
+    # v1.8x #242: pre-v5 snapshots are fail-closed; init_schema (including the
+    # hot-path indexes) still runs idempotently for a database declared as v5.
+    raw = sqlite3.connect(str(target))
+    try:
+        raw.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES "
+            "('schema.version','5','2026-01-01T00:00:00+00:00') "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at")
+        raw.commit()
+    finally:
+        raw.close()
 
     conn = db.connect(str(target))
     try:

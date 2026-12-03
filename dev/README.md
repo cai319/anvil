@@ -17,6 +17,20 @@ Anvil 是本地运行的多 Agent 编排服务；产品功能、安装（含 Win
 - 数据目录与源码分离：`ANVIL_DATA_DIR` 默认 `../data`，含 `agents/<slug>/`、
   `repos/`、`runtimes/*.yaml`、`anvil.db`
 
+## 数据库 schema（v1.8x）
+
+- 新建/空数据库直接初始化到 `schema.version=5`。
+- 已存在的 v4（或更早）数据库**不会在线迁移**：`db.connect` 与
+  `anvil upgrade --migrate` 都会失败关闭，并给出离线转换命令。源库保持不动。
+- 从 v1.7x 升级：停止服务 → 备份 `data/` → 对新目标路径执行
+  `anvil migrate-1.8x --from <v4.db> --to <v5.db>` → 切换 `ANVIL_DATA_DIR` /
+  `ANVIL_SQLITE_PATH` → `anvil upgrade --check`（期望 `conversion: up-to-date`）
+  与 `GET /api/v1/system/meta` 验证。完整步骤、Windows 路径与回退边界见根
+  [README 的升级章节](../README.md#25-从-v17x-升级到-v18x) 与
+  [`docs/migration-v1.8x.md`](../docs/migration-v1.8x.md)。
+- v5 数据库不能被 1.7x 打开；不要让两个版本指向同一个在线库。
+- 转换器/兼容性细节见 [`docs/compatibility-v1.8x.md`](../docs/compatibility-v1.8x.md)。
+
 ## 本地开发
 
 ### 后端
@@ -59,7 +73,7 @@ pip install pytest pytest-asyncio
 pytest tests/ -q
 ```
 
-当前基线：**2140 passed / 77 skipped**。`dev/.venv` 必须安装 `langgraph`，否则
+当前基线：**2921 passed / 79 skipped**。`dev/.venv` 必须安装 `langgraph`，否则
 `conftest` 的 `importorskip` 会静默跳过全部用例；CLI 契约测试需要 `ANVIL_BIN`，
 模型评测需要 `ANVIL_COLLAB_EVAL_CMD`。
 
