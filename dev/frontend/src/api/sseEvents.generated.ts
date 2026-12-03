@@ -4,14 +4,35 @@
 export type SseTopic = "connected" | "tick" | "task" | "proposal";
 
 export interface ConnectedPayload {
+  task_id?: string | null;
+  workflow_id?: string | null;
+  loop_item_id?: string | null;
+  cycle_id?: string | null;
+  slice_id?: string | null;
+  run_id?: string | null;
+  attempt_id?: string | null;
   [key: string]: unknown;
 }
 
 export interface TickPayload {
+  task_id?: string | null;
+  workflow_id?: string | null;
+  loop_item_id?: string | null;
+  cycle_id?: string | null;
+  slice_id?: string | null;
+  run_id?: string | null;
+  attempt_id?: string | null;
   [key: string]: unknown;
 }
 
 export interface TaskPayload {
+  task_id?: string | null;
+  workflow_id?: string | null;
+  loop_item_id?: string | null;
+  cycle_id?: string | null;
+  slice_id?: string | null;
+  run_id?: string | null;
+  attempt_id?: string | null;
   id?: string | null;
   kind?: string | null;
   status?: string | null;
@@ -24,14 +45,19 @@ export interface TaskPayload {
   by?: string | null;
   target?: string | null;
   role?: string | null;
-  step?: string | null;
   action_id?: string | null;
-  workflow_id?: string | null;
   round?: number | null;
   [key: string]: unknown;
 }
 
 export interface ProposalPayload {
+  task_id?: string | null;
+  workflow_id?: string | null;
+  loop_item_id?: string | null;
+  cycle_id?: string | null;
+  slice_id?: string | null;
+  run_id?: string | null;
+  attempt_id?: string | null;
   id?: string | null;
   kind?: string | null;
   status?: string | null;
@@ -39,7 +65,7 @@ export interface ProposalPayload {
 }
 
 export type AnvilEvent =
-  | { topic: "connected"; payload: ConnectedPayload; at: string }
-  | { topic: "tick"; payload: TickPayload; at: string }
-  | { topic: "task"; payload: TaskPayload; at: string }
-  | { topic: "proposal"; payload: ProposalPayload; at: string };
+  | { topic: "connected"; payload: ConnectedPayload; event_schema_version: number; at: string }
+  | { topic: "tick"; payload: TickPayload; event_schema_version: number; at: string }
+  | { topic: "task"; payload: TaskPayload; event_schema_version: number; at: string }
+  | { topic: "proposal"; payload: ProposalPayload; event_schema_version: number; at: string };

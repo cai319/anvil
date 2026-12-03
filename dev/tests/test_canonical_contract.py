@@ -68,6 +68,15 @@ def test_no_unallowlisted_legacy_names_in_sse():
     )
 
 
+def test_no_unallowlisted_legacy_names_in_event_catalog():
+    findings = contract_audit.audit_event_catalog()
+    bad = contract_audit.unallowlisted(findings)
+    assert bad == [], (
+        "legacy names in the published event catalog outside explicit "
+        "allowlist:\n" + contract_audit.format_findings(bad)
+    )
+
+
 def test_no_unallowlisted_legacy_options_in_cli():
     findings = contract_audit.audit_cli()
     bad = contract_audit.unallowlisted(findings)

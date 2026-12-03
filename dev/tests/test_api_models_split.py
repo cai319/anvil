@@ -37,7 +37,9 @@ from anvil import api_models
 # MentionReplyIn/MentionReplyOut schemas.
 # Re-captured for #226: added candidate registration/list, separated
 # Agent/Acceptance evidence, and release/verify routes.
-OPENAPI_SHA256 = "ecfd73cca4cad5c8ed273572c864bf80d3ca2d016f8c60f24104f1082463210b"
+# Re-captured for #231: EventLedgerRowOut publishes canonical coordinates and
+# manifest_schema_version is exposed on ContextManifestOut (additive fields).
+OPENAPI_SHA256 = "027759c8e4d7f4b5bd60e75164f2d7b668dbab10159a72f6b28fda16c914c25b"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

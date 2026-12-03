@@ -1103,6 +1103,8 @@ class ContextManifestBlockOut(BaseModel):
 
 class ContextManifestOut(BaseModel):
     id: int
+    # Public manifest/explain document version (v1.8x #231).
+    manifest_schema_version: int = 2
     run_id: str | None = None
     role_slug: str
     task_id: str | None = None

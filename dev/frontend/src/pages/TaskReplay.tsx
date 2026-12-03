@@ -199,7 +199,9 @@ export function TaskReplay({ id }: { id: string }) {
     for (const s of replaySteps) map.set(s.step_id, "pending");
     for (const ev of events.slice(0, cursor)) {
       if (ev.kind !== "step") continue;
-      const sid = String(ev.payload.step ?? "");
+      // v1.8x: canonical execution identity is slice_id; legacy events carry step.
+      const payload = ev.payload as Record<string, unknown>;
+      const sid = String(payload.slice_id ?? payload.step ?? "");
       if (!sid || !map.has(sid)) continue;
       map.set(sid, stepStatus(String(ev.payload.status ?? "")));
     }
@@ -385,7 +387,7 @@ export function TaskReplay({ id }: { id: string }) {
                   const meta = STATUS_META[status];
                   return (
                     <div key={s.step_id}
-                      className={`replay-step ${current?.step_id === s.step_id || (current?.kind === "step" && current.payload.step === s.step_id) ? "is-current" : ""}`}>
+                      className={`replay-step ${current?.step_id === s.step_id || (current?.kind === "step" && String((current.payload as Record<string, unknown>).slice_id ?? (current.payload as Record<string, unknown>).step ?? "") === s.step_id) ? "is-current" : ""}`}>
                       <i style={{ background: meta.color }} />
                       <span className="mono">{s.step_id}</span>
                       <span className="replay-step-title" title={s.title}>{s.title}</span>

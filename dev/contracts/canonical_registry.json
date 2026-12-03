@@ -285,6 +285,22 @@
     "recovery_location": {
       "layer": "E",
       "kind": "string"
+    },
+    "event_schema_version": {
+      "layer": "X",
+      "kind": "int"
+    },
+    "manifest_schema_version": {
+      "layer": "C",
+      "kind": "int"
+    },
+    "event_catalog": {
+      "layer": "X",
+      "kind": "document"
+    },
+    "context_manifest": {
+      "layer": "C",
+      "kind": "document"
     }
   },
   "legacy": {
@@ -422,6 +438,34 @@
           "path": "backend/anvil/db/v18x_expand.py",
           "reason": "v1.8x expand shadow reader of v1.7x columns; remove in #238",
           "remove_in": "#238"
+        },
+        {
+          "surface": "events",
+          "name": "slice_key",
+          "path": "backend/anvil/event_catalog.py",
+          "reason": "event catalog forbidden-key denylist; the name is never emitted",
+          "remove_in": "#242"
+        },
+        {
+          "surface": "events",
+          "name": "slice_key",
+          "path": "backend/anvil/sse_events.py",
+          "reason": "SSE contract documents that slice_key is never published",
+          "remove_in": "#242"
+        },
+        {
+          "surface": "api",
+          "name": "slice_key",
+          "path": "backend/anvil/api_models/events.py",
+          "reason": "event row schema documents that slice_key is never published",
+          "remove_in": "#242"
+        },
+        {
+          "surface": "db",
+          "name": "slice_key",
+          "path": "backend/anvil/db/v18x_event_coords.py",
+          "reason": "v1.8x expand compatibility column; published surface never serializes it",
+          "remove_in": "#238/#242"
         }
       ]
     },
@@ -1023,7 +1067,9 @@
     "source_context_address",
     "target_context_address",
     "handled_in_context_address",
-    "attempt_context_policy"
+    "attempt_context_policy",
+    "event_schema_version",
+    "manifest_schema_version"
   ],
   "legacy_cli_options": {
     "--slice": {
@@ -1055,7 +1101,8 @@
       "frontend/src"
     ],
     "events": [
-      "backend/anvil/sse_events.py"
+      "backend/anvil/sse_events.py",
+      "backend/anvil/event_catalog.py"
     ]
   },
   "exclude_globs": [
