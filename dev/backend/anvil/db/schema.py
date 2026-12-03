@@ -18,6 +18,7 @@ from .v18x_evidence import ensure_evidence_expand
 from .v18x_split_plan import ensure_split_plan_expand
 from .v18x_working_set import ensure_working_set_expand
 from .v18x_sandbox import ensure_sandbox_expand
+from .v18x_reply import ensure_reply_expand
 from .v18x_deliverable_coords import ensure_deliverable_coords
 from .migrations import (
     _ensure_notes_path_unique,
@@ -496,6 +497,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     ensure_deliverable_coords(conn)
     # v1.8x #234: canonical sandbox tier + execution coordinates; tier stays readable.
     ensure_sandbox_expand(conn)
+    # v1.8x #225: reply-run fields on runs (explicit mention routing).
+    ensure_reply_expand(conn)
     conn.commit()
     # 启动哨兵：升级/双写遗漏时发现「只有 slice_key、没有 cycle_key」的旧行。
     queries.warn_missing_cycle_keys(conn)

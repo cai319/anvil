@@ -33,7 +33,9 @@ from anvil import api_models
 # Re-captured for #223: added entry-material delivery/read, Working Set submit
 # and Working Set binding routes.
 # Re-captured for #222: added GET /runs/{rid}/visibility (typed projection).
-OPENAPI_SHA256 = "58a8fbf823e52f48e4f11f05c0f5e60a68122d290ea03c011c4649641e04b436"
+# Re-captured for #225: added task reply + mention reply routes and the
+# MentionReplyIn/MentionReplyOut schemas.
+OPENAPI_SHA256 = "06530a901f6e7996aac3e662c8f87b7b243441aa6f519d580c2b5fc16682abe3"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
