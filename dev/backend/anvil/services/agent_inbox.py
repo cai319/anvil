@@ -113,12 +113,19 @@ def commit(conn: sqlite3.Connection, role: str, task_id: str, up_to: int,
     effective = _effective_cycle(cycle_key, slice_key)
     value = _cycle_value(effective)
     cur = max(_cursor(conn, role, task_id, cycle_key=effective), int(up_to))
+    updated_at = now_iso()
     conn.execute(
         "INSERT INTO role_inbox_cursors "
         "(role_slug, task_id, cycle_key, last_activity_id, updated_at) "
         "VALUES (?,?,?,?,?) ON CONFLICT(role_slug, task_id, cycle_key) DO UPDATE SET "
         "last_activity_id=excluded.last_activity_id, updated_at=excluded.updated_at",
-        (role, task_id, value, cur, now_iso()),
+        (role, task_id, value, cur, updated_at),
     )
+    # v1.8x #211 shadow: explicit cursor row; old cycle cursor remains authoritative.
+    from ..db.v18x_inbox import shadow_inbox_cursor
+    shadow_inbox_cursor(
+        conn, role_slug=role, task_id=task_id,
+        cycle_key=effective or None, last_activity_id=cur,
+        updated_at=updated_at)
     conn.commit()
     return cur
