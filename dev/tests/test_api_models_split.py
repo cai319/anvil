@@ -22,7 +22,7 @@ from anvil import api_models
 # the split. A mismatch means a model, field, route, or schema changed.
 # Re-captured for v1.72.1: version-pinned `info.version` only (no model or
 # route changes in this release).
-OPENAPI_SHA256 = "15967c335b4a35eefcfb448dea97dd82811d446e1f9a4bb6ac4838c0abcfdf13"
+OPENAPI_SHA256 = "71ce7876623044bb545c2bcbe5a0b915c577865d332cbc3f0569c20515b0fdaf"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
