@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .. import config
 from ..db import open_conn
+from ..db.v18x_context import shadow_context_slot
 from ..util import jdumps, jloads, now_iso
 from . import ledger
 from . import wake_context
@@ -356,6 +357,26 @@ class ContextEngineMixin:
              spec.cwd if spec else None, spec.workspace_path if spec else None,
              r.model_id, slot_status, int(r.context_tokens or 0),
              int(r.slot_seen_activity or 0), last_active, now, now),
+        )
+        # v1.8x #210 shadow: explicit context-slot address; old table is authoritative.
+        shadow_context_slot(
+            conn,
+            role_slug=r.role,
+            task_id=task_id,
+            slice_id=slice_id,
+            stage=stage,
+            cycle_key=cycle_key,
+            session_id=r.session_id or "",
+            runtime_id=spec.runtime_id if spec else None,
+            cwd=spec.cwd if spec else None,
+            workspace_path=spec.workspace_path if spec else None,
+            model_id=r.model_id,
+            status=slot_status,
+            context_tokens=int(r.context_tokens or 0),
+            last_seen_activity_id=int(r.slot_seen_activity or 0),
+            last_active_at=last_active,
+            created_at=now,
+            updated_at=now,
         )
         # 同步角色级镜像：当前加载槽的 session / 水位。
         # idle/dead 槽不能把 current_* 写回角色镜像；只有 starting/busy 才代表执行绑定。
