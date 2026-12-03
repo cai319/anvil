@@ -256,8 +256,13 @@ export function IntentBriefCard({
     <section className={`intent-brief-card is-${state.status}`}>
       <div className="ibc-bar">
         <div className="ibc-bar-main">
-          <strong>任务简报</strong>
-          <span className="badge">{STATUS_LABEL[state.status] ?? state.status}</span>
+          <span className="ibc-bar-heading">
+            <strong>任务简报</strong>
+            <span className="badge">{STATUS_LABEL[state.status] ?? state.status}</span>
+            {state.brief_version > 0 && (
+              <span className="muted ibc-version">v{state.brief_version}</span>
+            )}
+          </span>
           {state.status === "in_progress" && (
             <span className="muted"
               title={`${state.max_rounds} 轮是 Cindy 主动提问的软上限，不是固定议程：`
@@ -277,9 +282,6 @@ export function IntentBriefCard({
               aria-label={thinkingLabel}>
               <Icon name="hourglass" size={15} className="ibc-hourglass" />
             </span>
-          )}
-          {state.brief_version > 0 && (
-            <span className="muted ibc-version">v{state.brief_version}</span>
           )}
         </div>
 
@@ -314,12 +316,13 @@ export function IntentBriefCard({
                       </option>
                     ))}
                   </select>
-                  {state.brief?.plan_shape_rationale && (
-                    <span className="muted" title={state.brief.plan_shape_rationale}>
-                      {state.brief.plan_shape_rationale}
-                    </span>
-                  )}
                 </label>
+                {state.brief?.plan_shape_rationale && (
+                  <span className="muted ibc-rationale"
+                    title={state.brief.plan_shape_rationale}>
+                    {state.brief.plan_shape_rationale}
+                  </span>
+                )}
               </>
             ) : (
               <>

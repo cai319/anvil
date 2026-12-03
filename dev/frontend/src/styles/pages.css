@@ -2062,6 +2062,25 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
 .ibc-bar-main > * {
   min-width: 0;
 }
+/* 标题/状态/版本作为一组，避免窄屏时 v1 单独换行把右侧控件挤走。 */
+.ibc-bar-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.ibc-version {
+  white-space: nowrap;
+}
+/* 形态说明不参与 field-inline 的 nowrap，避免长文案把下拉控件向右顶。 */
+.ibc-rationale {
+  min-width: 0;
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ibc-bar-main .ibc-warn {
   white-space: normal;
   overflow-wrap: anywhere;
