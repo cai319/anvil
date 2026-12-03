@@ -596,13 +596,13 @@ def test_step_transitions_publish_activities(conn):
     payloads = [json.loads(r["payload_json"]) for r in conn.execute(
         "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='step' ORDER BY id"
     ).fetchall()]
-    assert any(p["step"] == "A.scope" and p["status"] == "running" for p in payloads)
+    assert any(p["slice_id"] == "A.scope" and p["status"] == "running" for p in payloads)
 
     wf = _finish(conn, wf, "A.scope", "范围确认")
     payloads = [json.loads(r["payload_json"]) for r in conn.execute(
         "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='step' ORDER BY id"
     ).fetchall()]
-    assert any(p["step"] == "A.scope" and p["status"] == "approved"
+    assert any(p["slice_id"] == "A.scope" and p["status"] == "approved"
                and p.get("summary") == "范围确认" for p in payloads)
 
 

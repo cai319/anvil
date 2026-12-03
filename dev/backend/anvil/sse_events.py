@@ -23,13 +23,30 @@ from typing import Annotated, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from .event_catalog import EVENT_SCHEMA_VERSION
+
 SSE_EVENT_TOPICS = ("connected", "tick", "task", "proposal")
 
 
 class SsePayload(BaseModel):
-    """Payload base: known fields are documented; extra keys pass through."""
+    """Payload base: canonical coordinates plus documented per-topic fields.
+
+    The v1.8x contract (#231) publishes explicit coordinates on every event
+    that has them. ``slice_id``/``cycle_id``/``loop_item_id`` replace the
+    legacy ``step``/``slice_key``; ``attempt_id`` is run metadata, never a
+    Context Address component. Extra keys still pass through because the
+    payload is a refresh signal, not a full resource representation.
+    """
 
     model_config = ConfigDict(extra="allow")
+
+    task_id: str | None = None
+    workflow_id: str | None = None
+    loop_item_id: str | None = None
+    cycle_id: str | None = None
+    slice_id: str | None = None
+    run_id: str | None = None
+    attempt_id: str | None = None
 
 
 class ConnectedPayload(SsePayload):
@@ -55,9 +72,7 @@ class TaskEventPayload(SsePayload):
     by: str | None = None
     target: str | None = None
     role: str | None = None
-    step: str | None = None
     action_id: str | None = None
-    workflow_id: str | None = None
     round: int | None = None
 
 
@@ -69,28 +84,31 @@ class ProposalEventPayload(SsePayload):
     status: str | None = None
 
 
-class ConnectedEvent(BaseModel):
+class _Envelope(BaseModel):
+    """Common SSE envelope; the schema version names the event contract."""
+
+    event_schema_version: int = EVENT_SCHEMA_VERSION
+    at: str
+
+
+class ConnectedEvent(_Envelope):
     topic: Literal["connected"]
     payload: ConnectedPayload = Field(default_factory=ConnectedPayload)
-    at: str
 
 
-class TickEvent(BaseModel):
+class TickEvent(_Envelope):
     topic: Literal["tick"]
     payload: TickPayload = Field(default_factory=TickPayload)
-    at: str
 
 
-class TaskEvent(BaseModel):
+class TaskEvent(_Envelope):
     topic: Literal["task"]
     payload: TaskEventPayload = Field(default_factory=TaskEventPayload)
-    at: str
 
 
-class ProposalEvent(BaseModel):
+class ProposalEvent(_Envelope):
     topic: Literal["proposal"]
     payload: ProposalEventPayload = Field(default_factory=ProposalEventPayload)
-    at: str
 
 
 AnvilEvent = Annotated[
@@ -183,7 +201,8 @@ def render_frontend_ts() -> str:
         chunks.append("")
     members = [
         f'  | {{ topic: "{topic}"; '
-        f"payload: {_EVENT_MODELS[topic].__name__.removesuffix('Event')}Payload; at: string }}"
+        f"payload: {_EVENT_MODELS[topic].__name__.removesuffix('Event')}Payload; "
+        f"event_schema_version: number; at: string }}"
         for topic in SSE_EVENT_TOPICS
     ]
     chunks.append("export type AnvilEvent =")

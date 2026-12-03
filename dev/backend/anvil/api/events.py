@@ -21,6 +21,7 @@ from fastapi.responses import StreamingResponse
 
 from .. import config
 from ..deps import Auth, get_auth, get_event_auth
+from ..event_catalog import EVENT_SCHEMA_VERSION
 from ..util import now_iso
 
 from ..api_models import ContractRouter
@@ -37,6 +38,15 @@ def _event_driven() -> bool:
     return bool(getattr(config, "SSE_EVENT_DRIVEN", True))
 
 
+def _event_json(topic: str, payload: dict | None = None) -> str:
+    """Serialize one SSE envelope with the published event schema version."""
+    return json.dumps(
+        {"topic": topic, "payload": payload or {},
+         "event_schema_version": EVENT_SCHEMA_VERSION, "at": now_iso()},
+        ensure_ascii=False,
+    )
+
+
 def _timeout_frame(event_driven: bool) -> str:
     """Payload emitted when no queued event arrives within the stream timeout.
 
@@ -45,11 +55,7 @@ def _timeout_frame(event_driven: bool) -> str:
     """
     if event_driven:
         return ": keep-alive\n\n"
-    return (
-        "data: "
-        f"{json.dumps({'topic': 'tick', 'payload': {}, 'at': now_iso()})}"
-        "\n\n"
-    )
+    return f"data: {_event_json('tick')}\n\n"
 
 _guard = threading.Lock()
 _subscribers: set["_Subscription"] = set()
@@ -146,10 +152,7 @@ def unsubscribe(sub: _Subscription) -> None:
 def publish(topic: str, payload: dict | None = None) -> None:
     """线程安全地广播一条事件。topic 与设计 §11.2 一致（task/run/activity/cost/proposal）。"""
     global _published_total
-    msg = json.dumps(
-        {"topic": topic, "payload": payload or {}, "at": now_iso()},
-        ensure_ascii=False,
-    )
+    msg = _event_json(topic, payload)
     with _guard:
         subs = list(_subscribers)
         with _counter_lock:
@@ -203,10 +206,7 @@ async def events(auth: Auth = Depends(get_event_auth)):
     timeout = _KEEPALIVE_SECONDS if event_driven else _LEGACY_TICK_SECONDS
 
     async def stream():
-        yield (
-            "event: connected\ndata: "
-            f"{json.dumps({'topic': 'connected', 'payload': {}, 'at': now_iso()})}\n\n"
-        )
+        yield f"event: connected\ndata: {_event_json('connected')}\n\n"
         try:
             while True:
                 try:

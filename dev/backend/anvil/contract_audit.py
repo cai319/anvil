@@ -224,6 +224,40 @@ def audit_sse(registry: dict | None = None) -> list[Finding]:
     return findings
 
 
+def audit_event_catalog(registry: dict | None = None) -> list[Finding]:
+    """Flag legacy names in the published event catalog.
+
+    The catalog is a public contract: payload property names and coordinate
+    names must be canonical. Legacy names are only tolerated when the registry
+    explicitly allowlists the ``events`` surface for that name.
+    """
+    registry = registry or load_registry()
+    from . import event_catalog
+
+    names: set[str] = set()
+    for spec in event_catalog.catalog_document()["events"]:
+        names.update(spec["payload_schema"].get("properties", {}))
+        names.update(spec.get("required_coordinates", []))
+        names.update(spec.get("optional_coordinates", []))
+    for spec in event_catalog.catalog_document()["families"]:
+        names.update(spec["payload_schema"].get("properties", {}))
+        names.update(spec.get("required_coordinates", []))
+        names.update(spec.get("optional_coordinates", []))
+    findings: list[Finding] = []
+    for name in sorted(names):
+        if name not in registry["legacy"]:
+            continue
+        findings.append(Finding(
+            surface="events",
+            name=name,
+            replacement=registry["legacy"][name].get("replacement"),
+            allowlisted=_is_allowlisted(
+                registry, surface="events", name=name,
+                path="backend/anvil/event_catalog.py"),
+        ))
+    return findings
+
+
 def _walk_click(command, options: set[str], commands: set[str]) -> None:
     commands.add(getattr(command, "name", "") or "")
     for param in getattr(command, "params", []):
@@ -282,6 +316,7 @@ def audit_all(*, app=None, conn: sqlite3.Connection | None = None,
     registry = registry or load_registry()
     findings = audit_text_surfaces(registry)
     findings.extend(audit_sse(registry))
+    findings.extend(audit_event_catalog(registry))
     findings.extend(audit_cli(registry))
     if app is not None:
         findings.extend(audit_openapi(app.openapi(), registry))

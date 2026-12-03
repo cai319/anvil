@@ -92,6 +92,8 @@ def list_for_run(conn: sqlite3.Connection, run_id: str, *,
         params.append(kind)
     sql += " ORDER BY id DESC"
     rows = conn.execute(sql, params).fetchall()
+    from .context_packet import MANIFEST_SCHEMA_VERSION
+
     out = []
     for row in rows:
         d = dict(row)
@@ -99,6 +101,7 @@ def list_for_run(conn: sqlite3.Connection, run_id: str, *,
         d["omitted"] = jloads(d.pop("omitted_json", "[]"), [])
         d["context_packet"] = jloads(d.pop("context_packet_json", "{}"), {})
         d["missing_required"] = jloads(d.pop("missing_required_json", "[]"), [])
+        d["manifest_schema_version"] = MANIFEST_SCHEMA_VERSION
         out.append(d)
     return out
 

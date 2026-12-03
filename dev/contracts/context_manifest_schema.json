@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Anvil v1.8x Context Manifest / explain document",
+  "description": "Public context manifest/explain contract delivered to agents (ticket #231). Source of truth: backend/anvil/services/context_packet.py (MANIFEST_SCHEMA_VERSION, ContextPacket.manifest, explain_manifest).",
+  "schema_version": 2,
+  "type": "object",
+  "required": [
+    "schema_version",
+    "coordinates",
+    "role_slug",
+    "stage",
+    "address_type",
+    "blocks",
+    "omitted",
+    "trims",
+    "session",
+    "candidate_version",
+    "missing_required",
+    "delivery_status"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 2,
+      "description": "Manifest/explain document version."
+    },
+    "coordinates": {
+      "type": "object",
+      "description": "Stable Context Address plus run/attempt metadata. attempt_id is run metadata, never part of the address or a slot key.",
+      "required": [
+        "task_id",
+        "workflow_id",
+        "loop_item_id",
+        "cycle_id",
+        "slice_id",
+        "logical_step_id",
+        "run_id",
+        "attempt_id",
+        "stage",
+        "role_slug",
+        "address_type"
+      ],
+      "properties": {
+        "task_id": {"type": ["string", "null"]},
+        "workflow_id": {"type": ["string", "null"]},
+        "loop_item_id": {"type": ["string", "null"]},
+        "cycle_id": {"type": ["string", "null"]},
+        "slice_id": {"type": ["string", "null"]},
+        "logical_step_id": {"type": ["string", "null"]},
+        "run_id": {"type": ["string", "null"]},
+        "attempt_id": {"type": ["string", "null"]},
+        "stage": {"type": ["string", "null"]},
+        "role_slug": {"type": ["string", "null"]},
+        "address_type": {
+          "type": ["string", "null"],
+          "enum": [
+            "flat_slice",
+            "loop_first_slice",
+            "loop_subsequent_slice",
+            "verify_slice",
+            "task_clarify",
+            "reply_run",
+            null
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "role_slug": {"type": ["string", "null"]},
+    "stage": {"type": ["string", "null"]},
+    "address_type": {"type": ["string", "null"]},
+    "blocks": {
+      "type": "array",
+      "description": "Delivered blocks: name/scope/source/version/digest/delivery. Never carries block body text."
+    },
+    "omitted": {
+      "type": "array",
+      "description": "Trimmed/rejected blocks with the reason recorded."
+    },
+    "trims": {
+      "type": "array",
+      "description": "Subset of omitted/blocks trimmed for budget or truncation."
+    },
+    "session": {
+      "type": "object",
+      "required": [
+        "requested_mode",
+        "actual_mode",
+        "recovery_point_verified",
+        "recovery_location"
+      ],
+      "properties": {
+        "requested_mode": {"type": ["string", "null"]},
+        "actual_mode": {"type": ["string", "null"]},
+        "recovery_point_verified": {"type": "boolean"},
+        "recovery_location": {"type": ["string", "null"]}
+      }
+    },
+    "candidate_version": {"type": ["string", "null"]},
+    "missing_required": {"type": "array", "items": {"type": "string"}},
+    "delivery_status": {"type": ["string", "null"]},
+    "budget_chars": {"type": ["integer", "null"]},
+    "total_chars": {"type": ["integer", "null"]},
+    "overrun_chars": {"type": ["integer", "null"]}
+  }
+}

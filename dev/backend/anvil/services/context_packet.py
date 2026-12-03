@@ -29,6 +29,25 @@ ADDRESS_VERIFY_SLICE = "verify_slice"
 ADDRESS_TASK_CLARIFY = "task_clarify"
 ADDRESS_REPLY_RUN = "reply_run"
 
+#: Version of the public manifest/explain document delivered to agents.
+#: Bump when the documented keys change (see contracts/context_manifest_schema.json).
+MANIFEST_SCHEMA_VERSION = 2
+
+#: Top-level coordinates every manifest/explain document exposes.
+MANIFEST_COORDINATES = (
+    "task_id",
+    "workflow_id",
+    "loop_item_id",
+    "cycle_id",
+    "slice_id",
+    "logical_step_id",
+    "run_id",
+    "attempt_id",
+    "stage",
+    "role_slug",
+    "address_type",
+)
+
 ADDRESS_TYPES = (
     ADDRESS_FLAT_SLICE,
     ADDRESS_LOOP_FIRST_SLICE,
@@ -181,13 +200,32 @@ class ContextPacket:
     def render(self) -> str:
         return self.text
 
+    def coordinates(self) -> dict:
+        """Canonical Context Address plus run/attempt metadata."""
+        return {
+            "task_id": self.address.task_id,
+            "workflow_id": self.address.workflow_id,
+            "loop_item_id": self.address.loop_item_id,
+            "cycle_id": self.address.cycle_id,
+            "slice_id": self.address.slice_id,
+            "logical_step_id": self.address.logical_step_id,
+            "run_id": self.address.run_id,
+            "attempt_id": self.address.attempt_id,
+            "stage": self.address.stage,
+            "role_slug": self.role_slug,
+            "address_type": self.address.address_type,
+        }
+
     def manifest(self) -> dict:
         return {
+            "schema_version": MANIFEST_SCHEMA_VERSION,
             "address": self.address.as_dict(),
+            "coordinates": self.coordinates(),
             "run_id": self.address.run_id,
             "attempt_id": self.address.attempt_id,
             "role_slug": self.role_slug,
             "stage": self.address.stage,
+            "address_type": self.address.address_type,
             "warm": self.warm,
             "blocked": self.blocked,
             "missing_required": list(self.missing_required),
@@ -197,7 +235,9 @@ class ContextPacket:
             "required_blocks": list(REQUIRED_BLOCKS.get(
                 self.address.address_type, ())),
             "blocks": [dict(b) for b in self.blocks],
+            "omitted": [],
             "trims": self.trims,
+            "delivery_status": "blocked" if self.blocked else "delivered",
             "session": {
                 "requested_mode": self.requested_session_mode,
                 "actual_mode": self.actual_session_mode,
@@ -1313,6 +1353,61 @@ def list_for_run(conn: sqlite3.Connection, run_id: str) -> list[dict]:
     return context_manifest.list_for_run(conn, run_id, kind="context_packet")
 
 
+def explain_manifest(row: dict) -> dict:
+    """Normalize a stored manifest row into the documented explain document.
+
+    This is the stable shape agents can rely on: version, canonical
+    coordinates, delivered/omitted blocks, trims, session/recovery metadata and
+    the candidate version. Legacy rows that predate ``context_packet_json``
+    still get a versioned, coordinate-complete document.
+    """
+    packet = dict(row.get("context_packet") or {})
+    coordinates = dict(packet.get("coordinates") or {})
+    coordinates.setdefault("task_id", row.get("task_id"))
+    coordinates.setdefault("workflow_id", row.get("workflow_id"))
+    coordinates.setdefault("loop_item_id", row.get("loop_item_id"))
+    coordinates.setdefault("cycle_id", row.get("cycle_id"))
+    coordinates.setdefault("slice_id", row.get("slice_id"))
+    coordinates.setdefault("logical_step_id", row.get("logical_step_id"))
+    coordinates.setdefault("run_id", row.get("run_id"))
+    coordinates.setdefault("attempt_id", row.get("attempt_id"))
+    coordinates.setdefault("stage", row.get("stage"))
+    coordinates.setdefault("role_slug", row.get("role_slug"))
+    coordinates.setdefault("address_type", row.get("address_type"))
+    blocks = list(packet.get("blocks") or row.get("blocks") or [])
+    omitted = list(packet.get("omitted") or row.get("omitted") or [])
+    trims = packet.get("trims")
+    if trims is None:
+        trims = [dict(b) for b in blocks
+                 if b.get("reason") in ("budget", "truncated")]
+    session = packet.get("session") or {
+        "requested_mode": row.get("requested_session_mode"),
+        "actual_mode": row.get("actual_session_mode"),
+        "recovery_point_verified": bool(row.get("recovery_point_verified")),
+        "recovery_location": row.get("recovery_location"),
+    }
+    return {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "coordinates": coordinates,
+        "role_slug": row.get("role_slug"),
+        "stage": row.get("stage"),
+        "address_type": row.get("address_type"),
+        "blocks": blocks,
+        "omitted": omitted,
+        "trims": trims,
+        "session": session,
+        "candidate_version": packet.get("candidate_version")
+        or row.get("candidate_version_id"),
+        "missing_required": list(
+            packet.get("missing_required") or row.get("missing_required") or []),
+        "delivery_status": row.get("delivery_status"),
+        "budget_chars": packet.get("budget_chars", row.get("budget_chars")),
+        "total_chars": packet.get("total_chars", row.get("total_chars")),
+        "overrun_chars": packet.get("overrun_chars",
+                                    row.get("overrun_chars")),
+    }
+
+
 def digest_for(text: str) -> str:
     """区块正文的稳定 digest（调用方可在 source/digest 里引用）。"""
     return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
@@ -1338,6 +1433,8 @@ __all__ = [
     "ContextAddress",
     "ContextPacket",
     "FORBIDDEN_BLOCKS",
+    "MANIFEST_COORDINATES",
+    "MANIFEST_SCHEMA_VERSION",
     "MissingRequiredInput",
     "REQUIRED_BLOCKS",
     "assemble",
@@ -1346,6 +1443,7 @@ __all__ = [
     "build_context_packet",
     "build_packet",
     "digest_for",
+    "explain_manifest",
     "list_for_run",
     "record",
     "record_context_packet",

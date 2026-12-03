@@ -294,7 +294,7 @@ def _step_activity(conn: sqlite3.Connection, task_id: str, role: str | None,
                    extra: dict | None = None) -> None:
     """把步骤状态变化写入任务会话，保证进展/问题对其它角色与人类实时可见。"""
     payload = {
-        "step": step.get("step_id"),
+        "slice_id": step.get("step_id"),
         "title": step.get("title") or step.get("step_id"),
         "status": status,
     }
