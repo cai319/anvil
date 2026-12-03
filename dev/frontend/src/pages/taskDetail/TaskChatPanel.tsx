@@ -289,22 +289,27 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
   }, []);
   useEffect(() => {
     if (!highlightKey) return;
-    const index = timeline.findIndex((ev) => ev.key === highlightKey);
+    const index = filteredTimeline.findIndex((ev) => ev.key === highlightKey);
     if (index < 0) return;
-    if (timeline.length - index > tlLimit) setTlLimit(timeline.length);
-  }, [highlightKey, timeline, tlLimit, setTlLimit]);
+    // 只扩到“目标 + 少量后文”为止，避免为了定位一条旧消息一次性渲染全部历史。
+    const required = filteredTimeline.length - index + 5;
+    if (required > tlLimit) setTlLimit(required);
+  }, [highlightKey, timeline, filteredTimeline.length, tlLimit, setTlLimit]);
   useEffect(() => {
     if (!highlightKey) return;
     const el = document.getElementById(highlightKey);
     if (!el) return;
     el.classList.add("is-highlighted");
-    // 等一帧让扩窗/布局稳定；优先即时滚动，避免 smooth 被容器尺寸变化打断。
-    const scrollTimer = window.setTimeout(
-      () => el.scrollIntoView({ block: "center" }), 60);
+    // 先立即滚一次；再在布局稳定后补滚，避免扩窗后容器尺寸变化把目标顶走。
+    const scroll = () => el.scrollIntoView({ block: "center" });
+    scroll();
+    const raf = window.requestAnimationFrame(scroll);
+    const retry = window.setTimeout(scroll, 120);
     const clearTimer = window.setTimeout(
       () => el.classList.remove("is-highlighted"), 3000);
     return () => {
-      window.clearTimeout(scrollTimer);
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(retry);
       window.clearTimeout(clearTimer);
     };
   }, [highlightKey, visibleTimeline.length]);
