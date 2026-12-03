@@ -1821,6 +1821,38 @@ class ContextSlotReapOut(BaseModel):
     reaped: list[ContextSlotReapedOut] = Field(default_factory=list)
 
 
+# v1.8x #225: Mention / Reply Run.
+class MentionReplyIn(BaseModel):
+    target: str | None = None
+    message: str = ""
+    reply_scope: str = "slice"
+    reply_to: str | None = None
+    source_address: dict | None = None
+    target_address: dict | None = None
+    handled_in_address: dict | None = None
+    allow_temporary: bool = False
+    candidate_version_id: str | None = None
+    workflow_id: str | None = None
+    cycle_id: str | None = None
+    loop_item_id: str | None = None
+    slice_id: str | None = None
+
+
+class MentionReplyOut(BaseModel):
+    run_id: str
+    run_kind: str = "reply"
+    status: str
+    queued: bool = False
+    temporary: bool = False
+    task_id: str
+    target_role_slug: str
+    reply_scope: str
+    reply_to: str | None = None
+    source_context_address: dict = Field(default_factory=dict)
+    target_context_address: dict = Field(default_factory=dict)
+    handled_in_context_address: dict = Field(default_factory=dict)
+
+
 class RuntimeCanaryOut(BaseModel):
     runtime_id: str | None = None
     cli_version: str

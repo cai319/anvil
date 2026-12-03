@@ -25,7 +25,7 @@ _MODULES = frozenset({
     "knowledge_completion", "knowledge_harvest", "knowledge_quality",
     "knowledge_repos", "knowledge_stats", "leases", "ledger", "lock_set",
     "memory", "metrics", "planning", "planning_eval", "proposals",
-    "reconcile", "reminders", "replay", "repo_catalog", "repo_knowledge",
+    "reconcile", "reminders", "replies", "replay", "repo_catalog", "repo_knowledge",
     "reviews", "role_eval", "role_export", "role_space", "role_state",
     "roles", "rsi", "rsi_operators", "run_caps", "runs", "runtime",
     "runtime_errors", "runtime_process", "runtime_proposals",
