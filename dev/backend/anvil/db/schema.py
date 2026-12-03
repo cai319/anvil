@@ -24,6 +24,7 @@ from .migrations import (
     _migrate_claim_release_v1,
     _migrate_clarification_v1,
     _migrate_context_packet_v1,
+    _migrate_context_packet_v2,
     _migrate_context_return_v1,
     _migrate_context_return_v2,
     _migrate_context_return_v3,
@@ -449,6 +450,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_slice_lock_v1(conn)
     _migrate_slice_replan_v1(conn)
     _migrate_decision_verdicts_v1(conn)
+    # v1.8x #221: Context Packet manifest address/session/recovery columns.
+    _migrate_context_packet_v2(conn)
     _migrate_stage_slot_v1(conn)
     _migrate_slice_cycle_v1(conn)
     _migrate_role_slice_context_v1(conn)

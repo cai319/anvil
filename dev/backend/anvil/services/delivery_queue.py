@@ -581,54 +581,112 @@ class DeliveryQueueMixin:
         packet_text = None
         rendered_note = self._run_wake_note(conn, item.run_id) if item.run_id else None
         if r.cic_pending:
-            # 规划/澄清冷唤醒：由上下文装配器产出唯一一个上下文包，替代
-            # “CIC + run prompt” 的双份注入。
-            stage = None
-            if item.run_id and getattr(config, "CONTEXT_ASSEMBLER_V2", True):
-                from . import context_assembler
-                stage = context_assembler.packet_stage_for_run(conn, item.run_id)
-            if stage:
-                packet = context_assembler.build_wake_packet(
-                    conn, run_id=item.run_id, role=r.role,
-                    task_id=item.task_id, stage=stage, warm=False,
-                    slice_key=item.slice_key, wake_note=rendered_note,
-                    memo=memo)
-                if memo is not None:
-                    # 命中批量写与包的 manifest 落库共用同一次提交。
-                    memo.flush(conn, commit=False)
-                context_assembler.record_packet(conn, packet)
-                conn.commit()
-                packet_text = packet.render()
-                r.cic_pending = False
-            else:
-                prefix = self._build_cic(
-                    conn, r.role, item.task_id, run_id=item.run_id,
-                    slice_key=item.slice_key, memo=memo) + "\n\n" + task_prefix
-                r.cic_pending = False
+            # v1.8x #221：Slice 冷唤醒优先使用公开 context_packet（按地址
+            # 必选/可选区块）。默认关闭；必选输入缺失时记录 blocked 清单并
+            # 回退旧链路，避免阻塞存量执行。
+            cold_packet_done = False
+            if (getattr(config, "CONTEXT_PACKET_V18X", False)
+                    and item.slice_id):
+                from . import context_packet
+                try:
+                    cold = context_packet.build_context_packet(
+                        conn, run_id=item.run_id, task_id=item.task_id,
+                        role_slug=r.role, slice_id=item.slice_id,
+                        stage=item.stage or None, warm=False,
+                        wake_note=rendered_note)
+                except context_packet.MissingRequiredInput as exc:
+                    cold = None
+                    try:
+                        blocked = context_packet.build_context_packet(
+                            conn, run_id=item.run_id, task_id=item.task_id,
+                            role_slug=r.role, slice_id=item.slice_id,
+                            stage=item.stage or None, warm=False,
+                            wake_note=rendered_note, allow_blocked=True)
+                        context_packet.record(conn, blocked)
+                        conn.commit()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._audit_session(
+                        conn, r.role, item.task_id, "context_packet.blocked",
+                        {"run_id": item.run_id, "missing": exc.missing})
+                if cold is not None:
+                    if memo is not None:
+                        memo.flush(conn, commit=False)
+                    context_packet.record(conn, cold)
+                    conn.commit()
+                    packet_text = cold.render()
+                    r.cic_pending = False
+                    cold_packet_done = True
+            if not cold_packet_done:
+                # 规划/澄清冷唤醒：由上下文装配器产出唯一一个上下文包，替代
+                # “CIC + run prompt” 的双份注入。
+                stage = None
+                if item.run_id and getattr(config, "CONTEXT_ASSEMBLER_V2", True):
+                    from . import context_assembler
+                    stage = context_assembler.packet_stage_for_run(
+                        conn, item.run_id)
+                if stage:
+                    packet = context_assembler.build_wake_packet(
+                        conn, run_id=item.run_id, role=r.role,
+                        task_id=item.task_id, stage=stage, warm=False,
+                        slice_key=item.slice_key, wake_note=rendered_note,
+                        memo=memo)
+                    if memo is not None:
+                        # 命中批量写与包的 manifest 落库共用同一次提交。
+                        memo.flush(conn, commit=False)
+                    context_assembler.record_packet(conn, packet)
+                    conn.commit()
+                    packet_text = packet.render()
+                    r.cic_pending = False
+                else:
+                    prefix = self._build_cic(
+                        conn, r.role, item.task_id, run_id=item.run_id,
+                        slice_key=item.slice_key, memo=memo) + "\n\n" + task_prefix
+                    r.cic_pending = False
         elif item.run_id:
             # warm 唤醒：native session 已存在且 cic_pending=false，只投递增量
             # （wake note / 新未读 / 简报-workflow 状态），不重复完整上下文包。
-            from . import context_assembler
-            stage = None
-            if getattr(config, "CONTEXT_ASSEMBLER_V2", True):
-                stage = context_assembler.packet_stage_for_run(conn, item.run_id)
+            warm_packet_done = False
             row = conn.execute(
                 "SELECT native_session_id FROM runs WHERE id=?",
                 (item.run_id,)).fetchone()
-            if stage and row is not None and row["native_session_id"]:
-                packet = context_assembler.build_wake_packet(
-                    conn, run_id=item.run_id, role=r.role,
-                    task_id=item.task_id, stage=stage, warm=True,
-                    slice_key=item.slice_key, wake_note=rendered_note,
-                    memo=memo)
-                context_assembler.record_packet(conn, packet)
-                conn.commit()
-                packet_text = packet.render()
-            else:
-                prefix = (r.handoff_pending
-                          + self._context_hint(r, item.task_id, item.slice_key,
-                                               slice_id=item.slice_id)
-                          + task_prefix)
+            if (getattr(config, "CONTEXT_PACKET_V18X", False)
+                    and item.slice_id and row is not None
+                    and row["native_session_id"]):
+                from . import context_packet
+                try:
+                    warm = context_packet.build_context_packet(
+                        conn, run_id=item.run_id, task_id=item.task_id,
+                        role_slug=r.role, slice_id=item.slice_id,
+                        stage=item.stage or None, warm=True,
+                        wake_note=rendered_note)
+                    context_packet.record(conn, warm)
+                    conn.commit()
+                    packet_text = warm.render()
+                    warm_packet_done = True
+                except Exception:  # noqa: BLE001 —— 回退旧增量包
+                    warm_packet_done = False
+            if not warm_packet_done:
+                from . import context_assembler
+                stage = None
+                if getattr(config, "CONTEXT_ASSEMBLER_V2", True):
+                    stage = context_assembler.packet_stage_for_run(
+                        conn, item.run_id)
+                if stage and row is not None and row["native_session_id"]:
+                    packet = context_assembler.build_wake_packet(
+                        conn, run_id=item.run_id, role=r.role,
+                        task_id=item.task_id, stage=stage, warm=True,
+                        slice_key=item.slice_key, wake_note=rendered_note,
+                        memo=memo)
+                    context_assembler.record_packet(conn, packet)
+                    conn.commit()
+                    packet_text = packet.render()
+                else:
+                    prefix = (r.handoff_pending
+                              + self._context_hint(
+                                  r, item.task_id, item.slice_key,
+                                  slice_id=item.slice_id)
+                              + task_prefix)
         else:
             prefix = (r.handoff_pending
                       + self._context_hint(r, item.task_id, item.slice_key,

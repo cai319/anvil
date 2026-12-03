@@ -450,6 +450,9 @@ CONTEXT_MANIFEST_ENABLED = _env("ANVIL_CONTEXT_MANIFEST", "1") != "0"
 # 单次上下文装配：规划/澄清冷唤醒改用唯一 WakePacket（关闭则回退 CIC + run prompt）。
 CONTEXT_ASSEMBLER_V2 = PLANNING_V2 and _env(
     "ANVIL_CONTEXT_ASSEMBLER_V2", "1") != "0"
+# v1.8x #221：Slice 冷唤醒改用公开 context_packet（按地址必选/可选区块）。
+# 默认关闭，旧 CIC/WakePacket 行为不变；缺少必选输入时回退旧路径并记录 blocked。
+CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "0") == "1"
 MEMORY_PRINCIPLES_MAX_CHARS = int(
     _env("ANVIL_MEMORY_PRINCIPLES_MAX_CHARS", "2048"))
 
