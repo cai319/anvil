@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type FindingArtifacts } from "../api/client";
 import { Icon } from "./Icon";
 import { copyText, openDeliverableFile, openSafeUrl } from "../deliverableActions";
-import { deliverableOriginLabel } from "../deliverablesView";
+import { deliverableCoordinateLabel, deliverableOriginLabel } from "../deliverablesView";
 import {
   formatArtifactSize, toFindingArtifactsView,
   type FindingArtifactDeliverable,
@@ -116,6 +116,11 @@ export function FindingArtifactsSection({ taskId, findingId }: {
                         </span>
                         {item.role && (
                           <span className="muted deliverable-role">{item.role}</span>
+                        )}
+                        {deliverableCoordinateLabel(item) && (
+                          <span className="muted deliverable-coords">
+                            {deliverableCoordinateLabel(item)}
+                          </span>
                         )}
                       </div>
                       {item.description && (

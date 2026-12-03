@@ -48,10 +48,81 @@ def _dedupe_key(kind: str, ref: str) -> str:
     return str(Path(ref))
 
 
-def _deliverable_id(step_id: str, kind: str, ref: str) -> str:
+# v1.8x #232: canonical execution coordinate returned with every deliverable.
+# ``step_id`` stays as the legacy alias; ``slice_id`` is the execution identity.
+COORD_FIELDS = ("workflow_id", "slice_id", "cycle_id", "loop_item_id", "run_id")
+
+
+def _deliverable_id(slice_id: str, kind: str, ref: str) -> str:
+    """Stable auto-entry id from the canonical execution identity.
+
+    ``slice_id`` equals the legacy ``step_id`` for existing rows, so ids stay
+    unchanged across the step_id -> slice_id rename (spec Appendix F.4).
+    """
     digest = hashlib.sha256(
-        f"{step_id}\0{kind}\0{ref}".encode("utf-8")).hexdigest()
+        f"{slice_id}\0{kind}\0{ref}".encode("utf-8")).hexdigest()
     return f"dlv_{digest[:16]}"
+
+
+def _slice_coordinates(conn: sqlite3.Connection, workflow_id: str | None,
+                       step_id: str | None,
+                       run_id: str | None = None) -> dict:
+    """Project workflow/slice/cycle/loop/run coordinates for an execution row.
+
+    The shadow ``workflow_slices`` row is authoritative; if it is missing (a
+    pre-#208 row or a partial database) fall back to the flat address
+    ``slice_id = step_id`` with no cycle/loop rather than guessing.
+    """
+    slice_id = str(step_id or "") or None
+    coords = {"workflow_id": workflow_id, "slice_id": slice_id,
+              "cycle_id": None, "loop_item_id": None, "run_id": run_id}
+    if not workflow_id or not slice_id:
+        return coords
+    try:
+        row = conn.execute(
+            "SELECT slice_id, cycle_id, loop_item_id, run_id FROM workflow_slices "
+            "WHERE workflow_id=? AND slice_id=? LIMIT 1",
+            (workflow_id, slice_id)).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    if row is not None:
+        coords["slice_id"] = row["slice_id"] or slice_id
+        coords["cycle_id"] = row["cycle_id"]
+        coords["loop_item_id"] = row["loop_item_id"]
+        coords["run_id"] = row["run_id"] or run_id
+    return coords
+
+
+def _finding_coordinates(conn: sqlite3.Connection, tid: str,
+                         finding_id: str) -> dict | None:
+    try:
+        row = conn.execute(
+            "SELECT workflow_id, slice_id, cycle_id, loop_item_id, run_id "
+            "FROM task_findings WHERE task_id=? AND id=?",
+            (tid, finding_id)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if row is None:
+        return None
+    return {field: row[field] for field in COORD_FIELDS}
+
+
+def _resolve_explicit_coordinates(conn: sqlite3.Connection, tid: str,
+                                  step_id: str | None,
+                                  finding_id: str | None) -> dict:
+    """Coordinates for an explicit deliverable.
+
+    An explicit ``step_id`` wins (latest workflow); otherwise the deliverable
+    inherits the linked finding's coordinate. Task-level entries stay NULL.
+    """
+    if step_id:
+        return _slice_coordinates(
+            conn, _latest_workflow_id(conn, tid), step_id)
+    if finding_id:
+        inherited = _finding_coordinates(conn, tid, finding_id)
+        if inherited is not None:
+            return inherited
+    return {field: None for field in COORD_FIELDS}
 
 
 def _latest_workflow_id(conn: sqlite3.Connection, tid: str) -> str | None:
@@ -107,13 +178,15 @@ def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
         return []
     rows = conn.execute(
         "SELECT step_id, title, role_slug, evidence_json, "
-        "slice_spec_json, artifact_json FROM workflow_steps "
+        "slice_spec_json, artifact_json, run_id FROM workflow_steps "
         "WHERE workflow_id=? ORDER BY rowid", (wid,)).fetchall()
     items: list[dict] = []
     seen: dict[str, int] = {}
+    coords_cache: dict[str, dict] = {}
 
     def add(step_id: str, step_title: str, role, kind: str,
-            ref: str, title: str, description: str, category: str) -> None:
+            ref: str, title: str, description: str, category: str,
+            coords: dict) -> None:
         if kind not in _KIND_SET:
             return
         ref = str(ref or "").strip()
@@ -130,8 +203,10 @@ def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
                 items[index]["category"] = "core"
             return
         seen[key] = len(items)
+        slice_id = str(coords.get("slice_id") or step_id)
         items.append({
-            "id": _deliverable_id(step_id, kind, ref),
+            "id": _deliverable_id(slice_id, kind, ref),
+            "deliverable_id": _deliverable_id(slice_id, kind, ref),
             "kind": kind,
             "ref": ref,
             "title": title,
@@ -146,12 +221,21 @@ def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
             "created_by": None,
             "category": category,
             "finding_id": None,
+            "workflow_id": coords.get("workflow_id"),
+            "slice_id": coords.get("slice_id"),
+            "cycle_id": coords.get("cycle_id"),
+            "loop_item_id": coords.get("loop_item_id"),
+            "run_id": coords.get("run_id"),
         })
 
     for row in rows:
         step_id = str(row["step_id"])
         step_title = str(row["title"] or "")
         role = row["role_slug"]
+        coords = coords_cache.get(step_id)
+        if coords is None:
+            coords = _slice_coordinates(conn, wid, step_id, row["run_id"])
+            coords_cache[step_id] = coords
         for ev in jloads(row["evidence_json"] or "[]", []):
             if not isinstance(ev, dict):
                 continue
@@ -160,17 +244,19 @@ def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
             label = str(ev.get("label") or ev.get("title") or ref)[:240]
             add(step_id, step_title, role, kind, ref, label,
                 str(ev.get("description") or "")[:2000],
-                "core" if kind == "url" else "process")
+                "core" if kind == "url" else "process", coords)
         for ref in _slice_deliverables(row["slice_spec_json"]):
-            add(step_id, step_title, role, "file", ref, ref, "", "core")
+            add(step_id, step_title, role, "file", ref, ref, "", "core", coords)
         for ref in _artifact_files(row["artifact_json"]):
-            add(step_id, step_title, role, "artifact", ref, ref, "", "core")
+            add(step_id, step_title, role, "artifact", ref, ref, "", "core",
+                coords)
     return items
 
 
 def _explicit_rows(conn: sqlite3.Connection, tid: str) -> list[sqlite3.Row]:
     return conn.execute(
-        "SELECT id, task_id, step_id, kind, title, description, ref, digest, "
+        "SELECT id, task_id, step_id, workflow_id, slice_id, cycle_id, "
+        "loop_item_id, run_id, kind, title, description, ref, digest, "
         "finding_id, created_by, created_at, updated_at FROM task_deliverables "
         "WHERE task_id=? ORDER BY created_at, rowid", (tid,)).fetchall()
 
@@ -179,6 +265,7 @@ def _explicit_item(row: sqlite3.Row) -> dict:
     kind = str(row["kind"])
     return {
         "id": str(row["id"]),
+        "deliverable_id": str(row["id"]),
         "kind": kind,
         "ref": str(row["ref"]),
         "title": str(row["title"]),
@@ -193,6 +280,11 @@ def _explicit_item(row: sqlite3.Row) -> dict:
         "openable": kind == "file",
         "category": "core",
         "finding_id": row["finding_id"],
+        "workflow_id": row["workflow_id"],
+        "slice_id": row["slice_id"],
+        "cycle_id": row["cycle_id"],
+        "loop_item_id": row["loop_item_id"],
+        "run_id": row["run_id"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -220,6 +312,11 @@ def _merge_entry(auto: dict, explicit: dict) -> dict:
     if not merged.get("step_id"):
         merged["step_id"] = auto.get("step_id")
         merged["step_title"] = auto.get("step_title")
+    # Explicit entries may be task-level (no step); borrow the auto row's
+    # execution coordinate so the merged entry still traces to its slice.
+    for field in COORD_FIELDS:
+        if not merged.get(field):
+            merged[field] = auto.get(field)
     return merged
 
 
@@ -271,7 +368,8 @@ def read_model(conn: sqlite3.Connection, tid: str) -> dict:
 
 def get_explicit(conn: sqlite3.Connection, tid: str, did: str) -> dict | None:
     row = conn.execute(
-        "SELECT id, task_id, step_id, kind, title, description, ref, digest, "
+        "SELECT id, task_id, step_id, workflow_id, slice_id, cycle_id, "
+        "loop_item_id, run_id, kind, title, description, ref, digest, "
         "finding_id, created_by, created_at, updated_at FROM task_deliverables "
         "WHERE task_id=? AND id=?", (tid, did)).fetchone()
     return _explicit_item(row) if row else None
@@ -331,15 +429,19 @@ def create_explicit(conn: sqlite3.Connection, tid: str, *, kind: str, title: str
             f"每个任务最多登记 {MAX_EXPLICIT_DELIVERABLES} 条显式交付件；"
             "请按属性分类（项目源码/设计文档/问题清单/测试/产物/证据等），不要逐文件登记")
     _check_duplicate(conn, tid, kind, ref)
+    coords = _resolve_explicit_coordinates(conn, tid, step_id, checked_finding)
     did = f"dlv_{uuid.uuid4().hex[:16]}"
     now = now_iso()
     conn.execute(
         "INSERT INTO task_deliverables "
-        "(id, task_id, step_id, kind, title, description, ref, digest, "
-        " finding_id, created_by, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        (did, tid, step_id, kind, title, description, ref, None,
-         checked_finding, created_by, now, now))
+        "(id, task_id, step_id, workflow_id, slice_id, cycle_id, loop_item_id, "
+        " run_id, kind, title, description, ref, digest, finding_id, created_by, "
+        " created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (did, tid, step_id, coords["workflow_id"], coords["slice_id"],
+         coords["cycle_id"], coords["loop_item_id"], coords["run_id"],
+         kind, title, description, ref, None, checked_finding, created_by,
+         now, now))
     conn.commit()
     item = get_explicit(conn, tid, did)
     assert item is not None
@@ -364,10 +466,15 @@ def update_explicit(conn: sqlite3.Connection, tid: str, did: str, fields: dict) 
         finding_id = _check_finding(conn, tid, fields.get("finding_id"))
     else:
         finding_id = current["finding_id"]
+    # 坐标随 step/finding 关联重算，保证写入与返回一致。
+    coords = _resolve_explicit_coordinates(conn, tid, step_id, finding_id)
     conn.execute(
         "UPDATE task_deliverables SET kind=?, title=?, description=?, ref=?, "
-        "step_id=?, finding_id=?, updated_at=? WHERE task_id=? AND id=?",
-        (kind, title, description, ref, step_id, finding_id, now_iso(), tid, did))
+        "step_id=?, workflow_id=?, slice_id=?, cycle_id=?, loop_item_id=?, "
+        "run_id=?, finding_id=?, updated_at=? WHERE task_id=? AND id=?",
+        (kind, title, description, ref, step_id, coords["workflow_id"],
+         coords["slice_id"], coords["cycle_id"], coords["loop_item_id"],
+         coords["run_id"], finding_id, now_iso(), tid, did))
     conn.commit()
     item = get_explicit(conn, tid, did)
     assert item is not None

@@ -2,8 +2,8 @@ import { useState } from "react";
 import type { TaskDeliverables } from "../../api/client";
 import { Icon, type IconName } from "../../components/Icon";
 import {
-  deliverableKindLabel, deliverableOriginLabel, toDeliverablesView,
-  type DeliverableViewItem,
+  deliverableCoordinateLabel, deliverableKindLabel, deliverableOriginLabel,
+  toDeliverablesView, type DeliverableViewItem,
 } from "../../deliverablesView";
 import {
   copyText, openDeliverableFile, openSafeUrl,
@@ -39,6 +39,11 @@ function DeliverableRow({
             {item.source && item.source !== "显式登记" ? ` · ${item.source}` : ""}
           </span>
           {item.role && <span className="muted deliverable-role">{item.role}</span>}
+          {deliverableCoordinateLabel(item) && (
+            <span className="muted deliverable-coords">
+              {deliverableCoordinateLabel(item)}
+            </span>
+          )}
         </div>
         {item.description && <p className="deliverable-desc">{item.description}</p>}
         <div className="deliverable-ref-row">

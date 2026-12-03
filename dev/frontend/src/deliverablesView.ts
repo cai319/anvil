@@ -6,6 +6,8 @@ export type DeliverableCategory = "core" | "process";
 
 export interface DeliverableViewItem {
   id: string;
+  /** 稳定身份（= id）；后端 deliverable_id 的别名。 */
+  deliverableId: string;
   kind: string;
   ref: string;
   title: string;
@@ -18,6 +20,12 @@ export interface DeliverableViewItem {
   category: DeliverableCategory;
   /** 显式挂到 finding 的交付件；任务页面会过滤掉。 */
   findingId: string | null;
+  /** 执行坐标；flat 交付件没有 cycle/loop。 */
+  workflowId: string | null;
+  sliceId: string | null;
+  cycleId: string | null;
+  loopItemId: string | null;
+  runId: string | null;
   /** URL 类交付件直达链接。 */
   url: string | null;
   /** file 类交付件的鉴权端点路径。 */
@@ -82,6 +90,19 @@ export function deliverableOriginLabel(origin: DeliverableOrigin): string {
   return origin === "explicit" ? "显式登记" : "自动聚合";
 }
 
+/** 执行坐标的紧凑展示：loop/cycle/slice 依次拼接；空坐标返回空串。 */
+export function deliverableCoordinateLabel(item: {
+  cycleId?: string | null;
+  loopItemId?: string | null;
+  sliceId?: string | null;
+}): string {
+  const parts: string[] = [];
+  if (item.cycleId) parts.push(`cycle ${item.cycleId}`);
+  if (item.loopItemId) parts.push(`loop ${item.loopItemId}`);
+  if (item.sliceId) parts.push(`slice ${item.sliceId}`);
+  return parts.join(" · ");
+}
+
 /** 与服务端 _dedupe_key 对齐：URL 原样，路径折叠冗余分隔符与 "." 段。 */
 function normalizeRef(kind: string, ref: string): string {
   if (kind === "url") return ref;
@@ -119,6 +140,7 @@ function normalizeItem(raw: unknown, taskId: string): DeliverableViewItem | null
   const category: DeliverableCategory = raw.category === "process" ? "process" : "core";
   return {
     id,
+    deliverableId: text(raw.deliverable_id) || id,
     kind,
     ref,
     title: text(raw.title) || ref,
@@ -128,6 +150,11 @@ function normalizeItem(raw: unknown, taskId: string): DeliverableViewItem | null
     origin,
     category,
     findingId: text(raw.finding_id) || null,
+    workflowId: text(raw.workflow_id) || null,
+    sliceId: text(raw.slice_id) || null,
+    cycleId: text(raw.cycle_id) || null,
+    loopItemId: text(raw.loop_item_id) || null,
+    runId: text(raw.run_id) || null,
     url: kind === "url" ? safeUrl(ref) : null,
     fileHref: kind === "file" && openable ? deliverableFileUrl(taskId, id) : null,
   };
