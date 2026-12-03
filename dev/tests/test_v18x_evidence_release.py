@@ -166,6 +166,24 @@ def test_release_requires_passing_engine_evidence(tmp_path):
         conn.close()
 
 
+def test_agent_self_report_alone_cannot_release(tmp_path):
+    conn, wf = _conn(tmp_path)
+    wid = wf["id"]
+    try:
+        candidate = ev.register_candidate(
+            conn, wid, kind="git", ref=f"git:{SHA_A}", slice_id="S1")
+        ev.record_agent_evidence(
+            conn, wid, slice_id="S1", payload=[{"status": "passed"}],
+            candidate_version_id=candidate["candidate_version_id"])
+        with pytest.raises(ConflictError):
+            ev.release_candidate(
+                conn, wid, candidate["candidate_version_id"], slice_id="S1")
+        assert conn.execute(
+            "SELECT COUNT(*) FROM evidence_releases").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
 def test_release_rejects_wrong_candidate_and_revision_mismatch(tmp_path):
     conn, wf = _conn(tmp_path)
     wid = wf["id"]

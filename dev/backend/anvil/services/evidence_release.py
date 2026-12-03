@@ -160,10 +160,6 @@ def register_candidate(
     manifest_digest = _normalize_digest(
         manifest_digest, label="candidate_manifest_digest", sha256=True)
     artifact_list = _artifact_refs(artifacts)
-    if kind == "git" and manifest_digest is None:
-        # A git candidate may describe a single commit; a manifest is only
-        # required when it bundles more than one artifact.
-        pass
     if kind == "manifest" and not (manifest_digest or digest):
         raise ConflictError(
             "candidate_manifest_digest_required: a manifest candidate needs "
@@ -316,9 +312,18 @@ def _candidate_for(
         raw = str(candidate_version_ref)
         kind = raw.split(":", 1)[0] if ":" in raw else ""
         kind, canonical = parse_candidate_ref(kind, raw)
-        row = conn.execute(
-            "SELECT * FROM candidate_versions WHERE workflow_id=? AND ref=?",
-            (workflow_id, canonical)).fetchone()
+        if slice_id:
+            row = conn.execute(
+                "SELECT * FROM candidate_versions WHERE workflow_id=? AND ref=? "
+                "AND (slice_id=? OR slice_id IS NULL) "
+                "ORDER BY (slice_id=?) DESC, created_at DESC LIMIT 1",
+                (workflow_id, canonical, str(slice_id), str(slice_id))
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM candidate_versions WHERE workflow_id=? AND ref=? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (workflow_id, canonical)).fetchone()
         if row is None:
             raise ConflictError(
                 "candidate_unknown: register the candidate version before "
@@ -581,6 +586,11 @@ def _evaluate_release(
             raise ConflictError(
                 "release_evidence_not_engine: Acceptance Evidence must be "
                 "recorded by the engine")
+        if row["scope"] and scope and str(row["scope"]) not in (
+                scope, workflow_id):
+            raise ConflictError(
+                "release_scope_mismatch: Acceptance Evidence scope "
+                f"{row['scope']!r} does not match {scope!r}")
         evidence_ids.append(str(row["evidence_id"]))
         rule = str(row["rule_id"] or "")
         if rule:
