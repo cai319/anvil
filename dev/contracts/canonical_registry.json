@@ -690,6 +690,13 @@
           "name": "role_mapping",
           "reason": "v1.7x compatibility; remove in #227",
           "remove_in": "#227"
+        },
+        {
+          "surface": "db",
+          "name": "role_mapping",
+          "path": "backend/anvil/db/v18x_revision.py",
+          "reason": "v1.8x revision shadow reader of v1.7x template mapping; remove in #238",
+          "remove_in": "#238"
         }
       ]
     },
