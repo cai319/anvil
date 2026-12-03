@@ -22,6 +22,7 @@ from ..services import reviews as review_service
 from ..services import slices as slices_service
 from ..services import weights as weight_service
 from ..services import workflow_contract as workflow_contract_service
+from ..services import cycle_split_plan as split_plan_service
 from . import access, events
 
 from ..api_models import ContractRouter
@@ -557,6 +558,45 @@ def bind_workflow_roles(wid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=404, detail=str(exc))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.post("/workflows/{wid}/cycle-split-plans", status_code=201)
+def submit_cycle_split_plan(wid: str, body: dict, conn=Depends(get_db),
+                            auth: Auth = Depends(get_auth)):
+    """Producer submits a Cycle Split Plan (validated, not yet published)."""
+    try:
+        return split_plan_service.submit_split_plan(
+            conn, wid,
+            str(body.get("loop_item_id") or ""),
+            str(body.get("producer_slice_id") or ""),
+            body.get("plan") or {},
+            created_by=auth.role or "role",
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.post("/cycle-split-plans/{plan_id}/publish")
+def publish_cycle_split_plan(plan_id: str, conn=Depends(get_db),
+                             auth: Auth = Depends(get_auth)):
+    """Publish a validated plan; cycles + materials become visible together."""
+    try:
+        return split_plan_service.publish_split_plan(conn, plan_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.get("/cycle-split-plans/{plan_id}")
+def get_cycle_split_plan(plan_id: str, conn=Depends(get_db),
+                         auth: Auth = Depends(get_auth)):
+    try:
+        return split_plan_service._published(conn, plan_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @router.post("/workflows/{wid}/approve")
