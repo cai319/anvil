@@ -1821,6 +1821,38 @@ class ContextSlotReapOut(BaseModel):
     reaped: list[ContextSlotReapedOut] = Field(default_factory=list)
 
 
+# v1.8x #225: Mention / Reply Run.
+class MentionReplyIn(BaseModel):
+    target: str | None = None
+    message: str = ""
+    reply_scope: str = "slice"
+    reply_to: str | None = None
+    source_address: dict | None = None
+    target_address: dict | None = None
+    handled_in_address: dict | None = None
+    allow_temporary: bool = False
+    candidate_version_id: str | None = None
+    workflow_id: str | None = None
+    cycle_id: str | None = None
+    loop_item_id: str | None = None
+    slice_id: str | None = None
+
+
+class MentionReplyOut(BaseModel):
+    run_id: str
+    run_kind: str = "reply"
+    status: str
+    queued: bool = False
+    temporary: bool = False
+    task_id: str
+    target_role_slug: str
+    reply_scope: str
+    reply_to: str | None = None
+    source_context_address: dict = Field(default_factory=dict)
+    target_context_address: dict = Field(default_factory=dict)
+    handled_in_context_address: dict = Field(default_factory=dict)
+
+
 class RuntimeCanaryOut(BaseModel):
     runtime_id: str | None = None
     cli_version: str
@@ -1855,3 +1887,21 @@ class RuntimeCompatibilityMatrixOut(BaseModel):
     generated_at: str
     runtimes: list[RuntimeCompatibilityItemOut] = Field(default_factory=list)
     gate: RuntimeCompatibilityGateOut
+
+
+class FileAccessOut(BaseModel):
+    """v1.8x #222: one runtime file read authorized by the visibility projection."""
+
+    allowed: bool
+    visibility: str | None = None
+    reason: str | None = None
+    path: str
+
+
+class RunVisibilityOut(BaseModel):
+    """v1.8x #222: a run address's unified visibility projection."""
+
+    viewer: dict[str, Any] = Field(default_factory=dict)
+    visibility_values: list[str] = Field(default_factory=list)
+    subagent_output_reusable: bool = False
+    file: FileAccessOut | None = None

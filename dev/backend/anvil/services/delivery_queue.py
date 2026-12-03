@@ -479,7 +479,8 @@ class DeliveryQueueMixin:
             target_task_id = context_parts(target_key)[0]
             # 交接按 cycle 过滤：上下文 identity 是 step_id，但时间线/inbox 属于 cycle。
             r.handoff_pending = self._slot_handoff(
-                conn, r.role, target_task_id, item.slice_key, r.slot_seen_activity)
+                conn, r.role, target_task_id, item.slice_key, r.slot_seen_activity,
+                slice_id=item.slice_id)
         self._log(
             r.role,
             f"[anvil] context switch → {target_key} "
@@ -529,11 +530,13 @@ class DeliveryQueueMixin:
         if not item.task_id:
             return text[:start] + text[end:]
         unread = agent_inbox.unread_count(
-            conn, r.role, item.task_id, slice_key=item.slice_key)
+            conn, r.role, item.task_id, slice_key=item.slice_key,
+            slice_id=item.slice_id)
         if not unread:
             return text[:start] + text[end:]
         items = agent_inbox.items(
-            conn, r.role, item.task_id, limit=3, slice_key=item.slice_key)
+            conn, r.role, item.task_id, limit=3, slice_key=item.slice_key,
+            slice_id=item.slice_id)
         lines = "\n".join(f"- [{i['role']}] {i['text'][:300]}" for i in items)
         block = (
             "<!-- ANVIL:UNREAD_START -->\n"
@@ -641,7 +644,8 @@ class DeliveryQueueMixin:
                 else:
                     prefix = self._build_cic(
                         conn, r.role, item.task_id, run_id=item.run_id,
-                        slice_key=item.slice_key, memo=memo) + "\n\n" + task_prefix
+                        slice_key=item.slice_key, memo=memo,
+                        slice_id=item.slice_id) + "\n\n" + task_prefix
                     r.cic_pending = False
         elif item.run_id:
             # warm 唤醒：native session 已存在且 cic_pending=false，只投递增量
@@ -676,8 +680,8 @@ class DeliveryQueueMixin:
                     packet = context_assembler.build_wake_packet(
                         conn, run_id=item.run_id, role=r.role,
                         task_id=item.task_id, stage=stage, warm=True,
-                        slice_key=item.slice_key, wake_note=rendered_note,
-                        memo=memo)
+                        slice_key=item.slice_key, slice_id=item.slice_id,
+                        wake_note=rendered_note, memo=memo)
                     context_assembler.record_packet(conn, packet)
                     conn.commit()
                     packet_text = packet.render()
@@ -761,7 +765,8 @@ class DeliveryQueueMixin:
         # 投递成功后才推进「已看到」游标；失败时保留旧游标，下次恢复能补上未送达事件。
         seen = max(
             int(r.slot_seen_activity or 0),
-            self._slot_seen_activity(conn, r.role, item.task_id, item.slice_key))
+            self._slot_seen_activity(conn, r.role, item.task_id, item.slice_key,
+                                     slice_id=item.slice_id))
         self._slot_persist(r, status="busy", conn=conn)
         self._append_run_log(r, f"\n===== USER（上下文/提示词） @ {now_iso()} =====\n{text}\n")
         self._db_upsert(conn, r, status="busy")
