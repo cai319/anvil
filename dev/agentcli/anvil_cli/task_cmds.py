@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import typer
 
@@ -152,11 +153,22 @@ def task_cmd(
         help="note：该备注面向的未来步骤 id",
         rich_help_panel="执行 / 协作"),
     file: str = typer.Option(
-        None, "--file", help="clarify：任务简报 JSON 文件",
+        None, "--file",
+        help="clarify：任务简报 JSON；comment/mention/dispatch：消息正文文件"
+             "（自动识别 UTF-8/UTF-16/GBK，Windows 上优先用此通道）",
         rich_help_panel="执行 / 协作"),
     message: str = typer.Option(None, "--message", "-m",
                                 help="comment/mention：正文（等价位置参数 body）",
                                 rich_help_panel="执行 / 协作"),
+    message_file: str = typer.Option(
+        None, "--message-file",
+        help="comment/mention/dispatch：从文件读取正文（同 --file；保留为显式别名）",
+        rich_help_panel="执行 / 协作"),
+    stdin_input: bool = typer.Option(
+        False, "--stdin",
+        help="comment/mention/dispatch：从标准输入按 UTF-8 读取正文"
+             "（配合 `Get-Content -Encoding UTF8 ... | anvil task mention --stdin`）",
+        rich_help_panel="执行 / 协作"),
     paths: str = typer.Option(None, "--paths", help="claim：认领范围路径（逗号分隔）",
                               rich_help_panel="执行 / 协作"),
     force: bool = typer.Option(False, "--force",
@@ -216,7 +228,37 @@ def task_cmd(
             f"task {action} 不支持 --message",
             "comment/mention 用位置参数或 --message；submit 用 --summary；"
             "create 用 --description。运行 `anvil task -h` 查看示例。")
-    body_text = body if body is not None else message
+    message_channel = action in ("comment", "mention", "dispatch")
+    message_path = message_file or (file if message_channel else None)
+    if (message_path or stdin_input) and not message_channel:
+        _usage_error(
+            f"task {action} 不支持 --file/--message-file/--stdin",
+            "comment/mention/dispatch 可用文件或 stdin；clarify 用 --file 传简报 JSON。")
+    provided = [
+        name for name, value in (
+            ("位置参数", body is not None),
+            ("-m/--message", message is not None),
+            ("--file/--message-file", bool(message_path)),
+            ("--stdin", stdin_input),
+        ) if value
+    ]
+    if len(provided) > 1:
+        _usage_error(
+            f"消息来源只能选一个，当前同时给了：{'、'.join(provided)}",
+            "正文、-m、--file/--message-file、--stdin 四选一。")
+    if stdin_input:
+        try:
+            body_text = sys.stdin.buffer.read().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            _usage_error(
+                "--stdin 不是合法 UTF-8",
+                "在 PowerShell 中先设置 $OutputEncoding 和 "
+                "[Console]::OutputEncoding 为 UTF-8，再用 "
+                "`Get-Content -Raw -Encoding UTF8 <file> | anvil task mention ... --stdin`。")
+    elif message_path:
+        body_text = _read_text_file(message_path)
+    else:
+        body_text = body if body is not None else message
     method, path, payload = "GET", "/api/v1/tasks", None
     params = None
     if action == "list":
