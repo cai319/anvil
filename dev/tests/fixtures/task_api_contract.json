@@ -1030,6 +1030,6 @@
     }
   ],
   "openapi_path_count": 86,
-  "openapi_schema_count": 54,
-  "openapi_task_contract_sha256": "e87ac8dfa27187889c1caf46268f964f4ca5086929bff4688964728ee1df16ce"
+  "openapi_schema_count": 55,
+  "openapi_task_contract_sha256": "ee1aa2d7907eb9c9f956414c81fafd2515bf300cfc61d3d4604de0509bcce1a9"
 }
