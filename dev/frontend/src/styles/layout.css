@@ -373,16 +373,13 @@
   border-radius: 12px;
   background: var(--surface);
   overscroll-behavior: contain;
-  /* 比正文小一号：草案摘要更紧凑，一屏能看到更多步骤与操作。 */
-  font-size: var(--fs-card-meta);
 }
+/* 标题随内容滚动，不做 sticky：面板高度有限，吸顶标题会盖住卡片正文。
+   与任务档案/最近活动等其他 pane-title 保持一致。 */
 .draft-review-panel > .pane-title {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   margin: 0 0 8px;
-  padding: 10px 0 6px;
-  background: var(--surface);
+  padding: 0;
+  background: none;
 }
 /* 草案卡片沿用全局纸面样式（浅底深字）；不要改成深色背景，
    否则 .card .muted / 正文的深色文字会与背景黑成一团。 */
