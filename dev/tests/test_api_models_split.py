@@ -24,7 +24,9 @@ from anvil import api_models
 # route changes in this release).
 # Re-captured for the #233 merge: GET /tasks/{tid}/workflow-weight, weight
 # authorities schemas, and roster/verifier field additions.
-OPENAPI_SHA256 = "a018266a5c6c7c5573c31cf9619970de9bd35aee4e1946fe703f44f9adcd8201"
+# Re-captured for the #229 merge: added POST /workflows/{wid}/reject
+# (contract revision rejection); no model renames, only the new route.
+OPENAPI_SHA256 = "a2d79234ed95bf46a38d7c080b56b172bd7f81915847995bcb941daee92c26fe"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

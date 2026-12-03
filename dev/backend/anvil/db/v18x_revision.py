@@ -30,6 +30,7 @@ _REVISION_SCHEMA = (
         acceptance_json TEXT NOT NULL DEFAULT '[]',
         approved_by TEXT,
         approved_at TEXT,
+        rejection_reason TEXT,
         status TEXT NOT NULL DEFAULT 'approved',
         created_at TEXT NOT NULL,
         UNIQUE(workflow_id, revision_no)
@@ -65,6 +66,8 @@ def ensure_revision_expand(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
     if not _has_column(conn, "workflows", "approved_revision_id"):
         _add_column(conn, "workflows", "approved_revision_id TEXT")
+    # #229: human rejection reason lives on the revision for the contract view.
+    _add_column(conn, "workflow_revisions", "rejection_reason TEXT")
 
 
 def _hid(prefix: str, *parts: object) -> str:
