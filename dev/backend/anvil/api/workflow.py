@@ -21,6 +21,7 @@ from ..services import replay as replay_service
 from ..services import reviews as review_service
 from ..services import slices as slices_service
 from ..services import weights as weight_service
+from ..services import workflow_contract as workflow_contract_service
 from . import access, events
 
 from ..api_models import ContractRouter
@@ -530,3 +531,44 @@ def retry_step(wid: str, sid: str, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
     events.publish("task", {"id": wf["task_id"], "kind": "step_retry", "step": sid})
     return strip_deprecated_cycle_fields(wf)
+
+
+@router.get("/workflows/{wid}/contract")
+def get_workflow_contract(wid: str, conn=Depends(get_db),
+                          auth: Auth = Depends(get_auth)):
+    """Contract-layer read model: Logical Step + Role, no cycles."""
+    try:
+        return workflow_contract_service.contract_read_model(conn, wid)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.post("/workflows/{wid}/bind-roles")
+def bind_workflow_roles(wid: str, body: dict, conn=Depends(get_db),
+                        auth: Auth = Depends(require_human)):
+    """Write the single canonical Meeple->Role binding for the workflow."""
+    mapping = body.get("meeple_role_binding") or body.get("role_mapping") or {}
+    try:
+        return workflow_contract_service.bind_roles(
+            conn, wid, mapping, actor="human")
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.post("/workflows/{wid}/approve")
+def approve_workflow_revision(wid: str, conn=Depends(get_db),
+                              auth: Auth = Depends(require_human)):
+    """Human-only approval of the latest workflow revision."""
+    try:
+        return workflow_contract_service.approve_revision(
+            conn, wid, actor="human")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
