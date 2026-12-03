@@ -205,6 +205,12 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             continue
         p = jloads(r["payload_json"], {})
         msg = str(p.get("message", ""))
+        # 非澄清阶段的问题块必须走正式 decision；历史遗留的普通 @human +
+        # anvil-questions 既不可操作也不应继续占用收件箱。
+        if (not p.get("clarify") and not p.get("decision_id")
+                and "```anvil-questions" in msg
+                and r["clarification_status"] != "in_progress"):
+            continue
         if p.get("event") == "role_suggestion_rejected":
             bound = conn.execute(
                 "SELECT 1 FROM task_assignees WHERE task_id=? AND joined_at > ? LIMIT 1",
