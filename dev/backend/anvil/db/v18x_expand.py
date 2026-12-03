@@ -518,6 +518,11 @@ def backfill_execution_expand(conn: sqlite3.Connection, *,
     if not _setting(conn, repair_marker):
         repair_loop_entry_dependencies(conn)
         _set_setting(conn, repair_marker, "1")
+    approver_marker = "schema.v18x_revision_approvers_v1"
+    if not _setting(conn, approver_marker):
+        from .v18x_migrate import repair_revision_approvers
+        repair_revision_approvers(conn)
+        _set_setting(conn, approver_marker, "1")
     marker = "schema.v18x_execution_backfill_v1"
     if _setting(conn, marker) and not force:
         return {"skipped": True, "workflows": 0, "quarantined": 0}

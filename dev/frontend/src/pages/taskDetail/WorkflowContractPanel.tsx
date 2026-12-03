@@ -163,7 +163,9 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
             <div className="wf-contract-meta">
               {view.approvedBy && (
                 <span className="muted">
-                  批准人：{view.approvedBy}
+                  批准人：{view.approvedBy === "migration"
+                    ? "迁移导入（原审批人未知）"
+                    : view.approvedBy}
                   {view.approvedAt ? ` · ${formatDateTime(view.approvedAt)}` : ""}
                 </span>
               )}

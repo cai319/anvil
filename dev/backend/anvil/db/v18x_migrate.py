@@ -25,6 +25,7 @@ import json
 import re
 import sqlite3
 import urllib.parse
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -344,6 +345,21 @@ class _SourceIndex:
         for wid, row in self.workflows.items():
             task_id = str(row.get("task_id") or "")
             self.workflows_by_task.setdefault(task_id, []).append(wid)
+        # v4 board.approve audit rows carry the real approver (usually human);
+        # the workflow row itself only has approved_at, so match by task+time.
+        self.approvals_by_task: dict[str, list[tuple[str, str]]] = {}
+        try:
+            rows = src.execute(
+                "SELECT task_id, role_slug, created_at FROM audit "
+                "WHERE action='board.approve' ORDER BY created_at").fetchall()
+        except sqlite3.Error:
+            rows = []
+        for row in rows:
+            task_id = str(row["task_id"] or "")
+            if task_id:
+                self.approvals_by_task.setdefault(task_id, []).append(
+                    (str(row["created_at"] or ""),
+                     str(row["role_slug"] or "")))
 
     def cycle_id(self, workflow_id: str, loop_id: str, cycle_key: str) -> str:
         return _hid("cyc_", workflow_id, loop_id, cycle_key)
@@ -836,6 +852,39 @@ def _build_slices(index: _SourceIndex, plan: dict) -> None:
             })
 
 
+def _parse_ts(value: str) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _approver_for(index: _SourceIndex, workflow: dict) -> str:
+    """Recover the human/agent who approved the workflow from v4 audit rows."""
+    task_id = str(workflow.get("task_id") or "")
+    approved_raw = str(workflow.get("approved_at")
+                       or workflow.get("created_at") or "")
+    approved_at = _parse_ts(approved_raw)
+    candidates = index.approvals_by_task.get(task_id) or []
+    best: tuple[float, str] | None = None
+    for raw, role in candidates:
+        when = _parse_ts(raw)
+        if when is None or approved_at is None:
+            continue
+        delta = abs((when - approved_at).total_seconds())
+        if best is None or delta < best[0]:
+            best = (delta, role)
+    # Approval and workflow creation happen in one transaction; allow a small
+    # clock/audit write skew, otherwise fall back to the migration sentinel.
+    if best is None or best[0] > 120 or not best[1]:
+        return "migration"
+    role = best[1]
+    return "human" if role == "human" else f"agent:{role}"
+
+
 def _build_revisions(index: _SourceIndex, plan: dict) -> None:
     for wid, workflow in index.workflows.items():
         definition = workflow.get("definition_json") or "{}"
@@ -857,7 +906,7 @@ def _build_revisions(index: _SourceIndex, plan: dict) -> None:
             "meeple_role_binding_json": "{}",
             "entry_json": "[]",
             "acceptance_json": "[]",
-            "approved_by": "migration",
+            "approved_by": _approver_for(index, workflow),
             "approved_at": workflow.get("approved_at")
             or workflow.get("created_at") or _STABLE_TS,
             "rejection_reason": None,
@@ -2250,3 +2299,40 @@ def migrate_offline(source: str | Path, target: str | Path, *,
     _write_json(report_path, summary)
     _write_json(quarantine_path, _quarantine_payload(plan))
     return summary
+
+
+def repair_revision_approvers(conn: sqlite3.Connection,
+                              workflow_id: str | None = None) -> int:
+    """Backfill ``approved_by='migration'`` sentinels from v4 audit rows.
+
+    The converter used to synthesize revisions without an approver identity.
+    This idempotently recovers it for already-converted databases.
+    """
+    try:
+        index = _SourceIndex(conn)
+    except sqlite3.Error:
+        return 0
+    sql = ("SELECT revision_id, workflow_id FROM workflow_revisions "
+           "WHERE approved_by='migration'")
+    params: tuple[Any, ...] = ()
+    if workflow_id:
+        sql += " AND workflow_id=?"
+        params = (workflow_id,)
+    repaired = 0
+    try:
+        rows = conn.execute(sql, params).fetchall()
+    except sqlite3.Error:
+        return 0
+    for row in rows:
+        workflow = index.workflows.get(str(row["workflow_id"]))
+        if workflow is None:
+            continue
+        approver = _approver_for(index, workflow)
+        if approver == "migration":
+            continue
+        conn.execute(
+            "UPDATE workflow_revisions SET approved_by=? WHERE revision_id=? "
+            "AND approved_by='migration'",
+            (approver, row["revision_id"]))
+        repaired += 1
+    return repaired
