@@ -44,7 +44,9 @@ from anvil import api_models
 # Re-captured for v1.80.0 (#242): version-pinned `info.version` only; no model
 # or route changes in the release ticket.
 # Re-captured for the post-1.80 draft preflight: POST /board/drafts/validate.
-OPENAPI_SHA256 = "1f060d3274d67a21c356e3760e29dd9fbd66cf775266f71ad0dddaa929289ff4"
+# Re-captured for v1.80.1: version-pinned `info.version` only; no model or
+# route changes in this patch.
+OPENAPI_SHA256 = "b216b146a6e84ca6ff54a288640255cd60aa65a0a81c76801d35402c43f2b142"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
