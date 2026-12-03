@@ -425,18 +425,21 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
         cycle_title = cycle.get("title")
         blockers = cycle.get("blocked_by")
         if blockers is not None:
-            # 显式 blocked_by 覆盖隐式串行链：根 slice 等待每个阻塞 cycle 的
-            # 终止 slice；空列表表示该 cycle 独立，只等 loop 外部依赖。
-            cycle_root_deps = [coord(blocker, terminal)
-                               for blocker in blockers
-                               for terminal in terminals_by_cycle[blocker]]
+            # 显式 blocked_by 只声明 cycle 之间的额外阻塞；loop 自身的外部
+            # 依赖（如上游 S1 切片计划）始终保留。空列表 = 无额外阻塞，
+            # 不是“放弃外部依赖”。
+            cycle_deps = [coord(blocker, terminal)
+                          for blocker in blockers
+                          for terminal in terminals_by_cycle[blocker]]
         elif previous_cycle_key is None or concurrency == "parallel":
-            # 未写 blocked_by 且并行/首个 cycle：根只等外部依赖。
-            cycle_root_deps = list(external_deps)
+            # 未写 blocked_by 且并行/首个 cycle：没有额外 cycle 阻塞。
+            cycle_deps = []
         else:
             # 未写 blocked_by 的串行默认：根等待前一个声明 cycle 的终止 slice。
-            cycle_root_deps = [coord(previous_cycle_key, terminal)
-                               for terminal in previous_terminals]
+            cycle_deps = [coord(previous_cycle_key, terminal)
+                          for terminal in previous_terminals]
+        # 去重但保持顺序：外部依赖在前，cycle 间依赖在后。
+        cycle_root_deps = list(dict.fromkeys([*external_deps, *cycle_deps]))
         for index, bid in enumerate(body_order):
             spec = body[bid]
             label = str(spec.get("title") or bid)

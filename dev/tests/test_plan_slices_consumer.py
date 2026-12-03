@@ -166,11 +166,15 @@ def test_consumer_expands_custom_body_with_arbitrary_stages(conn):
     # 阶段 id/角色都来自自定义 body，不是固定模板。
     assert by_id["deliver.auth.survey"]["body_step_id"] == "survey"
     assert by_id["deliver.auth.survey"]["role_slug"] == "lead"
+    # 首个 cycle 的入口也等待 producer P1，而不是只靠 entry 文案。
+    assert by_id["deliver.auth.survey"]["depends_on"] == ["P1"]
     assert by_id["deliver.auth.crosscheck"]["role_slug"] == "tester"
     assert by_id["deliver.auth.verdict"]["kind"] == "decision"
     assert by_id["deliver.auth.verdict"]["on_reject"] == ["deliver.auth.audit"]
     # pay 阻塞于 auth：从自定义 body 的终止阶段 verdict 之后开始。
-    assert by_id["deliver.pay.survey"]["depends_on"] == ["deliver.auth.verdict"]
+    # 每个 cycle 的根都继承 loop 的外部依赖 P1，再叠加 cycle 间 blocked_by。
+    assert by_id["deliver.pay.survey"]["depends_on"] == [
+        "P1", "deliver.auth.verdict"]
 
 
 def test_gated_consumer_waits_for_human_approval(conn):
@@ -213,7 +217,8 @@ def test_consumer_respects_blocked_by_from_producer(conn):
 
     by_id = {s["step_id"]: s for s in wf["steps"]}
     # pay blocked_by auth：等 auth 的决策切片完成。
-    assert by_id["deliver.pay.implement"]["depends_on"] == ["deliver.auth.decide"]
+    assert by_id["deliver.pay.implement"]["depends_on"] == [
+        "P1", "deliver.auth.decide"]
     assert by_id["deliver.pay.implement"]["cycle_spec"]["blocked_by"] == ["auth"]
 
 

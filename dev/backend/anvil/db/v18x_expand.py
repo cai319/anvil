@@ -409,6 +409,102 @@ def _persist_cycle_rows(conn: sqlite3.Connection, workflow_id: str,
         )
 
 
+def _dep_list(value: object) -> list[str]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return []
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if str(item).strip()]
+
+
+def repair_loop_entry_dependencies(conn: sqlite3.Connection,
+                                   workflow_id: str | None = None,
+                                   *, include_running: bool = False) -> int:
+    """Restore loop external dependencies on already-expanded entry Slices.
+
+    Older expansion dropped a loop step's ``depends_on`` (e.g. S2 waits for
+    S1) whenever the producer wrote ``blocked_by: []``. Pending entry rows are
+    repaired idempotently; running/approved rows are left untouched unless
+    explicitly requested.
+    """
+    ensure_execution_expand(conn)
+    wids = [workflow_id] if workflow_id else [
+        row[0] for row in conn.execute(
+            "SELECT DISTINCT workflow_id FROM workflow_steps "
+            "UNION SELECT DISTINCT workflow_id FROM workflow_slices")
+    ]
+    statuses = ("pending", "running", "submitted", "rejected", "failed") \
+        if include_running else ("pending",)
+    status_sql = ",".join("?" for _ in statuses)
+    repaired = 0
+    for wid in wids:
+        headers = {
+            str(row["step_id"]): _dep_list(row["depends_on_json"])
+            for row in conn.execute(
+                "SELECT step_id, depends_on_json FROM workflow_steps "
+                "WHERE workflow_id=? AND slice_kind='loop_header'", (wid,))
+        }
+        for row in conn.execute(
+                "SELECT step_id, loop_id, depends_on_json FROM workflow_steps "
+                "WHERE workflow_id=? AND slice_kind='loop_body' "
+                f"AND COALESCE(slice_index,0)=0 AND status IN ({status_sql})",
+                (wid, *statuses)).fetchall():
+            external = [str(dep) for dep in (
+                headers.get(str(row["loop_id"] or "")) or []) if str(dep).strip()]
+            if not external:
+                continue
+            deps = _dep_list(row["depends_on_json"])
+            merged = list(dict.fromkeys([*deps, *external]))
+            if merged == deps:
+                continue
+            conn.execute(
+                "UPDATE workflow_steps SET depends_on_json=? "
+                "WHERE workflow_id=? AND step_id=?",
+                (json.dumps(merged, ensure_ascii=False), wid, row["step_id"]))
+            repaired += 1
+        for row in conn.execute(
+                "SELECT slice_id, loop_item_id, logical_step_id, depends_on_json "
+                "FROM workflow_slices WHERE workflow_id=? AND is_entry_slice=1 "
+                f"AND status IN ({status_sql})",
+                (wid, *statuses)).fetchall():
+            node = conn.execute(
+                "SELECT depends_on_json FROM workflow_nodes "
+                "WHERE workflow_id=? AND loop_item_id=? AND node_kind='loop_step' "
+                "LIMIT 1", (wid, row["loop_item_id"])).fetchone()
+            external = _dep_list(
+                node["depends_on_json"] if node else None)
+            if not external:
+                continue
+            resolved: list[str] = []
+            for step_id in external:
+                resolved.extend(
+                    str(item["slice_id"]) for item in conn.execute(
+                        "SELECT slice_id FROM workflow_slices "
+                        "WHERE workflow_id=? AND step_id=?",
+                        (wid, step_id)).fetchall())
+            deps = _dep_list(row["depends_on_json"])
+            merged = list(dict.fromkeys([*deps, *resolved]))
+            if merged == deps:
+                continue
+            conn.execute(
+                "UPDATE workflow_slices SET depends_on_json=? "
+                "WHERE workflow_id=? AND slice_id=?",
+                (json.dumps(merged, ensure_ascii=False), wid, row["slice_id"]))
+            if row["logical_step_id"]:
+                node_deps = list(dict.fromkeys([*external]))
+                conn.execute(
+                    "UPDATE workflow_nodes SET depends_on_json=? "
+                    "WHERE workflow_id=? AND loop_item_id=? "
+                    "AND logical_step_id=? AND node_kind='logical_step'",
+                    (json.dumps(node_deps, ensure_ascii=False), wid,
+                     row["loop_item_id"], row["logical_step_id"]))
+            repaired += 1
+    return repaired
+
+
 def backfill_execution_expand(conn: sqlite3.Connection, *,
                               force: bool = False) -> dict:
     """One-time idempotent backfill of the additive execution tables.
@@ -418,6 +514,10 @@ def backfill_execution_expand(conn: sqlite3.Connection, *,
     v1.7x ``workflow_steps`` table is never modified.
     """
     ensure_execution_expand(conn)
+    repair_marker = "schema.v18x_loop_entry_deps_v1"
+    if not _setting(conn, repair_marker):
+        repair_loop_entry_dependencies(conn)
+        _set_setting(conn, repair_marker, "1")
     marker = "schema.v18x_execution_backfill_v1"
     if _setting(conn, marker) and not force:
         return {"skipped": True, "workflows": 0, "quarantined": 0}

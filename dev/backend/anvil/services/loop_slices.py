@@ -18,6 +18,49 @@ def _hid(prefix: str, *parts: object) -> str:
     return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
+def _loop_external_deps(conn: sqlite3.Connection, workflow_id: str,
+                        loop_item_id: str) -> list[str]:
+    """Return the loop step's external definition dependencies (e.g. ["S1"])."""
+    try:
+        row = conn.execute(
+            "SELECT depends_on_json FROM workflow_nodes "
+            "WHERE workflow_id=? AND loop_item_id=? AND node_kind='loop_step' "
+            "LIMIT 1", (workflow_id, loop_item_id)).fetchone()
+    except sqlite3.Error:
+        row = None
+    if row is not None:
+        try:
+            value = json.loads(row["depends_on_json"] or "[]")
+        except (TypeError, ValueError):
+            value = []
+        if isinstance(value, list):
+            return [str(dep) for dep in value if str(dep).strip()]
+    # Pre-v5 workflows may not have workflow_nodes yet; match the legacy header
+    # by reconstructing its loop_item_id from the step id.
+    for header in conn.execute(
+            "SELECT step_id, depends_on_json FROM workflow_steps "
+            "WHERE workflow_id=? AND slice_kind='loop_header'",
+            (workflow_id,)).fetchall():
+        if _hid("loop_", workflow_id, header["step_id"]) != loop_item_id:
+            continue
+        try:
+            value = json.loads(header["depends_on_json"] or "[]")
+        except (TypeError, ValueError):
+            value = []
+        if isinstance(value, list):
+            return [str(dep) for dep in value if str(dep).strip()]
+    return []
+
+
+def _step_slice_ids(conn: sqlite3.Connection, workflow_id: str,
+                    step_id: str) -> list[str]:
+    """Resolve a definition step dependency to existing Slice ids."""
+    rows = conn.execute(
+        "SELECT slice_id FROM workflow_slices WHERE workflow_id=? AND step_id=? "
+        "ORDER BY slice_index, slice_id", (workflow_id, step_id)).fetchall()
+    return [str(row["slice_id"]) for row in rows]
+
+
 def _logical_steps(cycle: dict) -> list[dict]:
     raw = cycle.get("logical_steps")
     if isinstance(raw, list) and raw:
@@ -73,6 +116,13 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
             "role_overrides_json") else {}
         if not isinstance(overrides, dict):
             overrides = {}
+        # The loop step's own depends_on (e.g. the upstream plan step S1) must
+        # gate every cycle's entry Slice; intra-cycle deps alone are not enough.
+        external_step_ids = _loop_external_deps(conn, workflow_id, loop_item_id)
+        external_slice_ids: list[str] = []
+        for dep_step in external_step_ids:
+            external_slice_ids.extend(
+                _step_slice_ids(conn, workflow_id, dep_step))
         slice_ids: dict[str, str] = {}
         for index, logical in enumerate(logical_steps):
             lid = str(logical.get("logical_step_id") or "")
@@ -85,11 +135,21 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
             if not lid:
                 continue
             slice_id = slice_ids[lid]
+            definition_deps = [
+                str(dep) for dep in (logical.get("depends_on") or [])
+                if str(dep) != lid
+            ]
             deps = [
                 slice_ids[str(dep)]
-                for dep in (logical.get("depends_on") or [])
-                if str(dep) in slice_ids and str(dep) != lid
+                for dep in definition_deps
+                if str(dep) in slice_ids
             ]
+            if lid == entry_id:
+                # Entry Slice of each cycle waits for the loop's external
+                # predecessors, resolved to canonical slice ids.
+                deps = list(dict.fromkeys([*deps, *external_slice_ids]))
+                definition_deps = list(dict.fromkeys(
+                    [*definition_deps, *external_step_ids]))
             role = str(
                 logical.get("role_slug")
                 or overrides.get(lid)
@@ -115,7 +175,7 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                 json.dumps(logical.get("acceptance") or cycle.get("acceptance_json") or [],
                            ensure_ascii=False),
                 json.dumps(deps, ensure_ascii=False),
-                json.dumps(logical.get("depends_on") or [], ensure_ascii=False),
+                json.dumps(definition_deps, ensure_ascii=False),
                 json.dumps(blocked_by, ensure_ascii=False),
                 logical.get("verifier_role"),
                 logical.get("contract"),
