@@ -63,6 +63,31 @@ def _row_dict(row: sqlite3.Row) -> dict:
 
 # ---- writes ---------------------------------------------------------------
 
+def _candidate_for_check(conn: sqlite3.Connection, workflow_id: str | None,
+                         step_id: str | None) -> str | None:
+    """Candidate bound to the submitted step, else the latest slice candidate."""
+    if not workflow_id or not step_id:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT candidate_version_id FROM workflow_steps "
+            "WHERE workflow_id=? AND step_id=?",
+            (workflow_id, step_id)).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    if row is not None and row["candidate_version_id"]:
+        return str(row["candidate_version_id"])
+    try:
+        row = conn.execute(
+            "SELECT candidate_version_id FROM candidate_versions "
+            "WHERE workflow_id=? AND slice_id=? "
+            "ORDER BY created_at DESC, candidate_version_id DESC LIMIT 1",
+            (workflow_id, step_id)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return str(row["candidate_version_id"]) if row is not None else None
+
+
 def _insert(conn: sqlite3.Connection, fields: dict) -> None:
     columns = list(fields)
     placeholders = ",".join("?" for _ in columns)
@@ -71,7 +96,7 @@ def _insert(conn: sqlite3.Connection, fields: dict) -> None:
         f"VALUES ({placeholders})",
         [fields[column] for column in columns])
     if fields.get("record_type") == RECORD_RUN and fields.get("classification"):
-        # v1.8x #213 shadow: engine check is acceptance evidence input; the
+        # v1.8x #213/#226 shadow: engine check is acceptance evidence input; the
         # existing check_ledger row remains authoritative.
         from ..db.v18x_evidence import shadow_acceptance_evidence
         shadow_acceptance_evidence(
@@ -81,6 +106,8 @@ def _insert(conn: sqlite3.Connection, fields: dict) -> None:
             slice_id=fields.get("step_id"),
             run_id=fields.get("run_id"),
             attempt_id=fields.get("run_id"),
+            candidate_version_id=_candidate_for_check(
+                conn, fields.get("workflow_id"), fields.get("step_id")),
             rule_id=fields.get("check_id"),
             scope=fields.get("scope_step_id"),
             result=str(fields.get("classification")),

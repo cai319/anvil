@@ -35,7 +35,9 @@ from anvil import api_models
 # Re-captured for #222: added GET /runs/{rid}/visibility (typed projection).
 # Re-captured for #225: added task reply + mention reply routes and the
 # MentionReplyIn/MentionReplyOut schemas.
-OPENAPI_SHA256 = "06530a901f6e7996aac3e662c8f87b7b243441aa6f519d580c2b5fc16682abe3"
+# Re-captured for #226: added candidate registration/list, separated
+# Agent/Acceptance evidence, and release/verify routes.
+OPENAPI_SHA256 = "ecfd73cca4cad5c8ed273572c864bf80d3ca2d016f8c60f24104f1082463210b"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

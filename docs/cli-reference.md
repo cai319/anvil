@@ -283,7 +283,7 @@ anvil step show <workflow-id> [--json]
 anvil step plan <wf> <plan-step> --file plan.json
 anvil step submit <wf> <step> --summary "..." \
   [--evidence-file evidence.json] [--changed-paths src/a,src/b] \
-  [--slice-spec-file spec.json]
+  [--slice-spec-file spec.json] [--candidate-version-ref git:<sha>]
 anvil step decide <wf> <decision-step> --approve --feedback "通过" \
   [--verdicts-file verdicts.json]
 anvil step decide <wf> <decision-step> --reject --feedback "..." \
@@ -310,6 +310,9 @@ anvil step packet <wf> <step> [--json]
   `command` 必须在 `verification` 中声明断言失败 `exit_code`，否则无法锁定。
 - `step decide --verdicts-file` 提交逐项判定 JSON 数组：
   `[{"id":"a1","status":"met|unmet|n.a.","evidence_refs":["check:c1"]}]`。
+- `step submit --candidate-version-ref` 绑定不可变候选：`git:<sha>`、
+  `artifact:<digest>`、`manifest:<sha256>`；多产物候选必须带 manifest digest，
+  可变路径/分支会被拒绝（v1.8x #226）。
   `test/command/file_assert` 项由引擎证据给出状态，agent 不能覆盖；`manual` 项由
   decide 判定。存在 `unknown` 或 `unmet` 时通过会被拒绝。
 - `step replan` 显式重开切片 scope 并记录原因与新旧 spec 哈希；复用驳回重开机制，
