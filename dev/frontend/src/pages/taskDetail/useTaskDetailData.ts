@@ -92,7 +92,7 @@ export function useTaskDetailData(id: string) {
   const [plannerActive, setPlannerActive] = useState(false);
   const [planningActive, setPlanningActive] = useState(false);
   const [runs, setRuns] = useState<Run[]>([]);
-  const [wfView, setWfView] = useState<"graph" | "list">("graph");
+  const [wfView, setWfView] = useState<"graph" | "list" | "exec">("graph");
   const [seedTemplates, setSeedTemplates] = useState<WorkflowTemplate[]>([]);
   const [seedId, setSeedId] = useState("");
   const [roleStates, setRoleStates] = useState<Record<string, TaskRoleState>>({});
