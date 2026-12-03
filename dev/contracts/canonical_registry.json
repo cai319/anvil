@@ -422,6 +422,13 @@
           "path": "backend/anvil/db/v18x_expand.py",
           "reason": "v1.8x expand shadow reader of v1.7x columns; remove in #238",
           "remove_in": "#238"
+        },
+        {
+          "surface": "db",
+          "name": "slice_key",
+          "reason": "offline v4→v5 converter must read legacy source columns; canonical names are written to the target",
+          "remove_in": "n/a (migration-only reader)",
+          "path": "backend/anvil/db/v18x_migrate.py"
         }
       ]
     },
@@ -578,6 +585,13 @@
           "path": "backend/anvil/db/v18x_expand.py",
           "reason": "v1.8x expand shadow reader of v1.7x columns; remove in #238",
           "remove_in": "#238"
+        },
+        {
+          "surface": "db",
+          "name": "body_step_id",
+          "reason": "offline v4→v5 converter must read legacy source columns; canonical names are written to the target",
+          "remove_in": "n/a (migration-only reader)",
+          "path": "backend/anvil/db/v18x_migrate.py"
         }
       ]
     },
@@ -838,6 +852,13 @@
           "name": "loop_header_id",
           "reason": "v1.7x compatibility; remove in #208/#238",
           "remove_in": "#208/#238"
+        },
+        {
+          "surface": "db",
+          "name": "loop_header_id",
+          "reason": "offline v4→v5 converter must read legacy source columns; canonical names are written to the target",
+          "remove_in": "n/a (migration-only reader)",
+          "path": "backend/anvil/db/v18x_migrate.py"
         }
       ]
     },
@@ -939,6 +960,13 @@
           "path": "backend/anvil/db/v18x_expand.py",
           "reason": "v1.8x expand shadow reader of v1.7x columns; remove in #238",
           "remove_in": "#238"
+        },
+        {
+          "surface": "db",
+          "name": "loop_id",
+          "reason": "offline v4→v5 converter must read legacy source columns; canonical names are written to the target",
+          "remove_in": "n/a (migration-only reader)",
+          "path": "backend/anvil/db/v18x_migrate.py"
         }
       ]
     },
