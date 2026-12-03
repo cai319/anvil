@@ -879,6 +879,7 @@ def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
         "release_requested_claims",
         "reap_orphaned_step_runs",
         "reap_stalled_phases",
+        "reap_context_slots",
         "cleanup_workspaces",
         "cleanup_sandbox",
         "reconcile",
