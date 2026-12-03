@@ -90,6 +90,13 @@ class Orchestrator:
         return {"configurable": {"thread_id": run_id, "db_path": db_path}}
 
     def pump(self, db_path: str, run_id: str, event: str, payload: dict[str, Any] | None = None) -> None:
+        # RTP-23F: keep the role's long-lived CLI token valid before waking it;
+        # a 30-day fixed expiry used to strand reminder runs with 401s.
+        try:
+            from ..services.session_tokens import renew_role_session_for_run
+            renew_role_session_for_run(db_path, run_id)
+        except Exception:  # noqa: BLE001 —— 续期失败不能阻断运行
+            pass
         with self._lock(run_id):
             self.graph.invoke({"event": event, "payload": payload or {}}, self._config(db_path, run_id))
 

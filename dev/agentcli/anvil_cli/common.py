@@ -243,7 +243,8 @@ def _server_hint(status: int) -> str | None:
     if status in (400, 422):
         return "参数不合法；运行 `anvil <command> --help` 查看用法与示例。"
     if status == 401:
-        return "会话缺失或过期；检查 ANVIL_TOKEN 是否与后端一致。"
+        return ("平台故障：Anvil 会话缺失或过期（不是任务失败）。不要直写 "
+                "data/anvil.db 或修改 sessions；请唤醒 human 续期/重启后端。")
     if status == 403:
         return "权限不足；人类操作需 human token，角色操作需对应 run token。"
     if status == 404:

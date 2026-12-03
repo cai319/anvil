@@ -166,7 +166,7 @@ def test_step_prompt_uses_agent_inbox_and_stays_small(conn):
     assert "## 未读会话" in prompt and "anvil inbox check" in prompt
     # 不把全量历史 push 进上下文（含协作/委派/派遣与人类沟通协议头）。
     # v1.80 在人类沟通协议中加入 Windows 编码规则，基线相应 +~300 字符。
-    assert len(prompt) < 9600
+    assert len(prompt) < 9800
 
 
 def test_projected_protocol_matches_run_kind(conn):

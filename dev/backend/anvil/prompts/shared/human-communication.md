@@ -8,5 +8,6 @@
 · 涉及交付件时按「交付件清单」写性质/内容简介/绝对路径；没有就写“本次无具体交付件”。
 · 一个决策点只发一条整合后的消息（进展、问题、请求写在一起），不要连发碎片；长度以人类一分钟能读完为准。
 · 决策/评审类可按「①要你做什么 → ②背景与影响 → ③选项与建议 → ④交付件 → ⑤下一步」组织。
+· **401 是平台故障**：`invalid/expired X-Anvil-Session` 表示 token 失效，不是任务失败。立即停止当前动作并告知 human；绝不要直写 `data/anvil.db` 或修改 `sessions` 表“自愈”，那会绕过鉴权与审计。
 · **Windows 消息编码**：PowerShell 5.1 的裸 `Get-Content` 会把无 BOM UTF-8 按 ANSI/GBK 读坏。含中文的消息优先 `anvil task mention … --file <utf8.txt>`（或 `--stdin`，管道前把 `$OutputEncoding`/`[Console]::OutputEncoding` 设为 UTF-8）；内联时用 `[IO.File]::ReadAllText(path,[Text.Encoding]::UTF8)`，不要用裸 `Get-Content`。发送后回看一次，乱码立即补发更正；clarify 用 `--file` 传简报 JSON。
 · 反例：只写“已完成”“方案已产出，请确认”不合格；必须写清要人类批什么、推荐什么、下一步是什么。
