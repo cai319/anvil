@@ -87,6 +87,114 @@ export interface CycleSplitPlanRow {
   materials?: CycleSplitPlanMaterialRow[];
 }
 
+/**
+ * Canonical Execution read model（#220/#230）。
+ *
+ * `GET /workflows/{wid}/cycles` 与 `GET /workflows/{wid}/execution-slices`
+ * 只暴露 canonical 坐标，不返回任何旧版兼容字段。
+ * Working Set / Evidence / Candidate 字段由 #223/#226 落地后补入；
+ * 缺省时 Execution UI 显示占位，而不是伪造数据。
+ */
+export interface ExecutionCycle {
+  cycle_id: string;
+  /** 人类可读标签；身份仍以 cycle_id 为准。 */
+  cycle_key: string | null;
+  loop_item_id: string | null;
+  title: string | null;
+  state: string;
+  status: string;
+  slice_count: number;
+  done_count: number;
+  entry_slice_id: string | null;
+  entry_logical_step_id: string | null;
+  /** 本 Cycle 的交付物（sub-issue 卡）。 */
+  delivers: string[];
+  acceptance: string[];
+  entry: string[];
+  /** Cycle 间阻塞（同 loop 内更早的 cycle_key）。 */
+  blocked_by: string[];
+  split_plan_id?: string | null;
+  /** #223: Working Set 发布版本；未落地时为 null/undefined。 */
+  working_set_id?: string | null;
+  working_set_version?: number | null;
+  /** #226: Evidence / Candidate 状态；未落地时为 null/undefined。 */
+  evidence_status?: string | null;
+  acceptance_evidence_status?: string | null;
+  candidate_version_ref?: string | null;
+  candidate_status?: string | null;
+}
+
+export interface ExecutionLoopSummary {
+  loop_item_id: string;
+  status: string;
+  slice_count: number;
+  done_count: number;
+  cycle_count: number;
+}
+
+export interface ExecutionCyclesResponse {
+  workflow_id: string;
+  cycles: ExecutionCycle[];
+  loops: ExecutionLoopSummary[];
+  total: number;
+  limit: number | null;
+  offset: number;
+}
+
+export interface ExecutionSlice {
+  slice_id: string;
+  step_id: string | null;
+  logical_step_id: string | null;
+  /** 平铺 Slice 为 null；不会为它合成 Cycle。 */
+  cycle_id: string | null;
+  cycle_key: string | null;
+  loop_item_id: string | null;
+  is_entry_slice: boolean;
+  status: string;
+  role_slug: string | null;
+  title: string | null;
+  slice_kind: string | null;
+  slice_index: number | null;
+  /** 同 Cycle 内前置 Slice（slice_id）。 */
+  depends_on: string[];
+  /** Cycle 间阻塞（cycle_key）。 */
+  cycle_blocked_by: string[];
+  /** #223/#226: 可用时展示，缺省为占位。 */
+  working_set_version?: number | null;
+  evidence_status?: string | null;
+  acceptance_evidence_status?: string | null;
+  candidate_version_ref?: string | null;
+  candidate_status?: string | null;
+}
+
+export interface ExecutionSlicesResponse {
+  workflow_id: string;
+  slices: ExecutionSlice[];
+  total: number;
+  limit: number | null;
+  offset: number;
+}
+
+export interface ExecutionQuery {
+  cycle_id?: string;
+  slice_id?: string;
+  loop_item_id?: string;
+  status?: string;
+  limit?: number;
+  offset?: number;
+}
+
+function executionQuery(params?: ExecutionQuery): string {
+  if (!params) return "";
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    search.set(key, String(value));
+  }
+  const qs = search.toString();
+  return qs ? `?${qs}` : "";
+}
+
 /** cycle 切片只读行（GET /workflows/{wid}/cycles/{cid}/slices）。 */
 export interface CycleSliceRow {
   slice_id: string;
@@ -390,6 +498,14 @@ export const workflowsApi = {
     authFetch(`${BASE}/workflows/${wid}`).then((r) => json<Workflow>(r)),
   getWorkflowSlices: (wid: string): Promise<WorkflowSlices> =>
     authFetch(`${BASE}/workflows/${wid}/slices`).then((r) => json<WorkflowSlices>(r)),
+  /** Canonical Execution 层：cycle 分组（#230）。 */
+  getExecutionCycles: (wid: string, params?: ExecutionQuery): Promise<ExecutionCyclesResponse> =>
+    authFetch(`${BASE}/workflows/${wid}/cycles${executionQuery(params)}`)
+      .then((r) => json<ExecutionCyclesResponse>(r)),
+  /** Canonical Execution 层：slices（含平铺 slice，cycle_id=null）。 */
+  getExecutionSlices: (wid: string, params?: ExecutionQuery): Promise<ExecutionSlicesResponse> =>
+    authFetch(`${BASE}/workflows/${wid}/execution-slices${executionQuery(params)}`)
+      .then((r) => json<ExecutionSlicesResponse>(r)),
   getWorkflowContract: (wid: string): Promise<WorkflowContract> =>
     authFetch(`${BASE}/workflows/${wid}/contract`).then((r) => json<WorkflowContract>(r)),
   bindWorkflowRoles: (wid: string,

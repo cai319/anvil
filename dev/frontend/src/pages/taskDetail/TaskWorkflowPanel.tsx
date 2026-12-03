@@ -15,6 +15,7 @@ import { WEIGHT_META } from "../../components/WorkflowWeightDialog";
 import { stepAuthority } from "./taskDetailHelpers";
 import { SplitPlanPanel } from "./SplitPlanPanel";
 import { WorkflowContractPanel } from "./WorkflowContractPanel";
+import { ExecutionPanel } from "./ExecutionPanel";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
 export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
@@ -222,7 +223,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
   };
 
   return (
-    <div className={`workflow-view ${wfView === "graph" ? "is-graph" : "is-list"}`}>
+    <div className={`workflow-view ${wfView === "graph" ? "is-graph" : wfView === "exec" ? "is-exec" : "is-list"}`}>
       <div className="wf-template-actions">
         {displayWorkflow && (
           <button className="small" disabled={busy}
@@ -419,8 +420,13 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               onClick={() => setWfView("graph")}>图谱</button>
             <button className={`small ${wfView === "list" ? "primary" : ""}`}
               onClick={() => setWfView("list")}>列表</button>
+            <button className={`small ${wfView === "exec" ? "primary" : ""}`}
+              title="按 canonical cycle_id / slice_id 展示执行看板"
+              onClick={() => setWfView("exec")}>执行看板</button>
           </div>
-          {wfView === "graph" ? (
+          {wfView === "exec" ? (
+            <ExecutionPanel model={model} />
+          ) : wfView === "graph" ? (
             <WorkflowGraph
               workflow={displayWorkflow}
               view={workflowView}
