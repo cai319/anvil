@@ -229,7 +229,11 @@ export function groupSliceLoops(steps: WorkflowStep[]): LoopGroup[] {
   });
 }
 
-type SlicePhaseKey = "scope" | "execute" | "verify" | "fix" | "verify2" | "decide";
+type SlicePhaseKey = string;
+
+const KNOWN_PHASES = new Set([
+  "scope", "execute", "verify", "fix", "verify2", "decide",
+]);
 
 interface SlicePhase {
   key: SlicePhaseKey;
@@ -254,23 +258,45 @@ const PHASE_ORDER: { key: SlicePhaseKey; label: string }[] = [
 
 function phaseKeyOf(step: WorkflowStep): SlicePhaseKey {
   const suffix = step.step_id.split(".").pop() || "";
-  if (suffix === "scope" || suffix === "verify" || suffix === "fix"
-      || suffix === "verify2" || suffix === "decide") {
-    return suffix;
-  }
-  return "execute";
+  if (KNOWN_PHASES.has(suffix)) return suffix;
+  // v2 loop 的 body id 由 planner 自定义（audit/reproduce/...）。这些不是
+  // “execute”的别名：不同 Slice 可能由不同角色执行，必须分开显示。
+  return `custom:${step.logical_step_id || suffix || step.step_id}`;
 }
 
-/** 把一片的具体步骤折叠成 scope → execute[...] → verify → fix → verify2 → decide。 */
+/** 把一片的具体步骤折叠成已知阶段 + 自定义 body 阶段。
+ *
+ * 已知的 scope/execute/verify/fix/verify2/decide 保持旧顺序与聚合；
+ * 其他 body id 各占一个阶段，避免 audit/reproduce 被合并成同一个“执行”
+ * 且只显示第一个角色。
+ */
 export function slicePhases(group: LoopGroup): SlicePhase[] {
   const buckets = new Map<SlicePhaseKey, WorkflowStep[]>();
+  const customOrder: SlicePhaseKey[] = [];
   for (const step of group.steps) {
     const key = phaseKeyOf(step);
     const list = buckets.get(key);
     if (list) list.push(step);
-    else buckets.set(key, [step]);
+    else {
+      buckets.set(key, [step]);
+      if (key.startsWith("custom:")) customOrder.push(key);
+    }
   }
-  return PHASE_ORDER.flatMap(({ key, label }) => {
+  const labelOf = new Map<string, string>(
+    PHASE_ORDER.map(({ key, label }) => [key, label]));
+  for (const key of customOrder) {
+    labelOf.set(key, key.slice("custom:".length));
+  }
+  // v2 loop 的 body 是任务自定义顺序：有自定义阶段时按步骤出现顺序展示，
+  // 避免 decide 这类已知阶段被提到 audit/reproduce 前面；旧形状仍用
+  // scope → execute → verify → fix → verify2 → decide。
+  const keys: { key: SlicePhaseKey; label: string }[] = customOrder.length > 0
+    ? [...new Set(group.steps.map(phaseKeyOf))].map((key) => ({
+        key,
+        label: labelOf.get(key) ?? key,
+      }))
+    : PHASE_ORDER;
+  return keys.flatMap(({ key, label }) => {
     const steps = buckets.get(key);
     if (!steps || steps.length === 0) return [];
     return [{

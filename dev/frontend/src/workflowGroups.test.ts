@@ -7,6 +7,7 @@ import {
   loopKeyOf,
   pendingHumanMentions,
   stepWaitingHuman,
+  slicePhases,
   summarizeLoops,
   type HumanWaitEvent,
 } from "./workflowGroups";
@@ -137,5 +138,47 @@ describe("loop-mode rows", () => {
       step_id: "deliver.c1.implement", slice_kind: "loop_body",
     }))).toBe(false);
     expect(isLoopHeader(step({ step_id: "plain" }))).toBe(false);
+  });
+});
+
+
+describe("slicePhases", () => {
+  it("keeps custom body steps as separate phases with their own roles", () => {
+    const steps = [
+      step({
+        step_id: "S2.c1.audit", slice_kind: "loop_body",
+        loop_id: "S2", cycle_key: "c1", body_step_id: "audit",
+        role_slug: "sec-tester", status: "approved",
+      }),
+      step({
+        step_id: "S2.c1.reproduce", slice_kind: "loop_body",
+        loop_id: "S2", cycle_key: "c1", body_step_id: "reproduce",
+        role_slug: "vuln-verifier", status: "running",
+      }),
+      step({
+        step_id: "S2.c1.decide", slice_kind: "loop_body",
+        loop_id: "S2", cycle_key: "c1", body_step_id: "decide",
+        role_slug: "picky-pm", status: "pending",
+      }),
+    ];
+    const group = groupSliceLoops(steps)[0];
+    const phases = slicePhases(group);
+    expect(phases.map((p) => p.label)).toEqual(["audit", "reproduce", "决策"]);
+    expect(phases.map((p) => p.roleSlug)).toEqual(
+      ["sec-tester", "vuln-verifier", "picky-pm"]);
+    expect(phases.map((p) => p.total)).toEqual([1, 1, 1]);
+  });
+
+  it("still aggregates the legacy execute/verify/fix/verify2 shape", () => {
+    const steps = [
+      step({ step_id: "L1.c1.execute", slice_kind: "loop_body",
+             loop_id: "L1", cycle_key: "c1", role_slug: "dev" }),
+      step({ step_id: "L1.c1.verify", slice_kind: "loop_body",
+             loop_id: "L1", cycle_key: "c1", role_slug: "qa" }),
+      step({ step_id: "L1.c1.decide", slice_kind: "loop_body",
+             loop_id: "L1", cycle_key: "c1", role_slug: "pm" }),
+    ];
+    const phases = slicePhases(groupSliceLoops(steps)[0]);
+    expect(phases.map((p) => p.label)).toEqual(["执行", "验证", "决策"]);
   });
 });

@@ -78,6 +78,12 @@ function buildVisualModel(workflow: Workflow): VisualNode[] {
     const sourceVisual = visualId(loop.sourceStepId);
     const deps = new Set<string>(
       sourceVisual && sourceVisual !== selfId ? [sourceVisual] : []);
+    // loop 节点代表 header 步骤本身；它自己的 depends_on（如 S1）必须连进来，
+    // 否则 visualId(header) 会解析成自身，图上看不到 S1 → S2。
+    for (const dep of stepById.get(loop.sourceStepId)?.depends_on ?? []) {
+      const depVisual = visualId(dep);
+      if (depVisual !== selfId) deps.add(depVisual);
+    }
     // 嵌套 loop：从外层 loop 连到内层 loop，展示层级归属。
     if (loop.parentSourceStepId) deps.add(`loop:${loop.parentSourceStepId}`);
     // 旁路验证节点回链到某个迭代时，把它作为循环节点的上游画出来。
