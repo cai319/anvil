@@ -288,8 +288,10 @@ def test_conversion_builds_explicit_v5_tables_and_quarantines(tmp_path):
             "SELECT * FROM context_slots WHERE slice_id='L1.C1.impl'").fetchone()
         assert slice_slot["stage"] == "work"
         assert slice_slot["cycle_id"] == expected_cycle
-        assert len({row["session_id"] for row in conn.execute(
-            "SELECT session_id FROM context_slots")}) == 4
+        # Native session import is off by default: slots are historical
+        # addresses only and must not point at the source's CLI sessions.
+        assert {row["session_id"] for row in conn.execute(
+            "SELECT session_id FROM context_slots")} == {""}
 
         # Inbox cursors.
         cursor_scopes = sorted(row["scope"] for row in conn.execute(
@@ -437,3 +439,306 @@ def test_unicode_paths_and_content(tmp_path):
     assert target.exists()
     report = json.loads((folder / "报告.json").read_text(encoding="utf-8"))
     assert report["source_sha256"] == _sha(source)
+
+
+# ---------------------------------------------------------------------------
+# #239: reconciliation, Windows paths, native sessions, interrupted runs
+# ---------------------------------------------------------------------------
+
+
+def _table_snapshot(path: Path) -> dict[str, list[dict]]:
+    """Content-only snapshot: independent of rowid/insertion order."""
+    conn = _connect(path)
+    try:
+        snapshot: dict[str, list[dict]] = {}
+        for table in (
+                "workflow_steps", "workflows", "runs", "loop_items", "cycles",
+                "workflow_nodes", "workflow_slices", "workflow_revisions",
+                "context_slots", "context_inbox_cursors",
+                "context_manifests", "migration_quarantine",
+                "role_task_sessions", "role_sessions", "sessions",
+                "mcp_servers"):
+            rows = [dict(row) for row in conn.execute(
+                f'SELECT * FROM "{table}"')]
+            snapshot[table] = sorted(
+                (json.dumps(row, sort_keys=True, default=str) for row in rows))
+        return snapshot
+    finally:
+        conn.close()
+
+
+def _seed_native_sessions(path: Path) -> Path:
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(
+            "INSERT INTO role_sessions (role_slug, session_id, token, pid, "
+            "status, updated_at) VALUES ('r1','sess-live','tok-runtime',4242,"
+            "'busy',?)", (NOW,))
+        conn.execute(
+            "UPDATE role_task_sessions SET session_id='sess-task', "
+            "runtime_id='rt-1', status='busy' "
+            "WHERE role_slug='r1' AND task_key='T1'")
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, created_at) "
+            "VALUES ('tok-session','r1',?)", (NOW,))
+        conn.execute(
+            "INSERT INTO mcp_servers (id, name, runtime, transport, env_json, "
+            "created_at, updated_at) VALUES ('m1','m1','node','stdio',"
+            "'{\"API_KEY\":\"super-secret\"}',?,?)", (NOW, NOW))
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+def test_reconcile_report_contains_counts_relationships_and_digest(tmp_path):
+    source = _seed_v4(tmp_path / "v4.db")
+    target = tmp_path / "v5.db"
+    report = tmp_path / "report.json"
+
+    summary = db.migrate_offline(
+        str(source), str(target), report_path=str(report), reconcile=True)
+
+    assert summary["ok"] is True
+    reconciliation = summary["reconciliation"]
+    assert reconciliation["ok"] is True
+    assert reconciliation["mismatches"] == []
+    assert reconciliation["row_counts"]["workflows"]["source"] == 1
+    assert reconciliation["row_counts"]["workflows"]["target"] == 1
+    assert reconciliation["row_counts"]["sessions"] == {
+        "source": 0, "target": 0, "ok": True, "policy": "secrets-excluded"}
+    assert reconciliation["relationships"]["ok"] is True
+    assert reconciliation["relationships"]["orphans"] == []
+    digest = reconciliation["logical_digest"]
+    assert digest["ok"] is True
+    assert digest["expected"] == digest["target"]
+    assert set(digest["tables"]) >= {
+        "workflow_slices", "cycles", "loop_items", "context_slots"}
+
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["reconciliation"]["logical_digest"]["ok"] is True
+    # The v5 target is marked as storage version 5 so 1.7x refuses to open it.
+    conn = _connect(target)
+    try:
+        version = conn.execute(
+            "SELECT value FROM settings WHERE key='schema.version'"
+        ).fetchone()[0]
+        assert version == "5"
+    finally:
+        conn.close()
+
+
+def test_reconcile_fails_closed_on_tampered_target(tmp_path):
+    source = _seed_v4(tmp_path / "v4.db")
+    target = tmp_path / "v5.db"
+    db.migrate_offline(str(source), str(target))
+
+    conn = sqlite3.connect(str(target))
+    try:
+        conn.execute("UPDATE tasks SET title='tampered' WHERE id='T1'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    summary = db.migrate_offline(str(source), str(target), reconcile=True)
+    assert summary["ok"] is False
+    kinds = {item["kind"] for item in summary["reconciliation"]["mismatches"]}
+    assert "row_digest" in kinds
+
+    result = runner.invoke(app, [
+        "migrate-1.8x", "--from", str(source), "--to", str(target),
+        "--reconcile"])
+    assert result.exit_code == 1, result.output
+
+
+def test_reconcile_detects_orphan_relationships(tmp_path):
+    source = _seed_v4(tmp_path / "v4.db")
+    target = tmp_path / "v5.db"
+    db.migrate_offline(str(source), str(target))
+
+    conn = sqlite3.connect(str(target))
+    try:
+        conn.execute(
+            "UPDATE workflow_slices SET cycle_id='cyc_missing' "
+            "WHERE slice_id='L1.C1.impl'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    summary = db.migrate_offline(str(source), str(target), reconcile=True)
+    assert summary["ok"] is False
+    orphan_kinds = {
+        item["kind"] for item in summary["reconciliation"]["mismatches"]}
+    assert "orphan_relationship" in orphan_kinds
+    orphaned = {
+        item["relationship"]
+        for item in summary["reconciliation"]["mismatches"]
+        if item["kind"] == "orphan_relationship"}
+    assert any("workflow_slices.cycle_id" in name for name in orphaned)
+
+
+def test_windows_style_uri_and_paths_with_metacharacters(tmp_path):
+    # Pure URI normalisation: drive letter + backslashes + spaces + Unicode.
+    uri_path = v18x_migrate._uri_path(
+        "c:\\Users\\迁移 用户\\anvil v4.db")
+    assert uri_path == (
+        "C:/Users/%E8%BF%81%E7%A7%BB%20%E7%94%A8%E6%88%B7/"
+        "anvil%20v4.db")
+
+    folder = tmp_path / "Win 路径 #1"
+    folder.mkdir()
+    source = _seed_v4(folder / "v4 # 源.db")
+    target = folder / "v5 目标.db"
+    report = folder / "报告 #.json"
+    quarantine = folder / "隔离 #.json"
+    summary = db.migrate_offline(
+        str(source), str(target), report_path=str(report),
+        quarantine_path=str(quarantine))
+    assert summary["ok"] is True
+    assert target.exists() and report.exists() and quarantine.exists()
+    assert v18x_migrate._readonly_uri(source).startswith("file:")
+    assert v18x_migrate._readonly_uri(source).endswith("?mode=ro")
+
+
+def test_native_sessions_excluded_by_default(tmp_path):
+    source = _seed_native_sessions(_seed_v4(tmp_path / "v4.db"))
+    target = tmp_path / "v5.db"
+
+    summary = db.migrate_offline(str(source), str(target))
+    assert summary["ok"] is True
+    native = summary["native_sessions"]
+    assert native["mode"] == "excluded"
+    assert native["source_sessions"] >= 2
+    assert native["active_sessions"] >= 1
+
+    conn = _connect(target)
+    try:
+        runtime = conn.execute(
+            "SELECT * FROM role_sessions WHERE role_slug='r1'").fetchone()
+        assert runtime["session_id"] == ""
+        assert runtime["token"] is None
+        assert runtime["pid"] is None
+        assert runtime["status"] == "dead"
+        assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT env_json FROM mcp_servers WHERE id='m1'").fetchone()[0] == "{}"
+        slot_ids = {row["session_id"] for row in conn.execute(
+            "SELECT session_id FROM context_slots")}
+        assert slot_ids == {""}
+        task_slot = conn.execute(
+            "SELECT session_id, runtime_id FROM role_task_sessions "
+            "WHERE role_slug='r1' AND task_key='T1'").fetchone()
+        assert task_slot["session_id"] == ""
+        assert task_slot["runtime_id"] is None
+    finally:
+        conn.close()
+    assert summary["reconciliation"]["ok"] is True
+
+
+def test_native_session_import_requires_explicit_verification(tmp_path):
+    source = _seed_native_sessions(_seed_v4(tmp_path / "v4.db"))
+    target = tmp_path / "v5.db"
+
+    with pytest.raises(db.MigrationError):
+        db.migrate_offline(
+            str(source), str(target), import_native_sessions=True)
+    assert not target.exists()
+
+    with pytest.raises(db.MigrationError):
+        db.migrate_offline(
+            str(source), str(target), verify_native_sessions=True)
+    assert not target.exists()
+
+    result = runner.invoke(app, [
+        "migrate-1.8x", "--from", str(source), "--to", str(target),
+        "--import-native-sessions"])
+    assert result.exit_code != 0
+
+
+def test_native_session_import_with_verification_still_excludes_secrets(
+        tmp_path):
+    source = _seed_native_sessions(_seed_v4(tmp_path / "v4.db"))
+    target = tmp_path / "v5.db"
+
+    summary = db.migrate_offline(
+        str(source), str(target), import_native_sessions=True,
+        verify_native_sessions=True)
+    assert summary["ok"] is True
+    native = summary["native_sessions"]
+    assert native["mode"] == "imported_verified"
+    assert native["verified"] is True
+
+    conn = _connect(target)
+    try:
+        runtime = conn.execute(
+            "SELECT * FROM role_sessions WHERE role_slug='r1'").fetchone()
+        assert runtime["session_id"] == "sess-live"
+        assert runtime["token"] is None
+        assert runtime["pid"] is None
+        assert runtime["status"] == "idle"
+        assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+        task_slot = conn.execute(
+            "SELECT session_id, runtime_id, status FROM role_task_sessions "
+            "WHERE role_slug='r1' AND task_key='T1'").fetchone()
+        assert task_slot["session_id"] == "sess-task"
+        assert task_slot["runtime_id"] == "rt-1"
+        assert task_slot["status"] == "idle"
+        imported_slot = conn.execute(
+            "SELECT session_id FROM context_slots WHERE task_id='T1' "
+            "AND scope='task'").fetchone()
+        assert imported_slot["session_id"] == "sess-task"
+    finally:
+        conn.close()
+
+
+def test_interrupted_partial_target_resumes_without_duplicates(tmp_path):
+    source = _seed_v4(tmp_path / "v4.db")
+    fresh = tmp_path / "fresh.db"
+    partial = tmp_path / "partial.db"
+    db.migrate_offline(str(source), str(fresh))
+
+    # Simulate a half-applied target: some cloned rows and derived rows are
+    # missing and the completion marker was never written.
+    db.migrate_offline(str(source), str(partial))
+    conn = sqlite3.connect(str(partial))
+    try:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute(
+            "DELETE FROM settings WHERE key='migrate.v18x.base_copied'")
+        conn.execute("DELETE FROM workflow_steps WHERE step_id='S1'")
+        conn.execute("DELETE FROM loop_items")
+        conn.execute("DELETE FROM workflow_slices WHERE slice_id='S1'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    summary = db.migrate_offline(str(source), str(partial), reconcile=True)
+    assert summary["ok"] is True
+    assert summary["reconciliation"]["logical_digest"]["ok"] is True
+    assert _table_snapshot(partial) == _table_snapshot(fresh)
+
+
+def test_crash_mid_apply_rolls_back_and_rerun_converges(
+        tmp_path, monkeypatch):
+    source = _seed_v4(tmp_path / "v4.db")
+    fresh = tmp_path / "fresh.db"
+    target = tmp_path / "v5.db"
+    db.migrate_offline(str(source), str(fresh))
+
+    original = v18x_migrate._insert_rows
+    calls = {"n": 0}
+
+    def crash(conn, table, rows):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise RuntimeError("simulated interruption")
+        return original(conn, table, rows)
+
+    monkeypatch.setattr(v18x_migrate, "_insert_rows", crash)
+    with pytest.raises(RuntimeError):
+        db.migrate_offline(str(source), str(target))
+    monkeypatch.setattr(v18x_migrate, "_insert_rows", original)
+
+    summary = db.migrate_offline(str(source), str(target), reconcile=True)
+    assert summary["ok"] is True
+    assert _table_snapshot(target) == _table_snapshot(fresh)

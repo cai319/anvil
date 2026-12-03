@@ -43,7 +43,22 @@ from .v18x_split_plan import ensure_split_plan_expand
 TARGET_VERSION = 5
 BASE_MARKER = "migrate.v18x.base_copied"
 TARGET_MARKER = "migrate.v18x.target_version"
+NATIVE_SESSION_MARKER = "migrate.v18x.native_sessions"
 QUARANTINE_TABLE = "migration_quarantine"
+
+#: Credentials and environment variables are never copied into the target.
+#: Keyed by table so unrelated columns (``fence_token``, ``token_usage``) stay.
+SECRET_COLUMNS: dict[str, set[str]] = {
+    "sessions": {"token"},
+    "role_sessions": {"token"},
+    "mcp_servers": {"env_json"},
+}
+
+#: Keys removed from quarantined raw rows (network/session credentials).
+_RAW_SECRET_KEYS = frozenset({
+    "token", "secret", "password", "credential", "credentials", "api_key",
+    "apikey", "env", "env_json", "session_id", "runtime_id",
+})
 
 #: A synthesised, stable timestamp for rows the v4 source does not carry one
 #: for.  It must not be ``now()``: re-running would otherwise change the target.
@@ -67,10 +82,24 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _uri_path(text: str) -> str:
+    """Normalize a path to a SQLite URI path component.
+
+    Windows inputs may arrive with backslashes and a drive letter; POSIX paths
+    with spaces/Unicode/URI metacharacters must be percent-encoded.  The drive
+    colon stays literal so ``file:C:/...`` works with SQLite on Windows.
+    """
+    value = str(text)
+    if len(value) >= 2 and value[1] == ":":
+        value = value[0].upper() + value[1:]
+        value = value.replace("\\", "/")
+    return urllib.parse.quote(value, safe="/:")
+
+
 def _readonly_uri(path: Path) -> str:
     """Return a ``mode=ro`` URI that is safe for spaces/Unicode/Windows paths."""
     resolved = Path(path).expanduser().resolve()
-    return "file:" + urllib.parse.quote(resolved.as_posix(), safe="/:") + "?mode=ro"
+    return "file:" + _uri_path(resolved.as_posix()) + "?mode=ro"
 
 
 def _connect_ro(path: Path) -> sqlite3.Connection:
@@ -215,9 +244,9 @@ def _clone_source(src: sqlite3.Connection, tgt: sqlite3.Connection,
         cols = [c for c in src_cols if c in tgt_cols]
         if not cols:
             continue
-        if tgt.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]:
-            # Pre-seeded target: never duplicate or overwrite existing rows.
-            continue
+        # Row-wise ``INSERT OR IGNORE`` (rather than skipping a non-empty
+        # table) makes an interrupted/partially seeded target converge to the
+        # full source without duplicating rows a previous attempt wrote.
         placeholders = ",".join("?" for _ in cols)
         quoted = ",".join(f'"{c}"' for c in cols)
         insert = (
@@ -357,7 +386,17 @@ class _SourceIndex:
 
 
 def _row_json(row: dict) -> str:
-    return json.dumps(row, ensure_ascii=False, default=str, sort_keys=True)
+    """Canonical JSON for a quarantined row, with credentials removed.
+
+    Quarantine is a machine-readable diagnostic surface; it must never carry
+    tokens, environment variables or native-session identities copied out of
+    the source database.
+    """
+    scrubbed = {
+        key: value for key, value in row.items()
+        if str(key).lower() not in _RAW_SECRET_KEYS
+    }
+    return json.dumps(scrubbed, ensure_ascii=False, default=str, sort_keys=True)
 
 
 def _q(plan: dict, *, workflow_id: str | None, source_table: str,
@@ -1273,6 +1312,158 @@ def _analyze(src: sqlite3.Connection) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Native sessions + secrets policy (Appendix F.5.6)
+# ---------------------------------------------------------------------------
+
+_ACTIVE_RUNTIME_STATUSES = frozenset({"starting", "busy"})
+
+
+def _native_session_state(conn: sqlite3.Connection) -> dict:
+    """Describe runtime/native CLI sessions present in the source."""
+    tables = set(_table_names(conn))
+    state: dict = {"present": False, "source_sessions": 0, "active": []}
+
+    def _column(table: str, name: str, alias: str | None = None) -> str:
+        cols = set(_columns(conn, table))
+        return f'"{name}" AS "{alias or name}"' if name in cols else \
+            f'NULL AS "{alias or name}"'
+
+    if "role_sessions" in tables:
+        for row in conn.execute(
+                "SELECT role_slug, "
+                + _column("role_sessions", "session_id") + ", "
+                + _column("role_sessions", "status") + ", "
+                + _column("role_sessions", "pid") +
+                " FROM role_sessions ORDER BY role_slug"):
+            session_id = str(row["session_id"] or "")
+            if not session_id:
+                continue
+            state["present"] = True
+            state["source_sessions"] += 1
+            status = str(row["status"] or "")
+            if status in _ACTIVE_RUNTIME_STATUSES or row["pid"] is not None:
+                state["active"].append({
+                    "table": "role_sessions",
+                    "key": str(row["role_slug"]),
+                    "status": status or "unknown",
+                    "pid": row["pid"],
+                })
+    if "role_task_sessions" in tables:
+        for row in conn.execute(
+                "SELECT role_slug, task_key, "
+                + _column("role_task_sessions", "session_id") + ", "
+                + _column("role_task_sessions", "status") +
+                " FROM role_task_sessions ORDER BY role_slug, task_key"):
+            session_id = str(row["session_id"] or "")
+            if not session_id:
+                continue
+            state["present"] = True
+            state["source_sessions"] += 1
+            status = str(row["status"] or "")
+            if status == "busy":
+                state["active"].append({
+                    "table": "role_task_sessions",
+                    "key": f"{row['role_slug']}:{row['task_key']}",
+                    "status": status,
+                    "pid": None,
+                })
+    return state
+
+
+def _native_session_report(state: dict, *, import_native_sessions: bool,
+                           verify_native_sessions: bool) -> dict:
+    if import_native_sessions and verify_native_sessions:
+        mode = "imported_verified"
+    elif import_native_sessions:
+        mode = "imported"
+    else:
+        mode = "excluded"
+    return {
+        "mode": mode,
+        "imported": bool(import_native_sessions),
+        "verified": bool(import_native_sessions and verify_native_sessions),
+        "source_sessions": int(state["source_sessions"]),
+        "active_sessions": len(state["active"]),
+        "active": list(state["active"]),
+        "secrets_excluded": [
+            "sessions.token", "role_sessions.token", "mcp_servers.env_json",
+            "quarantine.raw_json.session_id",
+            "quarantine.raw_json.runtime_id",
+        ],
+    }
+
+
+def _apply_plan_session_policy(plan: dict, *,
+                               import_native_sessions: bool) -> None:
+    """Mirror the target-side native-session policy in the derived slot rows."""
+    for slot in plan["slots"]:
+        if str(slot.get("status") or "") == "busy":
+            # A source process is never alive in the target; require a fresh
+            # (or explicitly verified) resume instead of reporting busy.
+            slot["status"] = "idle"
+        if not import_native_sessions:
+            slot["session_id"] = ""
+            slot["runtime_id"] = None
+
+
+def _apply_secret_and_session_policy(conn: sqlite3.Connection, *,
+                                     import_native_sessions: bool) -> dict:
+    """Scrub cloned credentials and gate native session state.
+
+    Runs only when the base clone actually executed, so a completed migration
+    re-run never clears tokens a live v5 target created for itself.
+    """
+    tables = set(_table_names(conn))
+    excluded: list[dict] = []
+    imported_sessions = 0
+    if "sessions" in tables:
+        count = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+        conn.execute("DELETE FROM sessions")
+        if count:
+            excluded.append({
+                "table": "sessions", "column": "token",
+                "action": "rows_deleted", "count": count,
+            })
+    if "role_sessions" in tables:
+        if import_native_sessions:
+            imported_sessions += conn.execute(
+                "SELECT COUNT(*) FROM role_sessions "
+                "WHERE COALESCE(session_id,'')<>''").fetchone()[0]
+            conn.execute(
+                "UPDATE role_sessions SET token=NULL, pid=NULL, "
+                "busy_since=NULL, "
+                "status=CASE WHEN status IN ('starting','busy') "
+                "THEN 'idle' ELSE status END")
+        else:
+            conn.execute(
+                "UPDATE role_sessions SET token=NULL, session_id='', "
+                "pid=NULL, busy_since=NULL, status='dead'")
+        excluded.append({
+            "table": "role_sessions", "column": "token",
+            "action": "nulled", "count": None,
+        })
+    if "role_task_sessions" in tables:
+        if import_native_sessions:
+            imported_sessions += conn.execute(
+                "SELECT COUNT(*) FROM role_task_sessions "
+                "WHERE COALESCE(session_id,'')<>''").fetchone()[0]
+            conn.execute(
+                "UPDATE role_task_sessions SET "
+                "status=CASE WHEN status='busy' THEN 'idle' ELSE status END")
+        else:
+            conn.execute(
+                "UPDATE role_task_sessions SET session_id='', runtime_id=NULL, "
+                "status=CASE WHEN status='busy' THEN 'idle' ELSE status END")
+    if "mcp_servers" in tables:
+        conn.execute("UPDATE mcp_servers SET env_json='{}'")
+        excluded.append({
+            "table": "mcp_servers", "column": "env_json",
+            "action": "cleared", "count": None,
+        })
+    return {"excluded": excluded, "imported_sessions": imported_sessions}
+
+
+# ---------------------------------------------------------------------------
 # Apply
 # ---------------------------------------------------------------------------
 
@@ -1355,6 +1546,459 @@ def _apply(conn: sqlite3.Connection, plan: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Reconciliation (Appendix F.5: row counts, relationships, logical digest)
+# ---------------------------------------------------------------------------
+
+#: Additive v5 tables.  A legacy v4 source does not own these rows; when this
+#: codebase's v4 schema happens to create them empty they must not be compared
+#: as cloned source tables (the conversion plan writes the target's rows).
+_V5_TARGET_ONLY_TABLES = frozenset({
+    "acceptance_evidence", "agent_evidence", "candidate_versions",
+    "cycle_materials", "cycle_split_plans", "cycle_working_sets", "cycles",
+    "entry_material_deliveries", "entry_material_reads", "evidence_releases",
+    "loop_items", "workflow_meeple_bindings", "workflow_nodes",
+    "workflow_revision_meeple_bindings", "workflow_revisions",
+    "workflow_shadow_quarantine", "workflow_slices", "working_set_bindings",
+    "context_slots", "context_inbox_cursors", QUARANTINE_TABLE,
+})
+
+_LOGICAL_TABLE_SPECS = (
+    ("loop_items", "loop_item_id", "loop_items"),
+    ("cycles", "cycle_id", "cycles"),
+    ("workflow_nodes", "node_id", "nodes"),
+    ("workflow_slices", "id", "slices"),
+    ("workflow_revisions", "revision_id", "revisions"),
+    ("context_slots", "slot_id", "slots"),
+    ("context_inbox_cursors", "cursor_id", "cursors"),
+    (QUARANTINE_TABLE, "quarantine_id", "quarantine"),
+)
+
+_RELATIONSHIP_CHECKS = (
+    (
+        "loop_items.parent_loop_item_id -> loop_items.loop_item_id",
+        'SELECT COUNT(*) FROM loop_items c LEFT JOIN loop_items p '
+        'ON c.parent_loop_item_id=p.loop_item_id '
+        'WHERE c.parent_loop_item_id IS NOT NULL AND p.loop_item_id IS NULL',
+    ),
+    (
+        "loop_items.containing_cycle_id -> cycles.cycle_id",
+        'SELECT COUNT(*) FROM loop_items c LEFT JOIN cycles p '
+        'ON c.containing_cycle_id=p.cycle_id '
+        'WHERE c.containing_cycle_id IS NOT NULL AND p.cycle_id IS NULL',
+    ),
+    (
+        "loop_items.workflow_id -> workflows.id",
+        'SELECT COUNT(*) FROM loop_items c LEFT JOIN workflows p '
+        'ON c.workflow_id=p.id WHERE p.id IS NULL',
+    ),
+    (
+        "cycles.loop_item_id -> loop_items.loop_item_id",
+        'SELECT COUNT(*) FROM cycles c LEFT JOIN loop_items p '
+        'ON c.loop_item_id=p.loop_item_id WHERE p.loop_item_id IS NULL',
+    ),
+    (
+        "cycles.workflow_id -> workflows.id",
+        'SELECT COUNT(*) FROM cycles c LEFT JOIN workflows p '
+        'ON c.workflow_id=p.id WHERE p.id IS NULL',
+    ),
+    (
+        "workflow_nodes.parent_node_id -> workflow_nodes.node_id",
+        'SELECT COUNT(*) FROM workflow_nodes c LEFT JOIN workflow_nodes p '
+        'ON c.parent_node_id=p.node_id '
+        'WHERE c.parent_node_id IS NOT NULL AND p.node_id IS NULL',
+    ),
+    (
+        "workflow_nodes.loop_item_id -> loop_items.loop_item_id",
+        'SELECT COUNT(*) FROM workflow_nodes c LEFT JOIN loop_items p '
+        'ON c.loop_item_id=p.loop_item_id '
+        'WHERE c.loop_item_id IS NOT NULL AND p.loop_item_id IS NULL',
+    ),
+    (
+        "workflow_slices.workflow_id -> workflows.id",
+        'SELECT COUNT(*) FROM workflow_slices c LEFT JOIN workflows p '
+        'ON c.workflow_id=p.id WHERE p.id IS NULL',
+    ),
+    (
+        "workflow_slices.cycle_id -> cycles.cycle_id",
+        'SELECT COUNT(*) FROM workflow_slices c LEFT JOIN cycles p '
+        'ON c.cycle_id=p.cycle_id '
+        'WHERE c.cycle_id IS NOT NULL AND p.cycle_id IS NULL',
+    ),
+    (
+        "workflow_slices.loop_item_id -> loop_items.loop_item_id",
+        'SELECT COUNT(*) FROM workflow_slices c LEFT JOIN loop_items p '
+        'ON c.loop_item_id=p.loop_item_id '
+        'WHERE c.loop_item_id IS NOT NULL AND p.loop_item_id IS NULL',
+    ),
+    (
+        "workflow_slices.loop_slice_requires_cycle_and_loop",
+        "SELECT COUNT(*) FROM workflow_slices WHERE slice_kind='loop_slice' "
+        "AND (cycle_id IS NULL OR loop_item_id IS NULL)",
+    ),
+    (
+        "workflow_revisions.workflow_id -> workflows.id",
+        'SELECT COUNT(*) FROM workflow_revisions c LEFT JOIN workflows p '
+        'ON c.workflow_id=p.id WHERE p.id IS NULL',
+    ),
+    (
+        "runs.slice_id -> workflow_slices.slice_id",
+        'SELECT COUNT(*) FROM runs c LEFT JOIN workflow_slices p '
+        'ON c.slice_id=p.slice_id '
+        'WHERE c.slice_id IS NOT NULL AND p.slice_id IS NULL',
+    ),
+    (
+        "runs.cycle_id -> cycles.cycle_id",
+        'SELECT COUNT(*) FROM runs c LEFT JOIN cycles p '
+        'ON c.cycle_id=p.cycle_id '
+        'WHERE c.cycle_id IS NOT NULL AND p.cycle_id IS NULL',
+    ),
+    (
+        "runs.loop_item_id -> loop_items.loop_item_id",
+        'SELECT COUNT(*) FROM runs c LEFT JOIN loop_items p '
+        'ON c.loop_item_id=p.loop_item_id '
+        'WHERE c.loop_item_id IS NOT NULL AND p.loop_item_id IS NULL',
+    ),
+    (
+        "context_slots.workflow_id -> workflows.id",
+        'SELECT COUNT(*) FROM context_slots c LEFT JOIN workflows p '
+        'ON c.workflow_id=p.id '
+        'WHERE c.workflow_id IS NOT NULL AND p.id IS NULL',
+    ),
+    (
+        "context_slots.slice_id -> workflow_slices.slice_id",
+        'SELECT COUNT(*) FROM context_slots c LEFT JOIN workflow_slices p '
+        'ON c.slice_id=p.slice_id '
+        'WHERE c.slice_id IS NOT NULL AND p.slice_id IS NULL',
+    ),
+    (
+        "context_slots.cycle_id -> cycles.cycle_id",
+        'SELECT COUNT(*) FROM context_slots c LEFT JOIN cycles p '
+        'ON c.cycle_id=p.cycle_id '
+        'WHERE c.cycle_id IS NOT NULL AND p.cycle_id IS NULL',
+    ),
+    (
+        "context_slots.loop_item_id -> loop_items.loop_item_id",
+        'SELECT COUNT(*) FROM context_slots c LEFT JOIN loop_items p '
+        'ON c.loop_item_id=p.loop_item_id '
+        'WHERE c.loop_item_id IS NOT NULL AND p.loop_item_id IS NULL',
+    ),
+    (
+        "context_inbox_cursors.slice_id -> workflow_slices.slice_id",
+        'SELECT COUNT(*) FROM context_inbox_cursors c '
+        'LEFT JOIN workflow_slices p ON c.slice_id=p.slice_id '
+        'WHERE c.slice_id IS NOT NULL AND p.slice_id IS NULL',
+    ),
+    (
+        "context_inbox_cursors.cycle_id -> cycles.cycle_id",
+        'SELECT COUNT(*) FROM context_inbox_cursors c '
+        'LEFT JOIN cycles p ON c.cycle_id=p.cycle_id '
+        'WHERE c.cycle_id IS NOT NULL AND p.cycle_id IS NULL',
+    ),
+    (
+        "context_manifests.slice_id -> workflow_slices.slice_id",
+        'SELECT COUNT(*) FROM context_manifests c '
+        'LEFT JOIN workflow_slices p ON c.slice_id=p.slice_id '
+        'WHERE c.slice_id IS NOT NULL AND p.slice_id IS NULL',
+    ),
+    (
+        "context_manifests.cycle_id -> cycles.cycle_id",
+        'SELECT COUNT(*) FROM context_manifests c '
+        'LEFT JOIN cycles p ON c.cycle_id=p.cycle_id '
+        'WHERE c.cycle_id IS NOT NULL AND p.cycle_id IS NULL',
+    ),
+    (
+        "context_manifests.loop_item_id -> loop_items.loop_item_id",
+        'SELECT COUNT(*) FROM context_manifests c '
+        'LEFT JOIN loop_items p ON c.loop_item_id=p.loop_item_id '
+        'WHERE c.loop_item_id IS NOT NULL AND p.loop_item_id IS NULL',
+    ),
+)
+
+
+def _canonical_digest(name: str, rows: Iterable[dict]) -> str:
+    digest = hashlib.sha256()
+    lines: list[str] = []
+    columns: set[str] = set()
+    rows = list(rows)
+    for row in rows:
+        columns.update(row.keys())
+    ordered = sorted(columns)
+    for row in rows:
+        lines.append(json.dumps(
+            {column: row.get(column) for column in ordered},
+            ensure_ascii=False, sort_keys=True, default=str))
+    lines.sort()
+    digest.update(f"{name}|{len(lines)}\n".encode("utf-8"))
+    for line in lines:
+        digest.update(line.encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def _logical_digest(payload: dict[str, list[dict]]) -> str:
+    digest = hashlib.sha256()
+    for name in sorted(payload):
+        digest.update(
+            f"{name}:{_canonical_digest(name, payload[name])}\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _plan_logical_payload(plan: dict) -> dict[str, list[dict]]:
+    payload = {
+        table: plan[plan_key]
+        for table, _pk, plan_key in _LOGICAL_TABLE_SPECS
+    }
+    payload["runs"] = plan["runs"]
+    payload["context_manifests"] = plan["manifests"]
+    return payload
+
+
+def _target_logical_payload(tgt: sqlite3.Connection,
+                            plan: dict) -> dict[str, list[dict]]:
+    payload: dict[str, list[dict]] = {}
+    for table, pk, plan_key in _LOGICAL_TABLE_SPECS:
+        expected = plan[plan_key]
+        ids = {str(row[pk]) for row in expected}
+        columns = sorted(expected[0].keys()) if expected else []
+        rows = []
+        if ids and columns:
+            for row in tgt.execute(f'SELECT * FROM "{table}"'):
+                if str(row[pk]) in ids:
+                    rows.append({column: row[column] for column in columns})
+        payload[table] = rows
+    for table, plan_key in (("runs", "runs"),
+                            ("context_manifests", "manifests")):
+        expected = plan[plan_key]
+        ids = {str(row["id"]) for row in expected}
+        columns = ["id", "slice_id", "cycle_id", "loop_item_id"]
+        rows = []
+        if ids:
+            for row in tgt.execute(f'SELECT * FROM "{table}"'):
+                if str(row["id"]) in ids:
+                    rows.append({column: row[column] for column in columns})
+        payload[table] = rows
+    return payload
+
+
+def _relationship_report(tgt: sqlite3.Connection) -> dict:
+    checks: list[dict] = []
+    orphans: list[dict] = []
+    errors: list[dict] = []
+    for name, sql in _RELATIONSHIP_CHECKS:
+        try:
+            count = int(tgt.execute(sql).fetchone()[0])
+        except sqlite3.Error as exc:
+            errors.append({"relationship": name, "error": str(exc)})
+            checks.append({
+                "name": name, "checked": False,
+                "reason": f"check failed: {exc}",
+            })
+            continue
+        checks.append({"name": name, "checked": True, "orphans": count})
+        if count:
+            orphans.append({"relationship": name, "orphans": count})
+    return {
+        "ok": not orphans and not errors,
+        "checks": checks,
+        "orphans": orphans,
+        "errors": errors,
+    }
+
+
+def _source_comparison(src: sqlite3.Connection, tgt: sqlite3.Connection, *,
+                       import_native_sessions: bool) -> dict:
+    skipped = _skipped_schema_names(src) | _V5_TARGET_ONLY_TABLES
+    source_tables = [t for t in _table_names(src) if t not in skipped]
+    target_tables = set(_table_names(tgt))
+    excluded: dict[str, set[str]] = {
+        "workflows": {"approved_revision_id"},
+        "mcp_servers": set(SECRET_COLUMNS["mcp_servers"]),
+    }
+    if import_native_sessions:
+        excluded["role_sessions"] = {"token", "pid", "busy_since", "status"}
+        excluded["role_task_sessions"] = {"status"}
+    else:
+        excluded["role_sessions"] = {
+            "token", "session_id", "pid", "busy_since", "status"}
+        excluded["role_task_sessions"] = {
+            "session_id", "runtime_id", "status"}
+    for table in ("runs", "context_manifests"):
+        excluded[table] = {"slice_id", "cycle_id", "loop_item_id"}
+
+    row_counts: dict[str, dict] = {}
+    row_digests: dict[str, dict] = {}
+    mismatches: list[dict] = []
+    for table in source_tables:
+        source_rows = [dict(row) for row in src.execute(f'SELECT * FROM "{table}"')]
+        if table == "sessions":
+            # Tokens are credentials: source rows must never be copied.
+            source_tokens = {
+                str(row.get("token")) for row in source_rows
+                if row.get("token")
+            }
+            target_rows = []
+            if "sessions" in target_tables:
+                target_rows = [
+                    dict(row) for row in tgt.execute('SELECT * FROM "sessions"')]
+            leaked = sum(
+                1 for row in target_rows
+                if str(row.get("token")) in source_tokens)
+            ok = leaked == 0
+            row_counts[table] = {
+                "source": len(source_rows), "target": len(target_rows),
+                "ok": ok, "policy": "secrets-excluded",
+            }
+            if not ok:
+                mismatches.append({
+                    "table": table, "kind": "secret_leak",
+                    "leaked_rows": leaked,
+                    "message": "source session tokens were copied to the target",
+                })
+            continue
+        if table not in target_tables:
+            row_counts[table] = {
+                "source": len(source_rows), "target": 0, "ok": False}
+            mismatches.append({
+                "table": table, "kind": "missing_table",
+                "message": "source table was not created in the target",
+            })
+            continue
+        target_rows = [dict(row) for row in tgt.execute(f'SELECT * FROM "{table}"')]
+        skipped_columns = excluded.get(table, set())
+        target_columns = set(_columns(tgt, table))
+        source_columns = [
+            column for column in _columns(src, table)
+            if column in target_columns and column not in skipped_columns
+        ]
+
+        if table == "settings":
+            # The target adds migration markers and (by design) bumps
+            # schema.version; every source key/value must still survive.
+            target_map = {row["key"]: row["value"] for row in target_rows}
+            missing = [
+                row["key"] for row in source_rows
+                if row["key"] != "schema.version"
+                and target_map.get(row["key"]) != row["value"]
+            ]
+            ok = not missing
+            row_counts[table] = {
+                "source": len(source_rows), "target": len(target_rows),
+                "ok": ok,
+            }
+            if not ok:
+                mismatches.append({
+                    "table": table, "kind": "missing_settings",
+                    "keys": sorted(missing),
+                })
+            continue
+
+        ok = len(source_rows) == len(target_rows)
+        row_counts[table] = {
+            "source": len(source_rows), "target": len(target_rows), "ok": ok,
+        }
+        if not ok:
+            mismatches.append({
+                "table": table, "kind": "row_count",
+                "source": len(source_rows), "target": len(target_rows),
+            })
+        if not source_columns:
+            continue
+        source_digest = _canonical_digest(
+            table, (
+                {column: row.get(column) for column in source_columns}
+                for row in source_rows))
+        target_digest = _canonical_digest(
+            table, (
+                {column: row.get(column) for column in source_columns}
+                for row in target_rows))
+        digest_ok = source_digest == target_digest
+        row_digests[table] = {
+            "source": source_digest, "target": target_digest,
+            "ok": digest_ok, "columns": source_columns,
+        }
+        if not digest_ok:
+            mismatches.append({
+                "table": table, "kind": "row_digest",
+                "message": "source row content was not preserved in the target",
+            })
+    return {
+        "ok": not mismatches,
+        "row_counts": row_counts,
+        "row_digests": row_digests,
+        "mismatches": mismatches,
+    }
+
+
+def reconcile_target(src: sqlite3.Connection, tgt: sqlite3.Connection, *,
+                     plan: dict, fingerprint: str,
+                     import_native_sessions: bool) -> dict:
+    """Compare a converted target with its source and the migration plan."""
+    source_report = _source_comparison(
+        src, tgt, import_native_sessions=import_native_sessions)
+    relationship_report = _relationship_report(tgt)
+    expected_payload = _plan_logical_payload(plan)
+    target_payload = _target_logical_payload(tgt, plan)
+    expected_digest = _logical_digest(expected_payload)
+    target_digest = _logical_digest(target_payload)
+    digest_ok = expected_digest == target_digest
+    mismatches = list(source_report["mismatches"])
+    if not relationship_report["ok"]:
+        mismatches.extend(
+            {"kind": "orphan_relationship", **item}
+            for item in relationship_report["orphans"])
+        mismatches.extend(
+            {"kind": "relationship_check_failed", **item}
+            for item in relationship_report["errors"])
+    missing_tables = [
+        table for table, _pk, _key in _LOGICAL_TABLE_SPECS
+        if table not in set(_table_names(tgt))
+    ]
+    if digest_ok:
+        expected_ids = {
+            (table, str(row[pk]))
+            for table, pk, plan_key in _LOGICAL_TABLE_SPECS
+            for row in plan[plan_key]
+        }
+        target_ids = {
+            (table, str(row[pk]))
+            for table, pk, _key in _LOGICAL_TABLE_SPECS
+            for row in target_payload[table]
+        }
+        if expected_ids != target_ids:
+            digest_ok = False
+    if not digest_ok:
+        mismatches.append({
+            "kind": "logical_digest",
+            "expected": expected_digest,
+            "target": target_digest,
+            "missing_tables": missing_tables,
+            "message": "derived v5 rows did not match the conversion plan",
+        })
+    derived_counts = {
+        table: int(tgt.execute(
+            f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
+        for table, _pk, _key in _LOGICAL_TABLE_SPECS
+    }
+    return {
+        "ok": source_report["ok"] and relationship_report["ok"] and digest_ok,
+        "source_sha256": fingerprint,
+        "row_counts": source_report["row_counts"],
+        "derived_counts": derived_counts,
+        "row_digests": source_report["row_digests"],
+        "relationships": relationship_report,
+        "logical_digest": {
+            "algorithm": "sha256",
+            "expected": expected_digest,
+            "target": target_digest,
+            "ok": digest_ok,
+            "tables": [table for table, _pk, _key in _LOGICAL_TABLE_SPECS]
+            + ["runs", "context_manifests"],
+        },
+        "mismatches": mismatches,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
 
@@ -1400,7 +2044,8 @@ def _write_json(path: str | None, payload: Any) -> None:
 
 
 def _summary(source: Path, target: Path, plan: dict, written: dict | None,
-             dry_run: bool, fingerprint: str) -> dict:
+             dry_run: bool, fingerprint: str, *,
+             native_sessions: dict, reconciliation: dict) -> dict:
     counts: dict[str, dict] = {}
     written_keys = {
         "loop_items": "loop_items", "cycles": "cycles",
@@ -1430,7 +2075,9 @@ def _summary(source: Path, target: Path, plan: dict, written: dict | None,
             }
             for item in plan["quarantine"]
         ],
-        "ok": True,
+        "native_sessions": native_sessions,
+        "reconciliation": reconciliation,
+        "ok": bool(reconciliation.get("ok", True)),
     }
 
 
@@ -1450,14 +2097,30 @@ def _quarantine_payload(plan: dict) -> list[dict]:
 def migrate_offline(source: str | Path, target: str | Path, *,
                     dry_run: bool = False,
                     report_path: str | Path | None = None,
-                    quarantine_path: str | Path | None = None) -> dict:
+                    quarantine_path: str | Path | None = None,
+                    reconcile: bool = True,
+                    import_native_sessions: bool = False,
+                    verify_native_sessions: bool = False) -> dict:
     """Convert a standalone v4 Anvil database into a v5 target.
 
     ``source`` is opened read-only and is never modified.  ``target`` is
     created (or reused) and only written when ``dry_run`` is false.  The
     returned summary is also written to ``report_path`` when supplied;
     quarantined rows are written to ``quarantine_path``.
+
+    Native CLI session identities are *excluded* by default.  Passing
+    ``import_native_sessions`` copies restorable session ids as a best-effort
+    import, but refuses to proceed while a source session is active unless
+    ``verify_native_sessions`` explicitly confirms the resume.  Credentials
+    (session tokens, MCP environment variables) are never copied.
+
+    ``reconcile`` compares source/target row counts, key relationships and a
+    stable logical digest; ``summary["ok"]`` is ``False`` on mismatches so the
+    CLI can exit non-zero.
     """
+    if verify_native_sessions and not import_native_sessions:
+        raise MigrationError(
+            "verify_native_sessions requires import_native_sessions")
     source_path = Path(source).expanduser()
     target_path = Path(target).expanduser()
     if source_path.resolve() == target_path.resolve():
@@ -1467,11 +2130,24 @@ def migrate_offline(source: str | Path, target: str | Path, *,
     fingerprint = _file_sha256(source_path)
     src = _connect_ro(source_path)
     try:
+        native_state = _native_session_state(src)
         plan = _analyze(src)
     finally:
         src.close()
     if _file_sha256(source_path) != fingerprint:
         raise MigrationError("source database changed while it was read")
+    if (import_native_sessions and native_state["active"]
+            and not verify_native_sessions):
+        raise MigrationError(
+            "source has active native sessions; pass "
+            "--verify-native-sessions (verify_native_sessions=True) to confirm "
+            "that resuming them is intended, or leave native session import "
+            "disabled")
+    _apply_plan_session_policy(
+        plan, import_native_sessions=import_native_sessions)
+    native_sessions = _native_session_report(
+        native_state, import_native_sessions=import_native_sessions,
+        verify_native_sessions=verify_native_sessions)
 
     written = None
     if not dry_run:
@@ -1482,12 +2158,26 @@ def migrate_offline(source: str | Path, target: str | Path, *,
             tgt.execute("PRAGMA foreign_keys=OFF")
             tgt.execute("BEGIN IMMEDIATE")
             # Clone from a fresh read-only handle inside the transaction.
+            # The fingerprint includes the session policy so a policy change
+            # re-runs the (idempotent) clone and re-applies scrubbing.
+            clone_fingerprint = (
+                fingerprint + "|native="
+                + ("import" if import_native_sessions else "off"))
             clone_src = _connect_ro(source_path)
             try:
-                _clone_source(clone_src, tgt, fingerprint)
+                clone_ran = _clone_source(
+                    clone_src, tgt, clone_fingerprint)
             finally:
                 clone_src.close()
             _ensure_target_schema(tgt)
+            if clone_ran:
+                policy = _apply_secret_and_session_policy(
+                    tgt, import_native_sessions=import_native_sessions)
+                native_sessions["excluded_rows"] = policy["excluded"]
+                native_sessions["imported_sessions"] = policy[
+                    "imported_sessions"]
+                _set_setting(tgt, NATIVE_SESSION_MARKER, native_sessions["mode"])
+                _set_setting(tgt, "schema.version", str(TARGET_VERSION))
             written = _apply(tgt, plan)
             tgt.commit()
         except Exception:
@@ -1500,8 +2190,41 @@ def migrate_offline(source: str | Path, target: str | Path, *,
         if after != fingerprint:
             raise MigrationError("source database changed during migration")
 
+    if dry_run:
+        reconciliation = {
+            "ok": True,
+            "mode": "dry-run",
+            "skipped": "dry-run has no target to reconcile",
+            "logical_digest": {
+                "algorithm": "sha256",
+                "expected": _logical_digest(_plan_logical_payload(plan)),
+            },
+        }
+    elif reconcile:
+        src = _connect_ro(source_path)
+        tgt = sqlite3.connect(str(target_path))
+        try:
+            tgt.row_factory = sqlite3.Row
+            reconciliation = reconcile_target(
+                src, tgt, plan=plan, fingerprint=fingerprint,
+                import_native_sessions=import_native_sessions)
+            reconciliation["mode"] = "applied"
+        except sqlite3.Error as exc:
+            reconciliation = {
+                "ok": False, "mode": "applied",
+                "mismatches": [{
+                    "kind": "reconciliation_failed", "message": str(exc)}],
+            }
+        finally:
+            tgt.close()
+            src.close()
+    else:
+        reconciliation = {
+            "ok": True, "mode": "applied", "skipped": "reconcile disabled"}
+
     summary = _summary(source_path, target_path, plan, written, dry_run,
-                       fingerprint)
+                       fingerprint, native_sessions=native_sessions,
+                       reconciliation=reconciliation)
     _write_json(report_path, summary)
     _write_json(quarantine_path, _quarantine_payload(plan))
     return summary
