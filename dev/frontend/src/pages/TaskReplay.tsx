@@ -11,6 +11,7 @@ import {
 import type { WorkflowStepStatus } from "../generated/statusVocabulary";
 import { queries } from "../queries";
 import { PageHeader } from "../components/ui";
+import { stripSliceCriteria } from "../internalMarkers";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
 import { formatClock, formatDateTime, formatDuration, secondsBetween } from "../time";
@@ -80,10 +81,10 @@ function eventBody(ev: TimelineEvent): string {
   const p = ev.payload;
   switch (ev.kind) {
     case "comment":
-      return String(p.body ?? "");
+      return stripSliceCriteria(String(p.body ?? ""));
     case "mention": {
       const target = String(p.target ?? "human");
-      const raw = String(p.message ?? "");
+      const raw = stripSliceCriteria(String(p.message ?? ""));
       return `@${target} ${raw}`;
     }
     case "step":
