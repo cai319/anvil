@@ -415,6 +415,13 @@
           "name": "slice_key",
           "reason": "v1.7x compatibility; remove in #208/#238",
           "remove_in": "#208/#238"
+        },
+        {
+          "surface": "db",
+          "name": "slice_key",
+          "path": "backend/anvil/db/v18x_expand.py",
+          "reason": "v1.8x expand shadow reader of v1.7x columns; remove in #238",
+          "remove_in": "#238"
         }
       ]
     },
@@ -564,6 +571,13 @@
           "name": "body_step_id",
           "reason": "v1.7x compatibility; remove in #208/#238",
           "remove_in": "#208/#238"
+        },
+        {
+          "surface": "db",
+          "name": "body_step_id",
+          "path": "backend/anvil/db/v18x_expand.py",
+          "reason": "v1.8x expand shadow reader of v1.7x columns; remove in #238",
+          "remove_in": "#238"
         }
       ]
     },
@@ -882,6 +896,13 @@
           "name": "loop_id",
           "reason": "v1.7x compatibility; remove in #208/#238",
           "remove_in": "#208/#238"
+        },
+        {
+          "surface": "db",
+          "name": "loop_id",
+          "path": "backend/anvil/db/v18x_expand.py",
+          "reason": "v1.8x expand shadow reader of v1.7x columns; remove in #238",
+          "remove_in": "#238"
         }
       ]
     },

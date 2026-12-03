@@ -106,6 +106,19 @@ def _is_allowlisted(registry: dict, *, surface: str, name: str,
     return False
 
 
+def _is_text_allowlisted(registry: dict, *, surface: str, name: str,
+                         path: str) -> bool:
+    """Text scans require an explicit path entry; surface-only entries are for
+    non-text surfaces (OpenAPI, SQLite, SSE) and must not allow new source."""
+    for entry in registry["legacy"].get(name, {}).get("allowlist", []):
+        if not entry.get("path"):
+            continue
+        if _entry_matches(entry, surface=surface, name=name, path=path,
+                          registry=registry):
+            return True
+    return False
+
+
 def audit_text_surfaces(registry: dict | None = None) -> list[Finding]:
     registry = registry or load_registry()
     findings: list[Finding] = []
@@ -122,7 +135,7 @@ def audit_text_surfaces(registry: dict | None = None) -> list[Finding]:
                         path=rel_path,
                         line=line,
                         replacement=spec.get("replacement"),
-                        allowlisted=_is_allowlisted(
+                        allowlisted=_is_text_allowlisted(
                             registry, surface=surface, name=name, path=rel_path),
                     ))
     return findings
