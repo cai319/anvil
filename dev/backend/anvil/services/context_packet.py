@@ -612,15 +612,36 @@ def _render_split_plan(plan: dict | None) -> str:
     ])
 
 
-def _render_working_set(version: str | None, *, source: str | None) -> str:
+def _render_working_set(conn: sqlite3.Connection, version: str | None, *,
+                        source: str | None) -> str:
     if not version:
         return ""
-    return "\n".join([
+    lines = [
         "## 已发布 Working Set",
         f"- 版本：{version}",
         f"- 来源：{source or '—'}",
         "- 后续 Slice 必须基于该已发布版本，不得复用入口 Slice 的原始对话。",
-    ])
+    ]
+    if source and source.startswith("working_set:"):
+        row = conn.execute(
+            "SELECT content_json FROM cycle_working_sets WHERE working_set_id=?",
+            (source.split(":", 1)[1],)).fetchone()
+        if row is not None:
+            try:
+                content = json.loads(row["content_json"] or "{}")
+            except (TypeError, ValueError):
+                content = {}
+            for key, label in (
+                    ("scope", "范围"), ("constraints", "约束"),
+                    ("open_questions", "开放问题"), ("artifacts", "关键产物与证据"),
+                    ("next_steps", "后续工作")):
+                value = content.get(key)
+                if value in (None, "", [], {}):
+                    continue
+                rendered = (json.dumps(value, ensure_ascii=False)
+                            if not isinstance(value, str) else value)
+                lines.append(f"- {label}：{rendered}")
+    return "\n".join(lines)
 
 
 def _render_candidate(candidate: dict | None, ref: str | None) -> str:
@@ -783,7 +804,22 @@ def _resolve_working_set(conn: sqlite3.Connection, row: dict | None,
                          override: str | None) -> tuple[str | None, str | None]:
     if override:
         return override, "explicit"
-    # 后续 Slice 读取依赖 Slice 已发布的 Working Set 版本。
+    # 后续 Slice 只读取显式绑定的已发布版本；绝不自动追随最新版。
+    if row and row.get("slice_id"):
+        try:
+            bound = conn.execute(
+                "SELECT b.version, b.working_set_id "
+                "FROM working_set_bindings b "
+                "JOIN cycle_working_sets w "
+                " ON w.working_set_id=b.working_set_id "
+                "WHERE b.slice_id=? AND b.superseded_at IS NULL",
+                (row["slice_id"],)).fetchone()
+        except sqlite3.OperationalError:  # legacy DB before the expand tables
+            bound = None
+        if bound is not None:
+            return (str(bound["version"]),
+                    f"working_set:{bound['working_set_id']}")
+    # Legacy compatibility: pre-#223 runs recorded a Working Set hash.
     dep_ids = [d.get("slice_id") for d in deps if not d.get("missing")]
     for dep_id in dep_ids:
         run = conn.execute(
@@ -943,7 +979,8 @@ def build_context_packet(
             conn, slice_row, deps, working_set_version)
         if ws_version:
             blocks.append(_Block(
-                "working_set", _render_working_set(ws_version, source=ws_source),
+                "working_set", _render_working_set(
+                    conn, ws_version, source=ws_source),
                 required=True, kind="working_set", scope="slice",
                 source=ws_source, version=ws_version))
         else:

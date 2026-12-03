@@ -25,6 +25,7 @@ from ..services import workflow_contract as workflow_contract_service
 from ..services import cycle_split_plan as split_plan_service
 from ..services import execution_read_model as execution_read_model_service
 from ..services import loop_slices as loop_slices_service
+from ..services import working_set as working_set_service
 from . import access, events
 
 from ..api_models import ContractRouter
@@ -674,6 +675,106 @@ def get_cycle_slices(wid: str, cid: str, conn=Depends(get_db),
                      auth: Auth = Depends(get_auth)):
     return {"workflow_id": wid, "cycle_id": cid,
             "slices": loop_slices_service.cycle_slices(conn, wid, cid)}
+
+
+# ---- v1.8x #223: entry materials + Cycle Working Set ---------------------
+
+@router.get("/slices/{sid}/entry-materials", response_model=dict)
+def get_entry_materials(sid: str, attempt_id: str | None = None,
+                        conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """Entry materials with this Slice/attempt's delivery and read facts."""
+    try:
+        return {"slice_id": sid,
+                "materials": working_set_service.entry_material_state(
+                    conn, sid, attempt_id=attempt_id)}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/slices/{sid}/entry-material-deliveries", response_model=dict)
+def record_entry_material_delivery(sid: str, body: dict,
+                                   conn=Depends(get_db),
+                                   auth: Auth = Depends(get_auth)):
+    """Record the engine's inline/reference delivery of one entry material."""
+    try:
+        return working_set_service.record_delivery(
+            conn,
+            material_id=str(body.get("material_id") or ""),
+            slice_id=sid,
+            attempt_id=body.get("attempt_id") or body.get("run_id"),
+            mode=str(body.get("mode") or body.get("delivery_mode") or ""),
+            content=body.get("content"),
+            ref=body.get("ref"),
+            digest=body.get("digest"),
+            delivered_by=auth.role or "engine",
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.post("/slices/{sid}/entry-material-reads", response_model=dict)
+def record_entry_material_read(sid: str, body: dict, conn=Depends(get_db),
+                               auth: Auth = Depends(get_auth)):
+    """Record an actual read; a listed reference alone is not a read."""
+    try:
+        return working_set_service.record_read(
+            conn,
+            material_id=str(body.get("material_id") or ""),
+            slice_id=sid,
+            attempt_id=body.get("attempt_id") or body.get("run_id"),
+            mode=body.get("mode"),
+            version=body.get("version"),
+            digest=body.get("digest"),
+            read_by=auth.role or "agent",
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.post("/slices/{sid}/working-set", status_code=201, response_model=dict)
+def submit_working_set(sid: str, body: dict, conn=Depends(get_db),
+                       auth: Auth = Depends(get_auth)):
+    """First-Slice completion gate: reads required, then structural publish."""
+    try:
+        return working_set_service.submit_working_set(
+            conn, sid, body.get("content"),
+            attempt_id=body.get("attempt_id") or body.get("run_id"),
+            submitter=str(body.get("submitter") or auth.role or "agent"),
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.post("/slices/{sid}/working-set-binding", status_code=201,
+             response_model=dict)
+def bind_working_set(sid: str, body: dict, conn=Depends(get_db),
+                     auth: Auth = Depends(get_auth)):
+    """Bind one published Working Set version for a subsequent Slice."""
+    version = body.get("version")
+    try:
+        return working_set_service.bind_working_set(
+            conn, sid,
+            working_set_id=body.get("working_set_id"),
+            version=int(version) if version is not None else None,
+            bound_by=auth.role or "engine",
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.get("/cycles/{cid}/working-sets", response_model=dict)
+def list_cycle_working_sets(cid: str, conn=Depends(get_db),
+                            auth: Auth = Depends(get_auth)):
+    return {"cycle_id": cid,
+            "working_sets": working_set_service.list_working_sets(conn, cid)}
 
 
 @router.post("/workflows/{wid}/approve", response_model=dict)
