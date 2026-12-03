@@ -561,7 +561,65 @@ def _job_dict(row) -> dict | None:
     # 检查作业的运行结果直接投影出来；PoC 作业为 None。
     job["check_result"] = (
         job["evidence"].get("check") if job.get("kind") == "check" else None)
+    # v1.8x #234 canonical fields. ``tier`` stays readable for the v1.7x
+    # compatibility window; ``poc_job_id`` is a typed view of a PoC job.
+    job["sandbox_tier"] = (
+        job.get("sandbox_tier") or job.get("tier") or "standard")
+    job["poc_job_id"] = job["id"] if job.get("kind") == "poc" else None
     return job
+
+
+def _first_id(*values) -> str | None:
+    for value in values:
+        if value not in (None, ""):
+            return str(value)
+    return None
+
+
+def _job_coordinates(conn, spec_raw: dict) -> dict:
+    """Resolve execution coordinates for a job from explicit refs and shadows.
+
+    Raw request fields win; the legacy check refs (``lock_ref``/``green_ref``/
+    ``counterfactual``) are read as fallbacks. Cycle/loop identity is resolved
+    from the additive ``workflow_slices`` shadow when not supplied. Everything
+    is nullable: a Task-level PoC has no cycle/loop coordinates.
+    """
+    raw = spec_raw if isinstance(spec_raw, dict) else {}
+    refs: list[dict] = [raw]
+    for key in ("lock_ref", "green_ref", "counterfactual"):
+        ref = raw.get(key)
+        if isinstance(ref, dict):
+            refs.append(ref)
+
+    def first(*keys) -> str | None:
+        for ref in refs:
+            for key in keys:
+                value = _first_id(ref.get(key))
+                if value:
+                    return value
+        return None
+
+    coords = {
+        "workflow_id": first("workflow_id"),
+        "slice_id": first("slice_id", "scope_step_id", "step_id"),
+        "cycle_id": first("cycle_id"),
+        "loop_item_id": first("loop_item_id"),
+        "run_id": first("run_id"),
+        "attempt_id": first("attempt_id"),
+    }
+    if coords["workflow_id"] and coords["slice_id"]:
+        try:
+            row = conn.execute(
+                "SELECT cycle_id, loop_item_id FROM workflow_slices "
+                "WHERE workflow_id=? AND slice_id=?",
+                (coords["workflow_id"], coords["slice_id"])).fetchone()
+        except sqlite3.OperationalError:
+            row = None
+        if row is not None:
+            coords["cycle_id"] = coords["cycle_id"] or row["cycle_id"]
+            coords["loop_item_id"] = (
+                coords["loop_item_id"] or row["loop_item_id"])
+    return coords
 
 
 def create_job(conn, *, spec_raw: dict, actor_role: str | None,
@@ -607,17 +665,23 @@ def create_job(conn, *, spec_raw: dict, actor_role: str | None,
     if not actor_is_human and spec["profile"] != "safe":
         status = "waiting_approval"
         approval = "pending"
+    coords = _job_coordinates(conn, spec_raw)
     conn.execute(
         "INSERT INTO sandbox_jobs "
         "(id, kind, task_id, finding_id, created_by, created_by_type, tier, "
-        " profile, spec_json, spec_hash, status, approval_status, timeout_seconds, "
-        " created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " sandbox_tier, profile, spec_json, spec_hash, status, approval_status, "
+        " timeout_seconds, workflow_id, slice_id, cycle_id, loop_item_id, run_id, "
+        " attempt_id, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (job_id, "poc", task_id, spec.get("finding_id"),
          actor_role or "human", "human" if actor_is_human else "role",
-         "strict", spec["profile"], json.dumps(spec, ensure_ascii=False),
+         "strict", "strict", spec["profile"],
+         json.dumps(spec, ensure_ascii=False),
          sandbox_jobs.spec_hash(spec), status, approval,
-         int(spec["resources"]["timeout_seconds"]), now, now),
+         int(spec["resources"]["timeout_seconds"]),
+         coords["workflow_id"], coords["slice_id"], coords["cycle_id"],
+         coords["loop_item_id"], coords["run_id"], coords["attempt_id"],
+         now, now),
     )
     try:
         from . import ledger
@@ -656,17 +720,23 @@ def _create_check_job(conn, *, spec_raw: dict, actor_role: str | None,
                                or install.get("network_required")):
         status = "waiting_approval"
         approval = "pending"
+    coords = _job_coordinates(conn, spec_raw)
     conn.execute(
         "INSERT INTO sandbox_jobs "
         "(id, kind, task_id, finding_id, created_by, created_by_type, tier, "
-        " profile, spec_json, spec_hash, status, approval_status, timeout_seconds, "
-        " created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " sandbox_tier, profile, spec_json, spec_hash, status, approval_status, "
+        " timeout_seconds, workflow_id, slice_id, cycle_id, loop_item_id, run_id, "
+        " attempt_id, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (job_id, "check", task_id, None,
          actor_role or "human", "human" if actor_is_human else "role",
-         "standard", spec["profile"], json.dumps(spec, ensure_ascii=False),
+         "standard", "standard", spec["profile"],
+         json.dumps(spec, ensure_ascii=False),
          sandbox_jobs.spec_hash(spec), status, approval,
-         int(spec["resources"]["timeout_seconds"]), now, now),
+         int(spec["resources"]["timeout_seconds"]),
+         coords["workflow_id"], coords["slice_id"], coords["cycle_id"],
+         coords["loop_item_id"], coords["run_id"], coords["attempt_id"],
+         now, now),
     )
     try:
         from . import ledger
@@ -704,6 +774,7 @@ def _engine_check(item: dict, check_id: str) -> dict:
 
 def create_slice_checks(conn, *, task_id: str, step_id: str, slice_key: str,
                         spec: dict, workflow_id: str | None = None,
+                        run_id: str | None = None,
                         actor_role: str | None = None,
                         actor_is_human: bool = False,
                         commit: bool = True) -> list[dict]:
@@ -722,7 +793,13 @@ def create_slice_checks(conn, *, task_id: str, step_id: str, slice_key: str,
             "check": _engine_check(item, f"{step_id}.{item['id']}"),
         }
         if workflow_id:
+            raw["workflow_id"] = workflow_id
+            raw["slice_id"] = step_id
             raw["lock_ref"] = {"workflow_id": workflow_id, "step_id": step_id}
+        if run_id:
+            # Slice submission runs are work runs; attempt_id derives from run_id.
+            raw["run_id"] = run_id
+            raw["attempt_id"] = run_id
         created.append(create_job(
             conn, spec_raw=raw, actor_role=actor_role,
             actor_is_human=actor_is_human, kind="check", commit=commit))
@@ -732,6 +809,7 @@ def create_slice_checks(conn, *, task_id: str, step_id: str, slice_key: str,
 def create_slice_green_checks(conn, *, task_id: str, workflow_id: str,
                               slice_key: str, scope_step_id: str,
                               spec: dict, lock: dict,
+                              run_id: str | None = None,
                               actor_role: str | None = None,
                               commit: bool = True) -> list[dict]:
     """verify 阶段由引擎重跑锁定检查（绿跑）。
@@ -757,6 +835,8 @@ def create_slice_green_checks(conn, *, task_id: str, workflow_id: str,
             check["min_collected"] = int(locked_baseline)
         raw = {
             "task_id": task_id,
+            "workflow_id": workflow_id,
+            "slice_id": scope_step_id,
             "reason": f"slice {slice_key} green run {item['id']}",
             "check": check,
             "green_ref": {
@@ -766,6 +846,10 @@ def create_slice_green_checks(conn, *, task_id: str, workflow_id: str,
                 "check_id": check_id,
             },
         }
+        if run_id:
+            # Slice submission runs are work runs; attempt_id derives from run_id.
+            raw["run_id"] = run_id
+            raw["attempt_id"] = run_id
         parsed = sandbox_jobs.parse_check_spec(raw)
         try:
             env_integrity.guard_green_environment(lock, check_id, parsed)
@@ -866,6 +950,8 @@ def _create_counterfactual_jobs(conn, *, report: dict, lock: dict,
             check["install"] = {"requirements": install}
         raw = {
             "task_id": task_id,
+            "workflow_id": workflow_id,
+            "slice_id": step_id,
             "reason": f"counterfactual for {check_id} with new dependencies",
             "check": check,
             "base_snapshot": snapshot,
@@ -1294,6 +1380,7 @@ def artifacts_for_finding(conn, *, task_id: str, finding_id: str) -> list[dict]:
     """
     rows = conn.execute(
         "SELECT j.id AS job_id, j.status AS job_status, j.profile AS job_profile, "
+        "j.tier AS job_tier, j.sandbox_tier AS job_sandbox_tier, "
         "j.created_at AS job_created_at, j.finished_at AS job_finished_at, "
         "a.job_id AS artifact_job_id, a.rel_path, a.size_bytes, a.sha256, "
         "a.removed_at, a.created_at AS artifact_created_at "
@@ -1310,6 +1397,9 @@ def artifacts_for_finding(conn, *, task_id: str, finding_id: str) -> list[dict]:
         if job is None:
             job = {
                 "id": job_id,
+                "poc_job_id": job_id,
+                "sandbox_tier": (
+                    row["job_sandbox_tier"] or row["job_tier"] or "standard"),
                 "status": str(row["job_status"]),
                 "profile": row["job_profile"],
                 "created_at": row["job_created_at"],

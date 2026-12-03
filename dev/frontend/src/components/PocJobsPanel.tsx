@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { api, type PocArtifact, type PocJob } from "../api/client";
 import { sandboxJobStatusLabel } from "../sandboxJobStatus";
+import {
+  sandboxJobCoordinates,
+  sandboxJobTier,
+  sandboxPocJobId,
+} from "../sandboxJobMeta";
 
 const TEMPLATE = {
   profile: "safe",
@@ -176,14 +181,21 @@ export function PocJobsPanel({ taskId, findingId }: {
                   {sandboxJobStatusLabel(job.status)}
                 </span>
                 <span className="muted">
-                  {job.profile} · 网络 {net} · {job.created_by}
+                  {job.profile} · {sandboxJobTier(job)} · 网络 {net} · {job.created_by}
                 </span>
-                <span className="muted mono">{job.id.slice(0, 12)}</span>
+                <span className="muted mono">
+                  {(sandboxPocJobId(job) ?? job.id).slice(0, 12)}
+                </span>
               </div>
               <div className="poc-card-meta">
                 {job.exit_code != null && <span>exit {job.exit_code}</span>}
                 {job.signal && <span>{job.signal}</span>}
                 {job.failure_reason && <span className="error">{job.failure_reason}</span>}
+                {sandboxJobCoordinates(job).map((coord) => (
+                  <span key={coord.key} className="muted mono" title={coord.value}>
+                    {coord.label} {coord.value.slice(0, 10)}
+                  </span>
+                ))}
                 <span className="muted">{job.created_at}</span>
               </div>
               <div className="toolbar">

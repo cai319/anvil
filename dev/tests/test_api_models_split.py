@@ -26,7 +26,9 @@ from anvil import api_models
 # authorities schemas, and roster/verifier field additions.
 # Re-captured for the #229 merge: added POST /workflows/{wid}/reject
 # (contract revision rejection); no model renames, only the new route.
-OPENAPI_SHA256 = "ffdd9a550f6ba8f417755093ce608584ac4af7d43684dff33479f616cebafb33"
+# Re-captured for #234: SandboxJobOut gains sandbox_tier/poc_job_id plus
+# workflow/slice/cycle/loop/run/attempt coordinate fields (additive).
+OPENAPI_SHA256 = "79aab47b589d106670e1a8b5a02f369c8196f789addbd589ed9fa66af4427171"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
