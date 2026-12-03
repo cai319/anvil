@@ -1035,12 +1035,13 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     # 删除 activities/runs 后仍然保留，不会随任务物理删除而丢失。
     latest_run: dict[str, tuple[str, str]] = {}
     for r in runs:
-        role = r["role_slug"]
-        if not role:
+        # 不要覆盖 delete(..., role) 的审计 actor：这里只是快照分组键。
+        snapshot_role = r["role_slug"]
+        if not snapshot_role:
             continue
         stamp = r["started_at"] or ""
-        if role not in latest_run or stamp > latest_run[role][0]:
-            latest_run[role] = (stamp, r["id"])
+        if snapshot_role not in latest_run or stamp > latest_run[snapshot_role][0]:
+            latest_run[snapshot_role] = (stamp, r["id"])
     latest_run_id = {role: rid for role, (_stamp, rid) in latest_run.items()}
     slot_roles = {row["role_slug"] for row in conn.execute(
         "SELECT role_slug FROM role_task_sessions "
