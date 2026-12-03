@@ -26,10 +26,19 @@ class SubagentTrackerMixin:
             task_id = r.current_task_id
             generation = int(r.proc_generation or 0)
             session_id = r.session_id
-            step_id = r.current_step_id
-            # 上下文 key 的 slice 段现在就是 cycle identity（wire format 不变）；
-            # 记录以 cycle_key 为主、slice_key 为兼容别名。
-            cycle_key = slice_key_of(r.context_key) if r.current_task_id else None
+            # #236 R3: the context key's slice segment is the per-Slice
+            # identity (step_id) for a per-slice slot; the Cycle coordinate is
+            # tracked separately on the runtime role. Never store the step id
+            # as the subagent's Cycle (a flat Slice has no Cycle at all).
+            if r.current_slice_id is not None:
+                slice_id = r.current_slice_id
+                cycle_key = r.current_slice_key if r.current_task_id else None
+            else:
+                slice_id = slice_key_of(r.context_key)
+                cycle_key = (
+                    r.current_slice_key or slice_key_of(r.context_key)
+                    if r.current_task_id else None)
+            step_id = r.current_step_id or slice_id
         if not run_id:
             return
         parent_tool_use_id = str(ev.get("parent_tool_use_id") or "") or None

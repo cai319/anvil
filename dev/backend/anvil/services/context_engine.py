@@ -43,8 +43,10 @@ class ContextEngineMixin:
                 "current_run_id": None,
                 "current_step_id": None,
                 "current_slice_key": None,
+                "current_slice_id": None,
                 "context_task_id": None,
                 "context_slice_key": None,
+                "context_slice_id": None,
                 "context_key": None,
                 "queue_len": 0,
                 "queue": [],
@@ -65,9 +67,26 @@ class ContextEngineMixin:
             "current_run_id": r.current_run_id,
             "current_task_id": r.current_task_id,
             "current_step_id": r.current_step_id,
-            "current_slice_key": slice_key_of(r.context_key) if r.current_task_id else None,
+            # #236 R1: the context key's slice segment is the per-Slice
+            # identity (step_id) when a Slice is tracked. The *cycle*
+            # coordinate is tracked separately on the runtime role; never
+            # report the step id as a Cycle/<current_cycle_key>. Legacy slots
+            # (no explicit slice id) keep their key's segment as the Cycle.
+            "current_slice_key": (
+                r.current_slice_key
+                if r.current_slice_id is not None
+                else slice_key_of(r.context_key))
+            if r.current_task_id else None,
+            "current_slice_id": (
+                r.current_slice_id or slice_key_of(r.context_key))
+            if r.current_task_id else None,
             "context_task_id": task_id_of(r.context_key),
-            "context_slice_key": slice_key_of(r.context_key),
+            "context_slice_key": (
+                r.current_slice_key
+                if r.current_slice_id is not None
+                else slice_key_of(r.context_key)),
+            "context_slice_id": (
+                r.current_slice_id or slice_key_of(r.context_key)),
             "context_key": r.context_key,
             "switching": bool(r.switching),
             "runtime_env_error": r.runtime_env_error,
@@ -323,9 +342,13 @@ class ContextEngineMixin:
         task_id, slice_key = context_parts(key)
         stage = stage_of(key)
         # per-slice identity（step_id）与所属 cycle 分别落列，便于按 cycle 查询；
-        # 旧槽没有 cycle 列时退化为 slice 段本身（旧语义即 cycle）。
-        slice_id = r.current_slice_id or slice_key
-        cycle_key = r.current_slice_key or slice_key
+        # 旧槽没有显式 slice id 时退化为 key 的 slice 段本身（旧语义即 cycle）。
+        if r.current_slice_id is not None:
+            slice_id = r.current_slice_id
+            cycle_key = r.current_slice_key  # flat Slice: no Cycle
+        else:
+            slice_id = slice_key
+            cycle_key = r.current_slice_key or slice_key
         conn.execute(
             """INSERT INTO role_task_sessions
                    (role_slug, task_key, task_id, slice_key, slice_id, cycle_key,
@@ -401,7 +424,8 @@ class ContextEngineMixin:
             (r.session_id or "", r.model_id, int(r.context_tokens or 0),
              current_task, current_run, current_step,
              r.context_key if current_task else None,
-             slice_key if current_task else None,
+             # Cycle identity, not the per-Slice step id in the context key.
+             cycle_key if current_task else None,
              stage if current_task else None, now, r.role),
         )
 
