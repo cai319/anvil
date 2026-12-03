@@ -43,7 +43,8 @@ from anvil import api_models
 # logical_step_id/loop_item_id/meeple_role_binding public fields).
 # Re-captured for v1.80.0 (#242): version-pinned `info.version` only; no model
 # or route changes in the release ticket.
-OPENAPI_SHA256 = "d2c5b4f8299c4d1012ae4c073411440a34afa08533d0ef4a79cbb98f9025bb1e"
+# Re-captured for the post-1.80 draft preflight: POST /board/drafts/validate.
+OPENAPI_SHA256 = "9979ca116b737dbeffd86888d6580a90e2544a172614232cc8074e7a4bea2f1a"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

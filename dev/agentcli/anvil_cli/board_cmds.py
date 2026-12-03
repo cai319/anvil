@@ -18,6 +18,27 @@ board_app = typer.Typer(help="工作流草案（计划先行）", context_settin
 app.add_typer(board_app, name="board")
 
 
+@board_app.command("validate")
+def board_validate(
+    task: str = typer.Option(..., "--task", help="关联的主任务 id（通常为 $ANVIL_TASK_ID）"),
+    tree_file: str = typer.Option(..., "--tree-file", help="工作流/角色建议 JSON 文件路径"),
+    kind: str = typer.Option(
+        "workflow", "--kind",
+        help="workflow（步骤状态机）/ role_suggestion（角色建议）/ tasks（旧子任务树）"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """提交前校验草案约束；通过后才允许 board draft 与 @human 评审。"""
+    tree = json.loads(_read_text_file(tree_file))
+    created_by = f"agent:{AGENT_SLUG}" if AGENT_SLUG else "human"
+    out = _call("POST", "/api/v1/board/drafts/validate", {
+        "tree": tree, "source_task": task, "created_by": created_by, "kind": kind,
+    })
+    if json_out:
+        _emit(out, True)
+    else:
+        typer.echo("草案校验通过（未写入）。现在可以执行 anvil board draft。")
+
+
 @board_app.command("draft")
 def board_draft(
     task: str = typer.Option(..., "--task", help="关联的主任务 id（通常为 $ANVIL_TASK_ID）"),

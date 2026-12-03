@@ -131,6 +131,41 @@ def create_draft(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth
     return draft
 
 
+@router.post("/board/drafts/validate", response_model=dict)
+def validate_draft(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """Dry-run the exact draft-creation constraints without writing.
+
+    A planner must get ``ok`` here before creating the draft and asking a human
+    to review it, so validation errors do not surface as approval-time 409s.
+    """
+    tree = body.get("tree")
+    if not isinstance(tree, dict):
+        raise HTTPException(status_code=422, detail="tree is required")
+    if access.is_agent(auth):
+        source_task = str(body.get("source_task") or "").strip()
+        workspace_id = str(body.get("workspace_id") or "").strip()
+        if source_task:
+            access.assert_task_read(conn, auth, source_task)
+        elif workspace_id:
+            access.assert_workspace_write(conn, auth, workspace_id)
+        else:
+            raise HTTPException(
+                status_code=403,
+                detail="agent draft must reference a task or workspace it participates in")
+    created_by = ("human" if auth.role in (None, "human")
+                  else f"agent:{auth.role}")
+    try:
+        return services.board.validate_draft(
+            conn,
+            kind=str(body.get("kind") or "tasks"),
+            tree=tree,
+            created_by=created_by,
+            source_task=body.get("source_task"),
+        )
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
 def _audit_human_decision(conn, task_id: str | None, action: str,
                           request: Request, payload: dict) -> None:
     """HITL 决策留痕：记录发起请求的客户端特征，区分 Web UI 与本地脚本。"""

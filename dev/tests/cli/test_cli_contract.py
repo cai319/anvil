@@ -165,7 +165,8 @@ def mock_backend():
     t.join()
 
 
-def _run(args: list[str], endpoint: str) -> subprocess.CompletedProcess:
+def _run(args: list[str], endpoint: str,
+         input_text: str | None = None) -> subprocess.CompletedProcess:
     env = {
         **os.environ,
         "ANVIL_ENDPOINT": endpoint,
@@ -174,7 +175,8 @@ def _run(args: list[str], endpoint: str) -> subprocess.CompletedProcess:
         "ANVIL_TASK_ID": "T-0001",
     }
     return subprocess.run(
-        [ANVIL_BIN, *args], env=env, capture_output=True, text=True, timeout=30
+        [ANVIL_BIN, *args], env=env, capture_output=True, text=True, timeout=30,
+        input=input_text,
     )
 
 
@@ -526,3 +528,57 @@ def test_step_show_prints_pending_revision(mock_backend):
     r = _run(["step", "show", "WF-1"], mock_backend)
     assert r.returncode == EXIT["ok"], r.stderr
     assert "待审批修订：D-REV · safe_loop · 追加 1 个切片" in r.stdout
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+def test_task_mention_message_file_reads_utf8_safely(mock_backend, tmp_path):
+    """--message-file 绕开 PowerShell Get-Content 的 ANSI 解码乱码。"""
+    p = tmp_path / "mention.txt"
+    p.write_text("已恢复：中文与 emoji ✅", encoding="utf-8")
+    r = _run(["task", "mention", "T-0001", "--to", "qa-role",
+              "--message-file", str(p)], mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    assert _Handler.bodies[-1] == {
+        "target": "qa-role", "message": "已恢复：中文与 emoji ✅"}
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+def test_board_validate_maps_to_dry_run_endpoint(mock_backend, tmp_path):
+    """board validate 调用 dry-run 端点，不写入草案。"""
+    p = tmp_path / "workflow.json"
+    p.write_text(json.dumps({"steps": []}), encoding="utf-8")
+    r = _run(["board", "validate", "--task", "T-0001",
+              "--tree-file", str(p)], mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    assert ("POST", f"{API}/board/drafts/validate") in _Handler.requests
+    assert _Handler.bodies[-1]["kind"] == "workflow"
+    assert "草案校验通过" in r.stdout
+
+
+MENTION_TEXT_CASES = [
+    "纯中文：你好，世界。",
+    "中英混合 abc，全角标点！？；：",
+    '$name `tick` "double" \'single\'\n第二行',
+    "emoji ✅ 🚀 与中文",
+]
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+@pytest.mark.parametrize("text", MENTION_TEXT_CASES)
+@pytest.mark.parametrize("bom", [False, True], ids=["no-bom", "bom"])
+def test_task_mention_file_channel_preserves_unicode(text, bom, tmp_path, mock_backend):
+    p = tmp_path / "msg.txt"
+    p.write_bytes((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
+    r = _run(["task", "mention", "T-0001", "--to", "qa-role",
+              "--file", str(p)], mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    assert _Handler.bodies[-1]["message"] == text
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+def test_task_mention_stdin_reads_utf8(mock_backend):
+    text = "stdin 中文 ✅ 第二行\n结束"
+    r = _run(["task", "mention", "T-0001", "--to", "qa-role", "--stdin"],
+             mock_backend, input_text=text)
+    assert r.returncode == EXIT["ok"], r.stderr
+    assert _Handler.bodies[-1]["message"] == text

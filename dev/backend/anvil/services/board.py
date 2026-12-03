@@ -132,15 +132,13 @@ def decompose(conn: sqlite3.Connection, goal: str, workspace_id: str | None = No
     return get_draft(conn, did)  # type: ignore[return-value]
 
 
-def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
-                 created_by: str = "orchestrator", workspace_id: str | None = None,
-                 source_task: str | None = None, kind: str = "tasks",
-                 enforce_role_coverage: bool = True) -> dict:
-    """agent（planner）或人创建工作流草案（P1-0 计划先行）。
+def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
+                   created_by: str, source_task: str | None,
+                   enforce_role_coverage: bool = True) -> dict:
+    """Run every draft constraint without writing.
 
-    tree 节点字段：id/title/type/role/depends_on/acceptance/scope_paths/description；
-    树级 leader 与 feedback_rules 落板时并入子任务描述。
-    kind: tasks | workflow | role_suggestion。
+    Shared by ``create_draft`` and ``validate_draft`` so a planner can prove a
+    draft will be accepted before asking a human to review it.
     """
     kind = str(kind or "tasks")
     if kind not in DRAFT_KINDS:
@@ -202,6 +200,53 @@ def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
                     tree["template_seed"] = seed
             except (sqlite3.Error, TypeError):
                 pass
+    return tree
+
+
+def validate_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
+                   created_by: str, source_task: str | None,
+                   enforce_role_coverage: bool = True) -> dict:
+    """Validate a draft exactly as ``create_draft`` would, without writing.
+
+    Besides creation constraints, report approval blockers (pending role
+    suggestions) so the planner resolves them before pinging a human; otherwise
+    the human's approve action would 409.
+    """
+    prepared = _prepare_draft(
+        conn, kind=kind, tree=tree, created_by=created_by,
+        source_task=source_task,
+        enforce_role_coverage=enforce_role_coverage)
+    kind = str(kind or "tasks")
+    if kind in ("workflow", "workflow_revision") and source_task:
+        blockers = role_suggestion_blockers(
+            conn, source_task, include_unconsumed=(kind == "workflow"))
+        if blockers:
+            raise RoleSuggestionGateError(blockers)
+    return {
+        "ok": True,
+        "kind": kind,
+        "definition_schema_version": (
+            definition_schema_version(prepared)
+            if kind == "workflow" and isinstance(prepared, dict) else None),
+        "normalized_tree": prepared,
+    }
+
+
+def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
+                 created_by: str = "orchestrator", workspace_id: str | None = None,
+                 source_task: str | None = None, kind: str = "tasks",
+                 enforce_role_coverage: bool = True) -> dict:
+    """agent（planner）或人创建工作流草案（P1-0 计划先行）。
+
+    tree 节点字段：id/title/type/role/depends_on/acceptance/scope_paths/description；
+    树级 leader 与 feedback_rules 落板时并入子任务描述。
+    kind: tasks | workflow | role_suggestion。
+    """
+    kind = str(kind or "tasks")
+    tree = _prepare_draft(
+        conn, kind=kind, tree=tree, created_by=created_by,
+        source_task=source_task,
+        enforce_role_coverage=enforce_role_coverage)
     tree_version = (
         definition_schema_version(tree)
         if kind == "workflow" and isinstance(tree, dict) else None)

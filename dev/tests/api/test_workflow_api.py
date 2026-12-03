@@ -434,3 +434,34 @@ async def test_slice_draft_expands_to_loop_and_serial_chain_is_rejected(client, 
         "goal": "串行草案", "source_task": "T-SLICE", "kind": "workflow", "tree": serial})
     assert r.status_code == 409, r.text
     assert "flat serial chain" in r.text
+
+
+async def test_validate_draft_is_a_true_dry_run(client, seeded):
+    """board validate 跑与 create 相同的约束，但不写入草案。"""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-VAL", assignees=["pm", "developer"]), headers=auth_headers())
+    r = await client.post("/api/v1/board/drafts/validate",
+                          headers=auth_headers("pm"), json={
+        "goal": "跳棋", "source_task": "T-VAL",
+        "kind": "workflow", "tree": WF_TREE})
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True
+    drafts = (await client.get("/api/v1/board/drafts",
+                               params={"source_task": "T-VAL"},
+                               headers=auth_headers())).json()
+    assert drafts == []
+
+
+async def test_validate_draft_reports_constraint_errors_without_writing(client, seeded):
+    """校验失败返回 409，且不会留下半成品草案；Cindy 先修再提交。"""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-BAD", assignees=["pm", "developer"]), headers=auth_headers())
+    r = await client.post("/api/v1/board/drafts/validate",
+                          headers=auth_headers("pm"), json={
+        "goal": "坏草案", "source_task": "T-BAD",
+        "kind": "workflow", "tree": {"steps": []}})
+    assert r.status_code == 409, r.text
+    drafts = (await client.get("/api/v1/board/drafts",
+                               params={"source_task": "T-BAD"},
+                               headers=auth_headers())).json()
+    assert drafts == []

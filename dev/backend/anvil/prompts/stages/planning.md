@@ -38,7 +38,8 @@
     - check 环节（verify/verify2/decide、gate 步骤、最终人工评审步骤）的 instructions 与 acceptance 必须包含「逐项核验交付件清单：三要素齐全、绝对路径真实存在、内容与任务目标一致；缺失、只写文件名/相对路径或路径不存在则不得通过」，并要求核验者实际打开/检查路径；
     - 需要人工决策的步骤把交付件清单原样带入 feedback 与评审材料，方便 human 直接打开。
   · 若不涉及具体交付件（纯讨论/评审/决策），在 workflow 说明或 acceptance 中明确写「本任务无具体交付件」，不要虚构路径。
-  · 提交前自检：有 plan_slices 生产步骤？消费它的 step-level loop 是否用 `cycles: {"from_step": "<生产步骤 id>"}` 且 body 是按该任务设计的阶段（不是固定模板）？需要迭代的交付 step 是否规划成交付 loop（cycles=sub-issues/task-split artifact，body 按任务设计，测试在 slice 内）？是否避免了平级全局 dev/test loop？验证跨 sub-module 是否嵌套 loop？集成 loop 是否 depends_on 交付 loop header？loop 里的执行/验证/决策角色可区分且 ≠ onboarding？所有绑定角色都映射到步骤/loop body 阶段？切片计划不包含角色字段？每个写出的 body step 都显式写了 subagent_hint true/false？最终步骤依赖 plan 步骤？每个步骤都写了实时同步要求？涉及具体交付件时，产出步骤是否要求交付件清单、check 环节是否核验三要素与绝对路径？每个 step 与 loop body step 是否都写了 entry 与 acceptance？已确认简报的 acceptance 是否逐条覆盖到出口准则或显式 deferred？不满足则重写。
+  · **提交前强制校验（必须先做，未通过不得 @human）**：有 plan_slices 生产步骤？消费它的 step-level loop 是否用 `cycles: {"from_step": "<生产步骤 id>"}` 且 body 是按该任务设计的阶段（不是固定模板）？需要迭代的交付 step 是否规划成交付 loop（cycles=sub-issues/task-split artifact，body 按任务设计，测试在 slice 内）？是否避免了平级全局 dev/test loop？验证跨 sub-module 是否嵌套 loop？集成 loop 是否 depends_on 交付 loop header？loop 里的执行/验证/决策角色可区分且 ≠ onboarding？所有绑定角色都映射到步骤/loop body 阶段？切片计划不包含角色字段？每个写出的 body step 都显式写了 subagent_hint true/false？最终步骤依赖 plan 步骤？每个步骤都写了实时同步要求？涉及具体交付件时，产出步骤是否要求交付件清单、check 环节是否核验三要素与绝对路径？每个 step 与 loop body step 是否都写了 entry 与 acceptance？已确认简报的 acceptance 是否逐条覆盖到出口准则或显式 deferred？不满足则重写。
+  · **写盘后先执行机器校验**：`anvil board validate --task $ANVIL_TASK_ID --kind workflow --tree-file <workflow.json>`。只有输出「草案校验通过」才允许继续；报错就按错误修正 JSON 并重新校验。不要靠人工审批替你做校验，也不要在校验失败时 @human。
   然后把工作流写入 JSON 文件并执行 `anvil board draft --task $ANVIL_TASK_ID --goal "<目标一句话>" --kind workflow --tree-file <workflow.json>`。
   · `--goal` 会直接显示在人类收件箱与草案审批页：用一句非技术语言写清任务要达成什么，不要堆术语或角色 slug。
   大型任务用 `plan_slices + step-level consumer loop` 格式（服务端在生产步骤提交 cycles 后展开切片）：
