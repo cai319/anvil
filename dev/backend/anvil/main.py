@@ -496,5 +496,11 @@ def create_app(
     return app
 
 
-# Module-level app for `uvicorn anvil.main:app`.
-app = create_app()
+# Module-level app for `uvicorn anvil.main:app`, created lazily so importing
+# this module (tests, tooling, CLI helpers) does not open the configured data
+# directory. Opening a pre-v1.8x database must fail closed at app creation, not
+# at import time.
+def __getattr__(name: str):
+    if name == "app":
+        return create_app()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
