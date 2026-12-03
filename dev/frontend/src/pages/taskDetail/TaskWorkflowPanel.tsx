@@ -14,6 +14,7 @@ import { delegationBlockLabel } from "../../delegationObservability";
 import { WEIGHT_META } from "../../components/WorkflowWeightDialog";
 import { stepAuthority } from "./taskDetailHelpers";
 import { SplitPlanPanel } from "./SplitPlanPanel";
+import { WorkflowContractPanel } from "./WorkflowContractPanel";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
 export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
@@ -87,7 +88,9 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               </span>
             )}
             <span className="wf-role">{st.role_slug}</span>
-            {st.reviewer && <span className="wf-role">验证：{st.reviewer}</span>}
+            {(st.verifier_role ?? st.reviewer) && (
+              <span className="wf-role">验证：{st.verifier_role ?? st.reviewer}</span>
+            )}
             {st.gate && <span className="badge wf-gate">审核门</span>}
             {st.kind === "decision" && (
               <span className={`badge wf-gate ${stepAuthority(st) === "joint" ? "is-joint" : ""}`}>
@@ -295,6 +298,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
       )}
       {displayWorkflow && (
         <>
+          <WorkflowContractPanel model={model} />
           <WorkflowSummary workflow={displayWorkflow} taskStatus={task.status}
             metrics={workflowMetrics} diff={graphDiff} view={workflowView} />
           <SplitPlanPanel model={model} />

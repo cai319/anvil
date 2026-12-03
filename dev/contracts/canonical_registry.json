@@ -625,6 +625,13 @@
           "reason": "v1.7x compatibility; remove in #228/#229/#230",
           "remove_in": "#228/#229/#230",
           "path": "frontend/src/templates/templateDiff.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slots",
+          "path": "frontend/src/templates/v2EditorModel.ts",
+          "reason": "v2 forbidden-key denylist; names are never emitted",
+          "remove_in": "#240"
         }
       ]
     },
@@ -665,6 +672,13 @@
           "reason": "v1.7x compatibility; remove in #228/#229/#230",
           "remove_in": "#228/#229/#230",
           "path": "frontend/src/templates/templateDiff.ts"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slot",
+          "path": "frontend/src/templates/v2EditorModel.ts",
+          "reason": "v2 forbidden-key denylist; names are never emitted",
+          "remove_in": "#240"
         }
       ]
     },
@@ -765,7 +779,15 @@
     },
     "default_role": {
       "replacement": "meeple_role_binding",
-      "allowlist": []
+      "allowlist": [
+        {
+          "surface": "frontend",
+          "name": "default_role",
+          "path": "frontend/src/templates/v2EditorModel.ts",
+          "reason": "v2 forbidden-key denylist; names are never emitted",
+          "remove_in": "#240"
+        }
+      ]
     },
     "loop_header_id": {
       "replacement": "loop_item_id",

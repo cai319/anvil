@@ -2489,7 +2489,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Get Workflow Weight
+         * @description Requested (task) vs effective (workflow) weight — one authority each.
+         */
+        get: operations["get_workflow_weight_api_v1_tasks__tid__workflow_weight_get"];
         put?: never;
         /** Set Workflow Weight */
         post: operations["set_workflow_weight_api_v1_tasks__tid__workflow_weight_post"];
@@ -7665,6 +7669,8 @@ export interface components {
             board: components["schemas"]["FindingBoardOut"];
             /** Reviewers */
             reviewers?: string[];
+            /** Board Reviewer Roles */
+            board_reviewer_roles?: string[];
             /** Counts */
             counts?: {
                 [key: string]: number;
@@ -11045,6 +11051,8 @@ export interface components {
             assignee?: string | null;
             /** Assignees */
             assignees?: string[];
+            /** Roster */
+            roster?: string[] | null;
             /**
              * Plan First
              * @default false
@@ -11288,6 +11296,8 @@ export interface components {
             assignee?: string | null;
             /** Assignees */
             assignees?: string[];
+            /** Roster */
+            roster?: string[];
             /**
              * Plan First
              * @default false
@@ -11302,6 +11312,12 @@ export interface components {
             workflow_weight_source?: string | null;
             /** Workflow Weight Reason */
             workflow_weight_reason?: string | null;
+            /** Requested Weight */
+            requested_weight?: string | null;
+            /** Requested Weight Source */
+            requested_weight_source?: string | null;
+            /** Requested Weight Reason */
+            requested_weight_reason?: string | null;
             /**
              * Clarification Status
              * @default none
@@ -11379,6 +11395,8 @@ export interface components {
             issue_board_enabled: boolean;
             /** Reviewer Roles */
             reviewer_roles?: string[];
+            /** Board Reviewer Roles */
+            board_reviewer_roles?: string[];
             /** Created At */
             created_at: string;
             /** Updated At */
@@ -11501,6 +11519,53 @@ export interface components {
             };
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * RequestedWeightOut
+         * @description Requested weight (task authority); ``None`` when the task made no request.
+         */
+        RequestedWeightOut: {
+            /** Weight */
+            weight?: ("light" | "standard" | "strict") | null;
+            /** Source */
+            source?: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /**
+         * EffectiveWeightOut
+         * @description Effective weight (workflow execution authority).
+         */
+        EffectiveWeightOut: {
+            /** Weight */
+            weight?: ("light" | "standard" | "strict") | null;
+            /** Source */
+            source?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Workflow Id */
+            workflow_id: string;
+            /**
+             * Execution No
+             * @default 1
+             */
+            execution_no: number;
+        };
+        /**
+         * WeightAuthoritiesOut
+         * @description ``GET /tasks/{tid}/workflow-weight``: one authority per field.
+         */
+        WeightAuthoritiesOut: {
+            /** Task Id */
+            task_id: string;
+            requested?: components["schemas"]["RequestedWeightOut"];
+            effective?: components["schemas"]["EffectiveWeightOut"] | null;
+            /** Running Workflow Id */
+            running_workflow_id?: string | null;
+            /** Running Execution No */
+            running_execution_no?: number | null;
+            /** Running Weight */
+            running_weight?: ("light" | "standard" | "strict") | null;
         };
         /**
          * TaskWeightOut
@@ -12615,6 +12680,8 @@ export interface components {
             gate: boolean;
             /** Reviewer */
             reviewer?: string | null;
+            /** Verifier Role */
+            verifier_role?: string | null;
             /** Contract */
             contract?: string | null;
             /** Failure Reason */
@@ -18620,6 +18687,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkflowOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_workflow_weight_api_v1_tasks__tid__workflow_weight_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeightAuthoritiesOut"];
                 };
             };
             /** @description Validation Error */

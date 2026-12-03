@@ -3400,3 +3400,121 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   margin-top: 4px;
 }
 .split-plan-load input { min-width: 220px; }
+
+/* ===== Workflow 契约视图（issue #229） ===== */
+.wf-contract {
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border: var(--stroke) solid var(--ink-900);
+  border-radius: var(--radius-sm);
+  background: var(--paper-3);
+  color: var(--text-on-paper);
+  box-shadow: var(--shadow-1);
+}
+.wf-contract > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--text-on-paper);
+}
+.wf-contract .muted { color: var(--text-on-paper-muted); }
+.wf-contract-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.wf-contract-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--paper-2);
+  color: var(--text-on-paper-muted);
+  font-size: var(--fs-hint);
+}
+.wf-contract-section h4 {
+  margin: 0 0 6px;
+  font-size: var(--fs-body);
+}
+.wf-contract-mapping,
+.wf-contract-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wf-contract-mapping-row,
+.wf-contract-step,
+.wf-contract-logical-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--paper-2);
+}
+.wf-contract-arrow { color: var(--text-on-paper-muted); }
+.wf-contract-logical {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  margin: 2px 0 0 12px;
+}
+.wf-contract-logical-row {
+  background: var(--paper-3);
+  font-size: var(--fs-hint);
+}
+.wf-contract-roster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wf-contract-blockers {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wf-contract-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.wf-contract-actions input { min-width: 180px; }
+.wf-contract-editor {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--paper-2);
+}
+.wf-contract-editor > summary {
+  cursor: pointer;
+  color: var(--text-on-paper);
+}
+.wf-contract-editor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.wf-contract-editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.wf-contract-editor-row input,
+.wf-contract-editor-row select { min-width: 160px; }
+.wf-contract-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

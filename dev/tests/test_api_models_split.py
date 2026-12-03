@@ -22,7 +22,11 @@ from anvil import api_models
 # the split. A mismatch means a model, field, route, or schema changed.
 # Re-captured for v1.72.1: version-pinned `info.version` only (no model or
 # route changes in this release).
-OPENAPI_SHA256 = "15967c335b4a35eefcfb448dea97dd82811d446e1f9a4bb6ac4838c0abcfdf13"
+# Re-captured for the #233 merge: GET /tasks/{tid}/workflow-weight, weight
+# authorities schemas, and roster/verifier field additions.
+# Re-captured for the #229 merge: added POST /workflows/{wid}/reject
+# (contract revision rejection); no model renames, only the new route.
+OPENAPI_SHA256 = "a2d79234ed95bf46a38d7c080b56b172bd7f81915847995bcb941daee92c26fe"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
