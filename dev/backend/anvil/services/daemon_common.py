@@ -266,6 +266,16 @@ def clear_session(conn, role: str, note: str = "session reset",
     """
     stage_scoped = (stage is not None and task_id is not None
                     and not all_slices)
+    # v1.8x #210 shadow: mirror explicit slot clears; old table is authoritative.
+    from ..db.v18x_context import shadow_context_clear
+    if task_key_value is _ALL_SLOTS:
+        shadow_context_clear(conn, role_slug=role, all_slots=True)
+    elif all_slices and task_id:
+        shadow_context_clear(conn, role_slug=role, task_id=task_id, all_slices=True)
+    elif task_id is not None:
+        shadow_context_clear(
+            conn, role_slug=role, task_id=task_id, slice_id=slice_id,
+            stage=stage)
     if task_key_value is _ALL_SLOTS:
         conn.execute("DELETE FROM role_task_sessions WHERE role_slug=?", (role,))
         conn.execute(
@@ -395,6 +405,9 @@ def clear_slice_sessions(conn, role: str, task_id: str,
         "AND (slice_key IS NOT NULL OR task_key LIKE ?)",
         (role, task_id, f"%{CONTEXT_SEP}%"),
     )
+    from ..db.v18x_context import shadow_context_clear
+    shadow_context_clear(
+        conn, role_slug=role, task_id=task_id, slices_only=True)
     row = conn.execute(
         "SELECT current_task_id, current_context_key, current_slice_key "
         "FROM role_sessions WHERE role_slug=?", (role,)).fetchone()
