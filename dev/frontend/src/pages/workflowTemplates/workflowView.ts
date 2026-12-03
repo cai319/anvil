@@ -47,6 +47,8 @@ export function makeNodes(definition: WorkflowTemplateDefinition,
                           layout: TemplateLayout,
                           selectedId: string | null,
                           issues: TemplateValidationIssue[]): FlowNode[] {
+  // Template v2 由 Meeple/Logical Step 编辑器渲染，不进入依赖图画布。
+  if (definition.schema_version === 2) return [];
   const positions = ensureLayout(definition, layout);
   return (definition.steps || []).map((step) => {
     const nodeIssues = issues.filter((issue) => issue.node_id === step.id);
@@ -67,6 +69,7 @@ export function makeNodes(definition: WorkflowTemplateDefinition,
 }
 
 export function makeEdges(definition: WorkflowTemplateDefinition, selectedEdgeId?: string | null): Edge[] {
+  if (definition.schema_version === 2) return [];
   const edges: Edge[] = [];
   for (const step of definition.steps || []) {
     for (const dep of step.depends_on || []) {

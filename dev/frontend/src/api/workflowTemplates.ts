@@ -58,6 +58,59 @@ export interface WorkflowTemplateDefinition {
   verification?: { cell: string; method: string; verifier_slot?: string }[];
 }
 
+/**
+ * Template v2（#228）：模板只含 Meeple 与 Logical Step，不写具体 Role，
+ * 也不含 cycle 实例。运行时 cycle 由后续 Split Plan 产生。
+ */
+export interface TemplateMeeple {
+  meeple_key: string;
+  label: string;
+  description?: string;
+  suggested_roles?: string[];
+}
+
+export type TemplateStepKind = "flat" | "loop" | "split_plan";
+export type TemplateLoopKind = "delivery" | "verification" | "integration" | "refactor";
+
+export interface TemplateLogicalStep {
+  logical_step_id: string;
+  title?: string;
+  instructions?: string;
+  meeple_slot?: string;
+  entry?: string[];
+  acceptance?: string[];
+  depends_on?: string[];
+  subagent_hint?: boolean;
+}
+
+export interface TemplateLoopV2 {
+  loop_key: string;
+  loop_kind: TemplateLoopKind;
+  criteria?: { entry?: string[]; acceptance?: string[] };
+  body: TemplateLogicalStep[];
+}
+
+export interface TemplateStepV2 {
+  step_id: string;
+  kind?: TemplateStepKind;
+  title?: string;
+  instructions?: string;
+  meeple_slot?: string;
+  entry?: string[];
+  acceptance?: string[];
+  depends_on?: string[];
+  split_plan_producer_step_id?: string;
+  loop?: TemplateLoopV2;
+  verifier_meeple?: string | null;
+  reviewer_meeple?: string | null;
+}
+
+export interface WorkflowTemplateDefinitionV2 {
+  schema_version: 2;
+  meeple_slots: TemplateMeeple[];
+  steps: TemplateStepV2[];
+}
+
 export interface TemplateValidationIssue {
   severity: "error" | "warning";
   code: string;

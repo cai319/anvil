@@ -39,6 +39,11 @@ import {
   type FlowNode,
   type Snap,
 } from "./workflowView";
+import {
+  blankV2Definition,
+  isV2Definition,
+  validateV2Definition,
+} from "../../templates/v2EditorModel";
 
 /**
  * 工作流模板页的数据与动作状态。
@@ -54,6 +59,8 @@ export function useWorkflowTemplatesWorkspace() {
   const [meta, setMeta] = useState<DraftMeta>({ name: "", description: "", use_mode: "both" });
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdge, setSelectedEdge] = useState<Edge | null>(null);
+  const [v2SelectedStepId, setV2SelectedStepId] = useState<string | null>(null);
+  const [v2SelectedLogicalStepId, setV2SelectedLogicalStepId] = useState<string | null>(null);
   const [issues, setIssues] = useState<TemplateValidationIssue[]>([]);
   const [past, setPast] = useState<Snap[]>([]);
   const [future, setFuture] = useState<Snap[]>([]);
@@ -77,6 +84,10 @@ export function useWorkflowTemplatesWorkspace() {
   }), [definition, layout, selectedNodeId, issues, selectedEdgeId]);
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(generated.nodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(generated.edges);
+  // v2 模板用本地校验即时提示；发布仍以服务端校验为准。
+  const v2Issues = useMemo(() => (
+    isV2Definition(definition) ? validateV2Definition(definition) : []
+  ), [definition]);
 
   useEffect(() => {
     setNodes(generated.nodes);
@@ -91,6 +102,8 @@ export function useWorkflowTemplatesWorkspace() {
     setIssues([]);
     setSelectedNodeId(null);
     setSelectedEdge(null);
+    setV2SelectedStepId(null);
+    setV2SelectedLogicalStepId(null);
     setDraftSource(null);
     setDraftMapping({});
     setDraftOrigin(null);
@@ -127,6 +140,8 @@ export function useWorkflowTemplatesWorkspace() {
       use_mode: data.use_mode || "both",
     });
     setSelectedNodeId(null);
+    setV2SelectedStepId(null);
+    setV2SelectedLogicalStepId(null);
     setDraftSource(null);
     setDraftMapping({});
     setPast([]);
@@ -151,6 +166,8 @@ export function useWorkflowTemplatesWorkspace() {
     setIssues([]);
     setMeta({ name: draft.goal || "工作流草案", description: "", use_mode: "both" });
     setSelectedNodeId(null);
+    setV2SelectedStepId(null);
+    setV2SelectedLogicalStepId(null);
     setPast([]);
     setFuture([]);
     setDirty(false);
@@ -414,7 +431,11 @@ export function useWorkflowTemplatesWorkspace() {
   const createBlank = async () => {
     setBusy(true); setError(null);
     try {
-      const created = await api.createWorkflowTemplate({ name: "新工作流模板", definition: blankDefinition() });
+      // 新建模板使用 v2（Meeple/Logical Step）；旧模板仍按 schema_version 只读兼容。
+      const created = await api.createWorkflowTemplate({
+        name: "新工作流模板",
+        definition: blankV2Definition() as unknown as WorkflowTemplateDefinition,
+      });
       await refresh(created.id);
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
@@ -520,6 +541,11 @@ export function useWorkflowTemplatesWorkspace() {
     setSelectedNodeId,
     selectedEdge,
     setSelectedEdge,
+    v2SelectedStepId,
+    setV2SelectedStepId,
+    v2SelectedLogicalStepId,
+    setV2SelectedLogicalStepId,
+    v2Issues,
     issues,
     past,
     future,

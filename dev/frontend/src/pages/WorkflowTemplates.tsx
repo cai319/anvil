@@ -4,10 +4,13 @@ import { Icon } from "../components/Icon";
 import { DraftDiffDialog, ImportDialog, VersionDialog } from "./workflowTemplates/WorkflowDialogs";
 import { WorkflowEditor } from "./workflowTemplates/WorkflowEditor";
 import { WorkflowInspector } from "./workflowTemplates/WorkflowInspector";
+import { TemplateV2Editor, TemplateV2Inspector } from "./workflowTemplates/TemplateV2Studio";
 import { useWorkflowTemplatesWorkspace } from "./workflowTemplates/useWorkflowTemplatesWorkspace";
+import { isV2Definition } from "../templates/v2EditorModel";
 
 export function WorkflowTemplates() {
   const ws = useWorkflowTemplatesWorkspace();
+  const v2 = isV2Definition(ws.definition);
 
   const filtered = ws.templates.filter((item) => {
     if (!ws.q.trim()) return true;
@@ -70,11 +73,11 @@ export function WorkflowTemplates() {
           </div>
         </aside>
 
-        <WorkflowEditor ws={ws} />
+        {v2 ? <TemplateV2Editor ws={ws} /> : <WorkflowEditor ws={ws} />}
 
         <aside className="wft-inspector">
           <div style={!ws.editable && ws.template ? { pointerEvents: "none", opacity: 0.62 } : undefined}>
-            <WorkflowInspector ws={ws} />
+            {v2 ? <TemplateV2Inspector ws={ws} /> : <WorkflowInspector ws={ws} />}
           </div>
         </aside>
       </div>
