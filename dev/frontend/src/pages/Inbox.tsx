@@ -358,7 +358,7 @@ export function Inbox() {
         // 是 activity-<id>，带上它才能定位到具体那条 @human。
         const activityId = it.id.split(":")[2] || "";
         const href = activityId
-          ? `/tasks/${it.task_id}?highlight=activity-${activityId}`
+          ? `/tasks/${it.task_id}?tab=chat&highlight=activity-${activityId}`
           : `/tasks/${it.task_id}`;
         return (
           <a className="small button-like" href={href}>
