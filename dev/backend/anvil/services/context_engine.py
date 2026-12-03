@@ -8,7 +8,9 @@ from pathlib import Path
 
 from .. import config
 from ..db import open_conn
-from ..db.v18x_context import shadow_context_slot
+from ..db.v18x_context import (
+    resolve_workflow_id, shadow_context_slot, slot_expiry, slot_scope,
+)
 from ..util import jdumps, jloads, now_iso
 from . import ledger
 from . import wake_context
@@ -358,11 +360,15 @@ class ContextEngineMixin:
              r.model_id, slot_status, int(r.context_tokens or 0),
              int(r.slot_seen_activity or 0), last_active, now, now),
         )
-        # v1.8x #210 shadow: explicit context-slot address; old table is authoritative.
+        # v1.8x #210/#224 shadow: explicit context-slot address, workflow
+        # coordinate and TTL window. ``role_task_sessions`` stays authoritative.
+        shadow_scope = slot_scope(slice_id=slice_id, task_id=task_id)
         shadow_context_slot(
             conn,
             role_slug=r.role,
             task_id=task_id,
+            workflow_id=(
+                resolve_workflow_id(conn, slice_id) if slice_id else None),
             slice_id=slice_id,
             stage=stage,
             cycle_key=cycle_key,
@@ -375,6 +381,8 @@ class ContextEngineMixin:
             context_tokens=int(r.context_tokens or 0),
             last_seen_activity_id=int(r.slot_seen_activity or 0),
             last_active_at=last_active,
+            last_used_at=now,
+            expires_at=slot_expiry(shadow_scope, now),
             created_at=now,
             updated_at=now,
         )

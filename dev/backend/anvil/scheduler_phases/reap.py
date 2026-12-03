@@ -230,3 +230,13 @@ class ReapPhases:
                 continue
             self._pump(row["id"], "wake")  # 失败下一轮 tick 继续尝试
 
+    def _reap_context_slots(self, conn) -> None:
+        """TTL reaper for non-active session bindings (#224).
+
+        Reclaims only expired, non-active Slice/Task/global slots; the row and
+        the ``context_slot.reaped`` event stay for audit. Active slots (busy or
+        held by a live lease) are skipped. The phase commit closes the write.
+        """
+        from ..services import session_slots
+        session_slots.reap(conn, commit=False)
+
