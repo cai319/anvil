@@ -376,15 +376,14 @@
 }
 .draft-review-panel > .pane-title {
   position: sticky;
-  top: -12px;
+  top: 0;
   z-index: 1;
   margin: 0 0 8px;
   padding: 10px 0 6px;
   background: var(--surface);
 }
-.draft-review-panel .card {
-  background: var(--bg-soft);
-}
+/* 草案卡片沿用全局纸面样式（浅底深字）；不要改成深色背景，
+   否则 .card .muted / 正文的深色文字会与背景黑成一团。 */
 .task-side {
   position: sticky;
   top: 0;
