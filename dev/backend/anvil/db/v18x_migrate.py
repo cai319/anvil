@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import urllib.parse
 from pathlib import Path
@@ -131,6 +132,21 @@ def _skipped_schema_names(conn: sqlite3.Connection) -> set[str]:
     return skipped
 
 
+def _mentions_skipped(sql: str, skipped: set[str]) -> bool:
+    """True when a view/trigger/index body references a skipped FTS table.
+
+    FTS virtual/shadow tables are rebuilt by ``init_schema`` on first open, so
+    their indexes and sync triggers must not be cloned into the target before
+    the virtual table exists.
+    """
+    lowered = sql.lower()
+    return any(
+        re.search(rf"(?<![a-z0-9_]){re.escape(name.lower())}(?![a-z0-9_])",
+                  lowered)
+        for name in skipped
+    )
+
+
 def _columns(conn: sqlite3.Connection, table: str) -> list[str]:
     return [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')]
 
@@ -224,6 +240,11 @@ def _clone_source(src: sqlite3.Connection, tgt: sqlite3.Connection,
         if str(obj["name"]).startswith("sqlite_"):
             continue  # sqlite_sequence / internal autoindex objects
         if obj["type"] == "table" and obj["name"] in skipped:
+            continue
+        if obj["type"] != "table" and _mentions_skipped(
+                str(obj["sql"]), skipped):
+            # FTS indexes/triggers/views are recreated by init_schema once the
+            # virtual table exists; cloning them now fails on a missing table.
             continue
         try:
             tgt.execute(obj["sql"])

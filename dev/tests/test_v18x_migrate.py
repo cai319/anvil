@@ -753,3 +753,32 @@ def test_crash_mid_apply_rolls_back_and_rerun_converges(
     summary = db.migrate_offline(str(source), str(target), reconcile=True)
     assert summary["ok"] is True
     assert _table_snapshot(target) == _table_snapshot(fresh)
+
+
+def test_conversion_skips_fts_dependent_triggers(tmp_path: Path):
+    """Real v4 databases carry notes_fts virtual tables + sync triggers.
+
+    The clone must not try to create triggers/indexes that reference the
+    skipped virtual table (SQLite raises ``no such table: notes_fts``).
+    """
+    source = _seed_v4(tmp_path / "v4-fts.db")
+    conn = sqlite3.connect(source)
+    try:
+        conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts "
+                     "USING fts5(content)")
+        conn.execute(
+            "CREATE TRIGGER IF NOT EXISTS notes_fts_ai AFTER INSERT ON notes "
+            "BEGIN DELETE FROM notes_fts; END")
+        conn.commit()
+    finally:
+        conn.close()
+    target = tmp_path / "v5-fts.db"
+    summary = db.migrate_offline(str(source), str(target))
+    assert summary["ok"] is True
+    check = sqlite3.connect(target)
+    try:
+        names = {r[0] for r in check.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'")}
+    finally:
+        check.close()
+    assert "notes_fts_ai" not in names
