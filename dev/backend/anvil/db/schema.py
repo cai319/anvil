@@ -16,6 +16,7 @@ from .v18x_revision import ensure_revision_expand
 from .v18x_evidence import ensure_evidence_expand
 from .v18x_split_plan import ensure_split_plan_expand
 from .v18x_sandbox import ensure_sandbox_expand
+from .v18x_deliverable_coords import ensure_deliverable_coords
 from .migrations import (
     _ensure_notes_path_unique,
     _migrate_artifact_gate_v1,
@@ -25,6 +26,7 @@ from .migrations import (
     _migrate_claim_release_v1,
     _migrate_clarification_v1,
     _migrate_context_packet_v1,
+    _migrate_context_packet_v2,
     _migrate_context_return_v1,
     _migrate_context_return_v2,
     _migrate_context_return_v3,
@@ -450,6 +452,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_slice_lock_v1(conn)
     _migrate_slice_replan_v1(conn)
     _migrate_decision_verdicts_v1(conn)
+    # v1.8x #221: Context Packet manifest address/session/recovery columns.
+    _migrate_context_packet_v2(conn)
     _migrate_stage_slot_v1(conn)
     _migrate_slice_cycle_v1(conn)
     _migrate_role_slice_context_v1(conn)
@@ -482,6 +486,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     ensure_evidence_expand(conn)
     # v1.8x #216: Cycle Split Plan / Cycle / materials tables.
     ensure_split_plan_expand(conn)
+    # v1.8x #232: stable deliverable/finding identity + execution coordinates.
+    ensure_deliverable_coords(conn)
     # v1.8x #234: canonical sandbox tier + execution coordinates; tier stays readable.
     ensure_sandbox_expand(conn)
     conn.commit()

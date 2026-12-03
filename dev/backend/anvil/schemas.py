@@ -836,10 +836,17 @@ FindingStatusLiteral = Literal[
 
 class FindingOut(BaseModel):
     id: str
+    # v1.8x #232: stable identity is ``id``; ``finding_id`` is the canonical
+    # API alias (spec Appendix A / registry #70). Artifacts link by this id.
+    finding_id: str | None = None
     task_id: str
     author_role: str
     workflow_id: str | None = None
     step_id: str | None = None
+    # Execution coordinates; ``slice_id`` supersedes ``step_id`` for new reads.
+    slice_id: str | None = None
+    cycle_id: str | None = None
+    loop_item_id: str | None = None
     run_id: str | None = None
     title: str
     risk_type: str
@@ -1085,6 +1092,13 @@ class ContextManifestBlockOut(BaseModel):
     source_ids: list[str | int] = Field(default_factory=list)
     priority: int | None = None
     order: int | None = None
+    # v1.8x context_packet: 必选/来源/版本/digest/裁剪。
+    required: bool | None = None
+    source: str | None = None
+    version: str | None = None
+    digest: str | None = None
+    truncated: bool | None = None
+    delivery: str | None = None
 
 
 class ContextManifestOut(BaseModel):
@@ -1100,6 +1114,23 @@ class ContextManifestOut(BaseModel):
     blocks: list[ContextManifestBlockOut] = Field(default_factory=list)
     omitted: list[ContextManifestBlockOut] = Field(default_factory=list)
     created_at: str
+    # v1.8x #221 full Context Address + delivery/session/recovery metadata.
+    workflow_id: str | None = None
+    loop_item_id: str | None = None
+    cycle_id: str | None = None
+    slice_id: str | None = None
+    logical_step_id: str | None = None
+    attempt_id: str | None = None
+    address_type: str | None = None
+    requested_session_mode: str | None = None
+    actual_session_mode: str | None = None
+    recovery_point_verified: bool = False
+    recovery_location: str | None = None
+    candidate_version_id: str | None = None
+    overrun_chars: int = 0
+    missing_required: list[str] = Field(default_factory=list)
+    delivery_status: str | None = None
+    context_packet: dict = Field(default_factory=dict)
 
 
 class TimelineEventOut(BaseModel):
@@ -1493,6 +1524,10 @@ class FindingIn(BaseModel):
     confidence: int = 0
     workflow_id: str | None = None
     step_id: str | None = None
+    # v1.8x #232 execution coordinates; slice_id supersedes step_id.
+    slice_id: str | None = None
+    cycle_id: str | None = None
+    loop_item_id: str | None = None
     run_id: str | None = None
 
 
@@ -1516,6 +1551,9 @@ class FindingPatch(BaseModel):
     confidence: int | None = None
     workflow_id: str | None = None
     step_id: str | None = None
+    slice_id: str | None = None
+    cycle_id: str | None = None
+    loop_item_id: str | None = None
     run_id: str | None = None
 
 

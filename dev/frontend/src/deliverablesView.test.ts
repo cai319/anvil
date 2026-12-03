@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  deliverableFileUrl, deliverableKindLabel, deliverableOriginLabel,
-  isSafeDeliverablePreview, toDeliverablesView,
+  deliverableCoordinateLabel, deliverableFileUrl, deliverableKindLabel,
+  deliverableOriginLabel, isSafeDeliverablePreview, toDeliverablesView,
 } from "./deliverablesView";
 
 describe("toDeliverablesView", () => {
@@ -86,6 +86,36 @@ describe("toDeliverablesView", () => {
   it("builds encoded file endpoint urls", () => {
     expect(deliverableFileUrl("T 1", "a/b")).toBe(
       "/api/v1/tasks/T%201/deliverables/a%2Fb/file");
+  });
+
+  it("exposes stable deliverable id and execution coordinates", () => {
+    const view = toDeliverablesView({
+      items: [{
+        id: "dlv_x", deliverable_id: "dlv_x", kind: "file", ref: "a.txt",
+        workflow_id: "W1", slice_id: "S1", cycle_id: "C1",
+        loop_item_id: "L1", run_id: "R1",
+      }],
+    }, "T1");
+    const item = view.items[0];
+    expect(item.deliverableId).toBe("dlv_x");
+    expect(item.workflowId).toBe("W1");
+    expect(item.sliceId).toBe("S1");
+    expect(item.cycleId).toBe("C1");
+    expect(item.loopItemId).toBe("L1");
+    expect(item.runId).toBe("R1");
+    expect(deliverableCoordinateLabel(item)).toBe("cycle C1 · loop L1 · slice S1");
+  });
+
+  it("falls back deliverable_id to id and omits blank coordinates", () => {
+    const view = toDeliverablesView({
+      items: [{ id: "dlv_legacy", kind: "file", ref: "legacy.txt",
+        slice_id: "", cycle_id: null }],
+    });
+    const item = view.items[0];
+    expect(item.deliverableId).toBe("dlv_legacy");
+    expect(item.sliceId).toBeNull();
+    expect(item.cycleId).toBeNull();
+    expect(deliverableCoordinateLabel(item)).toBe("");
   });
 });
 

@@ -9,12 +9,22 @@ import { deliverableFileUrl } from "./deliverablesView";
 
 export interface FindingArtifactDeliverable {
   id: string;
+  /** 稳定身份（= id）；后端 deliverable_id 的别名。 */
+  deliverableId: string;
   kind: string;
   ref: string;
   title: string;
   description: string;
   role: string;
   origin: "auto" | "explicit";
+  /** 该产物归属的 finding（稳定身份，不做路径推导）。 */
+  findingId: string | null;
+  /** 执行坐标；flat 产物没有 cycle/loop。 */
+  workflowId: string | null;
+  sliceId: string | null;
+  cycleId: string | null;
+  loopItemId: string | null;
+  runId: string | null;
   /** URL 类交付件直达链接（仅 http(s)）。 */
   url: string | null;
   /** file 类交付件的鉴权端点路径。 */
@@ -75,12 +85,19 @@ function normalizeDeliverable(
   const openable = raw.openable === true || kind === "file";
   return {
     id,
+    deliverableId: text(raw.deliverable_id) || id,
     kind,
     ref,
     title: text(raw.title) || ref,
     description: text(raw.description),
     role: text(raw.role),
     origin: raw.origin === "explicit" ? "explicit" : "auto",
+    findingId: text(raw.finding_id) || null,
+    workflowId: text(raw.workflow_id) || null,
+    sliceId: text(raw.slice_id) || null,
+    cycleId: text(raw.cycle_id) || null,
+    loopItemId: text(raw.loop_item_id) || null,
+    runId: text(raw.run_id) || null,
     url: kind === "url" ? safeUrl(ref) : null,
     fileHref: kind === "file" && openable ? deliverableFileUrl(taskId, id) : null,
   };
