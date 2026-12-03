@@ -212,7 +212,8 @@ def terminate_process(proc, *, graceful: bool = True) -> None:
 
 def spawn_stdio(conn, *, executable: str, args: list[str], cwd: str,
                 env: dict[str, str], role_slug: str | None = None,
-                scope_id: str | None = None, policy=None):
+                scope_id: str | None = None, policy=None,
+                preserve_host_npm_cache: bool = False):
     """按标准档启动一个 stdio 子进程（MCP 探针）；返回 SandboxProcess。"""
     from ..sandbox import env as sandbox_env
     from ..sandbox import instances as sandbox_instances
@@ -225,7 +226,9 @@ def spawn_stdio(conn, *, executable: str, args: list[str], cwd: str,
         try:
             root_dir = str(sandbox_instances.prepare(role_slug or "probes", iid))
             home, tmp = sandbox_env.prepare_home(cwd, cwd, root_dir)
-            env = sandbox_env.apply_standard_env(env, home=home, tmp=tmp)
+            env = sandbox_env.apply_standard_env(
+                env, home=home, tmp=tmp,
+                preserve_host_npm_cache=preserve_host_npm_cache)
         except Exception:  # noqa: BLE001 —— 环境重定向失败不阻断探针
             pass
     try:

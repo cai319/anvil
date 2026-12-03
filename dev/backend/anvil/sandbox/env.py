@@ -190,9 +190,20 @@ def host_codex_home(env: dict[str, str]) -> str | None:
 
 def apply_standard_env(env: dict[str, str], *, home: Path, tmp: Path,
                        inject_claude_auth: bool = False,
-                       runtime_id: str | None = None) -> dict[str, str]:
-    """在已清洗的环境上覆盖 HOME/TMP/缓存；ANVIL_* 运行变量保持不变。"""
+                       runtime_id: str | None = None,
+                       preserve_host_npm_cache: bool = False) -> dict[str, str]:
+    """在已清洗的环境上覆盖 HOME/TMP/缓存；ANVIL_* 运行变量保持不变。
+
+    ``preserve_host_npm_cache`` 用于 MCP 握手探针：探针只运行一条
+    ``npx <package>`` 命令，若把 npm 缓存重定向到每次新建的空目录，npx 会在
+    8 秒握手窗口内重新联网下载整个包，受限网络下必然超时。保留宿主缓存
+    路径，让 npx 直接命中宿主已缓存的包。
+    """
     out = dict(env)
+    host_npm_cache = str(out.get("npm_config_cache") or "").strip()
+    host_home = str(out.get("USERPROFILE") or out.get("HOME") or "").strip()
+    if not host_npm_cache and host_home:
+        host_npm_cache = str(Path(host_home) / ".npm")
     # 先剥掉宿主会话标记；再兜底剥掉仍指向宿主路径的 CLAUDE_CODE_*（模型凭证除外）。
     for key in host_session_keys(out):
         out.pop(key, None)
@@ -217,11 +228,21 @@ def apply_standard_env(env: dict[str, str], *, home: Path, tmp: Path,
         "XDG_CACHE_HOME": str(home / ".cache"),
         "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"),
-        "npm_config_cache": str(home / ".npm"),
         "PIP_CACHE_DIR": str(home / ".pip"),
         "GOCACHE": str(home / ".cache" / "go-build"),
         "CARGO_HOME": str(home / ".cargo"),
     })
+    if preserve_host_npm_cache and host_npm_cache:
+        out["npm_config_cache"] = host_npm_cache
+        userconfig = str(out.get("npm_config_userconfig") or "").strip()
+        if not userconfig and host_home:
+            candidate = Path(host_home) / ".npmrc"
+            if candidate.is_file():
+                userconfig = str(candidate)
+        if userconfig:
+            out["npm_config_userconfig"] = userconfig
+    else:
+        out["npm_config_cache"] = str(home / ".npm")
     drive, tail = os.path.splitdrive(home_s)
     if drive:
         out["HOMEDRIVE"] = drive

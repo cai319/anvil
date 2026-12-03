@@ -267,3 +267,28 @@ def test_apply_standard_env_injects_host_claude_token(tmp_path, monkeypatch):
     out = env.apply_standard_env(
         {"USERPROFILE": "/host/profile"}, home=home, tmp=tmp)
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in out
+
+
+def test_mcp_probe_preserves_host_npm_cache(tmp_path):
+    """MCP 握手探针必须沿用宿主 npm 缓存，否则 npx 会在空目录里重新下载。"""
+    home = tmp_path / "home"
+    tmp = tmp_path / "tmp"
+    host_cache = tmp_path / "host-npm"
+    home.mkdir(); tmp.mkdir(); host_cache.mkdir()
+    out = env.apply_standard_env(
+        {"HOME": str(tmp_path / "host-home"),
+         "npm_config_cache": str(host_cache)},
+        home=home, tmp=tmp, preserve_host_npm_cache=True)
+    assert out["HOME"] == str(home)
+    assert out["npm_config_cache"] == str(host_cache)
+
+
+def test_mcp_probe_falls_back_to_host_default_npm_cache(tmp_path):
+    home = tmp_path / "home"
+    tmp = tmp_path / "tmp"
+    host_home = tmp_path / "host-home"
+    home.mkdir(); tmp.mkdir(); host_home.mkdir()
+    out = env.apply_standard_env(
+        {"USERPROFILE": str(host_home)},
+        home=home, tmp=tmp, preserve_host_npm_cache=True)
+    assert out["npm_config_cache"] == str(host_home / ".npm")

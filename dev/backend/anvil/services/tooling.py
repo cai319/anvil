@@ -229,7 +229,8 @@ def probe_mcp_server(conn: sqlite3.Connection, mid: str, timeout: float = 8.0) -
             conn, executable=server["command"],
             args=[str(a) for a in server["args"]],
             cwd=str(probe_dir), env=merged_env,
-            role_slug=f"mcp:{server['id']}", scope_id=server["id"])
+            role_slug=f"mcp:{server['id']}", scope_id=server["id"],
+            preserve_host_npm_cache=True)
         proc = sp.popen
         instance_id = sp.instance_id
     except Exception as exc:  # noqa: BLE001

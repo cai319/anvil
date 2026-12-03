@@ -623,6 +623,13 @@
           "path": "backend/anvil/public_contract.py",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
           "remove_in": "#242"
+        },
+        {
+          "surface": "frontend",
+          "name": "body_step_id",
+          "path": "frontend/src/testUtils.ts",
+          "reason": "test-only helper maps legacy test fixture aliases to canonical fields; names are never emitted",
+          "remove_in": "n/a (test helper)"
         }
       ]
     },
@@ -878,6 +885,13 @@
           "path": "backend/anvil/public_contract.py",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
           "remove_in": "#242"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_header_id",
+          "path": "frontend/src/testUtils.ts",
+          "reason": "test-only helper maps legacy test fixture aliases to canonical fields; names are never emitted",
+          "remove_in": "n/a (test helper)"
         }
       ]
     },
@@ -980,6 +994,13 @@
           "path": "backend/anvil/public_contract.py",
           "reason": "non-emitting boundary guard: legacy name is rejected or stripped; never accepted into or emitted from the canonical surface",
           "remove_in": "#242"
+        },
+        {
+          "surface": "frontend",
+          "name": "loop_id",
+          "path": "frontend/src/testUtils.ts",
+          "reason": "test-only helper maps legacy test fixture aliases to canonical fields; names are never emitted",
+          "remove_in": "n/a (test helper)"
         }
       ]
     },
