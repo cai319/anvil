@@ -362,6 +362,27 @@ def backfill_execution_expand(conn: sqlite3.Connection, *,
     }
 
 
+def sync_flat_slice(conn: sqlite3.Connection, workflow_id: str,
+                    slice_id: str) -> None:
+    """Mirror a flat step's lifecycle fields into its shadow Slice row."""
+    ensure_execution_expand(conn)
+    row = conn.execute(
+        "SELECT * FROM workflow_steps WHERE workflow_id=? AND step_id=?",
+        (workflow_id, slice_id)).fetchone()
+    if row is None:
+        return
+    if str(row["slice_kind"] or "plain") != "plain":
+        return
+    conn.execute(
+        "UPDATE workflow_slices SET status=?, run_id=?, lease_id=?, "
+        "fence_token=?, updated_at=? WHERE workflow_id=? AND slice_id=? "
+        "AND slice_kind='flat'",
+        (row["status"], row["run_id"], row["lease_id"],
+         int(row["fence_token"] or 0), row["updated_at"],
+         workflow_id, slice_id),
+    )
+
+
 def reconcile_execution_expand(conn: sqlite3.Connection, workflow_id: str) -> dict:
     """Compare old execution rows with the shadow slices for one workflow."""
     old = [

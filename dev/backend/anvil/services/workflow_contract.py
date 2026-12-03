@@ -10,6 +10,7 @@ import sqlite3
 
 from ..util import ConflictError, now_iso
 from . import roles as roles_service
+from . import workflow_state
 
 
 def _workflow(conn: sqlite3.Connection, workflow_id: str) -> sqlite3.Row:
@@ -119,10 +120,9 @@ def approve_revision(conn: sqlite3.Connection, workflow_id: str, *,
         "approved_at=? WHERE revision_id=?",
         (actor, now, rev["revision_id"]),
     )
-    conn.execute(
-        "UPDATE workflows SET approved_revision_id=?, updated_at=? WHERE id=?",
-        (rev["revision_id"], now, workflow_id),
-    )
+    workflow_state.update_workflow_fields(
+        conn, workflow_id,
+        {"approved_revision_id": rev["revision_id"]}, now=now)
     conn.commit()
     return contract_read_model(conn, workflow_id)
 

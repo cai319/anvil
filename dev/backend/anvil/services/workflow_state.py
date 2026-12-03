@@ -150,7 +150,12 @@ def transition_step(
         f"UPDATE workflow_steps SET {', '.join(sets)} "
         f"WHERE workflow_id=? AND step_id=?{clause}",
         (*values, workflow_id, step_id, *params))
-    return cur.rowcount == 1
+    changed = cur.rowcount == 1
+    if changed:
+        # v1.8x #218: flat Slice shadow follows the authoritative step row.
+        from ..db.v18x_expand import sync_flat_slice
+        sync_flat_slice(conn, workflow_id, step_id)
+    return changed
 
 
 def transition_steps(
