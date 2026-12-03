@@ -111,3 +111,39 @@ def workflow_ledger(
                f"({authority.get('ratio')})")
     replan = out.get("replan") or {}
     typer.echo(f"replan: {replan.get('count')}  弱化: {replan.get('weakening')}")
+
+
+@workflow_app.command("bind-roles")
+def workflow_bind_roles(
+    workflow_id: str = typer.Argument(..., help="工作流 ID"),
+    file: str = typer.Option(..., "--file", help="Meeple->Role JSON 文件"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """写入 workflow 的唯一 Meeple->Role 绑定（human 评审）。"""
+    try:
+        payload = json.loads(_read_text_file(file))
+    except (OSError, json.JSONDecodeError) as exc:
+        _usage_error(f"无法读取绑定文件: {exc}", "检查 --file 路径与 JSON 语法。")
+    mapping = payload.get("meeple_role_binding") if isinstance(payload, dict) else None
+    mapping = mapping or payload
+    if not isinstance(mapping, dict):
+        _usage_error("绑定文件必须是 Meeple->Role JSON 对象")
+    out = _call("POST", f"/api/v1/workflows/{workflow_id}/bind-roles",
+                {"meeple_role_binding": mapping})
+    if json_out:
+        _emit(out, True)
+    else:
+        typer.echo(f"绑定已写入：{workflow_id}")
+
+
+@workflow_app.command("approve")
+def workflow_approve(
+    workflow_id: str = typer.Argument(..., help="工作流 ID"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """human 批准最新 workflow revision。"""
+    out = _call("POST", f"/api/v1/workflows/{workflow_id}/approve", {})
+    if json_out:
+        _emit(out, True)
+    else:
+        typer.echo(f"revision 已批准：{out.get('approved_revision_id')}")
