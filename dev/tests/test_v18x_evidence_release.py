@@ -14,6 +14,7 @@ Public seams under test:
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 
 import pytest
 
@@ -333,5 +334,51 @@ def test_release_records_receipt_and_verify_detects_drift(tmp_path):
         conn.commit()
         with pytest.raises(ConflictError):
             ev.verify_release(conn, wid, receipt["release_id"])
+    finally:
+        conn.close()
+
+
+# ---- Transaction boundaries (#237) ---------------------------------------
+
+
+def test_release_update_failure_rolls_back_receipt_and_evidence(tmp_path):
+    conn, wf = _conn(tmp_path)
+    wid = wf["id"]
+    try:
+        candidate = _passing_candidate(conn, wid)
+        conn.execute(
+            "CREATE TRIGGER fail_evidence_link BEFORE UPDATE OF release_id "
+            "ON acceptance_evidence BEGIN SELECT RAISE(ABORT, 'boom'); END")
+        with pytest.raises(sqlite3.IntegrityError):
+            ev.release_candidate(
+                conn, wid, candidate["candidate_version_id"], slice_id="S1")
+
+        # The receipt insert and every evidence link rolled back together.
+        assert conn.execute(
+            "SELECT COUNT(*) FROM evidence_releases").fetchone()[0] == 0
+        linked = conn.execute(
+            "SELECT COUNT(*) FROM acceptance_evidence WHERE release_id IS NOT NULL"
+        ).fetchone()[0]
+        assert linked == 0
+    finally:
+        conn.close()
+
+
+def test_duplicate_release_is_idempotent_and_does_not_double_apply(tmp_path):
+    conn, wf = _conn(tmp_path)
+    wid = wf["id"]
+    try:
+        candidate = _passing_candidate(conn, wid)
+        first = ev.release_candidate(
+            conn, wid, candidate["candidate_version_id"], slice_id="S1")
+        second = ev.release_candidate(
+            conn, wid, candidate["candidate_version_id"], slice_id="S1")
+        assert first["release_id"] == second["release_id"]
+        assert conn.execute(
+            "SELECT COUNT(*) FROM evidence_releases").fetchone()[0] == 1
+        linked = conn.execute(
+            "SELECT DISTINCT release_id FROM acceptance_evidence "
+            "WHERE release_id IS NOT NULL").fetchall()
+        assert [row["release_id"] for row in linked] == [first["release_id"]]
     finally:
         conn.close()

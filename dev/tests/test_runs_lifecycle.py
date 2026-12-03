@@ -396,3 +396,24 @@ def test_pump_role_exit_skips_during_shutdown(tmp_path):
     shutdown_service.begin_shutdown()
     _pump_role_exit(db_path, orch, "qa-role", 143, "R1")
     assert orch.pumped == []
+
+
+# ---- Terminal transitions (#237) -----------------------------------------
+
+
+def test_terminal_run_cannot_be_revived_without_explicit_override(conn):
+    from anvil.util import ConflictError
+
+    _mk_run(conn, status="failed")
+    with pytest.raises(ConflictError):
+        runs_service.set_status(conn, "R1", "created")
+    assert conn.execute(
+        "SELECT status FROM runs WHERE id='R1'").fetchone()["status"] == "failed"
+
+
+def test_terminal_run_revival_requires_allow_terminal_source(conn):
+    _mk_run(conn, status="failed")
+    assert runs_service.set_status(
+        conn, "R1", "created", allow_terminal_source=True) is True
+    assert conn.execute(
+        "SELECT status FROM runs WHERE id='R1'").fetchone()["status"] == "created"

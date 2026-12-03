@@ -1,0 +1,563 @@
+{
+  "adapter_forbidden_writes": {
+    "runs": [
+      "status"
+    ],
+    "tasks": [
+      "status"
+    ],
+    "workflow_steps": [
+      "status"
+    ],
+    "workflows": [
+      "status"
+    ]
+  },
+  "description": "Single-writer manifest (#237): one canonical writer module per state table/column.",
+  "direct_write_exceptions": {
+    "context_slots": [
+      "anvil.db",
+      "anvil.services.context_engine"
+    ],
+    "role_sessions": [
+      "anvil.scheduler_phases.reap",
+      "anvil.services.daemon",
+      "anvil.services.delivery_queue",
+      "anvil.services.roles",
+      "anvil.db"
+    ],
+    "role_task_sessions": [
+      "anvil.services.daemon_common",
+      "anvil.services.daemon",
+      "anvil.services.context_engine",
+      "anvil.services.roles",
+      "anvil.services.delivery_queue",
+      "anvil.services.tasks",
+      "anvil.services.reconcile",
+      "anvil.main",
+      "anvil.db"
+    ],
+    "runs": [],
+    "sessions": [
+      "anvil.graph.nodes",
+      "anvil.services.tasks",
+      "anvil.services.roles",
+      "anvil.main",
+      "anvil.services.reconcile"
+    ],
+    "settings": [
+      "anvil.scheduler_phases.reconcile",
+      "anvil.services.governance",
+      "anvil.services.features",
+      "anvil.services.ledger",
+      "anvil.services.tokens",
+      "anvil.services.issue_tracker"
+    ],
+    "task_reviewers": [
+      "anvil.services.tasks"
+    ],
+    "workflow_steps": [],
+    "workflows": []
+  },
+  "required_state_tables": [
+    "tasks",
+    "task_role_claims",
+    "task_dispatches",
+    "task_reviewers",
+    "workflows",
+    "workflow_steps",
+    "runs",
+    "run_subagents",
+    "role_sessions",
+    "role_task_sessions",
+    "context_slots",
+    "wake_requests",
+    "leases",
+    "delegation_requests",
+    "gate_packets",
+    "decisions",
+    "decision_requests",
+    "knowledge_completion_jobs",
+    "task_starvation",
+    "sandbox_instances",
+    "sandbox_jobs",
+    "context_manifests",
+    "sessions",
+    "settings",
+    "activities",
+    "events",
+    "audit",
+    "workflow_slices",
+    "cycle_split_plans",
+    "cycles",
+    "cycle_materials",
+    "cycle_working_sets",
+    "working_set_bindings",
+    "entry_material_deliveries",
+    "entry_material_reads",
+    "candidate_versions",
+    "agent_evidence",
+    "acceptance_evidence",
+    "evidence_releases"
+  ],
+  "schema_version": 1,
+  "writers": {
+    "acceptance_evidence": {
+      "columns": [
+        "result",
+        "release_id",
+        "invalidated_at"
+      ],
+      "fact": "engine Acceptance Evidence and release binding",
+      "guard": "engine-only write; older evidence invalidated on new candidate",
+      "modules": [
+        "anvil.services.evidence_release"
+      ],
+      "tests": [
+        "tests/test_v18x_evidence_release.py"
+      ],
+      "writer": "anvil.services.evidence_release.record_acceptance_evidence"
+    },
+    "activities": {
+      "fact": "task activity projection",
+      "guard": "append-only; emits events first",
+      "tests": [
+        "tests/test_event_ledger.py"
+      ],
+      "writer": "anvil.services.ledger"
+    },
+    "agent_evidence": {
+      "columns": [
+        "result",
+        "payload_json",
+        "candidate_version_id"
+      ],
+      "fact": "Agent Evidence submissions (input only)",
+      "guard": "append-only; cannot release work on its own",
+      "modules": [
+        "anvil.services.evidence_release"
+      ],
+      "tests": [
+        "tests/test_v18x_evidence_release.py"
+      ],
+      "writer": "anvil.services.evidence_release.record_agent_evidence"
+    },
+    "audit": {
+      "fact": "audit log",
+      "guard": "append-only; mirror event link",
+      "tests": [
+        "tests/test_event_ledger.py"
+      ],
+      "writer": "anvil.services.ledger"
+    },
+    "candidate_versions": {
+      "columns": [
+        "kind",
+        "ref",
+        "digest",
+        "manifest_digest"
+      ],
+      "fact": "immutable Candidate Version identity",
+      "guard": "immutable references only; insert-only per candidate hash",
+      "modules": [
+        "anvil.services.evidence_release"
+      ],
+      "tests": [
+        "tests/test_v18x_evidence_release.py"
+      ],
+      "writer": "anvil.services.evidence_release.register_candidate"
+    },
+    "context_manifests": {
+      "fact": "per-run context block manifest incl. budget/overrun_chars",
+      "guard": "append-only insert; one row per context assembly",
+      "tests": [
+        "tests/test_context_manifest.py",
+        "tests/test_context_assembler.py"
+      ],
+      "writer": "anvil.services.context_manifest.record"
+    },
+    "context_slots": {
+      "fact": "explicit per-Slice/Task/global session binding, resume fields, TTL and reaping",
+      "guard": "slot keyed by (workflow_id,slice_id,work) / (role,task,stage) / role-global; resume predicate + TTL; active slots never reaped",
+      "tests": [
+        "tests/test_v18x_session_slots.py",
+        "tests/api/test_v18x_session_slots_api.py"
+      ],
+      "writer": "anvil.services.session_slots"
+    },
+    "cycle_materials": {
+      "columns": [
+        "ref",
+        "digest",
+        "archived_path",
+        "must_read"
+      ],
+      "fact": "Cycle entry materials",
+      "guard": "insert-or-ignore keyed by stable material hash; published in the Split Plan transaction",
+      "modules": [
+        "anvil.services.cycle_split_plan"
+      ],
+      "tests": [
+        "tests/test_v18x_split_plan.py",
+        "tests/test_v18x_working_set.py"
+      ],
+      "writer": "anvil.services.cycle_split_plan.publish_split_plan"
+    },
+    "cycle_split_plans": {
+      "columns": [
+        "state",
+        "plan_json",
+        "plan_hash"
+      ],
+      "fact": "Split Plan lifecycle state (planned/validated/published)",
+      "guard": "planned/validated -> published only; published is terminal and idempotent by plan hash; publish is one transaction",
+      "modules": [
+        "anvil.services.cycle_split_plan"
+      ],
+      "state_columns": [
+        "state"
+      ],
+      "tests": [
+        "tests/test_v18x_split_plan.py"
+      ],
+      "writer": "anvil.services.cycle_split_plan.publish_split_plan"
+    },
+    "cycle_working_sets": {
+      "columns": [
+        "status",
+        "content_json",
+        "content_digest"
+      ],
+      "fact": "Working Set lifecycle (published/superseded)",
+      "guard": "engine-only publish; one published per Cycle; publish+supersede in one transaction; published is immutable",
+      "modules": [
+        "anvil.services.working_set"
+      ],
+      "state_columns": [
+        "status"
+      ],
+      "tests": [
+        "tests/test_v18x_working_set.py"
+      ],
+      "writer": "anvil.services.working_set.publish_working_set"
+    },
+    "cycles": {
+      "columns": [
+        "state"
+      ],
+      "fact": "Cycle rows created by publishing a Split Plan",
+      "guard": "cycles and materials appear together with the published plan or not at all (single transaction)",
+      "modules": [
+        "anvil.services.cycle_split_plan"
+      ],
+      "state_columns": [
+        "state"
+      ],
+      "tests": [
+        "tests/test_v18x_split_plan.py"
+      ],
+      "writer": "anvil.services.cycle_split_plan.publish_split_plan"
+    },
+    "decision_requests": {
+      "fact": "human decision request status",
+      "guard": "status-scoped UPDATE",
+      "tests": [
+        "tests/api/test_slice_decisions.py"
+      ],
+      "writer": "anvil.services.slice_decisions"
+    },
+    "decisions": {
+      "fact": "step decision rows",
+      "guard": "append-only decision write",
+      "tests": [
+        "tests/api/test_slice_decisions.py"
+      ],
+      "writer": "anvil.services.reviews"
+    },
+    "delegation_requests": {
+      "fact": "request status (pending/consumed/cancelled)",
+      "guard": "`WHERE status='pending'` CAS on consume/cancel",
+      "tests": [
+        "tests/api/test_delegation_request.py"
+      ],
+      "writer": "anvil.services.delegation_requests"
+    },
+    "entry_material_deliveries": {
+      "columns": [
+        "delivery_mode",
+        "content",
+        "ref",
+        "digest"
+      ],
+      "fact": "engine delivery of an entry material",
+      "guard": "keyed by material+slice+attempt; idempotent re-record",
+      "modules": [
+        "anvil.services.working_set"
+      ],
+      "tests": [
+        "tests/test_v18x_working_set.py"
+      ],
+      "writer": "anvil.services.working_set.record_delivery"
+    },
+    "entry_material_reads": {
+      "columns": [
+        "read_at"
+      ],
+      "fact": "actual read of a delivered entry material",
+      "guard": "requires a delivery; keyed by material+slice+attempt",
+      "modules": [
+        "anvil.services.working_set"
+      ],
+      "tests": [
+        "tests/test_v18x_working_set.py"
+      ],
+      "writer": "anvil.services.working_set.record_read"
+    },
+    "events": {
+      "fact": "event ledger",
+      "guard": "append-only",
+      "tests": [
+        "tests/test_event_ledger.py"
+      ],
+      "writer": "anvil.services.ledger"
+    },
+    "evidence_releases": {
+      "columns": [
+        "status",
+        "digest",
+        "invalidated_at"
+      ],
+      "fact": "release receipt lifecycle (released/invalidated)",
+      "guard": "only when candidate = approved revision = rules = passing engine evidence; idempotent by receipt hash; one transaction",
+      "modules": [
+        "anvil.services.evidence_release"
+      ],
+      "state_columns": [
+        "status"
+      ],
+      "tests": [
+        "tests/test_v18x_evidence_release.py"
+      ],
+      "writer": "anvil.services.evidence_release.release_candidate"
+    },
+    "gate_packets": {
+      "fact": "HITL gate packet status/packet_id",
+      "guard": "step-scoped UPDATE",
+      "tests": [
+        "tests/test_workflow.py",
+        "tests/api/test_slice_decisions.py"
+      ],
+      "writer": "anvil.services.reviews"
+    },
+    "knowledge_completion_jobs": {
+      "fact": "completion job status",
+      "guard": "status-scoped UPDATE",
+      "tests": [
+        "tests/test_scheduler_bounded_queries.py"
+      ],
+      "writer": "anvil.services.knowledge_completion"
+    },
+    "leases": {
+      "fact": "lease status/expiry/run binding",
+      "guard": "status-scoped UPDATE (`status='active'` fence)",
+      "tests": [
+        "tests/test_workflow_leases.py",
+        "tests/test_step_lease_renewal.py"
+      ],
+      "writer": "anvil.services.leases"
+    },
+    "role_sessions": {
+      "fact": "role session liveness (alive/dead) and current run binding",
+      "guard": "role-scoped UPDATE; dead sessions cleared by daemon",
+      "tests": [
+        "tests/test_daemon.py",
+        "tests/graph/test_scheduler.py"
+      ],
+      "writer": "anvil.services.daemon_common"
+    },
+    "role_task_sessions": {
+      "fact": "per-task/slice/stage context slots (slice_id/slice_key/cycle_key/loop_id)",
+      "guard": "slot upsert/clear keyed by role+task+slice+stage",
+      "tests": [
+        "tests/test_slice_context.py",
+        "tests/test_daemon.py"
+      ],
+      "writer": "anvil.services.context_engine"
+    },
+    "run_subagents": {
+      "fact": "subagent status/interrupt fields",
+      "guard": "status-scoped UPDATE",
+      "tests": [
+        "tests/test_subagent.py"
+      ],
+      "writer": "anvil.services.subagent_tracker"
+    },
+    "runs": {
+      "fact": "runs.status / terminal timestamps",
+      "guard": "CAS via from_statuses; terminal states irreversible",
+      "tests": [
+        "tests/test_runs_lifecycle.py",
+        "tests/graph/test_state_cas.py",
+        "tests/graph/test_lifecycle_core.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.runs.set_status"
+    },
+    "sandbox_instances": {
+      "fact": "instance lifecycle (starting/running/exited/stale/killed)",
+      "guard": "status-scoped UPDATE",
+      "tests": [
+        "tests/test_sandbox_instances.py"
+      ],
+      "writer": "anvil.services.sandbox"
+    },
+    "sandbox_jobs": {
+      "fact": "job status/approval/evidence",
+      "guard": "status-scoped UPDATE; recorded only while running",
+      "tests": [
+        "tests/test_sandbox_jobs_service.py",
+        "tests/test_sandbox_worker.py"
+      ],
+      "writer": "anvil.services.sandbox"
+    },
+    "sessions": {
+      "fact": "session token creation/expiry (run tokens issued in graph/nodes)",
+      "guard": "token-scoped insert/delete; expired tokens repaired only by human",
+      "tests": [
+        "tests/graph/test_lifecycle_core.py",
+        "tests/api/test_reconcile_api.py"
+      ],
+      "writer": "anvil.services.runtime_process"
+    },
+    "settings": {
+      "fact": "settings KV (schema.version owned by anvil.db; other keys per owner)",
+      "guard": "UPSERT keyed by settings.key",
+      "tests": [
+        "tests/test_schema_version.py"
+      ],
+      "writer": "anvil.db"
+    },
+    "task_dispatches": {
+      "fact": "dispatch lifecycle (created/dispatched/returned/...)",
+      "guard": "status-scoped UPDATE",
+      "tests": [
+        "tests/test_dispatch_task.py",
+        "tests/api/test_delegation_request.py"
+      ],
+      "writer": "anvil.services.dispatch"
+    },
+    "task_reviewers": {
+      "fact": "task reviewer assignment rows (add/remove by findings; task delete cascades in services.tasks via DIRECT_WRITE_EXCEPTIONS)",
+      "guard": "idempotent insert/delete",
+      "tests": [
+        "tests/test_workflow.py",
+        "tests/api/test_issue_board_api.py"
+      ],
+      "writer": "anvil.services.findings"
+    },
+    "task_role_claims": {
+      "fact": "claim status (pending/working/submitted/approved/released)",
+      "guard": "status-scoped UPDATE; lease expiry reclaims via governance",
+      "tests": [
+        "tests/api/test_task_state_machine.py",
+        "tests/api/test_delegation.py"
+      ],
+      "writer": "anvil.services.tasks"
+    },
+    "task_starvation": {
+      "fact": "first-blocked/alert markers",
+      "guard": "insert-or-ignore keyed by task",
+      "tests": [
+        "tests/test_delegation_starvation.py"
+      ],
+      "writer": "anvil.services.starvation"
+    },
+    "tasks": {
+      "columns": [
+        "status"
+      ],
+      "fact": "tasks.status",
+      "guard": "CAS via from_statuses; terminal states irreversible; every other column goes through update_task_fields in the same module",
+      "modules": [
+        "anvil.services.tasks.transition"
+      ],
+      "state_columns": [
+        "status"
+      ],
+      "tests": [
+        "tests/test_task_transition.py",
+        "tests/api/test_task_state_machine.py"
+      ],
+      "writer": "anvil.services.tasks.transition_task"
+    },
+    "wake_requests": {
+      "fact": "wake delivery status (pending/processing/skipped)",
+      "guard": "status-scoped claim/update",
+      "tests": [
+        "tests/test_step_watchdog.py",
+        "tests/graph/test_scheduler.py"
+      ],
+      "writer": "anvil.services.wake"
+    },
+    "workflow_slices": {
+      "columns": [
+        "status",
+        "run_id",
+        "lease_id",
+        "fence_token"
+      ],
+      "fact": "Slice lifecycle fields (status/run/lease/fence)",
+      "guard": "creation via instantiate_cycle_slices; flat-step mirror only through anvil.db.v18x_expand.sync_flat_slice (db bootstrap owned)",
+      "modules": [
+        "anvil.services.loop_slices"
+      ],
+      "state_columns": [
+        "status"
+      ],
+      "tests": [
+        "tests/test_v18x_loop_slices.py",
+        "tests/test_plan_slices_consumer.py"
+      ],
+      "writer": "anvil.services.loop_slices.instantiate_cycle_slices"
+    },
+    "workflow_steps": {
+      "fact": "step status/slice/cycle/loop fields",
+      "guard": "status-scoped CAS via transition_step; lease fence for running steps",
+      "tests": [
+        "tests/test_workflow_state.py",
+        "tests/test_workflow.py",
+        "tests/test_workflow_revision.py",
+        "tests/test_workflow_lock_critical.py",
+        "tests/graph/test_state_cas.py"
+      ],
+      "writer": "anvil.services.workflow_state.transition_step"
+    },
+    "workflows": {
+      "fact": "workflows.status (running/done/terminated) and lifecycle metadata",
+      "guard": "status-scoped CAS via transition_workflow; terminal irreversibility",
+      "tests": [
+        "tests/test_workflow_state.py",
+        "tests/test_workflow.py",
+        "tests/test_workflow_lock_critical.py",
+        "tests/graph/test_state_cas.py"
+      ],
+      "writer": "anvil.services.workflow_state.transition_workflow"
+    },
+    "working_set_bindings": {
+      "columns": [
+        "working_set_id",
+        "version",
+        "superseded_at"
+      ],
+      "fact": "Slice -> Working Set explicit binding",
+      "guard": "one active binding per Slice; never auto-follows latest",
+      "modules": [
+        "anvil.services.working_set"
+      ],
+      "tests": [
+        "tests/test_v18x_working_set.py"
+      ],
+      "writer": "anvil.services.working_set.bind_working_set"
+    }
+  }
+}

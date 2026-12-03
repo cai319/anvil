@@ -1035,8 +1035,8 @@ def set_plan_seed(conn: sqlite3.Connection, task_id: str, tid: str,
         raise ConflictError("template is not enabled as a Cindy seed")
     seed = {"template_id": tid, "version": ver["version"], "name": template["name"],
             "set_by": created_by, "set_at": now_iso()}
-    conn.execute("UPDATE tasks SET plan_seed_json=?, updated_at=? WHERE id=?",
-                 (jdumps(seed), now_iso(), task_id))
+    tasks_service.update_task_fields(
+        conn, task_id, fields={"plan_seed_json": jdumps(seed)}, now=now_iso())
     conn.commit()
     return seed
 
@@ -1044,8 +1044,8 @@ def set_plan_seed(conn: sqlite3.Connection, task_id: str, tid: str,
 def clear_plan_seed(conn: sqlite3.Connection, task_id: str) -> None:
     if tasks_service.get(conn, task_id) is None:
         raise LookupError(task_id)
-    conn.execute("UPDATE tasks SET plan_seed_json=NULL, updated_at=? WHERE id=?",
-                 (now_iso(), task_id))
+    tasks_service.update_task_fields(
+        conn, task_id, fields={"plan_seed_json": None}, now=now_iso())
     conn.commit()
 
 

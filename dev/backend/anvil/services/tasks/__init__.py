@@ -103,4 +103,5 @@ from .transition import (
     transition_task,
     unarchive,
     unclaim,
+    update_task_fields,
 )

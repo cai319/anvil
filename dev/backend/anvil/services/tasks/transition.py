@@ -7,6 +7,7 @@ live here.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -35,6 +36,72 @@ def _assert_not_terminal(t: dict, action: str) -> None:
     if t["status"] in TERMINAL_TASK_STATUSES:
         raise ConflictError(f"task {t['id']} is {t['status']}; cannot {action}")
 
+_TASK_COLUMN_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+def _write_task(
+    conn: sqlite3.Connection,
+    tid: str | None,
+    *,
+    new_status: str | None = None,
+    fields: dict[str, object] | None = None,
+    raw_sets: list[tuple[str, object]] | None = None,
+    extra_where: str | None = None,
+    extra_params: tuple | list = (),
+    now: str | None = None,
+    touch_updated_at: bool = True,
+    from_statuses: tuple[str, ...] | list[str] | None = None,
+) -> int:
+    """Shared ``UPDATE tasks`` builder; the single runtime writer seam.
+
+    ``tasks.status`` is only accepted through ``new_status`` so callers cannot
+    smuggle a second status writer through ``fields``. ``raw_sets`` are
+    internal-only SQL fragments (for example ``COALESCE``); a fragment may omit
+    ``?`` when it needs no bound value.
+    """
+    sets: list[str] = []
+    params: list[object] = []
+    if new_status is not None:
+        sets.append("status=?")
+        params.append(new_status)
+    for key, value in (fields or {}).items():
+        if key == "status":
+            raise ValueError("status is owned by transition_task")
+        if not _TASK_COLUMN_RE.match(key):
+            raise ValueError(f"invalid task column: {key!r}")
+        sets.append(f"{key}=?")
+        params.append(value)
+    # 少数迁移需要保留 SQL 表达式（如 COALESCE）；赋值片段只允许内部代码传入。
+    for assignment, value in (raw_sets or []):
+        sets.append(assignment)
+        if "?" in assignment:
+            params.append(value)
+    if touch_updated_at:
+        sets.append("updated_at=?")
+        params.append(now or now_iso())
+    if not sets:  # pragma: no cover - callers always update something
+        raise ValueError("nothing to update")
+    if tid is None:
+        if not extra_where:
+            raise ValueError("bulk task update requires extra_where")
+        sql = f"UPDATE tasks SET {', '.join(sets)} WHERE 1=1"
+    else:
+        sql = f"UPDATE tasks SET {', '.join(sets)} WHERE id=?"
+        params.append(tid)
+    if from_statuses is not None and bool(
+            getattr(config, "STRICT_STATE_CAS", True)):
+        allowed = tuple(from_statuses)
+        if allowed:
+            sql += " AND status IN (" + ",".join("?" * len(allowed)) + ")"
+            params.extend(allowed)
+        else:
+            sql += " AND 0"
+    if extra_where:
+        sql += f" AND ({extra_where})"
+        params.extend(extra_params)
+    return conn.execute(sql, params).rowcount
+
+
 def transition_task(
     conn: sqlite3.Connection,
     tid: str,
@@ -54,32 +121,35 @@ def transition_task(
     v1.70 回滚开关 ``config.STRICT_STATE_CAS=False`` 会忽略 ``from_statuses``
     （仅用于排障；默认开启）。
     """
-    stamp = now or now_iso()
-    sets = ["status=?", "updated_at=?"]
-    params: list[object] = [new_status, stamp]
-    for key, value in (fields or {}).items():
-        if key == "status":
-            raise ValueError("status is owned by transition_task")
-        sets.append(f"{key}=?")
-        params.append(value)
-    # 少数迁移需要保留 SQL 表达式（如 COALESCE）；赋值片段只允许内部代码传入。
-    for assignment, value in (raw_sets or []):
-        sets.append(assignment)
-        params.append(value)
-    sql = f"UPDATE tasks SET {', '.join(sets)} WHERE id=?"
-    params.append(tid)
-    if from_statuses is not None and bool(
-            getattr(config, "STRICT_STATE_CAS", True)):
-        allowed = tuple(from_statuses)
-        if allowed:
-            sql += " AND status IN (" + ",".join("?" * len(allowed)) + ")"
-            params.extend(allowed)
-        else:
-            sql += " AND 0"
-    if extra_where:
-        sql += f" AND ({extra_where})"
-        params.extend(extra_params)
-    return conn.execute(sql, params).rowcount == 1
+    return _write_task(
+        conn, tid, new_status=new_status, fields=fields, raw_sets=raw_sets,
+        extra_where=extra_where, extra_params=extra_params, now=now,
+        touch_updated_at=True, from_statuses=from_statuses) == 1
+
+
+def update_task_fields(
+    conn: sqlite3.Connection,
+    tid: str | None,
+    *,
+    fields: dict[str, object] | None = None,
+    raw_sets: list[tuple[str, object]] | None = None,
+    extra_where: str | None = None,
+    extra_params: tuple | list = (),
+    now: str | None = None,
+    touch_updated_at: bool = True,
+) -> int:
+    """Canonical non-status writer for ``tasks`` metadata; returns rowcount.
+
+    Every runtime ``UPDATE tasks`` outside this module goes through this helper
+    (or ``transition_task`` for status), so the writer manifest has exactly one
+    task-row writer. Callers keep owning transaction boundaries and side
+    effects; this function never commits.
+    """
+    return _write_task(
+        conn, tid, fields=fields, raw_sets=raw_sets,
+        extra_where=extra_where, extra_params=extra_params, now=now,
+        touch_updated_at=touch_updated_at)
+
 
 def _active_run_for_role(conn: sqlite3.Connection, tid: str, role: str):
     return conn.execute(

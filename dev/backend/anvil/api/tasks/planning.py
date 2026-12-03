@@ -27,9 +27,8 @@ def plan_task(tid: str, request: Request, conn=Depends(get_db),
         # 与 /dispatch 的选择逻辑保持一致；回退结果落库，后续按钮不再禁用。
         if config.onboarding_enabled():
             planner = services.roles.ensure_onboarding(conn)["slug"]
-            conn.execute(
-                "UPDATE tasks SET planner=?, updated_at=? WHERE id=?",
-                (planner, now_iso(), tid))
+            services.tasks.update_task_fields(
+                conn, tid, fields={"planner": planner}, now=now_iso())
             conn.commit()
         else:
             raise HTTPException(
@@ -113,9 +112,8 @@ def dispatch_task(tid: str, request: Request, conn=Depends(get_db),
         if services.roles.get(conn, planner) is None:
             raise HTTPException(status_code=409, detail=f"planner {planner} not found")
         if not t.get("planner"):
-            conn.execute(
-                "UPDATE tasks SET planner=?, updated_at=? WHERE id=?",
-                (planner, now_iso(), tid))
+            services.tasks.update_task_fields(
+                conn, tid, fields={"planner": planner}, now=now_iso())
             conn.commit()
     elif not assignees and onboarding_enabled:
         # 没有绑定角色：Cindy 先评估并给出角色建议。

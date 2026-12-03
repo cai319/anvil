@@ -16,8 +16,8 @@ from pathlib import Path
 
 from .. import config, run_status
 from ..public_contract import strip_deprecated_cycle_fields
-from ..util import (decode_text_file, jdumps, jloads, new_id, now_iso,
-                    safe_repo_segment, validate_repo_name)
+from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
+                    now_iso, safe_repo_segment, validate_repo_name)
 from . import ledger
 from . import roles as roles_service
 from . import tasks as tasks_service
@@ -241,7 +241,8 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
                actor_type: str | None = None,
                actor: str | None = None,
                activity_role: str | None = None,
-               clear_suspend_kind: bool = True) -> bool:
+               clear_suspend_kind: bool = True,
+               allow_terminal_source: bool = False) -> bool:
     """迁移 run 状态，并把迁移作为 activity 事件落库（供任务时间线/会话视图消费）。
 
     `from_statuses` 提供 compare-and-set 语义：只有当前状态在允许集合内才写入，
@@ -260,6 +261,9 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
 
     ``commit=False`` 供已持有 ``BEGIN IMMEDIATE`` 的调用方把状态迁移并入同一事务；
     默认提交，保持既有调用点语义。
+
+    终态（completed/failed/abandoned）默认不可复活：从终态迁出必须显式传
+    ``allow_terminal_source=True``（人工 restart 路径），否则抛 ConflictError 且不写。
     """
     prev = conn.execute(
         "SELECT status, task_id, role_slug, workflow_id, step_id, cycle_key "
@@ -268,6 +272,18 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     ).fetchone()
     if prev is None:
         return False
+    terminal_source = (
+        str(prev["status"]) in run_status.TERMINAL_RUN_STATUSES
+        and str(prev["status"]) != str(status))
+    if terminal_source and not allow_terminal_source:
+        # A status-scoped CAS that excludes the terminal source already rejects
+        # the move by matching zero rows; only an unbounded (or explicitly
+        # terminal-allowing) transition would revive a terminal run.
+        strict = bool(getattr(config, "STRICT_STATE_CAS", True))
+        allowed = tuple(str(s) for s in (from_statuses or ()))
+        if not strict or from_statuses is None or str(prev["status"]) in allowed:
+            raise ConflictError(
+                f"run {run_id} is {prev['status']}; terminal runs cannot be revived")
     where = "id=?"
     params: list = [run_id]
     if from_statuses and bool(getattr(config, "STRICT_STATE_CAS", True)):

@@ -119,14 +119,18 @@ def submit_split_plan(conn: sqlite3.Connection, workflow_id: str,
         return dict(existing)
     plan_id = _hid("plan_", workflow_id, loop_item_id, plan_hash)
     now = now_iso()
-    conn.execute(
-        "INSERT INTO cycle_split_plans "
-        "(plan_id, workflow_id, loop_item_id, producer_slice_id, plan_hash, state, "
-        "plan_json, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-        (plan_id, workflow_id, loop_item_id, producer_slice_id, plan_hash,
-         "planned", json.dumps(plan, ensure_ascii=False), created_by, now),
-    )
-    conn.commit()
+    try:
+        conn.execute(
+            "INSERT INTO cycle_split_plans "
+            "(plan_id, workflow_id, loop_item_id, producer_slice_id, plan_hash, state, "
+            "plan_json, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (plan_id, workflow_id, loop_item_id, producer_slice_id, plan_hash,
+             "planned", json.dumps(plan, ensure_ascii=False), created_by, now),
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
     return dict(conn.execute(
         "SELECT * FROM cycle_split_plans WHERE plan_id=?", (plan_id,)).fetchone())
 

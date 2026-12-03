@@ -85,9 +85,9 @@ def delete_workspace(ws_id: str, conn=Depends(get_db),
         "(SELECT id FROM workspace_knowledge WHERE workspace_id=?)", (ws_id,)
     )
     conn.execute("DELETE FROM workspace_knowledge WHERE workspace_id=?", (ws_id,))
-    conn.execute(
-        "UPDATE tasks SET workspace_id=NULL, updated_at=? WHERE workspace_id=?",
-        (now_iso(), ws_id),
+    services.tasks.update_task_fields(
+        conn, None, fields={"workspace_id": None},
+        extra_where="workspace_id=?", extra_params=(ws_id,), now=now_iso(),
     )
     conn.execute("UPDATE board_drafts SET workspace_id=NULL WHERE workspace_id=?", (ws_id,))
     conn.commit()

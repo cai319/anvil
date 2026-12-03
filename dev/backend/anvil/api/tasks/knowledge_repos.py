@@ -38,7 +38,8 @@ def reauto_task_knowledge_repos(tid: str, conn=Depends(get_db),
     task = services.tasks.get(conn, tid)
     if task is None:
         raise HTTPException(status_code=404, detail="task not found")
-    conn.execute("UPDATE tasks SET knowledge_repos_locked=0 WHERE id=?", (tid,))
+    services.tasks.update_task_fields(
+        conn, tid, fields={"knowledge_repos_locked": 0}, touch_updated_at=False)
     conn.commit()
     repo_catalog.invalidate_catalog()
     services.knowledge_binding.auto_bind(conn, services.tasks.get(conn, tid) or task)

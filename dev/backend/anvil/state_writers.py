@@ -54,6 +54,19 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "activities",
     "events",
     "audit",
+    # v1.8x execution / plan / workset / evidence state (#237)
+    "workflow_slices",
+    "cycle_split_plans",
+    "cycles",
+    "cycle_materials",
+    "cycle_working_sets",
+    "working_set_bindings",
+    "entry_material_deliveries",
+    "entry_material_reads",
+    "candidate_versions",
+    "agent_evidence",
+    "acceptance_evidence",
+    "evidence_releases",
 )
 
 # table -> canonical writer(s).
@@ -64,8 +77,12 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
 STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     "tasks": {
         "writer": "anvil.services.tasks.transition_task",
+        "modules": ("anvil.services.tasks.transition",),
+        "columns": ("status",),
+        "state_columns": ("status",),
         "fact": "tasks.status",
-        "guard": "CAS via from_statuses; terminal states irreversible",
+        "guard": "CAS via from_statuses; terminal states irreversible; every "
+                 "other column goes through update_task_fields in the same module",
         "tests": (
             "tests/test_task_transition.py",
             "tests/api/test_task_state_machine.py",
@@ -282,6 +299,117 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "fact": "audit log",
         "guard": "append-only; mirror event link",
         "tests": ("tests/test_event_ledger.py",),
+    },
+    # ---- v1.8x execution / plan / workset / evidence (#237) ----------------
+    "workflow_slices": {
+        "writer": "anvil.services.loop_slices.instantiate_cycle_slices",
+        "modules": ("anvil.services.loop_slices",),
+        "columns": ("status", "run_id", "lease_id", "fence_token"),
+        "state_columns": ("status",),
+        "fact": "Slice lifecycle fields (status/run/lease/fence)",
+        "guard": "creation via instantiate_cycle_slices; flat-step mirror only "
+                 "through anvil.db.v18x_expand.sync_flat_slice (db bootstrap owned)",
+        "tests": (
+            "tests/test_v18x_loop_slices.py",
+            "tests/test_plan_slices_consumer.py",
+        ),
+    },
+    "cycle_split_plans": {
+        "writer": "anvil.services.cycle_split_plan.publish_split_plan",
+        "modules": ("anvil.services.cycle_split_plan",),
+        "columns": ("state", "plan_json", "plan_hash"),
+        "state_columns": ("state",),
+        "fact": "Split Plan lifecycle state (planned/validated/published)",
+        "guard": "planned/validated -> published only; published is terminal "
+                 "and idempotent by plan hash; publish is one transaction",
+        "tests": ("tests/test_v18x_split_plan.py",),
+    },
+    "cycles": {
+        "writer": "anvil.services.cycle_split_plan.publish_split_plan",
+        "modules": ("anvil.services.cycle_split_plan",),
+        "columns": ("state",),
+        "state_columns": ("state",),
+        "fact": "Cycle rows created by publishing a Split Plan",
+        "guard": "cycles and materials appear together with the published plan "
+                 "or not at all (single transaction)",
+        "tests": ("tests/test_v18x_split_plan.py",),
+    },
+    "cycle_materials": {
+        "writer": "anvil.services.cycle_split_plan.publish_split_plan",
+        "modules": ("anvil.services.cycle_split_plan",),
+        "columns": ("ref", "digest", "archived_path", "must_read"),
+        "fact": "Cycle entry materials",
+        "guard": "insert-or-ignore keyed by stable material hash; published in "
+                 "the Split Plan transaction",
+        "tests": ("tests/test_v18x_split_plan.py", "tests/test_v18x_working_set.py"),
+    },
+    "cycle_working_sets": {
+        "writer": "anvil.services.working_set.publish_working_set",
+        "modules": ("anvil.services.working_set",),
+        "columns": ("status", "content_json", "content_digest"),
+        "state_columns": ("status",),
+        "fact": "Working Set lifecycle (published/superseded)",
+        "guard": "engine-only publish; one published per Cycle; publish+supersede "
+                 "in one transaction; published is immutable",
+        "tests": ("tests/test_v18x_working_set.py",),
+    },
+    "working_set_bindings": {
+        "writer": "anvil.services.working_set.bind_working_set",
+        "modules": ("anvil.services.working_set",),
+        "columns": ("working_set_id", "version", "superseded_at"),
+        "fact": "Slice -> Working Set explicit binding",
+        "guard": "one active binding per Slice; never auto-follows latest",
+        "tests": ("tests/test_v18x_working_set.py",),
+    },
+    "entry_material_deliveries": {
+        "writer": "anvil.services.working_set.record_delivery",
+        "modules": ("anvil.services.working_set",),
+        "columns": ("delivery_mode", "content", "ref", "digest"),
+        "fact": "engine delivery of an entry material",
+        "guard": "keyed by material+slice+attempt; idempotent re-record",
+        "tests": ("tests/test_v18x_working_set.py",),
+    },
+    "entry_material_reads": {
+        "writer": "anvil.services.working_set.record_read",
+        "modules": ("anvil.services.working_set",),
+        "columns": ("read_at",),
+        "fact": "actual read of a delivered entry material",
+        "guard": "requires a delivery; keyed by material+slice+attempt",
+        "tests": ("tests/test_v18x_working_set.py",),
+    },
+    "candidate_versions": {
+        "writer": "anvil.services.evidence_release.register_candidate",
+        "modules": ("anvil.services.evidence_release",),
+        "columns": ("kind", "ref", "digest", "manifest_digest"),
+        "fact": "immutable Candidate Version identity",
+        "guard": "immutable references only; insert-only per candidate hash",
+        "tests": ("tests/test_v18x_evidence_release.py",),
+    },
+    "agent_evidence": {
+        "writer": "anvil.services.evidence_release.record_agent_evidence",
+        "modules": ("anvil.services.evidence_release",),
+        "columns": ("result", "payload_json", "candidate_version_id"),
+        "fact": "Agent Evidence submissions (input only)",
+        "guard": "append-only; cannot release work on its own",
+        "tests": ("tests/test_v18x_evidence_release.py",),
+    },
+    "acceptance_evidence": {
+        "writer": "anvil.services.evidence_release.record_acceptance_evidence",
+        "modules": ("anvil.services.evidence_release",),
+        "columns": ("result", "release_id", "invalidated_at"),
+        "fact": "engine Acceptance Evidence and release binding",
+        "guard": "engine-only write; older evidence invalidated on new candidate",
+        "tests": ("tests/test_v18x_evidence_release.py",),
+    },
+    "evidence_releases": {
+        "writer": "anvil.services.evidence_release.release_candidate",
+        "modules": ("anvil.services.evidence_release",),
+        "columns": ("status", "digest", "invalidated_at"),
+        "state_columns": ("status",),
+        "fact": "release receipt lifecycle (released/invalidated)",
+        "guard": "only when candidate = approved revision = rules = passing "
+                 "engine evidence; idempotent by receipt hash; one transaction",
+        "tests": ("tests/test_v18x_evidence_release.py",),
     },
 }
 

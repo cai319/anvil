@@ -76,3 +76,75 @@ def test_plan_validation_is_all_or_nothing(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM cycles").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+# ---- Transaction boundaries (#237) ---------------------------------------
+
+
+def test_publish_failure_rolls_back_cycles_materials_and_state(tmp_path, monkeypatch):
+    conn, wid = _conn(tmp_path)
+    try:
+        plan = plan_service.submit_split_plan(conn, wid, "L1", "P1", PLAN)
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("instantiation failed")
+
+        from anvil.services import loop_slices as loop_slices_service
+        monkeypatch.setattr(
+            loop_slices_service, "instantiate_cycle_slices", boom)
+        with pytest.raises(RuntimeError):
+            plan_service.publish_split_plan(conn, plan["plan_id"])
+
+        assert conn.execute(
+            "SELECT COUNT(*) FROM cycles WHERE split_plan_id=?",
+            (plan["plan_id"],)).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM cycle_materials WHERE plan_id=?",
+            (plan["plan_id"],)).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT state FROM cycle_split_plans WHERE plan_id=?",
+            (plan["plan_id"],)).fetchone()["state"] == "planned"
+    finally:
+        conn.close()
+
+
+def test_publish_rejects_non_publishable_state_without_writes(tmp_path):
+    conn, wid = _conn(tmp_path)
+    try:
+        plan = plan_service.submit_split_plan(conn, wid, "L1", "P1", PLAN)
+        conn.execute(
+            "UPDATE cycle_split_plans SET state='rejected' WHERE plan_id=?",
+            (plan["plan_id"],))
+        conn.commit()
+        with pytest.raises(ConflictError):
+            plan_service.publish_split_plan(conn, plan["plan_id"])
+        assert conn.execute(
+            "SELECT COUNT(*) FROM cycles WHERE split_plan_id=?",
+            (plan["plan_id"],)).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT state FROM cycle_split_plans WHERE plan_id=?",
+            (plan["plan_id"],)).fetchone()["state"] == "rejected"
+    finally:
+        conn.close()
+
+
+def test_duplicate_publish_is_idempotent_and_does_not_double_apply(tmp_path):
+    conn, wid = _conn(tmp_path)
+    try:
+        plan = plan_service.submit_split_plan(conn, wid, "L1", "P1", PLAN)
+        first = plan_service.publish_split_plan(conn, plan["plan_id"])
+        second = plan_service.publish_split_plan(conn, plan["plan_id"])
+        assert first["state"] == second["state"] == "published"
+        assert len(first["cycles"]) == len(second["cycles"]) == 2
+        assert conn.execute(
+            "SELECT COUNT(*) FROM cycles WHERE split_plan_id=?",
+            (plan["plan_id"],)).fetchone()[0] == 2
+        assert conn.execute(
+            "SELECT COUNT(*) FROM cycle_materials WHERE plan_id=?",
+            (plan["plan_id"],)).fetchone()[0] == 2
+        assert conn.execute(
+            "SELECT COUNT(*) FROM workflow_slices WHERE cycle_id IN "
+            "(SELECT cycle_id FROM cycles WHERE split_plan_id=?)",
+            (plan["plan_id"],)).fetchone()[0] == 4
+    finally:
+        conn.close()
