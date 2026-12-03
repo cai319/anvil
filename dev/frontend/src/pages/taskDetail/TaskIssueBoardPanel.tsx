@@ -34,7 +34,7 @@ export function TaskIssueBoardPanel({ model }: { model: TaskIssueBoardModel }) {
       model.setTask({
         ...task,
         issue_board_enabled: true,
-        reviewer_roles: summary.reviewers,
+        reviewer_roles: summary.board_reviewer_roles ?? summary.reviewers,
       });
       if (openBoard) model.selectTab("findings");
       void model.refresh();
@@ -45,7 +45,7 @@ export function TaskIssueBoardPanel({ model }: { model: TaskIssueBoardModel }) {
     }
   };
 
-  const reviewers = task.reviewer_roles ?? [];
+  const reviewers = task.board_reviewer_roles ?? task.reviewer_roles ?? [];
   const pending = state.canOpen && reviewers.length === 0;
   return (
     <section className="side-issue-board">

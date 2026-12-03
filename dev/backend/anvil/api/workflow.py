@@ -8,8 +8,8 @@ from ..deps import Auth, get_auth, get_db, require_human
 from ..workflow_payload import normalize_affected_steps
 from ..public_contract import strip_deprecated_cycle_fields
 from ..schemas import (
-    TaskLeasesOut, TaskWeightOut, WorkflowGraphOut, WorkflowHistoryOut,
-    WorkflowMetricsOut, WorkflowOut, WorkflowSlicesOut,
+    TaskLeasesOut, TaskWeightOut, WeightAuthoritiesOut, WorkflowGraphOut,
+    WorkflowHistoryOut, WorkflowMetricsOut, WorkflowOut, WorkflowSlicesOut,
 )
 from ..sandbox.errors import QuotaExceeded
 from ..services.tasks import ConflictError
@@ -274,6 +274,17 @@ def restart_workflow(tid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
     events.publish("task", {"id": tid, "kind": "workflow_restarted"})
     return new_wf
+
+
+@router.get("/tasks/{tid}/workflow-weight", response_model=WeightAuthoritiesOut)
+def get_workflow_weight(tid: str, conn=Depends(get_db),
+                        auth: Auth = Depends(get_auth)):
+    """Requested (task) vs effective (workflow) weight — one authority each."""
+    access.assert_task_read(conn, auth, tid)
+    try:
+        return weight_service.authorities(conn, tid)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="task not found")
 
 
 @router.post("/tasks/{tid}/workflow-weight", response_model=TaskWeightOut)

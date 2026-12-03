@@ -625,7 +625,11 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
               {displayStepMeta(selectedStep, suspendedStepIds).label}
             </span>
           </div>
-          {selectedStep.reviewer && <div className="muted">验证者（builder ≠ verifier）：{selectedStep.reviewer}</div>}
+          {(selectedStep.verifier_role ?? selectedStep.reviewer) && (
+            <div className="muted">
+              验证者（builder ≠ verifier）：{selectedStep.verifier_role ?? selectedStep.reviewer}
+            </div>
+          )}
           {selectedStep.lease_holder && (
             <div className="muted">
               执行租约：{selectedStep.lease_holder}

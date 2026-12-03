@@ -160,8 +160,12 @@ def emit_activity(conn: sqlite3.Connection, *, kind: str,
     stamp = now or now_iso()
     payload_json = _payload_json(payload)
     event_type = _activity_event_type(kind, jloads(payload_json, {}))
-    actor_type = ("role" if role_slug and role_slug not in
-                  ("workflow", "human", "system") else "system")
+    # Humans are ``actor_type=human`` (never a role_slug); system pseudo-actors
+    # (workflow/system) stay system. See v1.8x #48.
+    actor_type = (
+        "human" if role_slug == "human"
+        else "role" if role_slug and role_slug not in ("workflow", "system")
+        else "system")
     cur = conn.execute(
         "INSERT INTO events (ts, event_type, task_id, workflow_id, execution_no, "
         "step_id, slice_key, run_id, actor_type, actor, payload_json) "
