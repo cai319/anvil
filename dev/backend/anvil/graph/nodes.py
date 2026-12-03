@@ -1227,8 +1227,9 @@ def process_exit_node(state: dict, config) -> dict:
                 run_id=run_id, kind="comment",
                 payload=jdumps({"body": (
                     f"运行时环境错误：{message}\n"
-                    "本次 run 已失败（不是等待人工）。修复环境后运行 "
-                    "`anvil sandbox self-check --force`，再重试该任务/步骤。")}),
+                    "本次 run 已失败（不是等待人工）。请 human 在宿主终端运行 "
+                    "`anvil sandbox self-check --force`，再重试该任务/步骤；"
+                    "角色请 @human 请求自检，不要自行执行（会 403）。")}),
                 now=now_iso())
             conn.commit()
             return {}

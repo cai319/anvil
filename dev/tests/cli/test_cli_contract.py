@@ -595,3 +595,12 @@ def test_task_comment_criteria_file_is_structured(mock_backend, tmp_path):
     body = _Handler.bodies[-1]
     assert body["body"] == "准则已记录"
     assert body["criteria"] == {"entry": ["开始"], "acceptance": ["完成"]}
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+def test_sandbox_self_check_rejects_agent_before_http(mock_backend):
+    """角色执行 human-only 自检应本地失败，而不是收到 403 异常。"""
+    r = _run(["sandbox", "self-check"], mock_backend)
+    assert r.returncode == EXIT["forbidden"]
+    assert "仅限 human" in r.stderr
+    assert _Handler.requests == []

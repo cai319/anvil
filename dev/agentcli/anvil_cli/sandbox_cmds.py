@@ -10,6 +10,7 @@ from .common import (
     _call_via_entry as _call,
     _emit,
     _usage_error,
+    AGENT_SLUG,
     HELP_CTX,
 )
 
@@ -19,9 +20,18 @@ sandbox_app = typer.Typer(
 app.add_typer(sandbox_app, name="sandbox")
 
 
+def _human_only(action: str) -> None:
+    if AGENT_SLUG:
+        typer.echo(
+            f"error: sandbox {action} 仅限 human；角色/Agent 执行会 403。"
+            "请 @human 在宿主终端执行。", err=True)
+        raise typer.Exit(4)
+
+
 @sandbox_app.command("status")
 def sandbox_status_cmd(json_out: bool = typer.Option(False, "--json")):
     """查看标准档/严格档后端、能力与警告。"""
+    _human_only("status")
     _emit(_call("GET", "/api/v1/sandbox/status"), json_out)
 
 
@@ -34,6 +44,7 @@ def sandbox_self_check_cmd(
     json_out: bool = typer.Option(False, "--json"),
 ):
     """运行沙箱自检：profile 预检 + 目标运行时的真实 Bash 金丝雀。"""
+    _human_only("self-check")
     _emit(_call("POST", "/api/v1/sandbox/self-check", {
         "force": bool(force), "runtime_id": runtime_id,
     }), json_out)
@@ -47,6 +58,7 @@ def sandbox_provision_cmd(
     json_out: bool = typer.Option(False, "--json"),
 ):
     """Windows：WSL2 兼容入口；wsl_direct 不需要 provisioning。"""
+    _human_only("provision")
     if not consent:
         _usage_error(
             "缺少 --consent",

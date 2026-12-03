@@ -329,15 +329,16 @@ def runtime_dispatch_guard(conn, *, role_slug: str | None = None,
     except Exception as exc:  # noqa: BLE001 —— 检查本身失败也要拒绝派发
         return False, (
             f"运行时 {runtime_id} 环境检查失败：{exc}。"
-            "修复后运行 `anvil sandbox self-check --force` 刷新能力矩阵。")
+            "请 human 在宿主终端运行 `anvil sandbox self-check --force` 刷新能力矩阵（角色执行会 403）。")
     if result.get("ok"):
         return True, ""
     detail = str(result.get("detail") or "金丝雀失败").strip()
     return False, (
         f"运行时 {runtime_id} 在当前环境（{result.get('key_parts', {}).get('os', '-')}"
         f" / {result.get('key_parts', {}).get('sandbox_backend', '-')}）不可用：{detail}。"
-        "本次不会派发/启动 run。修复后运行 `anvil sandbox self-check --force` "
-        "刷新能力矩阵；environment 类失败可在修复后自动恢复。")
+        "本次不会派发/启动 run。请 human 在宿主终端运行 "
+        "`anvil sandbox self-check --force` 刷新能力矩阵（角色执行会 403）；"
+        "environment 类失败可在修复后自动恢复。")
 
 
 def capability_matrix(conn=None) -> dict:
