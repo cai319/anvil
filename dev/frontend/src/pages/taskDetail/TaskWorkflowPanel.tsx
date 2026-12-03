@@ -13,6 +13,7 @@ import { childState } from "../../components/ChildTaskCard";
 import { delegationBlockLabel } from "../../delegationObservability";
 import { WEIGHT_META } from "../../components/WorkflowWeightDialog";
 import { stepAuthority } from "./taskDetailHelpers";
+import { SplitPlanPanel } from "./SplitPlanPanel";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
 export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
@@ -296,6 +297,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
         <>
           <WorkflowSummary workflow={displayWorkflow} taskStatus={task.status}
             metrics={workflowMetrics} diff={graphDiff} view={workflowView} />
+          <SplitPlanPanel model={model} />
           {!isViewingHistory && taskLeases && (
             <details className="wf-leases">
               <summary>
