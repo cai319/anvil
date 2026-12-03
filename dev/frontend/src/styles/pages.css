@@ -265,6 +265,18 @@ dd { margin: 0; }
 .session-thread { margin-bottom: 1rem; }
 .thread-item { display: flex; gap: 0.7rem; padding: 0.6rem 0; border-bottom: 1px solid var(--border); }
 .thread-item:last-child { border-bottom: none; }
+/* Inbox「去回复」定位到的 @human 消息：短暂高亮，便于在长会话中确认。 */
+.thread-item.is-highlighted {
+  background: rgba(250, 204, 21, 0.14);
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 8px;
+  animation: thread-highlight-pulse 1.2s ease-out 2;
+}
+@keyframes thread-highlight-pulse {
+  0% { background: rgba(250, 204, 21, 0.32); }
+  100% { background: rgba(250, 204, 21, 0.14); }
+}
 .thread-avatar {
   width: 32px; height: 32px; border-radius: 9px; flex: none;
   display: grid; place-items: center;

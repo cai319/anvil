@@ -1,4 +1,4 @@
-import { useMemo, type KeyboardEvent } from "react";
+import { useEffect, useMemo, type KeyboardEvent } from "react";
 import { api, isOnboardingRole, type Role } from "../../api/client";
 import { IntentBriefCard } from "../../components/IntentBriefCard";
 import { ClarifyQuestions, parseClarifyQuestions } from "../../components/ClarifyQuestions";
@@ -221,6 +221,30 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
     return ev.kind === tlKind;
   });
   const visibleTimeline = filteredTimeline.slice(-tlLimit);
+  // Inbox「去回复」带 ?highlight=activity-<id>：先把目标消息纳入窗口，再滚动高亮。
+  const highlightKey = useMemo(() => {
+    try {
+      return new URLSearchParams(window.location.search).get("highlight");
+    } catch {
+      return null;
+    }
+  }, []);
+  useEffect(() => {
+    if (!highlightKey) return;
+    const index = timeline.findIndex((ev) => ev.key === highlightKey);
+    if (index < 0) return;
+    if (timeline.length - index > tlLimit) setTlLimit(timeline.length);
+  }, [highlightKey, timeline, tlLimit, setTlLimit]);
+  useEffect(() => {
+    if (!highlightKey) return;
+    const el = document.getElementById(highlightKey);
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("is-highlighted");
+    const timer = window.setTimeout(
+      () => el.classList.remove("is-highlighted"), 3000);
+    return () => window.clearTimeout(timer);
+  }, [highlightKey, visibleTimeline.length]);
   // 澄清问题卡是历史消息：刷新/重进后不能仅靠组件内 sent 状态锁定。
   // 一条 Cindy 问题消息之后出现人类回复，视为该问题已回答；之后的新问题不受影响。
   const answeredClarifyKeys = useMemo(() => {
@@ -632,6 +656,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                 : d.text;
               return (
                 <div
+                  id={ev.key}
                   className={`thread-item ${ev.kind === "comment" ? "is-message" : ""} ${d.mention ? "is-mention" : ""} ${isHuman ? "is-human" : ""} ${isSystemNote ? "is-system-note" : ""} ${systemLabel && !isSystemNote ? "is-system-event" : ""}`}
                   key={ev.key}
                 >

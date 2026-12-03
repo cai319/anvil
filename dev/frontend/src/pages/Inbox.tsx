@@ -353,10 +353,19 @@ export function Inbox() {
             <a className="small" href={`/tasks/${it.task_id}`}>看详情</a>
           </>
         );
-      case "mention":
+      case "mention": {
+        // inbox id = mention:<task_id>:<activity_id>；活动行在时间线里的 key
+        // 是 activity-<id>，带上它才能定位到具体那条 @human。
+        const activityId = it.id.split(":")[2] || "";
+        const href = activityId
+          ? `/tasks/${it.task_id}?highlight=activity-${activityId}`
+          : `/tasks/${it.task_id}`;
         return (
-          <a className="small button-like" href={`/tasks/${it.task_id}`}>去回复（会话上下文在任务详情）</a>
+          <a className="small button-like" href={href}>
+            去回复（定位到该条 @）
+          </a>
         );
+      }
       case "slice_decision":
         return (
           <>
