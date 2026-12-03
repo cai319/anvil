@@ -73,6 +73,23 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
 
   const assignableRoles = roles.filter((r) => !r.deleted && !isOnboardingRole(r));
   const pendingDrafts = drafts.filter((d) => d.status === "pending");
+  const timelineIndex = useMemo(
+    () => new Map(timeline.map((ev, index) => [ev.key, index])),
+    [timeline]);
+  // 与收件箱同一口径：该 @human 之后出现 human 的评论/定向 mention 即视为已处理，
+  // 避免会话里还保留一个可点击的快速回复框。
+  const humanReplyAfter = (key: string, sender: string): boolean => {
+    const index = timelineIndex.get(key);
+    if (index === undefined) return false;
+    return timeline.slice(index + 1).some((ev) => {
+      if (ev.role !== "human") return false;
+      if (ev.kind === "comment") return true;
+      if (ev.kind !== "mention") return false;
+      const payload = ev.payload as Record<string, unknown>;
+      return String(payload.target ?? "") === sender
+        || Boolean(payload.reply_to);
+    });
+  };
 
   // 优先联想任务参与角色；Cindy（onboarding 助理）和 task.planner 指向的真实角色始终加入：
   // 系统 @human 通知由它们发出，human 需要能直接 @ 回去答复。
@@ -786,7 +803,8 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                       );
                     })()}
                     {d.mention === "human" && !decisionCard && !showClarify
-                      && !SYSTEM_SENDERS[role] && role !== "human" && (
+                      && !SYSTEM_SENDERS[role] && role !== "human"
+                      && !humanReplyAfter(ev.key, role) && (
                       <HumanReplyBox taskId={id} target={role}
                         onSent={() => { void refresh(); }} />
                     )}
