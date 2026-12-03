@@ -45,8 +45,7 @@ def normalize(value, *, default: str = VISIBILITY_SLICE) -> str:
 
 
 def default_activity_visibility(*, step_id: str | None = None,
-                                cycle_key: str | None = None,
-                                slice_key: str | None = None) -> str:
+                                cycle_key: str | None = None) -> str:
     """Derive the default visibility for a newly emitted activity.
 
     Slice identity wins; a cycle-scoped row is ``cycle``; everything else is
@@ -54,7 +53,7 @@ def default_activity_visibility(*, step_id: str | None = None,
     """
     if str(step_id or "").strip():
         return VISIBILITY_SLICE
-    if str(cycle_key or slice_key or "").strip():
+    if str(cycle_key or "").strip():
         return VISIBILITY_CYCLE
     return VISIBILITY_TASK
 

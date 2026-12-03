@@ -168,6 +168,9 @@ def _cleanup_orphans(conn) -> None:
         "DELETE FROM role_inbox_cursors WHERE task_id IS NOT NULL "
         "AND task_id NOT IN (SELECT id FROM tasks)")
     conn.execute(
+        "DELETE FROM context_inbox_cursors WHERE task_id IS NOT NULL "
+        "AND task_id NOT IN (SELECT id FROM tasks)")
+    conn.execute(
         "DELETE FROM role_task_sessions WHERE task_id IS NOT NULL "
         "AND task_id NOT IN (SELECT id FROM tasks)")
     conn.execute(

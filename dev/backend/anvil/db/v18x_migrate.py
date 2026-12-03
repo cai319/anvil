@@ -783,6 +783,7 @@ def _build_slices(index: _SourceIndex, plan: dict) -> None:
                 "step_id": loop_id or step_id,
                 "logical_step_id": logical_step_id or None,
                 "cycle_id": cycle_id,
+                "cycle_key": cycle_key or None,
                 "loop_item_id": loop_item_id,
                 "slice_kind": slice_kind,
                 "slice_index": slice_index,

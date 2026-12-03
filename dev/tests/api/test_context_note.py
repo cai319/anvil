@@ -94,9 +94,9 @@ async def test_context_note_visible_to_future_slice_and_not_human_reply(client, 
     conn = open_conn(app.state.db_path)
     try:
         # 未来 slice 的角色能看到 note。
-        assert agent_inbox.unread_count(conn, "qa", "T-NOTE", slice_key="B") >= 1
+        assert agent_inbox.unread_count(conn, "qa", "T-NOTE", cycle_key="B") >= 1
         texts = "\n".join(x["text"] for x in agent_inbox.items(
-            conn, "qa", "T-NOTE", slice_key="B"))
+            conn, "qa", "T-NOTE", cycle_key="B"))
         assert "先验收委派 C1" in texts
         # system note 不是人类回复，HITL 等待状态不被破坏。
         assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is True

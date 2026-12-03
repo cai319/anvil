@@ -81,11 +81,10 @@ def test_canonical_coordinate_flags(captured, argv, expected_payload):
     ],
     ids=["dispatch", "mention", "inbox-check", "inbox-commit"],
 )
-def test_slice_alias_rejected_with_canonical_hint(captured, argv):
+def test_slice_alias_is_unknown_option(captured, argv):
+    """#240: the legacy ``--slice`` option is gone; usage error, no request."""
     r = runner.invoke(cli.app, argv)
     assert r.exit_code == 2, r.output
-    text = r.output + (getattr(r, "stderr", "") or "")
-    assert "--slice-id" in text or "--cycle-id" in text
     assert captured == []
 
 
@@ -99,11 +98,10 @@ def test_slice_alias_rejected_with_canonical_hint(captured, argv):
     ],
     ids=["dispatch", "mention", "inbox-check", "inbox-commit"],
 )
-def test_cycle_alias_rejected_with_cycle_id_hint(captured, argv):
+def test_cycle_alias_is_unknown_option(captured, argv):
+    """#240: the legacy ``--cycle`` option is gone; usage error, no request."""
     r = runner.invoke(cli.app, argv)
     assert r.exit_code == 2, r.output
-    text = r.output + (getattr(r, "stderr", "") or "")
-    assert "--cycle-id" in text
     assert captured == []
 
 

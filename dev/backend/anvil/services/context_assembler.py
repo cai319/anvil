@@ -314,11 +314,11 @@ def _warm_unread_block(conn: sqlite3.Connection, role: str,
     from . import agent_inbox
 
     count = agent_inbox.unread_count(
-        conn, role, task_id, slice_key=slice_key, slice_id=slice_id)
+        conn, role, task_id, cycle_key=slice_key, slice_id=slice_id)
     if not count:
         return ""
     items = agent_inbox.items(
-        conn, role, task_id, limit=3, slice_key=slice_key, slice_id=slice_id)
+        conn, role, task_id, limit=3, cycle_key=slice_key, slice_id=slice_id)
     lines = "\n".join(f"- [{i['role']}] {i['text'][:300]}" for i in items)
     return (
         f"## 未读会话（{count} 条，最近 {len(items)} 条）\n{lines}\n\n"

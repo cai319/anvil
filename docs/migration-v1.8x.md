@@ -1,5 +1,9 @@
 # 离线 v4 → v5 迁移（`anvil migrate-1.8x`）
 
+> **规范性依据**：本文与实现以 v1.8x 规范
+> `docs/design/2026-12-03-v1.8x-spec.md`（含附录 J errata）为准。本文描述迁移
+> 行为；与规范冲突时以规范为准。
+
 本文说明 v1.8x 迁移工具的**回退边界**、对账输出、Windows 路径处理，以及 native
 session / secrets 策略。命令位于 `anvil migrate-1.8x`。
 

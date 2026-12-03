@@ -96,7 +96,7 @@ def validate_questions(questions: list[Any]) -> list[dict]:
 
 def create(conn: sqlite3.Connection, *, task_id: str, workflow_id: str,
            execution_no: int, slice_id: str, cycle_key: str | None,
-           loop_id: str | None, run_id: str | None,
+           loop_item_id: str | None, run_id: str | None,
            parent_slice_id: str | None = None,
            questions: list[dict], actor: str) -> dict:
     """新建一条 pending 决策，并把同 slice 的旧 pending 置为 superseded。"""
@@ -114,8 +114,8 @@ def create(conn: sqlite3.Connection, *, task_id: str, workflow_id: str,
                 "slice_id, parent_slice_id, cycle_key, loop_id, run_id, questions_json, "
                 "state, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (rid, task_id, workflow_id, int(execution_no or 1), slice_id,
-                 parent_slice_id, cycle_key, loop_id, run_id, jdumps(questions),
-                 "pending", now))
+                 parent_slice_id, cycle_key, loop_item_id, run_id,
+                 jdumps(questions), "pending", now))
             conn.commit()
             return get(conn, rid)  # type: ignore[return-value]
         except sqlite3.IntegrityError as exc:  # 并发下仍应只有一个 pending
@@ -128,10 +128,12 @@ def create(conn: sqlite3.Connection, *, task_id: str, workflow_id: str,
 
 _SELECT = (
     "SELECT d.*, s.role_slug AS role_slug, s.title AS slice_title, "
-    "s.cycle_key AS step_cycle_key "
+    "s.loop_item_id AS step_loop_item_id, "
+    "COALESCE(c.cycle_key, s.cycle_key) AS step_cycle_key "
     "FROM decision_requests d "
-    "LEFT JOIN workflow_steps s ON s.workflow_id=d.workflow_id "
-    "AND s.step_id=d.slice_id "
+    "LEFT JOIN workflow_slices s ON s.workflow_id=d.workflow_id "
+    "AND s.slice_id=d.slice_id "
+    "LEFT JOIN cycles c ON c.cycle_id=s.cycle_id "
 )
 
 
@@ -146,9 +148,10 @@ def _payload(row: sqlite3.Row) -> dict:
         answer = json.loads(raw_answer) if raw_answer else None
     except ValueError:
         answer = None
-    # decision 行缺 cycle_key 时取所属 step 的 cycle_key（两列均为 cycle 语义）。
+    # decision 行缺 cycle_key 时取所属 canonical Slice/Cycle 的 cycle_key。
     step_cycle_key = d.pop("step_cycle_key", None)
     cycle_key = d.get("cycle_key") or step_cycle_key
+    step_loop_item_id = d.pop("step_loop_item_id", None)
     return {
         "id": d["id"],
         "task_id": d["task_id"],
@@ -159,7 +162,7 @@ def _payload(row: sqlite3.Row) -> dict:
         "slice_title": d.get("slice_title"),
         "parent_slice_id": d.get("parent_slice_id"),
         "cycle_key": cycle_key,
-        "loop_item_id": d.get("loop_item_id") or d.get("loop_id"),
+        "loop_item_id": step_loop_item_id,
         "run_id": d.get("run_id"),
         "questions": questions,
         "state": d["state"],

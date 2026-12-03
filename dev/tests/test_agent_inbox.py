@@ -52,19 +52,19 @@ def test_slice_scoped_inbox_does_not_leak_or_advance_other_slice(conn):
     tasks_service.comment(conn, "T1", "pm", "B-only", slice_key="B")
     tasks_service.comment(conn, "T1", "pm", "task-wide")
 
-    a_items = agent_inbox.items(conn, "developer", "T1", slice_key="A")
+    a_items = agent_inbox.items(conn, "developer", "T1", cycle_key="A")
     a_texts = [i["text"] for i in a_items]
     assert "A-only" in a_texts
     assert "task-wide" in a_texts
     assert "B-only" not in a_texts
 
-    b_before = agent_inbox.items(conn, "developer", "T1", slice_key="B")
+    b_before = agent_inbox.items(conn, "developer", "T1", cycle_key="B")
     assert "B-only" in [i["text"] for i in b_before]
-    agent_inbox.commit(conn, "developer", "T1", a_items[-1]["id"], slice_key="A")
+    agent_inbox.commit(conn, "developer", "T1", a_items[-1]["id"], cycle_key="A")
 
     # A 的 cursor 不影响 B；task-wide 是独立 cursor。
-    assert agent_inbox.unread_count(conn, "developer", "T1", slice_key="A") == 0
-    assert agent_inbox.unread_count(conn, "developer", "T1", slice_key="B") == 2
+    assert agent_inbox.unread_count(conn, "developer", "T1", cycle_key="A") == 0
+    assert agent_inbox.unread_count(conn, "developer", "T1", cycle_key="B") == 2
     assert agent_inbox.unread_count(conn, "developer", "T1") == 1
 
 
@@ -79,55 +79,45 @@ def _activity(conn, text, *, cycle_key=None, slice_key=None):
     return int(cur.lastrowid)
 
 
-def test_cycle_scoped_inbox_prefers_cycle_key_and_reads_legacy_rows(conn):
-    """T42：scope 参数用 cycle_key；旧行只有 slice_key 时仍可读。"""
+def test_cycle_scoped_inbox_uses_cycle_key(conn):
+    """#240：scope 只用 canonical cycle_key；legacy 行由迁移回填。"""
     _activity(conn, "A-new", cycle_key="A", slice_key="A")
-    _activity(conn, "A-legacy", slice_key="A")          # 升级前只有 slice_key
     _activity(conn, "B-only", cycle_key="B", slice_key="B")
     _activity(conn, "task-wide")
 
     texts = [i["text"] for i in agent_inbox.items(
         conn, "developer", "T1", cycle_key="A")]
     assert "A-new" in texts
-    assert "A-legacy" in texts
     assert "task-wide" in texts
     assert "B-only" not in texts
 
-    # 旧调用点仍可用 slice_key 表达同一个 scope。
-    legacy = [i["text"] for i in agent_inbox.items(
-        conn, "developer", "T1", slice_key="A")]
-    assert legacy == texts
 
-    # 同时传两者时 cycle_key 优先（不回退到 slice_key）。
-    preferred = [i["text"] for i in agent_inbox.items(
-        conn, "developer", "T1", cycle_key="A", slice_key="B")]
-    assert "B-only" not in preferred
-    assert "A-new" in preferred
-
-
-def test_commit_cycle_key_writes_cycle_only_cursor(conn):
+def test_commit_cycle_key_writes_canonical_cycle_cursor(conn):
     _activity(conn, "A-1", cycle_key="A", slice_key="A")
     items = agent_inbox.items(conn, "developer", "T1", cycle_key="A")
     agent_inbox.commit(conn, "developer", "T1", items[-1]["id"], cycle_key="A")
 
     row = conn.execute(
-        "SELECT slice_key, cycle_key, last_activity_id FROM role_inbox_cursors "
-        "WHERE role_slug='developer' AND task_id='T1' "
-        "AND COALESCE(cycle_key, slice_key)='A'").fetchone()
+        "SELECT scope, cycle_key, last_activity_id FROM context_inbox_cursors "
+        "WHERE role_slug='developer' AND task_id='T1' AND scope='cycle' "
+        "AND cycle_key='A'").fetchone()
     assert row is not None
-    assert row["slice_key"] in (None, "")
     assert row["cycle_key"] == "A"
+    # legacy cursor table is not written by the active path anymore.
+    assert conn.execute(
+        "SELECT COUNT(*) FROM role_inbox_cursors WHERE role_slug='developer' "
+        "AND task_id='T1'").fetchone()[0] == 0
     assert agent_inbox.unread_count(
         conn, "developer", "T1", cycle_key="A") == 0
 
 
-def test_cursor_read_uses_cycle_key(conn):
-    """cursor 按 cycle_key 读取作用域（升级回填后旧 cursor 亦有该值）。"""
+def test_cursor_read_uses_canonical_cycle_cursor(conn):
+    """cursor 从 canonical context_inbox_cursors 按 cycle_key 读取。"""
     aid = _activity(conn, "A-seen", cycle_key="A", slice_key="A")
     conn.execute(
-        "INSERT INTO role_inbox_cursors "
-        "(role_slug, task_id, cycle_key, last_activity_id, updated_at) "
-        "VALUES ('developer','T1','A',?,?)",
+        "INSERT INTO context_inbox_cursors "
+        "(cursor_id, role_slug, scope, task_id, cycle_key, last_activity_id, "
+        " updated_at) VALUES ('cur-A','developer','cycle','T1','A',?,?)",
         (aid, now_iso()),
     )
     conn.commit()

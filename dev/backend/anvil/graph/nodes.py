@@ -562,12 +562,12 @@ def _prompt_for_run(conn: sqlite3.Connection, run: dict, task: dict | None) -> s
         if task_id:
             slice_id = str(run.get("step_id") or "").strip() or None
             unread = agent_inbox.unread_count(
-                conn, run["role_slug"], task_id, slice_key=run.get("cycle_key"),
+                conn, run["role_slug"], task_id, cycle_key=run.get("cycle_key"),
                 slice_id=slice_id)
             if unread:
                 items = agent_inbox.items(
                     conn, run["role_slug"], task_id, limit=3,
-                    slice_key=run.get("cycle_key"), slice_id=slice_id)
+                    cycle_key=run.get("cycle_key"), slice_id=slice_id)
                 lines = "\n".join(f"- [{i['role']}] {i['text'][:300]}" for i in items)
                 parts.append(
                     "<!-- ANVIL:UNREAD_START -->\n"

@@ -5,7 +5,6 @@ from enum import Enum
 from typing import Any, Literal
 
 from pydantic import (
-    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -409,15 +408,11 @@ class WorkflowStepOut(BaseModel):
     source_step_id: str | None = None
     stage: str | None = None
     # slice/cycle/loop 读模型（issue #25）：loop-mode 展开后的行坐标。
-    # v1.8x #227：公开字段使用 loop_item_id / logical_step_id；legacy
-    # loop_id/loop_header_id/body_step_id 仅作为入参读取别名。
+    # v1.8x #240：公开字段只使用 canonical loop_item_id / logical_step_id；
+    # legacy 别名不再接受。
     cycle_key: str | None = None
-    loop_item_id: str | None = Field(
-        None, validation_alias=AliasChoices(
-            "loop_item_id", "loop_id", "loop_header_id"))
-    logical_step_id: str | None = Field(
-        None, validation_alias=AliasChoices(
-            "logical_step_id", "body_step_id"))
+    loop_item_id: str | None = None
+    logical_step_id: str | None = None
     parent_slice_id: str | None = None
     slice_kind: Literal["plain", "loop_body", "loop_header"] = "plain"
     slice_index: int | None = None
@@ -473,12 +468,8 @@ class WorkflowSliceOut(BaseModel):
     title: str | None = None
     role_slug: str | None = None
     cycle_key: str | None = None
-    loop_item_id: str | None = Field(
-        None, validation_alias=AliasChoices(
-            "loop_item_id", "loop_id", "loop_header_id"))
-    logical_step_id: str | None = Field(
-        None, validation_alias=AliasChoices(
-            "logical_step_id", "body_step_id"))
+    loop_item_id: str | None = None
+    logical_step_id: str | None = None
     parent_slice_id: str | None = None
     slice_kind: Literal["plain", "loop_body", "loop_header"] = "plain"
     slice_index: int = 0
@@ -497,8 +488,7 @@ class WorkflowSliceOut(BaseModel):
 class WorkflowCycleOut(BaseModel):
     cycle_key: str
     title: str | None = None
-    loop_item_id: str | None = Field(
-        None, validation_alias=AliasChoices("loop_item_id", "loop_id"))
+    loop_item_id: str | None = None
     status: str = "pending"
     slice_count: int = 0
     done_count: int = 0
@@ -515,12 +505,9 @@ class WorkflowCycleOut(BaseModel):
 
 
 class WorkflowLoopOut(BaseModel):
-    loop_item_id: str = Field(
-        validation_alias=AliasChoices("loop_item_id", "loop_id"))
+    loop_item_id: str
     kind: Literal["delivery", "verification", "integration", "refactor"] | None = None
-    parent_loop_item_id: str | None = Field(
-        None, validation_alias=AliasChoices(
-            "parent_loop_item_id", "parent_loop_id"))
+    parent_loop_item_id: str | None = None
     depth: int = 0
     status: str = "pending"
     cycles: list[str] = Field(default_factory=list)
@@ -1188,8 +1175,7 @@ class DecisionRequestOut(BaseModel):
     slice_title: str | None = None
     parent_slice_id: str | None = None
     cycle_key: str | None = None
-    loop_item_id: str | None = Field(
-        None, validation_alias=AliasChoices("loop_item_id", "loop_id"))
+    loop_item_id: str | None = None
     run_id: str | None = None
     questions: list[dict[str, Any]] = Field(default_factory=list)
     state: Literal["pending", "answered", "superseded", "cancelled"] = "pending"

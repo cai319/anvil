@@ -1177,7 +1177,7 @@ class ContextEngineMixin:
         if task is not None:
             try:
                 unread = agent_inbox.unread_count(
-                    conn, role, task_id, slice_key=slice_key,
+                    conn, role, task_id, cycle_key=slice_key,
                     slice_id=slice_id)
             except Exception:  # noqa: BLE001 —— 游标异常不阻断 CIC
                 unread = 0

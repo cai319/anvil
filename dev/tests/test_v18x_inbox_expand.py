@@ -37,19 +37,11 @@ def test_cursor_scopes_and_monotonic_upsert(tmp_path):
         conn.close()
 
 
-def test_commit_shadows_task_and_cycle_cursors(tmp_path):
+def test_commit_writes_canonical_task_and_cycle_cursors(tmp_path):
     conn = _conn(tmp_path)
     try:
         agent_inbox.commit(conn, "dev", "T1", 4)
         agent_inbox.commit(conn, "dev", "T1", 7, cycle_key="C1")
-        old = {
-            (row["task_id"], row["cycle_key"]): row["last_activity_id"]
-            for row in conn.execute(
-                "SELECT task_id, cycle_key, last_activity_id "
-                "FROM role_inbox_cursors WHERE role_slug='dev'")
-        }
-        assert old[("T1", "")] == 4
-        assert old[("T1", "C1")] == 7
         new = {
             (row["scope"], row["cycle_key"]): row["last_activity_id"]
             for row in conn.execute(
@@ -58,5 +50,9 @@ def test_commit_shadows_task_and_cycle_cursors(tmp_path):
         }
         assert new[("task", None)] == 4
         assert new[("cycle", "C1")] == 7
+        # #240: the active path no longer dual-writes the legacy cursor table.
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_inbox_cursors WHERE role_slug='dev'"
+        ).fetchone()[0] == 0
     finally:
         conn.close()

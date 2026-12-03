@@ -129,19 +129,17 @@ def permissions_json(permissions) -> str | None:
 
 def resolve_workflow_id(conn: sqlite3.Connection,
                         slice_id: str | None) -> str | None:
-    """Resolve a Slice's workflow when the writer only knows the Slice id."""
+    """Resolve a Slice's workflow from the canonical ``workflow_slices`` row."""
     if not slice_id:
         return None
-    for table, column in (("workflow_slices", "slice_id"),
-                          ("workflow_steps", "step_id")):
-        try:
-            row = conn.execute(
-                f"SELECT workflow_id FROM {table} WHERE {column}=? "
-                "ORDER BY created_at DESC LIMIT 1", (slice_id,)).fetchone()
-        except sqlite3.OperationalError:
-            continue
-        if row is not None and row["workflow_id"]:
-            return row["workflow_id"]
+    try:
+        row = conn.execute(
+            "SELECT workflow_id FROM workflow_slices WHERE slice_id=? "
+            "ORDER BY created_at DESC LIMIT 1", (slice_id,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if row is not None and row["workflow_id"]:
+        return row["workflow_id"]
     return None
 
 

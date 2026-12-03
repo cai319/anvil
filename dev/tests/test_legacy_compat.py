@@ -224,7 +224,7 @@ def test_pending_decision_takes_precedence_and_is_slice_scoped(tmp_path, monkeyp
     # S1 的决策提及带 decision_id；S2 没有。
     item = slice_decisions.create(
         conn, task_id="T1", workflow_id="W1", execution_no=1, slice_id="S1",
-        cycle_key="A", loop_id=None, run_id="R1", questions=[], actor="dev")
+        cycle_key="A", loop_item_id=None, run_id="R1", questions=[], actor="dev")
     conn.execute(
         "INSERT INTO activities (task_id,role_slug,run_id,kind,payload_json,"
         " slice_key,step_id,created_at) VALUES "

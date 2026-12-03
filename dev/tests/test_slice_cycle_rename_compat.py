@@ -278,13 +278,16 @@ def test_service_writes_are_cycle_only(tmp_path):
             conn, "context_manifests", "slice_key", "run_id=?",
             (run["id"],)) in (None, "")
 
-        agent_inbox.commit(conn, "dev", task["id"], 1, slice_key="cycle-a")
+        agent_inbox.commit(conn, "dev", task["id"], 1, cycle_key="cycle-a")
+        # #240: active cursor writes land in canonical context_inbox_cursors
+        # and no longer dual-write role_inbox_cursors.
         assert _cycle_value(
-            conn, "role_inbox_cursors", "cycle_key",
-            "role_slug='dev' AND task_id=?", (task["id"],)) == "cycle-a"
-        assert _legacy_value(
-            conn, "role_inbox_cursors", "slice_key",
-            "role_slug='dev' AND task_id=?", (task["id"],)) in (None, "")
+            conn, "context_inbox_cursors", "cycle_key",
+            "role_slug='dev' AND task_id=? AND scope='cycle'",
+            (task["id"],)) == "cycle-a"
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_inbox_cursors WHERE role_slug='dev' "
+            "AND task_id=?", (task["id"],)).fetchone()[0] == 0
 
         out = dispatch.create_dispatch(
             conn, source_task_id=task["id"], target_role="qa", message="help",
@@ -884,19 +887,31 @@ def test_check_ledger_evidence_reads_cycle_key_only(tmp_path):
         conn.close()
 
 
-def test_slice_decision_reads_cycle_key_from_step(tmp_path):
-    """人工决策：decision 行没写 cycle_key 时从所属 step 的 cycle_key 回退。"""
+def test_slice_decision_reads_cycle_key_from_canonical_slice(tmp_path):
+    """人工决策：decision 行没写 cycle_key 时从 canonical Slice/Cycle 读取。"""
     from anvil.services import slice_decisions
 
     conn = connect(str(tmp_path / "decision-cycle.db"))
     try:
         _seed_workflow(conn, step_id="S1",
                        slice_key="legacy-cycle", cycle_key="cycle-new")
+        now = now_iso()
+        # canonical v1.8x rows; the legacy workflow_steps cycle_key is ignored.
+        conn.execute(
+            "INSERT INTO cycles (cycle_id, workflow_id, loop_item_id, cycle_key, "
+            " title, split_plan_id, created_at) "
+            "VALUES ('C1','W1','L1','cycle-new','t','P1',?)", (now,))
+        conn.execute(
+            "INSERT INTO workflow_slices (id, workflow_id, slice_id, step_id, "
+            " cycle_id, slice_kind, title, role_slug, role_binding_source, "
+            " created_at, updated_at) "
+            "VALUES ('WS1','W1','S1','S1','C1','flat','slice','dev',"
+            " 'workflow',?,?)", (now, now))
         conn.execute(
             "INSERT INTO decision_requests "
             "(id, task_id, workflow_id, execution_no, slice_id, cycle_key, "
             " questions_json, state, created_at) "
-            "VALUES ('D1','T1','W1',1,'S1',NULL,'[]','pending',?)", (now_iso(),))
+            "VALUES ('D1','T1','W1',1,'S1',NULL,'[]','pending',?)", (now,))
         conn.commit()
 
         got = slice_decisions.get(conn, "D1")

@@ -59,7 +59,7 @@ def _seed(conn, *, suspend_kind: str | None = None) -> dict:
 def _pending(conn, wid: str, slice_id: str, role: str, run_id: str) -> str:
     item = slice_decisions.create(
         conn, task_id="T1", workflow_id=wid, execution_no=1, slice_id=slice_id,
-        cycle_key=slice_id, loop_id=None, run_id=run_id, questions=[],
+        cycle_key=slice_id, loop_item_id=None, run_id=run_id, questions=[],
         actor=role)
     conn.commit()
     return item["id"]

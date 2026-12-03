@@ -248,7 +248,8 @@ def _decision_coordinates(conn, tid: str, auth: Auth) -> dict:
     """从调用者的 slice run 推导决策坐标；没有 slice 上下文时拒绝。
 
     ``--decision`` 只能由 slice run 里的非 human 角色发起：workflow_id / step_id
-    取自 run，execution_no 取自 workflow，cycle_key / loop_id 取自 step 行。
+    取自 run，execution_no 取自 workflow，cycle_key / loop_item_id 取自
+    canonical ``workflow_slices`` 行。
     """
     if not auth.run_id:
         raise HTTPException(
@@ -271,17 +272,21 @@ def _decision_coordinates(conn, tid: str, auth: Auth) -> dict:
     if wf is None or wf["task_id"] != tid:
         raise HTTPException(status_code=400, detail="decision workflow not found")
     step = conn.execute(
-        "SELECT cycle_key, loop_id, parent_slice_id FROM workflow_steps "
-        "WHERE workflow_id=? AND step_id=?", (workflow_id, slice_id)).fetchone()
+        "SELECT s.loop_item_id, COALESCE(c.cycle_key, s.cycle_key) AS cycle_key "
+        "FROM workflow_slices s LEFT JOIN cycles c ON c.cycle_id=s.cycle_id "
+        "WHERE s.workflow_id=? AND s.slice_id=?",
+        (workflow_id, slice_id)).fetchone()
     if step is None:
         raise HTTPException(status_code=400, detail="decision slice not found")
     return {
         "workflow_id": workflow_id,
         "execution_no": int(wf["execution_no"] or 1),
         "slice_id": slice_id,
-        "parent_slice_id": step["parent_slice_id"],
+        # parent_slice_id is a definition-tree edge; the decision read model
+        # resolves it from the canonical loop/slice projection when needed.
+        "parent_slice_id": None,
         "cycle_key": str(step["cycle_key"] or slice_id),
-        "loop_id": step["loop_id"],
+        "loop_item_id": step["loop_item_id"],
         "run_id": auth.run_id,
     }
 

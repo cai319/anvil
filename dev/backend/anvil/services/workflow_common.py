@@ -266,6 +266,11 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
         d["kind"] = d.get("kind") or "task"
         # v1.8x canonical single-value verifier; ``reviewer`` stays legacy.
         d["verifier_role"] = d.get("reviewer")
+        # #240: expose canonical execution coordinates. The DB columns keep the
+        # 1.7x names for online compatibility; the public model only accepts the
+        # canonical keys.
+        d["loop_item_id"] = d.get("loop_id")
+        d["logical_step_id"] = d.get("body_step_id")
         d["on_reject"] = jloads(d.get("on_reject_json") or "[]", [])
         d["max_rework"] = int(d.get("max_rework") or 0)
         d["rework_count"] = int(d.get("rework_count") or 0)

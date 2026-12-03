@@ -184,23 +184,6 @@ def _usage_error(message: str, hint: str | None = None) -> None:
     raise typer.Exit(2)
 
 
-def _reject_slice_alias(value: str | None) -> str | None:
-    """v1.8x #227：``--slice`` 已移除，明确失败并提示改用 canonical flags。"""
-    if value is not None:
-        _usage_error(
-            "--slice 已移除，不再接受 legacy 执行坐标别名",
-            "请改用 --slice-id / --cycle-id / --loop-item-id。")
-    return value
-
-
-def _reject_cycle_alias(value: str | None) -> str | None:
-    """v1.8x #227：``--cycle`` 已移除，明确失败并提示改用 ``--cycle-id``。"""
-    if value is not None:
-        _usage_error(
-            "--cycle 已移除，不再接受 legacy cycle 别名",
-            "请改用 --cycle-id（例如 `--cycle-id <cycle_id>`）。")
-    return value
-
 ENDPOINT = os.environ.get("ANVIL_ENDPOINT", "http://127.0.0.1:7317")
 
 def _read_token_file() -> str:
