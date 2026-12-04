@@ -30,8 +30,7 @@ import {
   usedSlots,
   type TemplateLayout,
 } from "../../templates/editorModel";
-import { draftWorkbenchReadOnly } from "../../templates/draftView";
-import { concreteToV2Definition } from "../../templates/concreteToV2";
+import { canSaveDraftInWorkbench, draftWorkbenchReadOnly } from "../../templates/draftView";
 import {
   makeEdges,
   makeNodes,
@@ -47,6 +46,7 @@ import {
 import {
   canMigrateTemplate,
   isLegacyTemplate,
+  legacyEditorReadOnly,
   migrationNotice,
 } from "../../templates/legacyTemplate";
 
@@ -202,23 +202,18 @@ export function useWorkflowTemplatesWorkspace() {
   /**
    * 把只读待审草案一次性复制为 v2 模板。
    *
-   * 转换只读取 draft.tree，不写回草案；同一 Role 复用同一 Meeple slot。
-   * 无法在 v2 表达（artifact cycles/预置 cycle）时明确报错，不降级 v1。
+   * 转换由后端 `concrete_to_template_v2` 单点负责（导入端点），前端不再维护
+   * 第二份转换实现；转换只读取 draft.tree，不写回草案。
    */
   const copyDraftToV2 = async () => {
     if (!draftSource) return;
     setBusy(true); setError(null);
     try {
-      const { definition: v2Definition, warnings } =
-        concreteToV2Definition(draftSource.tree);
-      const created = await api.createWorkflowTemplate({
-        name: `${meta.name || "工作流草案"} · v2 模板`,
-        description: meta.description || "",
-        definition: v2Definition as unknown as WorkflowTemplateDefinition,
-        layout: {},
-        use_mode: meta.use_mode,
-      });
+      const created = await api.importWorkflowTemplate(
+        "draft", draftSource.id,
+        `${meta.name || "工作流草案"} · v2 模板`, 2);
       await refresh(created.id);
+      const warnings = created.warnings || [];
       setNotice(warnings.length
         ? `已复制为 v2 模板；待审草案保持不变。提示：${warnings.join("；")}`
         : "已复制为 v2 模板；待审草案保持不变。");
@@ -226,7 +221,7 @@ export function useWorkflowTemplatesWorkspace() {
   };
 
   const saveAsTemplate = async () => {
-    if (draftWorkbenchReadOnly(draftSource)) {
+    if (!canSaveDraftInWorkbench(draftSource)) {
       const reason = "待审 workflow 草案只读，不能另存为 v1 模板；请使用「复制为 v2 模板」。";
       setError(reason);
       throw new Error(reason);
@@ -441,7 +436,7 @@ export function useWorkflowTemplatesWorkspace() {
     return saved;
   };
   const onSave = async () => {
-    if (draftSource) {
+    if (draftWorkbenchReadOnly(draftSource)) {
       setError("待审 workflow 草案为只读；请回任务会话审批，模板工作台不会改写草案。");
       return;
     }
@@ -484,7 +479,8 @@ export function useWorkflowTemplatesWorkspace() {
   const hasSelection = Boolean(template || draftSource);
   const archived = template?.status === "archived";
   // v1 legacy 模板只读；迁移到 v2 必须由人显式触发，绝不自动改写。
-  const legacy = Boolean(template && !draftSource && isLegacyTemplate(template));
+  const legacy = Boolean(
+    template && legacyEditorReadOnly(template, Boolean(draftSource)));
   // 待审草案只读：v1 编辑会降级 concrete tree 并丢失 step.loop.body。
   const editable = Boolean(!draftSource && template && !archived && !legacy);
   const canMigrate = Boolean(
@@ -507,7 +503,8 @@ export function useWorkflowTemplatesWorkspace() {
     try {
       const migrated = await api.migrateWorkflowTemplateToV2(
         template.id, template.draft?.revision);
-      await loadTemplate(migrated.id);
+      // Reload both the editor and the list row so the legacy badge updates.
+      await refresh(migrated.id);
       setNotice(migrationNotice(migrated.migration_warnings || []));
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };

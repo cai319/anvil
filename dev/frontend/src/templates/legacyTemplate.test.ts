@@ -70,6 +70,29 @@ describe("legacy template generation", () => {
     expect(templateGeneration(template({ schema_version: 2 }))).toBe("v2");
   });
 
+  it("treats a detail definition without schema_version as legacy v1", () => {
+    // List API sets legacy=true; detail derives it from the loaded definition.
+    expect(isLegacyTemplate(template({
+      draft: { definition: { steps: [] } } as never,
+    }))).toBe(true);
+    expect(templateSchemaVersion(template({
+      draft: { definition: { steps: [] } } as never,
+    }))).toBeNull();
+    expect(isLegacyTemplate(template({
+      published: { definition: v1Definition } as never,
+    }))).toBe(true);
+  });
+
+  it("stops being legacy after a v2 migration result is reloaded", () => {
+    const migrated = template({
+      schema_version: 2,
+      legacy: false,
+      draft: { definition: v2Definition } as never,
+    });
+    expect(isLegacyTemplate(migrated)).toBe(false);
+    expect(templateBadgeLabel(migrated)).toBe("v2");
+  });
+
   it("labels v1 vs v2 in the template list", () => {
     expect(templateBadgeLabel(template({ schema_version: 1 }))).toBe(
       "legacy v1");

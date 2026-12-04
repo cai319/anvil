@@ -84,6 +84,16 @@ export function DraftWorkflowView({ tree }: { tree: BoardDraft["tree"] }) {
               {step.kind === "plan_slices" ? "（循环计划）" : ""}
               {step.kind === "decision" ? "（决策）" : ""}
               {step.dependsOn.length > 0 && `（依赖 ${step.dependsOn.join("、")}）`}
+              {step.entry.length > 0 && (
+                <div className="muted" style={{ margin: "1px 0" }}>
+                  入口：{step.entry.join("；")}
+                </div>
+              )}
+              {step.acceptance.length > 0 && (
+                <div className="muted" style={{ margin: "1px 0" }}>
+                  验收：{step.acceptance.join("；")}
+                </div>
+              )}
               {step.loop && <LoopBody loop={step.loop} />}
             </li>
           ))}

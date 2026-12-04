@@ -33,7 +33,7 @@ export const LOOP_KINDS: TemplateLoopKind[] = [
   "integration",
   "refactor",
 ];
-const LOOP_HEADER_DEAD_FIELDS = [
+const LOOP_HEADER_FORBIDDEN_FIELDS = [
   "gate", "verifier_meeple", "reviewer_meeple", "on_reject", "max_rework",
   "decision_authority", "risk_level", "reversible", "decision_question",
   "decision_options", "escalate", "evidence_required",
@@ -81,7 +81,7 @@ export function blankV2Definition(): V2Def {
   return { schema_version: 2, meeple_slots: [], steps: [] };
 }
 
-export function cloneV2Definition(definition: V2Def): V2Def {
+function cloneV2Definition(definition: V2Def): V2Def {
   return JSON.parse(JSON.stringify(definition)) as V2Def;
 }
 
@@ -169,11 +169,11 @@ export function removeMeeple(definition: V2Def, key: string): V2Def {
   return next;
 }
 
-export function nextStepId(definition: V2Def): string {
+function nextStepId(definition: V2Def): string {
   return nextNumbered("S", definition.steps.map((step) => step.step_id));
 }
 
-export function firstMeepleKey(definition: V2Def): string {
+function firstMeepleKey(definition: V2Def): string {
   return definition.meeple_slots[0]?.meeple_key || "";
 }
 
@@ -241,7 +241,7 @@ export function setStepKind(definition: V2Def, stepId: string, kind: TemplateSte
       step.loop = { loop_key: `L${stepId.slice(1)}`, loop_kind: "delivery", body: [] };
     }
     delete step.meeple_slot;
-    for (const field of LOOP_HEADER_DEAD_FIELDS) delete step[field];
+    for (const field of LOOP_HEADER_FORBIDDEN_FIELDS) delete step[field];
     step.split_plan_producer_step_id = step.split_plan_producer_step_id || "";
   } else {
     delete step.loop;
@@ -373,7 +373,10 @@ type ReviewNode = TemplateDecisionFields & {
   verifier_meeple?: string | null;
 };
 
-function ref(node: ReviewNode, field: "reviewer_meeple" | "verifier_meeple"): string {
+function reviewRef(
+  node: ReviewNode,
+  field: "reviewer_meeple" | "verifier_meeple",
+): string {
   return String(node[field] || "").trim();
 }
 
@@ -400,25 +403,24 @@ function validateReviewRefs(
   },
 ): string {
   const detail = opts.kind === "step" ? opts.nodeId : undefined;
-  for (const field of ["verifier_meeple", "reviewer_meeple"] as const) {
-    const value = ref(node, field);
+  const refs = {
+    verifier_meeple: reviewRef(node, "verifier_meeple"),
+    reviewer_meeple: reviewRef(node, "reviewer_meeple"),
+  } as const;
+  for (const [field, value] of Object.entries(refs)) {
     if (value && !opts.slots.has(value)) {
       issues.push(issue("error", "unknown_meeple_ref",
         `${opts.kind === "step" ? "步骤" : "Logical Step"} ${opts.nodeId} 的 ${field} 引用未知 Meeple ${value}`,
         { node_id: detail, slot_key: value }));
     }
   }
-  const verifier = ref(node, "verifier_meeple");
-  const reviewer = ref(node, "reviewer_meeple");
-  if (verifier && reviewer && verifier !== reviewer) {
-    issues.push(issue("error", "reviewer_verifier_conflict",
-      `${opts.kind === "step" ? "步骤" : "Logical Step"} ${opts.nodeId} 的 verifier_meeple 与 reviewer_meeple 必须一致`,
-      { node_id: detail }));
-  }
-  const effective = verifier || reviewer;
-  if (effective && opts.executor && effective === opts.executor) {
+  // verifier_meeple is the step verifier; reviewer_meeple is the board
+  // reviewer. They are distinct and need not match.
+  const executorField = (Object.keys(refs) as (keyof typeof refs)[])
+    .find((field) => refs[field] && refs[field] === opts.executor);
+  if (executorField) {
     issues.push(issue("error", "reviewer_same_as_executor",
-      `${opts.kind === "step" ? "步骤" : "Logical Step"} ${opts.nodeId} 的审核人不能与执行人相同 (${opts.executor})`,
+      `${opts.kind === "step" ? "步骤" : "Logical Step"} ${opts.nodeId} 的 ${executorField} 不能与执行人相同 (${opts.executor})`,
       { node_id: detail }));
   }
   if (node.gate !== undefined && typeof node.gate !== "boolean") {
@@ -426,12 +428,12 @@ function validateReviewRefs(
       `${opts.kind === "step" ? "步骤" : "Logical Step"} ${opts.nodeId} 的 gate 必须是布尔值`,
       { node_id: detail }));
   }
-  if (node.gate === true && !effective) {
+  if (node.gate === true && !refs.verifier_meeple) {
     issues.push(issue("warning", "gate_without_reviewer",
-      `${opts.kind === "step" ? "步骤" : "Logical Step"} ${opts.nodeId} 是审核门但未设置 reviewer Meeple`,
+      `${opts.kind === "step" ? "步骤" : "Logical Step"} ${opts.nodeId} 是审核门但未设置 verifier Meeple`,
       { node_id: detail }));
   }
-  return effective;
+  return refs.verifier_meeple;
 }
 
 function validateDecisionMeta(
@@ -667,7 +669,7 @@ export function validateV2Definition(definition: V2Def): TemplateValidationIssue
           `步骤 ${sid} 的 on_reject 只用于 decision 步骤`, { node_id: sid }));
       }
     } else {
-      const dead = LOOP_HEADER_DEAD_FIELDS.filter(
+      const dead = LOOP_HEADER_FORBIDDEN_FIELDS.filter(
         (field) => Object.prototype.hasOwnProperty.call(step, field));
       if (dead.length > 0) {
         issues.push(issue("error", "loop_step_review_fields",

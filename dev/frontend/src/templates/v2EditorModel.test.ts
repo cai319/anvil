@@ -302,15 +302,18 @@ describe("v2 decision / gate / reviewer", () => {
     expect(codes(def)).toContain("ai_gate");
   });
 
-  it("validates reviewer / verifier Meeple refs and compiles them consistently", () => {
+  it("validates verifier and board reviewer Meeple refs independently", () => {
     let def = decisionDefinition();
     def = updateStep(def, "S1", { reviewer_meeple: "meeple_missing" });
     expect(codes(def)).toContain("unknown_meeple_ref");
 
+    // verifier_meeple (step verifier) and reviewer_meeple (board reviewer)
+    // are distinct layers; different values are valid.
     def = decisionDefinition();
     def = addMeeple(def, "其他", "meeple_other");
     def = updateStep(def, "S1", { verifier_meeple: "meeple_other" });
-    expect(codes(def)).toContain("reviewer_verifier_conflict");
+    expect(codes(def)).not.toContain("reviewer_verifier_conflict");
+    expect(errors(def)).toEqual([]);
 
     def = decisionDefinition();
     def = updateStep(def, "S1", {
@@ -326,6 +329,11 @@ describe("v2 decision / gate / reviewer", () => {
     expect(issues.map((item) => item.code)).toContain("gate_without_reviewer");
     expect(issues.filter((item) => item.severity === "error")
       .map((item) => item.code)).not.toContain("gate_without_reviewer");
+
+    // A board reviewer alone does not satisfy a step gate.
+    def = decisionDefinition();
+    def = updateStep(def, "S1", { gate: true, verifier_meeple: null });
+    expect(codes(def)).toContain("gate_without_reviewer");
   });
 
   it("supports decision logical steps and rejects dead loop-header fields", () => {

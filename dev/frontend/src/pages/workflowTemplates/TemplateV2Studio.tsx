@@ -93,17 +93,14 @@ function ReviewFields({ value, disabled, slots, showGate, onChange }: {
   showGate: boolean;
   onChange: (patch: Partial<ReviewFieldsValue>) => void;
 }) {
-  // verifier_meeple is canonical; the single select keeps both aliases in sync.
-  const reviewer = value.verifier_meeple || value.reviewer_meeple || "";
+  // verifier_meeple maps to workflow_steps.reviewer; reviewer_meeple maps to
+  // the task-level board reviewer set. They are separate fields.
   return (
     <>
       <div className="wft-field-row">
-        <div className="field"><span>审核 Meeple（reviewer/verifier）</span>
-          <select value={reviewer} disabled={disabled}
-            onChange={(e) => onChange({
-              verifier_meeple: e.target.value || null,
-              reviewer_meeple: null,
-            })}>
+        <div className="field"><span>步骤验证 Meeple（verifier_meeple）</span>
+          <select value={value.verifier_meeple || ""} disabled={disabled}
+            onChange={(e) => onChange({ verifier_meeple: e.target.value || null })}>
             <option value="">不设置</option>
             {slots.map((slot) => (
               <option key={slot.meeple_key} value={slot.meeple_key}>
@@ -112,14 +109,30 @@ function ReviewFields({ value, disabled, slots, showGate, onChange }: {
             ))}
           </select>
         </div>
-        <div className="field"><span>证据</span>
-          <label className="wft-check">
-            <input type="checkbox" checked={Boolean(value.evidence_required)}
-              disabled={disabled}
-              onChange={(e) => onChange({ evidence_required: e.target.checked })} />
-            需要证据
-          </label>
+        <div className="field"><span>问题板审查 Meeple（reviewer_meeple）</span>
+          <select value={value.reviewer_meeple || ""} disabled={disabled}
+            onChange={(e) => onChange({ reviewer_meeple: e.target.value || null })}>
+            <option value="">不设置</option>
+            {slots.map((slot) => (
+              <option key={slot.meeple_key} value={slot.meeple_key}>
+                {slot.label} · {slot.meeple_key}
+              </option>
+            ))}
+          </select>
         </div>
+      </div>
+      <p className="muted wft-panel-note">
+        verifier_meeple 是步骤验证者（编译为 workflow_steps.reviewer）；
+        reviewer_meeple 是任务级问题板审查者（写入任务的问题板审查者集合），
+        两者可以不同，也可都留空。
+      </p>
+      <div className="field"><span>证据</span>
+        <label className="wft-check">
+          <input type="checkbox" checked={Boolean(value.evidence_required)}
+            disabled={disabled}
+            onChange={(e) => onChange({ evidence_required: e.target.checked })} />
+          需要证据
+        </label>
       </div>
       {showGate && (
         <label className="wft-check">
@@ -414,6 +427,10 @@ export function TemplateV2Editor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                       ))}
                     </select>
                   </div>
+                  <label className="wft-check"><input type="checkbox"
+                    checked={Boolean(selected.subagent_hint)} disabled={!ws.editable}
+                    onChange={(e) => editStep({ subagent_hint: e.target.checked })} />
+                    {" "}允许运行时只读子代理（hint；运行时不支持时自动降级）</label>
                   <ReviewFields value={selected} disabled={!ws.editable}
                     slots={definition.meeple_slots}
                     showGate={(selected.kind || "flat") !== "decision"}
@@ -558,6 +575,13 @@ export function TemplateV2Editor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                           </select>
                         </div>
                       </div>
+                      <label className="wft-check"><input type="checkbox"
+                        checked={Boolean(selectedLogical.subagent_hint)}
+                        disabled={!ws.editable}
+                        onChange={(e) => editLogical({
+                          subagent_hint: e.target.checked,
+                        })} />
+                        {" "}允许运行时只读子代理（hint；运行时不支持时自动降级）</label>
                       <ReviewFields value={selectedLogical} disabled={!ws.editable}
                         slots={definition.meeple_slots}
                         showGate={(selectedLogical.kind || "task") !== "decision"}

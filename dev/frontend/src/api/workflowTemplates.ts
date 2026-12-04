@@ -144,6 +144,7 @@ export interface TemplateStepV2 extends TemplateDecisionFields {
   loop?: TemplateLoopV2;
   verifier_meeple?: string | null;
   reviewer_meeple?: string | null;
+  subagent_hint?: boolean;
 }
 
 export interface WorkflowTemplateDefinitionV2 {

@@ -567,6 +567,7 @@ _register("templates", {
     "validate_template": TemplateValidateOut,
     "publish": WorkflowTemplateOut,
     "archive": WorkflowTemplateOut,
+    "migrate_v2": WorkflowTemplateOut,
     "duplicate": WorkflowTemplateOut,
     "versions": list[TemplateVersionOut],
     "get_version": TemplateVersionOut,

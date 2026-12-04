@@ -17,8 +17,13 @@ LOOP_KINDS = {"delivery", "verification", "integration", "refactor"}
 DECISION_AUTHORITIES = {"", "ai", "human", "joint"}
 RISK_LEVELS = {"normal", "high", "critical"}
 DECISION_OPTION_DECISIONS = {"approve", "reject", "escalate"}
-REVIEWER_FIELDS = ("verifier_meeple", "reviewer_meeple")
-LOOP_HEADER_DEAD_FIELDS = (
+# verifier_meeple is the step verifier (compiled to workflow_steps.reviewer /
+# verifier_role). reviewer_meeple is the task-level board reviewer (compiled to
+# task_reviewers / board_reviewer_roles). They are deliberately distinct.
+VERIFIER_FIELD = "verifier_meeple"
+REVIEWER_FIELD = "reviewer_meeple"
+REVIEWER_FIELDS = (VERIFIER_FIELD, REVIEWER_FIELD)
+LOOP_HEADER_FORBIDDEN_FIELDS = (
     "gate", "verifier_meeple", "reviewer_meeple", "on_reject", "max_rework",
     "decision_authority", "risk_level", "reversible", "decision_question",
     "decision_options", "escalate", "evidence_required",
@@ -58,13 +63,13 @@ def _forbidden(node: dict, issues: list, *, node_id: str) -> None:
                 node_id=node_id))
 
 
-def _ref(node: dict, field: str) -> str:
+def _field_text(node: dict, field: str) -> str:
     return str(node.get(field) or "").strip()
 
 
-def _effective_reviewer(node: dict) -> str:
-    """Verifier is canonical; reviewer_meeple is an alias (matches contract)."""
-    return _ref(node, "verifier_meeple") or _ref(node, "reviewer_meeple")
+def _step_verifier_ref(node: dict) -> str:
+    """The step verifier Meeple (maps to workflow_steps.reviewer)."""
+    return _field_text(node, VERIFIER_FIELD)
 
 
 def _ancestors(deps: dict[str, list[str]], sid: str) -> set[str]:
@@ -82,27 +87,24 @@ def _ancestors(deps: dict[str, list[str]], sid: str) -> set[str]:
 def _validate_review_refs(node: dict, issues: list, *, node_id: str,
                           slots: dict[str, dict], executor: str,
                           node_kind: str = "步骤") -> str:
-    """Validate reviewer/verifier refs and return the effective Meeple key."""
-    for field in REVIEWER_FIELDS:
-        ref = _ref(node, field)
+    """Validate verifier/board-reviewer refs and return the verifier key.
+
+    ``verifier_meeple`` is the step verifier; ``reviewer_meeple`` is the board
+    reviewer. They need not match (GLOSSARY keeps them distinct).
+    """
+    refs = {field: _field_text(node, field) for field in REVIEWER_FIELDS}
+    for field, ref in refs.items():
         if ref and ref not in slots:
             issues.append(_issue(
                 "error", "unknown_meeple_ref",
                 f"{node_kind} {node_id} 的 {field} 引用未知 Meeple {ref}",
                 node_id=node_id if node_kind == "步骤" else None,
                 slot_key=ref))
-    verifier = _ref(node, "verifier_meeple")
-    reviewer = _ref(node, "reviewer_meeple")
-    if verifier and reviewer and verifier != reviewer:
-        issues.append(_issue(
-            "error", "reviewer_verifier_conflict",
-            f"{node_kind} {node_id} 的 verifier_meeple 与 reviewer_meeple 必须一致",
-            node_id=node_id if node_kind == "步骤" else None))
-    effective = verifier or reviewer
-    if effective and executor and effective == executor:
+    if executor and executor in refs.values():
+        field = next(name for name, ref in refs.items() if ref == executor)
         issues.append(_issue(
             "error", "reviewer_same_as_executor",
-            f"{node_kind} {node_id} 的审核人不能与执行人相同 ({executor})",
+            f"{node_kind} {node_id} 的 {field} 不能与执行人相同 ({executor})",
             node_id=node_id if node_kind == "步骤" else None))
     gate = node.get("gate")
     if gate is not None and not isinstance(gate, bool):
@@ -110,12 +112,13 @@ def _validate_review_refs(node: dict, issues: list, *, node_id: str,
             "error", "invalid_gate",
             f"{node_kind} {node_id} 的 gate 必须是布尔值",
             node_id=node_id if node_kind == "步骤" else None))
-    if gate is True and not effective:
+    verifier = refs[VERIFIER_FIELD]
+    if gate is True and not verifier:
         issues.append(_issue(
             "warning", "gate_without_reviewer",
-            f"{node_kind} {node_id} 是审核门但未设置 reviewer Meeple",
+            f"{node_kind} {node_id} 是审核门但未设置 verifier Meeple",
             node_id=node_id if node_kind == "步骤" else None))
-    return effective
+    return verifier
 
 
 def _validate_decision_meta(node: dict, issues: list, *, node_id: str,
@@ -364,7 +367,7 @@ def validate_template_v2(definition: dict) -> list[dict]:
                     f"步骤 {sid} 的 on_reject 只用于 decision 步骤",
                     node_id=sid))
         else:
-            dead = [key for key in LOOP_HEADER_DEAD_FIELDS if key in raw]
+            dead = [key for key in LOOP_HEADER_FORBIDDEN_FIELDS if key in raw]
             if dead:
                 issues.append(_issue(
                     "error", "loop_step_review_fields",
@@ -490,27 +493,52 @@ def _decision_meta_out(node: dict) -> dict:
             if field in node and node[field] is not None}
 
 
-def _reviewer_role(node: dict, mapping: dict[str, str]) -> str | None:
-    ref = _effective_reviewer(node)
-    return mapping.get(ref) if ref else None
-
-
-def _mapping_for(definition: dict, meeple_role_binding: dict[str, str]) -> dict[str, str]:
-    used: set[str] = set()
+def _iter_meeple_refs(definition: dict):
+    """Yield ``(field, meeple_key)`` for steps and loop-body Logical Steps."""
     for step in definition.get("steps") or []:
         if not isinstance(step, dict):
             continue
         for field in ("meeple_slot", *REVIEWER_FIELDS):
-            if step.get(field):
-                used.add(str(step[field]))
+            ref = _field_text(step, field)
+            if ref:
+                yield field, ref
         loop = step.get("loop")
         if isinstance(loop, dict):
             for logical in loop.get("body") or []:
                 if not isinstance(logical, dict):
                     continue
                 for field in ("meeple_slot", *REVIEWER_FIELDS):
-                    if logical.get(field):
-                        used.add(str(logical[field]))
+                    ref = _field_text(logical, field)
+                    if ref:
+                        yield field, ref
+
+
+def used_meeple_keys(definition: dict) -> set[str]:
+    """Every Meeple referenced by a step, loop body, verifier or reviewer."""
+    return {ref for _field, ref in _iter_meeple_refs(definition)}
+
+
+def _used_board_reviewer_keys(definition: dict) -> list[str]:
+    """Board reviewer Meeple keys in declaration order (deduplicated)."""
+    return list(dict.fromkeys(
+        ref for field, ref in _iter_meeple_refs(definition)
+        if field == REVIEWER_FIELD))
+
+
+def _verifier_role(node: dict, mapping: dict[str, str]) -> str | None:
+    ref = _step_verifier_ref(node)
+    return mapping.get(ref) if ref else None
+
+
+def _board_reviewer_roles(definition: dict,
+                          mapping: dict[str, str]) -> list[str]:
+    return list(dict.fromkeys(
+        mapping[key] for key in _used_board_reviewer_keys(definition)
+        if mapping.get(key)))
+
+
+def _mapping_for(definition: dict, meeple_role_binding: dict[str, str]) -> dict[str, str]:
+    used = used_meeple_keys(definition)
     mapping = dict(meeple_role_binding)
     slots = {
         str(slot.get("meeple_key")): slot
@@ -559,9 +587,14 @@ def compile_template_v2(definition: dict,
                 base["max_rework"] = int(raw.get("max_rework", 2))
             if raw.get("gate") is True:
                 base["gate"] = True
-            reviewer = _reviewer_role(raw, mapping)
-            if reviewer:
-                base["reviewer"] = reviewer
+            if "subagent_hint" in raw:
+                base["subagent_hint"] = bool(raw.get("subagent_hint"))
+            verifier = _verifier_role(raw, mapping)
+            if verifier:
+                # Concrete workflow_steps store the step verifier in `reviewer`;
+                # GLOSSARY's canonical workflow-layer name is `verifier_role`.
+                # Keep the existing stored field name for compatibility.
+                base["reviewer"] = verifier
             base.update(_decision_meta_out(raw))
             steps.append(base)
             continue
@@ -585,9 +618,9 @@ def compile_template_v2(definition: dict,
             }
             if logical.get("gate") is True:
                 item["gate"] = True
-            reviewer = _reviewer_role(logical, mapping)
-            if reviewer:
-                item["reviewer"] = reviewer
+            verifier = _verifier_role(logical, mapping)
+            if verifier:
+                item["reviewer"] = verifier
             if logical_kind == "decision":
                 item["on_reject"] = list(logical.get("on_reject") or [])
                 item["max_rework"] = int(logical.get("max_rework", 2))
@@ -602,7 +635,13 @@ def compile_template_v2(definition: dict,
             "body": body,
         }
         steps.append(base)
-    return {"schema_version": 2, "steps": steps}
+    return {
+        "schema_version": 2,
+        "steps": steps,
+        # Task-level board reviewers are derived from reviewer_meeple and are
+        # not step verifiers. apply_to_task registers them on the task board.
+        "board_reviewer_roles": _board_reviewer_roles(definition, mapping),
+    }
 
 
 def validate_mapping_v2(conn, definition: dict, role_mapping: dict[str, str],
@@ -610,7 +649,7 @@ def validate_mapping_v2(conn, definition: dict, role_mapping: dict[str, str],
     from . import roles as roles_service
 
     issues: list[dict] = []
-    for meeple_key in sorted(_used_meeple_keys(definition)):
+    for meeple_key in sorted(used_meeple_keys(definition)):
         role = role_mapping.get(meeple_key)
         if not role:
             issues.append(_issue("error", "missing_mapping",
@@ -628,25 +667,6 @@ def validate_mapping_v2(conn, definition: dict, role_mapping: dict[str, str],
                                  f"onboarding 助理不能用于工作流: {role}",
                                  slot_key=meeple_key))
     return issues
-
-
-def _used_meeple_keys(definition: dict) -> set[str]:
-    used: set[str] = set()
-    for step in definition.get("steps") or []:
-        if not isinstance(step, dict):
-            continue
-        for field in ("meeple_slot", *REVIEWER_FIELDS):
-            if step.get(field):
-                used.add(str(step[field]))
-        loop = step.get("loop")
-        if isinstance(loop, dict):
-            for logical in loop.get("body") or []:
-                if not isinstance(logical, dict):
-                    continue
-                for field in ("meeple_slot", *REVIEWER_FIELDS):
-                    if logical.get(field):
-                        used.add(str(logical[field]))
-    return used
 
 
 def template_read_model(definition: dict) -> dict:
@@ -720,6 +740,9 @@ _LEGACY_STEP_KINDS = {
     "plan_slices": "split_plan",
     "decision": "decision",
 }
+# Top-level v1 loop phases, in execution order. Used by both the legacy
+# migration and the concrete-workflow conversion.
+_LEGACY_PHASES = ("scope", "execute", "verify", "fix", "verify2", "decide")
 
 
 def _legacy_meeple_key(key) -> str:
@@ -731,6 +754,82 @@ def _legacy_meeple_key(key) -> str:
     if key.startswith("meeple_"):
         return key
     return "meeple_" + key
+
+
+def _convert_legacy_loop_body(
+    loop: dict,
+    *,
+    resolve_slot,
+    warnings: list[str],
+    decision_reject: str,
+    apply_review=None,
+) -> list[dict]:
+    """Shared v1 six-phase loop -> v2 Logical Steps converter.
+
+    ``resolve_slot(spec, phase, where)`` returns the Meeple key for a phase.
+    ``decision_reject`` picks the default decision rework target: ``"first"``
+    (legacy migration) or ``"prior"`` (concrete conversion).
+    """
+    body: list[dict] = []
+    prior: str | None = None
+    first_logical: str | None = None
+    for phase in _LEGACY_PHASES:
+        spec = loop.get(phase)
+        if not isinstance(spec, dict):
+            continue
+        where = f"顶层 legacy loop.{phase}"
+        logical_kind = "decision" if phase == "decide" else "task"
+        node: dict = {
+            "logical_step_id": phase,
+            "kind": logical_kind,
+            "title": _conv_text(spec.get("title"), where=f"{where} 的 title")
+            or phase,
+            "meeple_slot": resolve_slot(spec, phase, where),
+            "entry": _conv_list(spec.get("entry"), where=f"{where} 的 entry"),
+            "acceptance": _conv_list(
+                spec.get("acceptance"), where=f"{where} 的 acceptance"),
+            "depends_on": [prior] if prior else [],
+        }
+        instructions = _conv_text(
+            spec.get("instructions"), where=f"{where} 的 instructions")
+        if instructions:
+            node["instructions"] = instructions
+        if "subagent_hint" in spec:
+            node["subagent_hint"] = bool(spec.get("subagent_hint"))
+        if apply_review is not None:
+            apply_review(node, spec, where)
+        _copy_decision_meta(node, spec)
+        if logical_kind == "decision":
+            if spec.get("on_reject"):
+                node["on_reject"] = _conv_list(
+                    spec.get("on_reject"), where=f"{where} 的 on_reject")
+            elif decision_reject == "first":
+                if not first_logical:
+                    raise ConflictError(
+                        f"{where} 没有可打回的上游阶段；"
+                        "无法生成 v2 decision Logical Step")
+                node["on_reject"] = [first_logical]
+                warnings.append(
+                    f"{where} 未声明打回目标，已默认打回 {first_logical}；请确认")
+            else:
+                if not prior:
+                    raise ConflictError(
+                        f"{where} 缺少可打回的上游阶段")
+                node["on_reject"] = [prior]
+                warnings.append(
+                    f"{where} 未声明打回目标，已默认打回上游 {prior}")
+            raw_max_rework = spec.get("max_rework")
+            if raw_max_rework is None:
+                raw_max_rework = 2
+            try:
+                node["max_rework"] = int(raw_max_rework)
+            except (TypeError, ValueError):
+                raise ConflictError(
+                    f"{where} 的 max_rework 必须是整数") from None
+        body.append(node)
+        prior = phase
+        first_logical = first_logical or phase
+    return body
 
 
 def migrate_legacy_template(definition: dict, *,
@@ -873,59 +972,13 @@ def migrate_legacy_template(definition: dict, *,
         if producer not in step_ids:
             raise ConflictError(
                 f"顶层 legacy loop.from {producer!r} 不存在，无法迁移到 v2 模板")
-        body: list[dict] = []
-        phase_prior: str | None = None
-        first_logical: str | None = None
-        for phase in _LEGACY_PHASES:
-            spec = legacy_loop.get(phase)
-            if not isinstance(spec, dict):
-                continue
-            ref = spec.get("role_slot") or spec.get("role")
-            logical_id = phase
-            logical_kind = "decision" if phase == "decide" else "task"
-            node = {
-                "logical_step_id": logical_id,
-                "kind": logical_kind,
-                "title": str(spec.get("title") or phase),
-                "meeple_slot": slot_for(
-                    ref, where=f"顶层 legacy loop.{phase}"),
-                "entry": _conv_list(spec.get("entry"),
-                                    where=f"顶层 legacy loop.{phase} 的 entry"),
-                "acceptance": _conv_list(
-                    spec.get("acceptance"),
-                    where=f"顶层 legacy loop.{phase} 的 acceptance"),
-                "depends_on": [phase_prior] if phase_prior else [],
-            }
-            instructions = _conv_text(
-                spec.get("instructions"),
-                where=f"顶层 legacy loop.{phase} 的 instructions")
-            if instructions:
-                node["instructions"] = instructions
-            if "subagent_hint" in spec:
-                node["subagent_hint"] = bool(spec.get("subagent_hint"))
-            _copy_decision_meta(node, spec)
-            if logical_kind == "decision":
-                if not first_logical:
-                    raise ConflictError(
-                        f"顶层 legacy loop.decide 没有可打回的上游阶段；"
-                        "无法生成 v2 decision Logical Step")
-                if spec.get("on_reject"):
-                    node["on_reject"] = _conv_list(
-                        spec.get("on_reject"),
-                        where="顶层 legacy loop.decide 的 on_reject")
-                else:
-                    node["on_reject"] = [first_logical]
-                    warn.append(
-                        "顶层 legacy loop.decide 未声明打回目标，已默认打回 "
-                        f"{first_logical}；请确认")
-                try:
-                    node["max_rework"] = int(spec.get("max_rework", 2))
-                except (TypeError, ValueError):
-                    raise ConflictError(
-                        "顶层 legacy loop.decide 的 max_rework 必须是整数") from None
-            body.append(node)
-            phase_prior = logical_id
-            first_logical = first_logical or logical_id
+        body = _convert_legacy_loop_body(
+            legacy_loop,
+            resolve_slot=lambda spec, _phase, where: slot_for(
+                spec.get("role_slot") or spec.get("role"), where=where),
+            warnings=warn,
+            decision_reject="first",
+        )
         if not (2 <= len(body) <= 6):
             raise ConflictError(
                 f"顶层 legacy loop 只能提供 {len(body)} 个阶段；"
@@ -979,7 +1032,6 @@ _CONCRETE_STEP_KINDS = {
     "plan_slices": "split_plan",
     "decision": "decision",
 }
-_LEGACY_PHASES = ("scope", "execute", "verify", "fix", "verify2", "decide")
 
 
 class _MeepleMapper:
@@ -1248,6 +1300,8 @@ def _convert_step(raw: dict, mapper: _MeepleMapper, warnings: list[str], *,
                               where=f"步骤 {sid} 的 instructions")
     if instructions:
         node["instructions"] = instructions
+    if "subagent_hint" in raw:
+        node["subagent_hint"] = bool(raw.get("subagent_hint"))
     _apply_review(node, raw, mapper, where=f"步骤 {sid}")
     _copy_decision_meta(node, raw)
     if kind == "decision":
@@ -1284,41 +1338,20 @@ def _convert_legacy_loop(loop: dict, mapper: _MeepleMapper,
         "verify2": phase_roles["verify2"] or phase_roles["verify"],
         "decide": phase_roles["decide"],
     }
-    body: list[dict] = []
-    prior: str | None = None
-    for phase in _LEGACY_PHASES:
-        spec = loop.get(phase)
-        if not isinstance(spec, dict):
-            continue
+    def resolve_slot(spec, phase: str, where: str) -> str:
         role = _conv_role(spec) or fallback[phase]
         if not role:
-            raise ConflictError(f"顶层 legacy loop.{phase} 缺少 role")
-        kind = "decision" if phase == "decide" else "task"
-        where = f"顶层 legacy loop.{phase}"
-        node: dict = {
-            "logical_step_id": phase,
-            "kind": kind,
-            "title": _conv_text(spec.get("title"), where=f"{where} 的 title")
-            or phase,
-            "meeple_slot": mapper.key_for(role, where=where),
-            "entry": _conv_list(spec.get("entry"), where=f"{where} 的 entry"),
-            "acceptance": _conv_list(spec.get("acceptance"),
-                                     where=f"{where} 的 acceptance"),
-            "depends_on": [prior] if prior else [],
-        }
-        instructions = _conv_text(spec.get("instructions"),
-                                  where=f"{where} 的 instructions")
-        if instructions:
-            node["instructions"] = instructions
-        if "subagent_hint" in spec:
-            node["subagent_hint"] = bool(spec.get("subagent_hint"))
-        _apply_review(node, spec, mapper, where=where)
-        _copy_decision_meta(node, spec)
-        if kind == "decision":
-            _ensure_decision_edges(
-                node, spec, prior_id=prior, warnings=warnings, where=where)
-        body.append(node)
-        prior = phase
+            raise ConflictError(f"{where} 缺少 role")
+        return mapper.key_for(role, where=where)
+
+    body = _convert_legacy_loop_body(
+        loop,
+        resolve_slot=resolve_slot,
+        warnings=warnings,
+        decision_reject="prior",
+        apply_review=lambda node, spec, where: _apply_review(
+            node, spec, mapper, where=where),
+    )
     if not (2 <= len(body) <= 6):
         raise ConflictError(
             f"顶层 legacy loop 只能提供 {len(body)} 个阶段；"
