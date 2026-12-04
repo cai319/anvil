@@ -11,6 +11,19 @@ import { confirmDialog } from "../../components/dialogs";
 import { ancestorsOf, cloneDefinition, meepleKey, renameMeepleKey, roleNameOf, ROLE_NAME_RE, usedSlots } from "../../templates/editorModel";
 import { PHASES, PHASE_LABEL, phaseSpec } from "./workflowView";
 import type { WorkflowTemplatesWorkspace } from "./useWorkflowTemplatesWorkspace";
+import {
+  DRAFT_MAPPING_NOTE,
+  DUPLICATE_MEEPLE_IDENTIFIER,
+  INVALID_MEEPLE_IDENTIFIER,
+  LEGACY_TEMPLATE_NOTE,
+  LOOP_MEEPLE_LABEL,
+  MEEPLE_IDENTIFIER_LABEL,
+  MEEPLE_IDENTIFIER_PLACEHOLDER,
+  MEEPLE_SCOPE_NOTE,
+  STEP_MEEPLE_LABEL,
+  duplicateMeepleKeyMessage,
+  legacySlotKeyTitle,
+} from "./templateWording";
 
 function EdgeDetails({ definition, edge }: {
   definition: WorkflowTemplateDefinition;
@@ -48,12 +61,12 @@ function MeepleRoleInput({ definition, slot, onDefinition }: {
   const commit = () => {
     const role = value.trim().toLowerCase();
     if (!ROLE_NAME_RE.test(role)) {
-      setError("role 名需为 2–32 位小写英文、数字、- 或 _");
+      setError(INVALID_MEEPLE_IDENTIFIER);
       return;
     }
     const nextKey = meepleKey(role);
     if (nextKey !== slot.key && definition.role_slots.some((item) => item.key === nextKey)) {
-      setError("该 role 名已被其他 Meeple 使用");
+      setError(DUPLICATE_MEEPLE_IDENTIFIER);
       return;
     }
     if (nextKey === slot.key && role === current) {
@@ -70,8 +83,8 @@ function MeepleRoleInput({ definition, slot, onDefinition }: {
 
   return (
     <label className="wft-slot-field">
-      <input value={value} aria-label="Role" maxLength={32}
-        placeholder="role 名，如 tester"
+      <input value={value} aria-label={MEEPLE_IDENTIFIER_LABEL} maxLength={32}
+        placeholder={MEEPLE_IDENTIFIER_PLACEHOLDER}
         onChange={(e) => setValue(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
@@ -133,6 +146,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
     <div className={`wft-inspector-body ${selectedStep || selectedEdge ? "has-context" : ""}`}>
       <section className="wft-panel wft-template-panel">
         <h3>模板信息</h3>
+        <p className="muted wft-panel-note">{LEGACY_TEMPLATE_NOTE}</p>
         <div className="field">
           <span>使用方式</span>
           <select value={meta.use_mode} onChange={(e) => ws.changeMeta({ use_mode: e.target.value as typeof meta.use_mode })}>
@@ -155,9 +169,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
       {draftSource && (
         <section className="wft-panel">
           <h3>草案角色映射</h3>
-          <p className="muted wft-panel-note">
-            保存草案时会把 Meeple 编译回具体角色；必须映射到来源任务中的角色。
-          </p>
+          <p className="muted wft-panel-note">{DRAFT_MAPPING_NOTE}</p>
           {used.map((key) => {
             const slot = slots.find((item) => item.key === key);
             return (
@@ -177,13 +189,13 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
       )}
 
       <section className="wft-panel wft-meeple-panel">
-        <h3>Meeple · {slots.length}</h3>
+        <h3>Meeple · {slots.length} <span className="muted">legacy v1</span></h3>
         <div className="wft-slots">
           {slots.map((slot) => (
             <div className="wft-slot" key={slot.key}>
               <div className="wft-slot-head">
                 <strong>{slot.label}</strong>
-                <code title="内部引用 ID；修改 Role 时同步更新">{slot.key}</code>
+                <code title={legacySlotKeyTitle()}>{slot.key}</code>
                 <span className={used.includes(slot.key) ? "wft-slot-used" : "muted"}>
                   {used.includes(slot.key) ? "使用中" : "未使用"}
                 </span>
@@ -204,7 +216,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                   onDefinition={ws.changeDefinition} />
                 <label className="wft-slot-field">
                   <select value={slot.bound_role || ""}
-                    title="绑定角色（可选）：有绑定时 Cindy 优先使用"
+                    title="legacy bound_role：模板默认建议（等同 v2 default_role），有建议时 Cindy 优先使用；最终绑定由工作流层 meeple_role_binding 决定"
                     onChange={(e) => {
                       const next = cloneDefinition(definition);
                       const target = next.role_slots.find((item) => item.key === slot.key);
@@ -229,13 +241,11 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
             </div>
           ))}
         </div>
-        <p className="muted wft-panel-note">
-          Meeple 是一类角色的代表。绑定角色优先；未绑定时由 Cindy 按 role 与步骤上下文匹配。
-        </p>
+        <p className="muted wft-panel-note">{MEEPLE_SCOPE_NOTE}</p>
         <div className="wft-add-meeple">
           <input value={meepleLabelInput} placeholder="中文名，如 测试工程师"
             onChange={(e) => setMeepleLabelInput(e.target.value)} />
-          <input value={meepleRoleInput} placeholder="role，如 tester" maxLength={32}
+          <input value={meepleRoleInput} placeholder={MEEPLE_IDENTIFIER_PLACEHOLDER} maxLength={32}
             onChange={(e) => setMeepleRoleInput(e.target.value)} />
           <button className="small" onClick={() => {
             const label = meepleLabelInput.trim();
@@ -245,11 +255,11 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
               return;
             }
             if (!ROLE_NAME_RE.test(role)) {
-              setMeepleError("role 名需为 2–32 位小写英文、数字、- 或 _");
+              setMeepleError(INVALID_MEEPLE_IDENTIFIER);
               return;
             }
             if (slots.some((slot) => slot.key === meepleKey(role))) {
-              setMeepleError(`role_${role} 已存在`);
+              setMeepleError(duplicateMeepleKeyMessage(role));
               return;
             }
             ws.addSlot(label, role);
@@ -316,7 +326,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                 <option value="plan_slices">循环计划</option>
               </select>
             </div>
-            <div className="field"><span>Meeple</span>
+            <div className="field"><span>{STEP_MEEPLE_LABEL}</span>
               <select value={selectedStep.role_slot} onChange={(e) => updateStep({ role_slot: e.target.value })}>
                 {slots.map((slot) => <option key={slot.key} value={slot.key}>{slot.label} · {slot.key}</option>)}
               </select>
@@ -450,7 +460,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                 <div className="field"><span>标题</span>
                   <input value={spec.title || ""} onChange={(e) => updateLoopPhase(phase, { title: e.target.value })} />
                 </div>
-                <div className="field"><span>Meeple</span>
+                <div className="field"><span>{LOOP_MEEPLE_LABEL}</span>
                   <select value={spec.role_slot} onChange={(e) => updateLoopPhase(phase, { role_slot: e.target.value })}>
                     {slots.map((slot) => <option key={slot.key} value={slot.key}>{slot.label} · {slot.key}</option>)}
                   </select>

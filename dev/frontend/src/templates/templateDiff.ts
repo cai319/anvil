@@ -118,7 +118,10 @@ function diffTemplateV2(before: WorkflowTemplateDefinitionV2 | null,
       continue;
     }
     for (const field of ["title", "kind", "meeple_slot", "entry", "acceptance",
-      "depends_on", "split_plan_producer_step_id"] as const) {
+      "depends_on", "split_plan_producer_step_id", "gate", "reviewer_meeple",
+      "verifier_meeple", "on_reject", "max_rework", "decision_authority",
+      "risk_level", "reversible", "decision_question", "decision_options",
+      "escalate", "evidence_required"] as const) {
       compareField(lines, id, field, old[field], step[field]);
     }
     const beforeLogical = new Map((old.loop?.body || []).map((item) => [item.logical_step_id, item]));
@@ -130,7 +133,11 @@ function diffTemplateV2(before: WorkflowTemplateDefinitionV2 | null,
           text: `Logical Step + ${id}.${lid} ${logical.title || ""}` });
         continue;
       }
-      for (const field of ["title", "meeple_slot", "entry", "acceptance", "depends_on"] as const) {
+      for (const field of ["title", "kind", "meeple_slot", "entry", "acceptance",
+        "depends_on", "gate", "reviewer_meeple", "verifier_meeple",
+        "on_reject", "max_rework", "decision_authority", "risk_level",
+        "reversible", "decision_question", "decision_options", "escalate",
+        "evidence_required"] as const) {
         compareField(lines, `${id}.${lid}`, field, oldItem[field], logical[field]);
       }
     }

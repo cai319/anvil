@@ -1,11 +1,18 @@
 import { BASE, authFetch, json, req } from "./http";
 
+/**
+ * Legacy v1 Meeple slot（旧字段 `role_slots`）。
+ *
+ * 模板层属于 Meeple；canonical v2 用 `meeple_key` / `meeple_slot` / `default_role`。
+ * Role 是工作流层的具体 `role_slug`，由 `meeple_role_binding` 最终绑定。
+ */
 export interface TemplateRoleSlot {
+  /** Legacy v1 key，例如 role_tester；v2 对应 `meeple_key`。 */
   key: string;
   label: string;
-  /** 通用英文 role 名，例如 tester；key 应为 role_<role>。 */
+  /** Legacy v1 Meeple 标识（`role_` 前缀的来源）；新模型使用 `meeple_key`。 */
   role?: string;
-  /** 可选：预先创建的角色 slug；套用时优先绑定。 */
+  /** Legacy v1 默认建议（等同 v2 `default_role`）；最终绑定由工作流层 `meeple_role_binding` 决定。 */
   bound_role?: string | null;
   description?: string;
   /** 兼容旧模板：不再作为新模板的主要配置方式。 */
@@ -15,6 +22,7 @@ export interface TemplateRoleSlot {
 export interface TemplateStep {
   id: string;
   title: string;
+  /** Legacy v1 Meeple 引用；canonical v2 字段为 `meeple_slot`。 */
   role_slot: string;
   kind?: "task" | "decision" | "plan_slices";
   depends_on?: string[];
@@ -30,6 +38,7 @@ export interface TemplateStep {
 }
 
 export interface TemplateLoopPhase {
+  /** Legacy v1 Meeple 引用；canonical v2 字段为 `meeple_slot`。 */
   role_slot: string;
   title?: string;
   instructions?: string;
@@ -51,6 +60,7 @@ interface TemplateLoop {
 
 export interface WorkflowTemplateDefinition {
   schema_version?: number;
+  /** Legacy v1 Meeple 列表；canonical v2 为 `meeple_slots`。 */
   role_slots: TemplateRoleSlot[];
   steps: TemplateStep[];
   loop?: TemplateLoop | null;
@@ -73,14 +83,41 @@ export interface TemplateMeeple {
   suggested_roles?: string[];
 }
 
-export type TemplateStepKind = "flat" | "loop" | "split_plan";
+export type TemplateStepKind = "flat" | "loop" | "split_plan" | "decision";
+export type TemplateLogicalStepKind = "task" | "decision";
 export type TemplateLoopKind = "delivery" | "verification" | "integration" | "refactor";
+export type TemplateDecisionAuthority = "" | "ai" | "human" | "joint";
+export type TemplateRiskLevel = "normal" | "high" | "critical";
+export type DecisionOptionDecision = "approve" | "reject" | "escalate";
 
-export interface TemplateLogicalStep {
+export interface TemplateDecisionOption {
+  decision: DecisionOptionDecision;
+  label?: string;
+  requires_note?: boolean;
+}
+
+/** Decision / gate metadata shared by steps and logical steps (#273). */
+export interface TemplateDecisionFields {
+  gate?: boolean;
+  on_reject?: string[];
+  max_rework?: number;
+  decision_authority?: TemplateDecisionAuthority;
+  risk_level?: TemplateRiskLevel;
+  reversible?: boolean;
+  decision_question?: string;
+  decision_options?: TemplateDecisionOption[];
+  escalate?: string[];
+  evidence_required?: boolean;
+}
+
+export interface TemplateLogicalStep extends TemplateDecisionFields {
   logical_step_id: string;
+  kind?: TemplateLogicalStepKind;
   title?: string;
   instructions?: string;
   meeple_slot?: string;
+  reviewer_meeple?: string | null;
+  verifier_meeple?: string | null;
   entry?: string[];
   acceptance?: string[];
   depends_on?: string[];
@@ -94,7 +131,7 @@ export interface TemplateLoopV2 {
   body: TemplateLogicalStep[];
 }
 
-export interface TemplateStepV2 {
+export interface TemplateStepV2 extends TemplateDecisionFields {
   step_id: string;
   kind?: TemplateStepKind;
   title?: string;
