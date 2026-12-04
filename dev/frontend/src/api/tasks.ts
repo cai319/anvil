@@ -131,6 +131,8 @@ export interface ClarificationState {
   thinking: boolean;
   stale_reason: string | null;
   can_start: boolean;
+  has_active_run?: boolean;
+  can_retry?: boolean;
   can_confirm: boolean;
   can_skip: boolean;
   can_edit: boolean;

@@ -75,6 +75,10 @@ def _pump_role_exit(db_path: str, orchestrator, role: str, code: int,
 
     排队中的 run 仍是 running，但并未被这个进程执行；它们由 daemon 的队列恢复
     继续投递，不能在这里被连带判失败。
+
+    ``resume_unavailable`` 是恢复路径而非终态：清 run 的会话标记后重投同一 run；
+    预算耗尽才判 failed，并恢复 clarify 任务状态。该分支不能再走普通
+    ``process_exit``，否则会把一个可重试的 run 直接判死。
     """
     if not run_id:
         return
@@ -82,6 +86,7 @@ def _pump_role_exit(db_path: str, orchestrator, role: str, code: int,
     # 不写 failed/agent_exit_143，也不消耗失败预算。显式 failure_class 仍优先。
     if shutdown_service.is_shutting_down() and not failure_class:
         return
+    retry = False
     c = open_conn(db_path)
     try:
         row = c.execute(
@@ -89,22 +94,42 @@ def _pump_role_exit(db_path: str, orchestrator, role: str, code: int,
             f"AND status IN ({run_status.sql_list(run_status.EXECUTING_RUN_STATUSES)})",
             (run_id, role),
         ).fetchone()
-    finally:
-        c.close()
-    if row is None:
-        return
-    try:
-        payload = {
-            "exit_code": code,
-            "observed_started_at": row["started_at"],
-        }
-        if failure_class:
-            payload["failure_class"] = failure_class
-        if failure_message:
-            payload["failure_message"] = failure_message
-        orchestrator.pump(db_path, row["id"], "process_exit", payload)
+        if row is None:
+            return
+        if failure_class == "resume_unavailable":
+            outcome = runs_service.recover_run_after_session_loss(
+                c, row["id"],
+                reason=failure_message or "resume session unavailable",
+                failure_message=failure_message)
+            if outcome == "failed":
+                run = runs_service.get_run(c, row["id"]) or {}
+                if (str(run.get("origin") or "") == "clarify"
+                        and run.get("task_id")):
+                    from .services import clarification
+                    clarification.recover_after_failed_run(
+                        c, run["task_id"], run_id=row["id"],
+                        reason=failure_message or "resume_unavailable")
+            elif outcome == "retry":
+                retry = True
+        else:
+            payload = {
+                "exit_code": code,
+                "observed_started_at": row["started_at"],
+            }
+            if failure_class:
+                payload["failure_class"] = failure_class
+            if failure_message:
+                payload["failure_message"] = failure_message
+            orchestrator.pump(db_path, row["id"], "process_exit", payload)
     except Exception:  # noqa: BLE001
         pass
+    finally:
+        c.close()
+    if retry and orchestrator is not None:
+        try:
+            orchestrator.pump(db_path, run_id, "wake", {})
+        except Exception:  # noqa: BLE001 —— 失败时 scheduler 会拾取 created run
+            pass
 
 
 def _handle_context_overflow(db_path: str, orchestrator, run_id: str, reason: str,

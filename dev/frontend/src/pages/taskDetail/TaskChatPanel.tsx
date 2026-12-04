@@ -480,6 +480,14 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                               ? "启动（Cindy 识别知识仓库）"
                               : "启动并执行"}</button>
             )}
+            {clarification?.can_retry && (
+              <button
+                className="small"
+                disabled={busy}
+                title="上一次澄清没有继续运行；重新开始一轮澄清"
+                onClick={() => act(() => api.startClarification(id))}
+              >重新澄清</button>
+            )}
             {task.status === "in_progress" && (
               <>
                 <button onClick={() => act(() => api.unclaimTask(id))} disabled={busy}>放弃</button>

@@ -380,6 +380,10 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
         status == "in_progress"
         and tasks_service.waiting_for_human(
             conn, task_id, str(task.get("planner") or "cindy")))
+    has_active_run = _has_active_run(conn, task_id)
+    # 澄清中途 run 失败/消失时，允许 human 用同一入口重新开始；有活跃 run 时仍拒绝。
+    can_retry = (status == "in_progress" and not has_active_run
+                 and can_clarify(conn, task_id))
     # 轮次是派生值：按实际 grill 问题消息校准，兼容旧版按对话次数累计的数据。
     round_no = (sync_question_rounds(conn, task) if status == "in_progress"
                 else int(task.get("clarification_round") or 0))
@@ -400,15 +404,54 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
         "plan_shape": plan_shape,
         "stale_reason": "任务定义已变更" if status == "stale" else None,
         "waiting_for_human": waiting_for_human,
+        "has_active_run": has_active_run,
         # 已发出问题并等待 human 时，即使 run 仍残留 running 也不再显示思考动画。
         "thinking": _is_thinking(conn, task, status) and not waiting_for_human,
         "can_start": status in ("none", "stale", "skipped")
         and can_clarify(conn, task_id),
+        "can_retry": can_retry,
         "can_confirm": (status in ACTIVE_STATUSES and ready
                         and not open_questions["blocking"]),
         "can_skip": status in ACTIVE_STATUSES,
         "can_edit": can_edit,
     }
+
+
+def recover_after_failed_run(conn: sqlite3.Connection, task_id: str, *,
+                             run_id: str, reason: str | None = None) -> dict | None:
+    """clarify run 失败/放弃后恢复任务可操作性。
+
+    只在 ``clarification_status='in_progress'`` 且没有其它活跃 clarify run 时生效：
+    - 没有简报 → ``none``（UI 重新给「开始澄清」入口）；
+    - 已有简报 → ``stale``（保留草稿，但要求重新确认）。
+    状态写入走 CAS，绝不覆盖并发确认/跳过。
+    """
+    task = _require_task(conn, task_id)
+    if str(task.get("clarification_status") or "none") != "in_progress":
+        return None
+    placeholders = run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)
+    other = conn.execute(
+        f"SELECT 1 FROM runs WHERE task_id=? AND origin='clarify' AND id<>? "
+        f"AND status IN ({placeholders}) LIMIT 1",
+        (task_id, run_id, *run_status.ACTIVE_RUN_STATUSES)).fetchone()
+    if other is not None:
+        return None
+    brief = task.get("intent_brief")
+    target = "stale" if isinstance(brief, dict) and brief else "none"
+    now = now_iso()
+    changed = tasks_service.update_task_fields(
+        conn, task_id,
+        fields={"clarification_status": target},
+        extra_where="clarification_status='in_progress'", now=now)
+    if changed != 1:
+        return None
+    ledger.emit(
+        conn, "clarification.run_failed", task_id=task_id, run_id=run_id,
+        actor_type="system", actor="system",
+        payload={"run_id": run_id, "reason": reason or "clarify run failed",
+                 "from_status": "in_progress", "status": target})
+    conn.commit()
+    return get_state(conn, task_id)
 
 
 # ---- 迁移 -----------------------------------------------------------------
@@ -424,7 +467,11 @@ def start(conn: sqlite3.Connection, task_id: str, *,
             "clarification is not available for this task: only Cindy's first "
             "planning phase on a fresh, non-executed task can be clarified")
     status = str(task.get("clarification_status") or "none")
-    if status not in ("none", "stale", "skipped"):
+    # 失败/消失的澄清 run 不会自行复活：没有活跃 run 时允许 human 重新开始
+    # （状态仍是 in_progress，否则 UI 只剩一个无法操作的「澄清中」）。
+    active_run = _has_active_run(conn, task_id)
+    if status not in ("none", "stale", "skipped") and not (
+            status == "in_progress" and not active_run):
         raise ConflictError(f"task {task_id} clarification is {status}")
     now = now_iso()
     changed = tasks_service.update_task_fields(

@@ -18,8 +18,8 @@ from ..util import decode_child_output, jdumps, now_iso
 from . import runtime_errors, sandbox as sandbox_service
 from .daemon_common import (
     _Role, _SpawnSpec, _attachment_chars, _clean_env,
-    _is_context_overflow, _is_payload_overflow, clear_session,
-    extract_turn_usage, logger,
+    _is_context_overflow, _is_payload_overflow, _is_resume_unavailable,
+    clear_session, extract_turn_usage, logger,
 )
 
 
@@ -189,10 +189,12 @@ class RuntimeProcessMixin:
                 pass
         r.proc = proc
         r.proc_generation += 1
-        # 新进程不继承上一代的溢出标记。
+        # 新进程不继承上一代的溢出/恢复标记。
         r.context_overflow = False
         r.context_overflow_reason = None
         r.context_overflow_proc = None
+        r.resume_unavailable = None
+        r.spawned_with_resume = resume
         self._log(r.role,
                   f"[anvil] spawn {spec.executable} {' '.join(str(a) for a in args)}")
         r.session_id = sid
@@ -224,6 +226,25 @@ class RuntimeProcessMixin:
         conn.commit()
         return token
 
+    def _flag_resume_unavailable(self, r: _Role, proc, text: str) -> None:
+        """记录 resume 丢失：清内存会话、置 CIC，并结束坏进程。
+
+        磁盘槽位的清理在退出路径统一做（与其它失败重置走同一处），这里先保证
+        旧 session id 不会在退出竞态窗口里被写回。
+        """
+        with r.lock:
+            if r.proc is not proc:
+                return
+            r.resume_unavailable = str(text or "")[:500]
+            r.session_id = None
+            r.session_provisional = False
+            r.context_tokens = 0
+            r.cic_pending = True
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001
+            pass
+
     def _reader_loop(self, r: _Role) -> None:
         proc = r.proc
         assert proc is not None and proc.stdout is not None
@@ -237,6 +258,11 @@ class RuntimeProcessMixin:
                     continue
                 if not line.startswith("{"):
                     self._log(r.role, line)  # claude 的警告行（如 unrecognized_model）
+                    # `--resume` 找不到会话时 CLI 会打印该行并立即退出；记为
+                    # resume_unavailable，由退出路径清会话 + 新会话重投。
+                    if r.spawned_with_resume and _is_resume_unavailable(line):
+                        self._flag_resume_unavailable(r, proc, line)
+                        break
                     if _is_payload_overflow(line):
                         if r.proc is proc:
                             self._begin_context_overflow(r, "payload", proc)
@@ -253,6 +279,11 @@ class RuntimeProcessMixin:
                     continue
                 if r.proc is not proc:
                     return
+                # 结构化错误事件里也可能带 resume 丢失文本（不同 CLI/runtime）。
+                if (r.spawned_with_resume and _is_resume_unavailable(line)
+                        and (ev.get("is_error") or ev.get("isApiErrorMessage"))):
+                    self._flag_resume_unavailable(r, proc, line)
+                    break
                 # 工具级启动失败（EPERM/ENOENT/sandbox deny）：这是环境坏了，不是
                 # “等待下一条消息”。立即终止进程并给 run 打 runtime_env_error，
                 # 让 process_exit 判失败，而不是在 55 秒后静默 suspend。
@@ -437,6 +468,7 @@ class RuntimeProcessMixin:
         exit_run_id: str | None = None
         env_error: str | None = None
         env_error_run: str | None = None
+        resume_error: str | None = None
         was_current = False
         suppress = False
         reset_key: str | None = None
@@ -451,8 +483,10 @@ class RuntimeProcessMixin:
             env_error_run = r.runtime_env_error_run or r.current_run_id
             r.runtime_env_error = None
             r.runtime_env_error_run = None
+            resume_error = r.resume_unavailable
+            r.resume_unavailable = None
             auto_reset = (
-                (code not in (None, 0) or bool(env_error))
+                (code not in (None, 0) or bool(env_error) or bool(resume_error))
                 and not suppress
                 and not self._shutting_down
                 and config.RESET_SESSION_ON_FAILURE
@@ -460,7 +494,9 @@ class RuntimeProcessMixin:
             exit_run_id = r.current_run_id
             r.proc = None
             self._clear_current_locked(r)
-            if auto_reset:
+            # resume 丢失必须清槽，即使 RESET_SESSION_ON_FAILURE 被关掉；
+            # 否则下一轮还会 --resume 同一个不存在的会话。
+            if auto_reset or resume_error:
                 reset_key = r.context_key
                 r.session_id = None
                 r.session_provisional = False
@@ -486,6 +522,8 @@ class RuntimeProcessMixin:
         conn = open_conn(self.db_path)
         try:
             note = f"auto reset after exit code {code}" if auto_reset else None
+            if resume_error:
+                note = f"resume_unavailable: {resume_error}"
             if env_error:
                 note = f"runtime_env_error: {env_error}"
             if overflow_run_id:
@@ -521,7 +559,13 @@ class RuntimeProcessMixin:
                 # 只把实际执行的 run 交给编排器；排队 run 由 queue recovery 处理。
                 # 环境错误即使 CLI 退出码为 0 也必须作为失败泵入。
                 target_run = env_error_run or exit_run_id
-                if env_error:
+                if resume_error:
+                    # resume 丢失是独立失败类：main.py 会清 run 会话并重投同一 run，
+                    # 不能再走普通 process_exit 把它判死。
+                    self.on_exit(r.role, 0 if code is None else code, target_run,
+                                 failure_class="resume_unavailable",
+                                 failure_message=resume_error)
+                elif env_error:
                     self.on_exit(r.role, 0 if code is None else code, target_run,
                                  failure_class="runtime_env_error",
                                  failure_message=env_error)

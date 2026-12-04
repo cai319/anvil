@@ -621,6 +621,69 @@ def reset_run_for_redelivery(conn: sqlite3.Connection, run_id: str, *,
     return "retry"
 
 
+def recover_run_after_session_loss(conn: sqlite3.Connection, run_id: str, *,
+                                   max_attempts: int | None = None,
+                                   reason: str = "",
+                                   failure_message: str | None = None) -> str:
+    """`--resume` 的目标会话已不存在：同一 run 清会话后自动重投，或超限失败。
+
+    Claude Code 在磁盘上找不到会话时会立即以非零码退出；这里不创建新 run，
+    而是清掉 run 的认证会话标记并把状态退回 ``created``，让下一次 ``wake``
+    用新会话 + CIC 重投同一份工作。``recovery_count`` 是唯一预算，超过
+    ``RESUME_FALLBACK_MAX_ATTEMPTS`` 后判 ``failed/resume_unavailable``。
+
+    返回 ``retry`` / ``failed`` / ``skip``。终态、等人工或并发终态的 run 一律
+    ``skip``，不消耗预算。
+    """
+    row = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+    if row is None or is_terminal_status(row["status"]):
+        return "skip"
+    run = dict(row)
+    # 等待人工的挂起 run 绝不能自动重投（HITL 必须由 human 推动）。
+    if str(run.get("status")) == run_status.SUSPENDED_RUN_STATUSES[0] \
+            and not suspended_auto_recoverable(conn, run):
+        return "skip"
+    if run.get("task_id") and run.get("role_slug") and tasks_service.waiting_for_human(
+            conn, run["task_id"], run["role_slug"], run.get("cycle_key"),
+            step_id=run.get("step_id"), since=run.get("started_at")):
+        return "skip"
+    limit = (int(config.RESUME_FALLBACK_MAX_ATTEMPTS)
+             if max_attempts is None else int(max_attempts))
+    attempt = int(run.get("recovery_count") or 0) + 1
+    cur = conn.execute(
+        "UPDATE runs SET recovery_count=?, native_session_id=NULL, "
+        "started_at=?, ended_at=NULL WHERE id=? AND status NOT IN "
+        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})",
+        (attempt, now_iso(), run_id),
+    )
+    conn.commit()
+    if cur.rowcount != 1:
+        return "skip"
+    if attempt <= max(0, limit):
+        if not set_status(conn, run_id, "created",
+                          from_statuses=run_status.ACTIVE_RUN_STATUSES):
+            return "skip"
+        outcome = "retry"
+    else:
+        if not set_status(conn, run_id, "failed", ended_at=now_iso(),
+                          failure_class="resume_unavailable",
+                          failure_message=failure_message,
+                          from_statuses=run_status.ACTIVE_RUN_STATUSES):
+            return "skip"
+        # 预算耗尽后不再交给通用 failed-run 恢复，避免同一故障无限换新 run。
+        mark_recovery_exhausted(conn, run_id, from_statuses=("failed",))
+        outcome = "failed"
+    ledger.emit_audit(
+        conn, role_slug=run.get("role_slug"), task_id=run.get("task_id"),
+        action="session.resume_unavailable",
+        payload=jdumps({"run_id": run_id, "reason": reason,
+                        "attempt": attempt, "max_attempts": limit,
+                        "outcome": outcome}),
+        now=now_iso())
+    conn.commit()
+    return outcome
+
+
 def register_context_overflow(conn: sqlite3.Connection, run_id: str, *,
                               max_retries: int, reason: str = "") -> str:
     """上下文溢出后的 run 处置：清会话回 created 重投，或超限判失败。
