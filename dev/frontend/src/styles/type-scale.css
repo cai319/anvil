@@ -2179,6 +2179,24 @@ select { height: var(--control-h); }
   font-size: var(--fs-meta);
   white-space: nowrap;
 }
+.wft-generation-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.wft-generation-badge.legacy {
+  border-color: #a16207;
+  color: #fbbf24;
+}
+.wft-generation-badge.v2 {
+  border-color: #2563eb;
+  color: #93c5fd;
+}
 .wft-toolbar-spacer { flex: 1 1 auto; }
 .wft-canvas {
   position: relative;

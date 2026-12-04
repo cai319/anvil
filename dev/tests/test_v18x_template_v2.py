@@ -714,3 +714,169 @@ def test_concrete_to_v2_preserves_gate_reviewer_and_decision_meta():
     assert by_id["S2"]["kind"] == "decision"
     assert by_id["S2"]["decision_authority"] == "human"
     assert by_id["S2"]["on_reject"] == ["S1"]
+
+
+# ---- #275: v1 legacy template migration ----------------------------------
+
+LEGACY_V1 = {
+    "schema_version": 1,
+    "role_slots": [
+        {"key": "role_lead", "label": "负责人", "role": "lead",
+         "bound_role": "pm"},
+        {"key": "role_executor", "label": "执行", "role": "executor",
+         "bound_role": "developer"},
+        {"key": "role_verifier", "label": "验证", "role": "verifier",
+         "bound_role": "tester"},
+    ],
+    "steps": [
+        {"id": "P1", "title": "切片计划", "kind": "plan_slices",
+         "role_slot": "role_lead", "depends_on": [], "acceptance": ["切片清单"]},
+        {"id": "F1", "title": "报告", "role_slot": "role_lead",
+         "depends_on": ["P1"], "acceptance": ["完成"]},
+    ],
+    "loop": {
+        "from": "P1",
+        "scope": {"role_slot": "role_lead", "title": "范围"},
+        "execute": {"role_slot": "role_executor", "title": "执行"},
+        "verify": {"role_slot": "role_verifier", "title": "验证"},
+        "fix": {"role_slot": "role_executor", "title": "修复"},
+        "verify2": {"role_slot": "role_verifier", "title": "复验"},
+        "decide": {"role_slot": "role_lead", "title": "决策", "max_rework": 2},
+    },
+    "feedback_rules": ["反馈规则"],
+    "verification": [{"cell": "c", "method": "m",
+                      "verifier_slot": "role_verifier"}],
+}
+
+
+def test_migrate_legacy_loop_to_v2_logical_steps():
+    import copy
+    original = copy.deepcopy(LEGACY_V1)
+    warnings: list[str] = []
+    migrated = migrate_legacy_template(LEGACY_V1, warnings=warnings)
+    assert [i for i in validate_template_v2(migrated)
+            if i["severity"] == "error"] == []
+    assert migrated["schema_version"] == 2
+    assert {slot["meeple_key"] for slot in migrated["meeple_slots"]} == {
+        "meeple_lead", "meeple_executor", "meeple_verifier"}
+    steps = {step["step_id"]: step for step in migrated["steps"]}
+    assert steps["P1"]["kind"] == "split_plan"
+    assert steps["P1"]["meeple_slot"] == "meeple_lead"
+    assert steps["F1"]["kind"] == "flat"
+    loop_step = next(step for step in migrated["steps"]
+                     if step["kind"] == "loop")
+    assert loop_step["split_plan_producer_step_id"] == "P1"
+    body = loop_step["loop"]["body"]
+    assert [item["logical_step_id"] for item in body] == [
+        "scope", "execute", "verify", "fix", "verify2", "decide"]
+    assert body[-1]["kind"] == "decision"
+    assert body[-1]["depends_on"] == ["verify2"]
+    assert body[-1]["on_reject"] == ["scope"]
+    assert any("feedback_rules" in w for w in warnings)
+    assert any("verification" in w for w in warnings)
+    # 迁移绝不能原地修改来源 v1 definition。
+    assert LEGACY_V1 == original
+
+
+def test_migrate_legacy_preserves_gate_and_reviewer():
+    legacy = {
+        "schema_version": 1,
+        "role_slots": [
+            {"key": "role_exec", "label": "执行", "bound_role": "developer"},
+            {"key": "role_rev", "label": "审核", "bound_role": "tester"},
+        ],
+        "steps": [{
+            "id": "S1", "title": "x", "role_slot": "role_exec",
+            "reviewer_slot": "role_rev", "gate": True,
+        }],
+    }
+    migrated = migrate_legacy_template(legacy)
+    assert [i for i in validate_template_v2(migrated)
+            if i["severity"] == "error"] == []
+    step = migrated["steps"][0]
+    assert step["gate"] is True
+    assert step["verifier_meeple"] == "meeple_rev"
+
+
+def test_migrate_legacy_plan_slices_without_loop_becomes_split_plan():
+    legacy = {
+        "schema_version": 1,
+        "role_slots": [{"key": "role_lead", "label": "负责人"}],
+        "steps": [{"id": "P1", "title": "切片", "kind": "plan_slices",
+                   "role_slot": "role_lead"}],
+    }
+    migrated = migrate_legacy_template(legacy)
+    assert migrated["steps"][0]["kind"] == "split_plan"
+    assert [i for i in validate_template_v2(migrated)
+            if i["severity"] == "error"] == []
+
+
+def test_migrate_legacy_rejects_missing_step_role():
+    legacy = {
+        "schema_version": 1,
+        "role_slots": [{"key": "role_lead", "label": "负责人"}],
+        "steps": [{"id": "S1", "title": "无角色"}],
+    }
+    with pytest.raises(ConflictError, match="role_slot"):
+        migrate_legacy_template(legacy)
+
+
+def test_migrate_template_to_v2_creates_draft_and_keeps_published(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        tpl = templates_service.create_template(
+            conn, "legacy v1", definition=LEGACY_V1)
+        published = templates_service.publish(conn, tpl["id"])
+        published_definition = published["published"]["definition"]
+        assert published["published_version"] == 1
+
+        result = templates_service.migrate_template_to_v2(conn, tpl["id"])
+        assert result["draft"]["definition"]["schema_version"] == 2
+        assert isinstance(result["migration_warnings"], list)
+        assert result["migration_warnings"]
+
+        reloaded = templates_service.get_template(conn, tpl["id"])
+        assert reloaded["published_version"] == 1
+        assert reloaded["published"]["definition"] == published_definition
+        assert reloaded["draft"]["definition"]["schema_version"] == 2
+    finally:
+        conn.close()
+
+
+def test_migrate_template_to_v2_failure_keeps_v1_definition(tmp_path):
+    import json
+
+    conn = _conn(tmp_path)
+    try:
+        tpl = templates_service.create_template(
+            conn, "legacy v1", definition=LEGACY_V1)
+        bad = {
+            "schema_version": 1,
+            "role_slots": [{"key": "role_lead", "label": "负责人"}],
+            "steps": [{"id": "S1", "title": "缺少角色的步骤"}],
+        }
+        conn.execute(
+            "UPDATE workflow_template_versions SET definition_json=? "
+            "WHERE template_id=? AND version=1",
+            (json.dumps(bad), tpl["id"]))
+        conn.commit()
+
+        with pytest.raises(ConflictError, match="role_slot"):
+            templates_service.migrate_template_to_v2(conn, tpl["id"])
+
+        row = conn.execute(
+            "SELECT definition_json FROM workflow_template_versions "
+            "WHERE template_id=? AND version=1", (tpl["id"],)).fetchone()
+        assert json.loads(row["definition_json"]) == bad
+    finally:
+        conn.close()
+
+
+def test_migrate_template_to_v2_rejects_v2_template(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        tpl = templates_service.create_template(conn, "v2", definition=VALID)
+        with pytest.raises(ConflictError, match="already v2|已经是 v2"):
+            templates_service.migrate_template_to_v2(conn, tpl["id"])
+    finally:
+        conn.close()

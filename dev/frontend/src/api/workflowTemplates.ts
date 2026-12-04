@@ -193,6 +193,13 @@ export interface WorkflowTemplate {
   updated_at: string;
   has_draft?: boolean;
   has_published?: boolean;
+  /** 当前 draft（优先）或 published 的 schema_version；列表徽标用。 */
+  schema_version?: number | null;
+  /** true 表示 v1 legacy 模板；列表/编辑器只读并可显式迁移到 v2。 */
+  legacy?: boolean;
+  /** 迁移到 v2 后返回的提示（不静默丢弃无法转换的内容）。 */
+  migration_warnings?: string[];
+  migration_issues?: TemplateValidationIssue[];
   usage_count?: number;
   active_workflow_count?: number;
   active_seed_count?: number;
@@ -218,6 +225,11 @@ export const workflowTemplatesApi = {
     req("POST", "/workflow-templates", body).then((r) => json<WorkflowTemplate>(r)),
   saveWorkflowTemplateDraft: (id: string, body: Record<string, unknown>): Promise<WorkflowTemplate> =>
     req("PUT", `/workflow-templates/${id}/draft`, body).then((r) => json<WorkflowTemplate>(r)),
+  /** 显式把 v1 legacy 模板迁移为 v2 草稿；失败时服务端保持 v1 原样。 */
+  migrateWorkflowTemplateToV2: (id: string, baseRevision?: number): Promise<WorkflowTemplate> =>
+    req("POST", `/workflow-templates/${id}/migrate-v2`, {
+      base_revision: baseRevision,
+    }).then((r) => json<WorkflowTemplate>(r)),
   validateWorkflowTemplate: (id: string, body: Record<string, unknown> = {}): Promise<{ issues: TemplateValidationIssue[] }> =>
     req("POST", `/workflow-templates/${id}/validate`, body).then((r) => json(r)),
   publishWorkflowTemplate: (id: string, changeNote?: string): Promise<WorkflowTemplate> =>

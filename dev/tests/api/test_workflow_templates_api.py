@@ -455,3 +455,43 @@ async def test_v2_template_publish_apply_rollback(client, seeded):
     assert rolled.json()["draft_version"] == 2
     assert rolled.json()["draft"]["definition"]["schema_version"] == 2
 
+
+@pytest.mark.asyncio
+async def test_migrate_v1_template_to_v2_keeps_published(client):
+    template = await _published_template(client)
+    tid = template["id"]
+
+    listed = await client.get(f"{API}/workflow-templates",
+                              headers=human_headers())
+    assert listed.status_code == 200, listed.text
+    item = next(row for row in listed.json() if row["id"] == tid)
+    assert item["legacy"] is True
+    assert item["schema_version"] == 1
+
+    migrated = await client.post(
+        f"{API}/workflow-templates/{tid}/migrate-v2",
+        headers=human_headers(), json={})
+    assert migrated.status_code == 200, migrated.text
+    body = migrated.json()
+    assert body["draft"]["definition"]["schema_version"] == 2
+    assert isinstance(body["migration_warnings"], list)
+
+    reloaded = await client.get(f"{API}/workflow-templates/{tid}",
+                                headers=human_headers())
+    assert reloaded.status_code == 200, reloaded.text
+    reloaded_body = reloaded.json()
+    assert reloaded_body["published_version"] == 1
+    assert reloaded_body["published"]["definition"]["schema_version"] == 1
+    assert reloaded_body["draft"]["definition"]["schema_version"] == 2
+
+    listed = await client.get(f"{API}/workflow-templates",
+                              headers=human_headers())
+    item = next(row for row in listed.json() if row["id"] == tid)
+    assert item["legacy"] is False
+    assert item["schema_version"] == 2
+
+    again = await client.post(
+        f"{API}/workflow-templates/{tid}/migrate-v2",
+        headers=human_headers(), json={})
+    assert again.status_code == 409, again.text
+

@@ -85,7 +85,20 @@ export function WorkflowEditor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                 ? "已归档 · 只读"
                 : ws.dirty ? "未保存" : ws.template?.published_version ? `已发布 v${ws.template.published_version}` : "草稿"}
           </span>
+          {ws.legacy && (
+            <span className="wft-generation-badge legacy"
+              title="v1 legacy 模板：只读，不再提供 +循环/切片计划编辑">
+              legacy v1 · 只读
+            </span>
+          )}
           <span className="wft-toolbar-spacer" />
+          {ws.canMigrate && (
+            <button className="primary small" onClick={ws.migrateToV2}
+              disabled={ws.busy}
+              title="显式把 v1 模板迁移为 v2 草稿；失败不会修改原 v1 模板">
+              迁移到 v2
+            </button>
+          )}
           <button className="small" onClick={ws.onSave} disabled={!ws.editable || ws.busy}>
             {ws.draftSource ? "保存草案" : "保存草稿"}
           </button>
@@ -107,8 +120,16 @@ export function WorkflowEditor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
         <div className="wft-toolbar-row wft-toolbar-tools">
           <button className="small" onClick={ws.undo} disabled={!ws.editable || !ws.past.length} title="撤销"><Icon name="refresh" size={12} />撤销</button>
           <button className="small" onClick={ws.redo} disabled={!ws.editable || !ws.future.length} title="重做"><Icon name="refresh" size={12} />重做</button>
-          <button className="small" onClick={() => ws.addNewStep("task")} disabled={!ws.editable}>+ 步骤</button>
-          <button className="small" onClick={ws.addNewLoop} disabled={!ws.editable}>+ 循环</button>
+          <button className="small" onClick={() => ws.addNewStep("task")}
+            disabled={!ws.editable}
+            title={ws.legacy ? "v1 legacy 模板只读；请先迁移到 v2" : "新增步骤"}>
+            + 步骤
+          </button>
+          <button className="small" onClick={ws.addNewLoop}
+            disabled={!ws.editable}
+            title={ws.legacy ? "v1 legacy 模板只读；请先迁移到 v2" : "新增循环"}>
+            + 循环
+          </button>
           <button className="small" onClick={ws.applyLayout} disabled={!ws.editable}>自动布局</button>
           <button className="small" onClick={ws.fitView} disabled={!ws.hasSelection}>适应视图</button>
           <button className="small" onClick={ws.onValidate} disabled={!ws.template || ws.busy}>校验</button>
@@ -123,9 +144,11 @@ export function WorkflowEditor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
       {ws.notice && <p className="muted wft-notice">{ws.notice}</p>}
       {ws.hasSelection && (
         <p className="muted wft-canvas-hint">
-          {ws.archived
-            ? "该模板已归档，当前为只读视图；可在右上角删除模板。"
-            : "拖节点右侧锚点到目标左侧锚点新建依赖；单击连线选中，按 Delete/Backspace 或使用右侧检查器删除；拖动选中连线的端点可改接。橙色虚线是决策节点的打回边。"}
+          {ws.legacy
+            ? "该模板是 v1 legacy，当前只读；请点击「迁移到 v2」后在 v2 编辑器继续调整。"
+            : ws.archived
+              ? "该模板已归档，当前为只读视图；可在右上角删除模板。"
+              : "拖节点右侧锚点到目标左侧锚点新建依赖；单击连线选中，按 Delete/Backspace 或使用右侧检查器删除；拖动选中连线的端点可改接。橙色虚线是决策节点的打回边。"}
         </p>
       )}
       <div className="wft-canvas">
