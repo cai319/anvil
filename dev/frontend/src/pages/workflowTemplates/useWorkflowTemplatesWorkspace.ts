@@ -31,6 +31,7 @@ import {
   type TemplateLayout,
 } from "../../templates/editorModel";
 import { draftWorkbenchReadOnly } from "../../templates/draftView";
+import { concreteToV2Definition } from "../../templates/concreteToV2";
 import {
   makeEdges,
   makeNodes,
@@ -193,9 +194,35 @@ export function useWorkflowTemplatesWorkspace() {
     throw new Error(reason);
   };
 
+  /**
+   * 把只读待审草案一次性复制为 v2 模板。
+   *
+   * 转换只读取 draft.tree，不写回草案；同一 Role 复用同一 Meeple slot。
+   * 无法在 v2 表达（artifact cycles/预置 cycle）时明确报错，不降级 v1。
+   */
+  const copyDraftToV2 = async () => {
+    if (!draftSource) return;
+    setBusy(true); setError(null);
+    try {
+      const { definition: v2Definition, warnings } =
+        concreteToV2Definition(draftSource.tree);
+      const created = await api.createWorkflowTemplate({
+        name: `${meta.name || "工作流草案"} · v2 模板`,
+        description: meta.description || "",
+        definition: v2Definition as unknown as WorkflowTemplateDefinition,
+        layout: {},
+        use_mode: meta.use_mode,
+      });
+      await refresh(created.id);
+      setNotice(warnings.length
+        ? `已复制为 v2 模板；待审草案保持不变。提示：${warnings.join("；")}`
+        : "已复制为 v2 模板；待审草案保持不变。");
+    } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  };
+
   const saveAsTemplate = async () => {
     if (draftWorkbenchReadOnly(draftSource)) {
-      const reason = "待审 workflow 草案只读，不能另存为 v1 模板；请先审批或使用后续的 v2 转换入口。";
+      const reason = "待审 workflow 草案只读，不能另存为 v1 模板；请使用「复制为 v2 模板」。";
       setError(reason);
       throw new Error(reason);
     }
@@ -582,6 +609,7 @@ export function useWorkflowTemplatesWorkspace() {
     loadTemplate,
     loadDraft,
     saveDraftSource,
+    copyDraftToV2,
     saveAsTemplate,
     commit,
     changeDefinition,

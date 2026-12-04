@@ -1116,13 +1116,33 @@ def render_seed_for_prompt(conn: sqlite3.Connection, task: dict) -> str:
 
 def import_definition(conn: sqlite3.Connection, definition: dict, *,
                       source_kind: str, source_ref: dict,
-                      name: str, created_by: str = "human") -> dict:
-    """把已落/草案 workflow definition 转成 role-slot 模板草稿。"""
+                      name: str, created_by: str = "human",
+                      target_schema_version: int = 2) -> dict:
+    """把已落/草案 workflow definition 转成模板草稿。
+
+    默认转成 canonical v2 模板（Meeple/Logical Step）；显式传
+    ``target_schema_version=1`` 时才走 legacy role-slot 模板。v2 转换失败会
+    抛错，不会静默降级回 v1。
+    """
     normalized = workflow_service.normalize_definition(conn, deepcopy(definition))
     # 导入会生成新模板：即使来源是存量相等模板，也必须先分离 decide/verify。
     from .workflow_definition import LEGACY_EQUAL_ROLE_MARKER
     normalized.pop(LEGACY_EQUAL_ROLE_MARKER, None)
     workflow_service.validate_definition(conn, normalized)
+    if target_schema_version == 2:
+        from .template_v2 import concrete_to_template_v2
+        conversion_warnings: list[str] = []
+        template_def = concrete_to_template_v2(
+            normalized, warnings=conversion_warnings)
+        result = create_template(
+            conn, name=name, description="",
+            definition=template_def, layout={}, tags=[],
+            use_mode="both", created_by=created_by,
+            source_kind=source_kind, source_ref=source_ref,
+            origin_definition=template_def,
+        )
+        result["warnings"] = conversion_warnings
+        return result
     steps = [deepcopy(s) for s in (normalized.get("steps") or normalized.get("children") or [])
              if isinstance(s, dict)]
     loop = deepcopy(normalized.get("loop")) if isinstance(normalized.get("loop"), dict) else None
@@ -1272,7 +1292,8 @@ def import_definition(conn: sqlite3.Connection, definition: dict, *,
 
 
 def import_workflow(conn: sqlite3.Connection, workflow_id: str,
-                    name: str | None = None, created_by: str = "human") -> dict:
+                    name: str | None = None, created_by: str = "human",
+                    target_schema_version: int = 2) -> dict:
     wf = workflow_service.get_workflow(conn, workflow_id)
     if wf is None:
         raise LookupError(workflow_id)
@@ -1282,11 +1303,13 @@ def import_workflow(conn: sqlite3.Connection, workflow_id: str,
         source_ref={"workflow_id": workflow_id, "task_id": wf.get("task_id")},
         name=name or f"{task.get('title') or wf.get('task_id')} · 模板",
         created_by=created_by,
+        target_schema_version=target_schema_version,
     )
 
 
 def import_draft(conn: sqlite3.Connection, draft_id: str,
-                 name: str | None = None, created_by: str = "human") -> dict:
+                 name: str | None = None, created_by: str = "human",
+                 target_schema_version: int = 2) -> dict:
     from . import board as board_service
     draft = board_service.get_draft(conn, draft_id)
     if draft is None:
@@ -1299,6 +1322,7 @@ def import_draft(conn: sqlite3.Connection, draft_id: str,
         source_ref={"draft_id": draft_id, "task_id": draft.get("source_task")},
         name=name or f"{(task or {}).get('title') or draft.get('goal') or '工作流'} · 模板",
         created_by=created_by,
+        target_schema_version=target_schema_version,
     )
 
 

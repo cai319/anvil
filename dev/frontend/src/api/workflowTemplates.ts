@@ -240,9 +240,13 @@ export const workflowTemplatesApi = {
     drafts: { id: string; source_task: string | null; task_title?: string | null; goal: string; created_at: string }[];
     sops: { name: string; steps: string[] }[];
   }> => authFetch(`${BASE}/workflow-templates/import-sources`).then((r) => json(r)),
-  importWorkflowTemplate: (sourceKind: "workflow" | "draft", sourceId: string, name?: string): Promise<WorkflowTemplate> =>
+  importWorkflowTemplate: (
+    sourceKind: "workflow" | "draft", sourceId: string, name?: string,
+    schemaVersion: 1 | 2 = 2,
+  ): Promise<WorkflowTemplate> =>
     req("POST", "/workflow-templates/import", {
       source_kind: sourceKind, source_id: sourceId, name,
+      schema_version: schemaVersion,
     }).then((r) => json<WorkflowTemplate>(r)),
   setPlanSeed: (taskId: string, templateId: string, version: number): Promise<Record<string, unknown>> =>
     req("POST", `/tasks/${taskId}/plan-seed`, { template_id: templateId, version }).then((r) => json(r)),

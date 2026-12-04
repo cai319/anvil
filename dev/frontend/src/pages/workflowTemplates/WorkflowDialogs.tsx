@@ -174,6 +174,10 @@ export function ImportDialog({ onClose, onImported }: {
         {!sources && <p className="muted">加载中…</p>}
         {sources && (
           <>
+            <p className="muted wft-import-note">
+              导入会把来源一次性转换为 v2 模板（Meeple / Logical Step），
+              保留 loop body、cycles 生产者与 decision；不会改写源 workflow/草案。
+            </p>
             <h3 className="wft-import-heading">已落 workflow</h3>
             {sources.workflows.length === 0 && <p className="muted">暂无。</p>}
             {sources.workflows.map((wf) => (

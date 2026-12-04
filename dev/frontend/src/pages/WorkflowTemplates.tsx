@@ -81,12 +81,20 @@ export function WorkflowTemplates() {
               <div className="wft-toolbar-row wft-toolbar-main">
                 <span className="wft-name">{ws.draftSource?.goal || "待审工作流草案"}</span>
                 <span className="wft-dirty">只读预览</span>
+                <span className="wft-toolbar-spacer" />
+                <button type="button" className="small"
+                  onClick={() => ws.copyDraftToV2()}
+                  disabled={ws.busy || !ws.draftSource}
+                  title="一次性复制为 v2 模板；不会改写待审草案">
+                  复制为 v2 模板
+                </button>
               </div>
             </div>
             {ws.notice && <p className="muted wft-notice">{ws.notice}</p>}
             <div className="wft-canvas" style={{ overflow: "auto", padding: 12 }}>
               <p className="muted">
-                待审草案只读：请在任务会话中审批。模板工作台不会保存或改写 loop.body。
+                待审草案只读：请在任务会话中审批。可复制为 v2 模板（Meeple /
+                Logical Step）；模板工作台不会保存或改写 loop.body。
               </p>
               {ws.draftSource && <DraftWorkflowView tree={ws.draftSource.tree} />}
             </div>
