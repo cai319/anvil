@@ -490,7 +490,7 @@ def test_question_batches_count_as_rounds_by_default(conn):
     tasks.mention(conn, "T1", "cindy", "human", marker)
     assert clarification.get_state(conn, "T1")["round"] == 1
     # 最终确认/普通进度 mention 不消耗问题预算。
-    tasks.mention(conn, "T1", "cindy", "human", "请确认简报")
+    tasks.mention(conn, "T1", "cindy", "human", "请点击「确认规划」")
     assert clarification.get_state(conn, "T1")["round"] == 1
     assert tasks.get(conn, "T1")["clarification_round"] == 1
 

@@ -1015,7 +1015,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
               cindyPending ? (
                 <>Cindy 仍在思考并整理问题；问题卡出现后再选择回答。直接发送会让 Cindy 提前进入下一轮。</>
               ) : (
-                <>澄清中：直接发送会唤醒 Cindy 并进入下一轮；只想评论不唤醒时，请先确认或跳过澄清。</>
+                <>澄清中：直接发送会唤醒 Cindy 并进入下一轮；只想评论不唤醒时，请先点击「确认规划」或「直接规划」。</>
               )
             ) : (
               <>

@@ -265,7 +265,7 @@ def _reject_blocking_open_questions(brief: dict | None) -> None:
     blocking = split_open_questions(brief)["blocking"]
     if blocking:
         raise ValueError(
-            "阻塞性开放问题未解决，不能确认简报："
+            "阻塞性开放问题未解决，不能点击「确认规划」："
             + "；".join(blocking[:3])
             + ("…" if len(blocking) > 3 else ""))
 
@@ -734,7 +734,7 @@ def mark_stale(conn: sqlite3.Connection, task_id: str, *,
     try:
         tasks_service.mention(
             conn, task_id, "system", "human",
-            f"任务定义已变更，请在任务简报卡重新确认或跳过：{reason or '任务定义已变更'}")
+            f"任务定义已变更，请在任务简报卡点击「确认规划」或「直接规划」：{reason or '任务定义已变更'}")
     except Exception:  # noqa: BLE001 —— 提醒失败不阻断 stale 状态
         pass
     conn.commit()
@@ -1054,20 +1054,20 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     if must_conclude:
         prompt += (
             "\n\n## 本轮强制收束\n已达 grill 问题上限：不再开新问题。"
-            "若仍有 [阻塞] 条目：不能请求确认；写清阻塞、影响和 human 需要补齐的决定，"
-            "保存草稿后结束回合。否则写最终简报并用 anvil task mention 请求 human 确认。\n")
+            "若仍有 [阻塞] 条目：不能提示 human 点击「确认规划」；写清阻塞、影响和 human 需要补齐的决定，"
+            "保存草稿后结束回合。否则写最终简报并用 anvil task mention 提示 human 点击「确认规划」。\n")
     elif any_mention:
         prompt += (
             "\n\n## 本轮要求\n先更新简报草稿，再用 anvil task mention 通知 human；"
             "然后结束回合。human 的追问/修正不消耗轮次；普通轮提示「请回答这一题」，"
-            "简报就绪的确认轮才提示「请确认简报」。"
+            "简报就绪的确认轮才提示「请点击「确认规划」」。"
             "回滚开关下任意 mention 计一轮，请把这一轮要说的合并到一条消息里。\n")
     else:
         prompt += (
             "\n\n## 本轮要求\n先更新简报草稿，再用 anvil task mention 通知 human；"
             "然后结束回合。human 的追问/修正不消耗轮次；普通轮提示「请回答这一题」，"
-            "简报就绪的确认轮才提示「请确认简报」。只有附带新的 "
-            "anvil-questions 问题块时才记为新一轮；最终确认不计轮。\n")
+            "简报就绪的确认轮才提示「请点击「确认规划」」。只有附带新的 "
+            "anvil-questions 问题块时才记为新一轮；点击「确认规划」不计轮。\n")
     if reason:
         prompt += f"\n## 触发原因\n{reason}\n"
 
