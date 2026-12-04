@@ -749,7 +749,7 @@ def propose_lesson(body: LessonIn, conn=Depends(get_db),
                    auth: Auth = Depends(get_auth)):
     try:
         return services.memory.create_lesson(
-            conn, body.content, body.tags, repo=body.repo or "shared",
+            conn, body.content, body.tags, repo=body.repo,
             source_task=body.source_task, source_role=auth.role,
             title=body.title, tldr=body.tldr, fields=body.fields,
         )

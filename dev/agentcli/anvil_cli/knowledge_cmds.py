@@ -326,7 +326,10 @@ def lesson_cmd(
     action: str = typer.Argument("propose"),
     text: str = typer.Argument(None),
     tags: str = typer.Option(None, "--tags", help="逗号分隔标签"),
-    repo: str = typer.Option(None, "--repo", help="归属共享仓库（默认 shared）"),
+    repo: str = typer.Option(
+        None, "--repo", help="归属知识仓库（默认：来源任务 repo，否则 shared）"),
+    task: str = typer.Option(
+        DEFAULT_TASK, "--task", help="来源任务 id（默认 $ANVIL_TASK_ID）"),
     title: str = typer.Option(None, "--title", help="一句话结论（≤80 字）"),
     tldr: str = typer.Option(None, "--tldr", help="摘要（≤200 字）"),
     content_file: str = typer.Option(
@@ -357,7 +360,8 @@ def lesson_cmd(
         _emit(_call("POST", "/api/v1/lessons/pending", {
             "content": text,
             "tags": [t.strip() for t in tags.split(",")] if tags else [],
-            "repo": repo, "title": title, "tldr": tldr, "fields": fields,
+            "repo": repo, "source_task": task or None,
+            "title": title, "tldr": tldr, "fields": fields,
         }), json_out)
     elif action == "fill":
         if not text:
