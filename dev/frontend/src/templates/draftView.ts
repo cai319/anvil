@@ -83,10 +83,10 @@ export interface DraftLoopView {
   legacy: boolean;
 }
 
-/** 草案里的步骤可能用 role（concrete）或 meeple_slot（未来 v2 形状）。 */
+/** 草案里的步骤用 role（concrete）或 meeple_slot（v2 形状）。 */
 export function draftAssignment(spec: unknown): string {
   if (!isRec(spec)) return "未指派";
-  const meeple = text(spec.meeple_slot ?? spec.meeple ?? spec.meeple_key);
+  const meeple = text(spec.meeple_slot);
   if (meeple) return `Meeple ${meeple}`;
   const role = text(spec.role ?? spec.role_slug ?? spec.roleSlug);
   if (role) return `角色 ${role}`;

@@ -56,7 +56,9 @@ from anvil import api_models
 # and wording changes add no model or route changes.
 # Re-captured for the shared-lessons review fixes: LessonOut.source_repo, the
 # GET /lessons lifecycle query parameter, and typed archive/restore responses.
-OPENAPI_SHA256 = "8949efc82e6b54c4f6465ed62d9f3e087ae4af6760663db50830c208e214ec74"
+# Re-captured for the workflow-template review fixes: POST
+# /workflow-templates/{tid}/migrate-v2 now returns a typed WorkflowTemplateOut.
+OPENAPI_SHA256 = "8cbb9df140da093172cd25b7330f7d936fd80772eb102080dc15f4c6259b5db1"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -154,7 +156,9 @@ def test_response_registry_is_unchanged():
     # Recaptured for #270: GET /lessons/{lid}/similar (+1 documented response).
     # Recaptured for the review fixes: POST /lessons/{lid}/archive and
     # POST /lessons/{lid}/restore now return a typed LessonOut (+2).
-    assert len(api_models.RESPONSE_MODELS) == 295
+    # Recaptured for the workflow-template review fixes: migrate-v2 now
+    # returns a typed WorkflowTemplateOut (+1).
+    assert len(api_models.RESPONSE_MODELS) == 296
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

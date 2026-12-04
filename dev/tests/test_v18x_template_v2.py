@@ -5,6 +5,7 @@ import pytest
 
 from anvil.db import connect
 from anvil.services import roles as roles_service
+from anvil.services import tasks as tasks_service
 from anvil.services import templates as templates_service
 from anvil.services import workflow as workflow_service
 from anvil.services.template_v2 import (
@@ -367,17 +368,83 @@ def test_v2_gate_and_reviewer_compile_on_flat_step():
     assert step["reviewer"] == "tester"
 
 
+def test_v2_verifier_and_board_reviewer_compile_to_distinct_layers():
+    definition = {
+        "schema_version": 2,
+        "meeple_slots": [
+            {"meeple_key": "meeple_impl", "label": "实现者"},
+            {"meeple_key": "meeple_verify", "label": "步骤验证者"},
+            {"meeple_key": "meeple_board", "label": "问题板审查者"},
+        ],
+        "steps": [{
+            "step_id": "S1", "kind": "flat", "title": "实现",
+            "meeple_slot": "meeple_impl",
+            "verifier_meeple": "meeple_verify",
+            "reviewer_meeple": "meeple_board",
+        }],
+    }
+    assert [i for i in validate_template_v2(definition)
+            if i["severity"] == "error"] == []
+    compiled = compile_template_v2(definition, {
+        "meeple_impl": "developer",
+        "meeple_verify": "tester",
+        "meeple_board": "auditor",
+    })
+    assert compiled["steps"][0]["reviewer"] == "tester"
+    assert compiled["board_reviewer_roles"] == ["auditor"]
+
+
+def test_v2_subagent_hint_compiles_on_non_loop_steps():
+    definition = {
+        "schema_version": 2,
+        "meeple_slots": [{"meeple_key": "meeple_impl", "label": "实现者"}],
+        "steps": [
+            {"step_id": "P1", "kind": "split_plan", "title": "切片",
+             "meeple_slot": "meeple_impl", "subagent_hint": True},
+            {"step_id": "S1", "kind": "flat", "title": "实现",
+             "meeple_slot": "meeple_impl", "subagent_hint": False},
+            {"step_id": "S2", "kind": "decision", "title": "决策",
+             "meeple_slot": "meeple_impl", "depends_on": ["S1"],
+             "on_reject": ["S1"], "decision_authority": "human",
+             "subagent_hint": True},
+        ],
+    }
+    assert [i for i in validate_template_v2(definition)
+            if i["severity"] == "error"] == []
+    compiled = compile_template_v2(definition, {"meeple_impl": "developer"})
+    by_id = {step["id"]: step for step in compiled["steps"]}
+    assert by_id["P1"]["subagent_hint"] is True
+    assert by_id["S1"]["subagent_hint"] is False
+    assert by_id["S2"]["subagent_hint"] is True
+
+
+def test_contract_verifier_uses_only_verifier_meeple():
+    from anvil.services.workflow_contract import _resolved_verifier
+
+    bindings = {"meeple_verify": "tester", "meeple_board": "auditor"}
+    assert _resolved_verifier(
+        {"verifier_meeple": "meeple_verify",
+         "reviewer_meeple": "meeple_board"}, bindings) == "tester"
+    # A board reviewer never resolves to the step verifier.
+    assert _resolved_verifier(
+        {"reviewer_meeple": "meeple_board"}, bindings) is None
+    # Concrete compiled definitions keep the stored `reviewer` field.
+    assert _resolved_verifier({"reviewer": "tester"}, {}) == "tester"
+
+
 def test_v2_review_refs_validated():
-    import copy
     unknown = _decision_template()
     unknown["steps"][0]["reviewer_meeple"] = "meeple_missing"
     assert "unknown_meeple_ref" in _error_codes(unknown)
 
-    conflicting = _decision_template()
-    conflicting["meeple_slots"].append(
+    # verifier_meeple and reviewer_meeple are distinct layers and need not match.
+    distinct = _decision_template()
+    distinct["meeple_slots"].append(
         {"meeple_key": "meeple_other", "label": "其他"})
-    conflicting["steps"][0]["verifier_meeple"] = "meeple_other"
-    assert "reviewer_verifier_conflict" in _error_codes(conflicting)
+    distinct["steps"][0]["verifier_meeple"] = "meeple_other"
+    assert "reviewer_verifier_conflict" not in _error_codes(distinct)
+    assert [i for i in validate_template_v2(distinct)
+            if i["severity"] == "error"] == []
 
     same = _decision_template()
     same["steps"][0]["reviewer_meeple"] = "meeple_impl"
@@ -410,11 +477,11 @@ def test_v2_loop_logical_decision_and_reviewer_compile():
              "loop": {"loop_key": "L1", "loop_kind": "delivery", "body": [
                  {"logical_step_id": "L1_impl", "kind": "task", "title": "实现",
                   "meeple_slot": "meeple_impl",
-                  "reviewer_meeple": "meeple_review"},
+                  "verifier_meeple": "meeple_review"},
                  {"logical_step_id": "L1_decide", "kind": "decision", "title": "决策",
                   "meeple_slot": "meeple_decide", "depends_on": ["L1_impl"],
                   "on_reject": ["L1_impl"], "decision_authority": "human",
-                  "reviewer_meeple": "meeple_review"},
+                  "verifier_meeple": "meeple_review"},
              ]}},
         ],
     }
@@ -482,6 +549,31 @@ def test_apply_decision_template_creates_decision_steps(tmp_path):
         assert steps["S2"]["on_reject"] == ["S1"]
         assert steps["S2"]["decision_authority"] == "human"
         assert steps["S2"]["evidence_required"] is True
+    finally:
+        conn.close()
+
+
+def test_apply_template_registers_board_reviewers_on_task(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        roles_service.create(conn, slug="reviewer", display_name="reviewer",
+                             definition={})
+        conn.execute(
+            "UPDATE tasks SET issue_board_enabled=1 WHERE id='T1'")
+        conn.commit()
+        definition = _decision_template()
+        # meeple_decide is also the decision step role, so the board reviewer
+        # is covered by the workflow and independent from the implementer.
+        definition["steps"][0]["reviewer_meeple"] = "meeple_decide"
+        tpl = templates_service.create_template(
+            conn, "board reviewer template", definition=definition)
+        templates_service.publish(conn, tpl["id"])
+        templates_service.apply_to_task(
+            conn, "T1", tpl["id"], 1,
+            {"meeple_impl": "developer", "meeple_review": "reviewer",
+             "meeple_decide": "reviewer"}, actor="human")
+        task = tasks_service.get(conn, "T1")
+        assert "reviewer" in task["board_reviewer_roles"]
     finally:
         conn.close()
 
@@ -557,6 +649,30 @@ def test_concrete_to_v2_preserves_current_draft_shape():
     assert steps["S5"]["on_reject"] == ["S4"]
     assert steps["S5"]["max_rework"] == 2
     assert any("S5" in warning for warning in warnings)
+
+
+def test_concrete_to_v2_preserves_subagent_hint_on_non_loop_steps():
+    tree = {
+        "steps": [
+            {"id": "P1", "kind": "plan_slices", "role": "dev",
+             "title": "切片", "subagent_hint": True},
+            {"id": "S1", "role": "dev", "title": "实现",
+             "depends_on": ["P1"], "subagent_hint": False},
+            {"id": "S2", "kind": "decision", "role": "pm", "title": "决策",
+             "depends_on": ["S1"], "on_reject": ["S1"],
+             "decision_authority": "human", "subagent_hint": True},
+        ],
+    }
+    definition = concrete_to_template_v2(tree)
+    steps = {step["step_id"]: step for step in definition["steps"]}
+    assert steps["P1"]["subagent_hint"] is True
+    assert steps["S1"]["subagent_hint"] is False
+    assert steps["S2"]["subagent_hint"] is True
+    compiled = compile_template_v2(definition, {})
+    by_id = {step["id"]: step for step in compiled["steps"]}
+    assert by_id["P1"]["subagent_hint"] is True
+    assert by_id["S1"]["subagent_hint"] is False
+    assert by_id["S2"]["subagent_hint"] is True
 
 
 def test_concrete_to_v2_roundtrip_compile_keeps_loop_decision_and_roles():
@@ -839,6 +955,54 @@ def test_migrate_template_to_v2_creates_draft_and_keeps_published(tmp_path):
         assert reloaded["published_version"] == 1
         assert reloaded["published"]["definition"] == published_definition
         assert reloaded["draft"]["definition"]["schema_version"] == 2
+    finally:
+        conn.close()
+
+
+def test_missing_schema_version_is_legacy_in_detail_and_list(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        legacy = {
+            "role_slots": [
+                {"key": "role_exec", "label": "执行", "bound_role": "developer"},
+            ],
+            "steps": [{"id": "S1", "title": "x", "role_slot": "role_exec"}],
+        }
+        tpl = templates_service.create_template(
+            conn, "legacy without schema_version", definition=legacy)
+        detail = templates_service.get_template(conn, tpl["id"])
+        assert detail["schema_version"] is None
+        assert detail["legacy"] is True
+        rows = templates_service.list_templates(conn)
+        assert next(row for row in rows if row["id"] == tpl["id"])["legacy"] is True
+
+        migrated = templates_service.migrate_template_to_v2(conn, tpl["id"])
+        assert migrated["draft"]["definition"]["schema_version"] == 2
+        # Detail and list both stop reporting legacy after migration.
+        detail = templates_service.get_template(conn, tpl["id"])
+        assert detail["schema_version"] == 2
+        assert detail["legacy"] is False
+        rows = templates_service.list_templates(conn)
+        assert next(row for row in rows if row["id"] == tpl["id"])["legacy"] is False
+    finally:
+        conn.close()
+
+
+def test_import_definition_defaults_to_legacy_v1(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        definition = {
+            "steps": [{"id": "S1", "title": "实现", "role": "developer"}],
+        }
+        result = templates_service.import_definition(
+            conn, definition, source_kind="manual", source_ref={},
+            name="generic import")
+        assert result["draft"]["definition"]["schema_version"] == 1
+        # Draft/workflow imports keep the explicit v2 default.
+        imported = templates_service.import_definition(
+            conn, definition, source_kind="import_draft", source_ref={},
+            name="draft import", target_schema_version=2)
+        assert imported["draft"]["definition"]["schema_version"] == 2
     finally:
         conn.close()
 

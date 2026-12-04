@@ -74,10 +74,11 @@ def _resolved_role(node: dict, bindings: dict[str, str]) -> str | None:
 
 
 def _resolved_verifier(node: dict, bindings: dict[str, str]) -> str | None:
-    for field in ("verifier_meeple", "reviewer_meeple"):
-        key = str(node.get(field) or "").strip()
-        if key:
-            return bindings.get(key)
+    # Only verifier_meeple is the step verifier. reviewer_meeple is the
+    # task-level board reviewer and never resolves to workflow_steps.reviewer.
+    key = str(node.get("verifier_meeple") or "").strip()
+    if key:
+        return bindings.get(key)
     role = str(node.get("verifier_role") or node.get("reviewer") or "").strip()
     return role or None
 

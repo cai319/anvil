@@ -684,6 +684,13 @@
           "path": "frontend/src/templates/v2EditorModel.ts",
           "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
           "remove_in": "#242"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slots",
+          "path": "frontend/src/pages/workflowTemplates/templateWording.ts",
+          "reason": "intentional legacy vocabulary in template UI: v1 templates stay read-only and these names are shown only to explain legacy compatibility/migration",
+          "remove_in": "#275"
         }
       ]
     },
@@ -731,6 +738,20 @@
           "path": "frontend/src/templates/v2EditorModel.ts",
           "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
           "remove_in": "#242"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slot",
+          "path": "frontend/src/pages/workflowTemplates/templateWording.ts",
+          "reason": "intentional legacy vocabulary in template UI: v1 templates stay read-only and these names are shown only to explain legacy compatibility/migration",
+          "remove_in": "#275"
+        },
+        {
+          "surface": "frontend",
+          "name": "role_slot",
+          "path": "frontend/src/pages/workflowTemplates/useWorkflowTemplatesWorkspace.ts",
+          "reason": "intentional legacy vocabulary in template UI: v1 templates stay read-only and these names are shown only to explain legacy compatibility/migration",
+          "remove_in": "#275"
         }
       ]
     },
@@ -787,6 +808,13 @@
           "path": "frontend/src/templates/v2EditorModel.ts",
           "reason": "template v2 canonical default binding field; runtime binding remains meeple_role_binding",
           "remove_in": "#257"
+        },
+        {
+          "surface": "frontend",
+          "name": "bound_role",
+          "path": "frontend/src/pages/workflowTemplates/templateWording.ts",
+          "reason": "intentional legacy vocabulary in template UI: v1 templates stay read-only and these names are shown only to explain legacy compatibility/migration",
+          "remove_in": "#275"
         }
       ]
     },
@@ -839,6 +867,20 @@
           "path": "frontend/src/api/workflowTemplates.ts",
           "reason": "template v2 canonical default binding field; runtime binding remains meeple_role_binding",
           "remove_in": "#257"
+        },
+        {
+          "surface": "frontend",
+          "name": "default_role",
+          "path": "frontend/src/pages/workflowTemplates/templateWording.ts",
+          "reason": "intentional legacy vocabulary in template UI: v1 templates stay read-only and these names are shown only to explain legacy compatibility/migration",
+          "remove_in": "#275"
+        },
+        {
+          "surface": "frontend",
+          "name": "default_role",
+          "path": "frontend/src/pages/workflowTemplates/WorkflowInspector.tsx",
+          "reason": "intentional legacy vocabulary in template UI: v1 templates stay read-only and these names are shown only to explain legacy compatibility/migration",
+          "remove_in": "#275"
         }
       ]
     },

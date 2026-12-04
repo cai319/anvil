@@ -73,20 +73,9 @@ def _steps(definition: dict) -> list[dict]:
 def used_slot_keys(definition: dict) -> set[str]:
     used: set[str] = set()
     if definition.get("schema_version") == 2:
-        for step in _steps(definition):
-            for field in ("meeple_slot", "verifier_meeple", "reviewer_meeple"):
-                if step.get(field):
-                    used.add(str(step[field]))
-            loop = step.get("loop")
-            if isinstance(loop, dict):
-                for logical in loop.get("body") or []:
-                    if not isinstance(logical, dict):
-                        continue
-                    for field in ("meeple_slot", "verifier_meeple",
-                                  "reviewer_meeple"):
-                        if logical.get(field):
-                            used.add(str(logical[field]))
-        return used
+        # Single shared scan for steps, loop bodies, verifiers and reviewers.
+        from .template_v2 import used_meeple_keys
+        return used_meeple_keys(definition)
     for step in _steps(definition):
         if step.get("role_slot"):
             used.add(str(step["role_slot"]))
@@ -523,6 +512,17 @@ def get_template(conn: sqlite3.Connection, tid: str) -> dict | None:
             (tid, d["published_version"])).fetchone())
     d["draft"] = draft
     d["published"] = published
+    # Match list_templates: a definition without schema_version is legacy v1.
+    schema_version = None
+    for source in (draft, published):
+        if not source:
+            continue
+        value = (source.get("definition") or {}).get("schema_version")
+        if isinstance(value, (int, float)):
+            schema_version = int(value)
+            break
+    d["schema_version"] = schema_version
+    d["legacy"] = schema_version != 2
     d["versions"] = [
         {"version": r["version"], "state": r["state"], "revision": r["revision"],
          "created_at": r["created_at"], "published_at": r["published_at"]}
@@ -1005,6 +1005,30 @@ def preview_apply(conn: sqlite3.Connection, task_id: str, tid: str,
     }
 
 
+def _register_board_reviewers(conn: sqlite3.Connection, task_id: str,
+                              definition: dict, *, actor: str) -> list[str]:
+    """Register template ``board_reviewer_roles`` on an issue-board task.
+
+    ``reviewer_meeple`` compiles to the task-level board reviewer set, not to a
+    step verifier. Only issue-board tasks have a board to register onto; for
+    other tasks the roles stay in the compiled definition without a side effect.
+    """
+    roles = [
+        str(role).strip()
+        for role in (definition.get("board_reviewer_roles") or [])
+        if str(role).strip()
+    ]
+    if not roles:
+        return []
+    task = tasks_service.get(conn, task_id) or {}
+    if not task.get("issue_board_enabled"):
+        return []
+    from . import findings as findings_service
+    findings_service.add_reviewers(
+        conn, task_id, roles, by=f"human:{actor}", source="template")
+    return roles
+
+
 def apply_to_task(conn: sqlite3.Connection, task_id: str, tid: str,
                   version: int | None, role_mapping: dict[str, str],
                   *, restart_running: bool = False,
@@ -1052,8 +1076,8 @@ def apply_to_task(conn: sqlite3.Connection, task_id: str, tid: str,
         task = tasks_service.get(conn, task_id) or task
     resolved = compile_definition(ver["definition"], role_mapping)
     _mark_legacy_equal_loop(resolved)
-    from .template_v2 import _used_meeple_keys
-    required_meeple = sorted(_used_meeple_keys(ver["definition"]))
+    from .template_v2 import used_meeple_keys
+    required_meeple = sorted(used_meeple_keys(ver["definition"]))
     resolved["meeple_role_binding"] = dict(role_mapping)
     # #251: keep the logical Meeple/Logical Step layer beside the execution
     # materialization; revision/contract reads use this instead of expanded ids.
@@ -1071,6 +1095,9 @@ def apply_to_task(conn: sqlite3.Connection, task_id: str, tid: str,
         "meeple_role_binding": role_mapping, "meeple_keys": required_meeple,
         "applied_by": actor, "applied_at": now_iso(),
     }
+    # ``reviewer_meeple`` is the board reviewer layer; register it on the task
+    # before create/draft validation so the issue-board coverage check sees it.
+    _register_board_reviewers(conn, task_id, resolved, actor=actor)
     if mode == "draft":
         from . import board as board_service
         draft = board_service.create_draft(
@@ -1173,12 +1200,13 @@ def render_seed_for_prompt(conn: sqlite3.Connection, task: dict) -> str:
 def import_definition(conn: sqlite3.Connection, definition: dict, *,
                       source_kind: str, source_ref: dict,
                       name: str, created_by: str = "human",
-                      target_schema_version: int = 2) -> dict:
+                      target_schema_version: int = 1) -> dict:
     """把已落/草案 workflow definition 转成模板草稿。
 
-    默认转成 canonical v2 模板（Meeple/Logical Step）；显式传
-    ``target_schema_version=1`` 时才走 legacy role-slot 模板。v2 转换失败会
-    抛错，不会静默降级回 v1。
+    The generic import defaults to legacy v1; the draft/workflow import paths
+    (``import_draft`` / ``import_workflow``) explicitly default to canonical v2
+    by passing ``target_schema_version=2``. Explicit v1 remains available and
+    v2 conversion failure raises instead of silently degrading to v1.
     """
     normalized = workflow_service.normalize_definition(conn, deepcopy(definition))
     # 导入会生成新模板：即使来源是存量相等模板，也必须先分离 decide/verify。

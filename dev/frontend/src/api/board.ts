@@ -25,9 +25,7 @@ export interface BoardDraftLogicalStep {
   title?: string;
   role?: string;
   role_slug?: string;
-  meeple?: string;
   meeple_slot?: string;
-  meeple_key?: string;
   instructions?: string;
   depends_on?: string[];
   entry?: string[];

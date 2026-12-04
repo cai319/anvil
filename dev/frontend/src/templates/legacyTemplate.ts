@@ -31,13 +31,20 @@ export function templateSchemaVersion(
   return typeof value === "number" ? value : null;
 }
 
+/**
+ * 与列表 API 保持一致：detail 返回的 definition 若没有 schema_version，
+ * 同样按 legacy v1 处理（旧模板从未写过 schema_version）。
+ */
 export function isLegacyTemplate(
   template: Pick<WorkflowTemplate, "legacy" | "schema_version" | "draft" | "published"> | null,
 ): boolean {
   if (!template) return false;
   const version = templateSchemaVersion(template);
-  if (version === null) return Boolean(template.legacy);
-  return version !== 2;
+  if (version !== null) return version !== 2;
+  if (typeof template.legacy === "boolean") return template.legacy;
+  const source = template.draft || template.published;
+  if (!source) return false;
+  return definitionGeneration(source.definition) === "v1";
 }
 
 export function templateGeneration(
@@ -50,7 +57,7 @@ export function templateGeneration(
 export function templateBadgeLabel(
   template: Pick<WorkflowTemplate, "legacy" | "schema_version" | "draft" | "published"> | null,
 ): string {
-  return isLegacyTemplate(template) ? "legacy v1" : "v2";
+  return templateGeneration(template) === "v1" ? "legacy v1" : "v2";
 }
 
 /**
