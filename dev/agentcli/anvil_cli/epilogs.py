@@ -240,6 +240,7 @@ REMINDER_EPILOG = """\b
 LESSON_EPILOG = """\b
 示例:
   anvil lesson propose "正文：观察、证据、结论与执行方式" \\
+      --task $ANVIL_TASK_ID \\
       --title "一句话结论" --tldr "摘要" --tags review,evidence \\
       --field use_when="任务涉及 X509 时" \\
       --field expected_effect="避免环境差异误判，减少返工" \\
@@ -252,6 +253,8 @@ LESSON_EPILOG = """\b
       --field counterexamples="..."
 
 规则: 共享经验进入 human 审批队列；任务结论留在 task snapshot，不要写这里。
+归属优先级：--repo 显式值（含 shared）> 来源任务 repo > shared。
+--task 缺省取 $ANVIL_TASK_ID，并作为 source_task 传给后端用于解析来源任务 repo。
 title 必须由提交者概括（≤80 字），不要用正文首行代替；详细内容放正文/字段。
 知识提交前的必须条款：title/tldr/正文 + use_when/expected_effect/evidence +
 observation/lesson/applicability/counterexamples 必须完整；缺项返回 422。

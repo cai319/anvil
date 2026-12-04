@@ -191,6 +191,15 @@ def test_command_maps_to_endpoint(name, mock_backend):
 
 
 @pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
+def test_lesson_propose_sends_source_task(mock_backend):
+    """lesson propose 默认把 $ANVIL_TASK_ID 作为 source_task 传给后端。"""
+    args, _, _ = CONTRACT["lesson propose"]
+    r = _run(args, mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    assert _Handler.bodies[-1]["source_task"] == "T-0001"
+
+
+@pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
 @pytest.mark.parametrize("encoding", ["gbk", "utf-16"])
 def test_content_file_accepts_windows_encodings(mock_backend, tmp_path, encoding):
     """Content-file 兼容 GBK（记事本 ANSI）与 UTF-16（PowerShell Out-File）。"""
