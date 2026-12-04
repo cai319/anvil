@@ -9,6 +9,7 @@ from anvil.services import templates as templates_service
 from anvil.services import workflow as workflow_service
 from anvil.services.template_v2 import (
     compile_template_v2,
+    concrete_to_template_v2,
     migrate_legacy_template,
     template_read_model,
     validate_template_v2,
@@ -483,3 +484,233 @@ def test_apply_decision_template_creates_decision_steps(tmp_path):
         assert steps["S2"]["evidence_required"] is True
     finally:
         conn.close()
+
+
+# ---- #274: concrete workflow -> v2 template conversion --------------------
+
+
+CURRENT_DRAFT = {
+    "steps": [
+        {"id": "S1", "kind": "plan_slices", "role": "picky-pm",
+         "title": "项目盘点与切片计划"},
+        {
+            "id": "S2", "title": "逐切片独立复审与复现",
+            "role": "web-game-developer", "depends_on": ["S1"],
+            "loop": {
+                "kind": "delivery",
+                "cycles": {"from_step": "S1"},
+                "body": [
+                    {"id": "audit", "role": "web-game-developer",
+                     "title": "独立审查与发现记录",
+                     "entry": ["拿到切片清单"],
+                     "acceptance": ["每个切片都有审查记录"],
+                     "subagent_hint": True},
+                    {"id": "verify", "role": "web-game-designer",
+                     "title": "独立复现与误报校验", "depends_on": ["audit"],
+                     "entry": ["收到审查记录"], "acceptance": ["误报已标记"]},
+                    {"id": "decide", "role": "picky-pm",
+                     "title": "切片结论决策", "depends_on": ["verify"],
+                     "entry": ["拿到复现结论"], "acceptance": ["切片结论明确"]},
+                ],
+            },
+        },
+        {"id": "S3", "role": "web-game-developer",
+         "title": "全量发现清单冻结", "depends_on": ["S2"]},
+        {"id": "S4", "role": "report-collector",
+         "title": "交叉对比与第二意见报告", "depends_on": ["S3"]},
+        # 当前待审草案的 S5 没有声明依赖/打回目标；转换要补全而非丢弃 decision。
+        {"id": "S5", "kind": "decision", "role": "picky-pm",
+         "title": "报告质量与放行复核"},
+    ],
+}
+
+
+def test_concrete_to_v2_preserves_current_draft_shape():
+    warnings: list[str] = []
+    definition = concrete_to_template_v2(CURRENT_DRAFT, warnings=warnings)
+    assert definition["schema_version"] == 2
+    assert [i for i in validate_template_v2(definition)
+            if i["severity"] == "error"] == []
+
+    slots = {slot["meeple_key"]: slot for slot in definition["meeple_slots"]}
+    assert slots["meeple_picky_pm"]["default_role"] == "picky-pm"
+    assert slots["meeple_web_game_developer"]["default_role"] == "web-game-developer"
+    assert slots["meeple_web_game_designer"]["default_role"] == "web-game-designer"
+    assert slots["meeple_report_collector"]["default_role"] == "report-collector"
+    # 同一 Role 复用同一 Meeple slot。
+    assert len([key for key, slot in slots.items()
+                if slot["default_role"] == "picky-pm"]) == 1
+
+    steps = {step["step_id"]: step for step in definition["steps"]}
+    assert steps["S1"]["kind"] == "split_plan"
+    assert steps["S1"]["meeple_slot"] == "meeple_picky_pm"
+    assert steps["S2"]["kind"] == "loop"
+    assert steps["S2"]["split_plan_producer_step_id"] == "S1"
+    assert [item["logical_step_id"] for item in steps["S2"]["loop"]["body"]] == [
+        "audit", "verify", "decide"]
+    assert [item["meeple_slot"] for item in steps["S2"]["loop"]["body"]] == [
+        "meeple_web_game_developer", "meeple_web_game_designer", "meeple_picky_pm"]
+    assert steps["S2"]["loop"]["body"][0]["subagent_hint"] is True
+    assert steps["S5"]["kind"] == "decision"
+    assert steps["S5"]["meeple_slot"] == "meeple_picky_pm"
+    assert steps["S5"]["depends_on"] == ["S4"]
+    assert steps["S5"]["on_reject"] == ["S4"]
+    assert steps["S5"]["max_rework"] == 2
+    assert any("S5" in warning for warning in warnings)
+
+
+def test_concrete_to_v2_roundtrip_compile_keeps_loop_decision_and_roles():
+    definition = concrete_to_template_v2(CURRENT_DRAFT)
+    compiled = compile_template_v2(definition, {})
+    steps = {step["id"]: step for step in compiled["steps"]}
+
+    assert steps["S1"]["kind"] == "plan_slices"
+    assert steps["S1"]["role"] == "picky-pm"
+    loop = steps["S2"]["loop"]
+    assert loop["cycles"] == {"from_step": "S1"}
+    assert [item["id"] for item in loop["body"]] == ["audit", "verify", "decide"]
+    assert [item["role"] for item in loop["body"]] == [
+        "web-game-developer", "web-game-designer", "picky-pm"]
+    assert loop["body"][0]["entry"] == ["拿到切片清单"]
+    assert loop["body"][0]["acceptance"] == ["每个切片都有审查记录"]
+    assert steps["S5"]["kind"] == "decision"
+    assert steps["S5"]["role"] == "picky-pm"
+    assert steps["S5"]["on_reject"] == ["S4"]
+
+    # 再转一次：运行时 concrete（compile 输出）仍是可转换的同一棵树。
+    again = concrete_to_template_v2(compiled)
+    again_steps = {step["step_id"]: step for step in again["steps"]}
+    assert again_steps["S2"]["split_plan_producer_step_id"] == "S1"
+    assert [item["meeple_slot"] for item in again_steps["S2"]["loop"]["body"]] == [
+        item["meeple_slot"] for item in definition["steps"][1]["loop"]["body"]]
+    assert again_steps["S5"]["kind"] == "decision"
+
+
+def test_concrete_to_v2_supports_multiple_split_plan_and_loop_steps():
+    tree = {
+        "steps": [
+            {"id": "P1", "kind": "plan_slices", "role": "dev", "title": "切片一"},
+            {"id": "L1", "depends_on": ["P1"], "title": "循环一", "loop": {
+                "kind": "delivery", "cycles": {"from_step": "P1"}, "body": [
+                    {"id": "a1", "role": "dev", "title": "执行一"},
+                    {"id": "a2", "role": "tester", "title": "验证一",
+                     "depends_on": ["a1"]},
+                ]}},
+            {"id": "P2", "kind": "plan_slices", "role": "dev", "title": "切片二",
+             "depends_on": ["L1"]},
+            {"id": "L2", "depends_on": ["P2"], "title": "循环二", "loop": {
+                "kind": "delivery", "cycles": {"from_step": "P2"}, "body": [
+                    {"id": "b1", "role": "dev", "title": "执行二"},
+                    {"id": "b2", "role": "tester", "title": "验证二",
+                     "depends_on": ["b1"]},
+                ]}},
+        ],
+    }
+    definition = concrete_to_template_v2(tree)
+    assert [i for i in validate_template_v2(definition)
+            if i["severity"] == "error"] == []
+    kinds = [step.get("kind") for step in definition["steps"]]
+    assert kinds.count("split_plan") == 2
+    assert kinds.count("loop") == 2
+    compiled = compile_template_v2(definition, {})
+    loops = [step for step in compiled["steps"] if "loop" in step]
+    assert [loop["loop"]["cycles"] for loop in loops] == [
+        {"from_step": "P1"}, {"from_step": "P2"}]
+
+
+def test_concrete_to_v2_converts_legacy_top_level_loop():
+    tree = {
+        "steps": [{"id": "P1", "kind": "plan_slices", "role": "dev",
+                   "title": "切片计划"}],
+        "loop": {
+            "from": "P1",
+            "execute": {"role": "dev", "title": "执行"},
+            "verify": {"role": "tester", "title": "验证"},
+            "decide": {"role": "pm", "title": "决策", "max_rework": 2},
+        },
+    }
+    definition = concrete_to_template_v2(tree)
+    assert [i for i in validate_template_v2(definition)
+            if i["severity"] == "error"] == []
+    loop_step = next(step for step in definition["steps"]
+                     if step.get("kind") == "loop")
+    assert loop_step["split_plan_producer_step_id"] == "P1"
+    assert [item["logical_step_id"] for item in loop_step["loop"]["body"]] == [
+        "execute", "verify", "decide"]
+    assert loop_step["loop"]["body"][-1]["kind"] == "decision"
+    compiled = compile_template_v2(definition, {})
+    legacy = next(step for step in compiled["steps"] if "loop" in step)
+    assert legacy["loop"]["cycles"] == {"from_step": "P1"}
+
+
+def test_concrete_to_v2_rejects_unsupported_cycles_source():
+    tree = {
+        "steps": [
+            {"id": "S1", "kind": "plan_slices", "role": "dev"},
+            {"id": "S2", "title": "循环", "loop": {
+                "kind": "delivery", "cycles": {"artifact": "latest"},
+                "body": [{"id": "a", "role": "dev", "title": "a"},
+                         {"id": "b", "role": "dev", "title": "b",
+                          "depends_on": ["a"]}],
+            }},
+        ],
+    }
+    with pytest.raises(ConflictError, match="artifact"):
+        concrete_to_template_v2(tree)
+
+
+def test_concrete_to_v2_synthesizes_missing_decision_edges():
+    tree = {
+        "steps": [
+            {"id": "S1", "role": "dev", "title": "实现"},
+            {"id": "S2", "kind": "decision", "role": "pm", "title": "决策"},
+        ],
+    }
+    definition = concrete_to_template_v2(tree)
+    decision = definition["steps"][1]
+    assert decision["depends_on"] == ["S1"]
+    assert decision["on_reject"] == ["S1"]
+
+
+def test_concrete_to_v2_preserves_gate_reviewer_and_decision_meta():
+    tree = {
+        "steps": [
+            {"id": "S1", "role": "dev", "title": "实现",
+             "reviewer": "tester", "entry": ["基线为绿"]},
+            {"id": "S2", "kind": "decision", "role": "pm", "title": "放行",
+             "depends_on": ["S1"], "on_reject": ["S1"], "max_rework": 3,
+             "decision_authority": "human", "risk_level": "high",
+             "reversible": True, "decision_question": "是否放行？",
+             "decision_options": [
+                 {"decision": "approve", "label": "放行"},
+                 {"decision": "reject", "label": "打回", "requires_note": True},
+             ],
+             "escalate": ["证据不足"], "evidence_required": True},
+            {"id": "S3", "role": "dev", "title": "人工复核门",
+             "depends_on": ["S2"], "gate": True, "reviewer": "tester"},
+        ],
+    }
+    definition = concrete_to_template_v2(tree)
+    assert [i for i in validate_template_v2(definition)
+            if i["severity"] == "error"] == []
+    steps = {step["step_id"]: step for step in definition["steps"]}
+    assert steps["S1"]["verifier_meeple"] == "meeple_tester"
+    assert steps["S3"]["gate"] is True
+    assert steps["S3"]["verifier_meeple"] == "meeple_tester"
+    decision = steps["S2"]
+    assert decision["kind"] == "decision"
+    assert decision["decision_authority"] == "human"
+    assert decision["risk_level"] == "high"
+    assert decision["decision_question"] == "是否放行？"
+    assert decision["decision_options"][0]["decision"] == "approve"
+    assert decision["escalate"] == ["证据不足"]
+    assert decision["evidence_required"] is True
+
+    compiled = compile_template_v2(definition, {})
+    by_id = {step["id"]: step for step in compiled["steps"]}
+    assert by_id["S1"]["reviewer"] == "tester"
+    assert by_id["S3"]["gate"] is True
+    assert by_id["S3"]["reviewer"] == "tester"
+    assert by_id["S2"]["kind"] == "decision"
+    assert by_id["S2"]["decision_authority"] == "human"
+    assert by_id["S2"]["on_reject"] == ["S1"]

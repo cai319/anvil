@@ -66,10 +66,20 @@ def import_template(body: dict, request: Request, conn=Depends(get_db),
     source_id = str(body.get("source_id") or "")
     name = body.get("name")
     try:
+        target_schema_version = int(body.get("schema_version") or 2)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="invalid schema_version")
+    if target_schema_version not in (1, 2):
+        raise HTTPException(status_code=422, detail="schema_version must be 1 or 2")
+    try:
         if source_kind == "workflow":
-            result = template_service.import_workflow(conn, source_id, name=name)
+            result = template_service.import_workflow(
+                conn, source_id, name=name,
+                target_schema_version=target_schema_version)
         elif source_kind == "draft":
-            result = template_service.import_draft(conn, source_id, name=name)
+            result = template_service.import_draft(
+                conn, source_id, name=name,
+                target_schema_version=target_schema_version)
         else:
             raise HTTPException(status_code=422, detail="unsupported source_kind")
     except LookupError as exc:

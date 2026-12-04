@@ -271,10 +271,89 @@ async def test_import_workflow_keeps_loop_and_slots(client, seeded):
                                        "name": "导入模板"})
     assert imported.status_code == 201, imported.text
     definition = imported.json()["draft"]["definition"]
-    assert definition["loop"]["from"] == "P1"
-    assert {slot["role"] for slot in definition["role_slots"]} >= {"developer", "tester", "pm"}
-    assert all(slot["key"] == f"role_{slot['role']}" for slot in definition["role_slots"])
-    assert all("role_slot" in step for step in definition["steps"])
+    # #274：导入改为 canonical concrete -> v2 模板，不再降级成 v1 role_slots。
+    assert imported.json()["draft"]["validation"] == []
+    assert definition["schema_version"] == 2
+    assert "role_slots" not in definition
+    slots = {slot["meeple_key"]: slot for slot in definition["meeple_slots"]}
+    assert {slot["default_role"] for slot in slots.values()} >= {
+        "developer", "tester", "pm"}
+    steps = {step["step_id"]: step for step in definition["steps"]}
+    assert steps["P1"]["kind"] == "split_plan"
+    loop_step = next(step for step in definition["steps"]
+                     if step["kind"] == "loop")
+    assert loop_step["split_plan_producer_step_id"] == "P1"
+    assert [item["logical_step_id"] for item in loop_step["loop"]["body"]] == [
+        "execute", "verify", "fix", "verify2", "decide"]
+    assert all("meeple_slot" in item for item in loop_step["loop"]["body"])
+    assert all("role_slot" not in step for step in definition["steps"])
+
+
+@pytest.mark.asyncio
+async def test_import_pending_draft_converts_to_v2_and_keeps_draft_read_only(
+        client, seeded):
+    for slug in ("picky-pm", "web-game-developer", "web-game-designer",
+                 "report-collector"):
+        await client.post(f"{API}/roles", json=role_payload(slug), headers=auth_headers())
+    await client.post(f"{API}/tasks", json=task_payload(
+        id="T-CONV", assignees=["picky-pm", "web-game-developer"]),
+        headers=auth_headers())
+    tree = {
+        "steps": [
+            {"id": "S1", "kind": "plan_slices", "role": "picky-pm",
+             "title": "项目盘点与切片计划"},
+            {"id": "S2", "title": "逐切片独立复审与复现",
+             "role": "web-game-developer", "depends_on": ["S1"],
+             "loop": {
+                 "kind": "delivery", "cycles": {"from_step": "S1"},
+                 "body": [
+                     {"id": "audit", "role": "web-game-developer",
+                      "title": "独立审查与发现记录",
+                      "entry": ["拿到切片清单"],
+                      "acceptance": ["每个切片都有审查记录"]},
+                     {"id": "verify", "role": "web-game-designer",
+                      "title": "独立复现与误报校验", "depends_on": ["audit"]},
+                     {"id": "decide", "role": "picky-pm",
+                      "title": "切片结论决策", "depends_on": ["verify"]},
+                 ]}},
+            {"id": "S3", "role": "web-game-developer",
+             "title": "全量发现清单冻结", "depends_on": ["S2"]},
+            {"id": "S4", "role": "report-collector",
+             "title": "交叉对比与第二意见报告", "depends_on": ["S3"]},
+            {"id": "S5", "kind": "decision", "role": "picky-pm",
+             "title": "报告质量与放行复核", "depends_on": ["S4"],
+             "on_reject": ["S4"], "max_rework": 2},
+        ],
+    }
+    draft = await client.post(f"{API}/board/drafts", headers=auth_headers("pm"), json={
+        "goal": "转换导入", "source_task": "T-CONV", "kind": "workflow",
+        "tree": tree})
+    assert draft.status_code == 201, draft.text
+    did = draft.json()["id"]
+
+    imported = await client.post(
+        f"{API}/workflow-templates/import", headers=human_headers(),
+        json={"source_kind": "draft", "source_id": did, "name": "草案 v2"})
+    assert imported.status_code == 201, imported.text
+    definition = imported.json()["draft"]["definition"]
+    assert definition["schema_version"] == 2
+    assert imported.json()["draft"]["validation"] == []
+    steps = {step["step_id"]: step for step in definition["steps"]}
+    assert steps["S1"]["kind"] == "split_plan"
+    assert steps["S2"]["kind"] == "loop"
+    assert steps["S2"]["split_plan_producer_step_id"] == "S1"
+    assert [item["logical_step_id"] for item in steps["S2"]["loop"]["body"]] == [
+        "audit", "verify", "decide"]
+    assert steps["S5"]["kind"] == "decision"
+    assert steps["S5"]["depends_on"] == ["S4"]
+    assert steps["S5"]["on_reject"] == ["S4"]
+
+    # 单向复制：待审草案保持原样，不被转换改写。
+    unchanged = await client.get(f"{API}/board/drafts/{did}",
+                                 headers=human_headers())
+    assert unchanged.status_code == 200, unchanged.text
+    assert '"id": "decide"' in unchanged.json()["tree_json"]
+    assert '"from_step": "S1"' in unchanged.json()["tree_json"]
 
 
 @pytest.mark.asyncio

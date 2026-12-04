@@ -763,3 +763,433 @@ def migrate_legacy_template(definition: dict) -> dict:
         "steps": steps,
         "legacy_loop": definition.get("loop"),
     }
+
+
+# ---- #274: canonical concrete workflow tree -> v2 template -----------------
+#
+# The conversion is a one-way copy into a v2 template. Pending workflow drafts
+# stay read-only: nothing here writes back to the concrete tree. Anything that
+# cannot be represented in v2 (artifact cycles, literal cycle lists, nested
+# loops) fails loudly instead of silently degrading to v1.
+
+_CONCRETE_STEP_KINDS = {
+    "task": "flat",
+    "flat": "flat",
+    "split_plan": "split_plan",
+    "plan_slices": "split_plan",
+    "decision": "decision",
+}
+_LEGACY_PHASES = ("scope", "execute", "verify", "fix", "verify2", "decide")
+
+
+class _MeepleMapper:
+    """Stable Role -> Meeple slot mapping; one slot per concrete role."""
+
+    def __init__(self) -> None:
+        self.role_to_key: dict[str, str] = {}
+        self.key_to_role: dict[str, str] = {}
+        self.slots: list[dict] = []
+
+    def key_for(self, role: str, *, where: str) -> str:
+        role = str(role or "").strip()
+        if not role:
+            raise ConflictError(f"{where} 缺少 role，无法转换为 Meeple")
+        existing = self.role_to_key.get(role)
+        if existing:
+            return existing
+        slug = re.sub(r"[^a-z0-9]+", "_", role.strip().lower()).strip("_") or "role"
+        if slug.startswith("meeple_"):
+            slug = slug[len("meeple_"):]
+        base = f"meeple_{slug}"
+        key = base
+        suffix = 2
+        while key in self.key_to_role and self.key_to_role[key] != role:
+            key = f"{base}_{suffix}"
+            suffix += 1
+        self.key_to_role[key] = role
+        self.role_to_key[role] = key
+        self.slots.append({
+            "meeple_key": key,
+            "label": role,
+            "default_role": role,
+        })
+        return key
+
+
+def _conv_text(value, *, where: str) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+        return str(value).strip()
+    raise ConflictError(f"{where} 必须是字符串")
+
+
+def _conv_list(value, *, where: str) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    raise ConflictError(f"{where} 必须是字符串数组")
+
+
+def _conv_role(spec) -> str:
+    if not isinstance(spec, dict):
+        return ""
+    return str(spec.get("role") or spec.get("role_slug") or "").strip()
+
+
+def _conv_review_role(spec) -> str:
+    for field in ("verifier", "reviewer", "verifier_role", "reviewer_role"):
+        value = spec.get(field)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _copy_decision_meta(node: dict, raw: dict) -> None:
+    for field in DECISION_META_FIELDS:
+        if field in raw and raw[field] is not None:
+            node[field] = raw[field]
+
+
+def _apply_review(node: dict, raw: dict, mapper: _MeepleMapper, *,
+                  where: str) -> None:
+    if "gate" in raw and raw.get("gate") is not None:
+        node["gate"] = bool(raw.get("gate"))
+    reviewer = _conv_review_role(raw)
+    if reviewer:
+        node["verifier_meeple"] = mapper.key_for(
+            reviewer, where=f"{where} 的 reviewer/verifier")
+
+
+def _ensure_decision_edges(node: dict, raw: dict, *,
+                           prior_id: str | None, warnings: list[str],
+                           where: str) -> None:
+    """v2 decision steps require depends_on + on_reject.
+
+    Concrete decisions (notably the current pending draft's S5) may omit both.
+    Fill them from the linear predecessor so the decision kind survives
+    conversion; report it instead of silently dropping the decision.
+    """
+    if raw.get("on_reject") is not None:
+        node["on_reject"] = _conv_list(raw.get("on_reject"),
+                                       where=f"{where} 的 on_reject")
+    if raw.get("max_rework") is not None:
+        try:
+            node["max_rework"] = int(raw.get("max_rework"))
+        except (TypeError, ValueError):
+            raise ConflictError(f"{where} 的 max_rework 必须是整数") from None
+    depends = node.get("depends_on") or []
+    if not depends:
+        if not prior_id:
+            raise ConflictError(
+                f"{where} 是 decision，但既没有 depends_on 也没有上游步骤可补")
+        depends = [prior_id]
+        node["depends_on"] = depends
+        warnings.append(
+            f"{where} 是 decision 但缺少 depends_on，已默认依赖上一步 {prior_id}")
+    if not (node.get("on_reject") or []):
+        target = str(depends[0]).strip()
+        if not target:
+            raise ConflictError(f"{where} 是 decision，但缺少可用的 on_reject 目标")
+        node["on_reject"] = [target]
+        warnings.append(
+            f"{where} 是 decision 但缺少 on_reject，已默认打回上游 {target}")
+    node.setdefault("max_rework", 2)
+
+
+def _convert_logical(raw: dict, mapper: _MeepleMapper, warnings: list[str], *,
+                     step_id: str, prior_id: str | None) -> dict:
+    if isinstance(raw.get("loop"), dict):
+        raise ConflictError(
+            f"步骤 {step_id} 的 Logical Step 含嵌套 loop；v2 模板不支持嵌套 loop")
+    lid = _conv_text(raw.get("logical_step_id") or raw.get("id"),
+                     where=f"步骤 {step_id} 的 Logical Step id")
+    if not lid:
+        raise ConflictError(f"步骤 {step_id} 的 Logical Step 缺少 id")
+    kind = _conv_text(raw.get("kind") or "task",
+                      where=f"Logical Step {step_id}.{lid} 的 kind")
+    if kind not in LOGICAL_STEP_KINDS:
+        raise ConflictError(
+            f"Logical Step {step_id}.{lid} 的 kind {kind!r} 必须是 task|decision")
+    where = f"Logical Step {step_id}.{lid}"
+    node: dict = {
+        "logical_step_id": lid,
+        "kind": kind,
+        "title": _conv_text(raw.get("title"), where=f"{where} 的 title") or lid,
+        "meeple_slot": mapper.key_for(_conv_role(raw), where=where),
+        "entry": _conv_list(raw.get("entry"), where=f"{where} 的 entry"),
+        "acceptance": _conv_list(raw.get("acceptance"),
+                                 where=f"{where} 的 acceptance"),
+        "depends_on": _conv_list(raw.get("depends_on"),
+                                 where=f"{where} 的 depends_on"),
+    }
+    instructions = _conv_text(raw.get("instructions"),
+                              where=f"{where} 的 instructions")
+    if instructions:
+        node["instructions"] = instructions
+    if "subagent_hint" in raw:
+        node["subagent_hint"] = bool(raw.get("subagent_hint"))
+    _apply_review(node, raw, mapper, where=where)
+    _copy_decision_meta(node, raw)
+    if kind == "decision":
+        _ensure_decision_edges(
+            node, raw, prior_id=prior_id, warnings=warnings, where=where)
+    return node
+
+
+def _producer_from_cycles(cycles, *, step_id: str) -> str:
+    if isinstance(cycles, dict):
+        from_step = _conv_text(cycles.get("from_step"),
+                               where=f"步骤 {step_id} 的 cycles.from_step")
+        if from_step:
+            if cycles.get("artifact") or cycles.get("draft") or cycles.get("from"):
+                raise ConflictError(
+                    f"步骤 {step_id} 的 loop.cycles 同时声明了 from_step 与 "
+                    "artifact 来源；请只保留一个 cycles 来源")
+            return from_step
+        artifact = _conv_text(
+            cycles.get("artifact") or cycles.get("draft") or cycles.get("from"),
+            where=f"步骤 {step_id} 的 cycles 来源")
+        if artifact:
+            raise ConflictError(
+                f"步骤 {step_id} 的 loop.cycles 使用 artifact 引用 {artifact!r}；"
+                "artifact 切片需运行时展开，无法静态转换为 v2 模板。"
+                "请先确定切片，或改用 cycles: {from_step: <plan_slices 步骤 id>}。")
+        raise ConflictError(
+            f"步骤 {step_id} 的 loop.cycles 未指定来源；"
+            "v2 模板需要 cycles: {from_step: <plan_slices 步骤 id>}")
+    if isinstance(cycles, list):
+        raise ConflictError(
+            f"步骤 {step_id} 的 loop.cycles 是预置 cycle 列表；v2 模板不预生成 "
+            "cycle 实例，请改用 cycles: {from_step: <plan_slices 步骤 id>}。")
+    raise ConflictError(
+        f"步骤 {step_id} 缺少 loop.cycles；v2 模板需要 "
+        "cycles: {from_step: <plan_slices 步骤 id>}")
+
+
+def _convert_loop_step(raw: dict, sid: str, loop: dict,
+                       mapper: _MeepleMapper, warnings: list[str]) -> dict:
+    body = loop.get("body")
+    if not isinstance(body, list):
+        raise ConflictError(f"步骤 {sid} 的 loop.body 必须是数组")
+    if not (2 <= len(body) <= 6):
+        raise ConflictError(
+            f"步骤 {sid} 的 loop.body 有 {len(body)} 个 Logical Step；"
+            "v2 模板要求 2–6 个")
+    producer = _producer_from_cycles(loop.get("cycles"), step_id=sid)
+    loop_kind = _conv_text(loop.get("loop_kind") or loop.get("kind") or "delivery",
+                           where=f"步骤 {sid} 的 loop.kind")
+    if loop_kind not in LOOP_KINDS:
+        raise ConflictError(
+            f"步骤 {sid} 的 loop.kind {loop_kind!r} 非法；"
+            "必须是 " + ", ".join(sorted(LOOP_KINDS)))
+    logical_steps: list[dict] = []
+    prior: str | None = None
+    for index, item in enumerate(body):
+        if not isinstance(item, dict):
+            raise ConflictError(f"步骤 {sid} 的 loop.body[{index}] 必须是对象")
+        logical = _convert_logical(
+            item, mapper, warnings, step_id=sid, prior_id=prior)
+        logical_steps.append(logical)
+        prior = logical["logical_step_id"]
+    title = _conv_text(raw.get("title"), where=f"步骤 {sid} 的 title") or sid
+    node: dict = {
+        "step_id": sid,
+        "kind": "loop",
+        "title": title,
+        "entry": _conv_list(raw.get("entry"), where=f"步骤 {sid} 的 entry"),
+        "acceptance": _conv_list(raw.get("acceptance"),
+                                 where=f"步骤 {sid} 的 acceptance"),
+        "depends_on": _conv_list(raw.get("depends_on"),
+                                 where=f"步骤 {sid} 的 depends_on"),
+        "split_plan_producer_step_id": producer,
+        "loop": {
+            "loop_key": f"L{sid}",
+            "loop_kind": loop_kind,
+            "body": logical_steps,
+        },
+    }
+    instructions = _conv_text(raw.get("instructions"),
+                              where=f"步骤 {sid} 的 instructions")
+    if instructions:
+        node["instructions"] = instructions
+    return node
+
+
+def _convert_step(raw: dict, mapper: _MeepleMapper, warnings: list[str], *,
+                  prior_id: str | None) -> dict:
+    sid = _conv_text(raw.get("id") or raw.get("step_id"),
+                     where="concrete workflow step id")
+    if not sid:
+        raise ConflictError("concrete workflow step 缺少 id")
+    if isinstance(raw.get("loop"), dict):
+        return _convert_loop_step(raw, sid, raw["loop"], mapper, warnings)
+    raw_kind = _conv_text(raw.get("kind") or "task",
+                          where=f"步骤 {sid} 的 kind")
+    if raw_kind not in _CONCRETE_STEP_KINDS:
+        raise ConflictError(
+            f"步骤 {sid} 的 kind {raw_kind!r} 无法转换为 v2 模板")
+    kind = _CONCRETE_STEP_KINDS[raw_kind]
+    node: dict = {
+        "step_id": sid,
+        "kind": kind,
+        "title": _conv_text(raw.get("title"), where=f"步骤 {sid} 的 title") or sid,
+        "meeple_slot": mapper.key_for(_conv_role(raw), where=f"步骤 {sid}"),
+        "entry": _conv_list(raw.get("entry"), where=f"步骤 {sid} 的 entry"),
+        "acceptance": _conv_list(raw.get("acceptance"),
+                                 where=f"步骤 {sid} 的 acceptance"),
+        "depends_on": _conv_list(raw.get("depends_on"),
+                                 where=f"步骤 {sid} 的 depends_on"),
+    }
+    instructions = _conv_text(raw.get("instructions"),
+                              where=f"步骤 {sid} 的 instructions")
+    if instructions:
+        node["instructions"] = instructions
+    _apply_review(node, raw, mapper, where=f"步骤 {sid}")
+    _copy_decision_meta(node, raw)
+    if kind == "decision":
+        _ensure_decision_edges(
+            node, raw, prior_id=prior_id, warnings=warnings,
+            where=f"步骤 {sid}")
+    return node
+
+
+def _convert_legacy_loop(loop: dict, mapper: _MeepleMapper,
+                         warnings: list[str], ids: set[str]) -> dict:
+    producer = _conv_text(loop.get("from"),
+                          where="顶层 legacy loop.from")
+    if not producer:
+        raise ConflictError(
+            "顶层 legacy loop 缺少 from（plan_slices 生产者步骤）；"
+            "无法确定 v2 的 split_plan_producer_step_id")
+    base = "LOOP"
+    sid = base
+    suffix = 2
+    while sid in ids:
+        sid = f"{base}{suffix}"
+        suffix += 1
+    ids.add(sid)
+    phase_roles = {
+        phase: _conv_role(loop.get(phase))
+        for phase in _LEGACY_PHASES
+    }
+    fallback = {
+        "scope": phase_roles["scope"] or phase_roles["decide"],
+        "execute": phase_roles["execute"],
+        "verify": phase_roles["verify"],
+        "fix": phase_roles["fix"] or phase_roles["execute"],
+        "verify2": phase_roles["verify2"] or phase_roles["verify"],
+        "decide": phase_roles["decide"],
+    }
+    body: list[dict] = []
+    prior: str | None = None
+    for phase in _LEGACY_PHASES:
+        spec = loop.get(phase)
+        if not isinstance(spec, dict):
+            continue
+        role = _conv_role(spec) or fallback[phase]
+        if not role:
+            raise ConflictError(f"顶层 legacy loop.{phase} 缺少 role")
+        kind = "decision" if phase == "decide" else "task"
+        where = f"顶层 legacy loop.{phase}"
+        node: dict = {
+            "logical_step_id": phase,
+            "kind": kind,
+            "title": _conv_text(spec.get("title"), where=f"{where} 的 title")
+            or phase,
+            "meeple_slot": mapper.key_for(role, where=where),
+            "entry": _conv_list(spec.get("entry"), where=f"{where} 的 entry"),
+            "acceptance": _conv_list(spec.get("acceptance"),
+                                     where=f"{where} 的 acceptance"),
+            "depends_on": [prior] if prior else [],
+        }
+        instructions = _conv_text(spec.get("instructions"),
+                                  where=f"{where} 的 instructions")
+        if instructions:
+            node["instructions"] = instructions
+        if "subagent_hint" in spec:
+            node["subagent_hint"] = bool(spec.get("subagent_hint"))
+        _apply_review(node, spec, mapper, where=where)
+        _copy_decision_meta(node, spec)
+        if kind == "decision":
+            _ensure_decision_edges(
+                node, spec, prior_id=prior, warnings=warnings, where=where)
+        body.append(node)
+        prior = phase
+    if not (2 <= len(body) <= 6):
+        raise ConflictError(
+            f"顶层 legacy loop 只能提供 {len(body)} 个阶段；"
+            "v2 模板的 loop.body 需要 2–6 个 Logical Step")
+    warnings.append(
+        "已把顶层 legacy 六阶段 loop 转换为 v2 loop step；"
+        "请确认 body 顺序与角色，再在 v2 工作台调整。")
+    return {
+        "step_id": sid,
+        "kind": "loop",
+        "title": _conv_text(loop.get("title"), where="顶层 legacy loop.title")
+        or "交付循环",
+        "depends_on": [producer],
+        "split_plan_producer_step_id": producer,
+        "loop": {
+            "loop_key": f"L{sid}",
+            "loop_kind": "delivery",
+            "body": body,
+        },
+    }
+
+
+def concrete_to_template_v2(definition: dict, *,
+                            warnings: list[str] | None = None) -> dict:
+    """Convert a concrete workflow tree into a canonical v2 template.
+
+    Preserves step-level ``loop.body`` Logical Steps, ``cycles.from_step`` as
+    the split-plan producer, Role -> stable Meeple slots (with ``default_role``),
+    entry/acceptance/depends_on, gate/reviewer and decision metadata.
+
+    Raises :class:`ConflictError` for shapes v2 cannot represent (artifact or
+    literal cycles, nested loops, missing roles). It never falls back to v1.
+    """
+    if not isinstance(definition, dict):
+        raise ConflictError("workflow definition 必须是对象")
+    warn = warnings if warnings is not None else []
+    raw_steps = definition.get("steps")
+    if not isinstance(raw_steps, list):
+        raw_steps = (definition.get("children")
+                     if isinstance(definition.get("children"), list) else [])
+    mapper = _MeepleMapper()
+    steps: list[dict] = []
+    ids = {
+        _conv_text(raw.get("id") or raw.get("step_id"),
+                   where="concrete workflow step id")
+        for raw in raw_steps if isinstance(raw, dict)
+    }
+    ids.discard("")
+    prior: str | None = None
+    for index, raw in enumerate(raw_steps):
+        if not isinstance(raw, dict):
+            raise ConflictError(f"concrete workflow steps[{index}] 必须是对象")
+        step = _convert_step(raw, mapper, warn, prior_id=prior)
+        steps.append(step)
+        prior = step["step_id"]
+    legacy_loop = definition.get("loop")
+    if isinstance(legacy_loop, dict):
+        steps.append(_convert_legacy_loop(legacy_loop, mapper, warn, ids))
+    if not steps:
+        raise ConflictError("concrete workflow 没有可转换的步骤")
+    for step in steps:
+        producer = str(step.get("split_plan_producer_step_id") or "").strip()
+        if producer and producer not in ids:
+            raise ConflictError(
+                f"步骤 {step['step_id']} 的 split_plan producer {producer!r} "
+                "不存在；请先转换/保留对应的 plan_slices 步骤")
+    for field in ("verification", "feedback_rules", "knowledge_repos"):
+        if definition.get(field):
+            warn.append(f"源 workflow 的 {field} 未写入 v2 模板（任务特定或不属于模板层）")
+    return {
+        "schema_version": 2,
+        "meeple_slots": mapper.slots,
+        "steps": steps,
+    }
