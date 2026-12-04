@@ -855,6 +855,7 @@ def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
     names = [name for _, phases in domains for name, _ in phases]
     assert names == [
         "resume_restarted_runs",
+        "recover_orphan_clarify_runs",
         "governance",
         "advance_workflows",
         "flush_wake_requests",

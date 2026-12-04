@@ -76,6 +76,26 @@ def _is_context_overflow(text: str) -> bool:
     return any(marker in low for marker in _CONTEXT_OVERFLOW_MARKERS)
 
 
+_RESUME_UNAVAILABLE_MARKERS = (
+    "no conversation found with session id",
+    "no conversation found with session",
+    "session not found",
+    "session does not exist",
+    "could not find session",
+    "invalid session id",
+)
+
+
+def _is_resume_unavailable(text: str) -> bool:
+    """CLI 报告 ``--resume`` 的目标会话在磁盘上已不存在。
+
+    只在本次 spawn 确实使用了 ``--resume`` 时调用；新会话的正常输出里也可能
+    出现类似字样（例如角色正在排查本问题），不能无条件判失败。
+    """
+    low = (text or "").lower()
+    return any(marker in low for marker in _RESUME_UNAVAILABLE_MARKERS)
+
+
 _PAYLOAD_OVERFLOW_MARKERS = (
     "request too large",
     "max 32mb",
@@ -431,6 +451,10 @@ class _Role:
     # 新建会话在 CLI 回传 system init 之前只是候选 id；不能先写进槽，
     # 否则 CLI 启动即退出时会留下一个磁盘上从不存在的 session 供下次 --resume。
     session_provisional: bool = False
+    # 本次进程是否用 `--resume <session>` 拉起；resume 丢失检测只看这类进程。
+    spawned_with_resume: bool = False
+    # reader 捕获到的 resume-unavailable 原文；退出时作为 failure_class 上报。
+    resume_unavailable: str | None = None
     token: str | None = None
     model_id: str | None = None
     served_model_id: str | None = None
