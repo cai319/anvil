@@ -986,12 +986,28 @@ def _lesson_row(row, conn: sqlite3.Connection | None = None) -> dict:
     return d
 
 
+def _resolve_lesson_repo(conn: sqlite3.Connection, repo: str | None,
+                         source_task: str | None) -> str:
+    """归属优先级：显式 repo（含 shared）> 来源任务 repo > shared。"""
+    explicit = str(repo or "").strip()
+    if explicit:
+        return explicit
+    if source_task:
+        row = conn.execute(
+            "SELECT repo FROM tasks WHERE id=?", (source_task,)).fetchone()
+        task_repo = str(row["repo"] or "").strip() if row else ""
+        if task_repo:
+            return task_repo
+    return "shared"
+
+
 def create_lesson(conn: sqlite3.Connection, content: str, tags: list[str],
-                  repo: str = "shared", source_task: str | None = None,
+                  repo: str | None = None, source_task: str | None = None,
                   source_role: str | None = None,
                   title: str | None = None, tldr: str | None = None,
                   fields: dict | None = None) -> dict:
     lid = new_id()
+    repo = _resolve_lesson_repo(conn, repo, source_task)
     text = str(content or "")
     # 标题必须由提交者概括（≤80 字）；不从正文首行自动生成，避免长标题/标题党。
     title = str(title or "").strip()
@@ -1005,7 +1021,7 @@ def create_lesson(conn: sqlite3.Connection, content: str, tags: list[str],
         "source_task, source_role, repo, status, created_at) "
         "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (lid, text, title, tldr, jdumps(normalized_fields), jdumps(tags),
-         source_task, source_role, repo or "shared", "pending", now_iso()),
+         source_task, source_role, repo, "pending", now_iso()),
     )
     conn.commit()
     _invalidate_repo_catalog()

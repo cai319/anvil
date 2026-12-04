@@ -24,6 +24,34 @@ def isolate_agent_home(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "AGENTS_DIR", tmp_path / "agents")
 
 
+LESSON_FIELDS = {
+    "use_when": "任务涉及经验归属时",
+    "expected_effect": "避免经验进入错误的知识库",
+    "evidence": "任务记录",
+    "observation": "来源任务有明确的 repo",
+    "lesson": "默认写入来源任务 repo",
+    "applicability": "同类任务",
+    "counterexamples": "暂无",
+}
+
+
+def _lesson_payload(**overrides):
+    payload = {
+        "title": "经验默认归属来源任务仓库",
+        "content": "经验默认归属来源任务仓库。",
+        "tags": ["knowledge"],
+        "fields": LESSON_FIELDS,
+    }
+    payload.update(overrides)
+    return payload
+
+
+async def _create_task(client, tid, repo):
+    r = await client.post(f"{API}/tasks", json=task_payload(id_=tid, repo=repo),
+                          headers=auth_headers())
+    assert r.status_code == 201
+
+
 async def _seed_knowledge_tasks(client):
     await client.post(f"{API}/roles", json=role_payload("qa-role"),
                       headers=auth_headers())
@@ -103,6 +131,49 @@ async def test_lesson_propose_and_80_cap(client):
     pending = await client.get(f"{API}/lessons/pending", headers=auth_headers())
     assert pending.status_code == 200
     # 80 条上限淘汰逻辑在 M4 落地后按 last_hit_at 断言
+
+
+async def test_lesson_repo_defaults_to_source_task_repo(client):
+    """未显式指定 repo 时，经验写入来源任务的 repo。"""
+    await _create_task(client, "T-REPO", "anvil")
+    r = await client.post(
+        f"{API}/lessons/pending",
+        json=_lesson_payload(source_task="T-REPO"),
+        headers=auth_headers())
+    assert r.status_code == 201, r.text
+    assert r.json()["repo"] == "anvil"
+
+
+async def test_lesson_repo_defaults_to_shared_without_source_task(client):
+    """没有来源任务、也没有显式 repo 时落到 shared。"""
+    r = await client.post(
+        f"{API}/lessons/pending",
+        json=_lesson_payload(),
+        headers=auth_headers())
+    assert r.status_code == 201, r.text
+    assert r.json()["repo"] == "shared"
+
+
+async def test_lesson_explicit_shared_wins_over_source_task(client):
+    """显式选择 shared 时保持 shared，不因来源任务被改回。"""
+    await _create_task(client, "T-SHARED", "anvil")
+    r = await client.post(
+        f"{API}/lessons/pending",
+        json=_lesson_payload(source_task="T-SHARED", repo="shared"),
+        headers=auth_headers())
+    assert r.status_code == 201, r.text
+    assert r.json()["repo"] == "shared"
+
+
+async def test_lesson_explicit_named_repo_wins_over_source_task(client):
+    """显式指定其他 repo 时以显式值为准。"""
+    await _create_task(client, "T-NAMED", "anvil")
+    r = await client.post(
+        f"{API}/lessons/pending",
+        json=_lesson_payload(source_task="T-NAMED", repo="openssl"),
+        headers=auth_headers())
+    assert r.status_code == 201, r.text
+    assert r.json()["repo"] == "openssl"
 
 
 # ---- 知识库：scope 隔离 / 元数据 / 检索 / reindex -------------------------
