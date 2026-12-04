@@ -49,3 +49,32 @@ export function acceptableOpenQuestions(brief: IntentBrief | null | undefined): 
   const split = splitOpenQuestions(brief);
   return [...split.accepted, ...split.legacy];
 }
+
+export interface DraftQuestionGate {
+  /** Parsed draft is a JSON object; false means confirm must stay disabled. */
+  valid: boolean;
+  blocking: string[];
+  acceptable: string[];
+}
+
+/**
+ * Gate the confirm button from the textarea draft while the human is editing.
+ * Deleting a `[阻塞]` entry must re-enable confirm without a save/refetch, and
+ * malformed JSON must keep it disabled.
+ */
+export function draftQuestionGate(raw: string): DraftQuestionGate {
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { valid: false, blocking: [], acceptable: [] };
+    }
+    const brief = parsed as IntentBrief;
+    return {
+      valid: true,
+      blocking: blockingOpenQuestions(brief),
+      acceptable: acceptableOpenQuestions(brief),
+    };
+  } catch {
+    return { valid: false, blocking: [], acceptable: [] };
+  }
+}

@@ -455,8 +455,10 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         step_id=mention_step_id,
         run_id=source_ctx["run_id"],
         clarify=clarify)
-    # 澄清 in_progress 期间，任意 planner/onboarding→human mention 都消耗一轮；
-    # 同一回合多条按 run_id 去重。human 的追问/补充/修正不计数。
+    # 澄清 in_progress 期间，默认只有附带合法 anvil-questions 块的问题批次
+    # 消耗一轮；回滚开关 CLARIFY_ROUNDS_ANY_MENTION 打开时，任意
+    # planner/onboarding→human mention 都消耗一轮。同一回合多条按 run_id
+    # 去重。human 的追问/补充/修正不计数。
     if target == "human" and auth.role and auth.role != "human":
         services.clarification.record_question_round(
             conn, tid, actor=auth.role, message=message)

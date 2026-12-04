@@ -252,7 +252,24 @@ def _strip_stage_input(run_prompt: str, stage: str, protocol: str) -> str:
     return text.strip()
 
 
-_BLOCKER_ID_RE = re.compile(r"\bB\d+\b")
+# Python 的 \b 对 CJK 字符不生效（“关于B1的” 里 B1 前后都不是 ASCII 单词边界），
+# 用显式 lookaround 才不会漏掉紧贴中文的编号。
+_BLOCKER_ID_RE = re.compile(r"(?<![A-Za-z0-9])B\d+(?![A-Za-z0-9])")
+_BLOCKER_MARKER = "[阻塞]"
+# 触发只在消息开头附近找，避免正文顺带提到“阻塞”就注入整段历史。
+_BLOCKER_TRIGGER_HEAD = 120
+# 跨轮历史必须有界，防止长对话无限膨胀上下文包。
+_BLOCKER_HISTORY_LIMIT = 24
+_BLOCKER_ENTRY_CLIP = 500
+
+
+def _is_blocker_entry(text: str) -> bool:
+    """消息是否真的在报告阻塞：需有 ``[阻塞]`` 标记或 ``B`` 编号。
+
+    单纯出现“阻塞”二字（例如“没有阻塞性问题”）不触发跨轮历史。
+    """
+    head = str(text or "")[:_BLOCKER_TRIGGER_HEAD]
+    return _BLOCKER_MARKER in head or bool(_BLOCKER_ID_RE.search(head))
 
 
 def _planning_blocker_history(conn: sqlite3.Connection, task: dict | None,
@@ -261,14 +278,20 @@ def _planning_blocker_history(conn: sqlite3.Connection, task: dict | None,
 
     The normal confirm path rejects `[阻塞]`, so this is mainly a legacy/direct-DB
     safety path. A planner rerun must see the whole blocker conversation, not
-    only the stale brief and the latest extra_constraint.
+    only the stale brief and the latest extra_constraint. The window starts at
+    the latest ``clarification.started`` so pre-clarification chatter stays out.
     """
     if not task_id:
         return ""
     planner = str((task or {}).get("planner") or "cindy")
+    started = conn.execute(
+        "SELECT ts FROM events WHERE task_id=? AND event_type='clarification.started' "
+        "ORDER BY ts DESC LIMIT 1", (task_id,)).fetchone()
+    since = str(started["ts"]) if started else ""
     rows = conn.execute(
         "SELECT id, role_slug, kind, payload_json, created_at FROM activities "
-        "WHERE task_id=? ORDER BY created_at, id", (task_id,)).fetchall()
+        "WHERE task_id=? AND created_at>=? ORDER BY created_at, id",
+        (task_id, since)).fetchall()
     entries: list[tuple[str, str, str]] = []
     for row in rows:
         role = str(row["role_slug"] or "")
@@ -291,15 +314,15 @@ def _planning_blocker_history(conn: sqlite3.Connection, task: dict | None,
             entries.append((str(row["created_at"] or ""), role, text.strip()))
     first = next(
         (index for index, (_ts, role, text) in enumerate(entries)
-         if role in (planner, "cindy")
-         and ("阻塞" in text or _BLOCKER_ID_RE.search(text))),
+         if role in (planner, "cindy") and _is_blocker_entry(text)),
         None)
     if first is None:
         return ""
-    recent = entries[first:][-24:]
+    recent = entries[first:][-_BLOCKER_HISTORY_LIMIT:]
     lines = ["## 规划阻塞处理历史（跨轮，只读）"]
     for _ts, role, text in recent:
-        clipped = text if len(text) <= 700 else text[:700] + "…"
+        clipped = (text if len(text) <= _BLOCKER_ENTRY_CLIP
+                   else text[:_BLOCKER_ENTRY_CLIP] + "…")
         lines.append(f"- [{role}] {clipped}")
     lines.append(
         "规则：编号只用于标识；human 回复只解除它实际解决的条目。"

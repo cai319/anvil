@@ -15,7 +15,8 @@ import pytest
 from anvil import config
 from anvil.db import connect
 from anvil.graph import render
-from anvil.services import context_assembler, memory, planning, roles as roles_service
+from anvil.services import (
+    context_assembler, ledger, memory, planning, roles as roles_service)
 from anvil.services import runs as runs_service
 from anvil.services import tasks as tasks_service
 from anvil.util import now_iso, jloads
@@ -498,3 +499,53 @@ def test_planning_packet_includes_cross_round_blocker_history(conn):
     assert "B2 [阻塞]" in text and "B2 由发布团队补证" in text
     assert "最新补充：只读审计" in text
     assert "不得重复问已回答项" in text
+
+
+def test_non_blocking_mention_does_not_load_blocker_history(conn):
+    """提到“阻塞”但不是在报告阻塞（如“没有阻塞性问题”）不应触发历史块。"""
+    task = _task(conn)
+    tasks_service.mention(
+        conn, task["id"], "cindy", "human",
+        "目前没有阻塞性问题，按现有范围继续推进即可。")
+
+    text = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert "规划阻塞处理历史" not in text
+
+
+def test_blocker_id_next_to_cjk_triggers_history(conn):
+    """CJK 会吞掉 \\b；紧贴中文的 B 编号也必须被识别（无 [阻塞] 标记）。"""
+    task = _task(conn)
+    tasks_service.mention(
+        conn, task["id"], "cindy", "human", "关于B1的处理方式请先给出结论")
+
+    text = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert "规划阻塞处理历史" in text
+    assert "关于B1的处理方式请先给出结论" in text
+
+
+def test_blocker_history_window_starts_at_latest_clarification(conn):
+    """只回溯最近一次 clarification.started 之后的阻塞对话。"""
+    task = _task(conn)
+    tasks_service.mention(
+        conn, task["id"], "cindy", "human", "B0 [阻塞] 澄清前的旧问题")
+    old = conn.execute(
+        "SELECT id FROM activities WHERE task_id=? ORDER BY id DESC LIMIT 1",
+        (task["id"],)).fetchone()
+    conn.execute(
+        "UPDATE activities SET created_at='2000-01-01T00:00:00Z' WHERE id=?",
+        (old["id"],))
+    conn.commit()
+    ledger.emit(
+        conn, "clarification.started", task_id=task["id"],
+        actor_type="human", actor="human", payload={})
+    conn.commit()
+    tasks_service.mention(
+        conn, task["id"], "cindy", "human", "B1 [阻塞] 澄清后的新问题")
+
+    history = context_assembler._planning_blocker_history(conn, task, task["id"])
+    assert "B1 [阻塞] 澄清后的新问题" in history
+    assert "B0 [阻塞] 澄清前的旧问题" not in history

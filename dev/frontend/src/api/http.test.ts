@@ -21,6 +21,7 @@ describe("auth token rejection", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.doUnmock("./env");
   });
 
   it("clears the stored token and notifies subscribers on 401", async () => {
@@ -58,5 +59,38 @@ describe("auth token rejection", () => {
     const http = await import("./http");
     http.setSessionToken("saved-token");
     expect(http.getSessionToken()).toBe("saved-token");
+  });
+
+  it("lets a marked user-saved token win over the build-time token", async () => {
+    vi.doMock("./env", () => ({ ENV_TOKEN: "env-token" }));
+    const http = await import("./http");
+    http.setSessionToken("saved-token");
+    expect(http.getSessionToken()).toBe("saved-token");
+  });
+
+  it("does not let an unmarked legacy token override the build-time token", async () => {
+    vi.doMock("./env", () => ({ ENV_TOKEN: "env-token" }));
+    // 旧版本只写 token，没有用户保存标记；它可能是过期构建注入的值。
+    localStorage.setItem("anvil-session", "legacy-token");
+    const http = await import("./http");
+    expect(http.getSessionToken()).toBe("env-token");
+  });
+
+  it("falls back to an unmarked legacy token when no build-time token exists", async () => {
+    localStorage.setItem("anvil-session", "legacy-token");
+    const http = await import("./http");
+    expect(http.getSessionToken()).toBe("legacy-token");
+  });
+
+  it("clears the user-saved flag together with the stored token", async () => {
+    vi.doMock("./env", () => ({ ENV_TOKEN: "env-token" }));
+    const http = await import("./http");
+    http.setSessionToken("saved-token");
+    expect(localStorage.getItem("anvil-session-user")).toBe("1");
+
+    http.clearSessionToken();
+    expect(localStorage.getItem("anvil-session")).toBeNull();
+    expect(localStorage.getItem("anvil-session-user")).toBeNull();
+    expect(http.getSessionToken()).toBe("env-token");
   });
 });
