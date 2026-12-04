@@ -40,6 +40,15 @@ def test_render_roster_accepts_repo_objects(conn):
     assert "plain-repo" in text
 
 
+def test_render_empty_roster_explains_binding_is_next(conn):
+    """空 Roster 不是澄清阻塞项：提示后续规划会绑定或提交角色建议。"""
+    task = tasks_service.create(conn, title="空 Roster 任务")
+    text = planning.render_roster(conn, task["id"], [])
+    assert "当前未绑定具体角色" in text
+    assert "按 Meeple 匹配现有 Role" in text
+    assert "工作流模板页" in text
+
+
 def test_start_planner_run_with_repo_objects_does_not_fail(conn, tmp_path):
     """角色建议批准后的自动重规划必须能真正创建 run（回归 Type 错误）。"""
     _role(conn, "pm", [{"name": "gomoku", "access": "write"}])

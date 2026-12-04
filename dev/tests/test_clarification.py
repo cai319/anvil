@@ -570,3 +570,7 @@ def test_clarify_protocol_has_structured_questions():
     assert '"recommend"' in render.CLARIFY_PROTOCOL
     assert "2–4" in render.CLARIFY_PROTOCOL
     assert "文字回答" in render.CLARIFY_PROTOCOL
+    assert "Roster 为空不是阻塞项" in render.CLARIFY_PROTOCOL
+    assert "Meeple/能力需求" in render.CLARIFY_PROTOCOL
+    assert "工作流模板页调整绑定" in render.CLARIFY_PROTOCOL
+    assert "投入角色 base" in render.CLARIFY_PROTOCOL

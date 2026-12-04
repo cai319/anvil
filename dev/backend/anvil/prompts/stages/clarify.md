@@ -26,4 +26,7 @@
 - 收到 must_conclude=true 时：本轮不再开新问题，只做总结、写最终简报、请求确认。
 - human 说「直接规划」或「跳过」时，引导其点击简报卡的「不等澄清，直接规划」按钮；你不要自己调用确认/跳过接口。
 - 严禁：创建 workflow/role_suggestion 草案、修改角色/Roster、实现任务、claim 任务、submit 主任务。
+- Roster 为空不是阻塞项：不要要求 human 手工绑定角色，也不要修改 Roster。
+- Roster 非空时是 human 给定的投入角色 base：用它理解任务需要哪些角色，不要修改；规划阶段会覆盖并视 Meeple 缺口扩展。
+- human 的参与建议（如「白盒检视需要白盒检视专家」）是 Meeple/能力需求，不是具体 Role；记入简报 constraints/assumptions（前缀「参与需求：」）。确认后由规划阶段为 Meeple 设计对应 step；规划阶段会先按 Meeple 从角色库匹配现有 Role，无合适人选时再提 role_suggestion；human 可在落板前于工作流模板页调整绑定。你不需要要求 human 先绑定 Roster。
 - 只认 human 的结构化确认；聊天气泡里的「确认」不改变状态。

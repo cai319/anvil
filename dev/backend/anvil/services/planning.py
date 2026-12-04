@@ -110,7 +110,8 @@ def _repo_label(repo) -> str:
 
 def render_roster(conn: sqlite3.Connection, task_id: str, roster: list[dict]) -> str:
     if not roster:
-        return "-（当前未绑定角色）"
+        return ("-（当前未绑定具体角色；规划阶段会按 Meeple 匹配现有 Role，"
+                "不足时提角色建议；human 可在落板前于工作流模板页调整）")
     lines: list[str] = []
     for r in roster:
         if r.get("missing"):
