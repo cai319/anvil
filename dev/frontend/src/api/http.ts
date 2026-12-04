@@ -1,4 +1,5 @@
 import type { components } from "./schema";
+import { ENV_TOKEN } from "./env";
 import { ApiError } from "./errors";
 import { isRequestTimingEnabled, nowMs, recordRequest } from "./requestTiming";
 import { createRequestSignal, shouldClearSession } from "./requestControl";
@@ -36,7 +37,10 @@ export async function json<T>(res: Response): Promise<T> {
 }
 
 // 人类 token 由首次启动配对/设置页写入 localStorage；不再提供公开默认 token。
-const ENV_TOKEN = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_ANVIL_TOKEN;
+const TOKEN_KEY = "anvil-session";
+// 旧版本只写 TOKEN_KEY，无法区分“用户刚保存的新 token”和“构建期遗留的旧值”。
+// 新版本额外打一个用户保存标记；只有带标记的 token 才有资格压过 ENV_TOKEN。
+const USER_TOKEN_KEY = "anvil-session-user";
 
 /** 401 已经发生过；晚注册的订阅者也要立即收到，避免错过首个失败请求。 */
 let sessionRejected = false;
@@ -46,11 +50,15 @@ export function hasRejectedSession(): boolean {
 }
 
 export function getSessionToken(): string {
-  // 用户重新输入/更新过的 token 优先于构建期注入的 token，否则后端换
-  // token 后，旧 ENV_TOKEN 会一直覆盖 TokenGate 保存的新值。
+  // 优先级：用户显式保存的 token > 构建期 ENV_TOKEN > 迁移前的遗留 token。
+  // 未标记的遗留值可能是旧构建注入的过期 token，不能反过来覆盖新配置。
   if (typeof localStorage !== "undefined") {
-    const stored = localStorage.getItem("anvil-session");
+    const stored = localStorage.getItem(TOKEN_KEY);
+    const userSaved = localStorage.getItem(USER_TOKEN_KEY) === "1";
+    if (stored && userSaved) return stored;
+    if (ENV_TOKEN) return ENV_TOKEN;
     if (stored) return stored;
+    return "";
   }
   return ENV_TOKEN || "";
 }
@@ -58,14 +66,16 @@ export function getSessionToken(): string {
 export function setSessionToken(token: string): void {
   sessionRejected = false;
   if (typeof localStorage !== "undefined") {
-    localStorage.setItem("anvil-session", token.trim());
+    localStorage.setItem(TOKEN_KEY, token.trim());
+    localStorage.setItem(USER_TOKEN_KEY, "1");
   }
 }
 
 /** Drop the stored human token (used when the backend answers 401). */
 export function clearSessionToken(): void {
   if (typeof localStorage !== "undefined") {
-    localStorage.removeItem("anvil-session");
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(USER_TOKEN_KEY);
   }
 }
 

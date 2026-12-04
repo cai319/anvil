@@ -8,7 +8,7 @@ import {
 } from "../api/client";
 import { confirmDialog } from "./dialogs";
 import { Icon } from "./Icon";
-import { splitOpenQuestions } from "../clarifyBrief";
+import { draftQuestionGate, splitOpenQuestions } from "../clarifyBrief";
 
 const STATUS_LABEL: Record<string, string> = {
   none: "待澄清",
@@ -168,8 +168,16 @@ export function IntentBriefCard({
     ...(state.accepted_open_questions ?? splitQuestions.accepted),
     ...(state.legacy_open_questions ?? splitQuestions.legacy),
   ];
-  const hasBlocking = blockingQuestions.length > 0;
-  const needsAck = acceptableQuestions.length > 0;
+  // 编辑时以 textarea 草稿为准：删掉 [阻塞] 条目应立即允许确认，无需先保存草稿；
+  // 草稿 JSON 无效时保持禁用，避免把解析失败的确认请求发给后端。
+  const draftGate = editing ? draftQuestionGate(draftText) : null;
+  const draftInvalid = draftGate !== null && !draftGate.valid;
+  const hasBlocking = draftGate?.valid
+    ? draftGate.blocking.length > 0
+    : blockingQuestions.length > 0;
+  const needsAck = draftGate?.valid
+    ? draftGate.acceptable.length > 0
+    : acceptableQuestions.length > 0;
 
   const parseDraft = (): IntentBrief | null => {
     try {
@@ -375,13 +383,16 @@ export function IntentBriefCard({
               )}
               <button className="primary ibc-control" disabled={busy
                 || (!state.ready && !editing)
+                || draftInvalid
                 || hasBlocking
                 || (needsAck && !ackOpen)} onClick={confirm}
-                title={hasBlocking
-                  ? "存在阻塞性开放问题，请先解决后再确认"
-                  : needsAck && !ackOpen
-                    ? "请展开简报并接受开放问题后再确认"
-                    : undefined}>
+                title={draftInvalid
+                  ? "简报 JSON 无法解析，请修正后再确认"
+                  : hasBlocking
+                    ? "存在阻塞性开放问题，请先解决后再确认"
+                    : needsAck && !ackOpen
+                      ? "请展开简报并接受开放问题后再确认"
+                      : undefined}>
                 确认规划
               </button>
               <button className="small danger ibc-control" disabled={busy} onClick={skip}

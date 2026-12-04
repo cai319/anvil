@@ -520,7 +520,7 @@ def test_switch_on_restores_any_mention_counting(conn, monkeypatch):
 
 
 def test_malformed_question_block_warns_without_counting(conn):
-    """格式错误的问题块不计轮，但仍追加一条系统提醒。"""
+    """格式错误的问题块不计轮，仍追加一条系统提醒说明未计入。"""
     _task(conn)
     clarification.start(conn, "T1")
     malformed = "```anvil-questions\n{这条不是合法 JSON}\n```"
@@ -528,10 +528,31 @@ def test_malformed_question_block_warns_without_counting(conn):
     round_no = clarification.record_question_round(
         conn, "T1", actor="cindy", message=malformed)
     assert round_no == 0
-    notes = [a for a in tasks.list_activities(conn, "T1")
-             if a["kind"] == "comment" and not a["role_slug"]]
-    assert any("问题块" in str((a["payload"] or {}).get("body") or "")
-               for a in notes)
+    bodies = [str((a["payload"] or {}).get("body") or "")
+              for a in tasks.list_activities(conn, "T1")
+              if a["kind"] == "comment" and not a["role_slug"]]
+    assert any("问题块" in body for body in bodies)
+    note = next(body for body in bodies if "问题块" in body)
+    assert "未计入澄清轮次" in note
+    assert "仍计入澄清轮次" not in note
+
+
+def test_malformed_question_block_note_reflects_rollback_mode(conn, monkeypatch):
+    """回滚模式下任意 mention 计轮，提醒应说明本轮仍被计入。"""
+    monkeypatch.setattr(config, "CLARIFY_ROUNDS_ANY_MENTION", True)
+    _task(conn)
+    clarification.start(conn, "T1")
+    malformed = "```anvil-questions\n{这条不是合法 JSON}\n```"
+    tasks.mention(conn, "T1", "cindy", "human", malformed)
+    round_no = clarification.record_question_round(
+        conn, "T1", actor="cindy", message=malformed)
+    assert round_no == 1
+    bodies = [str((a["payload"] or {}).get("body") or "")
+              for a in tasks.list_activities(conn, "T1")
+              if a["kind"] == "comment" and not a["role_slug"]]
+    note = next(body for body in bodies if "问题块" in body)
+    assert "本轮仍计入澄清轮次" in note
+    assert "未计入澄清轮次" not in note
 
 
 def test_start_clarify_run_must_conclude(conn, tmp_path):
@@ -648,6 +669,21 @@ def test_skip_does_not_approve_unresolved_open_questions(conn):
     payload = json.loads(audit["payload_json"])
     assert payload["unresolved_not_approved"] is True
     assert payload["open_questions"] == ["[阻塞] 未决"]
+
+
+def test_skip_without_open_questions_marks_nothing_unresolved(conn):
+    """没有开放问题时，跳过审计不应声称存在未批准事项。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    state = clarification.skip(conn, "T1", actor="human", reason="需求明确")
+    assert state["status"] == "skipped"
+    audit = conn.execute(
+        "SELECT payload_json FROM events WHERE task_id='T1' "
+        "AND event_type='clarification.skipped' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    payload = json.loads(audit["payload_json"])
+    assert payload["unresolved_not_approved"] is False
+    assert payload["open_questions"] == []
 
 
 def test_open_question_marker_prefers_blocking_when_both_appear():

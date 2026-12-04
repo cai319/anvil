@@ -543,6 +543,7 @@ def skip(conn: sqlite3.Connection, task_id: str, *,
     brief = task.get("intent_brief")
     if not isinstance(brief, dict):
         brief = {}
+    open_questions = list(brief.get("open_questions") or [])
     version = _next_version(task)
     changed = tasks_service.update_task_fields(
         conn, task_id,
@@ -560,8 +561,8 @@ def skip(conn: sqlite3.Connection, task_id: str, *,
         conn, "clarification.skipped", task_id=task_id,
         actor_type="human", actor=actor,
         payload={"version": version, "reason": reason,
-                 "open_questions": list(brief.get("open_questions") or []),
-                 "unresolved_not_approved": True})
+                 "open_questions": open_questions,
+                 "unresolved_not_approved": bool(open_questions)})
     conn.commit()
     return get_state(conn, task_id)
 
@@ -948,8 +949,10 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
                           actor: str, message: str | None = None) -> int:
     """mention 落库后校准轮次；实际新增轮次时才写事件。
 
-    新规则下，若本轮 mention 携带的问题块格式错误，追加一条系统提醒，
-    避免格式问题被静默忽略（仍按任意 mention 计轮）。
+    默认只统计带合法 ``anvil-questions`` 块的问题批次；问题块格式错误时
+    本轮不新增轮次，但仍追加一条系统提醒，避免格式问题被静默忽略。
+    回滚开关 ``CLARIFY_ROUNDS_ANY_MENTION`` 打开时，任意 planner→human
+    mention 都计一轮，因此格式错误的消息仍会消耗本轮。
     """
     task = _require_task(conn, task_id)
     current = int(task.get("clarification_round") or 0)
@@ -963,10 +966,16 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
         conn.commit()
     if (status == "in_progress" and message is not None
             and _has_malformed_question_block(message)):
-        tasks_service.context_note(
-            conn, task_id, "system",
-            "Cindy 的 anvil-questions 问题块格式无效，本轮仍计入澄清轮次；"
-            "请检查是否为合法 JSON 且包含非空 questions 列表。")
+        if _rounds_any_mention():
+            note = (
+                "Cindy 的 anvil-questions 问题块格式无效；回滚开关下任意 mention "
+                "计轮，本轮仍计入澄清轮次。请修正为合法 JSON 且包含非空 "
+                "questions 列表。")
+        else:
+            note = (
+                "Cindy 的 anvil-questions 问题块格式无效，本轮未计入澄清轮次；"
+                "请修正为合法 JSON 且包含非空 questions 列表。")
+        tasks_service.context_note(conn, task_id, "system", note)
     return round_no
 
 

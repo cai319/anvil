@@ -400,8 +400,9 @@ CINDY_CLARIFICATION_ENABLED = _env("ANVIL_CINDY_CLARIFICATION", "1") != "0"
 # v1.66 规划链路总开关：关闭后子开关一并回退。注意提示词已外置为模板，
 # 完整回退到 v1.65 的 Python 字符串提示词仍需版本回滚。
 PLANNING_V2 = _env("ANVIL_PLANNING_V2", "1") != "0"
-# 澄清轮次统计：默认任意 planner→human mention 都计一轮（同一回合去重）；
-# 关闭后回退旧规则——只统计带合法 anvil-questions 块的问题批次。
+# 澄清轮次统计：默认只统计带合法 anvil-questions 块的问题批次（同一回合
+# 按 run_id 去重）；打开回滚开关 ANVIL_CLARIFY_ROUNDS_ANY_MENTION=1 后
+# 回退旧规则——任意 planner→human mention 都计一轮。
 CLARIFY_ROUNDS_ANY_MENTION = PLANNING_V2 and _env(
     "ANVIL_CLARIFY_ROUNDS_ANY_MENTION", "0") == "1"
 
