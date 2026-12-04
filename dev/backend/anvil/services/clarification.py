@@ -265,7 +265,7 @@ def _reject_blocking_open_questions(brief: dict | None) -> None:
     blocking = split_open_questions(brief)["blocking"]
     if blocking:
         raise ValueError(
-            "阻塞性开放问题未解决，不能确认简报："
+            "阻塞性开放问题未解决，不能点击「确认规划」："
             + "；".join(blocking[:3])
             + ("…" if len(blocking) > 3 else ""))
 
@@ -380,6 +380,10 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
         status == "in_progress"
         and tasks_service.waiting_for_human(
             conn, task_id, str(task.get("planner") or "cindy")))
+    has_active_run = _has_active_run(conn, task_id)
+    # 澄清中途 run 失败/消失时，允许 human 用同一入口重新开始；有活跃 run 时仍拒绝。
+    can_retry = (status == "in_progress" and not has_active_run
+                 and can_clarify(conn, task_id))
     # 轮次是派生值：按实际 grill 问题消息校准，兼容旧版按对话次数累计的数据。
     round_no = (sync_question_rounds(conn, task) if status == "in_progress"
                 else int(task.get("clarification_round") or 0))
@@ -400,15 +404,54 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
         "plan_shape": plan_shape,
         "stale_reason": "任务定义已变更" if status == "stale" else None,
         "waiting_for_human": waiting_for_human,
+        "has_active_run": has_active_run,
         # 已发出问题并等待 human 时，即使 run 仍残留 running 也不再显示思考动画。
         "thinking": _is_thinking(conn, task, status) and not waiting_for_human,
         "can_start": status in ("none", "stale", "skipped")
         and can_clarify(conn, task_id),
+        "can_retry": can_retry,
         "can_confirm": (status in ACTIVE_STATUSES and ready
                         and not open_questions["blocking"]),
         "can_skip": status in ACTIVE_STATUSES,
         "can_edit": can_edit,
     }
+
+
+def recover_after_failed_run(conn: sqlite3.Connection, task_id: str, *,
+                             run_id: str, reason: str | None = None) -> dict | None:
+    """clarify run 失败/放弃后恢复任务可操作性。
+
+    只在 ``clarification_status='in_progress'`` 且没有其它活跃 clarify run 时生效：
+    - 没有简报 → ``none``（UI 重新给「开始澄清」入口）；
+    - 已有简报 → ``stale``（保留草稿，但要求重新确认）。
+    状态写入走 CAS，绝不覆盖并发确认/跳过。
+    """
+    task = _require_task(conn, task_id)
+    if str(task.get("clarification_status") or "none") != "in_progress":
+        return None
+    placeholders = run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)
+    other = conn.execute(
+        f"SELECT 1 FROM runs WHERE task_id=? AND origin='clarify' AND id<>? "
+        f"AND status IN ({placeholders}) LIMIT 1",
+        (task_id, run_id, *run_status.ACTIVE_RUN_STATUSES)).fetchone()
+    if other is not None:
+        return None
+    brief = task.get("intent_brief")
+    target = "stale" if isinstance(brief, dict) and brief else "none"
+    now = now_iso()
+    changed = tasks_service.update_task_fields(
+        conn, task_id,
+        fields={"clarification_status": target},
+        extra_where="clarification_status='in_progress'", now=now)
+    if changed != 1:
+        return None
+    ledger.emit(
+        conn, "clarification.run_failed", task_id=task_id, run_id=run_id,
+        actor_type="system", actor="system",
+        payload={"run_id": run_id, "reason": reason or "clarify run failed",
+                 "from_status": "in_progress", "status": target})
+    conn.commit()
+    return get_state(conn, task_id)
 
 
 # ---- 迁移 -----------------------------------------------------------------
@@ -424,7 +467,11 @@ def start(conn: sqlite3.Connection, task_id: str, *,
             "clarification is not available for this task: only Cindy's first "
             "planning phase on a fresh, non-executed task can be clarified")
     status = str(task.get("clarification_status") or "none")
-    if status not in ("none", "stale", "skipped"):
+    # 失败/消失的澄清 run 不会自行复活：没有活跃 run 时允许 human 重新开始
+    # （状态仍是 in_progress，否则 UI 只剩一个无法操作的「澄清中」）。
+    active_run = _has_active_run(conn, task_id)
+    if status not in ("none", "stale", "skipped") and not (
+            status == "in_progress" and not active_run):
         raise ConflictError(f"task {task_id} clarification is {status}")
     now = now_iso()
     changed = tasks_service.update_task_fields(
@@ -734,7 +781,7 @@ def mark_stale(conn: sqlite3.Connection, task_id: str, *,
     try:
         tasks_service.mention(
             conn, task_id, "system", "human",
-            f"任务定义已变更，请在任务简报卡重新确认或跳过：{reason or '任务定义已变更'}")
+            f"任务定义已变更，请在任务简报卡点击「确认规划」或「直接规划」：{reason or '任务定义已变更'}")
     except Exception:  # noqa: BLE001 —— 提醒失败不阻断 stale 状态
         pass
     conn.commit()
@@ -1054,20 +1101,20 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     if must_conclude:
         prompt += (
             "\n\n## 本轮强制收束\n已达 grill 问题上限：不再开新问题。"
-            "若仍有 [阻塞] 条目：不能请求确认；写清阻塞、影响和 human 需要补齐的决定，"
-            "保存草稿后结束回合。否则写最终简报并用 anvil task mention 请求 human 确认。\n")
+            "若仍有 [阻塞] 条目：不能提示 human 点击「确认规划」；写清阻塞、影响和 human 需要补齐的决定，"
+            "保存草稿后结束回合。否则写最终简报并用 anvil task mention 提示 human 点击「确认规划」。\n")
     elif any_mention:
         prompt += (
             "\n\n## 本轮要求\n先更新简报草稿，再用 anvil task mention 通知 human；"
             "然后结束回合。human 的追问/修正不消耗轮次；普通轮提示「请回答这一题」，"
-            "简报就绪的确认轮才提示「请确认简报」。"
+            "简报就绪的确认轮才提示「请点击「确认规划」」。"
             "回滚开关下任意 mention 计一轮，请把这一轮要说的合并到一条消息里。\n")
     else:
         prompt += (
             "\n\n## 本轮要求\n先更新简报草稿，再用 anvil task mention 通知 human；"
             "然后结束回合。human 的追问/修正不消耗轮次；普通轮提示「请回答这一题」，"
-            "简报就绪的确认轮才提示「请确认简报」。只有附带新的 "
-            "anvil-questions 问题块时才记为新一轮；最终确认不计轮。\n")
+            "简报就绪的确认轮才提示「请点击「确认规划」」。只有附带新的 "
+            "anvil-questions 问题块时才记为新一轮；点击「确认规划」不计轮。\n")
     if reason:
         prompt += f"\n## 触发原因\n{reason}\n"
 

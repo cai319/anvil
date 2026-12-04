@@ -194,6 +194,8 @@ class Scheduler(
             ("restart_recovery", (
                 ("resume_restarted_runs",
                  lambda: self._resume_restarted_runs(conn)),
+                ("recover_orphan_clarify_runs",
+                 lambda: self._recover_orphan_clarify_runs(conn)),
             )),
             ("governance", (
                 ("governance", lambda: self._governance_tick(conn)),

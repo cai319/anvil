@@ -482,7 +482,7 @@ export function Lobby() {
                           <span className="card-tag" title="任务简报已确认">✓ 简报已确认</span>
                         )}
                         {t.clarification_status === "stale" && (
-                          <span className="card-tag" title="任务定义已变更，需重新确认简报">! 简报待确认</span>
+                          <span className="card-tag" title="任务定义已变更，需重新点击「确认规划」">! 简报待确认</span>
                         )}
                       </div>
                       {t.updated_at && (

@@ -480,6 +480,14 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                               ? "启动（Cindy 识别知识仓库）"
                               : "启动并执行"}</button>
             )}
+            {clarification?.can_retry && (
+              <button
+                className="small"
+                disabled={busy}
+                title="上一次澄清没有继续运行；重新开始一轮澄清"
+                onClick={() => act(() => api.startClarification(id))}
+              >重新澄清</button>
+            )}
             {task.status === "in_progress" && (
               <>
                 <button onClick={() => act(() => api.unclaimTask(id))} disabled={busy}>放弃</button>
@@ -1015,7 +1023,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
               cindyPending ? (
                 <>Cindy 仍在思考并整理问题；问题卡出现后再选择回答。直接发送会让 Cindy 提前进入下一轮。</>
               ) : (
-                <>澄清中：直接发送会唤醒 Cindy 并进入下一轮；只想评论不唤醒时，请先确认或跳过澄清。</>
+                <>澄清中：直接发送会唤醒 Cindy 并进入下一轮；只想评论不唤醒时，请先点击「确认规划」或「直接规划」。</>
               )
             ) : (
               <>

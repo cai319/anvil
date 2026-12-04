@@ -52,9 +52,11 @@ from anvil import api_models
 # Re-captured for #270: GET /lessons/{lid}/similar, approve body replaces_lesson_id.
 # Re-captured for v1.80.7: version-pinned `info.version` only; no model or
 # route changes in the release bump.
+# Re-captured for v1.80.8: version-pinned `info.version` only; clarify recovery
+# and wording changes add no model or route changes.
 # Re-captured for the shared-lessons review fixes: LessonOut.source_repo, the
 # GET /lessons lifecycle query parameter, and typed archive/restore responses.
-OPENAPI_SHA256 = "85e68cf2c45048bf75461e8b773a4fd2e87d2b012b43665aaba1ffe3ca9dd31d"
+OPENAPI_SHA256 = "8949efc82e6b54c4f6465ed62d9f3e087ae4af6760663db50830c208e214ec74"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

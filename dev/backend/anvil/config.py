@@ -179,6 +179,16 @@ PERSISTENT_RUNTIME = _env("ANVIL_PERSISTENT_RUNTIME", "auto")  # auto | 1 | 0
 ROLE_IDLE_RELEASE_MINUTES = float(_env("ANVIL_IDLE_RELEASE_MINUTES", "15"))
 # 角色进程非零退出后，下一次唤醒是否丢弃旧 session 上下文新建会话。
 RESET_SESSION_ON_FAILURE = _env("ANVIL_RESET_SESSION_ON_FAILURE", "1") == "1"
+# `--resume` 的目标会话在磁盘上不存在（No conversation found with session ID）：
+# 同一 run 清会话 + CIC 后自动重投，超过该次数判 failed/resume_unavailable。
+RESUME_FALLBACK_MAX_ATTEMPTS = int(
+    _env("ANVIL_RESUME_FALLBACK_MAX_ATTEMPTS", "3"))
+# 孤立 suspended/idle 的 clarify run（进程已退出但任务仍 in_progress）自动恢复。
+CLARIFY_ORPHAN_RECOVERY_ENABLED = (
+    _env("ANVIL_CLARIFY_ORPHAN_RECOVERY", "1") != "0")
+# 挂起多久后才视为孤儿；太小会把正常的 turn 间空闲误判为故障。
+CLARIFY_ORPHAN_SECONDS = float(
+    _env("ANVIL_CLARIFY_ORPHAN_SECONDS", "90"))
 ROLE_SESSION_TOKEN_DAYS = int(_env("ANVIL_ROLE_TOKEN_DAYS", "30"))
 
 # ---- v1.60 执行沙箱 ---------------------------------------------------------

@@ -10,12 +10,14 @@ import logging
 from datetime import datetime, timezone
 
 from .. import config, run_status
+from ..services import clarification
 from ..services import daemon as daemon_service
 from ..services import dispatch as dispatch_service
 from ..services import ledger
 from ..services import runs as runs_service
 from ..services import slice_decisions
-from ..util import seconds_since
+from ..services.daemon_common import clear_session, context_key
+from ..util import jdumps, now_iso, seconds_since
 
 logger = logging.getLogger("anvil.scheduler")
 
@@ -60,6 +62,79 @@ class RestartRecoveryPhases:
             if st.get("switching") or daemon_service.is_busy_or_queued(st):
                 return True
         return False
+
+    def _recover_orphan_clarify_runs(self, conn) -> None:
+        """回收孤立挂起的 clarify run（进程已退出，任务仍停在「澄清中」）。
+
+        只处理没有 step/workflow 的 ``suspended/idle`` clarify run；等人工、
+        角色忙/排队或未到 ``CLARIFY_ORPHAN_SECONDS`` 的 run 一律跳过。
+        重试前清掉该任务/阶段的会话槽，下一次 spawn 用新会话 + CIC；预算复用
+        ``recovery_count``，耗尽后判 failed 并把任务从 in_progress 恢复到可重试态。
+        """
+        if not config.CLARIFY_ORPHAN_RECOVERY_ENABLED:
+            return
+        rows = conn.execute(
+            "SELECT r.* FROM runs r JOIN tasks t ON t.id=r.task_id "
+            "WHERE r.status='suspended' AND r.suspend_kind=? "
+            "AND r.origin='clarify' "
+            "AND (r.step_id IS NULL OR r.step_id='') "
+            "AND (r.workflow_id IS NULL OR r.workflow_id='') "
+            "AND t.status NOT IN ('done','closed') AND t.archived_at IS NULL "
+            "ORDER BY r.started_at",
+            (runs_service.SUSPEND_IDLE,)).fetchall()
+        now_dt = datetime.now(timezone.utc)
+        for raw in rows:
+            run = dict(raw)
+            run_id = run["id"]
+            role = run["role_slug"]
+            task_id = run.get("task_id")
+            if not task_id:
+                continue
+            # waiting_human 绝不能自动恢复（新/旧两种分类都检查）。
+            if not runs_service.suspended_auto_recoverable(conn, run):
+                continue
+            try:
+                state = clarification.get_state(conn, task_id)
+            except LookupError:
+                continue
+            if state.get("waiting_for_human"):
+                continue
+            if self._role_busy_or_queued(conn, role, run_id):
+                continue
+            last = run.get("ended_at") or run.get("started_at")
+            if last:
+                elapsed = seconds_since(last, now=now_dt)
+                if (elapsed is not None
+                        and elapsed < float(config.CLARIFY_ORPHAN_SECONDS)):
+                    continue
+            # 先清会话槽：即使进程还活着，下一次唤醒也不能 --resume 丢失的会话。
+            note = "clarify orphan recovery: fresh session required"
+            mgr = self._get_daemon()
+            if mgr is not None:
+                try:
+                    mgr.mark_needs_fresh_context(
+                        role, note, task_id=task_id, stage=run.get("stage"))
+                except Exception:  # noqa: BLE001 —— 内存清理失败不阻断 DB 清理
+                    pass
+            clear_session(
+                conn, role, note,
+                task_key_value=context_key(task_id, stage=run.get("stage")))
+            outcome = runs_service.recover_run_after_session_loss(
+                conn, run_id, reason="clarify orphan suspended run")
+            if outcome == "retry":
+                ledger.emit_audit(
+                    conn, role_slug=role, task_id=task_id,
+                    action="session.clarify_orphan_recovery",
+                    payload=jdumps({
+                        "run_id": run_id,
+                        "attempt": int(run.get("recovery_count") or 0) + 1}),
+                    now=now_iso())
+                conn.commit()
+                self._pump(run_id, "wake")
+            elif outcome == "failed":
+                clarification.recover_after_failed_run(
+                    conn, task_id, run_id=run_id,
+                    reason="clarify orphan recovery exhausted")
 
     def _resume_restarted_runs(self, conn) -> None:
         """每 tick 恢复 `suspended/system_restart` 的步骤与非步骤 run。

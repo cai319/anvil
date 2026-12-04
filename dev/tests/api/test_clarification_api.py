@@ -202,7 +202,7 @@ async def test_blocking_open_question_draft_gate_and_skip(client, seeded):
         json={"acknowledge_open_questions": True})
     assert confirmed.status_code == 200, confirmed.text
 
-    # 跳过不会把未决项当作批准。
+    # 「直接规划」不会把未决项当作批准。
     tid2 = await _create_task(client, "T-SKIP-BLOCK")
     await _dispatch(client, tid2)
     assert (await client.put(

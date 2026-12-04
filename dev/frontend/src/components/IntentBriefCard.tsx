@@ -14,7 +14,7 @@ const STATUS_LABEL: Record<string, string> = {
   none: "待澄清",
   in_progress: "澄清中",
   confirmed: "简报已确认",
-  skipped: "已跳过",
+  skipped: "已直接规划",
   stale: "简报已过期",
 };
 
@@ -253,11 +253,11 @@ export function IntentBriefCard({
 
   const skip = async () => {
     const ok = await confirmDialog({
-      title: "不等澄清，直接规划？",
+      title: "直接规划？",
       message: hasBlocking
-        ? "当前存在阻塞性未决项。跳过不会把它们当作已批准，也不会生成已确认简报；"
+        ? "当前存在阻塞性未决项。点击「直接规划」不会把它们当作已批准，也不会生成已确认简报；"
           + "Cindy 将只按任务描述规划工作流。"
-        : "Cindy 会停止提问，不生成任务简报，直接按当前任务描述规划工作流。",
+        : "点击「直接规划」后，Cindy 会停止提问，不生成任务简报，直接按当前任务描述规划工作流。",
       confirmLabel: "直接规划",
       danger: hasBlocking,
     });
@@ -387,16 +387,16 @@ export function IntentBriefCard({
                 || hasBlocking
                 || (needsAck && !ackOpen)} onClick={confirm}
                 title={draftInvalid
-                  ? "简报 JSON 无法解析，请修正后再确认"
+                  ? "简报 JSON 无法解析，请修正后再点击「确认规划」"
                   : hasBlocking
-                    ? "存在阻塞性开放问题，请先解决后再确认"
+                    ? "存在阻塞性开放问题，请先解决后再点击「确认规划」"
                     : needsAck && !ackOpen
-                      ? "请展开简报并接受开放问题后再确认"
+                      ? "请展开简报并接受开放问题后再点击「确认规划」"
                       : undefined}>
                 确认规划
               </button>
               <button className="small danger ibc-control" disabled={busy} onClick={skip}
-                title="不等 Cindy 继续提问，不生成任务简报，直接启动 planner 规划工作流">
+                title="点击「直接规划」：停止提问、不生成任务简报，直接启动 planner 规划工作流">
                 直接规划
               </button>
             </>
