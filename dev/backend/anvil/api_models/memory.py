@@ -195,6 +195,8 @@ class LessonOut(ApiModel):
     completion: dict | None = None
     hit_count: int = 0
     last_hit_at: str | None = None
+    recall_count: int = 0
+    last_recall_at: str | None = None
     created_at: str
     approved_at: str | None = None
 

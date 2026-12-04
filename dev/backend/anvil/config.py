@@ -385,6 +385,18 @@ KNOWLEDGE_BINDING_MAX_REPOS = int(_env("ANVIL_KNOWLEDGE_BINDING_MAX_REPOS", "3")
 KNOWLEDGE_BINDING_GAP = float(_env("ANVIL_KNOWLEDGE_BINDING_GAP", "0.15"))
 # 共享经验软阈值：只统计 approved + active + ready；达到后仅提示复审，不阻断批准。
 SHARED_LESSON_SOFT_CAP = int(_env("ANVIL_SHARED_LESSON_SOFT_CAP", "80"))
+# 共享经验检索模式：legacy（旧选法）| shadow（注入旧结果、记录新候选）| relevance（注入新结果）。
+# 首版默认 shadow；人工对比候选集后仅改配置即可切到 relevance。
+LESSON_RETRIEVAL_MODE = _env("ANVIL_LESSON_RETRIEVAL_MODE", "shadow").strip().lower()
+LESSON_RETRIEVAL_LIMIT = int(_env("ANVIL_LESSON_RETRIEVAL_LIMIT", "4"))
+LESSON_RETRIEVAL_BUDGET_CHARS = int(
+    _env("ANVIL_LESSON_RETRIEVAL_BUDGET_CHARS", "1500"))
+# 确定性打分的最低相关度；低于它视为“任务不需要这条经验”，返回零条。
+LESSON_RETRIEVAL_MIN_SCORE = float(
+    _env("ANVIL_LESSON_RETRIEVAL_MIN_SCORE", "0.5"))
+# 召回事件保留天数；写入时顺带清理更早事件，避免表无限增长。
+LESSON_RETRIEVAL_EVENT_RETENTION_DAYS = int(
+    _env("ANVIL_LESSON_RETRIEVAL_EVENT_RETENTION_DAYS", "30"))
 # Phase 1：主题知识库自动识别/创建；<50% 时在 task workspace 内建任务级知识库。
 KNOWLEDGE_REPO_CREATE_MODE = _env("ANVIL_KNOWLEDGE_REPO_CREATE_MODE", "auto")  # auto|suggest|off
 KNOWLEDGE_REPO_CREATE_THRESHOLD = float(

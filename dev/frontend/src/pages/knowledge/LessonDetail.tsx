@@ -110,9 +110,15 @@ export function LessonDetailModal({
     { label: "标签", value: <LessonTags tags={lesson.tags} /> },
     { label: "仓库", value: <span className="mono">{lesson.repo || "shared"}</span> },
     {
-      label: "命中",
+      label: "注入",
       value: lesson.status === "approved"
         ? `${lesson.hit_count ?? 0} 次${lesson.last_hit_at ? ` · 最近 ${formatDateTime(lesson.last_hit_at)}` : ""}`
+        : "批准后开始统计",
+    },
+    {
+      label: "召回",
+      value: lesson.status === "approved"
+        ? `${lesson.recall_count ?? 0} 次${lesson.last_recall_at ? ` · 最近 ${formatDateTime(lesson.last_recall_at)}` : ""}`
         : "批准后开始统计",
     },
     {

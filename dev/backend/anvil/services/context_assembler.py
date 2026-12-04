@@ -197,7 +197,8 @@ def _dedupe_blocks_by_name(blocks) -> list[dict]:
 
 def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
                   slice_key: str | None, budget_chars: int,
-                  *, memo=None, slice_id: str | None = None) -> tuple[str, str]:
+                  *, memo=None, slice_id: str | None = None,
+                  run_id: str | None = None) -> tuple[str, str]:
     """知识/时间线各打包一次，复用 CIC 的块构建逻辑。
 
     知识块与时间线块先按 name 去重，再从同一个 ``budget_chars`` 预算里分配：
@@ -210,6 +211,8 @@ def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
     kwargs = {"slice_key": slice_key, "memo": memo}
     if slice_id:
         kwargs["slice_id"] = slice_id
+    if run_id:
+        kwargs["run_id"] = run_id
     blocks = _dedupe_blocks_by_name(
         block for block in build_context_blocks(
             conn, role, task_id, **kwargs)
@@ -565,7 +568,8 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
 
     # 第一遍沿用历史分配（知识+时间线共享全部预算），保证未超预算时内容不变。
     knowledge_text, timeline_text = _pack_context(
-        conn, role, task_id, slice_key, budget, memo=memo, slice_id=slice_id)
+        conn, role, task_id, slice_key, budget, memo=memo, slice_id=slice_id,
+        run_id=run_id)
     sections, text = _assemble(knowledge_text, timeline_text)
     overrun = max(0, len(text) - budget)
     if overrun:
@@ -575,7 +579,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         remaining = max(0, budget - fixed_len - reserve)
         knowledge_text, timeline_text = _pack_context(
             conn, role, task_id, slice_key, remaining, memo=memo,
-            slice_id=slice_id)
+            slice_id=slice_id, run_id=run_id)
         sections, text = _assemble(knowledge_text, timeline_text)
         overrun = max(0, len(text) - budget)
 

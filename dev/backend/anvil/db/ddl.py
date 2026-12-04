@@ -436,6 +436,24 @@ CREATE TABLE IF NOT EXISTS lessons (
     approved_at TEXT
 );
 
+-- 共享经验相关性检索事件（#269）：区分“被召回”与“最终注入”。
+CREATE TABLE IF NOT EXISTS lesson_retrieval_events (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    lesson_id           TEXT NOT NULL,
+    task_id             TEXT,
+    run_id              TEXT,
+    query               TEXT NOT NULL DEFAULT '',
+    score               REAL NOT NULL DEFAULT 0,
+    matched_fields_json TEXT NOT NULL DEFAULT '[]',
+    injected            INTEGER NOT NULL DEFAULT 0,
+    mode                TEXT NOT NULL,
+    created_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lesson_retrieval_events_created
+    ON lesson_retrieval_events(created_at);
+CREATE INDEX IF NOT EXISTS idx_lesson_retrieval_events_lesson
+    ON lesson_retrieval_events(lesson_id);
+
 CREATE TABLE IF NOT EXISTS proposals (
     id            TEXT PRIMARY KEY,
     role_slug     TEXT NOT NULL,

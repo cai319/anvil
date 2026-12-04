@@ -915,7 +915,8 @@ class ContextEngineMixin:
 
     def _context_blocks(self, conn, role: str, task_id: str | None,
                         slice_key: str | None = None, memo=None, *,
-                        slice_id: str | None = None) -> list[dict]:
+                        slice_id: str | None = None,
+                        run_id: str | None = None) -> list[dict]:
         """构建 CIC 与上下文包共用的原始块（任务头、知识、时间线、准则）。
 
         只产出块，不做预算打包：CIC 与上下文装配器各自决定如何分节、
@@ -1151,21 +1152,36 @@ class ContextEngineMixin:
                     "source_ids": [hit.get("id") for hit in hits if hit.get("id")],
                 })
 
+        from . import lesson_retrieval
         lesson_repo = task["repo"] if task else None
-        lessons = wake_context.cached(
-            memo, wake_context.lessons_key(tags, lesson_repo, repos, 8),
-            lambda: memory_service.shared_lessons(
-                conn, tags, limit=8, repo=lesson_repo, repos=repos))
-        if lessons:
-            wake_context.add_lesson_hits(
-                memo, conn, [x["id"] for x in lessons])
-            lesson_lines = [f"- {str(x.get('content') or '')[:500]}" for x in lessons]
-            blocks.append({
-                "priority": 60, "order": 60, "cap": 1500, "min": 200,
-                "text": "## 共享经验（已批准）\n" + "\n".join(lesson_lines),
-                "name": "shared_lessons", "layer": "L4", "kind": "lesson",
-                "scope": "shared", "source_ids": [x["id"] for x in lessons],
-            })
+        resolved = lesson_retrieval.resolve(
+            conn, task_id=task_id, repo=lesson_repo, repos=repos, tags=tags,
+            slice_key=slice_key, step_id=slice_id, run_id=run_id, memo=memo)
+        if resolved["mode"] == "relevance":
+            injected = resolved["injected"]
+            if injected and resolved.get("block"):
+                lesson_ids = [card["lesson"]["id"] for card in injected]
+                wake_context.add_lesson_hits(memo, conn, lesson_ids)
+                blocks.append({
+                    "priority": 60, "order": 60, "cap": 1500, "min": 200,
+                    "text": resolved["block"],
+                    "name": "shared_lessons", "layer": "L4", "kind": "lesson",
+                    "scope": "shared", "source_ids": lesson_ids,
+                })
+        else:
+            # legacy / shadow: preserve the old selection and rendering exactly.
+            lessons = [card["lesson"] for card in resolved["injected"]]
+            if lessons:
+                wake_context.add_lesson_hits(
+                    memo, conn, [x["id"] for x in lessons])
+                lesson_lines = [
+                    f"- {str(x.get('content') or '')[:500]}" for x in lessons]
+                blocks.append({
+                    "priority": 60, "order": 60, "cap": 1500, "min": 200,
+                    "text": "## 共享经验（已批准）\n" + "\n".join(lesson_lines),
+                    "name": "shared_lessons", "layer": "L4", "kind": "lesson",
+                    "scope": "shared", "source_ids": [x["id"] for x in lessons],
+                })
 
         # 耐久准则：小预算、始终注入；完整 MEMORY.md 不再进入上下文。
         # 同一唤醒内投影与投递共享一次读取（memoize）。
@@ -1288,7 +1304,7 @@ class ContextEngineMixin:
 
         blocks = self._context_blocks(
             conn, role, task_id, slice_key=slice_key, memo=memo,
-            slice_id=slice_id)
+            slice_id=slice_id, run_id=run_id)
         budget_chars = max(1000, int(config.CIC_COLD_BUDGET_CHARS or 32000))
         text, manifest = knowledge_service.pack_blocks_with_manifest(
             blocks, budget_chars)
@@ -1307,7 +1323,8 @@ class ContextEngineMixin:
 
 def build_context_blocks(conn, role: str, task_id: str | None,
                          *, slice_key: str | None = None,
-                         memo=None, slice_id: str | None = None) -> list[dict]:
+                         memo=None, slice_id: str | None = None,
+                         run_id: str | None = None) -> list[dict]:
     """模块级入口：上下文装配器复用同一份 CIC 块构建逻辑（知识/时间线）。
 
     ``memo`` 让同一次唤醒的投影复用这里已算出的知识/原则块；``slice_id``
@@ -1316,4 +1333,4 @@ def build_context_blocks(conn, role: str, task_id: str | None,
     mixin = ContextEngineMixin()
     return mixin._context_blocks(
         conn, role, task_id, slice_key=slice_key, memo=memo,
-        slice_id=slice_id)
+        slice_id=slice_id, run_id=run_id)

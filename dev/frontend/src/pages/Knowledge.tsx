@@ -231,9 +231,10 @@ function LessonList({ lessons, roles, empty, dateKey, onOpen, onDelete }: {
                 )}
                 {lesson.status === "approved" && (
                   <span className="knowledge-record-hits"
-                    title="共享经验被加入 CIC / one-shot 上下文的次数">
-                    {lesson.hit_count ? `命中 ${lesson.hit_count} 次` : "未命中"}
-                    {lesson.last_hit_at ? ` · 最近命中 ${formatDateTime(lesson.last_hit_at)}` : ""}
+                    title="最终注入 CIC / one-shot 上下文的次数（召回但未注入不计入）">
+                    {lesson.hit_count ? `注入 ${lesson.hit_count} 次` : "未注入"}
+                    {lesson.recall_count ? ` · 召回 ${lesson.recall_count} 次` : ""}
+                    {lesson.last_hit_at ? ` · 最近注入 ${formatDateTime(lesson.last_hit_at)}` : ""}
                   </span>
                 )}
               </span>

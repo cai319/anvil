@@ -49,6 +49,7 @@ from .migrations import (
     _migrate_knowledge_repos_v1,
     _migrate_legacy_note_scopes,
     _migrate_lessons_lifecycle_v1,
+    _migrate_lessons_retrieval_v1,
     _migrate_lobby_indexes_v1,
     _migrate_notes_metadata,
     _migrate_notes_repo_ids_v2,
@@ -450,6 +451,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_knowledge_completion_v1(conn)
     # Ticket #267: lessons lifecycle columns; archive approved-but-incomplete legacy cards.
     _migrate_lessons_lifecycle_v1(conn)
+    # Ticket #269: relevance retrieval recall counters + event ledger.
+    _migrate_lessons_retrieval_v1(conn)
     _migrate_rsi_v150(conn)
     _migrate_clarification_v1(conn)
     _migrate_lobby_indexes_v1(conn)
