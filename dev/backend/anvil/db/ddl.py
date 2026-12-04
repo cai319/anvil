@@ -428,6 +428,10 @@ CREATE TABLE IF NOT EXISTS lessons (
     last_hit_at TEXT,
     hit_count   INTEGER NOT NULL DEFAULT 0,      -- 被检索命中并进入上下文的次数
     status      TEXT NOT NULL DEFAULT 'pending',  -- pending|approved|rejected
+    lifecycle   TEXT NOT NULL DEFAULT 'active',  -- active|archived|superseded（仅 approved 生效）
+    lifecycle_reason TEXT,                        -- needs_completion|manual|stale|superseded
+    superseded_by TEXT,                           -- 替代它的新 lesson id
+    archived_at TEXT,
     created_at  TEXT NOT NULL,
     approved_at TEXT
 );

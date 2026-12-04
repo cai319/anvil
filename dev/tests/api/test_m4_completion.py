@@ -116,10 +116,9 @@ async def test_reminder_when_condition_fires(client):
 # ---- 记忆 / shared lessons（§8） ------------------------------------------
 
 
-async def test_lesson_approval_writes_shared_file_and_respects_cap(client, monkeypatch):
-    from anvil.services import memory as memory_service
+async def test_lesson_approval_writes_shared_file_and_ignores_soft_cap(client):
+    """Soft cap is a review notice only: approval is never blocked by the count."""
     await _seed(client)
-    monkeypatch.setattr(memory_service, "LESSON_CAP", 1)
 
     first = (await client.post(f"{API}/lessons/pending", json={
         "title": "所有金额字段使用 Decimal",
@@ -135,8 +134,10 @@ async def test_lesson_approval_writes_shared_file_and_respects_cap(client, monke
         "title": "第二条经验", "content": "第二条经验", "tags": ["backend"],
         "fields": LESSON_FIELDS,
     }, headers=auth_headers())).json()
-    over_cap = await client.post(f"{API}/lessons/{second['id']}/approve", headers=human_headers())
-    assert over_cap.status_code == 409
+    approved = await client.post(
+        f"{API}/lessons/{second['id']}/approve", headers=human_headers())
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
 
     rejected = await client.post(f"{API}/lessons/{second['id']}/reject", headers=human_headers())
     assert rejected.json()["status"] == "rejected"
@@ -517,20 +518,21 @@ async def test_lesson_update(client):
     assert updated.json()["tags"] == ["b"]
 
 
-async def test_lesson_creation_requires_cap_eviction(client):
-    """80 条上限：达到上限时必须先删除再批准。"""
-    from anvil.services import memory as memory_service
+async def test_lesson_approval_succeeds_with_soft_cap_over_threshold(client, monkeypatch):
+    """Over the soft threshold approval still succeeds (no eviction required)."""
+    from anvil import config as app_config
     await _seed(client)
-    original = memory_service.LESSON_CAP
-    memory_service.LESSON_CAP = 0
-    try:
-        lesson = (await client.post(f"{API}/lessons/pending", json={
-            "title": "x", "content": "x", "fields": LESSON_FIELDS,
-        }, headers=auth_headers())).json()
-        r = await client.post(f"{API}/lessons/{lesson['id']}/approve", headers=human_headers())
-        assert r.status_code == 409
-    finally:
-        memory_service.LESSON_CAP = original
+    monkeypatch.setattr(app_config, "SHARED_LESSON_SOFT_CAP", 0)
+
+    lesson = (await client.post(f"{API}/lessons/pending", json={
+        "title": "x", "content": "x", "fields": LESSON_FIELDS,
+    }, headers=auth_headers())).json()
+    r = await client.post(f"{API}/lessons/{lesson['id']}/approve", headers=human_headers())
+    assert r.status_code == 200, r.text
+
+    health = await client.get(f"{API}/lessons/health", headers=human_headers())
+    shared = next(item for item in health.json()["repos"] if item["repo"] == "shared")
+    assert shared["over_threshold"] is True
 
 
 async def test_runtime_health_probe_with_manual_definition(client):

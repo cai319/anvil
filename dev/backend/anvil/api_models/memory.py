@@ -184,6 +184,10 @@ class LessonOut(ApiModel):
     repo: str = "shared"
     repo_id: str | None = None
     status: str = "pending"
+    lifecycle: str = "active"
+    lifecycle_reason: str | None = None
+    superseded_by: str | None = None
+    archived_at: str | None = None
     quality: dict | None = None
     ready: bool | None = None
     legacy: bool | None = None
@@ -193,3 +197,17 @@ class LessonOut(ApiModel):
     last_hit_at: str | None = None
     created_at: str
     approved_at: str | None = None
+
+
+class LessonHealthRepoOut(ApiModel):
+    repo: str
+    active: int = 0
+    archived: int = 0
+    superseded: int = 0
+    ready: int = 0
+    over_threshold: bool = False
+
+
+class LessonHealthOut(ApiModel):
+    soft_cap: int
+    repos: list[LessonHealthRepoOut] = Field(default_factory=list)

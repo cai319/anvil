@@ -32,6 +32,10 @@ export function normalizeLesson(lesson: Lesson): Lesson {
     tldr: lesson.tldr || "",
     fields: canonicalLessonFields(lesson.fields),
     tags: lesson.tags || [],
+    lifecycle: lesson.lifecycle || "active",
+    lifecycle_reason: lesson.lifecycle_reason ?? null,
+    superseded_by: lesson.superseded_by ?? null,
+    archived_at: lesson.archived_at ?? null,
   };
 }
 

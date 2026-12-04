@@ -678,6 +678,101 @@ def _migrate_knowledge_completion_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _lesson_has_value(value) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, dict, set)):
+        return bool(value)
+    return True
+
+
+def _lesson_quality_text(value) -> str:
+    if isinstance(value, (list, tuple)):
+        return " ".join(str(item) for item in value)
+    if isinstance(value, dict):
+        return " ".join(f"{key} {val}" for key, val in value.items())
+    return str(value or "").strip()
+
+
+def _lesson_incomplete(title: str, tldr: str, content: str,
+                       fields: dict) -> bool:
+    """Mirror the readiness gate for insight cards inside the db layer.
+
+    Migrations must not import services (layer lint), so the small contract is
+    restated here. It only decides the one-time legacy archival; normal runtime
+    reads still use ``knowledge_card.submission_errors``.
+    """
+    if not title or len(title) > 80:
+        return True
+    if not tldr or len(tldr) > 200:
+        return True
+    if not content.strip() or len(content) > 4000:
+        return True
+    for aliases in (
+        ("use_when", "scope", "applicability", "reuse_scope", "when"),
+        ("expected_effect", "effect", "outcome", "consequences"),
+        ("evidence",),
+    ):
+        if not any(_lesson_has_value(fields.get(key)) for key in aliases):
+            return True
+    for key in ("observation", "evidence", "lesson", "applicability"):
+        if not _lesson_has_value(fields.get(key)):
+            return True
+    if not (_lesson_has_value(fields.get("counterexamples"))
+            or _lesson_has_value(fields.get("exclusions"))):
+        return True
+    for value in fields.values():
+        if len(_lesson_quality_text(value)) > 2000:
+            return True
+    return False
+
+
+def _migrate_lessons_lifecycle_v1(conn: sqlite3.Connection) -> None:
+    """Ticket #267: lessons lifecycle columns + archive completed-legacy gaps.
+
+    Existing approved cards that never met the completeness gate are archived once
+    as ``needs_completion`` so they stop counting toward the shared soft cap. No
+    row is deleted and content is left untouched; this is the only automatic
+    archival allowed by the spec.
+    """
+    if _setting(conn, "schema.lessons_lifecycle_v1"):
+        return
+    _add_column(conn, "lessons", "lifecycle TEXT NOT NULL DEFAULT 'active'")
+    _add_column(conn, "lessons", "lifecycle_reason TEXT")
+    _add_column(conn, "lessons", "superseded_by TEXT")
+    _add_column(conn, "lessons", "archived_at TEXT")
+
+    now = datetime.now(timezone.utc).isoformat()
+    rows = conn.execute(
+        "SELECT id, title, tldr, content, fields_json FROM lessons "
+        "WHERE status='approved' AND lifecycle='active'").fetchall()
+    for row in rows:
+        content = str(row["content"] or "")
+        title = str(row["title"] or "").strip()
+        first_line = content.strip().splitlines()[0] if content.strip() else ""
+        # Mirror _lesson_row(): old migrations truncated titles to 80 chars.
+        if len(title) == 80 and first_line.startswith(title):
+            title = first_line
+        title = title or first_line
+        tldr = str(row["tldr"] or "").strip() or " ".join(content.split())[:200]
+        try:
+            fields = json.loads(row["fields_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            fields = {}
+        if not isinstance(fields, dict):
+            fields = {}
+        if _lesson_incomplete(title, tldr, content, fields):
+            conn.execute(
+                "UPDATE lessons SET lifecycle='archived', "
+                "lifecycle_reason='needs_completion', archived_at=? WHERE id=?",
+                (now, row["id"]),
+            )
+    _set_setting(conn, "schema.lessons_lifecycle_v1", "1")
+    conn.commit()
+
+
 def _migrate_wake_requests_v1(conn: sqlite3.Connection) -> None:
     """持久化唤醒队列：delegation 等事件由 scheduler 统一解析目标并投递。"""
     if _setting(conn, "schema.wake_requests_v1"):

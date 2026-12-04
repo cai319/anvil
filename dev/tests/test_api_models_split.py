@@ -46,7 +46,8 @@ from anvil import api_models
 # Re-captured for the post-1.80 draft preflight: POST /board/drafts/validate.
 # Re-captured for v1.80.1/v1.80.2/v1.80.3/v1.80.5/v1.80.6: version-pinned `info.version` only;
 # no model or route changes in these patches.
-OPENAPI_SHA256 = "59078f04ab7f51a86db3a81ffe82c454c221ca0e07de9548de833961668ec40e"
+# Re-captured for #267: LessonOut lifecycle fields + GET /lessons/health.
+OPENAPI_SHA256 = "ec2025cf45d42623c11bfc14f9dd2b1b2d131d03821b7e033abfb5a70c7fab62"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -140,7 +141,8 @@ def test_legacy_surface_still_resolves():
 
 
 def test_response_registry_is_unchanged():
-    assert len(api_models.RESPONSE_MODELS) == 291
+    # Recaptured for #267: GET /lessons/health (+1 documented response).
+    assert len(api_models.RESPONSE_MODELS) == 292
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):
