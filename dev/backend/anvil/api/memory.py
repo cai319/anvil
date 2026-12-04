@@ -961,6 +961,37 @@ def reject_lesson(lid: str, conn=Depends(get_db), auth: Auth = Depends(require_h
     return lesson
 
 
+@router.post("/lessons/{lid}/archive")
+def archive_lesson(lid: str, body: dict | None = None, conn=Depends(get_db),
+                   auth: Auth = Depends(require_human)):
+    """Human 归档 approved 经验：移出检索，历史仍可读。"""
+    try:
+        lesson = services.memory.archive_lesson(
+            conn, lid, (body or {}).get("reason"))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if lesson is None:
+        raise HTTPException(status_code=404, detail="lesson not found")
+    events.publish("proposal", {"id": lid, "kind": "lesson",
+                                "status": "archived"})
+    return lesson
+
+
+@router.post("/lessons/{lid}/restore")
+def restore_lesson(lid: str, conn=Depends(get_db),
+                   auth: Auth = Depends(require_human)):
+    """只允许 ready 的归档卡恢复；非 ready 由服务层给出明确原因。"""
+    try:
+        lesson = services.memory.restore_lesson(conn, lid)
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if lesson is None:
+        raise HTTPException(status_code=404, detail="lesson not found")
+    events.publish("proposal", {"id": lid, "kind": "lesson",
+                                "status": "restored"})
+    return lesson
+
+
 @router.delete("/lessons/{lid}", status_code=204)
 def delete_lesson(lid: str, conn=Depends(get_db),
                   auth: Auth = Depends(require_human)):

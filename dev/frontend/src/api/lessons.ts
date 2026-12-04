@@ -76,6 +76,10 @@ export const lessonsApi = {
     req("POST", "/lessons/pending", { content, tags, repo, ...extra }).then((r) => json(r)),
   approveLesson: (id: string): Promise<Lesson> => req("POST", `/lessons/${id}/approve`, {}).then((r) => json(r)),
   rejectLesson: (id: string): Promise<Lesson> => req("POST", `/lessons/${id}/reject`, {}).then((r) => json(r)),
+  archiveLesson: (id: string, reason: "manual" | "stale" = "manual"): Promise<Lesson> =>
+    req("POST", `/lessons/${id}/archive`, { reason }).then((r) => json(r)),
+  restoreLesson: (id: string): Promise<Lesson> =>
+    req("POST", `/lessons/${id}/restore`, {}).then((r) => json(r)),
   deleteLesson: (id: string): Promise<void> =>
     req("DELETE", `/lessons/${id}`).then((r) => {
       if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);

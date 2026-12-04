@@ -15,6 +15,12 @@ const LESSON_STATUS_LABEL: Record<Lesson["status"], string> = {
   rejected: "已拒绝",
 };
 
+const LESSON_LIFECYCLE_LABEL: Record<string, string> = {
+  active: "生效中",
+  archived: "已归档",
+  superseded: "已被替代",
+};
+
 function canonicalLessonFields(fields?: Record<string, unknown> | null) {
   const out = { ...(fields || {}) };
   if (!String(out.counterexamples ?? "").trim() && out.exclusions) {
@@ -78,7 +84,7 @@ export function LessonSource({ lesson, roles, showName = false }: {
 
 export function LessonDetailModal({
   lesson, roles, error, onClose, onApprove, onReject, onDelete,
-  onRequestCompletion,
+  onArchive, onRestore, onRequestCompletion,
 }: {
   lesson: Lesson;
   roles: Role[];
@@ -87,6 +93,8 @@ export function LessonDetailModal({
   onApprove: () => void;
   onReject: () => void;
   onDelete: () => void;
+  onArchive?: () => void;
+  onRestore?: () => void;
   onRequestCompletion?: () => Promise<{
     status: string; role?: string; queued?: boolean;
   }>;
@@ -106,6 +114,14 @@ export function LessonDetailModal({
 
   const meta = [
     { label: "状态", value: LESSON_STATUS_LABEL[lesson.status] },
+    {
+      label: "生命周期",
+      value: lesson.status === "approved"
+        ? `${LESSON_LIFECYCLE_LABEL[lesson.lifecycle || "active"] || lesson.lifecycle}`
+          + (lesson.lifecycle === "archived" && lesson.lifecycle_reason
+            ? ` · ${lesson.lifecycle_reason}` : "")
+        : "—",
+    },
     { label: "提供者", value: <LessonSource lesson={lesson} roles={roles} showName /> },
     { label: "标签", value: <LessonTags tags={lesson.tags} /> },
     { label: "仓库", value: <span className="mono">{lesson.repo || "shared"}</span> },
@@ -196,7 +212,23 @@ export function LessonDetailModal({
             </>
           )}
           {lesson.status === "approved" && (
-            <button type="button" className="danger" onClick={onDelete}>删除</button>
+            <>
+              {(lesson.lifecycle || "active") === "active" && onArchive && (
+                <button type="button" className="primary" onClick={onArchive}>
+                  归档
+                </button>
+              )}
+              {lesson.lifecycle === "archived" && onRestore && (
+                <button type="button" className="primary" onClick={onRestore}
+                  disabled={lesson.ready === false}
+                  title={lesson.ready === false
+                    ? "未达到入库标准：请先补全字段再恢复"
+                    : "恢复为生效经验"}>
+                  恢复
+                </button>
+              )}
+              <button type="button" className="danger" onClick={onDelete}>删除</button>
+            </>
           )}
         </>
       )}
