@@ -740,9 +740,10 @@ def _visible_lesson(lesson: dict, auth: Auth) -> bool:
 
 @router.get("/lessons")
 def list_lessons(status: str | None = None, repo: str | None = None,
-                 q: str | None = None, conn=Depends(get_db),
-                 auth: Auth = Depends(get_auth)):
-    lessons = services.memory.list_lessons(conn, status, repo, q)
+                 q: str | None = None, lifecycle: str | None = None,
+                 conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    lessons = services.memory.list_lessons(
+        conn, status, repo, q, lifecycle=lifecycle)
     if auth.role and auth.role != "human":
         lessons = [lesson for lesson in lessons if _visible_lesson(lesson, auth)]
     return lessons

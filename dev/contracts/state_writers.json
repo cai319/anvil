@@ -84,6 +84,7 @@
     "context_manifests",
     "sessions",
     "settings",
+    "lessons",
     "activities",
     "events",
     "audit",
@@ -365,6 +366,36 @@
         "tests/test_step_lease_renewal.py"
       ],
       "writer": "anvil.services.leases"
+    },
+    "lessons": {
+      "columns": [
+        "status",
+        "lifecycle",
+        "lifecycle_reason",
+        "superseded_by",
+        "archived_at",
+        "recall_count",
+        "last_recall_at"
+      ],
+      "fact": "lesson approval outcome + active/archived/superseded lifecycle and relevance recall counters",
+      "guard": "CAS via _transition_lesson: UPDATE ... WHERE id=? AND status=? AND lifecycle=?; only pending->approved, active->archived|superseded, archived->active; recall counters increment only for relevance candidates (never legacy-only injection)",
+      "modules": [
+        "anvil.services.memory"
+      ],
+      "state_columns": [
+        "status",
+        "lifecycle",
+        "lifecycle_reason",
+        "superseded_by",
+        "archived_at",
+        "recall_count",
+        "last_recall_at"
+      ],
+      "tests": [
+        "tests/test_lesson_state_writer.py",
+        "tests/test_lesson_retrieval.py"
+      ],
+      "writer": "anvil.services.memory._transition_lesson"
     },
     "role_sessions": {
       "fact": "role session liveness (alive/dead) and current run binding",

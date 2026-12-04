@@ -51,6 +51,8 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "context_manifests",
     "sessions",
     "settings",
+    # Shared-lesson lifecycle / recall counters (#265)
+    "lessons",
     "activities",
     "events",
     "audit",
@@ -281,6 +283,26 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "fact": "settings KV (schema.version owned by anvil.db; other keys per owner)",
         "guard": "UPSERT keyed by settings.key",
         "tests": ("tests/test_schema_version.py",),
+    },
+    "lessons": {
+        "writer": "anvil.services.memory._transition_lesson",
+        "modules": ("anvil.services.memory",),
+        "columns": ("status", "lifecycle", "lifecycle_reason", "superseded_by",
+                    "archived_at", "recall_count", "last_recall_at"),
+        "state_columns": ("status", "lifecycle", "lifecycle_reason",
+                          "superseded_by", "archived_at", "recall_count",
+                          "last_recall_at"),
+        "fact": "lesson approval outcome + active/archived/superseded lifecycle "
+                "and relevance recall counters",
+        "guard": "CAS via _transition_lesson: UPDATE ... WHERE id=? AND "
+                 "status=? AND lifecycle=?; only pending->approved, "
+                 "active->archived|superseded, archived->active; recall counters "
+                 "increment only for relevance candidates (never legacy-only "
+                 "injection)",
+        "tests": (
+            "tests/test_lesson_state_writer.py",
+            "tests/test_lesson_retrieval.py",
+        ),
     },
     "activities": {
         "writer": "anvil.services.ledger",

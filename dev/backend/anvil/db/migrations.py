@@ -19,6 +19,7 @@ from .queries import (
     _cycle_column,
     backfill_slice_cycle_keys,
 )
+from ..lesson_files import rebuild_all_lesson_files
 
 
 def _migrate_channel_knowledge_v1(conn: sqlite3.Connection) -> None:
@@ -736,6 +737,11 @@ def _migrate_lessons_lifecycle_v1(conn: sqlite3.Connection) -> None:
     as ``needs_completion`` so they stop counting toward the shared soft cap. No
     row is deleted and content is left untouched; this is the only automatic
     archival allowed by the spec.
+
+    v1.8x exception: these additive online migrations do NOT bump
+    ``SCHEMA_VERSION`` (stays 5). Bumping it would make ``connect`` reject every
+    existing v5 database and require an offline conversion for an additive
+    schema change; see ``db/constants.py``.
     """
     if _setting(conn, "schema.lessons_lifecycle_v1"):
         return
@@ -814,8 +820,7 @@ def _migrate_lessons_projection_v1(conn: sqlite3.Connection) -> None:
     """
     if _setting(conn, "schema.lessons_projection_v1"):
         return
-    from ..services import memory as memory_service
-    if not memory_service.rebuild_all_lesson_files(conn):
+    if not rebuild_all_lesson_files(conn):
         return
     _set_setting(conn, "schema.lessons_projection_v1", "1")
     conn.commit()

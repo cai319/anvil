@@ -39,6 +39,7 @@ export function normalizeLesson(lesson: Lesson): Lesson {
     tldr: lesson.tldr || "",
     fields: canonicalLessonFields(lesson.fields),
     tags: lesson.tags || [],
+    source_repo: lesson.source_repo ?? null,
     lifecycle: lesson.lifecycle || "active",
     lifecycle_reason: lesson.lifecycle_reason ?? null,
     superseded_by: lesson.superseded_by ?? null,
@@ -84,14 +85,15 @@ export function LessonSource({ lesson, roles, showName = false }: {
 }
 
 export function LessonDetailModal({
-  lesson, roles, error, onClose, onApprove, onReject, onDelete,
-  onArchive, onRestore, onRequestCompletion,
+  lesson, roles, error, onClose, onApprove, onKeepInSourceRepo, onReject,
+  onDelete, onArchive, onRestore, onRequestCompletion,
 }: {
   lesson: Lesson;
   roles: Role[];
   error: string | null;
   onClose: () => void;
   onApprove: (replacesLessonId?: string | null) => void;
+  onKeepInSourceRepo?: () => void;
   onReject: () => void;
   onDelete: () => void;
   onArchive?: () => void;
@@ -122,6 +124,11 @@ export function LessonDetailModal({
   const displayTitle = lesson.title.length > 80
     ? `${lesson.title.slice(0, 80)}…`
     : lesson.title;
+  // "Keep in original repo" is distinct only when the source task's repo is
+  // known and differs from where the pending card currently lives.
+  const currentRepo = lesson.repo || "shared";
+  const canKeepInSourceRepo = Boolean(
+    onKeepInSourceRepo && lesson.source_repo && lesson.source_repo !== currentRepo);
 
   const meta = [
     { label: "状态", value: LESSON_STATUS_LABEL[lesson.status] },
@@ -223,16 +230,18 @@ export function LessonDetailModal({
                 disabled={lesson.ready === false}
                 title={lesson.ready === false
                   ? "未达到知识入库标准：请先让收割角色补全字段/缩短标题"
-                  : "不替代任何卡，按当前仓库批准为新条目"}>
-                保留在原 repo
-              </button>
-              <button type="button" onClick={() => onApprove()}
-                disabled={lesson.ready === false}
-                title={lesson.ready === false
-                  ? "未达到知识入库标准：请先让收割角色补全字段/缩短标题"
                   : "作为新条目批准，不改变任何已有经验"}>
                 批准为新条目
               </button>
+              {canKeepInSourceRepo && (
+                <button type="button" onClick={onKeepInSourceRepo}
+                  disabled={lesson.ready === false}
+                  title={lesson.ready === false
+                    ? "未达到知识入库标准：请先让收割角色补全字段/缩短标题"
+                    : `先把仓库从 ${currentRepo} 改为来源仓库 ${lesson.source_repo}，再批准为新条目`}>
+                  保留在原 repo（{lesson.source_repo}）
+                </button>
+              )}
               <button type="button" className="primary"
                 onClick={() => onApprove(selectedSimilar)}
                 disabled={lesson.ready === false || !selectedSimilar}

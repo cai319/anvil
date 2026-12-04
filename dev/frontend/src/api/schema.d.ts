@@ -3581,6 +3581,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/lessons/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lesson Health
+         * @description Per-repo lesson lifecycle health; the soft cap is a notice, never a blocker.
+         */
+        get: operations["lesson_health_api_v1_lessons_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/lessons/{lid}": {
         parameters: {
             query?: never;
@@ -3595,6 +3615,29 @@ export interface paths {
         post?: never;
         /** Delete Lesson */
         delete: operations["delete_lesson_api_v1_lessons__lid__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/lessons/{lid}/similar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Similar Lessons
+         * @description Approved active cards similar to this one for the approval UI.
+         *
+         *     Same scorer as runtime retrieval; own repo plus ``shared`` only. Suggestions
+         *     never merge or mutate: the human still chooses new / replace / keep.
+         */
+        get: operations["similar_lessons_api_v1_lessons__lid__similar_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3668,6 +3711,46 @@ export interface paths {
         put?: never;
         /** Reject Lesson */
         post: operations["reject_lesson_api_v1_lessons__lid__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/lessons/{lid}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Archive Lesson
+         * @description Human 归档 approved 经验：移出检索，历史仍可读。
+         */
+        post: operations["archive_lesson_api_v1_lessons__lid__archive_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/lessons/{lid}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Lesson
+         * @description 只允许 ready 的归档卡恢复；非 ready 由服务层给出明确原因。
+         */
+        post: operations["restore_lesson_api_v1_lessons__lid__restore_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7331,6 +7414,10 @@ export interface components {
         CommentIn: {
             /** Body */
             body: string;
+            /** Criteria */
+            criteria?: {
+                [key: string]: unknown;
+            } | null;
             /** Expect Activity Id */
             expect_activity_id?: number | null;
             /**
@@ -9193,6 +9280,55 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * LessonApproveIn
+         * @description Approval body: omit ``replaces_lesson_id`` to approve as a new card.
+         */
+        LessonApproveIn: {
+            /** Replaces Lesson Id */
+            replaces_lesson_id?: string | null;
+        };
+        /** LessonHealthOut */
+        LessonHealthOut: {
+            /** Soft Cap */
+            soft_cap: number;
+            /** Repos */
+            repos?: components["schemas"]["LessonHealthRepoOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** LessonHealthRepoOut */
+        LessonHealthRepoOut: {
+            /** Repo */
+            repo: string;
+            /**
+             * Active
+             * @default 0
+             */
+            active: number;
+            /**
+             * Archived
+             * @default 0
+             */
+            archived: number;
+            /**
+             * Superseded
+             * @default 0
+             */
+            superseded: number;
+            /**
+             * Ready
+             * @default 0
+             */
+            ready: number;
+            /**
+             * Over Threshold
+             * @default false
+             */
+            over_threshold: boolean;
+        } & {
+            [key: string]: unknown;
+        };
         /** LessonIn */
         LessonIn: {
             /** Content */
@@ -9241,6 +9377,8 @@ export interface components {
             source_task?: string | null;
             /** Source Role */
             source_role?: string | null;
+            /** Source Repo */
+            source_repo?: string | null;
             /**
              * Repo
              * @default shared
@@ -9253,6 +9391,17 @@ export interface components {
              * @default pending
              */
             status: string;
+            /**
+             * Lifecycle
+             * @default active
+             */
+            lifecycle: string;
+            /** Lifecycle Reason */
+            lifecycle_reason?: string | null;
+            /** Superseded By */
+            superseded_by?: string | null;
+            /** Archived At */
+            archived_at?: string | null;
             /** Quality */
             quality?: {
                 [key: string]: unknown;
@@ -9274,6 +9423,13 @@ export interface components {
             hit_count: number;
             /** Last Hit At */
             last_hit_at?: string | null;
+            /**
+             * Recall Count
+             * @default 0
+             */
+            recall_count: number;
+            /** Last Recall At */
+            last_recall_at?: string | null;
             /** Created At */
             created_at: string;
             /** Approved At */
@@ -22244,6 +22400,7 @@ export interface operations {
                 status?: string | null;
                 repo?: string | null;
                 q?: string | null;
+                lifecycle?: string | null;
             };
             header?: {
                 "X-Anvil-Session"?: string | null;
@@ -22329,6 +22486,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LessonOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    lesson_health_api_v1_lessons_health_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonHealthOut"];
                 };
             };
             /** @description Validation Error */
@@ -22448,6 +22637,42 @@ export interface operations {
             };
         };
     };
+    similar_lessons_api_v1_lessons__lid__similar_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                lid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     request_lesson_completion_api_v1_lessons__lid__request_completion_post: {
         parameters: {
             query?: never;
@@ -22534,7 +22759,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["LessonApproveIn"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -22557,6 +22786,80 @@ export interface operations {
         };
     };
     reject_lesson_api_v1_lessons__lid__reject_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                lid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archive_lesson_api_v1_lessons__lid__archive_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                lid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LessonOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_lesson_api_v1_lessons__lid__restore_post: {
         parameters: {
             query?: never;
             header?: {

@@ -16,12 +16,7 @@ from anvil.util import now_iso
 from tests.conftest import API, app_factory, auth_headers, role_payload, runtime_payload, human_headers  # noqa: E402
 
 from tests.api.conftest import seed_echo_runtime_role as _seed
-
-LESSON_FIELDS = {
-    "use_when": "同类任务", "expected_effect": "减少返工", "evidence": "任务记录",
-    "observation": "测试观察", "lesson": "测试经验", "applicability": "同类任务",
-    "counterexamples": "暂无",
-}
+from tests.lesson_fixtures import LESSON_FIELDS
 
 
 @pytest.fixture

@@ -377,6 +377,8 @@ _register("memory", {
     "fill_lesson": LessonOut,
     "approve_lesson": LessonOut,
     "reject_lesson": LessonOut,
+    "archive_lesson": LessonOut,
+    "restore_lesson": LessonOut,
 })
 
 _register("knowledge_repos", {

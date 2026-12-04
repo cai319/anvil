@@ -13,19 +13,9 @@ from tests.conftest import (API, auth_headers, human_headers, role_payload,
                             runtime_payload, task_payload)
 
 from tests.api.conftest import agent_headers as _agent_headers
+from tests.lesson_fixtures import COMPLETE_LESSON_FIELDS
 
 pytestmark = pytest.mark.usefixtures("client")
-
-
-COMPLETE_LESSON_FIELDS = {
-    "use_when": "任务涉及 X509 且使用发行版 OpenSSL 时。",
-    "expected_effect": "避免把环境差异误判为漏洞，减少一轮返工。",
-    "evidence": "T-1 / run r-1 的两组复现记录。",
-    "observation": "发行版 OpenSSL 与自编译版本在 X509 校验上行为不同。",
-    "lesson": "先核对 OpenSSL 版本与编译选项，再判断是否为漏洞。",
-    "applicability": "使用发行版 OpenSSL 的 X509 审计任务。",
-    "counterexamples": "自编译且关闭 ASan 的环境不适用。",
-}
 
 
 async def test_lesson_structured_card_and_detail(client):

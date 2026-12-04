@@ -14,15 +14,9 @@ from anvil import config
 from anvil.db import open_conn
 from anvil.util import now_iso
 from tests.conftest import API, auth_headers, human_headers
+from tests.lesson_fixtures import LESSON_FIELDS
 
 pytestmark = pytest.mark.usefixtures("client")
-
-
-LESSON_FIELDS = {
-    "use_when": "同类任务", "expected_effect": "减少返工", "evidence": "任务记录",
-    "observation": "测试观察", "lesson": "测试经验", "applicability": "同类任务",
-    "counterexamples": "暂无",
-}
 
 
 def _insert_approved(app, lid: str, *, repo: str = "shared",
@@ -119,3 +113,29 @@ async def test_lesson_health_counts_only_active_ready_for_soft_cap(
     assert over["soft_cap"] == 2
     assert over_by_repo["shared"]["over_threshold"] is True
     assert over_by_repo["repo-a"]["over_threshold"] is False
+
+
+async def test_list_lessons_filters_by_lifecycle(client, app):
+    """Maintainers can review archived / superseded cards separately (#267)."""
+    _insert_approved(app, "L-ACTIVE")
+    _insert_approved(app, "L-ARCHIVED", lifecycle="archived",
+                     lifecycle_reason="manual")
+    _insert_approved(app, "L-SUPERSEDED", lifecycle="superseded",
+                     lifecycle_reason="superseded")
+
+    resp = await client.get(
+        f"{API}/lessons", params={"status": "approved", "lifecycle": "archived"},
+        headers=human_headers())
+    assert resp.status_code == 200, resp.text
+    assert [item["id"] for item in resp.json()] == ["L-ARCHIVED"]
+
+    superseded = await client.get(
+        f"{API}/lessons",
+        params={"status": "approved", "lifecycle": "superseded"},
+        headers=human_headers())
+    assert [item["id"] for item in superseded.json()] == ["L-SUPERSEDED"]
+
+    active = await client.get(
+        f"{API}/lessons", params={"status": "approved", "lifecycle": "active"},
+        headers=human_headers())
+    assert [item["id"] for item in active.json()] == ["L-ACTIVE"]

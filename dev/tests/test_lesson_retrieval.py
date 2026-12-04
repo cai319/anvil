@@ -326,8 +326,13 @@ def test_shadow_injects_legacy_and_records_new_candidates(conn, monkeypatch):
         "SELECT recall_count FROM lessons WHERE id='RELEVANT'").fetchone()
     assert recall["recall_count"] >= 1
     legacy_hit = conn.execute(
-        "SELECT hit_count FROM lessons WHERE id='LEGACY'").fetchone()
+        "SELECT hit_count, recall_count FROM lessons WHERE id='LEGACY'").fetchone()
     assert legacy_hit["hit_count"] == 1
+    # Legacy-only injection is not a relevance recall.
+    assert legacy_hit["recall_count"] == 0
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM lesson_retrieval_events "
+        "WHERE lesson_id='LEGACY'").fetchone()["n"] == 0
 
     # Switching to relevance changes what the agent sees, without any caller
     # change: the task-relevant card is injected and the unrelated legacy card
@@ -342,6 +347,26 @@ def test_shadow_injects_legacy_and_records_new_candidates(conn, monkeypatch):
     legacy_hit = conn.execute(
         "SELECT hit_count FROM lessons WHERE id='LEGACY'").fetchone()
     assert legacy_hit["hit_count"] == 1
+
+
+def test_legacy_mode_injects_without_recording_recall(conn, monkeypatch):
+    """Legacy selection must not fabricate relevance recall counters (#269)."""
+    monkeypatch.setattr(config, "LESSON_RETRIEVAL_MODE", "legacy")
+    task = _create_task(conn, tags=["jwt"])
+    _insert_lesson(
+        conn, "LEGACY-ONLY", title="JWT 算法白名单旧选择",
+        content="LEGACYONLYMARKER 旧选择正文", tags=["jwt"])
+
+    text = _packet_text(conn, task["id"])
+    assert "LEGACYONLYMARKER" in text
+
+    counters = conn.execute(
+        "SELECT hit_count, recall_count FROM lessons "
+        "WHERE id='LEGACY-ONLY'").fetchone()
+    assert counters["hit_count"] == 1
+    assert counters["recall_count"] == 0
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM lesson_retrieval_events").fetchone()["n"] == 0
 
 
 def test_task_repo_lesson_beats_shared_at_similar_score(conn, monkeypatch):

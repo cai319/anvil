@@ -25,11 +25,15 @@ interface DialogOptions {
   };
   /** Reject confirm while the input is empty (prompt dialogs only). */
   inputRequired?: boolean;
+  /** Radio choices rendered by ``choiceDialog``. */
+  choices?: { label: string; value: string; hint?: string }[];
+  choicesLabel?: string;
 }
 
 type Request =
   | { kind: "confirm"; opts: DialogOptions; resolve: (value: boolean) => void }
-  | { kind: "prompt"; opts: DialogOptions; resolve: (value: string | null) => void };
+  | { kind: "prompt"; opts: DialogOptions; resolve: (value: string | null) => void }
+  | { kind: "choice"; opts: DialogOptions; resolve: (value: string | null) => void };
 
 let pushRequest: ((req: Request) => void) | null = null;
 // DialogHost 尚未挂载（或极早点击）时先缓冲，挂载后立即消费，避免 Promise 永久悬挂。
@@ -49,6 +53,11 @@ export function confirmDialog(opts: DialogOptions): Promise<boolean> {
 
 export function promptDialog(opts: DialogOptions): Promise<string | null> {
   return enqueue({ kind: "prompt", opts, resolve: () => {} }) as Promise<string | null>;
+}
+
+/** Resolve with the selected choice value, or ``null`` when cancelled. */
+export function choiceDialog(opts: DialogOptions): Promise<string | null> {
+  return enqueue({ kind: "choice", opts, resolve: () => {} }) as Promise<string | null>;
 }
 
 export function DialogHost() {
@@ -75,7 +84,11 @@ export function DialogHost() {
   }, []);
 
   useEffect(() => {
-    const initial = req?.kind === "prompt" ? (req.opts.input?.initial ?? "") : "";
+    const initial = req?.kind === "prompt"
+      ? (req.opts.input?.initial ?? "")
+      : req?.kind === "choice"
+        ? (req.opts.choices?.[0]?.value ?? "")
+        : "";
     valueRef.current = initial;
     doneRef.current = false;
     setValue(initial);
@@ -84,7 +97,7 @@ export function DialogHost() {
   useEffect(() => {
     if (!req) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") finish(req.kind === "prompt" ? null : false);
+      if (e.key === "Escape") finish(req.kind === "confirm" ? false : null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -95,6 +108,7 @@ export function DialogHost() {
 
   const opts = req.opts;
   const isPrompt = req.kind === "prompt";
+  const isChoice = req.kind === "choice";
   const disabled = Boolean(isPrompt && opts.inputRequired && !value.trim());
 
   const finish = (result: boolean | string | null) => {
@@ -108,13 +122,13 @@ export function DialogHost() {
     <div className="modal-overlay"
       onMouseDown={(e) => e.target === e.currentTarget
         && canCloseOnBackdrop(openedAtRef.current, e.detail)
-        && finish(req.kind === "prompt" ? null : false)}>
+        && finish(req.kind === "confirm" ? false : null)}>
       <div className="modal confirm-dialog" role="dialog" aria-modal="true"
         aria-label={opts.title}>
         <div className="modal-head">
           <h2>{opts.title}</h2>
           <button className="modal-close" aria-label="关闭"
-            onClick={() => finish(req.kind === "prompt" ? null : false)}>
+            onClick={() => finish(req.kind === "confirm" ? false : null)}>
             <Icon name="x" size={14} />
           </button>
         </div>
@@ -134,14 +148,33 @@ export function DialogHost() {
             )}
           </label>
         )}
+        {isChoice && opts.choices && (
+          <div className="field" role="radiogroup" aria-label={opts.choicesLabel}>
+            {opts.choicesLabel && <span>{opts.choicesLabel}</span>}
+            {opts.choices.map((choice) => (
+              <label key={choice.value} className="confirm-choice">
+                <input
+                  type="radio"
+                  name="dialog-choice"
+                  checked={value === choice.value}
+                  onChange={() => { valueRef.current = choice.value; setValue(choice.value); }}
+                />
+                <span>
+                  {choice.label}
+                  {choice.hint && <span className="muted"> · {choice.hint}</span>}
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
         <div className="modal-actions">
           <button className="small"
-            onClick={() => finish(req.kind === "prompt" ? null : false)}>
+            onClick={() => finish(req.kind === "confirm" ? false : null)}>
             {opts.cancelLabel ?? "取消"}
           </button>
           <button className={opts.danger ? "danger" : "primary"} disabled={disabled}
-            onClick={() => finish(isPrompt ? valueRef.current : true)}>
-            {opts.confirmLabel ?? (isPrompt ? "确定" : "确认")}
+            onClick={() => finish(req.kind === "confirm" ? true : valueRef.current)}>
+            {opts.confirmLabel ?? (isPrompt || isChoice ? "确定" : "确认")}
           </button>
         </div>
       </div>

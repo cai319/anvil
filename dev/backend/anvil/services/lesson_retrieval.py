@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
 from .. import config
-from ..util import jloads, now_iso
+from ..util import jdumps, jloads, now_iso
 
 MODES = ("legacy", "shadow", "relevance")
 
@@ -226,6 +226,52 @@ def query_text_for_lesson(lesson: dict) -> str:
     return " ".join(str(part) for part in parts if part).strip()
 
 
+def _rank_candidates(conn: sqlite3.Connection, *, query_tokens: set[str],
+                     task_repo: str | None, task_tags: set[str],
+                     allowed_repos: set[str] | None,
+                     exclude_id: str | None = None,
+                     task_text: str | None = None,
+                     min_score: float | None = None) -> list[dict]:
+    """Shared candidate collection + ranking for runtime and similar reads.
+
+    Hard filters: approved + active + ready, optional repo boundary, optional
+    exclusion of the card being compared, and -- for runtime retrieval --
+    verbatim counterexample-phrase exclusion against the task text.
+    """
+    from . import memory as memory_service  # lazy: avoids import cycle
+
+    rows = conn.execute(
+        "SELECT * FROM lessons WHERE status='approved' AND lifecycle='active'"
+    ).fetchall()
+    cards: list[dict] = []
+    for row in rows:
+        lesson = memory_service.lesson_view(row)
+        if exclude_id and lesson.get("id") == exclude_id:
+            continue
+        if not lesson.get("ready"):
+            continue
+        item_repo = lesson.get("repo") or "shared"
+        if allowed_repos is not None and item_repo not in allowed_repos:
+            continue
+        if task_text is not None:
+            fields = lesson.get("fields") or {}
+            phrases = extract_quoted_phrases(fields.get("counterexamples"))
+            if any(phrase in task_text for phrase in phrases):
+                continue
+        score, matched = _score(lesson, query_tokens, task_repo, task_tags)
+        if score <= 0:
+            continue
+        cards.append({
+            "lesson": lesson, "score": score, "matched_fields": matched})
+    threshold = (config.LESSON_RETRIEVAL_MIN_SCORE
+                 if min_score is None else float(min_score))
+    cards = [card for card in cards if card["score"] >= threshold]
+    cards.sort(key=lambda card: (
+        -card["score"], -_lex(_approved_ts(card["lesson"])),
+        card["lesson"].get("id") or ""))
+    return _dedupe(cards)
+
+
 def similar_lessons(conn: sqlite3.Connection, lesson: dict, *,
                     limit: int = 3,
                     min_score: float | None = None) -> list[dict]:
@@ -235,8 +281,6 @@ def similar_lessons(conn: sqlite3.Connection, lesson: dict, *,
     is the runtime relevance scorer (own repo gets its usual boost). This is a
     suggestion read for the approval UI; it never merges or mutates anything.
     """
-    from . import memory as memory_service  # lazy: avoids import cycle
-
     lesson_id = lesson.get("id")
     repo = str(lesson.get("repo") or "shared")
     allowed = {"shared"} if repo == "shared" else {repo, "shared"}
@@ -244,40 +288,19 @@ def similar_lessons(conn: sqlite3.Connection, lesson: dict, *,
     if not query_tokens:
         return []
     task_tags = {normalize_text(tag) for tag in (lesson.get("tags") or [])}
-    rows = conn.execute(
-        "SELECT * FROM lessons WHERE status='approved' AND lifecycle='active'"
-    ).fetchall()
-    cards: list[dict] = []
-    for row in rows:
-        candidate = memory_service._lesson_row(row, None)  # noqa: SLF001
-        if candidate.get("id") == lesson_id or not candidate.get("ready"):
-            continue
-        if str(candidate.get("repo") or "shared") not in allowed:
-            continue
-        score, matched = _score(candidate, query_tokens, repo, task_tags)
-        if score <= 0:
-            continue
-        cards.append({
-            "lesson": candidate, "score": score, "matched_fields": matched})
-    threshold = (config.LESSON_RETRIEVAL_MIN_SCORE
-                 if min_score is None else float(min_score))
-    cards = [card for card in cards if card["score"] >= threshold]
-    cards.sort(key=lambda card: (
-        -card["score"], -_lex(_approved_ts(card["lesson"])),
-        card["lesson"].get("id") or ""))
-    return _dedupe(cards)[:max(0, int(limit))]
+    cards = _rank_candidates(
+        conn, query_tokens=query_tokens, task_repo=repo, task_tags=task_tags,
+        allowed_repos=allowed, exclude_id=lesson_id, min_score=min_score)
+    return cards[:max(0, int(limit))]
 
 
-def _allowed_repos(task_id: str | None, repo: str | None,
+def _allowed_repos(repo: str | None,
                    repos: Iterable[str] | None) -> set[str]:
     allowed = {"shared"}
     if repo:
         allowed.add(str(repo))
     if repos is not None:
         allowed.update(str(item) for item in repos if item)
-    if not task_id and not repo and repos is None:
-        # Taskless wakes only see the global pool; never leak another project.
-        return {"shared"}
     return allowed
 
 
@@ -295,8 +318,6 @@ def retrieve(conn: sqlite3.Connection, *, task_id: str | None,
     threshold, deduped and ordered by relevance. Budget/limit fitting happens in
     :func:`fit_cards` so recall can be recorded independently of injection.
     """
-    from . import memory as memory_service  # lazy: avoids import cycle
-
     query = (build_query_text(conn, task_id, slice_key=slice_key,
                               step_id=step_id)
              if query is None else query)
@@ -305,35 +326,10 @@ def retrieve(conn: sqlite3.Connection, *, task_id: str | None,
         return []
     task_tags = {normalize_text(t) for t in (tags or [])}
     task_text = normalize_text(query)
-    allowed = _allowed_repos(task_id, repo, repos)
-    rows = conn.execute(
-        "SELECT * FROM lessons WHERE status='approved' AND lifecycle='active'"
-    ).fetchall()
-    cards: list[dict] = []
-    for row in rows:
-        lesson = memory_service._lesson_row(row, None)  # noqa: SLF001
-        if not lesson.get("ready"):
-            continue
-        item_repo = lesson.get("repo") or "shared"
-        if item_repo not in allowed:
-            continue
-        fields = lesson.get("fields") or {}
-        phrases = extract_quoted_phrases(fields.get("counterexamples"))
-        if any(phrase in task_text for phrase in phrases):
-            continue
-        score, matched = _score(
-            lesson, query_tokens, repo, task_tags)
-        if score <= 0:
-            continue
-        cards.append({
-            "lesson": lesson, "score": score, "matched_fields": matched})
-    threshold = (config.LESSON_RETRIEVAL_MIN_SCORE
-                 if min_score is None else float(min_score))
-    cards = [card for card in cards if card["score"] >= threshold]
-    cards.sort(key=lambda card: (
-        -card["score"], -_lex(_approved_ts(card["lesson"])),
-        card["lesson"].get("id") or ""))
-    return _dedupe(cards)
+    allowed = _allowed_repos(repo, repos)
+    return _rank_candidates(
+        conn, query_tokens=query_tokens, task_repo=repo, task_tags=task_tags,
+        allowed_repos=allowed, task_text=task_text, min_score=min_score)
 
 
 def _lex(value: str) -> int:
@@ -424,20 +420,28 @@ def fit_cards(cards: Iterable[dict], *, limit: int,
 
 def _record_events(conn: sqlite3.Connection, *, mode: str,
                    task_id: str | None, run_id: str | None, query: str,
-                   recalled: list[dict], injected_ids: set[str],
+                   candidates: list[dict], injected_ids: set[str],
                    commit: bool = True) -> None:
-    if not recalled:
+    """Record relevance candidate events and recall counters.
+
+    Only relevance candidates are recorded/incremented. Legacy-only injection
+    is not a relevance recall; ``hit_count`` (recorded elsewhere) stays the
+    authority for actual injection.
+    """
+    if not candidates:
         return
+    from . import memory as memory_service  # lazy: avoids import cycle
+
     now = now_iso()
     rows = []
-    for card in recalled:
+    for card in candidates:
         lesson_id = (card.get("lesson") or {}).get("id")
         if not lesson_id:
             continue
         rows.append((
             lesson_id, task_id, run_id, str(query or "")[:2000],
             float(card.get("score") or 0.0),
-            json_dumps(card.get("matched_fields") or []),
+            jdumps(card.get("matched_fields") or []),
             1 if lesson_id in injected_ids else 0, mode, now,
         ))
     if rows:
@@ -446,21 +450,13 @@ def _record_events(conn: sqlite3.Connection, *, mode: str,
             "(lesson_id, task_id, run_id, query, score, matched_fields_json, "
             "injected, mode, created_at) VALUES (?,?,?,?,?,?,?,?,?)", rows)
         ids = list(dict.fromkeys(row[0] for row in rows))
-        placeholders = ",".join("?" for _ in ids)
-        conn.execute(
-            "UPDATE lessons SET recall_count=COALESCE(recall_count,0)+1, "
-            f"last_recall_at=? WHERE id IN ({placeholders})", [now, *ids])
+        memory_service.record_lesson_recall(conn, ids, commit=False)
     days = int(config.LESSON_RETRIEVAL_EVENT_RETENTION_DAYS)
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     conn.execute(
         "DELETE FROM lesson_retrieval_events WHERE created_at < ?", (cutoff,))
     if commit:
         conn.commit()
-
-
-def json_dumps(value) -> str:
-    import json
-    return json.dumps(value, ensure_ascii=False)
 
 
 def resolve(conn: sqlite3.Connection, *, task_id: str | None,
@@ -501,31 +497,30 @@ def resolve(conn: sqlite3.Connection, *, task_id: str | None,
             {"lesson": lesson, "score": 0.0, "matched_fields": []}
             for lesson in legacy]
         if mode == "legacy":
-            _record_events(
-                conn, mode="legacy", task_id=task_id, run_id=run_id,
-                query=query, recalled=legacy_cards,
-                injected_ids={card["lesson"]["id"] for card in legacy_cards})
+            # Legacy injection is not a relevance recall: record nothing.
             return {
-                "mode": mode, "injected": legacy_cards, "recalled": legacy_cards,
+                "mode": mode, "injected": legacy_cards, "recalled": [],
                 "block": None, "legacy": True, "query": query,
             }
         candidates = retrieve(
             conn, task_id=task_id, repo=repo, repos=repos, tags=tags,
             slice_key=slice_key, step_id=step_id, query=query)
         if mode == "shadow":
-            recalled = [*legacy_cards, *candidates]
+            # Shadow injects the legacy result but records only the relevance
+            # candidates it computed; legacy-only cards are not recalls.
             _record_events(
                 conn, mode="shadow", task_id=task_id, run_id=run_id,
-                query=query, recalled=recalled,
+                query=query, candidates=candidates,
                 injected_ids={card["lesson"]["id"] for card in legacy_cards})
             return {
-                "mode": mode, "injected": legacy_cards, "recalled": recalled,
-                "block": None, "legacy": True, "query": query,
+                "mode": mode, "injected": legacy_cards,
+                "recalled": candidates, "block": None, "legacy": True,
+                "query": query,
             }
         injected, block = fit_cards(candidates, limit=limit, budget=budget)
         _record_events(
             conn, mode=mode, task_id=task_id, run_id=run_id, query=query,
-            recalled=candidates,
+            candidates=candidates,
             injected_ids={card["lesson"]["id"] for card in injected})
         return {
             "mode": mode, "injected": injected, "recalled": candidates,

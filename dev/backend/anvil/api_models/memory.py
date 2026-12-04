@@ -181,6 +181,7 @@ class LessonOut(ApiModel):
     tags: list = Field(default_factory=list)
     source_task: str | None = None
     source_role: str | None = None
+    source_repo: str | None = None
     repo: str = "shared"
     repo_id: str | None = None
     status: str = "pending"

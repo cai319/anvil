@@ -14,6 +14,14 @@ logger = logging.getLogger("anvil.db")
 # offline v4 -> v5 converter (#238). An existing v4 (or older) database is NOT
 # upgraded in place: startup and `anvil upgrade --migrate` fail closed and point
 # the operator at `anvil migrate-1.8x`. New/empty databases initialize at v5.
+#
+# v1.8x shared-lessons exception: the lessons lifecycle/retrieval columns
+# (`lifecycle`, `lifecycle_reason`, `superseded_by`, `archived_at`,
+# `recall_count`, `last_recall_at`) and the `lesson_retrieval_events` table are
+# added by idempotent online migrations, but SCHEMA_VERSION deliberately STAYS 5.
+# Bumping it would make `connect()` reject every existing v5 database and force
+# an offline `anvil migrate-1.8x` conversion for no on-disk structural change.
+# Keep the version at 5 for the whole v1.8x line.
 SCHEMA_VERSION = 5
 
 # v1.8x #227: target on-disk model written by the offline v4 -> v5 converter.
