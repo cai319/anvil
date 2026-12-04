@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { TemplateValidationIssue, WorkflowTemplateDefinitionV2 } from "../api/client";
 import { diffTemplate } from "./templateDiff";
 import {
+  LOGICAL_STEP_KINDS,
+  STEP_KINDS,
   V2_FORBIDDEN_KEYS,
   addLogicalStep,
   addMeeple,
@@ -180,6 +182,219 @@ describe("v2 validation error scope", () => {
     expect(issueScope({
       severity: "error", code: "x", message: "模板 definition 必须是对象",
     })).toMatchObject({ kind: "template", label: "Template" });
+  });
+});
+
+function decisionDefinition(): WorkflowTemplateDefinitionV2 {
+  let def = addMeeple(blankV2Definition(), "实现者", "meeple_impl");
+  def = addMeeple(def, "审核者", "meeple_review");
+  def = addMeeple(def, "决策者", "meeple_decide");
+  def = addStep(def, "flat");
+  def = updateStep(def, "S1", {
+    meeple_slot: "meeple_impl",
+    reviewer_meeple: "meeple_review",
+    verifier_meeple: "meeple_review",
+  });
+  def = addStep(def, "decision");
+  def = updateStep(def, "S2", {
+    meeple_slot: "meeple_decide",
+    depends_on: ["S1"],
+    on_reject: ["S1"],
+    max_rework: 3,
+    decision_authority: "human",
+    risk_level: "high",
+    reversible: true,
+    decision_question: "是否放行？",
+    decision_options: [
+      { decision: "approve", label: "放行" },
+      { decision: "reject", label: "打回", requires_note: true },
+    ],
+    escalate: ["证据不足"],
+    evidence_required: true,
+  });
+  return def;
+}
+
+function codes(def: WorkflowTemplateDefinitionV2): string[] {
+  return validateV2Definition(def).map((item) => item.code);
+}
+
+describe("v2 decision / gate / reviewer", () => {
+  it("supports decision as a step kind", () => {
+    expect(STEP_KINDS).toContain("decision");
+    expect(LOGICAL_STEP_KINDS).toEqual(["task", "decision"]);
+    const def = addStep(blankV2Definition(), "decision");
+    expect(def.steps[0].kind).toBe("decision");
+  });
+
+  it("accepts and validates a decision step with metadata", () => {
+    const def = decisionDefinition();
+    expect(errors(def)).toEqual([]);
+    expect(def.steps[1].kind).toBe("decision");
+    expect(def.steps[1].decision_options?.[0].decision).toBe("approve");
+    expect(meepleUsage(def)).toMatchObject({
+      meeple_review: ["S1"],
+      meeple_decide: ["S2"],
+    });
+  });
+
+  it("requires depends_on and on_reject for decisions", () => {
+    let def = decisionDefinition();
+    def = updateStep(def, "S2", { depends_on: [] });
+    expect(codes(def)).toContain("missing_decision_depends_on");
+
+    def = decisionDefinition();
+    def = updateStep(def, "S2", { on_reject: [] });
+    expect(codes(def)).toContain("missing_decision_on_reject");
+  });
+
+  it("rejects decision gates and invalid on_reject targets", () => {
+    let def = decisionDefinition();
+    def = updateStep(def, "S2", { gate: true });
+    expect(codes(def)).toContain("decision_gate_conflict");
+
+    def = decisionDefinition();
+    def = updateStep(def, "S2", { on_reject: ["S9"] });
+    expect(codes(def)).toContain("unknown_on_reject_target");
+
+    def = decisionDefinition();
+    def = updateStep(def, "S2", { on_reject: ["S2"] });
+    expect(codes(def)).toContain("on_reject_self");
+
+    def = decisionDefinition();
+    def = addStep(def, "flat");
+    def = updateStep(def, "S3", {
+      meeple_slot: "meeple_impl", depends_on: ["S2"], on_reject: [],
+    });
+    def = updateStep(def, "S2", { on_reject: ["S3"] });
+    expect(codes(def)).toContain("on_reject_not_ancestor");
+  });
+
+  it("validates decision metadata like the engine", () => {
+    let def = decisionDefinition();
+    def = updateStep(def, "S2", { decision_authority: "robot" as never });
+    expect(codes(def)).toContain("invalid_decision_authority");
+
+    def = decisionDefinition();
+    def = updateStep(def, "S2", { risk_level: "extreme" as never });
+    expect(codes(def)).toContain("invalid_risk_level");
+
+    def = decisionDefinition();
+    def = updateStep(def, "S2", {
+      decision_options: [{ decision: "maybe" as never }],
+    });
+    expect(codes(def)).toContain("invalid_decision_option");
+
+    def = decisionDefinition();
+    def = updateStep(def, "S2", {
+      decision_authority: "ai", reversible: false,
+    });
+    expect(codes(def)).toContain("ai_irreversible_decision");
+
+    def = decisionDefinition();
+    def = updateStep(def, "S2", {
+      decision_authority: "ai", risk_level: "critical",
+    });
+    expect(codes(def)).toContain("ai_critical_decision");
+
+    def = decisionDefinition();
+    def = updateStep(def, "S1", { gate: true, decision_authority: "ai" });
+    expect(codes(def)).toContain("ai_gate");
+  });
+
+  it("validates reviewer / verifier Meeple refs and compiles them consistently", () => {
+    let def = decisionDefinition();
+    def = updateStep(def, "S1", { reviewer_meeple: "meeple_missing" });
+    expect(codes(def)).toContain("unknown_meeple_ref");
+
+    def = decisionDefinition();
+    def = addMeeple(def, "其他", "meeple_other");
+    def = updateStep(def, "S1", { verifier_meeple: "meeple_other" });
+    expect(codes(def)).toContain("reviewer_verifier_conflict");
+
+    def = decisionDefinition();
+    def = updateStep(def, "S1", {
+      reviewer_meeple: "meeple_impl", verifier_meeple: "meeple_impl",
+    });
+    expect(codes(def)).toContain("reviewer_same_as_executor");
+
+    def = decisionDefinition();
+    def = updateStep(def, "S1", {
+      gate: true, reviewer_meeple: null, verifier_meeple: null,
+    });
+    const issues = validateV2Definition(def);
+    expect(issues.map((item) => item.code)).toContain("gate_without_reviewer");
+    expect(issues.filter((item) => item.severity === "error")
+      .map((item) => item.code)).not.toContain("gate_without_reviewer");
+  });
+
+  it("supports decision logical steps and rejects dead loop-header fields", () => {
+    let def = addMeeple(blankV2Definition(), "实现者", "meeple_impl");
+    def = addMeeple(def, "验证者", "meeple_verify");
+    def = addStep(def, "split_plan");
+    def = addStep(def, "loop");
+    def = updateStep(def, "S2", {
+      split_plan_producer_step_id: "S1",
+      gate: true,
+      reviewer_meeple: "meeple_impl",
+    });
+    expect(codes(def)).toContain("loop_step_review_fields");
+
+    let loop = addMeeple(blankV2Definition(), "实现者", "meeple_impl");
+    loop = addMeeple(loop, "验证者", "meeple_verify");
+    loop = addStep(loop, "split_plan");
+    loop = addStep(loop, "loop");
+    loop = updateStep(loop, "S2", { split_plan_producer_step_id: "S1" });
+    loop = addLogicalStep(loop, "S2");
+    loop = addLogicalStep(loop, "S2");
+    const [first, second] = loop.steps[1].loop!.body;
+    loop = updateLogicalStep(loop, "S2", first.logical_step_id, {
+      meeple_slot: "meeple_impl", reviewer_meeple: "meeple_verify",
+    });
+    loop = updateLogicalStep(loop, "S2", second.logical_step_id, {
+      kind: "decision", meeple_slot: "meeple_verify",
+      depends_on: [first.logical_step_id],
+      on_reject: [first.logical_step_id], decision_authority: "human",
+    });
+    expect(errors(loop)).toEqual([]);
+  });
+
+  it("cleans on_reject references and review fields on structural edits", () => {
+    let def = decisionDefinition();
+    def = removeStep(def, "S1");
+    expect(def.steps[0].on_reject).toEqual([]);
+
+    def = decisionDefinition();
+    def = setStepKind(def, "S2", "flat");
+    expect(def.steps[1].on_reject).toBeUndefined();
+    expect(def.steps[1].decision_authority).toBeUndefined();
+
+    def = decisionDefinition();
+    def = setStepKind(def, "S1", "loop");
+    expect(def.steps[0].reviewer_meeple).toBeUndefined();
+    expect(def.steps[0].verifier_meeple).toBeUndefined();
+    expect(def.steps[0].gate).toBeUndefined();
+
+    def = decisionDefinition();
+    def = updateStep(def, "S1", { gate: true });
+    def = setStepKind(def, "S1", "decision");
+    expect(def.steps[0].gate).toBeUndefined();
+  });
+
+  it("removes logical-step reviewer refs when a Meeple is deleted", () => {
+    let def = addMeeple(blankV2Definition(), "实现者", "meeple_impl");
+    def = addMeeple(def, "验证者", "meeple_verify");
+    def = addStep(def, "split_plan");
+    def = addStep(def, "loop");
+    def = updateStep(def, "S2", { split_plan_producer_step_id: "S1" });
+    def = addLogicalStep(def, "S2");
+    def = addLogicalStep(def, "S2");
+    const body = def.steps[1].loop!.body;
+    def = updateLogicalStep(def, "S2", body[0].logical_step_id, {
+      meeple_slot: "meeple_impl", reviewer_meeple: "meeple_verify",
+    });
+    def = removeMeeple(def, "meeple_verify");
+    expect(def.steps[1].loop!.body[0].reviewer_meeple).toBeNull();
   });
 });
 

@@ -83,14 +83,41 @@ export interface TemplateMeeple {
   suggested_roles?: string[];
 }
 
-export type TemplateStepKind = "flat" | "loop" | "split_plan";
+export type TemplateStepKind = "flat" | "loop" | "split_plan" | "decision";
+export type TemplateLogicalStepKind = "task" | "decision";
 export type TemplateLoopKind = "delivery" | "verification" | "integration" | "refactor";
+export type TemplateDecisionAuthority = "" | "ai" | "human" | "joint";
+export type TemplateRiskLevel = "normal" | "high" | "critical";
+export type DecisionOptionDecision = "approve" | "reject" | "escalate";
 
-export interface TemplateLogicalStep {
+export interface TemplateDecisionOption {
+  decision: DecisionOptionDecision;
+  label?: string;
+  requires_note?: boolean;
+}
+
+/** Decision / gate metadata shared by steps and logical steps (#273). */
+export interface TemplateDecisionFields {
+  gate?: boolean;
+  on_reject?: string[];
+  max_rework?: number;
+  decision_authority?: TemplateDecisionAuthority;
+  risk_level?: TemplateRiskLevel;
+  reversible?: boolean;
+  decision_question?: string;
+  decision_options?: TemplateDecisionOption[];
+  escalate?: string[];
+  evidence_required?: boolean;
+}
+
+export interface TemplateLogicalStep extends TemplateDecisionFields {
   logical_step_id: string;
+  kind?: TemplateLogicalStepKind;
   title?: string;
   instructions?: string;
   meeple_slot?: string;
+  reviewer_meeple?: string | null;
+  verifier_meeple?: string | null;
   entry?: string[];
   acceptance?: string[];
   depends_on?: string[];
@@ -104,7 +131,7 @@ export interface TemplateLoopV2 {
   body: TemplateLogicalStep[];
 }
 
-export interface TemplateStepV2 {
+export interface TemplateStepV2 extends TemplateDecisionFields {
   step_id: string;
   kind?: TemplateStepKind;
   title?: string;

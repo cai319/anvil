@@ -6,6 +6,10 @@
  */
 import { useEffect, useState } from "react";
 import type {
+  TemplateDecisionFields,
+  TemplateDecisionOption,
+  TemplateLogicalStep,
+  TemplateLogicalStepKind,
   TemplateStepKind,
   TemplateStepV2,
   TemplateValidationIssue,
@@ -14,7 +18,11 @@ import type {
 } from "../../api/client";
 import { Icon } from "../../components/Icon";
 import {
+  DECISION_AUTHORITIES,
+  DECISION_OPTION_DECISIONS,
+  LOGICAL_STEP_KINDS,
   LOOP_KINDS,
+  RISK_LEVELS,
   STEP_KINDS,
   addLogicalStep,
   addMeeple,
@@ -39,6 +47,19 @@ const STEP_KIND_LABEL: Record<TemplateStepKind, string> = {
   flat: "普通步骤",
   loop: "循环步骤",
   split_plan: "切片计划",
+  decision: "决策",
+};
+
+const LOGICAL_KIND_LABEL: Record<TemplateLogicalStepKind, string> = {
+  task: "任务",
+  decision: "决策",
+};
+
+const DECISION_AUTHORITY_LABEL: Record<string, string> = {
+  "": "按步骤派生",
+  ai: "AI",
+  human: "人工",
+  joint: "AI + 人工",
 };
 
 function asDefinition(ws: WorkflowTemplatesWorkspace): WorkflowTemplateDefinitionV2 {
@@ -57,6 +78,181 @@ function applyEdit(ws: WorkflowTemplatesWorkspace, next: WorkflowTemplateDefinit
 function meepleLabel(definition: WorkflowTemplateDefinitionV2, key?: string | null): string {
   const slot = definition.meeple_slots.find((item) => item.meeple_key === key);
   return slot ? `${slot.label} · ${slot.meeple_key}` : "未选择 Meeple";
+}
+
+type ReviewFieldsValue = TemplateDecisionFields & {
+  reviewer_meeple?: string | null;
+  verifier_meeple?: string | null;
+};
+
+/** Reviewer/verifier + gate controls shared by Steps and Logical Steps. */
+function ReviewFields({ value, disabled, slots, showGate, onChange }: {
+  value: ReviewFieldsValue;
+  disabled: boolean;
+  slots: WorkflowTemplateDefinitionV2["meeple_slots"];
+  showGate: boolean;
+  onChange: (patch: Partial<ReviewFieldsValue>) => void;
+}) {
+  // verifier_meeple is canonical; the single select keeps both aliases in sync.
+  const reviewer = value.verifier_meeple || value.reviewer_meeple || "";
+  return (
+    <>
+      <div className="wft-field-row">
+        <div className="field"><span>审核 Meeple（reviewer/verifier）</span>
+          <select value={reviewer} disabled={disabled}
+            onChange={(e) => onChange({
+              verifier_meeple: e.target.value || null,
+              reviewer_meeple: null,
+            })}>
+            <option value="">不设置</option>
+            {slots.map((slot) => (
+              <option key={slot.meeple_key} value={slot.meeple_key}>
+                {slot.label} · {slot.meeple_key}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field"><span>证据</span>
+          <label className="wft-check">
+            <input type="checkbox" checked={Boolean(value.evidence_required)}
+              disabled={disabled}
+              onChange={(e) => onChange({ evidence_required: e.target.checked })} />
+            需要证据
+          </label>
+        </div>
+      </div>
+      {showGate && (
+        <label className="wft-check">
+          <input type="checkbox" checked={Boolean(value.gate)} disabled={disabled}
+            onChange={(e) => onChange({ gate: e.target.checked })} />
+          人工审核门（gate）
+        </label>
+      )}
+    </>
+  );
+}
+
+/** Decision metadata shared by decision Steps and decision Logical Steps. */
+function DecisionFields({ value, disabled, targets, onChange }: {
+  value: TemplateDecisionFields;
+  disabled: boolean;
+  targets: { id: string; title: string; gate?: boolean }[];
+  onChange: (patch: Partial<TemplateDecisionFields>) => void;
+}) {
+  const targetsById = new Map(targets.map((target) => [target.id, target]));
+  const options: TemplateDecisionOption[] = value.decision_options || [];
+  const setOptions = (next: TemplateDecisionOption[]) =>
+    onChange({ decision_options: next });
+  return (
+    <section className="wft-v2-loop">
+      <h3>决策配置</h3>
+      <div className="field"><span>打回目标（on_reject，必须是上游）</span>
+        <div className="wft-chips">
+          {(value.on_reject || []).length === 0 && <span className="muted">未设置</span>}
+          {(value.on_reject || []).map((target) => (
+            <span className="wft-chip" key={target}>
+              {targetsById.get(target)?.title || target}
+              <button className="wft-chip-x" title={`移除打回目标 ${target}`}
+                disabled={disabled}
+                onClick={() => onChange({
+                  on_reject: (value.on_reject || []).filter((item) => item !== target),
+                })}>
+                <Icon name="x" size={10} />
+              </button>
+            </span>
+          ))}
+        </div>
+        <select value="" disabled={disabled} onChange={(e) => {
+          if (!e.target.value) return;
+          onChange({
+            on_reject: [...new Set([...(value.on_reject || []), e.target.value])],
+          });
+        }}>
+          <option value="">+ 添加打回目标…</option>
+          {targets.filter((target) => !target.gate
+            && !(value.on_reject || []).includes(target.id))
+            .map((target) => (
+              <option key={target.id} value={target.id}>
+                {target.id} · {target.title}
+              </option>
+            ))}
+        </select>
+      </div>
+      <div className="wft-field-row">
+        <div className="field"><span>决策权限</span>
+          <select value={value.decision_authority || ""} disabled={disabled}
+            onChange={(e) => onChange({
+              decision_authority: e.target.value as TemplateDecisionFields["decision_authority"],
+            })}>
+            {DECISION_AUTHORITIES.map((authority) => (
+              <option key={authority || "derived"} value={authority}>
+                {DECISION_AUTHORITY_LABEL[authority]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field"><span>风险等级</span>
+          <select value={value.risk_level || "normal"} disabled={disabled}
+            onChange={(e) => onChange({
+              risk_level: e.target.value as TemplateDecisionFields["risk_level"],
+            })}>
+            {RISK_LEVELS.map((risk) => <option key={risk} value={risk}>{risk}</option>)}
+          </select>
+        </div>
+        <div className="field"><span>最大返工</span>
+          <input type="number" min={0} value={value.max_rework ?? 2} disabled={disabled}
+            onChange={(e) => onChange({ max_rework: Number(e.target.value) })} />
+        </div>
+      </div>
+      <label className="wft-check">
+        <input type="checkbox" checked={value.reversible !== false} disabled={disabled}
+          onChange={(e) => onChange({ reversible: e.target.checked })} />
+        可逆（reversible）
+      </label>
+      <div className="field"><span>决策问题</span>
+        <textarea rows={2} value={value.decision_question || ""} disabled={disabled}
+          onChange={(e) => onChange({ decision_question: e.target.value })} />
+      </div>
+      <div className="field"><span>决策选项</span>
+        {options.map((option, index) => (
+          <div className="wft-field-row" key={`${option.decision}-${index}`}>
+            <select value={option.decision} disabled={disabled}
+              onChange={(e) => setOptions(options.map((item, itemIndex) => itemIndex === index
+                ? { ...item, decision: e.target.value as TemplateDecisionOption["decision"] }
+                : item))}>
+              {DECISION_OPTION_DECISIONS.map((decision) => (
+                <option key={decision} value={decision}>{decision}</option>
+              ))}
+            </select>
+            <input value={option.label || ""} placeholder="选项说明" disabled={disabled}
+              onChange={(e) => setOptions(options.map((item, itemIndex) => itemIndex === index
+                ? { ...item, label: e.target.value }
+                : item))} />
+            <label className="wft-check">
+              <input type="checkbox" checked={Boolean(option.requires_note)}
+                disabled={disabled}
+                onChange={(e) => setOptions(options.map((item, itemIndex) => itemIndex === index
+                  ? { ...item, requires_note: e.target.checked }
+                  : item))} />
+              需备注
+            </label>
+            <button className="small danger" disabled={disabled}
+              onClick={() => setOptions(options.filter((_, itemIndex) => itemIndex !== index))}>
+              删除
+            </button>
+          </div>
+        ))}
+        <button className="small" disabled={disabled}
+          onClick={() => setOptions([...options, { decision: "approve", label: "" }])}>
+          + 决策选项
+        </button>
+      </div>
+      <div className="field"><span>升级触发（escalate，每行一条）</span>
+        <textarea rows={2} value={itemsToLines(value.escalate)} disabled={disabled}
+          onChange={(e) => onChange({ escalate: linesToItems(e.target.value) })} />
+      </div>
+    </section>
+  );
 }
 
 /** 左侧/中间：工具栏 + 步骤列表 + 选中步骤/Logical Step 编辑器。 */
@@ -94,6 +290,12 @@ export function TemplateV2Editor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
     applyEdit(ws, updateStep(definition, selected.step_id, patch));
   };
 
+  const editLogical = (patch: Partial<TemplateLogicalStep>) => {
+    if (!selected || !selectedLogical) return;
+    applyEdit(ws, updateLogicalStep(
+      definition, selected.step_id, selectedLogical.logical_step_id, patch));
+  };
+
   return (
     <section className="wft-canvas-wrap">
       <div className="wft-toolbar">
@@ -129,6 +331,7 @@ export function TemplateV2Editor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
           <button className="small" onClick={() => addNew("flat")} disabled={!ws.editable}>+ 步骤</button>
           <button className="small" onClick={() => addNew("loop")} disabled={!ws.editable}>+ 循环步骤</button>
           <button className="small" onClick={() => addNew("split_plan")} disabled={!ws.editable}>+ 切片计划</button>
+          <button className="small" onClick={() => addNew("decision")} disabled={!ws.editable}>+ 决策</button>
           <button className="small" onClick={ws.onValidate} disabled={!ws.template || ws.busy}>校验</button>
           <button className="small" onClick={() => ws.setShowVersions(true)} disabled={!ws.template}>版本</button>
         </div>
@@ -197,17 +400,34 @@ export function TemplateV2Editor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                   onChange={(e) => editStep({ instructions: e.target.value })} />
               </div>
               {(selected.kind || "flat") !== "loop" && (
-                <div className="field"><span>Meeple（模板槽位，不是具体 Role）</span>
-                  <select value={selected.meeple_slot || ""} disabled={!ws.editable}
-                    onChange={(e) => editStep({ meeple_slot: e.target.value })}>
-                    <option value="">选择 Meeple…</option>
-                    {definition.meeple_slots.map((slot) => (
-                      <option key={slot.meeple_key} value={slot.meeple_key}>
-                        {slot.label} · {slot.meeple_key}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <>
+                  <div className="field"><span>Meeple（模板槽位，不是具体 Role）</span>
+                    <select value={selected.meeple_slot || ""} disabled={!ws.editable}
+                      onChange={(e) => editStep({ meeple_slot: e.target.value })}>
+                      <option value="">选择 Meeple…</option>
+                      {definition.meeple_slots.map((slot) => (
+                        <option key={slot.meeple_key} value={slot.meeple_key}>
+                          {slot.label} · {slot.meeple_key}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <ReviewFields value={selected} disabled={!ws.editable}
+                    slots={definition.meeple_slots}
+                    showGate={(selected.kind || "flat") !== "decision"}
+                    onChange={editStep} />
+                  {(selected.kind || "flat") === "decision" && (
+                    <DecisionFields value={selected} disabled={!ws.editable}
+                      targets={steps.filter((step) => step.step_id !== selected.step_id
+                        && (step.kind || "flat") !== "loop")
+                        .map((step) => ({
+                          id: step.step_id,
+                          title: step.title || "未命名",
+                          gate: Boolean(step.gate),
+                        }))}
+                      onChange={editStep} />
+                  )}
+                </>
               )}
               <div className="field"><span>入口准则（每行一条）</span>
                 <textarea rows={2} value={itemsToLines(selected.entry)} disabled={!ws.editable}
@@ -312,15 +532,21 @@ export function TemplateV2Editor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                       <div className="wft-field-row">
                         <div className="field"><span>标题</span>
                           <input value={selectedLogical.title || ""} disabled={!ws.editable}
+                            onChange={(e) => editLogical({ title: e.target.value })} />
+                        </div>
+                        <div className="field"><span>类型</span>
+                          <select value={selectedLogical.kind || "task"} disabled={!ws.editable}
                             onChange={(e) => applyEdit(ws, updateLogicalStep(
                               definition, selected.step_id, selectedLogical.logical_step_id,
-                              { title: e.target.value }))} />
+                              { kind: e.target.value as TemplateLogicalStepKind }))}>
+                            {LOGICAL_STEP_KINDS.map((kind) => (
+                              <option key={kind} value={kind}>{LOGICAL_KIND_LABEL[kind]}</option>
+                            ))}
+                          </select>
                         </div>
                         <div className="field"><span>Meeple</span>
                           <select value={selectedLogical.meeple_slot || ""} disabled={!ws.editable}
-                            onChange={(e) => applyEdit(ws, updateLogicalStep(
-                              definition, selected.step_id, selectedLogical.logical_step_id,
-                              { meeple_slot: e.target.value }))}>
+                            onChange={(e) => editLogical({ meeple_slot: e.target.value })}>
                             <option value="">选择 Meeple…</option>
                             {definition.meeple_slots.map((slot) => (
                               <option key={slot.meeple_key} value={slot.meeple_key}>
@@ -330,6 +556,22 @@ export function TemplateV2Editor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                           </select>
                         </div>
                       </div>
+                      <ReviewFields value={selectedLogical} disabled={!ws.editable}
+                        slots={definition.meeple_slots}
+                        showGate={(selectedLogical.kind || "task") !== "decision"}
+                        onChange={editLogical} />
+                      {(selectedLogical.kind || "task") === "decision" && (
+                        <DecisionFields value={selectedLogical} disabled={!ws.editable}
+                          targets={selected.loop!.body
+                            .filter((logical) => logical.logical_step_id
+                              !== selectedLogical.logical_step_id)
+                            .map((logical) => ({
+                              id: logical.logical_step_id,
+                              title: logical.title || "未命名",
+                              gate: Boolean(logical.gate),
+                            }))}
+                          onChange={editLogical} />
+                      )}
                       <div className="field"><span>入口准则（每行一条）</span>
                         <textarea rows={2} value={itemsToLines(selectedLogical.entry)} disabled={!ws.editable}
                           onChange={(e) => applyEdit(ws, updateLogicalStep(

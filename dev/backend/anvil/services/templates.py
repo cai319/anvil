@@ -80,8 +80,12 @@ def used_slot_keys(definition: dict) -> set[str]:
             loop = step.get("loop")
             if isinstance(loop, dict):
                 for logical in loop.get("body") or []:
-                    if isinstance(logical, dict) and logical.get("meeple_slot"):
-                        used.add(str(logical["meeple_slot"]))
+                    if not isinstance(logical, dict):
+                        continue
+                    for field in ("meeple_slot", "verifier_meeple",
+                                  "reviewer_meeple"):
+                        if logical.get(field):
+                            used.add(str(logical[field]))
         return used
     for step in _steps(definition):
         if step.get("role_slot"):
