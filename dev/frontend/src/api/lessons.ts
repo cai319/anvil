@@ -10,6 +10,7 @@ export interface Lesson {
   tags: string[];
   source_task: string | null;
   source_role: string | null;
+  source_repo?: string | null;
   repo: string;
   status: "pending" | "approved" | "rejected";
   lifecycle?: "active" | "archived" | "superseded";
@@ -68,8 +69,13 @@ export const lessonsApi = {
         }
         return json(r);
       }),
-  listLessons: (status?: string): Promise<Lesson[]> =>
-    authFetch(`${BASE}/lessons${status ? `?status=${encodeURIComponent(status)}` : ""}`).then((r) => json(r)),
+  listLessons: (status?: string, lifecycle?: string): Promise<Lesson[]> => {
+    const params = new URLSearchParams();
+    if (status) params.set("status", status);
+    if (lifecycle) params.set("lifecycle", lifecycle);
+    const qs = params.toString();
+    return authFetch(`${BASE}/lessons${qs ? `?${qs}` : ""}`).then((r) => json(r));
+  },
   lessonHealth: (): Promise<LessonHealth> =>
     authFetch(`${BASE}/lessons/health`).then((r) => json<LessonHealth>(r)),
   similarLessons: (id: string, limit = 3): Promise<Lesson[]> =>

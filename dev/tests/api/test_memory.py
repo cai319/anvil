@@ -176,6 +176,33 @@ async def test_lesson_explicit_named_repo_wins_over_source_task(client):
     assert r.json()["repo"] == "openssl"
 
 
+async def test_pending_lesson_exposes_source_repo_and_can_keep_it(client):
+    """"保留在原 repo"：详情暴露 source_repo，审批前可改回该 repo 再批准。"""
+    await _create_task(client, "T-KEEP", "anvil")
+    created = await client.post(
+        f"{API}/lessons/pending",
+        json=_lesson_payload(source_task="T-KEEP", repo="shared"),
+        headers=auth_headers())
+    assert created.status_code == 201, created.text
+    body = created.json()
+    lid = body["id"]
+    assert body["repo"] == "shared"
+    assert body["source_repo"] == "anvil"
+
+    updated = await client.put(
+        f"{API}/lessons/{lid}", json={"repo": "anvil"},
+        headers=human_headers())
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["repo"] == "anvil"
+    assert updated.json()["source_repo"] == "anvil"
+
+    approved = await client.post(
+        f"{API}/lessons/{lid}/approve", headers=human_headers())
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["repo"] == "anvil"
+    assert approved.json()["lifecycle"] == "active"
+
+
 # ---- 知识库：scope 隔离 / 元数据 / 检索 / reindex -------------------------
 
 

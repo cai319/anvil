@@ -1,6 +1,7 @@
 """上下文引擎：会话槽、窗口阈值、CIC 构建与溢出/轮次处理。"""
 from __future__ import annotations
 
+import sqlite3
 import time
 import traceback
 from datetime import datetime, timezone
@@ -1154,9 +1155,22 @@ class ContextEngineMixin:
 
         from . import lesson_retrieval
         lesson_repo = task["repo"] if task else None
+        # ``slice_id`` is the Slice row identity, not the workflow step id.
+        # Only pass a real step id when the Slice maps to one; otherwise None
+        # lets build_query_text fall back to the slice/cycle keys.
+        step_id = None
+        if slice_id:
+            try:
+                slice_row = conn.execute(
+                    "SELECT logical_step_id FROM workflow_slices WHERE slice_id=? "
+                    "ORDER BY updated_at DESC LIMIT 1", (slice_id,)).fetchone()
+                if slice_row is not None:
+                    step_id = str(slice_row["logical_step_id"] or "").strip() or None
+            except sqlite3.Error:
+                step_id = None
         resolved = lesson_retrieval.resolve(
             conn, task_id=task_id, repo=lesson_repo, repos=repos, tags=tags,
-            slice_key=slice_key, step_id=slice_id, run_id=run_id, memo=memo)
+            slice_key=slice_key, step_id=step_id, run_id=run_id, memo=memo)
         if resolved["mode"] == "relevance":
             injected = resolved["injected"]
             if injected and resolved.get("block"):

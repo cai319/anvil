@@ -532,7 +532,7 @@ def _lessons(conn: sqlite3.Connection) -> list[dict]:
     for r in conn.execute(
         "SELECT * FROM lessons WHERE status='pending' ORDER BY created_at"
     ).fetchall():
-        lesson = memory_service._lesson_row(r, conn)
+        lesson = memory_service.lesson_view(r, conn)
         # 标题不截断：审批人需要先看清主张；完整正文/字段由单条详情接口提供。
         title = lesson["title"] or "待审批共享经验"
         detail = lesson["tldr"] or "知识库升格提案"

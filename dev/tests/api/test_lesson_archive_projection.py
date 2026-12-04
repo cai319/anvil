@@ -16,15 +16,9 @@ from anvil.db import open_conn
 from anvil.services import memory
 from anvil.util import now_iso
 from tests.conftest import API, auth_headers, human_headers
+from tests.lesson_fixtures import LESSON_FIELDS
 
 pytestmark = pytest.mark.usefixtures("client")
-
-
-LESSON_FIELDS = {
-    "use_when": "同类任务", "expected_effect": "减少返工", "evidence": "任务记录",
-    "observation": "测试观察", "lesson": "测试经验", "applicability": "同类任务",
-    "counterexamples": "暂无",
-}
 
 
 def _lesson_file(repo: str = "shared") -> Path:

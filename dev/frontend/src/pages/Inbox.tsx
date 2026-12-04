@@ -703,6 +703,19 @@ export function Inbox() {
               setLessonDetail(null);
             });
           }}
+          onKeepInSourceRepo={
+            lessonDetail.source_repo
+              && lessonDetail.source_repo !== (lessonDetail.repo || "shared")
+              ? () => {
+                void act(`lesson:${lessonDetail.id}`, async () => {
+                  await api.updateLesson(
+                    lessonDetail.id, { repo: lessonDetail.source_repo! });
+                  await api.approveLesson(lessonDetail.id);
+                  setLessonDetail(null);
+                });
+              }
+              : undefined
+          }
           onReject={() => {
             void act(`lesson:${lessonDetail.id}`, async () => {
               await api.rejectLesson(lessonDetail.id);

@@ -17,16 +17,14 @@ from anvil import config
 from anvil.db import open_conn
 from anvil.util import now_iso
 from tests.conftest import API, auth_headers, human_headers
+from tests.lesson_fixtures import lesson_fields
 
 pytestmark = pytest.mark.usefixtures("client")
 
-
-LESSON_FIELDS = {
-    "use_when": "JWT 算法校验任务", "expected_effect": "避免算法混淆",
-    "evidence": "任务记录", "observation": "未校验算法白名单",
-    "lesson": "先验证算法白名单", "applicability": "JWT 校验",
-    "counterexamples": "暂无",
-}
+LESSON_FIELDS = lesson_fields(
+    use_when="JWT 算法校验任务", expected_effect="避免算法混淆",
+    observation="未校验算法白名单", lesson="先验证算法白名单",
+    applicability="JWT 校验")
 
 
 def _lesson_file(repo: str = "shared") -> Path:

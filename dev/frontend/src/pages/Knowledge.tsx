@@ -20,7 +20,7 @@ import {
 import { PageHeader } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { CompletionFlag } from "../components/CompletionFlag";
-import { confirmDialog } from "../components/dialogs";
+import { choiceDialog, confirmDialog } from "../components/dialogs";
 import {
   KNOWLEDGE_CARD_FIELDS,
   KNOWLEDGE_QUALITY_FIELDS,
@@ -308,6 +308,7 @@ export function Knowledge() {
   const [approved, setApproved] = useState<Lesson[]>([]);
   const [lessonsLoaded, setLessonsLoaded] = useState(false);
   const [lessonHealth, setLessonHealth] = useState<LessonHealth | null>(null);
+  const [lifecycleFilter, setLifecycleFilter] = useState<"" | "active" | "archived" | "superseded">("");
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -355,14 +356,17 @@ export function Knowledge() {
   );
 
   const refreshLessons = useCallback(
-    () => Promise.all([api.listLessons("pending"), api.listLessons("approved")])
+    () => Promise.all([
+      api.listLessons("pending"),
+      api.listLessons("approved", lifecycleFilter || undefined),
+    ])
       .then(([p, a]) => {
         setPending(p.map(normalizeLesson));
         setApproved(a.map(normalizeLesson));
         setLessonsLoaded(true);
       })
       .catch((e) => setError(String(e))),
-    [],
+    [lifecycleFilter],
   );
 
   const refreshLessonHealth = useCallback(
@@ -500,33 +504,21 @@ export function Knowledge() {
     }
   };
 
-  const archiveDetail = (lesson: Lesson) => {
-    void confirmDialog({
-      title: "归档共享经验？",
-      message: "归档后不再参与检索，但正文、来源与审批历史仍可查看，之后可以恢复。",
-      confirmLabel: "归档经验",
-    }).then((ok) => {
-      if (ok) void actDetail(() => api.archiveLesson(lesson.id));
-    });
-  };
-
-  const restoreDetail = (lesson: Lesson) => {
-    void confirmDialog({
-      title: "恢复共享经验？",
-      message: "恢复后该经验会重新进入检索与共享经验导出。",
-      confirmLabel: "恢复经验",
-    }).then((ok) => {
-      if (ok) void actDetail(() => api.restoreLesson(lesson.id));
-    });
-  };
-
+  // Detail and list rows share one archive/restore flow so the two entry points
+  // cannot drift; actDetail already refreshes the page and closes any modal.
   const archiveLesson = (lesson: Lesson) => {
-    void confirmDialog({
+    void choiceDialog({
       title: "归档共享经验？",
-      message: "归档后不再参与检索，但正文、来源与审批历史仍可查看，之后可以恢复。",
+      message: "归档后不再参与检索，但正文、来源与审批历史仍可查看，之后可以恢复。请选择归档原因。",
+      choicesLabel: "归档原因",
+      choices: [
+        { label: "人工归档", value: "manual", hint: "不会自动恢复" },
+        { label: "已过时（stale）", value: "stale", hint: "知识陈旧或被取代" },
+      ],
       confirmLabel: "归档经验",
-    }).then((ok) => {
-      if (ok) void act(() => api.archiveLesson(lesson.id));
+    }).then((reason) => {
+      if (!reason) return;
+      void actDetail(() => api.archiveLesson(lesson.id, reason as "manual" | "stale"));
     });
   };
 
@@ -536,7 +528,7 @@ export function Knowledge() {
       message: "恢复后该经验会重新进入检索与共享经验导出。",
       confirmLabel: "恢复经验",
     }).then((ok) => {
-      if (ok) void act(() => api.restoreLesson(lesson.id));
+      if (ok) void actDetail(() => api.restoreLesson(lesson.id));
     });
   };
 
@@ -620,6 +612,24 @@ export function Knowledge() {
         {scope === "role" && <RoleKnowledgeTab roles={roles} />}
         {scope === "shared" && (
           <div>
+            {lessonHealth && lessonHealth.repos.length > 0 && (
+              <div className="knowledge-health-summary">
+                {lessonHealth.repos.map((item) => (
+                  <span key={item.repo} className="knowledge-health-item">
+                    <span className="mono">repo={item.repo}</span>
+                    <span>生效 {item.active}</span>
+                    <span>归档 {item.archived}</span>
+                    <span>替代 {item.superseded}</span>
+                    <span>可注入 {item.ready}</span>
+                    {item.over_threshold && (
+                      <span className="review-reason">
+                        达软阈值 {item.ready}/{lessonHealth.soft_cap}
+                      </span>
+                    )}
+                  </span>
+                ))}
+              </div>
+            )}
             {sharedHealth?.over_threshold && (
               <p className="muted knowledge-scope-note">
                 共享经验已达软阈值 {sharedHealth.ready}/{lessonHealth?.soft_cap ?? "—"}，
@@ -635,6 +645,18 @@ export function Knowledge() {
                 placeholder="搜索内容或提议人（角色名 / slug）"
                 aria-label="搜索共享经验"
               />
+              <select
+                value={lifecycleFilter}
+                onChange={(e) => setLifecycleFilter(
+                  e.target.value as "" | "active" | "archived" | "superseded")}
+                aria-label="按生命周期筛选已批准经验"
+                title="按生命周期筛选已批准经验"
+              >
+                <option value="">全部生命周期</option>
+                <option value="active">生效中</option>
+                <option value="archived">已归档</option>
+                <option value="superseded">已被替代</option>
+              </select>
               {query && (
                 <button type="button" className="small" onClick={() => setQuery("")}>清除</button>
               )}
@@ -723,10 +745,18 @@ export function Knowledge() {
           onClose={closeDetail}
           onApprove={(replacesLessonId) =>
             actDetail(() => api.approveLesson(detail.id, replacesLessonId))}
+          onKeepInSourceRepo={
+            detail.source_repo && detail.source_repo !== (detail.repo || "shared")
+              ? () => actDetail(async () => {
+                await api.updateLesson(detail.id, { repo: detail.source_repo! });
+                await api.approveLesson(detail.id);
+              })
+              : undefined
+          }
           onReject={() => actDetail(() => api.rejectLesson(detail.id))}
           onDelete={() => removeDetail(detail)}
-          onArchive={() => archiveDetail(detail)}
-          onRestore={() => restoreDetail(detail)}
+          onArchive={() => archiveLesson(detail)}
+          onRestore={() => restoreLesson(detail)}
           onRequestCompletion={requestDetailCompletion}
         />
       )}
