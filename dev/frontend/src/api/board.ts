@@ -4,6 +4,44 @@ import type { RevisionImpact } from "./errors";
 import type { RoleSuggestionBlocker, RoleSuggestionOutcome } from "./roles";
 import type { Run } from "./runs";
 
+/** 草案 loop 的 cycle 规格（legacy 预置或运行时读模型）。 */
+export interface BoardDraftCycleSpec {
+  key?: string;
+  id?: string;
+  title?: string;
+  delivers?: string[];
+  acceptance?: string[];
+  entry?: string[];
+  blocked_by?: string[];
+  // refactor loop 的阶段：expand → migrate → contract。
+  phase?: string;
+}
+
+/** 草案 loop.body 的一个 Logical Step；concrete 草案通常只有 role。 */
+export interface BoardDraftLogicalStep {
+  id?: string;
+  logical_step_id?: string;
+  step_id?: string;
+  title?: string;
+  role?: string;
+  role_slug?: string;
+  meeple?: string;
+  meeple_slot?: string;
+  meeple_key?: string;
+  instructions?: string;
+  depends_on?: string[];
+  entry?: string[];
+  acceptance?: string[];
+  gate?: boolean;
+  reviewer?: string;
+}
+
+/** Step-level loop 的迭代来源：from_step 或 artifact，运行时 Split Plan 产出。 */
+export interface BoardDraftLoopCycles {
+  from_step?: string;
+  artifact?: string;
+}
+
 export interface BoardDraft {
   id: string;
   goal: string;
@@ -42,24 +80,22 @@ export interface BoardDraft {
       role?: string;
       kind?: string;
       depends_on?: string[];
+      entry?: string[];
       acceptance?: string[];
+      instructions?: string;
       gate?: boolean;
       reviewer?: string;
       contract?: string;
-      // step-level loop（schema_version=2）：审批页展示每个 cycle 的交付物/验收。
+      subagent_hint?: boolean;
+      max_rework?: number;
+      // step-level loop（schema_version=2）：审批页展示每个 cycle 的交付物/验收，
+      // 以及该任务自定义的 loop.body Logical Step 序列。
       loop?: {
         kind?: string;
-        cycles?: (string | {
-          key?: string;
-          id?: string;
-          title?: string;
-          delivers?: string[];
-          acceptance?: string[];
-          blocked_by?: string[];
-          // refactor loop 的阶段：expand → migrate → contract。
-          phase?: string;
-        })[];
+        cycles?: (string | BoardDraftCycleSpec)[] | BoardDraftLoopCycles;
         concurrency?: string;
+        body?: BoardDraftLogicalStep[];
+        roles?: Record<string, string>;
       } | null;
     }[];
     loop?: Record<string, unknown>;

@@ -1,0 +1,94 @@
+import type { BoardDraft } from "../api/board";
+import { CYCLE_TERM } from "../sliceModel";
+import { cyclePhaseOf } from "../workflowView";
+import {
+  draftStepViews,
+  draftSummaryNote,
+  type DraftLoopView,
+} from "../templates/draftView";
+
+function LoopBody({ loop }: { loop: DraftLoopView }) {
+  return (
+    <div className="draft-loop-body-wrap">
+      <div className="muted">
+        {loop.cycles.label} · {loop.cycles.note}
+      </div>
+      {loop.kind === "refactor" && (
+        <div className="muted" style={{ margin: "2px 0" }}>
+          重构阶段：expand → migrate → contract
+        </div>
+      )}
+      {loop.body.length > 0 ? (
+        <ul className="draft-loop-body" style={{ margin: "3px 0 0", paddingLeft: 16 }}>
+          {loop.body.map((step) => (
+            <li key={step.id}>
+              <strong>{step.id}</strong> · {step.title} · {step.assignment}
+              {step.dependsOn.length > 0 && (
+                <span className="muted">（依赖 {step.dependsOn.join("、")}）</span>
+              )}
+              {step.entry.length > 0 && (
+                <div className="muted" style={{ margin: "1px 0" }}>
+                  入口：{step.entry.join("；")}
+                </div>
+              )}
+              {step.acceptance.length > 0 && (
+                <div className="muted" style={{ margin: "1px 0" }}>
+                  验收：{step.acceptance.join("；")}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div className="muted" style={{ margin: "2px 0" }}>
+          草案未定义该步骤的 loop.body；请以审批时的实际 Logical Step 为准。
+        </div>
+      )}
+      {loop.cycles.kind === "literal" && loop.cycles.specs.length > 0 && (
+        <ul className="draft-cycle-specs" style={{ margin: "2px 0 0", paddingLeft: 16 }}>
+          {loop.cycles.specs.map((spec) => {
+            const phase = cyclePhaseOf(spec.phase);
+            const details = [
+              spec.delivers.length ? `交付：${spec.delivers.join("；")}` : "",
+              spec.acceptance.length ? `验收：${spec.acceptance.join("；")}` : "",
+              spec.blockedBy.length ? `阻塞：${spec.blockedBy.join("、")}` : "",
+            ].filter(Boolean);
+            return (
+              <li key={spec.key}>
+                {CYCLE_TERM} {spec.title}
+                {phase && <span className="muted"> · 阶段 {phase}</span>}
+                {details.length > 0 && (
+                  <span className="muted"> · {details.join(" · ")}</span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** 待审 workflow 草案的只读视图：任务审批页和模板工作台共用。 */
+export function DraftWorkflowView({ tree }: { tree: BoardDraft["tree"] }) {
+  const steps = draftStepViews(tree);
+  const note = draftSummaryNote(tree);
+  return (
+    <div className="draft-workflow-view">
+      {note && <div className="muted" style={{ margin: "4px 0" }}>{note}</div>}
+      {steps.length > 0 ? (
+        <ul className="muted" style={{ margin: "6px 0", paddingLeft: 18 }}>
+          {steps.map((step) => (
+            <li key={step.id}>
+              {step.id} {step.title}{" -> "}{step.assignment}
+              {step.kind === "plan_slices" ? "（循环计划）" : ""}
+              {step.kind === "decision" ? "（决策）" : ""}
+              {step.dependsOn.length > 0 && `（依赖 ${step.dependsOn.join("、")}）`}
+              {step.loop && <LoopBody loop={step.loop} />}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
