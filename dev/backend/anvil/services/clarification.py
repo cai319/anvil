@@ -230,12 +230,25 @@ def _normalize_brief(brief: dict | None, *, strict: bool,
 
 
 def open_question_marker(text: Any) -> str:
-    """Return blocking|accepted|legacy for one open-question string."""
+    """Return blocking|accepted|legacy for one open-question string.
+
+    Leading marker runs may contain both forms; blocking wins if either is
+    present. This keeps `[已接受][阻塞]` from being mistaken as accepted.
+    """
     value = str(text or "").lstrip()
-    # Blocking wins when both markers somehow appear.
-    if value.startswith(BLOCKING_OPEN_PREFIX):
+    markers: list[str] = []
+    while True:
+        if value.startswith(BLOCKING_OPEN_PREFIX):
+            markers.append("blocking")
+            value = value[len(BLOCKING_OPEN_PREFIX):].lstrip()
+        elif value.startswith(ACCEPTED_OPEN_PREFIX):
+            markers.append("accepted")
+            value = value[len(ACCEPTED_OPEN_PREFIX):].lstrip()
+        else:
+            break
+    if "blocking" in markers:
         return "blocking"
-    if value.startswith(ACCEPTED_OPEN_PREFIX):
+    if "accepted" in markers:
         return "accepted"
     return "legacy"
 
@@ -1019,8 +1032,9 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     prompt += (
         "\n\n## 当前澄清状态\n"
         f"- 已消耗的澄清轮次：{round_no}/{MAX_ROUNDS}\n"
-        f"- 下一批合法问题将记为第 "
-        f"{min(round_no + 1, MAX_ROUNDS)} 轮；普通 mention/最终确认不计轮\n"
+        f"- {'下一次 mention' if any_mention else '下一批合法问题'}将记为第 "
+        f"{min(round_no + 1, MAX_ROUNDS)} 轮；"
+        f"{'同一回合多条只计一轮' if any_mention else '普通 mention/最终确认不计轮'}\n"
         f"- 轮次统计：{'任意 mention 计轮（同一回合多条只计一轮）' if any_mention else '仅合法问题批次计轮'}\n"
         f"- must_conclude：{'true' if must_conclude else 'false'}\n")
     size_block = planning_service._task_size_block(task)

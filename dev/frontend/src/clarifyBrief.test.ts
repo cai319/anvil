@@ -14,7 +14,7 @@ describe("clarify open-question markers", () => {
   });
 
   it("gives blocking precedence when both markers appear", () => {
-    expect(openQuestionKind("[已接受][阻塞] 冲突标记")).toBe("accepted");
+    expect(openQuestionKind("[已接受][阻塞] 冲突标记")).toBe("blocking");
     expect(openQuestionKind("[阻塞][已接受] 冲突标记")).toBe("blocking");
   });
 

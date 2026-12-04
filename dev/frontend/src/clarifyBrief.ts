@@ -7,9 +7,21 @@ export type OpenQuestionKind = "blocking" | "accepted" | "legacy";
 
 /** Classify one open-question string; blocking wins if both prefixes appear. */
 export function openQuestionKind(value: string | null | undefined): OpenQuestionKind {
-  const text = String(value ?? "").trimStart();
-  if (text.startsWith(BLOCKING_OPEN_PREFIX)) return "blocking";
-  if (text.startsWith(ACCEPTED_OPEN_PREFIX)) return "accepted";
+  let text = String(value ?? "").trimStart();
+  const markers: OpenQuestionKind[] = [];
+  while (true) {
+    if (text.startsWith(BLOCKING_OPEN_PREFIX)) {
+      markers.push("blocking");
+      text = text.slice(BLOCKING_OPEN_PREFIX.length).trimStart();
+    } else if (text.startsWith(ACCEPTED_OPEN_PREFIX)) {
+      markers.push("accepted");
+      text = text.slice(ACCEPTED_OPEN_PREFIX.length).trimStart();
+    } else {
+      break;
+    }
+  }
+  if (markers.includes("blocking")) return "blocking";
+  if (markers.includes("accepted")) return "accepted";
   return "legacy";
 }
 

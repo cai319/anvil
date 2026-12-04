@@ -285,7 +285,7 @@ def _planning_blocker_history(conn: sqlite3.Connection, task: dict | None,
                 text = str(payload.get("message") or "")
             elif role == "human":
                 text = str(payload.get("message") or "")
-        elif row["kind"] == "comment":
+        elif row["kind"] == "comment" and role == "human":
             text = str(payload.get("body") or "")
         if text.strip():
             entries.append((str(row["created_at"] or ""), role, text.strip()))

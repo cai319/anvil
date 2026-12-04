@@ -648,3 +648,10 @@ def test_skip_does_not_approve_unresolved_open_questions(conn):
     payload = json.loads(audit["payload_json"])
     assert payload["unresolved_not_approved"] is True
     assert payload["open_questions"] == ["[阻塞] 未决"]
+
+
+def test_open_question_marker_prefers_blocking_when_both_appear():
+    assert clarification.open_question_marker("[阻塞] 未决") == "blocking"
+    assert clarification.open_question_marker("[已接受][阻塞] 冲突") == "blocking"
+    assert clarification.open_question_marker("  [已接受] 旧格式") == "accepted"
+    assert clarification.open_question_marker("legacy") == "legacy"
