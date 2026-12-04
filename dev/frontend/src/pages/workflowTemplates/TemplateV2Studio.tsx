@@ -310,6 +310,8 @@ export function TemplateV2Editor({ ws }: { ws: WorkflowTemplatesWorkspace }) {
               : ws.dirty ? "未保存" : ws.template?.published_version
                 ? `已发布 v${ws.template.published_version}` : "草稿"}
           </span>
+          <span className="wft-generation-badge v2"
+            title="v2 模板：Meeple / Logical Step">v2</span>
           <span className="wft-toolbar-spacer" />
           <button className="small" onClick={ws.onSave} disabled={!ws.editable || ws.busy}>保存草稿</button>
           <button className="primary small" onClick={ws.onPublish} disabled={!ws.editable || ws.busy}>发布</button>

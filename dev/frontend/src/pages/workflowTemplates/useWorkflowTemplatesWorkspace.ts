@@ -44,6 +44,11 @@ import {
   isV2Definition,
   validateV2Definition,
 } from "../../templates/v2EditorModel";
+import {
+  canMigrateTemplate,
+  isLegacyTemplate,
+  migrationNotice,
+} from "../../templates/legacyTemplate";
 
 /**
  * 工作流模板页的数据与动作状态。
@@ -301,12 +306,15 @@ export function useWorkflowTemplatesWorkspace() {
   };
 
   const addNewStep = (kind: TemplateStep["kind"] = "task") => {
+    if (isLegacyTemplate(template)) return;
     const next = addStep(definition, kind);
     const nextLayout = autoLayout(next);
     commit(next, nextLayout);
     setSelectedNodeId(next.steps[next.steps.length - 1]?.id || null);
   };
   const addNewLoop = () => {
+    // v1 legacy 模板只读：不再触发「模板只能有一个切片计划节点」等 legacy 限制。
+    if (isLegacyTemplate(template)) return;
     try {
       const next = addLoop(definition);
       const plan = next.steps.find((step) => step.kind === "plan_slices");
@@ -475,8 +483,34 @@ export function useWorkflowTemplatesWorkspace() {
 
   const hasSelection = Boolean(template || draftSource);
   const archived = template?.status === "archived";
+  // v1 legacy 模板只读；迁移到 v2 必须由人显式触发，绝不自动改写。
+  const legacy = Boolean(template && !draftSource && isLegacyTemplate(template));
   // 待审草案只读：v1 编辑会降级 concrete tree 并丢失 step.loop.body。
-  const editable = Boolean(!draftSource && template && !archived);
+  const editable = Boolean(!draftSource && template && !archived && !legacy);
+  const canMigrate = Boolean(
+    template && !draftSource && canMigrateTemplate(template));
+  const migrateToV2 = async () => {
+    if (!template || !canMigrateTemplate(template)) {
+      setError("只有 v1 legacy 模板需要迁移到 v2。");
+      return;
+    }
+    const ok = await confirmDialog({
+      title: "迁移到 v2 模板？",
+      message: "将在当前模板下创建 v2 草稿：legacy role_slots/role_slot 转为 "
+        + "Meeple，顶层六阶段 loop 转为 Logical Steps，plan_slices 转为 "
+        + "split_plan。已发布 v1 版本保持不变；迁移失败不会修改现有 v1 定义。"
+        + "迁移后请检查提示并发布。",
+      confirmLabel: "迁移到 v2",
+    });
+    if (!ok) return;
+    setBusy(true); setError(null);
+    try {
+      const migrated = await api.migrateWorkflowTemplateToV2(
+        template.id, template.draft?.revision);
+      await loadTemplate(migrated.id);
+      setNotice(migrationNotice(migrated.migration_warnings || []));
+    } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  };
   const inUse = Boolean(
     (template?.active_workflow_count ?? 0) + (template?.active_seed_count ?? 0));
   const onDeleteTemplate = async () => {
@@ -634,6 +668,9 @@ export function useWorkflowTemplatesWorkspace() {
     createBlank,
     hasSelection,
     archived,
+    legacy,
+    canMigrate,
+    migrateToV2,
     editable,
     inUse,
     onDeleteTemplate,

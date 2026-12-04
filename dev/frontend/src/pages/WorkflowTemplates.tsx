@@ -8,6 +8,7 @@ import { WorkflowInspector } from "./workflowTemplates/WorkflowInspector";
 import { TemplateV2Editor, TemplateV2Inspector } from "./workflowTemplates/TemplateV2Studio";
 import { useWorkflowTemplatesWorkspace } from "./workflowTemplates/useWorkflowTemplatesWorkspace";
 import { isV2Definition } from "../templates/v2EditorModel";
+import { templateBadgeLabel } from "../templates/legacyTemplate";
 
 export function WorkflowTemplates() {
   const ws = useWorkflowTemplatesWorkspace();
@@ -28,6 +29,10 @@ export function WorkflowTemplates() {
     >
       <span className="wft-template-name">{item.name}</span>
       <span className="wft-template-meta">
+        <span className={`wft-generation-badge ${item.legacy ? "legacy" : "v2"}`}>
+          {templateBadgeLabel(item)}
+        </span>
+        {" "}
         {item.published_version ? `v${item.published_version}` : "未发布"}
         {item.has_draft ? " · 草稿" : ""}
         {item.use_mode === "seed" ? " · 规划种子" : item.use_mode === "manual" ? " · 人工套用" : " · 通用"}
@@ -41,7 +46,7 @@ export function WorkflowTemplates() {
       <PageHeader
         kicker="TEMPLATES"
         title="工作流模板"
-        subtitle="从 Cindy 的 workflow 或草案导入，编辑步骤/依赖/loop，发布后用于任务规划或人工套用。"
+        subtitle="从 Cindy 的 workflow 或草案导入，编辑步骤/依赖/loop，发布后用于任务规划或人工套用；v1 legacy 模板只读，可显式迁移到 v2。"
       />
       {ws.error && <p className="error">{ws.error}</p>}
       <div className="templates-studio">

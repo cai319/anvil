@@ -460,6 +460,20 @@ def _template_usage(conn: sqlite3.Connection, tid: str) -> dict:
     }
 
 
+def _definition_schema_version(conn: sqlite3.Connection, tid: str,
+                               version: int | None) -> int | None:
+    if not version:
+        return None
+    row = conn.execute(
+        "SELECT definition_json FROM workflow_template_versions "
+        "WHERE template_id=? AND version=?", (tid, version)).fetchone()
+    if row is None:
+        return None
+    definition = jloads(row["definition_json"], {})
+    value = definition.get("schema_version")
+    return int(value) if isinstance(value, (int, float)) else None
+
+
 def list_templates(conn: sqlite3.Connection, q: str | None = None,
                    status: str | None = None) -> list[dict]:
     where, params = [], []
@@ -481,6 +495,11 @@ def list_templates(conn: sqlite3.Connection, q: str | None = None,
         pv = d.get("published_version")
         d["has_draft"] = bool(dv)
         d["has_published"] = bool(pv)
+        schema_version = _definition_schema_version(conn, d["id"], dv)
+        if schema_version is None:
+            schema_version = _definition_schema_version(conn, d["id"], pv)
+        d["schema_version"] = schema_version
+        d["legacy"] = schema_version != 2
         d.update(_template_usage(conn, d["id"]))
         out.append(d)
     return out
@@ -753,6 +772,43 @@ def rollback_template(conn: sqlite3.Connection, tid: str, version: int,
         (name, description, jdumps(tags), new_version, now, tid))
     conn.commit()
     return get_template(conn, tid)  # type: ignore[return-value]
+
+
+def migrate_template_to_v2(conn: sqlite3.Connection, tid: str, *,
+                           base_revision: int | None = None,
+                           created_by: str = "human") -> dict:
+    """把 v1 legacy 模板显式迁移为 v2 草稿。
+
+    迁移是纯计算 + 一次草稿写入：先在内存中转换并校验，只有全部通过才写库。
+    失败时不会触碰已存储的 v1 定义；已发布 v1 版本也保持不可变。
+    """
+    from .template_v2 import migrate_legacy_template
+
+    template = get_template(conn, tid)
+    if template is None:
+        raise LookupError(tid)
+    source = template.get("draft") or template.get("published")
+    if source is None:
+        raise ConflictError("template has no definition")
+    definition = source.get("definition") or {}
+    if definition.get("schema_version") == 2:
+        raise ConflictError("template is already v2（已经是 v2 模板）")
+    warnings: list[str] = []
+    migrated = migrate_legacy_template(definition, warnings=warnings)
+    issues = validate_template(conn, migrated, {})
+    errors = [issue for issue in issues if issue["severity"] == "error"]
+    if errors:
+        raise ConflictError(
+            "migration produced an invalid v2 template: " + errors[0]["message"])
+    saved = save_draft(
+        conn, tid, definition=migrated, layout={},
+        name=template.get("name"), description=template.get("description"),
+        tags=template.get("tags"),
+        use_mode=template.get("use_mode") or "both",
+        base_revision=base_revision, created_by=created_by)
+    saved["migration_warnings"] = warnings
+    saved["migration_issues"] = issues
+    return saved
 
 
 def duplicate_template(conn: sqlite3.Connection, tid: str, name: str | None = None,

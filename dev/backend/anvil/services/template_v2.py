@@ -713,55 +713,255 @@ def template_read_model(definition: dict) -> dict:
     }
 
 
-def migrate_legacy_template(definition: dict) -> dict:
+_LEGACY_STEP_KINDS = {
+    "task": "flat",
+    "flat": "flat",
+    "split_plan": "split_plan",
+    "plan_slices": "split_plan",
+    "decision": "decision",
+}
+
+
+def _legacy_meeple_key(key) -> str:
+    key = str(key or "").strip()
+    if not key:
+        return ""
+    if key.startswith("role_"):
+        return "meeple_" + key[len("role_"):]
+    if key.startswith("meeple_"):
+        return key
+    return "meeple_" + key
+
+
+def migrate_legacy_template(definition: dict, *,
+                            warnings: list[str] | None = None) -> dict:
     """Best-effort v1 role_slot template -> v2 Meeple template.
 
-    Legacy ``bound_role`` becomes a suggestion; it is not a template Role.
-    Loop phases are preserved as metadata and must be redesigned as a body.
-    """
-    def meeple_of(key: str) -> str:
-        key = str(key or "")
-        return "meeple_" + key[5:] if key.startswith("role_") else (
-            key if key.startswith("meeple_") else "meeple_" + key)
+    Legacy ``bound_role`` becomes a ``default_role`` suggestion; it is not a
+    template Role. The top-level six-phase legacy loop is converted into a v2
+    loop step whose ``body`` holds the Logical Steps, and ``plan_slices``
+    becomes ``split_plan`` (the loop producer). Anything v2 cannot represent is
+    reported through ``warnings`` instead of being silently dropped.
 
-    slots = []
+    The source definition is never mutated, so a failed migration cannot damage
+    the stored v1 template.
+    """
+    warn = warnings if warnings is not None else []
+    if not isinstance(definition, dict):
+        raise ConflictError("模板 definition 必须是对象")
+    if definition.get("schema_version") == 2:
+        raise ConflictError("template is already v2（已经是 v2 模板）")
+
+    slots: list[dict] = []
+    slots_by_key: dict[str, dict] = {}
+
+    def add_slot(key: str, label: str, raw: dict | None = None) -> str:
+        if not key or not MEEPLE_RE.match(key):
+            raise ConflictError(f"无法把 legacy Meeple {key!r} 转换为 v2 meeple_key")
+        if key in slots_by_key:
+            return key
+        slot: dict = {"meeple_key": key, "label": label or key}
+        raw = raw or {}
+        if raw.get("description"):
+            slot["description"] = str(raw["description"])
+        default_role = raw.get("bound_role") or raw.get("default_role")
+        if default_role:
+            default_role = str(default_role).strip()
+            slot["default_role"] = default_role
+            slot["suggested_roles"] = [default_role]
+            warn.append(
+                f"Meeple {key} 的 legacy 默认角色 {default_role} 已迁移为 "
+                "default_role 建议；最终绑定仍需工作流层 meeple_role_binding 确认")
+        elif raw.get("suggested_roles"):
+            slot["suggested_roles"] = [str(item) for item in raw["suggested_roles"]
+                                       if str(item).strip()]
+        slots_by_key[key] = slot
+        slots.append(slot)
+        return key
+
     for raw in definition.get("role_slots") or []:
         if not isinstance(raw, dict):
             continue
-        key = meeple_of(raw.get("key"))
-        slot = {
-            "meeple_key": key,
-            "label": raw.get("label") or key,
-        }
-        if raw.get("description"):
-            slot["description"] = raw["description"]
-        if raw.get("bound_role"):
-            slot["default_role"] = raw["bound_role"]
-            slot["suggested_roles"] = [raw["bound_role"]]
-        elif raw.get("default_role"):
-            slot["default_role"] = raw["default_role"]
-            slot["suggested_roles"] = [raw["default_role"]]
-        elif raw.get("suggested_roles"):
-            slot["suggested_roles"] = list(raw["suggested_roles"])
-        slots.append(slot)
-    steps = []
-    for raw in definition.get("steps") or []:
+        old_key = str(raw.get("key") or "").strip()
+        key = _legacy_meeple_key(old_key)
+        if key in slots_by_key:
+            raise ConflictError(
+                f"legacy Meeple key {old_key!r} 迁移后与已有 {key} 冲突")
+        add_slot(key, str(raw.get("label") or old_key or key), raw)
+
+    def slot_for(ref, *, where: str) -> str:
+        key = _legacy_meeple_key(ref)
+        if not key:
+            raise ConflictError(f"{where} 缺少 role_slot，无法迁移到 v2")
+        if key not in slots_by_key:
+            add_slot(key, key)
+            warn.append(
+                f"{where} 引用的 {key} 未在 role_slots 声明，已补一个空 Meeple；"
+                "请确认 label 与默认角色")
+        return key
+
+    raw_steps = definition.get("steps") or []
+    if not isinstance(raw_steps, list):
+        raise ConflictError("template steps 必须是数组")
+    steps: list[dict] = []
+    step_ids: set[str] = set()
+    prior_id: str | None = None
+    for index, raw in enumerate(raw_steps):
         if not isinstance(raw, dict):
-            continue
-        step = dict(raw)
-        step["step_id"] = raw.get("step_id") or raw.get("id")
-        if raw.get("role_slot"):
-            step["meeple_slot"] = meeple_of(raw["role_slot"])
-            step.pop("role_slot", None)
-        if raw.get("reviewer_slot"):
-            step["reviewer_meeple"] = meeple_of(raw["reviewer_slot"])
-            step.pop("reviewer_slot", None)
-        steps.append(step)
+            raise ConflictError(f"步骤 steps[{index}] 必须是对象")
+        sid = str(raw.get("step_id") or raw.get("id") or "").strip()
+        if not sid:
+            raise ConflictError("步骤缺少 id/step_id，无法迁移到 v2")
+        if sid in step_ids:
+            raise ConflictError(f"重复步骤 id {sid!r}，无法迁移到 v2")
+        raw_kind = str(raw.get("kind") or "task").strip()
+        if raw_kind not in _LEGACY_STEP_KINDS:
+            raise ConflictError(
+                f"步骤 {sid} 的 kind {raw_kind!r} 无法迁移到 v2 模板")
+        kind = _LEGACY_STEP_KINDS[raw_kind]
+        node: dict = {
+            "step_id": sid,
+            "kind": kind,
+            "title": str(raw.get("title") or sid),
+            "meeple_slot": slot_for(raw.get("role_slot"), where=f"步骤 {sid}"),
+            "entry": _conv_list(raw.get("entry"), where=f"步骤 {sid} 的 entry"),
+            "acceptance": _conv_list(raw.get("acceptance"),
+                                     where=f"步骤 {sid} 的 acceptance"),
+            "depends_on": _conv_list(raw.get("depends_on"),
+                                     where=f"步骤 {sid} 的 depends_on"),
+        }
+        instructions = _conv_text(raw.get("instructions"),
+                                  where=f"步骤 {sid} 的 instructions")
+        if instructions:
+            node["instructions"] = instructions
+        if "subagent_hint" in raw:
+            node["subagent_hint"] = bool(raw.get("subagent_hint"))
+        if raw.get("gate") is True:
+            node["gate"] = True
+        reviewer = raw.get("verifier_slot") or raw.get("reviewer_slot")
+        if reviewer:
+            node["verifier_meeple"] = slot_for(
+                reviewer, where=f"步骤 {sid} 的 reviewer")
+        _copy_decision_meta(node, raw)
+        if kind == "decision":
+            _ensure_decision_edges(
+                node, raw, prior_id=prior_id, warnings=warn,
+                where=f"步骤 {sid}")
+        if raw.get("contract"):
+            warn.append(
+                f"步骤 {sid} 的 legacy contract 未写入 v2 模板（v2 不承载该字段）")
+        steps.append(node)
+        step_ids.add(sid)
+        prior_id = sid
+
+    legacy_loop = definition.get("loop")
+    if legacy_loop is not None:
+        if not isinstance(legacy_loop, dict):
+            raise ConflictError("legacy loop 必须是对象")
+        producer = str(legacy_loop.get("from") or "").strip()
+        if not producer:
+            plans = [step["step_id"] for step in steps
+                     if step.get("kind") == "split_plan"]
+            if len(plans) == 1:
+                producer = plans[0]
+                warn.append(
+                    f"legacy loop 未声明 from，已默认使用切片计划步骤 {producer}")
+            else:
+                raise ConflictError(
+                    "顶层 legacy loop 缺少 from（plan_slices 生产者步骤），"
+                    "无法确定 v2 split_plan_producer_step_id")
+        if producer not in step_ids:
+            raise ConflictError(
+                f"顶层 legacy loop.from {producer!r} 不存在，无法迁移到 v2 模板")
+        body: list[dict] = []
+        phase_prior: str | None = None
+        first_logical: str | None = None
+        for phase in _LEGACY_PHASES:
+            spec = legacy_loop.get(phase)
+            if not isinstance(spec, dict):
+                continue
+            ref = spec.get("role_slot") or spec.get("role")
+            logical_id = phase
+            logical_kind = "decision" if phase == "decide" else "task"
+            node = {
+                "logical_step_id": logical_id,
+                "kind": logical_kind,
+                "title": str(spec.get("title") or phase),
+                "meeple_slot": slot_for(
+                    ref, where=f"顶层 legacy loop.{phase}"),
+                "entry": _conv_list(spec.get("entry"),
+                                    where=f"顶层 legacy loop.{phase} 的 entry"),
+                "acceptance": _conv_list(
+                    spec.get("acceptance"),
+                    where=f"顶层 legacy loop.{phase} 的 acceptance"),
+                "depends_on": [phase_prior] if phase_prior else [],
+            }
+            instructions = _conv_text(
+                spec.get("instructions"),
+                where=f"顶层 legacy loop.{phase} 的 instructions")
+            if instructions:
+                node["instructions"] = instructions
+            if "subagent_hint" in spec:
+                node["subagent_hint"] = bool(spec.get("subagent_hint"))
+            _copy_decision_meta(node, spec)
+            if logical_kind == "decision":
+                if not first_logical:
+                    raise ConflictError(
+                        f"顶层 legacy loop.decide 没有可打回的上游阶段；"
+                        "无法生成 v2 decision Logical Step")
+                if spec.get("on_reject"):
+                    node["on_reject"] = _conv_list(
+                        spec.get("on_reject"),
+                        where="顶层 legacy loop.decide 的 on_reject")
+                else:
+                    node["on_reject"] = [first_logical]
+                    warn.append(
+                        "顶层 legacy loop.decide 未声明打回目标，已默认打回 "
+                        f"{first_logical}；请确认")
+                try:
+                    node["max_rework"] = int(spec.get("max_rework", 2))
+                except (TypeError, ValueError):
+                    raise ConflictError(
+                        "顶层 legacy loop.decide 的 max_rework 必须是整数") from None
+            body.append(node)
+            phase_prior = logical_id
+            first_logical = first_logical or logical_id
+        if not (2 <= len(body) <= 6):
+            raise ConflictError(
+                f"顶层 legacy loop 只能提供 {len(body)} 个阶段；"
+                "v2 模板的 loop.body 需要 2–6 个 Logical Step")
+        loop_id = "LOOP"
+        suffix = 2
+        while loop_id in step_ids:
+            loop_id = f"LOOP{suffix}"
+            suffix += 1
+        step_ids.add(loop_id)
+        steps.append({
+            "step_id": loop_id,
+            "kind": "loop",
+            "title": str(legacy_loop.get("title") or "交付循环"),
+            "depends_on": [producer],
+            "split_plan_producer_step_id": producer,
+            "loop": {
+                "loop_key": f"L{loop_id}",
+                "loop_kind": "delivery",
+                "body": body,
+            },
+        })
+        warn.append(
+            "已把顶层 legacy 六阶段 loop 转换为 v2 loop step；"
+            "请确认 Logical Step 顺序、Meeple 与 decision 打回目标")
+
+    if definition.get("feedback_rules"):
+        warn.append(
+            "源 v1 模板的 feedback_rules 未写入 v2 模板（模板层不承载反馈规则）")
+    if definition.get("verification"):
+        warn.append(
+            "源 v1 模板的 verification 验证矩阵未写入 v2 模板（任务特定）")
     return {
         "schema_version": 2,
         "meeple_slots": slots,
         "steps": steps,
-        "legacy_loop": definition.get("loop"),
     }
 
 

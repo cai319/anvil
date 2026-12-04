@@ -210,6 +210,28 @@ def delete_template(tid: str, request: Request, conn=Depends(get_db),
     return None
 
 
+@router.post("/workflow-templates/{tid}/migrate-v2")
+def migrate_v2(tid: str, body: dict, request: Request, conn=Depends(get_db),
+               auth: Auth = Depends(require_human)):
+    """显式把 v1 legacy 模板迁移为 v2 草稿（不自动迁移）。
+
+    迁移失败返回 409，已存储的 v1 定义与已发布版本保持不变。
+    """
+    try:
+        result = template_service.migrate_template_to_v2(
+            conn, tid, base_revision=body.get("base_revision"),
+            created_by="human")
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    _audit(conn, request, "template.migrate_v2", {
+        "template_id": tid,
+        "warnings": len(result.get("migration_warnings") or []),
+    })
+    return result
+
+
 @router.post("/workflow-templates/{tid}/duplicate", status_code=201)
 def duplicate(tid: str, body: dict, request: Request, conn=Depends(get_db),
               auth: Auth = Depends(require_human)):
