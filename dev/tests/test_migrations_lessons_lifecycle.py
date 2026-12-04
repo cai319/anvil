@@ -10,9 +10,12 @@ from __future__ import annotations
 import json
 import sqlite3
 
+import httpx
+
 from anvil import db
 from anvil.services import memory
 from anvil.util import now_iso
+from tests.conftest import API, app_factory, human_headers
 
 COMPLETE_FIELDS = {
     "use_when": "同类任务", "expected_effect": "减少返工", "evidence": "任务记录",
@@ -153,3 +156,21 @@ def test_migration_is_idempotent_and_never_archives_manually_archived_cards(tmp_
             "SELECT COUNT(*) AS n FROM lessons").fetchone()["n"] == 3
     finally:
         conn.close()
+
+
+async def test_health_api_reports_migrated_legacy_counts(tmp_path):
+    """API behavior seam: a migrated legacy DB reports active/ready without the incomplete card."""
+    path = str(tmp_path / "legacy-api.db")
+    _simulate_pre_lifecycle_db(path)
+
+    app = app_factory.create_app(
+        {"db_url": f"sqlite+aiosqlite:///{path}", "test_auth": True})
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get(f"{API}/lessons/health", headers=human_headers())
+    assert resp.status_code == 200, resp.text
+    shared = next(
+        item for item in resp.json()["repos"] if item["repo"] == "shared")
+    assert shared["active"] == 2
+    assert shared["archived"] == 1
+    assert shared["ready"] == 2
