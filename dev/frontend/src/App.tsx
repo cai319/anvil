@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
-  api, getSessionToken, getSseStatus, setSessionToken,
+  api, getSessionToken, getSseStatus, hasRejectedSession, setSessionToken,
   subscribeSseStatus, subscribeUnauthorized,
 } from "./api/client";
 import { queries } from "./queries";
@@ -254,7 +254,10 @@ function InboxBadge() {
   return <span className="nav-badge">{count}</span>;
 }
 
-function TokenGate({ onSaved }: { onSaved: () => void }) {
+function TokenGate({ onSaved, expired = false }: {
+  onSaved: () => void;
+  expired?: boolean;
+}) {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const save = () => {
@@ -271,6 +274,11 @@ function TokenGate({ onSaved }: { onSaved: () => void }) {
     <div className="session" style={{ maxWidth: 640, margin: "12vh auto" }}>
       <div className="card">
         <h1>连接 Anvil</h1>
+        {expired && (
+          <p className="error" role="alert" data-testid="token-expired">
+            后端 token 已更新或当前 token 已失效，请重新输入 Human token。
+          </p>
+        )}
         <p className="muted">
           首次使用需要人类 token。它由后端启动时生成，默认在数据目录的
           <code> auth-token</code> 文件中（或由 <code>ANVIL_AUTH_TOKEN</code> 显式指定）。
@@ -301,7 +309,9 @@ function TokenGate({ onSaved }: { onSaved: () => void }) {
 
 export default function App() {
   const { route, navKey } = useRoute();
-  const [authenticated, setAuthenticated] = useState(() => Boolean(getSessionToken()));
+  const [authenticated, setAuthenticated] = useState(
+    () => Boolean(getSessionToken()) && !hasRejectedSession());
+  const [authExpired, setAuthExpired] = useState(() => hasRejectedSession());
   const [sidebarCollapsed, setSidebarCollapsed] = useState(initialSidebarCollapsed);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
@@ -309,8 +319,12 @@ export default function App() {
   const [sseRecovered, setSseRecovered] = useState(false);
   const sseWasDegraded = useRef(false);
 
-  // 401：后端判定 token 失效，清 token 并回到 TokenGate（无需整页刷新）。
-  useEffect(() => subscribeUnauthorized(() => setAuthenticated(false)), []);
+  // 401：后端判定 token 失效（常见于后端升级换了 auth-token），清 token
+  // 并立即回到 TokenGate 让用户重新输入；subscribe 会补发注册前的首个 401。
+  useEffect(() => subscribeUnauthorized(() => {
+    setAuthExpired(true);
+    setAuthenticated(false);
+  }), []);
 
   useEffect(() => subscribeSseStatus(setSse), []);
 
@@ -356,7 +370,15 @@ export default function App() {
   }, [drawerOpen]);
 
   if (!authenticated) {
-    return <TokenGate onSaved={() => setAuthenticated(true)} />;
+    return (
+      <TokenGate
+        expired={authExpired}
+        onSaved={() => {
+          setAuthExpired(false);
+          setAuthenticated(true);
+        }}
+      />
+    );
   }
 
   const active = activeHref(route);

@@ -44,7 +44,10 @@ export const api = {
   ...runtimesApi,
 };
 
-export { getSessionToken, setSessionToken, clearSessionToken, subscribeUnauthorized } from "./http";
+export {
+  getSessionToken, setSessionToken, clearSessionToken, subscribeUnauthorized,
+  hasRejectedSession,
+} from "./http";
 export { subscribeEvents, getSseStatus, subscribeSseStatus } from "./sse";
 export type { AnvilEvent } from "./sse";
 

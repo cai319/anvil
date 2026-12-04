@@ -38,13 +38,25 @@ export async function json<T>(res: Response): Promise<T> {
 // 人类 token 由首次启动配对/设置页写入 localStorage；不再提供公开默认 token。
 const ENV_TOKEN = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_ANVIL_TOKEN;
 
+/** 401 已经发生过；晚注册的订阅者也要立即收到，避免错过首个失败请求。 */
+let sessionRejected = false;
+
+export function hasRejectedSession(): boolean {
+  return sessionRejected;
+}
+
 export function getSessionToken(): string {
-  if (ENV_TOKEN) return ENV_TOKEN;
-  if (typeof localStorage === "undefined") return "";
-  return localStorage.getItem("anvil-session") || "";
+  // 用户重新输入/更新过的 token 优先于构建期注入的 token，否则后端换
+  // token 后，旧 ENV_TOKEN 会一直覆盖 TokenGate 保存的新值。
+  if (typeof localStorage !== "undefined") {
+    const stored = localStorage.getItem("anvil-session");
+    if (stored) return stored;
+  }
+  return ENV_TOKEN || "";
 }
 
 export function setSessionToken(token: string): void {
+  sessionRejected = false;
   if (typeof localStorage !== "undefined") {
     localStorage.setItem("anvil-session", token.trim());
   }
@@ -78,12 +90,22 @@ export function registerAuthCleanup(cleanup: AuthCleanup): void {
  */
 export function subscribeUnauthorized(listener: UnauthorizedListener): () => void {
   unauthorizedListeners.add(listener);
+  // 首个 401 可能在父组件 effect 注册之前就返回（子组件先发请求）。
+  // 立即补发一次，TokenGate 不会因为错过早期事件而停留在已登录界面。
+  if (sessionRejected) {
+    try {
+      listener();
+    } catch {
+      /* 单个订阅者异常不影响注册 */
+    }
+  }
   return () => {
     unauthorizedListeners.delete(listener);
   };
 }
 
 function notifyUnauthorized(): void {
+  sessionRejected = true;
   clearSessionToken();
   // Never reuse another session's cached lists after the token is rejected.
   resetQueryCache();
