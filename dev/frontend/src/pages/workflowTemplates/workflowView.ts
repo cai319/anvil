@@ -8,6 +8,7 @@ import {
   type WorkflowTemplateDefinition,
 } from "../../api/client";
 import { ensureLayout, type TemplateLayout } from "../../templates/editorModel";
+import { meepleDisplayKey, meepleDisplayLabel } from "../../templates/meepleDisplay";
 
 export type Snap = { definition: WorkflowTemplateDefinition; layout: TemplateLayout };
 
@@ -40,7 +41,8 @@ export const PHASE_LABEL: Record<(typeof PHASES)[number], string> = {
 
 export function slotLabel(slots: TemplateRoleSlot[], key?: string | null): string {
   const slot = slots.find((item) => item.key === key);
-  return slot ? `${slot.label} · ${slot.key}` : key || "未设置";
+  if (slot) return meepleDisplayLabel(slot);
+  return key ? meepleDisplayKey(key) : "未设置";
 }
 
 export function makeNodes(definition: WorkflowTemplateDefinition,
@@ -60,7 +62,8 @@ export function makeNodes(definition: WorkflowTemplateDefinition,
       data: {
         step,
         slotLabel: slotLabel(definition.role_slots || [], step.role_slot),
-        loop: step.kind === "plan_slices" && definition.loop?.from === step.id,
+        loop: Boolean(step.loop?.body?.length)
+          || (step.kind === "plan_slices" && definition.loop?.from === step.id),
         errors: nodeIssues.filter((issue) => issue.severity === "error").map((issue) => issue.message),
         warnings: nodeIssues.filter((issue) => issue.severity !== "error").map((issue) => issue.message),
       },

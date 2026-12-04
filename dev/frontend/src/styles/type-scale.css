@@ -2453,28 +2453,51 @@ select { height: var(--control-h); }
   --meeple-control-font: clamp(11.5px, 0.22vw + 8.5px, 13.5px);
   --meeple-meta-font: clamp(9px, 0.15vw + 7px, 11px);
 }
-.wft-slots { display: flex; flex-direction: column; gap: clamp(4px, 0.3vw, 7px); }
+.wft-slots { display: flex; flex-direction: column; gap: clamp(5px, 0.35vw, 8px); }
 .wft-slot {
-  padding: clamp(5px, 0.35vw, 7px) clamp(6px, 0.4vw, 8px);
+  padding: clamp(6px, 0.4vw, 9px) clamp(7px, 0.45vw, 10px);
   border: 1px solid var(--border);
   border-radius: 7px;
 }
 .wft-slot-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "name status delete"
+    "key key key";
   align-items: center;
-  gap: 5px;
+  column-gap: 6px;
+  row-gap: 2px;
   min-width: 0;
 }
 .wft-slot-head strong {
+  grid-area: name;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--fs-meta);
-  line-height: 1.2;
+  line-height: 1.25;
 }
-.wft-slot-head code { color: var(--muted); font-size: var(--meeple-meta-font); }
-.wft-slot-used { color: var(--green); font-size: var(--meeple-meta-font); }
+.wft-slot-head code {
+  grid-area: key;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: var(--meeple-meta-font);
+  line-height: 1.3;
+}
+.wft-slot-used {
+  grid-area: status;
+  white-space: nowrap;
+  color: var(--green);
+  font-size: var(--meeple-meta-font);
+  line-height: 1.3;
+}
 .wft-slot-delete {
+  grid-area: delete;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2482,25 +2505,26 @@ select { height: var(--control-h); }
   height: 22px;
   min-height: 0;
   padding: 0;
-  margin-left: auto;
 }
 .wft-slot-fields {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: clamp(4px, 0.3vw, 6px) clamp(6px, 0.4vw, 8px);
-  margin-top: clamp(4px, 0.3vw, 6px);
+  display: flex;
+  flex-direction: column;
+  gap: clamp(4px, 0.3vw, 6px);
+  margin-top: clamp(5px, 0.35vw, 7px);
 }
 .wft-slot-field {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
 }
-.wft-slot-field:last-child { grid-column: 1 / -1; }
 .wft-slot-field > span {
   color: var(--muted);
   font-size: clamp(10px, 0.2vw + 7px, 12px);
-  line-height: 1.15;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .wft-slot-field input,
 .wft-slot-field select {
@@ -2838,9 +2862,10 @@ select { height: var(--control-h); }
 
 .wft-add-meeple {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: end;
   gap: clamp(4px, 0.3vw, 6px);
-  margin-top: clamp(4px, 0.3vw, 6px);
+  margin-top: clamp(5px, 0.35vw, 7px);
 }
 .wft-add-meeple input { min-width: 0; }
 .templates-page .wft-add-meeple input {
@@ -2850,6 +2875,8 @@ select { height: var(--control-h); }
   font-size: var(--meeple-control-font);
 }
 .wft-add-meeple button.small {
+  grid-column: 1 / -1;
+  justify-self: stretch;
   min-height: var(--meeple-control-h);
   padding: 0 clamp(7px, 0.35vw, 10px);
   white-space: nowrap;

@@ -19,12 +19,40 @@ export interface TemplateRoleSlot {
   suggested_roles?: string[];
 }
 
+/** 步骤级 loop body 里的一个 Logical Step（legacy v1 画布的 loop 展示）。 */
+export interface TemplateStepLogical {
+  id: string;
+  title?: string;
+  /** Legacy v1 Meeple 引用；保存时编译回具体 role。 */
+  role_slot: string;
+  kind?: string;
+  instructions?: string;
+  entry?: string[];
+  acceptance?: string[];
+  subagent_hint?: boolean;
+  [key: string]: unknown;
+}
+
+/** concrete workflow 的 step-level loop，作为 v1 步骤的可选扩展字段保留。 */
+export interface TemplateStepLoop {
+  kind?: string;
+  /** 整轮迭代（cycle 级）的入口准则；与 body 每个 Logical Step 的 entry 不同层。 */
+  entry?: string[];
+  /** 整轮迭代（cycle 级）的出口准则；与 body 每个 Logical Step 的 acceptance 不同层。 */
+  acceptance?: string[];
+  cycles?: Record<string, unknown>;
+  body: TemplateStepLogical[];
+  [key: string]: unknown;
+}
+
 export interface TemplateStep {
   id: string;
   title: string;
   /** Legacy v1 Meeple 引用；canonical v2 字段为 `meeple_slot`。 */
   role_slot: string;
   kind?: "task" | "decision" | "plan_slices";
+  /** 步骤级 loop；旧模板没有该字段时继续使用顶层 `loop`。 */
+  loop?: TemplateStepLoop;
   depends_on?: string[];
   instructions?: string;
   entry?: string[];

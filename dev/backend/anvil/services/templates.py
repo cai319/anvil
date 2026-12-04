@@ -81,6 +81,11 @@ def used_slot_keys(definition: dict) -> set[str]:
             used.add(str(step["role_slot"]))
         if step.get("reviewer_slot"):
             used.add(str(step["reviewer_slot"]))
+        step_loop = step.get("loop")
+        if isinstance(step_loop, dict):
+            for logical in step_loop.get("body") or []:
+                if isinstance(logical, dict) and logical.get("role_slot"):
+                    used.add(str(logical["role_slot"]))
     loop = definition.get("loop")
     if isinstance(loop, dict):
         for phase in LOOP_PHASES:
@@ -353,6 +358,14 @@ def compile_definition(definition: dict, role_mapping: dict[str, str]) -> dict:
         reviewer = str(step.pop("reviewer_slot", "") or "")
         if reviewer:
             step["reviewer"] = role_mapping[reviewer]
+        step_loop = step.get("loop")
+        if isinstance(step_loop, dict):
+            for logical in step_loop.get("body") or []:
+                if not isinstance(logical, dict):
+                    continue
+                logical_slot = str(logical.pop("role_slot", "") or "")
+                if logical_slot:
+                    logical["role"] = role_mapping[logical_slot]
     loop = out.get("loop")
     if isinstance(loop, dict):
         for phase in LOOP_PHASES:

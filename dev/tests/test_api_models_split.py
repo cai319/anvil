@@ -58,7 +58,9 @@ from anvil import api_models
 # GET /lessons lifecycle query parameter, and typed archive/restore responses.
 # Re-captured for the workflow-template review fixes: POST
 # /workflow-templates/{tid}/migrate-v2 now returns a typed WorkflowTemplateOut.
-OPENAPI_SHA256 = "8cbb9df140da093172cd25b7330f7d936fd80772eb102080dc15f4c6259b5db1"
+# Re-captured for v1.80.9: version-pinned `info.version` only; template page
+# restoration, loop criteria and Meeple panel changes add no model/routes.
+OPENAPI_SHA256 = "91aa7eda4fa461edc49f587ac88fd5569d42d1efa43de72ec8575e6ce084b179"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

@@ -10,7 +10,6 @@ import {
   MEEPLE_SCOPE_NOTE,
   STEP_MEEPLE_LABEL,
   duplicateMeepleKeyMessage,
-  legacySlotKeyTitle,
 } from "./templateWording";
 
 const LEGACY_COPY = [
@@ -24,7 +23,6 @@ const LEGACY_COPY = [
   STEP_MEEPLE_LABEL,
   LOOP_MEEPLE_LABEL,
   duplicateMeepleKeyMessage("tester"),
-  legacySlotKeyTitle(),
 ].join("\n");
 
 describe("legacy v1 template inspector wording", () => {
@@ -43,8 +41,7 @@ describe("legacy v1 template inspector wording", () => {
 
   it("separates template default suggestion from workflow-layer binding", () => {
     for (const term of [
-      "meeple_role_binding", "role_slug", "bound_role",
-      "default_role", "默认建议", "最终绑定",
+      "meeple_role_binding", "role_slug", "默认角色", "最终绑定",
     ]) {
       expect(MEEPLE_SCOPE_NOTE).toContain(term);
     }
@@ -56,15 +53,14 @@ describe("legacy v1 template inspector wording", () => {
     expect(INVALID_MEEPLE_IDENTIFIER).toContain("Meeple 标识");
     expect(DUPLICATE_MEEPLE_IDENTIFIER).toContain("Meeple 标识");
     expect(duplicateMeepleKeyMessage("tester")).toContain("Meeple 标识");
-    expect(duplicateMeepleKeyMessage("tester")).toContain("role_tester");
-    expect(duplicateMeepleKeyMessage("tester")).toContain("legacy");
+    expect(duplicateMeepleKeyMessage("tester")).toContain("meeple_tester");
+    expect(duplicateMeepleKeyMessage("tester")).not.toContain("legacy");
   });
 
-  it("labels v1 step/loop Meeple fields and keys as legacy", () => {
-    expect(STEP_MEEPLE_LABEL).toContain("Meeple");
-    expect(STEP_MEEPLE_LABEL).toContain("legacy role_slot");
-    expect(LOOP_MEEPLE_LABEL).toContain("legacy role_slot");
-    expect(legacySlotKeyTitle()).toContain("role_");
-    expect(legacySlotKeyTitle()).toContain("meeple_key");
+  it("uses the canonical Meeple label for steps and loop phases", () => {
+    expect(STEP_MEEPLE_LABEL).toBe("Meeple");
+    expect(LOOP_MEEPLE_LABEL).toBe("Loop 阶段 Meeple");
+    expect(STEP_MEEPLE_LABEL).not.toContain("legacy");
+    expect(LOOP_MEEPLE_LABEL).not.toContain("legacy");
   });
 });
