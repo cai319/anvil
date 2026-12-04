@@ -15,7 +15,11 @@ from ..services import tokens as tokens_service
 from ..services import wake as wake_service
 from . import access
 from ..public_contract import strip_deprecated_cycle_fields
-from ..schemas import InstructionIn, LessonIn, MemoryAppendIn, NoteWriteIn, ProposalIn
+from ..schemas import (
+    InstructionIn, LessonApproveIn, LessonIn, MemoryAppendIn, NoteWriteIn,
+    ProposalIn,
+)
+from ..services import lesson_retrieval
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import events
 
@@ -781,6 +785,22 @@ def get_lesson(lid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     return lesson
 
 
+@router.get("/lessons/{lid}/similar")
+def similar_lessons(lid: str, limit: int = 3, conn=Depends(get_db),
+                    auth: Auth = Depends(require_human)):
+    """Approved active cards similar to this one for the approval UI.
+
+    Same scorer as runtime retrieval; own repo plus ``shared`` only. Suggestions
+    never merge or mutate: the human still chooses new / replace / keep.
+    """
+    lesson = services.memory.get_lesson(conn, lid)
+    if lesson is None:
+        raise HTTPException(status_code=404, detail="lesson not found")
+    cards = lesson_retrieval.similar_lessons(
+        conn, lesson, limit=max(0, min(int(limit), 20)))
+    return [card["lesson"] for card in cards]
+
+
 @router.post("/lessons/{lid}/request-completion")
 def request_lesson_completion(lid: str, request: Request, conn=Depends(get_db),
                               auth: Auth = Depends(require_human)):
@@ -940,9 +960,11 @@ def update_lesson(lid: str, body: dict, conn=Depends(get_db),
 
 
 @router.post("/lessons/{lid}/approve")
-def approve_lesson(lid: str, conn=Depends(get_db), auth: Auth = Depends(require_human)):
+def approve_lesson(lid: str, body: LessonApproveIn | None = None,
+                   conn=Depends(get_db), auth: Auth = Depends(require_human)):
     try:
-        lesson = services.memory.approve_lesson(conn, lid)
+        lesson = services.memory.approve_lesson(
+            conn, lid, replaces_lesson_id=(body.replaces_lesson_id if body else None))
     except services.knowledge_card.IncompleteKnowledgeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ConflictError as exc:

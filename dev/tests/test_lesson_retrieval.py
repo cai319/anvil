@@ -19,7 +19,7 @@ import pytest
 
 from anvil import config
 from anvil.db import connect
-from anvil.services import context_assembler, roles as roles_service
+from anvil.services import context_assembler, memory, roles as roles_service
 from anvil.util import now_iso
 
 pytest.importorskip("anvil.graph")
@@ -122,6 +122,26 @@ def test_old_but_relevant_lesson_outranks_new_but_unrelated(conn, monkeypatch):
     # Higher task relevance wins even though it is older and the other card is
     # newer; hit_count must not affect the order.
     assert text.index("OLDRELEVANTMARKER") < text.index("NEWWEAKMARKER")
+
+
+def test_replacement_old_card_not_injected_new_card_injected(conn, monkeypatch):
+    """#270: after an approve-as-replacement, only the new version is injected."""
+    monkeypatch.setattr(config, "LESSON_RETRIEVAL_MODE", "relevance")
+    task = _create_task(conn)
+    _insert_lesson(
+        conn, "OLD-VERSION", title="JWT 算法白名单旧版",
+        content="OLDSUPERSEDEDMARKER 先验证算法白名单",
+        fields={**FIELDS, "lesson": "OLDSUPERSEDEDMARKER 先验证算法白名单"})
+    new = memory.create_lesson(
+        conn, "NEWREPLACEMENTMARKER JWT 算法白名单新版",
+        tags=["jwt"], repo="shared", title="JWT 算法白名单新版",
+        tldr="JWT 算法白名单新版", fields={**FIELDS,
+        "lesson": "NEWREPLACEMENTMARKER 先验证算法白名单"})
+    memory.approve_lesson(conn, new["id"], replaces_lesson_id="OLD-VERSION")
+
+    text = _packet_text(conn, task["id"])
+    assert "NEWREPLACEMENTMARKER" in text
+    assert "OLDSUPERSEDEDMARKER" not in text
 
 
 def test_no_relevant_lesson_emits_no_shared_block(conn, monkeypatch):

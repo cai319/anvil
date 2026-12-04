@@ -49,7 +49,8 @@ from anvil import api_models
 # Re-captured for #267: LessonOut lifecycle fields + GET /lessons/health.
 # Re-captured for #268: POST /lessons/{lid}/archive and /restore.
 # Re-captured for #269: LessonOut recall_count/last_recall_at (additive).
-OPENAPI_SHA256 = "d2305ea2e00f00176b5339eb9a725a9fb1643d3ac63ce64e4ad709ee00dfd07b"
+# Re-captured for #270: GET /lessons/{lid}/similar, approve body replaces_lesson_id.
+OPENAPI_SHA256 = "01e0a4354d08dbfaf60bdf73e329177c19538814e97463686bc6debf8a3ec561"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -144,7 +145,8 @@ def test_legacy_surface_still_resolves():
 
 def test_response_registry_is_unchanged():
     # Recaptured for #267: GET /lessons/health (+1 documented response).
-    assert len(api_models.RESPONSE_MODELS) == 292
+    # Recaptured for #270: GET /lessons/{lid}/similar (+1 documented response).
+    assert len(api_models.RESPONSE_MODELS) == 293
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

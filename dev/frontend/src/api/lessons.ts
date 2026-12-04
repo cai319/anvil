@@ -72,11 +72,17 @@ export const lessonsApi = {
     authFetch(`${BASE}/lessons${status ? `?status=${encodeURIComponent(status)}` : ""}`).then((r) => json(r)),
   lessonHealth: (): Promise<LessonHealth> =>
     authFetch(`${BASE}/lessons/health`).then((r) => json<LessonHealth>(r)),
+  similarLessons: (id: string, limit = 3): Promise<Lesson[]> =>
+    authFetch(`${BASE}/lessons/${encodeURIComponent(id)}/similar?limit=${limit}`)
+      .then((r) => json<Lesson[]>(r)),
   proposeLesson: (content: string, tags: string[], repo: string, extra?: {
     title?: string; tldr?: string; fields?: Record<string, unknown>;
   }): Promise<Lesson> =>
     req("POST", "/lessons/pending", { content, tags, repo, ...extra }).then((r) => json(r)),
-  approveLesson: (id: string): Promise<Lesson> => req("POST", `/lessons/${id}/approve`, {}).then((r) => json(r)),
+  approveLesson: (id: string, replacesLessonId?: string | null): Promise<Lesson> =>
+    req("POST", `/lessons/${id}/approve`,
+      replacesLessonId ? { replaces_lesson_id: replacesLessonId } : {})
+      .then((r) => json(r)),
   rejectLesson: (id: string): Promise<Lesson> => req("POST", `/lessons/${id}/reject`, {}).then((r) => json(r)),
   archiveLesson: (id: string, reason: "manual" | "stale" = "manual"): Promise<Lesson> =>
     req("POST", `/lessons/${id}/archive`, { reason }).then((r) => json(r)),

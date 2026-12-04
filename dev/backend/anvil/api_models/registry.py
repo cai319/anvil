@@ -371,6 +371,7 @@ _register("memory", {
     "propose_lesson": LessonOut,
     "list_pending_lessons": list[LessonOut],
     "get_lesson": LessonOut,
+    "similar_lessons": list[LessonOut],
     "update_lesson": LessonOut,
     "request_lesson_completion": CompletionRequestOut,
     "fill_lesson": LessonOut,

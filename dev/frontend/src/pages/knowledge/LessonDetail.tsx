@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Lesson, Role } from "../../api/client";
+import { lessonsApi } from "../../api/lessons";
 import { RoleAvatar } from "../../components/RoleAvatar";
 import {
   completionActionLabel,
@@ -90,7 +91,7 @@ export function LessonDetailModal({
   roles: Role[];
   error: string | null;
   onClose: () => void;
-  onApprove: () => void;
+  onApprove: (replacesLessonId?: string | null) => void;
   onReject: () => void;
   onDelete: () => void;
   onArchive?: () => void;
@@ -101,12 +102,22 @@ export function LessonDetailModal({
 }) {
   const [requesting, setRequesting] = useState(false);
   const [completionNotice, setCompletionNotice] = useState("");
+  const [similar, setSimilar] = useState<Lesson[]>([]);
+  const [selectedSimilar, setSelectedSimilar] = useState<string | null>(null);
   const completionText = completionLabel(lesson.completion);
   const completionDisabled = completionBlocked(lesson.ready, lesson.completion);
 
   useEffect(() => {
     setCompletionNotice("");
-  }, [lesson.id]);
+    setSimilar([]);
+    setSelectedSimilar(null);
+    if (lesson.status !== "pending") return;
+    let cancelled = false;
+    void lessonsApi.similarLessons(lesson.id, 3)
+      .then((items) => { if (!cancelled) setSimilar(items.slice(0, 3)); })
+      .catch(() => { if (!cancelled) setSimilar([]); });
+    return () => { cancelled = true; };
+  }, [lesson.id, lesson.status]);
 
   const displayTitle = lesson.title.length > 80
     ? `${lesson.title.slice(0, 80)}…`
@@ -208,12 +219,29 @@ export function LessonDetailModal({
               <button type="button" className="danger" onClick={onReject}>
                 拒绝
               </button>
-              <button type="button" className="primary" onClick={onApprove}
+              <button type="button" onClick={() => onApprove()}
                 disabled={lesson.ready === false}
                 title={lesson.ready === false
                   ? "未达到知识入库标准：请先让收割角色补全字段/缩短标题"
-                  : undefined}>
-                批准
+                  : "不替代任何卡，按当前仓库批准为新条目"}>
+                保留在原 repo
+              </button>
+              <button type="button" onClick={() => onApprove()}
+                disabled={lesson.ready === false}
+                title={lesson.ready === false
+                  ? "未达到知识入库标准：请先让收割角色补全字段/缩短标题"
+                  : "作为新条目批准，不改变任何已有经验"}>
+                批准为新条目
+              </button>
+              <button type="button" className="primary"
+                onClick={() => onApprove(selectedSimilar)}
+                disabled={lesson.ready === false || !selectedSimilar}
+                title={!selectedSimilar
+                  ? "先选择一张相似经验"
+                  : lesson.ready === false
+                    ? "未达到知识入库标准：请先让收割角色补全字段/缩短标题"
+                    : "批准新卡并在同一事务中把所选经验标记为已被替代"}>
+                批准并替代所选
               </button>
             </>
           )}
@@ -239,6 +267,35 @@ export function LessonDetailModal({
         </>
       )}
     >
+      {lesson.status === "pending" && similar.length > 0 && (
+        <section className="knowledge-detail-section lesson-similar">
+          <h4>相似经验（最多 3 条）</h4>
+          <p className="muted">
+            相似卡只是建议，不会自动合并；可选“批准并替代所选”让旧卡进入
+            superseded 生命周期。
+          </p>
+          <ul className="lesson-similar-list">
+            {similar.map((item) => (
+              <li key={item.id}
+                className={`lesson-similar-item${selectedSimilar === item.id ? " is-selected" : ""}`}>
+                <label>
+                  <input
+                    type="radio"
+                    name="similar-lesson"
+                    checked={selectedSimilar === item.id}
+                    onChange={() => setSelectedSimilar(item.id)}
+                  />
+                  <span className="lesson-similar-body">
+                    <strong>{item.title || item.content.split("\n")[0]}</strong>
+                    {item.tldr && <span className="muted">{item.tldr}</span>}
+                    <span className="inbox-meta-chip mono">{item.repo || "shared"}</span>
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {completionText && (
         <p className={`lesson-completion-notice ${lesson.completion?.state === "failed" ? "is-error" : ""}`}>
           {completionText}

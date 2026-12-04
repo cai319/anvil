@@ -697,9 +697,9 @@ export function Inbox() {
           roles={roles}
           error={error}
           onClose={() => setLessonDetail(null)}
-          onApprove={() => {
+          onApprove={(replacesLessonId) => {
             void act(`lesson:${lessonDetail.id}`, async () => {
-              await api.approveLesson(lessonDetail.id);
+              await api.approveLesson(lessonDetail.id, replacesLessonId);
               setLessonDetail(null);
             });
           }}
