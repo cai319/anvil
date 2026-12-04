@@ -426,7 +426,9 @@ CREATE TABLE IF NOT EXISTS lessons (
     repo        TEXT NOT NULL DEFAULT 'shared',  -- 归属知识主题（shared = 全局经验）
     repo_id     TEXT,
     last_hit_at TEXT,
-    hit_count   INTEGER NOT NULL DEFAULT 0,      -- 被检索命中并进入上下文的次数
+    hit_count   INTEGER NOT NULL DEFAULT 0,      -- 最终注入上下文的次数（不含仅召回）
+    recall_count INTEGER NOT NULL DEFAULT 0,     -- 被相关性检索召回的次数（含未注入）
+    last_recall_at TEXT,
     status      TEXT NOT NULL DEFAULT 'pending',  -- pending|approved|rejected
     lifecycle   TEXT NOT NULL DEFAULT 'active',  -- active|archived|superseded（仅 approved 生效）
     lifecycle_reason TEXT,                        -- needs_completion|manual|stale|superseded
