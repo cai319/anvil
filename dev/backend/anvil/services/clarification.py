@@ -26,6 +26,8 @@ STATUSES = ("none", "in_progress", "confirmed", "skipped", "stale")
 ACTIVE_STATUSES = ("in_progress", "stale")
 MAX_ROUNDS = 10
 CLARIFY_MARKER = "[anvil:clarify]"
+BLOCKING_OPEN_PREFIX = "[阻塞]"
+ACCEPTED_OPEN_PREFIX = "[已接受]"
 QUESTION_BLOCK_RE = re.compile(
     r"```anvil-questions\s*\n?(.*?)```", re.IGNORECASE | re.DOTALL)
 PLAN_SHAPES = ("flat", "loop", "auto")
@@ -227,6 +229,34 @@ def _normalize_brief(brief: dict | None, *, strict: bool,
     return out
 
 
+def open_question_marker(text: Any) -> str:
+    """Return blocking|accepted|legacy for one open-question string."""
+    value = str(text or "").lstrip()
+    # Blocking wins when both markers somehow appear.
+    if value.startswith(BLOCKING_OPEN_PREFIX):
+        return "blocking"
+    if value.startswith(ACCEPTED_OPEN_PREFIX):
+        return "accepted"
+    return "legacy"
+
+
+def split_open_questions(brief: dict | None) -> dict[str, list[str]]:
+    out = {"blocking": [], "accepted": [], "legacy": []}
+    for item in (brief or {}).get("open_questions") or []:
+        text = str(item)
+        out[open_question_marker(text)].append(text)
+    return out
+
+
+def _reject_blocking_open_questions(brief: dict | None) -> None:
+    blocking = split_open_questions(brief)["blocking"]
+    if blocking:
+        raise ValueError(
+            "阻塞性开放问题未解决，不能确认简报："
+            + "；".join(blocking[:3])
+            + ("…" if len(blocking) > 3 else ""))
+
+
 def _present_plan_shape(shape: Any) -> Any:
     """读侧展示：历史 `slices` 映射为 `loop`。"""
     value = str(shape).strip().lower() if shape is not None else None
@@ -340,6 +370,7 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
     # 轮次是派生值：按实际 grill 问题消息校准，兼容旧版按对话次数累计的数据。
     round_no = (sync_question_rounds(conn, task) if status == "in_progress"
                 else int(task.get("clarification_round") or 0))
+    open_questions = split_open_questions(raw_brief)
     return {
         "task_id": task_id,
         "status": status,
@@ -348,6 +379,9 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
         "brief": brief,
         "brief_version": int(task.get("intent_brief_version") or 0),
         "ready": ready,
+        "blocking_open_questions": open_questions["blocking"],
+        "accepted_open_questions": open_questions["accepted"],
+        "legacy_open_questions": open_questions["legacy"],
         "weight": weight,
         "weight_source": weight_source,
         "plan_shape": plan_shape,
@@ -357,7 +391,8 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
         "thinking": _is_thinking(conn, task, status) and not waiting_for_human,
         "can_start": status in ("none", "stale", "skipped")
         and can_clarify(conn, task_id),
-        "can_confirm": status in ACTIVE_STATUSES and ready,
+        "can_confirm": (status in ACTIVE_STATUSES and ready
+                        and not open_questions["blocking"]),
         "can_skip": status in ACTIVE_STATUSES,
         "can_edit": can_edit,
     }
@@ -446,6 +481,7 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
     for server_field in ("basis_hash", "confirmed_at", "confirmed_by"):
         merged.pop(server_field, None)
     normalized = _normalize_brief(merged, strict=True)
+    _reject_blocking_open_questions(normalized)
     if normalized.get("open_questions") and not acknowledge_open_questions:
         raise ValueError(
             "open questions remain; pass acknowledge_open_questions=true to confirm")
@@ -510,7 +546,9 @@ def skip(conn: sqlite3.Connection, task_id: str, *,
     ledger.emit(
         conn, "clarification.skipped", task_id=task_id,
         actor_type="human", actor=actor,
-        payload={"version": version, "reason": reason})
+        payload={"version": version, "reason": reason,
+                 "open_questions": list(brief.get("open_questions") or []),
+                 "unresolved_not_approved": True})
     conn.commit()
     return get_state(conn, task_id)
 
@@ -529,6 +567,7 @@ def update_brief(conn: sqlite3.Connection, task_id: str, brief: dict, *,
     if _has_pending_draft(conn, task_id):
         raise ConflictError("a workflow draft is pending; decide it before editing the brief")
     normalized = _normalize_brief(brief, strict=True)
+    _reject_blocking_open_questions(normalized)
     now = now_iso()
     normalized["basis_hash"] = basis_hash(task)
     normalized["confirmed_at"] = now
@@ -819,8 +858,8 @@ def _has_malformed_question_block(message: str) -> bool:
 
 
 def _rounds_any_mention() -> bool:
-    """澄清轮次统计方式：任意 mention 计轮（默认）还是旧的问题批次计轮。"""
-    return bool(getattr(config, "CLARIFY_ROUNDS_ANY_MENTION", True))
+    """回滚开关：任意 mention 计轮。默认关闭，只统计问题批次。"""
+    return bool(getattr(config, "CLARIFY_ROUNDS_ANY_MENTION", False))
 
 
 def _mention_rows(conn: sqlite3.Connection, task: dict) -> list[Any]:
@@ -852,25 +891,27 @@ def _mention_rows(conn: sqlite3.Connection, task: dict) -> list[Any]:
 def count_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
     """统计 Cindy 主动推进入澄清的轮次。
 
-    - 默认（``CLARIFY_ROUNDS_ANY_MENTION``）：任意 planner/onboarding→human
-      mention 计一轮；同一回合（同 ``run_id``）的多条按最近序号去重，只计一轮。
-    - 关闭开关：回退旧规则，只数带合法 ``anvil-questions`` 块的问题批次。
+    - 默认：只数带合法 ``anvil-questions`` 块的问题批次；最终确认 mention
+      和普通进度 mention 不计轮。
+    - ``CLARIFY_ROUNDS_ANY_MENTION`` 打开：回退旧规则，任意 planner→human
+      mention 计一轮。
+    两种口径都按同一回合（同 ``run_id``）去重，只计一轮。
     human 的追问与修正始终不计数。
     """
     any_mention = _rounds_any_mention()
     count = 0
     seen_turns: set[str] = set()
     for row, message in _mention_rows(conn, task):
-        if any_mention:
-            run_id = row["run_id"]
-            # 同一 run 视为同一回合；旧数据/直连调用没有 run_id 时各自成一轮。
-            turn = f"run:{run_id}" if run_id else f"mention:{row['id']}"
-            if turn in seen_turns:
-                continue
-            seen_turns.add(turn)
-            count += 1
-        elif _question_block_questions(message) is not None:
-            count += 1
+        counts = any_mention or _question_block_questions(message) is not None
+        if not counts:
+            continue
+        run_id = row["run_id"]
+        # 同一 run 视为同一回合；旧数据/直连调用没有 run_id 时各自成一轮。
+        turn = f"run:{run_id}" if run_id else f"mention:{row['id']}"
+        if turn in seen_turns:
+            continue
+        seen_turns.add(turn)
+        count += 1
     return min(count, MAX_ROUNDS)
 
 
@@ -907,8 +948,8 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
             actor_type="role", actor=actor,
             payload={"round": round_no, "max_rounds": MAX_ROUNDS})
         conn.commit()
-    if (status == "in_progress" and _rounds_any_mention()
-            and message is not None and _has_malformed_question_block(message)):
+    if (status == "in_progress" and message is not None
+            and _has_malformed_question_block(message)):
         tasks_service.context_note(
             conn, task_id, "system",
             "Cindy 的 anvil-questions 问题块格式无效，本轮仍计入澄清轮次；"
@@ -978,8 +1019,8 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     prompt += (
         "\n\n## 当前澄清状态\n"
         f"- 已消耗的澄清轮次：{round_no}/{MAX_ROUNDS}\n"
-        f"- 本轮再次向 human 发送 mention，将记为第 "
-        f"{min(round_no + 1, MAX_ROUNDS)} 轮\n"
+        f"- 下一批合法问题将记为第 "
+        f"{min(round_no + 1, MAX_ROUNDS)} 轮；普通 mention/最终确认不计轮\n"
         f"- 轮次统计：{'任意 mention 计轮（同一回合多条只计一轮）' if any_mention else '仅合法问题批次计轮'}\n"
         f"- must_conclude：{'true' if must_conclude else 'false'}\n")
     size_block = planning_service._task_size_block(task)
@@ -990,17 +1031,20 @@ def start_clarify_run(conn: sqlite3.Connection, db_path: str,
     if must_conclude:
         prompt += (
             "\n\n## 本轮强制收束\n已达 grill 问题上限：不再开新问题。"
-            "写最终简报并用 anvil task mention 请求 human 确认。\n")
+            "若仍有 [阻塞] 条目：不能请求确认；写清阻塞、影响和 human 需要补齐的决定，"
+            "保存草稿后结束回合。否则写最终简报并用 anvil task mention 请求 human 确认。\n")
     elif any_mention:
         prompt += (
             "\n\n## 本轮要求\n先更新简报草稿，再用 anvil task mention 通知 human；"
-            "然后结束回合。human 的追问/修正不消耗轮次；但你每次向 human 发送 "
-            "mention 都计一轮（同一回合多条只计一轮），请把这一轮要说的合并到一条消息里。\n")
+            "然后结束回合。human 的追问/修正不消耗轮次；普通轮提示「请回答这一题」，"
+            "简报就绪的确认轮才提示「请确认简报」。"
+            "回滚开关下任意 mention 计一轮，请把这一轮要说的合并到一条消息里。\n")
     else:
         prompt += (
             "\n\n## 本轮要求\n先更新简报草稿，再用 anvil task mention 通知 human；"
-            "然后结束回合。human 的追问/修正不消耗轮次；只有你在消息中附带新的 "
-            "anvil-questions 问题块时，才记为新一轮。\n")
+            "然后结束回合。human 的追问/修正不消耗轮次；普通轮提示「请回答这一题」，"
+            "简报就绪的确认轮才提示「请确认简报」。只有附带新的 "
+            "anvil-questions 问题块时才记为新一轮；最终确认不计轮。\n")
     if reason:
         prompt += f"\n## 触发原因\n{reason}\n"
 

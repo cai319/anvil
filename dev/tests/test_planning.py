@@ -194,3 +194,10 @@ def test_restart_running_workflow_keeps_history(tmp_path):
     history = workflow_service.list_for_task(conn, "T1")
     assert [x["execution_no"] for x in history] == [2, 1]
     assert history[1]["status"] == "terminated"
+
+
+def test_planning_protocol_handles_brief_commitments_and_blockers():
+    from anvil.graph.render import PLANNING_PROTOCOL
+    for needle in ("简报 → workflow 交接", "跨轮阻塞处理", "已接受",
+                   "[阻塞]", "不得提交 workflow 草案"):
+        assert needle in PLANNING_PROTOCOL, needle

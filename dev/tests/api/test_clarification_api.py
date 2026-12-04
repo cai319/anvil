@@ -143,26 +143,26 @@ async def test_mention_continues_clarification(client, seeded):
                for x in clarify_runs)
 
 
-async def test_cindy_mentions_consume_rounds(client, seeded):
+async def test_cindy_question_batches_consume_rounds(client, seeded):
     tid = await _create_task(client)
     await _dispatch(client, tid)
     marker = '```anvil-questions\n{"questions":[{"text":"范围？"}]}\n```'
     r = await client.post(
         f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
-        json={"target": "human", "message": f"请确认\n{marker}"})
+        json={"target": "human", "message": f"请回答\n{marker}"})
     assert r.status_code == 200, r.text
     state = (await client.get(
         f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
     assert state["round"] == 1
 
-    # 任意 planner→human mention 都计轮，不再只数结构化问题批次。
+    # 普通进度 mention / 最终确认不消耗问题预算。
     r = await client.post(
         f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
         json={"target": "human", "message": "补充说明，不提问"})
     assert r.status_code == 200, r.text
     state = (await client.get(
         f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
-    assert state["round"] == 2
+    assert state["round"] == 1
 
     r = await client.post(
         f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
@@ -170,7 +170,50 @@ async def test_cindy_mentions_consume_rounds(client, seeded):
     assert r.status_code == 200, r.text
     state = (await client.get(
         f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
-    assert state["round"] == 3
+    assert state["round"] == 2
+
+
+@pytest.mark.asyncio
+async def test_blocking_open_question_draft_gate_and_skip(client, seeded):
+    tid = await _create_task(client, "T-BLOCK")
+    await _dispatch(client, tid)
+    blocked = {**_brief(), "open_questions": ["[阻塞] 证据不足时是否算完成？"]}
+    draft = await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": blocked})
+    assert draft.status_code == 200, draft.text
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["blocking_open_questions"] == ["[阻塞] 证据不足时是否算完成？"]
+    assert state["can_confirm"] is False
+
+    rejected = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"acknowledge_open_questions": True})
+    assert rejected.status_code == 422, rejected.text
+    assert "阻塞性开放问题" in rejected.text
+
+    resolved = {**_brief(), "acceptance": ["报告区分已有证据与无法判断事项"]}
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": resolved})).status_code == 200
+    confirmed = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"acknowledge_open_questions": True})
+    assert confirmed.status_code == 200, confirmed.text
+
+    # 跳过不会把未决项当作批准。
+    tid2 = await _create_task(client, "T-SKIP-BLOCK")
+    await _dispatch(client, tid2)
+    assert (await client.put(
+        f"{API}/tasks/{tid2}/clarification/draft", headers=human_headers(),
+        json={"brief": blocked})).status_code == 200
+    skipped = await client.post(
+        f"{API}/tasks/{tid2}/clarification/skip", headers=human_headers(),
+        json={"reason": "不再等待"})
+    assert skipped.status_code == 200, skipped.text
+    assert skipped.json()["clarification"]["status"] == "skipped"
+    assert skipped.json()["clarification"]["can_confirm"] is False
 
 
 async def test_confirm_starts_planner_with_brief(client, seeded):
@@ -409,3 +452,28 @@ async def test_clarify_flag_only_during_clarification_and_nonclarify_requires_de
         json={"target": "human", "message": question})
     assert r.status_code == 422, r.text
     assert "--decision" in r.text
+
+
+@pytest.mark.asyncio
+async def test_human_reply_to_cindy_restarts_planning_with_constraint(
+        client, seeded):
+    tid = await _create_task(client, "T-PLAN-REPLY")
+    await _dispatch(client, tid)
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})).status_code == 200
+    assert (await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"acknowledge_open_questions": True})).status_code == 200
+
+    reply = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy",
+              "message": "B1 选 A：报告写明无法判断即可，继续规划"})
+    assert reply.status_code == 200, reply.text
+
+    runs = (await client.get(f"{API}/runs", headers=human_headers())).json()
+    planner_runs = [r for r in runs if r.get("task_id") == tid
+                    and "[anvil:plan]" in (r.get("prompt") or "")]
+    assert planner_runs
+    assert any("B1 选 A" in (r.get("prompt") or "") for r in planner_runs)

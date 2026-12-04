@@ -473,3 +473,28 @@ def test_packet_manifest_records_zero_overrun_when_fits(conn):
     row = conn.execute(
         "SELECT * FROM context_manifests WHERE id=?", (packet_id,)).fetchone()
     assert row["overrun_chars"] == 0
+
+
+def test_planning_packet_includes_cross_round_blocker_history(conn):
+    task = _task(conn)
+    tasks_service.mention(
+        conn, task["id"], "cindy", "human",
+        "B1 [阻塞] 证据不足时任务算完成吗？")
+    tasks_service.mention(
+        conn, task["id"], "human", "cindy", "B1 选 A：报告写明无法判断即可")
+    tasks_service.mention(
+        conn, task["id"], "cindy", "human",
+        "B2 [阻塞] 补证责任属于谁？")
+    tasks_service.mention(
+        conn, task["id"], "human", "cindy", "B2 由发布团队补证")
+    tasks_service.mention(
+        conn, task["id"], "cindy", "human", "最新补充：只读审计")
+
+    text = context_assembler.build_wake_packet(
+        conn, run_id=None, role="dev", task_id=task["id"],
+        stage="planning").render()
+    assert "规划阻塞处理历史" in text
+    assert "B1 [阻塞]" in text and "B1 选 A" in text
+    assert "B2 [阻塞]" in text and "B2 由发布团队补证" in text
+    assert "最新补充：只读审计" in text
+    assert "不得重复问已回答项" in text

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
 
@@ -251,6 +252,61 @@ def _strip_stage_input(run_prompt: str, stage: str, protocol: str) -> str:
     return text.strip()
 
 
+_BLOCKER_ID_RE = re.compile(r"\bB\d+\b")
+
+
+def _planning_blocker_history(conn: sqlite3.Connection, task: dict | None,
+                              task_id: str | None) -> str:
+    """跨轮规划阻塞历史：此前升级、human 答复与已解决项。
+
+    The normal confirm path rejects `[阻塞]`, so this is mainly a legacy/direct-DB
+    safety path. A planner rerun must see the whole blocker conversation, not
+    only the stale brief and the latest extra_constraint.
+    """
+    if not task_id:
+        return ""
+    planner = str((task or {}).get("planner") or "cindy")
+    rows = conn.execute(
+        "SELECT id, role_slug, kind, payload_json, created_at FROM activities "
+        "WHERE task_id=? ORDER BY created_at, id", (task_id,)).fetchall()
+    entries: list[tuple[str, str, str]] = []
+    for row in rows:
+        role = str(row["role_slug"] or "")
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        text = ""
+        if row["kind"] == "mention":
+            target = str(payload.get("target") or "")
+            if target == "human" and (role == planner or role == "cindy"):
+                text = str(payload.get("message") or "")
+            elif role == "human":
+                text = str(payload.get("message") or "")
+        elif row["kind"] == "comment":
+            text = str(payload.get("body") or "")
+        if text.strip():
+            entries.append((str(row["created_at"] or ""), role, text.strip()))
+    first = next(
+        (index for index, (_ts, role, text) in enumerate(entries)
+         if role in (planner, "cindy")
+         and ("阻塞" in text or _BLOCKER_ID_RE.search(text))),
+        None)
+    if first is None:
+        return ""
+    recent = entries[first:][-24:]
+    lines = ["## 规划阻塞处理历史（跨轮，只读）"]
+    for _ts, role, text in recent:
+        clipped = text if len(text) <= 700 else text[:700] + "…"
+        lines.append(f"- [{role}] {clipped}")
+    lines.append(
+        "规则：编号只用于标识；human 回复只解除它实际解决的条目。"
+        "仍有剩余时只追问剩余项；全部解决后才提交草案。不得重复问已回答项。")
+    return "\n".join(lines)
+
+
 def _plan_stage_input(conn: sqlite3.Connection, task: dict | None,
                       task_id: str | None, run_prompt: str,
                       protocol: str) -> str:
@@ -299,6 +355,9 @@ def _plan_stage_input(conn: sqlite3.Connection, task: dict | None,
             parts.append("## 已批准但未完成的角色追加（必须处理）\n" + auth)
     except Exception:  # noqa: BLE001
         pass
+    history = _planning_blocker_history(conn, task, task_id)
+    if history:
+        parts.append(history)
     return "\n\n".join(parts)
 
 

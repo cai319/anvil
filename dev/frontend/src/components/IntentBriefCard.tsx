@@ -8,6 +8,7 @@ import {
 } from "../api/client";
 import { confirmDialog } from "./dialogs";
 import { Icon } from "./Icon";
+import { splitOpenQuestions } from "../clarifyBrief";
 
 const STATUS_LABEL: Record<string, string> = {
   none: "待澄清",
@@ -161,7 +162,14 @@ export function IntentBriefCard({
   const thinking = busy || state.thinking || Boolean(pendingQuestions);
   const thinkingLabel = pendingQuestions ? "Cindy 正在整理澄清问题" : "Cindy 正在思考";
   const active = state.status === "in_progress" || state.status === "stale";
-  const openQuestions = state.brief?.open_questions ?? [];
+  const splitQuestions = splitOpenQuestions(state.brief);
+  const blockingQuestions = state.blocking_open_questions ?? splitQuestions.blocking;
+  const acceptableQuestions = [
+    ...(state.accepted_open_questions ?? splitQuestions.accepted),
+    ...(state.legacy_open_questions ?? splitQuestions.legacy),
+  ];
+  const hasBlocking = blockingQuestions.length > 0;
+  const needsAck = acceptableQuestions.length > 0;
 
   const parseDraft = (): IntentBrief | null => {
     try {
@@ -238,9 +246,12 @@ export function IntentBriefCard({
   const skip = async () => {
     const ok = await confirmDialog({
       title: "不等澄清，直接规划？",
-      message: "Cindy 会停止提问，不生成任务简报，直接按当前任务描述规划工作流。",
+      message: hasBlocking
+        ? "当前存在阻塞性未决项。跳过不会把它们当作已批准，也不会生成已确认简报；"
+          + "Cindy 将只按任务描述规划工作流。"
+        : "Cindy 会停止提问，不生成任务简报，直接按当前任务描述规划工作流。",
       confirmLabel: "直接规划",
-      danger: false,
+      danger: hasBlocking,
     });
     if (!ok) return;
     void run(() => api.skipClarification(taskId));
@@ -274,8 +285,11 @@ export function IntentBriefCard({
           {state.status === "stale" && (
             <span className="ibc-warn">{state.stale_reason || "任务定义已变更"}</span>
           )}
-          {active && openQuestions.length > 0 && !ackOpen && (
-            <span className="ibc-warn-dot" title="有开放问题需展开简报接受" />
+          {active && (hasBlocking || (needsAck && !ackOpen)) && (
+            <span className="ibc-warn-dot"
+              title={hasBlocking
+                ? "存在阻塞性开放问题，解决后才能确认"
+                : "有开放问题需展开简报接受"} />
           )}
           {thinking && (
             <span className="ibc-thinking" title={thinkingLabel}
@@ -361,10 +375,13 @@ export function IntentBriefCard({
               )}
               <button className="primary ibc-control" disabled={busy
                 || (!state.ready && !editing)
-                || (openQuestions.length > 0 && !ackOpen)} onClick={confirm}
-                title={openQuestions.length > 0 && !ackOpen
-                  ? "请展开简报并接受开放问题后再确认"
-                  : undefined}>
+                || hasBlocking
+                || (needsAck && !ackOpen)} onClick={confirm}
+                title={hasBlocking
+                  ? "存在阻塞性开放问题，请先解决后再确认"
+                  : needsAck && !ackOpen
+                    ? "请展开简报并接受开放问题后再确认"
+                    : undefined}>
                 确认规划
               </button>
               <button className="small danger ibc-control" disabled={busy} onClick={skip}
@@ -407,13 +424,22 @@ export function IntentBriefCard({
         <div className="ibc-body">
           <BriefSummary brief={state.brief} weight={weight} planShape={planShape} />
 
-          {openQuestions.length > 0 && (
+          {blockingQuestions.length > 0 && (
+            <div className="ibc-blocking" role="alert">
+              <strong>阻塞性开放问题：确认前必须解决</strong>
+              <ul className="ibc-open">
+                {blockingQuestions.map((q, i) => <li key={`blocking-${i}`}>{q}</li>)}
+              </ul>
+            </div>
+          )}
+
+          {acceptableQuestions.length > 0 && (
             <ul className="ibc-open">
-              {openQuestions.map((q, i) => <li key={i}>{q}</li>)}
+              {acceptableQuestions.map((q, i) => <li key={`accepted-${i}`}>{q}</li>)}
             </ul>
           )}
 
-          {active && openQuestions.length > 0 && (
+          {active && needsAck && (
             <label className="checkline ibc-ack">
               <input type="checkbox" checked={ackOpen} disabled={busy}
                 onChange={(e) => setAckOpen(e.target.checked)} />

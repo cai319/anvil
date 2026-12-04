@@ -121,6 +121,9 @@ export interface ClarificationState {
   brief: IntentBrief | null;
   brief_version: number;
   ready: boolean;
+  blocking_open_questions?: string[];
+  accepted_open_questions?: string[];
+  legacy_open_questions?: string[];
   weight: WorkflowWeight | null;
   weight_source: string | null;
   plan_shape: ClarificationPlanShape | null;

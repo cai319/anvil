@@ -2028,6 +2028,14 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   color: var(--amber);
   font-size: var(--fs-hint);
 }
+.ibc-blocking {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--red);
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+  color: var(--text);
+  font-size: var(--fs-hint);
+}
 .ibc-controls {
   align-items: center;
 }
