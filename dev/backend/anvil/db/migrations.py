@@ -804,6 +804,23 @@ def _migrate_lessons_retrieval_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_lessons_projection_v1(conn: sqlite3.Connection) -> None:
+    """Ticket #268: rebuild lessons.md exports from the database once.
+
+    The old append-only projection drifts from the DB (deleted rows keep their
+    lines, duplicate approvals append duplicates). The first rebuild replaces
+    each affected repo file with the approved + active set. Failure keeps the
+    marker unset so the next startup retries; it never rolls back DB state.
+    """
+    if _setting(conn, "schema.lessons_projection_v1"):
+        return
+    from ..services import memory as memory_service
+    if not memory_service.rebuild_all_lesson_files(conn):
+        return
+    _set_setting(conn, "schema.lessons_projection_v1", "1")
+    conn.commit()
+
+
 def _migrate_wake_requests_v1(conn: sqlite3.Connection) -> None:
     """持久化唤醒队列：delegation 等事件由 scheduler 统一解析目标并投递。"""
     if _setting(conn, "schema.wake_requests_v1"):

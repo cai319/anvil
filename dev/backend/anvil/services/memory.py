@@ -11,19 +11,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config
-from ..util import (jdumps, jloads, new_id, now_iso, read_text_file)
+from ..util import (ConflictError, jdumps, jloads, new_id, now_iso,
+                    read_text_file)
 from . import ledger
 from . import knowledge as knowledge_service
 from . import wake_context
 from . import (knowledge_binding, knowledge_card, knowledge_completion,
                knowledge_repos, repo_catalog, repo_knowledge)
+
+logger = logging.getLogger(__name__)
+
+ARCHIVE_REASONS = ("manual", "stale")
 
 
 def _invalidate_repo_catalog() -> None:
@@ -1104,6 +1111,7 @@ def update_lesson(conn: sqlite3.Connection, lid: str, *, content: str | None = N
     lesson = get_lesson(conn, lid)
     if lesson is None:
         return None
+    old_repo = str(lesson.get("repo") or "shared")
     updates: dict = {}
     if content is not None:
         updates["content"] = content
@@ -1125,6 +1133,84 @@ def update_lesson(conn: sqlite3.Connection, lid: str, *, content: str | None = N
                      (*updates.values(), lid))
         conn.commit()
         _invalidate_repo_catalog()
+        _auto_restore_completed_lesson(conn, lid)
+    updated = get_lesson(conn, lid)
+    if updated is not None and str(updated.get("status") or "") == "approved":
+        new_repo = str(updated.get("repo") or "shared")
+        _rebuild_lesson_file_safe(conn, old_repo)
+        if new_repo != old_repo:
+            _rebuild_lesson_file_safe(conn, new_repo)
+    return updated
+
+
+def _auto_restore_completed_lesson(conn: sqlite3.Connection, lid: str) -> bool:
+    """``needs_completion`` 归档卡补全达标后自动回到 active；manual 不自动恢复。"""
+    row = conn.execute("SELECT * FROM lessons WHERE id=?", (lid,)).fetchone()
+    if row is None:
+        return False
+    if str(row["status"] or "") != "approved":
+        return False
+    if str(row["lifecycle"] or "active") != "archived":
+        return False
+    if str(row["lifecycle_reason"] or "") != "needs_completion":
+        return False
+    if not _lesson_row(row, None).get("ready"):
+        return False
+    conn.execute(
+        "UPDATE lessons SET lifecycle='active', lifecycle_reason=NULL, "
+        "archived_at=NULL WHERE id=?", (lid,))
+    conn.commit()
+    return True
+
+
+def archive_lesson(conn: sqlite3.Connection, lid: str,
+                   reason: str | None = None) -> dict | None:
+    """Human 归档：移出检索与投影，但保留正文、来源与审批历史。"""
+    row = conn.execute("SELECT * FROM lessons WHERE id=?", (lid,)).fetchone()
+    if row is None:
+        return None
+    lesson = _lesson_row(row, conn)
+    if str(lesson.get("status") or "") != "approved":
+        raise ConflictError("only approved lessons can be archived")
+    lifecycle = str(row["lifecycle"] or "active")
+    if lifecycle == "superseded":
+        raise ConflictError("superseded lessons cannot be archived")
+    normalized = str(reason or "manual").strip() or "manual"
+    if normalized not in ARCHIVE_REASONS:
+        raise ConflictError(
+            "archive reason must be one of: " + ", ".join(ARCHIVE_REASONS))
+    if lifecycle == "archived":
+        return lesson
+    conn.execute(
+        "UPDATE lessons SET lifecycle='archived', lifecycle_reason=?, "
+        "archived_at=? WHERE id=?", (normalized, now_iso(), lid))
+    conn.commit()
+    _invalidate_repo_catalog()
+    _rebuild_lesson_file_safe(conn, str(row["repo"] or "shared"))
+    return get_lesson(conn, lid)
+
+
+def restore_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
+    """只有 ready 的归档卡可以恢复；非 ready 明确拒绝，提示需先补全。"""
+    row = conn.execute("SELECT * FROM lessons WHERE id=?", (lid,)).fetchone()
+    if row is None:
+        return None
+    if str(row["status"] or "") != "approved":
+        raise ConflictError("only approved lessons can be restored")
+    if str(row["lifecycle"] or "active") != "archived":
+        raise ConflictError("lesson is not archived")
+    if not _lesson_row(row, None).get("ready"):
+        missing = "；".join(_lesson_row(row, None).get("submission_errors") or [])
+        message = "archived lesson is not ready to restore"
+        if missing:
+            message += f"; missing: {missing}"
+        raise ConflictError(message)
+    conn.execute(
+        "UPDATE lessons SET lifecycle='active', lifecycle_reason=NULL, "
+        "superseded_by=NULL, archived_at=NULL WHERE id=?", (lid,))
+    conn.commit()
+    _invalidate_repo_catalog()
+    _rebuild_lesson_file_safe(conn, str(row["repo"] or "shared"))
     return get_lesson(conn, lid)
 
 
@@ -1144,9 +1230,10 @@ def approve_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
         "UPDATE lessons SET status='approved', lifecycle='active', approved_at=? "
         "WHERE id=?", (now_iso(), lid)
     )
-    _append_lesson_file(repo, row["content"], jloads(row["tags_json"], []), row["source_task"])
     conn.commit()
     _invalidate_repo_catalog()
+    # 文件是 DB 的导出：提交后再重建；重建失败不回滚批准。
+    _rebuild_lesson_file_safe(conn, repo)
     return get_lesson(conn, lid)
 
 
@@ -1162,10 +1249,13 @@ def reject_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
 
 
 def delete_lesson(conn: sqlite3.Connection, lid: str) -> bool:
+    row = conn.execute("SELECT repo FROM lessons WHERE id=?", (lid,)).fetchone()
     knowledge_completion.cancel(conn, "lesson", lid)
     cur = conn.execute("DELETE FROM lessons WHERE id=?", (lid,))
     conn.commit()
     _invalidate_repo_catalog()
+    if cur.rowcount > 0 and row is not None:
+        _rebuild_lesson_file_safe(conn, str(row["repo"] or "shared"))
     return cur.rowcount > 0
 
 
@@ -1253,13 +1343,81 @@ def _lesson_path(repo: str) -> Path:
     return path
 
 
-def _append_lesson_file(repo: str, content: str, tags: list[str], source_task: str | None) -> None:
-    target = _lesson_path(repo)
-    target.parent.mkdir(parents=True, exist_ok=True)
+def _lesson_line(row) -> str:
+    tags = jloads(row["tags_json"], [])
     tag_text = " ".join(f"#{t}" for t in tags)
-    source = f" (source: {source_task})" if source_task else ""
-    with open(target, "a", encoding="utf-8") as fh:
-        fh.write(f"\n- {content} {tag_text}{source}\n")
+    source = f" (source: {row['source_task']})" if row["source_task"] else ""
+    trailing = f" {tag_text}" if tag_text else ""
+    return f"- {row['content']}{trailing}{source}"
+
+
+def _atomic_write_text(target: Path, text: str) -> None:
+    """同目录临时文件 + ``os.replace``，读者永远看不到半截导出。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(
+        prefix=".lessons-", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def rebuild_lesson_file(conn: sqlite3.Connection, repo: str) -> bool:
+    """从 DB 重建一个 repo 的 lessons.md（approved + active 才是导出集合）。"""
+    normalized = str(repo or "shared")
+    target = _lesson_path(normalized)
+    rows = [
+        row for row in conn.execute(
+            "SELECT * FROM lessons WHERE status='approved' AND lifecycle='active' "
+            "ORDER BY COALESCE(approved_at, created_at), id"
+        ).fetchall()
+        if str(row["repo"] or "shared") == normalized
+    ]
+    if not rows and not target.exists():
+        return True
+    text = "\n".join(_lesson_line(row) for row in rows)
+    _atomic_write_text(target, text + "\n" if text else "")
+    return True
+
+
+def _rebuild_lesson_file_safe(conn: sqlite3.Connection, repo: str) -> bool:
+    """重建失败只记录日志：DB 是事实源，下一次变更或迁移可重试。"""
+    try:
+        return rebuild_lesson_file(conn, repo)
+    except Exception:  # noqa: BLE001 —— 导出失败不影响数据库操作
+        logger.warning("lesson projection rebuild failed for repo %s",
+                       repo, exc_info=True)
+        return False
+
+
+def _lesson_repos_with_files() -> set[str]:
+    repos: set[str] = set()
+    if _lesson_path("shared").exists():
+        repos.add("shared")
+    root = Path(config.REPOS_DIR)
+    if root.exists():
+        for path in root.glob("*/.anvil/shared/lessons.md"):
+            repos.add(path.parents[2].name)
+    return repos
+
+
+def rebuild_all_lesson_files(conn: sqlite3.Connection) -> bool:
+    """迁移后首次重建：清理长期 append 留下的陈旧/重复行。"""
+    rows = conn.execute("SELECT DISTINCT repo FROM lessons").fetchall()
+    repos = {str(row["repo"] or "shared") for row in rows}
+    repos |= _lesson_repos_with_files()
+    ok = True
+    for repo in sorted(repos):
+        ok = _rebuild_lesson_file_safe(conn, repo) and ok
+    return ok
 
 
 # ---- proposals（角色演化审批，§9） ----------------------------------------

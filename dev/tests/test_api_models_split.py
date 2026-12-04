@@ -47,8 +47,9 @@ from anvil import api_models
 # Re-captured for v1.80.1/v1.80.2/v1.80.3/v1.80.5/v1.80.6: version-pinned `info.version` only;
 # no model or route changes in these patches.
 # Re-captured for #267: LessonOut lifecycle fields + GET /lessons/health.
+# Re-captured for #268: POST /lessons/{lid}/archive and /restore.
 # Re-captured for #269: LessonOut recall_count/last_recall_at (additive).
-OPENAPI_SHA256 = "95f95dbba176f374aec80873b5aaff9354e331236c9cabe16069cba6ae45bf43"
+OPENAPI_SHA256 = "d2305ea2e00f00176b5339eb9a725a9fb1643d3ac63ce64e4ad709ee00dfd07b"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
