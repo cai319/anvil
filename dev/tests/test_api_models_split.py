@@ -50,9 +50,11 @@ from anvil import api_models
 # Re-captured for #268: POST /lessons/{lid}/archive and /restore.
 # Re-captured for #269: LessonOut recall_count/last_recall_at (additive).
 # Re-captured for #270: GET /lessons/{lid}/similar, approve body replaces_lesson_id.
+# Re-captured for v1.80.7: version-pinned `info.version` only; no model or
+# route changes in the release bump.
 # Re-captured for the shared-lessons review fixes: LessonOut.source_repo, the
 # GET /lessons lifecycle query parameter, and typed archive/restore responses.
-OPENAPI_SHA256 = "e1f2ec4a4abb751dfe0e3765a3420c6d978483a6dc8ca9087001a44b8b18300f"
+OPENAPI_SHA256 = "85e68cf2c45048bf75461e8b773a4fd2e87d2b012b43665aaba1ffe3ca9dd31d"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
