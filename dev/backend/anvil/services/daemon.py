@@ -69,8 +69,25 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             self._heal_db()
             # 进程重启后不可能有存活子代理；把上次运行残留的 running 标 interrupted。
             self._heal_subagents()
-            self._idle_thread = threading.Thread(
+            self._ensure_idle_thread()
+
+    def _ensure_idle_thread(self) -> None:
+        """确保空闲扫描线程存活；线程异常退出后必须重建，不能重复 start()。
+
+        threading.Thread 只能启动一次：旧实现保存单个 Thread 对象，线程死亡后
+        其他角色 spawn 仍会对同一对象 start()，触发 "threads can only be
+        started once"，导致所有后续 run 直接 delivery_error。这里在锁内重建。
+        """
+        if not self.enabled or self._shutting_down or self._stop.is_set():
+            return
+        with self._guard:
+            current = self._idle_thread
+            if current is not None and current.is_alive():
+                return
+            thread = threading.Thread(
                 target=self._idle_loop, daemon=True, name="anvil-role-idle")
+            self._idle_thread = thread
+            thread.start()
 
     def _role(self, role: str) -> _Role:
         with self._guard:

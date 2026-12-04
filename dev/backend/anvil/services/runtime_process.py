@@ -208,8 +208,7 @@ class RuntimeProcessMixin:
         r.reader = threading.Thread(
             target=self._reader_loop, args=(r,), daemon=True, name=f"anvil-role-{r.role}")
         r.reader.start()
-        if self._idle_thread is not None and not self._idle_thread.is_alive():
-            self._idle_thread.start()
+        self._ensure_idle_thread()
 
     def _issue_token(self, conn, role: str) -> str:
         token = secrets.token_urlsafe(24)
@@ -643,37 +642,47 @@ class RuntimeProcessMixin:
         while not self._stop.wait(30):
             now = time.time()
             for r in list(self._roles.values()):
-                with r.lock:
-                    # 锁内重查：扫描到上锁之间可能已完成一次上下文切换/新唤醒。
-                    if r.switching:
-                        continue
-                    if not r.busy and r.queue:
-                        # 兜底：正常情况下 queue 会在 turn 边界或进程退出时刷新；
-                        # 若因异常窗口留下“空闲但有队列”，不能在 idle 扫描里忽略。
-                        logger.warning(
-                            "stale role queue detected role=%s queued=%s; resuming",
-                            r.role, len(r.queue),
-                        )
-                        self._log(
-                            r.role,
-                            f"[anvil] stale queue detected ({len(r.queue)}); resuming",
-                        )
-                        conn = open_conn(self.db_path)
-                        try:
-                            self._flush_next_locked(conn, r)
-                        except Exception:  # noqa: BLE001
-                            self._log(r.role, "[anvil] stale queue resume failed:\n"
-                                              + traceback.format_exc())
-                        finally:
-                            conn.close()
-                        continue
-                    if r.proc is None or r.busy:
-                        continue
-                    idle_minutes = (now - (r.last_active or now)) / 60.0
-                    if idle_minutes >= self.idle_release_minutes:
-                        self._slot_persist(r, status="idle")
-                        self._kill_locked(r, graceful=True)
-                        self._slot_persist(r, status="idle")
+                # 单个角色的异常不能杀死整个空闲扫描线程；否则后续所有 spawn
+                # 都会失去队列兜底。线程自身由 _ensure_idle_thread 负责重建。
+                try:
+                    with r.lock:
+                        # 锁内重查：扫描到上锁之间可能已完成一次上下文切换/新唤醒。
+                        if r.switching:
+                            continue
+                        if not r.busy and r.queue:
+                            # 兜底：正常情况下 queue 会在 turn 边界或进程退出时刷新；
+                            # 若因异常窗口留下“空闲但有队列”，不能在 idle 扫描里忽略。
+                            logger.warning(
+                                "stale role queue detected role=%s queued=%s; resuming",
+                                r.role, len(r.queue),
+                            )
+                            self._log(
+                                r.role,
+                                f"[anvil] stale queue detected ({len(r.queue)}); resuming",
+                            )
+                            conn = open_conn(self.db_path)
+                            try:
+                                self._flush_next_locked(conn, r)
+                            except Exception:  # noqa: BLE001
+                                self._log(r.role, "[anvil] stale queue resume failed:\n"
+                                                  + traceback.format_exc())
+                            finally:
+                                conn.close()
+                            continue
+                        if r.proc is None or r.busy:
+                            continue
+                        idle_minutes = (now - (r.last_active or now)) / 60.0
+                        if idle_minutes >= self.idle_release_minutes:
+                            self._slot_persist(r, status="idle")
+                            self._kill_locked(r, graceful=True)
+                            self._slot_persist(r, status="idle")
+                except Exception:  # noqa: BLE001 —— 单角色扫描失败不能杀死扫描线程
+                    logger.exception("idle scan failed role=%s", r.role)
+                    try:
+                        self._log(r.role, "[anvil] idle scan failed:\n"
+                                          + traceback.format_exc())
+                    except Exception:  # noqa: BLE001
+                        pass
 
     def _kill_locked(self, r: _Role, graceful: bool = True) -> None:
         proc = r.proc
