@@ -737,6 +737,7 @@ export function TemplateV2Inspector({ ws }: { ws: WorkflowTemplatesWorkspace }) 
                 </div>
                 <div className="wft-slot-fields">
                   <label className="wft-slot-field">
+                    <span>Meeple 名称</span>
                     <input value={slot.label} aria-label="Meeple 名称" placeholder="Meeple 名称"
                       disabled={!ws.editable}
                       onChange={(e) => {
@@ -791,10 +792,16 @@ function MeepleAddForm({ disabled, defaultKey, onAdd }: {
   useEffect(() => setKey(defaultKey), [defaultKey]);
   return (
     <div className="wft-add-meeple">
-      <input value={label} placeholder="中文名，如 实现者" disabled={disabled}
-        onChange={(e) => setLabel(e.target.value)} />
-      <input value={key} placeholder="meeple_key" maxLength={40} disabled={disabled}
-        onChange={(e) => setKey(e.target.value)} />
+      <label className="wft-slot-field">
+        <span>显示名称</span>
+        <input value={label} placeholder="如 实现者" disabled={disabled}
+          onChange={(e) => setLabel(e.target.value)} />
+      </label>
+      <label className="wft-slot-field">
+        <span>Meeple key</span>
+        <input value={key} placeholder="meeple_key" maxLength={40} disabled={disabled}
+          onChange={(e) => setKey(e.target.value)} />
+      </label>
       <button className="small" disabled={disabled || !label.trim()}
         onClick={() => {
           onAdd(label, key.trim() || defaultKey);

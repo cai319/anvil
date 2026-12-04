@@ -10,9 +10,9 @@ export const LEGACY_TEMPLATE_NOTE =
   + "新模板请使用 v2 的 Meeple / meeple_slot / meeple_key / default_role。";
 
 export const MEEPLE_SCOPE_NOTE =
-  "Meeple 是模板层的逻辑角色，不是具体 Role。工作流层通过 meeple_role_binding "
-  + "把 Meeple 映射到具体 role_slug；legacy bound_role（等同于 v2 的 default_role）"
-  + "只是模板默认建议，不是最终绑定。";
+  "Meeple 是模板层的逻辑角色槽位，不是具体 Role。工作流层通过 "
+  + "meeple_role_binding 把它映射到具体 role_slug；默认角色只是模板建议，"
+  + "不是最终绑定。内部 key 自动生成，不需要手工配置。";
 
 export const DRAFT_MAPPING_NOTE =
   "保存草案时会把 Meeple 映射回来源任务中的具体 Role（role_slug）。";
@@ -23,15 +23,9 @@ export const INVALID_MEEPLE_IDENTIFIER =
   "Meeple 标识需为 2–32 位小写英文、数字、- 或 _";
 export const DUPLICATE_MEEPLE_IDENTIFIER = "该 Meeple 标识已被其他 Meeple 使用";
 
-/** Step 的 Meeple 字段在 v1 中仍落盘为 role_slot，显式标注 legacy。 */
-export const STEP_MEEPLE_LABEL = "Meeple（legacy role_slot）";
-/** Loop 阶段同样使用 v1 的 role_slot 字段。 */
-export const LOOP_MEEPLE_LABEL = "Meeple（legacy role_slot）";
+export const STEP_MEEPLE_LABEL = "Meeple";
+export const LOOP_MEEPLE_LABEL = "Loop 阶段 Meeple";
 
 export function duplicateMeepleKeyMessage(role: string): string {
-  return `Meeple 标识已存在（legacy key: role_${role}）`;
-}
-
-export function legacySlotKeyTitle(): string {
-  return "legacy 内部 key（role_<Meeple 标识>）；v2 使用 meeple_key";
+  return `Meeple 标识已存在（内部 key: meeple_${role.replace(/-/g, "_")}）`;
 }

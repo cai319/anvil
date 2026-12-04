@@ -1,27 +1,12 @@
 /**
- * 待审 workflow 草案的只读展示模型。
+ * 待审 workflow 草案在任务会话里的只读展示模型。
  *
  * 草案是 concrete workflow tree，不是 v1 模板：loop 是 step-level 的，
  * cycles 可能来自运行时 Split Plan（from_step / artifact），loop.body 是
- * 该任务自定义的 Logical Step 序列。这里只做纯数据归一化，供任务审批页
- * 与模板工作台只读预览共用；不把草案降级成 v1 模板。
+ * 该任务自定义的 Logical Step 序列。这里只做纯数据归一化，供审批页展示。
  */
 
 type Rec = Record<string, unknown>;
-
-/**
- * 模板工作台一旦载入待审草案，就只能是只读预览。
- *
- * 草案是 concrete workflow tree；用 v1 编辑器保存会经 `definitionFromConcrete`
- * 降级并覆盖 `step.loop.body`。因此只要 draftSource 存在，所有保存入口都必须关闭。
- */
-export function draftWorkbenchReadOnly(draft: unknown): boolean {
-  return draft !== null && draft !== undefined;
-}
-
-export function canSaveDraftInWorkbench(draft: unknown): boolean {
-  return !draftWorkbenchReadOnly(draft);
-}
 
 function isRec(value: unknown): value is Rec {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -77,6 +62,8 @@ export type DraftCyclesSource =
 
 export interface DraftLoopView {
   kind: string | null;
+  entry: string[];
+  acceptance: string[];
   body: DraftLogicalStepView[];
   description: string;
   cycles: DraftCyclesSource;
@@ -169,6 +156,8 @@ export function stepLoopView(step: unknown): DraftLoopView | null {
   const body = rawBody.map(logicalStepView);
   return {
     kind: text(loop.kind) || null,
+    entry: texts(loop.entry),
+    acceptance: texts(loop.acceptance),
     body,
     description: body.map((item) => item.id).join(" → "),
     cycles: cycleSource(loop),

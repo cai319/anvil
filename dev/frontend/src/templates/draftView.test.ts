@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  canSaveDraftInWorkbench,
   draftStepViews,
   draftSummaryNote,
-  draftWorkbenchReadOnly,
   stepLoopView,
 } from "./draftView";
 
@@ -168,19 +166,5 @@ describe("draftSummaryNote", () => {
     });
     expect(note).toContain("legacy");
     expect(note).toContain("六阶段");
-  });
-});
-
-describe("draft workbench save guard", () => {
-  const pending = { status: "pending", kind: "workflow" } as const;
-
-  it("keeps a pending workflow draft read-only in the template workbench", () => {
-    expect(draftWorkbenchReadOnly(pending)).toBe(true);
-    expect(canSaveDraftInWorkbench(pending)).toBe(false);
-  });
-
-  it("leaves normal template editing unchanged", () => {
-    expect(draftWorkbenchReadOnly(null)).toBe(false);
-    expect(canSaveDraftInWorkbench(null)).toBe(true);
   });
 });

@@ -13,6 +13,16 @@ function LoopBody({ loop }: { loop: DraftLoopView }) {
       <div className="muted">
         {loop.cycles.label} · {loop.cycles.note}
       </div>
+      {loop.entry.length > 0 && (
+        <div className="muted" style={{ margin: "2px 0" }}>
+          Loop 级入口：{loop.entry.join("；")}
+        </div>
+      )}
+      {loop.acceptance.length > 0 && (
+        <div className="muted" style={{ margin: "2px 0" }}>
+          Loop 级验收：{loop.acceptance.join("；")}
+        </div>
+      )}
       {loop.kind === "refactor" && (
         <div className="muted" style={{ margin: "2px 0" }}>
           重构阶段：expand → migrate → contract
@@ -81,7 +91,7 @@ export function DraftWorkflowView({ tree }: { tree: BoardDraft["tree"] }) {
           {steps.map((step) => (
             <li key={step.id}>
               {step.id} {step.title}{" -> "}{step.assignment}
-              {step.kind === "plan_slices" ? "（循环计划）" : ""}
+              {step.kind === "plan_slices" ? "（切片计划）" : ""}
               {step.kind === "decision" ? "（决策）" : ""}
               {step.dependsOn.length > 0 && `（依赖 ${step.dependsOn.join("、")}）`}
               {step.entry.length > 0 && (

@@ -1,6 +1,8 @@
 """v1.8x #214: Template v2 with Meeple and Logical Steps."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from anvil.db import connect
@@ -1044,3 +1046,42 @@ def test_migrate_template_to_v2_rejects_v2_template(tmp_path):
             templates_service.migrate_template_to_v2(conn, tpl["id"])
     finally:
         conn.close()
+
+
+def test_v1_template_preserves_step_level_loop_body():
+    """#271: a v1 template can carry a concrete step-level loop body."""
+    definition = {
+        "schema_version": 1,
+        "role_slots": [
+            {"key": "role_pm", "label": "PM", "role": "picky-pm"},
+            {"key": "role_dev", "label": "开发", "role": "web-game-developer"},
+        ],
+        "steps": [
+            {"id": "S1", "title": "切片计划", "kind": "plan_slices",
+             "role_slot": "role_pm"},
+            {"id": "S2", "title": "逐切片复审", "role_slot": "role_pm",
+             "loop": {
+                 "kind": "delivery",
+                 "entry": ["S1 已产出 cycle 列表"],
+                 "acceptance": ["每个 cycle 均有结论"],
+                 "cycles": {"from_step": "S1"},
+                 "body": [
+                     {"id": "audit", "title": "审查", "role_slot": "role_dev",
+                      "entry": ["基线可读"], "acceptance": ["发现已记录"]},
+                     {"id": "decide", "title": "决策", "role_slot": "role_pm"},
+                 ],
+             }},
+        ],
+    }
+    assert templates_service.used_slot_keys(definition) == {"role_pm", "role_dev"}
+    compiled = templates_service.compile_definition(
+        definition, {"role_pm": "picky-pm", "role_dev": "web-game-developer"})
+    loop = compiled["steps"][1]["loop"]
+    body = loop["body"]
+    assert loop["entry"] == ["S1 已产出 cycle 列表"]
+    assert loop["acceptance"] == ["每个 cycle 均有结论"]
+    assert body[0]["entry"] == ["基线可读"]
+    assert body[0]["acceptance"] == ["发现已记录"]
+    assert [item["role"] for item in body] == ["web-game-developer", "picky-pm"]
+    assert loop["cycles"] == {"from_step": "S1"}
+    assert "role_slot" not in json.dumps(compiled)

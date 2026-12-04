@@ -275,7 +275,10 @@ def _brief_block(task: dict) -> str:
                if brief.get("plan_shape_rationale") else ""))
     lines.append(
         "- 规则：不得重复拷问已确认内容；遵守确认的强度与计划形态；"
-        "每个静态 step 与 loop 的每个阶段都要写 entry（入口准则）与 acceptance（出口准则）；"
+        "每个静态 step 写 entry/acceptance；step-level loop 对象本身写 "
+        "loop.entry/loop.acceptance（整轮/cycle 级要求，1–2 条，缺失只提示不拒绝）；"
+        "loop 的每个 body 阶段写 entry/acceptance（阶段/slice 级）；"
+        "loop 级 acceptance 不替代 body 阶段 acceptance；"
         "简报验收必须逐条覆盖或显式 deferred，运行期切片只继承阶段准则、不回看简报；"
         "若本轮 human 消息与简报冲突，不要产草案，先 `anvil task mention --to human` "
         "说明冲突并等待重新澄清。")
