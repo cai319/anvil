@@ -5,12 +5,11 @@ import { ClarifyQuestions, parseClarifyQuestions } from "../../components/Clarif
 import { DecisionCard } from "../../components/DecisionCard";
 import { parseDecisionCard } from "../../decisionCard";
 import { DraftParticipants } from "../../components/DraftParticipants";
+import { DraftWorkflowView } from "../../components/DraftWorkflowView";
 import { RoleAvatar } from "../../components/RoleAvatar";
 import { Icon } from "../../components/Icon";
 import { confirmDialog, promptDialog } from "../../components/dialogs";
 import { formatClock } from "../../time";
-import { CYCLE_TERM } from "../../sliceModel";
-import { cyclePhaseOf } from "../../workflowView";
 import { runStatusLabel } from "../../statusPresentation";
 import { stripSliceCriteria } from "../../internalMarkers";
 import { TaskSidePanel } from "./TaskSidePanel";
@@ -551,12 +550,6 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                         ? <> · {d.tree.children.length} 个子任务</>
                         : null}
                   </div>
-                  {d.tree?.loop && (
-                    <div className="muted">
-                      动态循环：循环计划步骤由执行角色运行时盘点项目后产出；
-                      {"服务端按 loop 模板为每个迭代生成 execute -> verify -> fix -> verify2 -> decide 小闭环（每行是一个块）。"}
-                    </div>
-                  )}
                   {d.kind === "workflow" && <DraftParticipants draftId={d.id} />}
                   {d.kind === "workflow_revision" && d.tree?.impact && (
                     <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
@@ -568,60 +561,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                       )}
                     </div>
                   )}
-                  {d.tree?.steps?.length ? (
-                    <ul className="muted" style={{ margin: "6px 0", paddingLeft: 18 }}>
-                      {d.tree.steps.map((s, i) => (
-                        <li key={s.id ?? i}>
-                          {s.id ? `${s.id} ` : ""}{s.title}{" -> "}{s.role ?? "未指派"}
-                          {s.kind === "plan_slices" ? "（循环计划）" : ""}
-                          {s.depends_on?.length ? `（依赖 ${s.depends_on.join("、")}）` : ""}
-                          {s.loop?.kind === "refactor" && (
-                            <div className="muted" style={{ margin: "2px 0" }}>
-                              重构阶段：expand → migrate → contract
-                            </div>
-                          )}
-                          {Array.isArray(s.loop?.cycles)
-                            && s.loop.cycles.some((c) => typeof c === "object" && c !== null) && (
-                            <ul className="draft-cycle-specs"
-                              style={{ margin: "2px 0 0", paddingLeft: 16 }}>
-                              {s.loop.cycles.map((c, ci) => {
-                                if (typeof c !== "object" || c === null) return null;
-                                const phase = cyclePhaseOf(c.phase);
-                                const details = [
-                                  c.delivers?.length
-                                    ? `交付：${c.delivers.join("；")}` : "",
-                                  c.acceptance?.length
-                                    ? `验收：${c.acceptance.join("；")}` : "",
-                                  c.blocked_by?.length
-                                    ? `阻塞：${c.blocked_by.join("、")}` : "",
-                                ].filter(Boolean);
-                                return (
-                                  <li key={c.key ?? c.id ?? ci}>
-                                    {CYCLE_TERM} {c.title || c.key || c.id}
-                                    {phase && (
-                                      <span className="muted"> · 阶段 {phase}</span>
-                                    )}
-                                    {details.length > 0 && (
-                                      <span className="muted"> · {details.join(" · ")}</span>
-                                    )}
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : d.tree?.children ? (
-                    <ul className="muted" style={{ margin: "6px 0", paddingLeft: 18 }}>
-                      {d.tree.children.map((c, i) => (
-                        <li key={c.id ?? i}>
-                          {c.title}{" -> "}{c.role ?? "未指派"}
-                          {c.depends_on?.length ? `（依赖 ${c.depends_on.join("、")}）` : ""}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
+                  <DraftWorkflowView tree={d.tree} />
                   {d.tree?.feedback_rules?.length ? (
                     <div className="muted">反馈路径：{d.tree.feedback_rules.join("；")}</div>
                   ) : null}
@@ -633,7 +573,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                   <div className="card-actions">
                     {d.kind === "workflow" && (
                       <a className="small button-like" href={`/templates?draft=${encodeURIComponent(d.id)}`}>
-                        在模板工作台编辑
+                        在模板工作台只读预览
                       </a>
                     )}
                     <button
