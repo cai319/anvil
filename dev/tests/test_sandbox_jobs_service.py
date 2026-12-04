@@ -6,6 +6,7 @@ import pytest
 from anvil.db import connect
 from anvil.services import findings as findings_service
 from anvil.services import inbox as inbox_service
+from anvil.services import roles as roles_service
 from anvil.services import sandbox, tasks as tasks_service
 
 
@@ -20,7 +21,9 @@ def _raw(**over) -> dict:
 
 
 def _conn(tmp_path):
-    return connect(str(tmp_path / "t.db"))
+    conn = connect(str(tmp_path / "t.db"))
+    roles_service.create(conn, slug="pm", display_name="pm", definition={})
+    return conn
 
 
 def test_reconcile_jobs_startup_cleans_strict_orphans(tmp_path, monkeypatch):

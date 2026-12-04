@@ -15,9 +15,16 @@ from anvil.util import ConflictError, now_iso
 from tests.conftest import seed_task_row as _task
 
 
+def _seed_roles(conn):
+    from anvil.services import roles as roles_service
+    for slug in ("qa", "lead"):
+        roles_service.create(conn, slug=slug, display_name=slug, definition={})
+
+
 def test_gate_submit_creates_packet_and_records_decision(tmp_path):
     conn = connect(str(tmp_path / "p.db"))
     _task(conn)
+    _seed_roles(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "设计评审", "role": "dev", "gate": True,
          "reviewer": "qa", "acceptance": ["覆盖接口契约"]}]})
@@ -41,6 +48,7 @@ def test_gate_submit_creates_packet_and_records_decision(tmp_path):
 def test_decision_step_records_reject(tmp_path):
     conn = connect(str(tmp_path / "d.db"))
     _task(conn)
+    _seed_roles(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},
         {"id": "D1", "title": "验收决策", "role": "lead", "kind": "decision",
@@ -61,6 +69,7 @@ def test_decision_step_records_reject(tmp_path):
 def test_ai_approval_escalates_on_configured_or_unmet_triggers(tmp_path):
     conn = connect(str(tmp_path / "t.db"))
     _task(conn)
+    _seed_roles(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},
         {"id": "D1", "title": "发布验收", "role": "lead", "kind": "decision",
@@ -92,6 +101,7 @@ def test_ai_approval_escalates_on_configured_or_unmet_triggers(tmp_path):
 def test_gate_reject_can_widen_rework_scope(tmp_path):
     conn = connect(str(tmp_path / "r.db"))
     _task(conn)
+    _seed_roles(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S0", "title": "实现", "role": "dev"},
         {"id": "S1", "title": "评审", "role": "qa", "gate": True,
@@ -132,6 +142,7 @@ def test_evidence_normalization_rejects_unsafe_paths():
 def test_evidence_required_blocks_submit(tmp_path):
     conn = connect(str(tmp_path / "e.db"))
     _task(conn)
+    _seed_roles(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev", "evidence_required": True},
     ]})
@@ -147,6 +158,7 @@ def test_evidence_required_blocks_submit(tmp_path):
 def test_human_authority_decision_skips_ai_run_and_opens_packet(tmp_path):
     conn = connect(str(tmp_path / "h.db"))
     _task(conn)
+    _seed_roles(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},
         {"id": "D1", "title": "人工验收", "role": "lead", "kind": "decision",
@@ -178,6 +190,7 @@ def test_human_authority_decision_skips_ai_run_and_opens_packet(tmp_path):
 def test_joint_authority_ai_recommends_then_human_approves(tmp_path):
     conn = connect(str(tmp_path / "j.db"))
     _task(conn)
+    _seed_roles(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},
         {"id": "D1", "title": "联合验收", "role": "lead", "kind": "decision",
@@ -201,6 +214,7 @@ def test_joint_authority_ai_recommends_then_human_approves(tmp_path):
 def test_gate_review_rejects_superseded_packet_id(tmp_path):
     conn = connect(str(tmp_path / "p.db"))
     _task(conn)
+    _seed_roles(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "审核", "role": "dev", "gate": True}]})
     conn.execute(
@@ -219,6 +233,7 @@ def test_gate_review_rejects_superseded_packet_id(tmp_path):
 def test_gate_review_requires_ack_for_stale_evidence(tmp_path):
     conn = connect(str(tmp_path / "p2.db"))
     _task(conn)
+    _seed_roles(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "审核", "role": "dev", "gate": True}]})
     old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
@@ -241,6 +256,7 @@ def test_gate_review_requires_ack_for_stale_evidence(tmp_path):
 def test_human_decision_requires_ack_for_stale_evidence(tmp_path):
     conn = connect(str(tmp_path / "p3.db"))
     _task(conn)
+    _seed_roles(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},
         {"id": "D1", "title": "人工验收", "role": "lead", "kind": "decision",
@@ -281,6 +297,7 @@ def test_packet_staleness_is_recomputed_from_captured_at():
 def test_stale_evidence_blocks_ai_approve_and_escalates(tmp_path):
     conn = connect(str(tmp_path / "s.db"))
     _task(conn)
+    _seed_roles(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},
         {"id": "D1", "title": "验收", "role": "lead", "kind": "decision",

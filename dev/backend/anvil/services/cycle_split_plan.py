@@ -26,6 +26,59 @@ def _plan_hash(plan: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def canonical_loop_item_id(conn: sqlite3.Connection, workflow_id: str,
+                           value: object) -> str:
+    """Resolve a loop step id or canonical loop id to the read model id.
+
+    The execution read model identifies a loop as
+    ``_hid("loop_", workflow_id, loop_id)``. Producers and the UI may know the
+    readable step id (``deliver``); publishing with that raw value would orphan
+    the cycles/slices from the loop read model, so normalize at the boundary.
+    Unknown ids are rejected when the workflow actually declares loops.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM workflow_nodes WHERE workflow_id=? AND "
+            "loop_item_id=? AND node_kind='loop_step' LIMIT 1",
+            (workflow_id, raw)).fetchone()
+        if row is not None:
+            return raw
+    except sqlite3.Error:
+        pass
+    headers: list[str] = []
+    try:
+        headers = [
+            str(row["step_id"]) for row in conn.execute(
+                "SELECT step_id FROM workflow_steps WHERE workflow_id=? "
+                "AND slice_kind='loop_header' ORDER BY step_id",
+                (workflow_id,))
+            if row["step_id"]
+        ]
+    except sqlite3.Error:
+        pass
+    for step_id in headers:
+        canonical = _hid("loop_", workflow_id, step_id)
+        if raw in (step_id, canonical):
+            return canonical
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM cycles WHERE workflow_id=? AND loop_item_id=? "
+            "LIMIT 1", (workflow_id, raw)).fetchone()
+        if row is not None:
+            return raw
+    except sqlite3.Error:
+        pass
+    if headers:
+        raise ConflictError(
+            f"unknown loop_item_id {raw!r} for workflow {workflow_id}; "
+            "use a loop header step id or its canonical loop_item_id")
+    # Legacy workflows without a loop header keep the producer-provided id.
+    return raw
+
+
 def _producer(conn: sqlite3.Connection, workflow_id: str,
               producer_slice_id: str) -> None:
     row = conn.execute(
@@ -56,7 +109,7 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
         return errors + ["plan.cycles must be a non-empty list"]
     if len(cycles) > MAX_CYCLES:
         errors.append(f"plan has {len(cycles)} cycles; max is {MAX_CYCLES}")
-    keys: list[str] = []
+    key_index: dict[str, int] = {}
     total = 0
     for index, cycle in enumerate(cycles):
         where = f"cycles[{index}]"
@@ -66,9 +119,10 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
         key = str(cycle.get("cycle_key") or cycle.get("key") or "").strip()
         if not key:
             errors.append(f"{where} is missing cycle_key")
-        elif key in keys:
+        elif key in key_index:
             errors.append(f"{where} duplicate cycle_key {key}")
-        keys.append(key)
+        else:
+            key_index[key] = index
         materials = cycle.get("materials")
         if not isinstance(materials, list) or not materials:
             errors.append(f"{where} must declare at least one material")
@@ -83,11 +137,29 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
                         material.get("ref") or material.get("digest")
                         or material.get("archived_path")):
                     errors.append(f"{where}.materials must_read needs ref/digest/archive")
-        order = cycle.get("slice_order") or cycle.get("logical_steps")
-        if not isinstance(order, list) or not order:
+        raw_order = cycle.get("slice_order") or cycle.get("logical_steps")
+        if not isinstance(raw_order, list) or not raw_order:
             errors.append(f"{where}.slice_order must be non-empty")
         else:
-            total += len(order)
+            logical_ids: list[str] = []
+            for entry in raw_order:
+                if isinstance(entry, dict):
+                    logical_id = str(
+                        entry.get("logical_step_id") or entry.get("id") or "").strip()
+                else:
+                    logical_id = str(entry).strip()
+                if not logical_id:
+                    errors.append(f"{where}.slice_order has an empty logical step id")
+                elif logical_id in logical_ids:
+                    errors.append(
+                        f"{where}.slice_order duplicate logical step id {logical_id}")
+                else:
+                    logical_ids.append(logical_id)
+            total += len(logical_ids)
+            entry_id = str(cycle.get("entry_logical_step_id") or "").strip()
+            if entry_id and entry_id not in logical_ids:
+                errors.append(
+                    f"{where}.entry_logical_step_id {entry_id} is not in slice_order")
         overrides = cycle.get("role_overrides")
         if overrides is not None and not isinstance(overrides, dict):
             errors.append(f"{where}.role_overrides must be an object")
@@ -96,17 +168,28 @@ def validate_split_plan(conn: sqlite3.Connection, workflow_id: str,
             errors.append(f"{where}.blocked_by must be a list")
     if total > MAX_SLICES:
         errors.append(f"plan expands to {total} slices; max is {MAX_SLICES}")
-    known = set(keys)
     for index, cycle in enumerate(cycles):
-        for dep in (cycle.get("blocked_by") or []) if isinstance(cycle, dict) else []:
-            if str(dep) not in known:
+        if not isinstance(cycle, dict):
+            continue
+        seen_deps: set[str] = set()
+        for dep in cycle.get("blocked_by") or []:
+            dep_key = str(dep).strip()
+            if not dep_key or dep_key not in key_index:
                 errors.append(f"cycles[{index}] blocked_by {dep} is not in this plan")
+            elif key_index[dep_key] >= index:
+                errors.append(
+                    f"cycles[{index}] blocked_by {dep_key} must reference an earlier cycle")
+            elif dep_key in seen_deps:
+                errors.append(f"cycles[{index}] duplicate blocked_by {dep_key}")
+            else:
+                seen_deps.add(dep_key)
     return errors
 
 
 def submit_split_plan(conn: sqlite3.Connection, workflow_id: str,
                       loop_item_id: str, producer_slice_id: str,
                       plan: dict, *, created_by: str = "role") -> dict:
+    loop_item_id = canonical_loop_item_id(conn, workflow_id, loop_item_id)
     errors = validate_split_plan(
         conn, workflow_id, loop_item_id, producer_slice_id, plan)
     if errors:
@@ -135,6 +218,83 @@ def submit_split_plan(conn: sqlite3.Connection, workflow_id: str,
         "SELECT * FROM cycle_split_plans WHERE plan_id=?", (plan_id,)).fetchone())
 
 
+def _advanced_reason(conn: sqlite3.Connection, cycle_id: str) -> str:
+    """Return a human-readable reason a Cycle cannot be replaced, if any."""
+    row = conn.execute(
+        "SELECT slice_id, status FROM workflow_slices WHERE cycle_id=? AND ("
+        "COALESCE(status,'') NOT IN ('pending','skipped') "
+        "OR run_id IS NOT NULL OR lease_id IS NOT NULL) LIMIT 1",
+        (cycle_id,)).fetchone()
+    if row is not None:
+        return f"slice {row['slice_id']} is {row['status']}"
+    for table in ("cycle_working_sets", "candidate_versions",
+                  "agent_evidence", "acceptance_evidence"):
+        try:
+            found = conn.execute(
+                f"SELECT 1 FROM {table} WHERE cycle_id=? LIMIT 1",
+                (cycle_id,)).fetchone()
+        except sqlite3.Error:
+            continue
+        if found is not None:
+            return f"{table} exists"
+    try:
+        pending = conn.execute(
+            "SELECT 1 FROM decision_requests WHERE state='pending' AND slice_id IN "
+            "(SELECT slice_id FROM workflow_slices WHERE cycle_id=?) LIMIT 1",
+            (cycle_id,)).fetchone()
+    except sqlite3.Error:
+        pending = None
+    if pending is not None:
+        return "human decision is pending"
+    return ""
+
+
+def _loop_item_aliases(conn: sqlite3.Connection, workflow_id: str,
+                       loop_item_id: str) -> list[str]:
+    """Canonical loop id plus legacy raw loop-step ids for the same loop."""
+    aliases = {loop_item_id}
+    try:
+        rows = conn.execute(
+            "SELECT step_id FROM workflow_steps WHERE workflow_id=? "
+            "AND slice_kind='loop_header'", (workflow_id,)).fetchall()
+    except sqlite3.Error:
+        rows = []
+    for row in rows:
+        step_id = str(row["step_id"] or "")
+        if step_id and _hid("loop_", workflow_id, step_id) == loop_item_id:
+            aliases.add(step_id)
+    return sorted(aliases)
+
+
+def _drop_revised_cycles(conn: sqlite3.Connection, workflow_id: str,
+                         loop_item_ids: list[str]) -> None:
+    """Replace an earlier plan's Cycles for the same loop, only if untouched."""
+    marks = ",".join("?" for _ in loop_item_ids)
+    rows = conn.execute(
+        f"SELECT cycle_id, cycle_key FROM cycles WHERE workflow_id=? AND "
+        f"loop_item_id IN ({marks}) ORDER BY cycle_key",
+        (workflow_id, *loop_item_ids)).fetchall()
+    if not rows:
+        return
+    blocked = [
+        f"{row['cycle_key']} ({reason})"
+        for row in rows
+        if (reason := _advanced_reason(conn, row["cycle_id"]))
+    ]
+    if blocked:
+        raise ConflictError(
+            "cannot replace cycles that already advanced: "
+            + ", ".join(blocked)
+            + "; publish a revision before execution starts")
+    ids = [str(row["cycle_id"]) for row in rows]
+    marks = ",".join("?" for _ in ids)
+    conn.execute(
+        f"DELETE FROM cycle_materials WHERE cycle_id IN ({marks})", ids)
+    from .loop_slices import discard_cycle_slices
+    discard_cycle_slices(conn, ids)
+    conn.execute(f"DELETE FROM cycles WHERE cycle_id IN ({marks})", ids)
+
+
 def publish_split_plan(conn: sqlite3.Connection, plan_id: str) -> dict:
     row = conn.execute(
         "SELECT * FROM cycle_split_plans WHERE plan_id=?", (plan_id,)).fetchone()
@@ -147,9 +307,20 @@ def publish_split_plan(conn: sqlite3.Connection, plan_id: str) -> dict:
     plan = json.loads(row["plan_json"])
     now = now_iso()
     try:
+        loop_item_id = canonical_loop_item_id(
+            conn, row["workflow_id"], row["loop_item_id"])
+        if loop_item_id != row["loop_item_id"]:
+            conn.execute(
+                "UPDATE cycle_split_plans SET loop_item_id=? WHERE plan_id=?",
+                (loop_item_id, plan_id))
+        # A revised plan for the same loop replaces its Cycles atomically.
+        # Advanced Cycles are never discarded; the conflict names the blocker.
+        loop_aliases = _loop_item_aliases(
+            conn, row["workflow_id"], loop_item_id)
+        _drop_revised_cycles(conn, row["workflow_id"], loop_aliases)
         for cycle in plan.get("cycles") or []:
             key = str(cycle.get("cycle_key") or cycle.get("key") or "")
-            cycle_id = _hid("cyc_", row["workflow_id"], row["loop_item_id"], key)
+            cycle_id = _hid("cyc_", row["workflow_id"], loop_item_id, key)
             order = cycle.get("slice_order") or cycle.get("logical_steps") or []
             conn.execute(
                 "INSERT INTO cycles "
@@ -158,7 +329,7 @@ def publish_split_plan(conn: sqlite3.Connection, plan_id: str) -> dict:
                 "role_overrides_json, state, split_plan_id, "
                 "entry_logical_step_id, created_at) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (cycle_id, row["workflow_id"], row["loop_item_id"], key,
+                (cycle_id, row["workflow_id"], loop_item_id, key,
                  str(cycle.get("title") or key),
                  json.dumps(cycle.get("delivers") or [], ensure_ascii=False),
                  json.dumps(cycle.get("acceptance") or [], ensure_ascii=False),
@@ -186,9 +357,27 @@ def publish_split_plan(conn: sqlite3.Connection, plan_id: str) -> dict:
         conn.execute(
             "UPDATE cycle_split_plans SET state='published', published_at=? "
             "WHERE plan_id=?", (now, plan_id))
+        # Every other plan for this loop is stale: a revised plan replaced its
+        # cycles, and older planned revisions would now conflict. Never leave
+        # one permanently in ``planned`` or claiming to own deleted cycles.
+        alias_marks = ",".join("?" for _ in loop_aliases)
+        conn.execute(
+            "UPDATE cycle_split_plans SET state='rejected', rejection_reason=? "
+            f"WHERE workflow_id=? AND loop_item_id IN ({alias_marks}) "
+            "AND plan_id<>? AND state IN ('planned','validated','published')",
+            (f"superseded by {plan_id}", row["workflow_id"],
+             *loop_aliases, plan_id))
         from .loop_slices import instantiate_cycle_slices
         instantiate_cycle_slices(conn, plan_id)
         conn.commit()
+    except ConflictError as exc:
+        conn.rollback()
+        conn.execute(
+            "UPDATE cycle_split_plans SET state='rejected', rejection_reason=? "
+            "WHERE plan_id=? AND state IN ('planned','validated')",
+            (str(exc), plan_id))
+        conn.commit()
+        raise
     except BaseException:
         conn.rollback()
         raise

@@ -91,6 +91,8 @@ def test_task_role_states_loader_uses_runtime_and_claim(tmp_path):
 
     conn = connect(str(tmp_path / "s.db"))
     try:
+        from anvil.services import roles as roles_service
+        roles_service.create(conn, slug="dev", display_name="dev", definition={})
         task = tasks_service.create(
             conn, title="T", assignee="dev", assignees=["dev"])
         conn.execute(
@@ -120,6 +122,8 @@ def test_task_role_states_prefers_step_run_over_later_failed_mention(tmp_path):
 
     conn = connect(str(tmp_path / "s2.db"))
     try:
+        from anvil.services import roles as roles_service
+        roles_service.create(conn, slug="dev", display_name="dev", definition={})
         task = tasks_service.create(
             conn, title="T", assignee="dev", assignees=["dev"])
         wf = workflow_service.create_workflow(

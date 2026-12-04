@@ -50,7 +50,14 @@ async def test_poc_job_api_exposes_canonical_tier_and_poc_job_id(
 
 @pytest.mark.asyncio
 async def test_check_job_api_exposes_canonical_tier_and_coordinate_fields(
-        client):
+        client, app):
+    from anvil.db import open_conn
+    from anvil.services import roles as roles_service
+    conn = open_conn(app.state.db_path)
+    try:
+        roles_service.create(conn, slug="pm", display_name="pm", definition={})
+    finally:
+        conn.close()
     created = await client.post(
         f"{API}/tasks",
         json=task_payload(id_="T-COORD", assignees=["pm"]),

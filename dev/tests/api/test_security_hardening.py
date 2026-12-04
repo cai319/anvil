@@ -32,7 +32,15 @@ def secure_app(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "USER_RUNTIMES_DIR", data / "runtimes")
     monkeypatch.setattr(config, "FRONTEND_DIST", dist)
     monkeypatch.setattr(config, "AUTH_TOKEN", "")
-    return create_app({"db_url": f"sqlite+aiosqlite:///{tmp_path}/secure.db", "test_auth": False})
+    app = create_app({"db_url": f"sqlite+aiosqlite:///{tmp_path}/secure.db", "test_auth": False})
+    from anvil.services import roles as roles_service
+    conn = open_conn(app.state.db_path)
+    try:
+        for slug in ("dev", "qa-role", "pm", "developer", "auditor"):
+            roles_service.create(conn, slug=slug, display_name=slug, definition={})
+    finally:
+        conn.close()
+    return app
 
 
 @pytest.fixture

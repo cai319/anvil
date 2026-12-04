@@ -52,7 +52,7 @@ PLAN = {
                 {"logical_step_id": "build", "title": "构建",
                  "depends_on": ["impl"]},
                 {"logical_step_id": "verify", "title": "验证",
-                 "depends_on": ["build"], "verifier_role": "tester"},
+                 "depends_on": ["build"], "verifier_role": "auditor"},
             ],
         },
     ]
@@ -73,7 +73,7 @@ def _conn(tmp_path):
     conn.execute(
         "INSERT INTO tasks (id,title,status,created_at,updated_at) "
         "VALUES ('T1','ws','todo',?,?)", (now, now))
-    for slug in ("developer", "tester"):
+    for slug in ("developer", "tester", "auditor"):
         roles_service.create(conn, slug=slug, display_name=slug, definition={})
     conn.commit()
     wf = wf_service.create_workflow(conn, "T1", {
@@ -378,7 +378,7 @@ async def test_working_set_http_api(client, app):
         conn.execute(
             "INSERT INTO tasks (id,title,status,created_at,updated_at) "
             "VALUES ('T-API','ws api','todo',?,?)", (now_iso(), now_iso()))
-        for slug in ("developer", "tester"):
+        for slug in ("developer", "tester", "auditor"):
             roles_service.create(conn, slug=slug, display_name=slug,
                                  definition={})
         conn.commit()

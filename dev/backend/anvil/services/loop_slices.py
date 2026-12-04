@@ -61,6 +61,28 @@ def _step_slice_ids(conn: sqlite3.Connection, workflow_id: str,
     return [str(row["slice_id"]) for row in rows]
 
 
+def _as_list(value: object) -> list:
+    """Normalize a criteria value that may already be a JSON string.
+
+    Cycle rows store ``entry_json``/``acceptance_json`` as JSON text. Treating
+    that text as a value and calling ``json.dumps`` again double-encodes it, so
+    context packets would render a quoted JSON blob instead of list items.
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        try:
+            value = json.loads(text)
+        except (TypeError, ValueError):
+            return [text]
+    if isinstance(value, (list, tuple)):
+        return [item for item in value]
+    return [value]
+
+
 def _logical_steps(cycle: dict) -> list[dict]:
     raw = cycle.get("logical_steps")
     if isinstance(raw, list) and raw:
@@ -155,6 +177,10 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                 or overrides.get(lid)
                 or cycle.get("default_role")
                 or "unassigned")
+            from .workflow_definition._shared import _validated_verifier
+            verifier = _validated_verifier(
+                conn, logical.get("verifier_role"), role,
+                where=f"logical step {lid}")
             values = (
                 _hid("wfs_", workflow_id, slice_id, lid),
                 workflow_id,
@@ -170,14 +196,17 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                 role,
                 "cycle" if overrides.get(lid) else "workflow",
                 logical.get("instructions"),
-                json.dumps(logical.get("entry") or cycle.get("entry_json") or [],
-                           ensure_ascii=False),
-                json.dumps(logical.get("acceptance") or cycle.get("acceptance_json") or [],
-                           ensure_ascii=False),
+                json.dumps(_as_list(
+                    logical.get("entry") or (
+                        cycle.get("entry_json") if lid == entry_id else None)),
+                    ensure_ascii=False),
+                json.dumps(_as_list(
+                    logical.get("acceptance") or cycle.get("acceptance_json")),
+                    ensure_ascii=False),
                 json.dumps(deps, ensure_ascii=False),
                 json.dumps(definition_deps, ensure_ascii=False),
                 json.dumps(blocked_by, ensure_ascii=False),
-                logical.get("verifier_role"),
+                verifier,
                 logical.get("contract"),
                 1 if logical.get("gate") else 0,
                 1 if logical.get("subagent_hint") else 0,
@@ -206,6 +235,21 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
                     "cycle_blocked_by": blocked_by,
                 })
     return created
+
+
+def discard_cycle_slices(conn: sqlite3.Connection, cycle_ids: list[str]) -> int:
+    """Remove instantiated Slices for Cycles being replaced by a new plan.
+
+    Callers must establish that the Cycles have not advanced. This stays in
+    this module because ``workflow_slices`` has a single lifecycle writer.
+    """
+    ids = [str(cycle_id) for cycle_id in cycle_ids if str(cycle_id).strip()]
+    if not ids:
+        return 0
+    marks = ",".join("?" for _ in ids)
+    cur = conn.execute(
+        f"DELETE FROM workflow_slices WHERE cycle_id IN ({marks})", ids)
+    return int(cur.rowcount or 0)
 
 
 def cycle_slices(conn: sqlite3.Connection, workflow_id: str, cycle_id: str) -> list[dict]:

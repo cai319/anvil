@@ -285,6 +285,37 @@ class DeliveryQueueMixin:
             {"run_id": item.run_id, "reason": reason},
         )
 
+    def _resume_fallback_locked(self, conn, r: _Role, item: _Queued,
+                                error: Exception) -> None:
+        """A stored session vanished on disk: forget it and start fresh.
+
+        Claude Code exits immediately when ``--resume <id>`` has no session on
+        disk, so the prompt write hits a dead stdin. Retrying the same wake on
+        a new session preserves the run instead of failing it as
+        ``delivery_error``. The local CIC still carries task/workflow context.
+        """
+        old_session = str(r.session_id or "")
+        if r.context_key:
+            clear_session(
+                conn, r.role,
+                f"resume session unavailable: {str(error)[:200]}",
+                task_key_value=r.context_key)
+            conn.commit()
+        self._audit_session(
+            conn, r.role, item.task_id, "session.resume_fallback",
+            {"run_id": item.run_id, "session_id": old_session,
+             "error": str(error)[:300]})
+        self._log(
+            r.role,
+            f"[anvil] resume failed ({error}); starting a new session "
+            f"for run={item.run_id}")
+        r.session_id = None
+        r.session_provisional = False
+        r.context_tokens = 0
+        r.payload_chars = 0
+        r.cic_pending = True
+        r.handoff_pending = ""
+
     def _delivery_failed(self, conn, r: _Role, item: _Queued, error: Exception) -> None:
         from . import runs as runs_service
         self._log(
@@ -488,7 +519,16 @@ class DeliveryQueueMixin:
         # 4) 拉起目标槽并投递（投递前投影当前任务，避免排队任务互相覆盖 CLAUDE.md）
         self._project_before_delivery(conn, r, item)
         self._spawn(conn, r, item.spec)
-        return self._send_locked(conn, r, item)
+        try:
+            return self._send_locked(conn, r, item)
+        except _DeliveryError as exc:
+            if not resume:
+                raise
+            # CLI 找不到磁盘上的会话时会立刻退出；先尝试进程生存，warm 槽
+            # 已无意义，改走新会话 + CIC，而不是把整个 run 判 delivery_error。
+            self._resume_fallback_locked(conn, r, item, exc)
+            self._spawn(conn, r, item.spec)
+            return self._send_locked(conn, r, item)
 
     def _step_wake_is_stale(self, conn, item: _Queued) -> bool:
         """步骤已 approved/pending/rebound 时，排队中的旧唤醒不应再投递。"""

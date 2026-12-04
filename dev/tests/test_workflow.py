@@ -128,6 +128,8 @@ def test_reviewer_must_differ_from_implementer(conn):
     bad = {"steps": [{"id": "S1", "title": "x", "role": "dev", "reviewer": "dev"}]}
     with pytest.raises(ConflictError):
         wf_service.create_workflow(conn, "T1", bad)
+    from anvil.services import roles as roles_service
+    roles_service.create(conn, slug="qa", display_name="qa", definition={})
     good = {"steps": [{"id": "S1", "title": "x", "role": "dev", "reviewer": "qa"}]}
     wf = wf_service.create_workflow(conn, "T1", good)
     assert wf["steps"][0]["reviewer"] == "qa"
@@ -797,6 +799,9 @@ def test_dynamic_slice_plan_uses_loop_roles(conn):
 
 def test_dynamic_workflow_must_cover_all_bound_roles(conn):
     """loop workflow 必须让任务绑定的每个角色都出现在步骤/阶段中。"""
+    from anvil.services import roles as roles_service
+    for slug in ("pm", "developer", "tester"):
+        roles_service.create(conn, slug=slug, display_name=slug, definition={})
     task = tasks_service.create(conn, title="覆盖检查", assignees=["pm", "developer", "tester"])
     definition = {
         "steps": [

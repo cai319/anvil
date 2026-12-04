@@ -8,6 +8,7 @@ import pytest
 from anvil import config
 from anvil.db import connect
 from anvil.sandbox import jobs
+from anvil.services import roles as roles_service
 from anvil.services import sandbox, tasks as tasks_service
 from anvil.services.sandbox_worker import SandboxJobWorker
 
@@ -70,7 +71,9 @@ class FakeCheckRunner:
 
 
 def _conn(tmp_path):
-    return connect(str(tmp_path / "t.db"))
+    conn = connect(str(tmp_path / "t.db"))
+    roles_service.create(conn, slug="pm", display_name="pm", definition={})
+    return conn
 
 
 def test_create_check_job_without_finding(tmp_path):

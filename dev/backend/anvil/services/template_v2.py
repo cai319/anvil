@@ -14,9 +14,11 @@ MEEPLE_RE = re.compile(r"^meeple_[a-z0-9_]+$")
 STEP_KINDS = {"flat", "loop", "split_plan"}
 LOOP_KINDS = {"delivery", "verification", "integration", "refactor"}
 FORBIDDEN_KEYS = {
-    "role_slots", "role_slot", "role_slug", "default_role", "cycles",
-    "cycle_key", "cycle_id",
+    "role_slots", "role_slot", "role_slug", "role", "execute_role",
+    "verify_role", "reviewer_role", "decision_role", "lead_role",
+    "cycles", "cycle_key", "cycle_id",
 }
+# default_role is canonical on Meeple slots only; bound_role is legacy read-only.
 
 
 def _issue(severity: str, code: str, message: str, *, node_id=None,
@@ -54,6 +56,10 @@ def validate_template_v2(definition: dict) -> list[dict]:
         issues.append(_issue("error", "schema_version",
                              "v2 模板必须声明 schema_version=2"))
     _forbidden(definition, issues, node_id="template")
+    if "default_role" in definition or "bound_role" in definition:
+        issues.append(_issue(
+            "error", "forbidden_v2_field",
+            "模板级不得包含 default_role/bound_role；请写在 Meeple slot 上"))
 
     raw_slots = definition.get("meeple_slots")
     if not isinstance(raw_slots, list) or not raw_slots:
@@ -75,6 +81,12 @@ def validate_template_v2(definition: dict) -> list[dict]:
         if not str(raw.get("label") or "").strip():
             issues.append(_issue("error", "meeple_label",
                                  f"Meeple {key} 缺少 label", slot_key=key))
+        _forbidden(raw, issues, node_id=key or "meeple")
+        default_role = raw.get("default_role") or raw.get("bound_role")
+        if default_role is not None and not str(default_role).strip():
+            issues.append(_issue("error", "invalid_default_role",
+                                 f"Meeple {key} 的 default_role 不能为空",
+                                 slot_key=key))
         slots[key] = raw
 
     steps = definition.get("steps")
@@ -95,6 +107,11 @@ def validate_template_v2(definition: dict) -> list[dict]:
                                  node_id=sid))
         step_ids.add(sid)
         _forbidden(raw, issues, node_id=sid)
+        if "default_role" in raw or "bound_role" in raw:
+            issues.append(_issue(
+                "error", "forbidden_v2_field",
+                f"步骤 {sid} 不得包含 default_role/bound_role；默认绑定只能写在 Meeple slot",
+                node_id=sid))
         kind = str(raw.get("kind") or "flat")
         if kind not in STEP_KINDS:
             issues.append(_issue("error", "invalid_step_kind",
@@ -169,6 +186,11 @@ def validate_template_v2(definition: dict) -> list[dict]:
                                          node_id=sid))
                 logical_ids.add(lid)
                 _forbidden(logical, issues, node_id=f"{sid}.{lid}")
+                if "default_role" in logical or "bound_role" in logical:
+                    issues.append(_issue(
+                        "error", "forbidden_v2_field",
+                        f"Logical Step {sid}.{lid} 不得包含 default_role/bound_role",
+                        node_id=sid))
                 slot = str(logical.get("meeple_slot") or "")
                 if not slot:
                     issues.append(_issue("error", "missing_meeple_slot",
@@ -198,10 +220,24 @@ def _mapping_for(definition: dict, meeple_role_binding: dict[str, str]) -> dict[
             for logical in loop.get("body") or []:
                 if isinstance(logical, dict) and logical.get("meeple_slot"):
                     used.add(str(logical["meeple_slot"]))
-    missing = sorted(key for key in used if not meeple_role_binding.get(key))
+    mapping = dict(meeple_role_binding)
+    slots = {
+        str(slot.get("meeple_key")): slot
+        for slot in (definition.get("meeple_slots") or [])
+        if isinstance(slot, dict)
+    }
+    for key in used:
+        if mapping.get(key):
+            continue
+        slot = slots.get(key) or {}
+        default_role = str(
+            slot.get("default_role") or slot.get("bound_role") or "").strip()
+        if default_role:
+            mapping[key] = default_role
+    missing = sorted(key for key in used if not mapping.get(key))
     if missing:
         raise ConflictError("Meeple 未映射: " + ", ".join(missing))
-    return meeple_role_binding
+    return mapping
 
 
 def compile_template_v2(definition: dict,
@@ -369,7 +405,11 @@ def migrate_legacy_template(definition: dict) -> dict:
         if raw.get("description"):
             slot["description"] = raw["description"]
         if raw.get("bound_role"):
+            slot["default_role"] = raw["bound_role"]
             slot["suggested_roles"] = [raw["bound_role"]]
+        elif raw.get("default_role"):
+            slot["default_role"] = raw["default_role"]
+            slot["suggested_roles"] = [raw["default_role"]]
         elif raw.get("suggested_roles"):
             slot["suggested_roles"] = list(raw["suggested_roles"])
         slots.append(slot)
@@ -385,7 +425,6 @@ def migrate_legacy_template(definition: dict) -> dict:
         if raw.get("reviewer_slot"):
             step["reviewer_meeple"] = meeple_of(raw["reviewer_slot"])
             step.pop("reviewer_slot", None)
-        step.pop("default_role", None)
         steps.append(step)
     return {
         "schema_version": 2,

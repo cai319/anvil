@@ -213,7 +213,7 @@ def approve_drafts(body: dict, request: Request, conn=Depends(get_db),
     draft_ids = body.get("draft_ids", [])
     try:
         result = services.board.approve(
-            conn, draft_ids,
+            conn, draft_ids, by=auth.role or "human",
             restart_running=bool(body.get("restart_running")),
             restart_reason=body.get("restart_reason"),
             restart_note=body.get("restart_note"),

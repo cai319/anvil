@@ -41,7 +41,7 @@ def env(tmp_path, monkeypatch):
     _role(conn, "owner")
     now = now_iso()
     parent = tasks_service.create(
-        conn, id="P1", title="父任务", assignees=["pm", "owner"],
+        conn, id="P1", title="父任务", assignees=["owner"],
         planner="pm")
     wf = workflow_service.create_workflow(conn, "P1", {"steps": [
         {"id": "S1", "title": "设计", "role": "owner"}]})

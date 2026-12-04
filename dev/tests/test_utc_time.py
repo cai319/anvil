@@ -60,6 +60,9 @@ def _seed_task(conn) -> None:
     conn.execute(
         "INSERT INTO tasks (id,title,status,created_at,updated_at) "
         "VALUES ('T1','t','todo',?,?)", (now, now))
+    from anvil.services import roles as roles_service
+    for slug in ("qa", "lead"):
+        roles_service.create(conn, slug=slug, display_name=slug, definition={})
     conn.commit()
 
 

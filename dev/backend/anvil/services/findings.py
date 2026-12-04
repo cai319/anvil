@@ -422,6 +422,8 @@ def create_finding(conn: sqlite3.Connection, task_id: str, role: str,
     legacy_step = step_id or ctx_step
     canonical_slice = slice_id or legacy_step
     coords = _slice_coordinates(conn, wid, canonical_slice)
+    _assert_reviewer_independent(
+        conn, task_id, role, workflow_id=wid, slice_id=coords["slice_id"])
     fid = new_id()
     now = now_iso()
     values = {
@@ -468,6 +470,9 @@ def update_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
         fields["slice_id"] = payload["step_id"]
     if not fields:
         return finding
+    _assert_reviewer_independent(
+        conn, task_id, role, workflow_id=finding.get("workflow_id"),
+        slice_id=fields.get("slice_id") or finding.get("slice_id"))
     sets = ", ".join(f"{key}=?" for key in fields)
     conn.execute(
         f"UPDATE task_findings SET {sets}, version=version+1, updated_at=? WHERE id=?",
@@ -489,6 +494,9 @@ def submit_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
     if finding["status"] not in ("draft", "changes_requested"):
         raise ConflictError(f"finding is {finding['status']}; cannot submit")
     _writable_board(conn, task_id, role)
+    _assert_reviewer_independent(
+        conn, task_id, role, workflow_id=finding.get("workflow_id"),
+        slice_id=finding.get("slice_id"))
     _validate_submit(finding)
     now = now_iso()
     conn.execute(
@@ -736,6 +744,76 @@ def assert_ready_for_task_review(conn: sqlite3.Connection, task_id: str) -> None
     _ = task
 
 
+def _implementer_roles(conn: sqlite3.Connection,
+                       task_id: str) -> set[str]:
+    """Roles that actually implement the task; board reviewers must differ.
+
+    Workflow verify/decision stages and roles used as verifiers are excluded.
+    The historical claim assignee is treated as an implementer when present.
+    """
+    from . import roles as roles_service
+
+    task = conn.execute(
+        "SELECT assignee FROM tasks WHERE id=?", (task_id,)).fetchone()
+    implementers = {
+        str(task["assignee"])
+    } if task is not None and task["assignee"] else set()
+    wf = conn.execute(
+        "SELECT id FROM workflows WHERE task_id=? ORDER BY "
+        "CASE WHEN status='running' THEN 0 ELSE 1 END, created_at DESC, rowid DESC "
+        "LIMIT 1", (task_id,)).fetchone()
+    if wf is None:
+        return implementers - roles_service.RESERVED_SLUGS
+    try:
+        rows = conn.execute(
+            "SELECT role_slug, stage, kind, reviewer, title FROM workflow_steps "
+            "WHERE workflow_id=? AND COALESCE(role_slug,'')<>''",
+            (wf["id"],)).fetchall()
+    except sqlite3.Error:
+        return implementers - roles_service.RESERVED_SLUGS
+    from .workflow_definition._shared import _DECIDE_HINTS, _VERIFY_HINTS
+    verifier_roles = {str(row["reviewer"]) for row in rows if row["reviewer"]}
+    for row in rows:
+        role = str(row["role_slug"] or "")
+        if not role or role in roles_service.RESERVED_SLUGS:
+            continue
+        if str(row["kind"] or "task") == "decision":
+            continue
+        stage = str(row["stage"] or "")
+        if stage in ("verify", "verify2", "decide"):
+            continue
+        # v1.7x flat steps have no stage; use the same title/role hints as the
+        # planner to keep review steps out of the implementer set.
+        text = f"{role} {row['title'] or ''}".lower()
+        if any(hint in text for hint in (*_VERIFY_HINTS, *_DECIDE_HINTS)):
+            continue
+        if role in verifier_roles:
+            # Same Role appears as verifier elsewhere: not purely an implementer.
+            continue
+        implementers.add(role)
+    return implementers - roles_service.RESERVED_SLUGS
+
+
+def _assert_reviewer_independent(conn: sqlite3.Connection, task_id: str,
+                                 role: str, workflow_id: str | None = None,
+                                 slice_id: str | None = None) -> None:
+    if role in _implementer_roles(conn, task_id):
+        raise ConflictError(
+            f"reviewer {role} is an implementer of this task; board reviewers "
+            "must be independent from the implementer")
+    if workflow_id and slice_id:
+        try:
+            row = conn.execute(
+                "SELECT role_slug FROM workflow_slices WHERE workflow_id=? "
+                "AND slice_id=?", (workflow_id, slice_id)).fetchone()
+        except sqlite3.Error:
+            row = None
+        if row is not None and str(row["role_slug"] or "") == role:
+            raise ConflictError(
+                f"reviewer {role} implemented slice {slice_id}; a finding "
+                "author cannot review their own implementation")
+
+
 def _validated_reviewer_roles(conn: sqlite3.Connection, task_id: str,
                               roles: list[str]) -> list[str]:
     """校验 reviewer 角色（存在/启用/非 onboarding，且被运行中 workflow 覆盖）。"""
@@ -755,6 +833,12 @@ def _validated_reviewer_roles(conn: sqlite3.Connection, task_id: str,
             raise ConflictError(f"role {slug} is disabled")
         if roles_service.is_onboarding(conn, slug):
             raise ConflictError(f"role {slug} is the onboarding assistant and cannot review tasks")
+    implementers = _implementer_roles(conn, task_id)
+    overlapping = [slug for slug in clean if slug in implementers]
+    if overlapping:
+        raise ConflictError(
+            "board reviewer(s) must be independent from the implementer: "
+            + ", ".join(overlapping))
     running = conn.execute(
         "SELECT id FROM workflows WHERE task_id=? AND status='running' "
         "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)

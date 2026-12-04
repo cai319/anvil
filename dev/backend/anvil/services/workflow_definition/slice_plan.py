@@ -18,7 +18,7 @@ from ..workflow_review import (
 from ._shared import (
     _append_collab_rule, _apply_entry, _as_list, _consumer_from_step,
     _decide_stage, _entry_list, _hint_flag, _is_v2_definition, _merge_unique,
-    _slice_brief_refs,
+    _slice_brief_refs, _validated_verifier,
 )
 from .loop import (
     _expand_loop_node,
@@ -568,6 +568,9 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
     """落库生成的切片步骤，并把依赖 plan 步骤的下游静态步骤改挂到最后一片 decide。"""
     last_decide = None
     for raw_step in generated:
+        reviewer = _validated_verifier(
+            conn, raw_step.get("reviewer"), raw_step.get("role"),
+            where=f"generated step {raw_step.get('id') or '?'}")
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
             "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
@@ -580,7 +583,7 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
              jdumps(raw_step.get("depends_on") or []),
              jdumps(raw_step.get("acceptance") or []),
              1 if raw_step.get("gate") else 0,
-             raw_step.get("reviewer"), raw_step.get("contract"),
+             reviewer, raw_step.get("contract"),
              raw_step.get("kind") or "task",
              jdumps(raw_step.get("on_reject") or []),
              int(raw_step.get("max_rework") or 0), 0,
@@ -674,6 +677,9 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
         sid = str(raw.get("id") or "").strip()
         if not sid:
             raise ConflictError("runtime loop expansion produced a step without id")
+        reviewer = _validated_verifier(
+            conn, raw.get("reviewer"), raw.get("role"),
+            where=f"runtime loop step {sid}")
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
             "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
@@ -690,7 +696,7 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
              jdumps(raw.get("depends_on") or []),
              jdumps(raw.get("acceptance") or []),
              1 if raw.get("gate") else 0,
-             raw.get("reviewer") or None,
+             reviewer,
              str(raw.get("contract") or "") or None,
              str(raw.get("kind") or "task"),
              jdumps(raw.get("on_reject") or []),

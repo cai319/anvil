@@ -66,3 +66,162 @@ def test_template_mapping_is_snapshotted(tmp_path):
         assert current["role_slug"] == "developer"
     finally:
         conn.close()
+
+
+# ---- #251/#252: logical revision + approved binding materialization -------
+
+
+V2 = {
+    "schema_version": 2,
+    "meeple_slots": [
+        {"meeple_key": "meeple_impl", "label": "实现者"},
+        {"meeple_key": "meeple_verify", "label": "验证者"},
+    ],
+    "steps": [
+        {"step_id": "S1", "kind": "split_plan", "title": "拆分",
+         "meeple_slot": "meeple_impl"},
+        {"step_id": "S2", "kind": "loop", "title": "交付",
+         "split_plan_producer_step_id": "S1",
+         "loop": {"loop_key": "L1", "loop_kind": "delivery", "body": [
+             {"logical_step_id": "L1_impl", "title": "实现",
+              "meeple_slot": "meeple_impl"},
+             {"logical_step_id": "L1_verify", "title": "验证",
+              "meeple_slot": "meeple_verify", "depends_on": ["L1_impl"]},
+         ]}},
+    ],
+}
+
+
+def _template_env(tmp_path):
+    from anvil.services import roles as roles_service
+    from anvil.services import templates as templates_service
+    conn = connect(str(tmp_path / "tpl-rev.db"))
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+        "VALUES ('T1','rev','todo',?,?)", (now, now))
+    for slug in ("developer", "tester", "ops"):
+        roles_service.create(conn, slug=slug, display_name=slug, definition={})
+    conn.commit()
+    tpl = templates_service.create_template(conn, "v2", definition=V2)
+    templates_service.publish(conn, tpl["id"])
+    result = templates_service.apply_to_task(
+        conn, "T1", tpl["id"], 1,
+        {"meeple_impl": "developer", "meeple_verify": "tester"},
+        actor="human")
+    return conn, result["workflow"]["id"]
+
+
+def test_revision_stores_logical_layer_and_contract_hides_cycles(tmp_path):
+    from anvil.services import workflow_contract
+    conn, wid = _template_env(tmp_path)
+    try:
+        rev = conn.execute(
+            "SELECT definition_json, definition_layer FROM workflow_revisions "
+            "WHERE workflow_id=?", (wid,)).fetchone()
+        assert rev["definition_layer"] == "logical"
+        stored = __import__("json").loads(rev["definition_json"])
+        assert stored["meeple_slots"][0]["meeple_key"] == "meeple_impl"
+        assert all("role" not in step for step in stored["steps"])
+
+        contract = workflow_contract.contract_read_model(conn, wid)
+        assert contract["definition_layer"] == "logical"
+        assert contract["legacy_expanded"] is False
+        assert contract["has_cycles"] is False
+        step_ids = [step["step_id"] for step in contract["steps"]]
+        assert step_ids == ["S1", "S2"]
+        assert not any(".C" in sid for sid in step_ids)
+        loop = next(s for s in contract["steps"] if s["step_id"] == "S2")
+        assert [s["logical_step_id"] for s in loop["logical_steps"]] == [
+            "L1_impl", "L1_verify"]
+        assert loop["logical_steps"][0]["role_slug"] == "developer"
+    finally:
+        conn.close()
+
+
+def _loop_env(tmp_path):
+    from anvil.services import roles as roles_service
+    conn = connect(str(tmp_path / "loop-rev.db"))
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+        "VALUES ('T1','rev','todo',?,?)", (now, now))
+    for slug in ("developer", "tester", "ops"):
+        roles_service.create(conn, slug=slug, display_name=slug, definition={})
+    conn.commit()
+    from anvil.services import tasks as tasks_service
+    tasks_service.assign_roles(conn, "T1", ["developer", "tester"])
+    wf = wf_service.create_workflow(conn, "T1", {
+        "meeple_role_binding": {
+            "meeple_impl": "developer", "meeple_verify": "tester"},
+        "logical_definition": V2,
+        "steps": [
+            {"id": "S1", "title": "拆分", "role": "developer",
+             "kind": "plan_slices"},
+            {"id": "S2", "title": "交付", "role": "developer",
+             "loop": {"cycles": ["C1"], "body": [
+                 {"id": "L1_impl", "title": "实现", "role": "developer"},
+                 {"id": "L1_verify", "title": "验证", "role": "tester",
+                  "depends_on": ["L1_impl"]},
+             ]}},
+        ],
+    })
+    return conn, wf["id"]
+
+
+def test_binding_change_requires_reapproval_and_rematerializes_roles(tmp_path):
+    from anvil.services import tasks as tasks_service
+    from anvil.services import workflow_contract
+    conn, wid = _loop_env(tmp_path)
+    try:
+        tasks_service.add_assignees(conn, "T1", ["ops"])
+        contract = workflow_contract.bind_roles(
+            conn, wid, {"meeple_impl": "ops", "meeple_verify": "tester"},
+            actor="human")
+        assert contract["revision_status"] == "draft"
+        assert contract["binding_changed"] is True
+        wf = conn.execute(
+            "SELECT approved_revision_id FROM workflows WHERE id=?",
+            (wid,)).fetchone()
+        assert wf["approved_revision_id"] is None
+        # Execution still has the old role until human re-approves.
+        row = conn.execute(
+            "SELECT role_slug FROM workflow_steps WHERE workflow_id=? "
+            "AND step_id='S1'", (wid,)).fetchone()
+        assert row["role_slug"] == "developer"
+
+        approved = workflow_contract.approve_revision(
+            conn, wid, actor="human")
+        assert approved["revision_status"] == "approved"
+        assert approved["binding_changed"] is False
+        rows = {
+            row["step_id"]: row["role_slug"] for row in conn.execute(
+                "SELECT step_id, role_slug FROM workflow_steps WHERE workflow_id=?",
+                (wid,))
+        }
+        assert rows["S1"] == "ops"
+        assert rows["S2.C1.L1_impl"] == "ops"
+        assert rows["S2.C1.L1_verify"] == "tester"
+        exec_definition = __import__("json").loads(conn.execute(
+            "SELECT definition_json FROM workflows WHERE id=?",
+            (wid,)).fetchone()["definition_json"])
+        by_id = {step["id"]: step for step in exec_definition["steps"]}
+        assert by_id["S1"]["role"] == "ops"
+        assert by_id["S2"]["loop"]["roles"]["L1_impl"] == "ops"
+    finally:
+        conn.close()
+
+
+def test_legacy_expanded_revision_is_marked(tmp_path):
+    from anvil.services import workflow_contract
+    conn, wid = _template_env(tmp_path)
+    try:
+        conn.execute(
+            "UPDATE workflow_revisions SET definition_layer='legacy_expanded' "
+            "WHERE workflow_id=?", (wid,))
+        conn.commit()
+        contract = workflow_contract.contract_read_model(conn, wid)
+        assert contract["definition_layer"] == "legacy_expanded"
+        assert contract["legacy_expanded"] is True
+    finally:
+        conn.close()

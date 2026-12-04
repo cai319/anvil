@@ -28,7 +28,10 @@ async def _seed(client, app, tid="T-CONTRACT"):
         headers=auth_headers())
     assert r.status_code in (200, 201), r.text
     wf = create_workflow(app, tid, {
-        "steps": [{"id": "S1", "title": "implement", "role": "developer"}],
+        "steps": [
+            {"id": "S1", "title": "implement", "role": "developer"},
+            {"id": "S2", "title": "verify", "role": "tester", "depends_on": ["S1"]},
+        ],
     })
     return wf
 

@@ -281,6 +281,9 @@ def assign_existing_roles(tid: str, body: dict, request: Request,
     if not roles:
         raise HTTPException(status_code=422, detail="roles is required")
     for slug in roles:
+        if slug in services.roles.RESERVED_SLUGS:
+            raise HTTPException(
+                status_code=409, detail=services.roles.RESERVED_SLUG_HINT)
         role = services.roles.get(conn, slug)
         if role is None:
             raise HTTPException(status_code=409, detail=f"role {slug} does not exist")

@@ -29,7 +29,8 @@ async def _seed(client, app, tid="T-EV"):
     assert r.status_code in (200, 201), r.text
     return create_workflow(app, tid, {
         "acceptance": ["rule-1"],
-        "steps": [{"id": "S1", "title": "implement", "role": "developer"}],
+        "steps": [{"id": "S1", "title": "implement", "role": "developer"},
+                  {"id": "S2", "title": "verify", "role": "tester"}],
     })
 
 

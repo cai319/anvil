@@ -25,6 +25,7 @@ _REVISION_SCHEMA = (
         definition_json TEXT NOT NULL,
         definition_schema_version INTEGER,
         definition_hash TEXT,
+        definition_layer TEXT NOT NULL DEFAULT 'legacy_expanded',
         meeple_role_binding_json TEXT NOT NULL DEFAULT '{}',
         entry_json TEXT NOT NULL DEFAULT '[]',
         acceptance_json TEXT NOT NULL DEFAULT '[]',
@@ -68,6 +69,10 @@ def ensure_revision_expand(conn: sqlite3.Connection) -> None:
         _add_column(conn, "workflows", "approved_revision_id TEXT")
     # #229: human rejection reason lives on the revision for the contract view.
     _add_column(conn, "workflow_revisions", "rejection_reason TEXT")
+    # #251: new revisions store the logical definition; pre-existing revisions
+    # keep the explicit legacy/expanded marker.
+    _add_column(conn, "workflow_revisions",
+                "definition_layer TEXT NOT NULL DEFAULT 'legacy_expanded'")
 
 
 def _hid(prefix: str, *parts: object) -> str:
@@ -75,11 +80,24 @@ def _hid(prefix: str, *parts: object) -> str:
     return prefix + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
 
+def _required_meeple_keys(definition: dict) -> list[str]:
+    template = definition.get("template")
+    if not isinstance(template, dict):
+        return []
+    keys = template.get("meeple_keys")
+    if not isinstance(keys, list):
+        return []
+    return [str(key) for key in dict.fromkeys(keys) if str(key).strip()]
+
+
 def _binding_map(definition: dict) -> dict[str, str]:
     raw = definition.get("meeple_role_binding")
     if not isinstance(raw, dict):
         template = definition.get("template")
-        raw = template.get("role_mapping") if isinstance(template, dict) else {}
+        if isinstance(template, dict):
+            raw = template.get("meeple_role_binding") or template.get("role_mapping")
+        else:
+            raw = {}
     if not isinstance(raw, dict):
         return {}
     return {
@@ -97,11 +115,18 @@ def shadow_workflow_revision(
     template_id: str | None,
     template_version: int | None,
     created_by: str,
+    approved_by: str | None = None,
     created_at: str,
     approved_at: str,
     definition_hash: str | None = None,
+    logical_definition: dict | None = None,
 ) -> str:
-    """Create an additive approved-revision snapshot for a workflow."""
+    """Create an additive approved-revision snapshot for a workflow.
+
+    ``definition`` remains the execution materialization; ``logical_definition``
+    is the unexpanded logical layer (Meeple/Logical Step) stored on the
+    revision for contract reads.
+    """
     ensure_revision_expand(conn)
     row = conn.execute(
         "SELECT COALESCE(MAX(revision_no), 0) + 1 AS n "
@@ -123,18 +148,21 @@ def shadow_workflow_revision(
         entry = []
     if not isinstance(acceptance, list):
         acceptance = []
+    stored = logical_definition if logical_definition is not None else definition
+    layer = "logical" if logical_definition is not None else "legacy_expanded"
     conn.execute(
         "INSERT INTO workflow_revisions (revision_id, workflow_id, revision_no, "
         "template_id, template_version, intent_brief_version, definition_json, "
-        "definition_schema_version, definition_hash, meeple_role_binding_json, "
-        "entry_json, acceptance_json, approved_by, approved_at, status, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "definition_schema_version, definition_hash, definition_layer, "
+        "meeple_role_binding_json, entry_json, acceptance_json, approved_by, "
+        "approved_at, status, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (revision_id, workflow_id, revision_no, template_id, template_version,
-         intent_brief_version, json.dumps(definition, ensure_ascii=False),
-         definition.get("schema_version"), definition_hash, binding_json,
+         intent_brief_version, json.dumps(stored, ensure_ascii=False),
+         stored.get("schema_version"), definition_hash, layer, binding_json,
          json.dumps(entry, ensure_ascii=False),
          json.dumps(acceptance, ensure_ascii=False),
-         created_by, approved_at, "approved", created_at),
+         approved_by or created_by, approved_at, "approved", created_at),
     )
     for meeple_key, role_slug in bindings.items():
         conn.execute(

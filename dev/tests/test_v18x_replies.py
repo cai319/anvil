@@ -266,6 +266,44 @@ def test_reply_run_is_delivered_as_reply_context_packet(env):
     assert packet.address.attempt_id is None
 
 
+def test_pending_decision_blocks_its_slice_and_successors_only(env):
+    """S1 的 pending 决策阻塞 S1/S2，但不能阻塞无依赖的 S3。"""
+    conn, wid = env
+    now = now_iso()
+    for sid, deps in (("S2", ["S1"]), ("S3", [])):
+        conn.execute(
+            "INSERT INTO workflow_slices "
+            "(id, workflow_id, slice_id, step_id, slice_kind, title, role_slug, "
+            "depends_on_json, created_at, updated_at) "
+            "VALUES (?,?,?,?, 'plain', ?, 'dev', ?, ?, ?)",
+            (f"{wid}:{sid}", wid, sid, sid, sid, json.dumps(deps), now, now))
+    conn.execute(
+        "INSERT INTO decision_requests (id, task_id, workflow_id, execution_no, "
+        "slice_id, questions_json, state, created_at) "
+        "VALUES ('D-SCOPE','T1',?,1,'S1','[]','pending',?)", (wid, now))
+    conn.commit()
+
+    assert replies._blocking_pending_decision(
+        conn, task_id="T1", workflow_id=wid, target_slice="S1") is not None
+    assert replies._blocking_pending_decision(
+        conn, task_id="T1", workflow_id=wid, target_slice="S2") is not None
+    assert replies._blocking_pending_decision(
+        conn, task_id="T1", workflow_id=wid, target_slice="S3") is None
+
+
+def test_terminate_cancels_pending_decisions(env):
+    conn, wid = env
+    conn.execute(
+        "INSERT INTO decision_requests (id, task_id, workflow_id, execution_no, "
+        "slice_id, questions_json, state, created_at) "
+        "VALUES ('D-STALE','T1',?,1,'S1','[]','pending',?)", (wid, now_iso()))
+    conn.commit()
+    wf_service.terminate_running_workflows(conn, "T1", "test_terminate")
+    row = conn.execute(
+        "SELECT state FROM decision_requests WHERE id='D-STALE'").fetchone()
+    assert row["state"] == "cancelled"
+
+
 def test_reply_is_blocked_while_human_decision_pending(env):
     """Cindy 不能在 human 拍板前先答复角色，否则决策会变成无效遗留。"""
     conn, wid = env

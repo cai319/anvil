@@ -561,8 +561,8 @@ def role_suggestion_blockers(conn: sqlite3.Connection, task_id: str, *,
     task = conn.execute(
         "SELECT planner FROM tasks WHERE id=?", (task_id,)).fetchone()
     planner = task["planner"] if task else None
-    bound = {r["role_slug"] for r in conn.execute(
-        "SELECT role_slug FROM task_assignees WHERE task_id=?", (task_id,))}
+    from . import tasks as tasks_service
+    bound = tasks_service.roster_role_set(conn, task_id)
     blockers: list[dict] = []
     for row in rows:
         tree = jloads(row["tree_json"], {})
@@ -729,8 +729,7 @@ def _approve_assignee_authorization(conn: sqlite3.Connection, draft: dict,
             f"`anvil role expand --slug <已批准 slug>`（必须是 {summary} 之一），再 "
             f"`anvil task assign {task_id} --assignees {','.join(requested)}`。")
 
-    bound = {r["role_slug"] for r in conn.execute(
-        "SELECT role_slug FROM task_assignees WHERE task_id=?", (task_id,))}
+    bound = tasks_service.roster_role_set(conn, task_id)
     already_bound = [slug for slug in requested if slug in bound]
     missing = [slug for slug in requested if roles_service.get(conn, slug) is None]
     needs_planner = [slug for slug in requested if slug not in bound]
@@ -829,8 +828,7 @@ def _approve_role_suggestion(conn: sqlite3.Connection, draft: dict,
             f"role limit {config.MAX_ROLES} would be exceeded "
             f"({current_roles} + {len(to_create)})")
 
-    prior_bound = {r["role_slug"] for r in conn.execute(
-        "SELECT role_slug FROM task_assignees WHERE task_id=?", (task_id,))}
+    prior_bound = tasks_service.roster_role_set(conn, task_id)
     created: list[str] = []
     try:
         for slug, display, definition in to_create:
@@ -1001,6 +999,7 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             conn.commit()
             workflow_service.create_workflow(
                 conn, draft["source_task"], draft["tree"], created_by=draft["created_by"],
+                approved_by=by,
                 restart_running=restart_running, restart_reason=restart_reason,
                 restart_note=restart_note, draft_id=did, sync_participants=True)
             n = len((draft.get("tree") or {}).get("steps") or []) or 1

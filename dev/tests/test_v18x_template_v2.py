@@ -1,16 +1,19 @@
 """v1.8x #214: Template v2 with Meeple and Logical Steps."""
 from __future__ import annotations
 
+import pytest
+
 from anvil.db import connect
 from anvil.services import roles as roles_service
 from anvil.services import templates as templates_service
+from anvil.services import workflow as workflow_service
 from anvil.services.template_v2 import (
     compile_template_v2,
     migrate_legacy_template,
     template_read_model,
     validate_template_v2,
 )
-from anvil.util import now_iso
+from anvil.util import ConflictError, now_iso
 
 VALID = {
     "schema_version": 2,
@@ -141,3 +144,82 @@ def test_publish_rollback_and_apply(tmp_path):
         assert result["workflow"]["id"]
     finally:
         conn.close()
+
+
+def test_workflow_creation_rejects_unbound_template_meeple(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        with pytest.raises(ConflictError, match="unbound Meeple"):
+            workflow_service.create_workflow(conn, "T1", {
+                "steps": [{"id": "S1", "title": "implement", "role": "developer"}],
+                "template": {
+                    "id": "tpl", "version": 1, "name": "v2",
+                    "meeple_keys": ["meeple_impl"],
+                    "meeple_role_binding": {},
+                },
+            })
+    finally:
+        conn.close()
+
+
+# ---- #257: canonical default_role + Role-field rejection ------------------
+
+
+def _with_default_roles(default_field: str) -> dict:
+    import copy
+    definition = copy.deepcopy(VALID)
+    definition["meeple_slots"] = [
+        {"meeple_key": "meeple_impl", "label": "实现者",
+         default_field: "developer"},
+        {"meeple_key": "meeple_verify", "label": "验证者",
+         default_field: "tester"},
+    ]
+    return definition
+
+
+def test_default_role_is_used_as_default_binding():
+    definition = _with_default_roles("default_role")
+    assert [i for i in validate_template_v2(definition)
+            if i["severity"] == "error"] == []
+    compiled = compile_template_v2(definition, {})
+    by_id = {step["id"]: step for step in compiled["steps"]}
+    assert by_id["S1"]["role"] == "developer"
+    assert by_id["S2"]["loop"]["roles"] == {
+        "L1_impl": "developer", "L1_verify": "tester"}
+
+
+def test_bound_role_remains_legacy_read_compatible():
+    definition = _with_default_roles("bound_role")
+    assert [i for i in validate_template_v2(definition)
+            if i["severity"] == "error"] == []
+    compiled = compile_template_v2(definition, {})
+    assert compiled["steps"][0]["role"] == "developer"
+
+
+def test_default_role_apply_fills_mapping_when_omitted(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        definition = _with_default_roles("default_role")
+        tpl = templates_service.create_template(
+            conn, "default role template", definition=definition)
+        templates_service.publish(conn, tpl["id"])
+        result = templates_service.apply_to_task(
+            conn, "T1", tpl["id"], 1, {}, actor="human")
+        steps = {s["step_id"]: s for s in result["workflow"]["steps"]}
+        assert steps["S1"]["role_slug"] == "developer"
+    finally:
+        conn.close()
+
+
+def test_v2_rejects_concrete_role_fields_on_slots_steps_and_logical():
+    import copy
+    for path in ("slot", "step", "logical"):
+        definition = copy.deepcopy(VALID)
+        if path == "slot":
+            definition["meeple_slots"][0]["role"] = "developer"
+        elif path == "step":
+            definition["steps"][0]["role_slug"] = "developer"
+        else:
+            definition["steps"][1]["loop"]["body"][0]["role"] = "developer"
+        issues = validate_template_v2(definition)
+        assert any(i["code"] == "forbidden_v2_field" for i in issues), path

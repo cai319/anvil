@@ -196,6 +196,9 @@ class RuntimeProcessMixin:
         self._log(r.role,
                   f"[anvil] spawn {spec.executable} {' '.join(str(a) for a in args)}")
         r.session_id = sid
+        # A new session id is only a candidate until the CLI reports it in the
+        # system init event. Never persist it before that confirmation.
+        r.session_provisional = not resume
         r.token = token
         r.loaded_spec = spec
         r.model_pool = list(spec.model_pool or [])
@@ -294,6 +297,7 @@ class RuntimeProcessMixin:
                         if r.proc is not proc:
                             return
                         r.session_id = ev["session_id"]
+                        r.session_provisional = False
                         model = ev.get("model") or ev.get("model_id")
                         if model:
                             r.model_id = str(model)
@@ -459,6 +463,7 @@ class RuntimeProcessMixin:
             if auto_reset:
                 reset_key = r.context_key
                 r.session_id = None
+                r.session_provisional = False
                 r.context_tokens = 0
                 # 崩溃后的重试用 CIC：保留 MEMORY/工作流决策/知识快照，
                 # 不从一张白纸重新开始。

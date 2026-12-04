@@ -780,6 +780,13 @@
           "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
           "remove_in": "#242",
           "path": "frontend/src/pages/workflowTemplates/WorkflowInspector.tsx"
+        },
+        {
+          "surface": "frontend",
+          "name": "bound_role",
+          "path": "frontend/src/templates/v2EditorModel.ts",
+          "reason": "template v2 canonical default binding field; runtime binding remains meeple_role_binding",
+          "remove_in": "#257"
         }
       ]
     },
@@ -825,6 +832,13 @@
           "path": "frontend/src/templates/v2EditorModel.ts",
           "reason": "legacy name in internal transport/storage only; not accepted or emitted by the public surface; removal tracked for post-1.8 drop",
           "remove_in": "#242"
+        },
+        {
+          "surface": "frontend",
+          "name": "default_role",
+          "path": "frontend/src/api/workflowTemplates.ts",
+          "reason": "template v2 canonical default binding field; runtime binding remains meeple_role_binding",
+          "remove_in": "#257"
         }
       ]
     },

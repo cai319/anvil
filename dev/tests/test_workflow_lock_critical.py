@@ -15,6 +15,7 @@ import pytest
 
 from anvil import config
 from anvil.db import connect
+from anvil.services import roles as roles_service
 from anvil.services import workflow as wf_service
 from anvil.services import workflow_common
 from anvil.services.workflow_common import workflow_lifecycle_lock
@@ -35,6 +36,8 @@ def _conn(tmp_path):
     conn.execute(
         "INSERT INTO tasks (id,title,status,created_at,updated_at) "
         "VALUES ('T1','临界区','todo',?,?)", (now, now))
+    for slug in ("qa", "lead"):
+        roles_service.create(conn, slug=slug, display_name=slug, definition={})
     conn.commit()
     return conn
 

@@ -113,7 +113,8 @@ async def test_cycles_endpoint_rejects_cycle_key_query(client, app):
     await _seed(client)
     tid = await _task(client)
     wf = create_workflow(app, tid, {
-        "steps": [{"id": "S1", "title": "s", "role": "qa-role"}]})
+        "steps": [{"id": "S0", "title": "d", "role": "dev-role"},
+                     {"id": "S1", "title": "s", "role": "qa-role"}]})
     r = await client.get(
         f"{API}/workflows/{wf['id']}/cycles",
         params={"cycle_key": "C1"},

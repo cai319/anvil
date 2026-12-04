@@ -15,7 +15,7 @@ def _task(conn, tid="T1"):
         (tid, "回放任务", '["replay","demo"]', now, now))
     conn.execute(
         "INSERT INTO task_assignees (task_id, role_slug, joined_at) VALUES (?,?,?)",
-        (tid, "dev", now))
+        (tid, "qa", now))
     conn.commit()
 
 
@@ -24,6 +24,9 @@ def test_render_replay_log_includes_workflow_and_events(tmp_path):
     _task(conn)
     tasks_service.comment(conn, "T1", "dev", "第一行\n第二行")
     tasks_service.mention(conn, "T1", "dev", "human", "请确认口径")
+    from anvil.services import roles as roles_service
+    roles_service.create(conn, slug="qa", display_name="qa", definition={})
+    roles_service.create(conn, slug="lead", display_name="lead", definition={})
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "G1", "title": "设计评审", "role": "qa", "gate": True,
          "reviewer": "lead", "acceptance": ["契约稳定"]}]})
@@ -34,7 +37,7 @@ def test_render_replay_log_includes_workflow_and_events(tmp_path):
     text = replay.render_log(conn, "T1")
     assert "# Anvil Task Replay Log" in text
     assert "Title      : 回放任务" in text
-    assert "Assignees  : dev" in text
+    assert "Assignees  : qa" in text
     assert "## Execution 1 · done" in text
     assert "G1 [approved] qa · 设计评审" in text
     assert "message.comment" in text

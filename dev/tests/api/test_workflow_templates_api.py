@@ -365,6 +365,10 @@ async def test_v2_template_publish_apply_rollback(client, seeded):
     wf = applied.json()["workflow"]
     assert [step["step_id"] for step in wf["steps"]] == ["S1", "S2"]
     assert wf["steps"][0]["role_slug"] == "developer"
+    contract = await client.get(
+        f"{API}/workflows/{wf['id']}/contract", headers=auth_headers())
+    assert contract.status_code == 200, contract.text
+    assert contract.json()["meeple_role_binding"] == mapping
 
     rolled = await client.post(f"{API}/workflow-templates/{tid}/rollback",
                                headers=human_headers(), json={"version": 1})

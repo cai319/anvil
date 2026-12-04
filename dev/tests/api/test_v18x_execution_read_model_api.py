@@ -39,7 +39,7 @@ async def _seed(client, app):
                           headers=auth_headers())
     await client.post(
         f"{API}/tasks",
-        json=task_payload(id="T-EXEC", assignees=["developer", "tester"]),
+        json=task_payload(id="T-EXEC", assignees=["developer"]),
         headers=auth_headers())
     return create_workflow(app, "T-EXEC", {
         "steps": [{"id": "P1", "title": "split", "role": "developer",

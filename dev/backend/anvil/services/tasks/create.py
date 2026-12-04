@@ -16,20 +16,46 @@ from ._common import _audit, _init_role_claims, _validate_task_repo
 from .query import get
 
 def _assert_assignable(conn: sqlite3.Connection, roles: list[str]) -> None:
-    """任务参与角色必须存在且启用；onboarding 助理不能作为任务成员。"""
+    """任务参与角色必须是真实、启用、非保留的 Role；Cindy 不能加入 Roster。"""
     from .. import roles as roles_service
 
-    for slug in roles:
+    for raw in roles:
+        slug = str(raw or "").strip()
+        if not slug:
+            continue
+        # 保留字是自然人/系统身份，不是 Role；即使有人手工写了 roles 行也不能绑定。
+        if slug in roles_service.RESERVED_SLUGS:
+            raise ConflictError(roles_service.RESERVED_SLUG_HINT)
         role = roles_service.get(conn, slug)
         if role is None:
             if roles_service.is_deleted(conn, slug):
                 raise ConflictError(f"role {slug} has been deleted")
-            # 兼容历史/测试中的未建角色引用；已删除角色由快照明确拦截。
-            continue
+            raise ConflictError(f"unknown role {slug}; create the role before assigning it")
         if not role.get("enabled", True):
             raise ConflictError(f"role {slug} is disabled")
         if roles_service.is_onboarding(conn, slug):
             raise ConflictError(f"{slug} is the built-in onboarding assistant and cannot join tasks")
+
+
+def _assert_planner(conn: sqlite3.Connection, planner: str | None) -> None:
+    """planner 必须是可用的真实 Role；Cindy 是唯一允许的 onboarding planner。"""
+    from .. import roles as roles_service
+
+    slug = str(planner or "").strip()
+    if not slug:
+        return
+    if slug in roles_service.RESERVED_SLUGS:
+        raise ConflictError(roles_service.RESERVED_SLUG_HINT)
+    # Cindy is the built-in planner and may be materialized lazily on first run.
+    if slug == roles_service.ONBOARDING_SLUG:
+        return
+    role = roles_service.get(conn, slug)
+    if role is None:
+        if roles_service.is_deleted(conn, slug):
+            raise ConflictError(f"planner role {slug} has been deleted")
+        raise ConflictError(f"unknown planner role {slug}")
+    if not role.get("enabled", True):
+        raise ConflictError(f"planner role {slug} is disabled")
 
 def audit_create(conn: sqlite3.Connection, tid: str, actor: str | None, *,
                  parent_id: str | None = None, parent_step_id: str | None = None,
@@ -78,6 +104,7 @@ def create(conn: sqlite3.Connection, *, id: str | None = None, title: str,
     tags = knowledge.normalize_tags(tags or [])
     _assert_assignable(
         conn, ([assignee] if assignee else []) + list(assignees or []))
+    _assert_planner(conn, planner)
     if parent_id:
         # 子任务从属于父任务：继承 workspace/repo/base_branch，禁止覆盖结构标记。
         parent = get(conn, parent_id)

@@ -52,6 +52,8 @@ from .query import (
     task_diff,
     update,
 )
+from .roster import roster_role_set, roster_roles
+
 from .timeline import (
     _activity_after_sql,
     _mention_scope_sql,

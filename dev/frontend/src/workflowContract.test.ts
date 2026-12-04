@@ -60,7 +60,46 @@ describe("workflowContractView", () => {
     expect(view.steps[0].logicalSteps[0].bindingSourceLabel)
       .toBe("工作流 (workflow)");
     expect(view.hasCycles).toBe(false);
+    expect(view.definitionLayer).toBe("logical");
+    expect(view.legacyExpanded).toBe(false);
     expect(view.mapping[0]).not.toHaveProperty("cycleId");
+  });
+
+  it("shows logical steps only, never expanded cycle instance ids", () => {
+    const base = contract();
+    const view = workflowContractView(contract({
+      steps: [
+        base.steps[0],
+        {
+          step_id: "S2",
+          title: "交付循环",
+          loop_key: "L1",
+          role_slug: "developer",
+          logical_steps: [
+            { logical_step_id: "L1_impl", title: "实现", meeple_slot: "meeple_impl",
+              role_slug: "developer" },
+            { logical_step_id: "L1_verify", title: "验证", meeple_slot: "meeple_verify",
+              role_slug: "tester" },
+          ],
+        },
+      ],
+    }));
+    expect(view.steps.map((step) => step.stepId)).toEqual(["S1", "S2"]);
+    expect(view.steps[1].logicalSteps.map((step) => step.logicalStepId))
+      .toEqual(["L1_impl", "L1_verify"]);
+    expect(view.steps[1].logicalSteps[1].meepleSlot).toBe("meeple_verify");
+    expect(JSON.stringify(view.steps)).not.toMatch(/\.C\d+\./);
+    expect(view.hasCycles).toBe(false);
+  });
+
+  it("marks legacy expanded revisions explicitly", () => {
+    const view = workflowContractView(contract({
+      definition_layer: "legacy_expanded",
+      legacy_expanded: true,
+      has_cycles: true,
+    }));
+    expect(view.definitionLayer).toBe("legacy_expanded");
+    expect(view.legacyExpanded).toBe(true);
   });
 
   it("marks a binding change and unlocks approval only for a draft", () => {

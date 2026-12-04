@@ -265,7 +265,9 @@ export type WorkflowHistoryItem = Required<Schemas["WorkflowHistoryOut"]>;
 export interface WorkflowContractLogicalStep {
   logical_step_id?: string | null;
   title?: string | null;
+  meeple_slot?: string | null;
   role_slug?: string | null;
+  verifier_role?: string | null;
   role_binding_source?: string | null;
   entry?: string[];
   acceptance?: string[];
@@ -275,7 +277,9 @@ export interface WorkflowContractLogicalStep {
 export interface WorkflowContractStep {
   step_id?: string | null;
   title?: string | null;
+  meeple_slot?: string | null;
   role_slug?: string | null;
+  verifier_role?: string | null;
   role_binding_source?: string | null;
   entry?: string[];
   acceptance?: string[];
@@ -304,7 +308,10 @@ export interface WorkflowContract {
   roster?: string[];
   role_suggestion_blockers?: RoleSuggestionBlocker[];
   steps: WorkflowContractStep[];
-  /** 契约读模型必须始终为 false。 */
+  /** logical = 未展开定义；legacy_expanded = 旧版已展开 revision。 */
+  definition_layer?: "logical" | "legacy_expanded" | string;
+  legacy_expanded?: boolean;
+  /** logical 层必须为 false；legacy 层按实际内容报告。 */
   has_cycles?: boolean;
 }
 

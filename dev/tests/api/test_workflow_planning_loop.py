@@ -106,6 +106,30 @@ async def test_sibling_dev_and_test_global_loops_are_rejected(client, app):
     assert "deliver_all" in message and "verify_all" in message
 
 
+async def test_from_step_sibling_dev_and_test_loops_are_rejected(client, app):
+    """from_step 消费者也必须参与同一 producer 的平级 dev/test loop 守卫。"""
+    await _seed(client)
+    await _task(client, "T-PLAN-FROM-STEP")
+    definition = {
+        "steps": [
+            {"id": "P1", "title": "切片计划", "role": "pm",
+             "kind": "plan_slices", "acceptance": ["切片清单"]},
+            {"id": "deliver_all", "title": "全局实现", "depends_on": ["P1"],
+             "loop": {"cycles": {"from_step": "P1"},
+                      "body": [{"id": "implement", "title": "实现",
+                                "role": "developer"}]}},
+            {"id": "verify_all", "title": "全局验证", "depends_on": ["P1"],
+             "loop": {"cycles": {"from_step": "P1"},
+                      "body": [{"id": "test", "title": "验证",
+                                "role": "tester"}]}},
+        ]
+    }
+    with pytest.raises(ConflictError) as exc:
+        _create_workflow(app, "T-PLAN-FROM-STEP", definition)
+    assert "sibling" in str(exc.value)
+    assert "deliver_all" in str(exc.value) and "verify_all" in str(exc.value)
+
+
 async def test_delivery_loop_with_implement_verify_decide_is_accepted(client, app):
     """多 sub-issue 交付：每个 cycle 内实现 → 验证 → 决策。"""
     await _seed(client)

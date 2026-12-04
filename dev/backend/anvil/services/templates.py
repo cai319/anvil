@@ -796,9 +796,10 @@ def _fill_bound_role_defaults(conn: sqlite3.Connection, definition: dict,
     """Meeple 有预绑定角色时，映射缺失的槽位优先使用绑定角色。"""
     out = dict(role_mapping)
     for key, slot in _slots(definition).items():
-        if out.get(key) or not slot.get("bound_role"):
+        default = slot.get("default_role") or slot.get("bound_role")
+        if out.get(key) or not default:
             continue
-        role = str(slot["bound_role"])
+        role = str(default)
         row = roles_service.get(conn, role)
         if row and row.get("enabled", True) and not roles_service.is_onboarding(conn, role):
             out[key] = role
@@ -920,6 +921,7 @@ def preview_apply(conn: sqlite3.Connection, task_id: str, tid: str,
         issues.append(_issue("error", "compile_failed", str(exc)))
     workflow = workflow_service.get_for_task(conn, task_id)
     pending = _pending_draft_count(conn, task_id)
+    roster = tasks_service.roster_roles(conn, task_id)
     return {
         "template": {"id": template["id"], "name": template["name"],
                      "version": ver["version"], "use_mode": template.get("use_mode")},
@@ -928,9 +930,9 @@ def preview_apply(conn: sqlite3.Connection, task_id: str, tid: str,
         "issues": issues,
         "definition": resolved,
         "meeple_role_binding": role_mapping,
-        "task_roles": list(task.get("assignees") or []),
+        "task_roles": roster,
         "uncovered_assignees": [
-            r for r in (task.get("assignees") or [])
+            r for r in roster
             if resolved and r not in _workflow_roles(resolved)
         ],
         "conflicts": {
@@ -962,7 +964,7 @@ def apply_to_task(conn: sqlite3.Connection, task_id: str, tid: str,
     errors = [i for i in issues if i["severity"] == "error"]
     if errors:
         raise ConflictError("; ".join(i["message"] for i in errors))
-    uncovered = [r for r in (task.get("assignees") or [])
+    uncovered = [r for r in tasks_service.roster_roles(conn, task_id)
                  if r not in _workflow_roles(compile_definition(ver["definition"], role_mapping))]
     if uncovered and not acknowledge_uncovered:
         raise ConflictError("uncovered task roles: " + ", ".join(uncovered))
@@ -982,7 +984,7 @@ def apply_to_task(conn: sqlite3.Connection, task_id: str, tid: str,
             "AND COALESCE(kind,'tasks') IN ('workflow','workflow_revision')",
             (now, task_id))
     # 映射到的新角色如果尚未绑定到任务，按人类确认补绑。
-    bound = set(task.get("assignees") or [])
+    bound = tasks_service.roster_role_set(conn, task_id)
     mapped_roles = list(dict.fromkeys(
         r for r in role_mapping.values() if r and r not in bound))
     if mapped_roles:
@@ -990,6 +992,12 @@ def apply_to_task(conn: sqlite3.Connection, task_id: str, tid: str,
         task = tasks_service.get(conn, task_id) or task
     resolved = compile_definition(ver["definition"], role_mapping)
     _mark_legacy_equal_loop(resolved)
+    from .template_v2 import _used_meeple_keys
+    required_meeple = sorted(_used_meeple_keys(ver["definition"]))
+    resolved["meeple_role_binding"] = dict(role_mapping)
+    # #251: keep the logical Meeple/Logical Step layer beside the execution
+    # materialization; revision/contract reads use this instead of expanded ids.
+    resolved["logical_definition"] = ver["definition"]
     if acknowledge_uncovered:
         # 明确知会覆盖缺口：标记随草案/definition 持久化，供后续审批与 plan gate
         # 识别；agent 不能在 board.create_draft 里自带该标记。
@@ -1000,8 +1008,8 @@ def apply_to_task(conn: sqlite3.Connection, task_id: str, tid: str,
         workflow_service.enforce_brief_coverage(conn, task_id, resolved)
     resolved["template"] = {
         "id": template["id"], "version": ver["version"], "name": template["name"],
-        "meeple_role_binding": role_mapping, "applied_by": actor,
-        "applied_at": now_iso(),
+        "meeple_role_binding": role_mapping, "meeple_keys": required_meeple,
+        "applied_by": actor, "applied_at": now_iso(),
     }
     if mode == "draft":
         from . import board as board_service

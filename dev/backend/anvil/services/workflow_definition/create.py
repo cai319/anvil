@@ -1,9 +1,12 @@
 """工作流创建、重启终止与 slice 上下文清理。"""
 from __future__ import annotations
 
+import copy
 import sqlite3
 from ...db.v18x_expand import shadow_execution_expand
-from ...db.v18x_revision import shadow_workflow_revision
+from ...db.v18x_revision import (
+    _binding_map, _required_meeple_keys, shadow_workflow_revision,
+)
 from ...definition_schema import (
     definition_schema_version,
 )
@@ -88,10 +91,12 @@ def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
         fields={"termination_reason": reason, "terminated_at": now,
                 "finished_at": now}, now=now)
     if wf:
+        from .. import slice_decisions
+        cancelled = slice_decisions.cancel_for_workflow(conn, wid, reason=reason)
         ledger.emit(
             conn, "execution.terminated", task_id=wf["task_id"], workflow_id=wid,
             execution_no=wf["execution_no"], actor_type="human",
-            payload={"reason": reason},
+            payload={"reason": reason, "cancelled_decisions": cancelled},
         )
         dossier.persist(conn, wid, commit=False)
 
@@ -118,7 +123,8 @@ def _clear_restarted_slice_contexts(conn: sqlite3.Connection, task_id: str) -> N
 
 def create_workflow(conn: sqlite3.Connection, task_id: str, definition: dict,
                     created_by: str = "agent:cindy",
-                    *, enforce_role_coverage: bool = True,
+                    *, approved_by: str | None = None,
+                    enforce_role_coverage: bool = True,
                     restart_running: bool = False,
                     restart_reason: str | None = None,
                     restart_note: str | None = None,
@@ -129,6 +135,7 @@ def create_workflow(conn: sqlite3.Connection, task_id: str, definition: dict,
             conn, task_id, required=True, wait_seconds=2.0):
         return _create_workflow_locked(
             conn, task_id, definition, created_by,
+            approved_by=approved_by,
             enforce_role_coverage=enforce_role_coverage,
             restart_running=restart_running,
             restart_reason=restart_reason,
@@ -140,7 +147,8 @@ def create_workflow(conn: sqlite3.Connection, task_id: str, definition: dict,
 
 def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: dict,
                             created_by: str = "agent:cindy",
-                            *, enforce_role_coverage: bool = True,
+                            *, approved_by: str | None = None,
+                            enforce_role_coverage: bool = True,
                             restart_running: bool = False,
                             restart_reason: str | None = None,
                             restart_note: str | None = None,
@@ -165,10 +173,22 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
             "task is terminal; reopen it before creating a new workflow")
 
     definition = normalize_definition(conn, definition)
+    # #251: keep the logical layer before cycle/slice expansion. Template applies
+    # carry the original Meeple/Logical Step definition; other definitions use
+    # the normalized (still unexpanded) layer.
+    logical_definition = copy.deepcopy(
+        definition.get("logical_definition") or definition)
     definition = expand_step_loops(conn, definition, task_id=task_id)
     steps = definition.get("steps") or definition.get("children") or []
     if not steps:
         raise ConflictError("workflow has no steps")
+    required_meeple = _required_meeple_keys(definition)
+    if required_meeple:
+        bindings = _binding_map(definition)
+        missing = [key for key in required_meeple if not bindings.get(key)]
+        if missing:
+            raise ConflictError(
+                "workflow has unbound Meeple: " + ", ".join(missing))
 
     # 最终审批路径：workflow 角色与任务参与者双向一致。
     # 先补齐 workflow 中的现有角色，再校验 no missing（human 指定角色必须参与）。
@@ -327,8 +347,9 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     shadow_workflow_revision(
         conn, wid, definition,
         template_id=template_id, template_version=template_version,
-        created_by=created_by, created_at=now, approved_at=now,
-        definition_hash=wf_hash,
+        created_by=created_by, approved_by=approved_by or created_by,
+        created_at=now, approved_at=now, definition_hash=wf_hash,
+        logical_definition=logical_definition,
     )
     conn.commit()
     if previous_workflow_id:

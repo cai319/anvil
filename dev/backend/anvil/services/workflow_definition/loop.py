@@ -7,7 +7,7 @@ from ...util import (
 )
 from ._shared import (
     _as_list, _consumer_from_step, _effective_hint, _entry_list,
-    _is_v2_definition,
+    _is_v2_definition, _validated_verifier,
 )
 from ._shared import (
     CYCLE_REQUIREMENTS_HEADER, LEGACY_EQUAL_ROLE_MARKER, LOOP_HINT_PHASES,
@@ -311,6 +311,9 @@ def _loop_body_specs(conn: sqlite3.Connection, loop: dict,
                 raise ConflictError(
                     f"loop {loop_id}: body step {bid}: onboarding assistant "
                     "cannot execute steps")
+            _validated_verifier(
+                conn, spec.get("verifier_role") or spec.get("reviewer"),
+                role, where=f"loop {loop_id}: body step {bid}")
         raw[bid] = spec
         order.append(bid)
     for bid in order:
@@ -546,6 +549,9 @@ def _loop_cycle_signature(loop: dict) -> set[str]:
     """
     raw = loop.get("cycles")
     if isinstance(raw, dict):
+        from_step = str(raw.get("from_step") or "").strip()
+        if from_step:
+            return {f"from_step:{from_step}"}
         ref = str(raw.get("artifact") or raw.get("draft")
                   or raw.get("from") or "").strip()
         return {f"artifact:{ref}"} if ref else set()

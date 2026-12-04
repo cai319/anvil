@@ -126,6 +126,17 @@ export interface WorkflowView {
   source: "slices" | "steps";
 }
 
+/**
+ * 循环视图的 canonical 标识。
+ *
+ * slices 读模型暴露的 `loop_id` 实际是 loop 身份（读模型回退时是可读
+ * step id）；需要提交给后端时统一通过此访问器读取，避免新代码直接使用
+ * 旧字段名。
+ */
+export function loopItemIdOf(loop: Pick<WorkflowViewLoop, "loop_id">): string {
+  return loop.loop_id;
+}
+
 export function concurrencyLabel(value: WorkflowViewLoop["concurrency"]): string {
   return value === "parallel" ? "并行" : "串行";
 }

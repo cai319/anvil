@@ -24,8 +24,7 @@ PLAN_MARKER = "[anvil:plan]"
 
 
 def _assignees(conn: sqlite3.Connection, task_id: str) -> list[str]:
-    return [x["role_slug"] for x in conn.execute(
-        "SELECT role_slug FROM task_assignees WHERE task_id=? ORDER BY joined_at", (task_id,))]
+    return tasks_service.roster_roles(conn, task_id)
 
 
 def _runtime_supports_subagents(conn: sqlite3.Connection,

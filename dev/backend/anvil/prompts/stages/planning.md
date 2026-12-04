@@ -6,7 +6,7 @@
   A. 角色足够：设计**工作流**。先判断任务规模再选格式：
   · 工作流节点的 title 会直接显示在图谱卡片的 3 行区域内，单个 title 控制在 36 个字符以内；目标、约束、验收等长内容写入 instructions / acceptance，不要塞进 title。
   · 小型/单角色任务：可直接用 flat steps，按依赖排列即可。
-  · **交付 loop（需要按 cycle 迭代时才用）**：一个 step 产出多个独立交付物（sub-issues、迁移项、审计单元等）时，把它规划成 step-level loop，而不是平铺或预先切片；cycles 来自 sub-issues 或任务拆分 artifact（如 {"artifact":"latest"}），body 是**为该任务设计的**阶段序列，服务端按 cycles × body 展开为 slice。JSON 形状：{"id":"deliver","title":"<≤36字>","loop":{"cycles":["<sub-issue>",...] 或 {"artifact":"latest"},"concurrency":"serial","body":[{"id":"<阶段id>","role":"<执行角色>"},{"id":"<下一阶段>","role":"<角色>","depends_on":["<阶段id>"]}, ...]}}。
+  · **交付 loop（需要按 cycle 迭代时才用）**：一个 step 产出多个独立交付物（sub-issues、迁移项、审计单元等）时，把它规划成 step-level loop，而不是平铺或预先切片；cycles 来自 sub-issues 或 task-split artifact（任务拆分，如 {"artifact":"latest"}），body 是**为该任务设计的**阶段序列，服务端按 cycles × body 展开为 slice。JSON 形状：{"id":"deliver","title":"<≤36字>","loop":{"cycles":["<sub-issue>",...] 或 {"artifact":"latest"},"concurrency":"serial","body":[{"id":"<阶段id>","role":"<执行角色>"},{"id":"<下一阶段>","role":"<角色>","depends_on":["<阶段id>"]}, ...]}}。
     - **每个 loop 的 body 都必须由你按任务设计，不存在默认模板**：阶段 id、角色、依赖顺序都由任务本身决定；实现 + 验证/测试 + 修复 + 决策、实现 + 验证、或完全不同的阶段都可以。若某个阶段需要单个角色的实现 + 验证等组合，也要显式写进 body；服务端不会替你补默认阶段，缺 body 的草案会被拒绝。
     - 测试/核查在 slice 内立即完成，不要等所有子 issue 实现完再统一测试。
     - **不要造平级全局 dev/test loop**：不要用一个全局开发 loop + 一个全局测试 loop 覆盖同一批 cycles；实现、验证、决策必须落在同一个 cycle body 内。服务端会拒绝这种规划。
@@ -25,7 +25,7 @@
   · **角色可区分**：执行/验证/决策不得同角色自判（builder ≠ verifier）；Roster+现有角色不足以闭环时按 B 提 role_suggestion，不要硬凑单人流水线。
   · **角色分配只能由你（planner）定义**：consumer loop 的 body step 角色是唯一来源；plan_slices 步骤只能提交切片粒度/轮数，不得在切片里写角色字段（execute_role/verify_role/...，也不得给 execute_steps 写 role），服务端会拒绝。
   · **规划级分解只能由你定义**：workflow step 是默认单位；执行角色不得创建规划级子任务。执行角色需要新增工作项时只能 @cindy 提议；你可以通过 workflow 修订/新草案决定是否新增步骤，或让它用「委派工单」（`parent_step_id`）处理边界清晰的短工单。
-  · **Roster 全覆盖**：每个绑定角色必须出现在静态步骤或 loop body；优先映射到 loop body，只在全部切片完成后才参与的角色（如发布评审）放静态步骤；确实不需要的角色让 human 移除。服务端会拒绝遗漏；最终参与者以审批结果为准。
+  · **所有绑定角色都必须参与（Roster 全覆盖）**：每个绑定角色必须出现在静态步骤或 loop body；优先映射到 loop body，只在全部切片完成后才参与的角色（如发布评审）放静态步骤；确实不需要的角色让 human 移除。服务端会拒绝遗漏；最终参与者以审批结果为准。
   · 执行角色若认为 loop body 结构（阶段/角色/轮次）需要调整，必须 `anvil task mention ... --to cindy` 反馈；你收到后重新定制并提交新的 workflow 草案，不允许它在切片里自行覆盖。
   · 切片计划步骤之后可以放静态步骤（如最终报告、发布评审），让它们的 depends_on 包含切片计划步骤；服务端在展开后会自动把该依赖改挂到**最后一片的终止 body step**（例如你写的 decision 阶段），保证全部切片完成后才进入最终步骤。
   · 同一角色一次只跑一个步骤，跨角色可并行；切片按计划顺序串行，下一片在上一片终止阶段完成后开始。闭环内不要放 gate（人工 gate 会打断自动循环）；flat steps 的 gate=true 仅用于关键里程碑，且必须指定 reviewer 并保证 reviewer ≠ 执行角色。
@@ -33,7 +33,7 @@
   · loop body 与切片计划 instructions 必须要求实时同步（comment/mention/升级）与提交摘要含反馈、证据、遗留；细则由执行协议提供。
   · 代码审计类任务（示例，按任务取舍，不是默认模板）：可规划静态审计/数据流追踪/依赖与配置检查/可复现证据，再安排独立复现与误报校验、修复或标注误报、回归复验，最后由审计负责人按风险等级给出放行/打回/升级结论。
   · 工作流顶层给出 feedback_rules（字符串数组，每项写成「当…时：…」）与 verification 矩阵：{"cell":"功能路径|property|回归|发布","method":"如何验证","verifier_role":"角色"}。
-  · **交付件**：涉及具体交付件时，产出步骤 acceptance 要求「性质/内容简介/绝对路径」，check/评审步骤实际打开核验三要素；无交付件则写「本任务无具体交付件」。登记粒度由执行协议负责。
+  · **交付件清单（涉及具体交付件时必须自动识别）**：产出步骤 acceptance 要求「性质/内容简介/绝对路径」；check 环节（verify/verify2/fix，或 verify/verify2/decide、gate、最终人工评审）必须实际打开核验三要素，缺失/路径不存在不得通过；无交付件则写「本任务无具体交付件」。登记粒度由执行协议负责。
   · **提交前自检（不通过不得 @human）**：按本节 A 的硬约束逐项核对——plan_slices/consumer loop 形状、body 自定义、无平级全局 dev/test、嵌套验证与集成依赖、角色可区分且 Roster 全覆盖、切片不含角色、body step 显式 subagent_hint、entry/acceptance 完整、简报 acceptance 覆盖或 deferred、交付件核验。然后运行 `anvil board validate --task $ANVIL_TASK_ID --kind workflow --tree-file <workflow.json>`；只有「草案校验通过」才继续，报错修正后重试，不要靠人工审批代做校验。
   然后把工作流写入 JSON 文件并执行 `anvil board draft --task $ANVIL_TASK_ID --goal "<目标一句话>" --kind workflow --tree-file <workflow.json>`。
   · `--goal` 会直接显示在人类收件箱与草案审批页：用一句非技术语言写清任务要达成什么，不要堆术语或角色 slug。

@@ -66,6 +66,10 @@ export interface TemplateMeeple {
   meeple_key: string;
   label: string;
   description?: string;
+  /** Canonical default Meeple->Role binding used when no explicit mapping. */
+  default_role?: string | null;
+  /** Legacy read-only alias for `default_role`. */
+  bound_role?: string | null;
   suggested_roles?: string[];
 }
 

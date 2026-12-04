@@ -12,6 +12,7 @@ import {
   type CycleCard,
   type SplitPlanPhase,
 } from "../../splitPlan";
+import { loopItemIdOf } from "../../workflowView";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
 const STORAGE_PREFIX = "anvil.split-plan.";
@@ -168,8 +169,14 @@ function ErrorList({ errors }: { errors: string[] }) {
  * 不替换工作流看板：它只消费 split plan 端点，未发布前不渲染执行迭代。
  */
 export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
-  const { displayWorkflow, isViewingHistory, refreshWorkflow } = model;
+  const {
+    displayWorkflow, isViewingHistory, refreshWorkflow, workflowView,
+  } = model;
   const wid = displayWorkflow?.id ?? "";
+  // loop 标识来自 slices 读模型时已经是 canonical loop_item_id；旧回退则是
+  // loop step id，后端同样会归一化，二者都不需要用户手填原始 id。
+  const loopOptions = workflowView?.loops ?? [];
+  const defaultLoopId = loopOptions[0] ? loopItemIdOf(loopOptions[0]) : "";
 
   const [plan, setPlan] = useState<CycleSplitPlanRow | null>(null);
   const [slicesByCycle, setSlicesByCycle] = useState<Record<string, CycleSliceRow[]>>({});
@@ -206,10 +213,16 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
     setSlicesByCycle({});
     setPlanError(null);
     setFormErrors([]);
+    setLoopItemId("");
     if (!wid) return;
     const stored = readStoredPlanId(wid);
     if (stored) void loadPlan(stored);
   }, [wid, loadPlan]);
+
+  // 默认选中第一个 loop，避免要求用户输入一个与后端 hash 不一致的原始 id。
+  useEffect(() => {
+    if (!loopItemId && defaultLoopId) setLoopItemId(defaultLoopId);
+  }, [loopItemId, defaultLoopId]);
 
   // 发布后补拉每个 cycle 的切片，用于解析入口切片 id。
   useEffect(() => {
@@ -246,7 +259,7 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
     setPlanError(null);
     const parsed = parseSplitPlanDraft(planText);
     const errors = [...parsed.errors];
-    if (!loopItemId.trim()) errors.push("请填写 loop_item_id");
+    if (!loopItemId.trim()) errors.push("请选择 loop");
     if (!producerSliceId.trim()) errors.push("请填写 producer_slice_id");
     setFormErrors(errors);
     if (errors.length > 0 || !parsed.draft) return;
@@ -382,10 +395,28 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
             <div className="split-plan-form-body">
               <div className="split-plan-form-row">
                 <label>
-                  loop_item_id
-                  <input value={loopItemId} disabled={busy !== null}
-                    placeholder="例如 L1"
-                    onChange={(event) => setLoopItemId(event.target.value)} />
+                  loop
+                  <select value={loopItemId} disabled={busy !== null}
+                    data-testid="split-plan-loop"
+                    onChange={(event) => setLoopItemId(event.target.value)}>
+                    <option value="">选择 loop</option>
+                    {loopOptions.map((loop) => {
+                      const loopId = loopItemIdOf(loop);
+                      return (
+                        <option key={loopId} value={loopId} title={loopId}>
+                          {shortId(loopId)} · {loop.slice_count} 切片
+                        </option>
+                      );
+                    })}
+                    {loopItemId
+                      && !loopOptions.some(
+                        (loop) => loopItemIdOf(loop) === loopItemId) && (
+                      <option key={loopItemId} value={loopItemId}
+                        title={loopItemId}>
+                        当前计划 {shortId(loopItemId)}
+                      </option>
+                    )}
+                  </select>
                 </label>
                 <label>
                   producer_slice_id

@@ -8,6 +8,7 @@ from anvil.services import dossier as dossier_service
 from anvil.services import metrics
 from anvil.services import reviews
 from anvil.services import tasks as tasks_service
+from anvil.services import roles as roles_service
 from anvil.services import workflow as wf_service
 from anvil.util import now_iso
 
@@ -18,6 +19,8 @@ def _conn(tmp_path):
     conn.execute(
         "INSERT INTO tasks (id,title,status,created_at,updated_at) VALUES ('T1','t','todo',?,?)",
         (now, now))
+    for slug in ("qa", "lead"):
+        roles_service.create(conn, slug=slug, display_name=slug, definition={})
     conn.commit()
     return conn
 

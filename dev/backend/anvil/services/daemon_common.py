@@ -428,6 +428,9 @@ class _Role:
     role: str
     proc: subprocess.Popen | None = None
     session_id: str | None = None
+    # 新建会话在 CLI 回传 system init 之前只是候选 id；不能先写进槽，
+    # 否则 CLI 启动即退出时会留下一个磁盘上从不存在的 session 供下次 --resume。
+    session_provisional: bool = False
     token: str | None = None
     model_id: str | None = None
     served_model_id: str | None = None

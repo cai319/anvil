@@ -33,8 +33,9 @@ def _with_deps(conn: sqlite3.Connection, d: dict) -> dict:
         "SELECT depends_on FROM task_deps WHERE task_id=?", (d["id"],))]
     d["assignees"] = [x["role_slug"] for x in conn.execute(
         "SELECT role_slug FROM task_assignees WHERE task_id=? ORDER BY joined_at", (d["id"],))]
-    # v1.8x canonical alias: roster is the task_assignees set.
-    d["roster"] = list(d["assignees"])
+    # Roster is canonical: task_assignees, or a legacy single assignee.
+    from .roster import roster_roles
+    d["roster"] = roster_roles(conn, d["id"])
     d["role_claims"] = _role_claims(conn, d["id"])
     return d
 
@@ -95,8 +96,9 @@ def get(conn: sqlite3.Connection, tid: str) -> dict | None:
         "SELECT depends_on FROM task_deps WHERE task_id=?", (tid,))]
     d["assignees"] = [x["role_slug"] for x in conn.execute(
         "SELECT role_slug FROM task_assignees WHERE task_id=? ORDER BY joined_at", (tid,))]
-    # v1.8x canonical aliases: roster ← task_assignees; board_reviewer_roles ← board reviewer rows.
-    d["roster"] = list(d["assignees"])
+    # Roster is canonical: task_assignees, or a legacy single assignee.
+    from .roster import roster_roles
+    d["roster"] = roster_roles(conn, tid)
     d["role_claims"] = _role_claims(conn, tid)
     d["reviewer_roles"] = [x["role_slug"] for x in conn.execute(
         "SELECT role_slug FROM task_reviewers WHERE task_id=? ORDER BY added_at, role_slug",
@@ -261,6 +263,15 @@ def update(conn: sqlite3.Connection, tid: str, **fields) -> dict | None:
         return None
     if "repo" in fields:
         _validate_task_repo(repo=fields.get("repo"))
+    if "assignee" in fields and fields.get("assignee"):
+        from .create import _assert_assignable
+        _assert_assignable(conn, [str(fields["assignee"])])
+    if "planner" in fields and fields.get("planner"):
+        from .create import _assert_planner
+        _assert_planner(conn, str(fields["planner"]))
+    if "assignees" in fields and fields.get("assignees"):
+        from .create import _assert_assignable
+        _assert_assignable(conn, [str(s) for s in fields["assignees"]])
     now = now_iso()
     json_cols = {"tags": "tags_json", "scope_paths": "scope_paths_json", "acceptance": "acceptance_json"}
     if "tags" in fields and fields["tags"] is not None:

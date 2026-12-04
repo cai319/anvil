@@ -39,7 +39,13 @@ def pm_headers(app):
 
 
 @pytest.fixture
-async def task(client):
+async def task(client, app):
+    from anvil.services import roles as roles_service
+    conn = open_conn(app.state.db_path)
+    try:
+        roles_service.create(conn, slug="pm", display_name="pm", definition={})
+    finally:
+        conn.close()
     r = await client.post(
         f"{API}/tasks",
         json=task_payload(id_="T-CHK", assignees=["pm"]),

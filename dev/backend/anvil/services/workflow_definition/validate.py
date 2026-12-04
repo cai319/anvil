@@ -6,7 +6,7 @@ from ...util import (
     ConflictError,
 )
 from ._shared import (
-    _as_list, _has_step_loop, _slice_brief_refs,
+    _as_list, _slice_brief_refs,
 )
 from .loop import (
     _loop_cycle_specs, _require_loop_subagent_decisions, _validate_loop,
@@ -287,17 +287,8 @@ def validate_role_coverage(conn: sqlite3.Connection, task_id: str | None,
     if not task_id:
         return
     _validate_issue_board(conn, task_id, definition)
-    if not (definition.get("loop") or definition.get("slices")
-            or _has_step_loop(definition)):
-        return
-    assignees = [
-        row["role_slug"] for row in conn.execute(
-            "SELECT role_slug FROM task_assignees WHERE task_id=? ORDER BY joined_at",
-            (task_id,))
-    ]
-    task = conn.execute("SELECT assignee FROM tasks WHERE id=?", (task_id,)).fetchone()
-    if task and task["assignee"] and task["assignee"] not in assignees:
-        assignees.append(task["assignee"])
+    from .. import tasks as tasks_service
+    assignees = tasks_service.roster_roles(conn, task_id)
     if not assignees:
         return
     roles = _workflow_roles(definition)

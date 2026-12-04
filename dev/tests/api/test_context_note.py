@@ -123,7 +123,8 @@ async def test_context_note_permission_and_future_prompt(client, app):
     conn = open_conn(app.state.db_path)
     try:
         wf = workflow_service.create_workflow(conn, "T-NOTE-PERM", {
-            "steps": [{"id": "S1", "title": "x", "role": "qa"}]})
+            "steps": [{"id": "S0", "title": "dev", "role": "dev"},
+                      {"id": "S1", "title": "x", "role": "qa"}]})
         conn.commit()
     finally:
         conn.close()

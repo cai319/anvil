@@ -45,6 +45,11 @@ async def test_approve_workflow_draft_creates_workflow_not_tasks(client, seeded)
     body = wf.json()
     assert [s["step_id"] for s in body["steps"]] == ["S1", "S2"]
     assert body["steps"][0]["gate"] is True
+    contract = await client.get(
+        f"/api/v1/workflows/{body['id']}/contract", headers=auth_headers())
+    assert contract.status_code == 200, contract.text
+    # human 审批的 revision 必须记录 human，而不是草案作者 pm。
+    assert contract.json()["approved_by"] == "human"
     # 不生成子任务（大厅只有高层任务）
     tasks = (await client.get("/api/v1/tasks", headers=auth_headers())).json()
     assert [t["id"] for t in tasks] == ["T-WF"]

@@ -25,6 +25,8 @@ def isolate_agent_home(tmp_path, monkeypatch):
 
 
 async def _seed_knowledge_tasks(client):
+    await client.post(f"{API}/roles", json=role_payload("qa-role"),
+                      headers=auth_headers())
     for tid in ("K-1", "K-2", "K-3"):
         r = await client.post(
             f"{API}/tasks",

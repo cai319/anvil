@@ -167,7 +167,9 @@ class DaemonManager(DeliveryQueueMixin, ContextEngineMixin,
             "current_slice_key=excluded.current_slice_key, "
             "sandbox_instance_id=excluded.sandbox_instance_id, "
             "updated_at=excluded.updated_at",
-            (r.role, r.session_id or "", r.token, r.model_id, pid, status,
+            (r.role,
+             "" if getattr(r, "session_provisional", False) else (r.session_id or ""),
+             r.token, r.model_id, pid, status,
              datetime.fromtimestamp(busy_since, tz=timezone.utc).isoformat() if busy_since else None,
              datetime.fromtimestamp(r.last_active, tz=timezone.utc).isoformat() if r.last_active else None,
              r.context_tokens or None, error,

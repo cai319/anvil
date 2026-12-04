@@ -29,11 +29,27 @@ export const V2_FORBIDDEN_KEYS = [
   "role_slots",
   "role_slot",
   "role_slug",
-  "default_role",
+  "role",
+  "execute_role",
+  "verify_role",
+  "reviewer_role",
+  "decision_role",
+  "lead_role",
   "cycles",
   "cycle_key",
   "cycle_id",
 ] as const;
+
+/** Role fields that must never appear on a step/logical step. */
+const V2_STEP_ROLE_KEYS = [
+  "role", "role_slug", "default_role", "bound_role",
+] as const;
+
+function hasAnyKey(node: unknown, keys: readonly string[]): string[] {
+  if (!node || typeof node !== "object") return [];
+  const record = node as Record<string, unknown>;
+  return keys.filter((key) => Object.prototype.hasOwnProperty.call(record, key));
+}
 
 type V2Def = WorkflowTemplateDefinitionV2;
 
@@ -326,6 +342,18 @@ export function validateV2Definition(definition: V2Def): TemplateValidationIssue
       issues.push(issue("error", "meeple_label", `Meeple ${key || "?"} 缺少 label`,
         { slot_key: key || undefined }));
     }
+    const slotRoleFields = hasAnyKey(slot, ["role", "role_slug", "role_slot"]);
+    if (slotRoleFields.length > 0) {
+      issues.push(issue("error", "forbidden_v2_field",
+        `Meeple ${key || "?"} 不得包含 ${slotRoleFields.join("/")}；默认绑定请用 default_role`,
+        { slot_key: key || undefined }));
+    }
+    if (slot.default_role !== undefined && slot.default_role !== null
+        && !String(slot.default_role).trim()) {
+      issues.push(issue("error", "invalid_default_role",
+        `Meeple ${key || "?"} 的 default_role 不能为空`,
+        { slot_key: key || undefined }));
+    }
     slots.set(key, slot);
   }
 
@@ -344,6 +372,12 @@ export function validateV2Definition(definition: V2Def): TemplateValidationIssue
       issues.push(issue("error", "duplicate_step", `重复步骤: ${sid}`, { node_id: sid }));
     }
     stepIds.add(sid);
+    const stepRoleFields = hasAnyKey(step, V2_STEP_ROLE_KEYS);
+    if (stepRoleFields.length > 0) {
+      issues.push(issue("error", "forbidden_v2_field",
+        `步骤 ${sid} 不得包含 ${stepRoleFields.join("/")}`,
+        { node_id: sid }));
+    }
     const kind = (step.kind || "flat") as TemplateStepKind;
     if (!STEP_KINDS.includes(kind)) {
       issues.push(issue("error", "invalid_step_kind", `步骤 ${sid} 的 kind 非法: ${kind}`,
@@ -414,6 +448,12 @@ export function validateV2Definition(definition: V2Def): TemplateValidationIssue
             `步骤 ${sid} 重复 Logical Step ${lid}`, { node_id: sid }));
         }
         logicalIds.add(lid);
+        const logicalRoleFields = hasAnyKey(logical, V2_STEP_ROLE_KEYS);
+        if (logicalRoleFields.length > 0) {
+          issues.push(issue("error", "forbidden_v2_field",
+            `Logical Step ${sid}.${lid} 不得包含 ${logicalRoleFields.join("/")}`,
+            { node_id: sid }));
+        }
         const slot = String(logical.meeple_slot || "");
         if (!slot) {
           issues.push(issue("error", "missing_meeple_slot",

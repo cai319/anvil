@@ -603,6 +603,8 @@ async def test_api_responses_expose_only_cycle_key(client, app):
     conn = open_conn(app.state.db_path)
     try:
         now = now_iso()
+        from anvil.services import roles as roles_service
+        roles_service.create(conn, slug="qa-role", display_name="qa", definition={})
         task = tasks_service.create(
             conn, id="T-API", title="api", assignee="qa-role")
         conn.execute(

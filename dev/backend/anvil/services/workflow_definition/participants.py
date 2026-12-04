@@ -97,15 +97,8 @@ def _validate_issue_board(conn: sqlite3.Connection, task_id: str | None,
 
 
 def _participant_roles(conn: sqlite3.Connection, task_id: str) -> set[str]:
-    participants = {
-        row["role_slug"] for row in conn.execute(
-            "SELECT role_slug FROM task_assignees WHERE task_id=?", (task_id,)
-        ).fetchall()
-    }
-    task = conn.execute("SELECT assignee FROM tasks WHERE id=?", (task_id,)).fetchone()
-    if task is not None and task["assignee"]:
-        participants.add(task["assignee"])
-    return participants
+    from .. import tasks as tasks_service
+    return tasks_service.roster_role_set(conn, task_id)
 
 
 def _definition_roles(definition: dict) -> set[str]:

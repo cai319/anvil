@@ -130,9 +130,18 @@ def test_appended_memory_is_role_private(env):
     assert result["cycle_key"] is None
 
 
-async def test_api_note_visibility_cycle_key_and_task_isolation(client):
+async def test_api_note_visibility_cycle_key_and_task_isolation(client, app):
     """API read model exposes visibility/cycle_key and rejects cycle scope."""
     from tests.conftest import API, auth_headers, human_headers, task_payload
+    from anvil.db import open_conn
+    from anvil.services import roles as roles_service
+
+    conn = open_conn(app.state.db_path)
+    try:
+        roles_service.create(
+            conn, slug="qa-role", display_name="qa", definition={})
+    finally:
+        conn.close()
 
     for tid in ("TA", "TB"):
         created_task = await client.post(

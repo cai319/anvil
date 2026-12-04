@@ -341,6 +341,10 @@ class ContextEngineMixin:
             if r.last_active else now)
         task_id, slice_key = context_parts(key)
         stage = stage_of(key)
+        # 新建会话在 CLI 确认前只是候选 id；不能写进可 resume 的槽。
+        persisted_session = (
+            "" if getattr(r, "session_provisional", False)
+            else (r.session_id or ""))
         # per-slice identity（step_id）与所属 cycle 分别落列，便于按 cycle 查询；
         # 旧槽没有显式 slice id 时退化为 key 的 slice 段本身（旧语义即 cycle）。
         if r.current_slice_id is not None:
@@ -377,7 +381,7 @@ class ContextEngineMixin:
                    last_active_at=excluded.last_active_at,
                    updated_at=excluded.updated_at""",
             (r.role, key, task_id, slice_key, slice_id, cycle_key,
-             stage, r.session_id or "",
+             stage, persisted_session,
              spec.runtime_id if spec else None,
              spec.cwd if spec else None, spec.workspace_path if spec else None,
              r.model_id, slot_status, int(r.context_tokens or 0),
@@ -395,7 +399,7 @@ class ContextEngineMixin:
             slice_id=slice_id,
             stage=stage,
             cycle_key=cycle_key,
-            session_id=r.session_id or "",
+            session_id=persisted_session,
             runtime_id=spec.runtime_id if spec else None,
             cwd=spec.cwd if spec else None,
             workspace_path=spec.workspace_path if spec else None,
@@ -421,7 +425,7 @@ class ContextEngineMixin:
             "last_context_tokens=?, current_task_id=?, current_run_id=?, "
             "current_step_id=?, current_context_key=?, current_slice_key=?, "
             "current_stage=?, updated_at=? WHERE role_slug=?",
-            (r.session_id or "", r.model_id, int(r.context_tokens or 0),
+            (persisted_session, r.model_id, int(r.context_tokens or 0),
              current_task, current_run, current_step,
              r.context_key if current_task else None,
              # Cycle identity, not the per-Slice step id in the context key.

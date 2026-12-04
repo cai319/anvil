@@ -296,3 +296,12 @@ def cancel_for_task(conn: sqlite3.Connection, task_id: str, *,
         "UPDATE decision_requests SET state='cancelled' "
         "WHERE task_id=? AND state='pending'", (task_id,))
     return cur.rowcount or 0
+
+
+def cancel_for_workflow(conn: sqlite3.Connection, workflow_id: str, *,
+                        reason: str = "workflow_terminated") -> int:
+    """Workflow 终止/重启时取消该执行的 pending 决策,防止旧问题滞留。"""
+    cur = conn.execute(
+        "UPDATE decision_requests SET state='cancelled' "
+        "WHERE workflow_id=? AND state='pending'", (workflow_id,))
+    return cur.rowcount or 0

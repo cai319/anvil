@@ -40,7 +40,9 @@ export interface ContractMappingRow {
 export interface ContractLogicalStepRow {
   logicalStepId: string;
   title: string;
+  meepleSlot: string | null;
   roleSlug: string;
+  verifierRole: string | null;
   bindingSource: string;
   bindingSourceLabel: string;
   entry: string[];
@@ -50,7 +52,9 @@ export interface ContractLogicalStepRow {
 export interface ContractStepRow {
   stepId: string;
   title: string;
+  meepleSlot: string | null;
   roleSlug: string;
+  verifierRole: string | null;
   bindingSource: string;
   bindingSourceLabel: string;
   entry: string[];
@@ -87,8 +91,11 @@ export interface ContractView {
   /** draft 可以驳回；已批准的 revision 不可变。 */
   canReject: boolean;
   approveBlockedReason: string | null;
-  /** 契约层不出现 cycle 实例（恒定 false）。 */
+  /** 契约层不出现 cycle 实例（logical 层恒定 false）。 */
   hasCycles: false;
+  definitionLayer: "logical" | "legacy_expanded";
+  /** 旧版已展开 revision：只读展示，不冒充 logical。 */
+  legacyExpanded: boolean;
 }
 
 export function contractStatus(raw: string | null | undefined): ContractStatus {
@@ -124,7 +131,9 @@ function stepRow(step: WorkflowContractStep): ContractStepRow {
   return {
     stepId: String(step.step_id || ""),
     title: String(step.title || step.step_id || ""),
+    meepleSlot: step.meeple_slot ?? null,
     roleSlug: String(step.role_slug || ""),
+    verifierRole: step.verifier_role ?? null,
     bindingSource: source,
     bindingSourceLabel: bindingSourceLabel(source),
     entry: toStringList(step.entry),
@@ -135,7 +144,9 @@ function stepRow(step: WorkflowContractStep): ContractStepRow {
       return {
         logicalStepId: String(logical.logical_step_id || ""),
         title: String(logical.title || logical.logical_step_id || ""),
+        meepleSlot: logical.meeple_slot ?? null,
         roleSlug: String(logical.role_slug || ""),
+        verifierRole: logical.verifier_role ?? null,
         bindingSource: logicalSource,
         bindingSourceLabel: bindingSourceLabel(logicalSource),
         entry: toStringList(logical.entry),
@@ -162,6 +173,8 @@ const EMPTY_VIEW: ContractView = {
   canReject: false,
   approveBlockedReason: null,
   hasCycles: false,
+  definitionLayer: "logical",
+  legacyExpanded: false,
 };
 
 /** 把契约读模型投影成只读视图；不读取任何 cycle/slice 数据。 */
@@ -197,6 +210,8 @@ export function workflowContractView(
     unboundRoles: blocker.unbound_roles ?? [],
     label: contractBlockerLabel(blocker),
   }));
+  const definitionLayer = contract.definition_layer === "legacy_expanded"
+    ? "legacy_expanded" : "logical";
   const bindingChanged = contract.binding_changed
     ?? mapping.some((row) => row.changed);
   const hasBlockers = blockers.length > 0;
@@ -229,6 +244,8 @@ export function workflowContractView(
     canReject,
     approveBlockedReason,
     hasCycles: false,
+    definitionLayer,
+    legacyExpanded: contract.legacy_expanded ?? definitionLayer === "legacy_expanded",
   };
 }
 

@@ -53,7 +53,7 @@ PLAN = {
                  "depends_on": ["impl"], "acceptance": ["build ok"]},
                 {"logical_step_id": "verify", "title": "验证",
                  "depends_on": ["build"], "acceptance": ["verify ok"],
-                 "verifier_role": "tester"},
+                 "verifier_role": "auditor"},
             ],
         },
     ]
@@ -79,7 +79,7 @@ def conn(tmp_path, monkeypatch):
         "INSERT INTO tasks (id,title,status,description,acceptance_json,"
         " created_at,updated_at) VALUES ('T1','ctx','todo','desc','[\"a1\"]',?,?)",
         (now, now))
-    for slug in ("developer", "tester"):
+    for slug in ("developer", "tester", "auditor"):
         roles_service.create(c, slug=slug, display_name=slug, definition={})
     c.commit()
     yield c

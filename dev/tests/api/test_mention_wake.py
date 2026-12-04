@@ -217,7 +217,8 @@ async def test_mention_prefers_running_step_run_over_newer_reply(client, app, se
     conn = open_conn(app.state.db_path)
     try:
         wf = workflow_service.create_workflow(conn, "T-MENTION-STEP", {
-            "steps": [{"id": "S1", "title": "x", "role": "report-collector"}]})
+            "steps": [{"id": "S0", "title": "pm", "role": "pm"},
+                      {"id": "S1", "title": "x", "role": "report-collector"}]})
         now = now_iso()
         conn.execute(
             "INSERT INTO runs (id,role_slug,task_id,status,workflow_id,step_id,"
@@ -260,7 +261,8 @@ async def test_mention_on_created_step_run_wakes_it_without_reply_run(client, ap
     conn = open_conn(app.state.db_path)
     try:
         wf = workflow_service.create_workflow(conn, "T-MENTION-CREATED", {
-            "steps": [{"id": "S1", "title": "x", "role": "report-collector"}]})
+            "steps": [{"id": "S0", "title": "pm", "role": "pm"},
+                      {"id": "S1", "title": "x", "role": "report-collector"}]})
         conn.execute(
             "INSERT INTO runs (id,role_slug,task_id,status,workflow_id,step_id,"
             "started_at) VALUES ('R-CREATED','report-collector','T-MENTION-CREATED',"

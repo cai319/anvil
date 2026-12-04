@@ -472,17 +472,9 @@ def _pick_eligible_agent(conn: sqlite3.Connection, task: dict,
 
 
 def _assigned_roles(conn: sqlite3.Connection, task_id: str) -> list[str]:
-    """任务显式绑定的参与角色：优先 task_assignees，否则单负责人 assignee。"""
-    roles = [x["role_slug"] for x in conn.execute(
-        "SELECT role_slug FROM task_assignees WHERE task_id=?", (task_id,)
-    )]
-    if roles:
-        return roles
-    row = conn.execute(
-        "SELECT assignee FROM tasks WHERE id=? AND assignee IS NOT NULL AND assignee<>''",
-        (task_id,),
-    ).fetchone()
-    return [row["assignee"]] if row else []
+    """任务 Roster：task_assignees，或历史单负责人 assignee。"""
+    from .tasks import roster_roles
+    return roster_roles(conn, task_id)
 
 
 def _wake(conn: sqlite3.Connection, role: str, task_id: str) -> bool:

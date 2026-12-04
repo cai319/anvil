@@ -56,6 +56,13 @@ async def test_me_inbox_check_and_commit(client):
 
 
 async def test_inbox_resolves_task_from_active_run(client, app):
+    from anvil.db import open_conn
+    from anvil.services import roles as roles_service
+    conn = open_conn(app.state.db_path)
+    try:
+        roles_service.create(conn, slug="developer", display_name="developer", definition={})
+    finally:
+        conn.close()
     await client.post(f"{API}/tasks", json=task_payload(id="T-IB2", assignees=["developer"]),
                       headers=auth_headers())
     await client.post(f"{API}/tasks/T-IB2/comment", json={"body": "有更新"},

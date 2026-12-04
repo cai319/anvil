@@ -67,8 +67,31 @@ describe("v2 template definition", () => {
     expect(forbiddenV2Fields(def)).toEqual([]);
     // 视图模型根本不允许这些字段作为输入。
     expect(V2_FORBIDDEN_KEYS).toEqual(expect.arrayContaining([
-      "role_slug", "role_slots", "default_role", "cycles", "cycle_id",
+      "role_slug", "role_slots", "role", "cycles", "cycle_id",
     ]));
+    expect(V2_FORBIDDEN_KEYS).not.toContain("default_role");
+  });
+
+  it("accepts default_role on a Meeple slot and rejects concrete Role fields", () => {
+    let def = validDefinition();
+    def.meeple_slots[0] = { ...def.meeple_slots[0], default_role: "developer" };
+    expect(errors(def)).toEqual([]);
+    expect(forbiddenV2Fields(def)).toEqual([]);
+
+    def.meeple_slots[0] = { ...def.meeple_slots[0], role: "developer" } as never;
+    expect(errors(def).map((item) => item.code)).toContain("forbidden_v2_field");
+
+    let stepDef = validDefinition();
+    stepDef.steps[0] = { ...stepDef.steps[0], role: "developer" } as never;
+    expect(errors(stepDef).map((item) => item.code)).toContain("forbidden_v2_field");
+
+    let logicalDef = validDefinition();
+    const body = logicalDef.steps[1].loop!.body;
+    logicalDef.steps[1].loop!.body = [
+      { ...body[0], role_slug: "developer" } as never,
+      body[1],
+    ];
+    expect(errors(logicalDef).map((item) => item.code)).toContain("forbidden_v2_field");
   });
 
   it("creates Meeple and steps with entry/acceptance editing", () => {

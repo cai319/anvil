@@ -31,6 +31,37 @@ def _hint_flag(value, where: str) -> int:
     raise ConflictError(f"{where}.subagent_hint must be a JSON boolean (true|false)")
 
 
+def _validated_verifier(conn: sqlite3.Connection, verifier: object,
+                        executor: str | None, *, where: str) -> str | None:
+    """Verifier/reviewer must be a real, enabled, non-reserved Role.
+
+    Duty separation is a server invariant: the verifier may not be the same
+    Role as the executor, and `human`/`system`/`workflow` are actors, not
+    schedulable Roles.
+    """
+    from .. import roles as roles_service
+
+    slug = str(verifier or "").strip()
+    if not slug:
+        return None
+    if slug in roles_service.RESERVED_SLUGS:
+        raise ConflictError(
+            f"{where}: verifier {slug} is a natural person/system actor, not a Role")
+    role = roles_service.get(conn, slug)
+    if role is None:
+        raise ConflictError(f"{where}: verifier {slug} does not exist")
+    if not role.get("enabled", True):
+        raise ConflictError(f"{where}: verifier {slug} is disabled")
+    if roles_service.is_onboarding(conn, slug):
+        raise ConflictError(
+            f"{where}: onboarding assistant cannot act as verifier")
+    executor_slug = str(executor or "").strip()
+    if executor_slug and slug == executor_slug:
+        raise ConflictError(
+            f"{where}: verifier must differ from executor ({executor_slug})")
+    return slug
+
+
 def _role_runtime_id(conn: sqlite3.Connection, role_slug: str | None) -> str | None:
     """角色绑定的 runtime id；未绑定时回退系统默认 runtime。"""
     if role_slug:
@@ -186,7 +217,7 @@ _DECIDE_HINTS = (
 _VERIFY_HINTS = (
     "test", "verify", "verification", "check", "qa", "valid", "review",
     "audit", "inspect", "assess", "测试", "验证", "校验", "复核", "检查",
-    "审查", "审计",
+    "审查", "审计", "审核",
 )
 _FIX_HINTS = (
     "fix", "repair", "remediat", "rework", "修复", "返工", "补证",

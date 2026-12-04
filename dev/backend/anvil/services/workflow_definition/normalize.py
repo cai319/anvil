@@ -13,7 +13,7 @@ from ...workflow_payload import (
 )
 from ._shared import (
     _append_collab_rule, _as_list, _decide_stage, _effective_hint, _entry_list,
-    _hint_flag, _merge_unique, _slice_brief_refs,
+    _hint_flag, _merge_unique, _slice_brief_refs, _validated_verifier,
 )
 from ._shared import (
     LOOP_HINT_PHASES, LOOP_V2_BODY_MAX, LOOP_V2_BODY_MIN, LOOP_V2_KINDS,
@@ -780,10 +780,8 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
         role = str(s.get("role") or s.get("role_slug") or "")
         if role and roles_service.is_onboarding(conn, role):
             raise ConflictError(f"step {sid}: onboarding assistant cannot execute workflow steps")
-        reviewer = str(s.get("reviewer") or "").strip() or None
-        if reviewer and reviewer == role:
-            raise ConflictError(
-                f"step {sid}: reviewer must differ from implementer ({role})")
+        reviewer = _validated_verifier(
+            conn, s.get("reviewer"), role, where=f"step {sid}")
         kind = str(s.get("kind") or "task")
         if kind not in ("task", "decision", "plan_slices"):
             raise ConflictError(f"step {sid}: invalid kind {kind!r}")

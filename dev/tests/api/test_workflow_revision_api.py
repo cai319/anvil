@@ -37,6 +37,13 @@ INTENT = {"add_slices": [{
 
 
 async def _seed(client, app, tid="T-REV"):
+    from anvil.services import roles as roles_service
+    conn = open_conn(app.state.db_path)
+    try:
+        roles_service.create(
+            conn, slug="qa-role", display_name="qa", definition={})
+    finally:
+        conn.close()
     r = await client.post(
         f"{API}/tasks", headers=auth_headers(),
         json={**task_payload(id=tid), "planner": "qa-role"})

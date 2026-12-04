@@ -7,6 +7,7 @@ never reopens a completed Slice and never overwrites the target work slot.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from ..util import jdumps
@@ -36,6 +37,52 @@ class UnauthorizedReply(ReplyError):
     """The target Role has no access to the target address; no fallback."""
 
     status_code = 403
+
+
+def _slice_ancestors(conn: sqlite3.Connection, workflow_id: str,
+                     target_slice: str) -> set[str]:
+    """Return target_slice plus every upstream slice it depends on."""
+    rows = conn.execute(
+        "SELECT slice_id, depends_on_json FROM workflow_slices WHERE workflow_id=?",
+        (workflow_id,),
+    ).fetchall()
+    deps: dict[str, list[str]] = {}
+    for row in rows:
+        try:
+            values = json.loads(row["depends_on_json"] or "[]")
+        except (TypeError, ValueError):
+            values = []
+        deps[str(row["slice_id"])] = [str(v) for v in values] if isinstance(values, list) else []
+    seen = {target_slice}
+    stack = [target_slice]
+    while stack:
+        current = stack.pop()
+        for parent in deps.get(current, []):
+            if parent not in seen:
+                seen.add(parent)
+                stack.append(parent)
+    return seen
+
+
+def _blocking_pending_decision(conn: sqlite3.Connection, *,
+                               task_id: str, workflow_id: str | None,
+                               target_slice: str | None) -> sqlite3.Row | None:
+    """Only decisions on the target slice or its upstream slices block a reply."""
+    if not target_slice:
+        return None
+    if workflow_id:
+        ancestors = _slice_ancestors(conn, workflow_id, target_slice)
+        placeholders = ",".join("?" for _ in ancestors)
+        return conn.execute(
+            "SELECT id FROM decision_requests WHERE task_id=? AND workflow_id=? "
+            f"AND state='pending' AND slice_id IN ({placeholders}) LIMIT 1",
+            (task_id, workflow_id, *sorted(ancestors)),
+        ).fetchone()
+    return conn.execute(
+        "SELECT id FROM decision_requests WHERE task_id=? AND slice_id=? "
+        "AND state='pending' LIMIT 1",
+        (task_id, target_slice),
+    ).fetchone()
 
 
 class ReplyBlocked(ReplyError):
@@ -275,15 +322,15 @@ def create_reply_run(conn: sqlite3.Connection, *,
     if not _authorized(conn, task_id, target_role, target):
         raise UnauthorizedReply(
             f"role {target_role!r} is not authorized for the target address")
-    # A pending human decision blocks role replies: otherwise Cindy can answer
-    # the role first and the human's decision becomes moot while still pending.
-    pending = conn.execute(
-        "SELECT id FROM decision_requests WHERE task_id=? AND state='pending' "
-        "LIMIT 1", (task_id,)).fetchone()
+    # A pending human decision blocks replies to its slice and downstream
+    # slices only; unrelated slices must remain able to reply.
+    pending = _blocking_pending_decision(
+        conn, task_id=task_id, workflow_id=target.get("workflow_id"),
+        target_slice=target_slice)
     if pending is not None:
         raise ReplyBlocked(
-            f"human decision {pending['id']} is pending; wait for the human "
-            "answer before replying to the role")
+            f"human decision {pending['id']} is pending for this slice; wait "
+            "for the human answer before replying to the role")
 
     queued = _target_busy(
         conn, task_id=task_id, target_role=target_role,

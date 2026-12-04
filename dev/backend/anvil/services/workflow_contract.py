@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
+from ..db.v18x_revision import _required_meeple_keys
 from ..util import ConflictError, now_iso
 from . import roles as roles_service
 from . import workflow_state
@@ -35,9 +36,8 @@ def _roster(conn: sqlite3.Connection, task_id: str) -> set[str]:
 
 
 def _roster_list(conn: sqlite3.Connection, task_id: str) -> list[str]:
-    return [str(row["role_slug"]) for row in conn.execute(
-        "SELECT role_slug FROM task_assignees WHERE task_id=? "
-        "ORDER BY joined_at, role_slug", (task_id,))]
+    from . import tasks as tasks_service
+    return tasks_service.roster_roles(conn, task_id)
 
 
 def _revision_bindings(conn: sqlite3.Connection, revision_id: str) -> dict[str, dict]:
@@ -51,6 +51,136 @@ def _revision_bindings(conn: sqlite3.Connection, revision_id: str) -> dict[str, 
             "FROM workflow_revision_meeple_bindings WHERE revision_id=?",
             (revision_id,))
     }
+
+
+def _definition_steps(definition: dict) -> list[dict]:
+    raw = definition.get("steps")
+    if not isinstance(raw, list):
+        raw = definition.get("children")
+    return [step for step in (raw or []) if isinstance(step, dict)]
+
+
+def _slot_key(node: dict) -> str:
+    return str(node.get("meeple_slot") or node.get("meeple_key")
+               or node.get("role_slot") or "").strip()
+
+
+def _resolved_role(node: dict, bindings: dict[str, str]) -> str | None:
+    role = str(node.get("role") or node.get("role_slug") or "").strip()
+    if role:
+        return role
+    key = _slot_key(node)
+    return bindings.get(key) if key else None
+
+
+def _resolved_verifier(node: dict, bindings: dict[str, str]) -> str | None:
+    for field in ("verifier_meeple", "reviewer_meeple"):
+        key = str(node.get(field) or "").strip()
+        if key:
+            return bindings.get(key)
+    role = str(node.get("verifier_role") or node.get("reviewer") or "").strip()
+    return role or None
+
+
+def _apply_binding_to_execution(execution: dict, logical: dict,
+                                bindings: dict[str, str]) -> bool:
+    """Rewrite execution Role fields from the approved Meeple binding."""
+    by_id = {str(step.get("id") or step.get("step_id") or ""): step
+             for step in _definition_steps(execution)}
+    changed = False
+
+    def apply_node(exec_node: dict, logical_node: dict) -> None:
+        nonlocal changed
+        role = _resolved_role(logical_node, bindings)
+        if role and exec_node.get("role") != role:
+            exec_node["role"] = role
+            changed = True
+        verifier = _resolved_verifier(logical_node, bindings)
+        if verifier and exec_node.get("reviewer") != verifier:
+            exec_node["reviewer"] = verifier
+            changed = True
+
+    for logical_step in _definition_steps(logical):
+        sid = str(logical_step.get("id") or logical_step.get("step_id") or "")
+        exec_step = by_id.get(sid)
+        if exec_step is None:
+            continue
+        apply_node(exec_step, logical_step)
+        logical_loop = logical_step.get("loop")
+        exec_loop = exec_step.get("loop")
+        if isinstance(logical_loop, dict) and isinstance(exec_loop, dict):
+            body = {
+                str(item.get("id") or item.get("logical_step_id") or ""): item
+                for item in (exec_loop.get("body") or []) if isinstance(item, dict)
+            }
+            loop_roles: dict[str, str] = {}
+            for logical_body in logical_loop.get("body") or []:
+                if not isinstance(logical_body, dict):
+                    continue
+                bid = str(logical_body.get("id")
+                          or logical_body.get("logical_step_id") or "")
+                if bid in body:
+                    apply_node(body[bid], logical_body)
+                role = _resolved_role(logical_body, bindings)
+                if role:
+                    loop_roles[bid] = role
+            if loop_roles and exec_loop.get("roles") != loop_roles:
+                exec_loop["roles"] = loop_roles
+                changed = True
+    return changed
+
+
+def _materialize_approved_binding(conn: sqlite3.Connection, wf: sqlite3.Row,
+                                  logical: dict, bindings: dict[str, str],
+                                  now: str) -> None:
+    """Approval writes the approved binding into the live execution."""
+    workflow_id = str(wf["id"])
+    execution = json.loads(wf["definition_json"] or "{}")
+    changed = _apply_binding_to_execution(execution, logical, bindings)
+    if changed:
+        workflow_state.update_workflow_fields(
+            conn, workflow_id,
+            {"definition_json": json.dumps(execution, ensure_ascii=False)},
+            now=now)
+
+    for logical_step in _definition_steps(logical):
+        sid = str(logical_step.get("id") or logical_step.get("step_id") or "")
+        role = _resolved_role(logical_step, bindings)
+        verifier = _resolved_verifier(logical_step, bindings)
+        if sid and role:
+            workflow_state.update_step_fields(
+                conn, workflow_id, sid, {"role_slug": role}, now=now)
+            conn.execute(
+                "UPDATE workflow_slices SET role_slug=?, updated_at=? "
+                "WHERE workflow_id=? AND slice_id=?",
+                (role, now, workflow_id, sid))
+        if sid and verifier:
+            workflow_state.update_step_fields(
+                conn, workflow_id, sid, {"reviewer": verifier}, now=now)
+        logical_loop = logical_step.get("loop")
+        if not isinstance(logical_loop, dict):
+            continue
+        for logical_body in logical_loop.get("body") or []:
+            if not isinstance(logical_body, dict):
+                continue
+            bid = str(logical_body.get("id")
+                      or logical_body.get("logical_step_id") or "")
+            if not bid:
+                continue
+            body_role = _resolved_role(logical_body, bindings)
+            body_verifier = _resolved_verifier(logical_body, bindings)
+            if body_role:
+                workflow_state.update_steps_where(
+                    conn, workflow_id, {"role_slug": body_role},
+                    extra_where="body_step_id=?", extra_params=(bid,), now=now)
+                conn.execute(
+                    "UPDATE workflow_slices SET role_slug=?, updated_at=? "
+                    "WHERE workflow_id=? AND logical_step_id=?",
+                    (body_role, now, workflow_id, bid))
+            if body_verifier:
+                workflow_state.update_steps_where(
+                    conn, workflow_id, {"reviewer": body_verifier},
+                    extra_where="body_step_id=?", extra_params=(bid,), now=now)
 
 
 def _role_suggestion_blockers(conn: sqlite3.Connection, task_id: str) -> list[dict]:
@@ -135,7 +265,13 @@ def approve_revision(conn: sqlite3.Connection, workflow_id: str, *,
             "SELECT meeple_key, role_slug FROM workflow_meeple_bindings "
             "WHERE workflow_id=?", (workflow_id,))
     }
-    if bindings:
+    definition = json.loads(rev["definition_json"] or "{}")
+    required_meeple = _required_meeple_keys(definition)
+    missing = [key for key in required_meeple if not bindings.get(key)]
+    if missing:
+        raise ConflictError(
+            "workflow has unbound Meeple: " + ", ".join(missing))
+    if bindings or required_meeple:
         _validate_binding(conn, str(wf["task_id"]), bindings)
     # Roster/Role Suggestion 门禁与 board 审批一致：未解决的角色建议
     # 不允许绕过，否则批准后的 workflow 会引用不存在的角色。
@@ -158,6 +294,9 @@ def approve_revision(conn: sqlite3.Connection, workflow_id: str, *,
             (rev["revision_id"], meeple_key, role_slug, "human",
              "workflow", now),
         )
+    # #251: approval is the materialization point for the approved binding.
+    # Execution never silently keeps a stale compiled Role after re-approval.
+    _materialize_approved_binding(conn, wf, definition, bindings, now)
     conn.execute(
         "UPDATE workflow_revisions SET status='approved', approved_by=?, "
         "approved_at=?, rejection_reason=NULL, meeple_role_binding_json=? "
@@ -215,14 +354,16 @@ def contract_read_model(conn: sqlite3.Connection, workflow_id: str) -> dict:
     }
     for key in bindings:
         binding_sources.setdefault(key, "workflow")
+    layer = str(rev["definition_layer"] or "legacy_expanded")
+    legacy_expanded = layer != "logical"
     steps = []
-    for raw in definition.get("steps") or []:
-        if not isinstance(raw, dict):
-            continue
+    for raw in _definition_steps(definition):
         step = {
             "step_id": raw.get("id") or raw.get("step_id"),
             "title": raw.get("title"),
-            "role_slug": raw.get("role"),
+            "meeple_slot": _slot_key(raw) or None,
+            "role_slug": _resolved_role(raw, bindings),
+            "verifier_role": _resolved_verifier(raw, bindings),
             "role_binding_source": "workflow",
             "entry": list(raw.get("entry") or []),
             "acceptance": list(raw.get("acceptance") or []),
@@ -230,13 +371,15 @@ def contract_read_model(conn: sqlite3.Connection, workflow_id: str) -> dict:
         }
         loop = raw.get("loop")
         if isinstance(loop, dict):
-            step["loop_key"] = loop.get("loop_key")
+            step["loop_key"] = loop.get("loop_key") or loop.get("key")
             step["logical_steps"] = [
                 {
                     "logical_step_id": logical.get("id")
                     or logical.get("logical_step_id"),
                     "title": logical.get("title"),
-                    "role_slug": logical.get("role"),
+                    "meeple_slot": _slot_key(logical) or None,
+                    "role_slug": _resolved_role(logical, bindings),
+                    "verifier_role": _resolved_verifier(logical, bindings),
                     "role_binding_source": "workflow",
                     "entry": list(logical.get("entry") or []),
                     "acceptance": list(logical.get("acceptance") or []),
@@ -245,6 +388,10 @@ def contract_read_model(conn: sqlite3.Connection, workflow_id: str) -> dict:
                 if isinstance(logical, dict)
             ]
         steps.append(step)
+    has_cycles = bool(legacy_expanded and any(
+        step.get("loop_expanded") or step.get("cycle_key")
+        for step in _definition_steps(definition)
+    ))
     task_id = str(wf["task_id"])
     return {
         "workflow_id": workflow_id,
@@ -263,5 +410,7 @@ def contract_read_model(conn: sqlite3.Connection, workflow_id: str) -> dict:
         "roster": _roster_list(conn, task_id),
         "role_suggestion_blockers": _role_suggestion_blockers(conn, task_id),
         "steps": steps,
-        "has_cycles": False,
+        "definition_layer": layer,
+        "legacy_expanded": legacy_expanded,
+        "has_cycles": has_cycles,
     }

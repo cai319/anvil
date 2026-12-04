@@ -28,6 +28,8 @@ pytestmark = pytest.mark.usefixtures("client")
 async def _seed_task(client, tid: str, *, role: str = "developer") -> None:
     await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
     await client.post(f"{API}/roles", json=role_payload(role), headers=auth_headers())
+    if role != "qa":
+        await client.post(f"{API}/roles", json=role_payload("qa"), headers=auth_headers())
     resp = await client.post(f"{API}/tasks", json=task_payload(
         id=tid, assignees=[role]), headers=auth_headers())
     assert resp.status_code == 201, resp.text
@@ -178,7 +180,7 @@ async def test_finding_has_stable_finding_id_and_coordinates(client, app):
     wf = create_workflow(app, "T-COORD-FINDING", {
         "steps": [{"id": "S1", "title": "实现", "role": "developer"}],
     })
-    reviewer = _enable_board(app, tid, "developer")
+    reviewer = _enable_board(app, tid, "qa")
 
     created = await client.post(f"{API}/tasks/{tid}/findings", headers=reviewer, json={
         "title": "坐标测试 finding",
@@ -208,7 +210,7 @@ async def test_finding_artifact_deliverable_exposes_coordinates(client, app):
     wf = create_workflow(app, "T-COORD-ARTIFACT", {
         "steps": [{"id": "S1", "title": "实现", "role": "developer"}],
     })
-    reviewer = _enable_board(app, tid, "developer")
+    reviewer = _enable_board(app, tid, "qa")
     created = await client.post(f"{API}/tasks/{tid}/findings", headers=reviewer, json={
         "title": "产物坐标", "workflow_id": wf["id"], "step_id": "S1"})
     assert created.status_code == 201, created.text

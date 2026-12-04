@@ -30,6 +30,9 @@ def test_add_assignees_is_non_destructive(tmp_path, monkeypatch):
     )
     conn.commit()
 
+    from anvil.services import roles as roles_service
+    for slug in ("dev", "tester"):
+        roles_service.create(conn, slug=slug, display_name=slug, definition={})
     tasks_service.add_assignees(conn, "T1", ["tester"])
     task = tasks_service.get(conn, "T1")
     assert task["assignees"] == ["dev", "tester"]

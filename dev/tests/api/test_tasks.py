@@ -362,3 +362,39 @@ async def test_task_role_states_batch_endpoint(client):
     tasks = r.json()["tasks"]
     assert set(tasks) == {"T-RS1", "T-RS2"}
     assert any(row["role_slug"] == "qa-role" for row in tasks["T-RS1"])
+
+
+# ---- #245: Human/Role boundary at task input ------------------------------
+
+async def test_task_boundaries_reject_reserved_and_unknown_roles(client):
+    await _seed(client)
+    cases = [
+        {"assignees": ["human"]},
+        {"assignee": "system"},
+        {"planner": "workflow"},
+        {"roster": ["human"]},
+        {"assignees": ["ghost-role"]},
+        {"planner": "ghost-role"},
+    ]
+    for index, extra in enumerate(cases):
+        r = await _post_task(client, id_=f"T-ROLE-{index}", **extra)
+        assert r.status_code == 409, (extra, r.text)
+        assert "保留字" in r.text or "unknown" in r.text
+
+    created = await _post_task(client, id_="T-ROLE-OK", assignees=["qa-role"])
+    assert created.status_code == 201, created.text
+    patched = await client.patch(
+        f"{API}/tasks/T-ROLE-OK", json={"assignee": "human"},
+        headers=human_headers())
+    assert patched.status_code == 409, patched.text
+    assigned = await client.post(
+        f"{API}/tasks/T-ROLE-OK/assign", json={"roles": ["human"]},
+        headers=human_headers())
+    assert assigned.status_code == 409, assigned.text
+
+    # `human` remains a valid mention/decision actor.
+    mention = await client.post(
+        f"{API}/tasks/T-ROLE-OK/mention",
+        json={"target": "human", "message": "请确认"},
+        headers=auth_headers("qa-role"))
+    assert mention.status_code == 200, mention.text

@@ -92,6 +92,7 @@ async def test_workflow_step_exposes_single_verifier_role(client, app):
     await _seed(client, "T-VERIFY", ["dev", "auditor"])
     wf = create_workflow(app, "T-VERIFY", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev", "reviewer": "auditor"},
+        {"id": "S2", "title": "审计", "role": "auditor"},
     ]})
     body = (await client.get(
         f"{API}/workflows/{wf['id']}", headers=auth_headers())).json()

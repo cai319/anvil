@@ -109,12 +109,10 @@ def _external_revision_context(conn: sqlite3.Connection, wf: dict,
     slice_ids = [str(s.get("id") or "") for s in slices]
     plan_step_id = plan_step["step_id"]
     task_id = wf["task_id"]
+    from . import tasks as tasks_service
     task_row = conn.execute(
         "SELECT assignee, status FROM tasks WHERE id=?", (task_id,)).fetchone()
-    bound = {row["role_slug"] for row in conn.execute(
-        "SELECT role_slug FROM task_assignees WHERE task_id=?", (task_id,))}
-    if task_row and task_row["assignee"]:
-        bound.add(task_row["assignee"])
+    bound = tasks_service.roster_role_set(conn, task_id)
     participating = {str(s.get("role_slug") or "") for s in wf["steps"]}
     participating.update(
         str(spec.get("role") or "") for spec in (loop or {}).values()
@@ -616,13 +614,8 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
                 return {}, {"classification": "invalid", "safe": False,
                             "summary": f"invalid step role {fields['role_slug']}",
                             "blocked_by": [], "affected_steps": []}
-            bound = {row["role_slug"] for row in conn.execute(
-                "SELECT role_slug FROM task_assignees WHERE task_id=?",
-                (wf["task_id"],))}
-            task_row = conn.execute(
-                "SELECT assignee FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
-            if task_row and task_row["assignee"]:
-                bound.add(task_row["assignee"])
+            from . import tasks as tasks_service
+            bound = tasks_service.roster_role_set(conn, wf["task_id"])
             participating = {
                 str(s.get("role_slug") or "") for s in wf["steps"]}
             participating.update(
