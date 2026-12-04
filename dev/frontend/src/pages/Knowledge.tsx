@@ -188,13 +188,14 @@ function LessonProposeModal({
   );
 }
 
-function LessonList({ lessons, roles, empty, dateKey, onOpen, onDelete }: {
+function LessonList({ lessons, roles, empty, dateKey, onOpen, onArchive, onRestore }: {
   lessons: Lesson[];
   roles: Role[];
   empty: string;
   dateKey: "created_at" | "approved_at";
   onOpen: (lesson: Lesson) => void;
-  onDelete?: (lesson: Lesson) => void;
+  onArchive?: (lesson: Lesson) => void;
+  onRestore?: (lesson: Lesson) => void;
 }) {
   const [limit, setLimit] = useState(DEFAULT_LIST_LIMIT);
   if (lessons.length === 0) return <p className="muted">{empty}</p>;
@@ -243,15 +244,31 @@ function LessonList({ lessons, roles, empty, dateKey, onOpen, onDelete }: {
               <Icon name="chevron-right" size={14} />
             </span>
           </button>
-          {onDelete && lesson.status === "approved" && (
+          {onArchive && lesson.status === "approved"
+            && (lesson.lifecycle || "active") === "active" && (
             <button
               type="button"
               className="lesson-row-delete"
-              onClick={() => onDelete(lesson)}
-              aria-label={`删除共享经验：${lesson.content.slice(0, 30)}`}
-              title="删除"
+              onClick={() => onArchive(lesson)}
+              aria-label={`归档共享经验：${lesson.content.slice(0, 30)}`}
+              title="归档（不再检索，历史保留，可恢复）"
             >
-              <Icon name="trash" size={14} />
+              <Icon name="archive" size={14} />
+            </button>
+          )}
+          {onRestore && lesson.status === "approved"
+            && lesson.lifecycle === "archived" && (
+            <button
+              type="button"
+              className="lesson-row-delete"
+              onClick={() => onRestore(lesson)}
+              disabled={lesson.ready === false}
+              aria-label={`恢复共享经验：${lesson.content.slice(0, 30)}`}
+              title={lesson.ready === false
+                ? "未达到入库标准：先补全字段再恢复"
+                : "恢复为生效经验"}
+            >
+              <Icon name="restore" size={14} />
             </button>
           )}
         </li>
@@ -482,6 +499,46 @@ export function Knowledge() {
     }
   };
 
+  const archiveDetail = (lesson: Lesson) => {
+    void confirmDialog({
+      title: "归档共享经验？",
+      message: "归档后不再参与检索，但正文、来源与审批历史仍可查看，之后可以恢复。",
+      confirmLabel: "归档经验",
+    }).then((ok) => {
+      if (ok) void actDetail(() => api.archiveLesson(lesson.id));
+    });
+  };
+
+  const restoreDetail = (lesson: Lesson) => {
+    void confirmDialog({
+      title: "恢复共享经验？",
+      message: "恢复后该经验会重新进入检索与共享经验导出。",
+      confirmLabel: "恢复经验",
+    }).then((ok) => {
+      if (ok) void actDetail(() => api.restoreLesson(lesson.id));
+    });
+  };
+
+  const archiveLesson = (lesson: Lesson) => {
+    void confirmDialog({
+      title: "归档共享经验？",
+      message: "归档后不再参与检索，但正文、来源与审批历史仍可查看，之后可以恢复。",
+      confirmLabel: "归档经验",
+    }).then((ok) => {
+      if (ok) void act(() => api.archiveLesson(lesson.id));
+    });
+  };
+
+  const restoreLesson = (lesson: Lesson) => {
+    void confirmDialog({
+      title: "恢复共享经验？",
+      message: "恢复后该经验会重新进入检索与共享经验导出。",
+      confirmLabel: "恢复经验",
+    }).then((ok) => {
+      if (ok) void act(() => api.restoreLesson(lesson.id));
+    });
+  };
+
   const removeDetail = (lesson: Lesson) => {
     void confirmDialog({
       title: "删除共享经验？",
@@ -490,17 +547,6 @@ export function Knowledge() {
       danger: true,
     }).then((ok) => {
       if (ok) void actDetail(() => api.deleteLesson(lesson.id));
-    });
-  };
-
-  const removeLesson = (lesson: Lesson) => {
-    void confirmDialog({
-      title: "删除共享经验？",
-      message: "该条经验会被永久删除，其他角色将不再检索到它。",
-      confirmLabel: "删除经验",
-      danger: true,
-    }).then((ok) => {
-      if (ok) void act(() => api.deleteLesson(lesson.id));
     });
   };
 
@@ -618,7 +664,8 @@ export function Knowledge() {
                   empty={needle ? "没有匹配的已批准经验。" : "暂无已批准经验。"}
                   dateKey="approved_at"
                   onOpen={openDetail}
-                  onDelete={removeLesson}
+                  onArchive={archiveLesson}
+                  onRestore={restoreLesson}
                 />
               </>
             ) : (
@@ -676,6 +723,8 @@ export function Knowledge() {
           onApprove={() => actDetail(() => api.approveLesson(detail.id))}
           onReject={() => actDetail(() => api.rejectLesson(detail.id))}
           onDelete={() => removeDetail(detail)}
+          onArchive={() => archiveDetail(detail)}
+          onRestore={() => restoreDetail(detail)}
           onRequestCompletion={requestDetailCompletion}
         />
       )}

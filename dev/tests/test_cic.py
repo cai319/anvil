@@ -147,6 +147,79 @@ def test_cic_isolates_task_scoped_knowledge(tmp_path, monkeypatch):
     conn.close()
 
 
+def test_cic_never_injects_archived_or_superseded_lessons(tmp_path, monkeypatch):
+    """Ticket #268: retrieval-visible means approved + active + ready only."""
+    data = tmp_path / "data"
+    (data / "agents" / "dev").mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+
+    conn = connect(str(tmp_path / "t.db"))
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,tags_json,repo,created_at,updated_at) "
+        "VALUES ('T1','jwt 审计','in_progress','[\"jwt\"]','openssl',?,?)",
+        (now, now))
+    fields = {
+        "use_when": "JWT 任务", "expected_effect": "减少误报",
+        "evidence": "任务记录", "observation": "观察",
+        "lesson": "经验", "applicability": "JWT", "counterexamples": "暂无",
+    }
+    for lid, lifecycle, reason in (
+            ("L-ACTIVE", "active", None),
+            ("L-ARCHIVED", "archived", "manual"),
+            ("L-SUPERSEDED", "superseded", "superseded")):
+        conn.execute(
+            "INSERT INTO lessons (id, content, title, tldr, fields_json, "
+            "tags_json, source_task, repo, status, lifecycle, lifecycle_reason, "
+            "created_at, approved_at) VALUES (?,?,?,?,?,'[\"jwt\"]','T1',"
+            "'openssl','approved',?,?,?,?)",
+            (lid, f"{lid}UNIQUE 正文", f"经验 {lid}", "摘要",
+             json.dumps(fields, ensure_ascii=False), lifecycle, reason,
+             now, now))
+    conn.commit()
+
+    mgr = DaemonManager(str(tmp_path / "t.db"), enabled=False)
+    cic = mgr._build_cic(conn, "dev", "T1")
+    assert "L-ACTIVEUNIQUE" in cic
+    assert "L-ARCHIVEDUNIQUE" not in cic
+    assert "L-SUPERSEDEDUNIQUE" not in cic
+    conn.close()
+
+
+def test_cic_has_no_lesson_block_when_only_archived_lessons_exist(
+        tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    (data / "agents" / "dev").mkdir(parents=True)
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(config, "AGENTS_DIR", data / "agents")
+
+    conn = connect(str(tmp_path / "t.db"))
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,tags_json,repo,created_at,updated_at) "
+        "VALUES ('T1','jwt 审计','in_progress','[\"jwt\"]','openssl',?,?)",
+        (now, now))
+    fields = {
+        "use_when": "JWT 任务", "expected_effect": "减少误报",
+        "evidence": "任务记录", "observation": "观察",
+        "lesson": "经验", "applicability": "JWT", "counterexamples": "暂无",
+    }
+    conn.execute(
+        "INSERT INTO lessons (id, content, title, tldr, fields_json, tags_json, "
+        "source_task, repo, status, lifecycle, lifecycle_reason, created_at, "
+        "approved_at) VALUES ('L-ONLY-ARCHIVED','ARCHONLYUNIQUE 正文','经验',"
+        "'摘要',?,'[\"jwt\"]','T1','openssl','approved','archived','manual',?,?)",
+        (json.dumps(fields, ensure_ascii=False), now, now))
+    conn.commit()
+
+    cic = DaemonManager(str(tmp_path / "t.db"), enabled=False)._build_cic(
+        conn, "dev", "T1")
+    assert "ARCHONLYUNIQUE" not in cic
+    assert "## 共享经验（已批准）" not in cic
+    conn.close()
+
+
 def test_cic_budget_keeps_memory_snapshot_and_messages(tmp_path, monkeypatch):
     """CIC 总长受限；预算紧张时仍保留角色准则、任务快照与最近消息。"""
     data = tmp_path / "data"
