@@ -90,9 +90,15 @@ def topic_knowledge_key(task_id: str | None, repo_ids, budget_chars: int) -> tup
     return ("topic_knowledge", task_id, tuple(repo_ids or ()), int(budget_chars))
 
 
-def lessons_key(tags, repo: str | None, repos, limit: int) -> tuple:
-    wanted = tuple(sorted(str(t).lower() for t in (tags or [])))
-    return ("lessons", wanted, repo or "", tuple(repos or ()), int(limit))
+def lessons_key(mode: str, task_id: str | None, query: str,
+                repo: str | None, repos, limit: int) -> tuple:
+    """一次唤醒内共享经验检索结果的键。
+
+    模式、任务和查询文本都参与键：切换 legacy/shadow/relevance 或任务上下文
+    变化时绝不复用旧候选集。
+    """
+    return ("lessons", str(mode), task_id or "", str(query or ""),
+            repo or "", tuple(repos or ()), int(limit))
 
 
 def search_key(role: str, query: str, kwargs: dict) -> tuple:

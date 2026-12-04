@@ -778,7 +778,9 @@ def _project_run(conn: sqlite3.Connection, run: dict, *,
     workspace_path = _run_workspace_path(conn, run, role, effective)
     proj = effective.get("projection") or {}
     ctx = memory_service.context_for_task(
-        conn, run["role_slug"], task, memo=memo)
+        conn, run["role_slug"], task, memo=memo, run_id=run_id,
+        slice_key=run.get("cycle_key") or run.get("slice_key"),
+        step_id=run.get("step_id"))
     # projection.instruction.target 由运行时 YAML 决定（Claude→CLAUDE.md，Codex→AGENTS.md…）
     target_tpl = ((proj.get("instruction") or {}).get("target")
                   or "{{workspace_path}}/CLAUDE.md")

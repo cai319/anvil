@@ -22,6 +22,8 @@ export interface Lesson {
   completion?: KnowledgeCompletion | null;
   hit_count?: number;
   last_hit_at?: string | null;
+  recall_count?: number;
+  last_recall_at?: string | null;
   created_at: string;
   approved_at: string | null;
 }

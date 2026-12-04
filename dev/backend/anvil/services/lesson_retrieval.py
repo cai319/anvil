@@ -1,0 +1,494 @@
+"""Task-relevance retrieval for shared lessons (#269).
+
+The seam is a deterministic, in-process scorer over the small approved-active
+pool. Callers (projection + context packet) ask :func:`resolve` for the lessons
+they should show. The scorer is deliberately replaceable: a later release can
+swap SQLite FTS5 or vector search in behind the same ``resolve`` entry point
+without touching callers.
+
+Design constraints from the spec:
+
+- hard filters: approved + active + ready, repo boundary, verbatim
+  counterexample phrase exclusion;
+- ranking uses task title/description/brief/slice/tags; tags are a boost, not a
+  gate; the task's own repo beats ``shared`` at a similar score; approval time
+  only breaks ties and ``hit_count`` never ranks;
+- dedupe by normalized title + lesson fingerprint;
+- select 0-4 cards under the 1500-char block budget, skipping cards that do not
+  fit and never truncating counterexamples;
+- ``legacy`` / ``shadow`` / ``relevance`` rollout modes with retrieval events.
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from typing import Iterable
+
+from .. import config
+from ..util import jloads, now_iso
+
+MODES = ("legacy", "shadow", "relevance")
+
+# Field weights: title/TLDR/use_when/applicability highest, lesson next,
+# observation and raw content lowest. Tags are handled separately as a boost.
+FIELD_WEIGHTS: tuple[tuple[str, float], ...] = (
+    ("title", 4.0),
+    ("tldr", 3.0),
+    ("use_when", 3.0),
+    ("applicability", 3.0),
+    ("lesson", 2.0),
+    ("observation", 1.0),
+    ("content", 0.5),
+)
+TAG_BOOST = 2.0
+REPO_BOOST = 1.5
+# A deterministic approximation of "semantically close to a counterexample":
+# lexical overlap with the unquoted counterexample text subtracts a small
+# amount from the score. Verbatim quoted phrases are hard-excluded instead.
+COUNTEREXAMPLE_PENALTY = 0.25
+
+_ASCII_WORD = re.compile(r"[a-z0-9][a-z0-9_\-]*")
+_CJK_RUN = re.compile(r"[㐀-䶿一-鿿豈-﫿]+")
+_QUOTED = re.compile(
+    r'"([^"]{2,})"|“([^”]{2,})”|‘([^’]{2,})’|\'([^\']{2,})\'|'
+    r"「([^」]{2,})」|『([^』]{2,})』|`([^`]{2,})`")
+_WS = re.compile(r"\s+")
+
+
+def _mode(value: str | None = None) -> str:
+    mode = str(value if value is not None else config.LESSON_RETRIEVAL_MODE)
+    mode = mode.strip().lower()
+    return mode if mode in MODES else "shadow"
+
+
+def _text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        return " ".join(_text(item) for item in value if _text(item))
+    if isinstance(value, dict):
+        return " ".join(
+            f"{key} {_text(val)}" for key, val in value.items() if _text(val))
+    return str(value).strip()
+
+
+def normalize_text(value) -> str:
+    """Casefold + whitespace normalization used for scoring and dedupe."""
+    return _WS.sub(" ", _text(value).casefold()).strip()
+
+
+def tokens(text) -> set[str]:
+    """ASCII words plus CJK bigrams (single-char CJK runs emit the char)."""
+    norm = normalize_text(text)
+    out = set(_ASCII_WORD.findall(norm))
+    for run in _CJK_RUN.findall(norm):
+        if len(run) == 1:
+            out.add(run)
+        else:
+            out.update(run[index:index + 2] for index in range(len(run) - 1))
+    return out
+
+
+def build_query_text(conn: sqlite3.Connection, task_id: str | None, *,
+                     slice_key: str | None = None,
+                     step_id: str | None = None) -> str:
+    """Query string from title, description, brief goal/true intent, tags and
+    the current slice/step title + instructions."""
+    if not task_id:
+        return ""
+    row = conn.execute(
+        "SELECT title, description, tags_json, intent_brief_json "
+        "FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if row is None:
+        return ""
+    parts = [row["title"] or "", row["description"] or ""]
+    brief = jloads(row["intent_brief_json"], None)
+    if isinstance(brief, dict):
+        parts.extend([_text(brief.get("goal")), _text(brief.get("true_intent"))])
+    parts.extend(_text(t) for t in jloads(row["tags_json"], []))
+    step_sql = (
+        "SELECT ws.title, ws.instructions FROM workflow_steps ws "
+        "JOIN workflows w ON w.id=ws.workflow_id WHERE w.task_id=?")
+    params: list = [task_id]
+    if step_id:
+        step_sql += " AND ws.step_id=?"
+        params.append(step_id)
+    elif slice_key:
+        step_sql += " AND (ws.cycle_key=? OR ws.slice_key=?)"
+        params.extend([slice_key, slice_key])
+    else:
+        step_sql += " AND ws.status IN ('running','pending')"
+    try:
+        for step in conn.execute(step_sql, params).fetchall():
+            parts.extend([step["title"] or "", step["instructions"] or ""])
+    except sqlite3.Error:
+        pass
+    return " ".join(part for part in parts if part).strip()
+
+
+def extract_quoted_phrases(value) -> list[str]:
+    text = _text(value)
+    phrases: list[str] = []
+    for match in _QUOTED.finditer(text):
+        phrase = next((group for group in match.groups() if group), "")
+        phrase = normalize_text(phrase)
+        if len(phrase) >= 2:
+            phrases.append(phrase)
+    return phrases
+
+
+def _quote_stripped_counterexample(value) -> str:
+    text = _text(value)
+    for match in _QUOTED.finditer(text):
+        text = text.replace(match.group(0), " ")
+    return normalize_text(text)
+
+
+def _lesson_fingerprint(lesson: dict) -> str:
+    fields = lesson.get("fields") or {}
+    material = "\n".join([
+        normalize_text(fields.get("lesson")),
+        normalize_text(lesson.get("content")),
+    ])
+    return hashlib.sha1(material.encode("utf-8")).hexdigest()
+
+
+def _normalized_title(lesson: dict) -> str:
+    return normalize_text(lesson.get("title"))
+
+
+def _approved_ts(lesson: dict) -> str:
+    return str(lesson.get("approved_at") or lesson.get("created_at") or "")
+
+
+def _score(lesson: dict, query_tokens: set[str], task_repo: str | None,
+           task_tags: set[str]) -> tuple[float, list[str]]:
+    """Return (score, matched_fields) for one lesson."""
+    if not query_tokens:
+        return 0.0, []
+    fields = lesson.get("fields") or {}
+    doc_tokens: dict[str, set[str]] = {
+        "title": tokens(lesson.get("title")),
+        "tldr": tokens(lesson.get("tldr")),
+        "use_when": tokens(fields.get("use_when") or fields.get("applicability")),
+        "applicability": tokens(fields.get("applicability")),
+        "lesson": tokens(fields.get("lesson")),
+        "observation": tokens(fields.get("observation")),
+        "content": tokens(lesson.get("content")),
+    }
+    raw = 0.0
+    matched: set[str] = set()
+    for token in query_tokens:
+        best = 0.0
+        best_field = ""
+        for key, weight in FIELD_WEIGHTS:
+            if token in doc_tokens.get(key, ()) and weight > best:
+                best = weight
+                best_field = key
+        if best:
+            raw += best
+            matched.add(best_field)
+    if raw <= 0:
+        return 0.0, []
+    lesson_tags = {normalize_text(t) for t in (lesson.get("tags") or [])}
+    tag_hits = lesson_tags & task_tags
+    if tag_hits:
+        raw += TAG_BOOST * len(tag_hits)
+        matched.add("tags")
+    if task_repo and lesson.get("repo") == task_repo and task_repo != "shared":
+        raw += REPO_BOOST
+        matched.add("repo")
+    counter_text = _quote_stripped_counterexample(
+        fields.get("counterexamples"))
+    if counter_text:
+        overlap = tokens(counter_text) & query_tokens
+        if overlap:
+            raw = max(0.0, raw - COUNTEREXAMPLE_PENALTY * len(overlap))
+    score = raw / math.sqrt(max(1, len(query_tokens)))
+    return score, sorted(matched)
+
+
+def _allowed_repos(task_id: str | None, repo: str | None,
+                   repos: Iterable[str] | None) -> set[str]:
+    allowed = {"shared"}
+    if repo:
+        allowed.add(str(repo))
+    if repos is not None:
+        allowed.update(str(item) for item in repos if item)
+    if not task_id and not repo and repos is None:
+        # Taskless wakes only see the global pool; never leak another project.
+        return {"shared"}
+    return allowed
+
+
+def retrieve(conn: sqlite3.Connection, *, task_id: str | None,
+             repo: str | None = None,
+             repos: Iterable[str] | None = None,
+             tags: Iterable[str] | None = None,
+             slice_key: str | None = None,
+             step_id: str | None = None,
+             query: str | None = None,
+             min_score: float | None = None) -> list[dict]:
+    """Rank approved-active-ready lessons for the task context.
+
+    Returns cards ``{"lesson", "score", "matched_fields"}`` above the relevance
+    threshold, deduped and ordered by relevance. Budget/limit fitting happens in
+    :func:`fit_cards` so recall can be recorded independently of injection.
+    """
+    from . import memory as memory_service  # lazy: avoids import cycle
+
+    query = (build_query_text(conn, task_id, slice_key=slice_key,
+                              step_id=step_id)
+             if query is None else query)
+    query_tokens = tokens(query)
+    if not query_tokens:
+        return []
+    task_tags = {normalize_text(t) for t in (tags or [])}
+    task_text = normalize_text(query)
+    allowed = _allowed_repos(task_id, repo, repos)
+    rows = conn.execute(
+        "SELECT * FROM lessons WHERE status='approved' AND lifecycle='active'"
+    ).fetchall()
+    cards: list[dict] = []
+    for row in rows:
+        lesson = memory_service._lesson_row(row, None)  # noqa: SLF001
+        if not lesson.get("ready"):
+            continue
+        item_repo = lesson.get("repo") or "shared"
+        if item_repo not in allowed:
+            continue
+        fields = lesson.get("fields") or {}
+        phrases = extract_quoted_phrases(fields.get("counterexamples"))
+        if any(phrase in task_text for phrase in phrases):
+            continue
+        score, matched = _score(
+            lesson, query_tokens, repo, task_tags)
+        if score <= 0:
+            continue
+        cards.append({
+            "lesson": lesson, "score": score, "matched_fields": matched})
+    threshold = (config.LESSON_RETRIEVAL_MIN_SCORE
+                 if min_score is None else float(min_score))
+    cards = [card for card in cards if card["score"] >= threshold]
+    cards.sort(key=lambda card: (
+        -card["score"], -_lex(_approved_ts(card["lesson"])),
+        card["lesson"].get("id") or ""))
+    return _dedupe(cards)
+
+
+def _lex(value: str) -> int:
+    """Sortable proxy for an ISO timestamp; unparseable values sort oldest."""
+    if not value:
+        return 0
+    try:
+        return int(datetime.fromisoformat(value).timestamp())
+    except (TypeError, ValueError):
+        return 0
+
+
+def _dedupe(cards: list[dict]) -> list[dict]:
+    best: dict[tuple[str, str], dict] = {}
+    for card in cards:
+        lesson = card["lesson"]
+        key = (_normalized_title(lesson), _lesson_fingerprint(lesson))
+        current = best.get(key)
+        if current is None or (
+                card["score"], _approved_ts(lesson)) > (
+                current["score"], _approved_ts(current["lesson"])):
+            best[key] = card
+    return sorted(best.values(), key=lambda card: (
+        -card["score"], -_lex(_approved_ts(card["lesson"])),
+        card["lesson"].get("id") or ""))
+
+
+def _field_first(fields: dict, *keys) -> str:
+    for key in keys:
+        value = _text(fields.get(key))
+        if value:
+            return value
+    return ""
+
+
+def render_card(card: dict) -> str:
+    """Render one lesson as a compact card.
+
+    Order is "when to use -> what to do -> when not to use". Counterexamples
+    are always emitted in full; callers skip a card instead of truncating them.
+    """
+    lesson = card.get("lesson") or card
+    fields = lesson.get("fields") or {}
+    title = _text(lesson.get("title")) or _text(lesson.get("tldr"))
+    lines = [f"- {title}"] if title else []
+    use_when = _field_first(fields, "use_when", "applicability")
+    if use_when:
+        lines.append(f"  适用：{use_when}")
+    lesson_text = _field_first(fields, "lesson")
+    if lesson_text:
+        lines.append(f"  做法：{lesson_text}")
+    counter = _field_first(fields, "counterexamples")
+    if counter:
+        lines.append(f"  反例：{counter}")
+    return "\n".join(lines)
+
+
+def render_lines(cards: Iterable[dict]) -> list[str]:
+    return [render_card(card) for card in cards]
+
+
+def fit_cards(cards: Iterable[dict], *, limit: int,
+              budget: int) -> tuple[list[dict], str | None]:
+    """Choose cards in rank order under ``limit`` and ``budget``.
+
+    A card that does not fit is skipped and the next candidate is tried. The
+    returned block includes the header and is therefore guaranteed <= budget.
+    """
+    header = "## 共享经验（已批准）"
+    injected: list[dict] = []
+    used = len(header)
+    for card in cards:
+        if len(injected) >= limit:
+            break
+        text = render_card(card)
+        if not text:
+            continue
+        cost = len(text) + 1
+        if used + cost > budget:
+            continue
+        injected.append(card)
+        used += cost
+    if not injected:
+        return [], None
+    body = "\n".join(render_card(card) for card in injected)
+    return injected, header + "\n" + body
+
+
+def _record_events(conn: sqlite3.Connection, *, mode: str,
+                   task_id: str | None, run_id: str | None, query: str,
+                   recalled: list[dict], injected_ids: set[str],
+                   commit: bool = True) -> None:
+    if not recalled:
+        return
+    now = now_iso()
+    rows = []
+    for card in recalled:
+        lesson_id = (card.get("lesson") or {}).get("id")
+        if not lesson_id:
+            continue
+        rows.append((
+            lesson_id, task_id, run_id, str(query or "")[:2000],
+            float(card.get("score") or 0.0),
+            json_dumps(card.get("matched_fields") or []),
+            1 if lesson_id in injected_ids else 0, mode, now,
+        ))
+    if rows:
+        conn.executemany(
+            "INSERT INTO lesson_retrieval_events "
+            "(lesson_id, task_id, run_id, query, score, matched_fields_json, "
+            "injected, mode, created_at) VALUES (?,?,?,?,?,?,?,?,?)", rows)
+        ids = list(dict.fromkeys(row[0] for row in rows))
+        placeholders = ",".join("?" for _ in ids)
+        conn.execute(
+            "UPDATE lessons SET recall_count=COALESCE(recall_count,0)+1, "
+            f"last_recall_at=? WHERE id IN ({placeholders})", [now, *ids])
+    days = int(config.LESSON_RETRIEVAL_EVENT_RETENTION_DAYS)
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    conn.execute(
+        "DELETE FROM lesson_retrieval_events WHERE created_at < ?", (cutoff,))
+    if commit:
+        conn.commit()
+
+
+def json_dumps(value) -> str:
+    import json
+    return json.dumps(value, ensure_ascii=False)
+
+
+def resolve(conn: sqlite3.Connection, *, task_id: str | None,
+            repo: str | None = None,
+            repos: Iterable[str] | None = None,
+            tags: Iterable[str] | None = None,
+            slice_key: str | None = None,
+            step_id: str | None = None,
+            run_id: str | None = None,
+            memo=None,
+            mode: str | None = None,
+            limit: int | None = None,
+            budget: int | None = None) -> dict:
+    """Return the injected lesson cards for a wake under the configured mode.
+
+    ``legacy``: old selection; ``shadow``: inject legacy, compute/record new
+    candidates; ``relevance``: inject the new selection. Results are memoized
+    per (mode, task, query, repo scope) so the projection and packet share one
+    computation and record one set of events per wake.
+    """
+    from . import wake_context
+    from . import memory as memory_service  # lazy: avoids import cycle
+
+    mode = _mode(mode)
+    limit = int(config.LESSON_RETRIEVAL_LIMIT if limit is None else limit)
+    budget = int(config.LESSON_RETRIEVAL_BUDGET_CHARS
+                 if budget is None else budget)
+    query = build_query_text(conn, task_id, slice_key=slice_key,
+                             step_id=step_id)
+    key = wake_context.lessons_key(mode, task_id, query, repo, repos, limit)
+
+    def load() -> dict:
+        legacy = []
+        if mode in ("legacy", "shadow"):
+            legacy = memory_service.shared_lessons(
+                conn, tags, limit=8, repo=repo, repos=repos)
+        legacy_cards = [
+            {"lesson": lesson, "score": 0.0, "matched_fields": []}
+            for lesson in legacy]
+        if mode == "legacy":
+            _record_events(
+                conn, mode="legacy", task_id=task_id, run_id=run_id,
+                query=query, recalled=legacy_cards,
+                injected_ids={card["lesson"]["id"] for card in legacy_cards})
+            return {
+                "mode": mode, "injected": legacy_cards, "recalled": legacy_cards,
+                "block": None, "legacy": True, "query": query,
+            }
+        candidates = retrieve(
+            conn, task_id=task_id, repo=repo, repos=repos, tags=tags,
+            slice_key=slice_key, step_id=step_id, query=query)
+        if mode == "shadow":
+            recalled = [*legacy_cards, *candidates]
+            _record_events(
+                conn, mode="shadow", task_id=task_id, run_id=run_id,
+                query=query, recalled=recalled,
+                injected_ids={card["lesson"]["id"] for card in legacy_cards})
+            return {
+                "mode": mode, "injected": legacy_cards, "recalled": recalled,
+                "block": None, "legacy": True, "query": query,
+            }
+        injected, block = fit_cards(candidates, limit=limit, budget=budget)
+        _record_events(
+            conn, mode=mode, task_id=task_id, run_id=run_id, query=query,
+            recalled=candidates,
+            injected_ids={card["lesson"]["id"] for card in injected})
+        return {
+            "mode": mode, "injected": injected, "recalled": candidates,
+            "block": block, "legacy": False, "query": query,
+        }
+
+    if memo is not None:
+        return memo.cached(key, load)
+    return load()
+
+
+__all__ = [
+    "MODES",
+    "build_query_text",
+    "extract_quoted_phrases",
+    "fit_cards",
+    "normalize_text",
+    "render_card",
+    "render_lines",
+    "resolve",
+    "retrieve",
+    "tokens",
+]

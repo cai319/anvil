@@ -796,7 +796,9 @@ def record_cycle_summary(conn: sqlite3.Connection, task_id: str | None,
 
 
 def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
-                     *, task_id: str | None = None, memo=None) -> dict:
+                     *, task_id: str | None = None, memo=None,
+                     slice_key: str | None = None, step_id: str | None = None,
+                     run_id: str | None = None) -> dict:
     """组装投影上下文：MEMORY + 可复用知识 + 共享经验。
 
     任务隔离：task-scoped 只取当前 task；其它任务的行绝不进入投影。任务快照不进
@@ -866,21 +868,33 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
                     conn, task, repo_ids, budget_chars=2000))
         except Exception:  # noqa: BLE001 —— 投影失败不阻断 run
             pass
-    lessons = wake_context.cached(
-        memo,
-        wake_context.lessons_key(tags, task.get("repo"), repos, 8),
-        lambda: shared_lessons(
-            conn, tags, repo=task.get("repo"), repos=repos, limit=8))
+    from . import lesson_retrieval
+    resolved = lesson_retrieval.resolve(
+        conn, task_id=task_id, repo=task.get("repo"), repos=repos,
+        tags=tags, slice_key=slice_key, step_id=step_id, run_id=run_id,
+        memo=memo)
     lesson_lines: list[str] = []
     lesson_ids: list[str] = []
-    used = 0
-    for lesson in lessons:
-        line = f"- {str(lesson.get('content') or '')[:600]}"
-        if used + len(line) + 1 > 2000:
-            break
-        lesson_lines.append(line)
-        lesson_ids.append(lesson["id"])
-        used += len(line) + 1
+    if resolved["mode"] == "relevance":
+        used = 0
+        for card in resolved["injected"]:
+            line = lesson_retrieval.render_card(card)
+            if used + len(line) + 1 > 2000:
+                break
+            lesson_lines.append(line)
+            lesson_ids.append(card["lesson"]["id"])
+            used += len(line) + 1
+    else:
+        # legacy / shadow: what the agent sees is unchanged (old selection).
+        used = 0
+        for card in resolved["injected"]:
+            lesson = card["lesson"]
+            line = f"- {str(lesson.get('content') or '')[:600]}"
+            if used + len(line) + 1 > 2000:
+                break
+            lesson_lines.append(line)
+            lesson_ids.append(lesson["id"])
+            used += len(line) + 1
     wake_context.add_lesson_hits(memo, conn, lesson_ids)
     capabilities = ""
     try:

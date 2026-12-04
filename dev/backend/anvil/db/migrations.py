@@ -773,6 +773,37 @@ def _migrate_lessons_lifecycle_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_lessons_retrieval_v1(conn: sqlite3.Connection) -> None:
+    """Ticket #269: recall counters + retrieval event ledger.
+
+    ``hit_count`` keeps its strict meaning (final injection). ``recall_count``
+    and ``last_recall_at`` record candidates considered by the relevance scorer.
+    Events are retained for a bounded window by the service layer.
+    """
+    if _setting(conn, "schema.lessons_retrieval_v1"):
+        return
+    _add_column(conn, "lessons", "recall_count INTEGER NOT NULL DEFAULT 0")
+    _add_column(conn, "lessons", "last_recall_at TEXT")
+    conn.executescript(
+        "CREATE TABLE IF NOT EXISTS lesson_retrieval_events ("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " lesson_id TEXT NOT NULL,"
+        " task_id TEXT,"
+        " run_id TEXT,"
+        " query TEXT NOT NULL DEFAULT '',"
+        " score REAL NOT NULL DEFAULT 0,"
+        " matched_fields_json TEXT NOT NULL DEFAULT '[]',"
+        " injected INTEGER NOT NULL DEFAULT 0,"
+        " mode TEXT NOT NULL,"
+        " created_at TEXT NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS idx_lesson_retrieval_events_created"
+        " ON lesson_retrieval_events(created_at);"
+        "CREATE INDEX IF NOT EXISTS idx_lesson_retrieval_events_lesson"
+        " ON lesson_retrieval_events(lesson_id);")
+    _set_setting(conn, "schema.lessons_retrieval_v1", "1")
+    conn.commit()
+
+
 def _migrate_lessons_projection_v1(conn: sqlite3.Connection) -> None:
     """Ticket #268: rebuild lessons.md exports from the database once.
 
