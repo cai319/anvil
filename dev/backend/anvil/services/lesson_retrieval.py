@@ -211,6 +211,63 @@ def _score(lesson: dict, query_tokens: set[str], task_repo: str | None,
     return score, sorted(matched)
 
 
+def query_text_for_lesson(lesson: dict) -> str:
+    """Query text for "find cards similar to this one" using the same signals
+    the runtime scorer ranks on."""
+    fields = lesson.get("fields") or {}
+    parts = [
+        lesson.get("title"), lesson.get("tldr"),
+        _text(fields.get("use_when") or fields.get("applicability")),
+        _text(fields.get("lesson")),
+        _text(fields.get("observation")),
+        lesson.get("content"),
+    ]
+    parts.extend(_text(tag) for tag in (lesson.get("tags") or []))
+    return " ".join(str(part) for part in parts if part).strip()
+
+
+def similar_lessons(conn: sqlite3.Connection, lesson: dict, *,
+                    limit: int = 3,
+                    min_score: float | None = None) -> list[dict]:
+    """Approved + active + ready cards similar to ``lesson``.
+
+    The candidate pool is the lesson's own repo plus ``shared`` and the ranking
+    is the runtime relevance scorer (own repo gets its usual boost). This is a
+    suggestion read for the approval UI; it never merges or mutates anything.
+    """
+    from . import memory as memory_service  # lazy: avoids import cycle
+
+    lesson_id = lesson.get("id")
+    repo = str(lesson.get("repo") or "shared")
+    allowed = {"shared"} if repo == "shared" else {repo, "shared"}
+    query_tokens = tokens(query_text_for_lesson(lesson))
+    if not query_tokens:
+        return []
+    task_tags = {normalize_text(tag) for tag in (lesson.get("tags") or [])}
+    rows = conn.execute(
+        "SELECT * FROM lessons WHERE status='approved' AND lifecycle='active'"
+    ).fetchall()
+    cards: list[dict] = []
+    for row in rows:
+        candidate = memory_service._lesson_row(row, None)  # noqa: SLF001
+        if candidate.get("id") == lesson_id or not candidate.get("ready"):
+            continue
+        if str(candidate.get("repo") or "shared") not in allowed:
+            continue
+        score, matched = _score(candidate, query_tokens, repo, task_tags)
+        if score <= 0:
+            continue
+        cards.append({
+            "lesson": candidate, "score": score, "matched_fields": matched})
+    threshold = (config.LESSON_RETRIEVAL_MIN_SCORE
+                 if min_score is None else float(min_score))
+    cards = [card for card in cards if card["score"] >= threshold]
+    cards.sort(key=lambda card: (
+        -card["score"], -_lex(_approved_ts(card["lesson"])),
+        card["lesson"].get("id") or ""))
+    return _dedupe(cards)[:max(0, int(limit))]
+
+
 def _allowed_repos(task_id: str | None, repo: str | None,
                    repos: Iterable[str] | None) -> set[str]:
     allowed = {"shared"}
@@ -488,7 +545,9 @@ __all__ = [
     "normalize_text",
     "render_card",
     "render_lines",
+    "query_text_for_lesson",
     "resolve",
     "retrieve",
+    "similar_lessons",
     "tokens",
 ]

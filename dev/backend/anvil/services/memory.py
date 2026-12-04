@@ -1214,7 +1214,16 @@ def restore_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
     return get_lesson(conn, lid)
 
 
-def approve_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
+def approve_lesson(conn: sqlite3.Connection, lid: str,
+                   replaces_lesson_id: str | None = None) -> dict | None:
+    """Approve a pending lesson, optionally superseding an active card.
+
+    When ``replaces_lesson_id`` is provided the new card becomes active and the
+    old card becomes ``superseded`` / ``superseded_by`` in the same transaction.
+    The old card must be approved, active, in the same repo, and not itself;
+    anything else is a 409-style conflict. The old card keeps its body and
+    approval history — replacement never deletes or rewrites it.
+    """
     row = conn.execute("SELECT * FROM lessons WHERE id=?", (lid,)).fetchone()
     if row is None:
         return None
@@ -1226,13 +1235,35 @@ def approve_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
         "insight", lesson["title"], lesson["tldr"], lesson["content"],
         lesson["fields"])
     repo = row["repo"] or "shared"
+    replaces = str(replaces_lesson_id or "").strip()
+    old_row = None
+    if replaces:
+        if replaces == lid:
+            raise ConflictError("a lesson cannot replace itself")
+        old_row = conn.execute(
+            "SELECT * FROM lessons WHERE id=?", (replaces,)).fetchone()
+        if old_row is None:
+            raise ConflictError("replacement target not found")
+        if str(old_row["status"] or "") != "approved":
+            raise ConflictError("replacement target must be approved")
+        if str(old_row["lifecycle"] or "active") != "active":
+            raise ConflictError("replacement target must be active")
+        if str(old_row["repo"] or "shared") != repo:
+            raise ConflictError("cross-repo replacement is not allowed")
+    approved_at = now_iso()
     conn.execute(
-        "UPDATE lessons SET status='approved', lifecycle='active', approved_at=? "
-        "WHERE id=?", (now_iso(), lid)
-    )
+        "UPDATE lessons SET status='approved', lifecycle='active', "
+        "lifecycle_reason=NULL, superseded_by=NULL, approved_at=? WHERE id=?",
+        (approved_at, lid))
+    if old_row is not None:
+        conn.execute(
+            "UPDATE lessons SET lifecycle='superseded', "
+            "lifecycle_reason='superseded', superseded_by=?, archived_at=NULL "
+            "WHERE id=?", (lid, replaces))
+    # 单事务提交：新卡 active 与旧卡 superseded 同时生效，检索不会看到两版并存。
     conn.commit()
     _invalidate_repo_catalog()
-    # 文件是 DB 的导出：提交后再重建；重建失败不回滚批准。
+    # 文件是 DB 的导出：提交后再重建；重建失败不回滚批准。新旧卡同 repo。
     _rebuild_lesson_file_safe(conn, repo)
     return get_lesson(conn, lid)
 

@@ -721,7 +721,8 @@ export function Knowledge() {
           roles={roles}
           error={error}
           onClose={closeDetail}
-          onApprove={() => actDetail(() => api.approveLesson(detail.id))}
+          onApprove={(replacesLessonId) =>
+            actDetail(() => api.approveLesson(detail.id, replacesLessonId))}
           onReject={() => actDetail(() => api.rejectLesson(detail.id))}
           onDelete={() => removeDetail(detail)}
           onArchive={() => archiveDetail(detail)}

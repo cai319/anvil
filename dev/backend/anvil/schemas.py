@@ -1663,6 +1663,12 @@ class LessonIn(BaseModel):
     fields: dict = Field(default_factory=dict)
 
 
+class LessonApproveIn(BaseModel):
+    """Approval body: omit ``replaces_lesson_id`` to approve as a new card."""
+
+    replaces_lesson_id: str | None = None
+
+
 class InstructionIn(BaseModel):
     content: str
 
