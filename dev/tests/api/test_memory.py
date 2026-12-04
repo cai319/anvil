@@ -86,8 +86,8 @@ async def test_proposal_create_and_approve(client):
     assert approve.status_code == 200
 
 
-async def test_lesson_propose_and_80_cap(client):
-    """lesson propose 进待审队列；80 条上限时新增须先淘汰（§8.3）。"""
+async def test_lesson_propose_enters_pending_queue(client):
+    """lesson propose 进待审队列；80 条只是复审软阈值，不阻断（#267）。"""
     r = await client.post(
         f"{API}/lessons/pending",
         json={"title": "运行测试前先起 db", "content": "运行测试前先起 db", "tags": ["testing"],
@@ -102,7 +102,7 @@ async def test_lesson_propose_and_80_cap(client):
     assert r.status_code == 201
     pending = await client.get(f"{API}/lessons/pending", headers=auth_headers())
     assert pending.status_code == 200
-    # 80 条上限淘汰逻辑在 M4 落地后按 last_hit_at 断言
+    # 审批是否可继续由 /lessons/health 的 soft cap 提示，不再阻断。
 
 
 # ---- 知识库：scope 隔离 / 元数据 / 检索 / reindex -------------------------

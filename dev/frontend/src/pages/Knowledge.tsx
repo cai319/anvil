@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLiveRefresh } from "../useLiveRefresh";
 import {
-  api, type Channel, type KnowledgeRepoProfile, type Lesson, type Proposal,
-  type Role, type Task,
+  api, type Channel, type KnowledgeRepoProfile, type Lesson, type LessonHealth,
+  type Proposal, type Role, type Task,
 } from "../api/client";
 import { queries } from "../queries";
 import {
@@ -216,6 +216,12 @@ function LessonList({ lessons, roles, empty, dateKey, onOpen, onDelete }: {
               <span className="lesson-row-meta">
                 <LessonTags tags={lesson.tags} />
                 <span>repo={lesson.repo || "shared"}</span>
+                {lesson.lifecycle && lesson.lifecycle !== "active" && (
+                  <span className="review-reason"
+                    title={lesson.lifecycle_reason || undefined}>
+                    {lesson.lifecycle === "archived" ? "已归档" : "已替代"}
+                  </span>
+                )}
                 {lesson.status === "pending" && lesson.ready === false && (
                   <span className="review-reason">未达入库标准</span>
                 )}
@@ -283,6 +289,7 @@ export function Knowledge() {
   const [pending, setPending] = useState<Lesson[]>([]);
   const [approved, setApproved] = useState<Lesson[]>([]);
   const [lessonsLoaded, setLessonsLoaded] = useState(false);
+  const [lessonHealth, setLessonHealth] = useState<LessonHealth | null>(null);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -340,20 +347,30 @@ export function Knowledge() {
     [],
   );
 
+  const refreshLessonHealth = useCallback(
+    // 健康提示是辅助信息，加载失败不能影响经验列表。
+    () => api.lessonHealth().then(setLessonHealth).catch(() => setLessonHealth(null)),
+    [],
+  );
+
   const refresh = useCallback(
     () => Promise.all([
       refreshMeta(),
       refreshCounts(),
       scope === "shared" ? refreshLessons() : Promise.resolve(),
+      scope === "shared" ? refreshLessonHealth() : Promise.resolve(),
     ]),
-    [refreshMeta, refreshCounts, refreshLessons, scope],
+    [refreshMeta, refreshCounts, refreshLessons, refreshLessonHealth, scope],
   );
 
   useEffect(() => { void refreshMeta(); void refreshCounts(); },
     [refreshMeta, refreshCounts]);
   useEffect(() => {
-    if (scope === "shared") void refreshLessons();
-  }, [scope, refreshLessons]);
+    if (scope === "shared") {
+      void refreshLessons();
+      void refreshLessonHealth();
+    }
+  }, [scope, refreshLessons, refreshLessonHealth]);
 
   useLiveRefresh(refresh, {
     topics: ["task", "proposal"],
@@ -503,6 +520,7 @@ export function Knowledge() {
   ].join(" ").toLowerCase().includes(needle);
   const filteredPending = pending.filter(matchesQuery);
   const filteredApproved = approved.filter(matchesQuery);
+  const sharedHealth = lessonHealth?.repos.find((item) => item.repo === "shared");
   const pendingProposals = countPendingProposals(proposals);
   const proposalPage = headWindow(proposals, proposalLimit);
 
@@ -555,6 +573,12 @@ export function Knowledge() {
         {scope === "role" && <RoleKnowledgeTab roles={roles} />}
         {scope === "shared" && (
           <div>
+            {sharedHealth?.over_threshold && (
+              <p className="muted knowledge-scope-note">
+                共享经验已达软阈值 {sharedHealth.ready}/{lessonHealth?.soft_cap ?? "—"}，
+                建议复审已批准经验；不影响继续审批。
+              </p>
+            )}
             <div className="knowledge-scope-toolbar">
               <input
                 type="search"

@@ -12,6 +12,10 @@ export interface Lesson {
   source_role: string | null;
   repo: string;
   status: "pending" | "approved" | "rejected";
+  lifecycle?: "active" | "archived" | "superseded";
+  lifecycle_reason?: "needs_completion" | "manual" | "stale" | "superseded" | null;
+  superseded_by?: string | null;
+  archived_at?: string | null;
   quality?: QualityReport;
   ready?: boolean;
   submission_errors?: string[];
@@ -20,6 +24,20 @@ export interface Lesson {
   last_hit_at?: string | null;
   created_at: string;
   approved_at: string | null;
+}
+
+export interface LessonHealthRepo {
+  repo: string;
+  active: number;
+  archived: number;
+  superseded: number;
+  ready: number;
+  over_threshold: boolean;
+}
+
+export interface LessonHealth {
+  soft_cap: number;
+  repos: LessonHealthRepo[];
 }
 
 export const lessonsApi = {
@@ -50,6 +68,8 @@ export const lessonsApi = {
       }),
   listLessons: (status?: string): Promise<Lesson[]> =>
     authFetch(`${BASE}/lessons${status ? `?status=${encodeURIComponent(status)}` : ""}`).then((r) => json(r)),
+  lessonHealth: (): Promise<LessonHealth> =>
+    authFetch(`${BASE}/lessons/health`).then((r) => json<LessonHealth>(r)),
   proposeLesson: (content: string, tags: string[], repo: string, extra?: {
     title?: string; tldr?: string; fields?: Record<string, unknown>;
   }): Promise<Lesson> =>

@@ -4,7 +4,8 @@
 DB 里的 memories/notes 只是检索索引；写入时两者同步。
 
 lesson 升格（§8.3）：pending → 人工审批 → approved，写入共享仓库的
-`.anvil/shared/lessons.md`，并设 80 条硬上限（到上限必须先淘汰）。
+`.anvil/shared/lessons.md`。approval 不再受条数阻断；shared 的 80 条是软阈值，
+只统计 approved + active + ready 并提示复审。
 """
 from __future__ import annotations
 
@@ -17,15 +18,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config
-from ..util import (ConflictError, jdumps, jloads, new_id, now_iso,
-                    read_text_file)
+from ..util import (jdumps, jloads, new_id, now_iso, read_text_file)
 from . import ledger
 from . import knowledge as knowledge_service
 from . import wake_context
 from . import (knowledge_binding, knowledge_card, knowledge_completion,
                knowledge_repos, repo_catalog, repo_knowledge)
-
-LESSON_CAP = 80
 
 
 def _invalidate_repo_catalog() -> None:
@@ -1112,15 +1110,9 @@ def approve_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
         "insight", lesson["title"], lesson["tldr"], lesson["content"],
         lesson["fields"])
     repo = row["repo"] or "shared"
-    count = conn.execute(
-        "SELECT COUNT(*) AS n FROM lessons WHERE status='approved' AND repo=?", (repo,)
-    ).fetchone()["n"]
-    if count >= LESSON_CAP:
-        raise ConflictError(
-            f"lessons cap {LESSON_CAP} reached for repo {repo}; delete one before approving"
-        )
     conn.execute(
-        "UPDATE lessons SET status='approved', approved_at=? WHERE id=?", (now_iso(), lid)
+        "UPDATE lessons SET status='approved', lifecycle='active', approved_at=? "
+        "WHERE id=?", (now_iso(), lid)
     )
     _append_lesson_file(repo, row["content"], jloads(row["tags_json"], []), row["source_task"])
     conn.commit()
@@ -1155,7 +1147,7 @@ def shared_lessons(conn: sqlite3.Connection, tags: list[str] | None = None,
     repos 是任务的知识检索范围（绑定仓库 + 执行仓库 + shared）。
     """
     rows = conn.execute(
-        "SELECT * FROM lessons WHERE status='approved' "
+        "SELECT * FROM lessons WHERE status='approved' AND lifecycle='active' "
         "ORDER BY COALESCE(approved_at, created_at) DESC"
     ).fetchall()
     wanted = {str(t).lower() for t in (tags or [])}
@@ -1178,6 +1170,39 @@ def shared_lessons(conn: sqlite3.Connection, tags: list[str] | None = None,
         if len(out) >= limit:
             break
     return out
+
+
+def lesson_health(conn: sqlite3.Connection, *,
+                  soft_cap: int | None = None) -> dict:
+    """每个 repo 的共享经验健康读模型（approval 不读取它做阻断）。
+
+    ``ready`` 只统计 approved + active + ready，也就是真正会被注入的经验；
+    shared 达到软阈值时 ``over_threshold`` 为 true，仅用于提示复审。
+    """
+    cap = config.SHARED_LESSON_SOFT_CAP if soft_cap is None else int(soft_cap)
+    rows = conn.execute(
+        "SELECT * FROM lessons WHERE status='approved'").fetchall()
+    metrics: dict[str, dict] = {}
+    for row in rows:
+        repo = row["repo"] or "shared"
+        item = metrics.setdefault(
+            repo, {"repo": repo, "active": 0, "archived": 0,
+                   "superseded": 0, "ready": 0})
+        lifecycle = str(row["lifecycle"] or "active")
+        if lifecycle not in ("active", "archived", "superseded"):
+            lifecycle = "active"
+        item[lifecycle] += 1
+        if lifecycle == "active" and _lesson_row(row, None).get("ready"):
+            item["ready"] += 1
+    metrics.setdefault(
+        "shared", {"repo": "shared", "active": 0, "archived": 0,
+                   "superseded": 0, "ready": 0})
+    repos = []
+    for repo in sorted(metrics):
+        item = dict(metrics[repo])
+        item["over_threshold"] = repo == "shared" and item["ready"] >= cap
+        repos.append(item)
+    return {"soft_cap": cap, "repos": repos}
 
 
 def _safe_repo(repo: str) -> str:

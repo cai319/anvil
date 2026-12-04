@@ -82,6 +82,8 @@ _EXPORTS: dict[str, str] = {
     "InstructionOut": ".memory",
     "ProposalOut": ".memory",
     "LessonOut": ".memory",
+    "LessonHealthRepoOut": ".memory",
+    "LessonHealthOut": ".memory",
     "KnowledgeQualitySummaryOut": ".knowledge",
     "KnowledgeLibraryStatsOut": ".knowledge",
     "CardTemplateOut": ".knowledge",

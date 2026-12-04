@@ -765,6 +765,12 @@ def list_pending_lessons(conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     return lessons
 
 
+@router.get("/lessons/health")
+def lesson_health(conn=Depends(get_db), auth: Auth = Depends(require_human)):
+    """Per-repo lesson lifecycle health; the soft cap is a notice, never a blocker."""
+    return services.memory.lesson_health(conn)
+
+
 @router.get("/lessons/{lid}")
 def get_lesson(lid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     lesson = services.memory.get_lesson(conn, lid)
