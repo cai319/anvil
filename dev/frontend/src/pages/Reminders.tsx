@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type Reminder, type Role } from "../api/client";
 import { queries } from "../queries";
 import { formatDateTime } from "../time";
-import { PageHeader } from "../components/ui";
+import { EmptyState, InlineNotice, LoadingState, PageHeader } from "../components/ui";
 import { confirmDialog } from "../components/dialogs";
 import { useLiveRefresh } from "../useLiveRefresh";
 
@@ -23,12 +23,15 @@ export function Reminders() {
   const [when, setWhen] = useState("");
   const [prompt, setPrompt] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   const refresh = () =>
     Promise.all([queries.roles(), api.listReminders()])
       .then(([r, rem]) => {
         setRoles(r);
         setItems(rem);
+        setLoaded(true);
         if (!roleSlug && r.length) setRoleSlug(r[0].slug);
       })
       .catch((e) => setError(String(e)));
@@ -53,6 +56,7 @@ export function Reminders() {
     try {
       await api.addReminder(body);
       setPrompt("");
+      setNotice("提醒已添加。");
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -78,6 +82,7 @@ export function Reminders() {
     if (!ok) return;
     try {
       await api.deleteReminder(id);
+      setNotice("提醒已删除。");
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -88,30 +93,38 @@ export function Reminders() {
     <div className="reminders-page">
       <PageHeader kicker="REMINDERS" title="提醒" />
       {error && <p className="error">{error}</p>}
+      {notice && (
+        <InlineNotice tone="success" onDismiss={() => setNotice(null)}>
+          {notice}
+        </InlineNotice>
+      )}
 
       <div className="toolbar">
-        <select value={roleSlug} onChange={(e) => setRoleSlug(e.target.value)}>
+        <select value={roleSlug} aria-label="提醒角色" onChange={(e) => setRoleSlug(e.target.value)}>
           <option value="">选择角色…</option>
           {roles.map((r) => (
             <option key={r.slug} value={r.slug}>{r.display_name}</option>
           ))}
         </select>
-        <select value={kind} onChange={(e) => setKind(e.target.value as Reminder["kind"])}>
+        <select value={kind} aria-label="提醒类型" onChange={(e) => setKind(e.target.value as Reminder["kind"])}>
           <option value="cron">定时（cron）</option>
           <option value="at">延时（一次性）</option>
           <option value="when">条件（任务 done）</option>
         </select>
         {kind === "cron" && (
-          <input value={cron} onChange={(e) => setCron(e.target.value)} placeholder="0 9 * * *" />
+          <input value={cron} aria-label="cron 表达式" onChange={(e) => setCron(e.target.value)} placeholder="0 9 * * *" />
         )}
         {kind === "at" && (
-          <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} />
+          <input type="datetime-local" value={at} aria-label="触发时间"
+            onChange={(e) => setAt(e.target.value)} />
         )}
         {kind === "when" && (
-          <input value={when} onChange={(e) => setWhen(e.target.value)} placeholder="任务 id（如 T-1042）" />
+          <input value={when} aria-label="条件任务 ID" onChange={(e) => setWhen(e.target.value)}
+            placeholder="任务 id（如 T-1042）" />
         )}
         <input
           value={prompt}
+          aria-label="提醒内容"
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -138,12 +151,20 @@ export function Reminders() {
           <tr><th>角色</th><th>类型</th><th>表达式 / 条件</th><th>提示</th><th>下次触发</th><th>状态</th><th>操作</th></tr>
         </thead>
         <tbody>
-          {items.length === 0 && (
-            <tr><td colSpan={7} className="muted">暂无提醒 —— Agent 也可通过 `anvil reminder add` 自建。</td></tr>
+          {!loaded && (
+            <tr><td colSpan={7}><LoadingState label="正在加载提醒…" /></td></tr>
+          )}
+          {loaded && items.length === 0 && (
+            <tr>
+              <td colSpan={7}>
+                <EmptyState compact icon="bell" title="还没有提醒"
+                  hint="填好上方表单添加；Agent 也可通过 `anvil reminder add` 自建。" />
+              </td>
+            </tr>
           )}
           {items.map((r) => (
             <tr key={r.id}>
-              <td>{r.role_slug ?? "—"}</td>
+              <td>{roles.find((role) => role.slug === r.role_slug)?.display_name ?? r.role_slug ?? "—"}</td>
               <td>{KIND_LABEL[r.kind] ?? r.kind}</td>
               <td className="mono reminder-long">{r.kind === "cron" ? r.cron_expr : r.kind === "at" ? r.fire_at : r.when_condition}</td>
               <td className="reminder-long">{r.prompt ?? "—"}</td>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type SandboxSelfCheck, type SandboxStatus } from "../api/client";
 import { formatDateTime } from "../time";
-import { PageHeader } from "../components/ui";
+import { InlineNotice, LoadingState, PageHeader } from "../components/ui";
 import { confirmDialog } from "../components/dialogs";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { queries } from "../queries";
@@ -69,6 +69,8 @@ export function Governance() {
     daily_token_budget: "",
   });
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   const refresh = async () => {
     try {
@@ -87,6 +89,7 @@ export function Governance() {
         max_parallel_runtime: bb.max_parallel_runtime ?? 4,
         daily_token_budget: bb.daily_token_budget == null ? "" : String(bb.daily_token_budget),
       });
+      setLoaded(true);
     } catch (e) {
       setError(String(e));
     }
@@ -99,6 +102,7 @@ export function Governance() {
         max_parallel_runtime: Number(limits.max_parallel_runtime),
         daily_token_budget: limits.daily_token_budget,
       });
+      setNotice("并行与预算设置已保存。");
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -147,6 +151,11 @@ export function Governance() {
     <div className="governance-page">
       <PageHeader kicker="GOVERNANCE" title="治理" />
       {error && <p className="error">{error}</p>}
+      {notice && (
+        <InlineNotice tone="success" onDismiss={() => setNotice(null)}>
+          {notice}
+        </InlineNotice>
+      )}
       <div className="toolbar">
         <button onClick={toggle} className={frozen ? "danger" : ""}>
           {frozen ? "解除全场冻结" : "全场冻结"}
@@ -352,7 +361,11 @@ export function Governance() {
               </thead>
               <tbody>
                 {(tokens?.by_role ?? []).length === 0 && (
-                  <tr><td colSpan={4} className="muted">暂无 token 记录。</td></tr>
+                  !loaded ? (
+                    <tr><td colSpan={4}><LoadingState label="正在加载 token 记录…" /></td></tr>
+                  ) : (
+                    <tr><td colSpan={4} className="muted">暂无 token 记录。</td></tr>
+                  )
                 )}
                 {(tokens?.by_role ?? []).map((r) => (
                   <tr key={r.role}>
@@ -379,7 +392,11 @@ export function Governance() {
               </thead>
               <tbody>
                 {audit.length === 0 && (
-                  <tr><td colSpan={4} className="muted">暂无审计记录 —— 有认领/提交/评审等操作后这里会显示。</td></tr>
+                  !loaded ? (
+                    <tr><td colSpan={4}><LoadingState label="正在加载审计记录…" /></td></tr>
+                  ) : (
+                    <tr><td colSpan={4} className="muted">暂无审计记录 —— 有认领/提交/评审等操作后这里会显示。</td></tr>
+                  )
                 )}
                 {audit.map((a, i) => (
                   <tr key={i}>

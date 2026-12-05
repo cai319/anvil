@@ -13,7 +13,7 @@ import {
   type WorkspaceKnowledge,
 } from "../api/client";
 import { queries } from "../queries";
-import { PageHeader } from "../components/ui";
+import { EmptyState, LoadingState, PageHeader } from "../components/ui";
 import { NewTaskModal } from "./NewTaskModal";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { confirmDialog } from "../components/dialogs";
@@ -109,6 +109,8 @@ const TABS: { key: Tab; label: string }[] = [
 
 export function Channels() {
   const [channels, setChannels] = useState<Channel[]>([]);
+  const [channelsLoaded, setChannelsLoaded] = useState(false);
+  const [tasksLoaded, setTasksLoaded] = useState(false);
   const [roles, setRoles] = useState<Role[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
@@ -146,16 +148,20 @@ export function Channels() {
   const detailGate = useRef(createLatestRequestGate()).current;
 
   const refreshChannels = () =>
-    queries.channels().then(setChannels).catch((e) => setError(String(e)));
+    queries.channels()
+      .then((items) => { setChannels(items); setChannelsLoaded(true); })
+      .catch((e) => setError(String(e)));
 
   const refreshDetail = (id: string) => {
     const token = detailGate.begin();
+    setTasksLoaded(false);
     if (id === UNBOUND_CHANNEL_VIEW) {
       // 未绑定频道只展示任务；不建立频道知识/资产/参与角色作用域。
       return queries.tasks({ include_archived: true })
         .then((all) => {
           if (!detailGate.isCurrent(token)) return;
           setTasks(all.filter((t) => !t.workspace_id));
+          setTasksLoaded(true);
           setParticipants([]);
           setKnowledge([]);
           setReview(null);
@@ -176,6 +182,7 @@ export function Channels() {
         setKnowledge(k);
         setReview(r);
         setTasks(t);
+        setTasksLoaded(true);
       })
       .catch((e) => {
         if (detailGate.isCurrent(token)) setError(String(e));
@@ -393,7 +400,10 @@ export function Channels() {
 
   const renderTaskList = (items: Task[]) => (
     <ul className="roles-list channel-task-list">
-      {items.length === 0 && <li className="muted">{emptyTaskText}</li>}
+      {!tasksLoaded && (
+        <li><LoadingState label="正在加载任务…" /></li>
+      )}
+      {tasksLoaded && items.length === 0 && <li className="muted">{emptyTaskText}</li>}
       {items.map((t) => (
         <li key={t.id}>
           <a href={`/tasks/${t.id}`} title={t.title}>{t.title}</a>
@@ -433,7 +443,13 @@ export function Channels() {
               <small className="muted">未绑定频道的任务</small>
             </a>
           </li>
-          {channels.length === 0 && <li className="muted">暂无其他频道。</li>}
+          {!channelsLoaded && <li><LoadingState label="正在加载频道…" /></li>}
+          {channelsLoaded && channels.length === 0 && (
+            <li>
+              <EmptyState compact icon="hash" title="还没有频道"
+                hint="用右上角「新建频道」创建第一个工作区。" />
+            </li>
+          )}
           {channels.map((c) => (
             <li key={c.id} className={selected === c.id ? "active" : ""}>
               <a href="#" onClick={(e) => { e.preventDefault(); selectChannel(c.id); }}>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type Runtime } from "../api/client";
-import { PageHeader } from "../components/ui";
+import { EmptyState, LoadingState, PageHeader } from "../components/ui";
 import { Icon } from "../components/Icon";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -87,6 +87,7 @@ interface EditorState {
 
 export function Runtimes() {
   const [runtimes, setRuntimes] = useState<Runtime[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [compat, setCompat] = useState<
     Awaited<ReturnType<typeof api.getRuntimeCompatibility>> | null>(null);
   const [defaultId, setDefaultId] = useState<string | null>(null);
@@ -101,6 +102,7 @@ export function Runtimes() {
   const refresh = async () => {
     try {
       setRuntimes(await api.listRuntimes());
+      setLoaded(true);
     } catch (e) {
       setError(String(e));
       return;
@@ -220,7 +222,9 @@ export function Runtimes() {
               <option value={defaultId}>{defaultId}（未注册）</option>
             )}
             {runtimes.map((r) => (
-              <option key={r.id} value={r.id}>{r.display_name} · {r.status}</option>
+              <option key={r.id} value={r.id}>
+                {r.display_name} · {STATUS_LABEL[r.status] ?? r.status}
+              </option>
             ))}
           </select>
         </label>
@@ -241,8 +245,16 @@ export function Runtimes() {
           <tr><th>名称</th><th>ID</th><th>状态</th><th>默认</th><th>版本</th><th>路径</th><th>操作</th></tr>
         </thead>
         <tbody>
-          {runtimes.length === 0 && (
-            <tr><td colSpan={7} className="muted">暂无运行时 —— 点击上方「扫描本地运行时」。</td></tr>
+          {!loaded && (
+            <tr><td colSpan={7}><LoadingState label="正在加载运行时…" /></td></tr>
+          )}
+          {loaded && runtimes.length === 0 && (
+            <tr>
+              <td colSpan={7}>
+                <EmptyState compact icon="cpu" title="还没有运行时"
+                  hint="点击上方「扫描本地运行时」，或新增自定义运行时。" />
+              </td>
+            </tr>
           )}
           {runtimes.map((r) => (
             <tr key={r.id}>

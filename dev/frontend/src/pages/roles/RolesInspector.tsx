@@ -239,7 +239,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                     try {
                       await api.ensureRoleBaseline(ws.selected!);
                       await ws.refreshVersions();
-                      ws.setMessage("已建立当前角色空间的演进基线。");
+                      ws.setNotice("已建立当前角色空间的演进基线。");
                     } catch (e) {
                       ws.setError(String(e));
                     }
@@ -293,7 +293,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                             const r = await api.evaluateRsiCandidate(ws.selected!, {
                               suite_id: ws.evalSuite.trim(), candidate_id: c.id,
                             });
-                            ws.setMessage(`评估已入队：${r.run_id}（候选 v${r.candidate_version}）`);
+                            ws.setNotice(`评估已入队：${r.run_id}（候选 v${r.candidate_version}）`);
                             await ws.refreshCandidates();
                           } catch (e) {
                             ws.setError(String(e));

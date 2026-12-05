@@ -1,7 +1,8 @@
 import { isOnboardingRole } from "../api/client";
 import { Icon } from "../components/Icon";
 import { RoleAvatar } from "../components/RoleAvatar";
-import { PageHeader } from "../components/ui";
+import { EmptyState, InlineNotice, LoadingState, PageHeader } from "../components/ui";
+import { loadPhase } from "../loadState";
 import { RoleAvatarDialog, RoleCreateDialog } from "./roles/RolesDialogs";
 import { RolesEditor } from "./roles/RolesEditor";
 import { RolesInspector } from "./roles/RolesInspector";
@@ -10,6 +11,7 @@ import { useRolesWorkspace } from "./roles/useRolesWorkspace";
 
 export function Roles() {
   const ws = useRolesWorkspace();
+  const phase = loadPhase({ loaded: ws.rolesLoaded, error: ws.error, count: ws.roles.length });
 
   return (
     <div className="roles roles-page">
@@ -24,12 +26,23 @@ export function Roles() {
         )}
       />
       {ws.error && !ws.createOpen && <p className="error">{ws.error}</p>}
+      {ws.notice && (
+        <InlineNotice tone="success" onDismiss={() => ws.setNotice(null)}>
+          {ws.notice}
+        </InlineNotice>
+      )}
 
       <RoleCreateDialog ws={ws} />
 
       <div className="roles-layout">
         <ul className="roles-list role-cards">
-          {ws.roles.length === 0 && <li className="muted">暂无角色，点击右上角「新建角色」创建。</li>}
+          {phase === "loading" && <li><LoadingState label="正在加载角色…" /></li>}
+          {phase === "empty" && (
+            <li>
+              <EmptyState icon="users" title="还没有角色"
+                hint="点击右上角「新建角色」，或用 AI 生成一个角色。" />
+            </li>
+          )}
           {ws.roles.map((r) => (
             <li key={r.slug} className={ws.selected === r.slug ? "active" : ""}>
               <a
@@ -70,11 +83,13 @@ export function Roles() {
 
         <div className="roles-detail">
           {!ws.current ? (
-            <p className="muted">
-              {ws.roles.length === 0
-                ? "暂无角色，点击右上角「新建角色」创建。"
-                : "选择左侧角色查看详情。"}
-            </p>
+            phase === "loading" ? (
+              <LoadingState label="正在加载角色…" />
+            ) : phase === "empty" ? (
+              <EmptyState icon="users" title="还没有角色" hint="从右上角新建角色开始。" />
+            ) : (
+              <p className="muted">选择左侧角色查看详情。</p>
+            )
           ) : (
             <>
               <div className="role-detail-head">

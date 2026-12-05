@@ -11,6 +11,71 @@
  */
 
 @layer refresh {
+  /* ── 状态反馈：加载 / 空态 / 行内提示共用一套视觉 ───────────── */
+  .loading-state {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-6) var(--space-2);
+    color: var(--text-ink-secondary);
+    font-size: var(--fs-base);
+  }
+  .loading-dot {
+    width: 10px;
+    height: 10px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--yellow);
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+  .empty.is-compact { padding: var(--space-5); }
+  .empty-action { margin-top: var(--space-4); }
+
+  .inline-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-4);
+    margin: var(--space-3) 0;
+    padding: var(--space-3) var(--space-5);
+    border: var(--stroke) solid var(--ink-900);
+    border-radius: var(--radius-sm);
+    background: var(--surface-card);
+    color: var(--text-paper-primary);
+    font-size: var(--fs-sm);
+  }
+  .inline-notice.is-success {
+    background: var(--tone-green-bg);
+    border-color: var(--green-on-paper);
+    color: var(--green-on-paper);
+  }
+  .inline-notice.is-warn {
+    background: var(--tone-yellow-bg);
+    border-color: var(--amber-on-paper);
+    color: var(--amber-on-paper);
+  }
+  .inline-notice.is-error {
+    background: var(--tone-red-bg);
+    border-color: var(--red-on-paper);
+    color: var(--red-on-paper);
+  }
+  .inline-notice.is-info {
+    background: var(--tone-blue-bg);
+    border-color: var(--tone-blue-ink);
+    color: var(--tone-blue-ink);
+  }
+  .inline-notice-text { flex: 1; min-width: 0; }
+  .inline-notice-close {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    box-shadow: none;
+  }
+
   /* ── 卡片：统一纸面、墨边、圆角与阴影层级 ───────────────────── */
   .card,
   .role-card,

@@ -18,6 +18,8 @@ import { SLUG_HINT, SLUG_RE, copyText, type Tab } from "./roleView";
  */
 export function useRolesWorkspace() {
   const [roles, setRoles] = useState<Role[]>([]);
+  // 首次成功加载完成前不推断“空”，避免角色列表先闪“暂无角色”。
+  const [rolesLoaded, setRolesLoaded] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("basic");
   const [config, setConfig] = useState<Record<string, any> | null>(null);
@@ -46,6 +48,8 @@ export function useRolesWorkspace() {
   const [homeFiles, setHomeFiles] = useState<string[]>([]);
   const [homeFile, setHomeFile] = useState<{ path: string; content: string } | null>(null);
   const [message, setMessage] = useState("");
+  // 操作结果提示与「给角色发指令」输入框分离，避免成功文案写进输入框。
+  const [notice, setNotice] = useState<string | null>(null);
   const [versions, setVersions] = useState<RoleVersion[]>([]);
   const [versionKind, setVersionKind] = useState<"evolution" | "config">("evolution");
   const [versionStatus, setVersionStatus] = useState("");
@@ -89,6 +93,7 @@ export function useRolesWorkspace() {
     const ordered = [...items].sort(
       (a, b) => Number(isOnboardingRole(b)) - Number(isOnboardingRole(a)));
     setRoles(ordered);
+    setRolesLoaded(true);
     setSelected((prev) => {
       // 默认选中列表第一个角色；刷新后保留当前选择（角色被删除时回退到第一个）。
       if (prev && ordered.some((r) => r.slug === prev)) return prev;
@@ -149,6 +154,7 @@ export function useRolesWorkspace() {
     setHomeFiles([]);
     setHomeFile(null);
     setMessage("");
+    setNotice(null);
     setToolsForm({ preset: "", max_tool_tokens: "", allowlist: "[]" });
     setError(null);
     api.getEffectiveConfig(selected).then((c) => {
@@ -495,7 +501,7 @@ export function useRolesWorkspace() {
     try {
       const dry = await api.dedupeConfigVersions(selected, true);
       if (dry.candidates === 0) {
-        setMessage("没有重复的配置修订。");
+        setNotice("没有重复的配置修订。");
         return;
       }
       const skipped = dry.skipped.length
@@ -511,7 +517,7 @@ export function useRolesWorkspace() {
       }))) return;
       await api.dedupeConfigVersions(selected, false);
       await refreshVersions();
-      setMessage("重复配置修订已清理（soft delete，可审计）。");
+      setNotice("重复配置修订已清理（soft delete，可审计）。");
     } catch (e) {
       setError(String(e));
     }
@@ -519,6 +525,7 @@ export function useRolesWorkspace() {
 
   return {
     roles,
+    rolesLoaded,
     selected,
     setSelected,
     tab,
@@ -555,6 +562,8 @@ export function useRolesWorkspace() {
     setHomeFile,
     message,
     setMessage,
+    notice,
+    setNotice,
     versions,
     versionKind,
     setVersionKind,
