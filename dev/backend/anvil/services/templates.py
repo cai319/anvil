@@ -37,7 +37,7 @@ ROLE_SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 STEP_FIELDS = {
     "id", "title", "kind", "role_slot", "reviewer_slot", "depends_on",
     "instructions", "entry", "acceptance", "gate", "contract", "on_reject",
-    "max_rework", "subagent_hint",
+    "max_rework", "subagent_hint", "loop",
 }
 
 
@@ -225,12 +225,38 @@ def _shape_issues(definition: dict, layout: dict | None = None) -> list[dict]:
         seen_ids.add(sid)
         if str(raw.get("kind") or "task") not in STEP_KINDS:
             issues.append(_issue("error", "invalid_kind", f"步骤 {sid} 的 kind 非法", node_id=sid))
+        # loop 容器步骤本身没有单一执行角色：角色由 body 内每个 Logical Step
+        # 各自声明；Cindy 规划的 loop 步骤通常不写容器 role。若容器也声明了
+        # role_slot，仍照常校验它是否指向已知 Meeple。
+        step_loop = raw.get("loop")
+        body = step_loop.get("body") if isinstance(step_loop, dict) else None
+        has_body = isinstance(body, list) and len(body) > 0
         slot = str(raw.get("role_slot") or "")
-        if not slot:
+        if not slot and not has_body:
             issues.append(_issue("error", "missing_role_slot", f"步骤 {sid} 缺少 role_slot", node_id=sid))
-        elif slot not in seen_slots:
+        elif slot and slot not in seen_slots:
             issues.append(_issue("error", "unknown_role_slot",
                                  f"步骤 {sid} 引用未知 Meeple {slot}", node_id=sid, slot_key=slot))
+        if has_body:
+            for logical in body:
+                if not isinstance(logical, dict):
+                    issues.append(_issue("error", "invalid_logical_step",
+                                         f"步骤 {sid} 的 loop body 项必须是对象", node_id=sid))
+                    continue
+                lid = str(logical.get("id") or logical.get("logical_step_id") or sid)
+                logical_slot = str(logical.get("role_slot") or "")
+                if not logical_slot:
+                    issues.append(_issue("error", "missing_role_slot",
+                                         f"步骤 {lid} 缺少 role_slot", node_id=lid))
+                elif logical_slot not in seen_slots:
+                    issues.append(_issue("error", "unknown_role_slot",
+                                         f"步骤 {lid} 引用未知 Meeple {logical_slot}",
+                                         node_id=lid, slot_key=logical_slot))
+                logical_reviewer = str(logical.get("reviewer_slot") or "")
+                if logical_reviewer and logical_reviewer not in seen_slots:
+                    issues.append(_issue("error", "unknown_reviewer_slot",
+                                         f"步骤 {lid} 引用未知 reviewer Meeple {logical_reviewer}",
+                                         node_id=lid, slot_key=logical_reviewer))
         reviewer = str(raw.get("reviewer_slot") or "")
         if reviewer and reviewer not in seen_slots:
             issues.append(_issue("error", "unknown_reviewer_slot",
@@ -316,9 +342,15 @@ def _shape_issues(definition: dict, layout: dict | None = None) -> list[dict]:
 
 
 def _synthetic_mapping(definition: dict) -> dict[str, str]:
+    """模板校验用的 slot→role 映射。
+
+    优先使用 Meeple 声明的默认角色（导入/图形编辑都会写入），这样 loop body
+    的角色存在性校验能落到真实 role_slug 上；未声明角色的槽位才退回占位符。
+    """
     mapping: dict[str, str] = {}
-    for i, key in enumerate(_slots(definition)):
-        mapping[key] = f"__slot_{i}"
+    for i, (key, slot) in enumerate(_slots(definition).items()):
+        role = str(slot.get("role") or slot.get("bound_role") or "").strip()
+        mapping[key] = role or f"__slot_{i}"
     return mapping
 
 
@@ -1305,6 +1337,28 @@ def import_definition(conn: sqlite3.Connection, definition: dict, *,
         reviewer = str(step.get("reviewer") or "").strip()
         if reviewer:
             step["__reviewer_slot"] = add_slot(reviewer, f"reviewer_{re.sub(r'[^A-Za-z0-9_-]', '_', reviewer)}")
+        # loop 容器步骤本身通常没有 role；执行角色在 body 的每个 Logical Step。
+        # 导入时必须保留 body 并把各自的 role 映射成 role_slot，否则模板会
+        # 在发布校验时报“步骤 S2 缺少 role_slot”。
+        step_loop = step.get("loop")
+        body = step_loop.get("body") if isinstance(step_loop, dict) else None
+        if isinstance(body, list):
+            for logical in body:
+                if not isinstance(logical, dict):
+                    continue
+                logical_role = role_of(logical)
+                logical.pop("role", None)
+                logical.pop("role_slug", None)
+                if logical_role:
+                    logical["role_slot"] = add_slot(
+                        logical_role,
+                        f"role_{re.sub(r'[^A-Za-z0-9_-]', '_', logical_role)}")
+                logical_reviewer = str(logical.get("reviewer") or "").strip()
+                logical.pop("reviewer", None)
+                if logical_reviewer:
+                    logical["reviewer_slot"] = add_slot(
+                        logical_reviewer,
+                        f"reviewer_{re.sub(r'[^A-Za-z0-9_-]', '_', logical_reviewer)}")
         # replace @mentions after all slots are known
     for raw in normalized.get("verification") or []:
         if isinstance(raw, dict) and raw.get("verifier_role"):
