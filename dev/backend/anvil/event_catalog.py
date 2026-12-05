@@ -288,6 +288,12 @@ _add("run.suspended", "execution",
 _add("run.status_changed", "execution",
      description="Run lifecycle transition (work or reply).",
      payload=_RUN_PAYLOAD)
+_add("run.brief_changed", "planning",
+     description="Planner run stopped because its pinned brief version no longer "
+                 "matches the live confirmed brief; no brief is rendered.",
+     payload=_RUN_PAYLOAD,
+     required_payload=("reason",),
+     required_coordinates=("task_id", "run_id"))
 _add(("run.auto_recovery", "run.restart_recovery",
       "run.recovery_exhausted"), "execution",
      description="Recovery path for an interrupted work Attempt.",
@@ -369,6 +375,11 @@ _add("agent_evidence.submitted", "evidence",
 _add("clarification.*", "planning",
      description="Clarification / planning phase lifecycle.",
      payload=_CLARIFICATION_PAYLOAD)
+_add("brief.verification_bypassed", "planning",
+     description="Human acknowledged uncovered brief acceptance; the D11 "
+                 "acceptance-landing check is bypassed and recorded.",
+     payload={"check": "string", "uncovered": "array"},
+     required_payload=("check",))
 
 # ---------------------------------------------------------------------------
 # Message / mention / reply

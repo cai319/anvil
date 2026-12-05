@@ -33,12 +33,15 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
                dispatch_id: str | None = None,
                origin: str | None = None,
                commit: bool = True, *,
-               cycle_key: str | None = None) -> dict:
+               cycle_key: str | None = None,
+               brief_version: int | None = None) -> dict:
     """冻结快照 + 插入 run（status='created'）+ best-effort worktree + 建日志文件。不拉起子进程。
 
     `prompt` 用于无任务的 run（reminder / 直接消息），有任务时由任务内容组装提示。
     `cycle_key` 是 run 的 cycle 归属（T42 起为权威字段）；旧调用点可继续传
     `slice_key`（按 cycle_key 语义落库）。v1.71 起只写 cycle_key；legacy 列只读。
+    `brief_version` 仅规划 run 使用：钉住规划所依据的已确认简报版本；其余调用
+    一律写 NULL（见 v1.81 #282）。
     """
     effective_cycle = cycle_key if cycle_key is not None else slice_key
     effective = roles_service.effective_config(conn, role_slug) or {}
@@ -79,11 +82,11 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     conn.execute(
         "INSERT INTO runs (id, role_slug, task_id, status, profile_snapshot, worktree_path, "
         "log_path, prompt, step_id, workflow_id, cycle_key, stage, dispatch_id, origin, "
-        "role_space_version, working_set_hash, started_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "role_space_version, working_set_hash, brief_version, started_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (rid, role_slug, task_id, "created", digest, str(worktree), str(log_path), prompt,
          step_id, workflow_id, effective_cycle, stage, dispatch_id, origin,
-         role_space_version, working_set_hash, now_iso()),
+         role_space_version, working_set_hash, brief_version, now_iso()),
     )
     if commit:
         conn.commit()
@@ -639,6 +642,14 @@ def recover_run_after_session_loss(conn: sqlite3.Connection, run_id: str, *,
     if row is None or is_terminal_status(row["status"]):
         return "skip"
     run = dict(row)
+    # v1.81 #282: pinned planner run with a changed/stale brief must not be
+    # re-delivered against the old version. Mark it exhausted and notify once.
+    from . import clarification as clarification_service
+    brief_reason = clarification_service.planner_brief_current(conn, run)
+    if brief_reason is not None:
+        clarification_service.fail_run_for_brief_change(
+            conn, run, brief_reason)
+        return "failed"
     # 等待人工的挂起 run 绝不能自动重投（HITL 必须由 human 推动）。
     if str(run.get("status")) == run_status.SUSPENDED_RUN_STATUSES[0] \
             and not suspended_auto_recoverable(conn, run):

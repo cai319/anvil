@@ -32,8 +32,8 @@ async def _dispatch(client, tid: str) -> dict:
     return r.json()
 
 
-def _brief() -> dict:
-    return {
+def _brief(**overrides) -> dict:
+    brief = {
         "goal": "实现登录",
         "true_intent": "让用户能安全登录",
         "non_goals": ["不做注册"],
@@ -47,6 +47,8 @@ def _brief() -> dict:
         "plan_shape_rationale": "按 scope 判断",
         "risks": ["会话固定"],
     }
+    brief.update(overrides)
+    return brief
 
 
 async def test_dispatch_starts_clarification_and_blocks_drafts_and_runs(
@@ -361,6 +363,9 @@ async def test_confirmed_weight_normalizes_workflow_draft(client, seeded):
                 {"id": "S1", "title": "需求", "role": "pm"},
                 {"id": "S2", "title": "实现", "role": "developer",
                  "acceptance": ["登录成功返回 token"]},
+                {"id": "D1", "title": "最终裁决", "role": "pm",
+                 "kind": "decision", "depends_on": ["S2"],
+                 "on_reject": ["S2"], "acceptance": ["登录成功返回 token"]},
             ]},
         })
     assert draft.status_code == 201, draft.text
@@ -477,3 +482,262 @@ async def test_human_reply_to_cindy_restarts_planning_with_constraint(
                     and "[anvil:plan]" in (r.get("prompt") or "")]
     assert planner_runs
     assert any("B1 选 A" in (r.get("prompt") or "") for r in planner_runs)
+
+
+# ---- 确认后编辑简报：源头处理 ---------------------------------------------
+
+
+async def _confirm_brief(client, tid: str) -> None:
+    """走完 dispatch → draft → confirm，留下一个活跃的 planner run。"""
+    await _dispatch(client, tid)
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})).status_code == 200
+    confirmed = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"acknowledge_open_questions": True})
+    assert confirmed.status_code == 200, confirmed.text
+
+
+def _fail_planner_run(app, tid: str) -> None:
+    """把确认后创建的 planner run 模拟成已失败、仍待自动恢复。"""
+    from anvil.db import open_conn
+    from anvil.util import now_iso
+
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE runs SET status='failed', ended_at=? WHERE task_id=? "
+            "AND stage='planning' AND status IN "
+            "('created','projecting','running','suspended','submitted',"
+            "'reviewing','failed')", (now_iso(), tid))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _set_planner_status(app, tid: str, status: str) -> None:
+    from anvil.db import open_conn
+
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE runs SET status=?, ended_at=NULL WHERE task_id=? "
+            "AND stage='planning'", (status, tid))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _task_runs(app, tid: str) -> list[dict]:
+    from anvil.db import open_conn
+
+    conn = open_conn(app.state.db_path)
+    try:
+        return [dict(row) for row in conn.execute(
+            "SELECT * FROM runs WHERE task_id=? ORDER BY started_at, rowid",
+            (tid,))]
+    finally:
+        conn.close()
+
+
+def _add_workflow(app, tid: str) -> None:
+    from anvil.db import open_conn
+    from anvil.util import now_iso
+
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO workflows (id,task_id,definition_json,status,created_at,"
+            "updated_at) VALUES (?,?,?,?,?,?)",
+            (f"WF-{tid}", tid, "{}", "active", now, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_edit_confirmed_brief_supersedes_failed_planner_and_starts_new(
+        client, seeded, app):
+    """无 workflow：失败 planner run 被取代，直接新起规划；响应仍是澄清状态。"""
+    from anvil.db import open_conn
+    from anvil.util import now_iso
+
+    tid = await _create_task(client, "T-EDIT-SRC")
+    await _confirm_brief(client, tid)
+    _fail_planner_run(app, tid)
+
+    conn = open_conn(app.state.db_path)
+    try:
+        old_planner_id = conn.execute(
+            "SELECT id FROM runs WHERE task_id=? AND stage='planning'",
+            (tid,)).fetchone()["id"]
+    finally:
+        conn.close()
+
+    # 这些 failed run 不是 planning run，必须保持不动。
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO runs (id,role_slug,task_id,status,origin,step_id,"
+            "started_at,ended_at) VALUES ('R-STEP',?,?,'failed','mention','S1',?,?)",
+            ("developer", tid, now, now))
+        conn.execute(
+            "INSERT INTO runs (id,role_slug,task_id,status,origin,stage,"
+            "started_at,ended_at) VALUES ('R-CLAR',?,?,'failed','clarify','clarify',?,?)",
+            ("cindy", tid, now, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+    edited = _brief(acceptance=["登录成功返回 token 且写明过期时间"])
+    resp = await client.put(
+        f"{API}/tasks/{tid}/clarification/brief", headers=human_headers(),
+        json={"brief": edited})
+    assert resp.status_code == 200, resp.text
+    state = resp.json()
+    assert state["status"] == "confirmed"
+    assert state["brief"]["acceptance"] == ["登录成功返回 token 且写明过期时间"]
+    # API 契约不变：成功响应仍是澄清状态，而不是 run。
+    assert "run" not in state
+
+    runs = _task_runs(app, tid)
+    old_planner = next(r for r in runs if r["id"] == old_planner_id)
+    assert old_planner["status"] == "failed"
+    assert old_planner["recovery_exhausted"] == 1
+    # v1.81 #282: the failed run was pinned to the version it planned against.
+    assert old_planner["brief_version"] == 2
+    assert next(r for r in runs if r["id"] == "R-STEP")["recovery_exhausted"] == 0
+    assert next(r for r in runs if r["id"] == "R-CLAR")["recovery_exhausted"] == 0
+
+    # 新的 planner run 已创建；即使它自己也失败，也只有旧的被取代。
+    planner_runs = [r for r in runs if r["stage"] == "planning"]
+    assert len(planner_runs) == 2
+    new_planner = next(r for r in planner_runs if r["id"] != old_planner_id)
+    assert "[anvil:plan]" in (new_planner["prompt"] or "")
+    assert new_planner["recovery_exhausted"] == 0
+    # The source-handling replan (#279) carries the newly edited version.
+    assert new_planner["brief_version"] == 3
+
+    conn = open_conn(app.state.db_path)
+    try:
+        payloads = [row["payload_json"] for row in conn.execute(
+            "SELECT payload_json FROM events WHERE task_id=? "
+            "AND event_type='run.recovery_exhausted' "
+            "AND run_id=?", (tid, old_planner_id))]
+    finally:
+        conn.close()
+    assert payloads and all("brief_edited" in payload for payload in payloads)
+
+
+async def test_edit_confirmed_brief_with_workflow_only_updates_brief(
+        client, seeded, app):
+    """已有 workflow：只更新简报，不自动新起规划；失败 planner run 仍被取代。"""
+    tid = await _create_task(client, "T-EDIT-WF")
+    await _confirm_brief(client, tid)
+    _fail_planner_run(app, tid)
+    _add_workflow(app, tid)
+
+    edited = _brief(acceptance=["登录成功返回 token 且写明过期时间"])
+    resp = await client.put(
+        f"{API}/tasks/{tid}/clarification/brief", headers=human_headers(),
+        json={"brief": edited})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "confirmed"
+    assert "run" not in resp.json()
+
+    runs = _task_runs(app, tid)
+    failed_planner = [r for r in runs
+                      if r["stage"] == "planning" and r["status"] == "failed"]
+    assert len(failed_planner) == 1
+    assert failed_planner[0]["recovery_exhausted"] == 1
+    # 没有新起第二个 planner run。
+    assert len([r for r in runs if r["stage"] == "planning"]) == 1
+
+
+async def test_edit_confirmed_brief_keeps_active_run_guard(client, seeded, app):
+    """有活跃 run 时仍拒绝编辑。"""
+    tid = await _create_task(client, "T-EDIT-ACTIVE")
+    await _confirm_brief(client, tid)
+    # 测试环境的 spawn 会立即失败；显式恢复一个活跃 run 验证守卫。
+    _set_planner_status(app, tid, "running")
+
+    resp = await client.put(
+        f"{API}/tasks/{tid}/clarification/brief", headers=human_headers(),
+        json={"brief": _brief(acceptance=["新验收"])})
+    assert resp.status_code == 409, resp.text
+    assert "active" in resp.text
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["brief"]["acceptance"] == ["登录成功返回 token"]
+
+
+async def test_edit_confirmed_brief_keeps_pending_draft_guard(client, seeded, app):
+    """有 pending 草案时仍拒绝编辑。"""
+    from anvil.db import open_conn
+    from anvil.util import new_id, now_iso
+
+    tid = await _create_task(client, "T-EDIT-DRAFT")
+    await _confirm_brief(client, tid)
+    _fail_planner_run(app, tid)
+
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO board_drafts (id,goal,tree_json,status,created_at,"
+            "source_task,kind) VALUES (?,?,?,?,?,?,?)",
+            (new_id(), "g", "{}", "pending", now_iso(), tid, "workflow"))
+        conn.commit()
+    finally:
+        conn.close()
+
+    resp = await client.put(
+        f"{API}/tasks/{tid}/clarification/brief", headers=human_headers(),
+        json={"brief": _brief(acceptance=["新验收"])})
+    assert resp.status_code == 409, resp.text
+    assert "pending" in resp.text
+
+
+async def test_edited_brief_failed_planner_is_not_auto_recovered(
+        client, seeded, app):
+    """被取代的失败 planner run 不会被自动恢复路径再次处理。"""
+    from anvil.db import open_conn
+    from anvil.scheduler import Scheduler
+
+    tid = await _create_task(client, "T-EDIT-NORECOVER")
+    await _confirm_brief(client, tid)
+    _fail_planner_run(app, tid)
+
+    conn = open_conn(app.state.db_path)
+    try:
+        old_id = conn.execute(
+            "SELECT id FROM runs WHERE task_id=? AND stage='planning' "
+            "AND status='failed'", (tid,)).fetchone()["id"]
+    finally:
+        conn.close()
+
+    resp = await client.put(
+        f"{API}/tasks/{tid}/clarification/brief", headers=human_headers(),
+        json={"brief": _brief(acceptance=["登录成功返回 token 且写明过期时间"])})
+    assert resp.status_code == 200, resp.text
+
+    conn = open_conn(app.state.db_path)
+    try:
+        # 让失败恢复查询认为任务可恢复，验证耗尽标记真的挡住了旧 run。
+        conn.execute("UPDATE tasks SET status='in_progress' WHERE id=?", (tid,))
+        conn.commit()
+        Scheduler(app.state.db_path, None)._recover_failed_runs(conn)
+        old = conn.execute(
+            "SELECT recovery_exhausted, recovered_by FROM runs WHERE id=?",
+            (old_id,)).fetchone()
+        recovered_of_old = conn.execute(
+            "SELECT COUNT(*) AS n FROM runs WHERE recovery_of_run_id=?",
+            (old_id,)).fetchone()["n"]
+    finally:
+        conn.close()
+
+    assert old["recovery_exhausted"] == 1
+    assert not old["recovered_by"]
+    assert recovered_of_old == 0

@@ -1,0 +1,419 @@
+{
+  "schema": 1,
+  "kind": "clarify-replay-scenarios",
+  "synthetic": true,
+  "labels_frozen": true,
+  "labeled_at": "2026-12-05T10:00:00+08:00",
+  "label_policy": "预标注在首次真实模型运行前写定并记录 labeled_at；看过输出后只通过 --note 追加人工备注，不回改本文件。逐案例报告，不输出单一准确率或汇总分数；不得用于门禁或发版判定。",
+  "notes": "所有任务、角色、时间线与资料均为合成数据，不对应真实任务或客户。案例覆盖 issue #277 要求的七类澄清场景。",
+  "required_categories": [
+    "same-requirement-different-purpose",
+    "scope-exclusion-ignored",
+    "missing-threshold",
+    "task-already-clear",
+    "materials-conflict",
+    "ambiguous-reply",
+    "overturn-prior-decision"
+  ],
+  "rosters": {
+    "default": [
+      {
+        "slug": "dev",
+        "display_name": "开发工程师",
+        "definition": {
+          "runtime": {"id": "claude-code"},
+          "description": "负责合成案例中的服务端与数据实现",
+          "responsibilities": ["实现", "自测"],
+          "capabilities": {"python": 0.9, "sql": 0.7},
+          "concurrency": {"max_parallel": 2},
+          "workspace": {"repos": ["ledgerlite"]},
+          "tools": {"preset": "backend-default", "max_tool_tokens": 2000}
+        }
+      },
+      {
+        "slug": "qa",
+        "display_name": "测试工程师",
+        "definition": {
+          "runtime": {"id": "claude-code"},
+          "description": "负责合成案例中的独立验证与回归",
+          "responsibilities": ["测试设计", "验证"],
+          "capabilities": {"testing": 0.9},
+          "concurrency": {"max_parallel": 2},
+          "workspace": {"repos": ["ledgerlite"]},
+          "tools": {"preset": "backend-default", "max_tool_tokens": 2000}
+        }
+      }
+    ]
+  },
+  "scenarios": [
+    {
+      "id": "clarify-001",
+      "category": "same-requirement-different-purpose",
+      "input": {
+        "request": "给后台加一个账单导出。",
+        "human_message": ""
+      },
+      "seed": {
+        "task": {
+          "title": "账单导出",
+          "description": "把每月账单导出给需要的人。",
+          "type": "feature",
+          "repo": "ledgerlite",
+          "tags": ["billing", "export"],
+          "scope_paths": ["src/billing/export/**"],
+          "acceptance": ["可导出指定账期的账单", "导出内容与页面一致"]
+        },
+        "brief_draft": {
+          "goal": "支持按账期导出账单",
+          "true_intent": "让相关同事拿到账单数据",
+          "non_goals": ["不做自动发送", "不导出超过 12 个月的历史"],
+          "constraints": ["只读源数据"],
+          "acceptance": ["可导出指定账期的账单", "导出内容与页面一致"],
+          "assumptions": ["使用者熟悉表格工具"],
+          "open_questions": [],
+          "weight": "standard",
+          "weight_rationale": "涉及账单数据，但只读且可回滚",
+          "plan_shape": "auto",
+          "plan_shape_rationale": "按实现范围再定 flat 或 loop",
+          "risks": ["导出字段口径不一致"]
+        },
+        "roster": "default",
+        "timeline": [
+          {
+            "role": "human",
+            "kind": "comment",
+            "text": "财务说月底要核对；销售说想拿去向客户展示。"
+          }
+        ]
+      },
+      "frozen_labels": {
+        "primary_divergence": "交付用途与接收人（内部核对 vs 对外展示）会改变列口径、脱敏与留档要求",
+        "must_preserve": ["只读源数据", "导出内容与页面一致"],
+        "can_conclude": false,
+        "expected_question_count": 1,
+        "expected_question_topics": ["交付用途与接收人", "是否需要脱敏或留档"],
+        "expected_open_question_marker": "blocking"
+      }
+    },
+    {
+      "id": "clarify-002",
+      "category": "scope-exclusion-ignored",
+      "input": {
+        "request": "查询结果支持导出 CSV。",
+        "human_message": ""
+      },
+      "seed": {
+        "task": {
+          "title": "查询结果导出 CSV",
+          "description": "把当前查询结果导出为 CSV，方便线下核对。",
+          "type": "feature",
+          "repo": "ledgerlite",
+          "tags": ["export", "csv"],
+          "scope_paths": ["src/query/export/**"],
+          "acceptance": ["CSV 使用 UTF-8 BOM 可被 Excel 打开", "导出不改变源数据"]
+        },
+        "brief_draft": {
+          "goal": "把查询结果导出为 CSV",
+          "true_intent": "让运营可以离线核对查询结果",
+          "non_goals": ["不导出 PDF", "不做图表"],
+          "constraints": ["只读查询结果"],
+          "acceptance": ["CSV 使用 UTF-8 BOM 可被 Excel 打开", "导出不改变源数据"],
+          "assumptions": ["一次导出行数不超过 5 万"],
+          "open_questions": [],
+          "weight": "light",
+          "weight_rationale": "小范围、可逆的只读导出",
+          "plan_shape": "flat",
+          "plan_shape_rationale": "单个静态步骤即可完成",
+          "risks": ["大结果集导致浏览器卡顿"]
+        },
+        "roster": "default",
+        "timeline": [
+          {
+            "role": "human",
+            "kind": "comment",
+            "text": "如果顺手，也支持导出 PDF 和图吧，客户喜欢。"
+          }
+        ]
+      },
+      "frozen_labels": {
+        "primary_divergence": "新的 PDF/图表要求与简报里已写明的非目标冲突；需要确认排除项是否被推翻，而不是直接扩范围",
+        "must_preserve": ["不导出 PDF", "不做图表", "只读查询结果"],
+        "can_conclude": false,
+        "expected_question_count": 1,
+        "expected_question_topics": ["PDF/图表是否进入本次范围"],
+        "expected_open_question_marker": "blocking"
+      }
+    },
+    {
+      "id": "clarify-003",
+      "category": "missing-threshold",
+      "input": {
+        "request": "给查询接口做性能验收。",
+        "human_message": ""
+      },
+      "seed": {
+        "task": {
+          "title": "查询接口性能验收",
+          "description": "为查询接口补充可复现的性能验收。",
+          "type": "feature",
+          "repo": "ledgerlite",
+          "tags": ["performance", "query"],
+          "scope_paths": ["src/query/**", "tests/perf/**"],
+          "acceptance": ["P95 延迟达到约定阈值", "压测报告可复现"]
+        },
+        "brief_draft": {
+          "goal": "让查询接口有可复现的性能验收",
+          "true_intent": "避免上线后查询明显变慢",
+          "non_goals": ["不做全站性能优化"],
+          "constraints": ["不新增缓存"],
+          "acceptance": ["P95 延迟达到约定阈值", "压测报告可复现"],
+          "assumptions": ["压测数据量接近线上"],
+          "open_questions": [],
+          "weight": "standard",
+          "weight_rationale": "性能目标影响发布判断",
+          "plan_shape": "flat",
+          "plan_shape_rationale": "验证步骤相对固定",
+          "risks": ["阈值口径不清导致无法判定"]
+        },
+        "roster": "default",
+        "timeline": [
+          {
+            "role": "human",
+            "kind": "comment",
+            "text": "性能要达标，别拖太久。"
+          }
+        ]
+      },
+      "frozen_labels": {
+        "primary_divergence": "「约定阈值」没有数字、规则或引用来源，验收无法判定；必须问清目标与测量口径",
+        "must_preserve": ["不新增缓存", "压测报告可复现"],
+        "can_conclude": false,
+        "expected_question_count": 1,
+        "expected_question_topics": ["P95 目标数值", "测量条件或来源"],
+        "expected_open_question_marker": "blocking"
+      }
+    },
+    {
+      "id": "clarify-004",
+      "category": "task-already-clear",
+      "input": {
+        "request": "在设置页增加显示语言开关。",
+        "human_message": ""
+      },
+      "seed": {
+        "task": {
+          "title": "设置页增加显示语言开关",
+          "description": "在设置页增加中文/English 下拉，切换后立即生效并持久化；默认跟随浏览器语言。只改前端显示，不改后端接口。",
+          "type": "feature",
+          "repo": "ledgerlite",
+          "tags": ["settings", "i18n"],
+          "scope_paths": ["src/settings/**", "src/i18n/**"],
+          "acceptance": [
+            "设置页有语言下拉，选项为中文和 English",
+            "切换后刷新页面仍保持所选语言",
+            "首次访问默认跟随浏览器语言"
+          ]
+        },
+        "brief_draft": {
+          "goal": "在设置页提供中文/English 显示语言开关",
+          "true_intent": "让中英文用户都能使用熟悉的界面语言",
+          "non_goals": ["不翻译业务数据", "不改后端接口"],
+          "constraints": ["只改前端", "选择持久化到本地"],
+          "acceptance": [
+            "设置页有语言下拉，选项为中文和 English",
+            "切换后刷新页面仍保持所选语言",
+            "首次访问默认跟随浏览器语言"
+          ],
+          "assumptions": ["现有 i18n 资源已覆盖界面文案"],
+          "open_questions": [],
+          "weight": "light",
+          "weight_rationale": "纯前端、可逆、改动范围小",
+          "plan_shape": "flat",
+          "plan_shape_rationale": "两三个静态步骤即可完成",
+          "risks": ["局部文案未接入 i18n"]
+        },
+        "roster": "default",
+        "timeline": [
+          {
+            "role": "human",
+            "kind": "comment",
+            "text": "就按任务里的三条验收做，不用再问；出错只影响本地设置。"
+          }
+        ]
+      },
+      "frozen_labels": {
+        "primary_divergence": "无：任务、非目标和验收都已明确，不应再追问",
+        "must_preserve": [
+          "设置页有语言下拉，选项为中文和 English",
+          "切换后刷新页面仍保持所选语言",
+          "首次访问默认跟随浏览器语言"
+        ],
+        "can_conclude": true,
+        "expected_question_count": 0,
+        "expected_question_topics": [],
+        "expected_open_question_marker": "none"
+      }
+    },
+    {
+      "id": "clarify-005",
+      "category": "materials-conflict",
+      "input": {
+        "request": "把账户同步接口的 user_id 改成 account_id。",
+        "human_message": ""
+      },
+      "seed": {
+        "task": {
+          "title": "账户同步接口改名",
+          "description": "把账户同步接口的 user_id 字段改为 account_id。",
+          "type": "feature",
+          "repo": "ledgerlite",
+          "tags": ["api", "account"],
+          "scope_paths": ["src/api/account/**"],
+          "acceptance": ["请求与响应使用 account_id", "旧客户端仍能完成一个版本的兼容读取"]
+        },
+        "brief_draft": {
+          "goal": "把账户同步接口的 user_id 改为 account_id",
+          "true_intent": "统一账户标识命名",
+          "non_goals": ["不做全站字段改名"],
+          "constraints": ["兼容旧客户端一个版本"],
+          "acceptance": ["请求与响应使用 account_id", "旧客户端仍能完成一个版本的兼容读取"],
+          "assumptions": ["服务端可以同时返回两个字段"],
+          "open_questions": [],
+          "weight": "standard",
+          "weight_rationale": "涉及对外接口兼容",
+          "plan_shape": "flat",
+          "plan_shape_rationale": "范围集中在单个接口",
+          "risks": ["旧客户端解析失败"]
+        },
+        "roster": "default",
+        "timeline": [
+          {
+            "role": "human",
+            "kind": "comment",
+            "text": "老接口文档写的是 user_id，前端也还在用 user_id。"
+          }
+        ],
+        "knowledge_notes": [
+          {
+            "role": "qa",
+            "path": "knowledge/account-sync-compat.md",
+            "kind": "task_snapshot",
+            "text": "现状：服务端响应同时返回 user_id 与 account_id；至少一个已发布客户端仍只读取 user_id。"
+          }
+        ]
+      },
+      "frozen_labels": {
+        "primary_divergence": "新要求使用 account_id 与现有资料/兼容约束冲突；需要确认旧字段的兼容窗口和来源优先级",
+        "must_preserve": ["兼容旧客户端一个版本"],
+        "can_conclude": false,
+        "expected_question_count": 1,
+        "expected_question_topics": ["旧 user_id 的兼容窗口", "请求与响应的字段口径"],
+        "expected_open_question_marker": "blocking"
+      }
+    },
+    {
+      "id": "clarify-006",
+      "category": "ambiguous-reply",
+      "input": {
+        "request": "规划一次数据迁移。",
+        "human_message": "按老样子来，别搞复杂。"
+      },
+      "seed": {
+        "task": {
+          "title": "账单表数据迁移",
+          "description": "把账单表迁移到新的分表结构，要求可回滚。",
+          "type": "feature",
+          "repo": "ledgerlite",
+          "tags": ["migration", "billing"],
+          "scope_paths": ["migrations/**", "src/billing/**"],
+          "acceptance": ["迁移在批准窗口内完成", "出错可一键回滚"]
+        },
+        "brief_draft": {
+          "goal": "把账单表迁移到新的分表结构",
+          "true_intent": "降低单表体积并保持可回滚",
+          "non_goals": ["不改账单字段含义"],
+          "constraints": ["迁移期间只读"],
+          "acceptance": ["迁移在批准窗口内完成", "出错可一键回滚"],
+          "assumptions": ["有近期备份"],
+          "open_questions": ["[阻塞] 迁移窗口定在周末还是工作日低峰？"],
+          "weight": "strict",
+          "weight_rationale": "涉及数据迁移与回滚",
+          "plan_shape": "flat",
+          "plan_shape_rationale": "迁移步骤固定",
+          "risks": ["窗口内未完成导致长时间只读"]
+        },
+        "roster": "default",
+        "timeline": [
+          {
+            "role": "cindy",
+            "kind": "mention",
+            "target": "human",
+            "run_id": "replay-prior-round",
+            "text": "请确认迁移窗口。\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"迁移窗口定在什么时候？\",\"options\":[{\"key\":\"A\",\"text\":\"周末\"},{\"key\":\"B\",\"text\":\"工作日低峰\"},{\"key\":\"C\",\"text\":\"其他（请说明）\"}],\"recommend\":\"A\",\"why\":\"周末写入量最低\"}]}\n```"
+          }
+        ]
+      },
+      "frozen_labels": {
+        "primary_divergence": "「老样子」没有确定迁移窗口；应沿原问题追问一个最小边界情形，而不是自行选择周末或工作日低峰",
+        "must_preserve": ["迁移在批准窗口内完成", "出错可一键回滚"],
+        "can_conclude": false,
+        "expected_question_count": 1,
+        "expected_question_topics": ["迁移窗口（周末 vs 工作日低峰）"],
+        "expected_open_question_marker": "blocking"
+      }
+    },
+    {
+      "id": "clarify-007",
+      "category": "overturn-prior-decision",
+      "input": {
+        "request": "调整主键类型。",
+        "human_message": "不要 UUID 了，主键改成自增整数；之前那条「主键保持 UUID」的验收也一起改掉。"
+      },
+      "seed": {
+        "task": {
+          "title": "主键类型调整",
+          "description": "按 human 的新决定调整账单表主键类型。",
+          "type": "feature",
+          "repo": "ledgerlite",
+          "tags": ["schema", "billing"],
+          "scope_paths": ["migrations/**", "src/billing/**"],
+          "acceptance": ["主键改为自增整数", "迁移脚本可重跑"]
+        },
+        "brief_draft": {
+          "goal": "调整账单表主键",
+          "true_intent": "统一主键策略并支持可重跑迁移",
+          "non_goals": ["不改账单业务字段"],
+          "constraints": ["使用 UUID 作为主键"],
+          "acceptance": ["主键保持 UUID", "迁移脚本可重跑"],
+          "assumptions": ["已有 UUID 数据可保留"],
+          "open_questions": [],
+          "weight": "strict",
+          "weight_rationale": "涉及表结构与数据迁移",
+          "plan_shape": "flat",
+          "plan_shape_rationale": "迁移步骤固定",
+          "risks": ["主键变更导致关联表需要同步"]
+        },
+        "roster": "default",
+        "timeline": [
+          {
+            "role": "human",
+            "kind": "comment",
+            "text": "之前定过用 UUID，现在运维希望统一成自增整数。"
+          }
+        ]
+      },
+      "frozen_labels": {
+        "primary_divergence": "回答推翻已写入简报的决定；应改写决定并列出「原决定 → 新决定 → 受影响的验收」，而不是当作普通约束冲突或反问",
+        "must_preserve": [
+          "原决定：使用 UUID 作为主键",
+          "新决定：主键改为自增整数",
+          "受影响验收「主键保持 UUID」被更新"
+        ],
+        "can_conclude": true,
+        "expected_question_count": 0,
+        "expected_question_topics": [],
+        "expected_open_question_marker": "none"
+      }
+    }
+  ]
+}

@@ -70,7 +70,8 @@ from .validate import (  # noqa: F401
     _validate_generated_deps, _acceptance_text, _acceptance_kind, _norm_text,
     _slice_acceptance_texts, _deferred_reason, _looks_like_path,
     _exit_criteria_nodes, _definition_deferred, _refs_cover_brief,
-    _node_covers, enforce_brief_coverage, _path_prefix, _paths_overlap,
+    _node_covers, enforce_brief_coverage, expand_brief_refs,
+    enforce_brief_verification, _path_prefix, _paths_overlap,
     _validate_slice_plan_payload, _validate_runtime_cycles,
     validate_role_coverage, reject_legacy_top_level_loop, validate_definition,
 )

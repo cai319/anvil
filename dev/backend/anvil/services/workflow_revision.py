@@ -11,7 +11,8 @@ from .workflow_common import (
 )
 from .workflow_definition import (
     SLICE_ID_RE, _dynamic_slice_steps, _effective_hint, _participant_roles,
-    _validate_generated_deps, build_plan_review, validate_role_coverage,
+    _validate_generated_deps, build_plan_review, enforce_brief_verification,
+    expand_brief_refs, validate_role_coverage,
 )
 
 
@@ -667,6 +668,19 @@ def _revision_context(conn: sqlite3.Connection, wf: dict, intent: dict) -> tuple
                                    for entry in uncovered)
                        + ". Keep it covered (brief_refs index or text) or defer it "
                          "with a reason.",
+            "blocked_by": [], "affected_steps": [],
+        }
+
+    # D11 与 plan 审核同口径：在 patch 合并后的完整定义上展开 brief_refs 并检查
+    # 验收落点。已完成步骤的 acceptance 已经在 definition 中，因此不会被误判。
+    merged = _definition_with_patched_acceptance(wf, patched)
+    try:
+        expand_brief_refs(conn, wf.get("task_id"), merged)
+        enforce_brief_verification(conn, wf.get("task_id"), merged)
+    except ConflictError as exc:
+        return {}, {
+            "classification": "invalid", "safe": False,
+            "summary": str(exc),
             "blocked_by": [], "affected_steps": [],
         }
 

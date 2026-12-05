@@ -863,7 +863,7 @@ BRIEF_PLAN = {"slices": [
 ]}
 
 
-def _brief_revision_env(tmp_path, tid="T-BRIEF-REV"):
+def _brief_revision_env(tmp_path, tid="T-BRIEF-REV", *, static_acceptance=()):
     conn = connect(str(tmp_path / f"{tid}.db"))
     now = now_iso()
     conn.execute(
@@ -871,18 +871,27 @@ def _brief_revision_env(tmp_path, tid="T-BRIEF-REV"):
         "created_at,updated_at) VALUES (?,?, 'in_progress','confirmed',?,?,?)",
         (tid, "rev", json.dumps(BRIEF_REVISION), now, now))
     conn.commit()
-    wf = wf_service.create_workflow(conn, tid, WF)
+    # 静态最终 decision 承接任务级验收（D11）；可在用例里覆盖为空以触发门禁。
+    steps = [dict(step) for step in WF["steps"]]
+    steps[1] = {
+        **steps[1], "kind": "decision", "on_reject": ["P1"],
+        "acceptance": list(static_acceptance),
+    }
+    wf = wf_service.create_workflow(conn, tid, {**WF, "steps": steps})
     wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
     wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", BRIEF_PLAN)
     return conn, wf["id"]
 
 
 def test_revision_that_drops_brief_coverage_is_rejected(tmp_path):
-    """修订清空唯一切片的 brief_refs 后，已确认简报验收失去覆盖，必须拒绝。"""
-    conn, wid = _brief_revision_env(tmp_path)
+    """修订清空切片与静态最终 decision 的验收后，覆盖门禁必须拒绝。"""
+    conn, wid = _brief_revision_env(
+        tmp_path, static_acceptance=["认证可用"])
     try:
         impact = wf_service.preview_revision(conn, wid, {
             "update_slices": [{"id": "auth", "patch": {"brief_refs": []}}],
+            "patch_steps": [{
+                "step_id": "F1", "fields": {"acceptance": []}}],
         })
         assert impact["safe"] is False
         assert impact["classification"] == "invalid"
@@ -893,8 +902,9 @@ def test_revision_that_drops_brief_coverage_is_rejected(tmp_path):
 
 
 def test_revision_can_relocate_brief_coverage_by_index(tmp_path):
-    """修订可把覆盖移到另一片，按 brief_refs 序号匹配（优先于原文）。"""
-    conn, wid = _brief_revision_env(tmp_path, "T-BRIEF-IDX")
+    """修订可把切片覆盖移到另一片，按 brief_refs 序号匹配（优先于原文）。"""
+    conn, wid = _brief_revision_env(
+        tmp_path, "T-BRIEF-IDX", static_acceptance=["认证可用"])
     try:
         impact = wf_service.preview_revision(conn, wid, {
             "remove_slices": ["auth"],
@@ -903,3 +913,65 @@ def test_revision_can_relocate_brief_coverage_by_index(tmp_path):
         assert impact["safe"] is True, impact
     finally:
         conn.close()
+
+
+# ---- v1.81 #281：修订草案的简报版本盖章与审批比对 --------------------------
+
+
+def _set_confirmed_brief(conn, version: int, tid: str = "T1") -> None:
+    brief = {
+        "goal": "g", "true_intent": "t", "acceptance": [], "non_goals": [],
+        "weight": "standard", "plan_shape": "auto",
+    }
+    conn.execute(
+        "UPDATE tasks SET clarification_status='confirmed', intent_brief_version=?, "
+        "intent_brief_json=? WHERE id=?",
+        (version, json.dumps(brief), tid))
+    conn.commit()
+
+
+def _append_slice_intent() -> dict:
+    return {"add_slices": [{
+        "id": "auth2", "title": "认证补充",
+        "scope_paths": ["src/auth/**"],
+        "execute_steps": [{"id": "static", "title": "补充审计"}],
+    }], "rationale": "认证还需要一轮"}
+
+
+def test_revision_draft_stamps_current_confirmed_brief_version(revision_env):
+    conn, wid = revision_env
+    _set_confirmed_brief(conn, 2)
+    draft = board_service.create_revision_draft(
+        conn, wid, _append_slice_intent(), "认证补充", "cindy")
+    assert draft["brief_version"] == 2
+
+
+def test_revision_draft_created_before_brief_upgrade_is_rejected(revision_env):
+    conn, wid = revision_env
+    _set_confirmed_brief(conn, 2)
+    draft = board_service.create_revision_draft(
+        conn, wid, _append_slice_intent(), "认证补充", "cindy")
+
+    _set_confirmed_brief(conn, 3)
+    with pytest.raises(ConflictError) as exc:
+        board_service.approve(conn, [draft["id"]], by="human")
+    message = str(exc.value).lower()
+    assert "brief changed" in message
+    assert "regenerate" in message
+    assert board_service.get_draft(conn, draft["id"])["status"] == "pending"
+    assert "P1.auth2.static" not in _steps(conn, wid)
+
+
+def test_legacy_null_revision_draft_keeps_existing_behaviour(revision_env):
+    conn, wid = revision_env
+    _set_confirmed_brief(conn, 2)
+    draft = board_service.create_revision_draft(
+        conn, wid, _append_slice_intent(), "认证补充", "cindy")
+    conn.execute("UPDATE board_drafts SET brief_version=NULL WHERE id=?",
+                 (draft["id"],))
+    conn.commit()
+
+    _set_confirmed_brief(conn, 3)
+    board_service.approve(conn, [draft["id"]], by="human")
+    assert board_service.get_draft(conn, draft["id"])["status"] == "approved"
+    assert "P1.auth2.static" in _steps(conn, wid)

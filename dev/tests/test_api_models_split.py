@@ -62,7 +62,9 @@ from anvil import api_models
 # restoration, loop criteria and Meeple panel changes add no model/routes.
 # Re-captured for v1.80.10: version-pinned `info.version` only; UI token layer
 # and audit tooling add no model/routes.
-OPENAPI_SHA256 = "0773aa1a2f69add8507bf640ec9e8213d1b685ad88a22c11f7a467fb0f99ab4d"
+# Recaptured for v1.81: the clarification brief endpoint description now
+# documents the failed-planner source handling.
+OPENAPI_SHA256 = "454b9d2c8d2071067cdbdde896455c8e2133af685b601ca55d3f654d5f9cc6e3"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

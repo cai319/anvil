@@ -229,6 +229,28 @@ _IMPLEMENT_HINTS = (
 )
 
 
+def _phase_hints(node: dict) -> set[str]:
+    """id/title/role 文本命中的语义阶段（decide/verify/fix/implement）。
+
+    这是启发式信号：loop 反模式识别与验收落点的文本兜底共用同一套提示词，
+    避免两处各写一份子串匹配。
+    """
+    text = " ".join(
+        str(node.get(key) or "")
+        for key in ("id", "title", "role", "role_slug")
+    ).lower()
+    hints: set[str] = set()
+    if any(hint in text for hint in _DECIDE_HINTS):
+        hints.add("decide")
+    if any(hint in text for hint in _VERIFY_HINTS):
+        hints.add("verify")
+    if any(hint in text for hint in _FIX_HINTS):
+        hints.add("fix")
+    if any(hint in text for hint in _IMPLEMENT_HINTS):
+        hints.add("implement")
+    return hints
+
+
 def _is_v2_definition(definition: dict) -> bool:
     """definition 是否声明 schema_version=2（严格循环校验只对 v2 生效）。"""
     raw = definition.get("schema_version")
