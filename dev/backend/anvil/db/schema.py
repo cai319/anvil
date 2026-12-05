@@ -25,6 +25,7 @@ from .migrations import (
     _ensure_notes_path_unique,
     _migrate_artifact_gate_v1,
     _migrate_brief_pin_v1,
+    _migrate_draft_brief_version_v1,
     _migrate_channel_knowledge_harvest_v2,
     _migrate_channel_knowledge_v1,
     _migrate_check_ledger_v1,
@@ -488,6 +489,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_schema_v172(conn)
     # v1.81 #282: nullable planner-run brief version (additive; no version bump).
     _migrate_brief_pin_v1(conn)
+    # v1.81 #281: nullable draft brief version for approval compare (additive).
+    _migrate_draft_brief_version_v1(conn)
     # v1.8x #208 expand: additive execution shadow tables; old reads stay authoritative.
     ensure_execution_expand(conn)
     # v1.8x #209: one-time idempotent backfill; ambiguous rows are quarantined.
