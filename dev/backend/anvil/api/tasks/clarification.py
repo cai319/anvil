@@ -126,15 +126,21 @@ def skip_clarification(tid: str, request: Request, body: dict | None = None,
 
 
 @router.put("/{tid}/clarification/brief")
-def edit_clarification_brief(tid: str, body: dict, conn=Depends(get_db),
+def edit_clarification_brief(tid: str, body: dict, request: Request,
+                             conn=Depends(get_db),
                              auth: Auth = Depends(require_human)):
-    """human 编辑已确认简报；有活跃 planner run / pending 草案时拒绝。"""
+    """human 编辑已确认简报；有活跃 planner run / pending 草案时拒绝。
+
+    编辑成功后做源头处理：失败且待恢复的 planner run 会被取代（自动恢复不再
+    按旧简报规划）；任务仍没有 workflow 时直接新起规划，避免「报错了但没有
+    出路」。已有 workflow 时只更新简报，重排由 human 显式触发。
+    """
     _assert_session_task(conn, auth, tid)
     brief = body.get("brief")
     if not isinstance(brief, dict):
         raise HTTPException(status_code=422, detail="brief is required")
     try:
-        state = services.clarification.update_brief(
+        services.clarification.update_brief(
             conn, tid, brief, actor="human", reason=body.get("reason"))
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
@@ -143,7 +149,18 @@ def edit_clarification_brief(tid: str, body: dict, conn=Depends(get_db),
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     events.publish("task", {"id": tid, "kind": "clarification_brief"})
-    return state
+    # 旧失败 planner run 会被自动恢复路径重排；先标为已取代，避免按旧简报规划。
+    services.planning.supersede_failed_planner_runs(
+        conn, tid, reason="brief_edited")
+    if not services.clarification.has_workflow(conn, tid):
+        task = services.tasks.get(conn, tid)
+        if task is not None:
+            planner = _clarification_planner(conn, task)
+            _start_planner_run(
+                conn, request, tid, planner, _assignee_slugs(conn, tid),
+                replace_active=True)
+    # API 契约不变：成功响应仍是澄清状态（plan 事件已被 _start_planner_run 发布）。
+    return services.clarification.get_state(conn, tid)
 
 
 @router.get("/{tid}/clarification/workspace-brief")
