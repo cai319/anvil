@@ -3,6 +3,7 @@ import { api, isOnboardingRole, type Channel, type Role, type Task, type Workflo
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Hint } from "../components/Hint";
 import { Icon } from "../components/Icon";
+import { useModalA11y } from "../components/useModalA11y";
 import type { StatusTone } from "../roleStatus";
 
 /** 新建任务弹窗（参考 multica/raft：名称 + 描述 + 可滚动角色多选）。 */
@@ -14,6 +15,7 @@ export function NewTaskModal({ roles, roleStatus, channels = [], defaultChannelI
   onClose: () => void;
   onCreated: (task: Task) => void;
 }) {
+  const dialogRef = useModalA11y<HTMLDivElement>(true, onClose);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
@@ -90,7 +92,8 @@ export function NewTaskModal({ roles, roleStatus, channels = [], defaultChannelI
 
   return (
     <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal modal-flex new-task-modal" role="dialog" aria-label="新建任务">
+      <div ref={dialogRef} className="modal modal-flex new-task-modal" role="dialog"
+        aria-modal="true" aria-label="新建任务" tabIndex={-1}>
         <div className="modal-head">
           <h2>新建任务</h2>
           <button className="modal-close" onClick={onClose} aria-label="关闭"><Icon name="x" size={12} /></button>
@@ -220,7 +223,7 @@ export function NewTaskModal({ roles, roleStatus, channels = [], defaultChannelI
                   </span>
                   {desc && <Hint text={desc} />}
                   <span className="member-check" aria-hidden="true">
-                    {picked ? "✓" : ""}
+                    {picked ? <Icon name="check" size={12} /> : null}
                   </span>
                 </div>
               );

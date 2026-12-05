@@ -113,9 +113,10 @@ export function Roles() {
                   <span className="mono">{ws.current.slug}</span>
                 </div>
               </div>
-              <div className="tabs">
+              <div className="tabs" role="tablist" aria-label="角色页签">
                 {TABS.map((t) => (
-                  <button key={t.key} className={ws.tab === t.key ? "active" : ""} onClick={() => ws.setTab(t.key)}>
+                  <button key={t.key} role="tab" aria-selected={ws.tab === t.key}
+                    className={ws.tab === t.key ? "active" : ""} onClick={() => ws.setTab(t.key)}>
                     {t.label}
                   </button>
                 ))}

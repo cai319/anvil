@@ -14,6 +14,8 @@ import {
 } from "../api/client";
 import { queries } from "../queries";
 import { EmptyState, LoadingState, PageHeader } from "../components/ui";
+import { Icon } from "../components/Icon";
+import { useModalA11y } from "../components/useModalA11y";
 import { NewTaskModal } from "./NewTaskModal";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { confirmDialog } from "../components/dialogs";
@@ -122,6 +124,7 @@ export function Channels() {
   const [busy, setBusy] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
+  const createDialogRef = useModalA11y<HTMLDivElement>(createOpen, () => setCreateOpen(false));
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newRepo, setNewRepo] = useState("");
@@ -497,9 +500,10 @@ export function Channels() {
                   </span>
                 </div>
               </div>
-              <div className="tabs">
+              <div className="tabs" role="tablist" aria-label="频道页签">
                 {TABS.map((t) => (
-                  <button key={t.key} className={tab === t.key ? "active" : ""}
+                  <button key={t.key} role="tab" aria-selected={tab === t.key}
+                    className={tab === t.key ? "active" : ""}
                     onClick={() => selectTab(t.key)}>
                     {t.label}
                     {t.key === "tasks" && tasks.length > 0 && (
@@ -780,10 +784,13 @@ export function Channels() {
       {createOpen && (
         <div className="modal-overlay"
           onMouseDown={(e) => e.target === e.currentTarget && setCreateOpen(false)}>
-          <div className="modal modal-flex" role="dialog" aria-label="新建频道">
+          <div ref={createDialogRef} className="modal modal-flex" role="dialog"
+            aria-modal="true" aria-label="新建频道" tabIndex={-1}>
             <div className="modal-head">
               <h2>新建频道</h2>
-              <button className="modal-close" onClick={() => setCreateOpen(false)} aria-label="关闭">×</button>
+              <button className="modal-close" onClick={() => setCreateOpen(false)} aria-label="关闭">
+                <Icon name="x" size={12} />
+              </button>
             </div>
             <div className="modal-flex-body">
             <div className="channel-form-grid two-col">

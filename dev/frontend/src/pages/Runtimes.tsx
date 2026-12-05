@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type Runtime } from "../api/client";
 import { EmptyState, LoadingState, PageHeader } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { useModalA11y } from "../components/useModalA11y";
 
 const STATUS_LABEL: Record<string, string> = {
   ready: "就绪",
@@ -96,6 +97,7 @@ export function Runtimes() {
   const [busy, setBusy] = useState(false);
   const [health, setHealth] = useState<Record<string, string>>({});
   const [editor, setEditor] = useState<EditorState | null>(null);
+  const editorRef = useModalA11y<HTMLDivElement>(Boolean(editor), () => setEditor(null));
   const [editorError, setEditorError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -358,7 +360,8 @@ export function Runtimes() {
 
       {editor && (
         <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && setEditor(null)}>
-          <div className="modal modal-flex" role="dialog" aria-label="运行时 YAML">
+          <div ref={editorRef} className="modal modal-flex" role="dialog"
+            aria-modal="true" aria-label="运行时 YAML" tabIndex={-1}>
             <div className="modal-head">
               <h2>{editor.isNew ? "新增自定义运行时" : `编辑运行时 · ${editor.id}`}</h2>
               <button className="modal-close" onClick={() => setEditor(null)} aria-label="关闭"><Icon name="x" size={12} /></button>

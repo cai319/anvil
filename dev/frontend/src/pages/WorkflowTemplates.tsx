@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import type { WorkflowTemplate } from "../api/client";
 import { PageHeader } from "../components/ui";
 import { Icon } from "../components/Icon";
@@ -11,6 +12,11 @@ import { isV2Definition } from "../templates/v2EditorModel";
 export function WorkflowTemplates() {
   const ws = useWorkflowTemplatesWorkspace();
   const v2 = isV2Definition(ws.definition);
+  const inspectorRef = useRef<HTMLDivElement>(null);
+  // 只读模板：除了降低视觉权重，还要把整块 inspector 移出键盘 Tab 顺序。
+  useEffect(() => {
+    inspectorRef.current?.toggleAttribute("inert", !ws.editable && Boolean(ws.template));
+  }, [ws.editable, ws.template]);
 
   const filtered = ws.templates.filter((item) => {
     if (!ws.q.trim()) return true;
@@ -76,7 +82,8 @@ export function WorkflowTemplates() {
         {v2 ? <TemplateV2Editor ws={ws} /> : <WorkflowEditor ws={ws} />}
 
         <aside className="wft-inspector">
-          <div style={!ws.editable && ws.template ? { pointerEvents: "none", opacity: 0.62 } : undefined}>
+          <div ref={inspectorRef}
+            style={!ws.editable && ws.template ? { pointerEvents: "none", opacity: 0.62 } : undefined}>
             {v2 ? <TemplateV2Inspector ws={ws} /> : <WorkflowInspector ws={ws} />}
           </div>
         </aside>

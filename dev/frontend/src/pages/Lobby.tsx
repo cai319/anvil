@@ -474,15 +474,21 @@ export function Lobby() {
                           t.knowledge_mode === "local" ? "任务级知识库（工作空间内）"
                             : t.knowledge_mode === "temp" ? "临时知识空间"
                               : "主题知识库"
-                        }>◎ {t.repo || "临时知识"}</span>
+                        }><Icon name="book" size={11} /> {t.repo || "临时知识"}</span>
                         {t.clarification_status === "in_progress" && (
-                          <span className="card-tag" title="Cindy 正在澄清需求">✎ 澄清中</span>
+                          <span className="card-tag" title="Cindy 正在澄清需求">
+                            <Icon name="pencil" size={11} /> 澄清中
+                          </span>
                         )}
                         {t.clarification_status === "confirmed" && (
-                          <span className="card-tag" title="任务简报已确认">✓ 简报已确认</span>
+                          <span className="card-tag" title="任务简报已确认">
+                            <Icon name="check" size={11} /> 简报已确认
+                          </span>
                         )}
                         {t.clarification_status === "stale" && (
-                          <span className="card-tag" title="任务定义已变更，需重新点击「确认规划」">! 简报待确认</span>
+                          <span className="card-tag" title="任务定义已变更，需重新点击「确认规划」">
+                            <Icon name="alert" size={11} /> 简报待确认
+                          </span>
                         )}
                       </div>
                       {t.updated_at && (

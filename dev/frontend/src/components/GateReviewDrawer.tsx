@@ -8,6 +8,7 @@ import {
 import { formatDateTime } from "../time";
 import { taskDeliverablesHref } from "../taskTab";
 import { Icon } from "./Icon";
+import { useModalA11y } from "./useModalA11y";
 
 /**
  * Human review drawer for a gate or a decision packet.
@@ -70,6 +71,7 @@ export function GateReviewDrawer({
   onClose: () => void;
   onDone: (workflow: Workflow) => void;
 }) {
+  const dialogRef = useModalA11y<HTMLDivElement>(true, onClose);
   const [data, setData] = useState<StepPacketResponse | null>(null);
   const [feedback, setFeedback] = useState("");
   const [overrideReason, setOverrideReason] = useState("");
@@ -213,8 +215,8 @@ export function GateReviewDrawer({
   return (
     <div className="modal-overlay gate-drawer-overlay"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal gate-drawer modal-flex" role="dialog" aria-modal="true"
-        aria-label={`审查 ${sid}`}>
+      <div ref={dialogRef} className="modal gate-drawer modal-flex" role="dialog"
+        aria-modal="true" aria-label={`审查 ${sid}`} tabIndex={-1}>
         <div className="modal-head">
           <div className="gate-drawer-title">
             <span className="page-kicker">REVIEW PACKET</span>

@@ -11,6 +11,25 @@
  */
 
 @layer refresh {
+  /* ── 跳转链接与主内容焦点 ─────────────────────────────────── */
+  .skip-link {
+    position: fixed;
+    left: var(--space-5);
+    top: -80px;
+    z-index: 6000;
+    padding: var(--space-3) var(--space-5);
+    border: var(--stroke) solid var(--ink-900);
+    border-radius: var(--radius-sm);
+    background: var(--yellow);
+    color: var(--ink-900);
+    font-weight: var(--fw-bold);
+    box-shadow: var(--shadow-2);
+    transition: top var(--duration-fast) var(--ease-out);
+  }
+  .skip-link:focus { top: var(--space-5); text-decoration: none; }
+  #main-content:focus,
+  #main-content:focus-visible { outline: none; }
+
   /* ── 状态反馈：加载 / 空态 / 行内提示共用一套视觉 ───────────── */
   .loading-state {
     display: flex;
@@ -91,6 +110,9 @@
     box-shadow: var(--shadow-card);
     color: var(--text-paper-primary);
   }
+
+  /* 任务卡标签内的 SVG 图标与文字基线对齐。 */
+  .card-tag { display: inline-flex; align-items: center; gap: 2px; }
 
   /* ── 页签：单一视觉；窄屏单行横向滚动，不再换行堆叠 ─────────── */
   .tabs,

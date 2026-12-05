@@ -315,6 +315,10 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(initialSidebarCollapsed);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const appMainRef = useRef<HTMLDivElement>(null);
+  const firstRoute = useRef(true);
   const [sse, setSse] = useState<SseStatus>(() => getSseStatus());
   const [sseRecovered, setSseRecovered] = useState(false);
   const sseWasDegraded = useRef(false);
@@ -353,6 +357,28 @@ export default function App() {
     setDrawerOpen(false);
   }, [navKey]);
 
+  // 路由切换：内容区回到顶部并把焦点交给主内容，避免新页面停在旧滚动位置。
+  useEffect(() => {
+    if (firstRoute.current) { firstRoute.current = false; return; }
+    const main = mainRef.current;
+    if (!main) return;
+    main.scrollTop = 0;
+    main.focus({ preventScroll: true });
+  }, [navKey]);
+
+  // 移动抽屉：关闭时侧栏不可聚焦；打开时背景不可聚焦。
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 899px)");
+    const apply = () => {
+      const mobile = mq.matches;
+      sidebarRef.current?.toggleAttribute("inert", mobile && !drawerOpen);
+      appMainRef.current?.toggleAttribute("inert", mobile && drawerOpen);
+    };
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [drawerOpen]);
+
   useEffect(() => {
     // 浏览器标签页标题始终带版本号（静态 index.html 只是首屏兜底）。
     document.title = `Anvil ${APP_VERSION} — ${PAGE_TITLE[route.page]}`;
@@ -388,7 +414,10 @@ export default function App() {
     <div
       className={`app-shell ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${drawerOpen ? "drawer-open" : ""}`}
     >
-      <aside id="app-sidebar" className="sidebar" aria-label="主导航">
+      <a className="skip-link" href="#main-content">跳到主要内容</a>
+      <aside id="app-sidebar" className="sidebar" aria-label="主导航" ref={sidebarRef}
+        role={drawerOpen ? "dialog" : undefined}
+        aria-modal={drawerOpen ? true : undefined}>
         <a href="/" className="brand"
           title="开发者：ikaruga 00818083 供平台安全测试内部使用"
           onClick={() => setDrawerOpen(false)}>
@@ -410,6 +439,8 @@ export default function App() {
                   href={item.href}
                   className={`nav-item ${active === item.href ? "active" : ""}`}
                   title={item.label}
+                  aria-label={item.label}
+                  data-label={item.label}
                   aria-current={active === item.href ? "page" : undefined}
                   onClick={() => setDrawerOpen(false)}
                 >
@@ -445,7 +476,7 @@ export default function App() {
         </div>
       </aside>
 
-      <div className="app-main">
+      <div className="app-main" ref={appMainRef}>
         <header className="app-header">
           <button
             ref={menuRef}
@@ -472,7 +503,8 @@ export default function App() {
           </div>
         )}
 
-        <main className={`content ${route.page === "task" ? "content-task" : route.page === "replay" ? "content-replay" : (route.page === "roles" || route.page === "channels") ? "content-roles" : route.page === "lobby" ? "content-lobby" : route.page === "tooling" ? "content-tooling" : route.page === "governance" ? "content-governance" : route.page === "reminders" ? "content-reminders" : route.page === "knowledge" ? "content-knowledge" : route.page === "templates" ? "content-templates" : ""}`}>
+        <main id="main-content" tabIndex={-1} ref={mainRef}
+          className={`content ${route.page === "task" ? "content-task" : route.page === "replay" ? "content-replay" : (route.page === "roles" || route.page === "channels") ? "content-roles" : route.page === "lobby" ? "content-lobby" : route.page === "tooling" ? "content-tooling" : route.page === "governance" ? "content-governance" : route.page === "reminders" ? "content-reminders" : route.page === "knowledge" ? "content-knowledge" : route.page === "templates" ? "content-templates" : ""}`}>
           <ErrorBoundary level="page" resetKey={`${route.page}:${pageKey}`}>
           <Suspense fallback={<p className="muted page-loading" role="status">加载中…</p>}>
           {route.page === "inbox" ? (
