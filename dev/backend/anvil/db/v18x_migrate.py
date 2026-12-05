@@ -209,7 +209,8 @@ def _ensure_target_schema(conn: sqlite3.Connection) -> None:
     existing = set(_table_names(conn))
     # Explicit execution coordinates for runs (Appendix F.1).
     if "runs" in existing:
-        for column in ("slice_id TEXT", "cycle_id TEXT", "loop_item_id TEXT"):
+        for column in ("slice_id TEXT", "cycle_id TEXT", "loop_item_id TEXT",
+                       "brief_version INTEGER"):
             _add_column(conn, "runs", column)
     # Explicit addresses for manifests that predate #221.
     if "context_manifests" in existing:
