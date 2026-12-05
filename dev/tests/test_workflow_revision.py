@@ -913,3 +913,65 @@ def test_revision_can_relocate_brief_coverage_by_index(tmp_path):
         assert impact["safe"] is True, impact
     finally:
         conn.close()
+
+
+# ---- v1.81 #281：修订草案的简报版本盖章与审批比对 --------------------------
+
+
+def _set_confirmed_brief(conn, version: int, tid: str = "T1") -> None:
+    brief = {
+        "goal": "g", "true_intent": "t", "acceptance": [], "non_goals": [],
+        "weight": "standard", "plan_shape": "auto",
+    }
+    conn.execute(
+        "UPDATE tasks SET clarification_status='confirmed', intent_brief_version=?, "
+        "intent_brief_json=? WHERE id=?",
+        (version, json.dumps(brief), tid))
+    conn.commit()
+
+
+def _append_slice_intent() -> dict:
+    return {"add_slices": [{
+        "id": "auth2", "title": "认证补充",
+        "scope_paths": ["src/auth/**"],
+        "execute_steps": [{"id": "static", "title": "补充审计"}],
+    }], "rationale": "认证还需要一轮"}
+
+
+def test_revision_draft_stamps_current_confirmed_brief_version(revision_env):
+    conn, wid = revision_env
+    _set_confirmed_brief(conn, 2)
+    draft = board_service.create_revision_draft(
+        conn, wid, _append_slice_intent(), "认证补充", "cindy")
+    assert draft["brief_version"] == 2
+
+
+def test_revision_draft_created_before_brief_upgrade_is_rejected(revision_env):
+    conn, wid = revision_env
+    _set_confirmed_brief(conn, 2)
+    draft = board_service.create_revision_draft(
+        conn, wid, _append_slice_intent(), "认证补充", "cindy")
+
+    _set_confirmed_brief(conn, 3)
+    with pytest.raises(ConflictError) as exc:
+        board_service.approve(conn, [draft["id"]], by="human")
+    message = str(exc.value).lower()
+    assert "brief changed" in message
+    assert "regenerate" in message
+    assert board_service.get_draft(conn, draft["id"])["status"] == "pending"
+    assert "P1.auth2.static" not in _steps(conn, wid)
+
+
+def test_legacy_null_revision_draft_keeps_existing_behaviour(revision_env):
+    conn, wid = revision_env
+    _set_confirmed_brief(conn, 2)
+    draft = board_service.create_revision_draft(
+        conn, wid, _append_slice_intent(), "认证补充", "cindy")
+    conn.execute("UPDATE board_drafts SET brief_version=NULL WHERE id=?",
+                 (draft["id"],))
+    conn.commit()
+
+    _set_confirmed_brief(conn, 3)
+    board_service.approve(conn, [draft["id"]], by="human")
+    assert board_service.get_draft(conn, draft["id"])["status"] == "approved"
+    assert "P1.auth2.static" in _steps(conn, wid)
