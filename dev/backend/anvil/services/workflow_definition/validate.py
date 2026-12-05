@@ -6,9 +6,8 @@ from ...util import (
     ConflictError,
 )
 from ._shared import (
-    _as_list, _merge_unique, _slice_brief_refs,
+    _as_list, _merge_unique, _phase_hints, _slice_brief_refs,
 )
-from ._shared import _DECIDE_HINTS, _IMPLEMENT_HINTS, _VERIFY_HINTS
 from .loop import (
     _loop_cycle_specs, _require_loop_subagent_decisions, _validate_loop,
     expand_step_loops,
@@ -347,13 +346,10 @@ def _is_structural_verifier(node: dict) -> bool:
 
 def _text_hint_signal(node: dict) -> str | None:
     """id/title/role 文本提示：只作兜底；实现+验证/决策同时命中视为歧义。"""
-    text = " ".join(
-        str(node.get(key) or "")
-        for key in ("id", "title", "role", "role_slug")
-    ).lower()
-    implement = any(hint in text for hint in _IMPLEMENT_HINTS)
-    verify = any(hint in text for hint in _VERIFY_HINTS)
-    decide = any(hint in text for hint in _DECIDE_HINTS)
+    hints = _phase_hints(node)
+    implement = "implement" in hints
+    verify = "verify" in hints
+    decide = "decide" in hints
     if implement and (verify or decide):
         node_id = str(node.get("id") or "").strip()
         title = str(node.get("title") or "").strip()

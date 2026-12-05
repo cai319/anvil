@@ -7,12 +7,11 @@ from ...util import (
 )
 from ._shared import (
     _as_list, _consumer_from_step, _effective_hint, _entry_list,
-    _is_v2_definition, _validated_verifier,
+    _is_v2_definition, _phase_hints, _validated_verifier,
 )
 from ._shared import (
     CYCLE_REQUIREMENTS_HEADER, LEGACY_EQUAL_ROLE_MARKER, LOOP_HINT_PHASES,
-    LOOP_V2_MAX_EXPANDED_SLICES, MAX_LOOP_DEPTH, SLICE_ID_RE, _DECIDE_HINTS,
-    _FIX_HINTS, _IMPLEMENT_HINTS, _VERIFY_HINTS,
+    LOOP_V2_MAX_EXPANDED_SLICES, MAX_LOOP_DEPTH, SLICE_ID_RE,
 )
 
 
@@ -526,18 +525,10 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
 
 
 def _loop_step_phase(spec: dict) -> str:
-    text = " ".join(
-        str(spec.get(key) or "")
-        for key in ("id", "title", "role", "role_slug")
-    ).lower()
-    if any(hint in text for hint in _DECIDE_HINTS):
-        return "decide"
-    if any(hint in text for hint in _VERIFY_HINTS):
-        return "verify"
-    if any(hint in text for hint in _FIX_HINTS):
-        return "fix"
-    if any(hint in text for hint in _IMPLEMENT_HINTS):
-        return "implement"
+    hints = _phase_hints(spec)
+    for phase in ("decide", "verify", "fix", "implement"):
+        if phase in hints:
+            return phase
     return "other"
 
 
