@@ -381,6 +381,12 @@ def offline_checks(case: dict, built: dict) -> list[str]:
     task_id = built["seed_summary"].get("task_id")
     if task_id and task_id not in prompt:
         errors.append("task id not found in packet contract")
+    task_acceptance = (seed.get("task") or {}).get("acceptance") or []
+    if task_acceptance and str(task_acceptance[0]) not in prompt:
+        errors.append("task acceptance not found in packet contract")
+    brief_goal = (seed.get("brief_draft") or {}).get("goal")
+    if brief_goal and str(brief_goal) not in prompt:
+        errors.append("brief goal not found in packet brief block")
     human_message = built["seed_summary"].get("human_message")
     if human_message and human_message not in prompt:
         errors.append("human_message not found in packet stage input")
