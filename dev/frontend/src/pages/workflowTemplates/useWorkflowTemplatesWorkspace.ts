@@ -40,7 +40,6 @@ import {
   type Snap,
 } from "./workflowView";
 import {
-  blankV2Definition,
   isV2Definition,
   validateV2Definition,
 } from "../../templates/v2EditorModel";
@@ -431,10 +430,10 @@ export function useWorkflowTemplatesWorkspace() {
   const createBlank = async () => {
     setBusy(true); setError(null);
     try {
-      // 新建模板使用 v2（Meeple/Logical Step）；旧模板仍按 schema_version 只读兼容。
+      // 新建模板走 v1 图形编辑（角色/步骤/loop）；v2 仅保留旧数据兼容。
       const created = await api.createWorkflowTemplate({
         name: "新工作流模板",
-        definition: blankV2Definition() as unknown as WorkflowTemplateDefinition,
+        definition: blankDefinition(),
       });
       await refresh(created.id);
     } catch (e) { setError(String(e)); } finally { setBusy(false); }

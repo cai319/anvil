@@ -159,7 +159,7 @@ export function ImportDialog({ onClose, onImported }: {
   const importSource = async (kind: "workflow" | "draft", id: string, name: string) => {
     setBusy(true); setError(null);
     try {
-      const created = await api.importWorkflowTemplate(kind, id, `${name} · 模板`);
+      const created = await api.importWorkflowTemplate(kind, id, `${name} · 模板`, 1);
       await onImported(created.id, created.warnings);
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
@@ -175,8 +175,8 @@ export function ImportDialog({ onClose, onImported }: {
         {sources && (
           <>
             <p className="muted wft-import-note">
-              导入会把来源一次性转换为 v2 模板（Meeple / Logical Step），
-              保留 loop body、cycles 生产者与 decision；不会改写源 workflow/草案。
+              导入会把来源转换为可图形编辑的 v1 模板（角色 / 步骤 / 依赖 / loop），
+              不会改写源 workflow/草案。
             </p>
             <h3 className="wft-import-heading">已落 workflow</h3>
             {sources.workflows.length === 0 && <p className="muted">暂无。</p>}
