@@ -12,6 +12,7 @@ dev/.venv/
 # no trailing slash so a local symlink to another checkout is ignored too
 dev/frontend/node_modules
 dev/frontend/dist/
+dev/frontend/.audit/
 dev/build/
 dev/dist/
 

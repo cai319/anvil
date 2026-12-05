@@ -1,3 +1,10 @@
+/*
+ * 层序：legacy（历史）→ scale → detail → refresh（唯一覆盖层）。
+ * 现有文件暂不拆层；refresh.css 最后导入并包裹 @layer refresh。
+ * 详见 docs/design 的 v1.8x UI 精修方案。
+ */
+@layer legacy, scale, detail, refresh;
+
 :root {
   color-scheme: dark;
 
@@ -88,6 +95,101 @@
   /* 侧栏单独放大：分组标题与导航项是主要阅读入口。 */
   --nav-label-size: clamp(13px, 0.24vw + 9.6px, 20px);
   --nav-item-size: clamp(15px, 0.32vw + 10.4px, 24px);
+
+  /* ── v1.8x 精修：语义表面与文字 ───────────────── */
+  --surface-canvas: var(--ink-900);
+  --surface-panel: var(--ink-800);
+  --surface-card: var(--paper-3);
+  --surface-raised: var(--paper);
+  --surface-sunken: var(--paper-2);
+
+  --text-ink-primary: var(--text-on-ink);
+  --text-ink-secondary: var(--text-on-ink-muted);
+  --text-ink-faint: var(--text-on-ink-faint);
+  --text-paper-primary: var(--text-on-paper);
+  --text-paper-secondary: var(--text-on-paper-soft);
+  --text-paper-muted: var(--text-on-paper-muted);
+
+  --line-subtle: var(--ink-line);
+  --line-default: var(--ink-line-strong);
+  --line-strong: var(--text-on-ink);
+
+  --link: var(--link-on-paper);
+  --destructive: var(--red-on-paper);
+  --focus-ring-color: var(--cyan);
+  --focus-ring-width: 3px;
+  --focus-ring-offset: 2px;
+  --focus-ring: var(--focus-ring-width) solid var(--focus-ring-color);
+  --scrim: rgba(20, 19, 26, 0.72);
+  --scrim-soft: rgba(20, 19, 26, 0.45);
+
+  /* 五色语义 tone（与 statusPresentation 的 tone 对齐） */
+  --tone-orange: var(--orange);
+  --tone-yellow: var(--yellow);
+  --tone-red: var(--red);
+  --tone-green: var(--green);
+  --tone-gray: #8b8496;
+  --tone-orange-bg: rgba(251, 146, 60, 0.18);
+  --tone-yellow-bg: rgba(250, 204, 21, 0.20);
+  --tone-red-bg: rgba(248, 113, 113, 0.18);
+  --tone-green-bg: rgba(74, 222, 128, 0.18);
+  --tone-gray-bg: rgba(139, 132, 150, 0.18);
+
+  /* ── 间距 ─────────────────────────────────────── */
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 16px;
+  --space-7: 24px;
+  --space-8: 32px;
+  --space-9: 48px;
+
+  /* ── 字重与行高 ───────────────────────────────── */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --fw-heavy: 800;
+  --fw-black: 900;
+  --lh-title: 1.2;
+  --lh-meta: 1.35;
+  --lh-hint: 1.45;
+  --lh-body: 1.55;
+  --lh-relaxed: 1.65;
+  --fs-h4: clamp(15px, 0.3vw + 10px, 20px);
+  --fs-h5: var(--fs-sm);
+  --fs-h6: var(--fs-meta);
+
+  /* ── 形状、层级、动效 ─────────────────────────── */
+  --radius-xs: 4px;
+  --radius-md: 8px;
+  --radius-pill: 999px;
+  --stroke-hairline: 1px;
+  --stroke-thin: 1.5px;
+  --stroke-heavy: 3px;
+  --shadow-card: var(--shadow-1);
+  --shadow-raised: var(--shadow-2);
+  --shadow-modal: var(--shadow-3);
+  --modal-w-xs: 520px;
+  --modal-w-sm: 620px;
+  --modal-w-md: 720px;
+  --modal-w-lg: 820px;
+  --modal-w-xl: 1320px;
+  --z-sticky: 10;
+  --z-menu: 40;
+  --z-sidebar: 50;
+  --z-drawer: 60;
+  --z-modal: 1000;
+  --z-toast: 3000;
+  --z-tooltip: 4000;
+  --z-asset: 5000;
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 240ms;
+  --ease-standard: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 
   /* 旧变量兼容：pages.css 里的历史规则继续可用 */
   --bg: var(--ink-900);

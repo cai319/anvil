@@ -1,0 +1,14 @@
+/*
+ * Refresh layer — the single override sheet for the v1.8x UI refinement.
+ *
+ * Imported last in main.tsx and wrapped in `@layer refresh`. Only rules that
+ * have been fully consolidated belong here: when a selector moves into this
+ * file, its previous definition must be deleted in the same change. The
+ * unlayered files (type-scale / knowledge-detail / finding-detail) still win
+ * over layered rules, so a copy without deletion would be a silent no-op.
+ *
+ * Rules in this file must not use `!important`.
+ */
+
+@layer refresh {
+}

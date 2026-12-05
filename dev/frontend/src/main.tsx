@@ -16,6 +16,7 @@ import "./styles/layout.css";
 import "./styles/type-scale.css";
 import "./styles/knowledge-detail.css";
 import "./styles/finding-detail.css";
+import "./styles/refresh.css";
 
 installAssetRecovery();
 

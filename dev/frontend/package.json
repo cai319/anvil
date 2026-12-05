@@ -1,7 +1,7 @@
 {
   "name": "anvil-frontend",
   "private": true,
-  "version": "1.80.9",
+  "version": "1.80.10",
   "author": "ikaruga 00818083",
   "type": "module",
   "scripts": {
@@ -11,6 +11,7 @@
     "build": "tsc && vite build",
     "test": "vitest run",
     "test:watch": "vitest",
+    "audit:ui": "node scripts/ui-audit.mjs",
     "preview": "vite preview",
     "dump:api": "../.venv/bin/python ../backend/dump_openapi.py openapi.json",
     "gen:api": "openapi-typescript openapi.json -o src/api/schema.d.ts",

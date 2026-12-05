@@ -60,7 +60,9 @@ from anvil import api_models
 # /workflow-templates/{tid}/migrate-v2 now returns a typed WorkflowTemplateOut.
 # Re-captured for v1.80.9: version-pinned `info.version` only; template page
 # restoration, loop criteria and Meeple panel changes add no model/routes.
-OPENAPI_SHA256 = "91aa7eda4fa461edc49f587ac88fd5569d42d1efa43de72ec8575e6ce084b179"
+# Re-captured for v1.80.10: version-pinned `info.version` only; UI token layer
+# and audit tooling add no model/routes.
+OPENAPI_SHA256 = "0773aa1a2f69add8507bf640ec9e8213d1b685ad88a22c11f7a467fb0f99ab4d"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
