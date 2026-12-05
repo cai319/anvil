@@ -197,6 +197,9 @@ def _expand_slices(definition: dict) -> dict:
             ],
             "entry": _entry_list(
                 verify_spec.get("entry"), where=f"slice {base}.verify"),
+            # 切片级 brief_refs 交给独立验证与决策节点承接；这些节点是静态步骤，
+            # 展开后运行期切片也能看到验收原文。
+            "brief_refs": slice_refs,
             "subagent_hint": 1 if (slice_hint or _hint_flag(verify_spec.get("subagent_hint"), f"slice {base}.verify")) else 0,
         })
 
@@ -274,6 +277,7 @@ def _expand_slices(definition: dict) -> dict:
             ],
             "entry": _entry_list(
                 decide_spec.get("entry"), where=f"slice {base}.decide"),
+            "brief_refs": slice_refs,
             "subagent_hint": 1 if (slice_hint or _hint_flag(decide_spec.get("subagent_hint"), f"slice {base}.decide")) else 0,
         })
         slice_decide[base] = decide_id

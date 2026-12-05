@@ -6,7 +6,7 @@ from ...util import (
     ConflictError,
 )
 from ._shared import (
-    _as_list, _slice_brief_refs,
+    _as_list, _merge_unique, _phase_hints, _slice_brief_refs,
 )
 from .loop import (
     _loop_cycle_specs, _require_loop_subagent_decisions, _validate_loop,
@@ -202,6 +202,362 @@ def enforce_brief_coverage(conn: sqlite3.Connection, task_id: str, tree: dict) -
               "in `brief_refs`), or declare root-level `deferred` with a reason. "
               "Runtime slices inherit their phase's exit criteria; do not push brief "
               "references into the slice plan.")
+
+
+# ---- D11 验收落点：brief_refs 展开与 verify/decide 判定 -------------------
+#
+# 简报覆盖（enforce_brief_coverage）只要求某个出口准则节点声明了验收；
+# D11 进一步要求任务级验收落在一个可机械识别的验证或决策节点上。模型可以只写
+# ``brief_refs`` 序号，服务端在归一化时展开成验收原文，运行期切片因此拿到文字。
+
+_LEGACY_VERIFY_PHASES = ("verify", "verify2", "decide")
+
+# 「由最终人工评审承担」不是延期理由：deferred 只表示本工作流确实不做。
+_DEFERRED_BOILERPLATE = (
+    "最终人工评审", "人工评审承担", "由人工评审", "人工复核承担",
+    "final human review", "human review undertakes", "manual review undertakes",
+    "final review undertakes",
+)
+
+
+def _brief_acceptance_items(brief: dict | None) -> list[tuple[int, str]]:
+    items: list[tuple[int, str]] = []
+    for index, raw in enumerate(_as_list((brief or {}).get("acceptance"))):
+        text = _acceptance_text(raw)
+        if text:
+            items.append((index + 1, text))
+    return items
+
+
+def _resolve_brief_ref(ref, items: list[tuple[int, str]]) -> str | None:
+    """把 brief_refs 的一项解析为验收原文；序号越界直接拒绝。"""
+    value = str(ref or "").strip()
+    if not value:
+        return None
+    if value.isdigit():
+        index = int(value)
+        if index < 1 or index > len(items):
+            raise ConflictError(
+                f"brief_refs index {index} is out of range: the confirmed brief "
+                f"has {len(items)} acceptance item(s); fix the index instead of "
+                "leaving a broken reference")
+        return items[index - 1][1]
+    normalized = _norm_text(value)
+    for _, text in items:
+        if _norm_text(text) == normalized:
+            return text
+    return None
+
+
+def _expand_node_brief_refs(node: dict, items: list[tuple[int, str]]) -> None:
+    refs = _slice_brief_refs(node)
+    if not refs:
+        return
+    resolved = [text for text in (_resolve_brief_ref(ref, items) for ref in refs)
+                if text]
+    if resolved:
+        node["acceptance"] = _merge_unique(node.get("acceptance"), resolved)
+
+
+def _tree_has_brief_refs(tree: dict) -> bool:
+    def node_has(node) -> bool:
+        if not isinstance(node, dict):
+            return False
+        if _slice_brief_refs(node):
+            return True
+        loop = node.get("loop")
+        if isinstance(loop, dict):
+            if _slice_brief_refs(loop):
+                return True
+            if any(node_has(child) for child in _as_list(loop.get("body"))):
+                return True
+        return False
+
+    for step in _as_list(tree.get("steps") or tree.get("children")):
+        if node_has(step):
+            return True
+    loop = tree.get("loop")
+    if isinstance(loop, dict):
+        if _slice_brief_refs(loop):
+            return True
+        for phase in LOOP_HINT_PHASES:
+            if node_has(loop.get(phase)):
+                return True
+    return False
+
+
+def expand_brief_refs(conn: sqlite3.Connection, task_id: str | None,
+                      tree: dict, *, brief: dict | None = None) -> dict:
+    """把节点 ``brief_refs`` 序号展开为当前已确认简报的验收原文。
+
+    展开在覆盖/D11 检查之前执行并就地写回树（调用方落库），去重后追加到该节点
+    ``acceptance``。静态步骤、step-level loop 头与 body、旧顶层 loop 阶段都处理；
+    序号越界或任务没有已确认简报时拒绝，绝不静默跳过。
+    """
+    if not isinstance(tree, dict):
+        return tree
+    if brief is None:
+        from .. import clarification as clarification_service
+        brief = (clarification_service.confirmed_brief(conn, task_id)
+                 if task_id else None)
+    if not brief:
+        if _tree_has_brief_refs(tree):
+            raise ConflictError(
+                "brief_refs cannot be resolved: the task has no confirmed brief")
+        return tree
+    items = _brief_acceptance_items(brief)
+    if not items:
+        if _tree_has_brief_refs(tree):
+            raise ConflictError(
+                "brief_refs cannot be resolved: the confirmed brief has no acceptance")
+        return tree
+
+    def walk(step) -> None:
+        if not isinstance(step, dict):
+            return
+        _expand_node_brief_refs(step, items)
+        loop = step.get("loop")
+        if isinstance(loop, dict):
+            _expand_node_brief_refs(loop, items)
+            for child in _as_list(loop.get("body")):
+                walk(child)
+
+    for step in _as_list(tree.get("steps") or tree.get("children")):
+        walk(step)
+    loop = tree.get("loop")
+    if isinstance(loop, dict):
+        for phase in LOOP_HINT_PHASES:
+            spec = loop.get(phase)
+            if isinstance(spec, dict):
+                _expand_node_brief_refs(spec, items)
+    return tree
+
+
+def _node_role(node: dict) -> str:
+    return str(node.get("role") or node.get("role_slug") or "").strip()
+
+
+def _is_structural_verifier(node: dict) -> bool:
+    """结构信号：decision kind；gate 且有 reviewer。"""
+    if str(node.get("kind") or "task") == "decision":
+        return True
+    return bool(node.get("gate") and str(node.get("reviewer") or "").strip())
+
+
+def _text_hint_signal(node: dict) -> str | None:
+    """id/title/role 文本提示：只作兜底；实现+验证/决策同时命中视为歧义。"""
+    hints = _phase_hints(node)
+    implement = "implement" in hints
+    verify = "verify" in hints
+    decide = "decide" in hints
+    if implement and (verify or decide):
+        node_id = str(node.get("id") or "").strip()
+        title = str(node.get("title") or "").strip()
+        label = " / ".join(part for part in (node_id, title) if part) or "?"
+        raise ConflictError(
+            f"brief verification: node «{label}» text is ambiguous — it matches "
+            "both implement and verify/decision hints. Rename it to state one role "
+            "(for example, a separate implementation step and verification step).")
+    if decide:
+        return "decide"
+    if verify:
+        return "verify"
+    return None
+
+
+def _verification_candidates(tree: dict) -> tuple[list[tuple[dict, bool, str]], dict]:
+    """收集可承接任务级验收的节点：(node, structural, label)。
+
+    只收静态步骤（含循环后的最终 verify/decision）与旧顶层 loop 的
+    verify/verify2/decide 阶段。step-level loop 头、loop body 与 plan_slices
+    只承接本轮/本片要求，不参与任务级验收落点。
+    """
+    candidates: list[tuple[dict, bool, str]] = []
+    by_id: dict[str, dict] = {}
+    for step in _as_list(tree.get("steps") or tree.get("children")):
+        if not isinstance(step, dict):
+            continue
+        sid = str(step.get("id") or "")
+        if sid:
+            by_id[sid] = step
+        if isinstance(step.get("loop"), dict):
+            continue
+        if str(step.get("kind") or "task") == "plan_slices":
+            continue
+        label = sid or str(step.get("title") or "?")
+        candidates.append((step, _is_structural_verifier(step), label))
+    loop = tree.get("loop")
+    if isinstance(loop, dict):
+        for phase in _LEGACY_VERIFY_PHASES:
+            spec = loop.get(phase)
+            if isinstance(spec, dict):
+                candidates.append((spec, True, f"loop.{phase}"))
+    return candidates, by_id
+
+
+def _dependency_roles(node: dict, by_id: dict) -> set[str]:
+    roles: set[str] = set()
+    for dep in _as_list(node.get("depends_on")):
+        dep_node = by_id.get(str(dep))
+        if dep_node is not None:
+            role = _node_role(dep_node)
+            if role:
+                roles.add(role)
+    return roles
+
+
+def _text_candidate_disallowed(node: dict, by_id: dict) -> str | None:
+    """文本候选的必要条件：角色存在且不同于所有依赖节点角色。
+
+    角色不同本身不产生候选；只有已经通过文本提示识别为验证节点的候选才检查。
+    返回错误原因（None 表示通过）。
+    """
+    role = _node_role(node)
+    if not role:
+        return "it has no role, so role separation cannot be established"
+    dep_roles = _dependency_roles(node, by_id)
+    if role in dep_roles:
+        return (f"its role {role!r} is the same as a dependency role; role "
+                "separation is required for text-hint verification candidates")
+    return None
+
+
+def _deferred_is_specific(reason: str) -> bool:
+    normalized = _norm_text(reason)
+    return not any(marker in normalized for marker in _DEFERRED_BOILERPLATE)
+
+
+def _deferred_match(deferred: list[dict], index: int, text: str) -> dict | None:
+    normalized = _norm_text(text)
+    return next((entry for entry in deferred
+                 if entry["ref"] in (text, str(index))
+                 or _norm_text(entry["ref"]) == normalized), None)
+
+
+def _landing_failures(items: list[tuple[int, str]], tree: dict, *,
+                      strict: bool = True) -> list[str]:
+    """返回未落地的验收（可读字符串）；歧义文本节点在严格模式下抛错。
+
+    结构信号优先：只要有一个覆盖该验收的结构节点，就不再拿文本候选判歧义。
+    """
+    candidates, by_id = _verification_candidates(tree)
+    failures: list[str] = []
+    for index, text in items:
+        covering = [(node, structural)
+                    for node, structural, _label in candidates
+                    if _node_covers(node, text, index)]
+        if any(structural for _node, structural in covering):
+            continue
+        landed = False
+        for node, _structural in covering:
+            try:
+                signal = _text_hint_signal(node)
+            except ConflictError:
+                if strict:
+                    raise
+                continue
+            if not signal:
+                continue
+            disallowed = _text_candidate_disallowed(node, by_id)
+            if disallowed:
+                if not strict:
+                    continue
+                label = str(node.get("id") or node.get("title") or "?").strip()
+                raise ConflictError(
+                    f"brief verification: node «{label}» is only recognized as a "
+                    f"verifier by text hints, but {disallowed}.")
+            landed = True
+            break
+        if not landed:
+            labels = sorted({
+                str(node.get("id") or node.get("title") or "?").strip()
+                for node, _structural in covering})
+            detail = (" (declared by non-verification node(s): "
+                      + ", ".join(labels) + ")") if labels else ""
+            failures.append(f"#{index} {text}{detail}")
+    return failures
+
+
+def _has_any_verification_candidate(tree: dict) -> bool:
+    candidates, by_id = _verification_candidates(tree)
+    for node, structural, _label in candidates:
+        if structural:
+            return True
+        try:
+            signal = _text_hint_signal(node)
+        except ConflictError:
+            continue
+        if signal and _text_candidate_disallowed(node, by_id) is None:
+            return True
+    return False
+
+
+def enforce_brief_verification(conn: sqlite3.Connection, task_id: str | None,
+                               tree: dict) -> None:
+    """已确认简报的每条验收必须落在可机械识别的 verify/decide 节点上（D11）。
+
+    与 ``enforce_brief_coverage`` 的匹配语义独立：覆盖回答「有没有节点声明」，
+    这里回答「节点是不是验证/决策、是不是任务级落点」。`deferred` 仍可豁免，
+    但只接受具体的范围/依赖理由；human 的覆盖知会标记可绕过并写 ledger。
+    """
+    if not isinstance(tree, dict) or not task_id:
+        return
+    from .. import clarification as clarification_service
+    brief = clarification_service.confirmed_brief(conn, task_id)
+    if not brief:
+        return
+    items = _brief_acceptance_items(brief)
+    if not items:
+        return
+    # 调用方通常在覆盖检查前已展开；这里保证直接调用 revision/审批路径也成立。
+    expand_brief_refs(conn, task_id, tree, brief=brief)
+    deferred = _definition_deferred(tree)
+    acknowledged = tree.get("brief_coverage_acknowledged") is True
+    if acknowledged:
+        uncovered = _landing_failures(items, tree, strict=False)
+        if uncovered:
+            from .. import ledger
+            ledger.emit(
+                conn, "brief.verification_bypassed", task_id=task_id,
+                actor_type="human", actor="human",
+                payload={"check": "brief.verification", "uncovered": uncovered})
+        return
+
+    uncovered: list[str] = []
+    for index, text in items:
+        if not _landing_failures([(index, text)], tree):
+            continue
+        entry = _deferred_match(deferred, index, text)
+        if entry is not None:
+            if not entry["reason"]:
+                raise ConflictError(
+                    f"brief verification: acceptance #{index} «{text}» is deferred "
+                    "without a reason; state why it is genuinely out of scope")
+            if not _deferred_is_specific(entry["reason"]):
+                raise ConflictError(
+                    f"brief verification: acceptance #{index} «{text}» is deferred "
+                    "with «最终人工评审承担»-style boilerplate. Deferred means the "
+                    "workflow genuinely does not do the item; give a specific scope "
+                    "or dependency reason")
+            continue
+        uncovered.append(f"#{index} {text}")
+    if not uncovered:
+        return
+    message = (
+        "brief verification: confirmed brief acceptance is not landed on a "
+        "verification or decision node: " + "; ".join(uncovered)
+        + ". Each task-level acceptance must appear in the acceptance of a static "
+          "verification node recognized structurally (`kind=decision`, `gate` with "
+          "a `reviewer`, or a legacy loop `verify`/`verify2`/`decide` phase) or by "
+          "text hints with role separation. Loop-level acceptance and loop body "
+          "nodes may carry only cycle/slice requirements, not task-level acceptance. "
+          "A root-level `deferred` entry is exempt only with a specific scope reason.")
+    if not _has_any_verification_candidate(tree):
+        message += (
+            " This flat/light workflow has no verification node: add a static "
+            "`kind=decision` step with human authority, or a static `gate` step "
+            "with a `reviewer`.")
+    raise ConflictError(message)
 
 
 def _path_prefix(pattern: str) -> str:

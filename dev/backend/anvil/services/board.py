@@ -183,7 +183,10 @@ def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
             # 新简报不再接受顶层 loop；legacy slices 简报豁免（T21）。
             workflow_service.reject_legacy_top_level_loop(conn, source_task, tree)
             clarification.enforce_plan_shape(conn, source_task, tree)
+            # 展开 brief_refs 序号 → 验收原文并写回草案（D11），再跑覆盖与落点检查。
+            tree = workflow_service.expand_brief_refs(conn, source_task, tree)
             workflow_service.enforce_brief_coverage(conn, source_task, tree)
+            workflow_service.enforce_brief_verification(conn, source_task, tree)
         workflow_service.validate_definition(
             conn, tree, task_id=source_task,
             require_subagent_decisions=not str(created_by).startswith("human"))
@@ -418,7 +421,9 @@ def update_draft(conn: sqlite3.Connection, did: str, tree: dict,
     # 人工编辑同样受已确认 plan_shape 约束（创建/更新/审批三处一致）。
     from . import clarification as clarification_service
     clarification_service.enforce_plan_shape(conn, source_task, tree)
+    tree = workflow_service.expand_brief_refs(conn, source_task, tree)
     workflow_service.enforce_brief_coverage(conn, source_task, tree)
+    workflow_service.enforce_brief_verification(conn, source_task, tree)
     workflow_service.validate_definition(conn, tree, task_id=source_task)
     workflow_service.validate_role_coverage(conn, source_task, tree)
     conn.execute(
@@ -982,7 +987,11 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
                         "subagent_hint: true/false。") from exc
             # 审批是最后一道门：确认草案的出口准则仍覆盖已确认简报（人工可编辑草案）。
             # 放在任何副作用之前，避免门禁失败时留下半套绑定。
+            draft["tree"] = workflow_service.expand_brief_refs(
+                conn, draft["source_task"], draft["tree"])
             workflow_service.enforce_brief_coverage(
+                conn, draft["source_task"], draft["tree"])
+            workflow_service.enforce_brief_verification(
                 conn, draft["source_task"], draft["tree"])
             try:
                 knowledge_binding.apply_cindy_draft(conn, draft["source_task"], draft["tree"])

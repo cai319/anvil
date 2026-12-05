@@ -39,6 +39,7 @@ from .workflow_definition import (  # noqa: F401
     definition_roles,
     preview_participant_sync, sync_workflow_participants, validate_role_coverage,
     validate_definition, reject_legacy_top_level_loop, enforce_brief_coverage,
+    expand_brief_refs, enforce_brief_verification,
     terminate_running_workflows, _terminate_running_workflow,
     _clear_restarted_slice_contexts, create_workflow, _create_workflow_locked
 )
@@ -73,6 +74,7 @@ __all__ = [
     'apply_slice_plan', 'preview_participant_sync', 'sync_workflow_participants',
     'definition_roles', 'validate_role_coverage', 'validate_definition',
     'reject_legacy_top_level_loop', 'enforce_brief_coverage',
+    'expand_brief_refs', 'enforce_brief_verification',
     'terminate_running_workflows',
     'create_workflow', 'RevisionConflict', 'preview_revision', 'apply_revision',
     'explain_dispatch', 'step_prompt', 'advance', 'resume_runs_for_task',

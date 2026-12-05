@@ -280,11 +280,19 @@ async def test_planner_draft_validates_delivery_loop_with_loop_shape(client, app
         delivery = copy.deepcopy(DELIVERY_LOOP)
         delivery["steps"][0]["loop"]["body"][1]["acceptance"] = [
             "每个子 issue 有实现与验证"]
+        # 任务级验收必须落在循环后的静态 decision，而不是只挂在 loop body。
+        delivery["steps"].append({
+            "id": "final", "title": "最终裁决", "role": "pm",
+            "kind": "decision", "depends_on": ["deliver"],
+            "on_reject": ["deliver"],
+            "acceptance": ["每个子 issue 有实现与验证"],
+        })
         draft = board_service.create_draft(
             conn, "交付 loop", delivery,
             created_by="agent:cindy", source_task="T-PLAN-DRAFT",
             kind="workflow")
         assert draft["tree"]["steps"][0]["id"] == "deliver"
         assert draft["tree"]["steps"][0]["loop"]["body"][-1]["id"] == "decide"
+        assert draft["tree"]["steps"][-1]["id"] == "final"
     finally:
         conn.close()

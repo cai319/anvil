@@ -93,6 +93,36 @@
       }
     },
     {
+      "name": "brief.verification_bypassed",
+      "surface": "planning",
+      "description": "Human acknowledged uncovered brief acceptance; the D11 acceptance-landing check is bypassed and recorded.",
+      "required_coordinates": [
+        "task_id"
+      ],
+      "optional_coordinates": [
+        "workflow_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "uncovered": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "check"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
       "name": "context_slot.reaped",
       "surface": "context",
       "description": "A TTL-expired context slot binding was reclaimed.",

@@ -237,11 +237,14 @@ def test_static_slice_entry_string_normalized(conn):
 def test_draft_coverage_by_static_steps(conn):
     _task(conn)
     _brief(conn, ["登录可用", "审计报告发布"])
+    # D11 要求任务级验收落在静态 verify/decide 节点；实现步骤仍各自声明验收。
     draft = _draft(conn, {"steps": [
         {"id": "S1", "title": "实现登录", "role": "dev",
          "acceptance": ["登录可用"]},
         {"id": "S2", "title": "发布报告", "role": "lead",
          "depends_on": ["S1"], "acceptance": ["审计报告发布"]},
+        {"id": "V1", "title": "独立验证", "role": "qa", "depends_on": ["S2"],
+         "acceptance": ["登录可用", "审计报告发布"]},
     ]})
     assert draft["status"] == "pending"
 
@@ -249,13 +252,16 @@ def test_draft_coverage_by_static_steps(conn):
 def test_draft_coverage_by_loop_phase(conn):
     _task(conn)
     # 顶层 loop 只属于 legacy plan_shape=slices 简报（T21）。
+    # 任务级验收由 legacy verify 阶段承接（D11 结构识别）。
     _brief(conn, ["执行产出可复核"], plan_shape="slices")
+    loop = {**LOOP, "verify": {"role": "reviewer",
+                               "acceptance": ["执行产出可复核"]}}
     tree = {
         "steps": [
             {"id": "P1", "title": "切片计划", "role": "lead",
              "kind": "plan_slices"},
         ],
-        "loop": LOOP,
+        "loop": loop,
     }
     draft = _draft(conn, tree)
     assert draft["status"] == "pending"
@@ -310,11 +316,14 @@ def test_update_draft_runs_brief_coverage(conn):
     _task(conn)
     _brief(conn, ["登录可用"])
     draft = _draft(conn, {"steps": [
-        {"id": "S1", "title": "实现", "role": "dev", "acceptance": ["登录可用"]},
+        {"id": "S1", "title": "实现", "role": "dev", "acceptance": ["实现登录"]},
+        {"id": "V1", "title": "独立验证", "role": "qa", "depends_on": ["S1"],
+         "acceptance": ["登录可用"]},
     ]})
     with pytest.raises(ConflictError) as exc:
         board.update_draft(conn, draft["id"], {"steps": [
             {"id": "S1", "title": "实现", "role": "dev", "acceptance": ["别的"]},
+            {"id": "V1", "title": "独立验证", "role": "qa", "depends_on": ["S1"]},
         ]})
     assert "brief coverage" in str(exc.value)
 

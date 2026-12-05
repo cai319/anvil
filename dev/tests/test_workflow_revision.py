@@ -863,7 +863,7 @@ BRIEF_PLAN = {"slices": [
 ]}
 
 
-def _brief_revision_env(tmp_path, tid="T-BRIEF-REV"):
+def _brief_revision_env(tmp_path, tid="T-BRIEF-REV", *, static_acceptance=()):
     conn = connect(str(tmp_path / f"{tid}.db"))
     now = now_iso()
     conn.execute(
@@ -871,18 +871,27 @@ def _brief_revision_env(tmp_path, tid="T-BRIEF-REV"):
         "created_at,updated_at) VALUES (?,?, 'in_progress','confirmed',?,?,?)",
         (tid, "rev", json.dumps(BRIEF_REVISION), now, now))
     conn.commit()
-    wf = wf_service.create_workflow(conn, tid, WF)
+    # 静态最终 decision 承接任务级验收（D11）；可在用例里覆盖为空以触发门禁。
+    steps = [dict(step) for step in WF["steps"]]
+    steps[1] = {
+        **steps[1], "kind": "decision", "on_reject": ["P1"],
+        "acceptance": list(static_acceptance),
+    }
+    wf = wf_service.create_workflow(conn, tid, {**WF, "steps": steps})
     wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
     wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", BRIEF_PLAN)
     return conn, wf["id"]
 
 
 def test_revision_that_drops_brief_coverage_is_rejected(tmp_path):
-    """修订清空唯一切片的 brief_refs 后，已确认简报验收失去覆盖，必须拒绝。"""
-    conn, wid = _brief_revision_env(tmp_path)
+    """修订清空切片与静态最终 decision 的验收后，覆盖门禁必须拒绝。"""
+    conn, wid = _brief_revision_env(
+        tmp_path, static_acceptance=["认证可用"])
     try:
         impact = wf_service.preview_revision(conn, wid, {
             "update_slices": [{"id": "auth", "patch": {"brief_refs": []}}],
+            "patch_steps": [{
+                "step_id": "F1", "fields": {"acceptance": []}}],
         })
         assert impact["safe"] is False
         assert impact["classification"] == "invalid"
@@ -893,8 +902,9 @@ def test_revision_that_drops_brief_coverage_is_rejected(tmp_path):
 
 
 def test_revision_can_relocate_brief_coverage_by_index(tmp_path):
-    """修订可把覆盖移到另一片，按 brief_refs 序号匹配（优先于原文）。"""
-    conn, wid = _brief_revision_env(tmp_path, "T-BRIEF-IDX")
+    """修订可把切片覆盖移到另一片，按 brief_refs 序号匹配（优先于原文）。"""
+    conn, wid = _brief_revision_env(
+        tmp_path, "T-BRIEF-IDX", static_acceptance=["认证可用"])
     try:
         impact = wf_service.preview_revision(conn, wid, {
             "remove_slices": ["auth"],
