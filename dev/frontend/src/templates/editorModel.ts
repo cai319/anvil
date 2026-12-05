@@ -300,6 +300,8 @@ export function definitionFromConcrete(concrete: Record<string, unknown>): {
       contract: raw.contract ? String(raw.contract) : null,
       on_reject: (raw.on_reject as string[]) || [],
       max_rework: raw.max_rework == null ? undefined : Number(raw.max_rework),
+      brief_refs: Array.isArray(raw.brief_refs)
+        ? (raw.brief_refs as (string | number)[]) : undefined,
       subagent_hint: raw.subagent_hint === true,
     };
     if (reviewer) step.reviewer_slot = addSlot(reviewer, `reviewer_${reviewer}`);
@@ -316,6 +318,8 @@ export function definitionFromConcrete(concrete: Record<string, unknown>): {
           title: rawLogical.title ? String(rawLogical.title) : undefined,
           role_slot: logicalRole
             ? addSlot(logicalRole, `logical_${logicalRole}`) : "",
+          brief_refs: Array.isArray(rawLogical.brief_refs)
+            ? (rawLogical.brief_refs as (string | number)[]) : undefined,
         };
       });
       step.loop = { ...stepLoop, body } as TemplateStep["loop"];
@@ -336,6 +340,8 @@ export function definitionFromConcrete(concrete: Record<string, unknown>): {
             entry: (spec.entry as string[]) || [],
             acceptance: (spec.acceptance as string[]) || [],
             max_rework: spec.max_rework == null ? undefined : Number(spec.max_rework),
+            brief_refs: Array.isArray(spec.brief_refs)
+              ? (spec.brief_refs as (string | number)[]) : undefined,
             subagent_hint: spec.subagent_hint === true,
           }]];
         }),
@@ -356,6 +362,11 @@ export function definitionFromConcrete(concrete: Record<string, unknown>): {
     feedback_rules: (concrete.feedback_rules as string[]) || [],
     verification,
     ...(loop ? { loop } : {}),
+    // 编辑草案时必须保留简报覆盖声明，否则保存会被服务端覆盖率门禁拒绝。
+    ...(Array.isArray(concrete.deferred)
+      ? { deferred: concrete.deferred as WorkflowTemplateDefinition["deferred"] } : {}),
+    ...(concrete.brief_coverage_acknowledged === true
+      ? { brief_coverage_acknowledged: true } : {}),
   };
   return { definition, roleMapping: Object.fromEntries(keyToRole) };
 }

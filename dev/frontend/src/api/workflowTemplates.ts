@@ -29,6 +29,8 @@ export interface TemplateStepLogical {
   instructions?: string;
   entry?: string[];
   acceptance?: string[];
+  /** 简报验收覆盖：序号或原文；保存回草案时必须保留。 */
+  brief_refs?: (string | number)[];
   subagent_hint?: boolean;
   [key: string]: unknown;
 }
@@ -62,6 +64,8 @@ export interface TemplateStep {
   contract?: string | null;
   on_reject?: string[];
   max_rework?: number;
+  /** 简报验收覆盖：序号或原文；保存回草案时必须保留。 */
+  brief_refs?: (string | number)[];
   subagent_hint?: boolean;
 }
 
@@ -73,6 +77,7 @@ export interface TemplateLoopPhase {
   entry?: string[];
   acceptance?: string[];
   max_rework?: number;
+  brief_refs?: (string | number)[];
   subagent_hint?: boolean;
 }
 
@@ -94,6 +99,10 @@ export interface WorkflowTemplateDefinition {
   loop?: TemplateLoop | null;
   feedback_rules?: string[];
   verification?: { cell: string; method: string; verifier_slot?: string }[];
+  /** 草案根级简报延期声明；编辑草案时原样保留。 */
+  deferred?: { acceptance?: string; ref?: string; reason?: string }[];
+  /** 人类明确知会覆盖缺口；编辑草案时原样保留。 */
+  brief_coverage_acknowledged?: boolean;
 }
 
 export interface TemplateValidationIssue {

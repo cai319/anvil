@@ -95,6 +95,39 @@ describe("concrete workflow to v1 template", () => {
     ]);
     expect(JSON.stringify(tree)).not.toContain("role_slot");
   });
+
+  it("preserves brief_refs and root deferred when editing a workflow draft", () => {
+    const withCoverage = {
+      ...concrete,
+      deferred: [{ ref: "12", reason: "out of scope" }],
+      steps: concrete.steps.map((step) => step.id === "S2"
+        ? {
+            ...step,
+            brief_refs: [4, 9],
+            loop: {
+              ...step.loop,
+              brief_refs: [11],
+              body: (step.loop?.body ?? []).map((logical) => ({
+                ...logical, brief_refs: [1],
+              })),
+            },
+          }
+        : { ...step, brief_refs: [2] }),
+    };
+    const { definition, roleMapping } = definitionFromConcrete(withCoverage);
+    expect(definition.steps[0].brief_refs).toEqual([2]);
+    expect(definition.steps[1].brief_refs).toEqual([4, 9]);
+    expect(definition.steps[1].loop?.brief_refs).toEqual([11]);
+    expect(definition.steps[1].loop?.body[0].brief_refs).toEqual([1]);
+    expect(definition.deferred).toEqual([{ ref: "12", reason: "out of scope" }]);
+
+    const tree = compileTemplate(definition, roleMapping) as unknown as {
+      steps: Array<{ id: string; brief_refs?: unknown }>;
+      deferred?: unknown;
+    };
+    expect(tree.steps.find((step) => step.id === "S2")?.brief_refs).toEqual([4, 9]);
+    expect(tree.deferred).toEqual([{ ref: "12", reason: "out of scope" }]);
+  });
 });
 
 describe("addLoop", () => {
