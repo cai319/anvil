@@ -5,13 +5,13 @@ import { Icon } from "../components/Icon";
 import { DraftDiffDialog, ImportDialog, VersionDialog } from "./workflowTemplates/WorkflowDialogs";
 import { WorkflowEditor } from "./workflowTemplates/WorkflowEditor";
 import { WorkflowInspector } from "./workflowTemplates/WorkflowInspector";
-import { TemplateV2Editor, TemplateV2Inspector } from "./workflowTemplates/TemplateV2Studio";
 import { useWorkflowTemplatesWorkspace } from "./workflowTemplates/useWorkflowTemplatesWorkspace";
-import { isV2Definition } from "../templates/v2EditorModel";
 
 export function WorkflowTemplates() {
   const ws = useWorkflowTemplatesWorkspace();
-  const v2 = isV2Definition(ws.definition);
+  // v2 模板实现已移除；遇到历史/外部 v2 数据时明确拒绝，不静默降级。
+  const unsupportedV2 = (ws.definition as { schema_version?: number }).schema_version === 2
+    || ws.template?.schema_version === 2;
   const inspectorRef = useRef<HTMLDivElement>(null);
   // 只读模板：除了降低视觉权重，还要把整块 inspector 移出键盘 Tab 顺序。
   useEffect(() => {
@@ -32,6 +32,7 @@ export function WorkflowTemplates() {
     >
       <span className="wft-template-name">{item.name}</span>
       <span className="wft-template-meta">
+        {item.schema_version === 2 ? "不支持 v2 · " : ""}
         {item.published_version ? `v${item.published_version}` : "未发布"}
         {item.has_draft ? " · 草稿" : ""}
         {item.use_mode === "seed" ? " · 规划种子" : item.use_mode === "manual" ? " · 人工套用" : " · 通用"}
@@ -79,13 +80,28 @@ export function WorkflowTemplates() {
           </div>
         </aside>
 
-        {v2 ? <TemplateV2Editor ws={ws} /> : <WorkflowEditor ws={ws} />}
+        {unsupportedV2 ? (
+          <section className="wft-canvas-wrap">
+            <div className="wft-canvas" style={{ padding: 24 }}>
+              <p className="error">
+                该模板使用 schema_version=2（Meeple / Logical Step），当前前端已不再支持 v2 模板。
+              </p>
+              <p className="muted">
+                请改用图形模板（v1）重新导入；现有 v1 模板不受影响。v2 数据不会被自动改写。
+              </p>
+            </div>
+          </section>
+        ) : <WorkflowEditor ws={ws} />}
 
         <aside className="wft-inspector">
-          <div ref={inspectorRef}
-            style={!ws.editable && ws.template ? { pointerEvents: "none", opacity: 0.62 } : undefined}>
-            {v2 ? <TemplateV2Inspector ws={ws} /> : <WorkflowInspector ws={ws} />}
-          </div>
+          {unsupportedV2 ? (
+            <p className="muted" style={{ padding: 12 }}>v2 模板不支持编辑或发布。</p>
+          ) : (
+            <div ref={inspectorRef}
+              style={!ws.editable && ws.template ? { pointerEvents: "none", opacity: 0.62 } : undefined}>
+              <WorkflowInspector ws={ws} />
+            </div>
+          )}
         </aside>
       </div>
 

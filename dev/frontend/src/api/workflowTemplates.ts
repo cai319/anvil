@@ -1,18 +1,18 @@
 import { BASE, authFetch, json, req } from "./http";
 
 /**
- * Legacy v1 Meeple slot（旧字段 `role_slots`）。
+ * 模板 Meeple slot（字段 `role_slots`）。
  *
- * 模板层属于 Meeple；canonical v2 用 `meeple_key` / `meeple_slot` / `default_role`。
- * Role 是工作流层的具体 `role_slug`，由 `meeple_role_binding` 最终绑定。
+ * 模板层属于 Meeple；Role 是工作流层的具体 `role_slug`，
+ * 由 `meeple_role_binding` 最终绑定。
  */
 export interface TemplateRoleSlot {
-  /** Legacy v1 key，例如 role_tester；v2 对应 `meeple_key`。 */
+  /** 模板内的稳定 key，例如 role_tester。 */
   key: string;
   label: string;
-  /** Legacy v1 Meeple 标识（`role_` 前缀的来源）；新模型使用 `meeple_key`。 */
+  /** 模板内 Meeple 标识（`role_` 前缀的来源）。 */
   role?: string;
-  /** Legacy v1 默认建议（等同 v2 `default_role`）；最终绑定由工作流层 `meeple_role_binding` 决定。 */
+  /** 默认建议角色；最终绑定由工作流层 `meeple_role_binding` 决定。 */
   bound_role?: string | null;
   description?: string;
   /** 兼容旧模板：不再作为新模板的主要配置方式。 */
@@ -23,7 +23,7 @@ export interface TemplateRoleSlot {
 export interface TemplateStepLogical {
   id: string;
   title?: string;
-  /** Legacy v1 Meeple 引用；保存时编译回具体 role。 */
+  /** 模板内 Meeple 引用；保存时编译回具体 role。 */
   role_slot: string;
   kind?: string;
   instructions?: string;
@@ -48,7 +48,7 @@ export interface TemplateStepLoop {
 export interface TemplateStep {
   id: string;
   title: string;
-  /** Legacy v1 Meeple 引用；canonical v2 字段为 `meeple_slot`。 */
+  /** 模板内 Meeple 引用。 */
   role_slot: string;
   kind?: "task" | "decision" | "plan_slices";
   /** 步骤级 loop；旧模板没有该字段时继续使用顶层 `loop`。 */
@@ -66,7 +66,7 @@ export interface TemplateStep {
 }
 
 export interface TemplateLoopPhase {
-  /** Legacy v1 Meeple 引用；canonical v2 字段为 `meeple_slot`。 */
+  /** 模板内 Meeple 引用。 */
   role_slot: string;
   title?: string;
   instructions?: string;
@@ -88,97 +88,12 @@ interface TemplateLoop {
 
 export interface WorkflowTemplateDefinition {
   schema_version?: number;
-  /** Legacy v1 Meeple 列表；canonical v2 为 `meeple_slots`。 */
+  /** 模板 Meeple 列表。 */
   role_slots: TemplateRoleSlot[];
   steps: TemplateStep[];
   loop?: TemplateLoop | null;
   feedback_rules?: string[];
   verification?: { cell: string; method: string; verifier_slot?: string }[];
-}
-
-/**
- * Template v2（#228）：模板只含 Meeple 与 Logical Step，不写具体 Role，
- * 也不含 cycle 实例。运行时 cycle 由后续 Split Plan 产生。
- */
-export interface TemplateMeeple {
-  meeple_key: string;
-  label: string;
-  description?: string;
-  /** Canonical default Meeple->Role binding used when no explicit mapping. */
-  default_role?: string | null;
-  /** Legacy read-only alias for `default_role`. */
-  bound_role?: string | null;
-  suggested_roles?: string[];
-}
-
-export type TemplateStepKind = "flat" | "loop" | "split_plan" | "decision";
-export type TemplateLogicalStepKind = "task" | "decision";
-export type TemplateLoopKind = "delivery" | "verification" | "integration" | "refactor";
-export type TemplateDecisionAuthority = "" | "ai" | "human" | "joint";
-export type TemplateRiskLevel = "normal" | "high" | "critical";
-export type DecisionOptionDecision = "approve" | "reject" | "escalate";
-
-export interface TemplateDecisionOption {
-  decision: DecisionOptionDecision;
-  label?: string;
-  requires_note?: boolean;
-}
-
-/** Decision / gate metadata shared by steps and logical steps (#273). */
-export interface TemplateDecisionFields {
-  gate?: boolean;
-  on_reject?: string[];
-  max_rework?: number;
-  decision_authority?: TemplateDecisionAuthority;
-  risk_level?: TemplateRiskLevel;
-  reversible?: boolean;
-  decision_question?: string;
-  decision_options?: TemplateDecisionOption[];
-  escalate?: string[];
-  evidence_required?: boolean;
-}
-
-export interface TemplateLogicalStep extends TemplateDecisionFields {
-  logical_step_id: string;
-  kind?: TemplateLogicalStepKind;
-  title?: string;
-  instructions?: string;
-  meeple_slot?: string;
-  reviewer_meeple?: string | null;
-  verifier_meeple?: string | null;
-  entry?: string[];
-  acceptance?: string[];
-  depends_on?: string[];
-  subagent_hint?: boolean;
-}
-
-export interface TemplateLoopV2 {
-  loop_key: string;
-  loop_kind: TemplateLoopKind;
-  criteria?: { entry?: string[]; acceptance?: string[] };
-  body: TemplateLogicalStep[];
-}
-
-export interface TemplateStepV2 extends TemplateDecisionFields {
-  step_id: string;
-  kind?: TemplateStepKind;
-  title?: string;
-  instructions?: string;
-  meeple_slot?: string;
-  entry?: string[];
-  acceptance?: string[];
-  depends_on?: string[];
-  split_plan_producer_step_id?: string;
-  loop?: TemplateLoopV2;
-  verifier_meeple?: string | null;
-  reviewer_meeple?: string | null;
-  subagent_hint?: boolean;
-}
-
-export interface WorkflowTemplateDefinitionV2 {
-  schema_version: 2;
-  meeple_slots: TemplateMeeple[];
-  steps: TemplateStepV2[];
 }
 
 export interface TemplateValidationIssue {
@@ -254,11 +169,6 @@ export const workflowTemplatesApi = {
     req("POST", "/workflow-templates", body).then((r) => json<WorkflowTemplate>(r)),
   saveWorkflowTemplateDraft: (id: string, body: Record<string, unknown>): Promise<WorkflowTemplate> =>
     req("PUT", `/workflow-templates/${id}/draft`, body).then((r) => json<WorkflowTemplate>(r)),
-  /** 显式把 v1 legacy 模板迁移为 v2 草稿；失败时服务端保持 v1 原样。 */
-  migrateWorkflowTemplateToV2: (id: string, baseRevision?: number): Promise<WorkflowTemplate> =>
-    req("POST", `/workflow-templates/${id}/migrate-v2`, {
-      base_revision: baseRevision,
-    }).then((r) => json<WorkflowTemplate>(r)),
   validateWorkflowTemplate: (id: string, body: Record<string, unknown> = {}): Promise<{ issues: TemplateValidationIssue[] }> =>
     req("POST", `/workflow-templates/${id}/validate`, body).then((r) => json(r)),
   publishWorkflowTemplate: (id: string, changeNote?: string): Promise<WorkflowTemplate> =>
@@ -283,11 +193,10 @@ export const workflowTemplatesApi = {
   }> => authFetch(`${BASE}/workflow-templates/import-sources`).then((r) => json(r)),
   importWorkflowTemplate: (
     sourceKind: "workflow" | "draft", sourceId: string, name?: string,
-    schemaVersion: 1 | 2 = 2,
   ): Promise<WorkflowTemplate> =>
     req("POST", "/workflow-templates/import", {
       source_kind: sourceKind, source_id: sourceId, name,
-      schema_version: schemaVersion,
+      schema_version: 1,
     }).then((r) => json<WorkflowTemplate>(r)),
   setPlanSeed: (taskId: string, templateId: string, version: number): Promise<Record<string, unknown>> =>
     req("POST", `/tasks/${taskId}/plan-seed`, { template_id: templateId, version }).then((r) => json(r)),

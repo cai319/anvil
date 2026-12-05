@@ -30,11 +30,8 @@ describe("legacy v1 template inspector wording", () => {
     expect(LEGACY_COPY).not.toMatch(/Role 名|按 role|一类角色的代表|role 名需为|该 role 名/);
   });
 
-  it("marks v1 role_* fields as legacy compatibility", () => {
-    for (const term of [
-      "legacy", "role_slots", "role_slot", "role_xxx",
-      "meeple_slot", "meeple_key", "default_role",
-    ]) {
+  it("describes the v1 graphical template fields", () => {
+    for (const term of ["v1", "role_slots", "role_slot", "Meeple"]) {
       expect(LEGACY_TEMPLATE_NOTE).toContain(term);
     }
   });

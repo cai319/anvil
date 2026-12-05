@@ -159,7 +159,7 @@ export function ImportDialog({ onClose, onImported }: {
   const importSource = async (kind: "workflow" | "draft", id: string, name: string) => {
     setBusy(true); setError(null);
     try {
-      const created = await api.importWorkflowTemplate(kind, id, `${name} · 模板`, 1);
+      const created = await api.importWorkflowTemplate(kind, id, `${name} · 模板`);
       await onImported(created.id, created.warnings);
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };

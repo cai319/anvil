@@ -2190,24 +2190,6 @@ select { height: var(--control-h); }
   font-size: var(--fs-meta);
   white-space: nowrap;
 }
-.wft-generation-badge {
-  flex: 0 0 auto;
-  padding: 1px 6px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--muted);
-  font-size: var(--fs-meta);
-  line-height: 1.5;
-  white-space: nowrap;
-}
-.wft-generation-badge.legacy {
-  border-color: #a16207;
-  color: #fbbf24;
-}
-.wft-generation-badge.v2 {
-  border-color: #2563eb;
-  color: #93c5fd;
-}
 .wft-toolbar-spacer { flex: 1 1 auto; }
 .wft-canvas {
   position: relative;
@@ -2307,88 +2289,12 @@ select { height: var(--control-h); }
   background: var(--accent-strong);
 }
 
-/* Template v2：Meeple / Logical Step 编辑器（#228），无 Role/cycle 画布。 */
-.wft-v2-studio {
-  display: grid;
-  flex: 1 1 auto;
-  grid-template-columns: minmax(170px, 250px) minmax(0, 1fr);
-  gap: 12px;
-  min-height: 0;
-  margin-top: 8px;
-  overflow: hidden;
-}
-.wft-v2-steps,
-.wft-v2-detail {
-  min-height: 0;
-  padding: 10px;
-  overflow-y: auto;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface);
-}
-.wft-v2-steps h3,
-.wft-v2-detail h3 {
-  margin: 0 0 8px;
-  font-size: var(--fs-sm);
-}
-.wft-v2-step,
-.wft-v2-logical {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  margin-bottom: 6px;
-  padding: 7px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-soft);
-  text-align: left;
-  cursor: pointer;
-}
-.wft-v2-step.active,
-.wft-v2-logical.active {
-  border-color: var(--accent-strong);
-  box-shadow: inset 0 0 0 1px var(--accent-strong);
-}
-.wft-v2-step-kind {
-  color: var(--muted);
-  font-size: var(--fs-meta);
-}
-.wft-v2-detail .field { margin-bottom: 8px; }
-.wft-v2-loop {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border);
-}
-.wft-v2-logicals {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 6px;
-}
-.wft-v2-logical {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 0;
-}
-.wft-v2-logical-editor {
-  margin-top: 8px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-soft);
-}
 .wft-issue-scope {
   margin: 0 4px;
   color: var(--accent-strong);
   font-family: var(--font-mono);
   font-size: var(--fs-meta);
 }
-@media (max-width: 900px) {
-  .wft-v2-studio { grid-template-columns: minmax(0, 1fr); }
-}
-
 .wft-inspector {
   --inspect-control-h: clamp(26px, 0.35vw + 20px, 34px);
   --inspect-control-font: clamp(11.5px, 0.22vw + 8.5px, 13.5px);

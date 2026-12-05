@@ -1,13 +1,12 @@
 /**
- * v1 legacy 模板检查器文案。
+ * 模板检查器文案。
  *
- * 模板层只使用 Meeple / meeple_key / meeple_slot / default_role；Role 是工作流层
- * 的具体 role_slug。v1 的 role_slots / role_slot / role_xxx / bound_role 仅为
- * legacy 兼容，不能继续把 Meeple 当作 Role 教学。
+ * 模板层只使用 Meeple / meeple_key / role_slots / role_slot；Role 是工作流层
+ * 的具体 role_slug，最终由 meeple_role_binding 绑定。
  */
 export const LEGACY_TEMPLATE_NOTE =
-  "legacy v1 兼容视图：role_slots / role_slot / role_xxx 是旧字段，仅用于兼容；"
-  + "新模板请使用 v2 的 Meeple / meeple_slot / meeple_key / default_role。";
+  "当前模板使用 v1 图形字段（role_slots / role_slot）；"
+  + "Meeple 只是模板内的逻辑槽位，保存到工作流时会映射为具体 Role。";
 
 export const MEEPLE_SCOPE_NOTE =
   "Meeple 是模板层的逻辑角色槽位，不是具体 Role。工作流层通过 "
