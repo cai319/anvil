@@ -2831,7 +2831,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   border: 1px solid var(--border-strong);
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 600;
   white-space: nowrap;
 }
 .quality-a { color: var(--green-on-paper, #15803d); border-color: currentColor; }
@@ -2911,7 +2911,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   align-items: start;
   font-size: var(--fs-hint);
 }
-.knowledge-clean-key { color: var(--text-on-paper-muted); font-weight: 650; }
+.knowledge-clean-key { color: var(--text-on-paper-muted); font-weight: 600; }
 .knowledge-clean-before { color: var(--text-on-paper-muted); text-decoration: line-through; }
 .knowledge-clean-after { color: var(--ink-900); }
 .knowledge-clean-arrow { color: var(--text-on-paper-muted); text-align: center; }
@@ -3606,13 +3606,13 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   min-width: 0;
 }
 .wf-contract-mapping-row .wf-contract-role-cell > span:first-child {
-  font-weight: 650;
+  font-weight: 600;
 }
 .wf-contract-role-cell > .muted.mono { color: var(--text-on-paper-muted); }
 .wf-contract-step-title,
 .wf-contract-logical-title {
   min-width: 0;
-  font-weight: 650;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 .wf-contract-arrow {

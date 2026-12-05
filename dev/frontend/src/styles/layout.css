@@ -184,7 +184,7 @@
 .sidebar-credit-org {
   overflow: hidden;
   color: var(--text-on-ink-muted);
-  font-size: clamp(11.5px, 0.14vw + 9.6px, 14px);
+  font-size: clamp(12px, 0.14vw + 10px, 14px);
   font-weight: 700;
   letter-spacing: 0.02em;
   line-height: 1.25;

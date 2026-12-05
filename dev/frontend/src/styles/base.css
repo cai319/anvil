@@ -24,7 +24,7 @@ body {
   color: var(--text-on-ink);
   font-family: var(--font-body);
   font-size: var(--fs-base);
-  line-height: 1.55;
+  line-height: var(--lh-body);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -51,8 +51,8 @@ button {
 }
 
 :focus-visible {
-  outline: 3px solid var(--cyan);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
 }
 
 ::selection {
@@ -70,18 +70,39 @@ p {
 
 h1 {
   font-size: var(--fs-h1);
-  font-weight: 900;
+  font-weight: var(--fw-black);
+  line-height: var(--lh-title);
   letter-spacing: -0.03em;
 }
 
 h2 {
   font-size: var(--fs-h2);
-  font-weight: 850;
+  font-weight: var(--fw-heavy);
+  line-height: var(--lh-title);
 }
 
 h3 {
-  font-size: var(--fs-sm);
-  font-weight: 800;
+  font-size: var(--fs-h3);
+  font-weight: var(--fw-heavy);
+  line-height: var(--lh-title);
+}
+
+h4 {
+  font-size: var(--fs-h4);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-tight);
+}
+
+h5 {
+  font-size: var(--fs-h5);
+  font-weight: var(--fw-bold);
+  line-height: var(--lh-meta);
+}
+
+h6 {
+  font-size: var(--fs-h6);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-meta);
 }
 
 .mono {

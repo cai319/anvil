@@ -82,10 +82,10 @@
   --fs-base: clamp(15px, 0.38vw + 10px, 24px);
   /* 控件文字不跟随正文无限放大；按钮在大屏上保持紧凑。 */
   --fs-control: clamp(12.5px, 0.2vw + 9px, 15px);
-  --fs-control-sm: clamp(11px, 0.15vw + 8.4px, 13px);
+  --fs-control-sm: clamp(12px, 0.15vw + 8.4px, 13px);
   /* 任务卡：列表密度高于正文，标题与辅助信息分开取档。 */
   --fs-card-title: clamp(13.5px, 0.3vw + 9.2px, 17px);
-  --fs-card-meta: clamp(10.5px, 0.15vw + 8.5px, 12.5px);
+  --fs-card-meta: clamp(11px, 0.12vw + 8.8px, 13.5px);
   /* 记录列表里的长正文：比普通正文略小，避免长内容喧宾夺主。 */
   --fs-record: clamp(14px, 0.32vw + 9.4px, 22px);
   --fs-h2: clamp(18px, 0.42vw + 12px, 28px);
@@ -192,6 +192,7 @@
   --fw-bold: 700;
   --fw-heavy: 800;
   --fw-black: 900;
+  --lh-tight: 1.3;
   --lh-title: 1.2;
   --lh-meta: 1.35;
   --lh-hint: 1.45;
