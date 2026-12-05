@@ -43,24 +43,6 @@ const KIND_LABEL: Record<InboxItem["kind"], string> = {
   poc_job: "PoC 审批",
 };
 
-const KIND_COLOR: Record<InboxItem["kind"], string> = {
-  review: "#b91c1c",
-  delegation: "#0369a1",
-  delegation_request: "#0e7490",
-  mention: "#1d4ed8",
-  draft: "#6b21a8",
-  lesson: "#166534",
-  proposal: "#854d0e",
-  gate: "#92400e",
-  decision: "#0f766e",
-  slice_decision: "#c2410c",
-  action: "#be185d",
-  finding: "#a16207",
-  rsi_candidate: "#0369a1",
-  runtime_proposal: "#7c3aed",
-  poc_job: "#be185d",
-};
-
 type Tab = "all" | InboxItem["kind"];
 
 const TABS: { key: Tab; label: string }[] = [
@@ -547,9 +529,9 @@ export function Inbox() {
       {inboxPhase === "empty" && <p className="muted">没有待处理的事项 —— 所有 agent 各自运转中。</p>}
 
       {shown.map((it) => (
-        <div key={it.id} className="card inbox-item" style={{ borderLeft: `3px solid ${KIND_COLOR[it.kind]}` }}>
+        <div key={it.id} className={`card inbox-item inbox-kind-${it.kind}`}>
           <div className="inbox-head">
-            <span className="badge" style={{ background: `${KIND_COLOR[it.kind]}22`, color: KIND_COLOR[it.kind] }}>
+            <span className="badge inbox-kind-badge">
               {KIND_LABEL[it.kind]}
             </span>
             <span className="inbox-title-wrap">

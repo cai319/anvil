@@ -276,9 +276,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
               <ul className="role-version-list">
                 {ws.candidates.map((c) => (
                   <li key={c.id} style={{ alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
-                    <span className="badge" style={{ background: "#e3f2fd", padding: "0 0.4rem", borderRadius: 4 }}>
-                      {c.status}
-                    </span>
+                    <span className="badge badge-info">{c.status}</span>
                     <span className="muted">{c.tier}</span>
                     <span className="mono" style={{ fontSize: "0.78rem" }}>{c.id}</span>
                     <span className="muted">编辑 {(c.edits || []).length}</span>
@@ -504,10 +502,10 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                         onChange={() => ws.toggleVersion(v.version)}
                       />
                       <span className="role-version-no">v{v.version}</span>
-                      {isCurrent && <span className="badge" style={{ background: "#e8f5e9", padding: "0 0.4rem", borderRadius: 4 }}>当前</span>}
-                      {isRsi && <span className="badge" style={{ background: "#e3f2fd", padding: "0 0.4rem", borderRadius: 4 }}>RSI</span>}
-                      {isBaseline && <span className="badge" style={{ background: "#f3e5f5", padding: "0 0.4rem", borderRadius: 4 }}>基线</span>}
-                      {v.kind === "config" && <span className="badge" style={{ background: "#f5f5f5", padding: "0 0.4rem", borderRadius: 4 }}>配置修订</span>}
+                      {isCurrent && <span className="badge tone-green">当前</span>}
+                      {isRsi && <span className="badge badge-info">RSI</span>}
+                      {isBaseline && <span className="badge badge-note">基线</span>}
+                      {v.kind === "config" && <span className="badge tone-gray">配置修订</span>}
                       {v.status && v.status !== "active" && (
                         <span className="muted">{v.status}</span>
                       )}
@@ -522,7 +520,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                         </span>
                       )}
                       {v.integrity_status === "corrupt" && (
-                        <span style={{ color: "#c62828" }}>损坏</span>
+                        <span className="version-corrupt">损坏</span>
                       )}
                       <button
                         className="small role-version-btn"

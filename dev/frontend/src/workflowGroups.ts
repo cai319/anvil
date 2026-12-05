@@ -1,21 +1,8 @@
 import type { WorkflowStep } from "./api/client";
 import type { WorkflowStepStatus } from "./generated/statusVocabulary";
-import { workflowSliceState, workflowStepTone, type StatusTone } from "./roleStatus";
-
-const TONE_COLOR: Record<StatusTone, string> = {
-  orange: "var(--orange)",
-  yellow: "var(--yellow)",
-  red: "var(--red)",
-  green: "var(--green)",
-  gray: "var(--status-gray)",
-};
-const TONE_BG: Record<StatusTone, string> = {
-  orange: "rgba(251,146,60,.16)",
-  yellow: "rgba(250,204,21,.16)",
-  red: "rgba(248,113,113,.16)",
-  green: "rgba(74,222,128,.14)",
-  gray: "rgba(139,132,150,.14)",
-};
+import {
+  TONE_BG, TONE_COLOR, workflowSliceState, workflowStepTone, type StatusTone,
+} from "./roleStatus";
 
 function stepMeta(label: string, status: WorkflowStepStatus) {
   const tone = workflowStepTone(status);

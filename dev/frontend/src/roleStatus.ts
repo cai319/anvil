@@ -4,6 +4,26 @@ import type { RunStatus, TaskRoleState, WorkflowStepStatus } from "./generated/s
 /** 五色语义：橙=处理中，黄=等人工，红=需关注，绿=空闲/成功，灰=未开始/未参与/已结束。 */
 export type StatusTone = "orange" | "yellow" | "red" | "green" | "gray";
 
+/**
+ * tone → 颜色变量的唯一来源。
+ * 组件、图谱和徽标只消费这里，不再各自维护色表；具体色值由 tokens.css 定义。
+ */
+export const TONE_COLOR: Record<StatusTone, string> = {
+  orange: "var(--tone-orange)",
+  yellow: "var(--tone-yellow)",
+  red: "var(--tone-red)",
+  green: "var(--tone-green)",
+  gray: "var(--tone-gray)",
+};
+
+export const TONE_BG: Record<StatusTone, string> = {
+  orange: "var(--tone-orange-bg)",
+  yellow: "var(--tone-yellow-bg)",
+  red: "var(--tone-red-bg)",
+  green: "var(--tone-green-bg)",
+  gray: "var(--tone-gray-bg)",
+};
+
 export interface RoleStatus {
   key: string;
   label: string;

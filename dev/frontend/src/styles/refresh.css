@@ -11,4 +11,43 @@
  */
 
 @layer refresh {
+  /* ── Inbox 种类色：由 inbox-kind-* 类驱动，页面不再内联 hex ───── */
+  .inbox-kind-review { --kind-color: var(--kind-review); --kind-bg: var(--kind-review-bg); }
+  .inbox-kind-delegation { --kind-color: var(--kind-delegation); --kind-bg: var(--kind-delegation-bg); }
+  .inbox-kind-delegation_request { --kind-color: var(--kind-delegation-request); --kind-bg: var(--kind-delegation-request-bg); }
+  .inbox-kind-mention { --kind-color: var(--kind-mention); --kind-bg: var(--kind-mention-bg); }
+  .inbox-kind-draft { --kind-color: var(--kind-draft); --kind-bg: var(--kind-draft-bg); }
+  .inbox-kind-lesson { --kind-color: var(--kind-lesson); --kind-bg: var(--kind-lesson-bg); }
+  .inbox-kind-proposal { --kind-color: var(--kind-proposal); --kind-bg: var(--kind-proposal-bg); }
+  .inbox-kind-gate { --kind-color: var(--kind-gate); --kind-bg: var(--kind-gate-bg); }
+  .inbox-kind-decision { --kind-color: var(--kind-decision); --kind-bg: var(--kind-decision-bg); }
+  .inbox-kind-slice_decision { --kind-color: var(--kind-slice-decision); --kind-bg: var(--kind-slice-decision-bg); }
+  .inbox-kind-action { --kind-color: var(--kind-action); --kind-bg: var(--kind-action-bg); }
+  .inbox-kind-finding { --kind-color: var(--kind-finding); --kind-bg: var(--kind-finding-bg); }
+  .inbox-kind-rsi_candidate { --kind-color: var(--kind-rsi); --kind-bg: var(--kind-rsi-bg); }
+  .inbox-kind-runtime_proposal { --kind-color: var(--kind-runtime-proposal); --kind-bg: var(--kind-runtime-proposal-bg); }
+  .inbox-kind-poc_job { --kind-color: var(--kind-poc); --kind-bg: var(--kind-poc-bg); }
+
+  .inbox-item { border-left: 3px solid var(--kind-color, var(--line-default)); }
+  .inbox-kind-badge {
+    background: var(--kind-bg);
+    color: var(--kind-color);
+    border-color: var(--kind-color);
+  }
+
+  /* ── 辅助徽标（非五色状态 tone） ─────────────────────────────── */
+  .badge.badge-info {
+    background: var(--tone-blue-bg);
+    color: var(--tone-blue-ink);
+    border-color: var(--tone-blue-ink);
+  }
+  .badge.badge-note {
+    background: var(--tone-purple-bg);
+    color: var(--tone-purple-ink);
+    border-color: var(--tone-purple-ink);
+  }
+  .version-corrupt {
+    color: var(--destructive);
+    font-weight: var(--fw-semibold);
+  }
 }

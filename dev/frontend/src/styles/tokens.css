@@ -135,6 +135,45 @@
   --tone-green-bg: rgba(74, 222, 128, 0.18);
   --tone-gray-bg: rgba(139, 132, 150, 0.18);
 
+  /* 信息/注释辅助色（非状态 tone） */
+  --tone-blue: var(--blue);
+  --tone-blue-ink: #1d4ed8;
+  --tone-blue-bg: rgba(96, 165, 250, 0.18);
+  --tone-purple-ink: #6b21a8;
+  --tone-purple-bg: rgba(124, 58, 237, 0.16);
+
+  /* Inbox 种类色：inbox-kind-* 类消费，页面不再内联 hex */
+  --kind-review: #b91c1c;
+  --kind-review-bg: rgba(185, 28, 28, 0.133);
+  --kind-delegation: #0369a1;
+  --kind-delegation-bg: rgba(3, 105, 161, 0.133);
+  --kind-delegation-request: #0e7490;
+  --kind-delegation-request-bg: rgba(14, 116, 144, 0.133);
+  --kind-mention: #1d4ed8;
+  --kind-mention-bg: rgba(29, 78, 216, 0.133);
+  --kind-draft: #6b21a8;
+  --kind-draft-bg: rgba(107, 33, 168, 0.133);
+  --kind-lesson: #166534;
+  --kind-lesson-bg: rgba(22, 101, 52, 0.133);
+  --kind-proposal: #854d0e;
+  --kind-proposal-bg: rgba(133, 77, 14, 0.133);
+  --kind-gate: #92400e;
+  --kind-gate-bg: rgba(146, 64, 14, 0.133);
+  --kind-decision: #0f766e;
+  --kind-decision-bg: rgba(15, 118, 110, 0.133);
+  --kind-slice-decision: #c2410c;
+  --kind-slice-decision-bg: rgba(194, 65, 12, 0.133);
+  --kind-action: #be185d;
+  --kind-action-bg: rgba(190, 24, 93, 0.133);
+  --kind-finding: #a16207;
+  --kind-finding-bg: rgba(161, 98, 7, 0.133);
+  --kind-rsi: #0369a1;
+  --kind-rsi-bg: rgba(3, 105, 161, 0.133);
+  --kind-runtime-proposal: #7c3aed;
+  --kind-runtime-proposal-bg: rgba(124, 58, 237, 0.133);
+  --kind-poc: #be185d;
+  --kind-poc-bg: rgba(190, 24, 93, 0.133);
+
   /* ── 间距 ─────────────────────────────────────── */
   --space-1: 2px;
   --space-2: 4px;
