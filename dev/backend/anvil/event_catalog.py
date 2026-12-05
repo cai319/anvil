@@ -369,6 +369,11 @@ _add("agent_evidence.submitted", "evidence",
 _add("clarification.*", "planning",
      description="Clarification / planning phase lifecycle.",
      payload=_CLARIFICATION_PAYLOAD)
+_add("brief.verification_bypassed", "planning",
+     description="Human acknowledged uncovered brief acceptance; the D11 "
+                 "acceptance-landing check is bypassed and recorded.",
+     payload={"check": "string", "uncovered": "array"},
+     required_payload=("check",))
 
 # ---------------------------------------------------------------------------
 # Message / mention / reply
