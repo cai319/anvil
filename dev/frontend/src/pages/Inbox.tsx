@@ -516,13 +516,17 @@ export function Inbox() {
         </p>
       )}
 
-      <div className="role-picker" style={{ marginBottom: 12 }}>
-        {TABS.map((t) => (
-          <button key={t.key} className={`small ${tab === t.key ? "primary" : ""}`}
-            onClick={() => setTab(t.key)}>
-            {t.label}{countOf(t.key) > 0 ? ` ${countOf(t.key)}` : ""}
-          </button>
-        ))}
+      <div className="tabs tabs-scroll" role="tablist" aria-label="收件箱筛选">
+        {TABS.map((t) => {
+          const count = countOf(t.key);
+          return (
+            <button key={t.key} role="tab" aria-selected={tab === t.key}
+              className={`tab ${tab === t.key ? "active" : ""}`}
+              onClick={() => setTab(t.key)}>
+              {t.label}{count > 0 ? <span className="tab-count">{count}</span> : null}
+            </button>
+          );
+        })}
       </div>
 
       {inboxPhase === "loading" && <p className="muted">加载中…</p>}

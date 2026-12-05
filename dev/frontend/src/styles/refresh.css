@@ -11,6 +11,39 @@
  */
 
 @layer refresh {
+  /* ── 卡片：统一纸面、墨边、圆角与阴影层级 ───────────────────── */
+  .card,
+  .role-card,
+  .run-card,
+  .run-row,
+  .child-task,
+  .inbox-item,
+  .drafts > li,
+  .roles-list li {
+    background: var(--surface-card);
+    border: var(--stroke) solid var(--ink-900);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-card);
+    color: var(--text-paper-primary);
+  }
+
+  /* ── 页签：单一视觉；窄屏单行横向滚动，不再换行堆叠 ─────────── */
+  .tabs,
+  .detail-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+  }
+  .tabs::-webkit-scrollbar,
+  .detail-tabs::-webkit-scrollbar { height: 6px; }
+
+  /* 关闭按钮：统一 32px 命中面积，保留红色贴纸视觉。 */
+  .modal-close {
+    width: 32px;
+    height: 32px;
+  }
+
   /* ── Inbox 种类色：由 inbox-kind-* 类驱动，页面不再内联 hex ───── */
   .inbox-kind-review { --kind-color: var(--kind-review); --kind-bg: var(--kind-review-bg); }
   .inbox-kind-delegation { --kind-color: var(--kind-delegation); --kind-bg: var(--kind-delegation-bg); }

@@ -2614,7 +2614,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 /* ---- Gate / decision review drawer ------------------------------------ */
 .gate-drawer-overlay { align-items: flex-start; justify-content: flex-end; padding: 0; }
 .gate-drawer {
-  width: min(760px, 94vw);
+  width: min(var(--modal-w-md), 94vw);
   height: 100dvh;
   max-height: 100dvh;
   margin: 0;
@@ -2864,7 +2864,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   font-weight: 800;
 }
 .knowledge-quality-coverage { color: var(--text-on-ink-muted); }
-.knowledge-editor { width: min(760px, calc(100vw - 24px)); max-height: 90vh; }
+.knowledge-editor { width: min(var(--modal-w-md), calc(100vw - 24px)); max-height: 90vh; }
 .knowledge-editor .modal-head { flex: none; }
 .knowledge-editor-body {
   overflow-y: auto;
@@ -2892,7 +2892,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 8px;
 }
-.knowledge-clean-modal { width: min(780px, calc(100vw - 24px)); max-height: 90vh; }
+.knowledge-clean-modal { width: min(var(--modal-w-lg), calc(100vw - 24px)); max-height: 90vh; }
 .knowledge-clean-body { overflow-y: auto; }
 .knowledge-clean-titles {
   display: grid;

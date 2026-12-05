@@ -603,7 +603,7 @@ select { height: var(--control-h); }
 
 .modal {
   --modal-pad: clamp(12px, 0.9vw, 18px);
-  width: min(clamp(620px, 50vw, 760px), 94vw);
+  width: min(var(--modal-w-md), 94vw);
   padding: var(--modal-pad);
 }
 /* sticky 头/脚贴住弹窗边框：负偏移抵消 modal padding，避免滚动时内容从
@@ -653,7 +653,7 @@ select { height: var(--control-h); }
 
 /* ── 新建任务：左表单 / 右成员双栏，控件高度与字号固定，避免下拉文字被裁切 ── */
 .modal.modal-flex.new-task-modal {
-  width: min(820px, 94vw);
+  width: min(var(--modal-w-lg), 94vw);
   height: auto;
   max-height: 92vh;
 }
@@ -2593,7 +2593,7 @@ select { height: var(--control-h); }
 .wft-issue.error > span { color: var(--red); }
 .wft-issue.warning > span { color: var(--yellow); }
 .wft-inline-warning { color: var(--yellow); font-size: var(--fs-meta); }
-.wft-import-modal { width: min(720px, 92vw); }
+.wft-import-modal { width: min(var(--modal-w-md), 92vw); }
 .wft-import-heading { margin: 14px 0 6px; font-size: var(--fs-sm); }
 .wft-import-row {
   display: flex;
@@ -2631,7 +2631,7 @@ select { height: var(--control-h); }
 }
 
 /* ── 模板版本 / 语义 Diff ───────────────────────── */
-.wft-version-modal { width: min(820px, 94vw); }
+.wft-version-modal { width: min(var(--modal-w-lg), 94vw); }
 .wft-version-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2985,7 +2985,7 @@ select { height: var(--control-h); }
   border-color: var(--yellow);
   background: rgba(250, 204, 21, 0.12);
 }
-.wf-weight-modal { width: min(560px, 94vw); }
+.wf-weight-modal { width: min(var(--modal-w-sm), 94vw); }
 .wf-weight-options {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -3297,7 +3297,7 @@ details.replay-event-body > div { margin-top: 4px; }
 }
 .token-chip:hover { border-color: var(--yellow); color: var(--text-on-ink); }
 .token-chip:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
-.token-reset-modal { width: min(520px, 94vw); }
+.token-reset-modal { width: min(var(--modal-w-xs), 94vw); }
 
 /* 频道页：窄屏必须上下堆叠（外层 legacy @layer 的网格规则可能被覆盖）。 */
 @media (max-width: 899px) {
