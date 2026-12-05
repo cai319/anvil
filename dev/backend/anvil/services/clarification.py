@@ -58,7 +58,8 @@ def _flag_on() -> bool:
     return bool(getattr(config, "CINDY_CLARIFICATION_ENABLED", True))
 
 
-def _has_workflow(conn: sqlite3.Connection, task_id: str) -> bool:
+def has_workflow(conn: sqlite3.Connection, task_id: str) -> bool:
+    """任务是否已经有 workflow（首次规划阶段已结束）。"""
     return conn.execute(
         "SELECT 1 FROM workflows WHERE task_id=? LIMIT 1", (task_id,)
     ).fetchone() is not None
@@ -154,7 +155,7 @@ def can_clarify(conn: sqlite3.Connection, task_id: str,
         return False
     if not roles_service.is_onboarding(conn, _resolve_planner(task, planner)):
         return False
-    if _has_workflow(conn, task_id):
+    if has_workflow(conn, task_id):
         return False
     if _has_pending_draft(conn, task_id):
         return False
@@ -762,7 +763,7 @@ def mark_stale(conn: sqlite3.Connection, task_id: str, *,
     status = str(task.get("clarification_status") or "none")
     if status not in ("confirmed", "skipped"):
         return None
-    if _has_workflow(conn, task_id):
+    if has_workflow(conn, task_id):
         return None
     current = basis_hash(task)
     if current == task.get("clarification_basis_hash"):
