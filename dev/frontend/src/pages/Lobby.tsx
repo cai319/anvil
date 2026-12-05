@@ -540,6 +540,24 @@ export function Lobby() {
                         </div>
                       )
                     )}
+                    {status === "todo" && (t.assignees?.length ?? 0) === 0 && (
+                      <div className="card-actions">
+                        <button className="small"
+                          onClick={() => act(t.id, () => moveTask(t, "in_progress"))}
+                          disabled={busy === t.id}
+                          title="0 角色任务先由 Cindy 分析并建议角色；与拖到「进行中」等价"
+                        >启动（Cindy 分析）</button>
+                      </div>
+                    )}
+                    {status === "in_progress" && (
+                      <div className="card-actions">
+                        <button className="small"
+                          onClick={() => act(t.id, () => api.submitTask(t.id))}
+                          disabled={busy === t.id}
+                          title="与拖到「待评审」等价"
+                        >提交评审</button>
+                      </div>
+                    )}
                     {status === "in_review" && (
                       <div className="card-actions">
                         <button className="small" onClick={() => act(t.id, () => api.reviewTask(t.id, true))} disabled={busy === t.id}>通过</button>

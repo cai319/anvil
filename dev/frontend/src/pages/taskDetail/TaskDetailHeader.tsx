@@ -34,6 +34,10 @@ function TaskDetailHeaderImpl({ model }: { model: TaskDetailHeaderModel }) {
           title="打开任务回放">
           <Icon name="play" size={14} /> 任务回放
         </a>
+        <a className="small button-like" href={`/tasks/${id}/dossier`}
+          title="打开执行档案（只读快照与导出）">
+          <Icon name="file-text" size={14} /> 执行档案
+        </a>
         {(task.status === "done" || task.status === "closed") && (
           task.archived_at ? (
             <button className="small" disabled={busy}

@@ -431,6 +431,28 @@ export function Inbox() {
               onClick={() => act(it.id, () => api.rejectProposal(raw))}>拒绝</button>
           </>
         );
+      case "delegation_request": {
+        const step = it.meta?.step_title || it.meta?.parent_step_id || "父步骤";
+        return (
+          <>
+            {it.task_id && (
+              <a className="primary small button-like"
+                href={taskTabHref(it.task_id, "workflow")}>查看父步骤</a>
+            )}
+            {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
+            <span className="muted">
+              等待 {it.meta?.assignee || "负责角色"} 在「{step}」创建委派；可在任务工作流查看阻塞关系。
+            </span>
+          </>
+        );
+      }
+      case "rsi_candidate":
+        return (
+          <>
+            <a className="primary small button-like" href="/roles">去角色工坊</a>
+            <span className="muted">在角色详情「演化」页查看候选、层级与评估状态。</span>
+          </>
+        );
       case "runtime_proposal":
         return (
           <>
