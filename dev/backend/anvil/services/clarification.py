@@ -935,6 +935,21 @@ def confirmed_brief(conn: sqlite3.Connection, task_id: str) -> dict | None:
     return brief if isinstance(brief, dict) else None
 
 
+def confirmed_brief_version(conn: sqlite3.Connection, task_id: str) -> int | None:
+    """当前已确认简报版本；无确认简报或版本 < 1 时返回 None。
+
+    只读取 live ``clarification_status`` / ``intent_brief_version``，用于草案
+    创建盖章与审批比对，不读取任何历史简报正文。
+    """
+    row = conn.execute(
+        "SELECT clarification_status, intent_brief_version FROM tasks WHERE id=?",
+        (task_id,)).fetchone()
+    if row is None or str(row["clarification_status"] or "none") != "confirmed":
+        return None
+    version = int(row["intent_brief_version"] or 0)
+    return version if version >= 1 else None
+
+
 def apply_confirmed_weight(conn: sqlite3.Connection, task_id: str,
                            tree: dict) -> dict:
     """把 human 在澄清阶段确认的流程强度写进 workflow 草案。

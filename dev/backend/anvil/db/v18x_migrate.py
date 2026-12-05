@@ -212,6 +212,9 @@ def _ensure_target_schema(conn: sqlite3.Connection) -> None:
         for column in ("slice_id TEXT", "cycle_id TEXT", "loop_item_id TEXT",
                        "brief_version INTEGER"):
             _add_column(conn, "runs", column)
+    # v1.81 #281: draft brief version for approval compare (additive).
+    if "board_drafts" in existing:
+        _add_column(conn, "board_drafts", "brief_version INTEGER")
     # Explicit addresses for manifests that predate #221.
     if "context_manifests" in existing:
         for column in ("slice_id TEXT", "cycle_id TEXT", "loop_item_id TEXT"):
