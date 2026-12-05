@@ -180,6 +180,12 @@ class RestartRecoveryPhases:
                     continue
             if not runs_service.suspended_auto_recoverable(conn, run):
                 continue
+            # v1.81 #282: never resume a pinned planner run whose brief moved on.
+            brief_reason = clarification.planner_brief_current(conn, run)
+            if brief_reason is not None:
+                clarification.fail_run_for_brief_change(
+                    conn, run, brief_reason)
+                continue
             # 上限优先于角色忙判断：已达上限的 run 不该再等角色空闲。
             if attempts > max_attempts:
                 self._exhaust_restart_recovery(conn, run)

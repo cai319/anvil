@@ -2309,6 +2309,21 @@ def _migrate_schema_v172(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_brief_pin_v1(conn: sqlite3.Connection) -> None:
+    """v1.81 #282: nullable ``runs.brief_version`` for planner provenance/expiry.
+
+    Additive only: legacy runs keep NULL and retain today's live brief read.
+    Does not bump SCHEMA_VERSION, does not edit the base DDL, and adds no
+    foreign key -- the value is a plain version scalar compared with
+    ``tasks.intent_brief_version`` at wake/recovery time.
+    """
+    if _setting(conn, "schema.brief_pin_v1"):
+        return
+    _add_column(conn, "runs", "brief_version INTEGER")
+    _set_setting(conn, "schema.brief_pin_v1", "1")
+    conn.commit()
+
+
 def _migrate_inbox_cursor_cycle_v1(conn: sqlite3.Connection) -> None:
     """v1.71 contract: inbox cursor identity moves from ``slice_key`` to ``cycle_key``.
 

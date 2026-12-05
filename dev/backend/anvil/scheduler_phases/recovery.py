@@ -56,6 +56,15 @@ class RecoveryPhases:
             slice_key = run.get("cycle_key")
             attempts = int(run.get("recovery_count") or 0) + 1
             fc = str(run.get("failure_class") or "")
+            # v1.81 #282: pinned planner run whose brief moved on must not be
+            # requeued. Marking exhaustion here also prevents a second human
+            # notification if the cold-wake path already stopped this run.
+            from ..services import clarification as clarification_service
+            brief_reason = clarification_service.planner_brief_current(conn, run)
+            if brief_reason is not None:
+                clarification_service.fail_run_for_brief_change(
+                    conn, run, brief_reason)
+                continue
             # 环境错误只有在修复后（金丝雀重新通过）才允许自动恢复；否则反复重试
             # 只会继续烧模型调用。这里不消耗恢复预算，等 human 修复后自然恢复。
             if fc == "runtime_env_error":
