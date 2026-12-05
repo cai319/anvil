@@ -234,6 +234,14 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
         raise HTTPException(
             status_code=409,
             detail=f"run is {run['status']}; cannot reset a finished run")
+    # v1.81 #282: a pinned planner run whose brief moved on must not be
+    # restarted against the old brief. Matching or legacy NULL pins proceed.
+    brief_reason = services.clarification.planner_brief_current(conn, run)
+    if brief_reason is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="任务简报在规划开始后已变更；重新保存简报会自动新起规划，"
+                   "或重新确认/跳过后再重启。")
     from ..services import daemon as daemon_service
     from ..services import dispatch as dispatch_service
     from ..services import workflow as workflow_service

@@ -499,6 +499,12 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         if prompt is None:
             prompt = (run or {}).get("prompt") or ""
     prompt = prompt or ""
+    # v1.81 #282: a pinned planner run must stop before any brief is rendered if
+    # the live confirmed version/status no longer matches its pin. Legacy runs
+    # with a NULL pin keep today's live-read behavior.
+    if stage == STAGE_PLANNING and run is not None:
+        from . import clarification
+        clarification.require_current_brief(conn, run)
     budget = int(
         budget_chars if budget_chars is not None
         else max(1000, int(config.CIC_COLD_BUDGET_CHARS or 32000)))

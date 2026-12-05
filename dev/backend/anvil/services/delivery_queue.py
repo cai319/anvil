@@ -325,24 +325,37 @@ class DeliveryQueueMixin:
         self._clear_current_locked(r)
         marked = False
         if item.run_id:
-            marked = runs_service.set_status(
-                conn, item.run_id, "failed", ended_at=now_iso(),
-                failure_class="delivery_error",
-                from_statuses=run_status.ACTIVE_RUN_STATUSES,
-            )
-            if marked:
-                run = conn.execute(
-                    "SELECT origin, task_id FROM runs WHERE id=?",
-                    (item.run_id,)).fetchone()
-                if (run is not None
-                        and str(run["origin"] or "") == "clarify"
-                        and run["task_id"]):
-                    # 同步投递失败不会走 process_exit；任务必须从「澄清中」
-                    # 恢复到可重试状态，否则 UI 没有「开始澄清」入口。
-                    from . import clarification
-                    clarification.recover_after_failed_run(
-                        conn, run["task_id"], run_id=item.run_id,
-                        reason=f"delivery failed: {str(error)[:200]}")
+            row = conn.execute(
+                "SELECT origin, task_id, stage, brief_version "
+                "FROM runs WHERE id=?", (item.run_id,)).fetchone()
+            from . import clarification as clarification_service
+            if isinstance(error, clarification_service.BriefExpiredError):
+                # v1.81 #282: a pinned planner run whose live brief moved on is
+                # stopped here. This path also sets recovery exhaustion so the
+                # failed-run recovery query skips it and the human is notified
+                # exactly once (no brief is rendered).
+                run = ({"id": item.run_id, "task_id": item.task_id,
+                        "stage": "planning"}
+                       if row is None else
+                       {"id": item.run_id, "task_id": row["task_id"],
+                        "stage": row["stage"],
+                        "brief_version": row["brief_version"]})
+                marked = clarification_service.fail_run_for_brief_change(
+                    conn, run, error.reason)
+            else:
+                marked = runs_service.set_status(
+                    conn, item.run_id, "failed", ended_at=now_iso(),
+                    failure_class="delivery_error",
+                    from_statuses=run_status.ACTIVE_RUN_STATUSES,
+                )
+                if marked and row is not None:
+                    if (str(row["origin"] or "") == "clarify"
+                            and row["task_id"]):
+                        # 同步投递失败不会走 process_exit；任务必须从「澄清中」
+                        # 恢复到可重试状态，否则 UI 没有「开始澄清」入口。
+                        clarification_service.recover_after_failed_run(
+                            conn, row["task_id"], run_id=item.run_id,
+                            reason=f"delivery failed: {str(error)[:200]}")
         self._audit_session(
             conn, r.role, item.task_id, "queue.delivery_failed",
             {"run_id": item.run_id, "error": str(error)[:500]},

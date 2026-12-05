@@ -398,8 +398,15 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
     )
     if extra_constraint.strip():
         prompt += "\n\n## 规划约束（必须遵守）\n" + extra_constraint.strip()
+    # v1.81 #282: pin the confirmed brief version this planner run plans against.
+    # Skipped clarification and legacy version 0 write NULL (keep live reads).
+    brief_version = None
+    if (str(task.get("clarification_status") or "none") == "confirmed"
+            and int(task.get("intent_brief_version") or 0) >= 1):
+        brief_version = int(task.get("intent_brief_version"))
     run = runs_service.create_run(
-        conn, planner, task_id, prompt=prompt, stage="planning")
+        conn, planner, task_id, prompt=prompt, stage="planning",
+        brief_version=brief_version)
     if orchestrator:
         try:
             orchestrator.pump(db_path, run["id"], "wake", {})

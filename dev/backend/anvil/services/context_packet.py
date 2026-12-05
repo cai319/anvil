@@ -1096,6 +1096,13 @@ def build_context_packet(
 
     elif address.address_type == ADDRESS_TASK_CLARIFY:
         from . import clarification, planning
+        # v1.81 #282: keep this shared planning/clarify branch consistent with
+        # the wake packet. Normal planning delivery goes through the assembler,
+        # but a pinned planning run must never render a stale brief here either.
+        if address.stage == "planning" and address.run_id:
+            run = _fetch_run(conn, address.run_id)
+            if run is not None:
+                clarification.require_current_brief(conn, run)
         brief = None
         status = "none"
         if task:
