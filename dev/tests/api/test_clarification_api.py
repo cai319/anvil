@@ -603,6 +603,8 @@ async def test_edit_confirmed_brief_supersedes_failed_planner_and_starts_new(
     old_planner = next(r for r in runs if r["id"] == old_planner_id)
     assert old_planner["status"] == "failed"
     assert old_planner["recovery_exhausted"] == 1
+    # v1.81 #282: the failed run was pinned to the version it planned against.
+    assert old_planner["brief_version"] == 2
     assert next(r for r in runs if r["id"] == "R-STEP")["recovery_exhausted"] == 0
     assert next(r for r in runs if r["id"] == "R-CLAR")["recovery_exhausted"] == 0
 
@@ -612,6 +614,8 @@ async def test_edit_confirmed_brief_supersedes_failed_planner_and_starts_new(
     new_planner = next(r for r in planner_runs if r["id"] != old_planner_id)
     assert "[anvil:plan]" in (new_planner["prompt"] or "")
     assert new_planner["recovery_exhausted"] == 0
+    # The source-handling replan (#279) carries the newly edited version.
+    assert new_planner["brief_version"] == 3
 
     conn = open_conn(app.state.db_path)
     try:
