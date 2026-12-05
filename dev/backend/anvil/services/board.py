@@ -253,13 +253,18 @@ def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
     tree_version = (
         definition_schema_version(tree)
         if kind == "workflow" and isinstance(tree, dict) else None)
+    # #281: 由服务端盖章当前已确认简报版本；agent 自带的版本字段不采信。
+    brief_version = None
+    if kind in ("workflow", "workflow_revision") and source_task:
+        from . import clarification
+        brief_version = clarification.confirmed_brief_version(conn, source_task)
     did = new_id()
     conn.execute(
         "INSERT INTO board_drafts (id, workspace_id, goal, tree_json, status, created_by, "
-        "created_at, source_task, kind, tree_schema_version) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "created_at, source_task, kind, tree_schema_version, brief_version) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (did, workspace_id, goal, jdumps(tree), "pending", created_by, now_iso(),
-         source_task, kind, tree_version),
+         source_task, kind, tree_version, brief_version),
     )
     conn.commit()
     return get_draft(conn, did)  # type: ignore[return-value]
@@ -308,11 +313,14 @@ def create_revision_draft(conn: sqlite3.Connection, wid: str, intent: dict,
             "impact": impact,
         }
         did = new_id()
+        # #281: 服务端盖章当前已确认简报版本；无确认简报写 NULL。
+        brief_version = clarification.confirmed_brief_version(conn, task_id)
         conn.execute(
             "INSERT INTO board_drafts (id, workspace_id, goal, tree_json, status, "
-            "created_by, created_at, source_task, kind) VALUES (?,?,?,?,?,?,?,?,?)",
+            "created_by, created_at, source_task, kind, brief_version) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
             (did, None, reason, jdumps(tree), "pending", f"agent:{agent}",
-             now_iso(), task_id, "workflow_revision"))
+             now_iso(), task_id, "workflow_revision", brief_version))
         conn.commit()
     sender = roles_service.notification_sender(conn, task_id, f"agent:{agent}")
     tasks_service.mention(
@@ -900,6 +908,20 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
         if draft is None or draft["status"] != "pending":
             raise ConflictError(
                 f"draft {did} is missing or not pending; refresh before approving")
+        kind = draft.get("kind") or "tasks"
+        # #281: 审批前比对草案盖章的简报版本；NULL 版本（legacy/模板）保持现状。
+        if kind in ("workflow", "workflow_revision") and draft.get("source_task"):
+            recorded = draft.get("brief_version")
+            if recorded is not None:
+                from . import clarification as clarification_service
+                current = clarification_service.confirmed_brief_version(
+                    conn, draft["source_task"])
+                if current is None or int(current) != int(recorded):
+                    raise ConflictError(
+                        f"brief changed after this draft was created: draft {did} "
+                        f"recorded brief version {int(recorded)}, current version is "
+                        f"{current if current is not None else 'unconfirmed'}; "
+                        "regenerate the draft against the current brief before approval")
         drafts.append(draft)
     # 角色建议必须先于工作流审批解决。preflight 在任何写入前拦截，
     # 防止 workflow 先执行、角色建议后批准变成无声 no-op。
