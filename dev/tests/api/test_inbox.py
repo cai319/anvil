@@ -116,7 +116,7 @@ async def test_inbox_decision_request_cleared_by_human_decision(client, seeded, 
     await client.post(
         "/api/v1/tasks/T-DEC-MEN/mention",
         json={"target": "human",
-              "message": "请在放行决策卡上点「打回实现与验证返工」"},
+              "message": "请完成放行前的最后一步"},
         headers=auth_headers("pm"))
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
 
@@ -129,8 +129,9 @@ async def test_inbox_decision_request_cleared_by_human_decision(client, seeded, 
             (now, now))
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
-            "status, updated_at) VALUES ('W-DEC','S7','放行','pm','pending',?)",
-            (now,))
+            "status, kind, submitted_at, updated_at) "
+            "VALUES ('W-DEC','S7','放行','pm','pending','decision',?,?)",
+            ("2026-01-01T00:00:00+00:00", now))
         conn.execute(
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
             "status, updated_at) VALUES ('W-DEC','S8','其它决策','qa','pending',?)",

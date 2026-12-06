@@ -145,15 +145,6 @@ def _delegation_requests(conn: sqlite3.Connection) -> list[dict]:
     return out
 
 
-_DECISION_REQUEST_MARKERS = (
-    "决策卡", "放行决策", "打回", "审批", "签字", "人工确认",
-)
-
-
-def _asks_for_decision(message: str) -> bool:
-    return any(marker in message for marker in _DECISION_REQUEST_MARKERS)
-
-
 def _mentions(conn: sqlite3.Connection) -> list[dict]:
     """@human 提及：按 (任务, 发送角色) 各取最新一条。
 
@@ -193,18 +184,22 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             "OR json_extract(payload_json, '$.reply_to')=?) LIMIT 1",
             (tid, r["aid"], r["role_slug"], r["aid"]),
         ).fetchone()
-        # “请在决策卡上打回/放行”这类提醒，人类实际做出该决策后即已处理。
-        # 只认发送角色所属步骤上的决策，避免别的步骤的决策误清本条提醒。
-        decision_handled = None
-        if _asks_for_decision(msg):
-            decision_handled = conn.execute(
-                """SELECT 1 FROM activities d
-                   JOIN workflow_steps ws ON ws.workflow_id=d.workflow_id
-                        AND ws.step_id=d.step_id
-                   WHERE d.task_id=? AND d.id>? AND d.role_slug='human'
-                     AND d.kind='decision' AND ws.role_slug=? LIMIT 1""",
-                (tid, r["aid"], r["role_slug"] or ""),
-            ).fetchone()
+        # 同一事件可能有多个入口：角色 @human 提醒去点决策卡/审核卡，human
+        # 也可能从任务页、收件箱或时间线完成同一决策。按“发送角色在 mention
+        # 之前已提交的人工决策步骤”做事件关联，任一入口完成即视为已处理；
+        # 不依赖提醒文案。其他角色的步骤不会误清本条。
+        decision_handled = conn.execute(
+            """SELECT 1 FROM activities d
+               JOIN workflow_steps ws ON ws.workflow_id=d.workflow_id
+                    AND ws.step_id=d.step_id
+               WHERE d.task_id=? AND d.id>? AND d.role_slug='human'
+                 AND d.kind IN ('decision','review')
+                 AND ws.role_slug=?
+                 AND (ws.kind='decision' OR ws.gate=1)
+                 AND (ws.submitted_at IS NULL OR ws.submitted_at <= ?)
+               LIMIT 1""",
+            (tid, r["aid"], r["role_slug"] or "", r["created_at"]),
+        ).fetchone()
         # board draft 被批准/驳回 → 草案对应的审批提醒已处理。
         approved = conn.execute(
             "SELECT 1 FROM board_drafts WHERE source_task=? "
