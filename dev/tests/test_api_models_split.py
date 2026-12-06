@@ -70,7 +70,9 @@ from anvil import api_models
 # fix touches no model or route.
 # Re-captured for v1.81.2: version-pinned `info.version` only; the unlimited
 # rework default changes no model or route.
-OPENAPI_SHA256 = "53acf85a091d1fcc2f574315ecf74d0b447d9267c811a1ec63c89b81d2c53e50"
+# Re-captured for v1.81.3: version-pinned `info.version` only; delegation dedupe,
+# title fallback and orphan cleanup change no model or route.
+OPENAPI_SHA256 = "6468a206fb54e468db2d993e4bdebfa2bdda7c177a4f8d1ec1c6957731d7e5ee"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
