@@ -8,7 +8,7 @@ Anvil 是一个**单机、单用户**的多 Agent 编排服务：把你本机已
 - **前端**：React + TypeScript + Vite
 - **Agent CLI**：`anvil`，Agent 在自己的工具循环里调用它上报状态
 - **地址**：`http://127.0.0.1:7317`（仅回环）
-- **当前版本**：v1.80.0（v1.8x 执行模型：显式 Slice/Cycle/Loop、离线 v4→v5 转换、canonical 读模型、Context Packet/CIC、证据与发布；`schema.version=5` 数据库只能由 1.8x 打开。升级必须先做离线转换，见 [从 v1.7x 升级到 v1.8x](#25-从-v17x-升级到-v18x)）
+- **当前版本**：v1.81.0（v1.8x 执行模型：显式 Slice/Cycle/Loop、离线 v4→v5 转换、canonical 读模型、Context Packet/CIC、证据与发布；v1.81 增加验收落点检查、简报版本过期检测与等待人工的 workflow 保护。`schema.version=5` 数据库只能由 1.8x 打开。升级必须先做离线转换，见 [从 v1.7x 升级到 v1.8x](#25-从-v17x-升级到-v18x)）
 
 > 内部架构、设计、ADR、实现状态与术语表（GLOSSARY.md）仅本地保留，不随仓库发布。
 
@@ -925,6 +925,7 @@ anvil init
 
 - [docs/cli-reference.md](docs/cli-reference.md)：CLI 命令、参数、规则、错误处理与示例
 - [dev/README.md](dev/README.md)：开发者入口（源码结构、本地开发与测试）
+- [docs/v1.81.0-release.md](docs/v1.81.0-release.md)：v1.81.0 验收落点、简报版本过期检测、回放基线与 reconcile 修复
 - [docs/v1.80.0-release.md](docs/v1.80.0-release.md)：v1.80.0 v1.8x 执行模型、破坏性变更、升级与回退边界
 - [docs/compatibility-v1.8x.md](docs/compatibility-v1.8x.md)：v1.8x 兼容性矩阵（DB/API/CLI/事件/Manifest/离线转换）
 - [docs/v1.80.0-acceptance.md](docs/v1.80.0-acceptance.md)：v1.80.0 验收报告（CTX/R/P、迁移、Windows、性能门禁）

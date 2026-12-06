@@ -4,7 +4,7 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
-## 升级到 v1.80.0（v1.8x 执行模型，离线 v4→v5 转换）
+## 升级到 v1.81.0（v1.8x 执行模型，离线 v4→v5 转换）
 
 > **本版不允许在线迁移。** v1.8x 只打开 `schema.version=5`；检测到 v4/更早数据库时
 > 后端启动与 `anvil upgrade --migrate` 都会失败关闭。v5 库不能被 1.7x 打开。
@@ -23,14 +23,15 @@
    指向新的 v5 数据目录/库，再启动后端。
 5. 自检：
    ```bash
-   anvil --version                 # 预期 anvil 1.80.0
+   anvil --version                 # 预期 anvil 1.81.0
    anvil upgrade --check           # current_version=5, conversion: up-to-date
    curl -s -H "X-Anvil-Session: <token>" http://127.0.0.1:7317/api/v1/system/meta
    anvil upgrade --doctor
    ```
 6. 回退边界：切换前源 v4 未改动，可直接回退；切换后 v5 接收的新事实不会回写 v4，
    切回会丢失这些新增事实。不要让两个版本指向同一个在线库。详见
-   `docs/migration-v1.8x.md` 与 `docs/v1.80.0-release.md`。
+   `docs/migration-v1.8x.md`、`docs/v1.81.0-release.md` 与
+   `docs/v1.80.0-release.md`。
 
 ## 升级到 v1.72.1（WSL/产物导出与 Codex 自检修复）
 
