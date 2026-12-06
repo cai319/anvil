@@ -5,11 +5,10 @@
 - ``workflow_steps.slice_spec_json.deliverables`` 声明的相对路径（file）；
 - ``workflow_steps.artifact_json.files`` 设计/契约步骤的产物文件（artifact）。
 
-三处按 ``(kind, normalized_ref)`` 去重，先出现者（证据优先）保留说明。证据里的
-file/artifact 只要不在 ``work/``、``tests/``、``logs/`` 等过程区，就归为核心交付件。
-自动条目使用确定性 id（step/kind/ref 的稳定哈希），保证文件端点可重复解析。显式
-条目存在 ``task_deliverables`` 表里，人工/角色可增删改；合并时显式条目覆盖同键自动
-条目的标题/说明/来源。聚合逻辑只有这一份实现（API/CLI/页面共用）。
+三处按 ``(kind, normalized_ref)`` 去重，先出现者（证据优先）保留说明。自动条目
+使用确定性 id（step/kind/ref 的稳定哈希），保证文件端点可重复解析。显式条目存在
+``task_deliverables`` 表里，人工/角色可增删改；合并时显式条目覆盖同键自动条目的
+标题/说明/来源。聚合逻辑只有这一份实现（API/CLI/页面共用）。
 
 文件解析只允许任务工作区、repo 根、agent home 之下的真实文件；拒绝 ``..``、
 符号链接逃逸、目录与非文件。
@@ -40,20 +39,6 @@ class DeliverablePathError(ValueError):
 
 class DeliverableConflict(ValueError):
     """同一 (kind, ref) 的显式条目已存在。"""
-
-
-# 过程区路径：工作日志、测试夹具、依赖与运行数据不应进入核心交付件。
-_PROCESS_PREFIXES = (
-    "work/", "tests/", "node_modules/", ".git/", "data/", "tmp/", "logs/",
-)
-
-
-def _is_process_ref(ref: str) -> bool:
-    normalized = str(Path(str(ref).replace("\\", "/")))
-    if normalized.startswith("./"):
-        normalized = normalized[2:]
-    return (normalized in {p.rstrip("/") for p in _PROCESS_PREFIXES}
-            or normalized.startswith(_PROCESS_PREFIXES))
 
 
 def _dedupe_key(kind: str, ref: str) -> str:
@@ -201,10 +186,9 @@ def _artifact_files(raw) -> list[str]:
 def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """当前任务最新执行里证据、切片声明与设计产物的合并条目。
 
-    分类在读取时计算：URL 证据、切片声明、设计/契约产物，以及不在过程区
-    （``_PROCESS_PREFIXES``）的 file/artifact 证据是 core；过程区里的证据是
-    process。同一 (kind, ref) 先出现 process、后出现 core 时把已有条目就地提升
-    为 core，保留先出现的标题/说明/位置与稳定 id。
+    分类在读取时计算：URL 证据、切片声明、设计/契约产物是 core；其余 step
+    evidence 的 file/artifact 是 process。同一 (kind, ref) 先出现 process、后出现
+    core 时把已有条目就地提升为 core，保留先出现的标题/说明/位置与稳定 id。
     """
     wid = _latest_workflow_id(conn, tid)
     if wid is None:
@@ -275,11 +259,9 @@ def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
             kind = str(ev.get("kind") or "").strip().lower()
             ref = str(ev.get("ref") or ev.get("path") or "").strip()
             label = str(ev.get("label") or ev.get("title") or ref)[:240]
-            normalized = _task_relative_ref(conn, tid, kind, ref)
             add(step_id, step_title, role, kind, ref, label,
                 str(ev.get("description") or "")[:2000],
-                "core" if kind == "url" or not _is_process_ref(normalized)
-                else "process", coords)
+                "core" if kind == "url" else "process", coords)
         for ref in _slice_deliverables(row["slice_spec_json"]):
             add(step_id, step_title, role, "file", ref, ref, "", "core", coords)
         for ref in _artifact_files(row["artifact_json"]):
