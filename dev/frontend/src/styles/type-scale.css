@@ -1475,7 +1475,12 @@ select { height: var(--control-h); }
     flex-direction: column;
     min-height: 0;
   }
-  .workflow-view.is-graph { overflow: hidden; }
+  /* 图谱视图填满页签高度，但折叠面板展开后必须能滚到卡片底部：
+     纵向允许滚动，横向仍裁切；可展开的卡片不参与收缩。 */
+  .workflow-view.is-graph { overflow: hidden auto; }
+  .workflow-view.is-graph > .wf-contract,
+  .workflow-view.is-graph > .wf-split-plan,
+  .workflow-view.is-graph > .wf-leases { flex: none; }
   .workflow-view.is-list { overflow-y: auto; }
   .workflow-view.is-exec { overflow-y: auto; }
   /* 图谱模式外层锁高，契约正文必须在面板内滚动，否则绑定/步骤一多就会溢出窗口。 */
