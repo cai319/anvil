@@ -214,7 +214,7 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
   const scale = zoom ?? fitScale;
 
   // 横向布局：层 = 列（从左到右），同层节点纵向并排（可并行）。
-  const { positions, edges, rejectEdges, chips, delegEdges, laneTop, baseHeight, width, height } = useMemo(() => {
+  const { positions, edges, rejectEdges, chips, delegEdges, laneTop, width, height } = useMemo(() => {
     const layers = computeLayers(visualNodes);
     const columns: VisualNode[][] = [];
     for (const n of visualNodes) {
@@ -348,7 +348,7 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
 
     return {
       positions: pos, edges: es, rejectEdges: rs,
-      chips, delegEdges, laneTop, laneHeight, baseHeight,
+      chips, delegEdges, laneTop, laneHeight,
       width: PAD_X * 2 + columns.length * NODE_W + Math.max(0, columns.length - 1) * GAP_X,
       height: chips.length ? laneTop + laneHeight + 8 : baseHeight,
     };
@@ -360,16 +360,16 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
     // 横向布局：按容器高度适配，宽度通过滚轮左右平移。
     const update = () => {
       const available = Math.max(1, el.clientHeight - 8);
-      // 按 DAG 本体（不含运行期委派泳道）适配，避免子任务数量一多
-      // 就把步骤节点缩到不可读；泳道放在画布底部，纵向滚动查看。
-      const s = available / baseHeight;
+      // 有运行期委派时把泳道算进整体高度：DAG + 子任务一起适配，
+      // 不靠内部滚动查看委派。
+      const s = available / height;
       setFitScale(Math.max(0.55, Math.min(1.5, s)));
     };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [baseHeight]);
+  }, [height]);
 
   // 鼠标纵向滚轮转为图谱横向滚动；触控板横向手势保持原生行为。
   useEffect(() => {
@@ -595,7 +595,12 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
             const child = chip.child;
             const unlinked = chip.parentVisualId === null;
             const assignee = child.assignee ? roleName(child.assignee) : "未指派";
-            const meta = `${unlinked ? "未关联父步骤 · " : ""}${assignee} · ${chip.stateLabel}`;
+            // 有 parent_step_id 但当前执行里没有该步骤：来自旧执行，不是没有父步骤。
+            const parentNote = !unlinked ? ""
+              : child.parent_step_id
+                ? `父步骤 ${child.parent_step_id}（旧执行）`
+                : "未关联父步骤";
+            const meta = `${parentNote ? `${parentNote} · ` : ""}${assignee} · ${chip.stateLabel}`;
             return (
               <a
                 key={child.task_id}
