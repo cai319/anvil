@@ -130,6 +130,28 @@ async def test_duplicate_delegation_creation_is_idempotent(client, app):
     assert ids.count(first.json()["id"]) == 1
 
 
+async def test_archived_delegation_is_hidden_from_parent_list(client, app):
+    """归档的委派子任务不再出现在父任务的委派列表里。"""
+    await _seed(client)
+    await _workflow(client, app)
+    created = await _delegation(client, app)
+    assert created.status_code == 201, created.text
+    tid = created.json()["id"]
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE tasks SET status='done', archived_at=? WHERE id=?",
+            ("2026-12-06T00:00:00+00:00", tid))
+        conn.commit()
+    finally:
+        conn.close()
+
+    listed = await client.get(
+        f"{API}/tasks/T-WF/delegations", headers=auth_headers("pm"))
+    assert listed.status_code == 200, listed.text
+    assert tid not in [x["id"] for x in listed.json()]
+
+
 async def test_missing_title_falls_back_to_description(client, app):
     """省略/占位标题不再落成 untitled。"""
     await _seed(client)

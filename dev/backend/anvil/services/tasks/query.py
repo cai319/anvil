@@ -163,6 +163,7 @@ def list_delegations(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
                         ORDER BY x.started_at DESC, x.rowid DESC LIMIT 1)
             WHERE t.parent_id=?
               AND COALESCE(t.type,'') NOT IN ('dispatch','dispatched')
+              AND t.archived_at IS NULL
             ORDER BY t.created_at, t.id""", (parent_id,)).fetchall()
     out: list[dict] = []
     for row in rows:
