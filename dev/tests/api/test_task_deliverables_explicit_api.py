@@ -345,6 +345,24 @@ async def test_explicit_override_of_process_auto_entry_is_core(client, app):
 
 
 @pytest.mark.asyncio
+async def test_explicit_absolute_workspace_path_dedupes_auto_relative(client, app):
+    tid = "T-DEL-ABS-DEDUPE"
+    await _seed_workflow_evidence(client, app, tid, [
+        {"kind": "file", "ref": "docs/spec/rules.md", "label": "自动标题"}])
+
+    absolute = str(task_workspace.path_for(tid) / "docs/spec/rules.md")
+    created = await client.post(f"{API}/tasks/{tid}/deliverables", headers=auth_headers(), json={
+        "kind": "file", "ref": absolute, "title": "人工标题"})
+    assert created.status_code == 201, created.text
+
+    merged = await _list(client, tid)
+    assert merged["count"] == 1
+    assert merged["items"][0]["origin"] == "explicit"
+    assert merged["items"][0]["title"] == "人工标题"
+    assert merged["items"][0]["category"] == "core"
+
+
+@pytest.mark.asyncio
 async def test_explicit_deliverables_are_capped_at_category_level(client, app):
     """按属性分类登记；超过上限拒绝逐文件堆叠。"""
     tid = "T-DEL-CAP"

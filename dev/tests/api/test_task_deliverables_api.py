@@ -232,12 +232,36 @@ async def test_deliverables_classify_core_and_process(client, app):
     body = (await client.get(
         f"{API}/tasks/{tid}/deliverables", headers=auth_headers())).json()
     assert body["count"] == 3
-    assert body["core_count"] == 1          # URL 证据算核心
-    assert body["process_count"] == 2       # 其余 file/artifact 证据算过程
-    assert body["by_category"] == {"core": 1, "process": 2}
+    assert body["core_count"] == 2          # URL 与产品区 artifact 算核心
+    assert body["process_count"] == 1       # work/ 下的过程文件
+    assert body["by_category"] == {"core": 2, "process": 1}
     categories = {item["kind"]: item["category"] for item in body["items"]}
-    assert categories == {"file": "process", "artifact": "process", "url": "core"}
+    assert categories == {"file": "process", "artifact": "core", "url": "core"}
     assert all(item["finding_id"] is None for item in body["items"])
+
+
+@pytest.mark.asyncio
+async def test_deliverables_product_paths_are_core(client, app):
+    tid = "T-DEL-PRODUCT-CORE"
+    wf = await _seed_task_and_workflow(client, tid)
+    await _submit_evidence(client, app, wf, "S1", [
+        {"kind": "file", "ref": "src/main.py", "label": "源码入口"},
+        {"kind": "artifact", "ref": "dist", "label": "构建产物"},
+        {"kind": "file", "ref": "work/run.log", "label": "运行日志"},
+        {"kind": "artifact", "ref": "tests/fixtures", "label": "测试夹具"},
+    ])
+
+    body = (await client.get(
+        f"{API}/tasks/{tid}/deliverables", headers=auth_headers())).json()
+    categories = {item["ref"]: item["category"] for item in body["items"]}
+    assert categories == {
+        "src/main.py": "core",
+        "dist": "core",
+        "work/run.log": "process",
+        "tests/fixtures": "process",
+    }
+    assert body["core_count"] == 2
+    assert body["process_count"] == 2
 
 
 @pytest.mark.asyncio

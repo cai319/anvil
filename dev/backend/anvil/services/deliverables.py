@@ -5,10 +5,11 @@
 - ``workflow_steps.slice_spec_json.deliverables`` 声明的相对路径（file）；
 - ``workflow_steps.artifact_json.files`` 设计/契约步骤的产物文件（artifact）。
 
-三处按 ``(kind, normalized_ref)`` 去重，先出现者（证据优先）保留说明。自动条目
-使用确定性 id（step/kind/ref 的稳定哈希），保证文件端点可重复解析。显式条目存在
-``task_deliverables`` 表里，人工/角色可增删改；合并时显式条目覆盖同键自动条目的
-标题/说明/来源。聚合逻辑只有这一份实现（API/CLI/页面共用）。
+三处按 ``(kind, normalized_ref)`` 去重，先出现者（证据优先）保留说明。证据里的
+file/artifact 只要不在 ``work/``、``tests/``、``logs/`` 等过程区，就归为核心交付件。
+自动条目使用确定性 id（step/kind/ref 的稳定哈希），保证文件端点可重复解析。显式
+条目存在 ``task_deliverables`` 表里，人工/角色可增删改；合并时显式条目覆盖同键自动
+条目的标题/说明/来源。聚合逻辑只有这一份实现（API/CLI/页面共用）。
 
 文件解析只允许任务工作区、repo 根、agent home 之下的真实文件；拒绝 ``..``、
 符号链接逃逸、目录与非文件。
@@ -41,11 +42,42 @@ class DeliverableConflict(ValueError):
     """同一 (kind, ref) 的显式条目已存在。"""
 
 
+# 过程区路径：工作日志、测试夹具、依赖与运行数据不应进入核心交付件。
+_PROCESS_PREFIXES = (
+    "work/", "tests/", "node_modules/", ".git/", "data/", "tmp/", "logs/",
+)
+
+
+def _is_process_ref(ref: str) -> bool:
+    normalized = str(Path(str(ref).replace("\\", "/")))
+    if normalized.startswith("./"):
+        normalized = normalized[2:]
+    return (normalized in {p.rstrip("/") for p in _PROCESS_PREFIXES}
+            or normalized.startswith(_PROCESS_PREFIXES))
+
+
 def _dedupe_key(kind: str, ref: str) -> str:
     # URL 原样比较；文件/产物折叠冗余分隔符，避免同一路径重复堆叠。
     if kind == "url":
         return ref
     return str(Path(ref))
+
+
+def _task_relative_ref(conn: sqlite3.Connection, tid: str, kind: str,
+                       ref: str) -> str:
+    """显式登记的绝对路径折叠为任务工作区相对路径，供去重使用。"""
+    if kind == "url":
+        return ref
+    path = Path(ref)
+    if not path.is_absolute():
+        return str(path)
+    try:
+        row = task_workspace.get(conn, tid)
+        root = (Path(row["path"]) if row and row.get("path")
+                else task_workspace.path_for(tid)).resolve()
+        return str(path.resolve().relative_to(root))
+    except (OSError, ValueError):
+        return str(path)
 
 
 # v1.8x #232: canonical execution coordinate returned with every deliverable.
@@ -169,9 +201,10 @@ def _artifact_files(raw) -> list[str]:
 def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """当前任务最新执行里证据、切片声明与设计产物的合并条目。
 
-    分类在读取时计算：URL 证据、切片声明、设计/契约产物是 core；其余 step
-    evidence 的 file/artifact 是 process。同一 (kind, ref) 先出现 process、后出现
-    core 时把已有条目就地提升为 core，保留先出现的标题/说明/位置与稳定 id。
+    分类在读取时计算：URL 证据、切片声明、设计/契约产物，以及不在过程区
+    （``_PROCESS_PREFIXES``）的 file/artifact 证据是 core；过程区里的证据是
+    process。同一 (kind, ref) 先出现 process、后出现 core 时把已有条目就地提升
+    为 core，保留先出现的标题/说明/位置与稳定 id。
     """
     wid = _latest_workflow_id(conn, tid)
     if wid is None:
@@ -242,9 +275,11 @@ def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
             kind = str(ev.get("kind") or "").strip().lower()
             ref = str(ev.get("ref") or ev.get("path") or "").strip()
             label = str(ev.get("label") or ev.get("title") or ref)[:240]
+            normalized = _task_relative_ref(conn, tid, kind, ref)
             add(step_id, step_title, role, kind, ref, label,
                 str(ev.get("description") or "")[:2000],
-                "core" if kind == "url" else "process", coords)
+                "core" if kind == "url" or not _is_process_ref(normalized)
+                else "process", coords)
         for ref in _slice_deliverables(row["slice_spec_json"]):
             add(step_id, step_title, role, "file", ref, ref, "", "core", coords)
         for ref in _artifact_files(row["artifact_json"]):
@@ -324,12 +359,16 @@ def collect_merged(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """自动 + 显式合并后的条目；显式覆盖同 (kind, normalized_ref)。"""
     auto_items = collect(conn, tid)
     explicit_items = explicit_entries(conn, tid)
-    by_key = {f"{i['kind']}\0{_dedupe_key(i['kind'], i['ref'])}": i
-              for i in explicit_items}
+
+    def key_of(item: dict) -> str:
+        return (f"{item['kind']}\0"
+                f"{_task_relative_ref(conn, tid, item['kind'], item['ref'])}")
+
+    by_key = {key_of(item): item for item in explicit_items}
     merged: list[dict] = []
     used: set[str] = set()
     for item in auto_items:
-        key = f"{item['kind']}\0{_dedupe_key(item['kind'], item['ref'])}"
+        key = key_of(item)
         override = by_key.get(key)
         if override is not None and key not in used:
             merged.append(_merge_entry(item, override))
@@ -337,7 +376,7 @@ def collect_merged(conn: sqlite3.Connection, tid: str) -> list[dict]:
         else:
             merged.append(item)
     for item in explicit_items:
-        key = f"{item['kind']}\0{_dedupe_key(item['kind'], item['ref'])}"
+        key = key_of(item)
         if key not in used:
             merged.append(item)
             used.add(key)
