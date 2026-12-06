@@ -87,26 +87,51 @@ export function DraftWorkflowView({ tree }: { tree: BoardDraft["tree"] }) {
     <div className="draft-workflow-view">
       {note && <div className="muted" style={{ margin: "4px 0" }}>{note}</div>}
       {steps.length > 0 ? (
-        <ul className="muted" style={{ margin: "6px 0", paddingLeft: 18 }}>
-          {steps.map((step) => (
-            <li key={step.id}>
-              {step.id} {step.title}{" -> "}{step.assignment}
-              {step.kind === "plan_slices" ? "（切片计划）" : ""}
-              {step.kind === "decision" ? "（决策）" : ""}
-              {step.dependsOn.length > 0 && `（依赖 ${step.dependsOn.join("、")}）`}
-              {step.entry.length > 0 && (
-                <div className="muted" style={{ margin: "1px 0" }}>
-                  入口：{step.entry.join("；")}
-                </div>
-              )}
-              {step.acceptance.length > 0 && (
-                <div className="muted" style={{ margin: "1px 0" }}>
-                  验收：{step.acceptance.join("；")}
-                </div>
-              )}
-              {step.loop && <LoopBody loop={step.loop} />}
-            </li>
-          ))}
+        <ul className="draft-step-list">
+          {steps.map((step) => {
+            const tags = [
+              step.kind === "plan_slices" ? "切片计划" : "",
+              step.kind === "decision" ? "决策" : "",
+              step.dependsOn.length > 0 ? `依赖 ${step.dependsOn.join("、")}` : "",
+            ].filter(Boolean);
+            const counts = [
+              step.entry.length > 0 ? `入口 ${step.entry.length}` : "",
+              step.acceptance.length > 0 ? `验收 ${step.acceptance.length}` : "",
+              step.loop?.body.length ? `body ${step.loop.body.length}` : "",
+            ].filter(Boolean);
+            return (
+              <li key={step.id}>
+                <details className="draft-step">
+                  <summary title="展开查看入口准则、验收标准与 loop 细节">
+                    <span className="draft-step-head">
+                      <span className="draft-step-id mono">{step.id}</span>
+                      <span className="draft-step-title">{step.title}</span>
+                      <span className="draft-step-role">{step.assignment}</span>
+                      {tags.map((tag) => (
+                        <span className="draft-step-tag" key={tag}>{tag}</span>
+                      ))}
+                    </span>
+                    <span className="draft-step-counts">
+                      {counts.length > 0 ? counts.join(" · ") : "无准则"}
+                    </span>
+                  </summary>
+                  <div className="draft-step-body">
+                    {step.entry.length > 0 && (
+                      <div className="muted">
+                        入口：{step.entry.join("；")}
+                      </div>
+                    )}
+                    {step.acceptance.length > 0 && (
+                      <div className="muted">
+                        验收：{step.acceptance.join("；")}
+                      </div>
+                    )}
+                    {step.loop && <LoopBody loop={step.loop} />}
+                  </div>
+                </details>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
     </div>

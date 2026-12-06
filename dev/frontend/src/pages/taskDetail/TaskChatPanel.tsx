@@ -561,10 +561,20 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                       )}
                     </div>
                   )}
-                  <DraftWorkflowView tree={d.tree} />
-                  {d.tree?.feedback_rules?.length ? (
-                    <div className="muted">反馈路径：{d.tree.feedback_rules.join("；")}</div>
-                  ) : null}
+                  <details className="draft-details">
+                    <summary>
+                      查看草稿详情
+                      {d.tree?.steps?.length
+                        ? `（${d.tree.steps.length} 个步骤）`
+                        : d.tree?.children?.length
+                          ? `（${d.tree.children.length} 个子任务）`
+                          : ""}
+                    </summary>
+                    <DraftWorkflowView tree={d.tree} />
+                    {d.tree?.feedback_rules?.length ? (
+                      <div className="muted">反馈路径：{d.tree.feedback_rules.join("；")}</div>
+                    ) : null}
+                  </details>
                   {(d.role_suggestion_blockers?.length ?? 0) > 0 && (
                     <div className="inbox-blocker">
                       {draftBlockerText(d.role_suggestion_blockers)}
