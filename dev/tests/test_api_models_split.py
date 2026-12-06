@@ -66,7 +66,9 @@ from anvil import api_models
 # documents the failed-planner source handling.
 # Re-captured for v1.81.0: version-pinned `info.version` only; the release bump
 # adds no model or route changes.
-OPENAPI_SHA256 = "18a34f8e687c9f6e5a1ea0c214e5510e45f8011fb79e595dff42b7b74e97d0b3"
+# Re-captured for v1.81.1: version-pinned `info.version` only; the role-state
+# fix touches no model or route.
+OPENAPI_SHA256 = "2bd5eecc31a338dadfb89a72d5ff5d4de39a9aebddfbbf1de4ff2ec7864a0404"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
