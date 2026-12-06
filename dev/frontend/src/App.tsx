@@ -282,8 +282,7 @@ function TokenGate({ onSaved, expired = false }: {
         )}
         <p className="muted">
           首次使用需要人类 token。它由后端启动时生成，默认在数据目录的
-          <code> auth-token</code> 文件中（或由 <code>ANVIL_AUTH_TOKEN</code> 显式指定）。
-          Agent 运行 token 不能用于此页面。
+          <code> auth-token</code> 文件中（或由 <code>ANVIL_AUTH_TOKEN</code>  显式指定）。Agent 运行 token 不能用于此页面。
         </p>
         <label className="field">
           <span>Human token</span>

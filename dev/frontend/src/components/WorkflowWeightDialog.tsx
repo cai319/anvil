@@ -118,8 +118,7 @@ export function WorkflowWeightDialog({ taskId, current, onClose, onApplied }: {
           <div className="wf-weight-restart-note">
             <p>
               已保存为下一次执行使用。当前第 {result.running_execution_no} 次执行仍为
-              {result.running_weight ? WEIGHT_META[result.running_weight].label : "原强度"}。
-              需要立即生效时，可终止并重新执行。
+              {result.running_weight ? WEIGHT_META[result.running_weight].label : "原强度"}。需要立即生效时，可终止并重新执行。
             </p>
             <button className="small danger" disabled={busy} onClick={restart}>
               终止并重新执行

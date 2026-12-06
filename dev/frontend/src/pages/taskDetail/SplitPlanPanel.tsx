@@ -441,8 +441,7 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
             <summary>高级：手动提交/恢复计划</summary>
             <div className="split-plan-form-body" aria-busy={busy !== null}>
               <p className="muted split-plan-form-note">
-                正常流程由生产者角色自动提交；仅在生产者失败、迁移或需要人工
-                恢复时使用。
+                正常流程由生产者角色自动提交；仅在生产者失败、迁移或需要人工恢复时使用。
               </p>
 
               {errorSummary.length > 0 && (

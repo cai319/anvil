@@ -150,8 +150,7 @@ export function WorkflowContractPanel({ model }: { model: TaskDetailModel }) {
               <h4>Meeple → Role 绑定</h4>
               {view.mapping.length === 0 ? (
                 <p className="muted" data-testid="contract-no-mapping">
-                  还没有 Meeple 绑定。绑定由 Cindy 在规划阶段决定，这里只读展示；
-                  需要调整请回到工作流定义修改并重新提交审批。
+                  还没有 Meeple 绑定。绑定由 Cindy 在规划阶段决定，这里只读展示；需要调整请回到工作流定义修改并重新提交审批。
                 </p>
               ) : (
                 <div className="wf-contract-mapping" data-testid="contract-mapping">

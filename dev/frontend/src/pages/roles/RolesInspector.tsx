@@ -169,9 +169,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
       {ws.tab === "evolution" && (
         <div>
           <p className="muted" style={{ margin: "0 0 0.6rem" }}>
-            这里管理角色的 RSI 演进：当前基线、每日收割但尚未固化的工作集、
-            反思候选与回放评估、以及可切换/导出的演进版本。任务执行不在这里，
-            打开 RSI 前此页只读。
+            这里管理角色的 RSI 演进：当前基线、每日收割但尚未固化的工作集、反思候选与回放评估、以及可切换/导出的演进版本。任务执行不在这里，打开 RSI 前此页只读。
           </p>
           <label className="muted" style={{
             display: "inline-flex", alignItems: "center", gap: 6,
@@ -620,8 +618,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
           </div>
           <p className="muted" style={{ margin: "0.7rem 0 0" }}>
             这是只读摘要。实际写入范围 = 任务 repo + 这里列出的白名单
-            （空表示不限制）+ 任务 scope_paths + .anvilignore；
-            它不控制 API/HITL、工具、skill/MCP 或运行时绑定。
+            （空表示不限制）+ 任务 scope_paths + .anvilignore；它不控制 API/HITL、工具、skill/MCP 或运行时绑定。
           </p>
         </section>
       )}

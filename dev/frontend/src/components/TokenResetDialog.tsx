@@ -56,8 +56,7 @@ export function TokenResetDialog({
               <strong>{currentTotal == null ? "—" : currentTotal.toLocaleString("en-US")}</strong>
             </p>
             <p className="muted">
-              清零只把“累计 Token”显示基线移到当前时刻，不会删除 token_usage 历史；
-              任务 Token、执行 Token、性能统计和每日预算闸门不受影响。
+              清零只把“累计 Token”显示基线移到当前时刻，不会删除 token_usage 历史；任务 Token、执行 Token、性能统计和每日预算闸门不受影响。
             </p>
             <p className="muted">这是一个两步确认操作。</p>
           </>

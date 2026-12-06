@@ -101,8 +101,7 @@ function LessonProposeModal({
 
         <div className="modal-flex-body">
         <p className="muted">
-          知识提交前的必须条款：标题、TLDR、正文、通用质量字段与 insight 类型字段
-          必须完整；缺项会被服务端以“知识格式不合法”拒绝。
+          知识提交前的必须条款：标题、TLDR、正文、通用质量字段与 insight 类型字段必须完整；缺项会被服务端以“知识格式不合法”拒绝。
         </p>
         <label className="field">
           <span>标题（一句话结论）</span>
@@ -632,8 +631,7 @@ export function Knowledge() {
             )}
             {sharedHealth?.over_threshold && (
               <p className="muted knowledge-scope-note">
-                共享经验已达软阈值 {sharedHealth.ready}/{lessonHealth?.soft_cap ?? "—"}，
-                建议复审已批准经验；不影响继续审批。
+                共享经验已达软阈值 {sharedHealth.ready}/{lessonHealth?.soft_cap ?? "—"}，建议复审已批准经验；不影响继续审批。
               </p>
             )}
             <div className="knowledge-scope-toolbar">

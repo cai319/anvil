@@ -590,8 +590,7 @@ export function TopicKnowledgeTab({ channels }: { channels: Channel[] }) {
           </span>
         </div>
         <p className="muted knowledge-scope-note">
-          文件是真相（<span className="mono">data/knowledge-repos/&lt;repo&gt;/cards/</span>）；
-          Agent 只能提交草稿，批准、晋升、收割都必须人工操作。
+          文件是真相（<span className="mono">data/knowledge-repos/&lt;repo&gt;/cards/</span>）；Agent 只能提交草稿，批准、晋升、收割都必须人工操作。
         </p>
         {qualitySummary && (
           <QualitySummaryPanel summary={qualitySummary} selectedRepo={selectedRepo} />

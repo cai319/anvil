@@ -715,8 +715,7 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
           {selectedStep.kind === "decision" && (
             <p className="wf-step-note">
               决策步骤（{selectedStep.decision_authority === "human" ? "人工"
-                : selectedStep.decision_authority === "joint" ? "联合" : "AI"}）：
-              通过后解锁下一{CYCLE_TERM}；打回 fix/verify2 重做
+                : selectedStep.decision_authority === "joint" ? "联合" : "AI"}）：通过后解锁下一{CYCLE_TERM}；打回 fix/verify2 重做
               {typeof selectedStep.rework_count === "number"
                 ? `（已重做 ${selectedStep.rework_count}/${selectedStep.max_rework ?? 0}）` : ""}
             </p>

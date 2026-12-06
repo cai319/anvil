@@ -476,8 +476,7 @@ export function Channels() {
               </div>
               <div className="channel-detail-body">
                 <p className="muted">
-                  这些任务没有上一层频道，知识没有共通主题，因此不提供频道知识、资产或参与角色；
-                  归档任务也在这里查看。该视图是内置的，不是真实频道对象，不可删除。
+                  这些任务没有上一层频道，知识没有共通主题，因此不提供频道知识、资产或参与角色；归档任务也在这里查看。该视图是内置的，不是真实频道对象，不可删除。
                 </p>
                 <h3>未绑定任务</h3>
                 <p className="muted">
@@ -596,8 +595,7 @@ export function Channels() {
                         </select>
                       </label>
                       <p className="muted">
-                        知识提交前必须条款：标题、TLDR、正文、通用质量字段与该类型必填字段
-                        必须完整；缺项会被服务端以“知识格式不合法”拒绝。
+                        知识提交前必须条款：标题、TLDR、正文、通用质量字段与该类型必填字段必须完整；缺项会被服务端以“知识格式不合法”拒绝。
                       </p>
                       {[...KNOWLEDGE_QUALITY_FIELDS,
                         ...KNOWLEDGE_CARD_FIELDS[cardKind]].map((f) => (

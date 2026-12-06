@@ -384,8 +384,7 @@ export function TaskKnowledgePanel({ task }: { task: Task }) {
               </select>
             </label>
             <p className="muted hint">
-              知识提交前必须条款：标题、TLDR 与该类型全部必填字段必须完整；
-              缺失会被服务端拒绝（422）。
+              知识提交前必须条款：标题、TLDR 与该类型全部必填字段必须完整；缺失会被服务端拒绝（422）。
             </p>
             {[...KNOWLEDGE_QUALITY_FIELDS,
               ...KNOWLEDGE_CARD_FIELDS[kind]].map((f) => (

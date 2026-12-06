@@ -502,8 +502,7 @@ export function GateReviewDrawer({
                     <p className="muted">
                       manual {planReview.manual_estimate.manual}/
                       {planReview.manual_estimate.total}
-                      （{(planReview.manual_estimate.ratio * 100).toFixed(0)}%，
-                      阈值 {(planReview.manual_estimate.threshold * 100).toFixed(0)}%）
+                      （{(planReview.manual_estimate.ratio * 100).toFixed(0)}%，阈值 {(planReview.manual_estimate.threshold * 100).toFixed(0)}%）
                       {planReview.manual_estimate.exceeds_threshold ? " · 超过阈值" : ""}
                     </p>
                     {planReview.enabling.length === 0 ? (

@@ -168,8 +168,7 @@ export function TaskFindingBoard({
             </span>
           </h2>
           <p className="muted">
-            本任务排查出的安全问题集中在这里。审核者通过 CLI 按固定字段填写，
-            你在这里逐条确认真实问题或误报；全部确认后任务才能最终通过。
+            本任务排查出的安全问题集中在这里。审核者通过 CLI 按固定字段填写，你在这里逐条确认真实问题或误报；全部确认后任务才能最终通过。
           </p>
         </div>
         <div className="finding-board-head-side">
@@ -302,8 +301,7 @@ export function TaskFindingBoard({
           <small className="muted">
             审核者可在自己的 agent 会话中执行
             {" "}<code>anvil finding add --task {taskId} --file finding.json</code>{" "}
-            填写问题，完成后执行 <code>anvil finding complete --summary "..."</code>；
-            即使没有发现问题，也必须显式完成并写明「未发现安全问题」。
+            填写问题，完成后执行 <code>anvil finding complete --summary "..."</code>；即使没有发现问题，也必须显式完成并写明「未发现安全问题」。
           </small>
         </div>
       )}

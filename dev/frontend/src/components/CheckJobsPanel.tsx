@@ -167,8 +167,7 @@ export function CheckJobsPanel({ taskId }: { taskId: string }) {
               {busy ? "提交中…" : "提交检查"}
             </button>
             <span className="muted">
-              标准档、默认断网；放宽网络或自定义镜像需人工批准。
-              command 需声明断言失败退出码；manual 项随 slice/块 spec 交给 decide。
+              标准档、默认断网；放宽网络或自定义镜像需人工批准。command 需声明断言失败退出码；manual 项随 slice/块 spec 交给 decide。
             </span>
           </div>
         </div>

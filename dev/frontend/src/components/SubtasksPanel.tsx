@@ -31,9 +31,7 @@ export function SubtasksPanel({ items, onChanged }: {
       </div>
       {items.length === 0 && (
         <p className="muted">
-          当前任务没有委派或派遣子任务。委派用于另一个角色独立完成一块工作，
-          会阻塞父 step 并需验收；派遣为独立上下文的非阻塞任务，完成后按回切状态处理。
-          并行只读探索优先用运行时 subagent。
+          当前任务没有委派或派遣子任务。委派用于另一个角色独立完成一块工作，会阻塞父 step 并需验收；派遣为独立上下文的非阻塞任务，完成后按回切状态处理。并行只读探索优先用运行时 subagent。
         </p>
       )}
       {Array.from(groups.entries()).map(([key, group]) => (

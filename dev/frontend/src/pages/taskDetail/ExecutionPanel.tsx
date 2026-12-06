@@ -249,9 +249,7 @@ export function ExecutionPanel({ model }: { model: TaskDetailModel }) {
         </button>
       </header>
       <p className="muted exec-note">
-        使用 canonical cycle_id / slice_id；cycle_key 仅为可读标签。
-        Working Set、Evidence 与 Candidate 由后端读模型提供，未就绪时显示占位。
-        此处不展示兄弟 Slice 的原始会话。
+        使用 canonical cycle_id / slice_id；cycle_key 仅为可读标签。Working Set、Evidence 与 Candidate 由后端读模型提供，未就绪时显示占位。此处不展示兄弟 Slice 的原始会话。
       </p>
 
       {loading && !cycles && !slices && (

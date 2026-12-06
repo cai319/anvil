@@ -260,8 +260,7 @@ export function Governance() {
                 : `未启用（${sandbox.strict.detail}）`}
             </p>
             <p className="muted">
-              普通任务派发只需标准档运行时金丝雀通过；严格档仅用于 PoC/动态验证，
-              未启用不会阻断普通任务派发。
+              普通任务派发只需标准档运行时金丝雀通过；严格档仅用于 PoC/动态验证，未启用不会阻断普通任务派发。
             </p>
             {sandbox.strict.backend === "wsl_direct" && (
               <p className="muted">

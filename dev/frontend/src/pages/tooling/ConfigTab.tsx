@@ -90,12 +90,9 @@ export function ConfigTab() {
           <div>
             <h2>问题跟踪服务器</h2>
             <p>
-              配置后，可在任务问题板把 finding 提交到开发问题跟踪系统。
-              填写服务根地址即可，例如 <code>http://xxx.xxx.xxx.xxx/api</code> 或{" "}
+              配置后，可在任务问题板把 finding 提交到开发问题跟踪系统。填写服务根地址即可，例如 <code>http://xxx.xxx.xxx.xxx/api</code> 或{" "}
               <code>http://xxx.xxx.xxx.xxx:5000</code>；系统会自动追加{" "}
-              <code>/draft/bulkCreate</code>，无需填写完整接口路径。
-              测试连接仅检查接口可达性，不会创建草稿。
-              该服务由肖建含（工号 00919930）维护。
+              <code>/draft/bulkCreate</code>，无需填写完整接口路径。测试连接仅检查接口可达性，不会创建草稿。该服务由肖建含（工号 00919930）维护。
             </p>
           </div>
           <span className={`chip ${tracker?.configured ? "is-on" : ""}`}>

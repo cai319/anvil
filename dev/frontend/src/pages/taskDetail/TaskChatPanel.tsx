@@ -659,8 +659,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
             {filteredTimeline.length === 0 && (
               <div className="muted empty">
                 <div>
-                  当前筛选（{TL_FILTERS.find((f) => f.key === tlKind)?.label ?? tlKind}）
-                  下没有交互。
+                  当前筛选（{TL_FILTERS.find((f) => f.key === tlKind)?.label ?? tlKind}）下没有交互。
                 </div>
                 {tlKind === "dialog" && <div>默认只显示评论与 @提及。</div>}
                 {tlKind !== "all" && timeline.length > 0 && (
@@ -1025,8 +1024,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
               )
             ) : (
               <>
-                提示：输入 <strong>@</strong> 会弹出角色选择（上下键选择，Enter 确认）；选中后按 Enter 发送。
-                @角色 消息会按「@提及」发送——时间线标黄并唤醒该角色。
+                提示：输入 <strong>@</strong> 会弹出角色选择（上下键选择，Enter 确认）；选中后按 Enter 发送。@角色 消息会按「@提及」发送——时间线标黄并唤醒该角色。
               </>
             )}
           </p>

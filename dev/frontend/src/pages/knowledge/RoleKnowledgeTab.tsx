@@ -182,8 +182,7 @@ export function RoleKnowledgeTab({ roles }: { roles: Role[] }) {
         </span>
       </div>
       <p className="muted">
-        角色知识归该角色私有，仅作人工审计；来源主题只用于溯源与相关性排序，
-        不是知识库绑定，也不会改变归属。完整文件和版本在角色工坊查看，不会导入其他角色的知识库。
+        角色知识归该角色私有，仅作人工审计；来源主题只用于溯源与相关性排序，不是知识库绑定，也不会改变归属。完整文件和版本在角色工坊查看，不会导入其他角色的知识库。
       </p>
       {error && <p className="error">{error}</p>}
       {loading ? (

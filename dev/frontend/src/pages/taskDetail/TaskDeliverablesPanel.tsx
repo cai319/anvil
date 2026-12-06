@@ -127,8 +127,7 @@ export function TaskDeliverablesPanel({
             </span>
           </h2>
           <p className="muted">
-            核心交付件按属性分组；工作流证据里的过程文件收在折叠区。
-            评审时可直接打开或复制路径。
+            核心交付件按属性分组；工作流证据里的过程文件收在折叠区。评审时可直接打开或复制路径。
           </p>
         </div>
         <div className="deliverables-head-side">
