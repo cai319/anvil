@@ -283,15 +283,23 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
                   <span className="muted">当前没有活跃租约。</span>
                 )}
                 <div className="wf-lease-form">
-                  <input value={reserveInput} onChange={(e) => setReserveInput(e.target.value)}
-                    placeholder="预留路径，逗号分隔：src/a.ts, src/b.ts" />
-                  <button className="small" disabled={!reserveInput.trim()} onClick={() => act(async () => {
-                    const paths = reserveInput.split(",").map((x) => x.trim()).filter(Boolean);
-                    if (!paths.length) return;
-                    await api.reserveTaskPaths(id, paths, "human");
-                    setReserveInput("");
-                    refreshWorkflow();
-                  })}>预留</button>
+                  <label htmlFor="wf-lease-input">预留路径</label>
+                  <div className="wf-lease-form-row">
+                    <input id="wf-lease-input" value={reserveInput}
+                      autoComplete="off" spellCheck={false}
+                      placeholder="src/a.ts, src/b.ts"
+                      onChange={(e) => setReserveInput(e.target.value)} />
+                    <button disabled={!reserveInput.trim()} onClick={() => act(async () => {
+                      const paths = reserveInput.split(",").map((x) => x.trim()).filter(Boolean);
+                      if (!paths.length) return;
+                      await api.reserveTaskPaths(id, paths, "human");
+                      setReserveInput("");
+                      refreshWorkflow();
+                    })}>预留</button>
+                  </div>
+                  <span className="wf-lease-hint">
+                    逗号分隔多个路径；预留给当前任务，避免并发写冲突。
+                  </span>
                 </div>
               </div>
             </details>

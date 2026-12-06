@@ -3283,93 +3283,122 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 /* ===== Cycle Split Plan（issue #217） ===== */
 .wf-split-plan {
   margin: 8px 0 12px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border: var(--stroke) solid var(--ink-900);
   border-radius: var(--radius-sm);
   background: var(--paper-3);
   color: var(--text-on-paper);
   box-shadow: var(--shadow-1);
+  font-size: 14px;
+  line-height: 1.55;
 }
 .wf-split-plan > summary {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-height: 32px;
   cursor: pointer;
   color: var(--text-on-paper);
+  font-size: 14px;
+  line-height: 1.4;
+}
+.wf-split-plan > summary:focus-visible,
+.wf-contract > summary:focus-visible,
+.wf-leases > summary:focus-visible,
+.split-plan-form > summary:focus-visible {
+  outline: 2px solid var(--ink-900);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 .wf-split-plan .muted { color: var(--text-on-paper-muted); }
 .split-plan-body {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   margin-top: 10px;
+}
+.split-plan-body > p.muted {
+  margin: 0;
+  max-width: 78ch;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text-on-paper-soft);
 }
 .split-plan-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 8px 10px;
   border-radius: 6px;
   background: var(--paper-2);
   color: var(--text-on-paper-muted);
-  font-size: var(--fs-hint);
+  font-size: 13px;
+  line-height: 1.5;
 }
 .split-plan-errors {
   margin: 0;
-  padding: 8px 10px 8px 24px;
+  padding: 10px 12px 10px 26px;
   border: 1px solid var(--red);
   border-radius: 6px;
   background: rgba(248, 113, 113, .1);
   color: var(--red);
-  font-size: var(--fs-hint);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
 }
 .split-plan-preview > h4,
 .split-plan-published > h4 {
-  margin: 0 0 6px;
+  margin: 0 0 8px;
+  font-size: var(--fs-h4);
+  line-height: 1.35;
 }
 .split-cycle-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 10px;
+  gap: 12px;
 }
 .split-cycle-card {
-  padding: 8px 10px;
+  padding: 10px 12px;
   border: 1.5px solid var(--ink-900);
   border-radius: 6px;
   background: var(--paper-2);
   color: var(--text-on-paper);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
 }
 .split-cycle-card.is-preview { border-style: dashed; }
 .split-cycle-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 .split-cycle-key {
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--yellow);
   color: var(--ink-900);
+  font-size: var(--fs-meta);
   font-weight: 700;
 }
 .split-cycle-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 .split-cycle-grid section h5 {
-  margin: 0 0 3px;
-  font-size: var(--fs-hint);
+  margin: 0 0 4px;
+  font-size: var(--fs-meta);
+  line-height: 1.4;
   color: var(--text-on-paper-muted);
 }
 .split-cycle-grid ul {
   margin: 0;
   padding-left: 16px;
-  font-size: var(--fs-hint);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
 }
 .split-material-list li {
   display: flex;
@@ -3377,56 +3406,152 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   align-items: center;
   gap: 4px;
 }
-.split-cycle-order { margin-top: 6px; font-size: var(--fs-hint); }
+.split-cycle-order {
+  margin-top: 6px;
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
 .split-plan-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   margin-top: 8px;
 }
+.split-plan-actions button,
+.split-plan-load button {
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 14px;
+}
+.split-plan-actions .muted {
+  max-width: 62ch;
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
+.split-plan-publish-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
 .split-plan-form {
-  margin-top: 4px;
-  padding: 8px 10px;
+  margin-top: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--ink-line);
   border-radius: 6px;
   background: var(--paper-2);
 }
 .split-plan-form > summary {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
   cursor: pointer;
   color: var(--text-on-paper);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.4;
 }
 .split-plan-form-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
+  gap: 14px;
+  margin-top: 10px;
+}
+.split-plan-form-note {
+  margin: 0;
+  max-width: 72ch;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.split-plan-form-error-summary {
+  padding: 10px 12px;
+  border: 1px solid var(--red);
+  border-radius: 6px;
+  background: rgba(248, 113, 113, .1);
+  color: var(--red);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.split-plan-form-error-summary:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 2px;
+}
+.split-plan-form-error-summary ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
 }
 .split-plan-form-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
 }
 .split-plan-form label {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  font-size: var(--fs-hint);
-  color: var(--text-on-paper-muted);
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-on-paper);
 }
-.split-plan-form-row input { min-width: 180px; }
+.split-plan-form input,
+.split-plan-form select {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.split-plan-form select { height: 36px; }
 .split-plan-form-plan textarea {
   width: 100%;
+  min-height: 280px;
+  padding: 10px 12px;
   font-family: var(--font-mono);
-  font-size: var(--fs-hint);
+  font-size: 14px;
+  line-height: 1.55;
+  resize: vertical;
+  tab-size: 2;
+}
+.split-plan-field-hint {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-on-paper-muted);
+}
+.split-plan-field-error {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--red);
 }
 .split-plan-load {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--ink-line);
+  border-radius: 6px;
+  background: var(--paper-2);
+}
+.split-plan-load label {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.split-plan-load-row {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  margin-top: 4px;
+  gap: 8px;
 }
-.split-plan-load input { min-width: 220px; }
+.split-plan-load input {
+  flex: 1 1 240px;
+  min-width: 0;
+  min-height: 36px;
+  font-size: 14px;
+}
 
 /* ===== Workflow 契约视图（issue #229） =====
  * 与其他工作流子面板（循环列表 / Split Plan / 执行看板）共用同一套
@@ -3443,8 +3568,8 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   background: var(--paper-3);
   color: var(--text-on-paper);
   box-shadow: var(--shadow-1);
-  font-size: var(--fs-sm);
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.55;
   white-space: normal;
 }
 .wf-contract > summary {
@@ -3455,7 +3580,7 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   gap: 8px 12px;
   cursor: pointer;
   color: var(--text-on-paper);
-  font-size: var(--fs-sm);
+  font-size: 14px;
   line-height: 1.4;
 }
 .wf-contract-summary-main {
