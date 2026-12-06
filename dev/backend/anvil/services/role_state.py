@@ -63,6 +63,12 @@ def _workflow_signal(steps: list[dict], role: str, slice_key: str | None,
         "running": any(s.get("status") == "running" for s in selected),
         "submitted": any(s.get("status") == "submitted" for s in selected),
         "pending": any(s.get("status") == "pending" for s in selected),
+        # 决策步骤重做耗尽后，步骤是 failed，但真正需要的是 human 决定
+        # “继续返工 / 调整 / 终止”；角色状态不应显示成 agent 执行失败。
+        "needs_human": any(
+            s.get("status") == "failed"
+            and s.get("failure_reason") == "rework_exhausted"
+            for s in selected),
         "all_done": bool(selected) and all(
             s.get("status") in ("approved", "skipped") for s in selected),
     }
@@ -123,6 +129,8 @@ def derive_task_role_state(
         state = "closed"
     elif task_done:
         state = "done"
+    elif signal["needs_human"]:
+        state = "waiting_human"
     elif failed:
         state = "rework" if signal["rejected"] and not signal["failed"] else "failed"
     elif queued > 0:

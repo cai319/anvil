@@ -46,6 +46,8 @@ interface WorkflowRoleSignal {
   submitted: boolean;
   pending: boolean;
   allDone: boolean;
+  /** 决策步骤返工耗尽：步骤是 failed，但等的是人工决定，不是 agent 失败。 */
+  needsHuman: boolean;
 }
 
 function workflowRoleSignal(
@@ -65,6 +67,8 @@ function workflowRoleSignal(
     running: steps.some((s) => s.status === "running"),
     submitted: steps.some((s) => s.status === "submitted"),
     pending: steps.some((s) => s.status === "pending"),
+    needsHuman: steps.some((s) => s.status === "failed"
+      && s.failure_reason === "rework_exhausted"),
     allDone: steps.length > 0
       && steps.every((s) => s.status === "approved" || s.status === "skipped"),
   };
@@ -139,6 +143,7 @@ export function taskRoleState(input: TaskRoleStateInput): RoleStatus {
   if (workingHere) key = "working";
   else if (taskClosed) key = "closed";
   else if (taskDone) key = "done";
+  else if (wf.needsHuman) key = "waiting_human";
   else if (failed) key = wf.rejected && !wf.failed ? "rework" : "failed";
   else if (queued > 0) key = "queued";
   else if (wf.retryWait) key = "retry";

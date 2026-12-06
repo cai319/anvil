@@ -38,6 +38,14 @@ def test_failed_and_rework():
     assert _state(steps=[{"role_slug": "dev", "step_id": "S1", "status": "rejected"}]) == "rework"
 
 
+def test_rework_exhausted_waits_for_human_not_failed():
+    """重做耗尽是人工决策点，不是 agent 执行失败。"""
+    assert _state(steps=[{
+        "role_slug": "dev", "step_id": "S7", "status": "failed",
+        "failure_reason": "rework_exhausted",
+    }]) == "waiting_human"
+
+
 def test_queued_before_retry_and_waiting_human():
     runtime = {"alive": True, "status": "idle", "queue": [{"task_id": "T1"}]}
     assert _state(runtime=runtime) == "queued"
