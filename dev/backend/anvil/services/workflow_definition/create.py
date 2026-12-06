@@ -51,13 +51,17 @@ def terminate_running_workflows(conn: sqlite3.Connection, task_id: str,
 
 
 def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
-                                now: str) -> None:
-    """终止一次执行但保留其 workflow/step/run 历史。终态 workflow 不可再终止。"""
+                                now: str) -> bool:
+    """终止一次执行但保留其 workflow/step/run 历史。终态 workflow 不可再终止。
+
+    返回 workflow 是否真正完成 running -> terminated 的状态迁移；reconcile
+    repair 用它判断 changed 计数，避免对已终态的 workflow 虚增。
+    """
     from .. import runs as runs_service
     current = conn.execute(
         "SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()
     if current is None or current["status"] != "running":
-        return
+        return False
     for st in conn.execute(
         "SELECT run_id FROM workflow_steps WHERE workflow_id=? "
         "AND status IN ('running','submitted')", (wid,)
@@ -86,7 +90,7 @@ def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
             conn, wid, row["step_id"], reason="execution_terminated")
     wf = conn.execute(
         "SELECT task_id, execution_no FROM workflows WHERE id=?", (wid,)).fetchone()
-    workflow_state.transition_workflow(
+    terminated = workflow_state.transition_workflow(
         conn, wid, "terminated", from_statuses=("running",),
         fields={"termination_reason": reason, "terminated_at": now,
                 "finished_at": now}, now=now)
@@ -99,6 +103,7 @@ def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
             payload={"reason": reason, "cancelled_decisions": cancelled},
         )
         dossier.persist(conn, wid, commit=False)
+    return bool(terminated)
 
 
 def _clear_restarted_slice_contexts(conn: sqlite3.Connection, task_id: str) -> None:

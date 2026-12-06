@@ -73,6 +73,12 @@ def repair_reconcile(body: dict, request: Request, conn=Depends(get_db),
         raise HTTPException(
             status_code=422,
             detail="confirm_run_ids must be a list of run ids")
+    confirm_workflow_ids = body.get("confirm_workflow_ids") or []
+    if not isinstance(confirm_workflow_ids, list) or not all(
+            isinstance(wid, str) for wid in confirm_workflow_ids):
+        raise HTTPException(
+            status_code=422,
+            detail="confirm_workflow_ids must be a list of workflow ids")
     # 报告时快照：客户端可回传 GET /system/reconcile 的结果，修复按该快照里的
     # 状态集合做 CAS，并逐行重读跳过报告后已变化的行（P0 对账语义）。
     snapshot = body.get("snapshot")
@@ -88,6 +94,7 @@ def repair_reconcile(body: dict, request: Request, conn=Depends(get_db),
             detail="state_drift repair requires the lifecycle orchestrator")
     return reconcile.repair(
         conn, action, actor=auth.role or "human",
-        confirm_run_ids=confirm_run_ids, snapshot=snapshot,
+        confirm_run_ids=confirm_run_ids,
+        confirm_workflow_ids=confirm_workflow_ids, snapshot=snapshot,
         orchestrator=getattr(request.app.state, "orchestrator", None),
         db_path=getattr(request.app.state, "db_path", None))

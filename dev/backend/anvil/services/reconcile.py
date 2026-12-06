@@ -32,6 +32,52 @@ def _is_waiting_human(status, suspend_kind) -> bool:
             and suspend_kind == WAITING_HUMAN_SUSPEND_KIND)
 
 
+def _workflow_waiting_human(conn: sqlite3.Connection, workflow_id: str,
+                            task_id: str | None) -> bool:
+    """该 running workflow 是否正在等人类，而不是陈旧。
+
+    三种信号都认：新的 pending 决策、旧式 suspended/waiting_human run、以及
+    更旧的「最后一条 @human 无人回复」启发式。任务已结束或归档时不豁免，
+    避免等待中的 workflow 永久残留。
+    """
+    if not task_id:
+        return False
+    task = conn.execute(
+        "SELECT status, archived_at FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if task is None:
+        return False
+    if (str(task["status"] or "") in ("done", "closed")
+            or task["archived_at"]):
+        return False
+
+    from . import slice_decisions
+    if slice_decisions.pending_for_workflow(conn, workflow_id):
+        return True
+
+    suspended = conn.execute(
+        "SELECT 1 FROM runs WHERE workflow_id=? AND status='suspended' "
+        "AND suspend_kind=? LIMIT 1",
+        (workflow_id, WAITING_HUMAN_SUSPEND_KIND)).fetchone()
+    if suspended is not None:
+        return True
+
+    # legacy：decision_requests 之前的 @human 等待仍由时间线启发式识别。
+    from . import tasks as tasks_service
+    runs = conn.execute(
+        "SELECT role_slug, step_id, cycle_key, started_at FROM runs "
+        "WHERE workflow_id=? AND status IN ('running','submitted')",
+        (workflow_id,)).fetchall()
+    for run in runs:
+        if not run["role_slug"]:
+            continue
+        if tasks_service.waiting_for_human(
+                conn, task_id, run["role_slug"],
+                slice_key=run["cycle_key"], step_id=run["step_id"],
+                since=run["started_at"]):
+            return True
+    return False
+
+
 def _parse(value) -> datetime | None:
     if not value:
         return None
@@ -99,7 +145,8 @@ def report(conn: sqlite3.Connection, *, now: str | None = None,
 
     ``waiting_human`` 的 suspended run 是 HITL 等待，不是陈旧；默认从
     ``stale_runs`` 中排除，仅在 ``include_waiting_human=True``（修复时逐条确认）
-    时纳入。
+    时纳入。同一个开关也作用于 ``stale_workflows``：正在等 pending 决策、
+    suspended/waiting_human run 或旧式 @human 回复的 workflow 默认不算陈旧。
     """
     stamp = _parse(now) or datetime.now(timezone.utc)
     hours = float(config.RECONCILE_STALE_HOURS if stale_hours is None else stale_hours)
@@ -128,14 +175,17 @@ def report(conn: sqlite3.Connection, *, now: str | None = None,
         or not _is_waiting_human(r["status"], r["suspend_kind"])
     ]
 
-    stale_workflows = [
-        {"workflow_id": r["id"], "task_id": r["task_id"],
-         "status": r["status"], "updated_at": r["updated_at"]}
-        for r in conn.execute(
+    stale_workflows = []
+    for r in conn.execute(
             "SELECT id, task_id, status, updated_at FROM workflows "
             "WHERE status='running' AND updated_at IS NOT NULL "
-            "AND updated_at < ? ORDER BY updated_at", (cutoff,)).fetchall()
-    ]
+            "AND updated_at < ? ORDER BY updated_at", (cutoff,)).fetchall():
+        if (not include_waiting_human
+                and _workflow_waiting_human(conn, r["id"], r["task_id"])):
+            continue
+        stale_workflows.append({
+            "workflow_id": r["id"], "task_id": r["task_id"],
+            "status": r["status"], "updated_at": r["updated_at"]})
 
     missing_runtimes = [
         {"role_slug": r["role_slug"], "task_key": r["task_key"],
@@ -181,13 +231,16 @@ def report(conn: sqlite3.Connection, *, now: str | None = None,
 
 def repair(conn: sqlite3.Connection, action: str, *, actor: str = "human",
            now: str | None = None, confirm_run_ids=None,
-           snapshot: dict | None = None, orchestrator=None,
-           db_path: str | None = None) -> dict:
+           confirm_workflow_ids=None, snapshot: dict | None = None,
+           orchestrator=None, db_path: str | None = None) -> dict:
     """执行一个明确授权的修复动作；写审计并返回修复前后对账。
 
     ``snapshot`` 允许调用方传入此前获取的报告：修复按该快照中的状态集合做
     CAS，并逐行重读、跳过报告后已变化的行。``confirm_run_ids`` 是人工对
     ``waiting_human`` suspended run 的逐条确认；未确认的默认不修复。
+    ``confirm_workflow_ids`` 同理：正在等人工的 workflow 默认不终止，只有
+    被显式点名的才终止。要确认一个默认被豁免的 workflow，请省略 snapshot，
+    或传入 `include_waiting_human=True` 的报告。
 
     ``state_drift`` 修复需要图编排器（``orchestrator`` + ``db_path``），因为
     任务/run 状态漂移必须 pump 生命周期图才能推进，而不是只改 DB 行。该动作
@@ -238,10 +291,23 @@ def repair(conn: sqlite3.Connection, action: str, *, actor: str = "human",
                 changed += 1
     elif action == "stale_workflows":
         from . import workflow as workflow_service
-        for row in before["stale_workflows"]:
-            workflow_service._terminate_running_workflow(
-                conn, row["workflow_id"], "reconcile_stale", stamp)
-            changed += 1
+        confirmed = {str(wid) for wid in (confirm_workflow_ids or ())}
+        # 与 stale_runs 同口径：默认报告已排除等待人工的 workflow；显式确认
+        # 时使用包含 waiting-human 的报告，但仍逐条重读当前状态。
+        source = snapshot if snapshot is not None else report(
+            conn, now=stamp, include_waiting_human=True)
+        for row in source["stale_workflows"]:
+            wid = row["workflow_id"]
+            current = conn.execute(
+                "SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()
+            if current is None or current["status"] != "running":
+                continue
+            if (wid not in confirmed
+                    and _workflow_waiting_human(conn, wid, row["task_id"])):
+                continue
+            if workflow_service._terminate_running_workflow(
+                    conn, wid, "reconcile_stale", stamp):
+                changed += 1
     elif action == "legacy_context_slots":
         cur = conn.execute(
             "DELETE FROM role_task_sessions "
