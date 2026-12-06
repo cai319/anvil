@@ -1651,6 +1651,73 @@ select { height: 34px; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 运行期委派子任务：小块 + 虚线派生线，与步骤/循环节点区分。 */
+.wf-legend-dash {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  border-top: 1.5px dashed var(--text-on-ink-faint);
+  vertical-align: middle;
+}
+.wf-graph .wf-deleg-chip {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
+  overflow: hidden;
+  background: var(--paper-3);
+  border: 1.5px dashed var(--ink-900);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-1);
+  color: var(--ink-900);
+  text-decoration: none;
+}
+.wf-graph .wf-deleg-chip:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: var(--shadow-2);
+}
+.wf-graph .wf-deleg-chip:focus-visible {
+  outline: 2px solid var(--tone-yellow);
+  outline-offset: 2px;
+}
+.wf-graph .wf-deleg-chip.is-unlinked {
+  border-style: dotted;
+  opacity: 0.92;
+}
+.wf-graph .wf-deleg-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+.wf-graph .wf-deleg-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+.wf-graph .wf-deleg-title {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wf-graph .wf-deleg-meta {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-on-paper-muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wf-deleg-lane-title {
+  fill: var(--text-on-ink-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+}
 .wf-slice-row-btn { color: var(--text-on-paper); }
 .wf-slice-row-btn:hover { background: var(--paper-hover); }
 .wf-slice-row-btn.active { background: var(--paper-2); }

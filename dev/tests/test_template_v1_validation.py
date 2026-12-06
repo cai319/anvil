@@ -30,6 +30,27 @@ def _definition(body_role_slot: str | None = "role_auditor"):
     }
 
 
+def test_template_strips_runtime_child_tasks(tmp_path):
+    """模板只描述步骤/循环；导入或保存时运行期子任务不得进入模板。"""
+    from anvil.db import connect
+    from anvil.services import templates as template_service
+
+    conn = connect(str(tmp_path / "template.db"))
+    try:
+        definition = _definition()
+        definition["tasks"] = [{"id": "T-SUB", "title": "运行期委派"}]
+        definition["delegations"] = [{"id": "D-1"}]
+        definition["dispatches"] = [{"id": "DSP-1"}]
+        created = template_service.create_template(
+            conn, name="剥离子任务", definition=definition)
+        stored = created["draft"]["definition"]
+        for key in ("tasks", "delegations", "dispatches"):
+            assert key not in stored
+        assert stored.get("steps")
+    finally:
+        conn.close()
+
+
 def test_loop_container_step_may_omit_its_own_role_slot():
     assert _errors(_definition()) == []
 

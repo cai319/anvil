@@ -583,6 +583,21 @@ def _blank_definition() -> dict:
     return {"schema_version": 1, "role_slots": [], "steps": []}
 
 
+# 运行期子任务不属于模板定义：模板只描述步骤/循环，执行期派生的委派/派遣
+# 是临时工作。导入或保存模板时一律剥离，避免把历史子任务带进模板。
+_RUNTIME_TASK_KEYS = (
+    "tasks", "delegations", "subtasks", "dispatches", "task_children",
+    "delegation_requests",
+)
+
+
+def _strip_runtime_tasks(definition: dict) -> dict:
+    if not isinstance(definition, dict):
+        return definition
+    return {key: value for key, value in definition.items()
+            if key not in _RUNTIME_TASK_KEYS}
+
+
 def create_template(conn: sqlite3.Connection, name: str, description: str = "",
                     definition: dict | None = None, layout: dict | None = None,
                     tags: list[str] | None = None, use_mode: str = "both",
@@ -592,7 +607,8 @@ def create_template(conn: sqlite3.Connection, name: str, description: str = "",
     name = str(name or "").strip()
     if not name:
         raise ConflictError("template name is required")
-    definition = deepcopy(definition or _blank_definition())
+    definition = _strip_runtime_tasks(
+        deepcopy(definition or _blank_definition()))
     layout = layout or {}
     now = now_iso()
     tid = new_id()
@@ -1253,7 +1269,10 @@ def import_definition(conn: sqlite3.Connection, definition: dict, *,
     by passing ``target_schema_version=2``. Explicit v1 remains available and
     v2 conversion failure raises instead of silently degrading to v1.
     """
-    normalized = workflow_service.normalize_definition(conn, deepcopy(definition))
+    # 模板只保留 workflow 定义；来源 workflow/草案即使携带运行期子任务
+    # （tasks/delegations 等），也不进入模板。
+    normalized = workflow_service.normalize_definition(
+        conn, _strip_runtime_tasks(deepcopy(definition)))
     # 导入会生成新模板：即使来源是存量相等模板，也必须先分离 decide/verify。
     from .workflow_definition import LEGACY_EQUAL_ROLE_MARKER
     normalized.pop(LEGACY_EQUAL_ROLE_MARKER, None)

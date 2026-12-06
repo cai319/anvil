@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import type { Role, Workflow, WorkflowStep } from "../api/client";
+import type { Role, TaskChild, Workflow, WorkflowStep } from "../api/client";
 import {
   STATUS_META, WAITING_WAKE_META, displayStepMeta, stepWaitingWake,
   isDynamicStep,
@@ -8,6 +8,8 @@ import {
   type LoopSummary,
 } from "../workflowGroups";
 import { CYCLE_TERM, LOOP_TERM, SLICE_TERM } from "../sliceModel";
+import { TONE_COLOR, type StatusTone } from "../roleStatus";
+import { childState } from "../components/ChildTaskCard";
 import {
   loopConcurrencyEntries,
   loopKindLabel,
@@ -20,10 +22,12 @@ import { formatDateTime } from "../time";
 /**
  * 工作流 DAG 图谱（纯 SVG，无第三方依赖）。
  *
- * 图谱只表达 workflow 的逻辑与架构：
+ * 图谱表达 workflow 的逻辑与架构：
  * - 静态步骤按依赖分层；
  * - 运行期每个 cycle 的小闭环折叠成一个「循环」节点，
- *   节点上实时显示当前迭代 / 块 / 完成计数，不展开全部步骤。
+ *   节点上实时显示当前迭代 / 块 / 完成计数，不展开全部步骤；
+ * - 执行期派生的委派子任务画在图形底部的独立泳道：虚线从小块连回
+ *   父步骤，无父步骤的收在「未关联」分组。子任务不进入模板。
  */
 
 const NODE_W = 240;
@@ -34,6 +38,38 @@ const PAD_X = 32;
 const PAD_TOP = 88;
 const PAD_BOTTOM = 32;
 const NODE_TITLE_MAX = 56;
+
+/**
+ * 运行期委派子任务的图形语言：
+ * - 小块（chip）与步骤节点区分：虚线边框、fork 图标、无步骤 ID；
+ * - 位置由父步骤决定：虚线从父节点底部派生到 chip；无父步骤的收在
+ *   「未关联」分组，只用点线边框，不画派生连线；
+ * - 这一层只存在于执行期，不进入工作流模板。
+ */
+const CHIP_W = 188;
+const CHIP_H = 40;
+const CHIP_GAP_X = 10;
+const CHIP_GAP_Y = 8;
+const LANE_GAP = 36;
+const LANE_TITLE_H = 22;
+
+const CHILD_TONE: Record<string, StatusTone> = {
+  done: "green",
+  closed: "gray",
+  in_review: "yellow",
+  in_progress: "orange",
+  todo: "gray",
+};
+
+type DelegationChip = {
+  child: TaskChild;
+  x: number;
+  y: number;
+  /** 父步骤对应的可视化节点；null = 无父步骤或父步骤不在当前执行里。 */
+  parentVisualId: string | null;
+  tone: StatusTone;
+  stateLabel: string;
+};
 
 function fitNodeTitle(title: string): string {
   const chars = Array.from(title);
@@ -123,11 +159,13 @@ function computeLayers(nodes: VisualNode[]): Map<string, number> {
   return layers;
 }
 
-export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, suspendedStepIds, onOpenReview, onRetry, onOpenRoleContext }: {
+export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, suspendedStepIds, childTasks, onOpenReview, onRetry, onOpenRoleContext }: {
   workflow: Workflow;
   /** slices 读模型视图；为空时回退到 workflow.steps。 */
   view?: WorkflowView | null;
   roles: Role[];
+  /** 运行期子任务（委派/派遣）；图谱只画委派，且不写入模板。 */
+  childTasks?: TaskChild[];
   busy: boolean;
   readOnly?: boolean;
   suspendedStepIds?: Set<string>;
@@ -176,7 +214,7 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
   const scale = zoom ?? fitScale;
 
   // 横向布局：层 = 列（从左到右），同层节点纵向并排（可并行）。
-  const { positions, edges, rejectEdges, width, height } = useMemo(() => {
+  const { positions, edges, rejectEdges, chips, delegEdges, laneTop, baseHeight, width, height } = useMemo(() => {
     const layers = computeLayers(visualNodes);
     const columns: VisualNode[][] = [];
     for (const n of visualNodes) {
@@ -233,12 +271,88 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
         });
       }
     }
+    // 运行期委派子任务：不进入 DAG 依赖，只在父步骤下方派生一个小块。
+    const stepVisualId = new Map<string, string>();
+    for (const step of workflow.steps) {
+      if (step.loop_item_id) {
+        stepVisualId.set(step.step_id, `loop:${step.loop_item_id}`);
+        continue;
+      }
+      stepVisualId.set(step.step_id,
+        isDynamicStep(step) ? `loop:${step.source_step_id}` : `step:${step.step_id}`);
+    }
+    const orderIndex = new Map(visualNodes.map((n, i) => [n.id, i]));
+    const byCreated = (a: TaskChild, b: TaskChild) =>
+      String(a.created_at ?? "").localeCompare(String(b.created_at ?? ""));
+    const anchored: { child: TaskChild; parentId: string }[] = [];
+    const unlinked: TaskChild[] = [];
+    for (const child of childTasks ?? []) {
+      if (child.relation_type !== "delegation") continue;
+      const parentId = child.parent_step_id
+        ? stepVisualId.get(child.parent_step_id) : undefined;
+      if (parentId && pos.has(parentId)) anchored.push({ child, parentId });
+      else unlinked.push(child);
+    }
+    anchored.sort((a, b) => (
+      (orderIndex.get(a.parentId) ?? 0) - (orderIndex.get(b.parentId) ?? 0)
+      || byCreated(a.child, b.child)));
+    unlinked.sort(byCreated);
+
+    // 同一个父步骤的委派横向排成一组；整组找第一条放得下的行。
+    const groups: { parentId: string | null; children: TaskChild[] }[] = [];
+    for (const item of anchored) {
+      const last = groups[groups.length - 1];
+      if (last && last.parentId === item.parentId) last.children.push(item.child);
+      else groups.push({ parentId: item.parentId, children: [item.child] });
+    }
+    if (unlinked.length) groups.push({ parentId: null, children: unlinked });
+
+    const laneTop = topPad + maxColumnHeight + LANE_GAP;
+    const rowRight: number[] = [];
+    const chips: DelegationChip[] = [];
+    const delegEdges: { x1: number; y1: number; x2: number; y2: number }[] = [];
+    for (const group of groups) {
+      const preferredX = group.parentId
+        ? Math.max(PAD_X, pos.get(group.parentId)!.x + (NODE_W - CHIP_W) / 2)
+        : PAD_X;
+      const span = group.children.length * CHIP_W
+        + Math.max(0, group.children.length - 1) * CHIP_GAP_X;
+      let row = rowRight.findIndex((right) => preferredX >= right + CHIP_GAP_X);
+      if (row < 0) {
+        row = rowRight.length;
+        rowRight.push(preferredX + span);
+      } else {
+        rowRight[row] = preferredX + span;
+      }
+      group.children.forEach((child, index) => {
+        const x = preferredX + index * (CHIP_W + CHIP_GAP_X);
+        const y = laneTop + LANE_TITLE_H + row * (CHIP_H + CHIP_GAP_Y);
+        const state = childState(child);
+        chips.push({
+          child, x, y, parentVisualId: group.parentId,
+          tone: CHILD_TONE[state.cls] ?? "gray", stateLabel: state.label,
+        });
+        if (group.parentId) {
+          const p = pos.get(group.parentId)!;
+          delegEdges.push({
+            x1: p.x + NODE_W / 2, y1: p.y + NODE_H,
+            x2: x + CHIP_W / 2, y2: y,
+          });
+        }
+      });
+    }
+    const laneHeight = chips.length
+      ? LANE_TITLE_H + rowRight.length * (CHIP_H + CHIP_GAP_Y) + 4
+      : 0;
+    const baseHeight = topPad + maxColumnHeight + PAD_BOTTOM;
+
     return {
       positions: pos, edges: es, rejectEdges: rs,
+      chips, delegEdges, laneTop, laneHeight, baseHeight,
       width: PAD_X * 2 + columns.length * NODE_W + Math.max(0, columns.length - 1) * GAP_X,
-      height: topPad + maxColumnHeight + PAD_BOTTOM,
+      height: chips.length ? laneTop + laneHeight + 8 : baseHeight,
     };
-  }, [visualNodes, workflow.steps]);
+  }, [visualNodes, workflow.steps, childTasks]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -246,14 +360,16 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
     // 横向布局：按容器高度适配，宽度通过滚轮左右平移。
     const update = () => {
       const available = Math.max(1, el.clientHeight - 8);
-      const s = available / height;
+      // 按 DAG 本体（不含运行期委派泳道）适配，避免子任务数量一多
+      // 就把步骤节点缩到不可读；泳道放在画布底部，纵向滚动查看。
+      const s = available / baseHeight;
       setFitScale(Math.max(0.55, Math.min(1.5, s)));
     };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [height]);
+  }, [baseHeight]);
 
   // 鼠标纵向滚轮转为图谱横向滚动；触控板横向手势保持原生行为。
   useEffect(() => {
@@ -306,8 +422,22 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
         <span className="wf-legend-item">
           <i style={{ background: "#fb923c" }} /> 虚线 = 决策打回重做
         </span>
+        {chips.length > 0 && (
+          <span className="wf-legend-item">
+            <i className="wf-legend-dash" /> <Icon name="network" size={12} />{" "}
+            = 委派子任务（虚线连父步骤）
+          </span>
+        )}
         <span className="muted">· 同一列 = 可并行；箭头向右 = 依赖；滚轮 = 左右平移</span>
         <span className="wf-zoom">
+          {chips.length > 0 && (
+            <button className="small" title="滚动到运行期委派子任务"
+              onClick={() => wrapRef.current?.scrollTo({
+                top: wrapRef.current.scrollHeight, behavior: "smooth",
+              })}>
+              <Icon name="network" size={12} /> 委派 {chips.length}
+            </button>
+          )}
           <button className="small" title="缩小" onClick={() => setZoom(Math.max(0.3, scale - 0.15))}><Icon name="minus" /></button>
           <span className="muted">{Math.round(scale * 100)}%</span>
           <button className="small" title="放大" onClick={() => setZoom(Math.min(1.6, scale + 0.15))}><Icon name="plus" /></button>
@@ -347,6 +477,24 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
                   markerEnd="url(#wf-arrow-rework)" opacity="0.8" />
               );
             })}
+            {chips.length > 0 && (
+              <g className="wf-deleg-layer">
+                <line x1={PAD_X} y1={laneTop - 12} x2={width - PAD_X} y2={laneTop - 12}
+                  stroke="var(--ink-line-strong)" strokeDasharray="2 6" />
+                {delegEdges.map((e, i) => (
+                  <g key={`deleg-edge-${i}`}>
+                    <path
+                      d={`M ${e.x1} ${e.y1} C ${e.x1} ${e.y1 + 18}, ${e.x2} ${e.y2 - 26}, ${e.x2} ${e.y2}`}
+                      fill="none" stroke="var(--text-on-ink-faint)" strokeWidth="1.2"
+                      strokeDasharray="4 4" opacity="0.75" />
+                    <circle cx={e.x2} cy={e.y2} r="2.5" fill="var(--text-on-ink-faint)" />
+                  </g>
+                ))}
+                <text x={PAD_X} y={laneTop + 12} className="wf-deleg-lane-title">
+                  运行期委派子任务 · {chips.length}
+                </text>
+              </g>
+            )}
           </svg>
 
           {visualNodes.map((node) => {
@@ -441,6 +589,33 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
                 </span>
                 <span className="wf-node-role" title={roleName(s.role_slug)}>{roleName(s.role_slug)}</span>
               </button>
+            );
+          })}
+          {chips.map((chip) => {
+            const child = chip.child;
+            const unlinked = chip.parentVisualId === null;
+            const assignee = child.assignee ? roleName(child.assignee) : "未指派";
+            const meta = `${unlinked ? "未关联父步骤 · " : ""}${assignee} · ${chip.stateLabel}`;
+            return (
+              <a
+                key={child.task_id}
+                className={`wf-deleg-chip ${unlinked ? "is-unlinked" : ""}`}
+                href={`/tasks/${child.task_id}`}
+                style={{
+                  left: chip.x, top: chip.y, width: CHIP_W, height: CHIP_H,
+                  borderColor: TONE_COLOR[chip.tone],
+                }}
+                title={`${child.title} · ${meta}`}
+                aria-label={`委派子任务：${child.title}，${meta}`}
+              >
+                <span className="wf-deleg-icon" style={{ color: TONE_COLOR[chip.tone] }}>
+                  <Icon name="network" size={13} />
+                </span>
+                <span className="wf-deleg-main">
+                  <span className="wf-deleg-title">{child.title}</span>
+                  <span className="wf-deleg-meta">{meta}</span>
+                </span>
+              </a>
             );
           })}
         </div>

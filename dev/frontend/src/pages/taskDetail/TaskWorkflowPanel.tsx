@@ -384,6 +384,7 @@ export function TaskWorkflowPanel({ model }: { model: TaskDetailModel }) {
               workflow={displayWorkflow}
               view={workflowView}
               roles={roles}
+              childTasks={children}
               suspendedStepIds={suspendedStepIds}
               busy={busy}
               readOnly={isViewingHistory}
