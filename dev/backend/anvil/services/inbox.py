@@ -145,6 +145,15 @@ def _delegation_requests(conn: sqlite3.Connection) -> list[dict]:
     return out
 
 
+_DECISION_REQUEST_MARKERS = (
+    "决策卡", "放行决策", "打回", "审批", "签字", "人工确认",
+)
+
+
+def _asks_for_decision(message: str) -> bool:
+    return any(marker in message for marker in _DECISION_REQUEST_MARKERS)
+
+
 def _mentions(conn: sqlite3.Connection) -> list[dict]:
     """@human 提及：按 (任务, 发送角色) 各取最新一条。
 
@@ -172,6 +181,8 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
         latest[(r["task_id"], r["role_slug"] or "")] = r
     out = []
     for (tid, _sender), r in latest.items():
+        p = jloads(r["payload_json"], {})
+        msg = str(p.get("message", ""))
         # 只有 role_slug='human' 的活动才算人类回应；agent/system/workflow
         # 的评论不能替人类清掉待办。人类 mention 只清它指向的发送角色——
         # 回复 PM 不能替 developer 的问题销账。
@@ -182,6 +193,18 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             "OR json_extract(payload_json, '$.reply_to')=?) LIMIT 1",
             (tid, r["aid"], r["role_slug"], r["aid"]),
         ).fetchone()
+        # “请在决策卡上打回/放行”这类提醒，人类实际做出该决策后即已处理。
+        # 只认发送角色所属步骤上的决策，避免别的步骤的决策误清本条提醒。
+        decision_handled = None
+        if _asks_for_decision(msg):
+            decision_handled = conn.execute(
+                """SELECT 1 FROM activities d
+                   JOIN workflow_steps ws ON ws.workflow_id=d.workflow_id
+                        AND ws.step_id=d.step_id
+                   WHERE d.task_id=? AND d.id>? AND d.role_slug='human'
+                     AND d.kind='decision' AND ws.role_slug=? LIMIT 1""",
+                (tid, r["aid"], r["role_slug"] or ""),
+            ).fetchone()
         # board draft 被批准/驳回 → 草案对应的审批提醒已处理。
         approved = conn.execute(
             "SELECT 1 FROM board_drafts WHERE source_task=? "
@@ -189,7 +212,7 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             "AND decided_at IS NOT NULL AND decided_at > ? LIMIT 1",
             (tid, r["created_at"]),
         ).fetchone()
-        if handled or approved:
+        if handled or approved or decision_handled:
             continue
         # 终态/归档任务没有 agent 在等人类回复。
         if r["task_status"] in ("done", "closed") or r["archived_at"]:
@@ -203,8 +226,6 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
         confirmed_at = r["clarification_confirmed_at"]
         if confirmed_at and str(confirmed_at) > str(r["created_at"]):
             continue
-        p = jloads(r["payload_json"], {})
-        msg = str(p.get("message", ""))
         from . import slice_criteria
         display_msg = (slice_criteria.strip_block(msg)
                        or "（已记录本 slice 准则）")

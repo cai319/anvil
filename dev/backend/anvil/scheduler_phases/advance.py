@@ -249,13 +249,20 @@ class AdvancePhases:
             elapsed = seconds_since(last, now=now)
             if elapsed is None:
                 continue
-            if elapsed < config.STEP_NUDGE_SECONDS:
+            # idle 挂起表示 agent 结束了 turn 但步骤还没提交；用更短的阈值
+            # 补一次继续，避免等满 10 分钟看门狗。等待人类/外部工作的挂起
+            # 已在上面的分支排除。
+            nudge_seconds = (
+                config.STEP_IDLE_NUDGE_SECONDS
+                if r["run_suspend_kind"] == "idle"
+                else config.STEP_NUDGE_SECONDS)
+            if elapsed < nudge_seconds:
                 continue
             if r["last_nudge_at"]:
                 since = seconds_since(r["last_nudge_at"], now=now)
                 if since is None:
-                    since = config.STEP_NUDGE_SECONDS
-                if since < config.STEP_NUDGE_SECONDS:
+                    since = nudge_seconds
+                if since < nudge_seconds:
                     continue
             if int(r["nudge_count"] or 0) >= config.STEP_MAX_NUDGES:
                 workflow_service.fail_step(
@@ -285,7 +292,7 @@ class AdvancePhases:
             dispatch_service.append_wake_note(
                 conn, r["run_id"],
                 f"[{marker}] 步骤 {r['step_id']} 已超过 "
-                f"{int(config.STEP_NUDGE_SECONDS)} 秒未推进；{detail}",
+                f"{int(nudge_seconds)} 秒未推进；{detail}",
                 once_marker=marker)
             conn.commit()
             if not self._pump(r["run_id"], "resume"):

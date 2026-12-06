@@ -318,6 +318,10 @@ TASK_DURATION_CAP_SECONDS = float(
 
 # 工作流步骤停滞看门狗：步骤 run 挂起且无活动超过阈值 → 唤醒角色续跑；超过次数后交给自动恢复。
 STEP_NUDGE_SECONDS = float(_env("ANVIL_STEP_NUDGE_SECONDS", "600"))
+# 空闲挂起的步骤 run（agent 结束 turn 但步骤仍未提交）很快就补一次继续，
+# 不必等满 10 分钟；等待人类/外部工作的挂起不走这条路径。
+STEP_IDLE_NUDGE_SECONDS = float(
+    _env("ANVIL_STEP_IDLE_NUDGE_SECONDS", "30"))
 STEP_MAX_NUDGES = int(_env("ANVIL_STEP_MAX_NUDGES", "3"))
 
 # 自动可靠性恢复：进程崩溃/超时/上下文溢出/步骤停滞等技术性失败，先按指数退避自动

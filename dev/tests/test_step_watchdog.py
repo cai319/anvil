@@ -66,6 +66,21 @@ def test_nudge_suspended_step(env):
     assert row["nudge_count"] == 1
 
 
+def test_idle_suspended_step_uses_short_nudge_window(env, monkeypatch):
+    """agent 结束 turn 但步骤未提交：30 秒后补继续，不等 10 分钟。"""
+    conn, sched, orch, wid = env
+    monkeypatch.setattr(config, "STEP_NUDGE_SECONDS", 600)
+    monkeypatch.setattr(config, "STEP_IDLE_NUDGE_SECONDS", 30)
+    recent = (datetime.now(timezone.utc) - timedelta(seconds=31)).isoformat()
+    conn.execute("UPDATE runs SET suspend_kind='idle', started_at=? WHERE id='R1'",
+                 (recent,))
+    conn.execute("UPDATE workflow_steps SET started_at=? "
+                 "WHERE workflow_id=? AND step_id='S1'", (recent, wid))
+    conn.commit()
+    sched._nudge_stalled(conn)
+    assert orch.pumped == [("R1", "resume")]
+
+
 def test_nudge_skips_live_context_return(env):
     """新 arm 的回切标记仍应阻塞看门狗。"""
     conn, sched, orch, wid = env

@@ -108,6 +108,59 @@ async def test_inbox_keeps_latest_human_mention_per_sender(client, seeded):
     assert all(i["kind"] != "mention" for i in (await _inbox(client))["items"])
 
 
+@pytest.mark.asyncio
+async def test_inbox_decision_request_cleared_by_human_decision(client, seeded, app):
+    """PM 让 human 去点决策卡；human 实际做出该步骤决策后，提醒应消失。"""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-DEC-MEN", assignees=["pm"]), headers=auth_headers())
+    await client.post(
+        "/api/v1/tasks/T-DEC-MEN/mention",
+        json={"target": "human",
+              "message": "请在放行决策卡上点「打回实现与验证返工」"},
+        headers=auth_headers("pm"))
+    assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
+
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO workflows (id, task_id, definition_json, status, "
+            "created_at, updated_at) VALUES ('W-DEC','T-DEC-MEN','{}','running',?,?)",
+            (now, now))
+        conn.execute(
+            "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
+            "status, updated_at) VALUES ('W-DEC','S7','放行','pm','pending',?)",
+            (now,))
+        conn.execute(
+            "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
+            "status, updated_at) VALUES ('W-DEC','S8','其它决策','qa','pending',?)",
+            (now,))
+        # 别的角色步骤的决策不能替 PM 销账。
+        conn.execute(
+            "INSERT INTO activities (task_id, role_slug, kind, payload_json, "
+            "created_at, workflow_id, step_id, visibility) "
+            "VALUES ('T-DEC-MEN','human','decision','{}',?,'W-DEC','S8','task')",
+            (now,))
+        conn.commit()
+    finally:
+        conn.close()
+    assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
+
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO activities (task_id, role_slug, kind, payload_json, "
+            "created_at, workflow_id, step_id, visibility) "
+            "VALUES ('T-DEC-MEN','human','decision','{}',?,'W-DEC','S7','task')",
+            (now,))
+        conn.commit()
+    finally:
+        conn.close()
+    assert all(i["kind"] != "mention" for i in (await _inbox(client))["items"])
+
+
+@pytest.mark.asyncio
 async def test_inbox_mention_reply_cutoff_is_per_sender(client, seeded):
     """回复只清掉其之前的角色提醒，不会误清之后的新提醒。"""
     await client.post("/api/v1/roles", json=role_payload("qa"), headers=auth_headers())
