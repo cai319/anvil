@@ -2994,17 +2994,19 @@ select { height: var(--control-h); }
 }
 
 /* ---- Execution dossier page --------------------------------------------- */
-.dossier-page { max-width: 1180px; }
+/* 执行档案是只读全宽视图；不要用 1180px 上限把指标卡挤成十列后换行。 */
+.dossier-page { max-width: none; width: 100%; }
 .dossier-metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-  gap: 7px;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
   margin: 10px 0 16px;
 }
 .dossier-metrics > div {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -3012,7 +3014,12 @@ select { height: var(--control-h); }
   color: var(--text-on-paper);
 }
 .dossier-metrics span { font-size: var(--fs-hint); color: var(--text-on-paper-muted); }
-.dossier-metrics strong { font-size: var(--fs-h3, 18px); }
+.dossier-metrics strong {
+  font-size: clamp(15px, 0.7vw + 7px, 18px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
 .dossier-section { margin: 16px 0; }
 .dossier-section h2 {
   margin: 0 0 6px;
@@ -3025,7 +3032,7 @@ select { height: var(--control-h); }
   flex-direction: column;
   gap: 4px;
 }
-.dossier-diff-row, .dossier-step, .dossier-evidence > div, .dossier-decisions > div {
+.dossier-diff-row, .dossier-evidence > div, .dossier-decisions > div {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -3034,8 +3041,80 @@ select { height: var(--control-h); }
   border-bottom: 1px dotted var(--border);
   font-size: var(--fs-meta);
 }
-.dossier-step-status { font-weight: 700; }
-.dossier-step-summary { flex-basis: 100%; }
+/* 步骤行：头部一行可扫读，摘要默认两行预览，展开看全文。 */
+.dossier-step {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 0;
+  border-bottom: 1px dotted var(--border);
+  color: var(--text);
+  font-size: var(--fs-meta);
+}
+.dossier-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.dossier-step-id {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--paper-2);
+  color: var(--ink-900);
+  font-size: 11px;
+  font-weight: 700;
+}
+.dossier-step-title { color: var(--text-on-ink); font-size: 14px; }
+.dossier-step-status {
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--paper-2);
+  color: var(--ink-900);
+  font-size: 11px;
+  font-weight: 700;
+}
+.dossier-step-detail { margin: 1px 0 0; }
+.dossier-step-detail > summary {
+  display: flex;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--text-on-ink-muted);
+  line-height: 1.5;
+}
+.dossier-step-detail > summary::-webkit-details-marker { display: none; }
+.dossier-step-detail > summary::before {
+  content: "▸";
+  flex: none;
+  color: var(--text-on-ink-muted);
+  font-size: 12px;
+}
+.dossier-step-detail[open] > summary::before { content: "▾"; }
+.dossier-step-detail > summary:focus-visible {
+  outline: 2px solid var(--ink-900);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.dossier-step-preview {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-on-ink);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.dossier-step-detail[open] .dossier-step-preview { display: none; }
+.dossier-step-full {
+  margin: 4px 0 0;
+  color: var(--text-on-ink);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .dossier-packet {
   border: 1px solid var(--border);
   border-radius: 8px;

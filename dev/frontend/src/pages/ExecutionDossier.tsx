@@ -175,12 +175,21 @@ export function ExecutionDossier({ id }: { id: string }) {
         <div className="dossier-steps">
           {dossier.steps.map((s) => (
             <div key={s.step_id} className="dossier-step">
-              <span className="mono">{s.step_id}</span>
-              <span>{s.title}</span>
-              <span className="muted">{s.role_slug}</span>
-              <span className="dossier-step-status">{s.status}</span>
-              {s.rework_count ? <span className="muted">重做 {s.rework_count}</span> : null}
-              {s.summary && <span className="muted dossier-step-summary">{s.summary}</span>}
+              <div className="dossier-step-head">
+                <span className="mono dossier-step-id">{s.step_id}</span>
+                <strong className="dossier-step-title">{s.title}</strong>
+                <span className="muted">{s.role_slug}</span>
+                <span className="dossier-step-status">{s.status}</span>
+                {s.rework_count ? <span className="muted">重做 {s.rework_count}</span> : null}
+              </div>
+              {s.summary && (
+                <details className="dossier-step-detail">
+                  <summary title="展开完整交付摘要">
+                    <span className="dossier-step-preview">{s.summary}</span>
+                  </summary>
+                  <p className="dossier-step-full">{s.summary}</p>
+                </details>
+              )}
             </div>
           ))}
         </div>
