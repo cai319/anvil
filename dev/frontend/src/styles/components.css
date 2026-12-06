@@ -1008,11 +1008,16 @@ select { height: 34px; }
   border-radius: var(--radius-sm);
   padding: 8px;
 }
+/* 系统事件：低调但可读的整行通知，不再用 9–10px 居中微文案。 */
 .thread-item.is-system-event {
   display: block;
-  padding: 10px 0;
-  border-bottom: 0;
-  text-align: center;
+  padding: 8px 12px;
+  margin: 4px 0;
+  border: 0;
+  border-left: 2px solid var(--border);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--paper-2);
+  text-align: left;
 }
 .thread-item.is-system-event .thread-body {
   border: 0;
@@ -1021,16 +1026,96 @@ select { height: 34px; }
   padding: 0;
 }
 .thread-item.is-system-event .thread-meta {
-  justify-content: center;
-  color: var(--text-on-ink-muted);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  justify-content: flex-start;
+  color: var(--text-on-paper-muted);
+  font-family: inherit;
+  font-size: 12px;
+  letter-spacing: 0;
+  text-transform: none;
+  margin-bottom: 4px;
 }
 .thread-item.is-system-event .thread-text {
-  color: var(--text-on-ink-muted);
-  font-size: 10px;
+  color: var(--text-on-paper);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.thread-delivery {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-on-paper-muted);
+  font-size: 12px;
+}
+.thread-notice-tag { color: var(--ink-900); font-weight: 900; }
+
+/* 治理闸门告警：字段化排版，先看结论，再看等待原因。 */
+.thread-item.is-system-alert {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-left: 3px solid var(--orange);
+  background: var(--paper-3);
+}
+.thread-item.is-system-alert .thread-meta { margin-bottom: 6px; }
+.sys-alert-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-900);
+  font-size: 14px;
+  font-weight: 900;
+}
+.sys-alert-title svg { flex: none; color: var(--orange); }
+.sys-alert-task {
+  margin-top: 6px;
+  color: var(--text-on-paper);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.sys-alert-task code {
+  margin-left: 6px;
+  color: var(--text-on-paper-muted);
+  font-size: 12px;
+}
+.sys-alert-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 8px 0;
+}
+.sys-alert-facts > span { display: inline-flex; align-items: baseline; gap: 6px; }
+.sys-alert-facts em {
+  color: var(--text-on-paper-muted);
+  font-size: 12px;
+  font-style: normal;
+}
+.sys-alert-facts strong { color: var(--ink-900); font-size: 13px; }
+.sys-alert-reason {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+}
+.sys-alert-label { color: var(--text-on-paper-muted); font-size: 12px; }
+.sys-alert-reason code {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--text-on-paper);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.sys-alert-advice {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  color: var(--text-on-paper-muted);
+  font-size: 13px;
+  line-height: 1.55;
 }
 .thread-meta { color: var(--text-on-paper-muted); }
 .thread-item.is-message .thread-meta { color: var(--text-on-paper-muted); }
@@ -1575,7 +1660,8 @@ select { height: 34px; }
 
 /* ===== Review hardening: paper context / thread / workflow ===== */
 
-/* 线程：只有消息气泡在纸面上；审计/系统事件保持在深色画布上用浅色文字 */
+/* 线程：只有消息气泡在纸面上；审计事件保持在深色画布上用浅色文字，
+   系统事件改为浅色通知卡（见上方 is-system-event 规则）。 */
 .thread-meta { color: var(--text-on-ink-muted); }
 .thread-meta strong { color: var(--text-on-ink); }
 .thread-item.is-message .thread-meta { color: var(--text-on-paper-muted); }
@@ -1586,6 +1672,10 @@ select { height: 34px; }
 .thread-item.is-human .muted { color: var(--text-on-ink-muted); }
 .thread-item.is-human.is-message .thread-meta,
 .thread-item.is-human.is-message .muted { color: var(--text-on-paper-soft); }
+/* 系统事件已是浅色通知卡，文字回到纸面色（否则会沿用深色画布的浅色文字）。 */
+.thread-item.is-system-event .thread-meta strong { color: var(--ink-900); }
+.thread-item.is-system-event .thread-meta .muted,
+.thread-item.is-system-event .thread-meta .mono { color: var(--text-on-paper-muted); }
 
 /* 纸面按钮/链接/焦点 */
 button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }

@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { TimelineEvent } from "../../api/client";
 import { parseClarifyQuestions } from "../../components/ClarifyQuestions";
 import { parseDecisionCard } from "../../decisionCard";
-import { describe as describeEvent } from "./taskDetailHelpers";
+import {
+  describe as describeEvent, humanizeGovernanceReason, parseSystemNotice,
+} from "./taskDetailHelpers";
 
 const QUESTIONS = {
   questions: [{
@@ -28,6 +30,47 @@ function mention(message: string): TimelineEvent {
     payload: { target: "human", message },
   } as unknown as TimelineEvent;
 }
+
+describe("parseSystemNotice", () => {
+  const BLOCKED = "[委派被治理阻塞] 子任务 b2f37b3f-3b7a-4c81-8165-72df960e624a"
+    + "《S2 契约增量修订 v1.1》已阻塞约 120 秒，父步骤 S5 正在等待。"
+    + "原因：web-game-designer: role web-game-designer concurrency limit 2 reached。"
+    + "请检查并发/预算/冻结闸门，必要时调整任务优先级。";
+
+  it("structures a governance-blocked delegation notice", () => {
+    const notice = parseSystemNotice(BLOCKED);
+    expect(notice).toMatchObject({
+      kind: "delegation_blocked",
+      tag: "委派被治理阻塞",
+      childTaskId: "b2f37b3f-3b7a-4c81-8165-72df960e624a",
+      childTitle: "S2 契约增量修订 v1.1",
+      parentStep: "S5",
+      blockedSeconds: 120,
+    });
+    if (notice?.kind !== "delegation_blocked") throw new Error("unexpected notice");
+    expect(notice.reason).toBe("角色 web-game-designer 的并发已达上限（2）");
+    expect(notice.rawReason).toContain("concurrency limit 2 reached");
+    expect(notice.advice).toContain("调整任务优先级");
+  });
+
+  it("falls back to a tagged notice for unknown system text", () => {
+    expect(parseSystemNotice("[预算冻结] 本月 token 已用完。")).toEqual({
+      kind: "tagged", tag: "预算冻结", body: "本月 token 已用完。",
+    });
+    expect(parseSystemNotice("普通系统事件")).toBeNull();
+  });
+});
+
+describe("humanizeGovernanceReason", () => {
+  it("translates known governance limits and keeps unknown reasons raw", () => {
+    expect(humanizeGovernanceReason("system concurrency limit 4 reached"))
+      .toBe("系统并发已达上限（4）");
+    expect(humanizeGovernanceReason("runtime rt-1 concurrency limit 1 reached"))
+      .toBe("运行时 rt-1 的并发已达上限（1）");
+    expect(humanizeGovernanceReason("workspace frozen"))
+      .toBe("workspace frozen");
+  });
+});
 
 describe("describe mention", () => {
   it("keeps anvil-questions for clarify and decision cards to parse", () => {

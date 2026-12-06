@@ -4,7 +4,6 @@ import { parseTaskTab, type TaskTab } from "../../taskTab";
 import { stripLeadingMention } from "../../decisionCard";
 import { stripSliceCriteria } from "../../internalMarkers";
 import { delegationTimelineText } from "../../delegationObservability";
-import { runStatusLabel } from "../../statusPresentation";
 
 export const stepAuthority = (st: WorkflowStep): "ai" | "human" | "joint" =>
   st.decision_authority
@@ -28,6 +27,63 @@ export const SYSTEM_SENDERS: Record<string, string> = {
   workflow: "工作流引擎",
   system: "系统",
 };
+
+// 系统通知的结构化视图：让「[标签] 子任务…」这类机器文本按字段排版，
+// 而不是把整段 stdout 塞进聊天正文。
+export type SystemNotice =
+  | {
+      kind: "delegation_blocked";
+      tag: string;
+      childTaskId: string;
+      childTitle: string;
+      parentStep: string;
+      blockedSeconds: number;
+      reason: string;
+      rawReason: string;
+      advice: string;
+    }
+  | { kind: "tagged"; tag: string; body: string };
+
+const DELEGATION_BLOCKED_RE =
+  /^\[([^\]]+)\]\s*子任务\s+(\S+?)\s*《([^》]*)》\s*已阻塞约\s*(\d+)\s*秒[，,]\s*父步骤\s*([^\s，,。]+)\s*正在等待[。.]\s*原因[：:]\s*(.+?)[。.]\s*(请.+)$/s;
+
+const TAGGED_RE = /^\[([^\]]+)\]\s*(.*)$/s;
+
+/** 把治理闸门的英文原因转成可读中文；未知格式原样保留，避免丢失细节。 */
+export function humanizeGovernanceReason(raw: string): string {
+  const reason = raw.trim();
+  // 上游有时会带「角色名: 」前缀；匹配已知格式时去掉冗余前缀。
+  const detail = reason.replace(/^\S+:\s*/, "");
+  let m = detail.match(/^role\s+(\S+)\s+concurrency limit\s+(\d+)\s+reached$/i);
+  if (m) return `角色 ${m[1]} 的并发已达上限（${m[2]}）`;
+  m = detail.match(/^runtime\s+(\S+)\s+concurrency limit\s+(\d+)\s+reached$/i);
+  if (m) return `运行时 ${m[1]} 的并发已达上限（${m[2]}）`;
+  m = detail.match(/^system concurrency limit\s+(\d+)\s+reached$/i);
+  if (m) return `系统并发已达上限（${m[1]}）`;
+  return reason;
+}
+
+export function parseSystemNotice(text: string): SystemNotice | null {
+  const body = text.trim();
+  const blocked = body.match(DELEGATION_BLOCKED_RE);
+  if (blocked) {
+    const [, tag, childTaskId, childTitle, seconds, parentStep, rawReason, advice] = blocked;
+    return {
+      kind: "delegation_blocked",
+      tag,
+      childTaskId,
+      childTitle: childTitle.trim(),
+      parentStep,
+      blockedSeconds: Number(seconds),
+      rawReason: rawReason.trim(),
+      reason: humanizeGovernanceReason(rawReason),
+      advice: advice.trim(),
+    };
+  }
+  const tagged = body.match(TAGGED_RE);
+  if (tagged) return { kind: "tagged", tag: tagged[1], body: tagged[2].trim() };
+  return null;
+}
 
 // @ 提及的边界字符：空白、开括号、常见中英文标点都可结束上一个词。
 export const MENTION_BOUNDARY = /[\s([{,，。；;:：.!?！？、）)]/;
@@ -96,7 +152,8 @@ export function describe(
     case "starvation":
       return { text: "饥饿升级（无角色可认领）" };
     case "run":
-      return { text: `运行状态：${runStatusLabel(String(p.status))}`, runStatus: String(p.status) };
+      // 状态由 meta 里的徽章呈现，正文不再重复一次「已完成」。
+      return { text: "运行状态更新", runStatus: String(p.status) };
     case "step": {
       const status = String(p.status ?? "");
       const label: Record<string, string> = {
