@@ -14,6 +14,9 @@ from .status_vocab import RUN_STATUSES
 
 # 真正占用进程/额度的执行阶段。
 EXECUTING_RUN_STATUSES = ("created", "projecting", "running")
+# 并发额度只看真正占用执行资源的 run；created 是排队项，计入会让它自己
+# 在 claim 时把自己数满，形成队列自锁。
+CONCURRENCY_RUN_STATUSES = ("projecting", "running")
 # 控制面 HITL 等待：已提交或评审中。
 REVIEW_RUN_STATUSES = ("submitted", "reviewing")
 # 挂起：进程可活着但空闲，不占并发额度。

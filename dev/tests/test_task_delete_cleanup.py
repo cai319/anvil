@@ -22,6 +22,10 @@ def test_delete_task_snapshots_knowledge_before_cleanup(tmp_path, monkeypatch):
         "INSERT INTO role_task_sessions "
         "(role_slug, task_key, session_id, status, created_at, updated_at) "
         "VALUES ('dev', ?, 'sid-dev', 'idle', ?, ?)", (tid, now, now))
+    conn.execute(
+        "INSERT INTO board_drafts (id, goal, tree_json, status, created_at, "
+        "source_task, kind) VALUES ('D-DEL','待审批草案','{}','pending',?,?,'workflow')",
+        (now, tid))
     conn.commit()
     tasks_service.comment(conn, tid, "dev", "关键结论：删除前必须保留")
 
@@ -44,6 +48,10 @@ def test_delete_task_snapshots_knowledge_before_cleanup(tmp_path, monkeypatch):
         "SELECT 1 FROM task_role_claims WHERE task_id=?", (tid,)).fetchone() is None
     assert conn.execute(
         "SELECT 1 FROM role_inbox_cursors WHERE task_id=?", (tid,)).fetchone() is None
+    draft = conn.execute(
+        "SELECT status, decided_at FROM board_drafts WHERE id='D-DEL'").fetchone()
+    assert draft["status"] == "rejected"
+    assert draft["decided_at"] is not None
     audit = conn.execute(
         "SELECT role_slug, payload_json FROM audit "
         "WHERE task_id=? AND action='delete'",

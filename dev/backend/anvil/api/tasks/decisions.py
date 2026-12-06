@@ -182,9 +182,9 @@ def _wake_mentioned_role(conn, request: Request, task: dict, target: str,
         if status in ("submitted", "reviewing"):
             # HITL 评审中的 run 不能被 mention 拉回执行。
             return
-        if using_step_run and status in ("created", "projecting"):
-            # 步骤 run 还没真正启动：把 mention 作为一次性 wake_note 带过去，
-            # 由它自己的 spawn 渲染进 STEP_PROTOCOL 提示词，不另建 reply run。
+        if status in ("created", "projecting"):
+            # run 还没真正启动：把 mention 作为一次性 wake_note 带过去，由它
+            # 自己的 spawn 渲染进提示词，不另建 reply run。
             try:
                 services.dispatch.append_wake_note(
                     conn, active["id"],
@@ -198,7 +198,29 @@ def _wake_mentioned_role(conn, request: Request, task: dict, target: str,
                 except Exception:  # noqa: BLE001
                     pass
             return
-        # running：不能 resume（会重复投递）；新建排队 run。
+        # running：不能 resume（会重复投递）。若已有排队 run，合并到那一条；
+        # 否则才新建一条排队 run，避免连续 @ 生成多个同任务 run 占满并发额度。
+        if status == "running" and target_task_id == task["id"]:
+            queued = conn.execute(
+                "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
+                "AND status IN ('created','projecting') "
+                "ORDER BY started_at DESC LIMIT 1",
+                (target_task_id, target),
+            ).fetchone()
+            if queued:
+                try:
+                    services.dispatch.append_wake_note(
+                        conn, queued["id"],
+                        f"来源任务 {task['id']} 的 {sender} @你：\n{message}")
+                    conn.commit()
+                except Exception:  # noqa: BLE001
+                    pass
+                if orch:
+                    try:
+                        orch.pump(request.app.state.db_path, queued["id"], "wake", {})
+                    except Exception:  # noqa: BLE001
+                        pass
+                return
 
     source_note = (
         f"来源任务：{task['id']}"

@@ -45,9 +45,24 @@ def test_active_runs_consume_concurrency(conn):
     })
     _task(conn, "T-RUN")
     _task(conn, "T-NEXT")
-    runs_service.create_run(conn, "solo", "T-RUN")
+    run = runs_service.create_run(conn, "solo", "T-RUN")
+    runs_service.set_status(conn, run["id"], "running",
+                            from_statuses=("created",))
     with pytest.raises(ConflictError, match="concurrency limit"):
         tasks_service.claim(conn, "T-NEXT", "solo")
+
+
+def test_queued_created_run_does_not_consume_concurrency(conn):
+    """created 只是排队项，不能把它自己算进并发额度导致队列自锁。"""
+    roles_service.create(conn, slug="queued", display_name="Queued", definition={
+        "runtime": {"id": "claude-code"},
+        "concurrency": {"max_parallel": 1},
+        "workspace": {"repos": []},
+    })
+    _task(conn, "T-Q1")
+    _task(conn, "T-Q2")
+    runs_service.create_run(conn, "queued", "T-Q1")  # status=created
+    tasks_service.claim(conn, "T-Q2", "queued")
 
 
 def test_assigned_roles_include_single_assignee(conn):

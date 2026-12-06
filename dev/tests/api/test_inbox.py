@@ -109,6 +109,34 @@ async def test_inbox_keeps_latest_human_mention_per_sender(client, seeded):
 
 
 @pytest.mark.asyncio
+@pytest.mark.asyncio
+async def test_inbox_hides_drafts_for_missing_or_terminal_tasks(client, seeded, app):
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-DRAFT-DONE"), headers=auth_headers())
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-DRAFT-ACTIVE"), headers=auth_headers())
+    now = now_iso()
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute("UPDATE tasks SET status='done' WHERE id='T-DRAFT-DONE'")
+        for did, source in (
+            ("D-ORPHAN", "T-ALREADY-DELETED"),
+            ("D-DONE", "T-DRAFT-DONE"),
+            ("D-ACTIVE", "T-DRAFT-ACTIVE"),
+        ):
+            conn.execute(
+                "INSERT INTO board_drafts (id, goal, tree_json, status, "
+                "created_at, source_task, kind) VALUES (?,?,?,'pending',?,?,'workflow')",
+                (did, did, "{}", now, source))
+        conn.commit()
+    finally:
+        conn.close()
+
+    drafts = [i for i in (await _inbox(client))["items"] if i["kind"] == "draft"]
+    assert [i["id"] for i in drafts] == ["draft:D-ACTIVE"]
+
+
+@pytest.mark.asyncio
 async def test_inbox_decision_request_cleared_by_human_decision(client, seeded, app):
     """PM 让 human 去点决策卡；human 实际做出该步骤决策后，提醒应消失。"""
     await client.post("/api/v1/tasks", json=task_payload(

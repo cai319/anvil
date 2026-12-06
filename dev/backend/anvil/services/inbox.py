@@ -292,8 +292,15 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
 def _drafts(conn: sqlite3.Connection) -> list[dict]:
     out = []
     for r in conn.execute(
-        "SELECT id, goal, tree_json, created_by, source_task, created_at, kind "
-        "FROM board_drafts WHERE status='pending' ORDER BY created_at"
+        """SELECT d.id, d.goal, d.tree_json, d.created_by, d.source_task,
+                  d.created_at, d.kind
+             FROM board_drafts d
+             LEFT JOIN tasks t ON t.id = d.source_task
+            WHERE d.status='pending'
+              AND (d.source_task IS NULL
+                   OR (t.id IS NOT NULL AND t.status NOT IN ('done','closed')
+                       AND t.archived_at IS NULL))
+            ORDER BY d.created_at"""
     ).fetchall():
         tree = jloads(r["tree_json"], {})
         kind = r["kind"] or "tasks"

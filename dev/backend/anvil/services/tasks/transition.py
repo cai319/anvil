@@ -1165,6 +1165,11 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     task_workspace.mark_deleted(conn, tid, commit=False)
     from .. import knowledge_harvest  # 惰性导入，避免 services 循环
     knowledge_harvest.remove_task_reminder(conn, tid)
+    # 任务删除后，指向它的待审批草案不能再出现在收件箱；保留行用于审计，
+    # 但标记为 rejected，避免孤儿 pending 草案被直接批准。
+    conn.execute(
+        "UPDATE board_drafts SET status='rejected', decided_at=? "
+        "WHERE source_task=? AND status='pending'", (now, tid))
     conn.execute("DELETE FROM audit WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM tasks WHERE id=?", (tid,))
     # 留一条删除审计（task_id 仍可读，便于知道这个 id 曾经存在）；

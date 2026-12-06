@@ -41,7 +41,7 @@ def _runs(app, task_id, role):
     conn = open_conn(app.state.db_path)
     try:
         return [dict(r) for r in conn.execute(
-            "SELECT id, role_slug, status, prompt FROM runs "
+            "SELECT id, role_slug, status, prompt, wake_note FROM runs "
             "WHERE task_id=? AND role_slug=? ORDER BY started_at", (task_id, role))]
     finally:
         conn.close()
@@ -163,6 +163,25 @@ async def test_reject_workflow_draft_wakes_its_author(client, app, seeded):
     assert str(runs[0]["prompt"]).startswith("[anvil:plan]")
     assert "补 subagent_hint 后重提" in str(runs[0]["prompt"])
     assert any(e == "wake" for _, e, _ in seeded.pumped)
+
+
+async def test_repeated_mentions_coalesce_into_one_queued_run(client, app, seeded):
+    """连续 @ 同一角色时复用已有排队 run，不制造多个 run 占满角色并发。"""
+    r = await client.post(f"{API}/tasks", headers=auth_headers(),
+                          json=task_payload(id="T-MENTION-COALESCE", assignee="pm"))
+    assert r.status_code == 201, r.text
+    for message in ("第一条反馈", "第二条反馈"):
+        m = await client.post(
+            f"{API}/tasks/T-MENTION-COALESCE/mention",
+            headers=auth_headers("pm"),
+            json={"target": "report-collector", "message": message})
+        assert m.status_code == 200, m.text
+
+    runs = _runs(app, "T-MENTION-COALESCE", "report-collector")
+    assert len(runs) == 1
+    # 第一条已随新建 run 投递；第二条合并进同一条唤醒备注，不再新建 run。
+    assert "第二条反馈" in str(runs[0]["wake_note"])
+    assert sum(1 for _, event, _ in seeded.pumped if event == "wake") == 2
 
 
 async def test_mention_pseudo_role_never_wakes(client, app, seeded):

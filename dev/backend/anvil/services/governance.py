@@ -125,8 +125,8 @@ def _active_count(conn: sqlite3.Connection, runtime_id: str | None = None,
 def _role_active_count(conn: sqlite3.Connection, role: str) -> int:
     row = conn.execute(
         "SELECT COUNT(*) AS n FROM runs WHERE role_slug=? AND status IN "
-        f"({run_status.sql_placeholders(run_status.EXECUTING_RUN_STATUSES)})",
-        (role, *run_status.EXECUTING_RUN_STATUSES),
+        f"({run_status.sql_placeholders(run_status.CONCURRENCY_RUN_STATUSES)})",
+        (role, *run_status.CONCURRENCY_RUN_STATUSES),
     ).fetchone()
     return int(row["n"])
 
