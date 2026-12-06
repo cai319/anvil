@@ -558,7 +558,8 @@ def test_slices_expand_to_per_slice_loop(conn):
     assert _step(wf, "A.decide")["kind"] == "decision"
     assert _step(wf, "A.decide")["role_slug"] == "lead"
     assert _step(wf, "A.decide")["on_reject"] == ["A.fix", "A.verify2"]
-    assert _step(wf, "A.decide")["max_rework"] == 2
+    # 切片决策未显式给上限时默认不限（-1）。
+    assert _step(wf, "A.decide")["max_rework"] == -1
     # 下一片只在上一片决策之后开工
     assert _step(wf, "B.scope")["depends_on"] == ["A.decide"]
 
@@ -1016,6 +1017,28 @@ def test_task_review_rejects_running_workflow(conn):
     conn.commit()
     with pytest.raises(ConflictError):
         tasks_service.review(conn, "T1", True)
+
+
+def test_unlimited_rework_never_exhausts(conn):
+    """max_rework=-1 表示不限次数：一直自动打回返工，不升级人工。"""
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "D1", "title": "决策", "role": "lead", "kind": "decision",
+         "depends_on": ["S1"], "on_reject": ["S1"], "max_rework": -1},
+    ]})
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' WHERE workflow_id=? AND step_id='S1'",
+        (wf["id"],))
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', rework_count=7 "
+        "WHERE workflow_id=? AND step_id='D1'", (wf["id"],))
+    conn.commit()
+    wf_service.decide_step(conn, wf["id"], "D1", "lead", False, "继续改")
+    steps = _steps_by_id(conn, wf["id"])
+    assert steps["D1"]["status"] == "pending"
+    assert steps["D1"]["failure_reason"] is None
+    assert steps["D1"]["rework_count"] == 8
+    assert steps["S1"]["status"] == "pending"
 
 
 def test_rework_exhausted_retry_resets_on_reject_targets(conn):

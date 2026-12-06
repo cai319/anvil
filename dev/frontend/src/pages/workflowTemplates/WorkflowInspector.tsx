@@ -77,7 +77,7 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
       if (!ok) return;
     }
     updateStep(kind === "decision"
-      ? { kind, max_rework: selectedStep.max_rework ?? 2 }
+      ? { kind, max_rework: selectedStep.max_rework ?? -1 }
       : { kind, on_reject: [] });
   };
   const updateLoopPhase = (phase: string, patch: Partial<TemplateLoopPhase>) => {
@@ -475,9 +475,10 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                   )}
                 </div>
                 <div className="field"><span>最大重做次数</span>
-                  <input type="number" min={0} value={selectedStep.max_rework ?? 2}
+                  <input type="number" min={-1} value={selectedStep.max_rework ?? -1}
                     onChange={(e) => updateStep({ max_rework: Number(e.target.value) })} />
                 </div>
+                <p className="muted wft-panel-note">-1 表示不限次数：决策打回后自动返工，不升级人工。</p>
               </>
             );
           })()}
@@ -570,10 +571,13 @@ export function WorkflowInspector({ ws }: { ws: WorkflowTemplatesWorkspace }) {
                   onChange={(e) => updateLoopPhase(phase, { subagent_hint: e.target.checked })} />
                   {" "}允许运行时只读子代理（运行时不支持时服务端自动降级）</label>
                 {phase === "decide" && (
-                  <div className="field"><span>最大重做次数</span>
-                    <input type="number" min={0} value={spec.max_rework ?? 2}
-                      onChange={(e) => updateLoopPhase(phase, { max_rework: Number(e.target.value) })} />
-                  </div>
+                  <>
+                    <div className="field"><span>最大重做次数</span>
+                      <input type="number" min={-1} value={spec.max_rework ?? -1}
+                        onChange={(e) => updateLoopPhase(phase, { max_rework: Number(e.target.value) })} />
+                    </div>
+                    <p className="muted wft-panel-note">-1 表示不限次数：决策打回后自动返工，不升级人工。</p>
+                  </>
                 )}
               </details>
             );

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from ..util import ConflictError
+from ..workflow_limits import UNLIMITED_REWORK
 
 MEEPLE_RE = re.compile(r"^meeple_[a-z0-9_]+$")
 STEP_KINDS = {"flat", "loop", "split_plan", "decision"}
@@ -251,15 +252,16 @@ def _validate_decision_edges(node: dict, issues: list, *, node_id: str,
                 "error", "on_reject_not_ancestor",
                 f"{label} 的 on_reject 目标 {target} 不是上游", node_id=detail))
 
-    max_rework = node.get("max_rework", 2)
+    max_rework = node.get("max_rework", UNLIMITED_REWORK)
     try:
         max_rework = int(max_rework)
     except (TypeError, ValueError):
-        max_rework = -1
-    if max_rework < 0:
+        max_rework = UNLIMITED_REWORK - 1
+    if max_rework < UNLIMITED_REWORK:
         issues.append(_issue(
             "error", "invalid_decision_rework",
-            f"{label} 的 max_rework 必须是非负整数", node_id=detail))
+            f"{label} 的 max_rework 必须是 ≥ {UNLIMITED_REWORK} 的整数"
+            "（-1 表示不限）", node_id=detail))
 
 
 def validate_template_v2(definition: dict) -> list[dict]:
@@ -584,7 +586,7 @@ def compile_template_v2(definition: dict,
             elif kind == "decision":
                 base["kind"] = "decision"
                 base["on_reject"] = list(raw.get("on_reject") or [])
-                base["max_rework"] = int(raw.get("max_rework", 2))
+                base["max_rework"] = int(raw.get("max_rework", UNLIMITED_REWORK))
             if raw.get("gate") is True:
                 base["gate"] = True
             if "subagent_hint" in raw:
@@ -623,7 +625,7 @@ def compile_template_v2(definition: dict,
                 item["reviewer"] = verifier
             if logical_kind == "decision":
                 item["on_reject"] = list(logical.get("on_reject") or [])
-                item["max_rework"] = int(logical.get("max_rework", 2))
+                item["max_rework"] = int(logical.get("max_rework", UNLIMITED_REWORK))
             item.update(_decision_meta_out(logical))
             body.append(item)
         base["loop"] = {
@@ -820,7 +822,7 @@ def _convert_legacy_loop_body(
                     f"{where} 未声明打回目标，已默认打回上游 {prior}")
             raw_max_rework = spec.get("max_rework")
             if raw_max_rework is None:
-                raw_max_rework = 2
+                raw_max_rework = UNLIMITED_REWORK
             try:
                 node["max_rework"] = int(raw_max_rework)
             except (TypeError, ValueError):
@@ -1149,7 +1151,7 @@ def _ensure_decision_edges(node: dict, raw: dict, *,
         node["on_reject"] = [target]
         warnings.append(
             f"{where} 是 decision 但缺少 on_reject，已默认打回上游 {target}")
-    node.setdefault("max_rework", 2)
+    node.setdefault("max_rework", UNLIMITED_REWORK)
 
 
 def _convert_logical(raw: dict, mapper: _MeepleMapper, warnings: list[str], *,

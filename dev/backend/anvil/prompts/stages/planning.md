@@ -26,7 +26,7 @@
   · **consumer loop（推荐形态）**：用 `cycles: {"from_step": "<生产步骤 id>"}` 引用生产者的 cycles；`body` 是你为该任务设计的阶段数组，服务端在生产步骤提交 cycles 后按 cycles × body 展开为 slice。body 可以是设计 + 实现 + 验证，也可以是代码审计特有的盘点 + 追踪 + 复现 + 决策，或完全不同的组合；下面示例只示范结构，不是默认模板：
       <consumer>.<cycle>.<body step>...（按 body 的 depends_on 连成闭环）
     - 同一 loop 内若有多个独立条件需要并行核实，可用多个 body step 表达；
-    - 需要决策时，写一个 `kind=decision` 的 body step，由决策角色审阅整片产出后 approve/reject；reject 通过 `on_reject` 把指定 body step 打回重做（默认 max_rework=2），approve 后解锁下一片。
+    - 需要决策时，写一个 `kind=decision` 的 body step，由决策角色审阅整片产出后 approve/reject；reject 通过 `on_reject` 把指定 body step 打回重做（默认不限次数；确需收敛时显式写 `max_rework=N`），approve 后解锁下一片。
     - 可选的“切片范围确认”也只是一个普通 body step，按需添加。
   · 旧版顶层 loop（from + scope/execute/verify/fix/verify2/decide）仅兼容保留；新计划用 plan_slices + consumer loop + 自定义 body，缺 body 会被拒绝。
   · **角色可区分**：执行/验证/决策不得同角色自判（builder ≠ verifier）；Roster+现有角色不足以闭环时按 B 提 role_suggestion，不要硬凑单人流水线。

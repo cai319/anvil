@@ -7,6 +7,7 @@ from ...db.v18x_expand import shadow_execution_expand
 from ...util import (
     ConflictError, jdumps, jloads, now_iso,
 )
+from ...workflow_limits import UNLIMITED_REWORK
 from .. import leases, reviews, workflow_state
 from ..workflow_common import (
     _assert_current_run, _assert_delegations_done, _step_activity,
@@ -328,11 +329,13 @@ def _dynamic_slice_steps(conn: sqlite3.Connection, plan_step_id: str, loop: dict
 
         decide_spec = _loop_spec(loop, "decide")
         try:
-            max_rework = int(decide_spec.get("max_rework", 2))
+            max_rework = int(decide_spec.get("max_rework", UNLIMITED_REWORK))
         except (TypeError, ValueError):
             raise ConflictError(f"slice {slice_id}: invalid decide.max_rework")
-        if max_rework < 0:
-            raise ConflictError(f"slice {slice_id}: decide.max_rework must be >= 0")
+        if max_rework < UNLIMITED_REWORK:
+            raise ConflictError(
+                f"slice {slice_id}: decide.max_rework must be >= "
+                f"{UNLIMITED_REWORK} (-1 = unlimited)")
         decide_acceptance = _merge_unique(slice_acceptance, decide_spec.get("acceptance"))
         if not decide_acceptance:
             decide_acceptance = [

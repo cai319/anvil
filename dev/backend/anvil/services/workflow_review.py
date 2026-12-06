@@ -6,6 +6,7 @@ import sqlite3
 from .. import config, run_status
 from ..sandbox import job_status
 from ..util import ConflictError, jdumps, jloads, now_iso
+from ..workflow_limits import UNLIMITED_REWORK
 from . import dossier, leases, ledger, reviews, slice_decisions, workflow_state
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done, _mention,
@@ -83,7 +84,7 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
 
     reject 时把 on_reject 闭包内的步骤重置为 pending，并把 decision 自身重置为 pending；
     下一轮 advance 会先重跑目标步骤，再重跑 decision。超过 max_rework 时 decision failed
-    并 @human（事件 rework_exhausted），不再自动推进。
+    并 @human（事件 rework_exhausted），不再自动推进；``max_rework=-1`` 表示不限次数。
     """
     now = now_iso()
     note = feedback or ("决策通过" if approve else "请按决策意见修改后重新提交")
@@ -222,7 +223,8 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
 
         count = int(step.get("rework_count") or 0)
         max_rework = int(step.get("max_rework") or 0)
-        if count >= max_rework:
+        # -1 = 不限：一直自动打回返工，不升级人工。
+        if max_rework != UNLIMITED_REWORK and count >= max_rework:
             workflow_state.transition_step(
                 conn, wid, step_id, "failed",
                 from_statuses=("running", "submitted"),

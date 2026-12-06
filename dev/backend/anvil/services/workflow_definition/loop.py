@@ -5,6 +5,7 @@ import sqlite3
 from ...util import (
     ConflictError, jloads,
 )
+from ...workflow_limits import UNLIMITED_REWORK
 from ._shared import (
     _as_list, _consumer_from_step, _effective_hint, _entry_list,
     _is_v2_definition, _phase_hints, _validated_verifier,
@@ -504,7 +505,7 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
                     "reviewer": spec.get("reviewer"),
                     "contract": spec.get("contract"),
                     "on_reject": on_reject,
-                    "max_rework": spec.get("max_rework", 2),
+                    "max_rework": spec.get("max_rework", UNLIMITED_REWORK),
                     "evidence_required": spec.get("evidence_required"),
                     # 设计/契约 body step 的 artifact spec 对该 loop 的每个 cycle
                     # slice 生效；不复制会在展开时被静默丢弃（#33）。
@@ -870,11 +871,14 @@ def _validate_loop(conn: sqlite3.Connection, definition: dict,
             raise ConflictError(
                 "workflow loop.scope: on_reject is managed by the generated decide step")
     try:
-        max_rework = int((loop.get("decide") or {}).get("max_rework", 2))
+        max_rework = int((loop.get("decide") or {}).get(
+            "max_rework", UNLIMITED_REWORK))
     except (TypeError, ValueError):
         raise ConflictError("workflow loop.decide.max_rework must be an integer")
-    if max_rework < 0:
-        raise ConflictError("workflow loop.decide.max_rework must be >= 0")
+    if max_rework < UNLIMITED_REWORK:
+        raise ConflictError(
+            "workflow loop.decide.max_rework must be >= "
+            f"{UNLIMITED_REWORK} (-1 = unlimited)")
     # 能力感知：角色 runtime 不支持 subagent 时，hint 一律降为 false 并审计。
     # 这里就地改写 definition；create_workflow 随后会把它写入 definition_json，
     # 运行期切片展开读取的就是降级后的值。

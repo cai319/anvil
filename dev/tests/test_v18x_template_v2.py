@@ -338,7 +338,7 @@ def test_v2_decision_metadata_validated():
         ("risk_level", "extreme", "invalid_risk_level"),
         ("decision_options", [{"decision": "maybe"}],
          "invalid_decision_option"),
-        ("max_rework", -1, "invalid_decision_rework"),
+        ("max_rework", -2, "invalid_decision_rework"),
     ):
         definition = _decision_template()
         definition["steps"][1][field] = value
@@ -649,7 +649,8 @@ def test_concrete_to_v2_preserves_current_draft_shape():
     assert steps["S5"]["meeple_slot"] == "meeple_picky_pm"
     assert steps["S5"]["depends_on"] == ["S4"]
     assert steps["S5"]["on_reject"] == ["S4"]
-    assert steps["S5"]["max_rework"] == 2
+    # 决策步骤未显式给上限时默认不限（-1），与当前规划默认一致。
+    assert steps["S5"]["max_rework"] == -1
     assert any("S5" in warning for warning in warnings)
 
 

@@ -717,7 +717,10 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
               决策步骤（{selectedStep.decision_authority === "human" ? "人工"
                 : selectedStep.decision_authority === "joint" ? "联合" : "AI"}）：通过后解锁下一{CYCLE_TERM}；打回 fix/verify2 重做
               {typeof selectedStep.rework_count === "number"
-                ? `（已重做 ${selectedStep.rework_count}/${selectedStep.max_rework ?? 0}）` : ""}
+                ? (selectedStep.max_rework != null && selectedStep.max_rework < 0
+                  ? `（已重做 ${selectedStep.rework_count} 次，不限次数）`
+                  : `（已重做 ${selectedStep.rework_count}/${selectedStep.max_rework ?? 0}）`)
+                : ""}
             </p>
           )}
           {selectedStep.evidence_required && (

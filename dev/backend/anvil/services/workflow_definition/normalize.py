@@ -8,6 +8,7 @@ from ...definition_schema import (
 from ...util import (
     ConflictError,
 )
+from ...workflow_limits import UNLIMITED_REWORK
 from ...workflow_payload import (
     normalize_definition_payload,
 )
@@ -247,11 +248,13 @@ def _expand_slices(definition: dict) -> dict:
         decide_spec = (raw_slice.get("decide")
                        if isinstance(raw_slice.get("decide"), dict) else {})
         try:
-            max_rework = int(raw_slice.get("max_rework", 2))
+            max_rework = int(raw_slice.get("max_rework", UNLIMITED_REWORK))
         except (TypeError, ValueError):
             raise ConflictError(f"slice {base}: invalid max_rework")
-        if max_rework < 0:
-            raise ConflictError(f"slice {base}: max_rework must be >= 0")
+        if max_rework < UNLIMITED_REWORK:
+            raise ConflictError(
+                f"slice {base}: max_rework must be >= {UNLIMITED_REWORK} "
+                "(-1 = unlimited)")
         decide_id = f"{base}.decide"
         add({
             "id": decide_id,
@@ -887,11 +890,13 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
                         changed = True
             on_reject = sorted(reset)
             try:
-                max_rework = int(s.get("max_rework", 2))
+                max_rework = int(s.get("max_rework", UNLIMITED_REWORK))
             except (TypeError, ValueError):
                 raise ConflictError(f"decision step {sid}: invalid max_rework")
-            if max_rework < 0:
-                raise ConflictError(f"decision step {sid}: max_rework must be >= 0")
+            if max_rework < UNLIMITED_REWORK:
+                raise ConflictError(
+                    f"decision step {sid}: max_rework must be >= "
+                    f"{UNLIMITED_REWORK} (-1 = unlimited)")
         elif s.get("on_reject"):
             raise ConflictError(f"step {sid}: on_reject is only valid for decision steps")
         if kind == "decision" and authority == "joint" and not role:
