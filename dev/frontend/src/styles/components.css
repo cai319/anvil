@@ -3567,6 +3567,8 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   line-height: 1.55;
   color: var(--text-on-paper-soft);
 }
+/* 空状态是一句完整说明，避免 ch 在中文下过窄导致被截成两行。 */
+.split-plan-body > p.split-plan-empty { max-width: none; }
 .split-plan-meta {
   display: flex;
   flex-wrap: wrap;

@@ -360,9 +360,8 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
         )}
 
         {view.phase === "empty" && (
-          <p className="muted" data-testid="split-plan-empty">
-            还没有提交迭代拆分计划。正常流程由 loop 的生产者角色自动提交；
-            human 在这里审核并发布。发布前不会出现执行迭代。
+          <p className="muted split-plan-empty" data-testid="split-plan-empty">
+            还没有提交迭代拆分计划。正常流程由 loop 的生产者角色自动提交；human 在这里审核并发布。发布前不会出现执行迭代。
           </p>
         )}
 
