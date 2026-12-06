@@ -70,7 +70,7 @@ anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与�
 | `ANVIL_TASK_ID` | 当前任务 id；多数任务/步骤命令的默认 target |
 | `ANVIL_RUN_ID` | 当前 run id（由运行时注入，用于 stale-run 围栏） |
 | `ANVIL_SANDBOX` | 执行沙箱模式：`enforce`（默认）/ `host-unsafe`（显式关闭，审计+警示） |
-| `ANVIL_SANDBOX_IMAGE` | 严格档工具链镜像，默认 `anvil-toolchain:1.60.0` |
+| `ANVIL_SANDBOX_IMAGE` | 严格档工具链镜像，默认 `anvil-toolchain:1.81.0` |
 | `ANVIL_WSL_DISTRO` | Windows 严格档使用的 WSL2 发行版（默认 WSL 默认发行版） |
 
 规则：

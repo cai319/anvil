@@ -206,7 +206,7 @@ SANDBOX_HOME_DIRNAME = ".anvil/home"
 SANDBOX_INSTANCES_DIR = DATA_DIR / "sandbox" / "instances"
 SANDBOX_JOBS_DIR = DATA_DIR / "sandbox" / "jobs"
 SANDBOX_PROBES_DIR = DATA_DIR / "sandbox" / "probes"
-SANDBOX_IMAGE = _env("ANVIL_SANDBOX_IMAGE", "anvil-toolchain:1.60.0")
+SANDBOX_IMAGE = _env("ANVIL_SANDBOX_IMAGE", "anvil-toolchain:1.81.0")
 SANDBOX_JOB_POLL_SECONDS = float(_env("ANVIL_SANDBOX_JOB_POLL_SECONDS", "2"))
 # 资源 supervisor 采样节奏：每 tick 只采样一次进程表，15–30s 降低空闲 fork/ps 开销。
 SANDBOX_SAMPLE_INTERVAL_SECONDS = float(

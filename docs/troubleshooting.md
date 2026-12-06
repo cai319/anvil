@@ -735,7 +735,7 @@ Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备�
 ### 严格档 PoC 返回 409 `strict_sandbox_unavailable`
 
 - macOS/Linux：安装并启动 Docker Desktop/OrbStack/Podman，`docker info` 可用后重试；
-  首次作业会本地构建 `anvil-toolchain:1.60.0`（需要一次联网）。
+  首次作业会本地构建 `anvil-toolchain:1.81.0`（需要一次联网）。
 - Windows：确认 `wsl -l -v` 目标发行版 VERSION=2；`anvil sandbox status` 应显示
   `strict.backend=wsl_direct`。若不可用，检查 `strict.detail` 中的工具探测错误。
   `anvil sandbox provision --consent` 在 `wsl_direct` 下是 no-op，不再安装

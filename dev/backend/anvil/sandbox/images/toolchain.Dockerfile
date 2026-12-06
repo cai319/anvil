@@ -6,6 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        build-essential clang lld cmake make ninja-build python3 python3-dev \
+       nodejs npm jq unzip \
        gdb ca-certificates pkg-config git curl \
     && rm -rf /var/lib/apt/lists/*
 

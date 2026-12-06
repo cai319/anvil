@@ -262,7 +262,7 @@ PoC/动态验证；严格档未启用不会阻断普通任务派发。
   资源隔离，不是安全边界；不可信代码必须使用 strict。
 - **macOS/Linux 严格档**：安装 Docker Desktop/OrbStack/Podman 并启动。首次 PoC 会按
   `backend/anvil/sandbox/images/toolchain.Dockerfile` 本地构建
-  `anvil-toolchain:1.60.0` 并缓存；删除该镜像可在下次作业时重建。
+  `anvil-toolchain:1.81.0` 并缓存；删除该镜像可在下次作业时重建。
   `docker info` 可用后 `anvil sandbox status` 会显示 `strict.backend=docker`。
 - **Windows 严格档（WSL2 直跑，可选）**：启用 WSL2 并保留默认发行版（`wsl -l -v`
   显示 VERSION 2），或设置 `ANVIL_WSL_DISTRO` 指定发行版。严格档直接在 WSL2 中
