@@ -408,6 +408,15 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
             }
             const s = node.step;
             const meta = displayStepMeta(s, suspendedStepIds);
+            const nodeTags = [
+              s.gate ? "审核门" : "",
+              s.kind === "decision"
+                ? (s.decision_authority === "human" ? "人工决策"
+                  : s.decision_authority === "joint" ? "联合决策" : "决策")
+                : "",
+              s.evidence_required ? "证据" : "",
+              s.kind === "plan_slices" ? `${LOOP_TERM}计划` : "",
+            ].filter(Boolean);
             return (
               <button
                 key={node.id}
@@ -420,15 +429,11 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
               >
                 <span className="wf-node-top">
                   <span className="wf-node-id mono">{s.step_id}</span>
-                  {s.gate && <span className="wf-node-gate">审核门</span>}
-                  {s.kind === "decision" && (
-                    <span className="wf-node-gate">
-                      {s.decision_authority === "human" ? "人工决策"
-                        : s.decision_authority === "joint" ? "联合决策" : "决策"}
+                  {nodeTags.length > 0 && (
+                    <span className="wf-node-tags" title={nodeTags.join(" · ")}>
+                      {nodeTags.join(" · ")}
                     </span>
                   )}
-                  {s.evidence_required && <span className="wf-node-gate is-evidence">证据</span>}
-                  {s.kind === "plan_slices" && <span className="wf-node-gate">{LOOP_TERM}计划</span>}
                   <span className="wf-node-status" style={{ color: meta.color }}>{meta.label}</span>
                 </span>
                 <span className={`wf-node-title ${nodeTitleClass(s.title)}`} title={s.title}>
@@ -663,15 +668,19 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
                 </span>
               </div>
             )}
-            {(selectedStep.evidence?.length ?? 0) > 0 && (
+            {selectedStep.evidence_required
+              || (selectedStep.evidence?.length ?? 0) > 0 ? (
               <div className="wf-step-fact">
                 <span className="wf-step-label">已提交证据</span>
                 <strong>
-                  {selectedStep.evidence!.length} 条
-                  {selectedStep.evidence!.some((e) => !e.fresh) ? " · 含过期" : ""}
+                  {selectedStep.evidence?.length ?? 0} 条
+                  {selectedStep.evidence?.some((e) => !e.fresh) ? " · 含过期" : ""}
                 </strong>
+                {(selectedStep.evidence?.length ?? 0) === 0 && (
+                  <small>尚未提交</small>
+                )}
               </div>
-            )}
+            ) : null}
             {selectedStep.kind === "decision"
               && selectedStep.on_reject && selectedStep.on_reject.length > 0 && (
               <div className="wf-step-fact">
