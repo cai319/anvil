@@ -18,9 +18,28 @@ from .. import access, events
 from ._core import router
 
 
+def _derive_task_title(body: TaskIn) -> str:
+    """没有有效标题时给出可读标题，而不是落成 ``untitled``。
+
+    CLI 的 ``anvil task create`` 在省略标题时会发送 ``untitled``；委派工单
+    有描述/原因/目标角色，足以生成一个能在大厅辨认的标题。
+    """
+    title = (body.title or "").strip()
+    if title and title.lower() != "untitled":
+        return title
+    for source in (body.description, body.reason):
+        line = (source or "").strip().splitlines()[0].strip() if source else ""
+        if line:
+            return line[:80]
+    target = (body.assignee or (body.assignees[0] if body.assignees else "") or "").strip()
+    if body.parent_step_id and target:
+        return f"委派给 {target}"
+    return "未命名任务"
+
+
 def _delegation_create_command(step: dict, body: TaskIn) -> str:
     """给父 step 角色生成一条可直接执行的委派创建命令（谁委派谁创建）。"""
-    args = ["anvil", "task", "create", shlex.quote(body.title or "untitled")]
+    args = ["anvil", "task", "create", shlex.quote(_derive_task_title(body))]
     args += ["--parent", shlex.quote(body.parent_id or "$ANVIL_TASK_ID")]
     args += ["--parent-step", shlex.quote(step["step_id"])]
     if body.assignee:
@@ -197,6 +216,29 @@ def create_task(body: TaskIn, conn=Depends(get_db),
         body.blocking_step_id = lineage["blocking_step_id"]
         if not body.type:
             body.type = "delegation"
+    body.title = _derive_task_title(body)
+    if body.parent_step_id and body.assignee and not body.assignees:
+        # 同一父 step 对同一角色重复提交同名委派：多半是 agent 重试创建。
+        # 返回已有任务而不是再落一条孤儿工单（两个 untitled/S2 修订即由此产生）。
+        existing = conn.execute(
+            "SELECT id FROM tasks WHERE parent_id=? AND parent_step_id=? "
+            "AND COALESCE(type,'')='delegation' AND COALESCE(assignee,'')=? "
+            "AND title=? AND COALESCE(artifact_step_id,'')=? "
+            "AND COALESCE(blocking_step_id,'')=? "
+            "AND status NOT IN ('done','closed') AND archived_at IS NULL "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (body.parent_id, body.parent_step_id, body.assignee, body.title,
+             body.artifact_step_id or "", body.blocking_step_id or ""),
+        ).fetchone()
+        if existing is not None:
+            ledger.emit(
+                conn, "delegation.create_deduped", task_id=body.parent_id,
+                step_id=body.parent_step_id,
+                payload={"existing_task_id": str(existing["id"]),
+                         "assignee": body.assignee, "title": body.title},
+            )
+            conn.commit()
+            return services.tasks.get(conn, str(existing["id"]))
     if auth.role and not body.parent_step_id:
         body.created_by = ("human" if auth.role == "human" else f"agent:{auth.role}")
     repos = [r.model_dump() if hasattr(r, "model_dump") else r

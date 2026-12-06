@@ -114,6 +114,33 @@ async def test_delegator_creates_delegation_with_parent_step(client, app):
     assert row["assignee"] == "developer"
 
 
+async def test_duplicate_delegation_creation_is_idempotent(client, app):
+    """agent 重试创建同一委派时返回已存在的工单，不落第二条。"""
+    await _seed(client)
+    await _workflow(client, app)
+    first = await _delegation(client, app)
+    assert first.status_code == 201, first.text
+    second = await _delegation(client, app)
+    assert second.status_code == 201, second.text
+    assert second.json()["id"] == first.json()["id"]
+
+    listed = await client.get(
+        f"{API}/tasks/T-WF/delegations", headers=auth_headers("pm"))
+    ids = [x["id"] for x in listed.json()]
+    assert ids.count(first.json()["id"]) == 1
+
+
+async def test_missing_title_falls_back_to_description(client, app):
+    """省略/占位标题不再落成 untitled。"""
+    await _seed(client)
+    await _workflow(client, app)
+    r = await _delegation(client, app, title="untitled")
+    assert r.status_code == 201, r.text
+    title = r.json()["title"]
+    assert title != "untitled"
+    assert title.startswith("输入")
+
+
 async def test_only_step_role_can_create_delegation(client, app):
     await _seed(client)
     await _workflow(client, app)

@@ -343,6 +343,47 @@
       }
     },
     {
+      "name": "delegation.create_deduped",
+      "surface": "execution",
+      "description": "Delegation (child task) lifecycle tied to a parent Slice.",
+      "required_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id"
+      ],
+      "optional_coordinates": [
+        "loop_item_id",
+        "cycle_id",
+        "logical_step_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key",
+        "step_id"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "children": {
+            "type": "array"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": true
+      }
+    },
+    {
       "name": "delegation.created",
       "surface": "execution",
       "description": "Delegation (child task) lifecycle tied to a parent Slice.",

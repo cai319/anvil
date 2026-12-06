@@ -63,6 +63,45 @@ def test_delete_task_snapshots_knowledge_before_cleanup(tmp_path, monkeypatch):
     conn.close()
 
 
+def test_force_delete_archives_delegation_children(tmp_path, monkeypatch):
+    """删除父任务时委派子任务关闭并归档，不再被提升为大厅顶层任务。"""
+    monkeypatch.setattr(daemon_service, "get_manager", lambda: None)
+    conn = connect(str(tmp_path / "delete-delegation.db"))
+    parent = tasks_service.create(conn, title="父任务")
+    tid = parent["id"]
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,type,status,parent_id,parent_step_id,"
+        "parent_workflow_id,parent_execution_no,created_at,updated_at) "
+        "VALUES ('T-DELEG','委派','delegation','in_progress',?,?,?,?,?,?)",
+        (tid, "S1", "WF-OLD", 1, now, now))
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
+        "VALUES ('R-DELEG','dev','T-DELEG','running',?)", (now,))
+    conn.execute(
+        "INSERT INTO task_role_claims (task_id, role_slug, status, updated_at) "
+        "VALUES ('T-DELEG','dev','working',?)", (now,))
+    conn.commit()
+
+    assert tasks_service.delete(conn, tid, force=True) is True
+
+    child = conn.execute(
+        "SELECT parent_id, parent_step_id, parent_workflow_id, status, archived_at "
+        "FROM tasks WHERE id='T-DELEG'").fetchone()
+    assert child["parent_id"] == tid
+    assert child["parent_step_id"] is None
+    assert child["parent_workflow_id"] is None
+    assert child["status"] == "closed"
+    assert child["archived_at"] is not None
+    run = conn.execute(
+        "SELECT status FROM runs WHERE id='R-DELEG'").fetchone()
+    assert run["status"] == "abandoned"
+    claim = conn.execute(
+        "SELECT status FROM task_role_claims WHERE task_id='T-DELEG'").fetchone()
+    assert claim["status"] == "released"
+    conn.close()
+
+
 def test_force_delete_clears_child_delegation_scope_and_runtime_rows(
         tmp_path, monkeypatch):
     monkeypatch.setattr(daemon_service, "get_manager", lambda: None)

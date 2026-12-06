@@ -352,7 +352,12 @@ def task_cmd(
         method, path, payload = (
             "POST", f"/api/v1/delegation-requests/{tid}/consume", {})
     elif action == "create":
-        p = {"title": title or body or "untitled"}
+        # 省略标题时给服务端一个可读兜底，避免大厅出现一堆 “untitled”；
+        # 服务端还会用描述/原因再修正一次。
+        derived_title = (title or body or description or reason
+                         or (f"委派给 {assignee}" if (parent_step and assignee) else "")
+                         or "未命名任务")
+        p = {"title": derived_title}
         if type_:
             p["type"] = type_
         if description:

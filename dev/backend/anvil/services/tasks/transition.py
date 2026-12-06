@@ -1107,12 +1107,37 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
                 except Exception:  # noqa: BLE001
                     pass
     if children and force:
-        # 强制删除只解除父子关系；委派来源字段也必须同时清空，否则子任务会永远
-        # 挂在一个不存在的 parent_step/workflow 上（委派门永远无法释放）。
+        # 委派子任务依赖父任务的 workflow/step：父任务删除后既无法验收、也不该
+        # 变成大厅里的顶层卡片。停止其活跃 run、关闭并归档，保留记录不提升为
+        # 根任务；其余子任务仍按原语义解除父子关系。
+        delegation_children = [str(r["id"]) for r in conn.execute(
+            "SELECT id FROM tasks WHERE parent_id=? AND COALESCE(type,'')='delegation'",
+            (tid,)).fetchall()]
+        if delegation_children:
+            from .. import runs as runs_service  # 惰性导入避免循环
+            placeholders = ",".join("?" for _ in delegation_children)
+            for run_row in conn.execute(
+                    f"SELECT id FROM runs WHERE task_id IN ({placeholders}) "
+                    "AND status IN ("
+                    + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES)
+                    + ")", (*delegation_children, *run_status.ACTIVE_RUN_STATUSES),
+                    ).fetchall():
+                runs_service.set_status(
+                    conn, run_row["id"], "abandoned", ended_at=now,
+                    from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False)
+            conn.execute(
+                f"UPDATE task_role_claims SET status='released', lease_expires_at=NULL "
+                f"WHERE task_id IN ({placeholders}) AND status<>'released'",
+                delegation_children)
+            conn.execute(
+                f"UPDATE tasks SET status='closed', archived_at=COALESCE(archived_at, ?), "
+                f"parent_step_id=NULL, parent_workflow_id=NULL, "
+                f"parent_execution_no=NULL WHERE id IN ({placeholders})",
+                (now, *delegation_children))
         conn.execute(
             "UPDATE tasks SET parent_id=NULL, parent_step_id=NULL, "
             "parent_workflow_id=NULL, parent_execution_no=NULL "
-            "WHERE parent_id=?", (tid,))
+            "WHERE parent_id=? AND COALESCE(type,'')<>'delegation'", (tid,))
 
     # 任务删除时一并清掉其 workflow，避免孤儿步骤继续被调度器推进。
     workflow_ids = [r["id"] for r in conn.execute(

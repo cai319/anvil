@@ -305,7 +305,7 @@ _add(("dispatch.created", "dispatch.deferred", "dispatch.completed"),
      "execution", description="Role dispatch lifecycle for a Slice.",
      payload=_DISPATCH_PAYLOAD)
 _add(("delegation.created", "delegation.create_blocked",
-      "delegation.closed_by_workflow"), "execution",
+      "delegation.create_deduped", "delegation.closed_by_workflow"), "execution",
      description="Delegation (child task) lifecycle tied to a parent Slice.",
      payload=_DELEGATION_PAYLOAD)
 _add("gate.packet_created", "execution",

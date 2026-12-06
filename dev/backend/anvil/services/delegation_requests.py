@@ -222,19 +222,35 @@ def consume_request(
             f"only the parent step role '{parent_role}' can consume delegation "
             f"request {request_id} (谁委派谁创建); got {actor or 'anonymous'}")
 
-    task = tasks_service.create(
-        conn,
-        title=title or req.get("title") or f"修复 {req.get('artifact_step_id') or '产物'}",
-        type="delegation", assignee=req["assignee"],
-        scope_paths=req.get("scope_paths") or [],
-        acceptance=req.get("acceptance") or [],
-        description=req.get("description"),
-        created_by=f"agent:{parent_role}",
-        parent_id=req["task_id"], parent_step_id=req["parent_step_id"],
-        due_at=req.get("due_at"), reason=req.get("reason"),
-        artifact_step_id=req.get("artifact_step_id"),
-        blocking_step_id=req.get("blocking_step_id"),
-        commit=False)
+    task_title = (title or req.get("title")
+                  or f"修复 {req.get('artifact_step_id') or '产物'}")
+    # 同一父 step 已有同名活跃委派时，消费请求只做幂等关联，不再重复建单。
+    existing = conn.execute(
+        "SELECT id FROM tasks WHERE parent_id=? AND parent_step_id=? "
+        "AND COALESCE(type,'')='delegation' AND COALESCE(assignee,'')=? "
+        "AND title=? AND COALESCE(artifact_step_id,'')=? "
+        "AND COALESCE(blocking_step_id,'')=? "
+        "AND status NOT IN ('done','closed') AND archived_at IS NULL "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (req["task_id"], req["parent_step_id"], req["assignee"], task_title,
+         req.get("artifact_step_id") or "", req.get("blocking_step_id") or ""),
+    ).fetchone()
+    if existing is not None:
+        task = tasks_service.get(conn, str(existing["id"]))
+    else:
+        task = tasks_service.create(
+            conn,
+            title=task_title,
+            type="delegation", assignee=req["assignee"],
+            scope_paths=req.get("scope_paths") or [],
+            acceptance=req.get("acceptance") or [],
+            description=req.get("description"),
+            created_by=f"agent:{parent_role}",
+            parent_id=req["task_id"], parent_step_id=req["parent_step_id"],
+            due_at=req.get("due_at"), reason=req.get("reason"),
+            artifact_step_id=req.get("artifact_step_id"),
+            blocking_step_id=req.get("blocking_step_id"),
+            commit=False)
     cur = conn.execute(
         "UPDATE delegation_requests SET status='consumed', created_task_id=?, "
         "consumed_at=?, consumed_by=?, updated_at=? "
