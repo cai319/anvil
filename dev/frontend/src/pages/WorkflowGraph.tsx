@@ -623,66 +623,134 @@ export function WorkflowGraph({ workflow, view, roles, busy, readOnly = false, s
       )}
 
       {selectedStep && (
-        <div className="wf-detail card">
-          <div className="wf-detail-head">
-            <strong>{selectedStep.step_id} · {selectedStep.title}</strong>
-            <span className="muted">{selectedStep.role_slug}</span>
+        <div className="wf-detail wf-step-detail card">
+          <div className="wf-detail-head wf-step-head">
+            <span className="wf-step-id mono">{selectedStep.step_id}</span>
+            <strong className="wf-step-title">{selectedStep.title}</strong>
+            <span className="wf-step-role">{roleName(selectedStep.role_slug)}</span>
             <span className="status" style={{ color: displayStepMeta(selectedStep, suspendedStepIds).color }}>
               {displayStepMeta(selectedStep, suspendedStepIds).label}
             </span>
           </div>
-          {(selectedStep.verifier_role ?? selectedStep.reviewer) && (
-            <div className="muted">
-              验证者（builder ≠ verifier）：{selectedStep.verifier_role ?? selectedStep.reviewer}
-            </div>
-          )}
-          {selectedStep.lease_holder && (
-            <div className="muted">
-              执行租约：{selectedStep.lease_holder}
-              {selectedStep.lease_expires_at ? ` · 到期 ${formatDateTime(selectedStep.lease_expires_at)}` : ""}
-              {selectedStep.lease_fence ? ` · fence ${selectedStep.lease_fence}` : ""}
-            </div>
-          )}
+
+          <div className="wf-step-facts">
+            {(selectedStep.verifier_role ?? selectedStep.reviewer) && (
+              <div className="wf-step-fact">
+                <span className="wf-step-label">验证者</span>
+                <strong>{selectedStep.verifier_role ?? selectedStep.reviewer}</strong>
+                <small>执行与复核由不同角色完成</small>
+              </div>
+            )}
+            {selectedStep.lease_holder && (
+              <div className="wf-step-fact">
+                <span className="wf-step-label">执行租约</span>
+                <strong>{selectedStep.lease_holder}</strong>
+                <small>
+                  {selectedStep.lease_expires_at
+                    ? `到期 ${formatDateTime(selectedStep.lease_expires_at)}` : ""}
+                  {selectedStep.lease_expires_at && selectedStep.lease_fence ? " · " : ""}
+                  {selectedStep.lease_fence ? `fence ${selectedStep.lease_fence}` : ""}
+                </small>
+              </div>
+            )}
+            {selectedStep.depends_on.length > 0 && (
+              <div className="wf-step-fact">
+                <span className="wf-step-label">依赖</span>
+                <span className="wf-step-chips">
+                  {selectedStep.depends_on.map((dep) => (
+                    <span className="wf-step-chip mono" key={dep}>{dep}</span>
+                  ))}
+                </span>
+              </div>
+            )}
+            {(selectedStep.evidence?.length ?? 0) > 0 && (
+              <div className="wf-step-fact">
+                <span className="wf-step-label">已提交证据</span>
+                <strong>
+                  {selectedStep.evidence!.length} 条
+                  {selectedStep.evidence!.some((e) => !e.fresh) ? " · 含过期" : ""}
+                </strong>
+              </div>
+            )}
+            {selectedStep.kind === "decision"
+              && selectedStep.on_reject && selectedStep.on_reject.length > 0 && (
+              <div className="wf-step-fact">
+                <span className="wf-step-label">打回目标</span>
+                <span className="wf-step-chips">
+                  {selectedStep.on_reject.map((step) => (
+                    <span className="wf-step-chip mono" key={step}>{step}</span>
+                  ))}
+                </span>
+              </div>
+            )}
+            {selectedStep.feedback && (
+              <div className="wf-step-fact is-wide">
+                <span className="wf-step-label">最近决策 / 评审反馈</span>
+                <p>{selectedStep.feedback}</p>
+              </div>
+            )}
+            {selectedStep.failure_reason && (
+              <div className="wf-step-fact is-wide is-danger">
+                <span className="wf-step-label">失败归因</span>
+                <p>{selectedStep.failure_reason}</p>
+              </div>
+            )}
+          </div>
+
           {selectedStep.kind === "plan_slices" && (
-            <div className="muted">
+            <p className="wf-step-note">
               {LOOP_TERM}计划步骤：由该角色盘点项目并产出{CYCLE_TERM}；服务端按 loop 模板为每个{CYCLE_TERM}生成
               {"execute -> verify -> fix -> verify2 -> decide 闭环，每行是一个"}{SLICE_TERM}{"。"}
-            </div>
+            </p>
           )}
           {selectedStep.kind === "decision" && (
-            <div className="muted">
+            <p className="wf-step-note">
               决策步骤（{selectedStep.decision_authority === "human" ? "人工"
                 : selectedStep.decision_authority === "joint" ? "联合" : "AI"}）：
               通过后解锁下一{CYCLE_TERM}；打回 fix/verify2 重做
               {typeof selectedStep.rework_count === "number"
                 ? `（已重做 ${selectedStep.rework_count}/${selectedStep.max_rework ?? 0}）` : ""}
-            </div>
+            </p>
           )}
           {selectedStep.evidence_required && (
-            <div className="muted">证据要求：提交时必须附可核验证据。</div>
+            <p className="wf-step-note">证据要求：提交时必须附可核验证据。</p>
           )}
-          {(selectedStep.evidence?.length ?? 0) > 0 && (
-            <div className="muted">
-              已提交证据 {selectedStep.evidence!.length} 条
-              {selectedStep.evidence!.some((e) => !e.fresh) ? " · 含过期证据" : ""}
-            </div>
-          )}
-          {selectedStep.kind === "decision" && selectedStep.on_reject && selectedStep.on_reject.length > 0 && (
-            <div className="muted">打回目标：{selectedStep.on_reject.join("、")}</div>
-          )}
-          {selectedStep.feedback && <div className="muted">最近决策/评审反馈：{selectedStep.feedback}</div>}
+
           {selectedStep.contract && (
-            <div className="muted">契约：<span className="wf-contract">{selectedStep.contract}</span></div>
+            <section className="wf-step-section">
+              <h4>契约</h4>
+              <p className="wf-step-contract">{selectedStep.contract}</p>
+            </section>
           )}
-          {selectedStep.failure_reason && <div className="muted">失败归因：{selectedStep.failure_reason}</div>}
-          {selectedStep.depends_on.length > 0 && (
-            <div className="muted">依赖：{selectedStep.depends_on.join("、")}</div>
+
+          {selectedStep.instructions && (
+            <details className="wf-step-section wf-step-disclosure" open>
+              <summary><h4>执行说明</h4></summary>
+              <div className="wf-step-prose">{selectedStep.instructions}</div>
+            </details>
           )}
-          {selectedStep.instructions && <p className="wf-detail-text">{selectedStep.instructions}</p>}
+
           {selectedStep.acceptance.length > 0 && (
-            <div className="muted">验收：{selectedStep.acceptance.join("；")}</div>
+            <section className="wf-step-section">
+              <h4>验收</h4>
+              <ul className="wf-step-acceptance">
+                {selectedStep.acceptance.map((item, i) => (
+                  <li key={i}>{item}</li>
+                ))}
+              </ul>
+            </section>
           )}
-          {selectedStep.summary && <div className="muted">提交摘要：{selectedStep.summary}</div>}
+
+          {selectedStep.summary && (
+            <details className="wf-step-section wf-step-disclosure">
+              <summary>
+                <h4>提交摘要</h4>
+                <span className="muted">{selectedStep.summary.length} 字</span>
+              </summary>
+              <div className="wf-step-prose">{selectedStep.summary}</div>
+            </details>
+          )}
+
           <div className="wf-actions">
             {onOpenRoleContext && (
               <button className="small"

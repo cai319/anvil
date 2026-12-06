@@ -1739,6 +1739,148 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 .wf-detail .status[style] { color: var(--ink-900) !important; }
 .wf-detail { border-color: var(--ink-900); }
 
+/* ===== Slice 详情卡：字段化信息 + 可折叠长文本 ===== */
+.wf-step-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.wf-step-head {
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  margin-bottom: 0;
+}
+.wf-step-id {
+  flex: none;
+  padding: 1px 7px;
+  border: 1.5px solid var(--ink-900);
+  border-radius: 4px;
+  background: var(--paper-2);
+  color: var(--ink-900);
+  font-size: 12px;
+  font-weight: 900;
+}
+.wf-step-title { color: var(--ink-900); font-size: 16px; line-height: 1.35; }
+.wf-step-role { color: var(--text-on-paper-muted); font-size: 12.5px; }
+.wf-step-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+.wf-step-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--paper-2);
+}
+.wf-step-fact.is-wide { grid-column: 1 / -1; }
+.wf-step-fact.is-danger { border-color: var(--red-on-paper); }
+.wf-step-label {
+  color: var(--text-on-paper-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.wf-step-fact strong {
+  color: var(--ink-900);
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+.wf-step-fact small {
+  color: var(--text-on-paper-muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.wf-step-fact p {
+  margin: 0;
+  color: var(--text-on-paper);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+.wf-step-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.wf-step-chip {
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--paper-3);
+  color: var(--ink-900);
+  font-size: 11.5px;
+}
+.wf-step-note {
+  margin: 0;
+  color: var(--text-on-paper-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.wf-step-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.wf-step-section > h4,
+.wf-step-disclosure > summary h4 {
+  margin: 0;
+  color: var(--ink-900);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.wf-step-contract {
+  margin: 0;
+  color: var(--ink-900);
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+.wf-step-prose {
+  color: var(--text-on-paper);
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+.wf-step-acceptance {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 1.3em;
+  color: var(--text-on-paper);
+  font-size: 14px;
+  line-height: 1.65;
+}
+.wf-step-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  cursor: pointer;
+  list-style: none;
+}
+.wf-step-disclosure > summary::-webkit-details-marker { display: none; }
+.wf-step-disclosure > summary::before {
+  content: "▸";
+  color: var(--ink-900);
+  font-size: 13px;
+}
+.wf-step-disclosure[open] > summary::before { content: "▾"; }
+.wf-step-disclosure > summary .muted {
+  margin-left: auto;
+  color: var(--text-on-paper-muted);
+  font-size: 11.5px;
+}
+.wf-step-disclosure > .wf-step-prose { margin-top: 8px; }
+
 /* ===== 共享经验记录列表 ===== */
 .lesson-list {
   list-style: none;
