@@ -28,6 +28,23 @@ MAX_ROUNDS = 10
 CLARIFY_MARKER = "[anvil:clarify]"
 BLOCKING_OPEN_PREFIX = "[阻塞]"
 ACCEPTED_OPEN_PREFIX = "[已接受]"
+# v1.81 #282: 规划 run pin 过期统一失败类与原因。
+BRIEF_CHANGED = "brief_changed"
+BRIEF_EDITED_AFTER_PLANNING = "brief_edited_after_planning"
+CLARIFICATION_STALE = "clarification_stale"
+BRIEF_MISSING = "brief_missing"
+
+
+class BriefExpiredError(RuntimeError):
+    """规划 run 的 brief pin 与当前已确认简报不一致（不读取历史简报内容）。"""
+
+    failure_class = BRIEF_CHANGED
+
+    def __init__(self, reason: str):
+        super().__init__(f"brief changed: {reason}")
+        self.reason = reason
+
+
 QUESTION_BLOCK_RE = re.compile(
     r"```anvil-questions\s*\n?(.*?)```", re.IGNORECASE | re.DOTALL)
 PLAN_SHAPES = ("flat", "loop", "auto")
@@ -58,10 +75,104 @@ def _flag_on() -> bool:
     return bool(getattr(config, "CINDY_CLARIFICATION_ENABLED", True))
 
 
-def _has_workflow(conn: sqlite3.Connection, task_id: str) -> bool:
+def has_workflow(conn: sqlite3.Connection, task_id: str) -> bool:
+    """任务是否已经有 workflow（首次规划阶段已结束）。"""
     return conn.execute(
         "SELECT 1 FROM workflows WHERE task_id=? LIMIT 1", (task_id,)
     ).fetchone() is not None
+
+
+# ---- 规划 run brief pin 一致性守卫（v1.81 #282） --------------------------
+
+
+def planner_brief_current(conn: sqlite3.Connection, run: dict) -> str | None:
+    """检查携带 pin 的 planning-stage run 是否仍与当前已确认简报一致。
+
+    只比较 live ``clarification_status`` / ``intent_brief_version``，**从不读取
+    任何历史简报正文**。返回原因字符串；None 表示无需拦截（非规划 run 或
+    legacy NULL pin 保持今天的实时读取行为）。所有原因对外统一为
+    ``failure_class=brief_changed``。
+    """
+    if str(run.get("stage") or "") != "planning":
+        return None
+    pinned = run.get("brief_version")
+    if pinned is None:
+        return None
+    task_id = run.get("task_id")
+    task = tasks_service.get(conn, task_id) if task_id else None
+    if task is None:
+        return BRIEF_MISSING
+    status = str(task.get("clarification_status") or "none")
+    if status != "confirmed":
+        return CLARIFICATION_STALE if status == "stale" else BRIEF_MISSING
+    if int(task.get("intent_brief_version") or 0) != int(pinned):
+        return BRIEF_EDITED_AFTER_PLANNING
+    return None
+
+
+def require_current_brief(conn: sqlite3.Connection, run: dict) -> None:
+    """pin 过期时抛出 ``BriefExpiredError``；调用方不得继续渲染简报。"""
+    reason = planner_brief_current(conn, run)
+    if reason is not None:
+        raise BriefExpiredError(reason)
+
+
+def notify_brief_changed(conn: sqlite3.Connection, run: dict, reason: str) -> None:
+    """生成一条 @human 通知：规划 run 因简报变更/缺失被终止。"""
+    task_id = run.get("task_id")
+    if not task_id:
+        return
+    sender = roles_service.notification_sender(conn, task_id)
+    ledger.emit_activity(
+        conn, task_id=task_id, role_slug=sender, kind="mention",
+        run_id=run.get("id"),
+        payload=jdumps({
+            "target": "human",
+            "event": "run.brief_changed",
+            "run_id": run.get("id"),
+            "reason": reason,
+            "failure_class": BRIEF_CHANGED,
+            "message": (
+                "任务简报在规划开始后已变更或不再有效，原规划 run 已终止，"
+                "不会按旧简报继续。请查看最新简报后重新规划。"),
+        }),
+        now=now_iso())
+
+
+def fail_run_for_brief_change(conn: sqlite3.Connection, run: dict,
+                              reason: str | None = None) -> bool:
+    """把过期规划 run 收口为 failed/brief_changed、耗尽恢复并通知一次。
+
+    冷唤醒、失败自动恢复、重启恢复、session-loss 恢复共用。写
+    ``recovery_exhausted=1`` 让 failed-run 自动恢复查询跳过同一 run；而
+    entry 自身也先检查该标记，因此 human 至多收到一条通知。
+    """
+    from . import runs as runs_service
+
+    run_id = run.get("id")
+    if not run_id:
+        return False
+    fresh = conn.execute(
+        "SELECT recovery_exhausted FROM runs WHERE id=?", (run_id,)).fetchone()
+    if fresh is None or int(fresh["recovery_exhausted"] or 0):
+        return False
+    reason = reason or BRIEF_MISSING
+    marked = runs_service.set_status(
+        conn, run_id, "failed", ended_at=now_iso(),
+        failure_class=BRIEF_CHANGED,
+        failure_message=f"brief changed: {reason}",
+        from_statuses=run_status.RESTARTABLE_RUN_STATUSES)
+    if not marked:
+        return False
+    runs_service.mark_recovery_exhausted(
+        conn, run_id, from_statuses=("failed",))
+    ledger.emit(
+        conn, "run.brief_changed", task_id=run.get("task_id"), run_id=run_id,
+        actor_type="system", actor="scheduler",
+        payload={"reason": reason, "failure_class": BRIEF_CHANGED})
+    notify_brief_changed(conn, run, reason)
+    conn.commit()
+    return True
 
 
 def _has_pending_draft(conn: sqlite3.Connection, task_id: str) -> bool:
@@ -154,7 +265,7 @@ def can_clarify(conn: sqlite3.Connection, task_id: str,
         return False
     if not roles_service.is_onboarding(conn, _resolve_planner(task, planner)):
         return False
-    if _has_workflow(conn, task_id):
+    if has_workflow(conn, task_id):
         return False
     if _has_pending_draft(conn, task_id):
         return False
@@ -762,7 +873,7 @@ def mark_stale(conn: sqlite3.Connection, task_id: str, *,
     status = str(task.get("clarification_status") or "none")
     if status not in ("confirmed", "skipped"):
         return None
-    if _has_workflow(conn, task_id):
+    if has_workflow(conn, task_id):
         return None
     current = basis_hash(task)
     if current == task.get("clarification_basis_hash"):
@@ -822,6 +933,21 @@ def confirmed_brief(conn: sqlite3.Connection, task_id: str) -> dict | None:
         return None
     brief = jloads(row["intent_brief_json"], None)
     return brief if isinstance(brief, dict) else None
+
+
+def confirmed_brief_version(conn: sqlite3.Connection, task_id: str) -> int | None:
+    """当前已确认简报版本；无确认简报或版本 < 1 时返回 None。
+
+    只读取 live ``clarification_status`` / ``intent_brief_version``，用于草案
+    创建盖章与审批比对，不读取任何历史简报正文。
+    """
+    row = conn.execute(
+        "SELECT clarification_status, intent_brief_version FROM tasks WHERE id=?",
+        (task_id,)).fetchone()
+    if row is None or str(row["clarification_status"] or "none") != "confirmed":
+        return None
+    version = int(row["intent_brief_version"] or 0)
+    return version if version >= 1 else None
 
 
 def apply_confirmed_weight(conn: sqlite3.Connection, task_id: str,

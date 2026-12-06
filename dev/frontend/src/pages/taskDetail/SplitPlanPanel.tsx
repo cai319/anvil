@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api/client";
 import type {
   CycleSliceRow,
@@ -182,12 +182,19 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
   const [slicesByCycle, setSlicesByCycle] = useState<Record<string, CycleSliceRow[]>>({});
   const [loading, setLoading] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
-  const [formErrors, setFormErrors] = useState<string[]>([]);
+  const [fieldErrors, setFieldErrors] = useState<{
+    loop?: string;
+    producer?: string;
+    json?: string;
+  }>({});
+  const [formOpen, setFormOpen] = useState(false);
+  const [confirmPublish, setConfirmPublish] = useState(false);
   const [loopItemId, setLoopItemId] = useState("");
   const [producerSliceId, setProducerSliceId] = useState("");
   const [planText, setPlanText] = useState(PLAN_TEMPLATE);
   const [busy, setBusy] = useState<"submit" | "publish" | null>(null);
   const [loadId, setLoadId] = useState("");
+  const errorRef = useRef<HTMLDivElement | null>(null);
 
   const loadPlan = useCallback(async (planId: string): Promise<void> => {
     const id = planId.trim();
@@ -212,7 +219,9 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
     setPlan(null);
     setSlicesByCycle({});
     setPlanError(null);
-    setFormErrors([]);
+    setFieldErrors({});
+    setFormOpen(false);
+    setConfirmPublish(false);
     setLoopItemId("");
     if (!wid) return;
     const stored = readStoredPlanId(wid);
@@ -255,14 +264,32 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
     (step) => step.kind === "plan_slices" || String(step.slice_kind) === "split_plan",
   );
 
+  const validateLoop = (value: string) =>
+    value.trim() ? undefined : "请选择要拆分的 loop";
+  const validateProducer = (value: string) =>
+    value.trim()
+      ? undefined
+      : "请填写生产者切片（通常是前置 Split Plan 切片）";
+  const validateJson = (value: string) => {
+    if (!value.trim()) return "请粘贴计划 JSON";
+    const parsed = parseSplitPlanDraft(value);
+    return parsed.errors.length ? parsed.errors.join("；") : undefined;
+  };
+  const errorSummary = Object.values(fieldErrors).filter(Boolean) as string[];
+
   const submitPlan = async () => {
     setPlanError(null);
     const parsed = parseSplitPlanDraft(planText);
-    const errors = [...parsed.errors];
-    if (!loopItemId.trim()) errors.push("请选择 loop");
-    if (!producerSliceId.trim()) errors.push("请填写 producer_slice_id");
-    setFormErrors(errors);
-    if (errors.length > 0 || !parsed.draft) return;
+    const next = {
+      loop: validateLoop(loopItemId),
+      producer: validateProducer(producerSliceId),
+      json: parsed.errors.length ? parsed.errors.join("；") : undefined,
+    };
+    setFieldErrors(next);
+    if (Object.values(next).some(Boolean) || !parsed.draft) {
+      window.requestAnimationFrame(() => errorRef.current?.focus());
+      return;
+    }
     setBusy("submit");
     try {
       const row = await api.submitCycleSplitPlan(wid, {
@@ -271,7 +298,8 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
         plan: JSON.parse(planText),
       });
       setPlan(row);
-      setFormErrors([]);
+      setFieldErrors({});
+      setFormOpen(false);
       storePlanId(wid, row.plan_id);
       void refreshWorkflow();
     } catch (error) {
@@ -283,6 +311,7 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
 
   const publishPlan = async () => {
     if (!plan) return;
+    setConfirmPublish(false);
     setBusy("publish");
     setPlanError(null);
     try {
@@ -325,13 +354,15 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
 
       <div className="split-plan-body">
         {planError && (
-          <p className="error" data-testid="split-plan-api-error">{planError}</p>
+          <p className="error" role="alert" data-testid="split-plan-api-error">
+            {planError}
+          </p>
         )}
 
         {view.phase === "empty" && (
           <p className="muted" data-testid="split-plan-empty">
-            还没有提交迭代拆分计划。生产者提交后，这里会显示校验结果和发布状态；
-            发布前不会出现执行迭代。
+            还没有提交迭代拆分计划。正常流程由 loop 的生产者角色自动提交；
+            human 在这里审核并发布。发布前不会出现执行迭代。
           </p>
         )}
 
@@ -363,12 +394,25 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
             </div>
             {view.phase === "planned" && !readOnly && (
               <div className="split-plan-actions">
-                <button className="small primary" disabled={busy !== null}
-                  onClick={() => void publishPlan()}>
-                  {busy === "publish" ? "发布中…" : "发布计划"}
-                </button>
+                {!confirmPublish ? (
+                  <button className="primary" disabled={busy !== null}
+                    onClick={() => setConfirmPublish(true)}>
+                    审核并发布计划
+                  </button>
+                ) : (
+                  <div className="split-plan-publish-confirm" role="group"
+                    aria-label="确认发布计划">
+                    <span>发布会激活迭代并创建切片，且不可撤销。确认发布？</span>
+                    <button className="primary" disabled={busy !== null}
+                      onClick={() => void publishPlan()}>
+                      {busy === "publish" ? "发布中…" : "确认发布"}
+                    </button>
+                    <button className="ghost" disabled={busy !== null}
+                      onClick={() => setConfirmPublish(false)}>取消</button>
+                  </div>
+                )}
                 <span className="muted">
-                  发布会激活迭代并创建切片；物料需先完成不可变归档。
+                  请先核对迭代、范围、验收与物料；物料需先完成不可变归档。
                 </span>
               </div>
             )}
@@ -390,15 +434,47 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
         )}
 
         {!readOnly && (
-          <details className="split-plan-form" open={view.phase === "empty"}>
-            <summary>{plan ? "提交新计划" : "提交迭代拆分计划"}</summary>
-            <div className="split-plan-form-body">
+          <details
+            className="split-plan-form"
+            open={formOpen}
+            onToggle={(event) => setFormOpen(event.currentTarget.open)}
+          >
+            <summary>高级：手动提交/恢复计划</summary>
+            <div className="split-plan-form-body" aria-busy={busy !== null}>
+              <p className="muted split-plan-form-note">
+                正常流程由生产者角色自动提交；仅在生产者失败、迁移或需要人工
+                恢复时使用。
+              </p>
+
+              {errorSummary.length > 0 && (
+                <div className="split-plan-form-error-summary" role="alert"
+                  tabIndex={-1} ref={errorRef}>
+                  <strong>请修正以下问题</strong>
+                  <ul>
+                    {errorSummary.map((message, index) => (
+                      <li key={`${message}:${index}`}>{message}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               <div className="split-plan-form-row">
-                <label>
-                  loop
-                  <select value={loopItemId} disabled={busy !== null}
+                <label htmlFor="split-plan-loop">
+                  迭代 loop
+                  <select id="split-plan-loop" value={loopItemId}
+                    disabled={busy !== null}
                     data-testid="split-plan-loop"
-                    onChange={(event) => setLoopItemId(event.target.value)}>
+                    aria-invalid={fieldErrors.loop ? true : undefined}
+                    aria-describedby={fieldErrors.loop
+                      ? "split-plan-loop-hint split-plan-loop-error"
+                      : "split-plan-loop-hint"}
+                    onChange={(event) => {
+                      setLoopItemId(event.target.value);
+                      setFieldErrors((prev) => ({ ...prev, loop: undefined }));
+                    }}
+                    onBlur={() => setFieldErrors((prev) => ({
+                      ...prev, loop: validateLoop(loopItemId),
+                    }))}>
                     <option value="">选择 loop</option>
                     {loopOptions.map((loop) => {
                       const loopId = loopItemIdOf(loop);
@@ -417,13 +493,41 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
                       </option>
                     )}
                   </select>
+                  <span className="split-plan-field-hint" id="split-plan-loop-hint">
+                    选择要拆分的 loop；发布后才会创建迭代。
+                  </span>
+                  {fieldErrors.loop && (
+                    <span className="split-plan-field-error" id="split-plan-loop-error">
+                      {fieldErrors.loop}
+                    </span>
+                  )}
                 </label>
-                <label>
-                  producer_slice_id
-                  <input value={producerSliceId} disabled={busy !== null}
+                <label htmlFor="split-plan-producer">
+                  生产者切片
+                  <input id="split-plan-producer" value={producerSliceId}
+                    disabled={busy !== null}
                     list="split-plan-producers"
-                    placeholder="前置 Split Plan 切片"
-                    onChange={(event) => setProducerSliceId(event.target.value)} />
+                    autoComplete="off"
+                    placeholder="producer_slice_id"
+                    aria-invalid={fieldErrors.producer ? true : undefined}
+                    aria-describedby={fieldErrors.producer
+                      ? "split-plan-producer-hint split-plan-producer-error"
+                      : "split-plan-producer-hint"}
+                    onChange={(event) => {
+                      setProducerSliceId(event.target.value);
+                      setFieldErrors((prev) => ({ ...prev, producer: undefined }));
+                    }}
+                    onBlur={() => setFieldErrors((prev) => ({
+                      ...prev, producer: validateProducer(producerSliceId),
+                    }))} />
+                  <span className="split-plan-field-hint" id="split-plan-producer-hint">
+                    通常是前置 Split Plan 切片，用于追溯计划来源。
+                  </span>
+                  {fieldErrors.producer && (
+                    <span className="split-plan-field-error" id="split-plan-producer-error">
+                      {fieldErrors.producer}
+                    </span>
+                  )}
                 </label>
                 <datalist id="split-plan-producers">
                   {producerOptions.map((step) => (
@@ -433,20 +537,40 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
                   ))}
                 </datalist>
               </div>
-              <label className="split-plan-form-plan">
+
+              <label className="split-plan-form-plan" htmlFor="split-plan-json">
                 计划 JSON
-                <textarea value={planText} disabled={busy !== null}
+                <textarea id="split-plan-json" value={planText}
+                  disabled={busy !== null}
                   rows={14} spellCheck={false}
-                  onChange={(event) => setPlanText(event.target.value)} />
+                  aria-invalid={fieldErrors.json ? true : undefined}
+                  aria-describedby={fieldErrors.json
+                    ? "split-plan-json-hint split-plan-json-error"
+                    : "split-plan-json-hint"}
+                  onChange={(event) => {
+                    setPlanText(event.target.value);
+                    setFieldErrors((prev) => ({ ...prev, json: undefined }));
+                  }}
+                  onBlur={() => setFieldErrors((prev) => ({
+                    ...prev, json: validateJson(planText),
+                  }))} />
+                <span className="split-plan-field-hint" id="split-plan-json-hint">
+                  提交只做整份计划校验，不会激活迭代；通过后由人工发布。
+                </span>
+                {fieldErrors.json && (
+                  <span className="split-plan-field-error" id="split-plan-json-error">
+                    {fieldErrors.json}
+                  </span>
+                )}
               </label>
-              <ErrorList errors={formErrors} />
+
               <div className="split-plan-actions">
-                <button className="small primary" disabled={busy !== null}
+                <button className="primary" disabled={busy !== null}
                   onClick={() => void submitPlan()}>
-                  {busy === "submit" ? "提交中…" : "校验并提交"}
+                  {busy === "submit" ? "校验中…" : "校验并提交计划"}
                 </button>
                 <span className="muted">
-                  提交只做整份计划校验，不会激活迭代；通过后由人工发布。
+                  校验通过后才会生成待发布计划；发布前不会出现执行迭代。
                 </span>
               </div>
             </div>
@@ -454,14 +578,31 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
         )}
 
         <div className="split-plan-load">
-          <input value={loadId} disabled={loading || busy !== null}
-            placeholder="已有计划 id（plan_…）"
-            onChange={(event) => setLoadId(event.target.value)} />
-          <button className="small" disabled={!loadId.trim() || loading || busy !== null}
-            onClick={() => void loadPlan(loadId)}>
-            加载
-          </button>
-          {loading && <span className="muted">加载中…</span>}
+          <label htmlFor="split-plan-load-id">已有计划 ID</label>
+          <div className="split-plan-load-row">
+            <input id="split-plan-load-id" value={loadId}
+              disabled={loading || busy !== null}
+              placeholder="plan_…"
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => setLoadId(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && loadId.trim()) {
+                  event.preventDefault();
+                  void loadPlan(loadId);
+                }
+              }} />
+            <button disabled={!loadId.trim() || loading || busy !== null}
+              onClick={() => void loadPlan(loadId)}>
+              加载
+            </button>
+            {loading && (
+              <span className="split-plan-field-hint" role="status">加载中…</span>
+            )}
+          </div>
+          <span className="split-plan-field-hint">
+            粘贴已提交计划的 ID，可恢复预览；不会自动发布。
+          </span>
         </div>
       </div>
     </details>

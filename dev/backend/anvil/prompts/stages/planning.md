@@ -5,7 +5,13 @@
 第二步：评估 Roster（已绑定角色）。**Roster 中的角色是 human 指定的必须参与角色，不是参与上限**：必须把它们安排到强相关的 slice/阶段；其他 slice 可从系统现有角色中合理选择（先 `anvil role list` 查看），这些角色可以不在初始 Roster，最终 workflow 审批时会一并加入任务参与者。绝不虚构系统里不存在的角色；确需新角色时按 B 提交 role_suggestion。
   · **Roster base + Meeple 覆盖**：Roster 非空时是 human 给定的投入角色 base；先从 Roster 推断任务需要的角色/能力，作为 Meeple 规划起点。workflow 的 step/Meeple 规划必须覆盖 Roster 每个角色；再按 Meeple 缺口扩展角色池（现有角色或 role_suggestion）。Roster 为空正常，直接按简报「参与需求」规划；无合适人选时按 B 提 role_suggestion，说明需要的 Meeple/能力。human 可在落板前于工作流模板页调整 Role 绑定/扩展角色。
   · **生成 tags 与知识仓库**：草案根级写 `tags`（2-6 个；任务当前没有 tags 时必须生成）和 `knowledge_repos`（最多 3 个，只能从下方「知识仓库目录」选择，禁止填写 shared；每项写成 {"repo":"<名称>","reason":"<命中依据>"}）。无把握就留空数组，系统会回退到执行 repo + shared；绝不能编造目录里不存在的仓库名。
-  A. 角色足够：设计**工作流**。先判断任务规模再选格式：
+  A. 角色足够：设计**工作流**。
+  · **简报验收必须由你覆盖**：已确认简报的每条 acceptance 都要映射到某个 step 或 loop 阶段的 `acceptance`（原文照抄，或在步骤/阶段写 `brief_refs:[序号]`）。验证节点写 `brief_refs` 序号即可，服务端会在归一化时把序号展开成当前已确认简报的验收原文；不要假设运行期能看到索引。确实不做的项，在草案根级写 `deferred:[{"acceptance"|"ref":"<原文或序号>","reason":"<为什么不做>"}]`；未覆盖且未延期的草案会被服务端拒绝。
+  · **逐条映射写清五元组**：acceptance 编号/原文 → 执行步骤 → 验证步骤 → 可观察证据 → 不满足时的处理（打回/阻断本片关闭/升级）。
+  · **任务级验收落点**：任务级验收落在静态步骤（含循环后的最终 verify/decision）；loop 的 `acceptance` 与 body 验证节点只承接本轮/本片相关验收，不要把整条任务验收挂到每个 cycle 都会执行的位置。
+  · **只写进 instructions 的范围**：决定本步能否通过的条件必须写进 `acceptance`，不得只写进 instructions 后提交；`[已接受]` 风险、阻塞解除结论仍按开头要求写入 instructions，不得改写成 acceptance。
+  · **先写验证方案再选格式**：先按简报 acceptance 逐条写出验证方案（命令/可观察证据/裁决角色），再决定 flat 或 loop 以及 body 阶段顺序。
+  先判断任务规模再选格式：
   · 工作流节点的 title 会直接显示在图谱卡片的 3 行区域内，单个 title 控制在 36 个字符以内；目标、约束、验收等长内容写入 instructions / acceptance，不要塞进 title。
   · 小型/单角色任务：可直接用 flat steps，按依赖排列即可。
   · **交付 loop（需要按 cycle 迭代时才用）**：一个 step 产出多个独立交付物（sub-issues、迁移项、审计单元等）时，把它规划成 step-level loop，而不是平铺或预先切片；cycles 来自 sub-issues 或 task-split artifact（任务拆分，如 {"artifact":"latest"}），body 是**为该任务设计的**阶段序列，服务端按 cycles × body 展开为 slice。JSON 形状：{"id":"deliver","title":"<≤36字>","loop":{"entry":["<整轮迭代开始前必须满足的条件>"],"acceptance":["<整轮迭代完成时必须满足的可验证标准>"],"cycles":["<sub-issue>",...] 或 {"artifact":"latest"},"concurrency":"serial","body":[{"id":"<阶段id>","role":"<执行角色>"},{"id":"<下一阶段>","role":"<角色>","depends_on":["<阶段id>"]}, ...]}}。
@@ -14,8 +20,7 @@
     - **不要造平级全局 dev/test loop**：不要用一个全局开发 loop + 一个全局测试 loop 覆盖同一批 cycles；实现、验证、决策必须落在同一个 cycle body 内。服务端会拒绝这种规划。
     - 嵌套验证：验证需要跨 sub-module 时，把验证阶段再规划成 loop，cycles = 该 slice 触及的 sub-modules；每个 sub-module 是独立 slice 与上下文，测试/核查在 sub-module 内完成。
     - 可选集成：全部交付完成后需要整体集成/回归时，再规划一个独立集成 loop，用 depends_on 指向交付 loop header；不要把它混进交付 loop 的 body，也不要为它另造全局 dev/test loop。
-    - **入口准则与出口准则必须逐层写清**：每个静态 step 写 `entry`/`acceptance`；step-level loop 对象本身写 `loop.entry`/`loop.acceptance`（整轮/cycle 级要求，1–2 条，新草案应写；服务端对缺失只提示不拒绝）；loop 的每个 body 阶段写 `entry`/`acceptance`（该阶段/slice 的要求）。服务端会把 loop 级与阶段级准则分别注入切片，切片只补本片范围与追加准则，不得回看或引用简报。loop 级 acceptance 不替代 body 阶段 acceptance；简报验收仍映射到静态 step 或 body 阶段的 acceptance。
-    - **简报验收必须由你覆盖**：已确认简报的每条 acceptance 都要映射到某个 step 或 loop 阶段的 `acceptance`（原文照抄，或在步骤/阶段写 `brief_refs:[序号]`）。确实不做的项，在草案根级写 `deferred:[{"acceptance"|"ref":"<原文或序号>","reason":"<为什么不做>"}]`；未覆盖且未延期的草案会被服务端拒绝。
+    - **入口准则与出口准则必须逐层写清**：每个静态 step 写 `entry`/`acceptance`；step-level loop 对象本身写 `loop.entry`/`loop.acceptance`（整轮/cycle 级要求，1–2 条，新草案应写；服务端对缺失只提示不拒绝）；loop 的每个 body 阶段写 `entry`/`acceptance`（该阶段/slice 的要求）。服务端会把 loop 级与阶段级准则分别注入切片，切片只补本片范围与追加准则，不得回看或引用简报。loop 级 acceptance 不替代 body 阶段 acceptance；任务级简报验收映射到静态 step 的 acceptance（含循环后的最终 verify/decision），loop 级与 body 只写本轮/本片要求。
   · 大型任务且切片必须由执行角色在运行时盘点后才确定（如大型项目代码审计、重构、迁移）：**不要由你预先切片**。Cindy 只定义工作流骨架：一个 `kind=plan_slices` 的切片计划生产步骤 + 一个消费这些 cycles 的 step-level consumer loop。具体怎么切分由该步骤的执行角色在运行时基于对项目的理解完成；它只决定切片粒度与轮数（一个 slice = 一轮完整 loop），不决定角色。
   · 切片计划生产步骤：role 必须是具备项目访问权/判断力的负责人（如审计负责人、架构师、tech lead）；instructions 写清盘点要求（目录结构、模块边界、依赖、风险面）和切片标准；验收标准要求产出可独立闭环、范围清晰、风险覆盖完整的切片清单。
   · **consumer loop（推荐形态）**：用 `cycles: {"from_step": "<生产步骤 id>"}` 引用生产者的 cycles；`body` 是你为该任务设计的阶段数组，服务端在生产步骤提交 cycles 后按 cycles × body 展开为 slice。body 可以是设计 + 实现 + 验证，也可以是代码审计特有的盘点 + 追踪 + 复现 + 决策，或完全不同的组合；下面示例只示范结构，不是默认模板：

@@ -9,13 +9,13 @@ import { DraftWorkflowView } from "../../components/DraftWorkflowView";
 import { RoleAvatar } from "../../components/RoleAvatar";
 import { Icon } from "../../components/Icon";
 import { confirmDialog, promptDialog } from "../../components/dialogs";
-import { formatClock } from "../../time";
+import { formatClock, formatDuration } from "../../time";
 import { runStatusLabel } from "../../statusPresentation";
 import { stripSliceCriteria } from "../../internalMarkers";
 import { TaskSidePanel } from "./TaskSidePanel";
 import {
   MENTION_BOUNDARY, SYSTEM_SENDERS, TL_FILTERS, describe, draftBlockerText,
-  renderMentionText,
+  parseSystemNotice, renderMentionText,
 } from "./taskDetailHelpers";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
@@ -714,15 +714,24 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
               const noteText = isSystemNote
                 ? d.text.replace(/^系统备注(?:（给 [^）]+）)?：\s*/, "")
                 : d.text;
+              // 系统通知常在正文里塞一整段机器文本；能结构化就按字段排版。
+              const systemNotice = systemLabel && !isSystemNote
+                ? parseSystemNotice(d.text) : null;
+              const systemAlert = systemNotice?.kind === "delegation_blocked"
+                ? systemNotice : null;
               return (
                 <div
                   id={ev.key}
-                  className={`thread-item ${ev.kind === "comment" ? "is-message" : ""} ${d.mention ? "is-mention" : ""} ${isHuman ? "is-human" : ""} ${isSystemNote ? "is-system-note" : ""} ${systemLabel && !isSystemNote ? "is-system-event" : ""}`}
+                  className={`thread-item ${ev.kind === "comment" ? "is-message" : ""} ${d.mention ? "is-mention" : ""} ${isHuman ? "is-human" : ""} ${isSystemNote ? "is-system-note" : ""} ${systemLabel && !isSystemNote ? "is-system-event" : ""} ${systemAlert ? "is-system-alert" : ""}`}
                   key={ev.key}
                 >
                   {isSystemNote ? (
                     <span className="thread-avatar system-avatar" title="系统备注">
                       <Icon name="cpu" size={16} />
+                    </span>
+                  ) : systemAlert ? (
+                    <span className="thread-avatar system-avatar" title={systemAlert.tag}>
+                      <Icon name="alert" size={16} />
                     </span>
                   ) : d.mention ? (
                     <span className="thread-avatar mention-avatar">@</span>
@@ -753,6 +762,12 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                           {ev.execution_no ? `E${ev.execution_no} ` : ""}{ev.step_id}
                         </span>
                       )}
+                      {systemLabel && d.mention && (
+                        <span className="thread-delivery">
+                          <span>发给</span>
+                          <span className="mention-tag">@{displayNameFor(d.mention)}</span>
+                        </span>
+                      )}
                       {isSystemNote && (
                         <>
                           {noteAuthor && (
@@ -766,17 +781,60 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                       {d.runStatus && <span className={`status status-${d.runStatus}`}>{runStatusLabel(d.runStatus)}</span>}
                     </div>
                     <div className="thread-text">
-                      {d.mention ? (
+                      {systemAlert ? (
+                        <div className="sys-alert">
+                          <div className="sys-alert-title">
+                            <Icon name="alert" size={15} />
+                            <span>{systemAlert.tag}</span>
+                          </div>
+                          <div className="sys-alert-task">
+                            子任务《{systemAlert.childTitle || "未命名子任务"}》
+                            <code title={systemAlert.childTaskId}>
+                              {systemAlert.childTaskId.slice(0, 8)}
+                            </code>
+                          </div>
+                          <div className="sys-alert-facts">
+                            <span><em>父步骤</em><strong>{systemAlert.parentStep}</strong></span>
+                            <span>
+                              <em>已等待</em>
+                              <strong>{formatDuration(systemAlert.blockedSeconds)}</strong>
+                            </span>
+                          </div>
+                          <div className="sys-alert-reason">
+                            <span className="sys-alert-label">原因</span>
+                            <code title={systemAlert.rawReason}>{systemAlert.reason}</code>
+                          </div>
+                          {systemAlert.advice && (
+                            <div className="sys-alert-advice">{systemAlert.advice}</div>
+                          )}
+                        </div>
+                      ) : d.mention ? (
+                        systemNotice?.kind === "tagged" ? (
+                          <>
+                            <span className="thread-notice-tag">[{systemNotice.tag}]</span>{" "}
+                            {renderMentionText(systemNotice.body, roleTokens)}
+                          </>
+                        ) : (
+                          <>
+                            {!systemNotice && (
+                              <>
+                                <span className="mention-tag">
+                                  @{displayNameFor(d.mention)}
+                                </span>{" "}
+                              </>
+                            )}
+                            {renderMentionText(
+                              decisionCard
+                                ? decisionCard.text
+                                : clarifyParsed ? clarifyParsed.text
+                                  : stripSliceCriteria(d.text),
+                              roleTokens)}
+                          </>
+                        )
+                      ) : systemNotice?.kind === "tagged" ? (
                         <>
-                          <span className="mention-tag">
-                            @{displayNameFor(d.mention)}
-                          </span>{" "}
-                          {renderMentionText(
-                            decisionCard
-                              ? decisionCard.text
-                              : clarifyParsed ? clarifyParsed.text
-                                : stripSliceCriteria(d.text),
-                            roleTokens)}
+                          <span className="thread-notice-tag">[{systemNotice.tag}]</span>{" "}
+                          {renderMentionText(systemNotice.body, roleTokens)}
                         </>
                       ) : (
                         renderMentionText(noteText, roleTokens)

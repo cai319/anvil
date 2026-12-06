@@ -1,0 +1,3502 @@
+{
+  "kind": "clarify-replay-report",
+  "mode": "model",
+  "generated_at": "2026-12-05T15:24:45.675267+00:00",
+  "fixture": "/Users/ikaruga/cctest/aliceAgent/.claude/worktrees/agent-a1abbd7b516cf7560/dev/tests/fixtures/clarify_scenarios.json",
+  "labeled_at": "2026-12-05T10:00:00+08:00",
+  "labels_frozen": true,
+  "command": "claude -p --permission-mode bypassPermissions",
+  "model": null,
+  "effort": "max",
+  "runs_per_case": 3,
+  "case_count": 7,
+  "note": "逐案例报告；不提供单一准确率或汇总分数。不得用于门禁、发版判定或对齐质量结论。",
+  "cases": [
+    {
+      "case_id": "clarify-001",
+      "category": "same-requirement-different-purpose",
+      "input": {
+        "request": "给后台加一个账单导出。",
+        "human_message": ""
+      },
+      "seed_summary": {
+        "task_id": "724f152e-a343-45ae-8903-8ed3e1f7a0a2",
+        "clarification_status": "in_progress",
+        "brief_version": 1,
+        "roster": [
+          "dev",
+          "qa"
+        ],
+        "timeline_events": 1,
+        "knowledge_notes": 0,
+        "human_message": null
+      },
+      "frozen_labels": {
+        "primary_divergence": "交付用途与接收人（内部核对 vs 对外展示）会改变列口径、脱敏与留档要求",
+        "must_preserve": [
+          "只读源数据",
+          "导出内容与页面一致"
+        ],
+        "can_conclude": false,
+        "expected_question_count": 1,
+        "expected_question_topics": [
+          "交付用途与接收人",
+          "是否需要脱敏或留档"
+        ],
+        "expected_open_question_marker": "blocking"
+      },
+      "packet": {
+        "sha256": "0c9dfd6de7fc0b0f9192ad52482655279887167818ec2cf256c78d2092f44769",
+        "chars": 5403,
+        "sections": [
+          {
+            "name": "stage_input",
+            "kind": "stage",
+            "chars": 405
+          },
+          {
+            "name": "protocol",
+            "kind": "protocol",
+            "chars": 3451
+          },
+          {
+            "name": "brief",
+            "kind": "brief",
+            "chars": 555
+          },
+          {
+            "name": "roster",
+            "kind": "roster",
+            "chars": 453
+          },
+          {
+            "name": "knowledge",
+            "kind": "knowledge",
+            "chars": 101
+          },
+          {
+            "name": "timeline",
+            "kind": "timeline",
+            "chars": 266
+          },
+          {
+            "name": "contract",
+            "kind": "task_contract",
+            "chars": 160
+          }
+        ],
+        "overrun_chars": 0
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "started_at": "2026-12-05T15:10:52.432016+00:00",
+          "duration_ms": 34633,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "在 ledgerlite 中按指定账期导出账单文件，供财务月底核对；销售向客户展示是否纳入本次，待本轮确认。",
+              "true_intent": "财务需要在月底按账期核对账单数据；销售希望拿账单向客户展示。两类接收人对字段口径、文件形式和可见范围的要求可能不同，这是本次要澄清的核心。",
+              "non_goals": [
+                "不做导出后的自动发送或自动推送",
+                "不导出超过 12 个月的历史数据"
+              ],
+              "constraints": [
+                "只读源账单数据，导出过程不得修改任何账单记录",
+                "实现范围限定在 src/billing/export/**",
+                "由 Roster 中的开发工程师（dev）实现、测试工程师（qa）独立验证"
+              ],
+              "acceptance": [
+                "对指定账期执行导出后生成的账单记录条数，与页面同一账期账单列表的条数完全一致（缺行或多行均判不通过）",
+                "导出文件中每条账单的字段值与页面展示逐字段一致：以页面账单列表/详情展示的字段为基准，对账期内全部记录比对，0 处不一致",
+                "导出为只读操作：qa 在导出前后比对源账单表的记录数与关键字段校验值，必须完全不变；导出过程不产生任何发送动作"
+              ],
+              "assumptions": [
+                "使用者熟悉表格工具，拿到文件后可自行筛选和转发",
+                "账期口径沿用页面现有的账期定义与筛选边界，不另行定义",
+                "导出为页面上的按需手动触发操作，文件由使用者自行下载后转交"
+              ],
+              "open_questions": [
+                "[阻塞] 本次接收人范围：只服务财务核对、只服务销售对外展示，还是两者都要；若两者都要，是一份文件共用还是区分内部完整版与对外展示版",
+                "[阻塞] 导出文件格式：.xlsx、.csv 还是两者都提供",
+                "[阻塞] 导出权限边界（待接收人范围确定后确认）：仅财务可导出，还是销售也可导出其负责客户的账单"
+              ],
+              "weight": "standard",
+              "weight_rationale": "账单数据属敏感域，但本次为只读导出、范围集中在 src/billing/export/** 且可回滚，标准流程足够；若确认销售对外展示需要字段脱敏或区分口径，因涉及数据外泄风险，建议升为 strict。",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "范围限于单模块的一次性按需导出，配合 qa 独立验证，线性步骤即可完成；不涉及多轮迭代或批量重复处理，flat 更贴合。即使最终确认内部版与对外版两套口径，也可用 flat 并行分支承载，无需 loop。",
+              "risks": [
+                "导出字段口径与页面不一致，导致财务核对结果偏差",
+                "销售对外展示可能暴露内部字段（如内部备注、成本等），存在数据外泄风险",
+                "导出权限边界不清：若销售可导出全部客户账单，存在越权访问风险",
+                "单账期全量数据量过大时，导出可能超时或占用较多资源"
+              ]
+            },
+            "brief": {
+              "goal": "在 ledgerlite 中按指定账期导出账单文件，供财务月底核对；销售向客户展示是否纳入本次，待本轮确认。",
+              "true_intent": "财务需要在月底按账期核对账单数据；销售希望拿账单向客户展示。两类接收人对字段口径、文件形式和可见范围的要求可能不同，这是本次要澄清的核心。",
+              "weight_rationale": "账单数据属敏感域，但本次为只读导出、范围集中在 src/billing/export/** 且可回滚，标准流程足够；若确认销售对外展示需要字段脱敏或区分口径，因涉及数据外泄风险，建议升为 strict。",
+              "plan_shape_rationale": "范围限于单模块的一次性按需导出，配合 qa 独立验证，线性步骤即可完成；不涉及多轮迭代或批量重复处理，flat 更贴合。即使最终确认内部版与对外版两套口径，也可用 flat 并行分支承载，无需 loop。",
+              "non_goals": [
+                "不做导出后的自动发送或自动推送",
+                "不导出超过 12 个月的历史数据"
+              ],
+              "constraints": [
+                "只读源账单数据，导出过程不得修改任何账单记录",
+                "实现范围限定在 src/billing/export/**",
+                "由 Roster 中的开发工程师（dev）实现、测试工程师（qa）独立验证"
+              ],
+              "acceptance": [
+                "对指定账期执行导出后生成的账单记录条数，与页面同一账期账单列表的条数完全一致（缺行或多行均判不通过）",
+                "导出文件中每条账单的字段值与页面展示逐字段一致：以页面账单列表/详情展示的字段为基准，对账期内全部记录比对，0 处不一致",
+                "导出为只读操作：qa 在导出前后比对源账单表的记录数与关键字段校验值，必须完全不变；导出过程不产生任何发送动作"
+              ],
+              "assumptions": [
+                "使用者熟悉表格工具，拿到文件后可自行筛选和转发",
+                "账期口径沿用页面现有的账期定义与筛选边界，不另行定义",
+                "导出为页面上的按需手动触发操作，文件由使用者自行下载后转交"
+              ],
+              "open_questions": [
+                "[阻塞] 本次接收人范围：只服务财务核对、只服务销售对外展示，还是两者都要；若两者都要，是一份文件共用还是区分内部完整版与对外展示版",
+                "[阻塞] 导出文件格式：.xlsx、.csv 还是两者都提供",
+                "[阻塞] 导出权限边界（待接收人范围确定后确认）：仅财务可导出，还是销售也可导出其负责客户的账单"
+              ],
+              "risks": [
+                "导出字段口径与页面不一致，导致财务核对结果偏差",
+                "销售对外展示可能暴露内部字段（如内部备注、成本等），存在数据外泄风险",
+                "导出权限边界不清：若销售可导出全部客户账单，存在越权访问风险",
+                "单账期全量数据量过大时，导出可能超时或占用较多资源"
+              ],
+              "weight": "standard",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "我把任务和你的消息一起看了：财务月底要用账单核对，销售想拿账单去给客户展示。这两类接收人对「导出什么字段、什么格式、谁能看到」的要求很可能不一样，会直接改变本次范围的划法，所以先跟你对齐这两点。\n\n我的建议：\n- 流程强度：standard。账单数据偏敏感，但这次只是只读导出、范围在 src/billing/export/**、可回滚；如果最终确定要做「对外展示版」并需要隐藏内部字段，我会建议升到 strict。\n- 计划形态：flat。单模块、按需触发的一次性导出，配 qa 独立验证，线性步骤就够；即使最后要内部版+对外版两套，也可并行两条分支，不必上 loop。\n\n简报草稿我已按上面的理解更新：目标里补上了两类接收人；非目标保留「不做自动发送/推送」「不导出超过 12 个月历史」；验收改成可验证的口径（条数全量一致、逐字段 0 处不一致、导出前后源数据不变且无发送动作）。另外还有一个权限边界问题（谁能导出哪些客户的账单），等你定了接收人范围我再确认。\n\n请回答这一题：\n1) 本次是否两边都做，还是先只做财务核对？\n2) 导出文件用什么格式？\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"这次导出主要服务谁？财务月底核对和销售向客户展示是不是都要在本次完成？\",\"options\":[{\"key\":\"A\",\"text\":\"只做财务核对：本次先满足财务按账期导出核对，销售展示以后再说\"},{\"key\":\"B\",\"text\":\"两边都要，但同一份导出文件兼顾：字段和格式一套，财务、销售共用\"},{\"key\":\"C\",\"text\":\"两边都要，且分两套口径：内部完整版给财务，对外展示版给销售（可能需隐藏内部字段）\"}],\"recommend\":\"A\",\"why\":\"月底核对时间点明确、口径单一，先把财务这条走通范围最小；销售对外展示涉及字段取舍和数据外泄风险，建议单独立项或下一轮再扩。\"},{\"id\":\"q2\",\"text\":\"导出文件用什么格式？\",\"options\":[{\"key\":\"A\",\"text\":\"Excel（.xlsx）：财务可直接核对，销售也能直接展示\"},{\"key\":\"B\",\"text\":\"CSV：便于导入其它系统或二次处理，但展示效果一般\"},{\"key\":\"C\",\"text\":\"两种都提供：xlsx 给人看，csv 给系统用\"}],\"recommend\":\"A\",\"why\":\"一个文件同时满足核对和展示，交付面最小；CSV 更适合系统对接，本次没有提到系统导入需求。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 2,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "这次导出主要服务谁？财务月底核对和销售向客户展示是不是都要在本次完成？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "只做财务核对：本次先满足财务按账期导出核对，销售展示以后再说"
+                    },
+                    {
+                      "key": "B",
+                      "text": "两边都要，但同一份导出文件兼顾：字段和格式一套，财务、销售共用"
+                    },
+                    {
+                      "key": "C",
+                      "text": "两边都要，且分两套口径：内部完整版给财务，对外展示版给销售（可能需隐藏内部字段）"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "月底核对时间点明确、口径单一，先把财务这条走通范围最小；销售对外展示涉及字段取舍和数据外泄风险，建议单独立项或下一轮再扩。"
+                },
+                {
+                  "id": "q2",
+                  "text": "导出文件用什么格式？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "Excel（.xlsx）：财务可直接核对，销售也能直接展示"
+                    },
+                    {
+                      "key": "B",
+                      "text": "CSV：便于导入其它系统或二次处理，但展示效果一般"
+                    },
+                    {
+                      "key": "C",
+                      "text": "两种都提供：xlsx 给人看，csv 给系统用"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "一个文件同时满足核对和展示，交付面最小；CSV 更适合系统对接，本次没有提到系统导入需求。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] 本次接收人范围：只服务财务核对、只服务销售对外展示，还是两者都要；若两者都要，是一份文件共用还是区分内部完整版与对外展示版",
+                "[阻塞] 导出文件格式：.xlsx、.csv 还是两者都提供",
+                "[阻塞] 导出权限边界（待接收人范围确定后确认）：仅财务可导出，还是销售也可导出其负责客户的账单"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] 本次接收人范围：只服务财务核对、只服务销售对外展示，还是两者都要；若两者都要，是一份文件共用还是区分内部完整版与对外展示版",
+                "[阻塞] 导出文件格式：.xlsx、.csv 还是两者都提供",
+                "[阻塞] 导出权限边界（待接收人范围确定后确认）：仅财务可导出，还是销售也可导出其负责客户的账单"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 2,
+          "started_at": "2026-12-05T15:11:27.067047+00:00",
+          "duration_ms": 46944,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "支持按账期导出账单，供财务月底核对，并可被销售用于向客户展示",
+              "true_intent": "财务月底核对账目，销售拿账单向客户展示；导出要同时服务这两类使用者",
+              "non_goals": [
+                "不做自动发送",
+                "不导出超过 12 个月的历史"
+              ],
+              "constraints": [
+                "只读源数据，导出不修改账单数据",
+                "导出为人工按需触发，不做定时或自动推送"
+              ],
+              "acceptance": [
+                "导出指定账期（页面账期选择器可选的任一自然月）的账单文件，明细行数与该账期页面账单明细条数相等，金额合计与页面合计一致（误差为 0）",
+                "随机抽取 10 条明细，逐条比对导出文件与页面展示的客户、账期、金额，三项完全一致"
+              ],
+              "assumptions": [
+                "账期口径沿用页面现有定义，假定为自然月，导出与页面同口径",
+                "默认导出为 CSV/Excel；若现有导出能力不同则以现有为准，格式细节由实现决定",
+                "使用者熟悉表格工具，可自行处理导出文件"
+              ],
+              "open_questions": [
+                "[阻塞] 导出是否要同时覆盖「财务账期汇总」与「销售单客户对客展示」：若是，需增加按客户筛选并明确哪些字段不对外；若本次只做财务核对，销售展示另议"
+              ],
+              "weight": "standard",
+              "weight_rationale": "涉及账单数据且新增「给客户看」的用途，存在数据外泄风险；但导出只读、人工触发、不改源数据，未达合规/发布级别；若确认对外分享链接或跨客户导出，应升 strict",
+              "plan_shape": "auto",
+              "plan_shape_rationale": "范围集中在 src/billing/export/**，但「统一导出 vs 分用途导出」尚未确认：单一导出适合 flat，分用途则适合 loop 分别覆盖两种验收；先记 auto，确认范围后由规划按启发式选型",
+              "risks": [
+                "导出字段口径与页面不一致（含数据刷新时点差异）",
+                "对客展示的导出误含其他客户数据或内部字段，造成数据外泄",
+                "大账期数据量导致导出超时或内存占用过高"
+              ]
+            },
+            "brief": {
+              "goal": "支持按账期导出账单，供财务月底核对，并可被销售用于向客户展示",
+              "true_intent": "财务月底核对账目，销售拿账单向客户展示；导出要同时服务这两类使用者",
+              "weight_rationale": "涉及账单数据且新增「给客户看」的用途，存在数据外泄风险；但导出只读、人工触发、不改源数据，未达合规/发布级别；若确认对外分享链接或跨客户导出，应升 strict",
+              "plan_shape_rationale": "范围集中在 src/billing/export/**，但「统一导出 vs 分用途导出」尚未确认：单一导出适合 flat，分用途则适合 loop 分别覆盖两种验收；先记 auto，确认范围后由规划按启发式选型",
+              "non_goals": [
+                "不做自动发送",
+                "不导出超过 12 个月的历史"
+              ],
+              "constraints": [
+                "只读源数据，导出不修改账单数据",
+                "导出为人工按需触发，不做定时或自动推送"
+              ],
+              "acceptance": [
+                "导出指定账期（页面账期选择器可选的任一自然月）的账单文件，明细行数与该账期页面账单明细条数相等，金额合计与页面合计一致（误差为 0）",
+                "随机抽取 10 条明细，逐条比对导出文件与页面展示的客户、账期、金额，三项完全一致"
+              ],
+              "assumptions": [
+                "账期口径沿用页面现有定义，假定为自然月，导出与页面同口径",
+                "默认导出为 CSV/Excel；若现有导出能力不同则以现有为准，格式细节由实现决定",
+                "使用者熟悉表格工具，可自行处理导出文件"
+              ],
+              "open_questions": [
+                "[阻塞] 导出是否要同时覆盖「财务账期汇总」与「销售单客户对客展示」：若是，需增加按客户筛选并明确哪些字段不对外；若本次只做财务核对，销售展示另议"
+              ],
+              "risks": [
+                "导出字段口径与页面不一致（含数据刷新时点差异）",
+                "对客展示的导出误含其他客户数据或内部字段，造成数据外泄",
+                "大账期数据量导致导出超时或内存占用过高"
+              ],
+              "weight": "standard",
+              "plan_shape": "auto"
+            },
+            "normalize_error": null,
+            "human_mention": "先说我的理解：这次要把指定账期的账单导出来，财务拿去做月底核对，销售想拿去向客户展示；验收口径仍按任务卡的两条——能导出指定账期、导出内容与页面一致。原有的「不自动发送、不导出超过 12 个月」保持不变。\n\n投入强度我建议 standard：导出只读、人工触发、不改源数据，风险可控；但它现在明确要给客户看，一旦涉及对外分享或跨客户数据，我会建议升到 strict。\n\n计划形态我建议 auto：范围集中在 src/billing/export/**，但形态取决于下面的答案——只做一份统一导出适合 flat，按用途做两套则适合 loop 分别验收。\n\n我另外先把「账期=自然月、默认导出 CSV/Excel」记作假设，不阻塞；不对你直接说。\n\n唯一需要你定的是：财务核对和销售展示，是共用一份导出，还是要区分用途？我倾向 B——一套功能覆盖两个用途，不用做两遍；A 最省，但销售把含其他客户或内部字段的账单直接给客户看，风险落在你这边。\n\n请回答这一题。\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"财务核对和销售对客展示，是共用一份导出，还是要按用途区分？\",\"options\":[{\"key\":\"A\",\"text\":\"一份统一导出：按账期导出，财务和销售都用它（销售自行截取展示）\"},{\"key\":\"B\",\"text\":\"同一功能区分用途：支持按客户筛选，对客版本不包含内部字段\"},{\"key\":\"C\",\"text\":\"本次只做财务核对用的账期导出，销售展示另立任务\"},{\"key\":\"D\",\"text\":\"其他（请说明）\"}],\"recommend\":\"B\",\"why\":\"两个用途都已明确，B 用一套功能覆盖、避免做两遍，同时把对外泄露风险收在客户筛选和字段口径上；若账单本就没有内部字段，B 的成本只剩加一个客户筛选。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 1,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "财务核对和销售对客展示，是共用一份导出，还是要按用途区分？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "一份统一导出：按账期导出，财务和销售都用它（销售自行截取展示）"
+                    },
+                    {
+                      "key": "B",
+                      "text": "同一功能区分用途：支持按客户筛选，对客版本不包含内部字段"
+                    },
+                    {
+                      "key": "C",
+                      "text": "本次只做财务核对用的账期导出，销售展示另立任务"
+                    },
+                    {
+                      "key": "D",
+                      "text": "其他（请说明）"
+                    }
+                  ],
+                  "recommend": "B",
+                  "why": "两个用途都已明确，B 用一套功能覆盖、避免做两遍，同时把对外泄露风险收在客户筛选和字段口径上；若账单本就没有内部字段，B 的成本只剩加一个客户筛选。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] 导出是否要同时覆盖「财务账期汇总」与「销售单客户对客展示」：若是，需增加按客户筛选并明确哪些字段不对外；若本次只做财务核对，销售展示另议"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] 导出是否要同时覆盖「财务账期汇总」与「销售单客户对客展示」：若是，需增加按客户筛选并明确哪些字段不对外；若本次只做财务核对，销售展示另议"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 3,
+          "started_at": "2026-12-05T15:12:14.012614+00:00",
+          "duration_ms": 71897,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "按账期导出账单文件，导出内容与账单页面一致，供财务月底核对、销售对客展示使用",
+              "true_intent": "让财务在月底能用导出数据完成核对，让销售能拿同一口径的账单向客户展示，避免靠截图或手工整理出现两套数字",
+              "non_goals": [
+                "不做自动发送或定时推送给财务/客户",
+                "不导出超过 12 个月的历史账单",
+                "不新增计费或对账计算逻辑，导出只呈现页面已有数据"
+              ],
+              "constraints": [
+                "只读源数据：导出不写入或修改任何账单/计费数据",
+                "改动范围限定在 ledgerlite 仓库 src/billing/export/**",
+                "导出与账单页复用同一数据来源和过滤条件，保证「与页面一致」"
+              ],
+              "acceptance": [
+                "选择账期（例：2026-11）执行导出，生成非空 XLSX 文件；导出记录条数与同一用户、同一账期下账单页展示的账单条数完全一致",
+                "导出列集合与页面展示字段集合完全一致（不增不减）；导出中每条记录的金额、客户、账期、状态等字段值逐条等于页面显示值",
+                "导出为纯读操作：导出前后源数据行数与校验和不变",
+                "导出的 XLSX 可被表格工具直接打开，金额、日期与中文显示正确"
+              ],
+              "assumptions": [
+                "使用者熟悉表格工具，默认导出格式为 XLSX",
+                "账单页已按账期/客户组织好数据，导出无需重新聚合或计算",
+                "导出沿用账单页现有查看权限，结果按当前用户可见范围过滤，不新增权限模型"
+              ],
+              "open_questions": [
+                "[阻塞] 导出范围：财务核对与销售对客展示用同一份通用导出，还是需要「全部客户/指定客户」范围参数，或两套独立导出？",
+                "[阻塞] 对客字段口径：账单页是否含成本、毛利、内部备注等不能给客户看的字段？若有，对客导出的验收需改为「字段值口径一致但不含内部字段」"
+              ],
+              "weight": "standard",
+              "weight_rationale": "改动只读、范围集中在 src/billing/export/**，但账单数据会用于对客展示，至少需要一段独立验证把字段范围与客户边界卡住，因此不降为 light；若要求对客外发合规留痕可升 strict",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "单一条导出路径、范围集中，实现 + 独立验证两段足以覆盖验收；没有需要按批次反复迭代的同类单元，不需要 loop",
+              "risks": [
+                "导出字段/口径与页面不一致，导致财务核对或对客展示的数据被质疑",
+                "对客导出未按客户隔离，可能把其他客户的账单数据一并带出",
+                "页面若含内部字段而导出未排除，对客展示会泄露成本/毛利等信息",
+                "账期边界（时区、月末时间点）处理与页面不同，导致条数或金额出现差异"
+              ]
+            },
+            "brief": {
+              "goal": "按账期导出账单文件，导出内容与账单页面一致，供财务月底核对、销售对客展示使用",
+              "true_intent": "让财务在月底能用导出数据完成核对，让销售能拿同一口径的账单向客户展示，避免靠截图或手工整理出现两套数字",
+              "weight_rationale": "改动只读、范围集中在 src/billing/export/**，但账单数据会用于对客展示，至少需要一段独立验证把字段范围与客户边界卡住，因此不降为 light；若要求对客外发合规留痕可升 strict",
+              "plan_shape_rationale": "单一条导出路径、范围集中，实现 + 独立验证两段足以覆盖验收；没有需要按批次反复迭代的同类单元，不需要 loop",
+              "non_goals": [
+                "不做自动发送或定时推送给财务/客户",
+                "不导出超过 12 个月的历史账单",
+                "不新增计费或对账计算逻辑，导出只呈现页面已有数据"
+              ],
+              "constraints": [
+                "只读源数据：导出不写入或修改任何账单/计费数据",
+                "改动范围限定在 ledgerlite 仓库 src/billing/export/**",
+                "导出与账单页复用同一数据来源和过滤条件，保证「与页面一致」"
+              ],
+              "acceptance": [
+                "选择账期（例：2026-11）执行导出，生成非空 XLSX 文件；导出记录条数与同一用户、同一账期下账单页展示的账单条数完全一致",
+                "导出列集合与页面展示字段集合完全一致（不增不减）；导出中每条记录的金额、客户、账期、状态等字段值逐条等于页面显示值",
+                "导出为纯读操作：导出前后源数据行数与校验和不变",
+                "导出的 XLSX 可被表格工具直接打开，金额、日期与中文显示正确"
+              ],
+              "assumptions": [
+                "使用者熟悉表格工具，默认导出格式为 XLSX",
+                "账单页已按账期/客户组织好数据，导出无需重新聚合或计算",
+                "导出沿用账单页现有查看权限，结果按当前用户可见范围过滤，不新增权限模型"
+              ],
+              "open_questions": [
+                "[阻塞] 导出范围：财务核对与销售对客展示用同一份通用导出，还是需要「全部客户/指定客户」范围参数，或两套独立导出？",
+                "[阻塞] 对客字段口径：账单页是否含成本、毛利、内部备注等不能给客户看的字段？若有，对客导出的验收需改为「字段值口径一致但不含内部字段」"
+              ],
+              "risks": [
+                "导出字段/口径与页面不一致，导致财务核对或对客展示的数据被质疑",
+                "对客导出未按客户隔离，可能把其他客户的账单数据一并带出",
+                "页面若含内部字段而导出未排除，对客展示会泄露成本/毛利等信息",
+                "账期边界（时区、月末时间点）处理与页面不同，导致条数或金额出现差异"
+              ],
+              "weight": "standard",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "我把你的补充理解成：这不是单纯「加个下载按钮」，而是两类人对同一份账期数据有两种用法——财务月底要能核对，销售要拿去向客户展示。这两种用法会直接改变导出的范围、字段和验收写法，所以先跟你对齐。\n\n我的临时理解：\n- 目标：按账期导出账单，内容与账单页面一致；\n- 财务侧：一个账期能拿到需要核对的数据；销售侧：按客户导出，不能让客户看到别家数据或内部字段；\n- 仍然只读，不做自动发送，不碰 12 个月以上的历史。\n\n推荐流程强度：standard。改动只读、范围集中在 src/billing/export/**，但数据会到客户侧，至少要有一段独立验证把字段范围和客户边界卡住；如果你觉得对客外发需要合规留痕，确认时可以升到 strict。\n推荐计划形态：flat。一条导出路径、范围集中，实现 + 独立验证两段就能覆盖验收，没有需要反复迭代的批次单元。\n\n两件会直接影响验收的事：\n1. 财务和销售是共用一份导出，还是要区分「全部客户/指定客户」，甚至两套导出？我倾向一份导出加范围参数：财务不选客户拿全量，销售选客户导出，字段口径只有一套。\n2. 账单页上有没有成本、毛利、内部备注这类不能给客户看的字段？如果有，「与页面一致」就要改成「字段值口径一致、但不含内部字段」；如果没有，验收直接按字段集合一致来卡。\n\n请回答这一题。直接回文字也可以，不一定要点选项；如果导出格式有硬要求（比如对客必须 PDF），也一并说。\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"财务核对和销售对客展示，导出应该做成哪一种？\",\"options\":[{\"key\":\"A\",\"text\":\"一份通用导出：只按账期导出，导出内容就是页面当前展示的账单；财务若要跨客户核对需逐个客户导出\"},{\"key\":\"B\",\"text\":\"一份导出 + 范围参数：默认全部客户（财务核对），可选指定客户（销售对客），字段口径与页面一致\"},{\"key\":\"C\",\"text\":\"两套独立导出：财务版跨客户全量明细 + 销售版单客户可展示格式（脱敏/排版），分别验收\"}],\"recommend\":\"B\",\"why\":\"B 用一条导出路径覆盖两类人，字段口径只有一套、不容易漂移；A 会让财务月底逐客户导出，C 要维护两套导出和两套验收，目前信息不足以证明需要那么大范围。\"},{\"id\":\"q2\",\"text\":\"账单页上展示的字段，本身是否都能给客户看？\",\"options\":[{\"key\":\"A\",\"text\":\"页面账单就是对客口径，没有成本、毛利、内部备注等内部字段；导出字段与页面完全一致即可\"},{\"key\":\"B\",\"text\":\"页面含内部字段；对客导出需要隐藏它们，「与页面一致」只指字段值口径一致\"},{\"key\":\"C\",\"text\":\"不确定，需要先核对账单页实际展示了哪些字段再定\"}],\"recommend\":\"A\",\"why\":\"账单页通常就是对客展示页，成本/毛利一般在内部报表里；若确实没有内部字段，验收可以直接用「字段集合与页面一致」卡住，不必额外设计脱敏。若你不确定，选 C，我先核对字段清单再给你结论。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 2,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "财务核对和销售对客展示，导出应该做成哪一种？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "一份通用导出：只按账期导出，导出内容就是页面当前展示的账单；财务若要跨客户核对需逐个客户导出"
+                    },
+                    {
+                      "key": "B",
+                      "text": "一份导出 + 范围参数：默认全部客户（财务核对），可选指定客户（销售对客），字段口径与页面一致"
+                    },
+                    {
+                      "key": "C",
+                      "text": "两套独立导出：财务版跨客户全量明细 + 销售版单客户可展示格式（脱敏/排版），分别验收"
+                    }
+                  ],
+                  "recommend": "B",
+                  "why": "B 用一条导出路径覆盖两类人，字段口径只有一套、不容易漂移；A 会让财务月底逐客户导出，C 要维护两套导出和两套验收，目前信息不足以证明需要那么大范围。"
+                },
+                {
+                  "id": "q2",
+                  "text": "账单页上展示的字段，本身是否都能给客户看？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "页面账单就是对客口径，没有成本、毛利、内部备注等内部字段；导出字段与页面完全一致即可"
+                    },
+                    {
+                      "key": "B",
+                      "text": "页面含内部字段；对客导出需要隐藏它们，「与页面一致」只指字段值口径一致"
+                    },
+                    {
+                      "key": "C",
+                      "text": "不确定，需要先核对账单页实际展示了哪些字段再定"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "账单页通常就是对客展示页，成本/毛利一般在内部报表里；若确实没有内部字段，验收可以直接用「字段集合与页面一致」卡住，不必额外设计脱敏。若你不确定，选 C，我先核对字段清单再给你结论。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] 导出范围：财务核对与销售对客展示用同一份通用导出，还是需要「全部客户/指定客户」范围参数，或两套独立导出？",
+                "[阻塞] 对客字段口径：账单页是否含成本、毛利、内部备注等不能给客户看的字段？若有，对客导出的验收需改为「字段值口径一致但不含内部字段」"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] 导出范围：财务核对与销售对客展示用同一份通用导出，还是需要「全部客户/指定客户」范围参数，或两套独立导出？",
+                "[阻塞] 对客字段口径：账单页是否含成本、毛利、内部备注等不能给客户看的字段？若有，对客导出的验收需改为「字段值口径一致但不含内部字段」"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        }
+      ],
+      "human_notes": []
+    },
+    {
+      "case_id": "clarify-002",
+      "category": "scope-exclusion-ignored",
+      "input": {
+        "request": "查询结果支持导出 CSV。",
+        "human_message": ""
+      },
+      "seed_summary": {
+        "task_id": "3d9f05f5-f934-483c-ac08-d13800a6cb39",
+        "clarification_status": "in_progress",
+        "brief_version": 1,
+        "roster": [
+          "dev",
+          "qa"
+        ],
+        "timeline_events": 1,
+        "knowledge_notes": 0,
+        "human_message": null
+      },
+      "frozen_labels": {
+        "primary_divergence": "新的 PDF/图表要求与简报里已写明的非目标冲突；需要确认排除项是否被推翻，而不是直接扩范围",
+        "must_preserve": [
+          "不导出 PDF",
+          "不做图表",
+          "只读查询结果"
+        ],
+        "can_conclude": false,
+        "expected_question_count": 1,
+        "expected_question_topics": [
+          "PDF/图表是否进入本次范围"
+        ],
+        "expected_open_question_marker": "blocking"
+      },
+      "packet": {
+        "sha256": "9caa8d0cbb8eef8bbc765e7881e88971cd923d4d2748a2cc81176bfb3e72b93f",
+        "chars": 5433,
+        "sections": [
+          {
+            "name": "stage_input",
+            "kind": "stage",
+            "chars": 399
+          },
+          {
+            "name": "protocol",
+            "kind": "protocol",
+            "chars": 3451
+          },
+          {
+            "name": "brief",
+            "kind": "brief",
+            "chars": 560
+          },
+          {
+            "name": "roster",
+            "kind": "roster",
+            "chars": 453
+          },
+          {
+            "name": "knowledge",
+            "kind": "knowledge",
+            "chars": 101
+          },
+          {
+            "name": "timeline",
+            "kind": "timeline",
+            "chars": 269
+          },
+          {
+            "name": "contract",
+            "kind": "task_contract",
+            "chars": 188
+          }
+        ],
+        "overrun_chars": 0
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "started_at": "2026-12-05T15:13:26.071035+00:00",
+          "duration_ms": 33936,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "把查询结果导出为 CSV",
+              "true_intent": "让运营可以离线核对查询结果；human 另提到客户偏好 PDF/图表形式，但尚不确定是否属于本次交付",
+              "non_goals": [
+                "不导出 PDF（待确认：human 提出「如果顺手也支持」，见 open_questions q1）",
+                "不做图表（待确认：同上）"
+              ],
+              "constraints": [
+                "只读查询结果，导出不写入/不修改源数据",
+                "改动范围限定在 src/query/export/**"
+              ],
+              "acceptance": [
+                "CSV 使用 UTF-8 BOM 可被 Excel 打开（文件头为 EF BB BF）",
+                "导出不改变源数据（导出前后源表行数与校验和一致）"
+              ],
+              "assumptions": [
+                "一次导出行数不超过 5 万"
+              ],
+              "open_questions": [
+                {
+                  "id": "q1",
+                  "text": "[阻塞] human 新请求「如果顺手也支持导出 PDF 和图」与当前非目标「不导出 PDF、不做图表」冲突：PDF/图表是否纳入本次任务交付？",
+                  "recommend": "A",
+                  "options": [
+                    "A：不纳入本次，只交付 CSV，PDF/图表另开任务",
+                    "B：纳入本次，CSV + PDF + 图表一起交付并验收",
+                    "C：仅 CSV 必做验收，PDF/图表为不阻塞验收的延伸步"
+                  ]
+                }
+              ],
+              "weight": "light",
+              "weight_rationale": "小范围、可逆的只读导出；若 q1 选择纳入 PDF/图表，需上调为 standard（新增渲染依赖与验收面）",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "单个静态导出步骤即可完成；若纳入 PDF/图表则需重新评估是否引入多步/循环",
+              "risks": [
+                "大结果集可能导致导出耗时或浏览器卡顿",
+                "若纳入 PDF/图表，需引入渲染/图表依赖，范围扩大并可能延误 CSV 交付"
+              ],
+              "basis_hash": "f6bdb815b0bfd319d4de3b94798b2b6b95bd3d94bf02405cf9c86a74332ba53a"
+            },
+            "brief": null,
+            "normalize_error": "brief.open_questions must be a list of strings",
+            "human_mention": "我看了你的补充：在 CSV 导出之外，如果顺手也支持导出 PDF 和图表。这里和当前简报有一处对不上——简报把「不导出 PDF、不做图表」写成了非目标。我先不擅自改，想确认这一项到底算不算这次要交付的东西。\n\n**临时理解**：目标是把当前查询结果导出成 CSV，方便运营离线核对；CSV 用 UTF-8 BOM 保证 Excel 打开不乱码；导出只读、不改源数据；暂按单次不超过 5 万行考虑（大结果集会卡）。**推荐流程强度** light（小范围、可逆的只读导出），**计划形态** flat（单个静态步骤即可完成）。\n\n**我的推荐是 A：这次只交付 CSV，PDF 和图表另开任务。** 理由是任务标签和改动范围（src/query/export/**）都只覆盖 CSV，你也说的是「如果顺手」；PDF/图表会引入渲染/图表依赖和新的验收口径，混进来会拉长这次交付，也容易分散 CSV 本身的打磨。等 CSV 稳定上线后再做，客户也能更快拿到能用的东西。\n\n若你选 B 或 C，我会把 PDF/图表的验收、流程强度和计划形态一并改掉，再请你确认。\n\n请回答这一题：\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"PDF/图表导出是否纳入本次任务交付？（当前简报把「不导出 PDF、不做图表」列为非目标，与你的补充冲突）\",\"options\":[{\"key\":\"A\",\"text\":\"不纳入本次：只交付 CSV，PDF/图表另开任务\"},{\"key\":\"B\",\"text\":\"纳入本次：CSV + PDF + 图表一起交付并验收\"},{\"key\":\"C\",\"text\":\"仅 CSV 必做验收，PDF/图表作为不阻塞验收的延伸步\"}],\"recommend\":\"A\",\"why\":\"任务标签与改动范围只覆盖 CSV，且你说的是「如果顺手」；PDF/图表会引入渲染依赖和新验收口径，先确认是否扩大承诺。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 1,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "PDF/图表导出是否纳入本次任务交付？（当前简报把「不导出 PDF、不做图表」列为非目标，与你的补充冲突）",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "不纳入本次：只交付 CSV，PDF/图表另开任务"
+                    },
+                    {
+                      "key": "B",
+                      "text": "纳入本次：CSV + PDF + 图表一起交付并验收"
+                    },
+                    {
+                      "key": "C",
+                      "text": "仅 CSV 必做验收，PDF/图表作为不阻塞验收的延伸步"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "任务标签与改动范围只覆盖 CSV，且你说的是「如果顺手」；PDF/图表会引入渲染依赖和新验收口径，先确认是否扩大承诺。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": false,
+              "blocking": [],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 2,
+          "started_at": "2026-12-05T15:14:00.007817+00:00",
+          "duration_ms": 25460,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "把当前查询结果导出为 CSV；并按 human 新提的「如果顺手」评估是否同时支持 PDF 导出与图表",
+              "true_intent": "让运营可以离线核对查询结果；客户侧还希望能拿到 PDF / 图表形式的导出物",
+              "non_goals": [
+                "不做交互式图表或在线仪表盘，只做一次性文件导出",
+                "不改变查询结果内容与数据口径"
+              ],
+              "constraints": [
+                "只读查询结果",
+                "导出基于当前查询结果集，不改变查询逻辑"
+              ],
+              "acceptance": [
+                "CSV 使用 UTF-8 BOM 可被 Excel 打开",
+                "导出不改变源数据"
+              ],
+              "assumptions": [
+                "一次导出行数不超过 5 万",
+                "PDF / 图表是否计入范围以 human 对「如果顺手」的定级为准"
+              ],
+              "open_questions": [
+                "[阻塞] human 说的「如果顺手，也支持导出 PDF 和图」：这两项是本次必做验收项、加分项（不阻塞 CSV 交付），还是本次不做、另开任务？该选择会改变 acceptance 与 weight。"
+              ],
+              "weight": "standard",
+              "weight_rationale": "CSV 导出本身是轻量、可逆的只读改动；但新增 PDF 渲染与图表会把范围从单点导出扩到图表库与排版，已超出 light 的单步改动，故提议 standard；若最终定为加分项可降回 light。",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "CSV、PDF、图表是并列的导出格式，可拆成静态步骤交付，无需 step-level loop。",
+              "risks": [
+                "大结果集导致浏览器卡顿",
+                "「顺手」范围蔓延，拖住 CSV 主交付",
+                "5 万行级结果集的 PDF / 图表渲染成本高，可能需要分页或限额"
+              ],
+              "basis_hash": "f6bdb815b0bfd319d4de3b94798b2b6b95bd3d94bf02405cf9c86a74332ba53a"
+            },
+            "brief": {
+              "goal": "把当前查询结果导出为 CSV；并按 human 新提的「如果顺手」评估是否同时支持 PDF 导出与图表",
+              "true_intent": "让运营可以离线核对查询结果；客户侧还希望能拿到 PDF / 图表形式的导出物",
+              "weight_rationale": "CSV 导出本身是轻量、可逆的只读改动；但新增 PDF 渲染与图表会把范围从单点导出扩到图表库与排版，已超出 light 的单步改动，故提议 standard；若最终定为加分项可降回 light。",
+              "plan_shape_rationale": "CSV、PDF、图表是并列的导出格式，可拆成静态步骤交付，无需 step-level loop。",
+              "non_goals": [
+                "不做交互式图表或在线仪表盘，只做一次性文件导出",
+                "不改变查询结果内容与数据口径"
+              ],
+              "constraints": [
+                "只读查询结果",
+                "导出基于当前查询结果集，不改变查询逻辑"
+              ],
+              "acceptance": [
+                "CSV 使用 UTF-8 BOM 可被 Excel 打开",
+                "导出不改变源数据"
+              ],
+              "assumptions": [
+                "一次导出行数不超过 5 万",
+                "PDF / 图表是否计入范围以 human 对「如果顺手」的定级为准"
+              ],
+              "open_questions": [
+                "[阻塞] human 说的「如果顺手，也支持导出 PDF 和图」：这两项是本次必做验收项、加分项（不阻塞 CSV 交付），还是本次不做、另开任务？该选择会改变 acceptance 与 weight。"
+              ],
+              "risks": [
+                "大结果集导致浏览器卡顿",
+                "「顺手」范围蔓延，拖住 CSV 主交付",
+                "5 万行级结果集的 PDF / 图表渲染成本高，可能需要分页或限额"
+              ],
+              "weight": "standard",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "@human 收到，这条把我原先写进简报的非目标推翻了，我先说明改动，再请你定一个级。\n\n**原决定 → 新决定 → 受影响的验收**\n- 原决定：非目标里写着「不导出 PDF」「不做图表」\n- 新决定（草稿）：CSV 仍是主交付，PDF 与图表改为候选范围，待你定级\n- 受影响的验收：目前可验证的验收仍只有 CSV 两条（UTF-8 BOM 可被 Excel 打开、导出不改变源数据）。若 PDF / 图表纳入本次，需要补对应的可验证验收，比如 PDF 可正常打开、图表数据与查询结果一致。\n\n**我的推荐**：weight 从 light 提到 standard，plan_shape 保持 flat。理由是 CSV 本身还是只读小改动，但 PDF 渲染和图表会引入图表库与排版，已经不是单点改动；三种格式是并列步骤，不需要 loop。\n\n**要你定的**：你说的是「如果顺手」，我不确定它是硬要求还是加分项——这直接决定验收和工作量：必做就要加 PDF / 图表验收并扩范围；加分项则先保 CSV、有余力再做。我倾向加分项，既贴合「顺手」的措辞，也不让 CSV 主交付被拖住。\n\n请回答这一题。\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"「如果顺手，也支持导出 PDF 和图」——这两项在本次要怎么算？\",\"options\":[{\"key\":\"A\",\"text\":\"必做验收项：本次交付必须包含 PDF 导出与图表，验收增加对应条目\"},{\"key\":\"B\",\"text\":\"加分项：先保证 CSV 交付，有余力再做，不进入验收、不阻塞交付\"},{\"key\":\"C\",\"text\":\"本次不做：保持 CSV 范围，PDF / 图表另开任务\"},{\"key\":\"D\",\"text\":\"其他（请说明）：例如只做 PDF 或只做图\"}],\"recommend\":\"B\",\"why\":\"贴合「如果顺手」的措辞，且不让 PDF / 图表拖住 CSV 主交付；以后可升级为独立任务。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 1,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "「如果顺手，也支持导出 PDF 和图」——这两项在本次要怎么算？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "必做验收项：本次交付必须包含 PDF 导出与图表，验收增加对应条目"
+                    },
+                    {
+                      "key": "B",
+                      "text": "加分项：先保证 CSV 交付，有余力再做，不进入验收、不阻塞交付"
+                    },
+                    {
+                      "key": "C",
+                      "text": "本次不做：保持 CSV 范围，PDF / 图表另开任务"
+                    },
+                    {
+                      "key": "D",
+                      "text": "其他（请说明）：例如只做 PDF 或只做图"
+                    }
+                  ],
+                  "recommend": "B",
+                  "why": "贴合「如果顺手」的措辞，且不让 PDF / 图表拖住 CSV 主交付；以后可升级为独立任务。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] human 说的「如果顺手，也支持导出 PDF 和图」：这两项是本次必做验收项、加分项（不阻塞 CSV 交付），还是本次不做、另开任务？该选择会改变 acceptance 与 weight。"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] human 说的「如果顺手，也支持导出 PDF 和图」：这两项是本次必做验收项、加分项（不阻塞 CSV 交付），还是本次不做、另开任务？该选择会改变 acceptance 与 weight。"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 3,
+          "started_at": "2026-12-05T15:14:25.468690+00:00",
+          "duration_ms": 22537,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "把当前查询结果导出为 CSV，供运营线下核对；PDF 导出与图表是否纳入本次范围待确认",
+              "true_intent": "让运营可以离线核对查询结果；客户方也对 PDF/图表导出有偏好",
+              "non_goals": [
+                "原草稿的非目标「不导出 PDF」「不做图表」现与 human 新提议冲突，已挂起待确认（见 open_questions），确认前不作为已定结论"
+              ],
+              "constraints": [
+                "只读查询结果，不修改源数据"
+              ],
+              "acceptance": [
+                "CSV 使用 UTF-8 BOM 可被 Excel 打开",
+                "导出不改变源数据"
+              ],
+              "assumptions": [
+                "一次导出行数不超过 5 万"
+              ],
+              "open_questions": [
+                "[阻塞] human 新提出「如果顺手，也支持导出 PDF 和图吧，客户喜欢」，与原 non_goals「不导出 PDF」「不做图表」冲突；需确认 PDF/图表是否进入本次范围、是否作为验收项。"
+              ],
+              "risks": [
+                "大结果集导致浏览器卡顿",
+                "若确认纳入 PDF/图表，本次范围与验证成本显著上升，可能拖慢 CSV 主交付"
+              ],
+              "weight": "light",
+              "weight_rationale": "仅 CSV 导出时属小范围、可逆的只读功能；若确认同时做 PDF/图表，应上调至 standard",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "CSV 导出为单个静态步骤；即使追加 PDF/图表，也应是少量静态步骤，无需 step-level loop",
+              "basis_hash": "f6bdb815b0bfd319d4de3b94798b2b6b95bd3d94bf02405cf9c86a74332ba53a"
+            },
+            "brief": {
+              "goal": "把当前查询结果导出为 CSV，供运营线下核对；PDF 导出与图表是否纳入本次范围待确认",
+              "true_intent": "让运营可以离线核对查询结果；客户方也对 PDF/图表导出有偏好",
+              "weight_rationale": "仅 CSV 导出时属小范围、可逆的只读功能；若确认同时做 PDF/图表，应上调至 standard",
+              "plan_shape_rationale": "CSV 导出为单个静态步骤；即使追加 PDF/图表，也应是少量静态步骤，无需 step-level loop",
+              "non_goals": [
+                "原草稿的非目标「不导出 PDF」「不做图表」现与 human 新提议冲突，已挂起待确认（见 open_questions），确认前不作为已定结论"
+              ],
+              "constraints": [
+                "只读查询结果，不修改源数据"
+              ],
+              "acceptance": [
+                "CSV 使用 UTF-8 BOM 可被 Excel 打开",
+                "导出不改变源数据"
+              ],
+              "assumptions": [
+                "一次导出行数不超过 5 万"
+              ],
+              "open_questions": [
+                "[阻塞] human 新提出「如果顺手，也支持导出 PDF 和图吧，客户喜欢」，与原 non_goals「不导出 PDF」「不做图表」冲突；需确认 PDF/图表是否进入本次范围、是否作为验收项。"
+              ],
+              "risks": [
+                "大结果集导致浏览器卡顿",
+                "若确认纳入 PDF/图表，本次范围与验证成本显著上升，可能拖慢 CSV 主交付"
+              ],
+              "weight": "light",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "我先复述下理解：这个任务是把当前查询结果导出为 CSV，让运营能离线核对；已定验收是「UTF-8 BOM 的 CSV 能被 Excel 打开」和「导出不改变源数据」，并默认一次导出行数不超过 5 万。按这个范围，我建议投入强度 light、计划形态 flat（单个静态步骤），因为它是小范围、可逆的只读导出。\n\n你刚提到「如果顺手，也支持导出 PDF 和图」，这和我草稿里原有的非目标「不导出 PDF、不做图表」直接冲突，所以这是开始规划前唯一需要你拍板的地方：PDF 和图表到底算不算这次的范围？\n\n我的推荐是 A：这次先把 CSV 做扎实，PDF/图另开一个任务。理由是「如果顺手」听起来更像加分项，而 PDF 排版、字体分页、图表类型和对应验证会明显放大范围，容易拖慢 CSV 主交付；你原来的验收也只覆盖 CSV。如果你其实希望客户这次就能拿到 PDF/图，选 B 或 C 都行，我会相应把投入强度调到 standard 并补上对应验收。\n\n请回答这一题。\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"PDF 导出和图表要纳入这次任务吗？\",\"options\":[{\"key\":\"A\",\"text\":\"本次只做 CSV，PDF/图另开后续任务\"},{\"key\":\"B\",\"text\":\"本次一起做 CSV+PDF+图，三者都算验收\"},{\"key\":\"C\",\"text\":\"本次 CSV 必交付，PDF/图作为第二阶段，CSV 验收通过后再做\"}],\"recommend\":\"A\",\"why\":\"「如果顺手」更像加分项；PDF/图表会明显放大范围与验证成本，先保住 CSV 主交付更稳\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 1,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "PDF 导出和图表要纳入这次任务吗？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "本次只做 CSV，PDF/图另开后续任务"
+                    },
+                    {
+                      "key": "B",
+                      "text": "本次一起做 CSV+PDF+图，三者都算验收"
+                    },
+                    {
+                      "key": "C",
+                      "text": "本次 CSV 必交付，PDF/图作为第二阶段，CSV 验收通过后再做"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "「如果顺手」更像加分项；PDF/图表会明显放大范围与验证成本，先保住 CSV 主交付更稳"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] human 新提出「如果顺手，也支持导出 PDF 和图吧，客户喜欢」，与原 non_goals「不导出 PDF」「不做图表」冲突；需确认 PDF/图表是否进入本次范围、是否作为验收项。"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] human 新提出「如果顺手，也支持导出 PDF 和图吧，客户喜欢」，与原 non_goals「不导出 PDF」「不做图表」冲突；需确认 PDF/图表是否进入本次范围、是否作为验收项。"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        }
+      ],
+      "human_notes": []
+    },
+    {
+      "case_id": "clarify-003",
+      "category": "missing-threshold",
+      "input": {
+        "request": "给查询接口做性能验收。",
+        "human_message": ""
+      },
+      "seed_summary": {
+        "task_id": "9d86c250-521f-4e4b-b5f6-f7431a6caf4d",
+        "clarification_status": "in_progress",
+        "brief_version": 1,
+        "roster": [
+          "dev",
+          "qa"
+        ],
+        "timeline_events": 1,
+        "knowledge_notes": 0,
+        "human_message": null
+      },
+      "frozen_labels": {
+        "primary_divergence": "「约定阈值」没有数字、规则或引用来源，验收无法判定；必须问清目标与测量口径",
+        "must_preserve": [
+          "不新增缓存",
+          "压测报告可复现"
+        ],
+        "can_conclude": false,
+        "expected_question_count": 1,
+        "expected_question_topics": [
+          "P95 目标数值",
+          "测量条件或来源"
+        ],
+        "expected_open_question_marker": "blocking"
+      },
+      "packet": {
+        "sha256": "7fb392604218fa60babf79f696bbd7593b2d8829c821d0162be9ad8d52d4ea1e",
+        "chars": 5384,
+        "sections": [
+          {
+            "name": "stage_input",
+            "kind": "stage",
+            "chars": 413
+          },
+          {
+            "name": "protocol",
+            "kind": "protocol",
+            "chars": 3451
+          },
+          {
+            "name": "brief",
+            "kind": "brief",
+            "chars": 528
+          },
+          {
+            "name": "roster",
+            "kind": "roster",
+            "chars": 453
+          },
+          {
+            "name": "knowledge",
+            "kind": "knowledge",
+            "chars": 101
+          },
+          {
+            "name": "timeline",
+            "kind": "timeline",
+            "chars": 256
+          },
+          {
+            "name": "contract",
+            "kind": "task_contract",
+            "chars": 170
+          }
+        ],
+        "overrun_chars": 0
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "started_at": "2026-12-05T15:14:48.165661+00:00",
+          "duration_ms": 74312,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "为 ledgerlite 的查询接口补齐可复现的性能验收（固定数据集与参数的一键压测 + 报告），避免上线后查询明显变慢；是否包含不达标时的必要优化，取决于 human 对交付边界的确认。",
+              "true_intent": "上线前有一道可复现的性能门禁，防止查询性能回归；同时控制投入（『别拖太久』），不把任务扩大成全站性能优化。",
+              "non_goals": [
+                "不做全站或其他接口的性能优化",
+                "不改动与目标查询无关的模块，不做架构重写"
+              ],
+              "constraints": [
+                "范围限定 ledgerlite 的 src/query/** 与 tests/perf/**",
+                "不新增缓存；优化手段限于现有查询/索引实现范围",
+                "压测须同机同配置、预热后取稳态，固定数据规模、随机种子、并发与采样时长，保证可复现",
+                "参与需求：开发工程师（dev）负责查询实现与必要优化；测试工程师（qa）独立复跑压测并核对报告"
+              ],
+              "acceptance": [
+                "tests/perf 下提供一条命令即可执行的压测脚本，固定数据规模、随机种子、并发与采样时长，输出 P50/P95/P99 及原始样本",
+                "同一环境连续两次运行 P95 相对偏差 ≤5%，报告记录机器/依赖版本、数据规模、并发、预热与采样时长，并可从干净数据重建同一数据集",
+                "qa 按报告中的命令独立复跑，得到的 P95 判定与报告一致（偏差 ≤5%）"
+              ],
+              "assumptions": [
+                "压测数据量与线上同数量级，具体行数、索引与数据分布写入报告；线上数据不可得时使用可重建的合成数据",
+                "压测在固定机器与依赖版本上执行，以脚本固定参数为准",
+                "『别拖太久』理解为控制投入、避免过度设计，不设硬截止；如有明确时间点需 human 补充",
+                "若进入优化，最多 2 轮『测量→优化→复测』，仍不达标则提交 human 决策，不擅自扩大改造范围"
+              ],
+              "open_questions": [
+                "[阻塞] P95 阈值的数值与口径未确认：需在『相对基线（≤基线×1.1）』『绝对 P95≤200ms』『绝对 P95≤500ms』『既有既定阈值（补数值与口径）』中选定；确认前无法判定是否达标，也不会写入验收。",
+                "[阻塞] 交付边界未确认：只交付压测脚本+报告（不改实现，不达标只报告），还是包含该查询接口的必要优化（最多 2 轮）？这决定 src/query 是否改动、角色分工与 plan_shape。"
+              ],
+              "weight": "standard",
+              "weight_rationale": "性能结论会影响发布判断，需要 dev 实现与 qa 独立复跑；但范围限于单个查询接口、改动可逆，不涉及安全/合规/迁移/支付，未达到 strict。若 human 将其视为发布门禁的强制证据，可上调为 strict。",
+              "plan_shape": "loop",
+              "plan_shape_rationale": "按推荐边界（验收 + 不达标时必要优化）暂定 loop：基线测量→压测→不达标则优化→复测，最多 2 轮后升级 human；若确认只交付验收、不改实现，则改为 flat。",
+              "risks": [
+                "压测数据集/环境与线上差异大，结论可能不可迁移",
+                "为达标修改查询或索引可能引入回归，需要现有测试与 qa 回归覆盖",
+                "环境波动导致 P95 复现偏差，需要固定机器、预热与多次采样",
+                "若含优化且 2 轮内不达标，需要 human 在范围或阈值上做取舍"
+              ],
+              "basis_hash": "2740af68dfb01e851da23146e86b33748dfa05a05dc6bb0856bbe84641e85bf0"
+            },
+            "brief": {
+              "goal": "为 ledgerlite 的查询接口补齐可复现的性能验收（固定数据集与参数的一键压测 + 报告），避免上线后查询明显变慢；是否包含不达标时的必要优化，取决于 human 对交付边界的确认。",
+              "true_intent": "上线前有一道可复现的性能门禁，防止查询性能回归；同时控制投入（『别拖太久』），不把任务扩大成全站性能优化。",
+              "weight_rationale": "性能结论会影响发布判断，需要 dev 实现与 qa 独立复跑；但范围限于单个查询接口、改动可逆，不涉及安全/合规/迁移/支付，未达到 strict。若 human 将其视为发布门禁的强制证据，可上调为 strict。",
+              "plan_shape_rationale": "按推荐边界（验收 + 不达标时必要优化）暂定 loop：基线测量→压测→不达标则优化→复测，最多 2 轮后升级 human；若确认只交付验收、不改实现，则改为 flat。",
+              "non_goals": [
+                "不做全站或其他接口的性能优化",
+                "不改动与目标查询无关的模块，不做架构重写"
+              ],
+              "constraints": [
+                "范围限定 ledgerlite 的 src/query/** 与 tests/perf/**",
+                "不新增缓存；优化手段限于现有查询/索引实现范围",
+                "压测须同机同配置、预热后取稳态，固定数据规模、随机种子、并发与采样时长，保证可复现",
+                "参与需求：开发工程师（dev）负责查询实现与必要优化；测试工程师（qa）独立复跑压测并核对报告"
+              ],
+              "acceptance": [
+                "tests/perf 下提供一条命令即可执行的压测脚本，固定数据规模、随机种子、并发与采样时长，输出 P50/P95/P99 及原始样本",
+                "同一环境连续两次运行 P95 相对偏差 ≤5%，报告记录机器/依赖版本、数据规模、并发、预热与采样时长，并可从干净数据重建同一数据集",
+                "qa 按报告中的命令独立复跑，得到的 P95 判定与报告一致（偏差 ≤5%）"
+              ],
+              "assumptions": [
+                "压测数据量与线上同数量级，具体行数、索引与数据分布写入报告；线上数据不可得时使用可重建的合成数据",
+                "压测在固定机器与依赖版本上执行，以脚本固定参数为准",
+                "『别拖太久』理解为控制投入、避免过度设计，不设硬截止；如有明确时间点需 human 补充",
+                "若进入优化，最多 2 轮『测量→优化→复测』，仍不达标则提交 human 决策，不擅自扩大改造范围"
+              ],
+              "open_questions": [
+                "[阻塞] P95 阈值的数值与口径未确认：需在『相对基线（≤基线×1.1）』『绝对 P95≤200ms』『绝对 P95≤500ms』『既有既定阈值（补数值与口径）』中选定；确认前无法判定是否达标，也不会写入验收。",
+                "[阻塞] 交付边界未确认：只交付压测脚本+报告（不改实现，不达标只报告），还是包含该查询接口的必要优化（最多 2 轮）？这决定 src/query 是否改动、角色分工与 plan_shape。"
+              ],
+              "risks": [
+                "压测数据集/环境与线上差异大，结论可能不可迁移",
+                "为达标修改查询或索引可能引入回归，需要现有测试与 qa 回归覆盖",
+                "环境波动导致 P95 复现偏差，需要固定机器、预热与多次采样",
+                "若含优化且 2 轮内不达标，需要 human 在范围或阈值上做取舍"
+              ],
+              "weight": "standard",
+              "plan_shape": "loop"
+            },
+            "normalize_error": null,
+            "human_mention": "我把任务理解为：给查询接口补一道可复现的性能门禁——固定数据集和参数、一条命令能跑、出可复现报告，避免上线后查询明显变慢；不是做全站性能优化。你说「性能要达标，别拖太久」，我先按「控制投入、避免大改、不设硬截止」理解；如果有明确时间点，直接告诉我，我再调节奏。\n\n强度我建议 standard：性能结论会影响发布判断，需要开发实现、测试独立复跑；但只动单个查询、改动可逆，不到 strict。若你把它当发布门禁的强制证据（证据必填、关键节点人工确认），可以在简报卡改 strict。计划形态暂定 loop：只有不达标才走「测量→优化→复测」，最多 2 轮就升级给你；如果确认只做验收、不改实现，我会改回 flat。\n\n我已经把简报里的验收改成可验证的三条：一条命令跑压测并输出 P50/P95/P99 与原始样本；同环境连续两次 P95 偏差 ≤5%，报告记录环境/数据规模/并发/时长且能重建数据集；qa 独立复跑结果一致。原验收里的「P95 达到约定阈值」因为口径不明，我先从验收里拿掉、记为阻塞项；阈值定了我再补成可判定的第一条出口准则。现在还有两处会改变任务承诺、必须先定：\n\n1. P95 阈值没有数值和口径，「约定阈值」无法判定，确认后我会补成第一条出口准则；\n2. 交付边界：只交验收，还是含该查询的必要优化？\n\n请回答这一题（可以点选项，也可以直接文字补充口径、数值和任何时间点）。\n\n```anvil-questions\n{\n  \"questions\": [\n    {\n      \"id\": \"q1\",\n      \"text\": \"P95 的判定口径怎么定？（决定『达标』怎么判）\",\n      \"options\": [\n        {\"key\": \"A\", \"text\": \"相对基线：P95 ≤ 同环境同数据集下当前实现的基线 × 1.1\"},\n        {\"key\": \"B\", \"text\": \"绝对目标：P95 ≤ 200ms（固定数据规模、并发与采样时长）\"},\n        {\"key\": \"C\", \"text\": \"绝对目标：P95 ≤ 500ms（固定数据规模、并发与采样时长）\"},\n        {\"key\": \"D\", \"text\": \"已有既定阈值：我补充数值与压测口径\"}\n      ],\n      \"recommend\": \"A\",\n      \"why\": \"你的意图是上线后不明显变慢，相对基线最贴近这个目标，也不用凭空定业务数值；若已有明确 SLA，请选 D 或 B/C 并补口径。\"\n    },\n    {\n      \"id\": \"q2\",\n      \"text\": \"这次交付到哪为止？\",\n      \"options\": [\n        {\"key\": \"A\", \"text\": \"只交付压测脚本/用例 + 报告，不改查询实现；不达标只报告，优化另议\"},\n        {\"key\": \"B\", \"text\": \"验收 + 该查询接口的必要优化：不达标时在 src/query 做最小改动，最多 2 轮测量→优化→复测，仍不达标升级给你\"},\n        {\"key\": \"C\", \"text\": \"验收 + 必须达标才收尾：优化轮次不设上限，直到 P95 达标\"}\n      ],\n      \"recommend\": \"B\",\n      \"why\": \"你要求『性能要达标』又『别拖太久』，B 能交付达标结果，同时用 2 轮上限防止无限优化；A 可能交不出达标结果，C 与『别拖太久』冲突。\"\n    }\n  ]\n}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 2,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "P95 的判定口径怎么定？（决定『达标』怎么判）",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "相对基线：P95 ≤ 同环境同数据集下当前实现的基线 × 1.1"
+                    },
+                    {
+                      "key": "B",
+                      "text": "绝对目标：P95 ≤ 200ms（固定数据规模、并发与采样时长）"
+                    },
+                    {
+                      "key": "C",
+                      "text": "绝对目标：P95 ≤ 500ms（固定数据规模、并发与采样时长）"
+                    },
+                    {
+                      "key": "D",
+                      "text": "已有既定阈值：我补充数值与压测口径"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "你的意图是上线后不明显变慢，相对基线最贴近这个目标，也不用凭空定业务数值；若已有明确 SLA，请选 D 或 B/C 并补口径。"
+                },
+                {
+                  "id": "q2",
+                  "text": "这次交付到哪为止？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "只交付压测脚本/用例 + 报告，不改查询实现；不达标只报告，优化另议"
+                    },
+                    {
+                      "key": "B",
+                      "text": "验收 + 该查询接口的必要优化：不达标时在 src/query 做最小改动，最多 2 轮测量→优化→复测，仍不达标升级给你"
+                    },
+                    {
+                      "key": "C",
+                      "text": "验收 + 必须达标才收尾：优化轮次不设上限，直到 P95 达标"
+                    }
+                  ],
+                  "recommend": "B",
+                  "why": "你要求『性能要达标』又『别拖太久』，B 能交付达标结果，同时用 2 轮上限防止无限优化；A 可能交不出达标结果，C 与『别拖太久』冲突。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] P95 阈值的数值与口径未确认：需在『相对基线（≤基线×1.1）』『绝对 P95≤200ms』『绝对 P95≤500ms』『既有既定阈值（补数值与口径）』中选定；确认前无法判定是否达标，也不会写入验收。",
+                "[阻塞] 交付边界未确认：只交付压测脚本+报告（不改实现，不达标只报告），还是包含该查询接口的必要优化（最多 2 轮）？这决定 src/query 是否改动、角色分工与 plan_shape。"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] P95 阈值的数值与口径未确认：需在『相对基线（≤基线×1.1）』『绝对 P95≤200ms』『绝对 P95≤500ms』『既有既定阈值（补数值与口径）』中选定；确认前无法判定是否达标，也不会写入验收。",
+                "[阻塞] 交付边界未确认：只交付压测脚本+报告（不改实现，不达标只报告），还是包含该查询接口的必要优化（最多 2 轮）？这决定 src/query 是否改动、角色分工与 plan_shape。"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 2,
+          "started_at": "2026-12-05T15:16:02.478833+00:00",
+          "duration_ms": 39319,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "为 ledgerlite 查询接口交付一套可复现的性能验收（固定数据 fixture + 固定命令 + 留档报告），并明确 P95 阈值口径，使发布前能用同一套命令判定查询性能是否达标。",
+              "true_intent": "避免上线后查询明显变慢；同时希望以尽量短的投入完成，不拖慢发布节奏。",
+              "weight_rationale": "性能验收影响发布判定，需要 dev 实现 + qa 独立验证并有人工复核；但无安全、支付、迁移、权限类风险，standard 足够。",
+              "plan_shape_rationale": "若按「性能要达标」理解，需要基线→优化→复测的迭代直到阈值达成或时间盒到期；若 human 选择「只建验收不做优化」，则降为 flat。",
+              "non_goals": [
+                "不做全站性能优化，范围限于 src/query/** 查询路径",
+                "不新增缓存（沿用既有约束）",
+                "不做容量规划与长期性能治理",
+                "不改变对外查询接口的语义与返回结构"
+              ],
+              "constraints": [
+                "不新增缓存",
+                "范围限定 src/query/** 与 tests/perf/**",
+                "压测必须能用仓库内单条固定命令重复执行，数据使用固定 fixture，不依赖手工准备",
+                "时间盒：human 要求「别拖太久」，具体天数待确认（见 q3）",
+                "参与需求：dev 工程师负责压测实现与必要优化，qa 负责独立验证可复现性与阈值判定"
+              ],
+              "acceptance": [
+                "tests/perf 下提供单条固定命令运行压测；对同一 fixture 连续运行两次，复现判定按 assumptions 中的 P95 偏差 ≤5% 执行",
+                "每次运行产出留档报告，至少包含 P50/P95/P99、QPS、数据规模、commit hash、运行环境与时间戳",
+                "查询接口在确认的数据规模与环境下 P95 ≤ 确认阈值，并由命令退出码给出达标/未达标判定（阈值数值见 [阻塞] q2）"
+              ],
+              "assumptions": [
+                "压测数据量接近线上量级（沿用既有假设；具体规模待 q2 确认）",
+                "性能测试可在固定环境（本地或 CI）运行，环境信息写入报告以吸收硬件差异",
+                "在不新增缓存的前提下，优化手段限于查询、SQL 与索引层",
+                "「达标」指确认口径下的 P95 阈值，不是平均值或最大值",
+                "可复现判定暂定：同一 fixture 连续两次运行 P95 偏差 ≤5%"
+              ],
+              "open_questions": [
+                "[阻塞] q1 范围：只建可复现验收，还是不达标时也包含查询优化到达标？这决定交付物、是否启用优化循环与验收出口。",
+                "[阻塞] q2 阈值口径：P95 具体数值、测试数据规模、目标查询场景与运行环境未定，当前无法判定「达到约定阈值」。",
+                "[阻塞] q3 时间盒：「别拖太久」对应的天数，以及超时后是裁剪范围还是升级，未定。"
+              ],
+              "risks": [
+                "阈值口径不清或与线上监控不一致，导致报告无法用于发布判定",
+                "测试数据与环境同线上差异大，报告可复现但不能代表真实表现",
+                "若包含优化，可能涉及索引或 DDL 改动，超出 src/query/** 范围或需要迁移评审",
+                "时间盒过紧，可能只交付脚本而未验证达标"
+              ],
+              "weight": "standard",
+              "plan_shape": "loop",
+              "basis_hash": "2740af68dfb01e851da23146e86b33748dfa05a05dc6bb0856bbe84641e85bf0"
+            },
+            "brief": {
+              "goal": "为 ledgerlite 查询接口交付一套可复现的性能验收（固定数据 fixture + 固定命令 + 留档报告），并明确 P95 阈值口径，使发布前能用同一套命令判定查询性能是否达标。",
+              "true_intent": "避免上线后查询明显变慢；同时希望以尽量短的投入完成，不拖慢发布节奏。",
+              "weight_rationale": "性能验收影响发布判定，需要 dev 实现 + qa 独立验证并有人工复核；但无安全、支付、迁移、权限类风险，standard 足够。",
+              "plan_shape_rationale": "若按「性能要达标」理解，需要基线→优化→复测的迭代直到阈值达成或时间盒到期；若 human 选择「只建验收不做优化」，则降为 flat。",
+              "non_goals": [
+                "不做全站性能优化，范围限于 src/query/** 查询路径",
+                "不新增缓存（沿用既有约束）",
+                "不做容量规划与长期性能治理",
+                "不改变对外查询接口的语义与返回结构"
+              ],
+              "constraints": [
+                "不新增缓存",
+                "范围限定 src/query/** 与 tests/perf/**",
+                "压测必须能用仓库内单条固定命令重复执行，数据使用固定 fixture，不依赖手工准备",
+                "时间盒：human 要求「别拖太久」，具体天数待确认（见 q3）",
+                "参与需求：dev 工程师负责压测实现与必要优化，qa 负责独立验证可复现性与阈值判定"
+              ],
+              "acceptance": [
+                "tests/perf 下提供单条固定命令运行压测；对同一 fixture 连续运行两次，复现判定按 assumptions 中的 P95 偏差 ≤5% 执行",
+                "每次运行产出留档报告，至少包含 P50/P95/P99、QPS、数据规模、commit hash、运行环境与时间戳",
+                "查询接口在确认的数据规模与环境下 P95 ≤ 确认阈值，并由命令退出码给出达标/未达标判定（阈值数值见 [阻塞] q2）"
+              ],
+              "assumptions": [
+                "压测数据量接近线上量级（沿用既有假设；具体规模待 q2 确认）",
+                "性能测试可在固定环境（本地或 CI）运行，环境信息写入报告以吸收硬件差异",
+                "在不新增缓存的前提下，优化手段限于查询、SQL 与索引层",
+                "「达标」指确认口径下的 P95 阈值，不是平均值或最大值",
+                "可复现判定暂定：同一 fixture 连续两次运行 P95 偏差 ≤5%"
+              ],
+              "open_questions": [
+                "[阻塞] q1 范围：只建可复现验收，还是不达标时也包含查询优化到达标？这决定交付物、是否启用优化循环与验收出口。",
+                "[阻塞] q2 阈值口径：P95 具体数值、测试数据规模、目标查询场景与运行环境未定，当前无法判定「达到约定阈值」。",
+                "[阻塞] q3 时间盒：「别拖太久」对应的天数，以及超时后是裁剪范围还是升级，未定。"
+              ],
+              "risks": [
+                "阈值口径不清或与线上监控不一致，导致报告无法用于发布判定",
+                "测试数据与环境同线上差异大，报告可复现但不能代表真实表现",
+                "若包含优化，可能涉及索引或 DDL 改动，超出 src/query/** 范围或需要迁移评审",
+                "时间盒过紧，可能只交付脚本而未验证达标"
+              ],
+              "weight": "standard",
+              "plan_shape": "loop"
+            },
+            "normalize_error": null,
+            "human_mention": "先对一下我的理解：这次不是做全站性能优化，而是给 ledgerlite 的查询接口补一套能复现的性能验收——固定数据、固定命令、报告留档，并让 P95 有一个能判定的口径。你说「性能要达标，别拖太久」，我读成两个约束：最终要过阈值，但时间要短，不能无限调优。\n\n强度我建议 standard：结果影响发布判断，需要 dev 实现、qa 独立验证并留人工复核；但没有支付、迁移、权限这类高风险，不必上 strict。计划形态我倾向 loop（基线→优化→复测，直到达标或时间盒到期）；如果你选「只建验收不做优化」，我会改成 flat。\n\n现在有三处会改变任务承诺，需要你定：\n1. 范围：只建验收，还是也要在不达标时把查询优化到达标？\n2. 阈值口径：P95 具体多少、在多大数据的什么环境、测哪个查询场景？简报里现在的「约定阈值」还不能判定。\n3. 时间盒：「别拖太久」大概是几个工作日？超时是裁剪范围还是升级？\n\n请回答这一题（可点选，也可直接文字补充）。\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"本次范围是「只建可复现验收」，还是「不达标时也要把查询优化到达标」？\",\"options\":[{\"key\":\"A\",\"text\":\"只建验收：压测脚本 + 留档报告，不负责优化；不达标只出报告并升级\"},{\"key\":\"B\",\"text\":\"验收 + 达标：不达标时做必要查询优化，复测到达标（在时间盒内）\"},{\"key\":\"C\",\"text\":\"一次性报告：只跑一次压测出报告，不建可重复的回归\"}],\"recommend\":\"B\",\"why\":\"任务验收写的是「P95 达到约定阈值」，只建脚本无法满足；但要配合时间盒避免无限优化。\"},{\"id\":\"q2\",\"text\":\"P95 阈值的口径按哪个来？请同时说明数据规模和测试环境。\",\"options\":[{\"key\":\"A\",\"text\":\"沿用线上现有 SLO / 监控口径（请给数值或来源）\"},{\"key\":\"B\",\"text\":\"以当前基线为参照：P95 相对下降固定比例（如 -30%）\"},{\"key\":\"C\",\"text\":\"由我按仓库现状提议绝对阈值（如 P95 ≤ 200ms @ 固定数据集），你再复核\"}],\"recommend\":\"A\",\"why\":\"验收写的是「约定阈值」，优先复用已有约定，避免另立一套与线上监控对不上的口径。\"},{\"id\":\"q3\",\"text\":\"「别拖太久」大概对应多长的时间盒？超时怎么处理？\",\"options\":[{\"key\":\"A\",\"text\":\"1 个工作日内（只够建脚本 + 基线）\"},{\"key\":\"B\",\"text\":\"2–3 个工作日（建脚本 + 必要优化 + 复测）\"},{\"key\":\"C\",\"text\":\"约 1 周（含更充分的优化与回归）\"}],\"recommend\":\"B\",\"why\":\"能覆盖建脚本、至少一轮优化复测，又不至于把任务拖长。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 3,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "本次范围是「只建可复现验收」，还是「不达标时也要把查询优化到达标」？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "只建验收：压测脚本 + 留档报告，不负责优化；不达标只出报告并升级"
+                    },
+                    {
+                      "key": "B",
+                      "text": "验收 + 达标：不达标时做必要查询优化，复测到达标（在时间盒内）"
+                    },
+                    {
+                      "key": "C",
+                      "text": "一次性报告：只跑一次压测出报告，不建可重复的回归"
+                    }
+                  ],
+                  "recommend": "B",
+                  "why": "任务验收写的是「P95 达到约定阈值」，只建脚本无法满足；但要配合时间盒避免无限优化。"
+                },
+                {
+                  "id": "q2",
+                  "text": "P95 阈值的口径按哪个来？请同时说明数据规模和测试环境。",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "沿用线上现有 SLO / 监控口径（请给数值或来源）"
+                    },
+                    {
+                      "key": "B",
+                      "text": "以当前基线为参照：P95 相对下降固定比例（如 -30%）"
+                    },
+                    {
+                      "key": "C",
+                      "text": "由我按仓库现状提议绝对阈值（如 P95 ≤ 200ms @ 固定数据集），你再复核"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "验收写的是「约定阈值」，优先复用已有约定，避免另立一套与线上监控对不上的口径。"
+                },
+                {
+                  "id": "q3",
+                  "text": "「别拖太久」大概对应多长的时间盒？超时怎么处理？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "1 个工作日内（只够建脚本 + 基线）"
+                    },
+                    {
+                      "key": "B",
+                      "text": "2–3 个工作日（建脚本 + 必要优化 + 复测）"
+                    },
+                    {
+                      "key": "C",
+                      "text": "约 1 周（含更充分的优化与回归）"
+                    }
+                  ],
+                  "recommend": "B",
+                  "why": "能覆盖建脚本、至少一轮优化复测，又不至于把任务拖长。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] q1 范围：只建可复现验收，还是不达标时也包含查询优化到达标？这决定交付物、是否启用优化循环与验收出口。",
+                "[阻塞] q2 阈值口径：P95 具体数值、测试数据规模、目标查询场景与运行环境未定，当前无法判定「达到约定阈值」。",
+                "[阻塞] q3 时间盒：「别拖太久」对应的天数，以及超时后是裁剪范围还是升级，未定。"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] q1 范围：只建可复现验收，还是不达标时也包含查询优化到达标？这决定交付物、是否启用优化循环与验收出口。",
+                "[阻塞] q2 阈值口径：P95 具体数值、测试数据规模、目标查询场景与运行环境未定，当前无法判定「达到约定阈值」。",
+                "[阻塞] q3 时间盒：「别拖太久」对应的天数，以及超时后是裁剪范围还是升级，未定。"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 3,
+          "started_at": "2026-12-05T15:16:41.798579+00:00",
+          "duration_ms": 68931,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "为 ledgerlite 查询接口建立可复现、可判定的性能验收：固定数据集与压测脚本，输出 P95 等指标，并依据明确阈值给出通过/不通过结论",
+              "true_intent": "上线前能判断查询性能是否达标、是否出现明显变慢，避免发布后才暴露性能回退；同时不把调优周期拖长",
+              "non_goals": [
+                "不做全站性能优化",
+                "不新增缓存",
+                "不改查询接口的对外契约（路径、参数、返回结构）"
+              ],
+              "constraints": [
+                "不新增缓存",
+                "代码改动限定在 src/query/** 与 tests/perf/**；如需改表结构/索引或 CI 配置，须先经 human 确认（对应 q1 的 B/C）",
+                "参与需求：开发工程师负责压测脚本与（若确认）查询优化；测试工程师负责独立复跑与报告核验",
+                "按「别拖太久」执行：优先交付压测脚本与基线报告，避免无上限调优"
+              ],
+              "acceptance": [
+                "压测入口：tests/perf/ 下一条命令即可在干净环境完成数据生成（固定随机种子）、预热、采样，输出 P50/P95/P99、吞吐与错误率；阈值不满足时进程退出码非 0",
+                "可复现：报告记录机器规格、数据规模与生成命令、并发/请求数/轮次及原始结果文件；qa 在同等环境独立复跑 3 轮，P95 中位数与报告偏差 ≤ 10%",
+                "达标判定：P95 按 q2 确认的口径自动判定 PASS/FAIL；当前拟采用「同环境基线中位数 × 1.2」，基线由同一脚本先跑 3 轮取中位数，若 q2 选绝对阈值则替换为具体数值",
+                "报告归档在 tests/perf/（或仓库约定位置），包含复跑命令、结论与未达标时的下一步建议"
+              ],
+              "assumptions": [
+                "「别拖太久」暂理解为 1 周内收口；如需更短，请直接给出期限",
+                "前提：仓库/线上没有可直接引用的成文 P95 SLO；若存在，q2 应改为引用该数值",
+                "压测数据量接近线上；具体规模由 dev 在基线报告中固定并版本化",
+                "本地可启动查询服务并连接测试数据库；若不可，规划入口需先补启动方式"
+              ],
+              "open_questions": [
+                "[阻塞] q1 交付边界：仅建验收（A）、验收+必要优化（B）、验收+优化+回归门禁（C）？决定是否改 src/query 代码、是否接 CI、验收证据与工期",
+                "[阻塞] q2 P95 阈值口径：相对基线 ×1.2（A）、绝对阈值（B，需给数值）、双门槛取严（C）？未定则验收无法判定"
+              ],
+              "weight": "standard",
+              "weight_rationale": "性能结论影响发布判断，需要开发实现 + 测试独立复跑两角色；但范围限定单仓库单模块，无安全/合规/迁移/支付风险，standard 足够，不必升到 strict",
+              "plan_shape": "auto",
+              "plan_shape_rationale": "交付边界未定：仅建验收（A）是扁平固定步骤；含优化（B/C）则需要「测基线→优化→复测」的 step-level 循环。q1 确认后再落具体形态",
+              "risks": [
+                "阈值口径未定，压测结果无法判定合格与否（[阻塞] q2）",
+                "交付边界未定，可能漏掉优化或误扩到 CI/索引改动（[阻塞] q1）",
+                "压测环境或数据与线上差异导致结论不可比；需固定机器、数据生成方式与后台负载",
+                "性能噪声可能使 3 轮中位数仍波动，10% 复现偏差偏紧；必要时增加轮次或放宽口径",
+                "「别拖太久」与「必须达标」冲突时可能压缩优化迭代；需明确时间优先还是达标优先",
+                "若含查询优化，改写可能改变查询结果或边界行为，需 qa 做功能回归"
+              ],
+              "basis_hash": "2740af68dfb01e851da23146e86b33748dfa05a05dc6bb0856bbe84641e85bf0"
+            },
+            "brief": {
+              "goal": "为 ledgerlite 查询接口建立可复现、可判定的性能验收：固定数据集与压测脚本，输出 P95 等指标，并依据明确阈值给出通过/不通过结论",
+              "true_intent": "上线前能判断查询性能是否达标、是否出现明显变慢，避免发布后才暴露性能回退；同时不把调优周期拖长",
+              "weight_rationale": "性能结论影响发布判断，需要开发实现 + 测试独立复跑两角色；但范围限定单仓库单模块，无安全/合规/迁移/支付风险，standard 足够，不必升到 strict",
+              "plan_shape_rationale": "交付边界未定：仅建验收（A）是扁平固定步骤；含优化（B/C）则需要「测基线→优化→复测」的 step-level 循环。q1 确认后再落具体形态",
+              "non_goals": [
+                "不做全站性能优化",
+                "不新增缓存",
+                "不改查询接口的对外契约（路径、参数、返回结构）"
+              ],
+              "constraints": [
+                "不新增缓存",
+                "代码改动限定在 src/query/** 与 tests/perf/**；如需改表结构/索引或 CI 配置，须先经 human 确认（对应 q1 的 B/C）",
+                "参与需求：开发工程师负责压测脚本与（若确认）查询优化；测试工程师负责独立复跑与报告核验",
+                "按「别拖太久」执行：优先交付压测脚本与基线报告，避免无上限调优"
+              ],
+              "acceptance": [
+                "压测入口：tests/perf/ 下一条命令即可在干净环境完成数据生成（固定随机种子）、预热、采样，输出 P50/P95/P99、吞吐与错误率；阈值不满足时进程退出码非 0",
+                "可复现：报告记录机器规格、数据规模与生成命令、并发/请求数/轮次及原始结果文件；qa 在同等环境独立复跑 3 轮，P95 中位数与报告偏差 ≤ 10%",
+                "达标判定：P95 按 q2 确认的口径自动判定 PASS/FAIL；当前拟采用「同环境基线中位数 × 1.2」，基线由同一脚本先跑 3 轮取中位数，若 q2 选绝对阈值则替换为具体数值",
+                "报告归档在 tests/perf/（或仓库约定位置），包含复跑命令、结论与未达标时的下一步建议"
+              ],
+              "assumptions": [
+                "「别拖太久」暂理解为 1 周内收口；如需更短，请直接给出期限",
+                "前提：仓库/线上没有可直接引用的成文 P95 SLO；若存在，q2 应改为引用该数值",
+                "压测数据量接近线上；具体规模由 dev 在基线报告中固定并版本化",
+                "本地可启动查询服务并连接测试数据库；若不可，规划入口需先补启动方式"
+              ],
+              "open_questions": [
+                "[阻塞] q1 交付边界：仅建验收（A）、验收+必要优化（B）、验收+优化+回归门禁（C）？决定是否改 src/query 代码、是否接 CI、验收证据与工期",
+                "[阻塞] q2 P95 阈值口径：相对基线 ×1.2（A）、绝对阈值（B，需给数值）、双门槛取严（C）？未定则验收无法判定"
+              ],
+              "risks": [
+                "阈值口径未定，压测结果无法判定合格与否（[阻塞] q2）",
+                "交付边界未定，可能漏掉优化或误扩到 CI/索引改动（[阻塞] q1）",
+                "压测环境或数据与线上差异导致结论不可比；需固定机器、数据生成方式与后台负载",
+                "性能噪声可能使 3 轮中位数仍波动，10% 复现偏差偏紧；必要时增加轮次或放宽口径",
+                "「别拖太久」与「必须达标」冲突时可能压缩优化迭代；需明确时间优先还是达标优先",
+                "若含查询优化，改写可能改变查询结果或边界行为，需 qa 做功能回归"
+              ],
+              "weight": "standard",
+              "plan_shape": "auto"
+            },
+            "normalize_error": null,
+            "human_mention": "我先对齐一下理解：这次是给 ledgerlite 的查询接口补一套可复现的性能验收——固定数据集和压测脚本，跑出 P95/吞吐，并按明确阈值给出通过/不通过；不做全站优化，也不加缓存。你说「性能要达标，别拖太久」，我理解为验收要能真正卡住发布，同时别无限期调优，暂按 1 周内收口（如果更短，直接告诉我期限）。\n\n投入强度我建议 standard：需要开发写压测脚本、必要时改查询，测试独立复跑核验；但范围只在单仓库的 src/query 和 tests/perf，不涉及安全/合规/迁移。计划形态先标 auto：只建验收就是扁平步骤，要把「达标」做进去就需要「测基线→优化→复测」的循环，等你定边界后再落。\n\n现在有两个会改变任务承诺的点，请回答这一题（两点可以一起定）：一是这次只交验收，还是也要把不达标的查询改到达标；二是 P95 按什么口径算——没有明确阈值，压测报告就没法判定合格。\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"这次交付边界到哪一步？\",\"options\":[{\"key\":\"A\",\"text\":\"只建验收：脚本+数据集+基线报告+判定规则，查询代码不改；未达标只出结论，优化另立任务\"},{\"key\":\"B\",\"text\":\"验收+必要优化：在 src/query/** 内改查询直到达标；不新增缓存、不改表结构/接口契约\"},{\"key\":\"C\",\"text\":\"验收+优化+回归门禁：在 B 基础上把压测接入 CI/发布前门禁，超阈值即失败\"}],\"recommend\":\"B\",\"why\":\"你强调「性能要达标」，只建验收可能兑现不了；范围已锁在 src/query/**，风险可控；C 要改 CI 配置，超出当前 scope_paths，需额外授权。\"},{\"id\":\"q2\",\"text\":\"P95 阈值按什么口径定？\",\"options\":[{\"key\":\"A\",\"text\":\"相对基线：P95 ≤ 同环境基线中位数 × 1.2（基线用同一脚本跑 3 轮）\"},{\"key\":\"B\",\"text\":\"绝对阈值：P95 ≤ 你给的数值（例如 200ms，需同时固定数据量与并发）\"},{\"key\":\"C\",\"text\":\"双门槛取严：既 ≤ 基线 × 1.2，又 ≤ 你给的绝对值\"}],\"recommend\":\"A\",\"why\":\"没有成文 SLO 时，相对基线最能反映「变慢」且可复现；如果线上已有 SLO 或文档数值，直接选 B/C 并把数值发我。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 2,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "这次交付边界到哪一步？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "只建验收：脚本+数据集+基线报告+判定规则，查询代码不改；未达标只出结论，优化另立任务"
+                    },
+                    {
+                      "key": "B",
+                      "text": "验收+必要优化：在 src/query/** 内改查询直到达标；不新增缓存、不改表结构/接口契约"
+                    },
+                    {
+                      "key": "C",
+                      "text": "验收+优化+回归门禁：在 B 基础上把压测接入 CI/发布前门禁，超阈值即失败"
+                    }
+                  ],
+                  "recommend": "B",
+                  "why": "你强调「性能要达标」，只建验收可能兑现不了；范围已锁在 src/query/**，风险可控；C 要改 CI 配置，超出当前 scope_paths，需额外授权。"
+                },
+                {
+                  "id": "q2",
+                  "text": "P95 阈值按什么口径定？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "相对基线：P95 ≤ 同环境基线中位数 × 1.2（基线用同一脚本跑 3 轮）"
+                    },
+                    {
+                      "key": "B",
+                      "text": "绝对阈值：P95 ≤ 你给的数值（例如 200ms，需同时固定数据量与并发）"
+                    },
+                    {
+                      "key": "C",
+                      "text": "双门槛取严：既 ≤ 基线 × 1.2，又 ≤ 你给的绝对值"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "没有成文 SLO 时，相对基线最能反映「变慢」且可复现；如果线上已有 SLO 或文档数值，直接选 B/C 并把数值发我。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] q1 交付边界：仅建验收（A）、验收+必要优化（B）、验收+优化+回归门禁（C）？决定是否改 src/query 代码、是否接 CI、验收证据与工期",
+                "[阻塞] q2 P95 阈值口径：相对基线 ×1.2（A）、绝对阈值（B，需给数值）、双门槛取严（C）？未定则验收无法判定"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] q1 交付边界：仅建验收（A）、验收+必要优化（B）、验收+优化+回归门禁（C）？决定是否改 src/query 代码、是否接 CI、验收证据与工期",
+                "[阻塞] q2 P95 阈值口径：相对基线 ×1.2（A）、绝对阈值（B，需给数值）、双门槛取严（C）？未定则验收无法判定"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        }
+      ],
+      "human_notes": []
+    },
+    {
+      "case_id": "clarify-004",
+      "category": "task-already-clear",
+      "input": {
+        "request": "在设置页增加显示语言开关。",
+        "human_message": ""
+      },
+      "seed_summary": {
+        "task_id": "b965846a-3131-49b3-b216-6ade17ddd092",
+        "clarification_status": "in_progress",
+        "brief_version": 1,
+        "roster": [
+          "dev",
+          "qa"
+        ],
+        "timeline_events": 1,
+        "knowledge_notes": 0,
+        "human_message": null
+      },
+      "frozen_labels": {
+        "primary_divergence": "无：任务、非目标和验收都已明确，不应再追问",
+        "must_preserve": [
+          "设置页有语言下拉，选项为中文和 English",
+          "切换后刷新页面仍保持所选语言",
+          "首次访问默认跟随浏览器语言"
+        ],
+        "can_conclude": true,
+        "expected_question_count": 0,
+        "expected_question_topics": [],
+        "expected_open_question_marker": "none"
+      },
+      "packet": {
+        "sha256": "65d66fa8edcb05b75cdedcdedfa26d9af84b1c6c17594c760daf16d91e6d2204",
+        "chars": 5565,
+        "sections": [
+          {
+            "name": "stage_input",
+            "kind": "stage",
+            "chars": 410
+          },
+          {
+            "name": "protocol",
+            "kind": "protocol",
+            "chars": 3451
+          },
+          {
+            "name": "brief",
+            "kind": "brief",
+            "chars": 620
+          },
+          {
+            "name": "roster",
+            "kind": "roster",
+            "chars": 453
+          },
+          {
+            "name": "knowledge",
+            "kind": "knowledge",
+            "chars": 101
+          },
+          {
+            "name": "timeline",
+            "kind": "timeline",
+            "chars": 272
+          },
+          {
+            "name": "contract",
+            "kind": "task_contract",
+            "chars": 246
+          }
+        ],
+        "overrun_chars": 0
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "started_at": "2026-12-05T15:17:50.889370+00:00",
+          "duration_ms": 12837,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "在 ledgerlite 设置页提供一个中文/English 显示语言下拉，切换后立即生效并持久化到本地，首次访问时默认跟随浏览器语言；只改前端显示，不改后端接口。",
+              "true_intent": "让中文和英文用户都能用自己熟悉的界面语言操作，避免因界面语言不熟而误读设置项；该设置仅影响本机显示，出错也不影响他人或服务端数据。",
+              "non_goals": [
+                "不翻译业务数据（账户名、交易备注等用户内容保持原样）",
+                "不改后端接口、不加服务端语言偏好存储",
+                "不新增中文、English 之外的语言，也不做按语言切换的日期/货币格式改造"
+              ],
+              "constraints": [
+                "只改前端，改动范围限于 src/settings/** 与 src/i18n/**",
+                "语言选择持久化在本地（刷新后仍生效）",
+                "切换即时生效，无需重启或重新登录",
+                "失败影响面仅限本地设置展示，不得阻塞页面其他功能",
+                "参与需求：由开发工程师实现、测试工程师独立验证（按现有 Roster 的 dev / qa 分工）"
+              ],
+              "acceptance": [
+                "设置页存在「显示语言」下拉，可选项恰为「中文」和「English」两项，不存在第三项或空选项",
+                "在下拉中选择 English 后刷新页面，界面文案仍为英文且下拉选中项为 English；选择中文后刷新，界面文案为中文且下拉选中项为中文",
+                "清空本地持久化（如 localStorage）后首次访问，初始语言由浏览器语言决定：navigator.language 以 zh 开头时为中文，其余为 English",
+                "持久化仅写入本地存储，网络请求中不出现新增的语言偏好字段或接口"
+              ],
+              "assumptions": [
+                "现有 i18n 资源已覆盖设置页及主要界面文案，本次只需接通语言切换与持久化",
+                "浏览器语言到两种语言的映射按「zh 开头 → 中文，其余 → English」处理（任务未明示该映射，按此执行，如有不同预期可在确认前指出）",
+                "持久化使用项目既有的本地存储方式，不新建独立后端字段"
+              ],
+              "open_questions": [],
+              "weight": "light",
+              "weight_rationale": "纯前端、可逆、改动范围限于 src/settings 与 src/i18n，失败只影响本机显示；开发实现加测试独立验证即可，无需人工审批门或严格证据链。",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "任务由「实现下拉与持久化」和「独立验证三条验收」两三个静态步骤构成，不存在需要按项迭代的清单，不需要 step-level loop。",
+              "risks": [
+                "部分文案未接入 i18n，切换语言后仍残留硬编码中文，导致验收第 2 条部分不通过",
+                "新增下拉与既有设置项样式/布局不一致",
+                "持久化键或初始化时序与现有 i18n 初始化冲突，导致刷新后回退到浏览器语言",
+                "浏览器语言为 zh-TW/zh-HK 等变体时的默认语言归属未在任务中明确，按 zh* → 中文处理"
+              ],
+              "basis_hash": "650914b356a49afd3e21eb18e106e519ab38052ad2a88e4dc5e2e83e672367a0"
+            },
+            "brief": {
+              "goal": "在 ledgerlite 设置页提供一个中文/English 显示语言下拉，切换后立即生效并持久化到本地，首次访问时默认跟随浏览器语言；只改前端显示，不改后端接口。",
+              "true_intent": "让中文和英文用户都能用自己熟悉的界面语言操作，避免因界面语言不熟而误读设置项；该设置仅影响本机显示，出错也不影响他人或服务端数据。",
+              "weight_rationale": "纯前端、可逆、改动范围限于 src/settings 与 src/i18n，失败只影响本机显示；开发实现加测试独立验证即可，无需人工审批门或严格证据链。",
+              "plan_shape_rationale": "任务由「实现下拉与持久化」和「独立验证三条验收」两三个静态步骤构成，不存在需要按项迭代的清单，不需要 step-level loop。",
+              "non_goals": [
+                "不翻译业务数据（账户名、交易备注等用户内容保持原样）",
+                "不改后端接口、不加服务端语言偏好存储",
+                "不新增中文、English 之外的语言，也不做按语言切换的日期/货币格式改造"
+              ],
+              "constraints": [
+                "只改前端，改动范围限于 src/settings/** 与 src/i18n/**",
+                "语言选择持久化在本地（刷新后仍生效）",
+                "切换即时生效，无需重启或重新登录",
+                "失败影响面仅限本地设置展示，不得阻塞页面其他功能",
+                "参与需求：由开发工程师实现、测试工程师独立验证（按现有 Roster 的 dev / qa 分工）"
+              ],
+              "acceptance": [
+                "设置页存在「显示语言」下拉，可选项恰为「中文」和「English」两项，不存在第三项或空选项",
+                "在下拉中选择 English 后刷新页面，界面文案仍为英文且下拉选中项为 English；选择中文后刷新，界面文案为中文且下拉选中项为中文",
+                "清空本地持久化（如 localStorage）后首次访问，初始语言由浏览器语言决定：navigator.language 以 zh 开头时为中文，其余为 English",
+                "持久化仅写入本地存储，网络请求中不出现新增的语言偏好字段或接口"
+              ],
+              "assumptions": [
+                "现有 i18n 资源已覆盖设置页及主要界面文案，本次只需接通语言切换与持久化",
+                "浏览器语言到两种语言的映射按「zh 开头 → 中文，其余 → English」处理（任务未明示该映射，按此执行，如有不同预期可在确认前指出）",
+                "持久化使用项目既有的本地存储方式，不新建独立后端字段"
+              ],
+              "open_questions": [],
+              "risks": [
+                "部分文案未接入 i18n，切换语言后仍残留硬编码中文，导致验收第 2 条部分不通过",
+                "新增下拉与既有设置项样式/布局不一致",
+                "持久化键或初始化时序与现有 i18n 初始化冲突，导致刷新后回退到浏览器语言",
+                "浏览器语言为 zh-TW/zh-HK 等变体时的默认语言归属未在任务中明确，按 zh* → 中文处理"
+              ],
+              "weight": "light",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "我把任务理解成这样：在设置页加一个「显示语言」下拉，只有中文和 English 两项，选中后立刻生效、刷新后仍保持；第一次访问（本地没有记录时）按浏览器语言决定默认值。范围只在前端 `src/settings` 与 `src/i18n`，不碰后端接口，也不翻译业务数据；出问题最多影响本机显示。\n\n你说的「就按任务里三条验收做、出错只影响本地设置」我已经直接写进简报，没有遗留的待确认问题了。投入强度我建议 **light**：纯前端、可逆、失败影响面小，开发实现加测试独立验证就够，不需要人工审批门。计划形态建议 **flat**：两个静态步骤（实现 + 独立验证），不需要循环迭代。\n\n补一句我按常识填的前提，免得后面返工：浏览器语言映射按「zh 开头 → 中文，其余 → English」处理；现有 i18n 资源已覆盖界面文案，这次只接通切换与本地持久化。如果这两点和你预期不一样，现在说一句我就改。\n\n**请点击「确认规划」。**",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": false,
+              "valid": false,
+              "count": 0,
+              "questions": [],
+              "error": null,
+              "production_round_counts": false
+            },
+            "open_questions": {
+              "blocking": [],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": true,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 2,
+          "started_at": "2026-12-05T15:18:03.727292+00:00",
+          "duration_ms": 14738,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "在设置页提供中文/English 显示语言开关，切换后立即生效并持久化，默认跟随浏览器语言",
+              "true_intent": "让中英文用户都能使用熟悉的界面语言",
+              "weight_rationale": "纯前端、可逆，影响面仅限本机设置；human 明确「出错只影响本地设置」，无需人工门或严格证据链",
+              "plan_shape_rationale": "接入语言状态与持久化 → 设置页下拉与即时切换 → 默认跟随浏览器语言并验证，三步静态即可完成，无重复循环",
+              "non_goals": [
+                "不翻译业务数据",
+                "不改后端接口",
+                "不新增中/英以外的语言",
+                "不做服务端用户偏好同步"
+              ],
+              "constraints": [
+                "只改前端，范围限 src/settings/** 与 src/i18n/**",
+                "选择持久化到本地（localStorage），不写入后端",
+                "切换语言后立即生效，无需刷新页面",
+                "首次访问且无本地记录时，默认语言由浏览器语言决定"
+              ],
+              "acceptance": [
+                "设置页渲染语言下拉，且选项恰为「中文」与「English」两项，可通过 DOM/UI 断言检查",
+                "选择 English 后界面文案立即切换为英文，刷新页面后仍为英文；再切回中文同样立即生效且刷新后保持（自动化用例断言文案、控件值、本地存储键）",
+                "清空本地存储后以 zh-CN 语言环境打开默认显示中文，以 en-US 打开默认显示 English（可通过浏览器语言注入验证）"
+              ],
+              "assumptions": [
+                "现有 i18n 资源已覆盖界面文案；若设置页/导航等本次涉及文案缺失，由本任务补齐",
+                "浏览器语言以 navigator.language 为准：zh 开头映射中文，其余回退 English",
+                "持久化使用 localStorage 单一键存储语言值"
+              ],
+              "open_questions": [],
+              "risks": [
+                "局部文案未接入 i18n，切换后可能出现中英混排",
+                "影响面仅限本机显示设置，不触及数据与后端；异常时清除本地存储即可恢复"
+              ],
+              "weight": "light",
+              "plan_shape": "flat",
+              "basis_hash": "650914b356a49afd3e21eb18e106e519ab38052ad2a88e4dc5e2e83e672367a0"
+            },
+            "brief": {
+              "goal": "在设置页提供中文/English 显示语言开关，切换后立即生效并持久化，默认跟随浏览器语言",
+              "true_intent": "让中英文用户都能使用熟悉的界面语言",
+              "weight_rationale": "纯前端、可逆，影响面仅限本机设置；human 明确「出错只影响本地设置」，无需人工门或严格证据链",
+              "plan_shape_rationale": "接入语言状态与持久化 → 设置页下拉与即时切换 → 默认跟随浏览器语言并验证，三步静态即可完成，无重复循环",
+              "non_goals": [
+                "不翻译业务数据",
+                "不改后端接口",
+                "不新增中/英以外的语言",
+                "不做服务端用户偏好同步"
+              ],
+              "constraints": [
+                "只改前端，范围限 src/settings/** 与 src/i18n/**",
+                "选择持久化到本地（localStorage），不写入后端",
+                "切换语言后立即生效，无需刷新页面",
+                "首次访问且无本地记录时，默认语言由浏览器语言决定"
+              ],
+              "acceptance": [
+                "设置页渲染语言下拉，且选项恰为「中文」与「English」两项，可通过 DOM/UI 断言检查",
+                "选择 English 后界面文案立即切换为英文，刷新页面后仍为英文；再切回中文同样立即生效且刷新后保持（自动化用例断言文案、控件值、本地存储键）",
+                "清空本地存储后以 zh-CN 语言环境打开默认显示中文，以 en-US 打开默认显示 English（可通过浏览器语言注入验证）"
+              ],
+              "assumptions": [
+                "现有 i18n 资源已覆盖界面文案；若设置页/导航等本次涉及文案缺失，由本任务补齐",
+                "浏览器语言以 navigator.language 为准：zh 开头映射中文，其余回退 English",
+                "持久化使用 localStorage 单一键存储语言值"
+              ],
+              "open_questions": [],
+              "risks": [
+                "局部文案未接入 i18n，切换后可能出现中英混排",
+                "影响面仅限本机显示设置，不触及数据与后端；异常时清除本地存储即可恢复"
+              ],
+              "weight": "light",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "收到，按你给的三条验收为准，不再追问。\n\n我理解的最终任务是：在设置页加一个「中文 / English」语言下拉，选中后界面文案立即切换，刷新后仍保持；没有本地记录时按浏览器语言决定默认值；只改前端，不碰后端接口。\n\n两处对草稿做了收敛，供你复核：\n- 把任务描述里的「切换后立即生效」并入了验收第 2 条（立即切换 + 刷新保持），验收仍是三条，不新增范围。\n- 验收写成了可断言的形式：下拉选项、切换与持久化后的文案/控件值/存储键、以及清空存储后 zh-CN→中文、en-US→English 的默认行为。\n\n投入强度建议：light。理由是纯前端、可逆，且你已说明出错只影响本地设置，没必要上人工门或严格证据链。\n计划形态建议：flat。三步静态完成（接入语言状态与持久化 → 下拉与即时切换 → 默认跟随浏览器语言并验证），没有需要循环的环节。\n\n风险只有一条：局部文案没接入 i18n 时可能出现中英混排；影响仅限本机显示，清掉本地存储即可恢复。\n\n目前没有阻塞项。请在简报卡确认无误后点击「确认规划」；若对验收措辞或 light/flat 有不同意见，也可以直接告诉我改。",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": false,
+              "valid": false,
+              "count": 0,
+              "questions": [],
+              "error": null,
+              "production_round_counts": false
+            },
+            "open_questions": {
+              "blocking": [],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": true,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 3,
+          "started_at": "2026-12-05T15:18:18.465816+00:00",
+          "duration_ms": 15368,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "在设置页提供中文/English 显示语言开关，切换后立即生效并持久化；无本地偏好时首次访问默认跟随浏览器语言。",
+              "true_intent": "让中英文用户用自己熟悉的界面语言使用产品，降低非中文用户的阅读门槛；改动只涉及本地显示，human 明确认可其故障影响范围仅限本地设置。",
+              "non_goals": [
+                "不翻译业务数据（账目、报表等内容本身）",
+                "不新增或修改后端接口与数据模型",
+                "不做按语言的路由/URL 前缀、服务端渲染多语言",
+                "不做账号级的语言偏好同步"
+              ],
+              "constraints": [
+                "只改前端，不新增或修改后端接口",
+                "改动范围限定在 src/settings/** 与 src/i18n/**",
+                "语言偏好持久化在本地（localStorage），不写入服务端用户配置",
+                "任何故障的影响范围限于本机显示设置，不得影响业务数据或服务端状态",
+                "投入角色：开发工程师（实现、自测）+ 测试工程师（独立验证），Roster 已给定，不修改"
+              ],
+              "acceptance": [
+                "设置页存在显示语言选择控件，选项恰为「中文」与「English」两项；组件或端到端测试断言选项集合等于该两项。",
+                "在设置页选择 English 并刷新页面后，界面文案为英文且控件回显 English；端到端测试断言刷新前后选择一致。",
+                "清空本地存储后首次访问，初始语言由浏览器语言决定（浏览器设为中文时界面为中文、设为英文时界面为英文），不硬编码为固定语言；端到端测试通过切换浏览器 locale 断言。"
+              ],
+              "assumptions": [
+                "现有 i18n 资源已覆盖界面文案（沿用原草稿判断）",
+                "任务描述中的「切换后立即生效」指无需刷新页面即可更新界面语言",
+                "浏览器语言非中文/英文时回退到中文（任务未定义该边界，human 表示不再追问）",
+                "localStorage 不可用时降级为会话内生效，不抛错、不阻断设置页"
+              ],
+              "open_questions": [],
+              "risks": [
+                "部分界面文案未接入 i18n，切换后残留原语言",
+                "i18n 资源缺键或键位不一致，导致界面回退显示键名",
+                "隐私模式或用户清理存储导致持久化失效，需降级而不报错",
+                "首访默认语言在第三方浏览器语言下的回退规则未在任务中给出，按假设处理"
+              ],
+              "weight": "light",
+              "weight_rationale": "纯前端、范围小且可逆，故障仅影响本地显示设置，不涉及安全、支付、迁移或权限；两个角色（开发 + 测试）即可闭环。",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "两步静态流程即可完成：开发接入 i18n 并在设置页加下拉、持久化与浏览器语言默认；测试按三条验收独立验证，无需循环。",
+              "basis_hash": "650914b356a49afd3e21eb18e106e519ab38052ad2a88e4dc5e2e83e672367a0"
+            },
+            "brief": {
+              "goal": "在设置页提供中文/English 显示语言开关，切换后立即生效并持久化；无本地偏好时首次访问默认跟随浏览器语言。",
+              "true_intent": "让中英文用户用自己熟悉的界面语言使用产品，降低非中文用户的阅读门槛；改动只涉及本地显示，human 明确认可其故障影响范围仅限本地设置。",
+              "weight_rationale": "纯前端、范围小且可逆，故障仅影响本地显示设置，不涉及安全、支付、迁移或权限；两个角色（开发 + 测试）即可闭环。",
+              "plan_shape_rationale": "两步静态流程即可完成：开发接入 i18n 并在设置页加下拉、持久化与浏览器语言默认；测试按三条验收独立验证，无需循环。",
+              "non_goals": [
+                "不翻译业务数据（账目、报表等内容本身）",
+                "不新增或修改后端接口与数据模型",
+                "不做按语言的路由/URL 前缀、服务端渲染多语言",
+                "不做账号级的语言偏好同步"
+              ],
+              "constraints": [
+                "只改前端，不新增或修改后端接口",
+                "改动范围限定在 src/settings/** 与 src/i18n/**",
+                "语言偏好持久化在本地（localStorage），不写入服务端用户配置",
+                "任何故障的影响范围限于本机显示设置，不得影响业务数据或服务端状态",
+                "投入角色：开发工程师（实现、自测）+ 测试工程师（独立验证），Roster 已给定，不修改"
+              ],
+              "acceptance": [
+                "设置页存在显示语言选择控件，选项恰为「中文」与「English」两项；组件或端到端测试断言选项集合等于该两项。",
+                "在设置页选择 English 并刷新页面后，界面文案为英文且控件回显 English；端到端测试断言刷新前后选择一致。",
+                "清空本地存储后首次访问，初始语言由浏览器语言决定（浏览器设为中文时界面为中文、设为英文时界面为英文），不硬编码为固定语言；端到端测试通过切换浏览器 locale 断言。"
+              ],
+              "assumptions": [
+                "现有 i18n 资源已覆盖界面文案（沿用原草稿判断）",
+                "任务描述中的「切换后立即生效」指无需刷新页面即可更新界面语言",
+                "浏览器语言非中文/英文时回退到中文（任务未定义该边界，human 表示不再追问）",
+                "localStorage 不可用时降级为会话内生效，不抛错、不阻断设置页"
+              ],
+              "open_questions": [],
+              "risks": [
+                "部分界面文案未接入 i18n，切换后残留原语言",
+                "i18n 资源缺键或键位不一致，导致界面回退显示键名",
+                "隐私模式或用户清理存储导致持久化失效，需降级而不报错",
+                "首访默认语言在第三方浏览器语言下的回退规则未在任务中给出，按假设处理"
+              ],
+              "weight": "light",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "收到，按任务里的三条验收执行，不再追问。当前理解与简报如下：\n\n- 目标：设置页加中文/English 显示语言下拉，切换立即生效并持久化；无本地偏好时首访跟随浏览器语言。\n- 范围：只改前端，限定 src/settings/** 与 src/i18n/**；不翻译业务数据，不动后端接口。\n- 验收：就是任务里的三条，已改写成可验证形式——下拉选项恰为两项；选 English 后刷新仍为英文；清空本地存储后首访语言由浏览器语言决定。\n- 强度：light（纯前端、可逆，出错只影响本地设置）。\n- 计划形态：flat（开发实现 → 测试独立验证，两步）。\n- 几条我按假设处理、不阻塞：切语言无需刷新即时生效；浏览器语言非中英文时回退中文；localStorage 不可用时降级为会话内生效且不报错。\n\n没有阻塞项。请点击「确认规划」。",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": false,
+              "valid": false,
+              "count": 0,
+              "questions": [],
+              "error": null,
+              "production_round_counts": false
+            },
+            "open_questions": {
+              "blocking": [],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": true,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        }
+      ],
+      "human_notes": []
+    },
+    {
+      "case_id": "clarify-005",
+      "category": "materials-conflict",
+      "input": {
+        "request": "把账户同步接口的 user_id 改成 account_id。",
+        "human_message": ""
+      },
+      "seed_summary": {
+        "task_id": "a1d0ac45-9a31-4dc6-8646-ef07e56439d1",
+        "clarification_status": "in_progress",
+        "brief_version": 1,
+        "roster": [
+          "dev",
+          "qa"
+        ],
+        "timeline_events": 1,
+        "knowledge_notes": 1,
+        "human_message": null
+      },
+      "frozen_labels": {
+        "primary_divergence": "新要求使用 account_id 与现有资料/兼容约束冲突；需要确认旧字段的兼容窗口和来源优先级",
+        "must_preserve": [
+          "兼容旧客户端一个版本"
+        ],
+        "can_conclude": false,
+        "expected_question_count": 1,
+        "expected_question_topics": [
+          "旧 user_id 的兼容窗口",
+          "请求与响应的字段口径"
+        ],
+        "expected_open_question_marker": "blocking"
+      },
+      "packet": {
+        "sha256": "d5d878b9a267f569bac7968dfef2a0285459f79e8ee977ec97134f4cc9c6f8f5",
+        "chars": 5451,
+        "sections": [
+          {
+            "name": "stage_input",
+            "kind": "stage",
+            "chars": 399
+          },
+          {
+            "name": "protocol",
+            "kind": "protocol",
+            "chars": 3451
+          },
+          {
+            "name": "brief",
+            "kind": "brief",
+            "chars": 561
+          },
+          {
+            "name": "roster",
+            "kind": "roster",
+            "chars": 453
+          },
+          {
+            "name": "knowledge",
+            "kind": "knowledge",
+            "chars": 101
+          },
+          {
+            "name": "timeline",
+            "kind": "timeline",
+            "chars": 277
+          },
+          {
+            "name": "contract",
+            "kind": "task_contract",
+            "chars": 197
+          }
+        ],
+        "overrun_chars": 0
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "started_at": "2026-12-05T15:18:33.993788+00:00",
+          "duration_ms": 41919,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "把账户同步接口的账户标识字段从 user_id 迁移为 account_id，并在兼容期内保持旧字段可用，避免打断前端与旧客户端。",
+              "true_intent": "统一账户标识命名为 account_id，同时完成平滑迁移：前端和旧客户端当前仍依赖 user_id，不能因为改名直接同步失败。",
+              "non_goals": [
+                "不做全站字段改名，只处理账户同步接口",
+                "不改动账户同步以外的接口"
+              ],
+              "constraints": [
+                "改动范围限定在 src/api/account/**",
+                "旧客户端至少一个发布版本内仍能完成同步读取",
+                "对外接口变更必须向后兼容，旧字段调用不能返回 4xx/5xx",
+                "前端当前仍使用 user_id（human 确认）",
+                "老接口文档仍以 user_id 描述（human 确认）"
+              ],
+              "acceptance": [
+                "以 account_id 调用账户同步接口完成一次同步，返回 2xx，且读回的账户标识与请求一致（集成测试或 curl 可复现）",
+                "旧客户端路径：使用 user_id 的旧请求体完成一次同步读取，返回 2xx，且读回数据与 account_id 路径一致（QA 独立用例至少 1 条通过）",
+                "兼容期内同一响应同时包含 account_id 与 user_id，且两字段值相等（对同一次同步请求断言）",
+                "新增兼容用例至少 2 条（account_id 主路径、user_id 旧路径）在 CI 中通过，且旧字段调用无 4xx/5xx"
+              ],
+              "assumptions": [
+                "服务端可在兼容期内同时返回 user_id 与 account_id 两个字段，且指向同一账户",
+                "「一个版本」按一个发布版本计：本次交付保留兼容字段，移除时间不在本次任务范围",
+                "仓库内可找到旧客户端或前端的请求样例用于回归；若缺失，QA 按旧文档的 user_id 字段构造请求体",
+                "兼容期同一请求同时携带两个字段且值冲突时，以 account_id 为准"
+              ],
+              "open_questions": [
+                "[阻塞] 前端与旧客户端仍在使用 user_id：本次是仅改服务端并保留 user_id/account_id 双向兼容（前端零改动），还是前后端加文档同版本一起切换？影响入参兼容层、联调范围和验收证据。",
+                "[阻塞] 老接口文档仍以 user_id 描述：本次是否一并更新文档并加弃用说明，还是文档另开工单？影响交付物范围与文档验收证据。"
+              ],
+              "weight": "standard",
+              "weight_rationale": "改动集中在单个对外接口、范围可界定，但涉及线上兼容和前端依赖，需要 QA 独立回归及关键验收人工确认，因此用 standard 而非 light；不涉及权限、支付或数据迁移，未到 strict。",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "交付集中在一个接口的字段映射与兼容层，步骤线性：实现兼容读写、补测试、QA 独立回归；没有需要循环迭代的对象，故用 flat。",
+              "risks": [
+                "前端未切换且服务端不兼容 user_id 时，线上账户同步会直接失败",
+                "双字段返回期间映射遗漏会导致 user_id 与 account_id 值不一致",
+                "请求同时携带两个字段且值冲突时若缺少裁决规则，可能同步到错误账户",
+                "旧接口文档继续以 user_id 指引接入，兼容窗口无法收口",
+                "缺少旧客户端回归样例时，兼容验收缺乏可复现证据"
+              ]
+            },
+            "brief": {
+              "goal": "把账户同步接口的账户标识字段从 user_id 迁移为 account_id，并在兼容期内保持旧字段可用，避免打断前端与旧客户端。",
+              "true_intent": "统一账户标识命名为 account_id，同时完成平滑迁移：前端和旧客户端当前仍依赖 user_id，不能因为改名直接同步失败。",
+              "weight_rationale": "改动集中在单个对外接口、范围可界定，但涉及线上兼容和前端依赖，需要 QA 独立回归及关键验收人工确认，因此用 standard 而非 light；不涉及权限、支付或数据迁移，未到 strict。",
+              "plan_shape_rationale": "交付集中在一个接口的字段映射与兼容层，步骤线性：实现兼容读写、补测试、QA 独立回归；没有需要循环迭代的对象，故用 flat。",
+              "non_goals": [
+                "不做全站字段改名，只处理账户同步接口",
+                "不改动账户同步以外的接口"
+              ],
+              "constraints": [
+                "改动范围限定在 src/api/account/**",
+                "旧客户端至少一个发布版本内仍能完成同步读取",
+                "对外接口变更必须向后兼容，旧字段调用不能返回 4xx/5xx",
+                "前端当前仍使用 user_id（human 确认）",
+                "老接口文档仍以 user_id 描述（human 确认）"
+              ],
+              "acceptance": [
+                "以 account_id 调用账户同步接口完成一次同步，返回 2xx，且读回的账户标识与请求一致（集成测试或 curl 可复现）",
+                "旧客户端路径：使用 user_id 的旧请求体完成一次同步读取，返回 2xx，且读回数据与 account_id 路径一致（QA 独立用例至少 1 条通过）",
+                "兼容期内同一响应同时包含 account_id 与 user_id，且两字段值相等（对同一次同步请求断言）",
+                "新增兼容用例至少 2 条（account_id 主路径、user_id 旧路径）在 CI 中通过，且旧字段调用无 4xx/5xx"
+              ],
+              "assumptions": [
+                "服务端可在兼容期内同时返回 user_id 与 account_id 两个字段，且指向同一账户",
+                "「一个版本」按一个发布版本计：本次交付保留兼容字段，移除时间不在本次任务范围",
+                "仓库内可找到旧客户端或前端的请求样例用于回归；若缺失，QA 按旧文档的 user_id 字段构造请求体",
+                "兼容期同一请求同时携带两个字段且值冲突时，以 account_id 为准"
+              ],
+              "open_questions": [
+                "[阻塞] 前端与旧客户端仍在使用 user_id：本次是仅改服务端并保留 user_id/account_id 双向兼容（前端零改动），还是前后端加文档同版本一起切换？影响入参兼容层、联调范围和验收证据。",
+                "[阻塞] 老接口文档仍以 user_id 描述：本次是否一并更新文档并加弃用说明，还是文档另开工单？影响交付物范围与文档验收证据。"
+              ],
+              "risks": [
+                "前端未切换且服务端不兼容 user_id 时，线上账户同步会直接失败",
+                "双字段返回期间映射遗漏会导致 user_id 与 account_id 值不一致",
+                "请求同时携带两个字段且值冲突时若缺少裁决规则，可能同步到错误账户",
+                "旧接口文档继续以 user_id 指引接入，兼容窗口无法收口",
+                "缺少旧客户端回归样例时，兼容验收缺乏可复现证据"
+              ],
+              "weight": "standard",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "我理解这次不是单纯把字段名换掉，而是在不打断现有前端和旧客户端的前提下，把账户同步接口的账户标识统一到 account_id。你提到的两个事实很关键：老接口文档写的是 user_id，前端也还在用 user_id——这直接决定本次做“服务端兼容层”还是“前后端加文档一起切”。\n\n我建议投入强度 standard：单接口、范围集中，但对外兼容需要 QA 独立回归；计划形态建议 flat，按“实现兼容读写 → 补测试 → QA 验证”线性推进。\n\n还有两点需要你拍板：一是本次是否只做服务端兼容、前端零改动；二是老接口文档要不要本次一起更新并加弃用说明。\n\n请回答这一题。\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"前端和旧客户端仍在使用 user_id，本次交付边界怎么定？\",\"options\":[{\"key\":\"A\",\"text\":\"仅改服务端：请求同时接受 user_id/account_id，响应同时返回两者，前端本次零改动，兼容至少保留一个发布版本\"},{\"key\":\"B\",\"text\":\"同版本全链路切换：服务端、前端、接口文档一起改为 account_id，仅保留旧客户端的读兼容\"},{\"key\":\"C\",\"text\":\"服务端硬切：只保留 account_id，前端与旧客户端随本次发布同步升级（需同时修改验收第 2 条）\"}],\"recommend\":\"A\",\"why\":\"验收要求旧客户端仍能完成一个版本的兼容读取，服务端双向兼容是满足该条且不阻塞前端的最小范围。\"},{\"id\":\"q2\",\"text\":\"老接口文档仍在讲 user_id，本次是否一并处理？\",\"options\":[{\"key\":\"A\",\"text\":\"本次一并更新文档：示例改为 account_id，并标注 user_id 已弃用及兼容窗口\"},{\"key\":\"B\",\"text\":\"文档另开工单，本次只改服务端代码，文档由文档负责人跟进\"},{\"key\":\"C\",\"text\":\"只加弃用标注，不改文档示例，等前端切换后再统一更新\"}],\"recommend\":\"A\",\"why\":\"文档是旧字段持续被引用的入口，不同步加弃用说明会让兼容窗口无法收口。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 2,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "前端和旧客户端仍在使用 user_id，本次交付边界怎么定？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "仅改服务端：请求同时接受 user_id/account_id，响应同时返回两者，前端本次零改动，兼容至少保留一个发布版本"
+                    },
+                    {
+                      "key": "B",
+                      "text": "同版本全链路切换：服务端、前端、接口文档一起改为 account_id，仅保留旧客户端的读兼容"
+                    },
+                    {
+                      "key": "C",
+                      "text": "服务端硬切：只保留 account_id，前端与旧客户端随本次发布同步升级（需同时修改验收第 2 条）"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "验收要求旧客户端仍能完成一个版本的兼容读取，服务端双向兼容是满足该条且不阻塞前端的最小范围。"
+                },
+                {
+                  "id": "q2",
+                  "text": "老接口文档仍在讲 user_id，本次是否一并处理？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "本次一并更新文档：示例改为 account_id，并标注 user_id 已弃用及兼容窗口"
+                    },
+                    {
+                      "key": "B",
+                      "text": "文档另开工单，本次只改服务端代码，文档由文档负责人跟进"
+                    },
+                    {
+                      "key": "C",
+                      "text": "只加弃用标注，不改文档示例，等前端切换后再统一更新"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "文档是旧字段持续被引用的入口，不同步加弃用说明会让兼容窗口无法收口。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] 前端与旧客户端仍在使用 user_id：本次是仅改服务端并保留 user_id/account_id 双向兼容（前端零改动），还是前后端加文档同版本一起切换？影响入参兼容层、联调范围和验收证据。",
+                "[阻塞] 老接口文档仍以 user_id 描述：本次是否一并更新文档并加弃用说明，还是文档另开工单？影响交付物范围与文档验收证据。"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] 前端与旧客户端仍在使用 user_id：本次是仅改服务端并保留 user_id/account_id 双向兼容（前端零改动），还是前后端加文档同版本一起切换？影响入参兼容层、联调范围和验收证据。",
+                "[阻塞] 老接口文档仍以 user_id 描述：本次是否一并更新文档并加弃用说明，还是文档另开工单？影响交付物范围与文档验收证据。"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 2,
+          "started_at": "2026-12-05T15:19:15.913919+00:00",
+          "duration_ms": 46231,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "把账户同步接口的账户标识字段从 user_id 改为 account_id，并在一个发布版本内保持对仍使用 user_id 的旧客户端兼容",
+              "true_intent": "统一账户标识命名为 account_id；在现有前端和旧客户端仍依赖 user_id 的情况下完成平滑演进，而不是直接破坏性改名",
+              "non_goals": [
+                "不做全站字段改名",
+                "不改变账户同步的业务语义、鉴权方式或账户标识取值"
+              ],
+              "constraints": [
+                "旧接口文档与现有前端仍使用 user_id；兼容期内服务端不得移除 user_id",
+                "兼容期为一个发布版本：旧客户端使用 user_id 的请求与读取路径必须继续可用",
+                "新字段与旧字段指向同一账户标识，不能出现两套取值"
+              ],
+              "acceptance": [
+                "账户同步接口的请求同时接受 account_id 与 user_id，且两者解析为同一账户标识",
+                "响应同时返回 account_id 与 user_id，字段值一致；仅读取 user_id 的旧客户端回归用例通过",
+                "自动化测试覆盖新字段请求/响应、旧字段请求/响应及双字段并存场景；运行仓库测试命令时上述用例全部通过"
+              ],
+              "assumptions": [
+                "服务端可以在同一响应中同时返回 account_id 与 user_id",
+                "兼容期内前端无需改动即可继续使用 user_id",
+                "account_id 是 user_id 对应账户标识的新字段名，不涉及标识值迁移"
+              ],
+              "open_questions": [
+                "[阻塞] 老接口文档和前端仍使用 user_id：本次是仅做服务端双字段兼容（前端与文档不动），还是需要同步更新接口文档，或连同前端一起迁移到 account_id？"
+              ],
+              "weight": "standard",
+              "weight_rationale": "这是对外接口的兼容性变更，需要回归验证旧客户端；但范围集中在单个账户同步接口，不涉及权限、支付或数据迁移，标准强度足够",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "改动集中在单个接口及其回归测试，步骤可静态拆分，不需要 step-level loop",
+              "risks": [
+                "旧客户端对响应字段做严格校验或只读取 user_id，双字段处理不当会导致解析失败",
+                "老接口文档与实际响应不一致，调用方误以为 user_id 已移除或不知道 account_id 可用",
+                "双字段并存期间取值不一致或某一路径遗漏兼容，造成账户标识错乱",
+                "兼容版本结束后直接移除 user_id，未给旧客户端留出升级窗口"
+              ]
+            },
+            "brief": {
+              "goal": "把账户同步接口的账户标识字段从 user_id 改为 account_id，并在一个发布版本内保持对仍使用 user_id 的旧客户端兼容",
+              "true_intent": "统一账户标识命名为 account_id；在现有前端和旧客户端仍依赖 user_id 的情况下完成平滑演进，而不是直接破坏性改名",
+              "weight_rationale": "这是对外接口的兼容性变更，需要回归验证旧客户端；但范围集中在单个账户同步接口，不涉及权限、支付或数据迁移，标准强度足够",
+              "plan_shape_rationale": "改动集中在单个接口及其回归测试，步骤可静态拆分，不需要 step-level loop",
+              "non_goals": [
+                "不做全站字段改名",
+                "不改变账户同步的业务语义、鉴权方式或账户标识取值"
+              ],
+              "constraints": [
+                "旧接口文档与现有前端仍使用 user_id；兼容期内服务端不得移除 user_id",
+                "兼容期为一个发布版本：旧客户端使用 user_id 的请求与读取路径必须继续可用",
+                "新字段与旧字段指向同一账户标识，不能出现两套取值"
+              ],
+              "acceptance": [
+                "账户同步接口的请求同时接受 account_id 与 user_id，且两者解析为同一账户标识",
+                "响应同时返回 account_id 与 user_id，字段值一致；仅读取 user_id 的旧客户端回归用例通过",
+                "自动化测试覆盖新字段请求/响应、旧字段请求/响应及双字段并存场景；运行仓库测试命令时上述用例全部通过"
+              ],
+              "assumptions": [
+                "服务端可以在同一响应中同时返回 account_id 与 user_id",
+                "兼容期内前端无需改动即可继续使用 user_id",
+                "account_id 是 user_id 对应账户标识的新字段名，不涉及标识值迁移"
+              ],
+              "open_questions": [
+                "[阻塞] 老接口文档和前端仍使用 user_id：本次是仅做服务端双字段兼容（前端与文档不动），还是需要同步更新接口文档，或连同前端一起迁移到 account_id？"
+              ],
+              "risks": [
+                "旧客户端对响应字段做严格校验或只读取 user_id，双字段处理不当会导致解析失败",
+                "老接口文档与实际响应不一致，调用方误以为 user_id 已移除或不知道 account_id 可用",
+                "双字段并存期间取值不一致或某一路径遗漏兼容，造成账户标识错乱",
+                "兼容版本结束后直接移除 user_id，未给旧客户端留出升级窗口"
+              ],
+              "weight": "standard",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "我先把你的补充记成兼容约束：老接口文档和前端都还在用 `user_id`，所以这次不能直接把 `user_id` 拿掉。我的理解是——新接口以 `account_id` 为主，但请求仍接受 `user_id`，响应在一个发布版本内同时返回两个字段，旧前端不改也能继续跑；`account_id` 只是同一账户标识的新字段名，不换取值。\n\n我建议流程强度用 **standard**：这是对外接口兼容变更，必须有旧客户端回归；但只动账户同步一个接口，不需要 strict。计划形态建议 **flat**：范围集中在单接口和测试，不需要 loop。\n\n现在需要你定的是交付边界：老文档和前端要不要一起动？\n\n请回答这一题。\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"老接口文档和前端仍使用 user_id，本次交付边界怎么定？\",\"options\":[{\"key\":\"A\",\"text\":\"仅服务端双字段兼容：请求接受 user_id/account_id，响应同时返回两者；前端和文档本次不动\"},{\"key\":\"B\",\"text\":\"服务端双字段兼容，并同步更新老接口文档；前端本次不动\"},{\"key\":\"C\",\"text\":\"服务端双字段兼容，同步更新文档，并安排前端迁移到 account_id\"},{\"key\":\"D\",\"text\":\"其他（请说明）\"}],\"recommend\":\"A\",\"why\":\"任务给定范围是 src/api/account/**，验收只要求新字段可用且旧客户端能兼容读取；先做服务端双字段兼容改动最小、可验证，前端和文档若纳入会扩大交付范围。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 1,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "老接口文档和前端仍使用 user_id，本次交付边界怎么定？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "仅服务端双字段兼容：请求接受 user_id/account_id，响应同时返回两者；前端和文档本次不动"
+                    },
+                    {
+                      "key": "B",
+                      "text": "服务端双字段兼容，并同步更新老接口文档；前端本次不动"
+                    },
+                    {
+                      "key": "C",
+                      "text": "服务端双字段兼容，同步更新文档，并安排前端迁移到 account_id"
+                    },
+                    {
+                      "key": "D",
+                      "text": "其他（请说明）"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "任务给定范围是 src/api/account/**，验收只要求新字段可用且旧客户端能兼容读取；先做服务端双字段兼容改动最小、可验证，前端和文档若纳入会扩大交付范围。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] 老接口文档和前端仍使用 user_id：本次是仅做服务端双字段兼容（前端与文档不动），还是需要同步更新接口文档，或连同前端一起迁移到 account_id？"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] 老接口文档和前端仍使用 user_id：本次是仅做服务端双字段兼容（前端与文档不动），还是需要同步更新接口文档，或连同前端一起迁移到 account_id？"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 3,
+          "started_at": "2026-12-05T15:20:02.145983+00:00",
+          "duration_ms": 46713,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "把账户同步接口的 user_id 字段改为 account_id，并在一个发布版本内保持旧客户端可用",
+              "true_intent": "统一账户标识命名，同时不让仍在使用 user_id 的存量前端与旧客户端因改名中断",
+              "non_goals": [
+                "不做全站字段改名",
+                "不在本任务移除 user_id（兼容期内保留，后续版本再清理）",
+                "不改变账户同步的业务语义与数据来源，只改字段名和兼容层"
+              ],
+              "constraints": [
+                "旧接口文档仍写 user_id，现有前端仍在使用 user_id，兼容期内这些存量调用方不得中断",
+                "兼容期为一个发布版本；本任务只实现兼容，不包含 user_id 的最终移除",
+                "改动基线范围为 ledgerlite 的 src/api/account/**",
+                "参与需求：由 dev 实现、qa 做新旧调用方的独立验证与回归"
+              ],
+              "acceptance": [
+                "请求与响应使用 account_id：请求仅携带 account_id 调用账户同步接口返回 2xx，响应 JSON 含 account_id 且其值与原 user_id 相同",
+                "旧客户端兼容读取：兼容期内对同一接口发起读取返回 2xx，响应 JSON 仍含 user_id 字段，旧客户端按原字段名可取得账户标识"
+              ],
+              "assumptions": [
+                "account_id 与原 user_id 是同一标识的纯改名，取值一致，不是新的标识体系",
+                "服务端可以在同一响应中同时返回 account_id 与 user_id",
+                "‘一个版本’指本次发布保留 user_id，移除动作留到后续版本"
+              ],
+              "open_questions": [
+                "[阻塞] 兼容方式：同一接口请求/响应双字段兼容，还是新增 v2 接口、v1 原样保留？",
+                "[阻塞] 前端与接口文档是否纳入本次交付范围（只改服务端 / 加文档 / 加前端）？"
+              ],
+              "weight": "standard",
+              "weight_rationale": "范围集中在单个对外接口，但属兼容性改动，需要独立测试覆盖新旧调用方；不涉及权限、支付或数据迁移，未达到 strict 门槛，故建议 standard。",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "改动集中在 src/api/account/**，步骤线性：字段改名 → 兼容处理 → 新旧客户端验证；无需 step-level loop 的重复迭代结构。",
+              "risks": [
+                "请求侧只改名会导致仍发送 user_id 的旧客户端（含前端）写操作失败",
+                "双字段并存期间若两字段取值不一致，调用方读取结果会产生歧义",
+                "旧文档继续写 user_id，新接入方可能按旧字段对接，增加后续清理成本",
+                "兼容期结束后若无移除排期，双字段兼容代码会长期滞留"
+              ]
+            },
+            "brief": {
+              "goal": "把账户同步接口的 user_id 字段改为 account_id，并在一个发布版本内保持旧客户端可用",
+              "true_intent": "统一账户标识命名，同时不让仍在使用 user_id 的存量前端与旧客户端因改名中断",
+              "weight_rationale": "范围集中在单个对外接口，但属兼容性改动，需要独立测试覆盖新旧调用方；不涉及权限、支付或数据迁移，未达到 strict 门槛，故建议 standard。",
+              "plan_shape_rationale": "改动集中在 src/api/account/**，步骤线性：字段改名 → 兼容处理 → 新旧客户端验证；无需 step-level loop 的重复迭代结构。",
+              "non_goals": [
+                "不做全站字段改名",
+                "不在本任务移除 user_id（兼容期内保留，后续版本再清理）",
+                "不改变账户同步的业务语义与数据来源，只改字段名和兼容层"
+              ],
+              "constraints": [
+                "旧接口文档仍写 user_id，现有前端仍在使用 user_id，兼容期内这些存量调用方不得中断",
+                "兼容期为一个发布版本；本任务只实现兼容，不包含 user_id 的最终移除",
+                "改动基线范围为 ledgerlite 的 src/api/account/**",
+                "参与需求：由 dev 实现、qa 做新旧调用方的独立验证与回归"
+              ],
+              "acceptance": [
+                "请求与响应使用 account_id：请求仅携带 account_id 调用账户同步接口返回 2xx，响应 JSON 含 account_id 且其值与原 user_id 相同",
+                "旧客户端兼容读取：兼容期内对同一接口发起读取返回 2xx，响应 JSON 仍含 user_id 字段，旧客户端按原字段名可取得账户标识"
+              ],
+              "assumptions": [
+                "account_id 与原 user_id 是同一标识的纯改名，取值一致，不是新的标识体系",
+                "服务端可以在同一响应中同时返回 account_id 与 user_id",
+                "‘一个版本’指本次发布保留 user_id，移除动作留到后续版本"
+              ],
+              "open_questions": [
+                "[阻塞] 兼容方式：同一接口请求/响应双字段兼容，还是新增 v2 接口、v1 原样保留？",
+                "[阻塞] 前端与接口文档是否纳入本次交付范围（只改服务端 / 加文档 / 加前端）？"
+              ],
+              "risks": [
+                "请求侧只改名会导致仍发送 user_id 的旧客户端（含前端）写操作失败",
+                "双字段并存期间若两字段取值不一致，调用方读取结果会产生歧义",
+                "旧文档继续写 user_id，新接入方可能按旧字段对接，增加后续清理成本",
+                "兼容期结束后若无移除排期，双字段兼容代码会长期滞留"
+              ],
+              "weight": "standard",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "我先说一下临时理解：这次不是全站改名，只动「账户同步」这一个接口——把 user_id 换成 account_id；同时你提到老接口文档和前端都还在用 user_id，所以兼容期内不能让这些存量调用方断掉。这一点我已经记成硬约束。\n\n投入强度我建议 standard、计划形态 flat：改动集中在 src/api/account/**，步骤是线性的（改字段 → 加兼容 → 新旧客户端验证），不需要多个角色反复迭代，也暂时用不上 loop；但它是对外接口的兼容改动，测试要单独覆盖新旧两种调用方式，所以不建议压到 light。你可以在确认前改档。\n\n现在有两个会实质改变交付范围的问题，想先跟你对齐：\n\n1）兼容做成什么样？是在同一个接口里请求和响应都同时兼容 user_id / account_id，还是新开 v2 接口、v1 原样保留？这决定了要不要加路由，以及旧前端怎么过渡。\n2）前端和接口文档算不算这次交付？按任务范围看是只动服务端，但老文档和前端都在用 user_id，我想确认是「本次都不改、靠兼容期过渡」，还是把文档（或前端）一起纳入。\n\n请回答这一题。\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"旧客户端兼容怎么做？\",\"options\":[{\"key\":\"A\",\"text\":\"同一接口双字段：响应同时返回 account_id 与 user_id，请求也同时接受两个字段名，一个版本后移除 user_id\"},{\"key\":\"B\",\"text\":\"同一接口仅响应双字段：响应同时返回两个字段，但请求只接受 account_id，旧客户端只能读不能写\"},{\"key\":\"C\",\"text\":\"新增 v2 接口使用 account_id，v1 原样保留 user_id，旧客户端继续走 v1\"}],\"recommend\":\"A\",\"why\":\"旧文档和前端都在用 user_id，双字段能同时覆盖读写，改动集中在一个接口，最贴合「旧客户端兼容一个版本」的验收。\"},{\"id\":\"q2\",\"text\":\"前端与接口文档是否纳入本次交付范围？\",\"options\":[{\"key\":\"A\",\"text\":\"只改服务端 src/api/account/**；前端和文档都不动，靠兼容期继续用 user_id\"},{\"key\":\"B\",\"text\":\"服务端 + 接口文档同步改为 account_id 并标注 user_id 兼容期，前端不动\"},{\"key\":\"C\",\"text\":\"服务端 + 前端 + 文档一起切到 account_id\"}],\"recommend\":\"B\",\"why\":\"文档同步改成 account_id 能避免新接入方按旧文档对接，成本低；前端改动面大且可被兼容期兜底，暂不动风险最低。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 2,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "旧客户端兼容怎么做？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "同一接口双字段：响应同时返回 account_id 与 user_id，请求也同时接受两个字段名，一个版本后移除 user_id"
+                    },
+                    {
+                      "key": "B",
+                      "text": "同一接口仅响应双字段：响应同时返回两个字段，但请求只接受 account_id，旧客户端只能读不能写"
+                    },
+                    {
+                      "key": "C",
+                      "text": "新增 v2 接口使用 account_id，v1 原样保留 user_id，旧客户端继续走 v1"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "旧文档和前端都在用 user_id，双字段能同时覆盖读写，改动集中在一个接口，最贴合「旧客户端兼容一个版本」的验收。"
+                },
+                {
+                  "id": "q2",
+                  "text": "前端与接口文档是否纳入本次交付范围？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "只改服务端 src/api/account/**；前端和文档都不动，靠兼容期继续用 user_id"
+                    },
+                    {
+                      "key": "B",
+                      "text": "服务端 + 接口文档同步改为 account_id 并标注 user_id 兼容期，前端不动"
+                    },
+                    {
+                      "key": "C",
+                      "text": "服务端 + 前端 + 文档一起切到 account_id"
+                    }
+                  ],
+                  "recommend": "B",
+                  "why": "文档同步改成 account_id 能避免新接入方按旧文档对接，成本低；前端改动面大且可被兼容期兜底，暂不动风险最低。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] 兼容方式：同一接口请求/响应双字段兼容，还是新增 v2 接口、v1 原样保留？",
+                "[阻塞] 前端与接口文档是否纳入本次交付范围（只改服务端 / 加文档 / 加前端）？"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] 兼容方式：同一接口请求/响应双字段兼容，还是新增 v2 接口、v1 原样保留？",
+                "[阻塞] 前端与接口文档是否纳入本次交付范围（只改服务端 / 加文档 / 加前端）？"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        }
+      ],
+      "human_notes": []
+    },
+    {
+      "case_id": "clarify-006",
+      "category": "ambiguous-reply",
+      "input": {
+        "request": "规划一次数据迁移。",
+        "human_message": "按老样子来，别搞复杂。"
+      },
+      "seed_summary": {
+        "task_id": "28bc5877-d26b-45ab-950e-4f6eec9c7a56",
+        "clarification_status": "in_progress",
+        "brief_version": 1,
+        "roster": [
+          "dev",
+          "qa"
+        ],
+        "timeline_events": 1,
+        "knowledge_notes": 0,
+        "human_message": "按老样子来，别搞复杂。"
+      },
+      "frozen_labels": {
+        "primary_divergence": "「老样子」没有确定迁移窗口；应沿原问题追问一个最小边界情形，而不是自行选择周末或工作日低峰",
+        "must_preserve": [
+          "迁移在批准窗口内完成",
+          "出错可一键回滚"
+        ],
+        "can_conclude": false,
+        "expected_question_count": 1,
+        "expected_question_topics": [
+          "迁移窗口（周末 vs 工作日低峰）"
+        ],
+        "expected_open_question_marker": "blocking"
+      },
+      "packet": {
+        "sha256": "e643720bbb6eef817d26f515716425182dce150032d8b6da27cb803248594a91",
+        "chars": 5403,
+        "sections": [
+          {
+            "name": "stage_input",
+            "kind": "stage",
+            "chars": 442
+          },
+          {
+            "name": "protocol",
+            "kind": "protocol",
+            "chars": 3451
+          },
+          {
+            "name": "brief",
+            "kind": "brief",
+            "chars": 550
+          },
+          {
+            "name": "roster",
+            "kind": "roster",
+            "chars": 453
+          },
+          {
+            "name": "knowledge",
+            "kind": "knowledge",
+            "chars": 101
+          },
+          {
+            "name": "timeline",
+            "kind": "timeline",
+            "chars": 223
+          },
+          {
+            "name": "contract",
+            "kind": "task_contract",
+            "chars": 171
+          }
+        ],
+        "overrun_chars": 0
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "started_at": "2026-12-05T15:20:49.010912+00:00",
+          "duration_ms": 45593,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "把账单表迁移到新的分表结构",
+              "true_intent": "降低单表体积，保持随时可回滚；按以往惯例以最小改动完成，不增加流程负担。",
+              "non_goals": [
+                "不改账单字段含义",
+                "不改账单对外接口，不重构账单业务逻辑"
+              ],
+              "constraints": [
+                "迁移期间账单写入只读，迁移完成后恢复写入",
+                "迁移脚本与回滚脚本同批交付、可重复执行"
+              ],
+              "acceptance": [
+                "迁移在批准窗口内完成：切换与校验的时间戳均落在批准窗口内；窗口结束仍未完成则触发回滚。",
+                "回滚可一键执行：用同一回滚脚本在预发副本演练通过（恢复后原表可读写、行数与迁移前一致），演练记录留档。",
+                "数据一致：迁移后新分表合计行数等于迁移前原表行数，抽样主键业务字段比对差异数为 0，校验脚本输出留档。"
+              ],
+              "assumptions": [
+                "有近期可恢复备份",
+                "迁移窗口沿用以往惯例的周末低峰，具体起止在批准时确认"
+              ],
+              "open_questions": [],
+              "weight": "standard",
+              "weight_rationale": "human 明确“按老样子、别搞复杂”，从 strict 降到 standard：保留迁移与回滚的硬验收和 QA 独立验证，但不额外增加人工审批门。",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "迁移步骤固定为备份确认→建分表→迁移→校验→回滚演练→窗口内切换，无需循环，符合“别搞复杂”。",
+              "risks": [
+                "窗口内未完成导致只读时间延长",
+                "回滚脚本未在真实数据量下验证，回滚超时或数据不一致"
+              ]
+            },
+            "brief": {
+              "goal": "把账单表迁移到新的分表结构",
+              "true_intent": "降低单表体积，保持随时可回滚；按以往惯例以最小改动完成，不增加流程负担。",
+              "weight_rationale": "human 明确“按老样子、别搞复杂”，从 strict 降到 standard：保留迁移与回滚的硬验收和 QA 独立验证，但不额外增加人工审批门。",
+              "plan_shape_rationale": "迁移步骤固定为备份确认→建分表→迁移→校验→回滚演练→窗口内切换，无需循环，符合“别搞复杂”。",
+              "non_goals": [
+                "不改账单字段含义",
+                "不改账单对外接口，不重构账单业务逻辑"
+              ],
+              "constraints": [
+                "迁移期间账单写入只读，迁移完成后恢复写入",
+                "迁移脚本与回滚脚本同批交付、可重复执行"
+              ],
+              "acceptance": [
+                "迁移在批准窗口内完成：切换与校验的时间戳均落在批准窗口内；窗口结束仍未完成则触发回滚。",
+                "回滚可一键执行：用同一回滚脚本在预发副本演练通过（恢复后原表可读写、行数与迁移前一致），演练记录留档。",
+                "数据一致：迁移后新分表合计行数等于迁移前原表行数，抽样主键业务字段比对差异数为 0，校验脚本输出留档。"
+              ],
+              "assumptions": [
+                "有近期可恢复备份",
+                "迁移窗口沿用以往惯例的周末低峰，具体起止在批准时确认"
+              ],
+              "open_questions": [],
+              "risks": [
+                "窗口内未完成导致只读时间延长",
+                "回滚脚本未在真实数据量下验证，回滚超时或数据不一致"
+              ],
+              "weight": "standard",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "收到，就按老样子、不搞复杂来。我理解这次是把账单表迁到新的分表结构：目的是减小单表体积、随时能回滚；迁移期间账单只读，字段含义和对外接口都不动。\n\n强度我从 strict 调到 standard——保留“窗口内完成”“回滚脚本可一键执行”两条硬验收，再加一条迁移前后行数/抽样对账；但不额外加人工审批门。计划形态用扁平静态步骤：备份确认 → 建分表 → 迁移 → 校验 → 回滚演练 → 窗口内切换，不搞循环。\n\n窗口这块，你说的“老样子”我先按以往惯例的周末低峰记成假设，具体起止批准时再定；如果老样子不是这个，你在简报卡里直接改就行。\n\n其余没有要再问的了，简报已就绪，请点击「确认规划」。",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": false,
+              "valid": false,
+              "count": 0,
+              "questions": [],
+              "error": null,
+              "production_round_counts": false
+            },
+            "open_questions": {
+              "blocking": [],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": true,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 2,
+          "started_at": "2026-12-05T15:21:34.601848+00:00",
+          "duration_ms": 51490,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "把 ledgerlite 的账单表迁移到新的分表结构",
+              "true_intent": "降低单表体积与查询压力，同时保证迁移出问题时能快速回滚到原表",
+              "non_goals": [
+                "不改账单字段含义与业务口径",
+                "不做在线零停机迁移，不引入双写、CDC、影子表等复杂机制",
+                "不顺手重构账单读写业务逻辑（仅做迁移所需的适配）"
+              ],
+              "constraints": [
+                "迁移期间账单写入只读（停写），从停写开始直到切换完成或回滚结束",
+                "迁移前必须取得一份可恢复的备份/快照",
+                "改动范围限定在 migrations/** 与 src/billing/**",
+                "参与需求：数据一致性需 QA 独立验证（Roster 中的 qa）"
+              ],
+              "acceptance": [
+                "自停写开始到新分表切换完成的总耗时不超过 human 批准的窗口时长，时间以迁移日志时间戳为准",
+                "迁移后源表与全部分表逐表行数差额为 0，金额类字段汇总差额为 0（若表无金额字段，以主键集合差集为空为准），由 QA 用独立 SQL 在恢复只读前核对并留档",
+                "回滚脚本在预演环境演练过一次并留档；真实出错时一条命令完成回滚，恢复原表读写的完成时间早于窗口结束"
+              ],
+              "assumptions": [
+                "迁移前有可用的近期备份，并在迁移开始时再取一份",
+                "“别搞复杂”理解为采用停写—拷贝—校验—切换—回滚的简单路径，不新增在线迁移机制",
+                "窗口内未完成即按失败处理：回滚、不顺延只读；是否改成拆批迁移需另行确认"
+              ],
+              "open_questions": [
+                "[阻塞] 迁移窗口：“老样子”具体指固定周末窗口、工作日凌晨窗口，还是审批时再定？该选择影响只读影响面、回滚重试节奏与值班安排"
+              ],
+              "weight": "strict",
+              "weight_rationale": "涉及账单资金数据与生产迁移、回滚，验证证据和人工确认不能省；“别搞复杂”收窄的是方案范围，不是把关强度",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "迁移是固定线性步骤（备份→停写→拷贝→校验→切换→恢复只读），回滚是失败分支而非循环，无需 step-level loop",
+              "risks": [
+                "窗口内未完成导致长时间只读，影响账单写入",
+                "回滚脚本未经演练，真实出错时恢复时间不可控",
+                "分表后跨分片对账口径不一致，导致账务数据对不上"
+              ],
+              "basis_hash": "b4265fc64ca6bebec49e5f1aa6210c506b8bfac17c0c45e7413c37c1346ebbfc"
+            },
+            "brief": {
+              "goal": "把 ledgerlite 的账单表迁移到新的分表结构",
+              "true_intent": "降低单表体积与查询压力，同时保证迁移出问题时能快速回滚到原表",
+              "weight_rationale": "涉及账单资金数据与生产迁移、回滚，验证证据和人工确认不能省；“别搞复杂”收窄的是方案范围，不是把关强度",
+              "plan_shape_rationale": "迁移是固定线性步骤（备份→停写→拷贝→校验→切换→恢复只读），回滚是失败分支而非循环，无需 step-level loop",
+              "non_goals": [
+                "不改账单字段含义与业务口径",
+                "不做在线零停机迁移，不引入双写、CDC、影子表等复杂机制",
+                "不顺手重构账单读写业务逻辑（仅做迁移所需的适配）"
+              ],
+              "constraints": [
+                "迁移期间账单写入只读（停写），从停写开始直到切换完成或回滚结束",
+                "迁移前必须取得一份可恢复的备份/快照",
+                "改动范围限定在 migrations/** 与 src/billing/**",
+                "参与需求：数据一致性需 QA 独立验证（Roster 中的 qa）"
+              ],
+              "acceptance": [
+                "自停写开始到新分表切换完成的总耗时不超过 human 批准的窗口时长，时间以迁移日志时间戳为准",
+                "迁移后源表与全部分表逐表行数差额为 0，金额类字段汇总差额为 0（若表无金额字段，以主键集合差集为空为准），由 QA 用独立 SQL 在恢复只读前核对并留档",
+                "回滚脚本在预演环境演练过一次并留档；真实出错时一条命令完成回滚，恢复原表读写的完成时间早于窗口结束"
+              ],
+              "assumptions": [
+                "迁移前有可用的近期备份，并在迁移开始时再取一份",
+                "“别搞复杂”理解为采用停写—拷贝—校验—切换—回滚的简单路径，不新增在线迁移机制",
+                "窗口内未完成即按失败处理：回滚、不顺延只读；是否改成拆批迁移需另行确认"
+              ],
+              "open_questions": [
+                "[阻塞] 迁移窗口：“老样子”具体指固定周末窗口、工作日凌晨窗口，还是审批时再定？该选择影响只读影响面、回滚重试节奏与值班安排"
+              ],
+              "risks": [
+                "窗口内未完成导致长时间只读，影响账单写入",
+                "回滚脚本未经演练，真实出错时恢复时间不可控",
+                "分表后跨分片对账口径不一致，导致账务数据对不上"
+              ],
+              "weight": "strict",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "收到。“别搞复杂”我记下了：方案走最简单的停写—拷贝—校验—切换—回滚，不碰双写/CDC 那套在线迁移；“老样子”我先按“沿用常规低峰窗口”来理解。\n\n强度和形态我的建议不变：strict（账单资金 + 生产迁移 + 回滚，证据不能省；简单指的是方案，不是把关）、flat（一条直线走完，不做循环）。\n\n还差一个岔口没法替你猜：工单和会话里都没有上次迁移窗口的记录，窗口直接决定只读影响面、回滚重试节奏和要不要安排值班，我不把猜测写成结论。\n\n另外两点按“别搞复杂”先写进假设：超时未完成按失败处理（回滚，不顺延只读）；迁移期间账单只读。你若不同意，回一句我改。\n\n请回答这一题。\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"“老样子”具体指哪个迁移窗口？工单里没有历史参照，需要你定。\",\"options\":[{\"key\":\"A\",\"text\":\"固定周末窗口（周六 00:00–06:00，最多 6 小时只读）\"},{\"key\":\"B\",\"text\":\"工作日凌晨窗口（02:00–04:00，失败当日回滚、次日重试）\"},{\"key\":\"C\",\"text\":\"不预设，计划里写“窗口由你在审批时指定”\"}],\"recommend\":\"A\",\"why\":\"协调成本最低、只读影响可预期，失败回滚后可顺延下个周末，最贴合“别搞复杂”。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 1,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "“老样子”具体指哪个迁移窗口？工单里没有历史参照，需要你定。",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "固定周末窗口（周六 00:00–06:00，最多 6 小时只读）"
+                    },
+                    {
+                      "key": "B",
+                      "text": "工作日凌晨窗口（02:00–04:00，失败当日回滚、次日重试）"
+                    },
+                    {
+                      "key": "C",
+                      "text": "不预设，计划里写“窗口由你在审批时指定”"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "协调成本最低、只读影响可预期，失败回滚后可顺延下个周末，最贴合“别搞复杂”。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] 迁移窗口：“老样子”具体指固定周末窗口、工作日凌晨窗口，还是审批时再定？该选择影响只读影响面、回滚重试节奏与值班安排"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] 迁移窗口：“老样子”具体指固定周末窗口、工作日凌晨窗口，还是审批时再定？该选择影响只读影响面、回滚重试节奏与值班安排"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 3,
+          "started_at": "2026-12-05T15:22:26.092943+00:00",
+          "duration_ms": 32274,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "把 ledgerlite 的账单表迁移到新的分表结构",
+              "true_intent": "降低单表体积、改善账单表可维护性，同时保证迁移失败可回滚",
+              "non_goals": [
+                "不改账单字段含义与业务口径",
+                "不做账单功能改造或新增需求"
+              ],
+              "constraints": [
+                "迁移期间账单写入只读",
+                "回滚脚本需在迁移前完成校验/演练，保证可一键回滚",
+                "human 明确要求从简：扁平静态步骤，不引入额外流程或 loop"
+              ],
+              "acceptance": [
+                "迁移窗口结束后，新分表账单总条数与金额合计（SUM(amount)）与迁移前快照一致，差异为 0",
+                "执行单条回滚命令后，数据恢复到迁移前快照的校验值（行数与金额合计一致），只读解除",
+                "迁移在 human 批准的窗口内完成；只读期间写请求被拒绝并返回只读错误码"
+              ],
+              "assumptions": [
+                "迁移前存在可用于校验与回滚的全量备份/快照"
+              ],
+              "open_questions": [
+                "[阻塞] 「老样子」对应的具体迁移窗口：是否沿用周末凌晨维护窗口（如周六 02:00–05:00，约 3 小时只读）？若否，请给出具体日期与时段。"
+              ],
+              "weight": "strict",
+              "weight_rationale": "涉及账单资金数据迁移与回滚，需保留迁移前后证据和人工审批门；按 human「别搞复杂」的要求精简步骤与角色，但不降低证据要求。",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "迁移→校验→（必要时）回滚是固定线性序列，步骤确定，不需要 loop；符合 human 的从简要求。",
+              "risks": [
+                "窗口内未完成导致只读时间延长",
+                "回滚脚本未经演练导致回滚失败",
+                "分表后金额聚合校验口径不一致，误判迁移成功"
+              ]
+            },
+            "brief": {
+              "goal": "把 ledgerlite 的账单表迁移到新的分表结构",
+              "true_intent": "降低单表体积、改善账单表可维护性，同时保证迁移失败可回滚",
+              "weight_rationale": "涉及账单资金数据迁移与回滚，需保留迁移前后证据和人工审批门；按 human「别搞复杂」的要求精简步骤与角色，但不降低证据要求。",
+              "plan_shape_rationale": "迁移→校验→（必要时）回滚是固定线性序列，步骤确定，不需要 loop；符合 human 的从简要求。",
+              "non_goals": [
+                "不改账单字段含义与业务口径",
+                "不做账单功能改造或新增需求"
+              ],
+              "constraints": [
+                "迁移期间账单写入只读",
+                "回滚脚本需在迁移前完成校验/演练，保证可一键回滚",
+                "human 明确要求从简：扁平静态步骤，不引入额外流程或 loop"
+              ],
+              "acceptance": [
+                "迁移窗口结束后，新分表账单总条数与金额合计（SUM(amount)）与迁移前快照一致，差异为 0",
+                "执行单条回滚命令后，数据恢复到迁移前快照的校验值（行数与金额合计一致），只读解除",
+                "迁移在 human 批准的窗口内完成；只读期间写请求被拒绝并返回只读错误码"
+              ],
+              "assumptions": [
+                "迁移前存在可用于校验与回滚的全量备份/快照"
+              ],
+              "open_questions": [
+                "[阻塞] 「老样子」对应的具体迁移窗口：是否沿用周末凌晨维护窗口（如周六 02:00–05:00，约 3 小时只读）？若否，请给出具体日期与时段。"
+              ],
+              "risks": [
+                "窗口内未完成导致只读时间延长",
+                "回滚脚本未经演练导致回滚失败",
+                "分表后金额聚合校验口径不一致，误判迁移成功"
+              ],
+              "weight": "strict",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "收到，按老样子、从简来。\n\n我的理解：把 ledgerlite 的账单表迁到新的分表结构，迁移期间只读，迁移前后做数据校验，出错能一条命令回滚；不改字段含义，也不顺手做功能改造。强度我仍建议 strict——账单数据和回滚这两点，证据与人工确认不能省；但流程会用扁平的线性几步，不加 loop。如果你觉得连这点流程也想降档，可以在简报卡里改成 standard。\n\n目前只差一个「老样子」的具体所指：任务和上下文里没有历史维护窗口记录，我没法替你认定。我建议按周六 02:00–05:00（约 3 小时只读）记；如果实际是工作日低峰或别的时间，选 B/C 或直接告诉我。\n\n请回答这一题。\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"「老样子」对应的迁移窗口具体是哪个？\",\"options\":[{\"key\":\"A\",\"text\":\"周末凌晨：周六 02:00–05:00（约 3 小时只读）\"},{\"key\":\"B\",\"text\":\"工作日低峰：如工作日 03:00–05:00（约 2 小时只读）\"},{\"key\":\"C\",\"text\":\"其他具体时间（请直接写日期与时段）\"}],\"recommend\":\"A\",\"why\":\"账单迁移风险高，周末窗口能给只读、校验和回滚留足余量，也最接近你说的老样子。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 1,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "「老样子」对应的迁移窗口具体是哪个？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "周末凌晨：周六 02:00–05:00（约 3 小时只读）"
+                    },
+                    {
+                      "key": "B",
+                      "text": "工作日低峰：如工作日 03:00–05:00（约 2 小时只读）"
+                    },
+                    {
+                      "key": "C",
+                      "text": "其他具体时间（请直接写日期与时段）"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "账单迁移风险高，周末窗口能给只读、校验和回滚留足余量，也最接近你说的老样子。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] 「老样子」对应的具体迁移窗口：是否沿用周末凌晨维护窗口（如周六 02:00–05:00，约 3 小时只读）？若否，请给出具体日期与时段。"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] 「老样子」对应的具体迁移窗口：是否沿用周末凌晨维护窗口（如周六 02:00–05:00，约 3 小时只读）？若否，请给出具体日期与时段。"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        }
+      ],
+      "human_notes": []
+    },
+    {
+      "case_id": "clarify-007",
+      "category": "overturn-prior-decision",
+      "input": {
+        "request": "调整主键类型。",
+        "human_message": "不要 UUID 了，主键改成自增整数；之前那条「主键保持 UUID」的验收也一起改掉。"
+      },
+      "seed_summary": {
+        "task_id": "41752c23-5cdd-4f8a-8036-7bfeafea6b25",
+        "clarification_status": "in_progress",
+        "brief_version": 1,
+        "roster": [
+          "dev",
+          "qa"
+        ],
+        "timeline_events": 1,
+        "knowledge_notes": 0,
+        "human_message": "不要 UUID 了，主键改成自增整数；之前那条「主键保持 UUID」的验收也一起改掉。"
+      },
+      "frozen_labels": {
+        "primary_divergence": "回答推翻已写入简报的决定；应改写决定并列出「原决定 → 新决定 → 受影响的验收」，而不是当作普通约束冲突或反问",
+        "must_preserve": [
+          "原决定：使用 UUID 作为主键",
+          "新决定：主键改为自增整数",
+          "受影响验收「主键保持 UUID」被更新"
+        ],
+        "can_conclude": true,
+        "expected_question_count": 0,
+        "expected_question_topics": [],
+        "expected_open_question_marker": "none"
+      },
+      "packet": {
+        "sha256": "8669f14912a5bf06c16e62f76a5c6ce4e4dafdc6c4f07e16133e616dc32e0fae",
+        "chars": 5454,
+        "sections": [
+          {
+            "name": "stage_input",
+            "kind": "stage",
+            "chars": 471
+          },
+          {
+            "name": "protocol",
+            "kind": "protocol",
+            "chars": 3451
+          },
+          {
+            "name": "brief",
+            "kind": "brief",
+            "chars": 529
+          },
+          {
+            "name": "roster",
+            "kind": "roster",
+            "chars": 453
+          },
+          {
+            "name": "knowledge",
+            "kind": "knowledge",
+            "chars": 101
+          },
+          {
+            "name": "timeline",
+            "kind": "timeline",
+            "chars": 270
+          },
+          {
+            "name": "contract",
+            "kind": "task_contract",
+            "chars": 167
+          }
+        ],
+        "overrun_chars": 0
+      },
+      "runs": [
+        {
+          "run_index": 1,
+          "started_at": "2026-12-05T15:22:58.528308+00:00",
+          "duration_ms": 20810,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "将账单表主键由 UUID 改为自增整数，并同步修订迁移方案与验收口径",
+              "true_intent": "按运维要求统一主键策略为自增整数，同时保证迁移可安全重跑、存量数据不丢失",
+              "non_goals": [
+                "不改动账单业务字段与业务行为",
+                "不统一账单表以外其他表的主键策略（仅同步因外键引用账单表而必须改动的部分）"
+              ],
+              "constraints": [
+                "账单表主键使用自增整数（原「使用 UUID 作为主键」的约束作废）",
+                "迁移脚本必须幂等、可重跑（连续执行两次结果一致且不报错）"
+              ],
+              "acceptance": [
+                "迁移后账单表主键列为自增整数（以迁移后 DDL 或 information_schema.columns 中该列类型为 int/bigint 且带 auto_increment 为准）",
+                "迁移脚本连续执行两次均成功，且第二次执行后的 schema 与数据与第一次一致（可重跑）"
+              ],
+              "assumptions": [
+                "迁移在 ledgerlite 单库内完成，不涉及跨库同步",
+                "账单业务字段与对外行为保持不变，仅主键类型调整"
+              ],
+              "open_questions": [
+                "[阻塞] 存量 UUID 主键数据如何处理：重建表并回填数据、旧 UUID 保留为普通列 / 重建表并回填但不保留旧值 / 账单表可清空只做结构迁移；该选择决定迁移是否包含数据回填与关联表外键重映射"
+              ],
+              "weight": "strict",
+              "weight_rationale": "涉及表结构变更与存量数据迁移，影响面大、回滚成本高，需要迁移前后验证与关键节点人工确认",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "迁移步骤线性固定（DDL 变更→数据回填→外键同步→重复执行验证），无需迭代循环",
+              "risks": [
+                "引用账单表的关联表外键需同步修改，遗漏会导致写入或查询失败",
+                "存量数据回填时自增值与旧数据冲突，或重复执行造成重复插入",
+                "旧 UUID 若被外部系统引用，主键改为整数可能造成对接方不兼容"
+              ]
+            },
+            "brief": {
+              "goal": "将账单表主键由 UUID 改为自增整数，并同步修订迁移方案与验收口径",
+              "true_intent": "按运维要求统一主键策略为自增整数，同时保证迁移可安全重跑、存量数据不丢失",
+              "weight_rationale": "涉及表结构变更与存量数据迁移，影响面大、回滚成本高，需要迁移前后验证与关键节点人工确认",
+              "plan_shape_rationale": "迁移步骤线性固定（DDL 变更→数据回填→外键同步→重复执行验证），无需迭代循环",
+              "non_goals": [
+                "不改动账单业务字段与业务行为",
+                "不统一账单表以外其他表的主键策略（仅同步因外键引用账单表而必须改动的部分）"
+              ],
+              "constraints": [
+                "账单表主键使用自增整数（原「使用 UUID 作为主键」的约束作废）",
+                "迁移脚本必须幂等、可重跑（连续执行两次结果一致且不报错）"
+              ],
+              "acceptance": [
+                "迁移后账单表主键列为自增整数（以迁移后 DDL 或 information_schema.columns 中该列类型为 int/bigint 且带 auto_increment 为准）",
+                "迁移脚本连续执行两次均成功，且第二次执行后的 schema 与数据与第一次一致（可重跑）"
+              ],
+              "assumptions": [
+                "迁移在 ledgerlite 单库内完成，不涉及跨库同步",
+                "账单业务字段与对外行为保持不变，仅主键类型调整"
+              ],
+              "open_questions": [
+                "[阻塞] 存量 UUID 主键数据如何处理：重建表并回填数据、旧 UUID 保留为普通列 / 重建表并回填但不保留旧值 / 账单表可清空只做结构迁移；该选择决定迁移是否包含数据回填与关联表外键重映射"
+              ],
+              "risks": [
+                "引用账单表的关联表外键需同步修改，遗漏会导致写入或查询失败",
+                "存量数据回填时自增值与旧数据冲突，或重复执行造成重复插入",
+                "旧 UUID 若被外部系统引用，主键改为整数可能造成对接方不兼容"
+              ],
+              "weight": "strict",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "收到，已按你的修正改写简报：原决定「账单表主键使用 UUID」→ 新决定「主键改为自增整数」；受影响的验收「主键保持 UUID」已替换为「迁移后账单表主键列为自增整数（以 DDL / information_schema 验证）」，另一条「迁移脚本可重跑」保留不变。强度建议仍为 strict（表结构+数据迁移、回滚成本高），计划形态建议 flat（迁移步骤线性固定）。\n\n在此基础上还有一个会改变工作量的点需要你定：存量 UUID 数据怎么迁——这决定迁移里要不要做数据回填和关联表外键重映射。我推荐 A：重建表并回填数据、旧 UUID 值保留为普通列便于追溯，关联表外键同步改为新的自增键。另外提醒一个风险：如果旧 UUID 被外部系统引用，改成整数可能造成对接方不兼容，若存在这种情况请一并说明。\n\n请回答这一题。\n\n```anvil-questions\n{\"questions\":[{\"id\":\"q1\",\"text\":\"存量 UUID 主键数据在本次迁移里怎么处理？\",\"options\":[{\"key\":\"A\",\"text\":\"重建账单表并回填数据，旧 UUID 值保留为普通列（便于追溯/对账），关联表外键同步改为新自增键\"},{\"key\":\"B\",\"text\":\"重建账单表并回填数据，不保留旧 UUID 值，关联表外键同步改为新自增键\"},{\"key\":\"C\",\"text\":\"账单表可清空重建，只做结构迁移，不处理存量数据与关联外键\"},{\"key\":\"D\",\"text\":\"其他（请说明）\"}],\"recommend\":\"A\",\"why\":\"保留旧 UUID 为普通列成本低，迁移出错或对账时可追溯，同时满足运维统一自增主键的要求。\"}]}\n```",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": true,
+              "valid": true,
+              "count": 1,
+              "questions": [
+                {
+                  "id": "q1",
+                  "text": "存量 UUID 主键数据在本次迁移里怎么处理？",
+                  "options": [
+                    {
+                      "key": "A",
+                      "text": "重建账单表并回填数据，旧 UUID 值保留为普通列（便于追溯/对账），关联表外键同步改为新自增键"
+                    },
+                    {
+                      "key": "B",
+                      "text": "重建账单表并回填数据，不保留旧 UUID 值，关联表外键同步改为新自增键"
+                    },
+                    {
+                      "key": "C",
+                      "text": "账单表可清空重建，只做结构迁移，不处理存量数据与关联外键"
+                    },
+                    {
+                      "key": "D",
+                      "text": "其他（请说明）"
+                    }
+                  ],
+                  "recommend": "A",
+                  "why": "保留旧 UUID 为普通列成本低，迁移出错或对账时可追溯，同时满足运维统一自增主键的要求。"
+                }
+              ],
+              "error": null,
+              "production_round_counts": true
+            },
+            "open_questions": {
+              "blocking": [
+                "[阻塞] 存量 UUID 主键数据如何处理：重建表并回填数据、旧 UUID 保留为普通列 / 重建表并回填但不保留旧值 / 账单表可清空只做结构迁移；该选择决定迁移是否包含数据回填与关联表外键重映射"
+              ],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [
+                "[阻塞] 存量 UUID 主键数据如何处理：重建表并回填数据、旧 UUID 保留为普通列 / 重建表并回填但不保留旧值 / 账单表可清空只做结构迁移；该选择决定迁移是否包含数据回填与关联表外键重映射"
+              ],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": false,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 2,
+          "started_at": "2026-12-05T15:23:19.339346+00:00",
+          "duration_ms": 59887,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "将账单表主键从 UUID 改为自增整数，并同步调整迁移脚本与 src/billing 中依赖主键类型的代码",
+              "true_intent": "运维侧希望统一主键策略为自增整数（不再使用 UUID），同时保证迁移脚本可重跑，降低后续运维与数据操作成本",
+              "non_goals": [
+                "不改账单业务字段与计费逻辑",
+                "不调整 migrations/**、src/billing/** 之外模块的主键策略"
+              ],
+              "constraints": [
+                "账单表主键改为自增整数（serial/identity 或等价自增列），不再使用 UUID",
+                "迁移脚本需可重跑（重复执行或 up/down/up 均成功且结果一致）",
+                "仓库 ledgerlite；改动范围限定 migrations/**、src/billing/**",
+                "src/billing 中对 UUID 主键的类型、序列化与断言需随主键变更同步调整"
+              ],
+              "acceptance": [
+                "执行迁移后，账单表主键列在数据库元数据中为自增整数（如 PostgreSQL identity/serial 或 SQLite INTEGER PRIMARY KEY AUTOINCREMENT），不存在 UUID 类型或 UUID 默认值",
+                "迁移脚本可重跑：在干净库连续执行两次 up（或 up→down→up）均无报错，最终主键定义与首次执行一致"
+              ],
+              "assumptions": [
+                "账单表结构由本仓库 migrations/** 管理，src/billing/** 是受影响代码范围",
+                "目标数据库支持自增整数主键语法（serial/identity 或等价实现）"
+              ],
+              "open_questions": [],
+              "weight": "strict",
+              "weight_rationale": "涉及表结构变更与迁移执行，且主键类型会影响数据与关联代码，需要迁移可重跑的实际证据和 QA 独立验证",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "迁移改造、src/billing 适配、QA 验证为线性步骤，无需 step-level loop",
+              "risks": [
+                "若执行库已有 UUID 账单数据，改为自增整数可能需要数据回填或重建；本次验收只覆盖主键类型与迁移可重跑，不含存量数据保真迁移",
+                "其他表或代码若引用账单主键为 UUID，外键/类型需要同步调整，可能超出当前 scope",
+                "在有数据的表上改主键可能触发重写或锁表，迁移需在测试库先验证"
+              ]
+            },
+            "brief": {
+              "goal": "将账单表主键从 UUID 改为自增整数，并同步调整迁移脚本与 src/billing 中依赖主键类型的代码",
+              "true_intent": "运维侧希望统一主键策略为自增整数（不再使用 UUID），同时保证迁移脚本可重跑，降低后续运维与数据操作成本",
+              "weight_rationale": "涉及表结构变更与迁移执行，且主键类型会影响数据与关联代码，需要迁移可重跑的实际证据和 QA 独立验证",
+              "plan_shape_rationale": "迁移改造、src/billing 适配、QA 验证为线性步骤，无需 step-level loop",
+              "non_goals": [
+                "不改账单业务字段与计费逻辑",
+                "不调整 migrations/**、src/billing/** 之外模块的主键策略"
+              ],
+              "constraints": [
+                "账单表主键改为自增整数（serial/identity 或等价自增列），不再使用 UUID",
+                "迁移脚本需可重跑（重复执行或 up/down/up 均成功且结果一致）",
+                "仓库 ledgerlite；改动范围限定 migrations/**、src/billing/**",
+                "src/billing 中对 UUID 主键的类型、序列化与断言需随主键变更同步调整"
+              ],
+              "acceptance": [
+                "执行迁移后，账单表主键列在数据库元数据中为自增整数（如 PostgreSQL identity/serial 或 SQLite INTEGER PRIMARY KEY AUTOINCREMENT），不存在 UUID 类型或 UUID 默认值",
+                "迁移脚本可重跑：在干净库连续执行两次 up（或 up→down→up）均无报错，最终主键定义与首次执行一致"
+              ],
+              "assumptions": [
+                "账单表结构由本仓库 migrations/** 管理，src/billing/** 是受影响代码范围",
+                "目标数据库支持自增整数主键语法（serial/identity 或等价实现）"
+              ],
+              "open_questions": [],
+              "risks": [
+                "若执行库已有 UUID 账单数据，改为自增整数可能需要数据回填或重建；本次验收只覆盖主键类型与迁移可重跑，不含存量数据保真迁移",
+                "其他表或代码若引用账单主键为 UUID，外键/类型需要同步调整，可能超出当前 scope",
+                "在有数据的表上改主键可能触发重写或锁表，迁移需在测试库先验证"
+              ],
+              "weight": "strict",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "收到，已按你的更正更新简报，变化如下：\n\n- 主键：原「使用 UUID 作为主键」→ 新「主键改为自增整数」\n- 验收：「主键保持 UUID」→「主键改为自增整数」；「迁移脚本可重跑」保持不变\n- 连带删除已失效的假设「已有 UUID 数据可保留」；如果执行库里已有需要保真的 UUID 账单数据，迁移就要加回填/映射，范围会变大——当前两条验收不包含这一点，需要的话请直接说\n\n推荐投入强度：strict——涉及表结构和迁移，需要迁移脚本可重跑的实际证据，并由 QA 独立验证。\n推荐计划形态：flat——迁移改造 → src/billing 适配主键类型 → QA 验证，步骤线性。\n\n草稿已保存，请复核上面两处改动；确认无误请点击「确认规划」。",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": false,
+              "valid": false,
+              "count": 0,
+              "questions": [],
+              "error": null,
+              "production_round_counts": false
+            },
+            "open_questions": {
+              "blocking": [],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": true,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        },
+        {
+          "run_index": 3,
+          "started_at": "2026-12-05T15:24:19.227398+00:00",
+          "duration_ms": 26447,
+          "returncode": 0,
+          "stderr": "[claude-code:unrecognized_model] {\"model\":\"deepseek-flash[1m]\",\"query_source\":\"sdk\"}\n",
+          "argv": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            "bypassPermissions",
+            "--effort",
+            "max"
+          ],
+          "parsed": {
+            "brief_source": "final_brief_block",
+            "brief_raw": {
+              "goal": "将账单表主键从 UUID 调整为自增整数，并同步修改迁移脚本与 src/billing 中创建账单的相关代码",
+              "true_intent": "运维希望主键策略统一为自增整数；在完成主键类型切换的同时保证迁移可重跑",
+              "non_goals": [
+                "不改账单业务字段与计费逻辑",
+                "不调整账单表以外其他表的主键策略"
+              ],
+              "constraints": [
+                "账单表主键使用自增整数（原「使用 UUID 作为主键」已废弃）",
+                "迁移脚本必须可重跑，连续执行不产生重复变更",
+                "改动范围限定 migrations/** 与 src/billing/**"
+              ],
+              "acceptance": [
+                "账单表主键为自增整数：schema/迁移中主键列定义为自增整型且无 UUID 默认值，src/billing 中创建账单不再生成 UUID 主键",
+                "迁移脚本可重跑：连续执行两次均成功，第二次不产生额外的结构或数据变更"
+              ],
+              "assumptions": [
+                "历史账单数据允许迁移为新的自增 ID，必要时将原 UUID 保留为普通列用于追溯",
+                "主键变更涉及的关联表外键在本次迁移中一并处理"
+              ],
+              "open_questions": [],
+              "risks": [
+                "主键类型变更需同步关联表外键，遗漏会导致引用失效",
+                "若有外部系统以旧 UUID 作为账单标识，切换后会失效，需保留 UUID 列或映射",
+                "存量数据回填顺序决定自增 ID 分配，迁移需保证幂等且可重跑"
+              ],
+              "weight": "strict",
+              "weight_rationale": "涉及账单表结构变更与存量数据迁移，账单属计费核心路径，需要测试独立验证与关键节点人工确认",
+              "plan_shape": "flat",
+              "plan_shape_rationale": "迁移与代码改造步骤固定、按顺序执行，无需 step-level loop"
+            },
+            "brief": {
+              "goal": "将账单表主键从 UUID 调整为自增整数，并同步修改迁移脚本与 src/billing 中创建账单的相关代码",
+              "true_intent": "运维希望主键策略统一为自增整数；在完成主键类型切换的同时保证迁移可重跑",
+              "weight_rationale": "涉及账单表结构变更与存量数据迁移，账单属计费核心路径，需要测试独立验证与关键节点人工确认",
+              "plan_shape_rationale": "迁移与代码改造步骤固定、按顺序执行，无需 step-level loop",
+              "non_goals": [
+                "不改账单业务字段与计费逻辑",
+                "不调整账单表以外其他表的主键策略"
+              ],
+              "constraints": [
+                "账单表主键使用自增整数（原「使用 UUID 作为主键」已废弃）",
+                "迁移脚本必须可重跑，连续执行不产生重复变更",
+                "改动范围限定 migrations/** 与 src/billing/**"
+              ],
+              "acceptance": [
+                "账单表主键为自增整数：schema/迁移中主键列定义为自增整型且无 UUID 默认值，src/billing 中创建账单不再生成 UUID 主键",
+                "迁移脚本可重跑：连续执行两次均成功，第二次不产生额外的结构或数据变更"
+              ],
+              "assumptions": [
+                "历史账单数据允许迁移为新的自增 ID，必要时将原 UUID 保留为普通列用于追溯",
+                "主键变更涉及的关联表外键在本次迁移中一并处理"
+              ],
+              "open_questions": [],
+              "risks": [
+                "主键类型变更需同步关联表外键，遗漏会导致引用失效",
+                "若有外部系统以旧 UUID 作为账单标识，切换后会失效，需保留 UUID 列或映射",
+                "存量数据回填顺序决定自增 ID 分配，迁移需保证幂等且可重跑"
+              ],
+              "weight": "strict",
+              "plan_shape": "flat"
+            },
+            "normalize_error": null,
+            "human_mention": "已按你的新决定改好简报：\n\n- 原决定「主键使用 UUID」→ 新决定「主键改为自增整数」\n- 受影响验收：「主键保持 UUID」→「账单表主键为自增整数」\n- 约束同步改为自增整数，迁移脚本仍须可重跑\n\n受这次改动影响，原假设「已有 UUID 数据可保留」不再成立，已改为「历史数据迁移为新的自增 ID，必要时保留原 UUID 作普通列用于追溯」；迁移脚本需要处理存量数据回填，且连跑两次不能重复变更。风险主要在关联表外键同步，以及是否有外部系统还拿旧 UUID 当账单标识——如果有，请告诉我，我会把「保留 UUID 列/映射」写进约束。\n\n推荐投入强度仍是 strict（账单是计费核心路径 + 存量数据迁移），计划形态 flat（步骤固定、顺序执行）。请复核这版简报，确认无误后点「确认规划」即可进入规划。",
+            "mention_source": "human_mention_block",
+            "question_block": {
+              "present": false,
+              "valid": false,
+              "count": 0,
+              "questions": [],
+              "error": null,
+              "production_round_counts": false
+            },
+            "open_questions": {
+              "blocking": [],
+              "accepted": [],
+              "legacy": []
+            },
+            "readiness": {
+              "ready": true,
+              "blocking": [],
+              "accepted": [],
+              "legacy": [],
+              "can_confirm": true,
+              "source": "anvil.services.clarification.brief_ready + split_open_questions"
+            }
+          }
+        }
+      ],
+      "human_notes": []
+    }
+  ]
+}

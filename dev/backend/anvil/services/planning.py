@@ -15,6 +15,7 @@ import sqlite3
 from .. import config, run_status
 from ..util import ConflictError, now_iso
 from . import clarification as clarification_service
+from . import ledger
 from . import roles as roles_service
 from . import runs as runs_service
 from . import runtime as runtime_service
@@ -316,6 +317,35 @@ def _role_authorization_block(conn: sqlite3.Connection, task_id: str,
     return "\n".join(lines)
 
 
+def supersede_failed_planner_runs(conn: sqlite3.Connection, task_id: str, *,
+                                  reason: str = "brief_edited") -> list[str]:
+    """把失败且仍待自动恢复的 planner run 标为已取代。
+
+    确认后的简报被 human 编辑后，旧的失败 planner run 若被自动恢复，会继续按
+    编辑前的简报规划。这里用现有 ``recovery_exhausted`` 标记让
+    ``_recover_failed_runs`` 跳过它们；只处理 planning stage 的 failed run，
+    不碰步骤 run / 澄清 run / 其他 run。
+    """
+    rows = conn.execute(
+        "SELECT id FROM runs WHERE task_id=? AND stage='planning' "
+        "AND status='failed' "
+        "AND COALESCE(recovered_by,'')='' "
+        "AND COALESCE(recovery_exhausted,0)=0 "
+        "AND (step_id IS NULL OR step_id='')",
+        (task_id,)).fetchall()
+    run_ids = [str(row["id"]) for row in rows]
+    for run_id in run_ids:
+        runs_service.mark_recovery_exhausted(
+            conn, run_id, from_statuses=("failed",))
+        ledger.emit(
+            conn, "run.recovery_exhausted", task_id=task_id, run_id=run_id,
+            actor_type="system", actor="system",
+            payload={"reason": reason})
+    if run_ids:
+        conn.commit()
+    return run_ids
+
+
 def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
                       task_id: str, planner: str, assignees: list[str] | None = None,
                       extra_constraint: str = "",
@@ -368,8 +398,15 @@ def start_planner_run(conn: sqlite3.Connection, db_path: str, orchestrator,
     )
     if extra_constraint.strip():
         prompt += "\n\n## 规划约束（必须遵守）\n" + extra_constraint.strip()
+    # v1.81 #282: pin the confirmed brief version this planner run plans against.
+    # Skipped clarification and legacy version 0 write NULL (keep live reads).
+    brief_version = None
+    if (str(task.get("clarification_status") or "none") == "confirmed"
+            and int(task.get("intent_brief_version") or 0) >= 1):
+        brief_version = int(task.get("intent_brief_version"))
     run = runs_service.create_run(
-        conn, planner, task_id, prompt=prompt, stage="planning")
+        conn, planner, task_id, prompt=prompt, stage="planning",
+        brief_version=brief_version)
     if orchestrator:
         try:
             orchestrator.pump(db_path, run["id"], "wake", {})

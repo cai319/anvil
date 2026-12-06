@@ -27,7 +27,8 @@ PROTOCOL_HASHES = {
     "FINDING_WRITE_PROTOCOL": "3351d2138dbf79535ecb270f7fbf883d33b4e0463f5cd9b831d444ba3c3cba88",
     "FINDING_PROTOCOL": "e2160292e94d4934ee91b639af63974399da3e9f183300672636a2d231623d64",
     "STEP_FINDING_PROTOCOL": "068aba37f396c6c234dd39c3fb65e7384f055e6aa37470c3bcd5e35c49b901ae",
-    "PLANNING_PROTOCOL": "b3c83af0485cc82fc06626c787aab46ebf8c6d9030b040fd7104f122c32b43bc",
+    "CLARIFY_PROTOCOL": "c2c346ef7d00b7ce2efdaf81995b3e17a4b71ce8e50836f4f845bc1af1cadcd9",
+    "PLANNING_PROTOCOL": "257baf16d77698c6f0f7241d99f8ff7de53f2e1d3cbdd2afcff8c44b772a0c4f",
     "REVISION_PROTOCOL": "2b528956dc6c6b021fff68ecb7d9494aeba5407e6780afcfd56fb605ee9ec934",
 }
 
@@ -119,3 +120,79 @@ def test_execution_and_role_dialogue_rules_are_injected():
     assert "5 句话内" in render.HUMAN_COMMUNICATION_PROTOCOL
     assert "2–4" in render.HUMAN_COMMUNICATION_PROTOCOL
     assert "文字回答" in render.HUMAN_COMMUNICATION_PROTOCOL
+
+
+def test_clarify_protocol_folds_miss_delivery_angles_into_pre_closure_check():
+    text = render.CLARIFY_PROTOCOL
+    pre_closure = text.split("正常收束前检查", 1)[1].split("未决项用前缀区分", 1)[0]
+    assert "交付用途与接收人" in pre_closure
+    assert "范围与非目标" in pre_closure
+    assert "可验证的通过条件" in pre_closure
+    assert "例外情形与任务收尾权限" in pre_closure
+    assert (
+        "若仍有两个都符合当前简报、但会作出不同任务承诺的方案，继续澄清"
+        in pre_closure
+    )
+
+
+def test_clarify_protocol_has_overturned_decision_branch():
+    text = render.CLARIFY_PROTOCOL
+    assert "回答推翻了此前已写入简报的决定" in text
+    assert "原决定 → 新决定 → 受影响的验收" in text
+    assert "不再反问" in text
+
+
+def test_clarify_protocol_requires_premises_and_forbids_placeholder_acceptance():
+    text = render.CLARIFY_PROTOCOL
+    assert "推荐若依赖尚未确认的前提" in text
+    assert "不得把前提当作事实" in text
+    assert "达到约定比例" in text
+    assert "数字、规则或引用来源" in text
+
+
+def test_planning_protocol_puts_coverage_and_five_tuple_at_top_of_section_a():
+    text = render.PLANNING_PROTOCOL
+    section_a = text.split("A. 角色足够", 1)[1].split("B. 角色评估", 1)[0]
+    assert text.count("简报验收必须由你覆盖") == 1
+    assert (
+        section_a.index("简报验收必须由你覆盖")
+        < section_a.index("先判断任务规模再选格式")
+    )
+    assert "acceptance 编号/原文" in section_a
+    assert "执行步骤" in section_a
+    assert "验证步骤" in section_a
+    assert "可观察证据" in section_a
+    assert "不满足时的处理" in section_a
+
+
+def test_planning_protocol_states_brief_refs_are_server_expanded():
+    text = render.PLANNING_PROTOCOL
+    assert "服务端会在归一化时把序号展开成" in text
+    assert "不要假设运行期能看到索引" in text
+
+
+def test_planning_protocol_scopes_landing_and_instructions_rules():
+    text = render.PLANNING_PROTOCOL
+    assert "任务级验收落在静态步骤" in text
+    assert (
+        "loop 的 `acceptance` 与 body 验证节点只承接本轮/本片相关验收"
+        in text
+    )
+    assert "决定本步能否通过的条件" in text
+    assert "不得只写进 instructions 后提交" in text
+
+
+def test_planning_protocol_orders_acceptance_verification_before_shape():
+    text = render.PLANNING_PROTOCOL
+    section_a = text.split("A. 角色足够", 1)[1].split("B. 角色评估", 1)[0]
+    assert (
+        section_a.index("先按简报 acceptance 逐条写出验证方案")
+        < section_a.index("先判断任务规模再选格式")
+    )
+
+
+def test_planning_protocol_does_not_extend_root_verification_matrix():
+    text = render.PLANNING_PROTOCOL
+    matrix = text.split("verification 矩阵", 1)[1].split("\n", 1)[0]
+    for field in ("brief_ref", "evidence", "on_failure"):
+        assert field not in matrix
