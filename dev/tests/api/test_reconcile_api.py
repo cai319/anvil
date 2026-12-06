@@ -279,3 +279,72 @@ async def test_state_drift_report_and_explicit_human_repair(client, app, monkeyp
     assert body["after"]["counts"]["state_drift"] == 0
     assert orch.pumps == [("R-drift", "submit")]
     assert _run_status(app, "R-drift") == "reviewing"
+
+
+# ---------------------------------------------------------------------------
+# v1.81 fix: waiting-human workflows require explicit confirmation.
+# ---------------------------------------------------------------------------
+
+def _seed_waiting_workflow(app, *, wid="W-wait", task_id="T-wait",
+                           did="D-wait") -> None:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO tasks (id, title, status, scope_paths_json, "
+            "acceptance_json, created_at, updated_at) "
+            "VALUES (?,?,?, '[]','[]',?,?)",
+            (task_id, "t", "in_progress", OLD, OLD))
+        conn.execute(
+            "INSERT INTO workflows (id, task_id, definition_json, status, "
+            "created_at, updated_at) VALUES (?,?,'{}','running',?,?)",
+            (wid, task_id, OLD, OLD))
+        conn.execute(
+            "INSERT INTO decision_requests (id, task_id, workflow_id, "
+            "execution_no, slice_id, questions_json, state, created_at) "
+            "VALUES (?,?,?,1,'S1','[]','pending',?)",
+            (did, task_id, wid, OLD))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _workflow_status(app, wid="W-wait") -> str:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        return conn.execute(
+            "SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+async def test_repair_waiting_human_workflow_requires_confirmation(client, app):
+    _seed_waiting_workflow(app)
+
+    read = await client.get(f"{API}/system/reconcile")
+    assert read.status_code == 200, read.text
+    assert read.json()["counts"]["stale_workflows"] == 0
+
+    default = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_workflows"}, headers=human_headers())
+    assert default.status_code == 200, default.text
+    assert default.json()["changed"] == 0
+    assert _workflow_status(app) == "running"
+
+    confirmed = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_workflows", "confirm_workflow_ids": ["W-wait"]},
+        headers=human_headers())
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["changed"] == 1
+    assert _workflow_status(app) == "terminated"
+
+
+@pytest.mark.asyncio
+async def test_repair_rejects_invalid_confirm_workflow_ids(client, app):
+    bad = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_workflows", "confirm_workflow_ids": "W-wait"},
+        headers=human_headers())
+    assert bad.status_code == 422, bad.text

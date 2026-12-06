@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from anvil.db import connect
 from anvil.services import reconcile
+from anvil.services import tasks as tasks_service
 
 OLD = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
 
@@ -318,5 +319,168 @@ def test_state_drift_repair_skips_rows_changed_after_report(tmp_path):
         assert result["changed"] == 0
         assert orch.pumps == []
         assert _status(conn, "R-DRIFT") == "completed"
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# v1.81 fix: waiting-human workflows are HITL waits, not stale.
+# ---------------------------------------------------------------------------
+
+def _seed_workflow(conn, *, wid="W1", task_id="T1", task_status="in_progress",
+                   archived_at=None) -> None:
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, archived_at, scope_paths_json, "
+        "acceptance_json, created_at, updated_at) VALUES (?,?,?,?,'[]','[]',?,?)",
+        (task_id, "t", task_status, archived_at, OLD, OLD))
+    conn.execute(
+        "INSERT INTO workflows (id, task_id, definition_json, status, "
+        "created_at, updated_at) VALUES (?,?,'{}','running',?,?)",
+        (wid, task_id, OLD, OLD))
+    conn.commit()
+
+
+def _seed_pending_decision(conn, *, wid="W1", task_id="T1", did="D1",
+                           slice_id="S1") -> None:
+    conn.execute(
+        "INSERT INTO decision_requests (id, task_id, workflow_id, execution_no, "
+        "slice_id, questions_json, state, created_at) "
+        "VALUES (?,?,?,1,?,'[]','pending',?)",
+        (did, task_id, wid, slice_id, OLD))
+    conn.commit()
+
+
+def _workflow_status(conn, wid="W1") -> str:
+    return conn.execute(
+        "SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()[0]
+
+
+def test_report_excludes_workflow_waiting_on_pending_decision(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        _seed_pending_decision(conn)
+
+        assert reconcile.report(conn)["counts"]["stale_workflows"] == 0
+        included = reconcile.report(conn, include_waiting_human=True)
+        assert included["counts"]["stale_workflows"] == 1
+    finally:
+        conn.close()
+
+
+def test_report_excludes_workflow_with_suspended_waiting_human_run(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+            "suspend_kind, workflow_id) VALUES "
+            "('R-wait','worker','T1','suspended',?,'waiting_human','W1')", (OLD,))
+        conn.commit()
+
+        assert reconcile.report(conn)["counts"]["stale_workflows"] == 0
+    finally:
+        conn.close()
+
+
+def test_report_excludes_workflow_with_legacy_human_mention(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+            "workflow_id, step_id) VALUES "
+            "('R-legacy','worker','T1','running',?,'W1','S1')", (OLD,))
+        conn.commit()
+        tasks_service.mention(
+            conn, "T1", "worker", "human", "请确认",
+            step_id="S1", run_id="R-legacy")
+
+        assert reconcile.report(conn)["counts"]["stale_workflows"] == 0
+    finally:
+        conn.close()
+
+
+def test_report_does_not_exempt_finished_task(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn, task_status="done")
+        _seed_pending_decision(conn)
+        assert reconcile.report(conn)["counts"]["stale_workflows"] == 1
+    finally:
+        conn.close()
+
+
+def test_report_does_not_exempt_archived_task(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn, archived_at=OLD)
+        _seed_pending_decision(conn)
+        assert reconcile.report(conn)["counts"]["stale_workflows"] == 1
+    finally:
+        conn.close()
+
+
+def test_repair_stale_workflows_skips_waiting_human_by_default(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        _seed_pending_decision(conn)
+
+        result = reconcile.repair(conn, "stale_workflows")
+
+        assert result["changed"] == 0
+        assert _workflow_status(conn) == "running"
+        assert conn.execute(
+            "SELECT state FROM decision_requests WHERE id='D1'"
+        ).fetchone()[0] == "pending"
+    finally:
+        conn.close()
+
+
+def test_repair_stale_workflows_terminates_with_explicit_confirmation(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        _seed_pending_decision(conn)
+
+        result = reconcile.repair(
+            conn, "stale_workflows", confirm_workflow_ids=["W1"])
+
+        assert result["changed"] == 1
+        assert _workflow_status(conn) == "terminated"
+        assert conn.execute(
+            "SELECT state FROM decision_requests WHERE id='D1'"
+        ).fetchone()[0] == "cancelled"
+    finally:
+        conn.close()
+
+
+def test_repair_stale_workflows_skips_waiting_added_after_report(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        snapshot = reconcile.report(conn)
+        assert snapshot["counts"]["stale_workflows"] == 1
+
+        _seed_pending_decision(conn)
+        result = reconcile.repair(conn, "stale_workflows", snapshot=snapshot)
+
+        assert result["changed"] == 0
+        assert _workflow_status(conn) == "running"
+    finally:
+        conn.close()
+
+
+def test_terminate_running_workflow_returns_false_for_terminal_workflow(tmp_path):
+    from anvil.services import workflow as workflow_service
+
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        conn.execute("UPDATE workflows SET status='terminated' WHERE id='W1'")
+        conn.commit()
+        assert workflow_service._terminate_running_workflow(
+            conn, "W1", "reconcile_stale", OLD) is False
     finally:
         conn.close()
