@@ -330,8 +330,8 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
 
         {view.phase === "empty" && (
           <p className="muted" data-testid="split-plan-empty">
-            还没有提交迭代拆分计划。生产者提交后，这里会显示校验结果和发布状态；
-            发布前不会出现执行迭代。
+            还没有提交迭代拆分计划。正常流程由 loop 的生产者角色自动提交；
+            human 在这里审核并发布。发布前不会出现执行迭代。
           </p>
         )}
 
@@ -365,10 +365,11 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
               <div className="split-plan-actions">
                 <button className="small primary" disabled={busy !== null}
                   onClick={() => void publishPlan()}>
-                  {busy === "publish" ? "发布中…" : "发布计划"}
+                  {busy === "publish" ? "发布中…" : "审核并发布计划"}
                 </button>
                 <span className="muted">
-                  发布会激活迭代并创建切片；物料需先完成不可变归档。
+                  请先核对迭代、范围、验收与物料；发布会激活迭代并创建切片，
+                  物料需先完成不可变归档。
                 </span>
               </div>
             )}
@@ -390,9 +391,13 @@ export function SplitPlanPanel({ model }: { model: TaskDetailModel }) {
         )}
 
         {!readOnly && (
-          <details className="split-plan-form" open={view.phase === "empty"}>
-            <summary>{plan ? "提交新计划" : "提交迭代拆分计划"}</summary>
+          <details className="split-plan-form">
+            <summary>高级：手动提交/恢复计划</summary>
             <div className="split-plan-form-body">
+              <p className="muted">
+                正常流程由生产者角色自动提交；仅在生产者失败、迁移或需要人工
+                恢复时使用。
+              </p>
               <div className="split-plan-form-row">
                 <label>
                   loop
