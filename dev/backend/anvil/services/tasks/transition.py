@@ -582,6 +582,42 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
     conn.commit()
     return get(conn, tid)
 
+def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
+                               actor: str | None = None,
+                               notify_parent: bool = True,
+                               rsi_source: str = "review") -> None:
+    """任务完成后的共享副作用；不写 ``tasks.status``。
+
+    最终评审通过路径与验收步骤（#291）共用：结束活跃 runs、收口 dispatch、
+    唤醒委派父步骤、经验/RSI 捕获、下游交接通知。调用方负责先通过
+    ``transition_task`` 把任务置为 ``done``。各副作用相互隔离，单项失败不阻断其余。
+    """
+    task = get(conn, tid)
+    if task is None:
+        raise LookupError(tid)
+    # 任务内不再有活跃执行；避免 suspended run/session 永久残留。
+    _complete_runs(conn, tid)
+    conn.commit()
+    try:
+        from .. import dispatch as dispatch_service
+        dispatch_service.on_task_done(conn, tid)
+    except Exception:  # noqa: BLE001 —— 回切状态失败不阻断评审
+        pass
+    if notify_parent and task.get("parent_step_id"):
+        _wake_parent_after_delegation(conn, task, actor)
+    try:
+        from .. import experience_capture
+        experience_capture.capture_task_completion(conn, tid, actor=actor)
+    except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
+        pass
+    try:
+        from .. import rsi as rsi_service
+        rsi_service.observe_task_done(
+            conn, tid, source=rsi_source, trigger="task_done", actor=actor)
+    except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
+        pass
+    notify_downstream(conn, tid)  # 完成后 @提及下游角色，触发交接
+
 def review(conn: sqlite3.Connection, tid: str, approve: bool,
            role: str | None = None, *, feedback: str | None = None,
            notify_rework: bool = True, notify_parent: bool = True) -> dict:
@@ -651,38 +687,23 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
         conn.rollback()
         raise
     if approve:
-        # 最终评审通过后，任务内不再有活跃执行；避免 suspended run/session 永久残留。
-        _complete_runs(conn, tid)
-        conn.commit()
+        complete_task_side_effects(
+            conn, tid, actor=role, notify_parent=notify_parent)
+    else:
+        if notify_rework:
+            _notify_task_rework(conn, t, role, feedback)
         try:
-            from .. import dispatch as dispatch_service
-            dispatch_service.on_task_done(conn, tid)
-        except Exception:  # noqa: BLE001 —— 回切状态失败不阻断评审
+            from .. import experience_capture
+            experience_capture.capture_review_rejection(
+                conn, tid, reviewer=role, actor=role)
+        except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
             pass
-        if notify_parent and t.get("parent_step_id"):
-            _wake_parent_after_delegation(conn, t, role)
-    elif notify_rework:
-        _notify_task_rework(conn, t, role, feedback)
-    try:
-        from .. import experience_capture
-        if approve:
-            experience_capture.capture_task_completion(conn, tid, actor=role)
-        else:
-            experience_capture.capture_review_rejection(conn, tid, reviewer=role, actor=role)
-    except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
-        pass
-    try:
-        from .. import rsi as rsi_service
-        if approve:
-            rsi_service.observe_task_done(
-                conn, tid, source="review", trigger="task_done", actor=role)
-        else:
+        try:
+            from .. import rsi as rsi_service
             rsi_service.observe_rejection(
                 conn, tid, reviewer=role, feedback=feedback)
-    except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
-        pass
-    if approve:
-        notify_downstream(conn, tid)  # 完成后 @提及下游角色，触发交接
+        except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
+            pass
     return get(conn, tid)
 
 def _notify_task_rework(conn: sqlite3.Connection, task: dict, reviewer: str | None,

@@ -1,6 +1,7 @@
 """最终评审状态机：驳回唤醒/不回弹；通过收尾 run。"""
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
@@ -99,5 +100,38 @@ async def test_review_approve_closes_active_runs(client, app):
     try:
         status = conn.execute("SELECT status FROM runs WHERE id='R-SUSP'").fetchone()["status"]
         assert status == "completed"
+    finally:
+        conn.close()
+
+
+async def test_review_approve_applies_shared_completion_side_effects(client, app):
+    """通过最终评审后走共享完成副作用：经验捕获 + 下游交接通知。"""
+    await _make_review_task(client, app, "T-CS")
+    created = await client.post(
+        f"{API}/tasks",
+        json=task_payload(id_="T-DOWN", assignees=["qa-role"]),
+        headers=human_headers())
+    assert created.status_code == 201, created.text
+    assert (await client.post(
+        f"{API}/tasks/T-DOWN/deps", json={"depends_on": ["T-CS"]},
+        headers=human_headers())).status_code == 200
+
+    approved = await client.post(
+        f"{API}/tasks/T-CS/review", json={"approve": True}, headers=human_headers())
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "done"
+
+    conn = open_conn(app.state.db_path)
+    try:
+        mentions = [json.loads(row["payload_json"]) for row in conn.execute(
+            "SELECT payload_json FROM events WHERE task_id='T-DOWN' "
+            "AND event_type='message.mention' ORDER BY id")]
+        assert any(
+            item.get("target") == "qa-role"
+            and "上游任务 T-CS 已完成" in str(item.get("message") or "")
+            for item in mentions), mentions
+        assert conn.execute(
+            "SELECT 1 FROM knowledge_captures WHERE task_id='T-CS' "
+            "AND trigger='completion'").fetchone() is not None
     finally:
         conn.close()
