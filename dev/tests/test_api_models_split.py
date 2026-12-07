@@ -79,7 +79,9 @@ from anvil import api_models
 # Re-captured for #291: additive accepts_task flag on WorkflowStepOut; no
 # status values or routes change.
 # Re-captured for v1.81.5: version-pinned `info.version` only.
-OPENAPI_SHA256 = "78c34e92ddd8d37325dc3105f4c9a14c8a58f47045018fcd5bb6ebd5f57f1ee8"
+# Re-captured for v1.81.6: version-pinned `info.version` only; lobby UI and
+# human team-task submit fix add no model or route.
+OPENAPI_SHA256 = "6a73257f24329dc21db08d0e48794219aeca5b8ba531a50807787d723da87a06"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
