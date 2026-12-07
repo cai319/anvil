@@ -506,8 +506,10 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
         return get(conn, tid)  # type: ignore[return-value]
     if t["assignees"]:
         # 团队任务：每个角色独立提交；全部参与角色提交后才进入任务级评审。
-        force_finalize = role is None  # 人类可从 UI 直接收口
-        if role is not None:
+        # 人类（Web 共享 token 的 role="human" 或 role=None）不是团队角色，
+        # 提交即强制收口：把尚未提交的角色 claim 标记为 submitted 后进入任务级评审。
+        force_finalize = role is None or role == "human"
+        if not force_finalize:
             if role not in t["assignees"]:
                 raise ConflictError(f"role {role} is not an assignee of task {tid}")
             claim = _role_claim(conn, tid, role)
