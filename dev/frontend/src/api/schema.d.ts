@@ -1662,6 +1662,10 @@ export interface paths {
         /**
          * Edit Clarification Brief
          * @description human 编辑已确认简报；有活跃 planner run / pending 草案时拒绝。
+         *
+         *     编辑成功后做源头处理：失败且待恢复的 planner run 会被取代（自动恢复不再
+         *     按旧简报规划）；任务仍没有 workflow 时直接新起规划，避免「报错了但没有
+         *     出路」。已有 workflow 时只更新简报，重排由 human 显式触发。
          */
         put: operations["edit_clarification_brief_api_v1_tasks__tid__clarification_brief_put"];
         post?: never;
@@ -6362,6 +6366,28 @@ export interface paths {
         put?: never;
         /** Archive */
         post: operations["archive_api_v1_workflow_templates__tid__archive_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflow-templates/{tid}/migrate-v2": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Migrate V2
+         * @description 显式把 v1 legacy 模板迁移为 v2 草稿（不自动迁移）。
+         *
+         *     迁移失败返回 409，已存储的 v1 定义与已发布版本保持不变。
+         */
+        post: operations["migrate_v2_api_v1_workflow_templates__tid__migrate_v2_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -12621,6 +12647,13 @@ export interface components {
             /** Type */
             type?: string | null;
             status: components["schemas"]["TaskStatus"];
+            /**
+             * Awaiting Human
+             * @default false
+             */
+            awaiting_human: boolean;
+            /** Awaiting Human Reason */
+            awaiting_human_reason?: string | null;
             /** Priority */
             priority?: unknown;
             /** Tags */
@@ -28828,6 +28861,46 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowTemplateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    migrate_v2_api_v1_workflow_templates__tid__migrate_v2_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
