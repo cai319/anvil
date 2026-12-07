@@ -1,26 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type Channel, type Role, type RoleRuntimeStatus, type Run, type Task, type TaskRoleState, type TaskRoleStatusSummary, type Workflow } from "../api/client";
+import { api, type Channel, type Role, type RoleRuntimeStatus, type Run, type Task, type TaskRoleState, type TaskRoleStatusSummary } from "../api/client";
 import { queries } from "../queries";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { navigate } from "../router";
-import { formatClock, formatDateTime, formatRelative, parseTime, useNow } from "../time";
+import { formatClock, parseTime, useNow } from "../time";
 import { usePanelLayout } from "../usePanelLayout";
 import { NewTaskModal } from "./NewTaskModal";
+import { KanbanColumn } from "./lobby/KanbanColumn";
+import { TaskCard } from "./lobby/TaskCard";
+import {
+  DEFAULT_COLLAPSED_COLUMNS,
+  columnMeta,
+  resolveCollapsed,
+} from "./lobby/lobbyBoard";
 import { RoleAvatar } from "../components/RoleAvatar";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ui";
-import { globalRoleState, roleStatusFromServer, taskRoleState, type StatusTone } from "../roleStatus";
+import { globalRoleState, type StatusTone } from "../roleStatus";
 import { TASK_STATUS_META, runStatusLabel } from "../statusPresentation";
-import {
-  awaitingHumanActionHref,
-  awaitingHumanBadge,
-  awaitingHumanReasonLabel,
-  isDerivedWaiting,
-  isTaskCardDraggable,
-  lobbyColumnFor,
-  showsTaskReviewActions,
-  TASK_REVIEW_BADGE,
-} from "../awaitingHuman";
+import { isTaskCardDraggable, lobbyColumnFor } from "../awaitingHuman";
 import {
   TASK_STATUSES,
   type RunStatus,
@@ -31,10 +29,17 @@ import {
   DEFAULT_LIST_LIMIT,
   DEFAULT_LIST_STEP,
   growWindowLimit,
-  headWindow,
 } from "../listWindow";
 
-const MAX_CARD_TAGS = 2;
+const COLLAPSED_COLUMNS_KEY = "anvil.lobby.collapsedColumns";
+
+function loadCollapsedColumns(): Set<TaskStatus> {
+  try {
+    return new Set(resolveCollapsed(localStorage.getItem(COLLAPSED_COLUMNS_KEY)));
+  } catch {
+    return new Set(DEFAULT_COLLAPSED_COLUMNS);
+  }
+}
 interface Activity {
   time: string;
   role: string | null;
@@ -56,40 +61,6 @@ const ACTION_LABEL: Record<string, string> = {
   reopen: "重新打开",
   plan: "规划",
 };
-
-/** 任务卡头像：只显示头像，阴影色表示该角色是否投入这张任务。 */
-function TaskRoleAvatar({
-  task, slug, roles, runtime, relatedTaskIds, workflow, runStatus, serverStates,
-}: {
-  task: Task;
-  slug: string;
-  roles: Role[];
-  runtime?: RoleRuntimeStatus;
-  relatedTaskIds: string[];
-  workflow?: Pick<Workflow, "status" | "steps"> | null;
-  runStatus?: RunStatus | null;
-  serverStates?: Record<string, TaskRoleState>;
-}) {
-  const role = roles.find((r) => r.slug === slug);
-  const serverState = serverStates?.[slug];
-  const state = serverState
-    ? roleStatusFromServer({ ...serverState, currentStepId: runtime?.current_step_id })
-    : taskRoleState({
-        task, role: slug, runtime, relatedTaskIds, workflow, runStatus,
-      });
-  const name = role?.display_name ?? slug;
-  return (
-    <RoleAvatar
-      slug={slug}
-      name={name}
-      avatar={role?.avatar}
-      color={role?.avatar_color}
-      size={28}
-      tone={state.tone}
-      label={`${name} · ${state.label} · ${state.detail}`}
-    />
-  );
-}
 
 function fmtElapsed(start: string | null, now = Date.now()): string {
   const d = parseTime(start);
@@ -148,8 +119,18 @@ export function Lobby() {
   const [busy, setBusy] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [cardLimit, setCardLimit] = useState(DEFAULT_LIST_LIMIT);
+  const [collapsedColumns, setCollapsedColumns] = useState<Set<TaskStatus>>(loadCollapsedColumns);
+  const [dragAutoExpand, setDragAutoExpand] = useState<TaskStatus | null>(null);
   const panel = usePanelLayout({ storageKey: "lobby" });
   const now = useNow(30_000); // 运行时长按系统当前时间刷新
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(COLLAPSED_COLUMNS_KEY, JSON.stringify([...collapsedColumns]));
+    } catch {
+      // localStorage 不可用时忽略；折叠状态仍在本会话生效。
+    }
+  }, [collapsedColumns]);
 
   const runtimeByRole = useMemo(
     () => new Map(roleRuntimes.map((rt) => [rt.role_slug, rt])),
@@ -336,6 +317,7 @@ export function Lobby() {
     if (!dragId) return;
     const task = tasks.find((t) => t.id === dragId);
     setDragId(null);
+    setDragAutoExpand(null);
     if (!task || task.status === target) return;
     await act(task.id, () => moveTask(task, target));
   };
@@ -358,6 +340,63 @@ export function Lobby() {
     if (!id) return "未归属频道";
     return channels.find((c) => c.id === id)?.name ?? id.slice(0, 8);
   };
+
+  const columnMetas = useMemo(() => {
+    const out = {} as Record<TaskStatus, ReturnType<typeof columnMeta>>;
+    for (const status of TASK_STATUSES) {
+      out[status] = columnMeta(boardTasksByStatus[status], now);
+    }
+    return out;
+  }, [boardTasksByStatus, now]);
+
+  const toggleColumn = (status: TaskStatus) => {
+    setCollapsedColumns((prev) => {
+      const next = new Set(prev);
+      if (next.has(status)) next.delete(status);
+      else next.add(status);
+      return next;
+    });
+  };
+
+  const onCardAction = (
+    task: Task,
+    action: "start" | "submit" | "approve" | "reject",
+  ) => {
+    if (action === "start") {
+      act(task.id, () => moveTask(task, "in_progress"));
+      return;
+    }
+    if (action === "submit") {
+      act(task.id, () => api.submitTask(task.id));
+      return;
+    }
+    act(task.id, () => api.reviewTask(task.id, action === "approve"));
+  };
+
+  const renderCard = (task: Task) => (
+    <TaskCard
+      key={task.id}
+      task={task}
+      busy={busy === task.id}
+      draggable={isTaskCardDraggable(task)}
+      context={{
+        roles,
+        runtimeByRole,
+        relatedTaskIds: relatedTaskIds.get(task.id) ?? [task.id],
+        summary: taskSummaries.get(task.id),
+        runStatusByTaskRole,
+        serverStates: taskRoleStates.get(task.id),
+        now,
+        channelLabel: channelName(task.workspace_id),
+      }}
+      onAction={onCardAction}
+      onDragStart={() => setDragId(task.id)}
+      onDragEnd={() => {
+        setDragId(null);
+        setDragAutoExpand(null);
+      }}
+    />
+  );
 
   // 右栏只保留最近 30 分钟的活动，且过滤心跳噪声；完整历史在 /activity。
   const cutoff = Date.now() - 30 * 60 * 1000;
@@ -399,215 +438,30 @@ export function Lobby() {
         {/* 中栏：任务看板 */}
         <section className="lobby-main">
           <div className="kanban">
-            {TASK_STATUSES.map((status) => {
-              const columnTasks = boardTasksByStatus[status];
-              const columnWindow = headWindow(columnTasks, cardLimit);
-              return (
-              <div
+            {TASK_STATUSES.map((status) => (
+              <KanbanColumn
                 key={status}
-                className="kanban-col"
-                onDragOver={(e) => e.preventDefault()}
+                status={status}
+                tasks={boardTasksByStatus[status]}
+                collapsed={collapsedColumns.has(status) && dragAutoExpand !== status}
+                meta={columnMetas[status]}
+                cardLimit={cardLimit}
+                loading={tasksPhase === "loading"}
+                onToggle={() => toggleColumn(status)}
+                onShowMore={() => setCardLimit(growWindowLimit(
+                  cardLimit,
+                  Math.max(...TASK_STATUSES.map((s) => boardTasksByStatus[s].length)),
+                  DEFAULT_LIST_STEP,
+                ))}
+                onDragEnterColumn={() => {
+                  if (dragId && status === "done" && collapsedColumns.has("done")) {
+                    setDragAutoExpand("done");
+                  }
+                }}
                 onDrop={() => onDrop(status)}
-              >
-                <h2>
-                  {TASK_STATUS_META[status].label}
-                  <span className="n">{columnTasks.length}</span>
-                </h2>
-                {columnWindow.visible.map((t) => {
-                  const summary = taskSummaries.get(t.id);
-                  const derived = isDerivedWaiting(t);
-                  const reviewing = showsTaskReviewActions(t);
-                  return (
-                  <div
-                    key={t.id}
-                    className="card"
-                    // 派生卡片不可拖拽：避免误拖到「完成」触发无效的任务级评审。
-                    draggable={isTaskCardDraggable(t)}
-                    onDragStart={() => setDragId(t.id)}
-                    onDragEnd={() => setDragId(null)}
-                  >
-                    <a className="card-link" href={`/tasks/${t.id}`} draggable={false}>
-                      <strong className="card-title" title={t.title}>{t.title}</strong>
-                      <div className="card-meta">
-                        {t.assignees?.length ? (
-                          <span className="card-roles">
-                            {t.assignees.map((slug) => (
-                              <TaskRoleAvatar
-                                key={slug}
-                                task={t}
-                                slug={slug}
-                                roles={roles}
-                                runtime={runtimeByRole.get(slug)}
-                                relatedTaskIds={relatedTaskIds.get(t.id) ?? [t.id]}
-                                workflow={summary?.workflow}
-                                runStatus={summary?.run_statuses?.[slug]?.status
-                                  ?? runStatusByTaskRole.get(`${t.id}:${slug}`)?.status}
-                                serverStates={taskRoleStates.get(t.id)}
-                              />
-                            ))}
-                          </span>
-                        ) : t.assignee ? (
-                          <span className="card-roles">
-                            <TaskRoleAvatar
-                              task={t}
-                              slug={t.assignee}
-                              roles={roles}
-                              runtime={runtimeByRole.get(t.assignee)}
-                              relatedTaskIds={relatedTaskIds.get(t.id) ?? [t.id]}
-                              workflow={summary?.workflow}
-                              runStatus={summary?.run_statuses?.[t.assignee]?.status
-                                ?? runStatusByTaskRole.get(`${t.id}:${t.assignee}`)?.status}
-                              serverStates={taskRoleStates.get(t.id)}
-                            />
-                          </span>
-                        ) : (
-                          <span className="muted">未指派</span>
-                        )}
-                      </div>
-                      {t.tags?.length > 0 && (
-                        <div
-                          className="card-tags"
-                          title={`标签：${t.tags.map((tag) => `#${tag}`).join(" ")}`}
-                        >
-                          {t.tags.slice(0, MAX_CARD_TAGS).map((tag) => (
-                            <span className="card-tag" key={tag}>#{tag}</span>
-                          ))}
-                          {t.tags.length > MAX_CARD_TAGS && (
-                            <span
-                              className="card-tag card-tag-more"
-                              aria-label={`另外 ${t.tags.length - MAX_CARD_TAGS} 个标签：${t.tags.slice(MAX_CARD_TAGS).join("、")}`}
-                            >
-                              +{t.tags.length - MAX_CARD_TAGS}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      <div className="card-tags">
-                        <span className="card-tag" title="所属频道"># {channelName(t.workspace_id)}</span>
-                        <span className="card-tag" title={
-                          t.knowledge_mode === "local" ? "任务级知识库（工作空间内）"
-                            : t.knowledge_mode === "temp" ? "临时知识空间"
-                              : "主题知识库"
-                        }><Icon name="book" size={11} /> {t.repo || "临时知识"}</span>
-                        {t.clarification_status === "in_progress" && (
-                          <span className="card-tag" title="Cindy 正在澄清需求">
-                            <Icon name="pencil" size={11} /> 澄清中
-                          </span>
-                        )}
-                        {t.clarification_status === "confirmed" && (
-                          <span className="card-tag" title="任务简报已确认">
-                            <Icon name="check" size={11} /> 简报已确认
-                          </span>
-                        )}
-                        {t.clarification_status === "stale" && (
-                          <span className="card-tag" title="任务定义已变更，需重新点击「确认规划」">
-                            <Icon name="alert" size={11} /> 简报待确认
-                          </span>
-                        )}
-                      </div>
-                      {t.updated_at && (
-                        <div className="card-foot">
-                          <time
-                            dateTime={t.updated_at}
-                            title={`${formatDateTime(t.updated_at)} · ${t.id}`}
-                          >
-                            {formatRelative(t.updated_at, now)}更新
-                          </time>
-                        </div>
-                      )}
-                    </a>
-                    {reviewing && (
-                      <div className="card-meta" style={{ marginTop: 2 }}>
-                        <a className="badge review-flag" href="/inbox" draggable={false}
-                          title="进入收件箱做任务级评审"><Icon name="clock" /> {TASK_REVIEW_BADGE}</a>
-                      </div>
-                    )}
-                    {derived && (
-                      <div className="card-meta" style={{ marginTop: 2, gap: 6, alignItems: "center" }}>
-                        <span className="badge review-flag awaiting-human-flag"
-                          title={`工作流仍在运行，等待你处理：${awaitingHumanReasonLabel(t.awaiting_human_reason)}`}>
-                          <Icon name="clock" /> {awaitingHumanBadge(t.awaiting_human_reason)}
-                        </span>
-                        <a className="small button-like" href={awaitingHumanActionHref(t)}
-                          draggable={false} title="打开待处理项">去确认</a>
-                      </div>
-                    )}
-                    {status === "todo" && (t.assignees?.length ?? 0) > 0 && (
-                      t.planning_active
-                        || t.clarification_status === "in_progress"
-                        || t.clarification_status === "stale" ? (
-                        <div className="card-meta" style={{ marginTop: 2 }}>
-                          <span className="muted">
-                            {t.clarification_status === "in_progress"
-                              ? "Cindy 正在澄清需求…"
-                              : t.clarification_status === "stale"
-                                ? "简报待重新确认"
-                                : "Cindy 正在规划工作流…"}
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="card-actions">
-                          <button
-                            className="small"
-                            onClick={() => act(t.id, () => moveTask(t, "in_progress"))}
-                            disabled={busy === t.id}
-                            title={t.assignees.length >= 2
-                              ? "先由 Cindy 澄清需求并规划工作流，批准后按依赖执行"
-                              : "直接启动该角色执行"}
-                          >{t.assignees.length >= 2
-                              ? (t.clarification_status === "confirmed"
-                                  ? "启动（Cindy 规划）"
-                                  : t.clarification_status === "skipped"
-                                    ? "启动（直接规划）"
-                                    : "启动（Cindy 澄清）")
-                              : "启动并执行"}</button>
-                        </div>
-                      )
-                    )}
-                    {status === "todo" && (t.assignees?.length ?? 0) === 0 && (
-                      <div className="card-actions">
-                        <button className="small"
-                          onClick={() => act(t.id, () => moveTask(t, "in_progress"))}
-                          disabled={busy === t.id}
-                          title="0 角色任务先由 Cindy 分析并建议角色；与拖到「进行中」等价"
-                        >启动（Cindy 分析）</button>
-                      </div>
-                    )}
-                    {status === "in_progress" && (
-                      <div className="card-actions">
-                        <button className="small"
-                          onClick={() => act(t.id, () => api.submitTask(t.id))}
-                          disabled={busy === t.id}
-                          title="与拖到「待评审」等价"
-                        >提交评审</button>
-                      </div>
-                    )}
-                    {reviewing && (
-                      <div className="card-actions">
-                        <button className="small" onClick={() => act(t.id, () => api.reviewTask(t.id, true))} disabled={busy === t.id}>通过</button>
-                        <button className="small danger" onClick={() => act(t.id, () => api.reviewTask(t.id, false))} disabled={busy === t.id}>驳回</button>
-                      </div>
-                    )}
-                  </div>
-                  );
-                })}
-                {columnWindow.hidden > 0 && (
-                  <button type="button" className="small kanban-more"
-                    onClick={() => setCardLimit(growWindowLimit(
-                      cardLimit, Math.max(...TASK_STATUSES.map(
-                        (s) => boardTasksByStatus[s].length)), DEFAULT_LIST_STEP))}>
-                    显示更多 {columnWindow.hidden} 张
-                  </button>
-                )}
-                {columnTasks.length === 0 && tasksPhase === "loading" && (
-                  <p className="muted kanban-empty">加载中…</p>
-                )}
-                {columnTasks.length === 0 && tasksPhase === "empty" && (
-                  <p className="muted kanban-empty">暂无任务</p>
-                )}
-              </div>
-              );
-            })}
+                renderCard={renderCard}
+              />
+            ))}
           </div>
         </section>
 

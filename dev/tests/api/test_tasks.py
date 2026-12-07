@@ -192,6 +192,29 @@ async def test_human_unclaim_team_task_releases_all_roles(client):
     assert {c["status"] for c in body["role_claims"]} == {"released"}
 
 
+async def test_human_submit_team_task_force_finalizes(client):
+    """人类对团队任务直接「提交评审」：不是 assignee 也应强制收口。
+
+    回归：Web 共享 token 的 role 是 "human"，此前会命中
+    "role human is not an assignee of task ..." 导致 409。
+    """
+    await _seed(client)
+    await client.post(f"{API}/roles", json=role_payload("dev"))
+    await _post_task(client, id_="T-TEAM-H-SUBMIT", assignees=["qa-role", "dev"])
+    await _claim(client, "T-TEAM-H-SUBMIT", role="qa-role")
+    await _claim(client, "T-TEAM-H-SUBMIT", role="dev")
+
+    r = await client.post(
+        f"{API}/tasks/T-TEAM-H-SUBMIT/submit",
+        json={"summary": "human finalize"},
+        headers=human_headers(),
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "in_review"
+    assert {c["status"] for c in body["role_claims"]} == {"submitted"}
+
+
 async def test_cancel_defers_claim_release_while_role_executing(client, app):
     """终止任务也不能让 claim 先于活跃 run 释放。"""
     await _seed(client)
