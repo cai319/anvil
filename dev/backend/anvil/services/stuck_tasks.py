@@ -247,6 +247,13 @@ def apply(conn: sqlite3.Connection, task_ids: list[str]) -> list[dict]:
         except BaseException:
             conn.rollback()
             raise
+        # Report the converged row: `--apply` must not print `[in_progress]` for
+        # a task it just closed (or a rejection flag it just cleared).
+        post = conn.execute(
+            "SELECT id, title, status, review_rejected_at, issue_board_enabled "
+            "FROM tasks WHERE id=?", (tid,)).fetchone()
+        if post is not None:
+            item.update(_inspect(conn, post))
         item["applied_actions"] = applied
         results.append(item)
     return results

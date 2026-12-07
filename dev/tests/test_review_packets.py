@@ -294,6 +294,41 @@ def test_packet_staleness_is_recomputed_from_captured_at():
     assert reviews.packet_has_stale_evidence(fresh) is True
 
 
+def test_supersede_pending_packets_persists_reason(tmp_path):
+    conn = connect(str(tmp_path / "supersede.db"))
+    _task(conn)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO workflows (id, task_id, definition_json, status, created_by,"
+        " created_at, updated_at) VALUES ('W1','T1','{}','terminated','human',?,?)",
+        (now, now))
+    conn.execute(
+        "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, "
+        "step_id, kind, status, authority, question, created_at) "
+        "VALUES ('P1','T1','W1',1,'S1','decision','pending_human','human','q?',?)",
+        (now,))
+    conn.commit()
+
+    moved = reviews.supersede_pending_packets(
+        conn, "W1", reason="reconcile_stale")
+    conn.commit()
+
+    assert moved == 1
+    row = conn.execute(
+        "SELECT payload_json FROM audit WHERE action='packet.superseded'"
+    ).fetchone()
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    assert payload["reason"] == "reconcile_stale"
+    assert payload["workflow_id"] == "W1"
+    assert payload["packet_ids"] == ["P1"]
+    # Re-running finds nothing to supersede and writes no duplicate audit.
+    assert reviews.supersede_pending_packets(conn, "W1", reason="again") == 0
+    assert conn.execute(
+        "SELECT COUNT(*) FROM audit WHERE action='packet.superseded'"
+    ).fetchone()[0] == 1
+
+
 def test_stale_evidence_blocks_ai_approve_and_escalates(tmp_path):
     conn = connect(str(tmp_path / "s.db"))
     _task(conn)

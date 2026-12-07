@@ -291,6 +291,39 @@ def test_builtin_audit_template_uses_acceptance_step_when_flag_on(tmp_path):
         conn.close()
 
 
+def test_partially_installed_builtin_template_is_repaired(tmp_path):
+    """A failed first publish leaves a draft; later boots must finish it."""
+    from anvil import config
+
+    conn = _conn(tmp_path)
+    try:
+        config.ACCEPTANCE_STEP_ENABLED = True
+        # Simulate a publish failure during the first install: the template row
+        # and its draft version exist, but nothing is published.
+        created = templates_service.create_template(
+            conn,
+            name=templates_service.BUILTIN_AUDIT_TEMPLATE_NAME,
+            definition=copy.deepcopy(templates_service.BUILTIN_AUDIT_TEMPLATE),
+            created_by="system",
+            source_kind="builtin",
+            source_ref={"builtin": templates_service.BUILTIN_AUDIT_TEMPLATE_KEY},
+        )
+        assert created["published_version"] is None
+        assert created["draft_version"] == 1
+
+        repaired = templates_service.ensure_builtin_templates(conn)
+        assert len(repaired) == 1
+        template = templates_service.get_template(conn, created["id"])
+        assert template["published_version"] == 1
+        assert template["draft_version"] is None
+        assert conn.execute(
+            "SELECT COUNT(*) FROM workflow_templates").fetchone()[0] == 1
+        # Now that it is fully installed, later boots are no-ops.
+        assert templates_service.ensure_builtin_templates(conn) == []
+    finally:
+        conn.close()
+
+
 def test_cli_validates_v2_template(tmp_path):
     import json
     from typer.testing import CliRunner

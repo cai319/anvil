@@ -276,20 +276,16 @@ def workflow_has_pending_slice_decision(conn: sqlite3.Connection,
     return bool(slice_decisions.pending_for_workflow(conn, workflow_id))
 
 
-def legacy_mention_wait(conn: sqlite3.Connection, workflow_id: str,
-                        task_id: str | None) -> bool:
-    """S6: role last said @human and no human activity followed (legacy path).
+def legacy_mention_wait_for_runs(conn: sqlite3.Connection, task_id: str,
+                                 runs) -> bool:
+    """S6 over a pre-fetched run set: last role @human with no human reply.
 
     Only running/submitted runs can be waiting; a new execution supersedes an
     older wait. ``tasks.waiting_for_human`` is the canonical scoped check.
     """
-    if not workflow_id or not task_id:
+    if not task_id:
         return False
     from . import tasks as tasks_service
-    runs = conn.execute(
-        "SELECT role_slug, step_id, cycle_key, started_at FROM runs "
-        "WHERE workflow_id=? AND status IN ('running','submitted')",
-        (workflow_id,)).fetchall()
     for run in runs:
         if not run["role_slug"]:
             continue
@@ -299,6 +295,18 @@ def legacy_mention_wait(conn: sqlite3.Connection, workflow_id: str,
                 since=run["started_at"]):
             return True
     return False
+
+
+def legacy_mention_wait(conn: sqlite3.Connection, workflow_id: str,
+                        task_id: str | None) -> bool:
+    """S6: role last said @human and no human activity followed (legacy path)."""
+    if not workflow_id or not task_id:
+        return False
+    runs = conn.execute(
+        "SELECT role_slug, step_id, cycle_key, started_at FROM runs "
+        "WHERE workflow_id=? AND status IN ('running','submitted')",
+        (workflow_id,)).fetchall()
+    return legacy_mention_wait_for_runs(conn, task_id, runs)
 
 
 def completed_boards_with_submitted_findings(
@@ -431,8 +439,11 @@ def task_awaiting_human_batch(
     """Batched form of :func:`task_awaiting_human` for list read models.
 
     SQL signals are pre-fetched with a constant number of grouped queries. The
-    legacy mention heuristic is only evaluated for workflows that have no
-    cheaper signal, so the common lobby path never fans out per task.
+    legacy mention heuristic (S6) is fallback-only: its active-run lookup is one
+    more grouped query, and the bounded per-run semantic check is skipped
+    entirely for workflows with no active run. It therefore runs only for
+    workflows that have neither a cheaper signal nor active work, not for every
+    task in the list.
     """
     selected = ALL_SIGNALS if signals is None else frozenset(signals)
     out: dict[str, HumanWait] = {
@@ -466,6 +477,7 @@ def task_awaiting_human_batch(
     gate_wfs: set[str] = set()
     suspended_wfs: set[str] = set()
     slice_wfs: set[str] = set()
+    legacy_runs: dict[str, list[dict]] = {}
     if running_ids:
         ph = ",".join("?" for _ in running_ids)
         if SIGNAL_ACCEPTANCE in selected and getattr(
@@ -505,6 +517,16 @@ def task_awaiting_human_batch(
             suspended_wfs = suspended_waiting_human_ids(conn, running_ids)
         if SIGNAL_SLICE_DECISION in selected:
             slice_wfs = pending_slice_decision_ids(conn, running_ids)
+        if SIGNAL_LEGACY_MENTION in selected:
+            # S6 fallback: one grouped lookup for every active run, so workflows
+            # with no active run never trigger a per-task query below.
+            for r in conn.execute(
+                    "SELECT workflow_id, role_slug, step_id, cycle_key, "
+                    "started_at FROM runs WHERE status IN "
+                    f"('running','submitted') AND workflow_id IN ({ph})",
+                    running_ids).fetchall():
+                legacy_runs.setdefault(str(r["workflow_id"]), []).append(
+                    dict(r))
 
     board_tasks: set[str] = set()
     if SIGNAL_FINDINGS in selected:
@@ -528,7 +550,9 @@ def task_awaiting_human_batch(
             elif SIGNAL_SLICE_DECISION in selected and wid in slice_wfs:
                 signal = SIGNAL_SLICE_DECISION
             elif (SIGNAL_LEGACY_MENTION in selected
-                  and legacy_mention_wait(conn, wid, tid)):
+                  and legacy_runs.get(wid)
+                  and legacy_mention_wait_for_runs(
+                      conn, tid, legacy_runs[wid])):
                 signal = SIGNAL_LEGACY_MENTION
         if signal is None and SIGNAL_FINDINGS in selected and tid in board_tasks:
             signal = SIGNAL_FINDINGS

@@ -170,6 +170,23 @@ def test_apply_whitelist_supersedes_packets_closes_task_and_audits(tmp_path):
         check.close()
 
 
+def test_apply_report_reflects_post_migration_state(tmp_path):
+    """`--apply` output must show the repaired state, not the pre-apply snapshot."""
+    path, conn = _connect(tmp_path)
+    _seed_stuck(conn)
+    conn.commit()
+    conn.close()
+
+    result = _invoke(path, "--apply", "--task-id", "T-STUCK", "--json")
+
+    assert result.exit_code == 0, result.output
+    item = {i["task_id"]: i for i in json.loads(result.stdout)["items"]}["T-STUCK"]
+    assert item["applied_actions"] == ["supersede_packets", "close_task"]
+    # The task was just closed: report the converged row, not `[in_progress]`.
+    assert item["status"] == "closed"
+    assert item["recommended_actions"] == []
+
+
 def test_apply_does_not_touch_non_whitelisted_or_non_matching_tasks(tmp_path):
     path, conn = _connect(tmp_path)
     _seed_stuck(conn, "T-STUCK", "W-STUCK")
@@ -284,6 +301,41 @@ def test_review_rejected_cleared_only_when_rework_completed_after_rejection(
         assert _audit_rows(check, "T-HOLD") == []
     finally:
         check.close()
+
+
+def test_closing_rejected_stuck_task_clears_review_rejected_at(tmp_path):
+    """Closing must clear the rejection flag so later dry-runs converge."""
+    path, conn = _connect(tmp_path)
+    _task(conn, "T-REJ", review_rejected_at=OLD)
+    _workflow(conn, "W-REJ", "T-REJ", status="terminated",
+              termination_reason="reconcile_stale")
+    conn.commit()
+    conn.close()
+
+    dry = _invoke(path, "--json")
+    assert dry.exit_code == 0, dry.output
+    item = {i["task_id"]: i for i in json.loads(dry.stdout)["items"]}["T-REJ"]
+    assert item["review_rejected_at"] == OLD
+    assert "close_task" in item["recommended_actions"]
+
+    result = _invoke(path, "--apply", "--task-id", "T-REJ", "--json")
+    assert result.exit_code == 0, result.output
+
+    check = db.open_conn(str(path))
+    try:
+        row = check.execute(
+            "SELECT status, review_rejected_at FROM tasks WHERE id='T-REJ'"
+        ).fetchone()
+        assert row["status"] == "closed"
+        assert row["review_rejected_at"] is None
+    finally:
+        check.close()
+
+    # Converged: the next dry-run no longer surfaces the closed task.
+    again = _invoke(path, "--json")
+    assert again.exit_code == 0, again.output
+    assert "T-REJ" not in {
+        i["task_id"] for i in json.loads(again.stdout)["items"]}
 
 
 def test_closed_task_stays_recoverable_via_reopen(tmp_path):
