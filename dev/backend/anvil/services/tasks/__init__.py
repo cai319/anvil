@@ -95,6 +95,7 @@ from .transition import (
     archive_completed,
     cancel,
     claim,
+    close_after_workflow_termination,
     complete_task_side_effects,
     delete,
     heartbeat,
