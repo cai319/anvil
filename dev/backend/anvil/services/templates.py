@@ -683,11 +683,32 @@ def ensure_builtin_templates(conn: sqlite3.Connection, *,
     if not enabled:
         return []
     existing = conn.execute(
-        "SELECT id FROM workflow_templates "
+        "SELECT id, published_version, draft_version FROM workflow_templates "
         "WHERE json_extract(source_ref_json, '$.builtin')=?",
         (BUILTIN_AUDIT_TEMPLATE_KEY,)).fetchone()
     if existing is not None:
-        return []
+        if existing["published_version"] is not None:
+            return []
+        # A previous boot created the row but publish failed (validation error or
+        # crash): existence alone is not "installed". Publish the leftover draft
+        # so the built-in template converges instead of staying unreachable.
+        if existing["draft_version"] is None:
+            leftover = conn.execute(
+                "SELECT version FROM workflow_template_versions "
+                "WHERE template_id=? AND state='draft' "
+                "ORDER BY version DESC LIMIT 1",
+                (existing["id"],)).fetchone()
+            if leftover is None:
+                raise ConflictError(
+                    "built-in template exists but has no draft to publish")
+            conn.execute(
+                "UPDATE workflow_templates SET draft_version=?, updated_at=? "
+                "WHERE id=?",
+                (leftover["version"], now_iso(), existing["id"]))
+            conn.commit()
+        return [publish(conn, existing["id"],
+                        change_note="修复未完成的内置审计模板安装",
+                        created_by="system")]
     created = create_template(
         conn,
         name=BUILTIN_AUDIT_TEMPLATE_NAME,

@@ -267,6 +267,43 @@ JOINT_DEF = {
 }
 
 
+PARALLEL_DEF = {
+    "steps": [
+        {"id": "S1", "title": "执行审计", "role": "dev"},
+        {"id": "B", "title": "独立复核", "role": "dev"},
+        {"id": "D", "title": "最终验收", "role": "qa", "kind": "decision",
+         "depends_on": ["S1"], "on_reject": ["S1"],
+         "accepts_task": True, "decision_authority": "human"},
+    ]
+}
+
+
+async def test_acceptance_blocked_while_independent_parallel_step_incomplete(
+        client, seeded, app):
+    """「通过即结项」must not fire while a sibling step can still run."""
+    setup = await _setup(client, app, "T-ACC-PAR", definition=PARALLEL_DEF)
+
+    r = await _decide(client, setup, approve=True)
+    assert r.status_code == 409, r.text
+    assert "acceptance_blocked" in r.text
+    assert await _task_status(app, setup["task_id"]) == "in_progress"
+    assert await _step_status(app, setup["workflow_id"], "D") == "running"
+
+    # Completing the independent sibling unlocks acceptance.
+    conn = _open(app)
+    try:
+        conn.execute(
+            "UPDATE workflow_steps SET status='approved' "
+            "WHERE workflow_id=? AND step_id='B'", (setup["workflow_id"],))
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = await _decide(client, setup, approve=True)
+    assert r.status_code == 200, r.text
+    assert await _task_status(app, setup["task_id"]) == "done"
+
+
 async def test_joint_ai_only_recommends_until_human_approves(client, seeded, app):
     setup = await _setup(client, app, "T-ACC-JOINT", definition=JOINT_DEF)
 

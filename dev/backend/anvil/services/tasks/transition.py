@@ -934,7 +934,10 @@ def close_after_workflow_termination(
     now = now_iso()
     if not transition_task(
             conn, tid, "closed", from_statuses=("in_progress",),
-            fields={"lease_expires_at": None}, now=now):
+            # A closed task has no final review left; keep the rejected flag from
+            # turning into a permanently unfixable dry-run hold (#294).
+            fields={"lease_expires_at": None, "review_rejected_at": None},
+            now=now):
         return False
     _release_or_defer_claims(conn, tid, None, bool(t["assignees"]), now)
     # A closed task has no actionable human decision left.

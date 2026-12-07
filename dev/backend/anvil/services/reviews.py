@@ -312,6 +312,17 @@ def supersede_pending_packets(conn: sqlite3.Connection, workflow_id: str, *,
     conn.execute(
         "UPDATE gate_packets SET status='superseded' WHERE workflow_id=? "
         "AND status IN ('pending_human','pending_ai')", (workflow_id,))
+    # The packet row has no reason column; persist why these decisions were
+    # closed so operators can tell a termination/repair supersede from a refresh.
+    wf = conn.execute(
+        "SELECT task_id FROM workflows WHERE id=?", (workflow_id,)).fetchone()
+    ledger.emit_audit(
+        conn, role_slug=None,
+        task_id=wf["task_id"] if wf is not None else None,
+        action="packet.superseded",
+        payload={"workflow_id": workflow_id, "reason": reason,
+                 "packet_ids": [str(r["id"]) for r in rows]},
+    )
     return len(rows)
 
 

@@ -945,10 +945,27 @@ def gates(conn: sqlite3.Connection) -> list[dict]:
 
 def _acceptance_readiness(conn: sqlite3.Connection, wf: dict,
                           wid: str) -> dict:
-    """验收步骤批准前的就绪检查；与任务终审共用 task_finalization_blockers。"""
+    """验收步骤批准前的就绪检查；与任务终审共用 task_finalization_blockers。
+
+    批准验收步骤等价于「任务验收通过、立即 done」，因此当前 workflow 里不能
+    还有未完成的兄弟步骤：``accepts_task`` 只保证是该分支的终点，并不保证它
+    是整张图的唯一 sink。只检查其它 workflow/子任务/问题板会漏掉并行分支，
+    导致验收已批准但 ``_finalize_if_done`` 永远无法收口。
+    """
     from . import tasks as tasks_service
     blockers = tasks_service.task_finalization_blockers(
         conn, wf["task_id"], workflow_id=wid, exclude_workflow_id=wid)
+    remaining = [
+        step for step in (wf.get("steps") or [])
+        if not step.get("accepts_task")
+        and step.get("status") not in STEP_DONE
+    ]
+    if remaining:
+        blockers.append(
+            "workflow still has incomplete steps: "
+            + ", ".join(
+                f"{step.get('step_id')} ({step.get('status')})"
+                for step in remaining))
     return {"ready": not blockers, "blockers": blockers}
 
 

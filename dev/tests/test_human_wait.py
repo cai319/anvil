@@ -446,6 +446,33 @@ def test_batch_matches_single_task_result(conn):
         assert batch[tid].reason == single.reason
 
 
+def test_batch_skips_legacy_probe_without_active_runs(conn, monkeypatch):
+    """A running-but-idle workflow must not fan out into a per-task S6 query."""
+    _task(conn, tid="T-idle"); _workflow(conn, wid="W-idle", tid="T-idle")
+    _task(conn, tid="T-legacy")
+    _workflow(conn, wid="W-legacy", tid="T-legacy")
+    _human_mention(conn, task_id="T-legacy", wid="W-legacy")
+
+    calls: list[str] = []
+    original = tasks_service.waiting_for_human
+
+    def spy(c, task_id, *args, **kwargs):
+        calls.append(task_id)
+        return original(c, task_id, *args, **kwargs)
+
+    monkeypatch.setattr(tasks_service, "waiting_for_human", spy)
+
+    tasks = tasks_service.list_all(conn)
+    calls.clear()  # list_all itself goes through the batched predicate
+    waits = human_wait.task_awaiting_human_batch(conn, tasks)
+
+    assert waits["T-legacy"].awaiting is True
+    assert waits["T-legacy"].reason == "mention"
+    assert waits["T-idle"].awaiting is False
+    # The idle workflow has no active run, so no semantic S6 check runs for it.
+    assert calls == ["T-legacy"]
+
+
 def test_acceptance_step_without_pending_packet_is_not_waiting(conn):
     """S8 only fires when the acceptance step actually waits on a human."""
     _task(conn)
