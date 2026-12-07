@@ -913,6 +913,41 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     conn.commit()
     return get(conn, tid)
 
+def close_after_workflow_termination(
+        conn: sqlite3.Connection, tid: str, *, reason: str,
+        actor: str | None = None, workflow_id: str | None = None) -> bool:
+    """Human-confirmed workflow termination: move ``in_progress`` to ``closed``.
+
+    Only the human reconcile repair path calls this (#290); background work must
+    never auto-close. The task is closed only when it is still ``in_progress``
+    and no other workflow is running, so a submit/review transition or a
+    replacement execution is never overwritten. ``closed`` stays recoverable
+    through :func:`reopen` (terminated latest workflow -> ``todo``).
+    """
+    t = get(conn, tid)
+    if t is None or t["status"] != "in_progress":
+        return False
+    if conn.execute(
+            "SELECT 1 FROM workflows WHERE task_id=? AND status='running' "
+            "LIMIT 1", (tid,)).fetchone() is not None:
+        return False
+    now = now_iso()
+    if not transition_task(
+            conn, tid, "closed", from_statuses=("in_progress",),
+            fields={"lease_expires_at": None}, now=now):
+        return False
+    _release_or_defer_claims(conn, tid, None, bool(t["assignees"]), now)
+    # A closed task has no actionable human decision left.
+    slice_decisions.cancel_for_task(conn, tid, reason="workflow_terminated")
+    _audit(conn, actor, tid, "close_after_termination", {
+        "workflow_id": workflow_id,
+        "reason": reason,
+        "from_status": "in_progress",
+        "to_status": "closed",
+    })
+    return True
+
+
 def reopen(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     """重新打开已人工终止的任务，并接回已有执行。
 

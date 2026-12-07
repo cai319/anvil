@@ -263,6 +263,43 @@ async def test_task_force_submit_terminates_running_workflow(client, app):
     assert wf["status"] == "terminated"
 
 
+async def test_task_force_submit_supersedes_packet_but_does_not_close(
+        client, app):
+    """#290: force-submit to review terminates the run but must not close the
+    task; the orphaned packet stops being actionable."""
+    wid = await _seed(client, app, "T-FORCE-PKT")
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, "
+            "step_id, kind, status, authority, question, created_at) "
+            "VALUES ('P-FORCE','T-FORCE-PKT',?,1,'F1','decision',"
+            "'pending_human','human','q?',?)", (wid, now_iso()))
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = await client.post(
+        f"{API}/tasks/T-FORCE-PKT/submit", headers=human_headers(),
+        json={"summary": "人工强制收口", "force_terminate_workflow": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "in_review"
+
+    conn = open_conn(app.state.db_path)
+    try:
+        assert conn.execute(
+            "SELECT status FROM tasks WHERE id='T-FORCE-PKT'"
+        ).fetchone()[0] == "in_review"
+        assert conn.execute(
+            "SELECT status FROM gate_packets WHERE id='P-FORCE'"
+        ).fetchone()[0] == "superseded"
+        assert conn.execute(
+            "SELECT COUNT(*) FROM audit WHERE task_id='T-FORCE-PKT' "
+            "AND action='close_after_termination'").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
 async def test_external_node_revision_api_roundtrip(client, app):
     wid = await _seed(client, app, "T-EXT")
     conn = open_conn(app.state.db_path)

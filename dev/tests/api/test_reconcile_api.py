@@ -348,3 +348,128 @@ async def test_repair_rejects_invalid_confirm_workflow_ids(client, app):
         json={"action": "stale_workflows", "confirm_workflow_ids": "W-wait"},
         headers=human_headers())
     assert bad.status_code == 422, bad.text
+
+
+# ---------------------------------------------------------------------------
+# Ticket #290: termination closes orphaned pending packets and makes the task
+# recoverable (closed -> reopen -> todo) only after human confirmation.
+# ---------------------------------------------------------------------------
+
+def _seed_pending_packet_workflow(app, *, wid="W-pkt", task_id="T-pkt",
+                                  pid="P-pkt") -> None:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO tasks (id, title, status, scope_paths_json, "
+            "acceptance_json, created_at, updated_at) "
+            "VALUES (?,?,'in_progress','[]','[]',?,?)",
+            (task_id, "t", OLD, OLD))
+        conn.execute(
+            "INSERT INTO workflows (id, task_id, definition_json, status, "
+            "created_at, updated_at) VALUES (?,?,'{}','running',?,?)",
+            (wid, task_id, OLD, OLD))
+        conn.execute(
+            "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
+            "status, gate, kind, updated_at) "
+            "VALUES (?,'S1','终审','reviewer','submitted',0,'decision',?)",
+            (wid, OLD))
+        conn.execute(
+            "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, "
+            "step_id, kind, status, authority, question, created_at) "
+            "VALUES (?,?,?,1,'S1','decision','pending_human','human','q?',?)",
+            (pid, task_id, wid, OLD))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _packet_status(app, pid="P-pkt") -> str:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        return conn.execute(
+            "SELECT status FROM gate_packets WHERE id=?", (pid,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _task_status(app, tid="T-pkt") -> str:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        return conn.execute(
+            "SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+async def test_repair_confirmed_termination_cancels_orphaned_pending_packet(
+        client, app):
+    _seed_pending_packet_workflow(app)
+
+    repaired = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_workflows", "confirm_workflow_ids": ["W-pkt"]},
+        headers=human_headers())
+
+    assert repaired.status_code == 200, repaired.text
+    assert repaired.json()["changed"] == 1
+    assert _workflow_status(app, "W-pkt") == "terminated"
+    assert _packet_status(app) == "superseded"
+
+
+@pytest.mark.asyncio
+async def test_repair_confirmed_termination_closes_task_with_audit(client, app):
+    _seed_pending_packet_workflow(app)
+
+    repaired = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_workflows", "confirm_workflow_ids": ["W-pkt"]},
+        headers=human_headers())
+    assert repaired.status_code == 200, repaired.text
+
+    assert _task_status(app) == "closed"
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        row = conn.execute(
+            "SELECT role_slug, json_extract(payload_json, '$.workflow_id'), "
+            "       json_extract(payload_json, '$.reason') "
+            "FROM audit WHERE task_id='T-pkt' "
+            "AND action='close_after_termination'").fetchone()
+    finally:
+        conn.close()
+    assert row is not None, "termination/close must be audited"
+    assert row[0] == "human"
+    assert row[1] == "W-pkt"
+    assert row[2]  # why
+
+
+@pytest.mark.asyncio
+async def test_repair_without_confirmation_leaves_waiting_task_open(client, app):
+    """No human confirmation -> no auto-terminate, no auto-close."""
+    _seed_pending_packet_workflow(app)
+
+    repaired = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_workflows"}, headers=human_headers())
+
+    assert repaired.status_code == 200, repaired.text
+    assert repaired.json()["changed"] == 0
+    assert _workflow_status(app, "W-pkt") == "running"
+    assert _packet_status(app) == "pending_human"
+    assert _task_status(app) == "in_progress"
+
+
+@pytest.mark.asyncio
+async def test_closed_task_reopens_to_todo_after_terminated_workflow(client, app):
+    _seed_pending_packet_workflow(app)
+    repaired = await client.post(
+        f"{API}/system/reconcile/repair",
+        json={"action": "stale_workflows", "confirm_workflow_ids": ["W-pkt"]},
+        headers=human_headers())
+    assert repaired.status_code == 200, repaired.text
+    assert _task_status(app) == "closed"
+
+    reopened = await client.post(
+        f"{API}/tasks/T-pkt/reopen", headers=human_headers())
+    assert reopened.status_code == 200, reopened.text
+    assert reopened.json()["status"] == "todo"
