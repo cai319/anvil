@@ -74,7 +74,12 @@ from anvil import api_models
 # title fallback and orphan cleanup change no model or route.
 # Re-captured for v1.81.4: version-pinned `info.version` only; the graph
 # delegation lane and template stripping change no model or route.
-OPENAPI_SHA256 = "3e69cff4c83e6d326762d9277258a36169a247ab1517aaf7e45398ac299eff78"
+# Re-captured for #287: additive awaiting_human/awaiting_human_reason fields on
+# TaskOut; no status values or routes change.
+# Re-captured for #291: additive accepts_task flag on WorkflowStepOut; no
+# status values or routes change.
+# Re-captured for v1.81.5: version-pinned `info.version` only.
+OPENAPI_SHA256 = "78c34e92ddd8d37325dc3105f4c9a14c8a58f47045018fcd5bb6ebd5f57f1ee8"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

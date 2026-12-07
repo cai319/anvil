@@ -24,7 +24,7 @@ from .loop import (
     _validate_loop, expand_step_loops,
 )
 from .normalize import (
-    _plan_steps, normalize_definition,
+    _plan_steps, normalize_definition, validate_accepts_task_definition,
 )
 from .participants import (
     _validate_issue_board, preview_participant_sync,
@@ -95,12 +95,17 @@ def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
         fields={"termination_reason": reason, "terminated_at": now,
                 "finished_at": now}, now=now)
     if wf:
+        from .. import reviews as reviews_service
         from .. import slice_decisions
         cancelled = slice_decisions.cancel_for_workflow(conn, wid, reason=reason)
+        # #290: a terminated run leaves no actionable decision behind.
+        cancelled_packets = reviews_service.supersede_pending_packets(
+            conn, wid, reason=reason)
         ledger.emit(
             conn, "execution.terminated", task_id=wf["task_id"], workflow_id=wid,
             execution_no=wf["execution_no"], actor_type="human",
-            payload={"reason": reason, "cancelled_decisions": cancelled},
+            payload={"reason": reason, "cancelled_decisions": cancelled,
+                     "cancelled_packets": cancelled_packets},
         )
         dossier.persist(conn, wid, commit=False)
     return bool(terminated)
@@ -183,6 +188,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     # the normalized (still unexpanded) layer.
     logical_definition = copy.deepcopy(
         definition.get("logical_definition") or definition)
+    validate_accepts_task_definition(definition)
     definition = expand_step_loops(conn, definition, task_id=task_id)
     steps = definition.get("steps") or definition.get("children") or []
     if not steps:

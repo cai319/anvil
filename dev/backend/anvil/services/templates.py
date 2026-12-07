@@ -12,6 +12,7 @@ import re
 import sqlite3
 from copy import deepcopy
 
+from .. import config
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import ledger
 from . import roles as roles_service
@@ -38,6 +39,38 @@ STEP_FIELDS = {
     "id", "title", "kind", "role_slot", "reviewer_slot", "depends_on",
     "instructions", "entry", "acceptance", "gate", "contract", "on_reject",
     "max_rework", "subagent_hint", "loop",
+}
+
+# #293: built-in audit/review workflow template. It is only installed while
+# ACCEPTANCE_STEP_ENABLED is on; with the flag off existing deployments and
+# task behaviour are byte-identical to before the rollout.
+BUILTIN_AUDIT_TEMPLATE_KEY = "audit-release-acceptance"
+BUILTIN_AUDIT_TEMPLATE_NAME = "审计 / 发布评审（显式验收）"
+BUILTIN_AUDIT_TEMPLATE = {
+    "schema_version": 2,
+    "meeple_slots": [
+        {"meeple_key": "meeple_auditor", "label": "审计执行者"},
+        {"meeple_key": "meeple_reviewer", "label": "复核者"},
+        {"meeple_key": "meeple_releaser", "label": "放行决策者"},
+    ],
+    "steps": [
+        {"step_id": "AUDIT", "kind": "flat", "title": "执行审计",
+         "meeple_slot": "meeple_auditor",
+         "acceptance": ["覆盖任务范围并给出可复核证据"]},
+        {"step_id": "REVIEW", "kind": "flat", "title": "复核发现",
+         "meeple_slot": "meeple_reviewer", "depends_on": ["AUDIT"],
+         "acceptance": ["逐条复核发现、证据与误报结论"]},
+        {"step_id": "RELEASE", "kind": "decision", "title": "放行 / 打回",
+         "meeple_slot": "meeple_releaser", "depends_on": ["REVIEW"],
+         "on_reject": ["AUDIT"], "decision_authority": "human",
+         "risk_level": "high", "reversible": True,
+         "decision_question": "审计结论与风险是否可接受并放行？",
+         "decision_options": [
+             {"decision": "approve", "label": "放行"},
+             {"decision": "reject", "label": "打回", "requires_note": True},
+         ],
+         "accepts_task": True},
+    ],
 }
 
 
@@ -637,6 +670,62 @@ def create_template(conn: sqlite3.Connection, name: str, description: str = "",
     return get_template(conn, tid)  # type: ignore[return-value]
 
 
+def ensure_builtin_templates(conn: sqlite3.Connection, *,
+                             enabled: bool | None = None) -> list[dict]:
+    """Install the built-in audit acceptance template when the flag is on.
+
+    Idempotent: returns the newly created templates, or ``[]`` when the feature
+    is disabled or the template already exists. Gating here (rather than at
+    apply time) keeps flag-off task behaviour unchanged.
+    """
+    if enabled is None:
+        enabled = bool(getattr(config, "ACCEPTANCE_STEP_ENABLED", False))
+    if not enabled:
+        return []
+    existing = conn.execute(
+        "SELECT id, published_version, draft_version FROM workflow_templates "
+        "WHERE json_extract(source_ref_json, '$.builtin')=?",
+        (BUILTIN_AUDIT_TEMPLATE_KEY,)).fetchone()
+    if existing is not None:
+        if existing["published_version"] is not None:
+            return []
+        # A previous boot created the row but publish failed (validation error or
+        # crash): existence alone is not "installed". Publish the leftover draft
+        # so the built-in template converges instead of staying unreachable.
+        if existing["draft_version"] is None:
+            leftover = conn.execute(
+                "SELECT version FROM workflow_template_versions "
+                "WHERE template_id=? AND state='draft' "
+                "ORDER BY version DESC LIMIT 1",
+                (existing["id"],)).fetchone()
+            if leftover is None:
+                raise ConflictError(
+                    "built-in template exists but has no draft to publish")
+            conn.execute(
+                "UPDATE workflow_templates SET draft_version=?, updated_at=? "
+                "WHERE id=?",
+                (leftover["version"], now_iso(), existing["id"]))
+            conn.commit()
+        return [publish(conn, existing["id"],
+                        change_note="修复未完成的内置审计模板安装",
+                        created_by="system")]
+    created = create_template(
+        conn,
+        name=BUILTIN_AUDIT_TEMPLATE_NAME,
+        description=(
+            "内置审计/发布评审模板：终止放行 decision 声明 accepts_task，"
+            "人类批准即完成任务验收。仅在显式验收步骤功能开启时安装。"),
+        definition=deepcopy(BUILTIN_AUDIT_TEMPLATE),
+        tags=["audit", "review", "acceptance"],
+        use_mode="both",
+        created_by="system",
+        source_kind="builtin",
+        source_ref={"builtin": BUILTIN_AUDIT_TEMPLATE_KEY},
+    )
+    return [publish(conn, created["id"], change_note="内置审计模板（验收步骤）",
+                    created_by="system")]
+
+
 def _draft_version(conn: sqlite3.Connection, template: dict) -> tuple[int, dict | None]:
     if template.get("draft_version"):
         row = conn.execute(
@@ -1206,6 +1295,16 @@ def clear_plan_seed(conn: sqlite3.Connection, task_id: str) -> None:
     conn.commit()
 
 
+def _without_accepts_task(value):
+    """Copy a definition without accepts_task (flag-off seed rendering)."""
+    if isinstance(value, dict):
+        return {key: _without_accepts_task(item)
+                for key, item in value.items() if key != "accepts_task"}
+    if isinstance(value, list):
+        return [_without_accepts_task(item) for item in value]
+    return value
+
+
 def render_seed_for_prompt(conn: sqlite3.Connection, task: dict) -> str:
     seed = task.get("plan_seed") or {}
     if not seed.get("template_id"):
@@ -1216,6 +1315,10 @@ def render_seed_for_prompt(conn: sqlite3.Connection, task: dict) -> str:
     except (LookupError, ConflictError):
         return ""
     definition = ver["definition"]
+    # #293: flag off keeps the marker out of the planner's template skeleton,
+    # even if a pre-created template already carries it.
+    if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
+        definition = _without_accepts_task(definition)
     slots = _slots(definition)
     slot_lines: list[str] = []
     for key, slot in slots.items():

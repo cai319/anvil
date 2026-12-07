@@ -996,9 +996,9 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                 }}
                 placeholder={clarification?.status === "in_progress"
                   ? cindyPending
-                    ? "Cindy 正在整理澄清问题，问题出现后再回答；也可直接补充说明"
+                    ? "Cindy 正在整理问题，问题卡出现后再回答；直接发送会提前进入下一轮"
                     : "输入你的回答，发送后进入下一轮澄清（自动 @Cindy）"
-                  : "输入消息；输入 @ 选择角色（界面显示昵称，后台用 slug 激活）"}
+                  : "输入消息；@ 选择角色（↑↓ 选择，Enter 发送；会唤醒角色）"}
               />
               {mention && mentionCandidates.length > 0 && (
                 <div className="mention-menu" role="listbox" aria-label="选择要 @ 的角色">
@@ -1025,19 +1025,6 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
               {clarification?.status === "in_progress" ? "发送给 Cindy（下一轮）" : "发送"}
             </button>
           </div>
-          <p className="muted hint" style={{ margin: "4px 2px 0" }}>
-            {clarification?.status === "in_progress" ? (
-              cindyPending ? (
-                <>Cindy 仍在思考并整理问题；问题卡出现后再选择回答。直接发送会让 Cindy 提前进入下一轮。</>
-              ) : (
-                <>澄清中：直接发送会唤醒 Cindy 并进入下一轮；只想评论不唤醒时，请先点击「确认规划」或「直接规划」。</>
-              )
-            ) : (
-              <>
-                提示：输入 <strong>@</strong> 会弹出角色选择（上下键选择，Enter 确认）；选中后按 Enter 发送。@角色 消息会按「@提及」发送——时间线标黄并唤醒该角色。
-              </>
-            )}
-          </p>
         </div>
 
         {/* 右：任务信息面板 */}

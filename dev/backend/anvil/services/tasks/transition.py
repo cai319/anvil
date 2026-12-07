@@ -582,6 +582,91 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
     conn.commit()
     return get(conn, tid)
 
+def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
+                               actor: str | None = None,
+                               notify_parent: bool = True,
+                               rsi_source: str = "review") -> None:
+    """任务完成后的共享副作用；不写 ``tasks.status``。
+
+    最终评审通过路径与验收步骤（#291）共用：结束活跃 runs、收口 dispatch、
+    唤醒委派父步骤、经验/RSI 捕获、下游交接通知。调用方负责先通过
+    ``transition_task`` 把任务置为 ``done``。各副作用相互隔离，单项失败不阻断其余。
+    """
+    task = get(conn, tid)
+    if task is None:
+        raise LookupError(tid)
+    # 任务内不再有活跃执行；避免 suspended run/session 永久残留。
+    _complete_runs(conn, tid)
+    conn.commit()
+    try:
+        from .. import dispatch as dispatch_service
+        dispatch_service.on_task_done(conn, tid)
+    except Exception:  # noqa: BLE001 —— 回切状态失败不阻断评审
+        pass
+    if notify_parent and task.get("parent_step_id"):
+        _wake_parent_after_delegation(conn, task, actor)
+    try:
+        from .. import experience_capture
+        experience_capture.capture_task_completion(conn, tid, actor=actor)
+    except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
+        pass
+    try:
+        from .. import rsi as rsi_service
+        rsi_service.observe_task_done(
+            conn, tid, source=rsi_source, trigger="task_done", actor=actor)
+    except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
+        pass
+    notify_downstream(conn, tid)  # 完成后 @提及下游角色，触发交接
+
+def task_finalization_blockers(conn: sqlite3.Connection, tid: str, *,
+                               workflow_id: str | None = None,
+                               exclude_workflow_id: str | None = None) -> list[str]:
+    """任务最终收口（终审或验收步骤）的就绪检查；返回可操作的阻塞原因。
+
+    最终评审与 ``accepts_task`` 验收共用同一组检查：没有其他 running workflow、
+    没有未完成子任务、问题板完成且 findings 已确认/误报。``exclude_workflow_id``
+    用于验收步骤：当前正在收口的 workflow 不算“其他 running workflow”。
+    """
+    task = get(conn, tid)
+    if task is None:
+        return [f"task {tid} not found"]
+    blockers: list[str] = []
+    running_sql = "SELECT id FROM workflows WHERE task_id=? AND status='running'"
+    params: list = [tid]
+    if exclude_workflow_id:
+        running_sql += " AND id<>?"
+        params.append(exclude_workflow_id)
+    running = conn.execute(
+        running_sql + " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        params).fetchone()
+    if running is not None:
+        blockers.append(
+            f"task {tid} still has a running workflow {running['id']}; "
+            "terminate it before final review")
+    latest = workflow_id or _current_workflow_id(conn, tid)
+    child_sql = (
+        "SELECT id FROM tasks WHERE parent_id=? "
+        "AND COALESCE(type,'') NOT IN ('dispatch','dispatched') "
+        "AND status NOT IN ('done','closed')")
+    child_params: list = [tid]
+    if latest:
+        child_sql += " AND (parent_workflow_id IS NULL OR parent_workflow_id=?)"
+        child_params.append(latest)
+    pending_child = conn.execute(
+        child_sql + " LIMIT 1", child_params).fetchone()
+    if pending_child is not None:
+        blockers.append(
+            f"task {tid} still has open child task {pending_child['id']}; "
+            "finish or close it before final review")
+    if task.get("issue_board_enabled"):
+        from .. import findings as findings_service
+        try:
+            findings_service.assert_ready_for_task_review(conn, tid)
+        except ConflictError as exc:
+            blockers.append(str(exc))
+    return blockers
+
+
 def review(conn: sqlite3.Connection, tid: str, approve: bool,
            role: str | None = None, *, feedback: str | None = None,
            notify_rework: bool = True, notify_parent: bool = True) -> dict:
@@ -591,31 +676,9 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
     if t["status"] != "in_review":
         raise ConflictError(f"task {tid} is {t['status']}, expected in_review")
     if approve:
-        with_workflow = conn.execute(
-            "SELECT id FROM workflows WHERE task_id=? AND status='running' "
-            "ORDER BY created_at DESC, rowid DESC LIMIT 1", (tid,)).fetchone()
-        if with_workflow is not None:
-            raise ConflictError(
-                f"task {tid} still has a running workflow {with_workflow['id']}; "
-                "terminate it before final review")
-        latest = _current_workflow_id(conn, tid)
-        child_sql = (
-            "SELECT id FROM tasks WHERE parent_id=? "
-            "AND COALESCE(type,'') NOT IN ('dispatch','dispatched') "
-            "AND status NOT IN ('done','closed')")
-        child_params: list = [tid]
-        if latest:
-            child_sql += " AND (parent_workflow_id IS NULL OR parent_workflow_id=?)"
-            child_params.append(latest)
-        pending_child = conn.execute(
-            child_sql + " LIMIT 1", child_params).fetchone()
-        if pending_child is not None:
-            raise ConflictError(
-                f"task {tid} still has open child task {pending_child['id']}; "
-                "finish or close it before final review")
-    if approve and t.get("issue_board_enabled"):
-        from .. import findings as findings_service
-        findings_service.assert_ready_for_task_review(conn, tid)
+        blockers = task_finalization_blockers(conn, tid)
+        if blockers:
+            raise ConflictError(blockers[0])
     new_status = "done" if approve else "in_progress"
     now = now_iso()
     # 驳回后重新起租：角色若始终不返工，治理 tick 仍能回收任务；返工 run 存活时
@@ -651,38 +714,23 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
         conn.rollback()
         raise
     if approve:
-        # 最终评审通过后，任务内不再有活跃执行；避免 suspended run/session 永久残留。
-        _complete_runs(conn, tid)
-        conn.commit()
+        complete_task_side_effects(
+            conn, tid, actor=role, notify_parent=notify_parent)
+    else:
+        if notify_rework:
+            _notify_task_rework(conn, t, role, feedback)
         try:
-            from .. import dispatch as dispatch_service
-            dispatch_service.on_task_done(conn, tid)
-        except Exception:  # noqa: BLE001 —— 回切状态失败不阻断评审
+            from .. import experience_capture
+            experience_capture.capture_review_rejection(
+                conn, tid, reviewer=role, actor=role)
+        except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
             pass
-        if notify_parent and t.get("parent_step_id"):
-            _wake_parent_after_delegation(conn, t, role)
-    elif notify_rework:
-        _notify_task_rework(conn, t, role, feedback)
-    try:
-        from .. import experience_capture
-        if approve:
-            experience_capture.capture_task_completion(conn, tid, actor=role)
-        else:
-            experience_capture.capture_review_rejection(conn, tid, reviewer=role, actor=role)
-    except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
-        pass
-    try:
-        from .. import rsi as rsi_service
-        if approve:
-            rsi_service.observe_task_done(
-                conn, tid, source="review", trigger="task_done", actor=role)
-        else:
+        try:
+            from .. import rsi as rsi_service
             rsi_service.observe_rejection(
                 conn, tid, reviewer=role, feedback=feedback)
-    except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
-        pass
-    if approve:
-        notify_downstream(conn, tid)  # 完成后 @提及下游角色，触发交接
+        except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
+            pass
     return get(conn, tid)
 
 def _notify_task_rework(conn: sqlite3.Connection, task: dict, reviewer: str | None,
@@ -864,6 +912,44 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     _audit(conn, role, tid, "cancel")
     conn.commit()
     return get(conn, tid)
+
+def close_after_workflow_termination(
+        conn: sqlite3.Connection, tid: str, *, reason: str,
+        actor: str | None = None, workflow_id: str | None = None) -> bool:
+    """Human-confirmed workflow termination: move ``in_progress`` to ``closed``.
+
+    Only the human reconcile repair path calls this (#290); background work must
+    never auto-close. The task is closed only when it is still ``in_progress``
+    and no other workflow is running, so a submit/review transition or a
+    replacement execution is never overwritten. ``closed`` stays recoverable
+    through :func:`reopen` (terminated latest workflow -> ``todo``).
+    """
+    t = get(conn, tid)
+    if t is None or t["status"] != "in_progress":
+        return False
+    if conn.execute(
+            "SELECT 1 FROM workflows WHERE task_id=? AND status='running' "
+            "LIMIT 1", (tid,)).fetchone() is not None:
+        return False
+    now = now_iso()
+    if not transition_task(
+            conn, tid, "closed", from_statuses=("in_progress",),
+            # A closed task has no final review left; keep the rejected flag from
+            # turning into a permanently unfixable dry-run hold (#294).
+            fields={"lease_expires_at": None, "review_rejected_at": None},
+            now=now):
+        return False
+    _release_or_defer_claims(conn, tid, None, bool(t["assignees"]), now)
+    # A closed task has no actionable human decision left.
+    slice_decisions.cancel_for_task(conn, tid, reason="workflow_terminated")
+    _audit(conn, actor, tid, "close_after_termination", {
+        "workflow_id": workflow_id,
+        "reason": reason,
+        "from_status": "in_progress",
+        "to_status": "closed",
+    })
+    return True
+
 
 def reopen(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     """重新打开已人工终止的任务，并接回已有执行。

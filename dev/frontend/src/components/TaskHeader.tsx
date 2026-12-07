@@ -1,18 +1,24 @@
 import type { Task } from "../api/client";
 import { UNBOUND_CHANNEL_VIEW } from "../channelView";
+import { awaitingHumanBadge, isDerivedWaiting } from "../awaitingHuman";
 import { DISPATCH_STATUS_META, TASK_STATUS_META } from "../statusPresentation";
 import { Icon } from "./Icon";
 
 export function TaskHeader({ task }: { task: Task }) {
   const assignees = task.assignees ?? [];
+  // 派生等待态与大厅一致；tasks.status 本身不变。
+  const derived = isDerivedWaiting(task);
   // assignee 通常也在 assignees 里；重复渲染会让领队名字出现两次。
   const rosterHasLead = Boolean(task.assignee && assignees.includes(task.assignee));
   return (
     <div className="session-head">
       <div className="session-title">
         <h1>{task.title}</h1>
-        <span className={`status status-${task.status}`}>
-          {TASK_STATUS_META[task.status].label}
+        <span className={`status status-${derived ? "in_review" : task.status}`}
+          title={derived ? "工作流仍在运行，正在等待人工确认" : undefined}>
+          {derived
+            ? awaitingHumanBadge(task.awaiting_human_reason)
+            : TASK_STATUS_META[task.status].label}
         </span>
         {task.archived_at && <span className="chip">已归档</span>}
         {task.source_task_id && (

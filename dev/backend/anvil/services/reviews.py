@@ -295,6 +295,37 @@ def _deadline() -> str:
     return (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
 
 
+def supersede_pending_packets(conn: sqlite3.Connection, workflow_id: str, *,
+                              reason: str) -> int:
+    """Close a terminated workflow's orphaned pending packets (#290).
+
+    A packet on a terminated execution can no longer be acted on: keeping it
+    ``pending_human``/``pending_ai`` leaves a decision that looks actionable in
+    the step detail and can be mistaken for inbox work. Mark it ``superseded``
+    (the existing non-actionable packet state) and return how many rows moved.
+    """
+    rows = conn.execute(
+        "SELECT id FROM gate_packets WHERE workflow_id=? "
+        "AND status IN ('pending_human','pending_ai')", (workflow_id,)).fetchall()
+    if not rows:
+        return 0
+    conn.execute(
+        "UPDATE gate_packets SET status='superseded' WHERE workflow_id=? "
+        "AND status IN ('pending_human','pending_ai')", (workflow_id,))
+    # The packet row has no reason column; persist why these decisions were
+    # closed so operators can tell a termination/repair supersede from a refresh.
+    wf = conn.execute(
+        "SELECT task_id FROM workflows WHERE id=?", (workflow_id,)).fetchone()
+    ledger.emit_audit(
+        conn, role_slug=None,
+        task_id=wf["task_id"] if wf is not None else None,
+        action="packet.superseded",
+        payload={"workflow_id": workflow_id, "reason": reason,
+                 "packet_ids": [str(r["id"]) for r in rows]},
+    )
+    return len(rows)
+
+
 def latest_packet(conn: sqlite3.Connection, workflow_id: str, step_id: str) -> dict | None:
     row = conn.execute(
         "SELECT * FROM gate_packets WHERE workflow_id=? AND step_id=? "
@@ -594,25 +625,9 @@ def record_escalation(conn: sqlite3.Connection, wf: dict, step: dict, *,
 
 
 def human_decision_items(conn: sqlite3.Connection) -> list[dict]:
-    """Decision steps waiting for a human (not gates; gates have their own tab)."""
-    rows = conn.execute(
-        """SELECT p.*, s.title, s.role_slug, w.task_id, t.title AS task_title
-             FROM gate_packets p
-             JOIN workflow_steps s ON s.workflow_id=p.workflow_id AND s.step_id=p.step_id
-             JOIN workflows w ON w.id=p.workflow_id
-             LEFT JOIN tasks t ON t.id=w.task_id
-            WHERE p.status='pending_human' AND w.status='running'
-              AND COALESCE(s.kind,'task')='decision'
-            ORDER BY p.created_at""").fetchall()
-    out = []
-    for row in rows:
-        d = dict(row)
-        d["options"] = jloads(d.pop("options_json", "[]"), [])
-        d["acceptance"] = jloads(d.pop("acceptance_json", "[]"), [])
-        d["evidence"] = jloads(d.pop("evidence_json", "[]"), [])
-        d["upstream"] = jloads(d.pop("upstream_json", "[]"), [])
-        d["risks"] = jloads(d.pop("risks_json", "[]"), [])
-        d["recommendation"] = jloads(d.pop("recommendation_json", "{}"), {})
-        d["plan_review"] = jloads(d.pop("plan_review_json", "{}"), {})
-        out.append(d)
-    return out
+    """Decision steps waiting for a human (not gates; gates have their own tab).
+
+    Detection is centralised in ``services.human_wait`` (#286).
+    """
+    from . import human_wait
+    return human_wait.pending_decision_packets(conn)

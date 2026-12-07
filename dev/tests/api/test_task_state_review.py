@@ -1,7 +1,9 @@
 """最终评审状态机：驳回唤醒/不回弹；通过收尾 run。"""
 from __future__ import annotations
 
+import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -62,23 +64,90 @@ async def test_review_reject_wakes_and_does_not_bounce(client, app):
     finally:
         conn.close()
 
-    # scheduler 兜底 phase 不应把驳回任务立刻推回 in_review
+    # scheduler 兜底 phase 不应把驳回任务立刻推回 in_review；标记保留。
     from anvil.scheduler import Scheduler
     conn = open_conn(app.state.db_path)
     try:
         Scheduler.__new__(Scheduler)._finalize_ready_tasks(conn)
+        marker = conn.execute(
+            "SELECT review_rejected_at FROM tasks WHERE id='T-RJ'").fetchone()
     finally:
         conn.close()
     task = (await client.get(f"{API}/tasks/T-RJ", headers=human_headers())).json()
     assert task["status"] == "in_progress"
+    assert marker["review_rejected_at"]
 
     # 再次提交清除驳回标记，允许进入下一轮评审
     assert (await client.post(
         f"{API}/tasks/T-RJ/submit", json={"summary": "rework"},
         headers=auth_headers("qa-role"))).status_code == 200
+    conn = open_conn(app.state.db_path)
+    try:
+        marker = conn.execute(
+            "SELECT review_rejected_at FROM tasks WHERE id='T-RJ'").fetchone()
+    finally:
+        conn.close()
     task = (await client.get(f"{API}/tasks/T-RJ", headers=human_headers())).json()
     assert task["status"] == "in_review"
-    assert not task.get("review_rejected_at")
+    assert not marker["review_rejected_at"]
+
+
+async def test_rejected_task_reenters_review_when_workflow_completes_after_rejection(
+        client, app):
+    """返工 workflow 在驳回后再次完成 → 标记收敛，任务回到待评审。"""
+    await _make_review_task(client, app, "T-RWW")
+    rejected = await client.post(
+        f"{API}/tasks/T-RWW/review",
+        json={"approve": False, "feedback": "补证据"},
+        headers=human_headers())
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["status"] == "in_progress"
+
+    later = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
+    from anvil.scheduler import Scheduler
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE workflows SET status='done', finished_at=? WHERE task_id='T-RWW'",
+            (later,))
+        conn.commit()
+        Scheduler.__new__(Scheduler)._finalize_ready_tasks(conn)
+        marker = conn.execute(
+            "SELECT review_rejected_at FROM tasks WHERE id='T-RWW'").fetchone()
+    finally:
+        conn.close()
+
+    task = (await client.get(f"{API}/tasks/T-RWW", headers=human_headers())).json()
+    assert task["status"] == "in_review"
+    assert not marker["review_rejected_at"]
+
+
+async def test_rejected_task_stays_in_progress_while_rework_workflow_running(
+        client, app):
+    """返工 workflow 仍在跑 → 不清除标记，任务保持 in_progress。"""
+    await _make_review_task(client, app, "T-RWP")
+    rejected = await client.post(
+        f"{API}/tasks/T-RWP/review",
+        json={"approve": False, "feedback": "返工"},
+        headers=human_headers())
+    assert rejected.status_code == 200, rejected.text
+
+    from anvil.scheduler import Scheduler
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE workflows SET status='running', finished_at=NULL "
+            "WHERE task_id='T-RWP'")
+        conn.commit()
+        Scheduler.__new__(Scheduler)._finalize_ready_tasks(conn)
+        marker = conn.execute(
+            "SELECT review_rejected_at FROM tasks WHERE id='T-RWP'").fetchone()
+    finally:
+        conn.close()
+
+    task = (await client.get(f"{API}/tasks/T-RWP", headers=human_headers())).json()
+    assert task["status"] == "in_progress"
+    assert marker["review_rejected_at"]
 
 
 async def test_review_approve_closes_active_runs(client, app):
@@ -99,5 +168,38 @@ async def test_review_approve_closes_active_runs(client, app):
     try:
         status = conn.execute("SELECT status FROM runs WHERE id='R-SUSP'").fetchone()["status"]
         assert status == "completed"
+    finally:
+        conn.close()
+
+
+async def test_review_approve_applies_shared_completion_side_effects(client, app):
+    """通过最终评审后走共享完成副作用：经验捕获 + 下游交接通知。"""
+    await _make_review_task(client, app, "T-CS")
+    created = await client.post(
+        f"{API}/tasks",
+        json=task_payload(id_="T-DOWN", assignees=["qa-role"]),
+        headers=human_headers())
+    assert created.status_code == 201, created.text
+    assert (await client.post(
+        f"{API}/tasks/T-DOWN/deps", json={"depends_on": ["T-CS"]},
+        headers=human_headers())).status_code == 200
+
+    approved = await client.post(
+        f"{API}/tasks/T-CS/review", json={"approve": True}, headers=human_headers())
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "done"
+
+    conn = open_conn(app.state.db_path)
+    try:
+        mentions = [json.loads(row["payload_json"]) for row in conn.execute(
+            "SELECT payload_json FROM events WHERE task_id='T-DOWN' "
+            "AND event_type='message.mention' ORDER BY id")]
+        assert any(
+            item.get("target") == "qa-role"
+            and "上游任务 T-CS 已完成" in str(item.get("message") or "")
+            for item in mentions), mentions
+        assert conn.execute(
+            "SELECT 1 FROM knowledge_captures WHERE task_id='T-CS' "
+            "AND trigger='completion'").fetchone() is not None
     finally:
         conn.close()

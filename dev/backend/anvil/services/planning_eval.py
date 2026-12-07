@@ -616,6 +616,8 @@ def production_metrics(conn: sqlite3.Connection) -> dict:
             latencies.append(delta)
 
     distinct_tasks = len(by_task)
+    from . import metrics as metrics_service
+    acceptance = metrics_service.acceptance_step_metrics(conn)
     return {
         "workflow_drafts": {
             "total": len(drafts),
@@ -640,4 +642,5 @@ def production_metrics(conn: sqlite3.Connection) -> dict:
                     if latencies else 0.0),
             "median": round(_median(latencies), 1),
         },
+        **acceptance,
     }

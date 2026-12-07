@@ -8,6 +8,7 @@ from anvil.services import reconcile
 from anvil.services import tasks as tasks_service
 
 OLD = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+RECENT = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
 
 
 def _seed(conn) -> None:
@@ -468,6 +469,128 @@ def test_repair_stale_workflows_skips_waiting_added_after_report(tmp_path):
 
         assert result["changed"] == 0
         assert _workflow_status(conn) == "running"
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Ticket #288: pending_human packets / submitted decision+gate steps are HITL
+# waits, not stale; staleness uses the latest real workflow/step/run activity.
+# ---------------------------------------------------------------------------
+
+def _seed_step(conn, *, wid="W1", step_id="S1", status="running", gate=0,
+               kind="task", updated_at=OLD) -> None:
+    conn.execute(
+        "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
+        "status, gate, kind, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+        (wid, step_id, "step", "dev", status, gate, kind, updated_at))
+    conn.commit()
+
+
+def _seed_packet(conn, *, pid="P1", wid="W1", task_id="T1", step_id="S1",
+                 status="pending_human") -> None:
+    conn.execute(
+        "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, "
+        "step_id, kind, status, authority, question, created_at) "
+        "VALUES (?,?,?,1,?,'decision',?,'human','q?',?)",
+        (pid, task_id, wid, step_id, status, OLD))
+    conn.commit()
+
+
+def _packet_status(conn, pid="P1") -> str:
+    return conn.execute(
+        "SELECT status FROM gate_packets WHERE id=?", (pid,)).fetchone()[0]
+
+
+def test_report_excludes_workflow_waiting_on_pending_decision_packet(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        _seed_step(conn, status="running", kind="decision")
+        _seed_packet(conn)
+
+        assert reconcile.report(conn)["counts"]["stale_workflows"] == 0
+        included = reconcile.report(conn, include_waiting_human=True)
+        assert included["counts"]["stale_workflows"] == 1
+    finally:
+        conn.close()
+
+
+def test_report_excludes_submitted_decision_step_with_pending_packet(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        _seed_step(conn, status="submitted", kind="decision")
+        _seed_packet(conn)
+
+        assert reconcile.report(conn)["counts"]["stale_workflows"] == 0
+    finally:
+        conn.close()
+
+
+def test_report_excludes_workflow_with_submitted_gate_step(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        _seed_step(conn, status="submitted", gate=1)
+
+        assert reconcile.report(conn)["counts"]["stale_workflows"] == 0
+    finally:
+        conn.close()
+
+
+def test_repair_does_not_terminate_workflow_waiting_on_pending_packet(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        _seed_step(conn, status="submitted", kind="decision")
+        _seed_packet(conn)
+
+        result = reconcile.repair(conn, "stale_workflows")
+
+        assert result["changed"] == 0
+        assert _workflow_status(conn) == "running"
+        assert _packet_status(conn) == "pending_human"
+    finally:
+        conn.close()
+
+
+def test_report_uses_recent_step_activity_for_staleness(tmp_path):
+    """An old workflow row with a recently updated step is still live."""
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)                      # workflow row is OLD
+        _seed_step(conn, status="running", updated_at=RECENT)
+
+        assert reconcile.report(conn)["counts"]["stale_workflows"] == 0
+    finally:
+        conn.close()
+
+
+def test_report_uses_recent_run_activity_for_staleness(tmp_path):
+    """An old workflow row with a recently started run is still live."""
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)                      # workflow row is OLD
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, workflow_id, status, "
+            "started_at) VALUES ('R-recent','dev','T1','W1','running',?)",
+            (RECENT,))
+        conn.commit()
+
+        assert reconcile.report(conn)["counts"]["stale_workflows"] == 0
+    finally:
+        conn.close()
+
+
+def test_report_still_flags_workflow_with_only_old_activity(tmp_path):
+    """Existing behaviour: genuinely idle workflows stay stale."""
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        _seed_step(conn, status="running", updated_at=OLD)
+
+        assert reconcile.report(conn)["counts"]["stale_workflows"] == 1
     finally:
         conn.close()
 

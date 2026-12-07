@@ -797,6 +797,29 @@ anvil migrate-1.8x --from anvil-v4.db --to anvil-v5.db \
 - 回退边界、对账字段与 Windows 路径说明见
   [`docs/migration-v1.8x.md`](migration-v1.8x.md)。
 
+## 10.2 存量卡死任务修复：`anvil migrate-stuck-tasks`
+
+```bash
+anvil migrate-stuck-tasks --db data/anvil.db [--json]           # dry-run（默认）
+anvil migrate-stuck-tasks --db data/anvil.db \
+  --apply --task-id T-123 [--task-id T-456]                     # 白名单执行
+anvil migrate-stuck-tasks --db data/anvil.db \
+  --apply --task-ids T-123,T-456
+```
+
+- 默认只读 dry-run：输出任务 id/标题/状态、最新 workflow 状态与终止原因、
+  terminated workflow 上的遗留 `pending_human` 决策包、`review_rejected_at`
+  及建议动作；不写任何状态或审计。
+- `--apply` 必须显式给出白名单；执行前先写在线备份到 `<db目录>/backups/`，
+  备份失败则拒绝执行。白名单中的任务仍会重新校验当前条件，
+  不满足条件的任务保持原样。
+- 修复动作：supersede 已终止 workflow 的遗留决策包；把最新 workflow 已终止且
+  无其他 running workflow 的 `in_progress` 任务落 `closed`（可 `task reopen`）；
+  仅在返工于驳回之后完成时清除 `review_rejected_at`。
+- 每个变更写 `migration.*` 审计（actor=system，含 before/after 与原因）；
+  重跑幂等，不会重复审计或覆盖已修复状态。
+- 该命令不会在启动或后台 tick 自动运行，必须由操作者显式执行。
+
 ## 11. 常见错误与处理
 
 | 错误 | 含义 | 下一步 |

@@ -12,6 +12,16 @@ import { PageHeader } from "../components/ui";
 import { globalRoleState, roleStatusFromServer, taskRoleState, type StatusTone } from "../roleStatus";
 import { TASK_STATUS_META, runStatusLabel } from "../statusPresentation";
 import {
+  awaitingHumanActionHref,
+  awaitingHumanBadge,
+  awaitingHumanReasonLabel,
+  isDerivedWaiting,
+  isTaskCardDraggable,
+  lobbyColumnFor,
+  showsTaskReviewActions,
+  TASK_REVIEW_BADGE,
+} from "../awaitingHuman";
+import {
   TASK_STATUSES,
   type RunStatus,
   type TaskStatus,
@@ -338,7 +348,8 @@ export function Lobby() {
     ) as Record<TaskStatus, Task[]>;
     for (const task of tasks) {
       if (task.parent_id) continue;
-      grouped[task.status]?.push(task);
+      // 派生「待人工确认」卡片进入「待评审」列；tasks.status 不变。
+      grouped[lobbyColumnFor(task)]?.push(task);
     }
     return grouped;
   }, [tasks]);
@@ -404,11 +415,14 @@ export function Lobby() {
                 </h2>
                 {columnWindow.visible.map((t) => {
                   const summary = taskSummaries.get(t.id);
+                  const derived = isDerivedWaiting(t);
+                  const reviewing = showsTaskReviewActions(t);
                   return (
                   <div
                     key={t.id}
                     className="card"
-                    draggable
+                    // 派生卡片不可拖拽：避免误拖到「完成」触发无效的任务级评审。
+                    draggable={isTaskCardDraggable(t)}
                     onDragStart={() => setDragId(t.id)}
                     onDragEnd={() => setDragId(null)}
                   >
@@ -502,10 +516,20 @@ export function Lobby() {
                         </div>
                       )}
                     </a>
-                    {status === "in_review" && (
+                    {reviewing && (
                       <div className="card-meta" style={{ marginTop: 2 }}>
                         <a className="badge review-flag" href="/inbox" draggable={false}
-                          title="进入收件箱处理"><Icon name="clock" /> 等人类评审</a>
+                          title="进入收件箱做任务级评审"><Icon name="clock" /> {TASK_REVIEW_BADGE}</a>
+                      </div>
+                    )}
+                    {derived && (
+                      <div className="card-meta" style={{ marginTop: 2, gap: 6, alignItems: "center" }}>
+                        <span className="badge review-flag awaiting-human-flag"
+                          title={`工作流仍在运行，等待你处理：${awaitingHumanReasonLabel(t.awaiting_human_reason)}`}>
+                          <Icon name="clock" /> {awaitingHumanBadge(t.awaiting_human_reason)}
+                        </span>
+                        <a className="small button-like" href={awaitingHumanActionHref(t)}
+                          draggable={false} title="打开待处理项">去确认</a>
                       </div>
                     )}
                     {status === "todo" && (t.assignees?.length ?? 0) > 0 && (
@@ -558,7 +582,7 @@ export function Lobby() {
                         >提交评审</button>
                       </div>
                     )}
-                    {status === "in_review" && (
+                    {reviewing && (
                       <div className="card-actions">
                         <button className="small" onClick={() => act(t.id, () => api.reviewTask(t.id, true))} disabled={busy === t.id}>通过</button>
                         <button className="small danger" onClick={() => act(t.id, () => api.reviewTask(t.id, false))} disabled={busy === t.id}>驳回</button>

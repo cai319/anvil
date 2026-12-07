@@ -20,6 +20,29 @@ logger = logging.getLogger("anvil.services.workflow")
 STEP_DONE = ("approved", "skipped")
 
 
+def definition_accepts_task_ids(definition: dict | None) -> set[str]:
+    """定义 JSON 中声明 ``accepts_task`` 的步骤 id（兼容 steps/children）。
+
+    只允许终止静态 decision 步骤；运行时从定义读取，不落 workflow_steps 列
+    （ADR-0010）。
+    """
+    if not isinstance(definition, dict):
+        return set()
+    steps = definition.get("steps")
+    if not isinstance(steps, list):
+        steps = definition.get("children")
+    if not isinstance(steps, list):
+        return set()
+    out: set[str] = set()
+    for step in steps:
+        if not isinstance(step, dict) or not step.get("accepts_task"):
+            continue
+        sid = str(step.get("id") or step.get("step_id") or "").strip()
+        if sid:
+            out.add(sid)
+    return out
+
+
 def cycle_key_of(step: dict) -> str:
     """slice 所属 cycle：显式 cycle_key → 平铺步骤自成一 cycle。"""
     return str(step.get("cycle_key") or step.get("step_id") or "")
@@ -173,6 +196,14 @@ def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
     d = dict(r)
     d["definition"] = jloads(d.get("definition_json") or "{}", {})
     d["steps"] = _steps(conn, wid)
+    # Flag off makes accepts_task inert everywhere: the API must not advertise
+    # an acceptance step while approval still follows the old review path.
+    accepts_ids = (definition_accepts_task_ids(d["definition"])
+                   if getattr(config, "ACCEPTANCE_STEP_ENABLED", False)
+                   else set())
+    if accepts_ids:
+        for step in d["steps"]:
+            step["accepts_task"] = str(step.get("step_id")) in accepts_ids
     return normalize_workflow_payload(d)
 
 

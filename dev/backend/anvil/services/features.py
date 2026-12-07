@@ -314,6 +314,21 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="workflow",
     ),
     FeatureFlag(
+        key="acceptance_step",
+        attr="ACCEPTANCE_STEP_ENABLED",
+        title="显式验收步骤（model A）",
+        summary="终止 decision 步骤声明 accepts_task；人工批准即任务验收，直接 done。",
+        description=(
+            "开启后：工作流定义可在终止静态 decision 步骤（kind=decision，"
+            "authority=human|joint）声明 accepts_task。人工批准该步骤前先做与任务"
+            "终审相同的就绪检查（问题板完成且 findings 已确认、无未完成子任务、"
+            "无其他 running workflow）；就绪则任务直接 done，驳回仍走 on_reject "
+            "返工，joint 下 AI 只记录建议。关闭后：批准 decision 步骤仍按旧路径"
+            "进入任务级最终评审；已通过验收的任务保持 done（有审计）。"
+        ),
+        category="workflow",
+    ),
+    FeatureFlag(
         key="restart_recovery_recurring",
         attr="RESTART_RECOVERY_RECURRING",
         title="重启恢复每 tick 重试（v1.70）",
@@ -440,6 +455,15 @@ def set_flag(conn: sqlite3.Connection, key: str, value: object, *,
             "restored_default": restored_default,
         }),
         now=now)
+    # #293: enabling the rollout installs the built-in audit template right
+    # away; disabling leaves it installed but runtime-inert (get_workflow,
+    # human_wait and the planner all gate on the flag).
+    if enabled and key == "acceptance_step":
+        try:
+            from . import templates as template_service
+            template_service.ensure_builtin_templates(conn, enabled=True)
+        except Exception:  # noqa: BLE001 —— 模板安装失败不阻断开关切换
+            logger.exception("failed to install built-in acceptance template")
     conn.commit()
     logger.info(
         "feature toggle actor=%s key=%s previous=%s value=%s restored_default=%s",
