@@ -314,6 +314,21 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="workflow",
     ),
     FeatureFlag(
+        key="acceptance_step",
+        attr="ACCEPTANCE_STEP_ENABLED",
+        title="显式验收步骤（model A）",
+        summary="终止 decision 步骤声明 accepts_task；人工批准即任务验收，直接 done。",
+        description=(
+            "开启后：工作流定义可在终止静态 decision 步骤（kind=decision，"
+            "authority=human|joint）声明 accepts_task。人工批准该步骤前先做与任务"
+            "终审相同的就绪检查（问题板完成且 findings 已确认、无未完成子任务、"
+            "无其他 running workflow）；就绪则任务直接 done，驳回仍走 on_reject "
+            "返工，joint 下 AI 只记录建议。关闭后：批准 decision 步骤仍按旧路径"
+            "进入任务级最终评审；已通过验收的任务保持 done（有审计）。"
+        ),
+        category="workflow",
+    ),
+    FeatureFlag(
         key="restart_recovery_recurring",
         attr="RESTART_RECOVERY_RECURRING",
         title="重启恢复每 tick 重试（v1.70）",

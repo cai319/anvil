@@ -164,6 +164,22 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             conn.commit()
             return get_workflow(conn, wid)  # type: ignore[return-value]
 
+        acceptance_result = None
+        if approve and step.get("accepts_task"):
+            if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
+                # 开关关闭：保持旧路径（decision 通过 -> workflow done -> in_review）。
+                pass
+            elif not is_human:
+                raise PermissionError(
+                    f"step {step_id} is the task acceptance step; "
+                    "only a human can approve it")
+            else:
+                acceptance_result = _acceptance_readiness(conn, wf, wid)
+                if acceptance_result["blockers"]:
+                    raise ConflictError(
+                        "acceptance_blocked: "
+                        + "; ".join(acceptance_result["blockers"]))
+
         if approve:
             # #33 decision 步骤也可能声明产物 spec：通过前按共享分支复验。
             # 复验通常已在全局锁外完成，锁内仅在 spec 变化时重跑。
@@ -215,10 +231,28 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 verdicts=built_verdicts,
                 commit=False,
             )
+            if acceptance_result is not None:
+                ledger.emit_audit(
+                    conn, role_slug=role or "human", task_id=wf["task_id"],
+                    action="workflow.acceptance",
+                    payload=jdumps({
+                        "task_id": wf["task_id"],
+                        "workflow_id": wid,
+                        "execution_no": wf.get("execution_no"),
+                        "step_id": step_id,
+                        "packet_id": packet.get("id") if packet else None,
+                        "actor": role,
+                        "actor_type": "human",
+                        "authority": authority,
+                        "readiness": acceptance_result,
+                        "feedback": feedback,
+                        "timestamp": now,
+                    }),
+                    now=now)
             leases.release(conn, step.get("lease_id"), commit=False)
             conn.commit()
             record_slice_completion(conn, wf, step, step.get("role_slug") or role or "system")
-            _finalize_if_done(conn, wid)
+            _finalize_if_done(conn, wid, actor=role)
             return get_workflow(conn, wid)  # type: ignore[return-value]
 
         count = int(step.get("rework_count") or 0)
@@ -909,6 +943,60 @@ def gates(conn: sqlite3.Connection) -> list[dict]:
         conn, kinds=("task", "plan_slices"))
 
 
+def _acceptance_readiness(conn: sqlite3.Connection, wf: dict,
+                          wid: str) -> dict:
+    """验收步骤批准前的就绪检查；与任务终审共用 task_finalization_blockers。"""
+    from . import tasks as tasks_service
+    blockers = tasks_service.task_finalization_blockers(
+        conn, wf["task_id"], workflow_id=wid, exclude_workflow_id=wid)
+    return {"ready": not blockers, "blockers": blockers}
+
+
+def task_requires_final_review(conn: sqlite3.Connection, task_id: str) -> bool:
+    """唯一判决点：任务是否还需要任务级最终评审。
+
+    仅当最新 workflow 已批准一个 ``accepts_task`` 步骤时返回 False（验收即完成）；
+    开关关闭时恒为 True，保持旧行为。
+    """
+    if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
+        return True
+    latest = conn.execute(
+        "SELECT id FROM workflows WHERE task_id=? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
+    if latest is None:
+        return True
+    wf = get_workflow(conn, latest["id"])
+    if wf is None:
+        return True
+    for step in wf.get("steps") or []:
+        if step.get("accepts_task") and step.get("status") == "approved":
+            return False
+    return True
+
+
+def _complete_accepted_task(conn: sqlite3.Connection, task_id: str, *,
+                            actor: str | None = None) -> bool:
+    """验收步骤已批准：就绪则通过共享 side effects 把任务直接置为 done。"""
+    from . import tasks as tasks_service
+    blockers = tasks_service.task_finalization_blockers(conn, task_id)
+    if blockers:
+        return False
+    now = now_iso()
+    moved = tasks_service.transition_task(
+        conn, task_id, "done", from_statuses=("in_progress", "todo"),
+        fields={"lease_expires_at": None, "review_rejected_at": None}, now=now)
+    if not moved:
+        return False
+    conn.execute(
+        "UPDATE task_role_claims SET status='approved', updated_at=? "
+        "WHERE task_id=? AND status IN ('pending','working','claimed','submitted')",
+        (now, task_id))
+    conn.commit()
+    tasks_service.complete_task_side_effects(
+        conn, task_id, actor=actor, rsi_source="acceptance")
+    return True
+
+
 def task_review_blocker(conn: sqlite3.Connection, task_id: str) -> str | None:
     """返回 task 不能进入最终评审的原因；None 表示可以进入。"""
     task = conn.execute(
@@ -942,11 +1030,16 @@ def task_review_blocker(conn: sqlite3.Connection, task_id: str) -> str | None:
     return None
 
 
-def finalize_task_review_if_ready(conn: sqlite3.Connection, task_id: str) -> bool:
-    """把任务推进到最终人工评审；问题板未完成时保持 in_progress。
+def finalize_task_review_if_ready(conn: sqlite3.Connection, task_id: str,
+                                  *, actor: str | None = None) -> bool:
+    """任务收口：有已批准验收步骤则直接 done，否则推进到最终人工评审。
 
     幂等：任务已 in_review/done 或最新 workflow 尚未 done 时不做任何事。
+    “是否需要任务级评审”只由 ``task_requires_final_review`` 决定，其它状态逻辑
+    不重复该分支。
     """
+    if not task_requires_final_review(conn, task_id):
+        return _complete_accepted_task(conn, task_id, actor=actor)
     if task_review_blocker(conn, task_id) is not None:
         return False
     task = conn.execute(
@@ -978,7 +1071,8 @@ def finalize_task_review_if_ready(conn: sqlite3.Connection, task_id: str) -> boo
     return True
 
 
-def _finalize_if_done(conn: sqlite3.Connection, wid: str) -> None:
+def _finalize_if_done(conn: sqlite3.Connection, wid: str,
+                      *, actor: str | None = None) -> None:
     """所有步骤完成 → workflow done；问题板完成后再进入最终人工评审。
 
     读/写必须在同一把 task 生命周期锁和 BEGIN IMMEDIATE 内完成，并且 UPDATE
@@ -1019,7 +1113,8 @@ def _finalize_if_done(conn: sqlite3.Connection, wid: str) -> None:
             conn.rollback()
             raise
         try:
-            if not finalize_task_review_if_ready(conn, wf["task_id"]):
+            if not finalize_task_review_if_ready(
+                    conn, wf["task_id"], actor=actor):
                 blocker = task_review_blocker(conn, wf["task_id"])
                 if blocker == "issue_board":
                     # 只有问题板未完成才给 reviewer 创建 findings run；其它原因

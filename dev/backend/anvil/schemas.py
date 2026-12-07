@@ -401,6 +401,8 @@ class WorkflowStepOut(BaseModel):
     recovery_count: int = 0
     next_retry_at: str | None = None
     kind: str = "task"
+    # #291：终止静态 decision 步骤声明验收；人工批准即任务验收。
+    accepts_task: bool = False
     on_reject: list[str] = Field(default_factory=list)
     max_rework: int = 0
     rework_count: int = 0

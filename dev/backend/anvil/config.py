@@ -482,6 +482,9 @@ CONTEXT_ASSEMBLER_V2 = PLANNING_V2 and _env(
 # v1.8x #221：Slice 冷唤醒改用公开 context_packet（按地址必选/可选区块）。
 # 默认关闭，旧 CIC/WakePacket 行为不变；缺少必选输入时回退旧路径并记录 blocked。
 CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "0") == "1"
+# v1.8x #291：显式验收步骤（accepts_task）。默认关闭：批准终止 decision 步骤
+# 仍按旧路径收口到任务级最终评审。
+ACCEPTANCE_STEP_ENABLED = _env("ANVIL_ACCEPTANCE_STEP", "0") == "1"
 MEMORY_PRINCIPLES_MAX_CHARS = int(
     _env("ANVIL_MEMORY_PRINCIPLES_MAX_CHARS", "2048"))
 
