@@ -77,9 +77,9 @@ from anvil import api_models
 # Re-captured for #287: additive awaiting_human/awaiting_human_reason fields on
 # TaskOut; no status values or routes change.
 # Re-captured for #291: additive accepts_task flag on WorkflowStepOut; no
-# status values or routes change. The v1.81.5 release commit re-pins
-# `info.version` and re-captures this hash.
-OPENAPI_SHA256 = "321a0d431556e729fddb2dffdd34fa4b96dd18f2817b25610a0133cf7cda6c5b"
+# status values or routes change.
+# Re-captured for v1.81.5: version-pinned `info.version` only.
+OPENAPI_SHA256 = "78c34e92ddd8d37325dc3105f4c9a14c8a58f47045018fcd5bb6ebd5f57f1ee8"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
