@@ -34,6 +34,7 @@ RESPONSIBILITIES: dict[str, set[str]] = {
         "heartbeat",
         "submit",
         "review",
+        "complete_task_side_effects",
         "accept_delegation",
         "reject_delegation",
         "cancel",
