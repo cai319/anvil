@@ -343,17 +343,19 @@ def test_workflow_predicate_sees_all_workflow_signals(conn):
     assert result.workflow_id == "W1"
 
 
-def test_reconcile_signal_subset_ignores_pending_packets(conn):
-    """Reconcile only honours the legacy/slice/suspended signals this release."""
+def test_reconcile_signal_subset_sees_pending_packets(conn):
+    """#288: reconcile must also honour pending decision packets."""
     _task(conn); _workflow(conn)
     _step(conn, status="running", kind="decision")
     _packet(conn)
     result = human_wait.workflow_awaiting_human(
         conn, "W1", "T1", signals=human_wait.RECONCILE_SIGNALS)
-    assert result.awaiting is False
+    assert result.awaiting is True
+    assert result.reason == "decision"
 
 
 @pytest.mark.parametrize("seed,reason", [
+    pytest.param(_seed_s2, "gate", id="gate"),
     pytest.param(_seed_s4, "mention", id="suspended"),
     pytest.param(_seed_s5, "slice_decision", id="slice"),
     pytest.param(_seed_s6, "mention", id="legacy"),
@@ -406,14 +408,14 @@ def test_reconcile_still_exempts_suspended_waiting_human(conn):
     assert reconcile._workflow_waiting_human(conn, "W1", "T1") is True
 
 
-def test_reconcile_does_not_yet_exempt_pending_packets(conn):
-    """Behaviour is unchanged in this prefactor; #4 broadens reconcile."""
+def test_reconcile_exempts_pending_packets(conn):
+    """#288: a workflow waiting on a pending_human packet is not stale."""
     from anvil.services import reconcile
 
     _task(conn); _workflow(conn)
     _step(conn, status="running", kind="decision")
     _packet(conn)
-    assert reconcile._workflow_waiting_human(conn, "W1", "T1") is False
+    assert reconcile._workflow_waiting_human(conn, "W1", "T1") is True
 
 
 def test_inbox_finding_item_uses_shared_board_signal(conn):
