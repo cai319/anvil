@@ -899,18 +899,14 @@ replan_step = replan_slice
 
 
 def gates(conn: sqlite3.Connection) -> list[dict]:
-    """待人工审核的 gate 步骤（供收件箱聚合）。"""
-    rows = conn.execute(
-        """SELECT s.workflow_id, s.step_id, s.title, s.role_slug, s.summary, s.updated_at,
-                  w.task_id, t.title AS task_title
-             FROM workflow_steps s
-             JOIN workflows w ON w.id = s.workflow_id
-             LEFT JOIN tasks t ON t.id = w.task_id
-            WHERE s.gate=1 AND s.status='submitted' AND w.status='running'
-              AND COALESCE(s.kind,'task') IN ('task','plan_slices')
-            ORDER BY s.updated_at"""
-    ).fetchall()
-    return [dict(r) for r in rows]
+    """待人工审核的 gate 步骤（供收件箱聚合）。
+
+    Detection is centralised in ``services.human_wait`` (#286); the kind scope
+    preserves the original inbox/caller behaviour.
+    """
+    from . import human_wait
+    return human_wait.submitted_gate_steps(
+        conn, kinds=("task", "plan_slices"))
 
 
 def task_review_blocker(conn: sqlite3.Connection, task_id: str) -> str | None:

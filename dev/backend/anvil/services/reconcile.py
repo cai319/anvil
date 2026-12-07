@@ -36,46 +36,15 @@ def _workflow_waiting_human(conn: sqlite3.Connection, workflow_id: str,
                             task_id: str | None) -> bool:
     """该 running workflow 是否正在等人类，而不是陈旧。
 
-    三种信号都认：新的 pending 决策、旧式 suspended/waiting_human run、以及
-    更旧的「最后一条 @human 无人回复」启发式。任务已结束或归档时不豁免，
-    避免等待中的 workflow 永久残留。
+    判定统一由 ``services.human_wait`` 提供；本调用方只声明它关心的信号
+    子集（``RECONCILE_SIGNALS``）。本版保持既有行为不变：pending 决策包和
+    submitted gate/decision 步骤的接入是后续 stale-detection ticket 的工作。
+    任务已结束或归档时不豁免，避免等待中的 workflow 永久残留。
     """
-    if not task_id:
-        return False
-    task = conn.execute(
-        "SELECT status, archived_at FROM tasks WHERE id=?", (task_id,)).fetchone()
-    if task is None:
-        return False
-    if (str(task["status"] or "") in ("done", "closed")
-            or task["archived_at"]):
-        return False
-
-    from . import slice_decisions
-    if slice_decisions.pending_for_workflow(conn, workflow_id):
-        return True
-
-    suspended = conn.execute(
-        "SELECT 1 FROM runs WHERE workflow_id=? AND status='suspended' "
-        "AND suspend_kind=? LIMIT 1",
-        (workflow_id, WAITING_HUMAN_SUSPEND_KIND)).fetchone()
-    if suspended is not None:
-        return True
-
-    # legacy：decision_requests 之前的 @human 等待仍由时间线启发式识别。
-    from . import tasks as tasks_service
-    runs = conn.execute(
-        "SELECT role_slug, step_id, cycle_key, started_at FROM runs "
-        "WHERE workflow_id=? AND status IN ('running','submitted')",
-        (workflow_id,)).fetchall()
-    for run in runs:
-        if not run["role_slug"]:
-            continue
-        if tasks_service.waiting_for_human(
-                conn, task_id, run["role_slug"],
-                slice_key=run["cycle_key"], step_id=run["step_id"],
-                since=run["started_at"]):
-            return True
-    return False
+    from . import human_wait
+    return human_wait.workflow_awaiting_human(
+        conn, workflow_id, task_id,
+        signals=human_wait.RECONCILE_SIGNALS).awaiting
 
 
 def _parse(value) -> datetime | None:

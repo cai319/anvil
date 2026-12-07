@@ -116,6 +116,10 @@ def get(conn: sqlite3.Connection, tid: str) -> dict | None:
     d["source_repo"] = ws["source_repo"] if ws is not None else None
     d["task_workspace"] = dict(ws) if ws is not None else None
     knowledge_binding.attach_bindings(conn, [d])
+    # Derived, display-only waiting state (shared predicate, #286). Additive
+    # fields; ``tasks.status`` semantics stay untouched.
+    from .. import human_wait
+    d.update(human_wait.task_awaiting_human(conn, d).as_fields())
     return d
 
 def list_delegations(conn: sqlite3.Connection, parent_id: str) -> list[dict]:
@@ -256,6 +260,9 @@ def list_all(conn: sqlite3.Connection, status: str | None = None, assignee: str 
     tasks = [_with_deps(conn, _row(r)) for r in conn.execute(q, params)]
     _attach_dispatch_status(conn, tasks)
     _attach_workspaces(conn, tasks)
+    # Batched so the lobby list path stays O(1) in queries (see human_wait).
+    from .. import human_wait
+    human_wait.attach_awaiting_human(conn, tasks)
     return knowledge_binding.attach_bindings(conn, tasks)
 
 def update(conn: sqlite3.Connection, tid: str, **fields) -> dict | None:

@@ -1,0 +1,447 @@
+"""Shared "is the latest workflow waiting on a human?" predicate (#286).
+
+The predicate is the single source of truth used by reconcile, the inbox and
+the task read model. These tests lock every signal (S1-S7) and the important
+negative cases (N1-N7) from the HITL spec's predicate table.
+
+Signals:
+  S1 pending_human decision packet on a running workflow
+  S2 gate=1 step in ``submitted``
+  S3 decision step in ``submitted`` with a pending packet
+  S4 suspended run with ``suspend_kind='waiting_human'``
+  S5 pending slice-level ``decision_requests`` row
+  S6 legacy role->human mention with no human activity after it
+  S7 issue board completed with at least one ``submitted`` finding
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from anvil.db import connect
+from anvil.services import human_wait
+from anvil.services import tasks as tasks_service
+
+OLD = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+NOW = datetime.now(timezone.utc).isoformat()
+
+
+# ---------------------------------------------------------------------------
+# Seed helpers
+# ---------------------------------------------------------------------------
+
+def _task(conn, tid="T1", *, status="in_progress", archived_at=None) -> None:
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, archived_at, scope_paths_json, "
+        "acceptance_json, created_at, updated_at) VALUES (?,?,?,?,'[]','[]',?,?)",
+        (tid, "t", status, archived_at, OLD, OLD))
+    conn.commit()
+
+
+def _workflow(conn, wid="W1", tid="T1", *, status="running") -> None:
+    conn.execute(
+        "INSERT INTO workflows (id, task_id, definition_json, status, "
+        "created_at, updated_at) VALUES (?,?,'{}',?,?,?)",
+        (wid, tid, status, OLD, OLD))
+    conn.commit()
+
+
+def _step(conn, wid="W1", step_id="S1", *, status="running", gate=0,
+          kind="task", role="dev") -> None:
+    conn.execute(
+        "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
+        "status, gate, kind, submitted_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (wid, step_id, "step", role, status, gate, kind,
+         OLD if status == "submitted" else None, OLD))
+    conn.commit()
+
+
+def _packet(conn, *, pid="P1", wid="W1", task_id="T1", step_id="S1",
+            status="pending_human", kind="decision") -> None:
+    conn.execute(
+        "INSERT INTO gate_packets (id, task_id, workflow_id, execution_no, "
+        "step_id, kind, status, authority, question, created_at) "
+        "VALUES (?,?,?,1,?,?,?,'human','q?',?)",
+        (pid, task_id, wid, step_id, kind, status, OLD))
+    conn.commit()
+
+
+def _run(conn, *, rid="R1", wid="W1", task_id="T1", role="dev",
+         status="suspended", suspend_kind=None, step_id="S1",
+         cycle_key=None, started_at=OLD) -> None:
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, workflow_id, step_id, "
+        "cycle_key, status, suspend_kind, started_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (rid, role, task_id, wid, step_id, cycle_key, status, suspend_kind,
+         started_at))
+    conn.commit()
+
+
+def _slice_decision(conn, *, did="D1", wid="W1", task_id="T1", state="pending",
+                    slice_id="S1") -> None:
+    conn.execute(
+        "INSERT INTO decision_requests (id, task_id, workflow_id, execution_no, "
+        "slice_id, questions_json, state, created_at) "
+        "VALUES (?,?,?,1,?,'[]',?,?)",
+        (did, task_id, wid, slice_id, state, OLD))
+    conn.commit()
+
+
+def _board(conn, task_id="T1", *, status="completed") -> None:
+    conn.execute(
+        "INSERT INTO task_finding_boards (task_id, status, created_at, "
+        "updated_at, completed_at) VALUES (?,?,?,?,?)",
+        (task_id, status, OLD, OLD, OLD if status == "completed" else None))
+    conn.commit()
+
+
+def _finding(conn, fid="F1", task_id="T1", *, status="submitted") -> None:
+    conn.execute(
+        "INSERT INTO task_findings (id, task_id, author_role, status, "
+        "created_at, updated_at) VALUES (?,?,'reviewer',?,?,?)",
+        (fid, task_id, status, OLD, OLD))
+    conn.commit()
+
+
+def _human_mention(conn, task_id="T1", role="dev", *, step_id="S1",
+                   wid="W1") -> None:
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, workflow_id, step_id, "
+        "status, started_at) VALUES ('R-legacy',? ,? ,? ,?,'running',?)",
+        (role, task_id, wid, step_id, OLD))
+    conn.commit()
+    tasks_service.mention(conn, task_id, role, "human", "请确认",
+                          step_id=step_id, run_id="R-legacy")
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = connect(str(tmp_path / "human-wait.db"))
+    try:
+        yield c
+    finally:
+        c.close()
+
+
+def _task_model(conn, tid="T1") -> dict:
+    return tasks_service.get(conn, tid)
+
+
+# ---------------------------------------------------------------------------
+# S1-S7: every signal produces the documented reason.
+# ---------------------------------------------------------------------------
+
+def _seed_s1(conn):
+    _task(conn); _workflow(conn)
+    _step(conn, status="running", kind="decision")
+    _packet(conn)
+
+
+def _seed_s2(conn):
+    _task(conn); _workflow(conn)
+    _step(conn, status="submitted", gate=1, kind="task")
+
+
+def _seed_s3(conn):
+    _task(conn); _workflow(conn)
+    _step(conn, status="submitted", kind="decision")
+    _packet(conn)
+
+
+def _seed_s4(conn):
+    _task(conn); _workflow(conn)
+    _run(conn, status="suspended", suspend_kind="waiting_human")
+
+
+def _seed_s5(conn):
+    _task(conn); _workflow(conn)
+    _slice_decision(conn)
+
+
+def _seed_s6(conn):
+    _task(conn); _workflow(conn)
+    _human_mention(conn)
+
+
+def _seed_s7(conn):
+    _task(conn)
+    _workflow(conn, status="done")
+    _board(conn)
+    _finding(conn, status="submitted")
+
+
+SIGNAL_CASES = [
+    pytest.param(_seed_s1, "decision", id="S1-pending-decision-packet"),
+    pytest.param(_seed_s2, "gate", id="S2-gate-submitted"),
+    pytest.param(_seed_s3, "decision", id="S3-decision-submitted-pending-packet"),
+    pytest.param(_seed_s4, "mention", id="S4-suspended-waiting-human"),
+    pytest.param(_seed_s5, "slice_decision", id="S5-pending-slice-decision"),
+    pytest.param(_seed_s6, "mention", id="S6-legacy-human-mention"),
+    pytest.param(_seed_s7, "findings", id="S7-completed-board-submitted-finding"),
+]
+
+
+@pytest.mark.parametrize("seed,reason", SIGNAL_CASES)
+def test_latest_workflow_awaiting_human_signal(conn, seed, reason):
+    seed(conn)
+    result = human_wait.task_awaiting_human(conn, _task_model(conn))
+    assert result.awaiting is True
+    assert result.reason == reason
+
+
+@pytest.mark.parametrize("seed,reason", SIGNAL_CASES)
+def test_task_read_model_exposes_awaiting_human(conn, seed, reason):
+    """The read model calls the shared predicate and exposes its result."""
+    seed(conn)
+    task = tasks_service.get(conn, "T1")
+    assert task["awaiting_human"] is True
+    assert task["awaiting_human_reason"] == reason
+
+
+@pytest.mark.parametrize("seed,reason", SIGNAL_CASES)
+def test_task_list_uses_batched_predicate(conn, seed, reason):
+    seed(conn)
+    tasks = tasks_service.list_all(conn)
+    by_id = {t["id"]: t for t in tasks}
+    assert by_id["T1"]["awaiting_human"] is True
+    assert by_id["T1"]["awaiting_human_reason"] == reason
+
+
+# ---------------------------------------------------------------------------
+# Negative cases: no signal -> no derived wait.
+# ---------------------------------------------------------------------------
+
+def _seed_n1(conn):
+    """Running workflow with ordinary pending/running work."""
+    _task(conn); _workflow(conn)
+    _step(conn, step_id="S1", status="running")
+    _step(conn, step_id="S2", status="pending")
+
+
+def _seed_n2(conn):
+    """Board still in progress / changes requested -> role rework, not human."""
+    _task(conn)
+    _workflow(conn, status="done")
+    _board(conn, status="in_progress")
+    _finding(conn, status="submitted")
+
+
+def _seed_n3(conn):
+    """Open child/delegation task is not a human wait."""
+    _task(conn); _workflow(conn)
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, parent_id, type, scope_paths_json, "
+        "acceptance_json, created_at, updated_at) "
+        "VALUES ('T-CHILD','c','in_progress','T1','delegation','[]','[]',?,?)",
+        (OLD, OLD))
+    conn.commit()
+
+
+def _seed_n4(conn):
+    """review_rejected_at set, rework in progress -> no derived wait."""
+    _task(conn); _workflow(conn)
+    _step(conn, step_id="S1", status="running")
+    conn.execute("UPDATE tasks SET review_rejected_at=? WHERE id='T1'", (OLD,))
+    conn.commit()
+
+
+def _seed_n5(conn):
+    """Terminated workflow with an orphaned pending packet is not actionable."""
+    _task(conn)
+    _workflow(conn, status="terminated")
+    _step(conn, status="submitted", kind="decision")
+    _packet(conn)
+
+
+def _seed_n6(conn):
+    """in_review is already task-level review, not derived human wait."""
+    _task(conn, status="in_review"); _workflow(conn)
+    _step(conn, status="running", kind="decision")
+    _packet(conn)
+
+
+def _seed_n7(conn):
+    """Done task with leftover waiting row."""
+    _task(conn, status="done"); _workflow(conn)
+    _run(conn, status="suspended", suspend_kind="waiting_human")
+
+
+NEGATIVE_CASES = [
+    pytest.param(_seed_n1, id="N1-automatic-work-remains"),
+    pytest.param(_seed_n2, id="N2-board-in-progress"),
+    pytest.param(_seed_n3, id="N3-open-child-task"),
+    pytest.param(_seed_n4, id="N4-review-rejected-rework"),
+    pytest.param(_seed_n5, id="N5-terminated-orphan-packet"),
+    pytest.param(_seed_n6, id="N6-task-in-review"),
+    pytest.param(_seed_n7, id="N7-task-done"),
+]
+
+
+@pytest.mark.parametrize("seed", NEGATIVE_CASES)
+def test_no_derived_wait_for_negative_cases(conn, seed):
+    seed(conn)
+    result = human_wait.task_awaiting_human(conn, _task_model(conn))
+    assert result.awaiting is False
+    assert result.reason is None
+    task = tasks_service.get(conn, "T1")
+    assert task["awaiting_human"] is False
+    assert task["awaiting_human_reason"] is None
+
+
+def test_only_latest_workflow_is_considered(conn):
+    """An older running workflow's pending packet must not leak."""
+    _task(conn)
+    _workflow(conn, wid="W-old", status="running")
+    _step(conn, wid="W-old", step_id="S-old", status="running", kind="decision")
+    _packet(conn, pid="P-old", wid="W-old", step_id="S-old")
+    _workflow(conn, wid="W-new", status="done")
+
+    result = human_wait.task_awaiting_human(conn, _task_model(conn))
+    assert result.awaiting is False
+
+
+def test_archived_task_is_not_waiting(conn):
+    _task(conn, archived_at=OLD); _workflow(conn)
+    _run(conn, status="suspended", suspend_kind="waiting_human")
+    assert human_wait.task_awaiting_human(
+        conn, _task_model(conn)).awaiting is False
+
+
+def test_findings_wait_does_not_require_running_workflow(conn):
+    """S7 is task/board-level: a completed board can wait on a done workflow."""
+    _task(conn, status="in_progress")
+    _workflow(conn, status="done")
+    _board(conn)
+    _finding(conn, status="submitted")
+    assert human_wait.task_awaiting_human(
+        conn, _task_model(conn)).reason == "findings"
+
+
+def test_board_without_submitted_findings_is_not_waiting(conn):
+    _task(conn)
+    _workflow(conn, status="done")
+    _board(conn)
+    _finding(conn, status="confirmed")
+    _finding(conn, fid="F2", status="false_positive")
+    assert human_wait.task_awaiting_human(
+        conn, _task_model(conn)).awaiting is False
+
+
+# ---------------------------------------------------------------------------
+# Workflow-level predicate + signal selection (reconcile keeps its subset).
+# ---------------------------------------------------------------------------
+
+def test_workflow_predicate_sees_all_workflow_signals(conn):
+    _task(conn); _workflow(conn)
+    _step(conn, status="running", kind="decision")
+    _packet(conn)
+    result = human_wait.workflow_awaiting_human(conn, "W1", "T1")
+    assert result.awaiting is True
+    assert result.reason == "decision"
+    assert result.workflow_id == "W1"
+
+
+def test_reconcile_signal_subset_ignores_pending_packets(conn):
+    """Reconcile only honours the legacy/slice/suspended signals this release."""
+    _task(conn); _workflow(conn)
+    _step(conn, status="running", kind="decision")
+    _packet(conn)
+    result = human_wait.workflow_awaiting_human(
+        conn, "W1", "T1", signals=human_wait.RECONCILE_SIGNALS)
+    assert result.awaiting is False
+
+
+@pytest.mark.parametrize("seed,reason", [
+    pytest.param(_seed_s4, "mention", id="suspended"),
+    pytest.param(_seed_s5, "slice_decision", id="slice"),
+    pytest.param(_seed_s6, "mention", id="legacy"),
+])
+def test_reconcile_signal_subset_still_sees_legacy_waits(conn, seed, reason):
+    seed(conn)
+    result = human_wait.workflow_awaiting_human(
+        conn, "W1", "T1", signals=human_wait.RECONCILE_SIGNALS)
+    assert result.awaiting is True
+    assert result.reason == reason
+
+
+def test_workflow_predicate_does_not_exempt_finished_task(conn):
+    _task(conn, status="done"); _workflow(conn)
+    _run(conn, status="suspended", suspend_kind="waiting_human")
+    assert human_wait.workflow_awaiting_human(
+        conn, "W1", "T1").awaiting is False
+
+
+def test_batch_matches_single_task_result(conn):
+    _task(conn, tid="T-decision"); _workflow(conn, wid="W-dec", tid="T-decision")
+    _step(conn, wid="W-dec", status="running", kind="decision")
+    _packet(conn, wid="W-dec", task_id="T-decision")
+
+    _task(conn, tid="T-findings")
+    _workflow(conn, wid="W-fin", tid="T-findings", status="done")
+    _board(conn, "T-findings")
+    _finding(conn, fid="F-fin", task_id="T-findings", status="submitted")
+
+    _task(conn, tid="T-idle"); _workflow(conn, wid="W-idle", tid="T-idle")
+
+    tasks = tasks_service.list_all(conn)
+    batch = human_wait.task_awaiting_human_batch(conn, tasks)
+    by_id = {t["id"]: t for t in tasks}
+    for tid in ("T-decision", "T-findings", "T-idle"):
+        single = human_wait.task_awaiting_human(conn, by_id[tid])
+        assert batch[tid].awaiting == single.awaiting
+        assert batch[tid].reason == single.reason
+
+
+# ---------------------------------------------------------------------------
+# Existing callers stay on the shared predicate.
+# ---------------------------------------------------------------------------
+
+def test_reconcile_still_exempts_suspended_waiting_human(conn):
+    from anvil.services import reconcile
+
+    _task(conn); _workflow(conn)
+    _run(conn, status="suspended", suspend_kind="waiting_human")
+    assert reconcile._workflow_waiting_human(conn, "W1", "T1") is True
+
+
+def test_reconcile_does_not_yet_exempt_pending_packets(conn):
+    """Behaviour is unchanged in this prefactor; #4 broadens reconcile."""
+    from anvil.services import reconcile
+
+    _task(conn); _workflow(conn)
+    _step(conn, status="running", kind="decision")
+    _packet(conn)
+    assert reconcile._workflow_waiting_human(conn, "W1", "T1") is False
+
+
+def test_inbox_finding_item_uses_shared_board_signal(conn):
+    """Existing inbox behaviour: only in_review boards surface as findings."""
+    from anvil.services import inbox
+
+    _task(conn, status="in_review")
+    _workflow(conn, status="done")
+    _board(conn)
+    _finding(conn, status="submitted")
+    items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "finding"]
+    assert [i["id"] for i in items] == ["finding:T1"]
+
+    conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
+    conn.commit()
+    items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "finding"]
+    assert items == []
+
+
+def test_inbox_gate_and_decision_items_still_surface(conn):
+    from anvil.services import inbox
+
+    _task(conn); _workflow(conn)
+    _step(conn, step_id="G1", status="submitted", gate=1, kind="task")
+    _step(conn, step_id="D1", status="submitted", kind="decision")
+    _packet(conn, pid="PD1", step_id="D1")
+
+    items = inbox.collect(conn)["items"]
+    kinds = {i["id"]: i["kind"] for i in items}
+    assert kinds.get("gate:W1:G1") == "gate"
+    assert kinds.get("decision:W1:D1") == "decision"
