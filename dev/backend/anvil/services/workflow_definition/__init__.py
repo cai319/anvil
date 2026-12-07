@@ -60,6 +60,7 @@ from .normalize import (  # noqa: F401
     _require_delivery_loop_dependency, _validate_nested_loop_kinds,
     _validate_loop_v2_placement, _v2_loop_limits, _validate_loop_v2_limits,
     _apply_loop_v2_schema, normalize_definition, _plan_steps,
+    validate_accepts_task_definition,
 )
 from .participants import (  # noqa: F401
     _phase_role, _collect_loop_roles, _workflow_roles, _validate_issue_board,

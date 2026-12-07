@@ -38,7 +38,8 @@ from .workflow_definition import (  # noqa: F401
     _workflow_roles, _validate_issue_board, _participant_roles, _definition_roles,
     definition_roles,
     preview_participant_sync, sync_workflow_participants, validate_role_coverage,
-    validate_definition, reject_legacy_top_level_loop, enforce_brief_coverage,
+    validate_definition, validate_accepts_task_definition,
+    reject_legacy_top_level_loop, enforce_brief_coverage,
     expand_brief_refs, enforce_brief_verification,
     terminate_running_workflows, _terminate_running_workflow,
     _clear_restarted_slice_contexts, create_workflow, _create_workflow_locked
@@ -63,7 +64,7 @@ from .workflow_review import (  # noqa: F401
     decide_step, _decide_step_locked, escalate_step, _escalate_step_locked,
     review_step, _review_step_locked, replan_slice, replan_step,
     _replan_slice_locked, gates, task_review_blocker,
-    finalize_task_review_if_ready, _finalize_if_done
+    task_requires_final_review, finalize_task_review_if_ready, _finalize_if_done
 )
 
 __all__ = [
@@ -73,6 +74,7 @@ __all__ = [
     'LOOP_HINT_PHASES', 'SLICE_ID_RE', 'LOOP_RESERVED_IDS', 'SLICE_COLLAB_RULE',
     'apply_slice_plan', 'preview_participant_sync', 'sync_workflow_participants',
     'definition_roles', 'validate_role_coverage', 'validate_definition',
+    'validate_accepts_task_definition',
     'reject_legacy_top_level_loop', 'enforce_brief_coverage',
     'expand_brief_refs', 'enforce_brief_verification',
     'terminate_running_workflows',
@@ -81,6 +83,7 @@ __all__ = [
     'renew_step_lease_for_run', 'submit_step', 'retry_step', 'check_step_run_restart',
     'rebind_run_to_step', 'fail_step', 'decide_step', 'escalate_step', 'review_step',
     'replan_slice', 'replan_step',
-    'gates', 'task_review_blocker', 'finalize_task_review_if_ready',
+    'gates', 'task_review_blocker', 'task_requires_final_review',
+    'finalize_task_review_if_ready',
     'workflow_state'
 ]

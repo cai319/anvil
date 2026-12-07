@@ -738,6 +738,94 @@ def normalize_definition(conn: sqlite3.Connection, definition: dict) -> dict:
     return normalize_definition_payload(definition)
 
 
+def _iter_loop_body_specs(steps: list) -> list[dict]:
+    """递归收集所有 step-level loop body 内的步骤定义（不进入 steps 顶层）。"""
+    out: list[dict] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        loop = step.get("loop")
+        if not isinstance(loop, dict):
+            continue
+        body = _as_list(loop.get("body"))
+        out.extend(item for item in body if isinstance(item, dict))
+        out.extend(_iter_loop_body_specs(body))
+    return out
+
+
+def validate_accepts_task_definition(definition: dict) -> None:
+    """在 loop 展开前拒绝 loop body / loop 节点上的 ``accepts_task``。
+
+    展开会重建 loop body 步骤，未在此处拦下的标记会被静默丢弃；因此必须在
+    ``expand_step_loops`` 之前校验原始定义。顶层静态 decision 的 kind/authority/
+    唯一性/终止性在 ``_plan_steps`` 中校验。
+    """
+    if not isinstance(definition, dict):
+        return
+    steps = definition.get("steps")
+    if not isinstance(steps, list):
+        steps = definition.get("children")
+    steps = steps if isinstance(steps, list) else []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        if step.get("accepts_task") and isinstance(step.get("loop"), dict):
+            sid = step.get("id") or step.get("step_id") or "?"
+            raise ConflictError(
+                f"step {sid}: accepts_task must be a terminal static decision step, "
+                "not a loop step")
+    for body_step in _iter_loop_body_specs(steps):
+        if body_step.get("accepts_task"):
+            sid = body_step.get("id") or body_step.get("step_id") or "?"
+            raise ConflictError(
+                f"step {sid}: accepts_task is not allowed inside a loop body")
+    loop = definition.get("loop")
+    if isinstance(loop, dict):
+        for phase in ("scope", "execute", "verify", "fix", "verify2", "decide"):
+            spec = loop.get(phase)
+            if isinstance(spec, dict) and spec.get("accepts_task"):
+                raise ConflictError(
+                    f"workflow loop.{phase}: accepts_task is not allowed inside "
+                    "a loop body")
+
+
+def _validate_accepts_task_steps(raw: dict[str, dict], ancestors) -> None:
+    """校验展开后的 ``accepts_task`` 步骤：kind/authority/唯一/非 loop/终止。"""
+    accepted: list[str] = []
+    for sid, step in raw.items():
+        if not step.get("accepts_task"):
+            continue
+        if (step.get("slice_kind") in ("loop_body", "loop_header")
+                or step.get("loop_id")):
+            raise ConflictError(
+                f"step {sid}: accepts_task is not allowed inside a loop body")
+        if isinstance(step.get("loop"), dict):
+            raise ConflictError(
+                f"step {sid}: accepts_task must be a terminal static decision "
+                "step, not a loop step")
+        accepted.append(sid)
+    if len(accepted) > 1:
+        raise ConflictError("workflow can declare at most one accepts_task step")
+    if not accepted:
+        return
+    sid = accepted[0]
+    step = raw[sid]
+    if str(step.get("kind") or "task") != "decision":
+        raise ConflictError(
+            f"step {sid}: accepts_task requires kind=decision")
+    authority = str(step.get("decision_authority") or "").strip().lower()
+    if authority not in ("human", "joint"):
+        raise ConflictError(
+            f"step {sid}: accepts_task requires decision_authority human or joint")
+    for other in raw:
+        if other == sid:
+            continue
+        if sid in ancestors(other):
+            raise ConflictError(
+                f"step {sid}: accepts_task step must be terminal; "
+                f"step {other} depends on it")
+
+
 def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
                 task_id: str | None = None,
                 workflow_id: str | None = None):
@@ -781,6 +869,8 @@ def _plan_steps(conn: sqlite3.Connection, steps: list[dict], *,
             found.add(cur)
             stack.extend(str(x) for x in (raw[cur].get("depends_on") or []))
         return found
+
+    _validate_accepts_task_steps(raw, ancestors)
 
     plan: list[tuple[str, str, str, str, int, list[str], int, dict]] = []
     for sid, s in raw.items():
