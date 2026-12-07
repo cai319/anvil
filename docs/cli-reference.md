@@ -848,7 +848,7 @@ anvil migrate-stuck-tasks --db data/anvil.db \
 ## 12. 最小自检
 
 ```bash
-anvil --version             # 预期 anvil 1.80.0
+anvil --version             # 预期 anvil 1.81.7
 anvil -h                    # 命令总览与规则
 anvil task -h               # 任务动作与示例
 anvil task clarify -h       # 规划前简报草稿
