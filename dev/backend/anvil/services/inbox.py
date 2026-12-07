@@ -150,7 +150,8 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
 
     scheduler 判断 HITL 等待时，只把该角色最后一条 @human 之后的人类动作
     视为回应；收件箱沿用同一口径。不同角色可能各自在等人类，不能被同任务
-    的其他角色提醒覆盖。
+    的其他角色提醒覆盖。工作流级 S6 判定统一走 ``human_wait``；这里的条目
+    列表是其展示超集（也覆盖没有 live run 的普通任务）。
 
     任务进入 in_review 后，最终评审/问题板条目已经是该任务唯一的可执行待办；
     此后的 @human 评价/交付件说明保留在任务时间线，但不再单独生成收件箱提醒。
@@ -420,10 +421,10 @@ def _slice_decisions(conn: sqlite3.Connection) -> list[dict]:
 
     与正式 gate/decision packet 同列一个收件箱；答复或取消后不再出现。
     """
-    from . import slice_decisions as decision_service
+    from . import human_wait
 
     out = []
-    for d in decision_service.list_pending(conn):
+    for d in human_wait.pending_slice_decisions(conn):
         questions = d.get("questions") or []
         first = questions[0].get("text") if questions else ""
         detail = first or f"{d.get('role_slug') or '角色'} 已在该块发起人工决策，等待你答复"
@@ -480,12 +481,15 @@ def _blocked_delegations(conn: sqlite3.Connection) -> list[dict]:
 
 def _workflow_gates(conn: sqlite3.Connection) -> list[dict]:
     """工作流 gate 步骤：角色已提交，等待自然人审核。"""
-    from . import workflow as workflow_service
+    from . import human_wait
 
     from . import reviews as review_service
 
     out = []
-    for r in workflow_service.gates(conn):
+    # Detection is owned by the shared predicate; the kind scope preserves the
+    # existing inbox behaviour (decision steps render in their own category).
+    for r in human_wait.submitted_gate_steps(
+            conn, kinds=("task", "plan_slices")):
         packet = review_service.latest_packet(conn, r["workflow_id"], r["step_id"])
         waiting = 0
         if packet and packet.get("created_at"):
@@ -515,10 +519,10 @@ def _workflow_gates(conn: sqlite3.Connection) -> list[dict]:
 
 def _workflow_decisions(conn: sqlite3.Connection) -> list[dict]:
     """Decision steps waiting for a human (human or joint authority)."""
-    from . import reviews as review_service
+    from . import human_wait
 
     out = []
-    for p in review_service.human_decision_items(conn):
+    for p in human_wait.pending_decision_packets(conn):
         waiting = 0
         if p.get("created_at"):
             elapsed = seconds_since(p["created_at"])
@@ -579,19 +583,15 @@ def _lessons(conn: sqlite3.Connection) -> list[dict]:
 
 
 def _finding_boards(conn: sqlite3.Connection) -> list[dict]:
-    """问题板已完成、任务在最终评审、且仍有未确认 finding。"""
-    rows = conn.execute(
-        """SELECT b.task_id, b.completed_at, b.summary, t.title,
-                  SUM(CASE WHEN f.status='submitted' THEN 1 ELSE 0 END) AS pending,
-                  SUM(CASE WHEN f.status='confirmed' THEN 1 ELSE 0 END) AS confirmed,
-                  SUM(CASE WHEN f.status='false_positive' THEN 1 ELSE 0 END) AS false_positive
-             FROM task_finding_boards b
-             JOIN tasks t ON t.id=b.task_id
-             LEFT JOIN task_findings f ON f.task_id=b.task_id
-            WHERE b.status='completed' AND t.status='in_review'
-            GROUP BY b.task_id
-           HAVING pending > 0"""
-    ).fetchall()
+    """问题板已完成、任务在最终评审、且仍有未确认 finding。
+
+    Board detection is the shared S7 predicate; the ``in_review`` scope keeps
+    the current inbox behaviour (in_progress boards are a later ticket).
+    """
+    from . import human_wait
+
+    rows = human_wait.completed_boards_with_submitted_findings(
+        conn, task_statuses=("in_review",))
     out = []
     for r in rows:
         reviewers = [x["role_slug"] for x in conn.execute(
