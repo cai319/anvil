@@ -594,25 +594,9 @@ def record_escalation(conn: sqlite3.Connection, wf: dict, step: dict, *,
 
 
 def human_decision_items(conn: sqlite3.Connection) -> list[dict]:
-    """Decision steps waiting for a human (not gates; gates have their own tab)."""
-    rows = conn.execute(
-        """SELECT p.*, s.title, s.role_slug, w.task_id, t.title AS task_title
-             FROM gate_packets p
-             JOIN workflow_steps s ON s.workflow_id=p.workflow_id AND s.step_id=p.step_id
-             JOIN workflows w ON w.id=p.workflow_id
-             LEFT JOIN tasks t ON t.id=w.task_id
-            WHERE p.status='pending_human' AND w.status='running'
-              AND COALESCE(s.kind,'task')='decision'
-            ORDER BY p.created_at""").fetchall()
-    out = []
-    for row in rows:
-        d = dict(row)
-        d["options"] = jloads(d.pop("options_json", "[]"), [])
-        d["acceptance"] = jloads(d.pop("acceptance_json", "[]"), [])
-        d["evidence"] = jloads(d.pop("evidence_json", "[]"), [])
-        d["upstream"] = jloads(d.pop("upstream_json", "[]"), [])
-        d["risks"] = jloads(d.pop("risks_json", "[]"), [])
-        d["recommendation"] = jloads(d.pop("recommendation_json", "{}"), {})
-        d["plan_review"] = jloads(d.pop("plan_review_json", "{}"), {})
-        out.append(d)
-    return out
+    """Decision steps waiting for a human (not gates; gates have their own tab).
+
+    Detection is centralised in ``services.human_wait`` (#286).
+    """
+    from . import human_wait
+    return human_wait.pending_decision_packets(conn)
