@@ -1,5 +1,10 @@
 import { memo } from "react";
 import { api } from "../../api/client";
+import {
+  awaitingHumanActionHref,
+  awaitingHumanBadge,
+  isDerivedWaiting,
+} from "../../awaitingHuman";
 import { Icon } from "../../components/Icon";
 import { TaskHeader } from "../../components/TaskHeader";
 import { confirmDialog } from "../../components/dialogs";
@@ -10,6 +15,8 @@ import type { TaskDetailHeaderModel } from "./taskDetailModels";
 function TaskDetailHeaderImpl({ model }: { model: TaskDetailHeaderModel }) {
   const task = model.task;
   if (!task) return null;
+  // Same derived state as the lobby card/header (#287).
+  const derived = isDerivedWaiting(task);
   const {
     id, busy, act, timeline, workflow, findingSummary, children, deliverables, panel, tab,
     selectTab, setError, setBusy,
@@ -90,7 +97,20 @@ function TaskDetailHeaderImpl({ model }: { model: TaskDetailHeaderModel }) {
     {/* 头部 */}
     <TaskHeader task={task} />
 
-    {/* 待评审横幅（HITL 醒目提示） */}
+    {/* 派生「待人工确认」横幅：工作流仍在运行，只提供去确认，无通过/驳回。 */}
+    {derived && (
+      <div className="review-banner awaiting-human-banner">
+        <span className="review-banner-text">
+          <Icon name="clock" />
+          {awaitingHumanBadge(task.awaiting_human_reason)}
+          {" —— 工作流仍在运行，请先处理对应的人工确认项"}
+        </span>
+        <a className="small button-like" href={awaitingHumanActionHref(task)}
+          title="打开待处理项">去确认</a>
+      </div>
+    )}
+
+    {/* 待任务评审横幅（HITL 醒目提示） */}
     {task.status === "in_review" && (() => {
       const boardPending = (findingSummary?.counts.submitted || 0)
         + (findingSummary?.counts.changes_requested || 0);
@@ -108,7 +128,7 @@ function TaskDetailHeaderImpl({ model }: { model: TaskDetailHeaderModel }) {
                 ? (findingSummary?.board.status !== "completed"
                   ? "问题板未完成 —— 审核者需完成问题板后，才能最终评审"
                   : `问题板还有 ${boardPending} 条 finding 待你逐条确认真实/误报`)
-                : "待人工评审 —— 请确认产出后「通过」或「驳回」"}
+                : "待任务评审 —— 请确认产出后「通过」或「驳回」"}
           </span>
           {task.issue_board_enabled && (
             <button className="small" onClick={() => selectTab("findings")}>

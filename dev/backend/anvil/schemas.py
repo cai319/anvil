@@ -780,6 +780,11 @@ class TaskOut(BaseModel):
     title: str
     type: str | None = None
     status: TaskStatus
+    # Derived, display-only wait state (#287). Additive fields: ``status`` keeps
+    # its existing values and semantics; the lobby/header use these to show
+    # 「待人工确认」 while the task is still ``in_progress``.
+    awaiting_human: bool = False
+    awaiting_human_reason: str | None = None
     priority: Any = None
     tags: list[str] = Field(default_factory=list)
     repo: str | None = None
