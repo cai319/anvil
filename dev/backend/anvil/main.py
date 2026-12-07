@@ -41,6 +41,7 @@ from .services import roles as roles_service
 from .services import runs as runs_service
 from .services import sandbox as sandbox_service
 from .services import sandbox_worker as sandbox_worker_service
+from .services import templates as template_service
 from .graph import build_graph, get_checkpointer
 from .graph.orchestrator import Orchestrator
 from .logging_setup import AccessLogMiddleware, setup_logging
@@ -297,6 +298,9 @@ def create_app(
     _init = connect(path)
     # 功能开关覆盖持久化在 settings；每次启动重新应用到 config。
     features_service.apply_overrides(_init)
+    # #293: built-in audit acceptance template is installed only while the
+    # flag is on, so flag-off deployments start with the same templates as before.
+    template_service.ensure_builtin_templates(_init)
     ledger_service.backfill_once(_init)
     # 历史删除遗留的孤儿 workflow/run：启动时清理，避免调度器继续推进已删除任务。
     _cleanup_orphans(_init)

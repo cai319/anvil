@@ -27,7 +27,7 @@ REVIEWER_FIELDS = (VERIFIER_FIELD, REVIEWER_FIELD)
 LOOP_HEADER_FORBIDDEN_FIELDS = (
     "gate", "verifier_meeple", "reviewer_meeple", "on_reject", "max_rework",
     "decision_authority", "risk_level", "reversible", "decision_question",
-    "decision_options", "escalate", "evidence_required",
+    "decision_options", "escalate", "evidence_required", "accepts_task",
 )
 FORBIDDEN_KEYS = {
     "role_slots", "role_slot", "role_slug", "role", "execute_role",
@@ -189,6 +189,24 @@ def _validate_decision_meta(node: dict, issues: list, *, node_id: str,
                         "error", "invalid_decision_option",
                         f"{label} 的 decision option 必须是 approve|reject|escalate",
                         node_id=detail))
+
+    accepts_task = node.get("accepts_task")
+    if accepts_task is not None and not isinstance(accepts_task, bool):
+        issues.append(_issue(
+            "error", "accepts_task_boolean",
+            f"{label} 的 accepts_task 必须是布尔值", node_id=detail))
+        accepts_task = False
+    if accepts_task:
+        if not is_decision:
+            issues.append(_issue(
+                "error", "accepts_task_requires_decision",
+                f"{label} 只有 decision 步骤才能声明 accepts_task",
+                node_id=detail))
+        if authority not in ("human", "joint"):
+            issues.append(_issue(
+                "error", "accepts_task_authority",
+                f"{label} 的 accepts_task 需要 human 或 joint authority",
+                node_id=detail))
 
     gate = node.get("gate") is True
     if gate and authority == "ai":
@@ -464,6 +482,11 @@ def validate_template_v2(definition: dict) -> list[dict]:
                 _validate_review_refs(
                     logical, issues, node_id=f"{sid}.{lid}", slots=slots,
                     executor=slot, node_kind="Logical Step")
+                if logical.get("accepts_task"):
+                    issues.append(_issue(
+                        "error", "accepts_task_loop_body",
+                        f"Logical Step {sid}.{lid} 位于 loop body，不能声明 accepts_task",
+                        node_id=sid))
                 _validate_decision_meta(
                     logical, issues, node_id=f"{sid}.{lid}",
                     is_decision=logical_kind == "decision",
@@ -481,6 +504,20 @@ def validate_template_v2(definition: dict) -> list[dict]:
                         "error", "on_reject_non_decision",
                         f"Logical Step {sid}.{lid} 的 on_reject 只用于 decision",
                         node_id=sid))
+    accepted = [sid for sid, node in step_nodes.items()
+                if node.get("accepts_task") is True]
+    if len(accepted) > 1:
+        issues.append(_issue(
+            "error", "accepts_task_duplicate",
+            "模板最多只能声明一个 accepts_task 步骤"))
+    elif accepted:
+        sid = accepted[0]
+        if any(sid in (deps or []) for other, deps in step_deps.items()
+               if other != sid):
+            issues.append(_issue(
+                "error", "accepts_task_non_terminal",
+                f"步骤 {sid} 声明了 accepts_task，必须是没有下游依赖的终止步骤",
+                node_id=sid))
     return issues
 
 
@@ -587,6 +624,9 @@ def compile_template_v2(definition: dict,
                 base["kind"] = "decision"
                 base["on_reject"] = list(raw.get("on_reject") or [])
                 base["max_rework"] = int(raw.get("max_rework", UNLIMITED_REWORK))
+                # ADR-0010: the acceptance marker stays in the definition JSON.
+                if raw.get("accepts_task") is True:
+                    base["accepts_task"] = True
             if raw.get("gate") is True:
                 base["gate"] = True
             if "subagent_hint" in raw:
@@ -1306,6 +1346,9 @@ def _convert_step(raw: dict, mapper: _MeepleMapper, warnings: list[str], *,
         node["subagent_hint"] = bool(raw.get("subagent_hint"))
     _apply_review(node, raw, mapper, where=f"步骤 {sid}")
     _copy_decision_meta(node, raw)
+    if kind == "decision" and raw.get("accepts_task") is True:
+        # ADR-0010: acceptance lives in the definition/template JSON.
+        node["accepts_task"] = True
     if kind == "decision":
         _ensure_decision_edges(
             node, raw, prior_id=prior_id, warnings=warnings,

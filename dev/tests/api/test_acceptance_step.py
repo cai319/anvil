@@ -132,6 +132,9 @@ async def test_flag_off_keeps_existing_in_review_path(client, seeded, app):
 
     r = await _decide(client, setup, approve=True)
     assert r.status_code == 200, r.text
+    # Flag off: accepts_task is inert, so the API must not advertise it.
+    steps = {s["step_id"]: s for s in r.json()["steps"]}
+    assert not steps["D"].get("accepts_task")
     # 旧路径：workflow done -> task in_review，等待任务级最终评审。
     assert await _task_status(app, setup["task_id"]) == "in_review"
     conn = _open(app)

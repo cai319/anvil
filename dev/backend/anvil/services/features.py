@@ -455,6 +455,12 @@ def set_flag(conn: sqlite3.Connection, key: str, value: object, *,
             "restored_default": restored_default,
         }),
         now=now)
+    # #293: enabling the rollout installs the built-in audit template right
+    # away; disabling leaves it installed but runtime-inert (get_workflow,
+    # human_wait and the planner all gate on the flag).
+    if enabled and key == "acceptance_step":
+        from . import templates as template_service
+        template_service.ensure_builtin_templates(conn, enabled=True)
     conn.commit()
     logger.info(
         "feature toggle actor=%s key=%s previous=%s value=%s restored_default=%s",
