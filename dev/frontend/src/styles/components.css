@@ -426,6 +426,11 @@ select { height: 34px; }
   border: 2px solid var(--ink-900);
   border-radius: 4px;
 }
+/* 派生「待人工确认」徽标：outlined，与实心「待任务评审」区分（#287）。 */
+.review-flag.awaiting-human-flag {
+  background: transparent;
+  border-color: var(--yellow);
+}
 
 /* ===== 卡片 ===== */
 .card,
