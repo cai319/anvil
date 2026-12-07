@@ -3,11 +3,12 @@
 Ticket #286 added the shared predicate and the task read model already computes
 the additive ``awaiting_human`` / ``awaiting_human_reason`` fields. This suite
 locks the *external* contract: ``GET /tasks`` and ``GET /tasks/{id}`` expose the
-fields for S1-S7 and keep the negative cases (N1-N7) at 进行中. ``tasks.status``
+fields for S1-S8 and keep the negative cases (N1-N7) at 进行中. ``tasks.status``
 values and semantics stay untouched; the fields are additive.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -31,11 +32,12 @@ def _task(conn, tid="T1", *, status="in_progress", archived_at=None) -> None:
     conn.commit()
 
 
-def _workflow(conn, wid="W1", tid="T1", *, status="running") -> None:
+def _workflow(conn, wid="W1", tid="T1", *, status="running",
+              definition=None) -> None:
     conn.execute(
         "INSERT INTO workflows (id, task_id, definition_json, status, "
-        "created_at, updated_at) VALUES (?,?,'{}',?,?,?)",
-        (wid, tid, status, OLD, OLD))
+        "created_at, updated_at) VALUES (?,?,?,?,?,?)",
+        (wid, tid, json.dumps(definition or {}), status, OLD, OLD))
     conn.commit()
 
 
@@ -173,6 +175,16 @@ def _seed_s7(conn):
     _finding(conn, status="submitted")
 
 
+def _seed_s8(conn):
+    """Acceptance step awaiting a human decision (#292)."""
+    _task(conn)
+    _workflow(conn, definition={"steps": [
+        {"id": "S1", "title": "最终验收", "accepts_task": True,
+         "kind": "decision"}]})
+    _step(conn, status="submitted", kind="decision")
+    _packet(conn)
+
+
 POSITIVE_CASES = [
     pytest.param(_seed_s1, "decision", id="S1-pending-decision-packet"),
     pytest.param(_seed_s2, "gate", id="S2-gate-submitted"),
@@ -181,6 +193,7 @@ POSITIVE_CASES = [
     pytest.param(_seed_s5, "slice_decision", id="S5-pending-slice-decision"),
     pytest.param(_seed_s6, "mention", id="S6-legacy-human-mention"),
     pytest.param(_seed_s7, "findings", id="S7-completed-board-submitted-finding"),
+    pytest.param(_seed_s8, "acceptance", id="S8-acceptance-pending-packet"),
 ]
 
 

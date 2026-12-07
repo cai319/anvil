@@ -12,9 +12,11 @@ Signals:
   S5 pending slice-level ``decision_requests`` row
   S6 legacy role->human mention with no human activity after it
   S7 issue board completed with at least one ``submitted`` finding
+  S8 acceptance step (``accepts_task``) with a pending human packet
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -39,11 +41,12 @@ def _task(conn, tid="T1", *, status="in_progress", archived_at=None) -> None:
     conn.commit()
 
 
-def _workflow(conn, wid="W1", tid="T1", *, status="running") -> None:
+def _workflow(conn, wid="W1", tid="T1", *, status="running",
+              definition=None) -> None:
     conn.execute(
         "INSERT INTO workflows (id, task_id, definition_json, status, "
-        "created_at, updated_at) VALUES (?,?,'{}',?,?,?)",
-        (wid, tid, status, OLD, OLD))
+        "created_at, updated_at) VALUES (?,?,?,?,?,?)",
+        (wid, tid, json.dumps(definition or {}), status, OLD, OLD))
     conn.commit()
 
 
@@ -172,6 +175,19 @@ def _seed_s7(conn):
     _finding(conn, status="submitted")
 
 
+ACCEPTS_TASK_DEF = {
+    "steps": [{"id": "S1", "title": "最终验收", "accepts_task": True,
+               "kind": "decision"}],
+}
+
+
+def _seed_s8(conn):
+    _task(conn)
+    _workflow(conn, definition=ACCEPTS_TASK_DEF)
+    _step(conn, status="submitted", kind="decision")
+    _packet(conn)
+
+
 SIGNAL_CASES = [
     pytest.param(_seed_s1, "decision", id="S1-pending-decision-packet"),
     pytest.param(_seed_s2, "gate", id="S2-gate-submitted"),
@@ -180,6 +196,7 @@ SIGNAL_CASES = [
     pytest.param(_seed_s5, "slice_decision", id="S5-pending-slice-decision"),
     pytest.param(_seed_s6, "mention", id="S6-legacy-human-mention"),
     pytest.param(_seed_s7, "findings", id="S7-completed-board-submitted-finding"),
+    pytest.param(_seed_s8, "acceptance", id="S8-acceptance-pending-packet"),
 ]
 
 
@@ -396,6 +413,15 @@ def test_batch_matches_single_task_result(conn):
         assert batch[tid].reason == single.reason
 
 
+def test_acceptance_step_without_pending_packet_is_not_waiting(conn):
+    """S8 only fires when the acceptance step actually waits on a human."""
+    _task(conn)
+    _workflow(conn, definition=ACCEPTS_TASK_DEF)
+    _step(conn, status="running", kind="decision")
+    assert human_wait.task_awaiting_human(
+        conn, _task_model(conn)).awaiting is False
+
+
 # ---------------------------------------------------------------------------
 # Existing callers stay on the shared predicate.
 # ---------------------------------------------------------------------------
@@ -447,3 +473,17 @@ def test_inbox_gate_and_decision_items_still_surface(conn):
     kinds = {i["id"]: i["kind"] for i in items}
     assert kinds.get("gate:W1:G1") == "gate"
     assert kinds.get("decision:W1:D1") == "decision"
+
+
+def test_inbox_acceptance_decision_makes_completion_consequence_clear(conn):
+    """#292: the acceptance packet copy says passing closes the task."""
+    from anvil.services import inbox
+
+    _seed_s8(conn)
+    items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "decision"]
+    assert len(items) == 1
+    item = items[0]
+    assert "最终验收" in item["title"]
+    assert "通过即结项" in item["title"]
+    assert "通过即结项" in item["detail"]
+    assert item["meta"]["accepts_task"] is True

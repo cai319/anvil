@@ -14063,6 +14063,11 @@ export interface components {
              * @default task
              */
             kind: string;
+            /**
+             * Accepts Task
+             * @default false
+             */
+            accepts_task: boolean;
             /** On Reject */
             on_reject?: string[];
             /**

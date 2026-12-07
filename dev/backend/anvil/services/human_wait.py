@@ -4,7 +4,7 @@ This module owns the HITL waiting-human predicate (#286). Reconcile, the human
 inbox and the task read model all call into it, so the definition cannot drift
 into a second heuristic.
 
-Signals covered (spec ticket 2 / S1-S7):
+Signals covered (spec ticket 2 / S1-S8):
 
 S1  ``gate_packets.status='pending_human'`` on a running workflow, decision step
 S2  gate step (``gate=1``) in ``submitted`` status
@@ -13,9 +13,10 @@ S4  run ``suspended`` with ``suspend_kind='waiting_human'``
 S5  pending slice-level ``decision_requests`` row
 S6  legacy role->human mention with no human activity after it
 S7  issue board ``completed`` with at least one ``submitted`` finding
+S8  acceptance step (``accepts_task``) waiting on a pending human packet
 
-S8 (acceptance step) is intentionally not implemented here yet; the reason key
-``acceptance`` is reserved for tickets 7/8.
+S8 takes precedence over the generic decision reason for the same packet, so the
+display reads 「待最终验收」 instead of 「待决策」.
 
 The module is dependency-light: it only imports ``sqlite3``/``dataclasses`` at
 module import time and lazily reaches for the task/slice services inside the
@@ -32,6 +33,7 @@ from dataclasses import dataclass
 from ..util import jloads
 
 # --- Signal ids (selector keys for callers that only care about a subset) ----
+SIGNAL_ACCEPTANCE = "acceptance"             # S8 (before generic decision)
 SIGNAL_DECISION_PACKET = "decision_packet"   # S1 + S3
 SIGNAL_GATE = "gate"                         # S2
 SIGNAL_SUSPENDED = "suspended"               # S4
@@ -45,10 +47,10 @@ REASON_GATE = "gate"
 REASON_MENTION = "mention"
 REASON_SLICE_DECISION = "slice_decision"
 REASON_FINDINGS = "findings"
-# Reserved for the acceptance-step tickets; not produced by this module yet.
 REASON_ACCEPTANCE = "acceptance"
 
 _SIGNAL_REASON = {
+    SIGNAL_ACCEPTANCE: REASON_ACCEPTANCE,
     SIGNAL_DECISION_PACKET: REASON_DECISION,
     SIGNAL_GATE: REASON_GATE,
     SIGNAL_SUSPENDED: REASON_MENTION,
@@ -58,24 +60,27 @@ _SIGNAL_REASON = {
 }
 
 _WORKFLOW_SIGNALS = frozenset({
-    SIGNAL_DECISION_PACKET, SIGNAL_GATE, SIGNAL_SUSPENDED,
+    SIGNAL_ACCEPTANCE, SIGNAL_DECISION_PACKET, SIGNAL_GATE, SIGNAL_SUSPENDED,
     SIGNAL_SLICE_DECISION, SIGNAL_LEGACY_MENTION,
 })
 ALL_SIGNALS = _WORKFLOW_SIGNALS | {SIGNAL_FINDINGS}
 
 # Reconcile must not terminate a workflow that is waiting on a human (#288).
-# It honours every workflow-level signal: pending decision packets (S1/S3),
-# submitted gate steps (S2), suspended waiting_human runs (S4), pending slice
-# decisions (S5) and legacy @human mentions (S6). S7 is board/task-level and
-# never applies to a running workflow, so it is not selected here.
+# It honours every workflow-level signal: an acceptance step (S8), pending
+# decision packets (S1/S3), submitted gate steps (S2), suspended waiting_human
+# runs (S4), pending slice decisions (S5) and legacy @human mentions (S6). S7
+# is board/task-level and never applies to a running workflow, so it is not
+# selected here.
 RECONCILE_SIGNALS = frozenset({
-    SIGNAL_DECISION_PACKET, SIGNAL_GATE, SIGNAL_SUSPENDED,
+    SIGNAL_ACCEPTANCE, SIGNAL_DECISION_PACKET, SIGNAL_GATE, SIGNAL_SUSPENDED,
     SIGNAL_SLICE_DECISION, SIGNAL_LEGACY_MENTION,
 })
 
 # Ascending precedence used when several signals coexist; earlier wins.
+# S8 must precede S1/S3 or an acceptance packet would read as a generic
+# decision wait.
 _SIGNAL_ORDER = (
-    SIGNAL_DECISION_PACKET, SIGNAL_GATE, SIGNAL_SUSPENDED,
+    SIGNAL_ACCEPTANCE, SIGNAL_DECISION_PACKET, SIGNAL_GATE, SIGNAL_SUSPENDED,
     SIGNAL_SLICE_DECISION, SIGNAL_LEGACY_MENTION, SIGNAL_FINDINGS,
 )
 
@@ -147,7 +152,7 @@ def pending_decision_packets(conn: sqlite3.Connection, *,
         "p.artifact_json, p.evidence_digest, p.sla_seconds, p.deadline_at, "
         "p.created_by, p.created_at, p.superseded_by, "
         "s.title, s.role_slug, s.status AS step_status, s.kind AS step_kind, "
-        "t.title AS task_title "
+        "t.title AS task_title, w.definition_json AS workflow_definition_json "
         "FROM gate_packets p "
         "JOIN workflow_steps s ON s.workflow_id=p.workflow_id "
         "     AND s.step_id=p.step_id "
@@ -162,14 +167,32 @@ def pending_decision_packets(conn: sqlite3.Connection, *,
         params.append(workflow_id)
     sql += " ORDER BY p.created_at"
     out: list[dict] = []
+    accepts_by_workflow: dict[str, set[str]] = {}
     for row in conn.execute(sql, params).fetchall():
         d = dict(row)
         for key in ("options", "acceptance", "evidence", "upstream", "risks"):
             d[key] = jloads(d.pop(key + "_json"), [])
         for key in ("recommendation", "plan_review"):
             d[key] = jloads(d.pop(key + "_json"), {})
+        definition_json = d.pop("workflow_definition_json", None)
+        wid = str(d.get("workflow_id") or "")
+        if wid not in accepts_by_workflow:
+            # ``accepts_task`` lives in the workflow definition JSON (ADR-0010),
+            # never on ``workflow_steps``.
+            from .workflow_common import definition_accepts_task_ids
+            accepts_by_workflow[wid] = definition_accepts_task_ids(
+                jloads(definition_json, {}))
+        # Additive evidence for the S8 probe and the inbox copy.
+        d["accepts_task"] = str(d.get("step_id") or "") in accepts_by_workflow[wid]
         out.append(d)
     return out
+
+
+def pending_acceptance_packets(conn: sqlite3.Connection, *,
+                               workflow_id: str | None = None) -> list[dict]:
+    """S8: pending human packet on a step declared ``accepts_task``."""
+    return [p for p in pending_decision_packets(conn, workflow_id=workflow_id)
+            if p.get("accepts_task")]
 
 
 def submitted_gate_steps(conn: sqlite3.Connection, *,
@@ -331,7 +354,10 @@ def workflow_awaiting_human(conn: sqlite3.Connection, workflow_id: str,
     for signal in _SIGNAL_ORDER:
         if signal not in selected or signal == SIGNAL_FINDINGS:
             continue
-        if signal == SIGNAL_DECISION_PACKET:
+        if signal == SIGNAL_ACCEPTANCE:
+            if pending_acceptance_packets(conn, workflow_id=workflow_id):
+                return HumanWait(True, _SIGNAL_REASON[signal], workflow_id, signal)
+        elif signal == SIGNAL_DECISION_PACKET:
             if pending_decision_packets(conn, workflow_id=workflow_id):
                 return HumanWait(True, _SIGNAL_REASON[signal], workflow_id, signal)
         elif signal == SIGNAL_GATE:
@@ -421,12 +447,31 @@ def task_awaiting_human_batch(
     running_ids = [wf["id"] for wf in latest.values()
                    if str(wf["status"]) == "running"]
 
+    acceptance_wfs: set[str] = set()
     decision_wfs: set[str] = set()
     gate_wfs: set[str] = set()
     suspended_wfs: set[str] = set()
     slice_wfs: set[str] = set()
     if running_ids:
         ph = ",".join("?" for _ in running_ids)
+        if SIGNAL_ACCEPTANCE in selected:
+            from .workflow_common import definition_accepts_task_ids
+            accepts_cache: dict[str, set[str]] = {}
+            for r in conn.execute(
+                "SELECT p.workflow_id, p.step_id, w.definition_json "
+                "FROM gate_packets p "
+                "JOIN workflow_steps s ON s.workflow_id=p.workflow_id "
+                "     AND s.step_id=p.step_id "
+                "JOIN workflows w ON w.id=p.workflow_id "
+                "WHERE p.status='pending_human' AND w.status='running' "
+                "  AND COALESCE(s.kind,'task')='decision' "
+                f" AND p.workflow_id IN ({ph})", running_ids).fetchall():
+                wid = str(r["workflow_id"])
+                if wid not in accepts_cache:
+                    accepts_cache[wid] = definition_accepts_task_ids(
+                        jloads(r["definition_json"], {}))
+                if str(r["step_id"]) in accepts_cache[wid]:
+                    acceptance_wfs.add(wid)
         if SIGNAL_DECISION_PACKET in selected:
             decision_wfs = {str(r["workflow_id"]) for r in conn.execute(
                 "SELECT DISTINCT p.workflow_id FROM gate_packets p "
@@ -457,7 +502,9 @@ def task_awaiting_human_batch(
         wid = str(wf["id"]) if wf is not None else None
         signal = None
         if wf is not None and str(wf["status"]) == "running":
-            if SIGNAL_DECISION_PACKET in selected and wid in decision_wfs:
+            if SIGNAL_ACCEPTANCE in selected and wid in acceptance_wfs:
+                signal = SIGNAL_ACCEPTANCE
+            elif SIGNAL_DECISION_PACKET in selected and wid in decision_wfs:
                 signal = SIGNAL_DECISION_PACKET
             elif SIGNAL_GATE in selected and wid in gate_wfs:
                 signal = SIGNAL_GATE
