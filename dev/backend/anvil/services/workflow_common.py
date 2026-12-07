@@ -196,7 +196,11 @@ def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
     d = dict(r)
     d["definition"] = jloads(d.get("definition_json") or "{}", {})
     d["steps"] = _steps(conn, wid)
-    accepts_ids = definition_accepts_task_ids(d["definition"])
+    # Flag off makes accepts_task inert everywhere: the API must not advertise
+    # an acceptance step while approval still follows the old review path.
+    accepts_ids = (definition_accepts_task_ids(d["definition"])
+                   if getattr(config, "ACCEPTANCE_STEP_ENABLED", False)
+                   else set())
     if accepts_ids:
         for step in d["steps"]:
             step["accepts_task"] = str(step.get("step_id")) in accepts_ids

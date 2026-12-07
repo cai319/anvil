@@ -18,9 +18,9 @@ S8  acceptance step (``accepts_task``) waiting on a pending human packet
 S8 takes precedence over the generic decision reason for the same packet, so the
 display reads 「待最终验收」 instead of 「待决策」.
 
-The module is dependency-light: it only imports ``sqlite3``/``dataclasses`` at
-module import time and lazily reaches for the task/slice services inside the
-legacy signal. The batch entry point groups the SQL signals into a constant
+The module is dependency-light: it only imports ``sqlite3``/``dataclasses`` and
+the config flag holder at module import time, and lazily reaches for the
+task/slice services inside the legacy signal. The batch entry point groups the SQL signals into a constant
 number of queries so list callers (the lobby read model) do not issue N+1
 queries; the legacy mention fallback is only evaluated for workflows that have
 no cheaper signal.
@@ -30,6 +30,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
+from .. import config
 from ..util import jloads
 
 # --- Signal ids (selector keys for callers that only care about a subset) ----
@@ -167,6 +168,7 @@ def pending_decision_packets(conn: sqlite3.Connection, *,
         params.append(workflow_id)
     sql += " ORDER BY p.created_at"
     out: list[dict] = []
+    acceptance_enabled = getattr(config, "ACCEPTANCE_STEP_ENABLED", False)
     accepts_by_workflow: dict[str, set[str]] = {}
     for row in conn.execute(sql, params).fetchall():
         d = dict(row)
@@ -182,8 +184,12 @@ def pending_decision_packets(conn: sqlite3.Connection, *,
             from .workflow_common import definition_accepts_task_ids
             accepts_by_workflow[wid] = definition_accepts_task_ids(
                 jloads(definition_json, {}))
-        # Additive evidence for the S8 probe and the inbox copy.
-        d["accepts_task"] = str(d.get("step_id") or "") in accepts_by_workflow[wid]
+        # Additive evidence for the S8 probe and the inbox copy. Flag off keeps
+        # accepts_task inert so the UI does not promise 「通过即结项」 while the
+        # approval still follows the old task-level review path.
+        d["accepts_task"] = (
+            acceptance_enabled
+            and str(d.get("step_id") or "") in accepts_by_workflow[wid])
         out.append(d)
     return out
 
@@ -462,7 +468,8 @@ def task_awaiting_human_batch(
     slice_wfs: set[str] = set()
     if running_ids:
         ph = ",".join("?" for _ in running_ids)
-        if SIGNAL_ACCEPTANCE in selected:
+        if SIGNAL_ACCEPTANCE in selected and getattr(
+                config, "ACCEPTANCE_STEP_ENABLED", False):
             from .workflow_common import definition_accepts_task_ids
             accepts_cache: dict[str, set[str]] = {}
             for r in conn.execute(

@@ -45,6 +45,22 @@ async def test_feature_flags_default_toggle_and_reset(client):
     assert missing.status_code == 404
 
 
+async def test_enabling_acceptance_step_installs_builtin_template(client, app):
+    changed = await client.put(
+        f"{API}/features/acceptance_step",
+        json={"value": True}, headers=human_headers())
+    assert changed.status_code == 200, changed.text
+    conn = connect(app.state.db_path)
+    try:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM workflow_templates "
+            "WHERE json_extract(source_ref_json, '$.builtin')="
+            "'audit-release-acceptance'").fetchone()[0]
+        assert count == 1
+    finally:
+        conn.close()
+
+
 def test_flag_override_persists_across_apply(tmp_path, monkeypatch):
     conn = connect(str(tmp_path / "features.db"))
     try:

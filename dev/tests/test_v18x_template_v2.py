@@ -1,6 +1,7 @@
 """v1.8x #214: Template v2 with Meeple and Logical Steps."""
 from __future__ import annotations
 
+import copy
 import json
 
 import pytest
@@ -69,6 +70,75 @@ def test_valid_v2_template_has_no_errors():
     assert [i for i in validate_template_v2(VALID) if i["severity"] == "error"] == []
 
 
+# ---- #293: v2 templates can declare an acceptance decision ---------------
+
+def test_v2_decision_template_can_declare_acceptance_step():
+    definition = _decision_template()
+    definition["steps"][1]["accepts_task"] = True
+    assert [i for i in validate_template_v2(definition)
+            if i["severity"] == "error"] == []
+    compiled = compile_template_v2(definition, {
+        "meeple_impl": "developer", "meeple_review": "tester",
+        "meeple_decide": "reviewer",
+    })
+    decision = {s["id"]: s for s in compiled["steps"]}["S2"]
+    assert decision["accepts_task"] is True
+
+
+def test_v2_accepts_task_requires_decision_kind():
+    definition = _decision_template()
+    definition["steps"][0]["accepts_task"] = True
+    assert "accepts_task_requires_decision" in _error_codes(definition)
+
+
+def test_v2_accepts_task_requires_human_or_joint_authority():
+    definition = _decision_template()
+    decision = definition["steps"][1]
+    decision["accepts_task"] = True
+    decision["decision_authority"] = "ai"
+    assert "accepts_task_authority" in _error_codes(definition)
+
+
+def test_v2_accepts_task_must_be_boolean():
+    definition = _decision_template()
+    definition["steps"][1]["accepts_task"] = "yes"
+    assert "accepts_task_boolean" in _error_codes(definition)
+
+
+def test_v2_accepts_task_must_be_unique():
+    definition = _decision_template()
+    definition["steps"][1]["accepts_task"] = True
+    definition["steps"].append({
+        "step_id": "S3", "kind": "decision", "title": "第二次放行",
+        "meeple_slot": "meeple_decide", "depends_on": ["S1"],
+        "on_reject": ["S1"], "decision_authority": "human",
+        "accepts_task": True,
+    })
+    assert "accepts_task_duplicate" in _error_codes(definition)
+
+
+def test_v2_accepts_task_must_be_terminal():
+    definition = _decision_template()
+    definition["steps"][1]["accepts_task"] = True
+    definition["steps"].append({
+        "step_id": "S3", "kind": "flat", "title": "下游报告",
+        "meeple_slot": "meeple_impl", "depends_on": ["S2"],
+    })
+    assert "accepts_task_non_terminal" in _error_codes(definition)
+
+
+def test_v2_accepts_task_not_allowed_in_loop_body():
+    definition = copy.deepcopy(VALID)
+    definition["steps"][1]["loop"]["body"][1]["accepts_task"] = True
+    assert "accepts_task_loop_body" in _error_codes(definition)
+
+
+def test_v2_accepts_task_not_allowed_on_loop_header():
+    definition = copy.deepcopy(VALID)
+    definition["steps"][1]["accepts_task"] = True
+    assert "loop_step_review_fields" in _error_codes(definition)
+
+
 def test_v2_rejects_role_and_cycle_fields():
     bad = dict(VALID)
     bad["role_slug"] = "developer"
@@ -114,6 +184,111 @@ def test_legacy_role_slots_migrate_to_meeple(tmp_path):
     assert migrated["meeple_slots"][0]["meeple_key"] == "meeple_executor"
     assert migrated["meeple_slots"][0]["suggested_roles"] == ["developer"]
     assert migrated["steps"][0]["meeple_slot"] == "meeple_executor"
+
+
+def test_concrete_acceptance_workflow_converts_to_template_v2():
+    concrete = {
+        "steps": [
+            {"id": "S1", "title": "执行审计", "role": "developer"},
+            {"id": "D", "title": "放行复核", "role": "reviewer",
+             "kind": "decision", "depends_on": ["S1"], "on_reject": ["S1"],
+             "decision_authority": "human", "accepts_task": True},
+        ],
+    }
+    converted = concrete_to_template_v2(concrete)
+    decision = next(step for step in converted["steps"]
+                    if step.get("kind") == "decision")
+    assert decision["accepts_task"] is True
+    assert [i for i in validate_template_v2(converted)
+            if i["severity"] == "error"] == []
+
+
+def test_seed_prompt_hides_accepts_task_while_flag_off(tmp_path):
+    """A pre-existing seed template must not leak the marker when the flag is off."""
+    from anvil import config
+
+    conn = _conn(tmp_path)
+    try:
+        definition = _decision_template()
+        definition["steps"][1]["accepts_task"] = True
+        tpl = templates_service.create_template(
+            conn, "审计种子", definition=definition, use_mode="seed")
+        templates_service.publish(conn, tpl["id"])
+        task = tasks_service.create(conn, title="审计任务")
+        templates_service.set_plan_seed(conn, task["id"], tpl["id"], None)
+
+        config.ACCEPTANCE_STEP_ENABLED = False
+        text = templates_service.render_seed_for_prompt(
+            conn, tasks_service.get(conn, task["id"]))
+        assert "accepts_task" not in text
+
+        config.ACCEPTANCE_STEP_ENABLED = True
+        text = templates_service.render_seed_for_prompt(
+            conn, tasks_service.get(conn, task["id"]))
+        assert "accepts_task" in text
+    finally:
+        conn.close()
+
+
+def test_enabling_acceptance_flag_installs_builtin_template(tmp_path):
+    from anvil.services import features as features_service
+
+    conn = _conn(tmp_path)
+    try:
+        features_service.set_flag(conn, "acceptance_step", True, actor="human")
+        rows = conn.execute(
+            "SELECT id FROM workflow_templates "
+            "WHERE json_extract(source_ref_json, '$.builtin')=?",
+            (templates_service.BUILTIN_AUDIT_TEMPLATE_KEY,)).fetchall()
+        assert len(rows) == 1
+    finally:
+        conn.close()
+
+
+# ---- #293: built-in audit template rollout --------------------------------
+
+def test_builtin_templates_are_absent_when_flag_off(tmp_path):
+    from anvil import config
+
+    conn = _conn(tmp_path)
+    try:
+        config.ACCEPTANCE_STEP_ENABLED = False
+        assert templates_service.ensure_builtin_templates(conn) == []
+        assert conn.execute(
+            "SELECT COUNT(*) FROM workflow_templates").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_builtin_audit_template_uses_acceptance_step_when_flag_on(tmp_path):
+    from anvil import config
+
+    conn = _conn(tmp_path)
+    try:
+        config.ACCEPTANCE_STEP_ENABLED = True
+        created = templates_service.ensure_builtin_templates(conn)
+        assert len(created) == 1
+        template = templates_service.get_template(conn, created[0]["id"])
+        assert template["published_version"] == 1
+        version = templates_service.get_version(
+            conn, template["id"], template["published_version"])
+        decision = next(
+            step for step in version["definition"]["steps"]
+            if step.get("kind") == "decision")
+        assert decision["accepts_task"] is True
+        assert decision["decision_authority"] in ("human", "joint")
+        compiled = templates_service.compile_definition(
+            version["definition"],
+            {"meeple_auditor": "developer", "meeple_reviewer": "tester",
+             "meeple_releaser": "reviewer"})
+        compiled_decision = next(
+            step for step in compiled["steps"]
+            if step.get("kind") == "decision")
+        assert compiled_decision["accepts_task"] is True
+        # Idempotent on later boots.
+        assert templates_service.ensure_builtin_templates(conn) == []
+    finally:
+        conn.close()
 
 
 def test_cli_validates_v2_template(tmp_path):

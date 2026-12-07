@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from anvil import config
 from anvil.db import connect
 from anvil.services import human_wait
 from anvil.services import tasks as tasks_service
@@ -202,6 +203,8 @@ SIGNAL_CASES = [
 
 @pytest.mark.parametrize("seed,reason", SIGNAL_CASES)
 def test_latest_workflow_awaiting_human_signal(conn, seed, reason):
+    if reason == "acceptance":
+        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     result = human_wait.task_awaiting_human(conn, _task_model(conn))
     assert result.awaiting is True
@@ -211,14 +214,44 @@ def test_latest_workflow_awaiting_human_signal(conn, seed, reason):
 @pytest.mark.parametrize("seed,reason", SIGNAL_CASES)
 def test_task_read_model_exposes_awaiting_human(conn, seed, reason):
     """The read model calls the shared predicate and exposes its result."""
+    if reason == "acceptance":
+        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     task = tasks_service.get(conn, "T1")
     assert task["awaiting_human"] is True
     assert task["awaiting_human_reason"] == reason
 
 
+def test_acceptance_signal_is_gated_by_feature_flag(conn):
+    """#293: flag off keeps the ordinary decision reason and hides the label."""
+    config.ACCEPTANCE_STEP_ENABLED = False
+    _seed_s8(conn)
+    result = human_wait.task_awaiting_human(conn, _task_model(conn))
+    assert result.awaiting is True
+    assert result.reason == "decision"
+    assert human_wait.pending_acceptance_packets(conn) == []
+
+
+def test_pending_acceptance_packets_expose_accepts_task_when_enabled(conn):
+    config.ACCEPTANCE_STEP_ENABLED = True
+    _seed_s8(conn)
+    packets = human_wait.pending_acceptance_packets(conn)
+    assert len(packets) == 1
+    assert packets[0]["accepts_task"] is True
+
+
+def test_pending_decision_packets_hide_accepts_task_when_flag_off(conn):
+    config.ACCEPTANCE_STEP_ENABLED = False
+    _seed_s8(conn)
+    packets = human_wait.pending_decision_packets(conn)
+    assert len(packets) == 1
+    assert packets[0]["accepts_task"] is False
+
+
 @pytest.mark.parametrize("seed,reason", SIGNAL_CASES)
 def test_task_list_uses_batched_predicate(conn, seed, reason):
+    if reason == "acceptance":
+        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     tasks = tasks_service.list_all(conn)
     by_id = {t["id"]: t for t in tasks}
@@ -507,6 +540,7 @@ def test_inbox_acceptance_decision_makes_completion_consequence_clear(conn):
     """#292: the acceptance packet copy says passing closes the task."""
     from anvil.services import inbox
 
+    config.ACCEPTANCE_STEP_ENABLED = True
     _seed_s8(conn)
     items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "decision"]
     assert len(items) == 1

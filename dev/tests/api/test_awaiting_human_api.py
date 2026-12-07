@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from anvil import config
 from anvil.db import open_conn
 from anvil.services import tasks as tasks_service
 from tests.conftest import API, auth_headers
@@ -199,6 +200,8 @@ POSITIVE_CASES = [
 
 @pytest.mark.parametrize("seed,reason", POSITIVE_CASES)
 async def test_task_detail_exposes_awaiting_human(client, conn, seed, reason):
+    if reason == "acceptance":
+        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     task = await _detail(client)
     assert task["awaiting_human"] is True
@@ -209,11 +212,22 @@ async def test_task_detail_exposes_awaiting_human(client, conn, seed, reason):
 
 @pytest.mark.parametrize("seed,reason", POSITIVE_CASES)
 async def test_task_list_exposes_awaiting_human(client, conn, seed, reason):
+    if reason == "acceptance":
+        config.ACCEPTANCE_STEP_ENABLED = True
     seed(conn)
     task = await _list_task(client)
     assert task["awaiting_human"] is True
     assert task["awaiting_human_reason"] == reason
     assert task["status"] == "in_progress"
+
+
+async def test_acceptance_reason_hidden_when_feature_flag_off(client, conn):
+    """#293: flag off must not promise 「通过即结项」 for the old approval path."""
+    config.ACCEPTANCE_STEP_ENABLED = False
+    _seed_s8(conn)
+    task = await _list_task(client)
+    assert task["awaiting_human"] is True
+    assert task["awaiting_human_reason"] == "decision"
 
 
 # ---------------------------------------------------------------------------

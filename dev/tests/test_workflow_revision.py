@@ -975,3 +975,188 @@ def test_legacy_null_revision_draft_keeps_existing_behaviour(revision_env):
     board_service.approve(conn, [draft["id"]], by="human")
     assert board_service.get_draft(conn, draft["id"])["status"] == "approved"
     assert "P1.auth2.static" in _steps(conn, wid)
+
+
+# ---- #293: revision supports accepts_task ---------------------------------
+
+ACCEPT_WF = {
+    "steps": [
+        {"id": "P1", "title": "切片计划", "role": "lead", "kind": "plan_slices"},
+        {"id": "F1", "title": "最终报告", "role": "lead", "depends_on": ["P1"]},
+        {"id": "D", "title": "放行复核", "role": "reviewer", "kind": "decision",
+         "depends_on": ["F1"], "on_reject": ["F1"],
+         "decision_authority": "human"},
+    ],
+    "loop": {
+        "from": "P1",
+        "execute": {"role": "auditor", "title": "执行"},
+        "verify": {"role": "reviewer", "title": "验证"},
+        "fix": {"role": "developer", "title": "修复"},
+        "verify2": {"role": "reviewer", "title": "复验"},
+        "decide": {"role": "lead", "title": "决策", "max_rework": 2},
+    },
+}
+
+
+def _accept_revision_env(tmp_path, *, extra_steps=None):
+    conn = connect(str(tmp_path / "accept-revision.db"))
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+        "VALUES ('TA','accept','in_progress',?,?)", (now, now))
+    conn.commit()
+    definition = dict(ACCEPT_WF)
+    if extra_steps:
+        definition = {**ACCEPT_WF, "steps": ACCEPT_WF["steps"] + extra_steps}
+    wf = wf_service.create_workflow(conn, "TA", definition)
+    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "ra"})
+    wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", PLAN)
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' WHERE workflow_id=? "
+        "AND cycle_key='auth'", (wf["id"],))
+    conn.commit()
+    return conn, wf["id"]
+
+
+def _accept_intent(step_id="D", value=True):
+    return {"patch_steps": [{"step_id": step_id,
+                             "fields": {"accepts_task": value}}]}
+
+
+def _definition_step(conn, wid, step_id):
+    row = conn.execute(
+        "SELECT definition_json FROM workflows WHERE id=?", (wid,)).fetchone()
+    definition = json.loads(row["definition_json"])
+    return next(s for s in definition["steps"] if s["id"] == step_id)
+
+
+def test_revision_marks_terminal_decision_and_runtime_honours_it(tmp_path):
+    from anvil import config
+    conn, wid = _accept_revision_env(tmp_path)
+    try:
+        impact = wf_service.preview_revision(conn, wid, _accept_intent())
+        assert impact["classification"] == "safe_future", impact
+        wf_service.apply_revision(conn, wid, _accept_intent(), actor="human")
+
+        assert _definition_step(conn, wid, "D")["accepts_task"] is True
+
+        config.ACCEPTANCE_STEP_ENABLED = True
+        steps = _steps(conn, wid)
+        assert steps["D"]["accepts_task"] is True
+        conn.execute(
+            "UPDATE workflow_steps SET status='approved' "
+            "WHERE workflow_id=? AND step_id='D'", (wid,))
+        conn.commit()
+        # Same runtime verdict as a freshly created definition.
+        assert wf_service.task_requires_final_review(conn, "TA") is False
+    finally:
+        conn.close()
+
+
+def test_revision_accepts_task_is_inert_when_flag_off(tmp_path):
+    from anvil import config
+    conn, wid = _accept_revision_env(tmp_path)
+    try:
+        config.ACCEPTANCE_STEP_ENABLED = False
+        wf_service.apply_revision(conn, wid, _accept_intent(), actor="human")
+        steps = _steps(conn, wid)
+        assert not steps["D"].get("accepts_task")
+        conn.execute(
+            "UPDATE workflow_steps SET status='approved' "
+            "WHERE workflow_id=? AND step_id='D'", (wid,))
+        conn.commit()
+        # Flag off keeps the old task-level final review path.
+        assert wf_service.task_requires_final_review(conn, "TA") is True
+    finally:
+        conn.close()
+
+
+def test_revision_accepts_task_requires_decision_kind(tmp_path):
+    conn, wid = _accept_revision_env(tmp_path)
+    try:
+        impact = wf_service.preview_revision(
+            conn, wid, _accept_intent(step_id="F1"))
+        assert impact["classification"] == "invalid", impact
+        assert "kind=decision" in impact["summary"]
+        with pytest.raises(wf_service.RevisionConflict):
+            wf_service.apply_revision(conn, wid, _accept_intent(step_id="F1"))
+    finally:
+        conn.close()
+
+
+def test_revision_accepts_task_requires_terminal_step(tmp_path):
+    conn, wid = _accept_revision_env(tmp_path, extra_steps=[
+        {"id": "E", "title": "下游报告", "role": "lead", "depends_on": ["D"]},
+    ])
+    try:
+        impact = wf_service.preview_revision(conn, wid, _accept_intent())
+        assert impact["classification"] == "invalid", impact
+        assert "terminal" in impact["summary"]
+    finally:
+        conn.close()
+
+
+def test_revision_rejects_a_second_acceptance_step(tmp_path):
+    conn = connect(str(tmp_path / "two-accepts.db"))
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+            "VALUES ('TB','accept','in_progress',?,?)", (now, now))
+        conn.commit()
+        definition = {
+            "steps": [
+                {"id": "P1", "title": "切片计划", "role": "lead",
+                 "kind": "plan_slices"},
+                {"id": "F1", "title": "最终报告", "role": "lead",
+                 "depends_on": ["P1"]},
+                {"id": "D1", "title": "放行一", "role": "reviewer",
+                 "kind": "decision", "depends_on": ["F1"],
+                 "on_reject": ["F1"], "decision_authority": "human",
+                 "accepts_task": True},
+                {"id": "D2", "title": "放行二", "role": "reviewer",
+                 "kind": "decision", "depends_on": ["F1"],
+                 "on_reject": ["F1"], "decision_authority": "human"},
+            ],
+            "loop": ACCEPT_WF["loop"],
+        }
+        wf = wf_service.create_workflow(conn, "TB", definition)
+        wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "rb"})
+        wf_service.apply_slice_plan(conn, wf["id"], "P1", "lead", PLAN)
+        conn.commit()
+        impact = wf_service.preview_revision(
+            conn, wf["id"], _accept_intent(step_id="D2"))
+        assert impact["classification"] == "invalid", impact
+        assert "at most one" in impact["summary"]
+    finally:
+        conn.close()
+
+
+def test_revision_rejects_accepts_task_inside_slice_steps(tmp_path):
+    """accepts_task is only valid on a static terminal decision step."""
+    conn, wid = _accept_revision_env(tmp_path)
+    try:
+        for intent in (
+            {"add_slices": [{"id": "extra", "title": "extra",
+                             "execute_steps": [{"id": "static",
+                                                "accepts_task": True}]}]},
+            {"update_slices": [{"id": "pay", "patch": {
+                "execute_steps": [{"id": "static",
+                                   "accepts_task": True}]}}]},
+        ):
+            impact = wf_service.preview_revision(conn, wid, intent)
+            assert impact["classification"] == "invalid", impact
+            assert "static terminal decision" in impact["summary"]
+    finally:
+        conn.close()
+
+
+def test_revision_accepts_task_must_be_boolean(tmp_path):
+    conn, wid = _accept_revision_env(tmp_path)
+    try:
+        impact = wf_service.preview_revision(
+            conn, wid, _accept_intent(value="yes"))
+        assert impact["classification"] == "invalid", impact
+        assert "boolean" in impact["summary"]
+    finally:
+        conn.close()

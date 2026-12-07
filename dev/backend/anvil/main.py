@@ -16,6 +16,7 @@ Exposes `create_app(config: dict) -> FastAPI`, the contract QA's test suite
 """
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -41,9 +42,12 @@ from .services import roles as roles_service
 from .services import runs as runs_service
 from .services import sandbox as sandbox_service
 from .services import sandbox_worker as sandbox_worker_service
+from .services import templates as template_service
 from .graph import build_graph, get_checkpointer
 from .graph.orchestrator import Orchestrator
 from .logging_setup import AccessLogMiddleware, setup_logging
+
+logger = logging.getLogger("anvil.main")
 from .scheduler import Scheduler
 from .version import VERSION
 
@@ -297,6 +301,13 @@ def create_app(
     _init = connect(path)
     # 功能开关覆盖持久化在 settings；每次启动重新应用到 config。
     features_service.apply_overrides(_init)
+    # #293: built-in audit acceptance template is installed only while the
+    # flag is on, so flag-off deployments start with the same templates as before.
+    # A malformed/legacy DB must not prevent the server from starting.
+    try:
+        template_service.ensure_builtin_templates(_init)
+    except Exception:  # noqa: BLE001
+        logger.exception("failed to install built-in acceptance template")
     ledger_service.backfill_once(_init)
     # 历史删除遗留的孤儿 workflow/run：启动时清理，避免调度器继续推进已删除任务。
     _cleanup_orphans(_init)

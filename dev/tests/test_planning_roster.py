@@ -69,3 +69,26 @@ def test_start_planner_run_with_repo_objects_does_not_fail(conn, tmp_path):
         conn, run_id=run["id"], role="cindy", task_id=task["id"],
         stage="planning")
     assert "gomoku(write)" in packet.render()
+
+
+# ---- #293: planner learns the acceptance-step marker only when enabled ----
+
+def test_planner_prompt_includes_acceptance_step_rules_when_enabled(conn, tmp_path):
+    config.ACCEPTANCE_STEP_ENABLED = True
+    task = tasks_service.create(conn, title="审计任务")
+    run = planning.start_planner_run(
+        conn, str(tmp_path / "plan.db"), None, task["id"], "cindy",
+        assignees=[], replace_active=True)
+    prompt = run.get("prompt") or ""
+    assert "accepts_task" in prompt
+    assert "验收步骤" in prompt
+    assert "loop body" in prompt
+
+
+def test_planner_prompt_omits_acceptance_step_rules_when_disabled(conn, tmp_path):
+    config.ACCEPTANCE_STEP_ENABLED = False
+    task = tasks_service.create(conn, title="审计任务")
+    run = planning.start_planner_run(
+        conn, str(tmp_path / "plan.db"), None, task["id"], "cindy",
+        assignees=[], replace_active=True)
+    assert "accepts_task" not in (run.get("prompt") or "")
