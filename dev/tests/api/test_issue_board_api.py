@@ -5,6 +5,7 @@ import sqlite3
 
 import pytest
 
+from anvil.db import open_conn
 from tests.conftest import (
     API, auth_headers, human_headers, role_payload, runtime_payload, task_payload,
 )
@@ -254,6 +255,55 @@ async def test_inbox_lists_pending_finding_board(client, app):
     assert not any(i["id"] == "finding:T-IB-INBOX" for i in inbox["items"])
     # 全部确认后交回普通任务评审入口
     assert any(i["id"] == "review:T-IB-INBOX" for i in inbox["items"])
+
+
+async def test_rejected_task_converges_when_board_completes_after_rejection(client, app):
+    """驳回后返工完成问题板 → review_rejected_at 收敛，任务回到待评审。"""
+    reviewer = await _seed(client, app, "T-IB-CONV")
+    created = await client.post(f"{API}/tasks/T-IB-CONV/findings",
+                                json=finding_payload(), headers=reviewer)
+    fid = created.json()["id"]
+    await client.post(f"{API}/tasks/T-IB-CONV/findings/{fid}/submit", headers=reviewer)
+    await client.post(f"{API}/tasks/T-IB-CONV/findings/complete",
+                      json={"summary": "待人工确认"}, headers=reviewer)
+    task = (await client.get(f"{API}/tasks/T-IB-CONV", headers=human_headers())).json()
+    assert task["status"] == "in_review"
+
+    rejected = await client.post(
+        f"{API}/tasks/T-IB-CONV/review",
+        json={"approve": False, "feedback": "请补证后重新确认"}, headers=human_headers())
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["status"] == "in_progress"
+    conn = open_conn(app.state.db_path)
+    try:
+        marker = conn.execute(
+            "SELECT review_rejected_at FROM tasks WHERE id='T-IB-CONV'").fetchone()
+    finally:
+        conn.close()
+    assert marker["review_rejected_at"]
+
+    # 返工：问题板退回，reviewer 补证后重交并再次完成
+    changed = await client.post(
+        f"{API}/tasks/T-IB-CONV/findings/{fid}/request-changes",
+        json={"note": "请补 PoC"}, headers=human_headers())
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["status"] == "changes_requested"
+    await client.patch(f"{API}/tasks/T-IB-CONV/findings/{fid}",
+                       json={"poc_status": "provided", "poc": "repro"}, headers=reviewer)
+    await client.post(f"{API}/tasks/T-IB-CONV/findings/{fid}/submit", headers=reviewer)
+    completed = await client.post(f"{API}/tasks/T-IB-CONV/findings/complete",
+                                  json={"summary": "已补证完成"}, headers=reviewer)
+    assert completed.status_code == 200, completed.text
+
+    conn = open_conn(app.state.db_path)
+    try:
+        marker = conn.execute(
+            "SELECT review_rejected_at FROM tasks WHERE id='T-IB-CONV'").fetchone()
+    finally:
+        conn.close()
+    task = (await client.get(f"{API}/tasks/T-IB-CONV", headers=human_headers())).json()
+    assert task["status"] == "in_review"
+    assert not marker["review_rejected_at"]
 
 
 async def test_workflow_must_cover_reviewer(client, app):

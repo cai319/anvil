@@ -445,7 +445,7 @@ def test_reconcile_exempts_pending_packets(conn):
 
 
 def test_inbox_finding_item_uses_shared_board_signal(conn):
-    """Existing inbox behaviour: only in_review boards surface as findings."""
+    """Completed board + submitted finding surfaces for both review/in_progress."""
     from anvil.services import inbox
 
     _task(conn, status="in_review")
@@ -455,7 +455,35 @@ def test_inbox_finding_item_uses_shared_board_signal(conn):
     items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "finding"]
     assert [i["id"] for i in items] == ["finding:T1"]
 
+    # #289: task still in_progress but board completed with submitted findings
+    # must also appear, so the human can confirm without hunting for the task.
     conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
+    conn.commit()
+    items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "finding"]
+    assert [i["id"] for i in items] == ["finding:T1"]
+
+
+def test_inbox_finding_item_hidden_for_reopened_or_changes_requested(conn):
+    """Reopened boards / changes_requested findings are role rework, not a wait."""
+    from anvil.services import inbox
+
+    _task(conn, status="in_progress")
+    _workflow(conn, status="done")
+    _board(conn)
+    _finding(conn, fid="F-sub", status="submitted")
+    _finding(conn, fid="F-rework", status="changes_requested")
+
+    # A completed board with a finding still in changes_requested is role
+    # rework, not a human confirmation wait.
+    items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "finding"]
+    assert items == []
+
+    # Reopened board (completed_at cleared) with only a submitted finding is
+    # likewise out of the waiting list.
+    conn.execute("UPDATE task_findings SET status='submitted' WHERE id='F-rework'")
+    conn.execute(
+        "UPDATE task_finding_boards SET status='in_progress', completed_at=NULL "
+        "WHERE task_id='T1'")
     conn.commit()
     items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "finding"]
     assert items == []

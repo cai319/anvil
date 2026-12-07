@@ -595,15 +595,17 @@ def _lessons(conn: sqlite3.Connection) -> list[dict]:
 
 
 def _finding_boards(conn: sqlite3.Connection) -> list[dict]:
-    """问题板已完成、任务在最终评审、且仍有未确认 finding。
+    """问题板已完成且有未确认 finding：任务待评审或仍在进行中。
 
-    Board detection is the shared S7 predicate; the ``in_review`` scope keeps
-    the current inbox behaviour (in_progress boards are a later ticket).
+    Board detection is the shared S7 predicate. #289 also surfaces
+    ``in_progress`` tasks: the human still has to confirm the submitted
+    findings before the task can enter final review. Reopened boards and
+    ``changes_requested`` findings stay out (the shared probe excludes them).
     """
     from . import human_wait
 
     rows = human_wait.completed_boards_with_submitted_findings(
-        conn, task_statuses=("in_review",))
+        conn, task_statuses=("in_review", "in_progress"))
     out = []
     for r in rows:
         reviewers = [x["role_slug"] for x in conn.execute(
