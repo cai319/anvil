@@ -315,18 +315,32 @@ def repair(conn: sqlite3.Connection, action: str, *, actor: str = "human",
         # 时使用包含 waiting-human 的报告，但仍逐条重读当前状态。
         source = snapshot if snapshot is not None else report(
             conn, now=stamp, include_waiting_human=True)
+        terminated: list[tuple[str, str]] = []
         for row in source["stale_workflows"]:
             wid = row["workflow_id"]
             current = conn.execute(
-                "SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()
+                "SELECT status, task_id FROM workflows WHERE id=?",
+                (wid,)).fetchone()
             if current is None or current["status"] != "running":
                 continue
+            task_id = current["task_id"] or row.get("task_id")
             if (wid not in confirmed
-                    and _workflow_waiting_human(conn, wid, row["task_id"])):
+                    and _workflow_waiting_human(conn, wid, task_id)):
                 continue
             if workflow_service._terminate_running_workflow(
                     conn, wid, "reconcile_stale", stamp):
                 changed += 1
+                if task_id:
+                    terminated.append((str(task_id), wid))
+        # 人工确认终止后任务不能永久停在 in_progress：#290 落 closed
+        # （latest workflow terminated → reopen 回 todo）。这是 repair 端点
+        # 的人类动作；后台 tick 不会自动终止/关闭。
+        if terminated:
+            from . import tasks as tasks_service
+            for task_id, wid in terminated:
+                tasks_service.close_after_workflow_termination(
+                    conn, task_id, reason="reconcile_stale", actor=actor,
+                    workflow_id=wid)
     elif action == "legacy_context_slots":
         cur = conn.execute(
             "DELETE FROM role_task_sessions "

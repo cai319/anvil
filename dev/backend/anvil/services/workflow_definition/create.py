@@ -95,12 +95,17 @@ def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
         fields={"termination_reason": reason, "terminated_at": now,
                 "finished_at": now}, now=now)
     if wf:
+        from .. import reviews as reviews_service
         from .. import slice_decisions
         cancelled = slice_decisions.cancel_for_workflow(conn, wid, reason=reason)
+        # #290: a terminated run leaves no actionable decision behind.
+        cancelled_packets = reviews_service.supersede_pending_packets(
+            conn, wid, reason=reason)
         ledger.emit(
             conn, "execution.terminated", task_id=wf["task_id"], workflow_id=wid,
             execution_no=wf["execution_no"], actor_type="human",
-            payload={"reason": reason, "cancelled_decisions": cancelled},
+            payload={"reason": reason, "cancelled_decisions": cancelled,
+                     "cancelled_packets": cancelled_packets},
         )
         dossier.persist(conn, wid, commit=False)
     return bool(terminated)
