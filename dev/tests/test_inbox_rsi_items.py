@@ -21,13 +21,26 @@ def test_inbox_includes_rsi_candidate_and_runtime_proposal(tmp_path, monkeypatch
                 "diagnosis_ref": "quality",
                 "predicted_effect": {"dimension": "quality"},
             }])
-        runtime_proposals.create_or_update(
+        runtime = runtime_proposals.create_or_update(
             conn, component_type="skill", component_key="skill:x",
             title="x", summary="y", proposed_change_md="z",
-            origin="agent", evidence={"message": "boom"})
+            origin="agent", evidence={"message": "boom"})["proposal"]
+        runtime_proposals.add_evidence(conn, runtime["id"], {
+            "audit_row": {
+                "task_id": "T-DEL",
+                "payload": {"title": "被删除的任务"},
+            },
+        })
         body = inbox.collect(conn)
         kinds = {item["kind"] for item in body["items"]}
         assert "rsi_candidate" in kinds
         assert "runtime_proposal" in kinds
+        assert all(item.get("task_title") is None for item in body["items"])
+        runtime_item = next(i for i in body["items"] if i["kind"] == "runtime_proposal")
+        assert runtime_item["meta"]["summary"] == "y"
+        assert runtime_item["meta"]["component_key"] == "skill:x"
+        assert runtime_item["meta"]["related_task_id"] == "T-DEL"
+        assert runtime_item["meta"]["related_task_title"] == "被删除的任务"
+        assert runtime_item["meta"]["related_task_deleted"] is True
     finally:
         conn.close()

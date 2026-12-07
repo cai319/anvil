@@ -7,6 +7,9 @@ import type { RoleSuggestionBlocker } from "./roles";
 export interface InboxDraftMeta {
   /** mention：对应 activities.id（时间线 key = activity-<id>） */
   activity_id?: string;
+  sender?: string;
+  message?: string;
+  event?: string | null;
   // 待创建委派请求（#37）
   request_id?: string;
   status?: string;
@@ -31,8 +34,21 @@ export interface InboxDraftMeta {
     base_workflow_id?: string;
     impact?: RevisionImpact;
   };
+  accepts_task?: boolean;
   assessment?: string;
   missing_capabilities?: string[];
+  tier?: string | number;
+  component_type?: string;
+  component_key?: string;
+  severity?: string;
+  origin?: string;
+  origin_role?: string | null;
+  runtime_id?: string | null;
+  summary?: string;
+  proposed_change_md?: string;
+  related_task_id?: string | null;
+  related_task_title?: string | null;
+  related_task_deleted?: boolean;
   suggested_roles?: {
     slug: string; display_name?: string; description?: string;
     exists?: boolean; bound?: boolean;
@@ -67,6 +83,11 @@ export interface InboxDraftMeta {
   group?: string;
   question_count?: number;
   task_title?: string;
+  // review / proposal 的结构化触发者信息
+  roles?: string[];
+  role_slug?: string;
+  field?: string;
+  rationale?: string | null;
   // finding board metadata
   finding_pending?: number;
   finding_confirmed?: number;
@@ -79,15 +100,21 @@ export interface InboxDraftMeta {
   repo?: string;
   source_role?: string | null;
   source_task?: string | null;
+  source_task_title?: string | null;
   lesson?: Lesson;
 }
 
 export interface InboxItem {
   id: string;
-  kind: "review" | "delegation" | "delegation_request" | "mention" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job" | "slice_decision";
+  kind: "review" | "delegation" | "delegation_request" | "mention" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job" | "slice_decision" | "governance_block";
   title: string;
   detail: string;
   task_id: string | null;
+  /** 聚合端点补出的任务名；无关联任务或任务已删除时为 null。 */
+  task_title?: string | null;
+  /** 触发者展示名（角色 slug / 系统伪发送者）。 */
+  actor?: string | null;
+  actor_kind?: "human" | "agent" | "system" | null;
   created_at: string;
   meta?: InboxDraftMeta;
 }

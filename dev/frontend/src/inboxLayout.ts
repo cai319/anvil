@@ -1,0 +1,510 @@
+import type { InboxItem } from "./api/inbox";
+import { completionLabel } from "./knowledgeCard";
+import { parseTime } from "./time";
+
+/** 收件箱的四个筛选桶：全部 / 待决策 / 待回复 / 待跟进。 */
+export type InboxBucketKey = "all" | "decide" | "respond" | "follow";
+export type InboxBucket = Exclude<InboxBucketKey, "all">;
+
+export interface InboxBucketDef {
+  key: InboxBucketKey;
+  label: string;
+}
+
+export const INBOX_BUCKETS: InboxBucketDef[] = [
+  { key: "all", label: "全部" },
+  { key: "decide", label: "待决策" },
+  { key: "respond", label: "待回复" },
+  { key: "follow", label: "待跟进" },
+];
+
+interface InboxKindMeta {
+  label: string;
+  bucket: InboxBucket;
+}
+
+/** 精确类型只作为行首胶囊；导航按上面的 4 桶。 */
+export const INBOX_KIND_META = {
+  review: { label: "评审", bucket: "decide" },
+  delegation: { label: "验收", bucket: "decide" },
+  delegation_request: { label: "待委派", bucket: "follow" },
+  mention: { label: "@我", bucket: "respond" },
+  draft: { label: "草案", bucket: "decide" },
+  lesson: { label: "经验", bucket: "decide" },
+  proposal: { label: "提案", bucket: "decide" },
+  gate: { label: "审核门", bucket: "decide" },
+  decision: { label: "决策", bucket: "decide" },
+  slice_decision: { label: "待决策", bucket: "decide" },
+  action: { label: "操作", bucket: "decide" },
+  finding: { label: "问题板", bucket: "decide" },
+  governance_block: { label: "阻塞", bucket: "follow" },
+  rsi_candidate: { label: "角色演化", bucket: "follow" },
+  runtime_proposal: { label: "运行时", bucket: "follow" },
+  poc_job: { label: "PoC", bucket: "decide" },
+} satisfies Record<InboxItem["kind"], InboxKindMeta>;
+
+export function inboxKindLabel(kind: InboxItem["kind"]): string {
+  return INBOX_KIND_META[kind].label;
+}
+
+export function bucketOf(kind: InboxItem["kind"]): InboxBucket {
+  return INBOX_KIND_META[kind].bucket;
+}
+
+export function bucketCounts(items: InboxItem[]): Record<InboxBucketKey, number> {
+  const counts: Record<InboxBucketKey, number> = {
+    all: items.length,
+    decide: 0,
+    respond: 0,
+    follow: 0,
+  };
+  for (const item of items) counts[bucketOf(item.kind)] += 1;
+  return counts;
+}
+
+export function filterInbox(items: InboxItem[], bucket: InboxBucketKey): InboxItem[] {
+  return bucket === "all" ? items.slice() : items.filter((item) => bucketOf(item.kind) === bucket);
+}
+
+/** 任务标识：review/draft 等直接有 task_id；lesson 只有 meta.source_task。 */
+export function taskKeyOf(item: InboxItem): string | null {
+  return item.task_id ?? item.meta?.source_task ?? null;
+}
+
+export function taskTitleOf(item: InboxItem): string | null {
+  return item.task_title ?? item.meta?.source_task_title ?? null;
+}
+
+/**
+ * 行内需要展示的任务名。
+ * 主标题本身已经就是任务名（review/单条 lesson）时不重复显示；
+ * 任务名缺失时退回任务 id，保证“来自哪个任务”始终可回答。
+ */
+export function taskLabelOf(item: InboxItem): string | null {
+  const title = taskTitleOf(item);
+  const key = taskKeyOf(item);
+  if (title) {
+    // 主标题已经是任务名时才不重复（例如 lesson 标题恰好等于来源任务名）。
+    if (title === primaryTextOf(item)) return null;
+    return title;
+  }
+  return key;
+}
+
+const TITLE_PREFIXES: Record<string, string[]> = {
+  draft: ["工作流草案 — ", "工作流修订 — ", "角色建议 — ", "角色追加授权 — "],
+  proposal: ["角色自改提案 — "],
+  gate: ["步骤审核："],
+  decision: ["待决策："],
+  slice_decision: ["待决策："],
+  action: ["操作申请："],
+  delegation_request: ["待创建委派："],
+  rsi_candidate: ["角色演化候选 — "],
+  runtime_proposal: ["运行时提案 — "],
+  poc_job: ["PoC 作业待批准 — "],
+};
+
+function stripPrefixes(text: string, prefixes: string[]): string {
+  for (const prefix of prefixes) {
+    if (text.startsWith(prefix)) return text.slice(prefix.length).trim();
+  }
+  return text;
+}
+
+/**
+ * 列表第一行主标题。后端 title 里有大量动作前缀（“待决策：”“操作申请：”等），
+ * 这里统一剥掉；类型已经由行首胶囊表达，不需要再读一遍。
+ */
+export function primaryTextOf(item: InboxItem): string {
+  const prefixes = TITLE_PREFIXES[item.kind];
+  if (prefixes) return stripPrefixes(item.title, prefixes) || item.title;
+  switch (item.kind) {
+    case "review":
+      return "评审待通过";
+    case "delegation":
+      return "子任务待验收";
+    case "finding":
+      return "问题板待确认";
+    case "governance_block":
+      return "委派被阻塞";
+    case "mention": {
+      const prefix = item.actor ? `${item.actor}：` : "";
+      if (prefix && item.title.startsWith(prefix)) {
+        return item.title.slice(prefix.length).trim() || item.title;
+      }
+      const sender = item.meta?.sender;
+      if (sender && item.title.startsWith(`${sender}：`)) {
+        return item.title.slice(sender.length + 1).trim() || item.title;
+      }
+      return item.title;
+    }
+    case "lesson":
+      return item.title;
+    default:
+      return item.title;
+  }
+}
+
+/** 第二行唯一的有效上下文；模板化废话（“等你通过或驳回”）在这里被过滤。 */
+export function secondaryOf(item: InboxItem): string | null {
+  const meta = item.meta;
+  switch (item.kind) {
+    case "delegation": {
+      const step = meta?.step_title || meta?.parent_step_id;
+      return step ? `父步骤 ${step}` : null;
+    }
+    case "delegation_request": {
+      const step = meta?.step_title || meta?.parent_step_id;
+      if (step) return `父步骤 ${step}`;
+      return meta?.assignee ? `等待 ${meta.assignee} 创建` : null;
+    }
+    case "gate":
+    case "decision": {
+      const question = meta?.question || "";
+      const evidence = meta?.evidence_count ?? 0;
+      if (question) return question;
+      return evidence > 0 ? `证据 ${evidence}` : null;
+    }
+    case "draft": {
+      if (meta?.workflow_revision?.impact?.summary) {
+        return meta.workflow_revision.impact.summary;
+      }
+      const steps = meta?.step_count ?? 0;
+      if (steps > 0) return `${steps} 个步骤`;
+      const requested = meta?.requested_assignees?.length ?? 0;
+      if (requested > 0) return `${requested} 个角色`;
+      return null;
+    }
+    case "action":
+      return meta?.reason || null;
+    case "finding": {
+      const pending = meta?.finding_pending ?? 0;
+      return pending > 0 ? `${pending} 条待确认` : null;
+    }
+    case "lesson": {
+      const repo = meta?.repo;
+      const tags = meta?.tags ?? [];
+      if (repo && repo !== "shared") return `repo: ${repo}`;
+      return tags.length > 0 ? `#${tags.slice(0, 2).join(" #")}` : null;
+    }
+    case "poc_job":
+      return meta?.profile ? `profile ${meta.profile}` : null;
+    case "rsi_candidate":
+      return meta?.tier ? `层级 ${meta.tier}` : null;
+    case "runtime_proposal": {
+      if (meta?.component_type && meta?.component_key) {
+        return `${meta.component_type} · ${meta.component_key}`;
+      }
+      return null;
+    }
+    case "proposal":
+      return meta?.rationale || null;
+    case "governance_block":
+      return meta?.reason || null;
+    case "slice_decision":
+      return meta?.group ? `分组 ${meta.group}` : null;
+    default:
+      return null;
+  }
+}
+
+export type InboxSignalTone = "red" | "amber" | "blue" | "green" | "gray";
+
+export interface InboxSignal {
+  label: string;
+  tone: InboxSignalTone;
+  /** 悬停说明：例如经验未达入库标准的具体字段错误。 */
+  title?: string;
+}
+
+/** 展开区是否还有列表行之外的上下文；没有就不显示「展开」。 */
+export function hasExtraDetail(item: InboxItem): boolean {
+  const meta = item.meta;
+  if ((meta?.role_suggestion_blockers?.length ?? 0) > 0) return true;
+  switch (item.kind) {
+    case "gate":
+    case "decision":
+      return true;
+    case "lesson":
+      return Boolean(
+        item.detail
+        || (meta?.tags?.length ?? 0) > 0
+        || (meta?.repo && meta.repo !== "shared")
+        || meta?.source_role
+        || (meta?.lesson?.submission_errors?.length ?? 0) > 0,
+      );
+    case "draft":
+      return Boolean(
+        (meta?.draft_kind === "role_suggestion"
+          && (meta?.suggested_roles?.length ?? 0) > 0)
+        || meta?.workflow_revision?.impact
+        || (meta?.knowledge_repos?.length ?? 0) > 0
+        || (meta?.tags?.length ?? 0) > 0
+        || meta?.binding_locked,
+      );
+    case "delegation_request":
+      return true;
+    case "delegation":
+      return Boolean(meta?.reason);
+    case "runtime_proposal":
+      return Boolean(meta?.summary || meta?.proposed_change_md);
+    case "poc_job":
+      return Boolean(meta?.network || meta?.profile || meta?.finding_id);
+    case "governance_block":
+      return Boolean(meta?.parent_step_id || meta?.reason);
+    default:
+      return false;
+  }
+}
+
+/**
+ * 无任务条目的范围标签。不要一律写“全局”：运行时/角色/知识库级提案
+ * 本来就不属于某个任务，把范围说清楚比留空更有用。
+ */
+export function scopeLabelOf(item: InboxItem): string {
+  if (taskKeyOf(item)) return "任务";
+  switch (item.kind) {
+    case "runtime_proposal":
+      return "运行时级";
+    case "rsi_candidate":
+    case "proposal":
+      return "角色级";
+    case "lesson":
+      return "知识库";
+    default:
+      return "未关联任务";
+  }
+}
+
+/**
+ * 运行时提案通过证据指向的任务。它不是条目的 task_id（提案仍属运行时级），
+ * 但显示出来能回答“这条消息和哪个任务有关”。
+ */
+export function relatedTaskLabelOf(item: InboxItem): string | null {
+  const id = item.meta?.related_task_id;
+  if (!id) return null;
+  return item.meta?.related_task_title || id;
+}
+
+/** 把提案 summary 的轻量 Markdown 压成可读纯文本（展开区使用）。 */
+export function plainMarkdown(markdown: string | null | undefined): string {
+  if (!markdown) return "";
+  return markdown
+    .replace(/^#{1,6}\s*/gm, "")
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+const WAITING_KINDS = new Set<InboxItem["kind"]>([
+  "review",
+  "delegation",
+  "delegation_request",
+  "gate",
+  "decision",
+  "action",
+  "poc_job",
+]);
+
+function secondsSince(iso: string | null | undefined, now: number): number {
+  const time = parseTime(iso);
+  return time ? Math.max(0, Math.round((now - time.getTime()) / 1000)) : 0;
+}
+
+function waitingLabel(seconds: number): string {
+  if (seconds < 60) return "刚刚";
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)} 分钟`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)} 小时`;
+  return `${Math.floor(seconds / 86_400)} 天`;
+}
+
+/**
+ * 行内信号胶囊，最多两个。优先级：
+ * 阻塞 > 失败 > 结论/建议 > 可用/待确认/状态 > 等待。
+ */
+export function signalsOf(item: InboxItem, now: number): InboxSignal[] {
+  const out: InboxSignal[] = [];
+  const meta = item.meta;
+
+  const blocked = item.kind === "governance_block"
+    || (meta?.role_suggestion_blockers?.length ?? 0) > 0
+    || (meta?.workflow_revision?.impact?.blocked_by?.length ?? 0) > 0
+    || (item.kind === "lesson" && meta?.lesson?.ready === false);
+  if (blocked) {
+    const errors = item.kind === "lesson" ? (meta?.lesson?.submission_errors ?? []) : [];
+    out.push({
+      label: item.kind === "lesson" ? "未达入库标准" : "被阻塞",
+      tone: "red",
+      ...(errors.length > 0 ? { title: errors.join("；") } : {}),
+    });
+  }
+
+  const failed = meta?.lesson?.completion?.state === "failed"
+    || (item.kind === "mention"
+      && (meta?.event === "step_failed" || item.title.includes("执行失败")));
+  if (failed) out.push({ label: "执行失败", tone: "red" });
+
+  if (item.kind === "decision" && meta?.accepts_task) {
+    out.push({ label: "通过即结项", tone: "blue" });
+  }
+
+  const recommendation = meta?.recommendation?.decision;
+  if (recommendation) {
+    out.push({
+      label: recommendation === "approve" ? "AI 建议通过" : `AI 建议 ${recommendation}`,
+      tone: "blue",
+    });
+  }
+
+  if (item.kind === "lesson" && meta?.lesson?.ready && !meta.lesson.completion) {
+    out.push({ label: "可入库", tone: "green" });
+  }
+  if (item.kind === "lesson" && meta?.lesson?.completion) {
+    const completion = meta.lesson.completion;
+    const label = completionLabel(completion);
+    if (label && completion.state !== "failed") {
+      out.push({
+        label,
+        tone: completion.state === "completed" ? "green" : "blue",
+      });
+    }
+  }
+  if (item.kind === "finding" && (meta?.finding_pending ?? 0) > 0) {
+    out.push({ label: `${meta?.finding_pending} 条待确认`, tone: "amber" });
+  }
+  if (item.kind === "mention") out.push({ label: "等你回复", tone: "blue" });
+  if (item.kind === "poc_job") out.push({ label: "待批准", tone: "amber" });
+  if (item.kind === "rsi_candidate" && meta?.status === "evaluating") {
+    out.push({ label: "评估中", tone: "gray" });
+  }
+  if (item.kind === "runtime_proposal" && meta?.severity) {
+    out.push({
+      label: `${meta.severity}${meta.status ? ` · ${meta.status}` : ""}`,
+      tone: meta.severity === "high" ? "red" : "gray",
+    });
+  }
+  if ((item.kind === "gate" || item.kind === "decision") && (meta?.evidence_count ?? 0) > 0) {
+    out.push({ label: `证据 ${meta?.evidence_count}`, tone: "gray" });
+  }
+
+  if (WAITING_KINDS.has(item.kind)) {
+    const seconds = meta?.waiting_seconds ?? secondsSince(item.created_at, now);
+    if (seconds >= 1_800) {
+      out.push({ label: `等了 ${waitingLabel(seconds)}`, tone: "amber" });
+    }
+  }
+
+  return out.slice(0, 2);
+}
+
+export type InboxSectionKey = "today" | "yesterday" | "earlier";
+
+const SECTION_DEFS: { key: InboxSectionKey; label: string }[] = [
+  { key: "today", label: "今天" },
+  { key: "yesterday", label: "昨天" },
+  { key: "earlier", label: "更早" },
+];
+
+export interface InboxRowEntry {
+  type: "row";
+  item: InboxItem;
+  sortAt: number;
+}
+
+export interface InboxTaskGroup {
+  type: "group";
+  taskKey: string;
+  title: string;
+  items: InboxItem[];
+  sortAt: number;
+}
+
+export type InboxEntry = InboxRowEntry | InboxTaskGroup;
+
+export interface InboxSection {
+  key: InboxSectionKey;
+  label: string;
+  count: number;
+  entries: InboxEntry[];
+}
+
+function timestampOf(item: InboxItem): number {
+  return parseTime(item.created_at)?.getTime() ?? 0;
+}
+
+function sectionFor(timestamp: number, now: number): InboxSectionKey {
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  const todayStart = start.getTime();
+  const yesterdayStart = todayStart - 86_400_000;
+  if (timestamp >= todayStart) return "today";
+  if (timestamp >= yesterdayStart) return "yesterday";
+  return "earlier";
+}
+
+/**
+ * 时间优先 + 任务二级分组：
+ * - 先按“今天/昨天/更早”分区，区头可吸顶；
+ * - 区内按任务聚簇，只有 ≥2 条才成组（单条不套组头，行内挂任务 chip）；
+ * - 组按组内最新时间排序，组内倒序；无任务条目按自身时间穿插。
+ * 同一任务跨天会分别在两个日期区出现（时间准确性优先）。
+ */
+export function groupInbox(items: InboxItem[], now: number): InboxSection[] {
+  const sorted = items.slice().sort((a, b) => {
+    const diff = timestampOf(b) - timestampOf(a);
+    return diff !== 0 ? diff : a.id.localeCompare(b.id);
+  });
+
+  const bySection = new Map<InboxSectionKey, InboxItem[]>(
+    SECTION_DEFS.map((section) => [section.key, []]),
+  );
+  for (const item of sorted) {
+    bySection.get(sectionFor(timestampOf(item), now))!.push(item);
+  }
+
+  const sections: InboxSection[] = [];
+  for (const def of SECTION_DEFS) {
+    const sectionItems = bySection.get(def.key) ?? [];
+    if (sectionItems.length === 0) continue;
+
+    const taskItems = new Map<string, InboxItem[]>();
+    const rows: InboxItem[] = [];
+    for (const item of sectionItems) {
+      const key = taskKeyOf(item);
+      if (!key) {
+        rows.push(item);
+        continue;
+      }
+      if (!taskItems.has(key)) taskItems.set(key, []);
+      taskItems.get(key)!.push(item);
+    }
+
+    const entries: InboxEntry[] = [];
+    taskItems.forEach((groupItems, taskKey) => {
+      if (groupItems.length >= 2) {
+        entries.push({
+          type: "group",
+          taskKey,
+          title: taskTitleOf(groupItems[0]) ?? taskKey,
+          items: groupItems,
+          sortAt: Math.max(...groupItems.map(timestampOf)),
+        });
+      } else {
+        rows.push(groupItems[0]);
+      }
+    });
+    for (const item of rows) {
+      entries.push({ type: "row", item, sortAt: timestampOf(item) });
+    }
+    entries.sort((a, b) => b.sortAt - a.sortAt);
+
+    sections.push({
+      key: def.key,
+      label: def.label,
+      count: sectionItems.length,
+      entries,
+    });
+  }
+  return sections;
+}

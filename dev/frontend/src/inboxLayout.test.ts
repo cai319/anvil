@@ -1,0 +1,307 @@
+import { describe, expect, it } from "vitest";
+import type { InboxItem } from "./api/inbox";
+import type { Lesson } from "./api/lessons";
+import {
+  INBOX_KIND_META,
+  bucketCounts,
+  bucketOf,
+  filterInbox,
+  groupInbox,
+  hasExtraDetail,
+  plainMarkdown,
+  primaryTextOf,
+  relatedTaskLabelOf,
+  scopeLabelOf,
+  secondaryOf,
+  signalsOf,
+  taskLabelOf,
+  taskTitleOf,
+} from "./inboxLayout";
+
+const NOW = new Date(2026, 11, 7, 18, 0, 0).getTime();
+const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
+
+function item(overrides: Partial<InboxItem> & Pick<InboxItem, "id" | "kind">): InboxItem {
+  return {
+    title: "标题",
+    detail: "",
+    task_id: null,
+    created_at: at(10),
+    ...overrides,
+  };
+}
+
+function lesson(overrides: Partial<Lesson> = {}): Lesson {
+  return {
+    id: "L1",
+    title: "经验",
+    tldr: "",
+    content: "",
+    fields: {},
+    tags: [],
+    source_task: null,
+    source_role: null,
+    repo: "shared",
+    status: "pending",
+    created_at: at(10),
+    approved_at: null,
+    ...overrides,
+  };
+}
+
+describe("category buckets", () => {
+  it("maps every kind to exactly one bucket", () => {
+    expect(Object.keys(INBOX_KIND_META)).toHaveLength(16);
+    expect(bucketOf("review")).toBe("decide");
+    expect(bucketOf("mention")).toBe("respond");
+    expect(bucketOf("governance_block")).toBe("follow");
+    expect(bucketOf("runtime_proposal")).toBe("follow");
+    expect(bucketOf("lesson")).toBe("decide");
+  });
+
+  it("counts and filters the four buckets", () => {
+    const items = [
+      item({ id: "1", kind: "review" }),
+      item({ id: "2", kind: "mention" }),
+      item({ id: "3", kind: "governance_block" }),
+      item({ id: "4", kind: "delegation_request" }),
+      item({ id: "5", kind: "draft" }),
+    ];
+    expect(bucketCounts(items)).toEqual({ all: 5, decide: 2, respond: 1, follow: 2 });
+    expect(filterInbox(items, "follow").map((x) => x.id)).toEqual(["3", "4"]);
+    expect(filterInbox(items, "all")).toHaveLength(5);
+  });
+});
+
+describe("task context", () => {
+  it("uses meta.source_task for lessons and resolves its title", () => {
+    const lesson = item({
+      id: "l1",
+      kind: "lesson",
+      title: "幂等键必须包含租户",
+      meta: { source_task: "T-1", source_task_title: "支付回调幂等修复" },
+    });
+    expect(taskTitleOf(lesson)).toBe("支付回调幂等修复");
+    expect(taskLabelOf(lesson)).toBe("支付回调幂等修复");
+  });
+
+  it("shows the task even when a review is the only message for that task", () => {
+    const review = item({
+      id: "r1",
+      kind: "review",
+      title: "五子棋复审",
+      task_id: "T-1",
+      task_title: "五子棋复审",
+    });
+    expect(primaryTextOf(review)).toBe("评审待通过");
+    expect(taskLabelOf(review)).toBe("五子棋复审");
+  });
+
+  it("labels a singleton delegation row with its task", () => {
+    const delegation = item({
+      id: "d1",
+      kind: "delegation",
+      title: "委派待验收：支付回调幂等修复",
+      task_id: "T-1",
+      task_title: "支付回调幂等修复",
+    });
+    expect(primaryTextOf(delegation)).toBe("子任务待验收");
+    expect(taskLabelOf(delegation)).toBe("支付回调幂等修复");
+  });
+
+  it("falls back to the task id when the title is gone", () => {
+    const deleted = item({
+      id: "r2",
+      kind: "review",
+      title: "已删除任务的评审",
+      task_id: "T-DELETED",
+      task_title: null,
+    });
+    expect(taskLabelOf(deleted)).toBe("T-DELETED");
+  });
+});
+
+describe("row copy", () => {
+  it("strips action prefixes from titles", () => {
+    expect(primaryTextOf(item({
+      id: "1", kind: "draft", title: "工作流草案 — 补充禁手规则回归",
+    }))).toBe("补充禁手规则回归");
+    expect(primaryTextOf(item({
+      id: "2", kind: "gate", title: "步骤审核：RLS 迁移设计评审",
+    }))).toBe("RLS 迁移设计评审");
+    expect(primaryTextOf(item({
+      id: "3", kind: "action", title: "操作申请：回滚线上 run",
+    }))).toBe("回滚线上 run");
+    expect(primaryTextOf(item({
+      id: "4", kind: "mention", title: "pm：复审范围需要加入禁手规则", actor: "pm",
+    }))).toBe("复审范围需要加入禁手规则");
+  });
+
+  it("uses an action label for reviews in both solo and grouped rows", () => {
+    const review = item({
+      id: "r1", kind: "review", title: "五子棋复审",
+      task_id: "T-1", task_title: "五子棋复审",
+    });
+    expect(primaryTextOf(review)).toBe("评审待通过");
+  });
+
+  it("keeps only one meaningful secondary line", () => {
+    expect(secondaryOf(item({
+      id: "1", kind: "draft", title: "工作流草案 — x", meta: { step_count: 5 },
+    }))).toBe("5 个步骤");
+    expect(secondaryOf(item({
+      id: "2", kind: "finding", title: "问题板待确认 — x", meta: { finding_pending: 3 },
+    }))).toBe("3 条待确认");
+    expect(secondaryOf(item({
+      id: "3", kind: "mention", title: "pm：x", meta: { message: "x" },
+    }))).toBeNull();
+    expect(secondaryOf(item({
+      id: "4", kind: "lesson", title: "x", meta: { repo: "shared", tags: [] },
+    }))).toBeNull();
+  });
+});
+
+describe("expanded content", () => {
+  it("only offers expansion when there is context beyond the row", () => {
+    const runtime = item({
+      id: "r1", kind: "runtime_proposal", title: "运行时提案 — x",
+      meta: { summary: "## 现象\n\n删除任务后审计角色错误。" },
+    });
+    expect(hasExtraDetail(runtime)).toBe(true);
+    expect(hasExtraDetail(item({ id: "m1", kind: "mention", title: "pm：x" }))).toBe(false);
+    expect(hasExtraDetail(item({
+      id: "l1", kind: "lesson", title: "x", detail: "先核对上下文。",
+    }))).toBe(true);
+    expect(hasExtraDetail(item({
+      id: "g1", kind: "gate", title: "步骤审核：x", detail: "是否通过？",
+    }))).toBe(true);
+    expect(hasExtraDetail(item({ id: "p1", kind: "proposal", title: "角色自改提案 — x" }))).toBe(false);
+  });
+
+  it("labels the scope of items that are not attached to a task", () => {
+    expect(scopeLabelOf(item({ id: "r1", kind: "runtime_proposal" }))).toBe("运行时级");
+    expect(scopeLabelOf(item({ id: "r2", kind: "rsi_candidate" }))).toBe("角色级");
+    expect(scopeLabelOf(item({ id: "l1", kind: "lesson" }))).toBe("知识库");
+    expect(scopeLabelOf(item({ id: "t1", kind: "review", task_id: "T-1" }))).toBe("任务");
+  });
+
+  it("surfaces the task referenced by a runtime proposal's evidence", () => {
+    const runtime = item({
+      id: "r1", kind: "runtime_proposal",
+      meta: {
+        related_task_id: "T-DEL",
+        related_task_title: "审察 openssl 项目",
+        related_task_deleted: true,
+      },
+    });
+    expect(relatedTaskLabelOf(runtime)).toBe("审察 openssl 项目");
+    expect(relatedTaskLabelOf(item({ id: "r2", kind: "runtime_proposal" }))).toBeNull();
+  });
+
+  it("turns proposal markdown into readable plain text", () => {
+    expect(plainMarkdown("## 现象\n\n**删除**任务后 `audit` 角色错误。"))
+      .toBe("现象\n\n删除任务后 audit 角色错误。");
+  });
+});
+
+describe("signals", () => {
+  it("prioritizes blocked and failed over everything else", () => {
+    const signals = signalsOf(item({
+      id: "1", kind: "governance_block", title: "委派被治理阻塞：x",
+      meta: { reason: "角色未绑定" },
+    }), NOW);
+    expect(signals).toEqual([{ label: "被阻塞", tone: "red" }]);
+  });
+
+  it("shows waiting time for old pending items", () => {
+    const gate = signalsOf(item({
+      id: "1", kind: "gate", title: "步骤审核：x", created_at: at(120),
+      meta: { evidence_count: 4, waiting_seconds: 3_600 },
+    }), NOW);
+    expect(gate).toEqual([
+      { label: "证据 4", tone: "gray" },
+      { label: "等了 1 小时", tone: "amber" },
+    ]);
+  });
+
+  it("caps the row at two signals", () => {
+    const decision = signalsOf(item({
+      id: "1", kind: "decision", title: "待决策：x", created_at: at(3_000),
+      meta: {
+        accepts_task: true,
+        recommendation: { decision: "approve" },
+        evidence_count: 3,
+        waiting_seconds: 7_200,
+      },
+    }), NOW);
+    expect(decision).toHaveLength(2);
+    expect(decision[0]).toEqual({ label: "通过即结项", tone: "blue" });
+    expect(decision[1]).toEqual({ label: "AI 建议通过", tone: "blue" });
+  });
+
+  it("surfaces lesson readiness and failure states", () => {
+    expect(signalsOf(item({
+      id: "1", kind: "lesson", title: "x",
+      meta: { lesson: lesson({ ready: false, submission_errors: ["缺字段"] }) },
+    }), NOW)).toEqual([{ label: "未达入库标准", tone: "red", title: "缺字段" }]);
+    expect(signalsOf(item({
+      id: "2", kind: "lesson", title: "x",
+      meta: { lesson: lesson({ ready: true, completion: { state: "failed", active: false } }) },
+    }), NOW)).toEqual([{ label: "执行失败", tone: "red" }]);
+  });
+});
+
+describe("time sections and task grouping", () => {
+  it("sorts by recency, groups multi-item tasks, and splits a task across days", () => {
+    const items = [
+      item({ id: "a1", kind: "review", task_id: "A", task_title: "任务 A", title: "任务 A", created_at: at(60) }),
+      item({ id: "a2", kind: "mention", task_id: "A", task_title: "任务 A", title: "pm：消息", actor: "pm", created_at: at(120) }),
+      item({ id: "a3", kind: "draft", task_id: "A", task_title: "任务 A", title: "工作流草案 — x", created_at: at(25 * 60) }),
+      item({ id: "b1", kind: "delegation", task_id: "B", task_title: "任务 B", title: "委派待验收：任务 B", created_at: at(180) }),
+      item({ id: "n1", kind: "proposal", title: "角色自改提案 — x", created_at: at(30) }),
+      item({ id: "c1", kind: "runtime_proposal", title: "运行时提案 — x", created_at: at(3 * 24 * 60) }),
+    ];
+    const sections = groupInbox(items, NOW);
+    expect(sections.map((s) => s.key)).toEqual(["today", "yesterday", "earlier"]);
+
+    const today = sections[0];
+    expect(today.count).toBe(4);
+    expect(today.entries.map((e) => e.type)).toEqual(["row", "group", "row"]);
+    // 组按组内最新 a1（60 分钟前）排在 b1（180 分钟前）之前；n1 最新，排第一。
+    expect(today.entries[0].type === "row" && today.entries[0].item.id).toBe("n1");
+    const group = today.entries[1];
+    expect(group.type).toBe("group");
+    if (group.type === "group") {
+      expect(group.taskKey).toBe("A");
+      expect(group.title).toBe("任务 A");
+      expect(group.items.map((x) => x.id)).toEqual(["a1", "a2"]);
+    }
+    expect(today.entries[2].type === "row" && today.entries[2].item.id).toBe("b1");
+
+    const yesterday = sections[1];
+    expect(yesterday.entries).toHaveLength(1);
+    expect(yesterday.entries[0].type).toBe("row");
+    if (yesterday.entries[0].type === "row") {
+      expect(yesterday.entries[0].item.id).toBe("a3");
+    }
+
+    const earlier = sections[2];
+    expect(earlier.entries).toHaveLength(1);
+    expect(earlier.entries[0].type === "row" && earlier.entries[0].item.id).toBe("c1");
+  });
+
+  it("keeps singleton tasks as plain rows with task context available", () => {
+    const sections = groupInbox([
+      item({ id: "d1", kind: "delegation", task_id: "T", task_title: "单条任务", title: "委派待验收：单条任务", created_at: at(10) }),
+    ], NOW);
+    const entry = sections[0].entries[0];
+    expect(entry.type).toBe("row");
+    if (entry.type === "row") {
+      expect(taskLabelOf(entry.item)).toBe("单条任务");
+    }
+  });
+
+  it("returns no sections for an empty inbox", () => {
+    expect(groupInbox([], NOW)).toEqual([]);
+  });
+});

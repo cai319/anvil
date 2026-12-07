@@ -39,6 +39,23 @@ async def test_inbox_review_item(client, seeded):
     assert (await _inbox(client))["count"] == 0
 
 
+async def test_inbox_items_carry_task_title_and_actor(client, seeded):
+    """收件箱要能直接回答“来自哪个任务 / 谁触发”。"""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-TITLE", title="带任务名的任务"), headers=auth_headers())
+    await client.post(
+        "/api/v1/tasks/T-TITLE/mention",
+        json={"target": "human", "message": "请确认规则"},
+        headers=auth_headers("pm"))
+
+    item = next(i for i in (await _inbox(client))["items"] if i["kind"] == "mention")
+    assert item["task_title"] == "带任务名的任务"
+    assert item["actor"] == "pm"
+    assert item["actor_kind"] == "agent"
+    assert item["meta"]["sender"] == "pm"
+    assert item["meta"]["message"] == "请确认规则"
+
+
 async def test_inbox_review_suppresses_agent_review_mention(client, seeded):
     """in_review 由唯一评审条目承载，agent 的评审说明不再单独占一条收件箱。"""
     await client.post("/api/v1/tasks", json=task_payload(
@@ -350,6 +367,35 @@ async def test_inbox_lesson_keeps_full_title_and_review_meta(client, seeded):
     detail = await client.get(f"/api/v1/lessons/{lid}", headers=auth_headers("pm"))
     assert detail.status_code == 200
     assert detail.json()["fields"]["trigger_point"] == "读取校验结果时"
+
+
+async def test_inbox_lesson_resolves_source_task_title(client, seeded):
+    """lesson 没有 task_id，也要通过 meta.source_task 解析出来源任务名。"""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-LESSON", title="经验来源任务"), headers=auth_headers())
+    created = await client.post(
+        "/api/v1/lessons/pending",
+        headers=auth_headers("pm"),
+        json={
+            "title": "来源任务经验",
+            "tldr": "先核对任务上下文。",
+            "content": "来源任务经验\n\n先核对任务上下文。",
+            "fields": {
+                "use_when": "同类任务", "trigger_point": "读取上下文时",
+                "expected_effect": "减少误判", "evidence": "任务复现记录",
+                "observation": "上下文缺失", "lesson": "先核对上下文",
+                "applicability": "同类任务", "counterexamples": "暂无",
+            },
+            "tags": ["knowledge"], "repo": "shared", "source_task": "T-LESSON",
+        })
+    assert created.status_code == 201, created.text
+
+    item = next(i for i in (await _inbox(client))["items"] if i["kind"] == "lesson")
+    assert item["task_id"] is None
+    assert item["task_title"] == "经验来源任务"
+    assert item["meta"]["source_task_title"] == "经验来源任务"
+    assert item["actor"] == "pm"
+    assert item["actor_kind"] == "agent"
 
 
 async def test_inbox_delegation_review_item(client, app, seeded):

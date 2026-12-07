@@ -81,7 +81,9 @@ from anvil import api_models
 # Re-captured for v1.81.5: version-pinned `info.version` only.
 # Re-captured for v1.81.6: version-pinned `info.version` only; lobby UI and
 # human team-task submit fix add no model or route.
-OPENAPI_SHA256 = "6a73257f24329dc21db08d0e48794219aeca5b8ba531a50807787d723da87a06"
+# Re-captured for v1.81.7: additive InboxItemOut task_title/actor/actor_kind
+# fields plus version-pinned `info.version`; no route or status change.
+OPENAPI_SHA256 = "4f09f2c2d5d2460c3cbf8d15850e811a17bd6203136882880739271fa69ccba0"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
