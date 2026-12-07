@@ -75,6 +75,19 @@ describe("dual-copy card classification", () => {
     const derived = task({ awaiting_human: true, awaiting_human_reason: "decision" });
     expect(showsTaskReviewActions(derived)).toBe(false);
   });
+
+  it("never offers a second task review for an acceptance-step wait (#292)", () => {
+    const acceptance = task({
+      status: "in_progress",
+      awaiting_human: true,
+      awaiting_human_reason: "acceptance",
+    });
+    // The acceptance step is the sign-off: approve there, no task-review banner.
+    expect(isDerivedWaiting(acceptance)).toBe(true);
+    expect(showsTaskReviewActions(acceptance)).toBe(false);
+    expect(lobbyColumnFor(acceptance)).toBe("in_review");
+    expect(awaitingHumanBadge("acceptance")).toBe("待人工确认 · 待最终验收");
+  });
 });
 
 describe("derived cards are not draggable to 完成", () => {

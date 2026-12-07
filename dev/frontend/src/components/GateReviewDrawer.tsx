@@ -7,6 +7,11 @@ import {
 } from "../api/client";
 import { formatDateTime } from "../time";
 import { taskDeliverablesHref } from "../taskTab";
+import {
+  acceptanceNotice,
+  decisionApproveLabel,
+  decisionCardTitle,
+} from "../acceptanceStep";
 import { Icon } from "./Icon";
 import { useModalA11y } from "./useModalA11y";
 
@@ -100,6 +105,8 @@ export function GateReviewDrawer({
   const authority = packet?.authority ?? step?.decision_authority ?? (step?.gate ? "human" : "ai");
   const stale = Boolean(data?.can_decide.stale_evidence);
   const isDecision = step?.kind === "decision";
+  // #292: an accepts_task step is the task sign-off; say so on the card.
+  const acceptanceCopy = acceptanceNotice(step);
   const manualItems = useMemo(
     () => (packet?.acceptance ?? []).filter(
       (a) => a.source === "manual" && a.id),
@@ -220,7 +227,7 @@ export function GateReviewDrawer({
         <div className="modal-head">
           <div className="gate-drawer-title">
             <span className="page-kicker">REVIEW PACKET</span>
-            <h2>{isDecision ? "人工决策" : "步骤审核"} · {step?.title || sid}</h2>
+            <h2>{isDecision ? decisionCardTitle(step) : "步骤审核"} · {step?.title || sid}</h2>
             <span className="muted mono">{sid}</span>
           </div>
           <button className="modal-close" onClick={onClose} aria-label="关闭">
@@ -258,6 +265,11 @@ export function GateReviewDrawer({
                   )}
                 </div>
                 <h3>{packet.question}</h3>
+                {acceptanceCopy && (
+                  <p className="gate-acceptance-notice" role="note">
+                    {acceptanceCopy}
+                  </p>
+                )}
                 {packet.recommendation?.decision && (
                   <p className="gate-recommendation">
                     AI 建议：{DECISION_LABEL[packet.recommendation.decision] || packet.recommendation.decision}
@@ -620,7 +632,7 @@ export function GateReviewDrawer({
                   打回重做
                 </button>
                 <button className="primary" disabled={busy} onClick={() => submit(true)}>
-                  {busy ? "提交中…" : isDecision ? "批准决策" : "通过并放行"}
+                  {busy ? "提交中…" : isDecision ? decisionApproveLabel(step) : "通过并放行"}
                 </button>
               </div>
             </div>

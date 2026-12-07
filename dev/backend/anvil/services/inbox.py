@@ -529,20 +529,32 @@ def _workflow_decisions(conn: sqlite3.Connection) -> list[dict]:
             if elapsed is not None:
                 waiting = max(0, int(elapsed))
         recommendation = p.get("recommendation") or {}
-        detail = p.get("question") or f"{p.get('role_slug')} 的决策等待人工确认"
+        accepts_task = bool(p.get("accepts_task"))
+        if accepts_task:
+            # #292: the acceptance packet is the task sign-off. Say so up front
+            # so the inbox and the decision card use the same consequence copy.
+            title = f"最终验收（通过即结项）：{p.get('title') or p['step_id']}"
+            detail = (
+                "通过即结项：批准后任务直接完成，不再进行任务级最终评审。 "
+                + (p.get("question")
+                   or f"{p.get('role_slug')} 的最终验收等待人工确认"))
+        else:
+            title = f"待决策：{p.get('title') or p['step_id']}"
+            detail = p.get("question") or f"{p.get('role_slug')} 的决策等待人工确认"
         if recommendation.get("decision"):
             detail += f" · AI 建议：{recommendation['decision']}"
             if recommendation.get("feedback"):
                 detail += f"（{str(recommendation['feedback'])[:60]}）"
         out.append({
             "id": f"decision:{p['workflow_id']}:{p['step_id']}", "kind": "decision",
-            "title": f"待决策：{p.get('title') or p['step_id']}",
+            "title": title,
             "detail": detail,
             "task_id": p.get("task_id"), "created_at": p["created_at"],
             "meta": {
                 "workflow_id": p["workflow_id"], "step_id": p["step_id"],
                 "packet_id": p["id"],
                 "authority": p.get("authority") or "human",
+                "accepts_task": accepts_task,
                 "question": p.get("question") or "",
                 "evidence_count": len(p.get("evidence") or []),
                 "waiting_seconds": waiting,

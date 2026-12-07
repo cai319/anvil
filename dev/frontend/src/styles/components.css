@@ -2985,6 +2985,15 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   background: rgba(250, 204, 21, 0.16);
   font-size: var(--fs-meta);
 }
+/* #292: explicit acceptance step — approval closes the task. */
+.gate-acceptance-notice {
+  margin: 8px 0 0;
+  padding: 7px 10px;
+  border-left: 3px solid #854d0e;
+  background: rgba(250, 204, 21, 0.2);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+}
 .gate-section { display: flex; flex-direction: column; gap: 6px; }
 .gate-section h4 {
   margin: 0;
