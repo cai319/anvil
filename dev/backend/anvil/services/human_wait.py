@@ -275,7 +275,12 @@ def completed_boards_with_submitted_findings(
         conn: sqlite3.Connection, *,
         task_ids: list[str] | tuple[str, ...] | None = None,
         task_statuses: tuple[str, ...] | None = None) -> list[dict]:
-    """S7: completed issue boards that still have ``submitted`` findings."""
+    """S7: completed issue boards that still have ``submitted`` findings.
+
+    A board with a finding still in ``changes_requested`` means role rework is
+    pending, so it is not a human confirmation wait even if a stale completed
+    flag (or a direct DB edit) leaves the board marked completed.
+    """
     sql = (
         "SELECT b.task_id, b.completed_at, b.summary, t.title, "
         "       t.status AS task_status, "
@@ -286,7 +291,10 @@ def completed_boards_with_submitted_findings(
         "FROM task_finding_boards b "
         "JOIN tasks t ON t.id=b.task_id "
         "LEFT JOIN task_findings f ON f.task_id=b.task_id "
-        "WHERE b.status='completed'"
+        "WHERE b.status='completed' "
+        "  AND NOT EXISTS ("
+        "      SELECT 1 FROM task_findings x WHERE x.task_id=b.task_id "
+        "      AND x.status='changes_requested')"
     )
     params: list = []
     if task_ids is not None:

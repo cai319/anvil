@@ -5,7 +5,7 @@ import sqlite3
 
 from .. import config, run_status
 from ..sandbox import job_status
-from ..util import ConflictError, jdumps, jloads, now_iso
+from ..util import ConflictError, jdumps, jloads, now_iso, parse_utc
 from ..workflow_limits import UNLIMITED_REWORK
 from . import dossier, leases, ledger, reviews, slice_decisions, workflow_state
 from .workflow_common import (
@@ -942,10 +942,40 @@ def task_review_blocker(conn: sqlite3.Connection, task_id: str) -> str | None:
     return None
 
 
+def _completed_after(value, since) -> bool:
+    """``value`` is a valid timestamp strictly later than ``since``."""
+    completed = parse_utc(value)
+    rejected = parse_utc(since)
+    return completed is not None and rejected is not None and completed > rejected
+
+
+def _rework_completed_after_rejection(
+        conn: sqlite3.Connection, task_id: str, rejected_at) -> bool:
+    """返工是否在驳回之后再次完成（workflow done 或问题板 completed）。
+
+    只看最新 workflow 的完成时间和问题板的 completed_at。两者都早于驳回时间
+    表示返工尚未发生，不能用旧的完成状态把任务立刻弹回评审。
+    """
+    latest = conn.execute(
+        "SELECT status, COALESCE(finished_at, updated_at) AS completed_at "
+        "FROM workflows WHERE task_id=? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
+    if (latest is not None and latest["status"] == "done"
+            and _completed_after(latest["completed_at"], rejected_at)):
+        return True
+    board = conn.execute(
+        "SELECT status, completed_at FROM task_finding_boards WHERE task_id=?",
+        (task_id,)).fetchone()
+    return (board is not None and board["status"] == "completed"
+            and _completed_after(board["completed_at"], rejected_at))
+
+
 def finalize_task_review_if_ready(conn: sqlite3.Connection, task_id: str) -> bool:
     """把任务推进到最终人工评审；问题板未完成时保持 in_progress。
 
     幂等：任务已 in_review/done 或最新 workflow 尚未 done 时不做任何事。
+    最终评审驳回后，只有返工在驳回之后再次完成（最新 workflow done 或问题板
+    completed）才清除 ``review_rejected_at``，允许任务重新进入评审。
     """
     if task_review_blocker(conn, task_id) is not None:
         return False
@@ -953,13 +983,16 @@ def finalize_task_review_if_ready(conn: sqlite3.Connection, task_id: str) -> boo
         "SELECT title, issue_board_enabled, review_rejected_at FROM tasks WHERE id=?",
         (task_id,)).fetchone()
     if task is not None and task["review_rejected_at"]:
-        return False
+        if not _rework_completed_after_rejection(
+                conn, task_id, task["review_rejected_at"]):
+            return False
     now = now_iso()
     from . import tasks as tasks_service
     moved = tasks_service.transition_task(
         conn, task_id, "in_review",
         from_statuses=("in_progress", "todo"),
-        fields={"lease_expires_at": None}, now=now)
+        # 返工完成后随状态迁移一起清除驳回标记（单写者：不绕过 transition）。
+        fields={"lease_expires_at": None, "review_rejected_at": None}, now=now)
     if not moved:
         # 并发/重复收口：状态已变化，不再重复 @human。
         return False
