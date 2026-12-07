@@ -36,9 +36,9 @@ def _workflow_waiting_human(conn: sqlite3.Connection, workflow_id: str,
                             task_id: str | None) -> bool:
     """该 running workflow 是否正在等人类，而不是陈旧。
 
-    判定统一由 ``services.human_wait`` 提供；本调用方只声明它关心的信号
-    子集（``RECONCILE_SIGNALS``）。本版保持既有行为不变：pending 决策包和
-    submitted gate/decision 步骤的接入是后续 stale-detection ticket 的工作。
+    判定统一由 ``services.human_wait`` 提供；本调用方声明它关心的信号子集
+    （``RECONCILE_SIGNALS``），覆盖 pending_human 决策包、submitted 的
+    decision/gate 步骤、suspended run、slice 决策与旧式 @human 提及（#288）。
     任务已结束或归档时不豁免，避免等待中的 workflow 永久残留。
     """
     from . import human_wait
@@ -57,6 +57,45 @@ def _parse(value) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+def _latest_step_run_activity(conn: sqlite3.Connection,
+                              workflow_ids: list[str]) -> dict[str, str]:
+    """Map workflow id -> the latest timestamp seen on its steps or runs.
+
+    A running workflow whose ``workflows.updated_at`` is old may still be
+    making real progress: step transitions write ``workflow_steps.updated_at``
+    and runs record ``started_at``/``ended_at`` (the workflow row is only
+    touched on gate submission). Staleness must therefore consider the newest
+    of workflow, step and run activity so a live workflow is not classified
+    stale just because its workflow row was not refreshed.
+    """
+    latest: dict[str, str] = {}
+    ids = [str(w) for w in workflow_ids]
+    if not ids:
+        return latest
+    ph = ",".join("?" for _ in ids)
+    for row in conn.execute(
+            f"SELECT workflow_id, MAX(updated_at) AS updated_at, "
+            f"MAX(started_at) AS started_at, MAX(ended_at) AS ended_at "
+            f"FROM workflow_steps WHERE workflow_id IN ({ph}) "
+            f"GROUP BY workflow_id", ids):
+        candidate = max(
+            (v for v in (row["updated_at"], row["started_at"], row["ended_at"])
+             if v), default=None)
+        if candidate:
+            latest[str(row["workflow_id"])] = candidate
+    for row in conn.execute(
+            f"SELECT workflow_id, MAX(started_at) AS started_at, "
+            f"MAX(ended_at) AS ended_at FROM runs "
+            f"WHERE workflow_id IN ({ph}) GROUP BY workflow_id", ids):
+        candidate = max(
+            (v for v in (row["started_at"], row["ended_at"]) if v),
+            default=None)
+        wid = str(row["workflow_id"])
+        if candidate and (wid not in latest or candidate > latest[wid]):
+            latest[wid] = candidate
+    return latest
 
 
 def _state_drift_kind(task_status, run_status) -> str | None:
@@ -114,12 +153,15 @@ def report(conn: sqlite3.Connection, *, now: str | None = None,
 
     ``waiting_human`` 的 suspended run 是 HITL 等待，不是陈旧；默认从
     ``stale_runs`` 中排除，仅在 ``include_waiting_human=True``（修复时逐条确认）
-    时纳入。同一个开关也作用于 ``stale_workflows``：正在等 pending 决策、
-    suspended/waiting_human run 或旧式 @human 回复的 workflow 默认不算陈旧。
+    时纳入。同一个开关也作用于 ``stale_workflows``：正在等 pending_human 决策包、
+    已提交的 decision/gate 步骤、suspended/waiting_human run、pending slice 决策或
+    旧式 @human 回复的 workflow 默认不算陈旧。陈旧判定使用 workflow/step/run 中
+    最新的真实活动时间，避免 workflow 行未被 touch 的活跃流程被误判。
     """
     stamp = _parse(now) or datetime.now(timezone.utc)
     hours = float(config.RECONCILE_STALE_HOURS if stale_hours is None else stale_hours)
-    cutoff = (stamp - timedelta(hours=hours)).isoformat()
+    cutoff_dt = stamp - timedelta(hours=hours)
+    cutoff = cutoff_dt.isoformat()
     now_iso = stamp.isoformat()
 
     expired_tokens = [
@@ -144,11 +186,19 @@ def report(conn: sqlite3.Connection, *, now: str | None = None,
         or not _is_waiting_human(r["status"], r["suspend_kind"])
     ]
 
+    # Only workflows whose row is older than the cutoff can be stale; for those
+    # consider the newest real step/run activity before classifying them.
+    stale_candidates = conn.execute(
+        "SELECT id, task_id, status, updated_at FROM workflows "
+        "WHERE status='running' AND updated_at IS NOT NULL "
+        "AND updated_at < ? ORDER BY updated_at", (cutoff,)).fetchall()
+    activity = _latest_step_run_activity(
+        conn, [r["id"] for r in stale_candidates])
     stale_workflows = []
-    for r in conn.execute(
-            "SELECT id, task_id, status, updated_at FROM workflows "
-            "WHERE status='running' AND updated_at IS NOT NULL "
-            "AND updated_at < ? ORDER BY updated_at", (cutoff,)).fetchall():
+    for r in stale_candidates:
+        last_activity = _parse(activity.get(str(r["id"])))
+        if last_activity is not None and last_activity >= cutoff_dt:
+            continue
         if (not include_waiting_human
                 and _workflow_waiting_human(conn, r["id"], r["task_id"])):
             continue

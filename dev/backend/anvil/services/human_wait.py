@@ -63,13 +63,14 @@ _WORKFLOW_SIGNALS = frozenset({
 })
 ALL_SIGNALS = _WORKFLOW_SIGNALS | {SIGNAL_FINDINGS}
 
-# Reconcile must not terminate a workflow that is waiting on a human. In this
-# prefactor release it keeps honouring exactly the signals it honoured before
-# (suspended run, slice decision, legacy mention). Broadening it to pending
-# packets / submitted gate steps is ticket #4's job; the signal detection below
-# is shared so that change is a one-line selector update.
+# Reconcile must not terminate a workflow that is waiting on a human (#288).
+# It honours every workflow-level signal: pending decision packets (S1/S3),
+# submitted gate steps (S2), suspended waiting_human runs (S4), pending slice
+# decisions (S5) and legacy @human mentions (S6). S7 is board/task-level and
+# never applies to a running workflow, so it is not selected here.
 RECONCILE_SIGNALS = frozenset({
-    SIGNAL_SUSPENDED, SIGNAL_SLICE_DECISION, SIGNAL_LEGACY_MENTION,
+    SIGNAL_DECISION_PACKET, SIGNAL_GATE, SIGNAL_SUSPENDED,
+    SIGNAL_SLICE_DECISION, SIGNAL_LEGACY_MENTION,
 })
 
 # Ascending precedence used when several signals coexist; earlier wins.

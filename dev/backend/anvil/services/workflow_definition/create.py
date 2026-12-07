@@ -24,7 +24,7 @@ from .loop import (
     _validate_loop, expand_step_loops,
 )
 from .normalize import (
-    _plan_steps, normalize_definition,
+    _plan_steps, normalize_definition, validate_accepts_task_definition,
 )
 from .participants import (
     _validate_issue_board, preview_participant_sync,
@@ -183,6 +183,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     # the normalized (still unexpanded) layer.
     logical_definition = copy.deepcopy(
         definition.get("logical_definition") or definition)
+    validate_accepts_task_definition(definition)
     definition = expand_step_loops(conn, definition, task_id=task_id)
     steps = definition.get("steps") or definition.get("children") or []
     if not steps:

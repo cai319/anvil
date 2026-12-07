@@ -13,7 +13,7 @@ from .loop import (
     expand_step_loops,
 )
 from .normalize import (
-    _plan_steps, normalize_definition,
+    _plan_steps, normalize_definition, validate_accepts_task_definition,
 )
 from .participants import (
     _validate_issue_board, _workflow_roles,
@@ -700,6 +700,7 @@ def validate_definition(conn: sqlite3.Connection, definition: dict, *,
     loop 阶段都必须显式带 subagent_hint，禁止静默省略。
     """
     definition = normalize_definition(conn, definition)
+    validate_accepts_task_definition(definition)
     reject_legacy_top_level_loop(conn, task_id, definition)
     definition = expand_step_loops(conn, definition, task_id=task_id)
     steps = definition.get("steps") or definition.get("children") or []
