@@ -173,6 +173,8 @@
   --kind-runtime-proposal-bg: rgba(124, 58, 237, 0.133);
   --kind-poc: #be185d;
   --kind-poc-bg: rgba(190, 24, 93, 0.133);
+  --kind-governance-block: #9f1239;
+  --kind-governance-block-bg: rgba(159, 18, 57, 0.133);
 
   /* ── 间距 ─────────────────────────────────────── */
   --space-1: 2px;

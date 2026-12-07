@@ -147,6 +147,7 @@
   .inbox-kind-rsi_candidate { --kind-color: var(--kind-rsi); --kind-bg: var(--kind-rsi-bg); }
   .inbox-kind-runtime_proposal { --kind-color: var(--kind-runtime-proposal); --kind-bg: var(--kind-runtime-proposal-bg); }
   .inbox-kind-poc_job { --kind-color: var(--kind-poc); --kind-bg: var(--kind-poc-bg); }
+  .inbox-kind-governance_block { --kind-color: var(--kind-governance-block); --kind-bg: var(--kind-governance-block-bg); }
 
   .inbox-item { border-left: 3px solid var(--kind-color, var(--line-default)); }
   .inbox-kind-badge {

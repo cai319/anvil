@@ -11,8 +11,27 @@ import { queries } from "../queries";
 import { isIssueBoardConflict, parseRevisionConflict } from "../api/errors";
 import { loadPhase } from "../loadState";
 import { useLiveRefresh } from "../useLiveRefresh";
-import { completionLabel } from "../knowledgeCard";
-import { formatDateTime } from "../time";
+import { avatarColor } from "../avatarColor";
+import {
+  INBOX_BUCKETS,
+  INBOX_KIND_META,
+  bucketCounts,
+  filterInbox,
+  groupInbox,
+  hasExtraDetail,
+  plainMarkdown,
+  primaryTextOf,
+  relatedTaskLabelOf,
+  scopeLabelOf,
+  secondaryOf,
+  signalsOf,
+  taskKeyOf,
+  taskLabelOf,
+  taskTitleOf,
+  type InboxBucketKey,
+  type InboxEntry,
+} from "../inboxLayout";
+import { formatDateTime, formatRelative, useNow } from "../time";
 import { taskDeliverablesHref, taskTabHref } from "../taskTab";
 import { toolingHref } from "./tooling/toolingRoute";
 import { PageHeader } from "../components/ui";
@@ -24,45 +43,6 @@ import {
 } from "./knowledge/LessonDetail";
 
 /** Inbox（信息架构重构）：四类人机决策点统一入口，action card 式就地操作。 */
-
-const KIND_LABEL: Record<InboxItem["kind"], string> = {
-  review: "评审",
-  delegation: "委派验收",
-  delegation_request: "待创建委派",
-  mention: "@我",
-  draft: "草案",
-  lesson: "经验",
-  proposal: "提案",
-  gate: "审核门",
-  decision: "决策",
-  slice_decision: "待决策",
-  action: "操作申请",
-  finding: "问题板",
-  rsi_candidate: "角色演化",
-  runtime_proposal: "运行时提案",
-  poc_job: "PoC 审批",
-};
-
-type Tab = "all" | InboxItem["kind"];
-
-const TABS: { key: Tab; label: string }[] = [
-  { key: "all", label: "全部" },
-  { key: "review", label: "评审" },
-  { key: "delegation", label: "委派验收" },
-  { key: "delegation_request", label: "待创建委派" },
-  { key: "mention", label: "@我" },
-  { key: "draft", label: "草案" },
-  { key: "lesson", label: "经验" },
-  { key: "proposal", label: "提案" },
-  { key: "gate", label: "审核门" },
-  { key: "decision", label: "决策" },
-  { key: "slice_decision", label: "待决策" },
-  { key: "action", label: "操作申请" },
-  { key: "finding", label: "问题板" },
-  { key: "rsi_candidate", label: "角色演化" },
-  { key: "runtime_proposal", label: "运行时提案" },
-  { key: "poc_job", label: "PoC 审批" },
-];
 
 function roleBlockerText(blockers: InboxDraftMeta["role_suggestion_blockers"]): string {
   if (!blockers?.length) return "";
@@ -102,7 +82,8 @@ function roleOutcomeNotice(outcomes: Record<string, RoleSuggestionOutcome> | und
 export function Inbox() {
   const [items, setItems] = useState<InboxItem[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [tab, setTab] = useState<Tab>("all");
+  const [bucket, setBucket] = useState<InboxBucketKey>("all");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [boardBlock, setBoardBlock] = useState<string | null>(null);
@@ -208,9 +189,11 @@ export function Inbox() {
     }
   };
 
-  const shown = tab === "all" ? items : items.filter((i) => i.kind === tab);
+  const now = useNow(30_000);
+  const counts = bucketCounts(items);
+  const shown = filterInbox(items, bucket);
+  const sections = groupInbox(shown, now);
   const inboxPhase = loadPhase({ loaded, error, count: shown.length });
-  const countOf = (k: Tab) => (k === "all" ? items.length : items.filter((i) => i.kind === k).length);
 
   const approveDraftItem = (it: InboxItem, raw: string) => {
     const meta = it.meta;
@@ -345,16 +328,13 @@ export function Inbox() {
           : `/tasks/${it.task_id}`;
         return (
           <a className="small button-like" href={href}>
-            去回复（定位到该条 @）
+            去回复
           </a>
         );
       }
       case "slice_decision":
         return (
           <>
-            {it.meta?.group && (
-              <span className="muted small">分组：{it.meta.group}</span>
-            )}
             {it.task_id && (
               <a className="small button-like" href={`/tasks/${it.task_id}`}>去答复</a>
             )}
@@ -432,7 +412,6 @@ export function Inbox() {
           </>
         );
       case "delegation_request": {
-        const step = it.meta?.step_title || it.meta?.parent_step_id || "父步骤";
         return (
           <>
             {it.task_id && (
@@ -440,9 +419,6 @@ export function Inbox() {
                 href={taskTabHref(it.task_id, "workflow")}>查看父步骤</a>
             )}
             {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
-            <span className="muted">
-              等待 {it.meta?.assignee || "负责角色"} 在「{step}」创建委派；可在任务工作流查看阻塞关系。
-            </span>
           </>
         );
       }
@@ -450,7 +426,6 @@ export function Inbox() {
         return (
           <>
             <a className="primary small button-like" href="/roles">去角色工坊</a>
-            <span className="muted">在角色详情「演化」页查看候选、层级与评估状态。</span>
           </>
         );
       case "runtime_proposal":
@@ -518,11 +493,305 @@ export function Inbox() {
           </>
         );
       }
+      case "governance_block":
+        return (
+          <>
+            {it.task_id && (
+              <a className="primary small button-like"
+                href={taskTabHref(it.task_id, "workflow")}>查看父步骤</a>
+            )}
+            {it.task_id && <a className="small" href={`/tasks/${it.task_id}`}>看任务</a>}
+          </>
+        );
     }
   };
 
+  const taskAccent = (it: InboxItem): string => {
+    const key = taskKeyOf(it);
+    return key ? avatarColor(key) : "#8b8496";
+  };
+
+  const detailBlock = (it: InboxItem) => (
+    <div className="inbox-row-detail">
+      {(it.kind === "gate" || it.kind === "decision" || it.kind === "lesson")
+        && it.detail && (
+        <p className="inbox-row-detail-text">{it.detail}</p>
+      )}
+      {it.kind === "runtime_proposal" && (
+        <>
+          {(it.meta?.related_task_id || it.meta?.related_task_title) && (
+            <div className="inbox-lesson-meta">
+              <span className="inbox-meta-muted">
+                关联任务：
+                {it.meta.related_task_title || it.meta.related_task_id}
+                {it.meta.related_task_deleted ? "（已删除）" : ""}
+              </span>
+            </div>
+          )}
+          {it.meta?.summary && (
+            <p className="inbox-row-detail-text">
+              {plainMarkdown(it.meta.summary)}
+            </p>
+          )}
+          {it.meta?.proposed_change_md && (
+            <div className="inbox-detail-section">
+              <strong>建议修改</strong>
+              <p className="inbox-row-detail-text">
+                {plainMarkdown(it.meta.proposed_change_md)}
+              </p>
+            </div>
+          )}
+          <div className="inbox-lesson-meta">
+            <span className="inbox-meta-chip">证据 {it.meta?.evidence_count ?? 0}</span>
+            {it.actor && <span className="inbox-meta-chip">来源 {it.actor}</span>}
+            {it.meta?.component_key && (
+              <span className="inbox-meta-chip">
+                {it.meta.component_type} · {it.meta.component_key}
+              </span>
+            )}
+          </div>
+        </>
+      )}
+      {it.kind === "delegation" && it.meta?.reason && (
+        <div className="inbox-lesson-meta">
+          <span className="inbox-meta-muted">说明：{it.meta.reason}</span>
+        </div>
+      )}
+      {it.kind === "poc_job" && (
+        <div className="inbox-lesson-meta">
+          {it.meta?.profile && (
+            <span className="inbox-meta-chip">profile {it.meta.profile}</span>
+          )}
+          {it.meta?.network && (
+            <span className="inbox-meta-chip">network {it.meta.network}</span>
+          )}
+          {it.meta?.finding_id && (
+            <span className="inbox-meta-chip">finding {it.meta.finding_id}</span>
+          )}
+        </div>
+      )}
+      {it.kind === "governance_block" && (
+        <div className="inbox-lesson-meta">
+          {it.meta?.parent_step_id && (
+            <span className="inbox-meta-chip">父步骤 {it.meta.parent_step_id}</span>
+          )}
+          {it.meta?.reason && (
+            <span className="inbox-meta-muted">{it.meta.reason}</span>
+          )}
+        </div>
+      )}
+      {it.kind === "delegation_request" && (
+        <div className="inbox-lesson-meta">
+          <span className="inbox-meta-chip">状态 {it.meta?.status ?? "pending"}</span>
+          {it.meta?.lineage && (
+            <>
+              <span className="inbox-meta-sep">·</span>
+              <span className="inbox-meta-muted">{it.meta.lineage}</span>
+            </>
+          )}
+          {it.meta?.reason && (
+            <>
+              <span className="inbox-meta-sep">·</span>
+              <span className="inbox-meta-muted" title={it.meta.reason}>
+                {it.meta.reason}
+              </span>
+            </>
+          )}
+        </div>
+      )}
+      {(it.meta?.role_suggestion_blockers?.length ?? 0) > 0 && (
+        <div className="inbox-blocker">
+          {roleBlockerText(it.meta?.role_suggestion_blockers)}
+        </div>
+      )}
+      {it.kind === "lesson" && (
+        <div className="inbox-lesson-meta">
+          {it.meta?.tags?.length ? (
+            it.meta.tags.map((tag) => (
+              <span className="inbox-meta-chip" key={tag}>#{tag}</span>
+            ))
+          ) : (
+            <span className="inbox-meta-muted">无标签</span>
+          )}
+          <span className="inbox-meta-sep">·</span>
+          <span className="inbox-meta-muted">repo={it.meta?.repo || "shared"}</span>
+          {it.meta?.source_role && (
+            <>
+              <span className="inbox-meta-sep">·</span>
+              <span className="inbox-meta-muted">提供者 {it.meta.source_role}</span>
+            </>
+          )}
+        </div>
+      )}
+      {it.meta?.draft_kind === "role_suggestion" && (it.meta.suggested_roles?.length ?? 0) > 0 && (
+        <div className="muted" style={{ marginBottom: 8 }}>
+          {it.meta.apply_mode === "authorize" ? "请求角色：" : "建议角色："}
+          {it.meta.suggested_roles!.map((r) => {
+            const state = r.exists === false ? "待创建" : r.bound ? "已绑定" : "已存在待绑定";
+            return `${r.display_name || r.slug}（${r.slug} · ${state}）`;
+          }).join("、")}
+          {it.meta.assessment ? ` · ${it.meta.assessment}` : ""}
+        </div>
+      )}
+      {(it.kind === "gate" || it.kind === "decision") && (
+        <div className="repo-draft-meta gate-inbox-meta">
+          <span className={`gate-authority is-${it.meta?.authority || "human"}`}>
+            {it.meta?.authority === "joint" ? "联合决策"
+              : it.meta?.authority === "ai" ? "AI 决策" : "人工决策"}
+          </span>
+          <span className="muted">证据 {it.meta?.evidence_count ?? 0}</span>
+          {(it.meta?.waiting_seconds ?? 0) > 0 && (
+            <span className="muted">已等待 {Math.floor((it.meta?.waiting_seconds ?? 0) / 60)} 分钟</span>
+          )}
+          {it.meta?.recommendation?.decision && (
+            <span className="muted">
+              AI 建议：{it.meta.recommendation.decision === "approve" ? "通过" : it.meta.recommendation.decision}
+            </span>
+          )}
+        </div>
+      )}
+      {it.kind === "draft" && it.meta?.draft_kind !== "role_suggestion" && (
+        <div className="repo-draft-meta">
+          {(it.meta?.tags?.length ?? 0) > 0 && (
+            <span className="muted">标签：{it.meta!.tags!.join("、")}</span>
+          )}
+          {(it.meta?.knowledge_repos?.length ?? 0) > 0 && (
+            <span className="repo-chips">
+              {it.meta!.knowledge_repos!.map((r) => (
+                <span key={r.repo} className="repo-chip repo-applied"
+                  title={r.reason ?? undefined}>
+                  <span className="repo-chip-name">{r.repo}</span>
+                  <span className="repo-chip-meta">Cindy</span>
+                </span>
+              ))}
+            </span>
+          )}
+          {it.meta?.binding_locked && <span className="repo-lock">已人工固定</span>}
+        </div>
+      )}
+      {it.meta?.workflow_revision?.impact && (
+        <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+          <strong>{it.meta.workflow_revision.impact.classification}</strong>
+          {" · "}{it.meta.workflow_revision.impact.summary}
+          {(it.meta.workflow_revision.impact.blocked_by?.length ?? 0) > 0 && (
+            <> · 阻塞：{it.meta.workflow_revision.impact.blocked_by!
+              .map((b) => `${b.step_id || "?"}(${b.status || "?"})`).join("、")}</>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderRow = (it: InboxItem, grouped: boolean) => {
+    const expandable = hasExtraDetail(it);
+    const expanded = expandedId === it.id && expandable;
+    const signals = signalsOf(it, now);
+    const taskLabel = taskLabelOf(it);
+    const taskTitle = taskTitleOf(it);
+    const relatedTask = relatedTaskLabelOf(it);
+    const secondary = secondaryOf(it);
+    const hasTask = taskKeyOf(it) !== null;
+    const actorTone = it.actor_kind === "system"
+      ? "#8b8496"
+      : avatarColor(it.actor || "human");
+    return (
+      <div key={it.id}
+        className={`inbox-row ${grouped ? "is-grouped" : "is-solo"} inbox-kind-${it.kind}${expanded ? " is-expanded" : ""}`}>
+        <div className="inbox-row-line1">
+          <span className="badge inbox-kind-badge inbox-row-kind">
+            {INBOX_KIND_META[it.kind].label}
+          </span>
+          <strong className="inbox-row-title" title={it.title}>
+            {primaryTextOf(it)}
+          </strong>
+          {signals.map((signal) => (
+            <span key={signal.label} className={`inbox-signal is-${signal.tone}`}
+              title={signal.title}>
+              {signal.label}
+            </span>
+          ))}
+          <time className="inbox-row-time mono" dateTime={it.created_at}
+            title={formatDateTime(it.created_at)}>
+            {formatRelative(it.created_at, now)}
+          </time>
+          {expandable && (
+            <button type="button" className="inbox-expand"
+              aria-expanded={expanded}
+              onClick={() => setExpandedId(expanded ? null : it.id)}>
+              {expanded ? "收起" : "展开"}
+            </button>
+          )}
+        </div>
+        <div className="inbox-row-line2">
+          {it.actor && (
+            <span className="inbox-actor">
+              <i className="inbox-actor-dot" style={{ background: actorTone }} />
+              {it.actor}
+            </span>
+          )}
+          {!grouped && taskLabel && (
+            <span className="inbox-task-chip"
+              title={taskTitle ? `任务：${taskTitle}` : "任务"}>
+              <i className="inbox-task-dot" style={{ background: taskAccent(it) }} />
+              <span className="inbox-task-chip-label">任务</span>
+              <span className="inbox-task-chip-name">{taskLabel}</span>
+            </span>
+          )}
+          {!grouped && !taskLabel && !hasTask && (
+            relatedTask ? (
+              <span className="inbox-task-chip is-related"
+                title={it.meta?.related_task_deleted
+                  ? `关联任务（已删除）：${relatedTask}`
+                  : `关联任务：${relatedTask}`}>
+                <i className="inbox-task-dot"
+                  style={{ background: avatarColor(it.meta?.related_task_id || relatedTask) }} />
+                <span className="inbox-task-chip-label">关联任务</span>
+                <span className="inbox-task-chip-name">{relatedTask}</span>
+                {it.meta?.related_task_deleted && (
+                  <span className="inbox-task-chip-deleted">已删除</span>
+                )}
+              </span>
+            ) : (
+              <span className="inbox-task-chip is-global"
+                title="未关联任务；这是运行时/角色/知识库级事项">
+                {scopeLabelOf(it)}
+              </span>
+            )
+          )}
+          {secondary && (
+            <span className="inbox-row-secondary" title={secondary}>{secondary}</span>
+          )}
+          <div className="card-actions inbox-row-actions">{renderActions(it)}</div>
+        </div>
+        {expanded && detailBlock(it)}
+      </div>
+    );
+  };
+
+  const renderEntry = (entry: InboxEntry) => {
+    if (entry.type === "row") return renderRow(entry.item, false);
+    const newest = entry.items[0];
+    return (
+      <details className="inbox-group" open key={entry.taskKey}>
+        <summary className="inbox-group-head">
+          <i className="inbox-group-dot" style={{ background: avatarColor(entry.taskKey) }} />
+          <span className="inbox-group-title" title={entry.title}>{entry.title}</span>
+          <span className="inbox-group-count">{entry.items.length} 条</span>
+          <span className="inbox-group-time mono">
+            {formatRelative(newest.created_at, now)}
+          </span>
+          <svg className="inbox-group-chev" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9" />
+          </svg>
+        </summary>
+        {entry.items.map((it) => renderRow(it, true))}
+      </details>
+    );
+  };
+
   return (
-    <div className="session">
+    <div className="session inbox-page">
       <PageHeader
         kicker="INBOX"
         title={<>收件箱 · 待我处理 {items.length > 0 && <span className="badge badge-in_progress">{items.length}</span>}</>}
@@ -538,14 +807,14 @@ export function Inbox() {
         </p>
       )}
 
-      <div className="tabs tabs-scroll" role="tablist" aria-label="收件箱筛选">
-        {TABS.map((t) => {
-          const count = countOf(t.key);
+      <div className="tabs tabs-scroll inbox-filters" role="tablist" aria-label="收件箱筛选">
+        {INBOX_BUCKETS.map((item) => {
+          const count = counts[item.key];
           return (
-            <button key={t.key} role="tab" aria-selected={tab === t.key}
-              className={`tab ${tab === t.key ? "active" : ""}`}
-              onClick={() => setTab(t.key)}>
-              {t.label}{count > 0 ? <span className="tab-count">{count}</span> : null}
+            <button key={item.key} role="tab" aria-selected={bucket === item.key}
+              className={`tab ${bucket === item.key ? "active" : ""}`}
+              onClick={() => setBucket(item.key)}>
+              {item.label}{count > 0 ? <span className="tab-count">{count}</span> : null}
             </button>
           );
         })}
@@ -554,142 +823,17 @@ export function Inbox() {
       {inboxPhase === "loading" && <p className="muted">加载中…</p>}
       {inboxPhase === "empty" && <p className="muted">没有待处理的事项 —— 所有 agent 各自运转中。</p>}
 
-      {shown.map((it) => (
-        <div key={it.id} className={`card inbox-item inbox-kind-${it.kind}`}>
-          <div className="inbox-head">
-            <span className="badge inbox-kind-badge">
-              {KIND_LABEL[it.kind]}
-            </span>
-            <span className="inbox-title-wrap">
-              <strong className="inbox-title" title={it.title}>{it.title}</strong>
-              {it.kind === "lesson" && it.meta?.lesson?.ready === false && (
-                <span className="inbox-gate-flag"
-                  title={(it.meta.lesson.submission_errors || []).join("；")}>
-                  未达入库标准
-                </span>
-              )}
-              {it.kind === "lesson" && it.meta?.lesson?.ready === true
-                && !it.meta.lesson.completion && (
-                <span className="inbox-gate-flag is-ready">可入库</span>
-              )}
-              {it.kind === "lesson" && it.meta?.lesson?.completion && (
-                <span className={`inbox-gate-flag ${
-                  it.meta.lesson.completion.state === "failed"
-                    ? "is-error"
-                    : it.meta.lesson.completion.state === "completed"
-                      ? "is-ready" : "is-completion"
-                }`}>
-                  {completionLabel(it.meta.lesson.completion)}
-                </span>
-              )}
-            </span>
-            <span className="muted mono">{formatDateTime(it.created_at)}</span>
-          </div>
-          {it.kind !== "lesson" && (
-            <div className="muted inbox-detail" title={it.detail}>{it.detail}</div>
-          )}
-          {it.kind === "delegation_request" && (
-            <div className="inbox-lesson-meta">
-              <span className="inbox-meta-chip">状态 {it.meta?.status ?? "pending"}</span>
-              {it.meta?.lineage && (
-                <>
-                  <span className="inbox-meta-sep">·</span>
-                  <span className="inbox-meta-muted">{it.meta.lineage}</span>
-                </>
-              )}
-              {it.meta?.reason && (
-                <>
-                  <span className="inbox-meta-sep">·</span>
-                  <span className="inbox-meta-muted" title={it.meta.reason}>
-                    {it.meta.reason}
-                  </span>
-                </>
-              )}
-            </div>
-          )}
-          {(it.meta?.role_suggestion_blockers?.length ?? 0) > 0 && (
-            <div className="inbox-blocker">
-              {roleBlockerText(it.meta?.role_suggestion_blockers)}
-            </div>
-          )}
-          {it.kind === "lesson" && (
-            <div className="inbox-lesson-meta">
-              {it.meta?.tags?.length ? (
-                it.meta.tags.map((tag) => (
-                  <span className="inbox-meta-chip" key={tag}>#{tag}</span>
-                ))
-              ) : (
-                <span className="inbox-meta-muted">无标签</span>
-              )}
-              <span className="inbox-meta-sep">·</span>
-              <span className="inbox-meta-muted">repo={it.meta?.repo || "shared"}</span>
-              {it.meta?.source_role && (
-                <>
-                  <span className="inbox-meta-sep">·</span>
-                  <span className="inbox-meta-muted">提供者 {it.meta.source_role}</span>
-                </>
-              )}
-            </div>
-          )}
-          {it.meta?.draft_kind === "role_suggestion" && (it.meta.suggested_roles?.length ?? 0) > 0 && (
-            <div className="muted" style={{ marginBottom: 8 }}>
-              {it.meta.apply_mode === "authorize" ? "请求角色：" : "建议角色："}
-              {it.meta.suggested_roles!.map((r) => {
-                const state = r.exists === false ? "待创建" : r.bound ? "已绑定" : "已存在待绑定";
-                return `${r.display_name || r.slug}（${r.slug} · ${state}）`;
-              }).join("、")}
-              {it.meta.assessment ? ` · ${it.meta.assessment}` : ""}
-            </div>
-          )}
-          {(it.kind === "gate" || it.kind === "decision") && (
-            <div className="repo-draft-meta gate-inbox-meta">
-              <span className={`gate-authority is-${it.meta?.authority || "human"}`}>
-                {it.meta?.authority === "joint" ? "联合决策"
-                  : it.meta?.authority === "ai" ? "AI 决策" : "人工决策"}
-              </span>
-              <span className="muted">证据 {it.meta?.evidence_count ?? 0}</span>
-              {(it.meta?.waiting_seconds ?? 0) > 0 && (
-                <span className="muted">已等待 {Math.floor((it.meta?.waiting_seconds ?? 0) / 60)} 分钟</span>
-              )}
-              {it.meta?.recommendation?.decision && (
-                <span className="muted">
-                  AI 建议：{it.meta.recommendation.decision === "approve" ? "通过" : it.meta.recommendation.decision}
-                </span>
-              )}
-            </div>
-          )}
-          {it.kind === "draft" && it.meta?.draft_kind !== "role_suggestion" && (
-            <div className="repo-draft-meta">
-              {(it.meta?.tags?.length ?? 0) > 0 && (
-                <span className="muted">标签：{it.meta!.tags!.join("、")}</span>
-              )}
-              {(it.meta?.knowledge_repos?.length ?? 0) > 0 && (
-                <span className="repo-chips">
-                  {it.meta!.knowledge_repos!.map((r) => (
-                    <span key={r.repo} className="repo-chip repo-applied"
-                      title={r.reason ?? undefined}>
-                      <span className="repo-chip-name">{r.repo}</span>
-                      <span className="repo-chip-meta">Cindy</span>
-                    </span>
-                  ))}
-                </span>
-              )}
-              {it.meta?.binding_locked && <span className="repo-lock">已人工固定</span>}
-            </div>
-          )}
-          {it.meta?.workflow_revision?.impact && (
-            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-              <strong>{it.meta.workflow_revision.impact.classification}</strong>
-              {" · "}{it.meta.workflow_revision.impact.summary}
-              {(it.meta.workflow_revision.impact.blocked_by?.length ?? 0) > 0 && (
-                <> · 阻塞：{it.meta.workflow_revision.impact.blocked_by!
-                  .map((b) => `${b.step_id || "?"}(${b.status || "?"})`).join("、")}</>
-              )}
-            </div>
-          )}
-          <div className="card-actions" style={{ gap: 6 }}>{renderActions(it)}</div>
-        </div>
-      ))}
+      <div className="inbox-stream">
+        {sections.map((section) => (
+          <section className="inbox-section" key={section.key}>
+            <h2 className="inbox-section-head">
+              <span>{section.label}</span>
+              <span className="inbox-section-count">{section.count} 条</span>
+            </h2>
+            {section.entries.map(renderEntry)}
+          </section>
+        ))}
+      </div>
       {reviewTarget && (
         <GateReviewDrawer
           wid={reviewTarget.wid}

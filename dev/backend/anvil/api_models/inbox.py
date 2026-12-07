@@ -12,7 +12,10 @@ class InboxItemOut(ApiModel):
     title: str | None = None
     detail: str | None = None
     task_id: str | None = None
+    task_title: str | None = None
     role_slug: str | None = None
+    actor: str | None = None
+    actor_kind: str | None = None
     created_at: str | None = None
 
 

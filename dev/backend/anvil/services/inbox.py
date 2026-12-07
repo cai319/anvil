@@ -13,6 +13,48 @@ from . import memory as memory_service
 SYSTEM_SENDERS = {"workflow": "工作流引擎", "system": "系统"}
 
 
+def _actor_kind(actor: str | None) -> str:
+    """收件箱展示用的触发者类别：system / human / agent。"""
+    if (actor or "") in SYSTEM_SENDERS:
+        return "system"
+    if actor == "human":
+        return "human"
+    return "agent"
+
+
+def _attach_task_titles(conn: sqlite3.Connection, items: list[dict]) -> None:
+    """补齐条目的任务名。
+
+    多数 collector 只带 ``task_id``；收件箱需要直接显示“来自哪个任务”，
+    所以统一在聚合末尾一次查询，避免改动 12 个 collector 的 SQL。
+    lesson 没有 task_id，但有 ``meta.source_task``，同样解析标题。
+    """
+    ids: set[str] = set()
+    for item in items:
+        if item.get("task_id"):
+            ids.add(str(item["task_id"]))
+        source_task = (item.get("meta") or {}).get("source_task")
+        if source_task:
+            ids.add(str(source_task))
+    titles: dict[str, str] = {}
+    pending = list(ids)
+    for start in range(0, len(pending), 500):
+        chunk = pending[start:start + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        for row in conn.execute(
+                f"SELECT id, title FROM tasks WHERE id IN ({placeholders})", chunk):
+            titles[row["id"]] = row["title"]
+    for item in items:
+        task_id = item.get("task_id")
+        source_task = (item.get("meta") or {}).get("source_task")
+        title = titles.get(str(task_id)) if task_id else (
+            titles.get(str(source_task)) if source_task else None)
+        item["task_title"] = title
+        meta = item.get("meta")
+        if meta is not None and source_task:
+            meta["source_task_title"] = titles.get(str(source_task))
+
+
 def collect(conn: sqlite3.Connection) -> dict:
     """聚合待人类处理条目：review / mention / draft / lesson / proposal，created_at 倒序。"""
     items: list[dict] = []
@@ -32,6 +74,7 @@ def collect(conn: sqlite3.Connection) -> dict:
     items.extend(_rsi_candidates(conn))
     items.extend(_runtime_proposals(conn))
     items.extend(_poc_approvals(conn))
+    _attach_task_titles(conn, items)
     items.sort(key=lambda i: i["created_at"] or "", reverse=True)
     return {"count": len(items), "items": items}
 
@@ -55,6 +98,9 @@ def _reviews(conn: sqlite3.Connection) -> list[dict]:
         out.append({
             "id": f"review:{r['id']}", "kind": "review", "title": r["title"],
             "detail": detail, "task_id": r["id"], "created_at": r["updated_at"],
+            "actor": "、".join(roles) if roles else None,
+            "actor_kind": "agent",
+            "meta": {"roles": roles},
         })
     return out
 
@@ -82,6 +128,8 @@ def _delegations(conn: sqlite3.Connection) -> list[dict]:
             "title": f"委派待验收：{r['title']}",
             "detail": f"父步骤 {step} · {owner} 已提交 · 等你通过或打回",
             "task_id": r["id"], "created_at": r["updated_at"],
+            "actor": r["assignee"],
+            "actor_kind": "agent",
             "meta": {"parent_id": r["parent_id"],
                      "parent_step_id": r["parent_step_id"],
                      "step_title": r["step_title"],
@@ -127,6 +175,8 @@ def _delegation_requests(conn: sqlite3.Connection) -> list[dict]:
             "detail": detail,
             "task_id": r["task_id"],
             "created_at": r["created_at"],
+            "actor": r["assignee"],
+            "actor_kind": "agent",
             "meta": {
                 "request_id": r["id"],
                 "status": r["status"],
@@ -275,7 +325,12 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
         detail = ("系统通知，请处理" if is_system
                   else "请在任务简报卡确认或跳过" if needs_brief_confirm
                   else "需要你回复后 agent 才继续")
-        meta: dict = {"activity_id": str(r["aid"])}
+        meta: dict = {
+            "activity_id": str(r["aid"]),
+            "sender": sender,
+            "message": display_msg,
+            "event": p.get("event"),
+        }
         if needs_brief_confirm:
             meta["action_hint"] = "confirm_brief"
         item = {
@@ -284,6 +339,8 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             "detail": detail,
             "task_id": tid,
             "created_at": r["created_at"],
+            "actor": who,
+            "actor_kind": _actor_kind(sender),
             "meta": meta,
         }
         out.append(item)
@@ -305,7 +362,7 @@ def _drafts(conn: sqlite3.Connection) -> list[dict]:
     ).fetchall():
         tree = jloads(r["tree_json"], {})
         kind = r["kind"] or "tasks"
-        meta: dict = {"draft_kind": kind}
+        meta: dict = {"draft_kind": kind, "created_by": r["created_by"]}
         raw_repos = tree.get("knowledge_repos") or []
         meta["tags"] = tree.get("tags") or []
         meta["knowledge_repos"] = [
@@ -395,6 +452,8 @@ def _drafts(conn: sqlite3.Connection) -> list[dict]:
         out.append({
             "id": f"draft:{r['id']}", "kind": "draft", "title": title,
             "detail": detail, "task_id": r["source_task"], "created_at": r["created_at"],
+            "actor": r["created_by"],
+            "actor_kind": "agent",
             "meta": meta,
         })
     return out
@@ -412,6 +471,9 @@ def _action_cards(conn: sqlite3.Connection) -> list[dict]:
             "detail": f"by {c['role_slug']} · 任务 {c['task_id']}"
                       + (f" · {c['reason'][:50]}" if c.get("reason") else ""),
             "task_id": c["task_id"], "created_at": c["created_at"],
+            "actor": c["role_slug"],
+            "actor_kind": "agent",
+            "meta": {"role_slug": c["role_slug"], "reason": c.get("reason")},
         })
     return out
 
@@ -435,6 +497,8 @@ def _slice_decisions(conn: sqlite3.Connection) -> list[dict]:
             "detail": detail,
             "task_id": d["task_id"],
             "created_at": d["created_at"],
+            "actor": d.get("role_slug"),
+            "actor_kind": "agent",
             "meta": {
                 "decision_id": d["id"],
                 "workflow_id": d["workflow_id"],
@@ -504,8 +568,11 @@ def _workflow_gates(conn: sqlite3.Connection) -> list[dict]:
                 f"{r['role_slug']} 已提交 · {r.get('task_title') or ''}"
                 + (f" · {r['summary'][:40]}" if r.get("summary") else "")),
             "task_id": r.get("task_id"), "created_at": r["updated_at"],
+            "actor": r["role_slug"],
+            "actor_kind": "agent",
             "meta": {
                 "workflow_id": r["workflow_id"], "step_id": r["step_id"],
+                "role_slug": r["role_slug"],
                 "packet_id": (packet or {}).get("id"),
                 "authority": (packet or {}).get("authority") or "human",
                 "question": question,
@@ -550,8 +617,11 @@ def _workflow_decisions(conn: sqlite3.Connection) -> list[dict]:
             "title": title,
             "detail": detail,
             "task_id": p.get("task_id"), "created_at": p["created_at"],
+            "actor": p.get("role_slug"),
+            "actor_kind": "agent",
             "meta": {
                 "workflow_id": p["workflow_id"], "step_id": p["step_id"],
+                "role_slug": p.get("role_slug"),
                 "packet_id": p["id"],
                 "authority": p.get("authority") or "human",
                 "accepts_task": accepts_task,
@@ -580,6 +650,8 @@ def _lessons(conn: sqlite3.Connection) -> list[dict]:
             "title": title,
             "detail": detail,
             "task_id": None, "created_at": lesson["created_at"],
+            "actor": lesson["source_role"],
+            "actor_kind": "agent",
             "meta": {
                 "lesson_id": lesson["id"],
                 "tldr": lesson["tldr"],
@@ -619,6 +691,8 @@ def _finding_boards(conn: sqlite3.Connection) -> list[dict]:
                       + (f" · reviewer: {', '.join(reviewers)}" if reviewers else ""),
             "task_id": r["task_id"],
             "created_at": r["completed_at"] or "",
+            "actor": "、".join(reviewers) if reviewers else None,
+            "actor_kind": "agent",
             "meta": {
                 "finding_pending": int(r["pending"] or 0),
                 "finding_confirmed": int(r["confirmed"] or 0),
@@ -649,6 +723,8 @@ def _poc_approvals(conn: sqlite3.Connection) -> list[dict]:
         "detail": f"profile {r['profile']} · network {r['network']} · by {r['created_by']}",
         "task_id": r["task_id"],
         "created_at": r["created_at"] or "",
+        "actor": r["created_by"],
+        "actor_kind": "agent",
         "meta": {
             "job_id": r["id"],
             "finding_id": r["finding_id"],
@@ -671,28 +747,89 @@ def _rsi_candidates(conn: sqlite3.Connection) -> list[dict]:
         "detail": f"状态 {r['status']} · 层级 {r['tier']}",
         "task_id": None,
         "created_at": r["created_at"],
+        "actor": r["role_slug"],
+        "actor_kind": "agent",
         "meta": {"candidate_id": r["id"], "role": r["role_slug"],
                  "status": r["status"], "tier": r["tier"]},
     } for r in rows]
 
 
+def _runtime_evidence_by_proposal(
+        conn: sqlite3.Connection, proposal_ids: list[str]) -> dict[str, dict]:
+    """运行时提案的证据以事件形式落库；按 correlation_id 取每个提案最新一条。"""
+    evidence: dict[str, dict] = {}
+    for proposal_id in proposal_ids:
+        row = conn.execute(
+            "SELECT payload_json FROM events "
+            "WHERE event_type='runtime_proposal.evidence' AND correlation_id=? "
+            "ORDER BY id DESC LIMIT 1", (proposal_id,)).fetchone()
+        if row:
+            payload = jloads(row["payload_json"], {}) or {}
+            evidence[str(proposal_id)] = payload.get("evidence") or {}
+    return evidence
+
+
+def _evidence_task(evidence: dict) -> tuple[str | None, str | None]:
+    """从运行时提案证据里取出它指向的任务（用于展示“关联任务”）。"""
+    audit = evidence.get("audit_row") or {}
+    event_row = evidence.get("event_row") or {}
+    task_id = (evidence.get("task_id") or audit.get("task_id")
+               or event_row.get("task_id"))
+    audit_payload = audit.get("payload") or {}
+    task_title = (evidence.get("task_title") or audit_payload.get("title")
+                  or (evidence.get("task") or {}).get("title"))
+    return (str(task_id) if task_id else None,
+            str(task_title) if task_title else None)
+
+
 def _runtime_proposals(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         "SELECT id, component_type, component_key, title, severity, status, "
-        "created_at FROM runtime_proposals "
+        "       origin, origin_role, summary, proposed_change_md, evidence_count, "
+        "       runtime_id, created_at FROM runtime_proposals "
         "WHERE status IN ('draft','open','triaged') ORDER BY created_at").fetchall()
-    return [{
-        "id": f"runtime_proposal:{r['id']}",
-        "kind": "runtime_proposal",
-        "title": f"运行时提案 — {r['title']}",
-        "detail": f"{r['component_type']} · {r['component_key']} · "
-                  f"{r['severity']} · {r['status']}",
-        "task_id": None,
-        "created_at": r["created_at"],
-        "meta": {"proposal_id": r["id"], "component_type": r["component_type"],
-                 "component_key": r["component_key"],
-                 "severity": r["severity"], "status": r["status"]},
-    } for r in rows]
+    evidence_by_id = _runtime_evidence_by_proposal(
+        conn, [str(r["id"]) for r in rows])
+    out = []
+    for r in rows:
+        evidence = evidence_by_id.get(str(r["id"])) or {}
+        related_task_id, related_task_title = _evidence_task(evidence)
+        related_task_deleted = False
+        if related_task_id:
+            task = conn.execute(
+                "SELECT title FROM tasks WHERE id=?", (related_task_id,)).fetchone()
+            if task:
+                related_task_title = task["title"]
+            else:
+                related_task_deleted = True
+        out.append({
+            "id": f"runtime_proposal:{r['id']}",
+            "kind": "runtime_proposal",
+            "title": f"运行时提案 — {r['title']}",
+            "detail": f"{r['component_type']} · {r['component_key']} · "
+                      f"{r['severity']} · {r['status']}",
+            "task_id": None,
+            "created_at": r["created_at"],
+            "actor": r["origin_role"],
+            "actor_kind": "agent",
+            "meta": {
+                "proposal_id": r["id"],
+                "component_type": r["component_type"],
+                "component_key": r["component_key"],
+                "severity": r["severity"],
+                "status": r["status"],
+                "origin": r["origin"],
+                "origin_role": r["origin_role"],
+                "runtime_id": r["runtime_id"],
+                "summary": r["summary"],
+                "proposed_change_md": r["proposed_change_md"],
+                "evidence_count": r["evidence_count"],
+                "related_task_id": related_task_id,
+                "related_task_title": related_task_title,
+                "related_task_deleted": related_task_deleted,
+            },
+        })
+    return out
 
 
 def _proposals(conn: sqlite3.Connection) -> list[dict]:
@@ -708,5 +845,12 @@ def _proposals(conn: sqlite3.Connection) -> list[dict]:
             "id": f"proposal:{r['id']}", "kind": "proposal",
             "title": f"角色自改提案 — {r['field']}",
             "detail": detail, "task_id": None, "created_at": r["created_at"],
+            "actor": r["role_slug"],
+            "actor_kind": "agent",
+            "meta": {
+                "role_slug": r["role_slug"],
+                "field": r["field"],
+                "rationale": r["rationale"],
+            },
         })
     return out
