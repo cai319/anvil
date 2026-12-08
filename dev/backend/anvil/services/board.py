@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from .. import config
 from ..definition_schema import definition_schema_version
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
+from . import interrupt_policy
 from . import ledger
 from . import mention_intent
 from .mention_intent import MentionContext
@@ -272,6 +273,120 @@ def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
     return get_draft(conn, did)  # type: ignore[return-value]
 
 
+def _has_add_slices(intent: dict) -> bool:
+    add_slices = intent.get("add_slices")
+    return isinstance(add_slices, list) and bool(add_slices)
+
+
+def _is_local_extension(intent: dict) -> bool:
+    """True only for a pure append: no removals, updates or static patches.
+
+    A local replan can absorb an appended slice; it cannot also carry a
+    destructive or static-step change, so those stay on the draft path.
+    """
+    return (
+        _has_add_slices(intent)
+        and not intent.get("remove_slices")
+        and not intent.get("update_slices")
+        and not intent.get("patch_steps")
+        and not intent.get("external_nodes")
+    )
+
+
+def _revision_scope_step(wf: dict, intent: dict) -> str | None:
+    """Return the existing step anchoring the revision's slice/scope, if any.
+
+    For an append this is the last slice's decision step (where the new slice
+    attaches). For other intents, the first referenced existing step is used so
+    the audit records what the revision targets.
+    """
+    steps = wf.get("steps") or []
+    by_id = {str(step.get("step_id") or ""): step for step in steps}
+
+    if _has_add_slices(intent):
+        plan_step = next(
+            (step for step in steps if step.get("kind") == "plan_slices"), None)
+        if plan_step is None:
+            return None
+        plan = jloads(plan_step.get("plan_json") or "{}", {})
+        slices = plan.get("slices") if isinstance(plan, dict) else None
+        if not isinstance(slices, list) or not slices:
+            return None
+        last_slice = str((slices[-1] or {}).get("id") or "")
+        if not last_slice:
+            return None
+        anchor = [
+            step for step in steps
+            if step.get("source_step_id") == plan_step["step_id"]
+            and str(step.get("cycle_key") or step.get("slice_key") or "")
+            == last_slice
+        ]
+        if not anchor:
+            return None
+        decide_id = f"{plan_step['step_id']}.{last_slice}.decide"
+        decide = next(
+            (step for step in anchor if step.get("step_id") == decide_id), None)
+        return str((decide or anchor[-1]).get("step_id") or "") or None
+
+    for item in intent.get("patch_steps") or []:
+        step_id = str((item or {}).get("step_id") or "")
+        if step_id in by_id:
+            return step_id
+
+    for key in ("update_slices", "remove_slices"):
+        for raw in intent.get(key) or []:
+            slice_id = str(raw.get("id") if isinstance(raw, dict) else raw)
+            if not slice_id:
+                continue
+            step = next(
+                (item for item in steps
+                 if str(item.get("cycle_key") or item.get("slice_key") or "")
+                 == slice_id), None)
+            if step is not None:
+                return str(step.get("step_id") or "") or None
+    return None
+
+
+def _consult_revision_interrupt(conn: sqlite3.Connection, wf: dict, wid: str,
+                                intent: dict, impact: dict) -> None:
+    """Shadow-evaluate (and optionally enforce) interrupt necessity.
+
+    Unsafe impacts carry ``irreversible=True`` so the policy can never downgrade
+    them. A local replan candidate is offered only for a pure append whose
+    anchor step exists.
+    """
+    if str(impact.get("classification") or "") not in (
+            "safe_loop", "safe_future", "safe_external", "requires_restart"):
+        return
+    step_id = _revision_scope_step(wf, intent)
+    local_extension = _is_local_extension(intent)
+    request = interrupt_policy.InterruptRequest(
+        task_id=str(wf["task_id"]),
+        producer="board.create_revision_draft",
+        kind=interrupt_policy.InterruptKind.WORKFLOW_REVISION,
+        requested_strength=interrupt_policy.InterruptStrength.ASK,
+        workflow_id=wid,
+        step_id=step_id,
+        message=str(impact.get("summary") or ""),
+        hints={"irreversible": True} if not impact.get("safe") else {},
+        recovery_candidates=(
+            (interrupt_policy.RecoveryAction.REPLAN,)
+            if local_extension and step_id else ()),
+    )
+    decision = interrupt_policy.evaluate_interrupt(conn, request)
+    interrupt_policy.record_interrupt_decision(conn, request, decision)
+    if (config.INTERRUPT_POLICY_REVISION_ENFORCE
+            and decision.disposition
+            is interrupt_policy.InterruptDisposition.LOCAL_RECOVERY
+            and decision.recovery is interrupt_policy.RecoveryAction.REPLAN):
+        # The caller's transaction owns the audit; commit before handing the
+        # role an actionable local-recovery error instead of a draft.
+        conn.commit()
+        raise ConflictError(
+            f"revision_local_recovery: replan {step_id} instead of a "
+            "workflow revision draft")
+
+
 def create_revision_draft(conn: sqlite3.Connection, wid: str, intent: dict,
                           rationale: str, agent: str) -> dict:
     """Cindy 对运行中 workflow 提交增量修订提案（不重启执行）。"""
@@ -302,7 +417,10 @@ def create_revision_draft(conn: sqlite3.Connection, wid: str, intent: dict,
                 f"a {pending['kind'] or 'workflow'} draft is already pending: "
                 f"{pending['id']}")
         impact = workflow_service.preview_revision(conn, wid, intent)
+        _consult_revision_interrupt(conn, wf, wid, intent, impact)
         if not impact.get("safe"):
+            # Persist the shadow decision before the escalation path raises.
+            conn.commit()
             raise workflow_service.RevisionConflict(impact)
         reason = (rationale or "").strip() or "工作流增量修订"
         tree = {

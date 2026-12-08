@@ -155,6 +155,10 @@ WORKFLOW_LOCK_SCOPE = normalize_workflow_lock_scope(
 # 修订草案无主/过期清理（小时）；0 表示只清理 base workflow 失效的草案。
 REVISION_DRAFT_TTL_HOURS = float(
     _env("ANVIL_REVISION_DRAFT_TTL_HOURS", "168"))
+# v1.82 打断必要性：创建 workflow 修订草案前先咨询策略。默认关闭（shadow）：
+# 只写 interrupt.decision 审计；开启后本地 replan 可恢复的追加式修订不再产生草案。
+INTERRUPT_POLICY_REVISION_ENFORCE = (
+    _env("ANVIL_INTERRUPT_POLICY_REVISION_ENFORCE", "0") == "1")
 
 # Utility LLM 调用（AI 生成画像/角色）经默认 CLI 运行时执行；同步请求的超时（秒）。
 UTILITY_TIMEOUT_SECONDS = float(_env("ANVIL_UTILITY_TIMEOUT", "120"))

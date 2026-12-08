@@ -6,6 +6,7 @@ import threading
 
 import pytest
 
+from anvil import config
 from anvil.db import connect
 from anvil.services import board as board_service
 from anvil.services import leases as leases_service
@@ -1179,3 +1180,141 @@ def test_revision_accepts_task_must_be_boolean(tmp_path):
         assert "boolean" in impact["summary"]
     finally:
         conn.close()
+
+
+# ---- P2b: interrupt policy consulted before revision escalation -----------
+
+
+def _interrupt_audits(conn) -> list[dict]:
+    return [
+        json.loads(row["payload_json"])
+        for row in conn.execute(
+            "SELECT payload_json FROM audit WHERE action='interrupt.decision' "
+            "ORDER BY id")
+    ]
+
+
+def _revision_drafts(conn) -> list[dict]:
+    return [dict(row) for row in conn.execute(
+        "SELECT id, kind, status FROM board_drafts "
+        "WHERE kind='workflow_revision' ORDER BY rowid")]
+
+
+def test_revision_policy_flag_off_keeps_draft_and_audits(revision_env, monkeypatch):
+    conn, wid = revision_env
+    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", False)
+
+    draft = board_service.create_revision_draft(
+        conn, wid, _append_slice_intent(), "认证补充", "cindy")
+
+    assert draft["kind"] == "workflow_revision"
+    assert [d["id"] for d in _revision_drafts(conn)] == [draft["id"]]
+    audits = _interrupt_audits(conn)
+    assert len(audits) == 1
+    payload = audits[0]
+    assert payload["producer"] == "board.create_revision_draft"
+    assert payload["kind"] == "workflow_revision"
+    assert payload["requested_strength"] == "ask"
+    assert payload["disposition"] == "local_recovery"
+    assert payload["recovery_action"] == "replan"
+    assert payload["evidence"]["step_id"] == "P1.pay.decide"
+
+
+def test_revision_policy_flag_off_keeps_requires_restart_escalation(
+        revision_env, monkeypatch):
+    conn, wid = revision_env
+    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", False)
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' "
+        "WHERE workflow_id=? AND step_id='F1'", (wid,))
+    conn.commit()
+
+    with pytest.raises(wf_service.RevisionConflict) as exc:
+        board_service.create_revision_draft(
+            conn, wid, _append_slice_intent(), "认证补充", "cindy")
+
+    assert exc.value.impact["classification"] == "requires_restart"
+    # Flag off: no behaviour change, but the shadow decision is still audited
+    # and explains why the escalation was not downgraded.
+    audits = _interrupt_audits(conn)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "ask"
+    assert audits[0]["reason"] == "irreversible_action"
+    assert _revision_drafts(conn) == []
+
+
+def test_revision_policy_flag_on_local_replan_skips_draft(revision_env, monkeypatch):
+    conn, wid = revision_env
+    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
+
+    with pytest.raises(ConflictError) as exc:
+        board_service.create_revision_draft(
+            conn, wid, _append_slice_intent(), "认证补充", "cindy")
+    assert str(exc.value) == (
+        "revision_local_recovery: replan P1.pay.decide instead of a "
+        "workflow revision draft")
+    assert _revision_drafts(conn) == []
+    audits = _interrupt_audits(conn)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "local_recovery"
+    assert audits[0]["recovery_action"] == "replan"
+    assert audits[0]["evidence"]["step_id"] == "P1.pay.decide"
+
+
+def test_revision_policy_flag_on_irreversible_keeps_escalation(
+        revision_env, monkeypatch):
+    conn, wid = revision_env
+    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' "
+        "WHERE workflow_id=? AND step_id='F1'", (wid,))
+    conn.commit()
+
+    with pytest.raises(wf_service.RevisionConflict) as exc:
+        board_service.create_revision_draft(
+            conn, wid, _append_slice_intent(), "认证补充", "cindy")
+
+    assert exc.value.impact["classification"] == "requires_restart"
+    audits = _interrupt_audits(conn)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "ask"
+    assert audits[0]["reason"] == "irreversible_action"
+    assert _revision_drafts(conn) == []
+
+
+def test_revision_policy_flag_on_without_recovery_keeps_draft(
+        revision_env, monkeypatch):
+    conn, wid = revision_env
+    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
+    intent = {"patch_steps": [{
+        "step_id": "F1",
+        "fields": {"instructions": "补一段最终报告"},
+    }]}
+
+    draft = board_service.create_revision_draft(
+        conn, wid, intent, "补报告", "cindy")
+
+    assert draft["kind"] == "workflow_revision"
+    assert [d["id"] for d in _revision_drafts(conn)] == [draft["id"]]
+    audits = _interrupt_audits(conn)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "notify"
+    assert audits[0]["reason"] == "no_escalation_required"
+    # A notify-only decision must never silently drop the revision.
+    assert audits[0]["recovery_action"] is None
+
+
+def test_revision_policy_flag_on_non_append_change_keeps_draft(
+        revision_env, monkeypatch):
+    conn, wid = revision_env
+    monkeypatch.setattr(config, "INTERRUPT_POLICY_REVISION_ENFORCE", True)
+    intent = {"remove_slices": ["pay"], "rationale": "支付先不做"}
+
+    draft = board_service.create_revision_draft(
+        conn, wid, intent, "退款", "cindy")
+
+    assert draft["kind"] == "workflow_revision"
+    assert [d["id"] for d in _revision_drafts(conn)] == [draft["id"]]
+    audits = _interrupt_audits(conn)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "notify"
