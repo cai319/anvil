@@ -52,6 +52,24 @@ class ReconcilePhases:
             logger.info("sandbox cleanup jobs=%s instances=%s",
                         result.get("jobs"), result.get("instances"))
 
+    def _self_heal(self, conn) -> None:
+        """H7: repair safe platform states, route risky ones to ``l3_ops``.
+
+        Gated by ``HITL_SELF_HEAL_ENABLED`` (default off). The phase commits
+        normally; ``self_heal`` never commits on its own. Safe classes are
+        capped per tick; risky classes are never auto-advanced.
+        """
+        if not config.HITL_SELF_HEAL_ENABLED:
+            return
+        from ..services import reconcile as reconcile_service
+        result = reconcile_service.self_heal(
+            conn, limit=config.HITL_SELF_HEAL_MAX_PER_TICK)
+        if result["repaired"] or result["ops_created"]:
+            logger.info(
+                "self-heal repaired=%s ops_created=%s capped=%s failed=%s",
+                result["repaired"], result["ops_created"],
+                result["capped"], result["failures"])
+
     def _reconcile(self, conn) -> None:
         """对账 phase：稳态只读（v1.70 P2-1 / #164）。
 

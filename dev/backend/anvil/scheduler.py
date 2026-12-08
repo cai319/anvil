@@ -257,6 +257,7 @@ class Scheduler(
             ("reconcile", (
                 ("cleanup_workspaces", lambda: self._cleanup_workspaces(conn)),
                 ("cleanup_sandbox", lambda: self._cleanup_sandbox(conn)),
+                ("self_heal", lambda: self._self_heal(conn)),
                 ("reconcile", lambda: self._reconcile(conn)),
             )),
         )

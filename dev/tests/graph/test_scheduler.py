@@ -883,6 +883,7 @@ def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
         "reap_context_slots",
         "cleanup_workspaces",
         "cleanup_sandbox",
+        "self_heal",
         "reconcile",
     ]
     assert len(domains) <= 12
@@ -989,3 +990,58 @@ def test_monitor_skips_while_shutting_down(tmp_path, monkeypatch):
     assert r["status"] == "running"      # 未被 process_exit 判死
     assert r["failure_class"] is None
     assert r["recovery_count"] == 0      # 未消耗失败/恢复预算
+
+
+# ---- H7：平台状态自愈 phase ------------------------------------------------
+
+def _seed_orphan_run(env, run_id="R-self-heal", task_id="T-gone"):
+    conn = open_conn(env["db_path"])
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, started_at) "
+            "VALUES (?, 'dev', ?, 'running', ?)",
+            (run_id, task_id, now_iso()))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _run_status(env, run_id):
+    conn = open_conn(env["db_path"])
+    try:
+        return conn.execute(
+            "SELECT status FROM runs WHERE id=?", (run_id,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _repair_actions(env):
+    conn = open_conn(env["db_path"])
+    try:
+        return [r[0] for r in conn.execute(
+            "SELECT action FROM audit WHERE action='reconcile.repair'")]
+    finally:
+        conn.close()
+
+
+def test_scheduler_self_heal_flag_off_leaves_orphan_run(tmp_path, monkeypatch):
+    env = make_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "HITL_SELF_HEAL_ENABLED", False)
+    _seed_orphan_run(env)
+
+    Scheduler(env["db_path"], env["orch"]).tick_once()
+
+    assert _run_status(env, "R-self-heal") == "running"
+    assert _repair_actions(env) == []
+
+
+def test_scheduler_self_heal_flag_on_repairs_and_audits(tmp_path, monkeypatch):
+    env = make_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "HITL_SELF_HEAL_ENABLED", True)
+    monkeypatch.setattr(config, "HITL_SELF_HEAL_MAX_PER_TICK", 10)
+    _seed_orphan_run(env)
+
+    Scheduler(env["db_path"], env["orch"]).tick_once()
+
+    assert _run_status(env, "R-self-heal") == "abandoned"
+    assert _repair_actions(env) == ["reconcile.repair"]
