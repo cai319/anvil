@@ -962,32 +962,6 @@ def gates(conn: sqlite3.Connection) -> list[dict]:
         conn, kinds=("task", "plan_slices"))
 
 
-def _acceptance_readiness(conn: sqlite3.Connection, wf: dict,
-                          wid: str) -> dict:
-    """验收步骤批准前的就绪检查；与任务终审共用 task_finalization_blockers。
-
-    批准验收步骤等价于「任务验收通过、立即 done」，因此当前 workflow 里不能
-    还有未完成的兄弟步骤：``accepts_task`` 只保证是该分支的终点，并不保证它
-    是整张图的唯一 sink。只检查其它 workflow/子任务/问题板会漏掉并行分支，
-    导致验收已批准但 ``_finalize_if_done`` 永远无法收口。
-    """
-    from . import tasks as tasks_service
-    blockers = tasks_service.task_finalization_blockers(
-        conn, wf["task_id"], workflow_id=wid, exclude_workflow_id=wid)
-    remaining = [
-        step for step in (wf.get("steps") or [])
-        if not step.get("accepts_task")
-        and step.get("status") not in STEP_DONE
-    ]
-    if remaining:
-        blockers.append(
-            "workflow still has incomplete steps: "
-            + ", ".join(
-                f"{step.get('step_id')} ({step.get('status')})"
-                for step in remaining))
-    return {"ready": not blockers, "blockers": blockers}
-
-
 def task_requires_final_review(conn: sqlite3.Connection, task_id: str) -> bool:
     """唯一判决点：任务是否还需要任务级最终评审。
 
@@ -1035,39 +1009,6 @@ def _complete_accepted_task(conn: sqlite3.Connection, task_id: str, *,
     return True
 
 
-def task_review_blocker(conn: sqlite3.Connection, task_id: str) -> str | None:
-    """返回 task 不能进入最终评审的原因；None 表示可以进入。"""
-    task = conn.execute(
-        "SELECT status, issue_board_enabled FROM tasks WHERE id=?", (task_id,)
-    ).fetchone()
-    if task is None:
-        return "task_missing"
-    if task["status"] not in ("in_progress", "todo"):
-        return "task_not_in_progress"
-    latest = conn.execute(
-        "SELECT id, status FROM workflows WHERE task_id=? "
-        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)
-    ).fetchone()
-    # 委派工单未完成时，父任务不能进入最终评审；closed 视为终止，不永久阻塞。
-    # 只检查当前 execution；旧 execution 的残留委派不阻塞新执行。
-    child_sql = ("SELECT 1 FROM tasks WHERE parent_id=? "
-                 "AND COALESCE(type,'') NOT IN ('dispatch','dispatched') "
-                 "AND status NOT IN ('done','closed')")
-    child_params: list = [task_id]
-    if latest is not None and latest["id"]:
-        child_sql += " AND (parent_workflow_id IS NULL OR parent_workflow_id=?)"
-        child_params.append(latest["id"])
-    if conn.execute(child_sql + " LIMIT 1", child_params).fetchone() is not None:
-        return "pending_child"
-    if task["issue_board_enabled"]:
-        from . import findings as findings_service
-        if findings_service.board_status(conn, task_id) != "completed":
-            return "issue_board"
-    if latest is not None and latest["status"] != "done":
-        return "workflow_not_done"
-    return None
-
-
 def _completed_after(value, since) -> bool:
     """``value`` is a valid timestamp strictly later than ``since``."""
     completed = parse_utc(value)
@@ -1108,7 +1049,9 @@ def finalize_task_review_if_ready(conn: sqlite3.Connection, task_id: str,
     """
     if not task_requires_final_review(conn, task_id):
         return _complete_accepted_task(conn, task_id, actor=actor)
-    if task_review_blocker(conn, task_id) is not None:
+    from .task_readiness import ReadinessPhase, evaluate_task_readiness
+    if not evaluate_task_readiness(
+            conn, task_id, ReadinessPhase.ENTER_REVIEW).ready:
         return False
     task = conn.execute(
         "SELECT title, issue_board_enabled, review_rejected_at FROM tasks WHERE id=?",
@@ -1187,10 +1130,17 @@ def _finalize_if_done(conn: sqlite3.Connection, wid: str,
         try:
             if not finalize_task_review_if_ready(
                     conn, wf["task_id"], actor=actor):
-                blocker = task_review_blocker(conn, wf["task_id"])
-                if blocker == "issue_board":
+                from .task_readiness import (
+                    ReadinessPhase, evaluate_task_readiness)
+                readiness = evaluate_task_readiness(
+                    conn, wf["task_id"], ReadinessPhase.ENTER_REVIEW)
+                blockers = readiness.blockers
+                if (blockers
+                        and blockers[0].code == "issue_board_not_completed"):
                     # 只有问题板未完成才给 reviewer 创建 findings run；其它原因
                     # （task 已 in_review/done、子任务未完成等）不能误派活。
+                    # 用首个 blocker 判断以保留旧谓词的优先级：更高优先级的
+                    # 阻塞（如 pending_child）存在时，即便问题板也未完成也不派活。
                     from . import findings as findings_service
                     from . import runs as runs_service
                     from . import tasks as tasks_service

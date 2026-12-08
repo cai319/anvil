@@ -103,7 +103,6 @@ from .transition import (
     reopen,
     review,
     submit,
-    task_finalization_blockers,
     transition_task,
     unarchive,
     unclaim,

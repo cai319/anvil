@@ -423,6 +423,51 @@ def test_issue_board_gate_allows_review_when_board_finished_first(conn):
     assert task["status"] == "in_review"
 
 
+def test_finalize_does_not_dispatch_findings_for_pending_child(conn):
+    """非问题板的阻塞原因（未完成子任务）不得给 reviewer 派 findings run。"""
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,parent_id,created_at,updated_at) "
+        "VALUES ('C-FINAL','child','todo','T1',?,?)", (now, now))
+    conn.commit()
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "x", "role": "dev"}]})
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' WHERE workflow_id=? AND step_id='S1'",
+        (wf["id"],))
+    conn.commit()
+
+    wf_service._finalize_if_done(conn, wf["id"])
+
+    assert conn.execute(
+        "SELECT status FROM tasks WHERE id='T1'").fetchone()["status"] == "in_progress"
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM runs WHERE task_id='T1'").fetchone()["n"] == 0
+
+
+def test_finalize_does_not_dispatch_findings_when_child_blocks_before_board(conn):
+    """pending_child 在 phase 顺序上先于问题板：两者同时阻塞时不得派 findings。"""
+    _issue_board_task(conn)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,parent_id,created_at,updated_at) "
+        "VALUES ('C-PRIORITY','child','todo','T1',?,?)", (now, now))
+    conn.commit()
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "安全审计", "role": "auditor"}]})
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' WHERE workflow_id=? AND step_id='S1'",
+        (wf["id"],))
+    conn.commit()
+
+    wf_service._finalize_if_done(conn, wf["id"])
+
+    assert conn.execute(
+        "SELECT status FROM tasks WHERE id='T1'").fetchone()["status"] == "in_progress"
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM runs WHERE task_id='T1'").fetchone()["n"] == 0
+
+
 def test_issue_board_requires_reviewer_in_workflow(conn):
     """reviewer 必须被 workflow 覆盖，否则草案直接拒绝。"""
     _issue_board_task(conn)

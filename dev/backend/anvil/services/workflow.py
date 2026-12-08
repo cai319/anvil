@@ -63,7 +63,7 @@ from .workflow_execution import (  # noqa: F401
 from .workflow_review import (  # noqa: F401
     decide_step, _decide_step_locked, escalate_step, _escalate_step_locked,
     review_step, _review_step_locked, replan_slice, replan_step,
-    _replan_slice_locked, gates, task_review_blocker,
+    _replan_slice_locked, gates,
     task_requires_final_review, finalize_task_review_if_ready, _finalize_if_done
 )
 
@@ -83,7 +83,7 @@ __all__ = [
     'renew_step_lease_for_run', 'submit_step', 'retry_step', 'check_step_run_restart',
     'rebind_run_to_step', 'fail_step', 'decide_step', 'escalate_step', 'review_step',
     'replan_slice', 'replan_step',
-    'gates', 'task_review_blocker', 'task_requires_final_review',
+    'gates', 'task_requires_final_review',
     'finalize_task_review_if_ready',
     'workflow_state'
 ]

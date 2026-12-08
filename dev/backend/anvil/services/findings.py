@@ -759,7 +759,7 @@ def task_review_blockers(conn: sqlite3.Connection, task_id: str, *,
     confirmed or marked false-positive. Disabled boards never block.
 
     Returns ``{code, message, evidence}`` dicts (possibly empty). The prose is
-    the stable contract shared with ``assert_ready_for_task_review``.
+    the stable contract for task readiness callers.
     """
     task = conn.execute(
         "SELECT issue_board_enabled FROM tasks WHERE id=?", (task_id,)
@@ -798,28 +798,6 @@ def task_review_blockers(conn: sqlite3.Connection, task_id: str, *,
             "pending_count": sum(pending.values()),
         },
     }]
-
-
-def assert_ready_for_task_review(conn: sqlite3.Connection, task_id: str) -> None:
-    task = _enabled_task(conn, task_id)
-    board = _board_row(conn, task_id)
-    if board is None or board["status"] != "completed":
-        raise ConflictError(
-            "issue board is not completed; finish all findings and mark the board complete "
-            "before approving the task")
-    rows = conn.execute(
-        "SELECT status, COUNT(*) AS n FROM task_findings WHERE task_id=? "
-        "AND status NOT IN ('confirmed','false_positive') GROUP BY status",
-        (task_id,),
-    ).fetchall()
-    pending = {r["status"]: int(r["n"]) for r in rows}
-    if pending:
-        detail = "、".join(f"{k}={v}" for k, v in sorted(pending.items()))
-        raise ConflictError(
-            f"issue board still has unconfirmed findings ({detail}); "
-            "confirm or mark them false-positive before approving the task")
-    # task status is used by callers; keep it referenced for lint clarity
-    _ = task
 
 
 def _implementer_roles(conn: sqlite3.Connection,

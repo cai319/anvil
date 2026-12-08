@@ -622,54 +622,6 @@ def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
         pass
     notify_downstream(conn, tid)  # 完成后 @提及下游角色，触发交接
 
-def task_finalization_blockers(conn: sqlite3.Connection, tid: str, *,
-                               workflow_id: str | None = None,
-                               exclude_workflow_id: str | None = None) -> list[str]:
-    """任务最终收口（终审或验收步骤）的就绪检查；返回可操作的阻塞原因。
-
-    最终评审与 ``accepts_task`` 验收共用同一组检查：没有其他 running workflow、
-    没有未完成子任务、问题板完成且 findings 已确认/误报。``exclude_workflow_id``
-    用于验收步骤：当前正在收口的 workflow 不算“其他 running workflow”。
-    """
-    task = get(conn, tid)
-    if task is None:
-        return [f"task {tid} not found"]
-    blockers: list[str] = []
-    running_sql = "SELECT id FROM workflows WHERE task_id=? AND status='running'"
-    params: list = [tid]
-    if exclude_workflow_id:
-        running_sql += " AND id<>?"
-        params.append(exclude_workflow_id)
-    running = conn.execute(
-        running_sql + " ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        params).fetchone()
-    if running is not None:
-        blockers.append(
-            f"task {tid} still has a running workflow {running['id']}; "
-            "terminate it before final review")
-    latest = workflow_id or _current_workflow_id(conn, tid)
-    child_sql = (
-        "SELECT id FROM tasks WHERE parent_id=? "
-        "AND COALESCE(type,'') NOT IN ('dispatch','dispatched') "
-        "AND status NOT IN ('done','closed')")
-    child_params: list = [tid]
-    if latest:
-        child_sql += " AND (parent_workflow_id IS NULL OR parent_workflow_id=?)"
-        child_params.append(latest)
-    pending_child = conn.execute(
-        child_sql + " LIMIT 1", child_params).fetchone()
-    if pending_child is not None:
-        blockers.append(
-            f"task {tid} still has open child task {pending_child['id']}; "
-            "finish or close it before final review")
-    if task.get("issue_board_enabled"):
-        from .. import findings as findings_service
-        try:
-            findings_service.assert_ready_for_task_review(conn, tid)
-        except ConflictError as exc:
-            blockers.append(str(exc))
-    return blockers
-
 
 def review(conn: sqlite3.Connection, tid: str, approve: bool,
            role: str | None = None, *, feedback: str | None = None,

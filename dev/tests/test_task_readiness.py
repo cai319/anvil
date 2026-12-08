@@ -1,4 +1,4 @@
-"""Task readiness service: phase matrix, blocker order, and old-predicate parity.
+"""Task readiness service: phase matrix and blocker order.
 
 Service-layer tests only. ``evaluate_task_readiness`` is read-only: every test
 calls it inside the fixture transaction and never commits on its behalf.
@@ -446,203 +446,39 @@ def test_task_readiness_is_registered_as_a_lazy_service_module():
     assert callable(services.task_readiness.evaluate_task_readiness)
 
 
-# ---- parity with the predicates R1 keeps as oracles -------------------------
-
-_OLD_CODE_ALIASES = {"issue_board": "issue_board_not_completed"}
-
-
-def test_enter_review_first_code_matches_task_review_blocker(conn):
-    """ENTER_REVIEW must reproduce ``task_review_blocker``'s first code."""
-    from anvil.services import workflow_review
-
-    def assert_parity(tid: str) -> None:
-        old_code = workflow_review.task_review_blocker(conn, tid)
-        readiness = evaluate_task_readiness(
-            conn, tid, ReadinessPhase.ENTER_REVIEW)
-        new_code = _codes(readiness)[0] if readiness.blockers else None
-        expected = _OLD_CODE_ALIASES.get(old_code, old_code)
-        assert new_code == expected, (tid, old_code, _codes(readiness))
-        assert readiness.ready is (old_code is None), tid
-
-    assert_parity("missing")
-    _task(conn, "T-todo", status="todo")
-    assert_parity("T-todo")
-    _task(conn, "T-active", status="in_progress")
-    assert_parity("T-active")
-    _task(conn, "T-review", status="in_review")
-    assert_parity("T-review")
-    _task(conn, "T-child")
-    _child(conn, "C-child", parent="T-child")
-    assert_parity("T-child")
-    _task(conn, "T-board-off")
-    _board(conn, "T-board-off", status="in_progress")
-    _finding(conn, "F-board-off", "T-board-off", status="submitted")
-    assert_parity("T-board-off")
-    _task(conn, "T-board-open", board=True)
-    _board(conn, "T-board-open", status="in_progress")
-    assert_parity("T-board-open")
-    _task(conn, "T-board-done", board=True)
-    _board(conn, "T-board-done", status="completed")
-    _finding(conn, "F-board-done", "T-board-done", status="submitted")
-    assert_parity("T-board-done")
-    _task(conn, "T-wf-open")
-    _workflow(conn, "W-open", "T-wf-open", status="terminated")
-    assert_parity("T-wf-open")
-    _task(conn, "T-wf-done")
-    _workflow(conn, "W-done", "T-wf-done", status="done")
-    assert_parity("T-wf-done")
-    _task(conn, "T-sibling-exec")
-    _workflow(conn, "W-latest", "T-sibling-exec", status="done")
-    _child(conn, "C-other-exec", parent="T-sibling-exec",
-           parent_workflow_id="W-old")
-    assert_parity("T-sibling-exec")
-
-
-def test_final_review_parity_with_task_finalization_blockers(conn):
-    """FINAL_REVIEW preserves the old predicate's blockers and readiness."""
-    from anvil.services import tasks as tasks_service
-
-    def assert_parity(tid: str, **kwargs) -> list[str]:
-        old = tasks_service.task_finalization_blockers(conn, tid, **kwargs)
-        readiness = evaluate_task_readiness(
-            conn, tid, ReadinessPhase.FINAL_REVIEW, **kwargs)
-        assert readiness.ready is (not old), (tid, old, _codes(readiness))
-        assert [blocker.message for blocker in readiness.blockers] == old, tid
-        return old
-
-    _task(conn, "T-ready")
-    assert assert_parity("T-ready") == []
-    _task(conn, "T-running")
-    _workflow(conn, "W-running", "T-running", status="running")
-    assert len(assert_parity("T-running")) == 1
-    assert assert_parity("T-running", exclude_workflow_id="W-running") == []
-    _task(conn, "T-child")
-    _child(conn, "C-final", parent="T-child")
-    assert len(assert_parity("T-child")) == 1
-    _task(conn, "T-board-open", board=True)
-    _board(conn, "T-board-open", status="in_progress")
-    assert len(assert_parity("T-board-open")) == 1
-    _task(conn, "T-findings", board=True)
-    _board(conn, "T-findings", status="completed")
-    _finding(conn, "F-final", "T-findings", status="submitted")
-    assert len(assert_parity("T-findings")) == 1
-    _task(conn, "T-decided", board=True)
-    _board(conn, "T-decided", status="completed")
-    _finding(conn, "F-decided", "T-decided", status="confirmed")
-    assert assert_parity("T-decided") == []
-    _task(conn, "T-status-done", status="done")
-    _workflow(conn, "W-status-done", "T-status-done", status="done")
-    assert assert_parity("T-status-done") == []
-    missing = assert_parity("T-missing")
-    assert missing == ["task T-missing not found"]
-
-
-def test_acceptance_parity_with_acceptance_readiness(conn, monkeypatch):
-    """ACCEPTANCE preserves ``_acceptance_readiness`` blockers/readiness."""
-    from anvil.services import tasks as tasks_service
-    from anvil.services import workflow_common, workflow_review
-
-    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
-
-    def assert_parity(tid: str, wid: str) -> dict:
-        wf = workflow_common.get_workflow(conn, wid)
-        old = workflow_review._acceptance_readiness(conn, wf, wid)
-        readiness = evaluate_task_readiness(
-            conn, tid, ReadinessPhase.ACCEPTANCE,
-            workflow_id=wid, exclude_workflow_id=wid)
-        assert readiness.ready is old["ready"], (tid, old, _codes(readiness))
-        assert [blocker.message for blocker in readiness.blockers] == old["blockers"]
-        return old
-
-    _task(conn, "T-accept-ready")
-    _workflow(conn, "W-accept-ready", "T-accept-ready", status="running")
-    _step(conn, "W-accept-ready", "S1", status="approved")
-    _step(conn, "W-accept-ready", "S2", status="skipped")
-    assert assert_parity("T-accept-ready", "W-accept-ready")["ready"] is True
-
-    _task(conn, "T-accept-sibling")
-    _workflow(conn, "W-accept-sibling", "T-accept-sibling", status="running",
-              definition={"steps": [{"id": "S3", "accepts_task": True}]})
-    _step(conn, "W-accept-sibling", "S1", status="pending")
-    _step(conn, "W-accept-sibling", "S3", status="pending")
-    old = assert_parity("T-accept-sibling", "W-accept-sibling")
-    assert old["blockers"][0] == (
-        "workflow still has incomplete steps: S1 (pending)")
-
-    _task(conn, "T-accept-child")
-    _workflow(conn, "W-accept-child", "T-accept-child", status="running")
-    _step(conn, "W-accept-child", "S1", status="approved")
-    _child(conn, "C-accept", parent="T-accept-child",
-           parent_workflow_id="W-accept-child")
-    assert_parity("T-accept-child", "W-accept-child")
-
-    _task(conn, "T-accept-board", board=True)
-    _workflow(conn, "W-accept-board", "T-accept-board", status="running")
-    _step(conn, "W-accept-board", "S1", status="approved")
-    _board(conn, "T-accept-board", status="in_progress")
-    assert_parity("T-accept-board", "W-accept-board")
-
-    _task(conn, "T-accept-findings", board=True)
-    _workflow(conn, "W-accept-findings", "T-accept-findings", status="running")
-    _step(conn, "W-accept-findings", "S1", status="approved")
-    _board(conn, "T-accept-findings", status="completed")
-    _finding(conn, "F-accept", "T-accept-findings", status="submitted")
-    assert_parity("T-accept-findings", "W-accept-findings")
-
-    # Old predicate's blocker list still has the same first sentence for the
-    # task-level checks; guard against accidentally swapping task_finalization.
-    _task(conn, "T-accept-status")
-    _workflow(conn, "W-accept-status", "T-accept-status", status="running")
-    _step(conn, "W-accept-status", "S1", status="approved")
-    _child(conn, "C-accept-status", parent="T-accept-status")
-    old = assert_parity("T-accept-status", "W-accept-status")
-    assert old["blockers"] == [
-        "task T-accept-status still has open child task C-accept-status; "
-        "finish or close it before final review"]
-    unexcluded = tasks_service.task_finalization_blockers(
-        conn, "T-accept-status")
-    assert unexcluded[0] == (
-        "task T-accept-status still has a running workflow W-accept-status; "
-        "terminate it before final review")
-    assert unexcluded[1:] == old["blockers"]
-
-
-def test_board_probe_matches_assert_ready_for_task_review_oracle(conn):
+def test_board_probe_reports_incomplete_board_and_undecided_findings(conn):
     from anvil.services import findings as findings_service
-    from anvil.util import ConflictError
-
-    def oracle_message(tid: str) -> str | None:
-        try:
-            findings_service.assert_ready_for_task_review(conn, tid)
-        except ConflictError as exc:
-            return str(exc)
-        return None
 
     _task(conn, "T-probe-open", board=True)
     _board(conn, "T-probe-open", status="in_progress")
-    assert (findings_service.task_review_blockers(
-        conn, "T-probe-open", require_decided=True)[0]["message"]
-        == oracle_message("T-probe-open"))
+    open_blockers = findings_service.task_review_blockers(
+        conn, "T-probe-open", require_decided=True)
+    assert [b["code"] for b in open_blockers] == [
+        "issue_board_not_completed"]
+    assert open_blockers[0]["message"] == (
+        "issue board is not completed; finish all findings and mark the board "
+        "complete before approving the task")
 
     _task(conn, "T-probe-pending", board=True)
     _board(conn, "T-probe-pending", status="completed")
     _finding(conn, "F-probe", "T-probe-pending", status="submitted")
-    assert (findings_service.task_review_blockers(
-        conn, "T-probe-pending", require_decided=True)[0]["message"]
-        == oracle_message("T-probe-pending"))
+    pending = findings_service.task_review_blockers(
+        conn, "T-probe-pending", require_decided=True)
+    assert [b["code"] for b in pending] == ["findings_not_decided"]
+    assert pending[0]["message"] == (
+        "issue board still has unconfirmed findings (submitted=1); confirm or "
+        "mark them false-positive before approving the task")
 
     _task(conn, "T-probe-done", board=True)
     _board(conn, "T-probe-done", status="completed")
     _finding(conn, "F-probe-done", "T-probe-done", status="false_positive")
     assert findings_service.task_review_blockers(
         conn, "T-probe-done", require_decided=True) == []
-    assert oracle_message("T-probe-done") is None
 
 
-def test_enter_review_board_probe_allows_what_the_oracle_rejects(conn):
+def test_enter_review_board_probe_allows_submitted_findings(conn):
     """Intentional phase difference: entering review may await human findings."""
     from anvil.services import findings as findings_service
-    from anvil.util import ConflictError
 
     _task(conn, "T-handoff", board=True)
     _board(conn, "T-handoff", status="completed")
@@ -650,8 +486,8 @@ def test_enter_review_board_probe_allows_what_the_oracle_rejects(conn):
 
     assert findings_service.task_review_blockers(
         conn, "T-handoff", require_decided=False) == []
-    with pytest.raises(ConflictError):
-        findings_service.assert_ready_for_task_review(conn, "T-handoff")
+    assert [b["code"] for b in findings_service.task_review_blockers(
+        conn, "T-handoff", require_decided=True)] == ["findings_not_decided"]
 
 
 def test_board_probe_ignores_disabled_boards(conn):
