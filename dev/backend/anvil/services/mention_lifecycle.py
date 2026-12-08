@@ -1,0 +1,313 @@
+"""Mention lifecycle: one answer for "does this ``@human`` mention still matter?".
+
+The pre-v1.82 code answered this question in four places with two different
+levels of strictness: the inbox only accepted a *direct* human response, while
+the scheduler accepted *any* later human activity in the same scope.  This deep
+module owns the resolution so callers stop re-deriving it from raw timeline
+rows.
+
+Interface
+---------
+:func:`resolve_mention_lifecycle` takes one activity id (plus optional
+``slice_key``/``step_id`` evidence scope) and returns a frozen
+:class:`MentionLifecycle`:
+
+* ``state`` -- ``live`` / ``answered`` / ``superseded`` / ``suppressed``;
+* ``reason`` -- the deciding evidence, or ``None`` for ``live``;
+* ``responded`` -- narrow fact: a direct human reply/decision/board decision
+  (what the inbox means by "handled");
+* ``human_activity`` -- broad fact: any later human-authored activity in scope
+  (what the scheduler means by "not waiting any more").
+
+The two facts are deliberately separate: switching a caller from one to the
+other must be an explicit decision, never an accident.  ``human_activity`` is
+only an observation; it never changes ``state``.
+
+State precedence
+----------------
+``suppressed(terminal/archived)`` -> ``answered`` -> ``superseded`` ->
+``suppressed(event clear)`` -> ``live``.
+
+Evidence scope
+--------------
+Activity evidence (human replies, decisions, mention-backs, broad human
+activity) is narrowed by the caller's ``slice_key``/``step_id`` using the same
+semantics as the timeline (``_mention_scope_sql``).  Audit rows and board
+drafts are task-level, mirroring ``timeline.has_human_event_after`` and the
+inbox's board check.  "After" uses the timeline ordering
+(``_activity_after_sql``: ``created_at`` then ``activity-<id>``), not a bare
+``id >``.
+
+Boundaries
+----------
+* Only human-target mentions are resolved here.  A non-human target returns
+  ``live`` with both facts false and runs no evidence queries.
+* Slice-level human decisions remain owned by ADR-0008's state machine; this
+  module does not interpret ``reply_required`` / ``park_run`` / ``decision_id``.
+* Inbox ``in_review`` routing, acknowledgements, and the legacy workflow
+  "all steps complete" clear stay in the inbox (pure routing concerns).
+* The ``"执行失败"`` text heuristic and step-status checks are legacy rules
+  copied verbatim so an upgrade does not make old reminders appear/disappear.
+"""
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from enum import Enum
+from typing import Final
+
+from ..util import jloads
+# Internal implementation detail shared with the timeline; importing (rather
+# than duplicating) keeps the two scope/after semantics in lockstep.
+from .tasks.timeline import _activity_after_sql, _mention_scope_sql
+
+
+class MentionState(str, Enum):
+    """Whether an ``@human`` mention still needs attention."""
+
+    LIVE = "live"
+    ANSWERED = "answered"
+    SUPERSEDED = "superseded"
+    SUPPRESSED = "suppressed"
+
+
+# --- answered ---------------------------------------------------------------
+HUMAN_REPLY: Final = "human_reply"          # target=role or reply_to=mention id
+HUMAN_DECISION: Final = "human_decision"    # human decision/review on the step
+BOARD_DECISION: Final = "board_decision"    # board draft approved/rejected
+HUMAN_COMMENT: Final = "human_comment"      # any human comment
+# --- superseded -------------------------------------------------------------
+MENTION_BACK: Final = "mention_back"        # a role mentioned the sender back
+# --- suppressed -------------------------------------------------------------
+TERMINAL: Final = "terminal"                # task done/closed
+ARCHIVED: Final = "archived"                # task archived
+BRIEF_CONFIRMED: Final = "brief_confirmed"  # human confirmed/skipped the brief
+ROLE_BOUND: Final = "role_bound"            # rejected role suggestion was bound
+STEP_RECOVERED: Final = "step_recovered"    # failed step was retried/recovered
+REWORK_STEP_NOT_FAILED: Final = "rework_step_not_failed"
+
+
+@dataclass(frozen=True)
+class MentionLifecycle:
+    """Resolved lifecycle for one human-target mention activity."""
+
+    state: MentionState
+    reason: str | None
+    responded: bool
+    human_activity: bool
+
+
+def _exists(conn: sqlite3.Connection, table: str, clauses: list[str],
+            params: list) -> bool:
+    sql = f"SELECT 1 FROM {table} WHERE " + " AND ".join(clauses) + " LIMIT 1"
+    return conn.execute(sql, tuple(params)).fetchone() is not None
+
+
+def _task_row(conn: sqlite3.Connection, task_id: str | None):
+    if not task_id:
+        return None
+    return conn.execute(
+        "SELECT status, archived_at, clarification_confirmed_at "
+        "FROM tasks WHERE id=?", (task_id,)).fetchone()
+
+
+def _reply_target_exists(conn: sqlite3.Connection, task_id: str,
+                         ts: str, key: str, role_slug: str | None,
+                         scope: list[str], scope_params: list) -> bool:
+    return _exists(
+        conn, "activities",
+        ["task_id=?", "role_slug='human'", _activity_after_sql(),
+         "json_extract(payload_json, '$.target')=?", *scope],
+        [task_id, ts, ts, key, role_slug, *scope_params])
+
+
+def _reply_to_exists(conn: sqlite3.Connection, task_id: str,
+                     ts: str, key: str, mention_id: int,
+                     scope: list[str], scope_params: list) -> bool:
+    # The canonical reply endpoint stores ``reply_to=str(mention_id)``; compare
+    # textually so both legacy integer and modern string payloads match.
+    return _exists(
+        conn, "activities",
+        ["task_id=?", "role_slug='human'", _activity_after_sql(),
+         "CAST(json_extract(payload_json, '$.reply_to') AS TEXT)=?", *scope],
+        [task_id, ts, ts, key, str(mention_id), *scope_params])
+
+
+def _human_comment_exists(conn: sqlite3.Connection, task_id: str,
+                          ts: str, key: str,
+                          scope: list[str], scope_params: list) -> bool:
+    return _exists(
+        conn, "activities",
+        ["task_id=?", "role_slug='human'", "kind='comment'",
+         _activity_after_sql(), *scope],
+        [task_id, ts, ts, key, *scope_params])
+
+
+def _decision_exists(conn: sqlite3.Connection, task_id: str, ts: str,
+                     key: str, role_slug: str | None,
+                     mention_created_at: str,
+                     slice_key: str | None, step_id: str | None) -> bool:
+    """Later human decision/review on a decision-or-gate step of this role."""
+    scope, scope_params = _mention_scope_sql(slice_key, step_id, alias="d")
+    clauses = [
+        "d.task_id=?", _activity_after_sql("d"), "d.role_slug='human'",
+        "d.kind IN ('decision','review')", "ws.role_slug=?",
+        "(ws.kind='decision' OR ws.gate=1)",
+        "(ws.submitted_at IS NULL OR ws.submitted_at <= ?)", *scope,
+    ]
+    params = [task_id, ts, ts, key, role_slug or "", mention_created_at,
+              *scope_params]
+    sql = (
+        "SELECT 1 FROM activities d JOIN workflow_steps ws "
+        "ON ws.workflow_id=d.workflow_id AND ws.step_id=d.step_id "
+        "WHERE " + " AND ".join(clauses) + " LIMIT 1")
+    return conn.execute(sql, tuple(params)).fetchone() is not None
+
+
+def _board_decision_exists(conn: sqlite3.Connection, task_id: str,
+                           mention_created_at: str) -> bool:
+    return _exists(
+        conn, "board_drafts",
+        ["source_task=?", "status IN ('approved','rejected')",
+         "decided_at IS NOT NULL", "decided_at > ?"],
+        [task_id, mention_created_at])
+
+
+def _mention_back_exists(conn: sqlite3.Connection, task_id: str, ts: str,
+                         key: str, role_slug: str | None,
+                         scope: list[str], scope_params: list) -> bool:
+    return _exists(
+        conn, "activities",
+        ["task_id=?", "kind='mention'", _activity_after_sql(),
+         "json_extract(payload_json, '$.target')=?", *scope],
+        [task_id, ts, ts, key, role_slug, *scope_params])
+
+
+def resolve_mention_lifecycle(
+        conn: sqlite3.Connection, mention_id: int, *,
+        slice_key: str | None = None,
+        step_id: str | None = None) -> MentionLifecycle:
+    """Resolve one mention activity into a :class:`MentionLifecycle`.
+
+    ``mention_id`` is an ``activities.id`` row.  A missing row raises
+    ``LookupError``.  Only ``target="human"`` mentions are resolved; other
+    targets return ``live`` immediately with both facts false.
+    """
+    row = conn.execute(
+        "SELECT id, task_id, role_slug, payload_json, created_at "
+        "FROM activities WHERE id=?", (mention_id,)).fetchone()
+    if row is None:
+        raise LookupError(mention_id)
+
+    payload = jloads(row["payload_json"], {})
+    if payload.get("target") != "human":
+        return MentionLifecycle(MentionState.LIVE, None, False, False)
+
+    activity_id = int(row["id"])
+    task_id = row["task_id"]
+    role_slug = row["role_slug"]
+    ts = row["created_at"]
+    key = f"activity-{activity_id}"
+    scope, scope_params = _mention_scope_sql(slice_key, step_id)
+    task = _task_row(conn, task_id)
+
+    # --- narrow: direct response (inbox parity) ----------------------------
+    reply_target = _reply_target_exists(
+        conn, task_id, ts, key, role_slug, scope, scope_params)
+    reply_to = _reply_to_exists(
+        conn, task_id, ts, key, activity_id, scope, scope_params)
+    comment = _human_comment_exists(
+        conn, task_id, ts, key, scope, scope_params)
+    decision = _decision_exists(
+        conn, task_id, ts, key, role_slug, ts, slice_key, step_id)
+    board = bool(task_id) and _board_decision_exists(conn, task_id, ts)
+
+    responded = reply_target or reply_to or decision or board or comment
+    if reply_target or reply_to:
+        answered_reason: str | None = HUMAN_REPLY
+    elif decision:
+        answered_reason = HUMAN_DECISION
+    elif board:
+        answered_reason = BOARD_DECISION
+    elif comment:
+        answered_reason = HUMAN_COMMENT
+    else:
+        answered_reason = None
+
+    # --- broad: any later human action (scheduler parity) ------------------
+    human_activity = _exists(
+        conn, "activities",
+        ["task_id=?", "role_slug='human'", _activity_after_sql(), *scope],
+        [task_id, ts, ts, key, *scope_params])
+    if not human_activity and task_id:
+        # audit is task-level and, at equal timestamps, sorts after activities.
+        human_activity = _exists(
+            conn, "audit",
+            ["task_id=?", "role_slug='human'", "created_at >= ?"],
+            [task_id, ts])
+
+    # --- superseded: a role mentioned the sender back ----------------------
+    mention_back = _mention_back_exists(
+        conn, task_id, ts, key, role_slug, scope, scope_params)
+
+    # --- suppressed: terminal/archived and event-specific clears -----------
+    terminal = task is not None and task["status"] in ("done", "closed")
+    archived = task is not None and bool(task["archived_at"])
+    brief_confirmed = bool(
+        task is not None
+        and task["clarification_confirmed_at"]
+        and str(task["clarification_confirmed_at"]) > str(ts))
+
+    event = payload.get("event")
+    role_bound = bool(
+        event == "role_suggestion_rejected" and task_id
+        and _exists(conn, "task_assignees",
+                    ["task_id=?", "joined_at > ?"], [task_id, ts]))
+    rework_step_not_failed = False
+    if event == "rework_exhausted":
+        st = conn.execute(
+            "SELECT status FROM workflow_steps WHERE workflow_id=? AND "
+            "step_id=?", (payload.get("workflow_id"),
+                          payload.get("step_id"))).fetchone()
+        rework_step_not_failed = st is not None and st["status"] != "failed"
+
+    message = str(payload.get("message") or "")
+    step_recovered = False
+    if event == "step_failed" or "执行失败" in message:
+        if event == "step_failed":
+            step = conn.execute(
+                "SELECT status FROM workflow_steps WHERE workflow_id=? AND "
+                "step_id=?", (payload.get("workflow_id"),
+                              payload.get("step_id"))).fetchone()
+            step_recovered = step is None or step["status"] != "failed"
+        elif task_id:
+            # Legacy rows carry no structured fields; recovered means the
+            # task currently has no failed step.
+            failed = conn.execute(
+                "SELECT 1 FROM workflow_steps s JOIN workflows w "
+                "ON w.id=s.workflow_id WHERE w.task_id=? AND "
+                "s.status='failed' LIMIT 1", (task_id,)).fetchone()
+            step_recovered = failed is None
+
+    state = MentionState.LIVE
+    reason: str | None = None
+    if terminal:
+        state, reason = MentionState.SUPPRESSED, TERMINAL
+    elif archived:
+        state, reason = MentionState.SUPPRESSED, ARCHIVED
+    elif responded:
+        state, reason = MentionState.ANSWERED, answered_reason
+    elif mention_back:
+        state, reason = MentionState.SUPERSEDED, MENTION_BACK
+    elif brief_confirmed:
+        state, reason = MentionState.SUPPRESSED, BRIEF_CONFIRMED
+    elif role_bound:
+        state, reason = MentionState.SUPPRESSED, ROLE_BOUND
+    elif rework_step_not_failed:
+        state, reason = MentionState.SUPPRESSED, REWORK_STEP_NOT_FAILED
+    elif step_recovered:
+        state, reason = MentionState.SUPPRESSED, STEP_RECOVERED
+
+    return MentionLifecycle(
+        state=state, reason=reason, responded=responded,
+        human_activity=human_activity)
