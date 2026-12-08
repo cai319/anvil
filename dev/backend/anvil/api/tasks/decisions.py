@@ -6,7 +6,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from ... import config, services
 from ...deps import Auth, get_auth, get_db
 from ...schemas import DecisionRequestOut, TaskOut
-from ...services import ledger, slice_decisions
+from ...services import ledger, mention_intent, slice_decisions
 from ...util import jdumps, now_iso
 from .. import access, events
 from ..cycle_input import reject_legacy_execution_inputs
@@ -430,27 +430,25 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     )
     # v1.82: @human 默认仅通知。需要人类回复/决策时显式标记：
     #   --need-reply（普通问答）或 --decision（正式拍板）。
-    # 结构化 anvil-questions 块仍然自动视为需要回复，避免漏标记后不可操作。
+    # ``reply_required`` 是请求体里的旧别名。``clarify`` 只作为 payload/UI
+    # 上下文，不参与分类；结构化问题块由分类器决定是否需要回复。
     need_reply = bool(body.get("need_reply") or body.get("reply_required"))
     notify_only = bool(body.get("notify"))
-    if notify_only and (need_reply or body.get("decision")):
+    decision = bool(body.get("decision"))
+    if notify_only and (need_reply or decision):
         raise HTTPException(
             status_code=400,
             detail="--notify cannot be combined with --need-reply/--decision")
-    reply_required = need_reply
-    if body.get("decision") or clarify:
-        reply_required = True
-    if target == "human" and slice_decisions.QUESTION_BLOCK_RE.search(message):
-        reply_required = True
-    park_run = bool(body.get("park")) or reply_required
+    park = bool(body.get("park"))
     answered = None
-    if not body.get("decision"):
+    if not decision:
         answered = _route_decision_answer(
             conn, task_id=tid, sender=sender, target=target,
             reply_to=str(body.get("reply_to") or "").strip() or None,
             message=message, answer=body.get("answer"))
     decision_id: str | None = None
-    if body.get("decision"):
+    question_block = None
+    if decision:
         # 契约：decision 只能由非 human 角色发给 human；问题块非法直接 400。
         sender = auth.role or "human"
         if sender == "human":
@@ -461,12 +459,15 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
             raise HTTPException(
                 status_code=400, detail="decision target must be human")
         coordinates = _decision_coordinates(conn, tid, auth)
-        try:
-            questions = slice_decisions.extract_question_block(message)
-        except slice_decisions.InvalidQuestions as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # 严格解析一次：--decision 的非法块在持久化前 400。
+        question_block = mention_intent.parse_question_block(message, strict=True)
+        if question_block.status is mention_intent.QuestionBlockStatus.INVALID:
+            raise HTTPException(
+                status_code=400,
+                detail=question_block.diagnostic or "invalid anvil-questions block")
         created = slice_decisions.create(
-            conn, task_id=tid, actor=sender, questions=questions, **coordinates)
+            conn, task_id=tid, actor=sender,
+            questions=list(question_block.questions), **coordinates)
         decision_id = created["id"]
     # 时间线带上发送方 slice 坐标，旧 role+cycle 等待据此收窄到当前 slice。
     if answered is not None:
@@ -483,8 +484,11 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         step_id=mention_step_id,
         run_id=source_ctx["run_id"],
         clarify=clarify,
-        reply_required=(reply_required if target == "human" else None),
-        park_run=(park_run if target == "human" else None))
+        need_reply=need_reply,
+        notify=notify_only,
+        park=park,
+        decision=decision,
+        question_block=question_block)
     # 澄清 in_progress 期间，默认只有附带合法 anvil-questions 块的问题批次
     # 消耗一轮；回滚开关 CLARIFY_ROUNDS_ANY_MENTION 打开时，任意
     # planner/onboarding→human mention 都消耗一轮。同一回合多条按 run_id

@@ -118,7 +118,7 @@ def _human_mention(conn, task_id="T1", role="dev", *, step_id="S1",
     conn.commit()
     tasks_service.mention(conn, task_id, role, "human", "请确认",
                           step_id=step_id, run_id="R-legacy",
-                          reply_required=True, park_run=True)
+                          need_reply=True, park=True)
 
 
 @pytest.fixture

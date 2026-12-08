@@ -81,7 +81,7 @@ async def test_context_note_visible_to_future_slice_and_not_human_reply(client, 
     conn = open_conn(app.state.db_path)
     try:
         tasks_service.mention(conn, "T-NOTE", "dev", "human", "请确认口径",
-                              reply_required=True)
+                              need_reply=True)
         assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is True
     finally:
         conn.close()
@@ -161,7 +161,7 @@ async def test_waiting_for_human_clears_when_role_is_mentioned_again(client, app
 
         # 显式需要回复时才进入等待；后续 @本角色的新请求仍应解除等待。
         tasks_service.mention(conn, "T-NOTE", "dev", "human", "请确认口径",
-                              reply_required=True)
+                              need_reply=True)
         assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is True
 
         tasks_service.mention(conn, "T-NOTE", "qa", "dev", "请处理 S2 errata")

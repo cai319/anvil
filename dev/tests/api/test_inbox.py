@@ -607,6 +607,66 @@ async def test_inbox_need_reply_creates_actionable_mention(client, seeded):
     assert acked.status_code == 400
 
 
+def _last_mention_payload(app, task_id: str) -> dict:
+    conn = open_conn(app.state.db_path)
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM activities WHERE task_id=? AND kind='mention' "
+            "ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    return json.loads(row["payload_json"])
+
+
+async def test_inbox_park_only_notice_stays_parked(client, seeded, app):
+    """``--park`` 单独使用是通知：不进待办，但发送方 run 保持停住。"""
+    await client.post("/api/v1/tasks", json=task_payload(id="T-PARK"),
+                      headers=auth_headers())
+    r = await client.post(
+        "/api/v1/tasks/T-PARK/mention",
+        json={"target": "human", "message": "草案已就绪，等审批", "park": True},
+        headers=auth_headers("pm"))
+    assert r.status_code == 200, r.text
+
+    body = await _inbox(client)
+    assert body["count"] == 0 and body["notice_count"] == 1
+    payload = _last_mention_payload(app, "T-PARK")
+    assert payload["reply_required"] is False
+    assert payload["park_run"] is True
+
+
+async def test_inbox_reply_required_body_alias_creates_mention(client, seeded):
+    """``reply_required`` 仍是 ``need_reply`` 的请求体别名。"""
+    await client.post("/api/v1/tasks", json=task_payload(id="T-ALIAS"),
+                      headers=auth_headers())
+    r = await client.post(
+        "/api/v1/tasks/T-ALIAS/mention",
+        json={"target": "human", "message": "请确认规则", "reply_required": True},
+        headers=auth_headers("pm"))
+    assert r.status_code == 200, r.text
+
+    body = await _inbox(client)
+    assert body["count"] == 1
+    item = next(i for i in body["items"] if i["kind"] == "mention")
+    assert item["meta"]["reply_required"] is True
+
+
+async def test_non_human_mention_persists_park_without_reply(client, seeded, app):
+    await client.post("/api/v1/tasks", json=task_payload(id="T-ROLE-MEN"),
+                      headers=auth_headers())
+    r = await client.post(
+        "/api/v1/tasks/T-ROLE-MEN/mention",
+        json={"target": "ghost", "message": "请处理"},
+        headers=auth_headers("pm"))
+    assert r.status_code == 200, r.text
+
+    payload = _last_mention_payload(app, "T-ROLE-MEN")
+    assert payload["target"] == "ghost"
+    assert payload["reply_required"] is False
+    assert payload["park_run"] is True
+
+
 async def test_inbox_notification_does_not_replace_pending_reply(client, seeded):
     """同一角色先提问、后发通知：提问仍是待办，通知单独进通知区。"""
     await client.post("/api/v1/tasks", json=task_payload(id="T-ASK-NOTICE"),

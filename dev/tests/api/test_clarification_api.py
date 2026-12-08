@@ -470,6 +470,27 @@ async def test_clarify_flag_only_during_clarification_and_questions_remain_actio
     assert after["payload"].get("reply_required") is True
 
 
+async def test_clarification_progress_mention_is_a_notification(client, seeded, app):
+    """Clarify 只是上下文：澄清期不含问题块的进度消息不强制回复。"""
+    tid = await _create_task(client, "T-CLAR-PROGRESS")
+    await _dispatch(client, tid)
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
+        json={"target": "human", "message": "补充说明：进度正常，不提问"})
+    assert r.status_code == 200, r.text
+
+    conn = open_conn(app.state.db_path)
+    try:
+        payload = json.loads(conn.execute(
+            "SELECT payload_json FROM activities WHERE task_id=? AND kind='mention' "
+            "ORDER BY id DESC LIMIT 1", (tid,)).fetchone()["payload_json"])
+    finally:
+        conn.close()
+    assert payload["clarify"] is True
+    assert payload["reply_required"] is False
+    assert payload["park_run"] is False
+
+
 @pytest.mark.asyncio
 async def test_timeline_resolves_legacy_human_mention_flags(client, app, seeded):
     """Legacy timeline rows expose resolved flags; the frontend stops inferring."""

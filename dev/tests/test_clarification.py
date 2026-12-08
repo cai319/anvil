@@ -584,7 +584,7 @@ def test_thinking_stops_when_waiting_for_human(conn, tmp_path):
     assert clarification.get_state(conn, "T1")["thinking"] is True
 
     tasks.mention(conn, "T1", "cindy", "human", "请确认任务简报",
-                  reply_required=True)
+                  need_reply=True)
     state = clarification.get_state(conn, "T1")
     assert state["waiting_for_human"] is True
     assert state["thinking"] is False

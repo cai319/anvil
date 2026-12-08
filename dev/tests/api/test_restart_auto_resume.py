@@ -142,7 +142,7 @@ def test_first_tick_skips_waiting_human_run(app):
     try:
         run_id = _seed_step_run(conn)
         tasks_service.mention(conn, "T1", "dev", "human", "请确认口径",
-                              reply_required=True)
+                              need_reply=True)
         conn.commit()
     finally:
         conn.close()

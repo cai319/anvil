@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 
 from ...util import ConflictError, jloads
-from .. import ledger, mention_intent, mention_semantics
+from .. import ledger, mention_intent
 from .query import get
 
 
@@ -152,20 +152,39 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             step_id: str | None = None,
             run_id: str | None = None,
             clarify: bool = False,
+            need_reply: bool = False,
+            notify: bool = False,
+            park: bool = False,
+            decision: bool = False,
+            context: mention_intent.MentionContext | str | None = None,
+            event: str | None = None,
+            question_block: mention_intent.QuestionBlock | None = None,
             reply_required: bool | None = None,
             park_run: bool | None = None) -> dict:
     """向目标（如 `human`）发起 @提及。
 
-    ``@human`` 默认是**仅通知**（不需要回复、不进待办）。需要人类回复时由
-    调用方传 ``reply_required=True``；正式决策/澄清问题会自动强制为需要回复。
-    ``park_run`` 独立控制发送方 run 是否继续停住等待（默认等于
-    ``reply_required``），用于“草案已就绪、等审批但不需要文字回复”的通知。
+    ``@human`` 默认是**仅通知**（不需要回复、不进待办）。调用方用
+    ``need_reply``（普通问答）、``decision``（正式拍板）或 ``park``（保持
+    run 停住的通知）表达意图；也可传非持久化的 producer ``context`` 或
+    ``event`` 让分类器推断。``clarify`` 只作为 payload/UI 上下文，不强制回复。
+    分类统一委托给 :mod:`mention_intent`，持久化只是 ``reply_required`` /
+    ``park_run`` / ``invalid_question``（以及显式传入的 ``event``）。
 
     ``decision_id`` 仅用于 slice 级决策请求：时间线 payload 带上它，UI 据此
     渲染问题卡并显示精确的决策编号。``reply_to`` 标记 human 的答复指向哪条决策。
     ``step_id`` 是发送方所在的 slice；旧调用不传时保持 cycle 级时间线。
     ``run_id`` 标识发送方所在的回合，用于同一回合多条 mention 的轮次去重。
+
+    ``reply_required`` / ``park_run`` 是 v1.81 的兼容别名，E4 迁移调用方、
+    E5 删除。
     """
+    # Deprecated aliases keep old producers working until E4/E5.  An explicit
+    # ``park_run=False`` must not be overridden by the default ``park=False``.
+    if reply_required is not None:
+        need_reply = need_reply or bool(reply_required)
+    if park_run is not None:
+        park = park or bool(park_run)
+
     payload: dict = {"target": target, "message": message}
     # Only clarification-stage questions may render as the locked "澄清问题"
     # card; a post-confirmation human question is a normal mention/decision.
@@ -175,18 +194,14 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
         payload["decision_id"] = decision_id
     if reply_to:
         payload["reply_to"] = reply_to
-    if target == "human":
-        # 新语义：默认通知。结构化问题/决策/澄清自动视为需要回复，避免
-        # 调用方漏标记后卡片不可操作。
-        if reply_required is None:
-            reply_required = False
-        if decision_id or clarify or mention_semantics.requires_reply(
-                {"message": message}):
-            reply_required = True
-        if park_run is None:
-            park_run = reply_required
-        payload["reply_required"] = bool(reply_required)
-        payload["park_run"] = bool(park_run)
+    # ``event`` is a persisted activity event; producer ``context`` never is.
+    if event is not None:
+        payload["event"] = event
+    result = mention_intent.classify(
+        target=target, message=message, context=context, event=event,
+        need_reply=need_reply, notify=notify, park=park, decision=decision,
+        decision_id=decision_id, question_block=question_block)
+    payload = mention_intent.build_payload(payload, result)
     ledger.emit(
         conn, "message.mention", task_id=tid, slice_key=slice_key,
         step_id=step_id, run_id=run_id,

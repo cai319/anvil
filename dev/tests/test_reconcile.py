@@ -395,7 +395,7 @@ def test_report_excludes_workflow_with_legacy_human_mention(tmp_path):
         conn.commit()
         tasks_service.mention(
             conn, "T1", "worker", "human", "请确认",
-            step_id="S1", run_id="R-legacy")
+            step_id="S1", run_id="R-legacy", need_reply=True)
 
         assert reconcile.report(conn)["counts"]["stale_workflows"] == 0
     finally:

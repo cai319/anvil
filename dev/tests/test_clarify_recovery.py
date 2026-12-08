@@ -285,7 +285,7 @@ def test_orphan_clarify_waiting_human_is_not_recovered(tmp_path):
         _run(conn, "R1", status="suspended", suspend_kind="idle",
              started_seconds_ago=config.CLARIFY_ORPHAN_SECONDS + 30)
         tasks_service.mention(conn, "T1", "cindy", "human", "请确认口径",
-                              reply_required=True)
+                              need_reply=True)
         conn.commit()
     finally:
         conn.close()

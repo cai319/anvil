@@ -138,7 +138,7 @@ def test_nudge_skips_step_waiting_for_human(env):
 
     conn, sched, orch, wid = env
     tasks_service.mention(conn, "T1", "dev", "human", "请确认审计口径",
-                          reply_required=True)
+                          need_reply=True)
     conn.commit()
     sched._nudge_stalled(conn)
     assert orch.pumped == []
@@ -149,7 +149,7 @@ def test_nudge_resumes_after_human_replied(env):
 
     conn, sched, orch, wid = env
     tasks_service.mention(conn, "T1", "dev", "human", "请确认审计口径",
-                          reply_required=True)
+                          need_reply=True)
     tasks_service.comment(conn, "T1", "human", "同意，按 strict 口径")
     conn.commit()
     sched._nudge_stalled(conn)
