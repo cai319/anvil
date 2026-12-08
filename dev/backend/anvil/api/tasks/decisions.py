@@ -6,8 +6,8 @@ from fastapi import Depends, HTTPException, Query, Request
 from ... import config, services
 from ...deps import Auth, get_auth, get_db
 from ...schemas import DecisionRequestOut, TaskOut
-from ...services import ledger, mention_intent, slice_decisions
-from ...util import jdumps, now_iso
+from ...services import interrupt_policy, ledger, mention_intent, slice_decisions
+from ...util import ConflictError, jdumps, now_iso
 from .. import access, events
 from ..cycle_input import reject_legacy_execution_inputs
 from ._core import (
@@ -15,6 +15,24 @@ from ._core import (
     _clarify_if_needed, _held_response, _start_planner_run,
     _strip_leading_mention, router,
 )
+
+
+_MENTION_INTERRUPT_HINTS = frozenset(
+    {"irreversible", "core_deliverable", "risk_level"})
+
+
+def _mention_interrupt_hints(body: dict) -> dict:
+    """Read the optional additive ``interrupt_hints`` body key safely.
+
+    The body stays an untyped dict (no OpenAPI model): only the policy's three
+    hint keys are honoured, and a non-object value is ignored. Hint values are
+    interpreted by the policy itself, which fails open on unknown shapes.
+    """
+    raw = body.get("interrupt_hints")
+    if not isinstance(raw, dict):
+        return {}
+    return {key: value for key, value in raw.items()
+            if key in _MENTION_INTERRUPT_HINTS}
 
 
 def _wake_mentioned_role(conn, request: Request, task: dict, target: str,
@@ -440,6 +458,44 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
             status_code=400,
             detail="--notify cannot be combined with --need-reply/--decision")
     park = bool(body.get("park"))
+    # v1.82 P3a：真正创建 human mention 之前咨询打断必要性。decision 分支由
+    # P3b 接管；非 human 目标不经过策略。审计与 mention 写在同一事务里
+    # （record 不自提交，mention 末尾统一 commit）。flag 关闭时只 shadow。
+    if target == "human" and not decision:
+        interrupt_request = interrupt_policy.InterruptRequest(
+            task_id=tid,
+            producer="api.tasks.decisions.mention_task",
+            kind=interrupt_policy.InterruptKind.MENTION,
+            requested_strength=(
+                interrupt_policy.InterruptStrength.ASK if need_reply
+                else interrupt_policy.InterruptStrength.NOTIFY),
+            step_id=source_ctx.get("step_id"),
+            run_id=source_ctx.get("run_id"),
+            message=message,
+            hints=_mention_interrupt_hints(body),
+            recovery_candidates=(),
+        )
+        interrupt_decision = interrupt_policy.evaluate_interrupt(
+            conn, interrupt_request)
+        interrupt_policy.record_interrupt_decision(
+            conn, interrupt_request, interrupt_decision)
+        if config.INTERRUPT_POLICY_MENTION_ENFORCE:
+            if (interrupt_decision.disposition
+                    is interrupt_policy.InterruptDisposition.LOCAL_RECOVERY):
+                action = (interrupt_decision.recovery.value
+                          if interrupt_decision.recovery is not None
+                          else "local_recovery")
+                # Commit the audit before handing back an actionable error;
+                # no mention activity is created.
+                conn.commit()
+                raise ConflictError(
+                    f"mention_local_recovery: {action} instead of a human "
+                    "mention")
+            if (interrupt_decision.disposition
+                    is interrupt_policy.InterruptDisposition.NOTIFY):
+                # The message becomes a notification; the caller's park
+                # intent is preserved for the downstream mention write.
+                need_reply = False
     answered = None
     if not decision:
         answered = _route_decision_answer(

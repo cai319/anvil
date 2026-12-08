@@ -341,6 +341,13 @@ INTERRUPT_POLICY_REPLAN_ENFORCE = _env(
     "ANVIL_INTERRUPT_POLICY_REPLAN_ENFORCE", "0").strip().lower() in (
         "1", "true", "yes", "on")
 
+# v1.82 P3a：角色 @human 前咨询打断必要性。默认关闭（shadow，只记录
+# interrupt.decision 审计）；置 1 后，无 gating 事实且无本地恢复时把
+# --need-reply 降为通知，本地恢复可用时拒绝创建 mention。
+INTERRUPT_POLICY_MENTION_ENFORCE = _env(
+    "ANVIL_INTERRUPT_POLICY_MENTION_ENFORCE", "0").strip().lower() in (
+        "1", "true", "yes", "on")
+
 # 派遣子任务：最多沿 source_task_id 链嵌套几层；Agent 之间 mention 自动派遣默认关闭。
 # 人类 @ 与显式 context_mode=dispatch 不受此开关限制。
 DISPATCH_MAX_DEPTH = int(_env("ANVIL_DISPATCH_MAX_DEPTH", "2"))

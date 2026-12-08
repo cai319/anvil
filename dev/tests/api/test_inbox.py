@@ -6,9 +6,12 @@ import json
 import pytest
 
 pytest.importorskip("anvil.main")
+from anvil import config as app_config  # noqa: E402
 from anvil.db import open_conn  # noqa: E402
+from anvil.services import tasks as tasks_service  # noqa: E402
+from anvil.services import workflow as wf_service  # noqa: E402
 from anvil.util import now_iso  # noqa: E402
-from tests.conftest import auth_headers, role_payload, runtime_payload, task_payload, human_headers  # noqa: E402
+from tests.conftest import API, auth_headers, role_payload, runtime_payload, task_payload, human_headers  # noqa: E402
 
 
 @pytest.fixture
@@ -749,3 +752,185 @@ async def test_closed_task_mention_hidden(client, seeded, app):
     finally:
         conn.close()
     assert all(i["kind"] != "mention" for i in (await _inbox(client))["items"])
+
+
+# ---- interrupt necessity on human mentions (P3a) -------------------------
+
+
+def _interrupt_audits(app) -> list[dict]:
+    conn = open_conn(app.state.db_path)
+    try:
+        rows = conn.execute(
+            "SELECT payload_json FROM audit WHERE action='interrupt.decision' "
+            "ORDER BY id").fetchall()
+        return [json.loads(row["payload_json"]) for row in rows]
+    finally:
+        conn.close()
+
+
+async def _human_mention(client, tid: str, role: str = "pm", **body):
+    return await client.post(
+        f"{API}/tasks/{tid}/mention",
+        json={"target": "human", "message": "请确认规则", **body},
+        headers=auth_headers(role))
+
+
+async def _new_task(client, tid: str) -> None:
+    r = await client.post(f"{API}/tasks", json=task_payload(id=tid),
+                          headers=auth_headers())
+    assert r.status_code in (200, 201), r.text
+
+
+async def test_mention_policy_flag_off_keeps_reply_and_writes_audit(
+        client, seeded, app, monkeypatch):
+    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", False)
+    await _new_task(client, "T-P3A-OFF")
+
+    r = await _human_mention(client, "T-P3A-OFF", need_reply=True)
+    assert r.status_code == 200, r.text
+
+    body = await _inbox(client)
+    assert body["count"] == 1 and body["notice_count"] == 0
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["producer"] == "api.tasks.decisions.mention_task"
+    assert audits[0]["kind"] == "mention"
+    assert audits[0]["requested_strength"] == "ask"
+    assert audits[0]["disposition"] == "notify"
+
+
+async def test_mention_policy_downgrades_reply_to_notification(
+        client, seeded, app, monkeypatch):
+    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    await _new_task(client, "T-P3A-DOWN")
+
+    r = await _human_mention(client, "T-P3A-DOWN", need_reply=True)
+    assert r.status_code == 200, r.text
+
+    body = await _inbox(client)
+    assert body["count"] == 0 and body["notice_count"] == 1
+    notice = next(i for i in body["items"] if i["kind"] == "notification")
+    assert notice["meta"]["reply_required"] is False
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "notify"
+    assert audits[0]["reason"] == "no_escalation_required"
+
+
+async def test_mention_policy_gating_hint_keeps_reply_required(
+        client, seeded, app, monkeypatch):
+    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    await _new_task(client, "T-P3A-IRREV")
+
+    r = await _human_mention(
+        client, "T-P3A-IRREV", need_reply=True,
+        interrupt_hints={"irreversible": True})
+    assert r.status_code == 200, r.text
+
+    body = await _inbox(client)
+    assert body["count"] == 1 and body["notice_count"] == 0
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "ask"
+    assert audits[0]["reason"] == "irreversible_action"
+
+
+async def test_mention_policy_park_only_stays_a_parked_notification(
+        client, seeded, app, monkeypatch):
+    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    await _new_task(client, "T-P3A-PARK")
+
+    r = await client.post(
+        f"{API}/tasks/T-P3A-PARK/mention",
+        json={"target": "human", "message": "草案已就绪，等审批", "park": True},
+        headers=auth_headers("pm"))
+    assert r.status_code == 200, r.text
+
+    body = await _inbox(client)
+    assert body["count"] == 0 and body["notice_count"] == 1
+    notice = next(i for i in body["items"] if i["kind"] == "notification")
+    assert notice["meta"]["reply_required"] is False
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["requested_strength"] == "notify"
+    assert audits[0]["disposition"] == "notify"
+
+
+async def test_mention_policy_ignores_unknown_hint_shapes(
+        client, seeded, app, monkeypatch):
+    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    await _new_task(client, "T-P3A-HINTS")
+
+    r = await _human_mention(
+        client, "T-P3A-HINTS", need_reply=True,
+        interrupt_hints="irreversible")
+    assert r.status_code == 200, r.text
+    r = await _human_mention(
+        client, "T-P3A-HINTS", need_reply=True,
+        interrupt_hints={"bogus": True, "irreversible": False})
+    assert r.status_code == 200, r.text
+
+    body = await _inbox(client)
+    # Notifications from the same sender collapse to the latest one.
+    assert body["count"] == 0 and body["notice_count"] == 1
+    audits = _interrupt_audits(app)
+    assert len(audits) == 2
+    assert all(audit["disposition"] == "notify" for audit in audits)
+
+
+def _setup_slice_run(app, tid: str, *, role: str = "pm",
+                     step_id: str = "S1") -> dict:
+    conn = open_conn(app.state.db_path)
+    try:
+        wf = wf_service.create_workflow(
+            conn, tid, {"steps": [{"id": step_id, "title": "实现",
+                                   "role": role}]})
+        run_id = f"R-{tid}"
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, workflow_id, "
+            "step_id, slice_key, started_at) VALUES (?,?,?,?,?,?,?,?)",
+            (run_id, role, tid, "running", wf["id"], step_id, None, now_iso()))
+        token = f"tok-{tid}"
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, run_id, task_id, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (token, role, run_id, tid, now_iso()))
+        conn.commit()
+        return {"token": token, "run_id": run_id}
+    finally:
+        conn.close()
+
+
+async def test_mention_policy_bypasses_decision_mentions(
+        client, seeded, app, monkeypatch):
+    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    await _new_task(client, "T-P3A-DEC")
+    setup = _setup_slice_run(app, "T-P3A-DEC")
+
+    r = await client.post(
+        f"{API}/tasks/T-P3A-DEC/mention",
+        json={"target": "human", "message": "请拍板", "decision": True},
+        headers={"X-Anvil-Session": setup["token"]})
+    assert r.status_code == 200, r.text
+
+    decisions = await client.get(f"{API}/tasks/T-P3A-DEC/decisions",
+                                 headers=human_headers())
+    assert decisions.status_code == 200, decisions.text
+    assert len(decisions.json()) == 1
+    assert _interrupt_audits(app) == []
+
+
+async def test_mention_policy_audit_rolls_back_with_failed_mention(
+        client, seeded, app, monkeypatch):
+    """The audit is written in the mention's transaction, not committed early."""
+    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", False)
+    await _new_task(client, "T-P3A-TX")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("mention write failed")
+
+    monkeypatch.setattr(tasks_service, "mention", boom)
+    with pytest.raises(RuntimeError):
+        await _human_mention(client, "T-P3A-TX", need_reply=True)
+
+    assert _interrupt_audits(app) == []
