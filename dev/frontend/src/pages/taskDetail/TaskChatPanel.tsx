@@ -355,34 +355,6 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
       autoScrollingRef.current = false;
     };
   }, [highlightKey, finishHighlight, autoScrollingRef, threadRef]);
-  // 问题卡是历史消息：刷新/重进后不能仅靠组件内 sent 状态锁定。
-  // 任何角色发出的问题消息，只要人类之后定向回复了该发送者（或带 reply_to），
-  // 就视为该问题已回答；不同发送者的问题互不误伤。
-  const answeredQuestionKeys = useMemo(() => {
-    const answered = new Set<string>();
-    const pending: { key: string; sender: string }[] = [];
-    for (const ev of timeline) {
-      const payload = ev.payload as Record<string, unknown>;
-      if (ev.kind === "mention" && ev.role && ev.role !== "human") {
-        const parsed = parseClarifyQuestions(String(payload.message ?? ""));
-        if (parsed.questions.length > 0) {
-          pending.push({ key: ev.key, sender: ev.role });
-        }
-        continue;
-      }
-      if (ev.role !== "human" || ev.kind !== "mention") continue;
-      const target = String(payload.target ?? "");
-      const replyTo = Boolean(payload.reply_to);
-      for (let i = pending.length - 1; i >= 0; i -= 1) {
-        const q = pending[i];
-        if (replyTo || target === q.sender) {
-          answered.add(q.key);
-          pending.splice(i, 1);
-        }
-      }
-    }
-    return answered;
-  }, [timeline]);
   // 后端已把 waiting_for_human 置真（mention 已落库），但问题消息要等下一次刷新
   // 才进入 timeline。这段空窗期继续显示沙漏，避免误以为 Cindy 已说完、轮到自己输入。
   const cindyMentionVisible = useMemo(() => {
@@ -886,7 +858,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                         targetLabel={displayRole}
                         title={showClarify ? "澄清问题" : "需要你选择"}
                         questions={clarifyParsed.questions}
-                        answered={answeredQuestionKeys.has(ev.key)}
+                        answered={d.mentionState !== "live"}
                         clarifyStatus={clarification?.status ?? "none"}
                         mode={showClarify ? "clarify" : "question"}
                         terminal={questionTerminal}

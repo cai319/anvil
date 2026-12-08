@@ -118,6 +118,39 @@ describe("describe mention", () => {
       "anvil-questions has no renderable questions");
   });
 
+  it("exposes the backend-resolved lifecycle state for @human mentions", () => {
+    const answered = describeEvent({
+      kind: "mention",
+      role: "pm",
+      payload: {
+        target: "human",
+        message: "请确认规则",
+        mention_state: "answered",
+        mention_reason: "human_comment",
+      },
+    } as unknown as TimelineEvent);
+    expect(answered.mentionState).toBe("answered");
+    expect(answered.mentionReason).toBe("human_comment");
+
+    const live = describeEvent({
+      kind: "mention",
+      role: "pm",
+      payload: {
+        target: "human",
+        message: "这条还没人回",
+        mention_state: "live",
+        mention_reason: null,
+      },
+    } as unknown as TimelineEvent);
+    expect(live.mentionState).toBe("live");
+    expect(live.mentionReason).toBeNull();
+
+    // 缺失时保持 undefined，前端不自行推断。
+    const legacy = describeEvent(mention("普通提醒"));
+    expect(legacy.mentionState).toBeUndefined();
+    expect(legacy.mentionReason).toBeUndefined();
+  });
+
   it("still strips internal markers from ordinary comment bodies", () => {
     const view = describeEvent({
       kind: "comment",

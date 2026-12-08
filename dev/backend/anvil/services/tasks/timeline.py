@@ -22,19 +22,28 @@ def _clarification_status(conn: sqlite3.Connection, tid: str) -> str | None:
 
 
 def _resolve_mention_payload(payload: dict,
-                             clarification_status: str | None) -> dict:
-    """Add resolved intent/flags/question diagnostic to a human @mention payload.
+                             clarification_status: str | None,
+                             conn: sqlite3.Connection | None = None,
+                             activity_id: int | None = None) -> dict:
+    """Add resolved intent/flags/question diagnostic and lifecycle to a payload.
 
     Persisted flags win; legacy rows are normalized through the single read-time
     resolver.  ``build_payload`` writes the persisted subset (``reply_required``,
     ``park_run``, ``invalid_question``); ``intent`` and the question-block status
-    are read-model-only additions.
+    are read-model-only additions.  When ``conn``/``activity_id`` are supplied,
+    ``mention_state``/``mention_reason`` come from :mod:`mention_lifecycle` in
+    task scope so the UI never re-infers whether a mention is still answerable.
     """
     result = mention_intent.resolve(
         payload, clarification_status=clarification_status)
     enriched = mention_intent.build_payload(payload, result)
     enriched["intent"] = result.intent.value
     enriched["question_block"] = result.question_block.status.value
+    if conn is not None and activity_id is not None:
+        lifecycle = mention_lifecycle.resolve_mention_lifecycle(
+            conn, int(activity_id), task_scoped=True)
+        enriched["mention_state"] = lifecycle.state.value
+        enriched["mention_reason"] = lifecycle.reason
     return enriched
 
 
@@ -59,16 +68,23 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
         "FROM activities WHERE task_id=? ORDER BY created_at, id", (tid,)
     ).fetchall():
         out.append(_timeline_row(
-            "activity", r, clarification_status=clarification_status))
+            "activity", r, clarification_status=clarification_status,
+            conn=conn))
     out.sort(key=lambda x: (x["ts"], x["key"]))
     return out
 
 
-def _timeline_row(src: str, r, clarification_status: str | None = None) -> dict:
+def _timeline_row(src: str, r, clarification_status: str | None = None,
+                  conn: sqlite3.Connection | None = None) -> dict:
     payload = jloads(r["payload_json"], {})
     if (src == "activity" and r["kind"] == "mention"
             and payload.get("target") == "human"):
-        payload = _resolve_mention_payload(payload, clarification_status)
+        # Internal callers such as ``last_mention`` pass ``conn=None`` and do
+        # not need the read-model lifecycle fields, so the evidence queries are
+        # skipped there.
+        payload = _resolve_mention_payload(
+            payload, clarification_status, conn,
+            r["id"] if conn is not None else None)
     return {
         "key": f"{src}-{r['id']}",
         "ts": r["created_at"],
@@ -97,7 +113,8 @@ def list_activities(conn: sqlite3.Connection, tid: str) -> list[dict]:
         d = dict(r)
         payload = jloads(d.pop("payload_json"), {})
         if d["kind"] == "mention" and payload.get("target") == "human":
-            payload = _resolve_mention_payload(payload, clarification_status)
+            payload = _resolve_mention_payload(
+                payload, clarification_status, conn, d["id"])
         d["payload"] = payload
         out.append(d)
     return out

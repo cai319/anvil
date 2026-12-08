@@ -120,7 +120,8 @@ export function describe(
   nameFor: (slug: string) => string = (slug) => slug,
 ): { text: string; runStatus?: string; mention?: string; decisionId?: string;
      clarify?: boolean; replyRequired?: boolean; parkRun?: boolean;
-     invalidQuestion?: string } {
+     invalidQuestion?: string; mentionState?: string;
+     mentionReason?: string | null } {
   const p = ev.payload;
   switch (ev.kind) {
     case "comment":
@@ -141,7 +142,12 @@ export function describe(
                  ? p.reply_required : undefined,
                parkRun: typeof p.park_run === "boolean" ? p.park_run : undefined,
                invalidQuestion: typeof p.invalid_question === "string"
-                 && p.invalid_question ? p.invalid_question : undefined };
+                 && p.invalid_question ? p.invalid_question : undefined,
+               mentionState: typeof p.mention_state === "string"
+                 ? p.mention_state : undefined,
+               mentionReason: typeof p.mention_reason === "string"
+                 ? p.mention_reason
+                 : p.mention_reason === null ? null : undefined };
     }
     case "submit":
       return { text: "提交了评审" + (p.summary ? `：${p.summary}` : "") };
