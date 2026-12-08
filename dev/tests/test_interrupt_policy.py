@@ -433,6 +433,84 @@ def test_empty_candidates_are_not_exhaustion(conn):
     assert decision.reason == "no_escalation_required"
 
 
+# ---- formal L1 gates bypass the policy (H12) -----------------------------
+
+
+def test_formal_gate_paths_never_consult_interrupt_policy(conn, monkeypatch):
+    """Gate/acceptance/final review/findings/draft approval never downgrade.
+
+    Monkeypatching the policy entry points to fail proves the formal gate
+    paths do not consult them at all: a decision packet, finding disposition,
+    final review or draft approval must have no ask/notify/local fallback.
+    """
+    from anvil.services import board as board_service
+    from anvil.services import findings as findings_service
+    from anvil.services import roles as roles_service
+    from anvil.services import tasks as tasks_service
+    from anvil.services import workflow as wf_service
+
+    consulted: list[str] = []
+
+    def forbidden(*args, **kwargs):
+        consulted.append("interrupt_policy")
+        raise AssertionError("formal gate consulted interrupt policy")
+
+    monkeypatch.setattr(ip, "evaluate_interrupt", forbidden)
+    monkeypatch.setattr(ip, "record_interrupt_decision", forbidden)
+
+    _task(conn)  # T1
+    for slug in ("dev", "qa"):
+        roles_service.create(conn, slug=slug, display_name=slug, definition={})
+
+    # Gate step: packet creation, human approval, and a decision/acceptance
+    # step all go through reviews.ensure_packet / record_decision.
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S0", "title": "实现", "role": "dev"},
+        {"id": "S1", "title": "设计评审", "role": "dev", "gate": True,
+         "reviewer": "qa", "depends_on": ["S0"],
+         "acceptance": ["覆盖接口契约"]},
+        {"id": "D1", "title": "验收决策", "role": "qa", "kind": "decision",
+         "depends_on": ["S1"], "on_reject": ["S0"]},
+    ]})
+    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
+    wf_service.submit_step(conn, wf["id"], "S0", "dev", "实现完成")
+    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r2"})
+    wf_service.submit_step(conn, wf["id"], "S1", "dev", "设计完成")
+    wf_service.review_step(conn, wf["id"], "S1", True, "通过")
+    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r3"})
+    wf_service.decide_step(conn, wf["id"], "D1", "qa", True, "通过")
+
+    # Finding confirm / false-positive are human-only formal dispositions.
+    conn.execute("UPDATE tasks SET issue_board_enabled=1 WHERE id='T1'")
+    now = now_iso()
+    for fid in ("F1", "F2"):
+        conn.execute(
+            "INSERT INTO task_findings "
+            "(id, task_id, author_role, status, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (fid, "T1", "qa", "submitted", now, now))
+    conn.commit()
+    findings_service.confirm_finding(conn, "T1", "F1", "human")
+    findings_service.mark_false_positive(conn, "T1", "F2", "human")
+
+    # Final task review (reject avoids the readiness/board coupling).
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, created_at, updated_at) "
+        "VALUES ('T2', 't', 'in_review', ?, ?)", (now, now))
+    conn.commit()
+    tasks_service.review(conn, "T2", False, "human",
+                         notify_rework=False, notify_parent=False)
+
+    # Draft approval is the human L1 gate for planning artifacts.
+    draft = board_service.create_draft(
+        conn, goal="g",
+        tree={"id": "root", "title": "g", "type": "epic", "children": []},
+        created_by="agent:pm")
+    board_service.approve(conn, [draft["id"]])
+
+    assert consulted == []
+
+
 # ---- audit ---------------------------------------------------------------
 
 

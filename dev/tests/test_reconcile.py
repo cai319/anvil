@@ -607,3 +607,312 @@ def test_terminate_running_workflow_returns_false_for_terminal_workflow(tmp_path
             conn, "W1", "reconcile_stale", OLD) is False
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# H7: state self-heal -- safe classes are repaired and audited; risky classes
+# become l3_ops governance todos and are never advanced automatically.
+# ---------------------------------------------------------------------------
+
+import json as _json
+
+
+def _repair_payloads(conn) -> list[dict]:
+    return [
+        _json.loads(r["payload_json"]) for r in conn.execute(
+            "SELECT payload_json FROM audit WHERE action='reconcile.repair' "
+            "ORDER BY id").fetchall()
+    ]
+
+
+def _task(conn, task_id: str, status: str = "in_progress") -> None:
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, scope_paths_json, acceptance_json, "
+        "created_at, updated_at) VALUES (?,?,?,'[]','[]',?,?)",
+        (task_id, "t", status, OLD, OLD))
+
+
+def test_self_heal_repairs_orphan_runs_for_terminal_or_missing_task(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _task(conn, "T-done", "done")
+        _task(conn, "T-open", "in_progress")
+        _seed_run(conn, "R-done", "running")
+        conn.execute("UPDATE runs SET task_id='T-done' WHERE id='R-done'")
+        _seed_run(conn, "R-missing", "suspended")
+        conn.execute("UPDATE runs SET task_id='T-gone' WHERE id='R-missing'")
+        _seed_run(conn, "R-live", "running")
+        conn.execute("UPDATE runs SET task_id='T-open' WHERE id='R-live'")
+        _seed_run(conn, "R-finished", "completed")
+        conn.execute("UPDATE runs SET task_id='T-done' WHERE id='R-finished'")
+        conn.commit()
+
+        result = reconcile.self_heal(conn)
+
+        assert _status(conn, "R-done") == "completed"
+        assert _status(conn, "R-missing") == "abandoned"
+        assert _status(conn, "R-live") == "running"
+        assert _status(conn, "R-finished") == "completed"
+        assert result["repaired"] == 2
+        payloads = _repair_payloads(conn)
+        assert {p["action"] for p in payloads} == {"orphan_run"}
+        assert {p["object_id"] for p in payloads} == {"R-done", "R-missing"}
+        assert all(p["outcome"] == "repaired" for p in payloads)
+    finally:
+        conn.close()
+
+
+def _seed_lease(conn, *, lease_id="L1", wid="W1", step_id="S1",
+                status="active", expires_at=OLD) -> None:
+    conn.execute(
+        "INSERT INTO leases (id, resource_type, resource_key, holder_type, "
+        "holder, fence, status, acquired_at, renewed_at, expires_at) "
+        "VALUES (?, 'step', ?, 'role', 'dev', 1, ?, ?, ?, ?)",
+        (lease_id, f"{wid}:{step_id}", status, OLD, OLD, expires_at))
+
+
+def test_self_heal_expires_leases_only_on_non_running_steps(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        _seed_step(conn, status="submitted")
+        _seed_step(conn, step_id="S2", status="running")
+        _seed_lease(conn, step_id="S1")
+        _seed_lease(conn, lease_id="L2", step_id="S2")
+        conn.execute(
+            "UPDATE workflow_steps SET lease_id='L1', fence_token=1 "
+            "WHERE workflow_id='W1' AND step_id='S1'")
+        conn.execute(
+            "UPDATE workflow_steps SET lease_id='L2', fence_token=1 "
+            "WHERE workflow_id='W1' AND step_id='S2'")
+        conn.commit()
+
+        result = reconcile.self_heal(conn)
+
+        assert conn.execute(
+            "SELECT status FROM leases WHERE id='L1'").fetchone()[0] == "expired"
+        step = conn.execute(
+            "SELECT lease_id, fence_token FROM workflow_steps "
+            "WHERE workflow_id='W1' AND step_id='S1'").fetchone()
+        assert step["lease_id"] is None and step["fence_token"] == 0
+        # A running step keeps its live/expired lease for the watchdog/reaper.
+        assert conn.execute(
+            "SELECT status FROM leases WHERE id='L2'").fetchone()[0] == "active"
+        assert result["by_class"]["expired_lease"] == 1
+        assert {p["action"] for p in _repair_payloads(conn)} == {"expired_lease"}
+    finally:
+        conn.close()
+
+
+def test_self_heal_resets_step_bound_to_terminal_or_missing_run(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        _seed_step(conn, status="running")
+        _seed_step(conn, step_id="S2", status="running")
+        _seed_step(conn, step_id="S3", status="running")
+        _seed_run(conn, "R-finished", "completed")
+        _seed_run(conn, "R-live", "running")
+        conn.execute("UPDATE workflow_steps SET run_id='R-missing' "
+                     "WHERE workflow_id='W1' AND step_id='S1'")
+        conn.execute("UPDATE workflow_steps SET run_id='R-finished' "
+                     "WHERE workflow_id='W1' AND step_id='S2'")
+        conn.execute("UPDATE workflow_steps SET run_id='R-live' "
+                     "WHERE workflow_id='W1' AND step_id='S3'")
+        conn.commit()
+
+        result = reconcile.self_heal(conn)
+
+        for step_id in ("S1", "S2"):
+            step = conn.execute(
+                "SELECT status, run_id FROM workflow_steps "
+                "WHERE workflow_id='W1' AND step_id=?", (step_id,)).fetchone()
+            assert step["status"] == "pending", step_id
+            assert step["run_id"] is None, step_id
+        live = conn.execute(
+            "SELECT status, run_id FROM workflow_steps "
+            "WHERE workflow_id='W1' AND step_id='S3'").fetchone()
+        assert live["status"] == "running" and live["run_id"] == "R-live"
+        assert result["by_class"]["step_run_binding"] == 2
+        payloads = [p for p in _repair_payloads(conn)
+                    if p["action"] == "step_run_binding"]
+        assert {p["object_id"] for p in payloads} == {"W1:S1", "W1:S2"}
+    finally:
+        conn.close()
+
+
+def test_self_heal_removes_expired_role_tokens_only(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, created_at, expires_at) "
+            "VALUES ('tok-old','worker',?,?)", (OLD, OLD))
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, created_at, expires_at) "
+            "VALUES ('tok-human','human',?,?)", (OLD, OLD))
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, created_at, expires_at) "
+            "VALUES ('tok-live','worker',?,NULL)", (OLD,))
+        conn.commit()
+
+        result = reconcile.self_heal(conn)
+
+        tokens = {r[0] for r in conn.execute(
+            "SELECT token FROM sessions").fetchall()}
+        assert tokens == {"tok-human", "tok-live"}
+        assert result["by_class"]["expired_tokens"] == 1
+        assert [p["action"] for p in _repair_payloads(conn)] == ["expired_tokens"]
+    finally:
+        conn.close()
+
+
+def _l3_ops(conn) -> list:
+    from anvil.services import human_todos
+
+    return human_todos.list_open(conn, kinds=["l3_ops"])
+
+
+def test_self_heal_routes_state_drift_to_l3_ops_without_pumping(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_task_run(conn)  # task in_review + owner run running
+        conn.commit()
+
+        result = reconcile.self_heal(conn)
+
+        assert _status(conn, "R-DRIFT") == "running", "drift needs a graph pump"
+        todos = _l3_ops(conn)
+        assert len(todos) == 1
+        assert (todos[0].object_type, todos[0].object_id,
+                todos[0].action) == ("run", "R-DRIFT", "repair")
+        assert todos[0].kind.value == "l3_ops"
+        assert result["ops"]["state_drift"] == 1
+        assert result["ops_created"] == 1
+    finally:
+        conn.close()
+
+
+def test_self_heal_never_advances_waiting_human_run(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _task(conn, "T1", "in_progress")
+        _seed_run(conn, "R-wait", "suspended", suspend_kind="waiting_human")
+        conn.commit()
+
+        result = reconcile.self_heal(conn)
+
+        assert _status(conn, "R-wait") == "suspended"
+        todos = _l3_ops(conn)
+        assert [(t.object_type, t.object_id) for t in todos] == [
+            ("run", "R-wait")]
+        assert result["ops"]["waiting_human"] == 1
+        assert result["by_class"]["orphan_run"] == 0
+    finally:
+        conn.close()
+
+
+def test_self_heal_routes_session_runtime_anomaly_to_l3_ops(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_workflow(conn)
+        conn.execute(
+            "INSERT INTO role_task_sessions (role_slug, task_key, task_id, "
+            "session_id, runtime_id, status, created_at, updated_at) "
+            "VALUES ('dev','T1::slice::A','T1','s1','rt-gone','idle',?,?)",
+            (OLD, OLD))
+        conn.commit()
+
+        result = reconcile.self_heal(conn)
+
+        todos = _l3_ops(conn)
+        assert [(t.object_type, t.object_id) for t in todos] == [
+            ("workflow", "W1")]
+        assert todos[0].context["action"] == "session_anomaly"
+        assert result["ops"]["session_anomaly"] == 1
+    finally:
+        conn.close()
+
+
+def test_self_heal_is_capped_and_idempotent(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        for i in range(3):
+            _seed_run(conn, f"R{i}", "running")
+            conn.execute("UPDATE runs SET task_id=? WHERE id=?",
+                         (f"T-gone-{i}", f"R{i}"))
+        conn.commit()
+
+        first = reconcile.self_heal(conn, limit=1)
+        assert first["repaired"] == 1
+        assert first["capped"] is True
+
+        second = reconcile.self_heal(conn, limit=1)
+        assert second["repaired"] == 1
+        third = reconcile.self_heal(conn, limit=5)
+        assert third["repaired"] == 1
+        assert {_status(conn, f"R{i}") for i in range(3)} == {"abandoned"}
+
+        audits_before = len(_repair_payloads(conn))
+        again = reconcile.self_heal(conn)
+        assert again["repaired"] == 0
+        assert len(_repair_payloads(conn)) == audits_before, "no duplicate audit"
+    finally:
+        conn.close()
+
+
+def test_self_heal_l3_ops_are_idempotent(tmp_path):
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _task(conn, "T1", "in_progress")
+        _seed_run(conn, "R-wait", "suspended", suspend_kind="waiting_human")
+        conn.commit()
+
+        first = reconcile.self_heal(conn)
+        second = reconcile.self_heal(conn)
+
+        assert first["ops_created"] == 1
+        assert second["ops_created"] == 0
+        assert len(_l3_ops(conn)) == 1
+        assert _status(conn, "R-wait") == "suspended"
+    finally:
+        conn.close()
+
+
+def test_self_heal_escalates_repeated_repair_failure_to_l3_ops(
+        tmp_path, monkeypatch):
+    from anvil.services import runs as runs_service
+
+    conn = connect(str(tmp_path / "r.db"))
+    try:
+        _seed_run(conn, "R-stuck", "running")
+        conn.execute("UPDATE runs SET task_id='T-gone' WHERE id='R-stuck'")
+        conn.commit()
+        monkeypatch.setattr(runs_service, "set_status", lambda *a, **k: False)
+
+        first = reconcile.self_heal(conn)
+        assert first["failures"] == 1
+        assert first["ops"]["auto_repair_failed"] == 0
+        assert _status(conn, "R-stuck") == "running"
+
+        second = reconcile.self_heal(conn)
+        assert second["failures"] == 1
+        assert second["ops"]["auto_repair_failed"] == 1
+        todos = _l3_ops(conn)
+        assert [(t.object_type, t.object_id) for t in todos] == [
+            ("run", "R-stuck")]
+        assert todos[0].context["action"] == "auto_repair_failed"
+
+        failures = [p for p in _repair_payloads(conn)
+                    if p["outcome"] == "failed"]
+        assert len(failures) == 2
+
+        # Once the threshold is reached the object is no longer retried.
+        tercero = reconcile.self_heal(conn)
+        assert tercero["failures"] == 0
+        assert tercero["ops_created"] == 0
+        assert len([p for p in _repair_payloads(conn)
+                    if p["outcome"] == "failed"]) == 2
+        assert _status(conn, "R-stuck") == "running"
+        assert len(_l3_ops(conn)) == 1
+    finally:
+        conn.close()

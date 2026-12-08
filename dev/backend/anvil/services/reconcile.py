@@ -6,12 +6,15 @@ missing/disabled runtime, and legacy per-cycle context slots.
 """
 from __future__ import annotations
 
+import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from .. import config
 from ..util import now_iso
 from . import ledger
+
+logger = logging.getLogger("anvil.reconcile")
 
 REPAIR_ACTIONS = (
     "expired_tokens", "stale_runs", "stale_workflows", "legacy_context_slots",
@@ -389,3 +392,536 @@ def repair(conn: sqlite3.Connection, action: str, *, actor: str = "human",
         "before": before,
         "after": after,
     }
+
+
+# ---------------------------------------------------------------------------
+# H7: platform state self-heal
+# ---------------------------------------------------------------------------
+#
+# Safe classes are repaired in place, one audit row (``reconcile.repair``) per
+# object. Risky classes are only *reported* as ``l3_ops`` HumanTodos: the
+# scheduler must never advance a state that is waiting for a human, and graph
+# drift still requires an explicit orchestrator pump.
+
+SELF_HEAL_SAFE_ACTIONS = (
+    "orphan_run", "expired_lease", "step_run_binding", "expired_tokens")
+SELF_HEAL_RISK_ACTIONS = (
+    "state_drift", "waiting_human", "auto_repair_failed", "session_anomaly")
+
+_TERMINAL_TASK_STATUSES = frozenset({"done", "closed", "terminated"})
+_TERMINAL_WORKFLOW_STATUSES = frozenset({"done", "terminated"})
+_SELF_HEAL_RUN_STATUSES = ("running", "suspended")
+
+
+def _empty_self_heal_result() -> dict:
+    return {
+        "repaired": 0,
+        "ops_created": 0,
+        "failures": 0,
+        "capped": False,
+        "by_class": {name: 0 for name in SELF_HEAL_SAFE_ACTIONS},
+        "ops": {name: 0 for name in SELF_HEAL_RISK_ACTIONS},
+    }
+
+
+def _self_heal_audit(conn: sqlite3.Connection, *, action: str, outcome: str,
+                     object_type: str, object_id: str,
+                     task_id: str | None = None,
+                     extra: dict | None = None,
+                     now: str | None = None) -> None:
+    payload = {
+        "action": action,
+        "outcome": outcome,
+        "object_type": str(object_type),
+        "object_id": str(object_id),
+        "changed": outcome == "repaired",
+        "at": now or now_iso(),
+    }
+    if extra:
+        payload.update(extra)
+    ledger.emit_audit(
+        conn, role_slug="system", task_id=task_id,
+        action="reconcile.repair", payload=payload, now=now)
+
+
+def _self_heal_failures_since_success(conn: sqlite3.Connection,
+                                      object_type: str,
+                                      object_id: str) -> int:
+    """Consecutive failed auto-repairs for one object (reset by a success)."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM audit WHERE action='reconcile.repair' "
+        "AND json_extract(payload_json, '$.object_type')=? "
+        "AND json_extract(payload_json, '$.object_id')=? "
+        "AND json_extract(payload_json, '$.outcome')='failed' "
+        "AND id > COALESCE(("
+        "  SELECT MAX(id) FROM audit WHERE action='reconcile.repair' "
+        "  AND json_extract(payload_json, '$.object_type')=? "
+        "  AND json_extract(payload_json, '$.object_id')=? "
+        "  AND json_extract(payload_json, '$.outcome')='repaired'), 0)",
+        (str(object_type), str(object_id),
+         str(object_type), str(object_id))).fetchone()
+    return int(row[0] or 0)
+
+
+def _self_heal_ops(conn: sqlite3.Connection, *, object_type: str,
+                   object_id: str, action: str, title: str,
+                   context: dict | None = None,
+                   task_id: str | None = None,
+                   now: str | None = None):
+    """Upsert the governance-only l3_ops todo for a risky object."""
+    from . import human_todos
+
+    key = (str(object_type), str(object_id), "repair")
+    existing = human_todos.get(conn, key)
+    reopen = (existing is not None
+              and existing.state.value == "resolved")
+    is_new = existing is None or reopen
+    todo = human_todos.upsert(
+        conn, object_type=key[0], object_id=key[1], action="repair",
+        kind="l3_ops", blocking=False, title=title,
+        context=dict(context or {}, source="reconcile_self_heal", action=action),
+        expected_action="检查并修复该平台状态",
+        provenance="reconcile:self_heal", task_id=task_id,
+        reopen=reopen, now=now)
+    return todo, is_new
+
+
+def _orphan_run_reason(conn: sqlite3.Connection, run: sqlite3.Row) -> dict | None:
+    """Why a running/suspended run has no live owner (terminal/missing graph)."""
+    if _is_waiting_human(run["status"], run["suspend_kind"]):
+        return None
+    task_id = run["task_id"]
+    if task_id is not None:
+        task = conn.execute(
+            "SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if task is None:
+            return {"reason": "task_missing", "target": "abandoned",
+                    "task_id": task_id}
+        if str(task["status"]) in _TERMINAL_TASK_STATUSES:
+            target = "completed" if str(task["status"]) == "done" else "abandoned"
+            return {"reason": "task_terminal", "target": target,
+                    "task_id": task_id}
+    workflow_id = run["workflow_id"]
+    if workflow_id is not None:
+        workflow = conn.execute(
+            "SELECT status, task_id FROM workflows WHERE id=?",
+            (workflow_id,)).fetchone()
+        if workflow is None:
+            return {"reason": "workflow_missing", "target": "abandoned",
+                    "task_id": task_id}
+        if str(workflow["status"]) in _TERMINAL_WORKFLOW_STATUSES:
+            return {"reason": "workflow_terminal", "target": "abandoned",
+                    "task_id": workflow["task_id"] or task_id}
+    return None
+
+
+_ORPHAN_RUNS_SQL = (
+    "SELECT id, role_slug, task_id, workflow_id, status, suspend_kind "
+    "FROM runs WHERE status IN ('running','suspended') "
+    "ORDER BY started_at, id")
+
+
+def _self_heal_orphan_runs(conn: sqlite3.Connection, *, budget: int,
+                           result: dict, now: str) -> int:
+    from . import runs as runs_service
+
+    for run in conn.execute(_ORPHAN_RUNS_SQL).fetchall():
+        anomaly = _orphan_run_reason(conn, run)
+        if anomaly is None:
+            continue
+        if budget <= 0:
+            result["capped"] = True
+            break
+        budget -= 1
+        run_id = str(run["id"])
+        failures = _self_heal_failures_since_success(conn, "run", run_id)
+        if failures >= config.HITL_SELF_HEAL_FAILURE_THRESHOLD:
+            _, ops_is_new = _self_heal_ops(
+                conn, object_type="run", object_id=run_id,
+                action="auto_repair_failed",
+                title=f"平台自动修复反复失败：run {run_id}",
+                context={"reason": anomaly["reason"], "failures": failures},
+                task_id=anomaly.get("task_id"), now=now)
+            result["ops"]["auto_repair_failed"] += 1
+            result["ops_created"] += int(ops_is_new)
+            continue
+        changed = runs_service.set_status(
+            conn, run_id, anomaly["target"], ended_at=now,
+            failure_class="self_heal_orphan_run",
+            failure_message=f"self-heal: {anomaly['reason']}",
+            from_statuses=_SELF_HEAL_RUN_STATUSES, commit=False)
+        if changed:
+            _self_heal_audit(
+                conn, action="orphan_run", outcome="repaired",
+                object_type="run", object_id=run_id,
+                task_id=anomaly.get("task_id"),
+                extra={"reason": anomaly["reason"],
+                       "target": anomaly["target"]}, now=now)
+            result["by_class"]["orphan_run"] += 1
+            result["repaired"] += 1
+            continue
+        current = conn.execute(
+            "SELECT id, role_slug, task_id, workflow_id, status, suspend_kind "
+            "FROM runs WHERE id=?", (run_id,)).fetchone()
+        still_bad = (current is not None
+                     and _orphan_run_reason(conn, current) is not None)
+        if not still_bad:
+            continue
+        _self_heal_audit(
+            conn, action="orphan_run", outcome="failed",
+            object_type="run", object_id=run_id,
+            task_id=anomaly.get("task_id"),
+            extra={"reason": anomaly["reason"]}, now=now)
+        result["failures"] += 1
+        if failures + 1 >= config.HITL_SELF_HEAL_FAILURE_THRESHOLD:
+            _, ops_is_new = _self_heal_ops(
+                conn, object_type="run", object_id=run_id,
+                action="auto_repair_failed",
+                title=f"平台自动修复反复失败：run {run_id}",
+                context={"reason": anomaly["reason"],
+                         "failures": failures + 1},
+                task_id=anomaly.get("task_id"), now=now)
+            result["ops"]["auto_repair_failed"] += 1
+            result["ops_created"] += int(ops_is_new)
+    return budget
+
+
+def _self_heal_expired_leases(conn: sqlite3.Connection, *, budget: int,
+                              result: dict, now: str) -> int:
+    rows = conn.execute(
+        "SELECT l.id AS lease_id, l.resource_key, l.status AS lease_status, "
+        "       l.expires_at, ws.workflow_id, ws.step_id, "
+        "       ws.status AS step_status "
+        "FROM leases l LEFT JOIN workflow_steps ws ON ws.lease_id=l.id "
+        "WHERE l.resource_type='step' AND l.expires_at IS NOT NULL "
+        "  AND l.expires_at <= ? AND l.status IN ('active','expired') "
+        "ORDER BY l.expires_at, l.id", (now,)).fetchall()
+    for row in rows:
+        if row["step_id"] is not None and row["step_status"] == "running":
+            # A running step's lease is the execution fence; the watchdog and
+            # the normal lease reaper own it, not self-heal.
+            continue
+        already_clean = (row["lease_status"] == "expired"
+                         and row["step_id"] is None)
+        if already_clean:
+            continue
+        if budget <= 0:
+            result["capped"] = True
+            break
+        budget -= 1
+        wid = row["workflow_id"]
+        object_id = (f"{wid}:{row['step_id']}" if wid and row["step_id"]
+                     else str(row["resource_key"]))
+        task_id = None
+        if wid:
+            wf = conn.execute(
+                "SELECT task_id FROM workflows WHERE id=?", (wid,)).fetchone()
+            task_id = wf["task_id"] if wf is not None else None
+        failures = _self_heal_failures_since_success(
+            conn, "workflow", object_id)
+        if failures >= config.HITL_SELF_HEAL_FAILURE_THRESHOLD:
+            _, ops_is_new = _self_heal_ops(
+                conn, object_type="workflow", object_id=object_id,
+                action="auto_repair_failed",
+                title=f"平台自动修复反复失败：{object_id}",
+                context={"reason": "expired_lease", "failures": failures},
+                task_id=task_id, now=now)
+            result["ops"]["auto_repair_failed"] += 1
+            result["ops_created"] += int(ops_is_new)
+            continue
+        changed = False
+        if row["lease_status"] == "active":
+            cur = conn.execute(
+                "UPDATE leases SET status='expired' WHERE id=? AND status='active'",
+                (row["lease_id"],))
+            changed = (cur.rowcount or 0) > 0
+        if wid and row["step_id"] is not None:
+            cur = conn.execute(
+                "UPDATE workflow_steps SET lease_id=NULL, fence_token=0, "
+                "updated_at=? WHERE workflow_id=? AND step_id=? "
+                "AND lease_id=? AND status!='running'",
+                (now, wid, row["step_id"], row["lease_id"]))
+            changed = changed or (cur.rowcount or 0) > 0
+        if changed:
+            _self_heal_audit(
+                conn, action="expired_lease", outcome="repaired",
+                object_type="workflow", object_id=object_id, task_id=task_id,
+                extra={"lease_id": row["lease_id"]}, now=now)
+            result["by_class"]["expired_lease"] += 1
+            result["repaired"] += 1
+            continue
+        if already_clean:
+            continue
+        _self_heal_audit(
+            conn, action="expired_lease", outcome="failed",
+            object_type="workflow", object_id=object_id, task_id=task_id,
+            extra={"lease_id": row["lease_id"]}, now=now)
+        result["failures"] += 1
+        if failures + 1 >= config.HITL_SELF_HEAL_FAILURE_THRESHOLD:
+            _, ops_is_new = _self_heal_ops(
+                conn, object_type="workflow", object_id=object_id,
+                action="auto_repair_failed",
+                title=f"平台自动修复反复失败：{object_id}",
+                context={"reason": "expired_lease", "failures": failures + 1},
+                task_id=task_id, now=now)
+            result["ops"]["auto_repair_failed"] += 1
+            result["ops_created"] += int(ops_is_new)
+    return budget
+
+
+def _self_heal_step_run_bindings(conn: sqlite3.Connection, *, budget: int,
+                                 result: dict, now: str) -> int:
+    from .. import run_status
+    from . import leases, workflow_state
+
+    rows = conn.execute(
+        "SELECT ws.workflow_id, ws.step_id, ws.run_id, ws.lease_id, "
+        "       r.status AS run_status "
+        "FROM workflow_steps ws LEFT JOIN runs r ON r.id=ws.run_id "
+        "WHERE ws.status='running' AND ws.run_id IS NOT NULL "
+        f"AND (r.id IS NULL OR r.status IN "
+        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)})) "
+        "ORDER BY ws.workflow_id, ws.step_id").fetchall()
+    for row in rows:
+        if budget <= 0:
+            result["capped"] = True
+            break
+        budget -= 1
+        wid, step_id = str(row["workflow_id"]), str(row["step_id"])
+        object_id = f"{wid}:{step_id}"
+        wf = conn.execute(
+            "SELECT task_id FROM workflows WHERE id=?", (wid,)).fetchone()
+        task_id = wf["task_id"] if wf is not None else None
+        failures = _self_heal_failures_since_success(
+            conn, "workflow", object_id)
+        if failures >= config.HITL_SELF_HEAL_FAILURE_THRESHOLD:
+            _, ops_is_new = _self_heal_ops(
+                conn, object_type="workflow", object_id=object_id,
+                action="auto_repair_failed",
+                title=f"平台自动修复反复失败：{object_id}",
+                context={"reason": "step_run_binding", "failures": failures},
+                task_id=task_id, now=now)
+            result["ops"]["auto_repair_failed"] += 1
+            result["ops_created"] += int(ops_is_new)
+            continue
+        if row["lease_id"]:
+            leases.release(conn, row["lease_id"], commit=False)
+        changed = workflow_state.reset_step(
+            conn, wid, step_id, from_statuses=("running",),
+            fields={"run_id": None, "lease_id": None, "fence_token": 0,
+                    "started_at": None, "ended_at": now}, now=now)
+        if changed:
+            _self_heal_audit(
+                conn, action="step_run_binding", outcome="repaired",
+                object_type="workflow", object_id=object_id, task_id=task_id,
+                extra={"run_id": row["run_id"]}, now=now)
+            result["by_class"]["step_run_binding"] += 1
+            result["repaired"] += 1
+            continue
+        current = conn.execute(
+            "SELECT status FROM workflow_steps WHERE workflow_id=? AND step_id=?",
+            (wid, step_id)).fetchone()
+        if current is None or current["status"] != "running":
+            continue
+        _self_heal_audit(
+            conn, action="step_run_binding", outcome="failed",
+            object_type="workflow", object_id=object_id, task_id=task_id,
+            extra={"run_id": row["run_id"]}, now=now)
+        result["failures"] += 1
+        if failures + 1 >= config.HITL_SELF_HEAL_FAILURE_THRESHOLD:
+            _, ops_is_new = _self_heal_ops(
+                conn, object_type="workflow", object_id=object_id,
+                action="auto_repair_failed",
+                title=f"平台自动修复反复失败：{object_id}",
+                context={"reason": "step_run_binding",
+                         "failures": failures + 1},
+                task_id=task_id, now=now)
+            result["ops"]["auto_repair_failed"] += 1
+            result["ops_created"] += int(ops_is_new)
+    return budget
+
+
+def _self_heal_expired_tokens(conn: sqlite3.Connection, *, budget: int,
+                              result: dict, now: str) -> int:
+    if budget <= 0:
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM sessions WHERE role_slug IS NOT NULL "
+            "AND role_slug != 'human' AND expires_at IS NOT NULL "
+            "AND expires_at < ?", (now,)).fetchone()[0]
+        if int(remaining) > 0:
+            result["capped"] = True
+        return 0
+    rows = conn.execute(
+        "SELECT token FROM sessions WHERE role_slug IS NOT NULL "
+        "AND role_slug != 'human' AND expires_at IS NOT NULL "
+        "AND expires_at < ? ORDER BY expires_at LIMIT ?",
+        (now, budget)).fetchall()
+    if not rows:
+        return budget
+    remaining = conn.execute(
+        "SELECT COUNT(*) FROM sessions WHERE role_slug IS NOT NULL "
+        "AND role_slug != 'human' AND expires_at IS NOT NULL "
+        "AND expires_at < ?", (now,)).fetchone()[0]
+    tokens = [str(row["token"]) for row in rows]
+    placeholders = ",".join("?" for _ in tokens)
+    conn.execute(
+        f"DELETE FROM sessions WHERE token IN ({placeholders})", tokens)
+    budget -= len(tokens)
+    if int(remaining) > len(tokens):
+        result["capped"] = True
+    _self_heal_audit(
+        conn, action="expired_tokens", outcome="repaired",
+        object_type="session", object_id="expired_role_tokens",
+        extra={"tokens": tokens}, now=now)
+    result["by_class"]["expired_tokens"] += len(tokens)
+    result["repaired"] += len(tokens)
+    return budget
+
+
+def _self_heal_state_drift(conn: sqlite3.Connection, *, budget: int,
+                           result: dict, now: str) -> int:
+    for row in detect_state_drift(conn):
+        if budget <= 0:
+            result["capped"] = True
+            break
+        budget -= 1
+        _, is_new = _self_heal_ops(
+            conn, object_type="run", object_id=row["run_id"],
+            action="state_drift",
+            title=f"状态漂移需人工推进：run {row['run_id']}",
+            context={"kind": row["kind"], "task_id": row["task_id"],
+                     "run_status": row["run_status"],
+                     "task_status": row["task_status"]},
+            task_id=row["task_id"], now=now)
+        result["ops"]["state_drift"] += 1
+        result["ops_created"] += int(is_new)
+    return budget
+
+
+def _self_heal_waiting_human(conn: sqlite3.Connection, *, budget: int,
+                             result: dict, now: str) -> int:
+    rows = conn.execute(
+        "SELECT id, task_id, suspend_kind FROM runs WHERE status='suspended' "
+        "AND suspend_kind=? ORDER BY started_at, id",
+        (WAITING_HUMAN_SUSPEND_KIND,)).fetchall()
+    for row in rows:
+        if not _is_waiting_human("suspended", row["suspend_kind"]):
+            continue
+        if budget <= 0:
+            result["capped"] = True
+            break
+        budget -= 1
+        run_id = str(row["id"])
+        _, is_new = _self_heal_ops(
+            conn, object_type="run", object_id=run_id,
+            action="waiting_human",
+            title=f"等待人工的 run 需确认：{run_id}",
+            context={"task_id": row["task_id"],
+                     "suspend_kind": row["suspend_kind"]},
+            task_id=row["task_id"], now=now)
+        result["ops"]["waiting_human"] += 1
+        result["ops_created"] += int(is_new)
+    return budget
+
+
+def _self_heal_session_anomalies(conn: sqlite3.Connection, *, budget: int,
+                                 result: dict, now: str) -> int:
+    from .. import run_status
+
+    rows = conn.execute(
+        "SELECT s.role_slug, s.task_id, s.task_key, s.runtime_id, "
+        "       s.status AS session_status, rt.id AS runtime_exists, "
+        "       rt.enabled AS runtime_enabled "
+        "FROM role_task_sessions s LEFT JOIN runtimes rt ON rt.id=s.runtime_id "
+        "WHERE s.runtime_id IS NOT NULL AND s.runtime_id != '' "
+        "  AND (rt.id IS NULL OR rt.enabled=0) "
+        "ORDER BY s.role_slug, s.task_key").fetchall()
+    seen: set[tuple[str, str]] = set()
+    for row in rows:
+        task_id = str(row["task_id"] or "").strip()
+        if not task_id:
+            task_key = str(row["task_key"] or "")
+            task_id = (task_key.split("::", 1)[0]
+                       if "::" in task_key else task_key)
+        if not task_id or task_id == "__global__":
+            continue
+        workflow = conn.execute(
+            "SELECT id FROM workflows WHERE task_id=? "
+            "ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END, "
+            "updated_at DESC, id LIMIT 1", (task_id,)).fetchone()
+        if workflow is not None:
+            object_type, object_id = "workflow", str(workflow["id"])
+        else:
+            run = conn.execute(
+                "SELECT id FROM runs WHERE task_id=? AND status NOT IN "
+                f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)}) "
+                "ORDER BY started_at DESC, id LIMIT 1", (task_id,)).fetchone()
+            if run is None:
+                continue
+            object_type, object_id = "run", str(run["id"])
+        key = (object_type, object_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        if budget <= 0:
+            result["capped"] = True
+            break
+        budget -= 1
+        _, is_new = _self_heal_ops(
+            conn, object_type=object_type, object_id=object_id,
+            action="session_anomaly",
+            title=(f"会话运行时不可用需人工处理：{row['role_slug']} → "
+                   f"{row['runtime_id']}"),
+            context={"role_slug": row["role_slug"],
+                     "task_id": task_id,
+                     "runtime_id": row["runtime_id"],
+                     "runtime_enabled": row["runtime_enabled"],
+                     "session_status": row["session_status"]},
+            task_id=task_id, now=now)
+        result["ops"]["session_anomaly"] += 1
+        result["ops_created"] += int(is_new)
+    return budget
+
+
+def self_heal(conn: sqlite3.Connection, *, now: str | None = None,
+              limit: int | None = None) -> dict:
+    """Auto-repair safe platform states; route risky ones to ``l3_ops``.
+
+    Runs on the scheduler tick behind ``HITL_SELF_HEAL_ENABLED`` (the phase
+    gates the flag; this interface always performs one pass). The caller owns
+    the transaction: nothing here commits. At most ``limit`` objects are
+    processed per pass (default ``HITL_SELF_HEAL_MAX_PER_TICK``).
+
+    Safe: orphan running/suspended runs (task/workflow terminal or missing),
+    expired step leases on steps that are not running, step/run bindings with
+    no active run, expired role session tokens. Each repair writes one
+    ``reconcile.repair`` audit row.
+
+    Risky -- never auto-advanced, surfaced as governance-only ``l3_ops``:
+    state drift needing a graph pump, ``waiting_human`` suspended runs,
+    repeated auto-repair failures (>= ``HITL_SELF_HEAL_FAILURE_THRESHOLD``),
+    and permission/session anomalies (sessions bound to a missing/disabled
+    runtime).
+    """
+    stamp = now or now_iso()
+    budget = int(limit if limit is not None
+                 else config.HITL_SELF_HEAL_MAX_PER_TICK)
+    result = _empty_self_heal_result()
+    if budget <= 0:
+        result["capped"] = True
+        return result
+    budget = _self_heal_orphan_runs(
+        conn, budget=budget, result=result, now=stamp)
+    budget = _self_heal_expired_leases(
+        conn, budget=budget, result=result, now=stamp)
+    budget = _self_heal_step_run_bindings(
+        conn, budget=budget, result=result, now=stamp)
+    budget = _self_heal_expired_tokens(
+        conn, budget=budget, result=result, now=stamp)
+    budget = _self_heal_state_drift(
+        conn, budget=budget, result=result, now=stamp)
+    budget = _self_heal_waiting_human(
+        conn, budget=budget, result=result, now=stamp)
+    _self_heal_session_anomalies(
+        conn, budget=budget, result=result, now=stamp)
+    return result

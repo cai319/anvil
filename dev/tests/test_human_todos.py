@@ -721,3 +721,35 @@ def test_repeated_mentions_leave_only_one_open_l2_todo(conn, monkeypatch):
     assert len(open_l2) == 1
     assert "second ask" in open_l2[0].title
     assert report["created"] == 1
+
+
+# ---------------------------------------------------------------------------
+# H7: self-heal routes risky platform states to l3_ops (governance only)
+# ---------------------------------------------------------------------------
+
+def test_reconcile_l3_ops_are_visible_in_governance_not_business_inbox(conn):
+    from anvil.services import inbox, reconcile
+
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, scope_paths_json, acceptance_json, "
+        "created_at, updated_at) VALUES ('T1','t','in_progress','[]','[]',?,?)",
+        (NOW, NOW))
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+        "suspend_kind) VALUES ('R-wait','worker','T1','suspended',?, 'waiting_human')",
+        (NOW,))
+    conn.commit()
+
+    result = reconcile.self_heal(conn)
+
+    assert result["ops"]["waiting_human"] == 1
+    ops = ht.list_open(conn, kinds=["l3_ops"])
+    assert [(t.object_type, t.object_id, t.action) for t in ops] == [
+        ("run", "R-wait", "repair")]
+    # Governance-only: not part of the L1/L2 business list, not an L4 notice.
+    assert ht.list_open(conn, kinds=["l1_gate", "l2_request", "l4_notice"]) == []
+    inbox_items = inbox.collect(conn)["items"]
+    assert not any(item.get("kind") == "l3_ops" for item in inbox_items)
+    assert not any("R-wait" in str(item.get("id")) for item in inbox_items)
+    actions = _audit_actions(conn)
+    assert "human_todo.created" in actions
