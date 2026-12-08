@@ -1299,7 +1299,7 @@ def batch_confirm(conn: sqlite3.Connection, task_id: str, by: str, *,
     as ``gating_skipped`` and left untouched. Idempotent: a retry that resolves
     nothing writes no second audit row.
     """
-    _require_human(by)
+    _require_human(conn, task_id, by, "finding.confirm")
     _enabled_task(conn, task_id)
     explicit = finding_ids is not None
     payload = _batch_payload(
