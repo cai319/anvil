@@ -348,6 +348,13 @@ INTERRUPT_POLICY_MENTION_ENFORCE = _env(
     "ANVIL_INTERRUPT_POLICY_MENTION_ENFORCE", "0").strip().lower() in (
         "1", "true", "yes", "on")
 
+# v1.82 P3b：正式 slice 决策落库前咨询打断必要性。默认关闭（shadow，只记录
+# interrupt.decision 审计）；置 1 后，无 gating 事实的 --decision 降级为
+# 问题/通知 mention；不可逆/core/formal 决策仍创建 pending decision。
+INTERRUPT_POLICY_SLICE_DECISION_ENFORCE = _env(
+    "ANVIL_INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", "0").strip().lower() in (
+        "1", "true", "yes", "on")
+
 # 派遣子任务：最多沿 source_task_id 链嵌套几层；Agent 之间 mention 自动派遣默认关闭。
 # 人类 @ 与显式 context_mode=dispatch 不受此开关限制。
 DISPATCH_MAX_DEPTH = int(_env("ANVIL_DISPATCH_MAX_DEPTH", "2"))

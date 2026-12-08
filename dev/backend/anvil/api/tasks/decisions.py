@@ -521,10 +521,54 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
             raise HTTPException(
                 status_code=400,
                 detail=question_block.diagnostic or "invalid anvil-questions block")
-        created = slice_decisions.create(
-            conn, task_id=tid, actor=sender,
-            questions=list(question_block.questions), **coordinates)
-        decision_id = created["id"]
+        # v1.82 P3b：正式决策落库前咨询打断必要性。无 gating 事实时
+        # --decision 可降级为问题/通知 mention；不可逆/core/formal 决策保持
+        # 原行为。审计与 mention 写在同一事务（record 不自提交）；flag 关闭
+        # 时只 shadow，仍创建 decision。
+        interrupt_request = interrupt_policy.InterruptRequest(
+            task_id=tid,
+            producer="api.tasks.decisions.mention_task",
+            kind=interrupt_policy.InterruptKind.SLICE_DECISION,
+            requested_strength=interrupt_policy.InterruptStrength.DECIDE,
+            workflow_id=coordinates["workflow_id"],
+            slice_id=coordinates["slice_id"],
+            step_id=coordinates["slice_id"],
+            run_id=auth.run_id,
+            message=message,
+            hints=_mention_interrupt_hints(body),
+            recovery_candidates=(),
+        )
+        interrupt_decision = interrupt_policy.evaluate_interrupt(
+            conn, interrupt_request)
+        interrupt_policy.record_interrupt_decision(
+            conn, interrupt_request, interrupt_decision)
+        if config.INTERRUPT_POLICY_SLICE_DECISION_ENFORCE:
+            if (interrupt_decision.disposition
+                    is interrupt_policy.InterruptDisposition.LOCAL_RECOVERY):
+                action = (interrupt_decision.recovery.value
+                          if interrupt_decision.recovery is not None
+                          else "local_recovery")
+                # Commit the audit before handing back an actionable error;
+                # no decision and no mention are created.
+                conn.commit()
+                raise ConflictError(
+                    f"decision_local_recovery: {action} instead of a human "
+                    "decision")
+            if (interrupt_decision.disposition
+                    is interrupt_policy.InterruptDisposition.ASK):
+                # 普通问答：不创建正式决策，保留问题块供问题卡渲染。
+                decision = False
+                need_reply = True
+            elif (interrupt_decision.disposition
+                    is interrupt_policy.InterruptDisposition.NOTIFY):
+                # 仅通知：保留问题块，下游分类器决定是否需回复。
+                decision = False
+                need_reply = False
+        if decision:
+            created = slice_decisions.create(
+                conn, task_id=tid, actor=sender,
+                questions=list(question_block.questions), **coordinates)
+            decision_id = created["id"]
     # 时间线带上发送方 slice 坐标，旧 role+cycle 等待据此收窄到当前 slice。
     if answered is not None:
         mention_step_id = answered.get("slice_id")

@@ -12,7 +12,10 @@ import pytest
 
 pytest.importorskip("anvil.main")
 
+from anvil import config as app_config  # noqa: E402
 from anvil.db import open_conn  # noqa: E402
+from anvil.services import mention_intent  # noqa: E402
+from anvil.services import tasks as tasks_service  # noqa: E402
 from anvil.services import workflow as wf_service  # noqa: E402
 from anvil.util import now_iso  # noqa: E402
 from tests.conftest import (  # noqa: E402
@@ -307,3 +310,164 @@ async def test_mention_strip_prefers_display_name_and_respects_boundary(client, 
         conn.close()
     assert payloads[-2]["message"] == "请复核"
     assert payloads[-1]["message"] == "@humanity 请保留前缀"
+
+
+# ---- interrupt necessity on slice decisions (P3b) ------------------------
+
+
+def _interrupt_audits(app) -> list[dict]:
+    conn = _open(app)
+    try:
+        rows = conn.execute(
+            "SELECT payload_json FROM audit WHERE action='interrupt.decision' "
+            "ORDER BY id").fetchall()
+        return [json.loads(row["payload_json"]) for row in rows]
+    finally:
+        conn.close()
+
+
+async def _decision_mention(client, setup: dict, **body):
+    return await client.post(
+        f"{API}/tasks/{setup['task_id']}/mention", headers=_run_headers(setup),
+        json={"target": "human", "message": _message(), "decision": True,
+              **body})
+
+
+async def test_decision_policy_flag_off_keeps_decision_and_audits(
+        client, seeded, monkeypatch):
+    app = seeded
+    monkeypatch.setattr(
+        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", False,
+        raising=False)
+    setup = await _setup_slice(client, app, "T-P3B-OFF")
+
+    r = await _decision_mention(client, setup)
+    assert r.status_code == 200, r.text
+
+    items = await _decisions(client, setup["task_id"])
+    assert len(items) == 1 and items[0]["state"] == "pending"
+
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["producer"] == "api.tasks.decisions.mention_task"
+    assert audits[0]["kind"] == "slice_decision"
+    assert audits[0]["requested_strength"] == "decide"
+    # Shadow only: the producer still creates the formal decision.
+    assert audits[0]["disposition"] == "notify"
+
+    conn = _open(app)
+    try:
+        payload = _timeline_mentions(conn, setup["task_id"])[-1]
+    finally:
+        conn.close()
+    assert payload["decision_id"] == items[0]["id"]
+
+
+async def test_decision_policy_downgrades_to_question_mention(
+        client, seeded, monkeypatch):
+    app = seeded
+    monkeypatch.setattr(
+        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
+        raising=False)
+    setup = await _setup_slice(client, app, "T-P3B-ASK")
+
+    r = await _decision_mention(client, setup)
+    assert r.status_code == 200, r.text
+
+    # No pending decision: the question is asked as a mention instead.
+    assert await _decisions(client, setup["task_id"]) == []
+
+    conn = _open(app)
+    try:
+        payload = _timeline_mentions(conn, setup["task_id"])[-1]
+    finally:
+        conn.close()
+    assert payload.get("decision_id") is None
+    assert payload["reply_required"] is True
+    resolved = mention_intent.resolve(payload)
+    assert resolved.intent is mention_intent.MentionIntent.ASK
+    assert (resolved.question_block.status
+            is mention_intent.QuestionBlockStatus.RENDERABLE)
+    assert resolved.question_block.questions
+
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["kind"] == "slice_decision"
+    assert audits[0]["disposition"] == "notify"
+    assert audits[0]["reason"] == "no_escalation_required"
+
+
+async def test_decision_policy_keeps_irreversible_decision(
+        client, seeded, monkeypatch):
+    app = seeded
+    monkeypatch.setattr(
+        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
+        raising=False)
+    setup = await _setup_slice(client, app, "T-P3B-IRREV")
+
+    r = await _decision_mention(
+        client, setup, interrupt_hints={"irreversible": True})
+    assert r.status_code == 200, r.text
+
+    items = await _decisions(client, setup["task_id"])
+    assert len(items) == 1 and items[0]["state"] == "pending"
+
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "decide"
+    assert audits[0]["reason"] == "irreversible_action"
+
+
+async def test_decision_policy_keeps_core_deliverable_decision(
+        client, seeded, monkeypatch):
+    app = seeded
+    monkeypatch.setattr(
+        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
+        raising=False)
+    setup = await _setup_slice(client, app, "T-P3B-CORE")
+
+    r = await _decision_mention(
+        client, setup, interrupt_hints={"core_deliverable": True})
+    assert r.status_code == 200, r.text
+
+    items = await _decisions(client, setup["task_id"])
+    assert len(items) == 1 and items[0]["state"] == "pending"
+
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "decide"
+    assert audits[0]["reason"] == "core_deliverable"
+
+
+async def test_decision_policy_notify_still_rejects_both_flags(
+        client, seeded, monkeypatch):
+    app = seeded
+    monkeypatch.setattr(
+        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
+        raising=False)
+    setup = await _setup_slice(client, app, "T-P3B-NOTIFY")
+
+    r = await _decision_mention(client, setup, notify=True)
+    assert r.status_code == 400, r.text
+    assert await _decisions(client, setup["task_id"]) == []
+    assert _interrupt_audits(app) == []
+
+
+async def test_decision_policy_audit_rolls_back_with_failed_mention(
+        client, seeded, monkeypatch):
+    """The audit rides the mention transaction while no decision is created."""
+    app = seeded
+    monkeypatch.setattr(
+        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
+        raising=False)
+    setup = await _setup_slice(client, app, "T-P3B-TX")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("mention write failed")
+
+    monkeypatch.setattr(tasks_service, "mention", boom)
+    with pytest.raises(RuntimeError):
+        await _decision_mention(client, setup)
+
+    assert _interrupt_audits(app) == []
+    assert await _decisions(client, setup["task_id"]) == []

@@ -901,8 +901,9 @@ def _setup_slice_run(app, tid: str, *, role: str = "pm",
         conn.close()
 
 
-async def test_mention_policy_bypasses_decision_mentions(
+async def test_mention_policy_leaves_decision_escalation_to_p3b(
         client, seeded, app, monkeypatch):
+    """The P3a mention flag does not alter the decision branch; P3b owns it."""
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     await _new_task(client, "T-P3A-DEC")
     setup = _setup_slice_run(app, "T-P3A-DEC")
@@ -917,7 +918,12 @@ async def test_mention_policy_bypasses_decision_mentions(
                                  headers=human_headers())
     assert decisions.status_code == 200, decisions.text
     assert len(decisions.json()) == 1
-    assert _interrupt_audits(app) == []
+    # P3b records a shadow slice_decision audit even while its flag is off.
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["kind"] == "slice_decision"
+    assert audits[0]["requested_strength"] == "decide"
+    assert audits[0]["disposition"] == "notify"
 
 
 async def test_mention_policy_audit_rolls_back_with_failed_mention(
