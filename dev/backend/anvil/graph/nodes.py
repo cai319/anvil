@@ -39,6 +39,7 @@ from ..services import (
     tasks as tasks_service,
     tooling as tooling_service,
 )
+from ..services.mention_intent import MentionContext
 from ..util import jdumps, jloads, now_iso, read_text_file
 
 logger = logging.getLogger("anvil.nodes")
@@ -1120,6 +1121,7 @@ def await_review_node(state: dict, config) -> dict:
                     f"任务「{title}」已由{role_name}提交，进入评审。"
                     "请打开任务会话查看提交摘要与交付件清单，然后通过或驳回；"
                     "驳回时请写明具体修改要求。",
+                    context=MentionContext.REVIEW_REQUESTED,
                 )
         decision = interrupt({"kind": "review", "run_id": run_id, "task_id": run.get("task_id")})
         return {"review_decision": decision}

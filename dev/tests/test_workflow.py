@@ -444,7 +444,12 @@ def test_final_review_notification_uses_real_sender(conn):
         "WHERE task_id='T1' AND kind='mention' ORDER BY id DESC LIMIT 1").fetchone()
     assert row is not None
     assert row["role_slug"] == "cindy"
-    assert '"target": "human"' in row["payload_json"]
+    payload = json.loads(row["payload_json"])
+    assert payload["target"] == "human"
+    # E4a: final review is a parked notification, not an inbox todo.
+    assert payload["reply_required"] is False
+    assert payload["park_run"] is True
+    assert "context" not in payload
 
 
 def test_notification_sender_prefers_assignee_creator(conn):
@@ -1007,6 +1012,26 @@ def test_task_submit_requires_force_to_terminate_running_workflow(conn):
         conn, "T1", summary="x", role=None, force_terminate_workflow=True)
     assert task["status"] == "in_review"
     assert wf_service.get_workflow(conn, wf["id"])["status"] == "terminated"
+
+
+def test_task_submit_notifies_human_as_parked_review_request(conn):
+    """E4a: submit-for-review is a notification (not a todo) that parks the run."""
+    conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
+    conn.execute(
+        "INSERT INTO task_assignees (task_id, role_slug, joined_at) VALUES ('T1','dev',?)",
+        (now_iso(),))
+    conn.commit()
+    tasks_service.submit(conn, "T1", summary="完成", role=None)
+
+    row = conn.execute(
+        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    assert payload["target"] == "human"
+    assert payload["reply_required"] is False
+    assert payload["park_run"] is True
+    assert "context" not in payload
 
 
 def test_task_review_rejects_running_workflow(conn):

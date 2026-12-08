@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from ... import config, run_status
 from ...util import ConflictError, jdumps, now_iso
 from .. import governance, ledger, slice_decisions, task_workspace
+from ..mention_intent import MentionContext
 from .. import wake as wake_service
 from ._common import (LEASE_SECONDS, NON_TERMINAL_TASK_STATUSES,
                       TERMINAL_TASK_STATUSES, _audit, _collect_changed_paths,
@@ -555,7 +556,8 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
             mention(conn, tid, role or "system", "human",
                     f"任务「{t.get('title') or tid}」的{who}已全部提交。"
                     "请打开任务会话核对各角色的提交摘要与交付件清单，然后通过或驳回；"
-                    "驳回时请写明具体修改要求。")
+                    "驳回时请写明具体修改要求。",
+                    context=MentionContext.REVIEW_REQUESTED)
         _audit(conn, role, tid, "submit", {"summary": summary, "branch": branch,
                                            "changed_paths": changed,
                                            "reported_paths": changed_paths,

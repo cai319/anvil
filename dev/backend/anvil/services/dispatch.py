@@ -17,6 +17,7 @@ from . import context_router, ledger, roles as roles_service
 from . import runs as runs_service
 from . import sandbox as sandbox_service
 from . import tasks as tasks_service
+from .mention_intent import MentionContext
 
 
 class DispatchError(Exception):
@@ -319,14 +320,16 @@ def _notify_dispatch_completed(conn: sqlite3.Connection, d: dict,
     requester = str(d.get("requested_by") or "")
     cycle_key = d.get("source_cycle_key")
     if requester and requester != str(d.get("target_role") or ""):
+        target = requester if requester != "human" else "human"
         # 失败必须向上抛：result_notified_at 只能在 mention + ledger 都成功后写，
         # 否则 scheduler 的 retry_dispatch_notifications 无法补投。
         tasks_service.mention(
-            conn, d["source_task_id"], "system",
-            requester if requester != "human" else "human",
+            conn, d["source_task_id"], "system", target,
             f"派遣任务 {target_task_id}「{_task_title(conn, target_task_id)}」"
             f"已完成，结果：{summary}",
-            slice_key=cycle_key)
+            slice_key=cycle_key,
+            context=(MentionContext.DISPATCH_COMPLETED
+                     if target == "human" else None))
     ledger.emit(
         conn, "dispatch.completed", task_id=d["source_task_id"],
         slice_key=cycle_key, step_id=d.get("source_step_id"),

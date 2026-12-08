@@ -76,6 +76,17 @@ async def test_agent_expands_team_and_notifies_human(client, seeded, monkeypatch
     inbox = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
     assert any(i["kind"] == "notification" and "新 agent" in i["title"]
                for i in inbox["items"])
+    # E4a: role-created is a parked notification (ROLE_CREATED context), never
+    # an inbox todo and never carries the producer context.
+    timeline = (await client.get(f"{API}/tasks/T-EXP/timeline",
+                                 headers=human_headers())).json()
+    mention = next(
+        e for e in timeline
+        if e["kind"] == "mention"
+        and "新 agent" in (e.get("payload") or {}).get("message", ""))
+    assert mention["payload"]["reply_required"] is False
+    assert mention["payload"]["park_run"] is True
+    assert "context" not in mention["payload"]
 
 
 async def test_expand_quota_and_human_forbidden(client, seeded, monkeypatch):

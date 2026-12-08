@@ -9,9 +9,32 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from anvil.db import connect
+from anvil.services import inbox as inbox_service
 from anvil.services import tasks as tasks_service
 from anvil.services.mention_intent import MentionContext, parse_question_block
+
+# Producer contexts that are deliberately notifications (not inbox todos) while
+# still parking the sending run (v1.82/E4a).
+NOTIFY_CONTEXTS = [
+    MentionContext.DRAFT_READY,
+    MentionContext.REVIEW_REQUESTED,
+    MentionContext.FINAL_REVIEW,
+    MentionContext.DISPATCH_COMPLETED,
+    MentionContext.ROLE_CREATED,
+]
+
+# Keys a single mention may persist: target/message plus the flags written by
+# ``build_payload``, optional persisted event, and the E3 payload-only context
+# keys.  Producer ``context``/``intent`` must never appear.
+PERSISTABLE_PAYLOAD_KEYS = {
+    "target", "message", "event", "clarify", "decision_id", "reply_to",
+    "reply_required", "park_run", "invalid_question",
+}
+NON_PERSISTED_INTENT_KEYS = {"context", "intent", "need_reply", "notify", "park"}
+
 
 OLD = "2020-01-01T00:00:00+00:00"
 
@@ -145,11 +168,35 @@ def test_plain_mention_does_not_persist_an_event_key(conn):
     assert "context" not in payload
 
 
+@pytest.mark.parametrize("context", NOTIFY_CONTEXTS,
+                         ids=lambda ctx: ctx.value)
+def test_notify_context_is_notification_and_keeps_run_parked(conn, context):
+    """E4a notices land in the notification bucket but park the sender's run."""
+    tasks_service.mention(
+        conn, "T-W", "dev", "human", f"系统通知：{context.value}", context=context)
+
+    payload = _last_payload(conn)
+    assert payload["reply_required"] is False
+    assert payload["park_run"] is True
+    # Only the persisted subset is written; producer context stays in memory.
+    assert set(payload) <= PERSISTABLE_PAYLOAD_KEYS
+    assert not (NON_PERSISTED_INTENT_KEYS & set(payload))
+
+    box = inbox_service.collect(conn)
+    assert box["count"] == 0
+    assert box["notice_count"] == 1
+    notice = next(i for i in box["items"] if i["kind"] == "notification")
+    assert notice["meta"]["reply_required"] is False
+
+    # The sender remains awaiting a human: both bounded and timeline lookups
+    # still see the parked mention.
+    assert tasks_service.waiting_for_human(conn, "T-W", "dev") is True
+    timeline = tasks_service.timeline(conn, "T-W")
+    assert tasks_service.last_mention_index(timeline, "dev") is not None
+
+
 def _conn(tmp_path):
     return connect(str(tmp_path / "mention-write-path.db"))
-
-
-import pytest  # noqa: E402
 
 
 @pytest.fixture

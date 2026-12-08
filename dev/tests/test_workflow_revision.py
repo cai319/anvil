@@ -88,6 +88,30 @@ def test_append_slices_in_place_without_restart(revision_env):
     assert [s["id"] for s in plan["slices"]] == ["auth", "pay", "auth2"]
 
 
+def test_revision_draft_ready_mention_is_a_parked_notification(revision_env):
+    """E4a: draft-ready notice is a notification that keeps the planner parked."""
+    conn, wid = revision_env
+    intent = {
+        "add_slices": [{
+            "id": "auth2", "title": "认证补充",
+            "scope_paths": ["src/auth/**"],
+            "execute_steps": [{"id": "static", "title": "补充审计"}],
+        }],
+        "rationale": "认证还需要一轮",
+    }
+    board_service.create_revision_draft(conn, wid, intent, "补一轮", "cindy")
+
+    row = conn.execute(
+        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    assert payload["target"] == "human"
+    assert payload["reply_required"] is False
+    assert payload["park_run"] is True
+    assert "context" not in payload
+
+
 def test_append_two_slices_while_current_slice_running(revision_env):
     """当前片 running 时只能在其后追加；不终止 run、不改 execution。"""
     conn, wid = revision_env

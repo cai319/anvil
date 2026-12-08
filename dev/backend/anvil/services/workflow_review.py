@@ -8,6 +8,7 @@ from ..sandbox import job_status
 from ..util import ConflictError, jdumps, jloads, now_iso, parse_utc
 from ..workflow_limits import UNLIMITED_REWORK
 from . import dossier, leases, ledger, reviews, slice_decisions, workflow_state
+from .mention_intent import MentionContext
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done, _mention,
     _step_activity, _transitive_downstream, get_workflow, logger,
@@ -1118,7 +1119,8 @@ def finalize_task_review_if_ready(conn: sqlite3.Connection, task_id: str,
              f"任务「{title}」工作流全部步骤完成。{board_note}"
              "请打开任务会话核对最终产出与交付件清单，然后做最终评审：通过或驳回；"
              "驳回时请写明具体原因。",
-             sender=sender)
+             sender=sender,
+             context=MentionContext.FINAL_REVIEW)
     conn.commit()
     return True
 

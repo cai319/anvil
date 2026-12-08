@@ -12,6 +12,7 @@ from .. import config
 from ..util import ConflictError, jloads, now_iso
 from ..workflow_payload import normalize_weight, normalize_workflow_payload
 from . import leases, ledger, workflow_state
+from .mention_intent import MentionContext
 
 # 保持原有 logger 名称，拆分不改变日志通道。
 logger = logging.getLogger("anvil.services.workflow")
@@ -659,12 +660,20 @@ def close_step_delegations(conn: sqlite3.Connection, wid: str, step_id: str,
 
 def _mention(conn, task_id: str, target: str, message: str,
              sender: str | None = None, *,
+             context: MentionContext | str | None = None,
+             event: str | None = None,
              reply_required: bool | None = None,
              park_run: bool | None = None) -> None:
-    """系统通知：发送者必须是人类能 @ 回去的真实角色（planner/Cindy/assignee）。"""
+    """系统通知：发送者必须是人类能 @ 回去的真实角色（planner/Cindy/assignee）。
+
+    E4a callers pass a non-persisted ``context`` (or persisted ``event``); the
+    legacy ``reply_required`` / ``park_run`` aliases remain until E4b removes
+    them and their callers.
+    """
     from . import roles as roles_service
     from . import tasks as tasks_service
     who = sender or roles_service.notification_sender(conn, task_id)
     tasks_service.mention(
         conn, task_id, who, target, message,
+        context=context, event=event,
         reply_required=reply_required, park_run=park_run)

@@ -1,6 +1,8 @@
 """派遣子任务：来源 task 下的非阻塞 child、共享 workspace、幂等与深度保护。"""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from anvil import config
@@ -305,6 +307,34 @@ def test_dispatch_reuses_existing_before_governance_freeze(env):
         message="同一个请求", requester="qa")
     assert second["reused"] is True
     assert second["task"]["id"] == first["task"]["id"]
+
+
+def test_dispatch_completion_mention_is_a_parked_notification(env):
+    """E4a: dispatch-completed notice is a notification that parks the source."""
+    conn = env
+    source = tasks_service.create(
+        conn, title="来源任务", assignee="qa", assignees=["qa", "dev"])
+    result = dispatch.create_dispatch(
+        conn, source_task_id=source["id"], target_role="dev",
+        message="独立工作", requester="human")
+    target = result["task"]
+    d = result["dispatch"]
+    conn.execute("UPDATE tasks SET status='done' WHERE id=?", (target["id"],))
+    conn.commit()
+
+    dispatch._notify_dispatch_completed(
+        conn, d, target["id"], "done", "done", None)
+    conn.commit()
+
+    row = conn.execute(
+        "SELECT payload_json FROM activities WHERE task_id=? AND kind='mention' "
+        "ORDER BY id DESC LIMIT 1", (source["id"],)).fetchone()
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    assert payload["target"] == "human"
+    assert payload["reply_required"] is False
+    assert payload["park_run"] is True
+    assert "context" not in payload
 
 
 def test_dispatch_notification_failure_can_retry(env, monkeypatch):

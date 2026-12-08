@@ -12,6 +12,7 @@ from .. import services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import RoleIn, RoleOut, RoleRuntimeStatusOut, ToolsIn
 from ..services import ledger, role_space, tokens as tokens_service, utility
+from ..services.mention_intent import MentionContext
 from ..util import ConflictError
 from . import access
 
@@ -244,8 +245,10 @@ def expand_role(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_auth)
     if task_id and services.tasks.get(conn, task_id) is not None:
         services.tasks.comment(conn, task_id, auth.role,
                                f"创建了新 agent：{display_name}（{slug}）\n{brief}")
-        services.tasks.mention(conn, task_id, auth.role, "human",
-                               f"我创建了新 agent {display_name}（{slug}）：{brief}")
+        services.tasks.mention(
+            conn, task_id, auth.role, "human",
+            f"我创建了新 agent {display_name}（{slug}）：{brief}",
+            context=MentionContext.ROLE_CREATED)
     conn.commit()
     return role
 

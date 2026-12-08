@@ -12,6 +12,7 @@ from .. import config
 from ..definition_schema import definition_schema_version
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import ledger
+from .mention_intent import MentionContext
 
 DRAFT_KINDS = {"tasks", "workflow", "workflow_revision", "role_suggestion"}
 
@@ -327,8 +328,8 @@ def create_revision_draft(conn: sqlite3.Connection, wid: str, intent: dict,
         conn, task_id, sender, "human",
         f"工作流增量修订待审批（workflow {wid}）：{impact.get('summary') or reason}。"
         "批准后原地应用，不会重启当前执行。",
-        # 草案本身是收件箱待办；这条只是告知，但 planner run 继续等审批。
-        reply_required=False, park_run=True)
+        # 草案本身是收件箱待办；这条只是通知，但 planner run 继续等审批。
+        context=MentionContext.DRAFT_READY)
     return get_draft(conn, did)  # type: ignore[return-value]
 
 
@@ -684,8 +685,8 @@ def propose_assignee_additions(conn: sqlite3.Connection, task_id: str, agent: st
         f"任务「{task_title}」的角色追加提案{'已更新' if revised else '已提交'}：{names}。"
         f"原因：{reason_text}。请在任务页的草案中批准或驳回；"
         "批准只授权 planner 后续绑定这些角色，不会立即开始执行。",
-        # 草案本身是收件箱待办；planner run 继续等审批。
-        reply_required=False, park_run=True)
+        # 草案本身是收件箱待办；这条只是通知，planner run 继续等审批。
+        context=MentionContext.DRAFT_READY)
     return get_draft(conn, draft_id)  # type: ignore[return-value]
 
 

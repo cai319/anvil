@@ -131,10 +131,15 @@ def test_await_review_notifies_human_with_task_title(tmp_path, monkeypatch):
             "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
             "ORDER BY id DESC LIMIT 1").fetchone()
         assert row is not None
-        message = json.loads(row["payload_json"])["message"]
+        payload = json.loads(row["payload_json"])
+        message = payload["message"]
         assert "跳棋" in message
         assert "交付件清单" in message
         assert "通过或驳回" in message
+        # E4a: submitted-for-review is a parked notification, not a todo.
+        assert payload["reply_required"] is False
+        assert payload["park_run"] is True
+        assert "context" not in payload
     finally:
         conn.close()
 
