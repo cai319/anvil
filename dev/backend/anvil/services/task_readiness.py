@@ -1,0 +1,213 @@
+"""Task readiness: phase-aware blockers for entering/finishing a task.
+
+A deep read-only module that answers "can this task move into ``enter_review`` /
+``final_review`` / ``acceptance`` right now, and if not, why?". It owns the
+phase differences that used to be spread across ``tasks.transition``,
+``workflow_review`` and ``findings``. Board/finding rules stay owned by
+``findings`` (lazy import to avoid a package cycle); this module only
+orchestrates, queries the task/workflow tables directly and never writes or
+commits.
+"""
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+
+from .. import config
+from ..util import jloads
+from .workflow_common import STEP_DONE, definition_accepts_task_ids
+
+
+class ReadinessPhase(str, Enum):
+    ENTER_REVIEW = "enter_review"
+    FINAL_REVIEW = "final_review"
+    ACCEPTANCE = "acceptance"
+
+
+@dataclass(frozen=True)
+class ReadinessBlocker:
+    code: str
+    message: str
+    evidence: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class TaskReadiness:
+    phase: ReadinessPhase
+    blockers: tuple[ReadinessBlocker, ...]
+
+    @property
+    def ready(self) -> bool:
+        return not self.blockers
+
+
+def _blocker(code: str, message: str, **evidence: Any) -> ReadinessBlocker:
+    return ReadinessBlocker(code=code, message=message, evidence=evidence)
+
+
+def _latest_workflow(conn: sqlite3.Connection, task_id: str):
+    return conn.execute(
+        "SELECT id, status FROM workflows WHERE task_id=? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+
+
+def _running_workflow(conn: sqlite3.Connection, task_id: str,
+                      exclude_workflow_id: str | None):
+    sql = "SELECT id FROM workflows WHERE task_id=? AND status='running'"
+    params: list = [task_id]
+    if exclude_workflow_id:
+        sql += " AND id<>?"
+        params.append(exclude_workflow_id)
+    return conn.execute(
+        sql + " ORDER BY created_at DESC, rowid DESC LIMIT 1", params
+    ).fetchone()
+
+
+def _pending_child(conn: sqlite3.Connection, task_id: str,
+                   workflow_id: str | None):
+    sql = ("SELECT id, status FROM tasks WHERE parent_id=? "
+           "AND COALESCE(type,'') NOT IN ('dispatch','dispatched') "
+           "AND status NOT IN ('done','closed')")
+    params: list = [task_id]
+    if workflow_id:
+        sql += " AND (parent_workflow_id IS NULL OR parent_workflow_id=?)"
+        params.append(workflow_id)
+    return conn.execute(sql + " LIMIT 1", params).fetchone()
+
+
+def _board_blockers(conn: sqlite3.Connection, task_id: str, *,
+                    require_decided: bool) -> list[ReadinessBlocker]:
+    from . import findings as findings_service  # lazy: findings owns board rules
+    return [
+        ReadinessBlocker(
+            code=item["code"], message=item["message"], evidence=item["evidence"])
+        for item in findings_service.task_review_blockers(
+            conn, task_id, require_decided=require_decided)
+    ]
+
+
+def _stuck_child_blocker(conn: sqlite3.Connection, task_id: str,
+                         workflow_id: str | None):
+    child = _pending_child(conn, task_id, workflow_id)
+    if child is None:
+        return None
+    return _blocker(
+        "pending_child",
+        f"task {task_id} still has open child task {child['id']}; "
+        "finish or close it before final review",
+        task_id=task_id,
+        child_task_id=child["id"],
+        child_status=child["status"],
+        workflow_id=workflow_id,
+    )
+
+
+def _running_workflow_blocker(conn: sqlite3.Connection, task_id: str,
+                              exclude_workflow_id: str | None):
+    running = _running_workflow(conn, task_id, exclude_workflow_id)
+    if running is None:
+        return None
+    return _blocker(
+        "workflow_running",
+        f"task {task_id} still has a running workflow {running['id']}; "
+        "terminate it before final review",
+        task_id=task_id,
+        workflow_id=running["id"],
+        status="running",
+    )
+
+
+def _sibling_steps_blocker(conn: sqlite3.Connection, workflow_id: str):
+    wf = conn.execute(
+        "SELECT definition_json FROM workflows WHERE id=?", (workflow_id,)
+    ).fetchone()
+    if wf is None:
+        return None
+    accepts_ids: set[str] = set()
+    if getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
+        accepts_ids = definition_accepts_task_ids(
+            jloads(wf["definition_json"] or "{}", {}))
+    remaining = [
+        {"step_id": row["step_id"], "status": row["status"]}
+        for row in conn.execute(
+            "SELECT step_id, status FROM workflow_steps WHERE workflow_id=? "
+            "ORDER BY rowid", (workflow_id,)
+        ).fetchall()
+        if row["step_id"] not in accepts_ids and row["status"] not in STEP_DONE
+    ]
+    if not remaining:
+        return None
+    return _blocker(
+        "sibling_steps_incomplete",
+        "workflow still has incomplete steps: "
+        + ", ".join(f"{step['step_id']} ({step['status']})" for step in remaining),
+        workflow_id=workflow_id,
+        steps=remaining,
+    )
+
+
+def evaluate_task_readiness(
+    conn: sqlite3.Connection,
+    task_id: str,
+    phase: ReadinessPhase,
+    *,
+    workflow_id: str | None = None,
+    exclude_workflow_id: str | None = None,
+) -> TaskReadiness:
+    """Return the phase's blockers, in the exact order callers rely on.
+
+    Read-only: never writes or commits. ``workflow_id`` narrows child-task
+    checks to one execution (defaults to the latest workflow);
+    ``exclude_workflow_id`` lets acceptance ignore the workflow being accepted.
+    """
+    phase = ReadinessPhase(phase)
+    task = conn.execute(
+        "SELECT status, issue_board_enabled FROM tasks WHERE id=?", (task_id,)
+    ).fetchone()
+    if task is None:
+        blockers = [_blocker("task_missing", f"task {task_id} not found",
+                             task_id=task_id)]
+        return TaskReadiness(phase=phase, blockers=tuple(blockers))
+
+    latest = _latest_workflow(conn, task_id)
+    latest_id = latest["id"] if latest is not None else None
+    scoped_id = workflow_id or latest_id
+    blockers: list[ReadinessBlocker] = []
+
+    if phase is ReadinessPhase.ENTER_REVIEW:
+        if task["status"] not in ("in_progress", "todo"):
+            blockers.append(_blocker(
+                "task_not_in_progress",
+                f"task {task_id} is not in progress",
+                task_id=task_id, status=task["status"]))
+        child = _stuck_child_blocker(conn, task_id, scoped_id)
+        if child is not None:
+            blockers.append(child)
+        blockers.extend(_board_blockers(
+            conn, task_id, require_decided=False))
+        if latest is not None and latest["status"] != "done":
+            blockers.append(_blocker(
+                "workflow_not_done",
+                f"workflow {latest['id']} is not done",
+                task_id=task_id, workflow_id=latest["id"],
+                status=latest["status"]))
+    else:
+        running = _running_workflow_blocker(
+            conn, task_id, exclude_workflow_id)
+        if running is not None:
+            blockers.append(running)
+        child = _stuck_child_blocker(conn, task_id, scoped_id)
+        if child is not None:
+            blockers.append(child)
+        blockers.extend(_board_blockers(
+            conn, task_id, require_decided=True))
+        if phase is ReadinessPhase.ACCEPTANCE and scoped_id:
+            siblings = _sibling_steps_blocker(conn, scoped_id)
+            if siblings is not None:
+                blockers.append(siblings)
+
+    return TaskReadiness(phase=phase, blockers=tuple(blockers))

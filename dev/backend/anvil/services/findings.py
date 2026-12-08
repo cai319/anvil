@@ -749,6 +749,57 @@ def board_summary(conn: sqlite3.Connection, task_id: str) -> dict:
     }
 
 
+def task_review_blockers(conn: sqlite3.Connection, task_id: str, *,
+                         require_decided: bool) -> list[dict]:
+    """Structured board/finding blockers for task readiness (read-only probe).
+
+    ``require_decided=False`` is the "enter review" hand-off: a completed board
+    is enough, submitted findings may still await a human decision.
+    ``require_decided=True`` is final review/acceptance: every finding must be
+    confirmed or marked false-positive. Disabled boards never block.
+
+    Returns ``{code, message, evidence}`` dicts (possibly empty). The prose is
+    the stable contract shared with ``assert_ready_for_task_review``.
+    """
+    task = conn.execute(
+        "SELECT issue_board_enabled FROM tasks WHERE id=?", (task_id,)
+    ).fetchone()
+    if task is None or not task["issue_board_enabled"]:
+        return []
+    board = _board_row(conn, task_id)
+    board_status = str(board["status"]) if board is not None else None
+    if board_status != "completed":
+        return [{
+            "code": "issue_board_not_completed",
+            "message": (
+                "issue board is not completed; finish all findings and mark the "
+                "board complete before approving the task"),
+            "evidence": {"task_id": task_id, "board_status": board_status},
+        }]
+    if not require_decided:
+        return []
+    rows = conn.execute(
+        "SELECT status, COUNT(*) AS n FROM task_findings WHERE task_id=? "
+        "AND status NOT IN ('confirmed','false_positive') GROUP BY status",
+        (task_id,),
+    ).fetchall()
+    pending = {r["status"]: int(r["n"]) for r in rows}
+    if not pending:
+        return []
+    detail = "、".join(f"{k}={v}" for k, v in sorted(pending.items()))
+    return [{
+        "code": "findings_not_decided",
+        "message": (
+            f"issue board still has unconfirmed findings ({detail}); "
+            "confirm or mark them false-positive before approving the task"),
+        "evidence": {
+            "task_id": task_id,
+            "pending": pending,
+            "pending_count": sum(pending.values()),
+        },
+    }]
+
+
 def assert_ready_for_task_review(conn: sqlite3.Connection, task_id: str) -> None:
     task = _enabled_task(conn, task_id)
     board = _board_row(conn, task_id)
