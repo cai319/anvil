@@ -346,7 +346,7 @@ def _answer_payload(answer, message: str):
 
 def _route_decision_answer(conn, *, task_id: str, sender: str, target: str,
                            reply_to: str | None, message: str,
-                           answer) -> dict | None:
+                           answer, evidence=None) -> dict | None:
     """human 的回复落到 slice 级 pending 决策；非 human 永不清除。
 
     - 带 ``reply_to``：精确答复该决策（必须属于本任务且仍 pending）。
@@ -365,11 +365,13 @@ def _route_decision_answer(conn, *, task_id: str, sender: str, target: str,
                 status_code=409,
                 detail=f"decision {reply_to} is {decision['state']}, not pending")
         return slice_decisions.answer(
-            conn, reply_to, answered_by="human", answer_data=payload)
+            conn, reply_to, answered_by="human", answer_data=payload,
+            evidence=evidence)
     pending = slice_decisions.pending_for_role(conn, task_id, target)
     if len(pending) == 1:
         return slice_decisions.answer(
-            conn, pending[0]["id"], answered_by="human", answer_data=payload)
+            conn, pending[0]["id"], answered_by="human", answer_data=payload,
+            evidence=evidence)
     return None
 
 
@@ -509,10 +511,14 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                 need_reply = False
     answered = None
     if not decision:
-        answered = _route_decision_answer(
-            conn, task_id=tid, sender=sender, target=target,
-            reply_to=str(body.get("reply_to") or "").strip() or None,
-            message=message, answer=body.get("answer"))
+        try:
+            answered = _route_decision_answer(
+                conn, task_id=tid, sender=sender, target=target,
+                reply_to=str(body.get("reply_to") or "").strip() or None,
+                message=message, answer=body.get("answer"),
+                evidence=body.get("evidence"))
+        except services.evidence.EvidenceResolutionError as exc:
+            raise HTTPException(status_code=422, detail=exc.as_dict())
     decision_id: str | None = None
     question_block = None
     if decision:

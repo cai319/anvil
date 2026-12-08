@@ -139,7 +139,44 @@ def packet_has_stale_evidence(packet: dict | None) -> bool:
     return False
 
 
-def escalation_triggers(step: dict, packet: dict | None) -> list[str]:
+def _evidence_resolves(conn: sqlite3.Connection | None,
+                       step: dict, packet: dict | None, *,
+                       task_id: str | None = None,
+                       run_id: str | None = None) -> bool:
+    """True when the step has at least one valid evidence source.
+
+    Explicit packet evidence wins when it resolves. Otherwise the evidence seam
+    autofills from the run worktree / sandbox artifacts / deliverables / existing
+    packets. Callers without a connection keep the legacy "non-empty evidence"
+    behaviour (used by pure unit tests and read-only projections).
+    """
+    entries = [e for e in ((packet or {}).get("evidence") or [])
+               if isinstance(e, dict) and e.get("kind") != "summary"]
+    if conn is None:
+        return bool(entries)
+    from . import evidence as evidence_service
+
+    task_id = task_id or (packet or {}).get("task_id") or step.get("task_id")
+    run_id = step.get("run_id") or run_id or (packet or {}).get("run_id")
+    resolved = evidence_service.resolve_best_effort(
+        conn, entries, task_id=task_id, run_id=run_id) if task_id else \
+        evidence_service.ResolvedEvidence()
+    if resolved.ok:
+        return True
+    if not task_id:
+        return False
+    candidates = evidence_service.autofill(
+        conn, task_id=task_id, step_id=step.get("step_id"), run_id=run_id)
+    if not candidates:
+        return False
+    return evidence_service.resolve_best_effort(
+        conn, candidates, task_id=task_id, run_id=run_id).ok
+
+
+def escalation_triggers(step: dict, packet: dict | None, *,
+                        conn: sqlite3.Connection | None = None,
+                        task_id: str | None = None,
+                        run_id: str | None = None) -> list[str]:
     """Triggers that must stop an AI approval and hand the decision to a human."""
     from . import env_integrity
 
@@ -149,8 +186,8 @@ def escalation_triggers(step: dict, packet: dict | None) -> list[str]:
     if str(step.get("risk_level") or "normal") == "critical":
         triggers.add("high_risk")
     evidence = (packet or {}).get("evidence") or []
-    explicit = [e for e in evidence if e.get("kind") != "summary"]
-    if step.get("evidence_required") and not explicit:
+    if step.get("evidence_required") and not _evidence_resolves(
+            conn, step, packet, task_id=task_id, run_id=run_id):
         triggers.add("evidence_missing")
     if any(not e.get("fresh", True) for e in evidence):
         triggers.add("evidence_stale")
@@ -366,6 +403,39 @@ def set_packet_artifact(conn: sqlite3.Connection, packet_id: str,
         "UPDATE gate_packets SET artifact_json=?, evidence_json=?, "
         "evidence_digest=? WHERE id=?",
         (jdumps(bundle), jdumps(entries), _digest(entries), packet_id))
+
+
+def attach_packet_evidence(conn: sqlite3.Connection, packet_id: str,
+                           entries: list[dict]) -> None:
+    """Append resolved evidence refs to an existing packet (additive).
+
+    Used when a decider supplies evidence at answer time: the packet keeps one
+    evidence list and digest, so the decision record can reference exactly what
+    it was deciding on.
+    """
+    row = conn.execute(
+        "SELECT evidence_json FROM gate_packets WHERE id=?", (packet_id,)
+    ).fetchone()
+    if row is None:
+        return
+    current = jloads(row["evidence_json"] or "[]", [])
+    seen = {(str(e.get("kind")), str(e.get("ref")))
+            for e in current if isinstance(e, dict)}
+    changed = False
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        key = (str(entry.get("kind")), str(entry.get("ref")))
+        if key in seen:
+            continue
+        seen.add(key)
+        current.append(entry)
+        changed = True
+    if not changed:
+        return
+    conn.execute(
+        "UPDATE gate_packets SET evidence_json=?, evidence_digest=? WHERE id=?",
+        (jdumps(current), _digest(current), packet_id))
 
 
 def decisions_for_step(conn: sqlite3.Connection, workflow_id: str, step_id: str) -> list[dict]:

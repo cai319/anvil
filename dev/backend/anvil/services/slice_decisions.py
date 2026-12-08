@@ -255,11 +255,13 @@ def pending_for_role(conn: sqlite3.Connection, task_id: str,
 
 
 def answer(conn: sqlite3.Connection, decision_id: str, *,
-           answered_by: str = "human", answer_data: Any = None) -> dict:
+           answered_by: str = "human", answer_data: Any = None,
+           evidence: list | None = None, run_id: str | None = None) -> dict:
     """把 pending 决策标为 answered，记录答复人/时间/答复内容。
 
+    可选 ``evidence`` 引用经证据 seam 校验后附加到答复 JSON（additive）。
     只允许 pending → answered；其它状态抛 :class:`InvalidQuestions`（沿用同一
-    契约错误类型，由 API 映射为 400/409）。
+    契约错误类型，由 API 映射为 400/409）。证据解析失败时保留 pending 状态。
     """
     item = get(conn, decision_id)
     if item is None:
@@ -269,6 +271,18 @@ def answer(conn: sqlite3.Connection, decision_id: str, *,
             f"decision {decision_id} is {item['state']}, not pending")
     now = now_iso()
     payload = answer_data if answer_data is not None else {"text": ""}
+    if evidence is not None:
+        from . import evidence as evidence_service
+
+        resolved = evidence_service.resolve(
+            conn, evidence, task_id=item["task_id"],
+            run_id=run_id or item.get("run_id"))
+        entries = resolved.as_entries()
+        if entries:
+            if isinstance(payload, dict):
+                payload = {**payload, "evidence": entries}
+            else:
+                payload = {"answer": payload, "evidence": entries}
     cur = conn.execute(
         "UPDATE decision_requests SET state='answered', answer_json=?, "
         "answered_by=?, answered_at=? WHERE id=? AND state='pending'",
