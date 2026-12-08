@@ -21,6 +21,7 @@ from anvil.services.sandbox_worker import SandboxJobWorker
 from anvil.util import ConflictError, now_iso
 
 from tests.conftest import advance_workflow_n as _advance, get_workflow_step as _step
+from tests.mention_test_support import assert_mention_intent, last_mention_payload
 
 WF = {
     "steps": [
@@ -308,13 +309,8 @@ def test_weakening_replan_escalates_to_human(replan_env, weakening):
     assert escalations[0]["payload"]["weakening"][0]["type"]
     assert _mention_targets(conn)[-1] == "human"
     # E4b: replan approval is an actionable todo via REPLAN_APPROVAL context.
-    row = conn.execute(
-        "SELECT payload_json FROM activities WHERE task_id='T10' AND kind='mention' "
-        "ORDER BY id DESC LIMIT 1").fetchone()
-    payload = json.loads(row["payload_json"])
-    assert payload["reply_required"] is True
-    assert payload["park_run"] is True
-    assert "context" not in payload
+    payload = last_mention_payload(conn, "T10")
+    assert_mention_intent(payload, reply_required=True, park_run=True)
     body = inbox.collect(conn)
     item = next(i for i in body["items"] if i["kind"] == "mention")
     assert item["meta"]["reply_required"] is True

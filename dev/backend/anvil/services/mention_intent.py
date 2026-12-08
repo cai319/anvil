@@ -137,9 +137,10 @@ def _text(value: Any) -> str:
 def _normalize_question(raw: Any) -> dict | None:
     """Lenient per-question normalization mirroring frontend ``normalizeQuestion``.
 
-    Drops malformed questions: no text, no options list, fewer than two or
-    more than four unique keyed options.  ``recommend`` is optional and only
-    kept when it names a surviving option key.
+    Drops malformed questions: no text, no options list, or fewer than two unique
+    keyed options.  Surplus valid options are truncated to four, as the frontend
+    does (``options.slice(0, 4)``).  ``recommend`` is optional and only kept when
+    it names a surviving option key.
     """
     if not isinstance(raw, dict):
         return None
@@ -157,8 +158,9 @@ def _normalize_question(raw: Any) -> dict | None:
             continue
         seen.add(key)
         options.append({"key": key, "text": label})
-    if not MIN_OPTIONS <= len(options) <= MAX_OPTIONS:
+    if len(options) < MIN_OPTIONS:
         return None
+    options = options[:MAX_OPTIONS]
     recommend = _text(raw.get("recommend"))
     raw_id = raw.get("id")
     why = _text(raw.get("why")) or None
@@ -173,9 +175,7 @@ def _normalize_question(raw: Any) -> dict | None:
 
 def _normalize_questions_lenient(questions: list[Any]) -> list[dict]:
     kept = [q for q in (_normalize_question(raw) for raw in questions) if q]
-    if not MIN_QUESTIONS <= len(kept) <= MAX_QUESTIONS:
-        return []
-    return kept
+    return kept[:MAX_QUESTIONS]
 
 
 def parse_question_block(message: str | None, *, strict: bool) -> QuestionBlock:
@@ -184,7 +184,8 @@ def parse_question_block(message: str | None, *, strict: bool) -> QuestionBlock:
     No block -> ``none``.  Strict parsing (``--decision``) reuses
     :func:`slice_decisions.validate_questions`; any violation yields
     ``invalid`` plus a diagnostic.  Lenient parsing mirrors the frontend: it
-    drops malformed questions and is renderable only when 1-3 survive.
+    drops malformed questions, truncates each to four options and the batch to
+    three questions, and is renderable when any question survives.
     ``questions_present`` is true whenever the raw block lists any question,
     even if none render.
     """
@@ -248,7 +249,8 @@ def _value(value: Any) -> Any:
     return value.value if isinstance(value, Enum) else value
 
 
-def classify(*, target: str, message: str, context: Any = None,
+def classify(*, target: str, message: str,
+             context: MentionContext | str | None = None,
              event: str | None = None, need_reply: bool = False,
              notify: bool = False, park: bool = False,
              decision: bool = False, decision_id: str | None = None,
@@ -259,6 +261,11 @@ def classify(*, target: str, message: str, context: Any = None,
     ``need_reply``, actionable event/context, then notification.  ``clarify``
     is deliberately not an input: it is a payload/UI context only.  A reply
     always implies parking the sender's run.
+
+    ``notify`` is the explicit default marker (an approved spec interface): it
+    keeps the result a notification, but structural reply signals -- a decision,
+    a renderable/invalid block, ``need_reply``, or an actionable event/context --
+    take precedence over it.
     """
     block = (question_block if question_block is not None
              else parse_question_block(message, strict=False))

@@ -21,6 +21,7 @@ from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
 from tests.conftest import advance_workflow as _advance, find_step as _step
+from tests.mention_test_support import assert_mention_intent, last_mention_payload
 
 pytest.importorskip("anvil.graph")
 
@@ -445,12 +446,9 @@ def test_final_review_notification_uses_real_sender(conn):
         "WHERE task_id='T1' AND kind='mention' ORDER BY id DESC LIMIT 1").fetchone()
     assert row is not None
     assert row["role_slug"] == "cindy"
-    payload = json.loads(row["payload_json"])
-    assert payload["target"] == "human"
     # E4a: final review is a parked notification, not an inbox todo.
-    assert payload["reply_required"] is False
-    assert payload["park_run"] is True
-    assert "context" not in payload
+    assert_mention_intent(
+        json.loads(row["payload_json"]), reply_required=False, park_run=True)
 
 
 def test_notification_sender_prefers_assignee_creator(conn):
@@ -1024,15 +1022,8 @@ def test_task_submit_notifies_human_as_parked_review_request(conn):
     conn.commit()
     tasks_service.submit(conn, "T1", summary="完成", role=None)
 
-    row = conn.execute(
-        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
-        "ORDER BY id DESC LIMIT 1").fetchone()
-    assert row is not None
-    payload = json.loads(row["payload_json"])
-    assert payload["target"] == "human"
-    assert payload["reply_required"] is False
-    assert payload["park_run"] is True
-    assert "context" not in payload
+    payload = last_mention_payload(conn, "T1")
+    assert_mention_intent(payload, reply_required=False, park_run=True)
 
 
 def test_task_review_rejects_running_workflow(conn):
@@ -1085,18 +1076,13 @@ def test_rework_exhausted_retry_resets_on_reject_targets(conn):
     assert steps["D1"]["status"] == "failed"
     assert steps["D1"]["failure_reason"] == "rework_exhausted"
     assert steps["S1"]["status"] == "approved"
-    row = conn.execute(
-        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
-        "ORDER BY id DESC LIMIT 1").fetchone()
-    payload = json.loads(row["payload_json"])
+    payload = last_mention_payload(conn, "T1")
     message = payload["message"]
     assert "跳棋" in message
     assert "继续返工" in message and "最近反馈" in message
     # E4b: rework-exhausted escalation is an actionable todo with a persisted event.
-    assert payload["reply_required"] is True
-    assert payload["park_run"] is True
-    assert payload["event"] == "rework_exhausted"
-    assert "context" not in payload
+    assert_mention_intent(payload, reply_required=True, park_run=True,
+                          event="rework_exhausted")
     body = inbox.collect(conn)
     item = next(i for i in body["items"] if i["kind"] == "mention"
                 and i["meta"].get("event") == "rework_exhausted")
@@ -1116,15 +1102,8 @@ def test_final_review_reject_without_assignee_is_an_actionable_todo(conn):
 
     tasks_service.review(conn, "T1", False, role="human", feedback="请返工")
 
-    row = conn.execute(
-        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
-        "ORDER BY id DESC LIMIT 1").fetchone()
-    assert row is not None
-    payload = json.loads(row["payload_json"])
-    assert payload["target"] == "human"
-    assert payload["reply_required"] is True
-    assert payload["park_run"] is True
-    assert "context" not in payload
+    payload = last_mention_payload(conn, "T1")
+    assert_mention_intent(payload, reply_required=True, park_run=True)
 
     body = inbox.collect(conn)
     item = next(i for i in body["items"] if i["kind"] == "mention")
@@ -1144,15 +1123,8 @@ def test_self_delegation_submit_to_human_is_an_actionable_todo(conn):
 
     tasks_service.submit(conn, "C-DEL", summary="PoC 完成", role="pm")
 
-    row = conn.execute(
-        "SELECT payload_json FROM activities WHERE task_id='C-DEL' AND kind='mention' "
-        "ORDER BY id DESC LIMIT 1").fetchone()
-    assert row is not None
-    payload = json.loads(row["payload_json"])
-    assert payload["target"] == "human"
-    assert payload["reply_required"] is True
-    assert payload["park_run"] is True
-    assert "context" not in payload
+    payload = last_mention_payload(conn, "C-DEL")
+    assert_mention_intent(payload, reply_required=True, park_run=True)
 
     # The child task is in_review, so the surface is its review todo.
     body = inbox.collect(conn)

@@ -1,8 +1,6 @@
 """派遣子任务：来源 task 下的非阻塞 child、共享 workspace、幂等与深度保护。"""
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from anvil import config
@@ -10,6 +8,8 @@ from anvil.db import connect
 from anvil.services import dispatch
 from anvil.services import tasks as tasks_service
 from anvil.util import now_iso
+
+from tests.mention_test_support import assert_mention_intent, last_mention_payload
 
 pytest.importorskip("anvil.graph")
 
@@ -326,15 +326,8 @@ def test_dispatch_completion_mention_is_a_parked_notification(env):
         conn, d, target["id"], "done", "done", None)
     conn.commit()
 
-    row = conn.execute(
-        "SELECT payload_json FROM activities WHERE task_id=? AND kind='mention' "
-        "ORDER BY id DESC LIMIT 1", (source["id"],)).fetchone()
-    assert row is not None
-    payload = json.loads(row["payload_json"])
-    assert payload["target"] == "human"
-    assert payload["reply_required"] is False
-    assert payload["park_run"] is True
-    assert "context" not in payload
+    payload = last_mention_payload(conn, source["id"])
+    assert_mention_intent(payload, reply_required=False, park_run=True)
 
 
 def test_dispatch_notification_failure_can_retry(env, monkeypatch):

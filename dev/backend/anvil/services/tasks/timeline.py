@@ -362,11 +362,10 @@ def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
     if last is None:
         return False
     payload = last.get("payload") or {}
-    # last_mention 已按 parking 语义过滤；显式 ``park_run=false`` 的提及不是等待。
-    # Legacy 纯文本 @human 没有标志，读时归一为 parked，故意保留旧 run 的挂起，
-    # 避免升级后调度器自动恢复仍在等人工的旧 planner run。
-    if not mention_intent.resolve(payload).park_run:
-        return False
+    # ``last_mention`` already filters with ``parked_sql()``: explicit
+    # ``park_run=false`` mentions never get here, while legacy plain mentions
+    # without flags intentionally stay parked so an upgrade does not
+    # auto-recover runs that were still waiting on a human.
     # 新 slice 级决策路径优先：决策提及不参与旧启发式。
     if payload.get("decision_id"):
         return False

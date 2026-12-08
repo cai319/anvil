@@ -165,14 +165,23 @@ def test_lenient_all_questions_malformed_is_invalid_but_present():
     assert block.questions_present is True
 
 
-def test_lenient_drops_question_with_too_few_or_too_many_options():
+def test_lenient_drops_question_with_too_few_options():
     few = _question(id="few", options=[{"key": "a", "text": "A"}])
+    block = parse_question_block(
+        _message({"questions": [few]}), strict=False)
+    assert block.status is QuestionBlockStatus.INVALID
+    assert block.questions_present is True
+
+
+def test_lenient_question_with_more_than_four_options_keeps_first_four():
     many = _question(id="many", options=[
         {"key": k, "text": k} for k in ("a", "b", "c", "d", "e")])
     block = parse_question_block(
-        _message({"questions": [few, many]}), strict=False)
-    assert block.status is QuestionBlockStatus.INVALID
+        _message({"questions": [many]}), strict=False)
+    assert block.status is QuestionBlockStatus.RENDERABLE
     assert block.questions_present is True
+    assert [o["key"] for o in block.questions[0]["options"]] == [
+        "a", "b", "c", "d"]
 
 
 def test_lenient_dedupes_option_keys():
@@ -186,11 +195,31 @@ def test_lenient_dedupes_option_keys():
     assert [o["key"] for o in block.questions[0]["options"]] == ["a", "b"]
 
 
-def test_lenient_more_than_three_valid_questions_is_invalid():
-    payload = {"questions": [_question(id=f"q{i}") for i in range(4)]}
+def test_lenient_more_than_three_valid_questions_keeps_first_three():
+    payload = {"questions": [
+        _question(id=f"q{i}", text=f"Question {i}") for i in range(4)]}
     block = parse_question_block(_message(payload), strict=False)
-    assert block.status is QuestionBlockStatus.INVALID
+    assert block.status is QuestionBlockStatus.RENDERABLE
     assert block.questions_present is True
+    assert [q["id"] for q in block.questions] == ["q0", "q1", "q2"]
+
+
+def test_lenient_limits_match_frontend_slice_behavior():
+    """Lenient parsing keeps what the frontend renders: 3 questions, 4 options.
+
+    The frontend normalizes every question, drops malformed ones, then applies
+    ``questions.slice(0, 3)`` and ``options.slice(0, 4)``.  The server must not
+    call such a block invalid while the UI still renders cards.
+    """
+    payload = {"questions": [
+        _question(id=f"q{i}", text=f"Question {i}", options=[
+            {"key": k, "text": k} for k in ("a", "b", "c", "d", "e")])
+        for i in range(4)]}
+    block = parse_question_block(_message(payload), strict=False)
+    assert block.status is QuestionBlockStatus.RENDERABLE
+    assert block.questions_present is True
+    assert len(block.questions) == 3
+    assert all(len(q["options"]) == 4 for q in block.questions)
 
 
 # ---------------------------------------------------------------------------

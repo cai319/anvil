@@ -14,6 +14,8 @@ from anvil.db import connect
 from anvil.services import clarification, inbox, roles, task_workspace, tasks
 from anvil.util import ConflictError, new_id, now_iso
 
+from tests.mention_test_support import assert_mention_intent, last_mention_payload
+
 
 def _task(conn, tid: str = "T1", **fields) -> dict:
     now = now_iso()
@@ -298,16 +300,9 @@ def test_brief_changed_notice_is_an_actionable_todo(conn):
     run = dict(conn.execute("SELECT * FROM runs").fetchone())
     clarification.notify_brief_changed(conn, run, "简报在规划开始后已变更")
 
-    row = conn.execute(
-        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
-        "ORDER BY id DESC LIMIT 1").fetchone()
-    assert row is not None
-    payload = json.loads(row["payload_json"])
-    assert payload["target"] == "human"
-    assert payload["reply_required"] is True
-    assert payload["park_run"] is True
-    assert payload["event"] == "run.brief_changed"
-    assert "context" not in payload
+    payload = last_mention_payload(conn, "T1")
+    assert_mention_intent(payload, reply_required=True, park_run=True,
+                          event="run.brief_changed")
 
     body = inbox.collect(conn)
     item = next(i for i in body["items"] if i["kind"] == "mention"
@@ -328,16 +323,9 @@ def test_mark_stale_after_task_change(conn):
     events = [r["event_type"] for r in conn.execute(
         "SELECT event_type FROM events WHERE task_id='T1'")]
     assert "clarification.stale" in events
-    row = conn.execute(
-        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
-        "ORDER BY id DESC LIMIT 1").fetchone()
-    assert row is not None
-    payload = json.loads(row["payload_json"])
+    payload = last_mention_payload(conn, "T1")
     # E4b: stale reminder is an actionable todo (CLARIFICATION_STALE context).
-    assert payload["target"] == "human"
-    assert payload["reply_required"] is True
-    assert payload["park_run"] is True
-    assert "context" not in payload
+    assert_mention_intent(payload, reply_required=True, park_run=True)
     body = inbox.collect(conn)
     item = next(i for i in body["items"] if i["kind"] == "mention")
     assert item["meta"]["reply_required"] is True
@@ -552,6 +540,41 @@ def test_switch_on_restores_any_mention_counting(conn, monkeypatch):
     assert clarification.get_state(conn, "T1")["round"] == 1
     tasks.mention(conn, "T1", "cindy", "human", marker)
     assert clarification.get_state(conn, "T1")["round"] == 2
+
+
+def test_round_counting_uses_shared_question_block_parser(conn):
+    """Round counting keeps its meaning through the shared mention_intent parser.
+
+    Valid batches count; malformed JSON and empty question lists do not; a
+    non-empty list whose questions are all structurally invalid still counts as
+    a batch (``questions_present``), matching the pre-v1.82 definition.
+    """
+    _task(conn)
+    clarification.start(conn, "T1")
+    valid = ("```anvil-questions\n{\"questions\":[{\"text\":\"范围？\","
+             "\"options\":[{\"key\":\"A\",\"text\":\"甲\"},"
+             "{\"key\":\"B\",\"text\":\"乙\"}],\"recommend\":\"A\"}]}\n```")
+    malformed = "```anvil-questions\n{不是 JSON}\n```"
+    empty = "```anvil-questions\n{\"questions\":[]}\n```"
+    optionless = "```anvil-questions\n{\"questions\":[{\"text\":\"范围？\"}]}\n```"
+
+    tasks.mention(conn, "T1", "cindy", "human", malformed, run_id="r-bad")
+    tasks.mention(conn, "T1", "cindy", "human", empty, run_id="r-empty")
+    assert clarification.get_state(conn, "T1")["round"] == 0
+    tasks.mention(conn, "T1", "cindy", "human", optionless,
+                  run_id="r-optionless")
+    assert clarification.get_state(conn, "T1")["round"] == 1
+    tasks.mention(conn, "T1", "cindy", "human", valid, run_id="r-valid")
+    assert clarification.get_state(conn, "T1")["round"] == 2
+
+    # The shared parser preserves the two distinct meanings: a present but
+    # unrenderable question list is not None, while malformed/empty are.
+    assert clarification._question_block_questions(malformed) is None
+    assert clarification._question_block_questions(empty) is None
+    assert clarification._question_block_questions(optionless) == []
+    assert clarification._has_malformed_question_block(malformed) is True
+    assert clarification._has_malformed_question_block(empty) is True
+    assert clarification._has_malformed_question_block(optionless) is False
 
 
 def test_malformed_question_block_warns_without_counting(conn):

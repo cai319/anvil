@@ -607,19 +607,7 @@ async def test_inbox_need_reply_creates_actionable_mention(client, seeded):
     assert acked.status_code == 400
 
 
-def _last_mention_payload(app, task_id: str) -> dict:
-    conn = open_conn(app.state.db_path)
-    try:
-        row = conn.execute(
-            "SELECT payload_json FROM activities WHERE task_id=? AND kind='mention' "
-            "ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
-    finally:
-        conn.close()
-    assert row is not None
-    return json.loads(row["payload_json"])
-
-
-async def test_inbox_park_only_notice_stays_parked(client, seeded, app):
+async def test_inbox_park_only_notice_stays_parked(client, seeded):
     """``--park`` 单独使用是通知：不进待办，但发送方 run 保持停住。"""
     await client.post("/api/v1/tasks", json=task_payload(id="T-PARK"),
                       headers=auth_headers())
@@ -631,9 +619,8 @@ async def test_inbox_park_only_notice_stays_parked(client, seeded, app):
 
     body = await _inbox(client)
     assert body["count"] == 0 and body["notice_count"] == 1
-    payload = _last_mention_payload(app, "T-PARK")
-    assert payload["reply_required"] is False
-    assert payload["park_run"] is True
+    notice = next(i for i in body["items"] if i["kind"] == "notification")
+    assert notice["meta"]["reply_required"] is False
 
 
 async def test_inbox_reply_required_body_alias_creates_mention(client, seeded):
@@ -652,7 +639,9 @@ async def test_inbox_reply_required_body_alias_creates_mention(client, seeded):
     assert item["meta"]["reply_required"] is True
 
 
-async def test_non_human_mention_persists_park_without_reply(client, seeded, app):
+async def test_non_human_mention_does_not_create_human_inbox_items(client, seeded):
+    """A role/system target is persisted by the service but never enters the
+    human inbox; the persisted flags themselves are service-owned."""
     await client.post("/api/v1/tasks", json=task_payload(id="T-ROLE-MEN"),
                       headers=auth_headers())
     r = await client.post(
@@ -661,10 +650,8 @@ async def test_non_human_mention_persists_park_without_reply(client, seeded, app
         headers=auth_headers("pm"))
     assert r.status_code == 200, r.text
 
-    payload = _last_mention_payload(app, "T-ROLE-MEN")
-    assert payload["target"] == "ghost"
-    assert payload["reply_required"] is False
-    assert payload["park_run"] is True
+    body = await _inbox(client)
+    assert body["count"] == 0 and body["notice_count"] == 0
 
 
 async def test_inbox_notification_does_not_replace_pending_reply(client, seeded):

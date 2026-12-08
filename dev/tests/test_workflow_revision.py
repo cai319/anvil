@@ -12,6 +12,8 @@ from anvil.services import leases as leases_service
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
 
+from tests.mention_test_support import assert_mention_intent, last_mention_payload
+
 WF = {
     "steps": [
         {"id": "P1", "title": "切片计划", "role": "lead", "kind": "plan_slices"},
@@ -101,15 +103,8 @@ def test_revision_draft_ready_mention_is_a_parked_notification(revision_env):
     }
     board_service.create_revision_draft(conn, wid, intent, "补一轮", "cindy")
 
-    row = conn.execute(
-        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
-        "ORDER BY id DESC LIMIT 1").fetchone()
-    assert row is not None
-    payload = json.loads(row["payload_json"])
-    assert payload["target"] == "human"
-    assert payload["reply_required"] is False
-    assert payload["park_run"] is True
-    assert "context" not in payload
+    payload = last_mention_payload(conn, "T1")
+    assert_mention_intent(payload, reply_required=False, park_run=True)
 
 
 def test_append_two_slices_while_current_slice_running(revision_env):

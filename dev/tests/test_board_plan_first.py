@@ -1,12 +1,12 @@
 """P1-0：agent 创建带 source_task 的草案；approve 落在父任务下并带 assignees/deps/验收/反馈路径。"""
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from anvil.db import connect
 from anvil.services import board as board_service
+
+from tests.mention_test_support import assert_mention_intent, last_mention_payload
 
 pytest.importorskip("anvil.graph")
 
@@ -61,15 +61,8 @@ def test_assignee_addition_draft_ready_mention_is_a_parked_notification(conn):
     board_service.propose_assignee_additions(
         conn, "T1", "cindy", ["security-auditor"], "缺少安全审计能力")
 
-    row = conn.execute(
-        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
-        "ORDER BY id DESC LIMIT 1").fetchone()
-    assert row is not None
-    payload = json.loads(row["payload_json"])
-    assert payload["target"] == "human"
-    assert payload["reply_required"] is False
-    assert payload["park_run"] is True
-    assert "context" not in payload
+    payload = last_mention_payload(conn, "T1")
+    assert_mention_intent(payload, reply_required=False, park_run=True)
 
 
 def test_role_suggestion_rejection_without_roles_is_an_actionable_todo(conn):
@@ -83,16 +76,9 @@ def test_role_suggestion_rejection_without_roles_is_an_actionable_todo(conn):
     # so exercise the producer's surviving inbox item directly.
     board_service.reject(conn, draft["id"])
 
-    row = conn.execute(
-        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
-        "ORDER BY id DESC LIMIT 1").fetchone()
-    assert row is not None
-    payload = json.loads(row["payload_json"])
-    assert payload["target"] == "human"
-    assert payload["reply_required"] is True
-    assert payload["park_run"] is True
-    assert payload["event"] == "role_suggestion_rejected"
-    assert "context" not in payload
+    payload = last_mention_payload(conn, "T1")
+    assert_mention_intent(payload, reply_required=True, park_run=True,
+                          event="role_suggestion_rejected")
 
     body = inbox.collect(conn)
     item = next(i for i in body["items"] if i["kind"] == "mention"

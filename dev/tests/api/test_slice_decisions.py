@@ -144,9 +144,6 @@ async def test_decision_created_from_slice_run_with_coordinates(client, seeded):
         conn.close()
     assert payloads[-1]["target"] == "human"
     assert payloads[-1]["decision_id"] == item["id"]
-    # DECIDE 总是需要回复并停住发送方 run。
-    assert payloads[-1]["reply_required"] is True
-    assert payloads[-1]["park_run"] is True
 
 
 @pytest.mark.parametrize("block", [

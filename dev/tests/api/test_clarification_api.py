@@ -470,7 +470,7 @@ async def test_clarify_flag_only_during_clarification_and_questions_remain_actio
     assert after["payload"].get("reply_required") is True
 
 
-async def test_clarification_progress_mention_is_a_notification(client, seeded, app):
+async def test_clarification_progress_mention_is_a_notification(client, seeded):
     """Clarify 只是上下文：澄清期不含问题块的进度消息不强制回复。"""
     tid = await _create_task(client, "T-CLAR-PROGRESS")
     await _dispatch(client, tid)
@@ -479,13 +479,12 @@ async def test_clarification_progress_mention_is_a_notification(client, seeded, 
         json={"target": "human", "message": "补充说明：进度正常，不提问"})
     assert r.status_code == 200, r.text
 
-    conn = open_conn(app.state.db_path)
-    try:
-        payload = json.loads(conn.execute(
-            "SELECT payload_json FROM activities WHERE task_id=? AND kind='mention' "
-            "ORDER BY id DESC LIMIT 1", (tid,)).fetchone()["payload_json"])
-    finally:
-        conn.close()
+    timeline = (await client.get(
+        f"{API}/tasks/{tid}/timeline", headers=auth_headers())).json()
+    row = next(e for e in timeline
+               if e["kind"] == "mention"
+               and e["payload"].get("message") == "补充说明：进度正常，不提问")
+    payload = row["payload"]
     assert payload["clarify"] is True
     assert payload["reply_required"] is False
     assert payload["park_run"] is False

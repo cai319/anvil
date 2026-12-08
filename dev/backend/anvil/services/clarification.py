@@ -20,7 +20,8 @@ from typing import Any
 
 from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
-from . import ledger, roles as roles_service, task_workspace, tasks as tasks_service, weights
+from . import (ledger, mention_intent, roles as roles_service,
+               task_workspace, tasks as tasks_service, weights)
 from .mention_intent import MentionContext, payload_with_intent
 
 STATUSES = ("none", "in_progress", "confirmed", "skipped", "stale")
@@ -1029,23 +1030,22 @@ def enforce_plan_shape(conn: sqlite3.Connection, task_id: str, tree: dict) -> No
 
 
 def _question_block_questions(message: str) -> list[Any] | None:
-    """解析消息里的结构化问题块；无块、无效或为空返回 None。"""
-    match = QUESTION_BLOCK_RE.search(message or "")
-    if match is None:
-        return None
-    try:
-        payload = json.loads(match.group(1).strip())
-    except (TypeError, ValueError):
-        return None
-    questions = payload.get("questions") if isinstance(payload, dict) else None
-    return questions if isinstance(questions, list) and questions else None
+    """解析消息里的结构化问题块；无块或 questions 为空时返回 None。
+
+    使用 ``mention_intent`` 的共享 lenient parser，保证轮次统计与收件箱/UI
+    对「块是否存在」的理解一致：非空 raw questions 列表即使没有任何题能渲染，
+    也返回空列表（不是 None）。
+    """
+    block = mention_intent.parse_question_block(message, strict=False)
+    return block.questions if block.questions_present else None
 
 
 def _has_malformed_question_block(message: str) -> bool:
     """消息带 anvil-questions 块，但块不是合法 JSON / 没有非空 questions。"""
     if QUESTION_BLOCK_RE.search(message or "") is None:
         return False
-    return _question_block_questions(message) is None
+    block = mention_intent.parse_question_block(message, strict=False)
+    return not block.questions_present
 
 
 def _rounds_any_mention() -> bool:
