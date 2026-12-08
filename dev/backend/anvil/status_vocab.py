@@ -125,6 +125,20 @@ class DispatchStatus(str, Enum):
     cancelled = "cancelled"
 
 
+class MentionState(str, Enum):
+    """``@human`` 提醒的生命周期状态（timeline payload 的 ``mention_state``）。
+
+    由 ``services.mention_lifecycle`` 解析；带 ``decision_id`` 的决策提及归
+    ADR-0008 的状态机，不产生本字段。成员名沿用 lifecycle 模块既有的
+    ``MentionState.LIVE`` 等写法，字符串值才是 API 契约。
+    """
+
+    LIVE = "live"
+    ANSWERED = "answered"
+    SUPERSEDED = "superseded"
+    SUPPRESSED = "suppressed"
+
+
 # ---- ordered tuples (stable for codegen and tests) -----------------------
 
 TASK_STATUSES: tuple[str, ...] = tuple(status.value for status in TaskStatus)
@@ -140,3 +154,5 @@ SANDBOX_JOB_STATUSES: tuple[str, ...] = tuple(
     status.value for status in SandboxJobStatus)
 DISPATCH_STATUSES: tuple[str, ...] = tuple(
     status.value for status in DispatchStatus)
+MENTION_STATES: tuple[str, ...] = tuple(
+    state.value for state in MentionState)

@@ -653,51 +653,6 @@ async def test_inbox_invalid_question_block_is_mention_with_diagnostic(client, s
     assert row["payload"]["invalid_question"]
 
 
-async def test_timeline_mention_payload_exposes_lifecycle_state(client, seeded):
-    """Timeline human mentions carry the resolved lifecycle state (L3).
-
-    The read model resolves each mention in task scope: an unanswered mention is
-    ``live``; a mention followed by a direct human reply is ``answered``.  The
-    payload stays additive -- the existing intent flags are untouched.
-    """
-    await client.post("/api/v1/tasks", json=task_payload(id="T-LC"),
-                      headers=auth_headers())
-    await client.post(
-        "/api/v1/tasks/T-LC/mention",
-        json={"target": "human", "message": "请确认规则", "need_reply": True},
-        headers=auth_headers("pm"))
-    # 自然人评论回复：该条 mention 变为 answered。
-    await client.post(
-        "/api/v1/tasks/T-LC/comment",
-        json={"body": "确认：可以继续"},
-        headers=human_headers())
-    # 回复之后的新提醒仍无人回应，保持 live。
-    await client.post(
-        "/api/v1/tasks/T-LC/mention",
-        json={"target": "human", "message": "这条还没人回", "need_reply": True},
-        headers=auth_headers("pm"))
-
-    resp = await client.get("/api/v1/tasks/T-LC/timeline",
-                            headers=human_headers())
-    assert resp.status_code == 200, resp.text
-    mentions = {
-        e["payload"]["message"]: e["payload"]
-        for e in resp.json()
-        if e["kind"] == "mention"
-        and (e.get("payload") or {}).get("target") == "human"
-    }
-    answered = mentions["请确认规则"]
-    assert answered["mention_state"] == "answered"
-    assert answered["mention_reason"] == "human_comment"
-    # 既有 enrichment 不被替换。
-    assert answered["reply_required"] is True
-    assert answered["intent"] == "ask"
-
-    live = mentions["这条还没人回"]
-    assert live["mention_state"] == "live"
-    assert live["mention_reason"] is None
-
-
 async def test_inbox_need_reply_creates_actionable_mention(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(id="T-ASK"),
                       headers=auth_headers())

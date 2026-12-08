@@ -53,23 +53,17 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from enum import Enum
 from typing import Final
 
+# The wire vocabulary lives in the single source (``status_vocab``); importing
+# it here keeps ``mention_lifecycle.MentionState`` available to consumers while
+# the frontend generator derives the same enum.
+from ..status_vocab import MentionState
 from ..util import jloads
 # Internal SQL fragments shared with the timeline.  They live in their own
 # module so ``timeline`` can import this module (for ``waiting_for_human``)
 # without an import cycle.
 from .tasks.timeline_sql import _activity_after_sql, _mention_scope_sql
-
-
-class MentionState(str, Enum):
-    """Whether an ``@human`` mention still needs attention."""
-
-    LIVE = "live"
-    ANSWERED = "answered"
-    SUPERSEDED = "superseded"
-    SUPPRESSED = "suppressed"
 
 
 # --- answered ---------------------------------------------------------------
@@ -98,6 +92,23 @@ class MentionLifecycle:
     human_activity: bool
 
 
+@dataclass(frozen=True)
+class _Anchor:
+    """The mention row that evidence must come strictly after."""
+
+    task_id: str
+    ts: str
+    key: str
+
+
+@dataclass(frozen=True)
+class _Scope:
+    """Pre-computed slice/step evidence clauses (empty for task scope)."""
+
+    clauses: tuple[str, ...] = ()
+    params: tuple = ()
+
+
 def _exists(conn: sqlite3.Connection, table: str, clauses: list[str],
             params: list) -> bool:
     sql = f"SELECT 1 FROM {table} WHERE " + " AND ".join(clauses) + " LIMIT 1"
@@ -112,36 +123,52 @@ def _task_row(conn: sqlite3.Connection, task_id: str | None):
         "FROM tasks WHERE id=?", (task_id,)).fetchone()
 
 
-def _reply_target_exists(conn: sqlite3.Connection, task_id: str,
-                         ts: str, key: str, role_slug: str | None,
-                         scope: list[str], scope_params: list) -> bool:
+def _activity_after_exists(conn: sqlite3.Connection, anchor: _Anchor,
+                           scope: _Scope, *, clauses: tuple[str, ...] = (),
+                           params: tuple = ()) -> bool:
+    """Any activity after ``anchor`` matching ``clauses`` and ``scope``.
+
+    ``clauses``/``params`` are inserted after ``task_id`` and before the
+    timeline "after" predicate, preserving the pre-refactor SQL exactly.
+    """
     return _exists(
         conn, "activities",
-        ["task_id=?", "role_slug='human'", _activity_after_sql(),
-         "json_extract(payload_json, '$.target')=?", *scope],
-        [task_id, ts, ts, key, role_slug, *scope_params])
+        ["task_id=?", *clauses, _activity_after_sql(), *scope.clauses],
+        [anchor.task_id, *params, anchor.ts, anchor.ts, anchor.key,
+         *scope.params])
 
 
-def _reply_to_exists(conn: sqlite3.Connection, task_id: str,
-                     ts: str, key: str, mention_id: int,
-                     scope: list[str], scope_params: list) -> bool:
+def _human_activity_after(conn: sqlite3.Connection, anchor: _Anchor,
+                          scope: _Scope, *, clauses: tuple[str, ...] = (),
+                          params: tuple = ()) -> bool:
+    """Like :func:`_activity_after_exists`, restricted to human actors."""
+    return _activity_after_exists(
+        conn, anchor, scope,
+        clauses=("role_slug='human'", *clauses), params=params)
+
+
+def _reply_target_exists(conn: sqlite3.Connection, anchor: _Anchor,
+                         role_slug: str | None, scope: _Scope) -> bool:
+    return _human_activity_after(
+        conn, anchor, scope,
+        clauses=("json_extract(payload_json, '$.target')=?",),
+        params=(role_slug,))
+
+
+def _reply_to_exists(conn: sqlite3.Connection, anchor: _Anchor,
+                     mention_id: int, scope: _Scope) -> bool:
     # The canonical reply endpoint stores ``reply_to=str(mention_id)``; compare
     # textually so both legacy integer and modern string payloads match.
-    return _exists(
-        conn, "activities",
-        ["task_id=?", "role_slug='human'", _activity_after_sql(),
-         "CAST(json_extract(payload_json, '$.reply_to') AS TEXT)=?", *scope],
-        [task_id, ts, ts, key, str(mention_id), *scope_params])
+    return _human_activity_after(
+        conn, anchor, scope,
+        clauses=("CAST(json_extract(payload_json, '$.reply_to') AS TEXT)=?",),
+        params=(str(mention_id),))
 
 
-def _human_comment_exists(conn: sqlite3.Connection, task_id: str,
-                          ts: str, key: str,
-                          scope: list[str], scope_params: list) -> bool:
-    return _exists(
-        conn, "activities",
-        ["task_id=?", "role_slug='human'", "kind='comment'",
-         _activity_after_sql(), *scope],
-        [task_id, ts, ts, key, *scope_params])
+def _human_comment_exists(conn: sqlite3.Connection, anchor: _Anchor,
+                          scope: _Scope) -> bool:
+    return _human_activity_after(
+        conn, anchor, scope, clauses=("kind='comment'",))
 
 
 def _decision_exists(conn: sqlite3.Connection, task_id: str, ts: str,
@@ -177,14 +204,13 @@ def _board_decision_exists(conn: sqlite3.Connection, task_id: str,
         [task_id, mention_created_at])
 
 
-def _mention_back_exists(conn: sqlite3.Connection, task_id: str, ts: str,
-                         key: str, role_slug: str | None,
-                         scope: list[str], scope_params: list) -> bool:
-    return _exists(
-        conn, "activities",
-        ["task_id=?", "kind='mention'", _activity_after_sql(),
-         "json_extract(payload_json, '$.target')=?", *scope],
-        [task_id, ts, ts, key, role_slug, *scope_params])
+def _mention_back_exists(conn: sqlite3.Connection, anchor: _Anchor,
+                         role_slug: str | None, scope: _Scope) -> bool:
+    return _activity_after_exists(
+        conn, anchor, scope,
+        clauses=("kind='mention'",
+                 "json_extract(payload_json, '$.target')=?"),
+        params=(role_slug,))
 
 
 def resolve_mention_lifecycle(
@@ -226,14 +252,14 @@ def resolve_mention_lifecycle(
         decision_scope, decision_scope_params = _mention_scope_sql(
             slice_key, step_id, alias="d")
     task = _task_row(conn, task_id)
+    anchor = _Anchor(task_id=task_id, ts=ts, key=key)
+    evidence_scope = _Scope(tuple(scope), tuple(scope_params))
 
     # --- narrow: direct response (inbox parity) ----------------------------
     reply_target = _reply_target_exists(
-        conn, task_id, ts, key, role_slug, scope, scope_params)
-    reply_to = _reply_to_exists(
-        conn, task_id, ts, key, activity_id, scope, scope_params)
-    comment = _human_comment_exists(
-        conn, task_id, ts, key, scope, scope_params)
+        conn, anchor, role_slug, evidence_scope)
+    reply_to = _reply_to_exists(conn, anchor, activity_id, evidence_scope)
+    comment = _human_comment_exists(conn, anchor, evidence_scope)
     decision = _decision_exists(
         conn, task_id, ts, key, role_slug, ts,
         decision_scope, decision_scope_params)
@@ -252,10 +278,7 @@ def resolve_mention_lifecycle(
         answered_reason = None
 
     # --- broad: any later human action (scheduler parity) ------------------
-    human_activity = _exists(
-        conn, "activities",
-        ["task_id=?", "role_slug='human'", _activity_after_sql(), *scope],
-        [task_id, ts, ts, key, *scope_params])
+    human_activity = _human_activity_after(conn, anchor, evidence_scope)
     if not human_activity and task_id:
         # audit is task-level and, at equal timestamps, sorts after activities.
         human_activity = _exists(
@@ -265,7 +288,7 @@ def resolve_mention_lifecycle(
 
     # --- superseded: a role mentioned the sender back ----------------------
     mention_back = _mention_back_exists(
-        conn, task_id, ts, key, role_slug, scope, scope_params)
+        conn, anchor, role_slug, evidence_scope)
 
     # --- suppressed: terminal/archived and event-specific clears -----------
     terminal = task is not None and task["status"] in ("done", "closed")

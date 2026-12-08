@@ -4,6 +4,7 @@ import { parseTaskTab, type TaskTab } from "../../taskTab";
 import { stripLeadingMention } from "../../decisionCard";
 import { stripSliceCriteria } from "../../internalMarkers";
 import { delegationTimelineText } from "../../delegationObservability";
+import { MENTION_STATES, type MentionState } from "../../generated/statusVocabulary";
 
 export const stepAuthority = (st: WorkflowStep): "ai" | "human" | "joint" =>
   st.decision_authority
@@ -120,7 +121,7 @@ export function describe(
   nameFor: (slug: string) => string = (slug) => slug,
 ): { text: string; runStatus?: string; mention?: string; decisionId?: string;
      clarify?: boolean; replyRequired?: boolean; parkRun?: boolean;
-     invalidQuestion?: string; mentionState?: string;
+     invalidQuestion?: string; mentionState?: MentionState;
      mentionReason?: string | null } {
   const p = ev.payload;
   switch (ev.kind) {
@@ -136,6 +137,11 @@ export function describe(
       const body = stripLeadingMention(raw, [nameFor(target), target]);
       const decisionId = typeof p.decision_id === "string" && p.decision_id
         ? p.decision_id : undefined;
+      // Only trust a lifecycle state that is in the generated vocabulary;
+      // decision mentions and older/cached payloads omit it entirely.
+      const mentionState = typeof p.mention_state === "string"
+        && (MENTION_STATES as readonly string[]).includes(p.mention_state)
+        ? (p.mention_state as MentionState) : undefined;
       return { text: body, mention: target, decisionId,
                clarify: typeof p.clarify === "boolean" ? p.clarify : undefined,
                replyRequired: typeof p.reply_required === "boolean"
@@ -143,8 +149,7 @@ export function describe(
                parkRun: typeof p.park_run === "boolean" ? p.park_run : undefined,
                invalidQuestion: typeof p.invalid_question === "string"
                  && p.invalid_question ? p.invalid_question : undefined,
-               mentionState: typeof p.mention_state === "string"
-                 ? p.mention_state : undefined,
+               mentionState,
                mentionReason: typeof p.mention_reason === "string"
                  ? p.mention_reason
                  : p.mention_reason === null ? null : undefined };

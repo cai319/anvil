@@ -87,6 +87,9 @@ EXPECTED_DISPATCH_STATUSES = (
     "cancelled",
 )
 
+# Human mention lifecycle state exposed in timeline payloads (mention_state).
+EXPECTED_MENTION_STATES = ("live", "answered", "superseded", "suppressed")
+
 
 def test_backend_vocabulary_pins_the_contract():
     assert status_vocab.TASK_STATUSES == EXPECTED_TASK_STATUSES
@@ -98,6 +101,9 @@ def test_backend_vocabulary_pins_the_contract():
     assert status_vocab.TASK_ROLE_STATES == EXPECTED_TASK_ROLE_STATES
     assert status_vocab.SANDBOX_JOB_STATUSES == EXPECTED_SANDBOX_JOB_STATUSES
     assert status_vocab.DISPATCH_STATUSES == EXPECTED_DISPATCH_STATUSES
+    assert status_vocab.MENTION_STATES == EXPECTED_MENTION_STATES
+    assert tuple(s.value for s in status_vocab.MentionState) == (
+        EXPECTED_MENTION_STATES)
 
 
 def test_sandbox_job_status_module_derives_from_the_single_source():
@@ -167,5 +173,6 @@ def test_generated_frontend_vocabulary_is_checked_in_and_current():
         + EXPECTED_TASK_ROLE_STATES
         + EXPECTED_SANDBOX_JOB_STATUSES
         + EXPECTED_DISPATCH_STATUSES
+        + EXPECTED_MENTION_STATES
     ):
         assert f'"{value}"' in generated, value

@@ -556,6 +556,34 @@ def test_slice_only_scope_ignores_other_cycle(conn):
     assert result.human_activity is False
 
 
+def test_after_uses_timeline_ordering_not_row_id(conn):
+    """A larger activity id with an earlier ``created_at`` is not "after"."""
+    _task(conn)
+    aid = _mention(conn, ts=NEW)
+    evidence_id = _human(conn, kind="comment", ts=OLD)
+    assert evidence_id > aid  # larger id, but earlier on the timeline
+
+    result = resolve_mention_lifecycle(conn, aid)
+
+    assert result.state is LIVE
+    assert result.responded is False
+    assert result.human_activity is False
+
+
+def test_later_timestamp_with_smaller_id_is_after(conn):
+    """A smaller activity id with a later ``created_at`` is "after"."""
+    _task(conn)
+    evidence_id = _human(conn, kind="comment", ts=LATER)
+    aid = _mention(conn, ts=NEW)
+    assert evidence_id < aid  # smaller id, but later on the timeline
+
+    result = resolve_mention_lifecycle(conn, aid)
+
+    assert result.state is ANSWERED
+    assert result.responded is True
+    assert result.human_activity is True
+
+
 # ---------------------------------------------------------------------------
 # Task-level scope (inbox parity): ``task_scoped=True`` drops activity scope.
 # ---------------------------------------------------------------------------

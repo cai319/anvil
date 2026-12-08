@@ -98,6 +98,14 @@ export const DISPATCH_STATUSES = [
 ] as const;
 export type DispatchStatus = (typeof DISPATCH_STATUSES)[number];
 
+export const MENTION_STATES = [
+  "live",
+  "answered",
+  "superseded",
+  "suppressed",
+] as const;
+export type MentionState = (typeof MENTION_STATES)[number];
+
 export const STATUS_VOCABULARY = {
   task: TASK_STATUSES,
   run: RUN_STATUSES,
@@ -108,4 +116,5 @@ export const STATUS_VOCABULARY = {
   taskRoleState: TASK_ROLE_STATES,
   sandboxJob: SANDBOX_JOB_STATUSES,
   dispatch: DISPATCH_STATUSES,
+  mentionState: MENTION_STATES,
 } as const;

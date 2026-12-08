@@ -858,7 +858,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                         targetLabel={displayRole}
                         title={showClarify ? "澄清问题" : "需要你选择"}
                         questions={clarifyParsed.questions}
-                        answered={d.mentionState !== "live"}
+                        answered={Boolean(d.mentionState && d.mentionState !== "live")}
                         clarifyStatus={clarification?.status ?? "none"}
                         mode={showClarify ? "clarify" : "question"}
                         terminal={questionTerminal}

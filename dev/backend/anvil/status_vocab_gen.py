@@ -12,6 +12,7 @@ from pathlib import Path
 from .status_vocab import (
     CLAIM_STATUSES,
     DISPATCH_STATUSES,
+    MENTION_STATES,
     ROLE_RUNTIME_STATUSES,
     RUN_STATUSES,
     SANDBOX_JOB_STATUSES,
@@ -50,6 +51,7 @@ _VOCABULARIES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
         "sandboxJob",
     ),
     ("DISPATCH_STATUSES", "DispatchStatus", DISPATCH_STATUSES, "dispatch"),
+    ("MENTION_STATES", "MentionState", MENTION_STATES, "mentionState"),
 )
 
 

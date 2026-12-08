@@ -33,13 +33,19 @@ def _resolve_mention_payload(payload: dict,
     are read-model-only additions.  When ``conn``/``activity_id`` are supplied,
     ``mention_state``/``mention_reason`` come from :mod:`mention_lifecycle` in
     task scope so the UI never re-infers whether a mention is still answerable.
+    Mentions carrying ``decision_id`` are skipped: they belong to ADR-0008's
+    slice-decision state machine and are not resolved by the human lifecycle.
     """
     result = mention_intent.resolve(
         payload, clarification_status=clarification_status)
     enriched = mention_intent.build_payload(payload, result)
     enriched["intent"] = result.intent.value
     enriched["question_block"] = result.question_block.status.value
-    if conn is not None and activity_id is not None:
+    # ADR-0008 boundary: a decision mention is owned by the slice-decision state
+    # machine, not the mention lifecycle.  Keep its intent/question enrichment,
+    # but never resolve ``mention_state``/``mention_reason`` for it.
+    if (conn is not None and activity_id is not None
+            and not payload.get("decision_id")):
         lifecycle = mention_lifecycle.resolve_mention_lifecycle(
             conn, int(activity_id), task_scoped=True)
         enriched["mention_state"] = lifecycle.state.value
@@ -284,7 +290,12 @@ def has_mention_after(conn: sqlite3.Connection, task_id: str, entry: dict,
                       *, target: str, from_role: str | None = None,
                       slice_key: str | None = None,
                       step_id: str | None = None) -> bool:
-    """mention 之后是否有指向 ``target`` 的 @提及（可选限定发送者）。"""
+    """mention 之后是否有指向 ``target`` 的 @提及（可选限定发送者）。
+
+    角色→角色的忙等辅助：``scheduler_phases/advance.py::_waiting_for_busy_role``
+    用它判断目标角色是否已经 @ 回来。它不回答“这条 @human 提醒还要不要处理”，
+    因此刻意留在 :mod:`mention_lifecycle` 之外，由本模块直接按时间线顺序查询。
+    """
     ts = entry["ts"]
     key = entry["key"]
     clauses = ["task_id=?", "kind='mention'", _activity_after_sql(),
