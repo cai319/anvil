@@ -157,6 +157,7 @@ REVISION_DRAFT_TTL_HOURS = float(
     _env("ANVIL_REVISION_DRAFT_TTL_HOURS", "168"))
 # v1.82 打断必要性：创建 workflow 修订草案前先咨询策略。默认关闭（shadow）：
 # 只写 interrupt.decision 审计；开启后本地 replan 可恢复的追加式修订不再产生草案。
+# v1.83 H12：REVISION 是可选窄收益，不改变正式 L1 门禁；flag 保持默认关闭。
 INTERRUPT_POLICY_REVISION_ENFORCE = (
     _env("ANVIL_INTERRUPT_POLICY_REVISION_ENFORCE", "0") == "1")
 
@@ -336,19 +337,21 @@ AUTO_RECOVER_MAX_ATTEMPTS = int(_env("ANVIL_AUTO_RECOVER_MAX_ATTEMPTS", "10"))
 
 # v1.82 P2a：replan 升级人工前咨询打断必要性。默认关闭（shadow，只记录
 # interrupt.decision 审计）；置 1 后，可逆且 retry 预算未耗尽时以本地 retry
-# 取代人工 replan。弱化 replan 永远保持人工审批。
+# 取代人工 replan。弱化 replan 永远保持人工审批（正式 L1 门禁不降级）。
+# v1.83 H12：REPLAN 是可选窄收益，flag 保持默认关闭。
 INTERRUPT_POLICY_REPLAN_ENFORCE = (
     _env("ANVIL_INTERRUPT_POLICY_REPLAN_ENFORCE", "0") == "1")
 
 # v1.82 P3a：角色 @human 前咨询打断必要性。默认关闭（shadow，只记录
-# interrupt.decision 审计）；置 1 后，无 gating 事实且无本地恢复时把
-# --need-reply 降为通知，本地恢复可用时拒绝创建 mention。
+# interrupt.decision 审计）。v1.83 H12：只有 HumanTodo adapter 成为人类
+# 收件箱（HUMAN_TODO_INBOX 开启）时该 flag 才生效；否则保持 shadow 并记录
+# 原因——在 adapter 之前把 reply 降为 notice 只是把噪音换个视图。
 INTERRUPT_POLICY_MENTION_ENFORCE = (
     _env("ANVIL_INTERRUPT_POLICY_MENTION_ENFORCE", "0") == "1")
 
-# v1.82 P3b：正式 slice 决策落库前咨询打断必要性。默认关闭（shadow，只记录
-# interrupt.decision 审计）；置 1 后，无 gating 事实的 --decision 降级为
-# 问题/通知 mention；不可逆/core/formal 决策仍创建 pending decision。
+# v1.82 P3b 已废弃（v1.83 H12）。正式 slice 决策是 L1 门禁：``--decision``
+# 只要校验通过就必须创建 pending decision，永不降级为 ask/local recovery/
+# notify。保留 flag 兼容旧配置，但不再影响行为；policy 只做 shadow 审计。
 INTERRUPT_POLICY_SLICE_DECISION_ENFORCE = (
     _env("ANVIL_INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", "0") == "1")
 
@@ -357,7 +360,8 @@ INTERRUPT_POLICY_SLICE_DECISION_ENFORCE = (
 HUMAN_TODO_SHADOW = _env("ANVIL_HUMAN_TODO_SHADOW", "0") == "1"
 HUMAN_TODO_WRITE = _env("ANVIL_HUMAN_TODO_WRITE", "0") == "1"
 # H4: 收件箱主列表改读 human_todos（L1+L2），通知区读 L4。仅当 write 也开启时
-# 生效；否则回退旧 collector，保持行为不变。
+# 生效；否则回退旧 collector，保持行为不变。H12: 也是 MENTION 准入强制的
+# 前置条件——adapter 未启用时 INTERRUPT_POLICY_MENTION_ENFORCE 只做 shadow。
 HUMAN_TODO_INBOX = _env("ANVIL_HUMAN_TODO_INBOX", "0") == "1"
 
 # 派遣子任务：最多沿 source_task_id 链嵌套几层；Agent 之间 mention 自动派遣默认关闭。

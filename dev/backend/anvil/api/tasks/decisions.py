@@ -1,6 +1,8 @@
 """Mentions, wake routing and slice-level human decisions."""
 from __future__ import annotations
 
+import logging
+
 from fastapi import Depends, HTTPException, Query, Request
 
 from ... import config, services
@@ -15,6 +17,8 @@ from ._core import (
     _clarify_if_needed, _held_response, _start_planner_run,
     _strip_leading_mention, router,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _mention_interrupt_hints(body: dict) -> dict:
@@ -464,9 +468,10 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
             status_code=400,
             detail="--notify cannot be combined with --need-reply/--decision")
     park = bool(body.get("park"))
-    # v1.82 P3a：真正创建 human mention 之前咨询打断必要性。decision 分支由
-    # P3b 接管；非 human 目标不经过策略。审计与 mention 写在同一事务里
-    # （record 不自提交，mention 末尾统一 commit）。flag 关闭时只 shadow。
+    # v1.82 P3a：真正创建 human mention 之前咨询打断必要性。decision 分支
+    # 由正式 L1 门禁接管；非 human 目标不经过策略。审计与 mention 写在同一
+    # 事务里（record 不自提交，mention 末尾统一 commit）。flag 关闭、或
+    # HumanTodo adapter 未启用（H12）时只 shadow。
     if target == "human" and not decision:
         # Local retry is only a candidate for a reply-required mention with a
         # concrete run/step context; a plain notification never recovers.
@@ -488,7 +493,17 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                 (interrupt_policy.RecoveryAction.RETRY,) if can_recover else ()),
         )
         interrupt_decision = _consult_interrupt(conn, interrupt_request)
-        if config.INTERRUPT_POLICY_MENTION_ENFORCE:
+        # H12: MENTION enforcement is only meaningful once the HumanTodo
+        # adapter is the human inbox (H4). Otherwise downgrading a mention to a
+        # notice merely moves noise between views, so the flag stays shadow and
+        # the reason is logged.
+        mention_enforce = bool(config.INTERRUPT_POLICY_MENTION_ENFORCE)
+        if mention_enforce and not bool(config.HUMAN_TODO_INBOX):
+            logger.warning(
+                "INTERRUPT_POLICY_MENTION_ENFORCE ignored: HUMAN_TODO_INBOX "
+                "is off; interrupt policy stays shadow")
+            mention_enforce = False
+        if mention_enforce:
             error = interrupt_policy.local_recovery_error(
                 interrupt_decision, prefix="mention_local_recovery",
                 suffix="instead of a human mention")
@@ -532,10 +547,11 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
             raise HTTPException(
                 status_code=400,
                 detail=question_block.diagnostic or "invalid anvil-questions block")
-        # v1.82 P3b：正式决策落库前咨询打断必要性。不可逆/core gating 保持
-        # 正式 decision；无 gating 时可降级为本地 retry、问题或通知 mention。
-        # 审计与 mention 写在同一事务（record 不自提交）；flag 关闭时只
-        # shadow，仍创建 decision。
+        # H12: ``--decision`` is a formal L1 gate. It always creates the
+        # decision request once validations pass. The interrupt policy is
+        # evaluated only for shadow audit/metrics and never downgrades the
+        # gate to ask/local-recovery/notify. ``INTERRUPT_POLICY_SLICE_DECISION_
+        # ENFORCE`` is deprecated and intentionally ignored.
         interrupt_request = interrupt_policy.InterruptRequest(
             task_id=tid,
             producer="api.tasks.decisions.mention_task",
@@ -547,30 +563,11 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
             run_id=auth.run_id,
             message=message,
             hints=_mention_interrupt_hints(body),
-            # A decision always runs inside a slice run, so a local retry is a
-            # valid candidate; budget exhaustion keeps the ask path reachable.
+            # Still reported to the shadow evaluation so budgets/metrics stay
+            # observable, but the disposition cannot change the gate.
             recovery_candidates=(interrupt_policy.RecoveryAction.RETRY,),
         )
-        interrupt_decision = _consult_interrupt(conn, interrupt_request)
-        if config.INTERRUPT_POLICY_SLICE_DECISION_ENFORCE:
-            error = interrupt_policy.local_recovery_error(
-                interrupt_decision, prefix="decision_local_recovery",
-                suffix="instead of a human decision")
-            if error is not None:
-                # Commit the audit before handing back an actionable error;
-                # no decision and no mention are created.
-                conn.commit()
-                raise error
-            if (interrupt_decision.disposition
-                    is interrupt_policy.InterruptDisposition.ASK):
-                # 普通问答：不创建正式决策，保留问题块供问题卡渲染。
-                decision = False
-                need_reply = True
-            elif (interrupt_decision.disposition
-                    is interrupt_policy.InterruptDisposition.NOTIFY):
-                # 仅通知：保留问题块，下游分类器决定是否需回复。
-                decision = False
-                need_reply = False
+        _consult_interrupt(conn, interrupt_request)
         if decision:
             created = slice_decisions.create(
                 conn, task_id=tid, actor=sender,
