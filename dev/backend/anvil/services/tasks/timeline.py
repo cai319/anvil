@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 
 from ...util import ConflictError, jloads
-from .. import ledger
+from .. import ledger, mention_semantics
 from .query import get
 
 def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
@@ -113,8 +113,15 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             reply_to: str | None = None,
             step_id: str | None = None,
             run_id: str | None = None,
-            clarify: bool = False) -> dict:
-    """向目标（如 `human`）发起 @提及，用于人工确认点（HITL）的通知。
+            clarify: bool = False,
+            reply_required: bool | None = None,
+            park_run: bool | None = None) -> dict:
+    """向目标（如 `human`）发起 @提及。
+
+    ``@human`` 默认是**仅通知**（不需要回复、不进待办）。需要人类回复时由
+    调用方传 ``reply_required=True``；正式决策/澄清问题会自动强制为需要回复。
+    ``park_run`` 独立控制发送方 run 是否继续停住等待（默认等于
+    ``reply_required``），用于“草案已就绪、等审批但不需要文字回复”的通知。
 
     ``decision_id`` 仅用于 slice 级决策请求：时间线 payload 带上它，UI 据此
     渲染问题卡并显示精确的决策编号。``reply_to`` 标记 human 的答复指向哪条决策。
@@ -130,6 +137,18 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
         payload["decision_id"] = decision_id
     if reply_to:
         payload["reply_to"] = reply_to
+    if target == "human":
+        # 新语义：默认通知。结构化问题/决策/澄清自动视为需要回复，避免
+        # 调用方漏标记后卡片不可操作。
+        if reply_required is None:
+            reply_required = False
+        if decision_id or clarify or mention_semantics.requires_reply(
+                {"message": message}):
+            reply_required = True
+        if park_run is None:
+            park_run = reply_required
+        payload["reply_required"] = bool(reply_required)
+        payload["park_run"] = bool(park_run)
     ledger.emit(
         conn, "message.mention", task_id=tid, slice_key=slice_key,
         step_id=step_id, run_id=run_id,
@@ -153,15 +172,19 @@ def notify_downstream(conn: sqlite3.Connection, tid: str) -> int:
     return len(downstream)
 
 def last_mention_index(timeline: list[dict], role: str) -> int | None:
-    """该角色在时间线中最后一条 @提及的下标；没有则 None。
+    """该角色在时间线中最后一条「会停住 run」的 @提及下标；没有则 None。
 
     调度器、graph 节点与 HITL 判断都需要「角色最后一条 @」来区分是否仍在
-    等待响应，统一在这里倒序扫描，避免各处重复实现。
+    等待响应，统一在这里倒序扫描，避免各处重复实现。仅通知且
+    ``park_run=false`` 的 mention 不参与等待判定。
     """
     for index in range(len(timeline) - 1, -1, -1):
         event = timeline[index]
-        if event.get("kind") == "mention" and event.get("role") == role:
-            return index
+        if event.get("kind") != "mention" or event.get("role") != role:
+            continue
+        if not mention_semantics.parks_run(event.get("payload") or {}):
+            continue
+        return index
     return None
 
 def _mention_scope_sql(slice_key: str | None, step_id: str | None,
@@ -200,7 +223,9 @@ def last_mention(conn: sqlite3.Connection, task_id: str, role: str, *,
     ``ORDER BY created_at DESC, id DESC LIMIT 1`` 只取一行。``slice_key`` /
     ``step_id`` / ``since`` 与 ``timeline`` 的过滤语义保持一致。
     """
-    clauses = ["task_id=?", "kind='mention'", "role_slug=?"]
+    clauses = ["task_id=?", "kind='mention'", "role_slug=?",
+               # 仅通知不参与“还在等谁”的判定；legacy 没有 park_run 时保持旧行为。
+               "COALESCE(json_extract(payload_json, '$.park_run'), 1) != 0"]
     params: list = [task_id, role]
     scope, scope_params = _mention_scope_sql(slice_key, step_id)
     clauses.extend(scope)

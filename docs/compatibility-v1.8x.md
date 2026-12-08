@@ -1,4 +1,4 @@
-# v1.8x 兼容性矩阵（Anvil 1.81.7）
+# v1.8x 兼容性矩阵（Anvil 1.81.8）
 
 本文列出 v1.8x 相对 v1.7x 的数据库、API、CLI、事件、Manifest 与迁移差异。
 规范依据：v1.8x spec 第 4.13 节与附录 E/F；实现以本仓库代码为准。
@@ -23,6 +23,8 @@
   `entry_material_deliveries`、`entry_material_reads`、`candidate_versions`、
   `agent_evidence`、`acceptance_evidence`、`evidence_releases`
 - 迁移审计：`migration_quarantine`、`workflow_shadow_quarantine`
+- 收件箱已阅：`inbox_acknowledgements`（1.81.8 新增，`CREATE TABLE IF NOT EXISTS`，
+  不改变 schema 版本）
 
 ### 1.2 兼容列与旧表
 
@@ -45,7 +47,7 @@
 
 `GET /api/v1/system/meta` 是兼容性探针，返回：
 
-| 字段 | 1.81.7 值/含义 |
+| 字段 | 1.81.8 值/含义 |
 |---|---|
 | `schema_version` | `5` |
 | `database_schema_version` | 当前库版本（v5 为 `5`） |
@@ -53,7 +55,7 @@
 | `definition_schema_version` | `2` |
 | `api_version` | `v1.8x` |
 | `event_schema_version` | `2` |
-| `build_version` | `1.81.7` |
+| `build_version` | `1.81.8` |
 | `conversion_required` | v4/更早为 `true`；v5 为 `false` |
 | `conversion_status` | `requires-1.8x-conversion` / `up-to-date` |
 
@@ -90,20 +92,24 @@
 - 可见性：`GET /runs/{rid}/visibility`
 - 系统：`GET /system/meta`、`GET /system/reconcile`
 
-`GET /inbox` 条目新增 additive 字段 `task_title`、`actor`、`actor_kind`；聚合口径
-不变，4 桶筛选由前端完成。运行时提案的 `meta` 增加 `summary`、
+`GET /inbox` 条目新增 additive 字段 `task_title`、`actor`、`actor_kind`；
+1.81.8 再新增 `notice_count`（通知条数）、mention 条目的 `reply_required` /
+`notification` 语义；聚合口径中 `count` 只统计需要动作的条目。前端采用
+「全部 / 待决策 / 待回复 / 待跟进 / 通知」筛选桶。仅通知条目可通过
+`POST /inbox/ack` 手动已阅。运行时提案的 `meta` 增加 `summary`、
 `proposed_change_md` 与证据关联任务字段。
 
 ## 3. CLI
 
-| 命令 | 1.81.7 行为 |
+| 命令 | 1.81.8 行为 |
 |---|---|
-| `anvil --version` | `anvil 1.81.7` |
+| `anvil --version` | `anvil 1.81.8` |
 | `anvil upgrade --check` | 报告 `current/expected/target`、`pending/newer`、`conversion_status`；v4 退出 3 并显示 `requires-1.8x-conversion` |
 | `anvil upgrade --backup` | 仍在线的只读备份（不改 schema） |
 | `anvil upgrade --migrate` | **仅 v5 可用**；v4/更早退出 3，提示离线转换，不写库 |
 | `anvil upgrade --doctor` | integrity/schema/备份目录/运行态对账 |
 | `anvil migrate-1.8x` | 离线 v4→v5：`--from/--to/--dry-run/--report/--quarantine/--reconcile/--no-reconcile/--import-native-sessions/--verify-native-sessions/--json` |
+| `anvil task mention --to human` | 1.81.8 默认仅通知；需要回复加 `--need-reply`，正式拍板用 `--decision`，草案就绪用 `--park` |
 
 ## 4. 事件 / SSE
 

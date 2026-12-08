@@ -74,7 +74,8 @@ async def test_agent_expands_team_and_notifies_human(client, seeded, monkeypatch
     assert definition["created_by"] == "agent:pm"
     # human 在任务会话收到通知
     inbox = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
-    assert any(i["kind"] == "mention" and "新 agent" in i["title"] for i in inbox["items"])
+    assert any(i["kind"] == "notification" and "新 agent" in i["title"]
+               for i in inbox["items"])
 
 
 async def test_expand_quota_and_human_forbidden(client, seeded, monkeypatch):

@@ -976,6 +976,16 @@ select { height: 34px; }
   font-weight: 900;
   letter-spacing: 0.04em;
 }
+.thread-notify-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border: 1px solid var(--line-default, var(--border));
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
 .thread-scope-tag {
   display: inline-flex;
   align-items: center;

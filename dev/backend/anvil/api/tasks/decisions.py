@@ -428,15 +428,21 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         and str(task.get("clarification_status") or "none")
         in services.clarification.ACTIVE_STATUSES
     )
-    # 非澄清阶段的拍板问题必须走正式 decision（DecisionCard + 收件箱），
-    # 否则会被当成澄清问题，在简报确认后被锁定但仍留在收件箱。
-    if (target == "human" and sender != "human" and not body.get("decision")
-            and not clarify
-            and slice_decisions.QUESTION_BLOCK_RE.search(message)):
+    # v1.82: @human 默认仅通知。需要人类回复/决策时显式标记：
+    #   --need-reply（普通问答）或 --decision（正式拍板）。
+    # 结构化 anvil-questions 块仍然自动视为需要回复，避免漏标记后不可操作。
+    need_reply = bool(body.get("need_reply") or body.get("reply_required"))
+    notify_only = bool(body.get("notify"))
+    if notify_only and (need_reply or body.get("decision")):
         raise HTTPException(
-            status_code=422,
-            detail=("non-clarification human decisions must use --decision; "
-                    "plain mention cannot carry anvil-questions"))
+            status_code=400,
+            detail="--notify cannot be combined with --need-reply/--decision")
+    reply_required = need_reply
+    if body.get("decision") or clarify:
+        reply_required = True
+    if target == "human" and slice_decisions.QUESTION_BLOCK_RE.search(message):
+        reply_required = True
+    park_run = bool(body.get("park")) or reply_required
     answered = None
     if not body.get("decision"):
         answered = _route_decision_answer(
@@ -476,7 +482,9 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         reply_to=answered["id"] if answered else None,
         step_id=mention_step_id,
         run_id=source_ctx["run_id"],
-        clarify=clarify)
+        clarify=clarify,
+        reply_required=(reply_required if target == "human" else None),
+        park_run=(park_run if target == "human" else None))
     # 澄清 in_progress 期间，默认只有附带合法 anvil-questions 块的问题批次
     # 消耗一轮；回滚开关 CLARIFY_ROUNDS_ANY_MENTION 打开时，任意
     # planner/onboarding→human mention 都消耗一轮。同一回合多条按 run_id

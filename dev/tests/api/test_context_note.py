@@ -80,7 +80,8 @@ async def test_context_note_visible_to_future_slice_and_not_human_reply(client, 
     await _task(client)
     conn = open_conn(app.state.db_path)
     try:
-        tasks_service.mention(conn, "T-NOTE", "dev", "human", "请确认口径")
+        tasks_service.mention(conn, "T-NOTE", "dev", "human", "请确认口径",
+                              reply_required=True)
         assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is True
     finally:
         conn.close()
@@ -147,14 +148,20 @@ async def test_context_note_permission_and_future_prompt(client, app):
 
 
 async def test_waiting_for_human_clears_when_role_is_mentioned_again(client, app):
-    """知会式 @human 不应压住后续 @本角色的新请求。"""
+    """知会式 @human 默认不构成等待；显式需要回复时，新请求仍能解除等待。"""
     from anvil.services import tasks as tasks_service
 
     await _seed(client)
     await _task(client)
     conn = open_conn(app.state.db_path)
     try:
+        # v1.82：默认 @human 仅通知，不再把 run 判成 waiting_human。
         tasks_service.mention(conn, "T-NOTE", "dev", "human", "无异议不用回复")
+        assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is False
+
+        # 显式需要回复时才进入等待；后续 @本角色的新请求仍应解除等待。
+        tasks_service.mention(conn, "T-NOTE", "dev", "human", "请确认口径",
+                              reply_required=True)
         assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is True
 
         tasks_service.mention(conn, "T-NOTE", "qa", "dev", "请处理 S2 errata")

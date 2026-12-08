@@ -919,7 +919,7 @@ LATE_BOARD_REVIEWER_CONSTRAINT = """\
 - 从任务现有参与角色与系统角色中挑选审核、审计、安全、测试类角色；不要新建角色，不要提交角色建议。
 - **审查者必须独立于实现者，也必须独立于发现问题/提交 finding 的角色**；不能选负责实现或发现问题的人。
 - 若任务已有 running workflow，reviewer 必须已被该 workflow 的步骤/角色覆盖；没有完全合适的角色时，选择最接近的现有审核角色，并在给 human 的说明里标注风险，不要静默留空。
-- 如果现有角色里没有任何独立于实现者/发现问题者的可用审查角色，**不要强行绑定冲突角色**；用 `anvil task mention $ANVIL_TASK_ID --to human "缺少独立审查角色：…；建议补充…"` 说明缺口并结束，等待 human 补充角色。
+- 如果现有角色里没有任何独立于实现者/发现问题者的可用审查角色，**不要强行绑定冲突角色**；用 `anvil task mention $ANVIL_TASK_ID --to human --need-reply "缺少独立审查角色：…；建议补充…"` 说明缺口并结束，等待 human 补充角色。
 - 找到合适角色后执行 `anvil task reviewers $ANVIL_TASK_ID --assignees <slug>[,<slug>]` 落库，然后 `anvil task mention $ANVIL_TASK_ID --to human "已为问题板选择审查角色：…；理由：…"` 并结束。
 - 不要创建或修订 workflow 草案，不要 claim/start 任何步骤，不要实现任务。
 """

@@ -151,6 +151,8 @@
   --kind-delegation-request-bg: rgba(14, 116, 144, 0.133);
   --kind-mention: #1d4ed8;
   --kind-mention-bg: rgba(29, 78, 216, 0.133);
+  --kind-notification: #64748b;
+  --kind-notification-bg: rgba(100, 116, 139, 0.133);
   --kind-draft: #6b21a8;
   --kind-draft-bg: rgba(107, 33, 168, 0.133);
   --kind-lesson: #166534;

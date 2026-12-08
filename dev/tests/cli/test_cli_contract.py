@@ -384,6 +384,17 @@ def test_task_mention_accepts_message_option(mock_backend):
     assert _Handler.bodies[-1] == {"target": "qa-role", "message": "hi"}
 
 
+def test_task_mention_need_reply_and_park_payload(mock_backend):
+    """--need-reply / --park 映射到显式回复与停住等待语义。"""
+    r = _run(["task", "mention", "T-0001", "--to", "human",
+              "--need-reply", "--park", "请确认"], mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    assert _Handler.bodies[-1] == {
+        "target": "human", "message": "请确认",
+        "need_reply": True, "park": True,
+    }
+
+
 @pytest.mark.skipif(not os.environ.get("ANVIL_BIN"), reason="设 ANVIL_BIN 后跑 L3")
 def test_task_mention_reply_to_payload(mock_backend):
     """--reply-to 必须映射到 reply_to，用于答复 slice 级人工决策。"""

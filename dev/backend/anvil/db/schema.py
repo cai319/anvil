@@ -11,7 +11,7 @@ from .fts import (
 )
 from .v18x_expand import backfill_execution_expand, ensure_execution_expand
 from .v18x_context import ensure_context_expand
-from .v18x_inbox import ensure_inbox_expand
+from .v18x_inbox import ensure_inbox_ack, ensure_inbox_expand
 from .v18x_visibility import ensure_visibility_expand
 from .v18x_revision import ensure_revision_expand
 from .v18x_evidence import ensure_evidence_expand
@@ -499,6 +499,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     ensure_context_expand(conn)
     # v1.8x #211: explicit inbox-cursor shadow table; old cycle cursor stays authoritative.
     ensure_inbox_expand(conn)
+    # v1.82: notification-only inbox items can be acknowledged by the human.
+    ensure_inbox_ack(conn)
     # v1.8x #222: unified visibility column + backfill; default slice (spec §4.8).
     ensure_visibility_expand(conn)
     # v1.8x #212: approved revision + Meeple binding shadow tables.

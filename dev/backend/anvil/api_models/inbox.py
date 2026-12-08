@@ -21,7 +21,13 @@ class InboxItemOut(ApiModel):
 
 class InboxOut(ApiModel):
     count: int = 0
+    notice_count: int = 0
     items: list[InboxItemOut] = Field(default_factory=list)
+
+
+class InboxAckOut(ApiModel):
+    ok: bool = True
+    item_id: str
 
 
 class AgentInboxOut(ApiModel):

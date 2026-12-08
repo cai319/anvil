@@ -134,6 +134,19 @@ def task_cmd(
         help="mention：在当前 slice 上请求人工决策（必须 --to human；"
              "可附 anvil-questions 块，无块生成通用回复卡）",
         rich_help_panel="执行 / 协作"),
+    need_reply: bool = typer.Option(
+        False, "--need-reply",
+        help="mention：标记这条 @human 需要人类回复（普通问答/确认）。"
+             "不加则为仅通知，不进收件箱待办、不显示回复框。",
+        rich_help_panel="执行 / 协作"),
+    notify: bool = typer.Option(
+        False, "--notify",
+        help="mention：显式标记仅通知（默认行为；不能与 --need-reply/--decision 同用）",
+        rich_help_panel="执行 / 协作"),
+    park_run: bool = typer.Option(
+        False, "--park",
+        help="mention：发送方 run 继续停住等待（用于草案已就绪、等审批但不需要文字回复）",
+        rich_help_panel="执行 / 协作"),
     reply_to: str = typer.Option(
         None, "--reply-to",
         help="mention：答复某条 slice 级人工决策的 decision_id（human 可用；"
@@ -530,6 +543,12 @@ def task_cmd(
             payload["context_mode"] = context_mode.strip()
         if decision:
             payload["decision"] = True
+        if need_reply:
+            payload["need_reply"] = True
+        if notify:
+            payload["notify"] = True
+        if park_run:
+            payload["park"] = True
         if reply_to:
             payload["reply_to"] = reply_to.strip()
         if expect_activity:

@@ -355,30 +355,34 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
       autoScrollingRef.current = false;
     };
   }, [highlightKey, finishHighlight, autoScrollingRef, threadRef]);
-  // 澄清问题卡是历史消息：刷新/重进后不能仅靠组件内 sent 状态锁定。
-  // 一条 Cindy 问题消息之后出现人类回复，视为该问题已回答；之后的新问题不受影响。
-  const answeredClarifyKeys = useMemo(() => {
+  // 问题卡是历史消息：刷新/重进后不能仅靠组件内 sent 状态锁定。
+  // 任何角色发出的问题消息，只要人类之后定向回复了该发送者（或带 reply_to），
+  // 就视为该问题已回答；不同发送者的问题互不误伤。
+  const answeredQuestionKeys = useMemo(() => {
     const answered = new Set<string>();
-    const pending: string[] = [];
-    const planner = task?.planner || "cindy";
+    const pending: { key: string; sender: string }[] = [];
     for (const ev of timeline) {
       const payload = ev.payload as Record<string, unknown>;
-      const isCindy = ev.role === "cindy" || ev.role === planner;
-      if (ev.kind === "mention" && isCindy) {
+      if (ev.kind === "mention" && ev.role && ev.role !== "human") {
         const parsed = parseClarifyQuestions(String(payload.message ?? ""));
-        if (parsed.questions.length > 0) pending.push(ev.key);
+        if (parsed.questions.length > 0) {
+          pending.push({ key: ev.key, sender: ev.role });
+        }
         continue;
       }
+      if (ev.role !== "human" || ev.kind !== "mention") continue;
       const target = String(payload.target ?? "");
-      const isHumanReply = ev.role === "human" && ev.kind === "mention"
-        && (target === planner || target === "cindy");
-      if (isHumanReply) {
-        for (const key of pending) answered.add(key);
-        pending.length = 0;
+      const replyTo = Boolean(payload.reply_to);
+      for (let i = pending.length - 1; i >= 0; i -= 1) {
+        const q = pending[i];
+        if (replyTo || target === q.sender) {
+          answered.add(q.key);
+          pending.splice(i, 1);
+        }
       }
     }
     return answered;
-  }, [timeline, task?.planner]);
+  }, [timeline]);
   // 后端已把 waiting_for_human 置真（mention 已落库），但问题消息要等下一次刷新
   // 才进入 timeline。这段空窗期继续显示沙漏，避免误以为 Cindy 已说完、轮到自己输入。
   const cindyMentionVisible = useMemo(() => {
@@ -695,16 +699,26 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
               const noteStep = typeof p.for_step === "string" ? p.for_step : null;
               const role = ev.role ?? (isSystemNote ? "system" : "human");
               // 决策消息由 DecisionCard 呈现，避免同一问题块重复渲染两套卡。
-              const isPlannerMessage = role === "cindy"
-                || role === (task?.planner || "cindy");
-              // 新消息带 clarify 标记；旧数据没有标记，仅在澄清仍进行中且
-              // 发送者是 planner 时按澄清问题处理，避免已确认后被锁定。
+              // 新消息带 clarify 标记；旧数据没有标记时，只要澄清仍在进行中
+              // 就按澄清问题处理（发送者不再限定为 planner/Cindy）。
               const isClarifyMessage = d.clarify === true
-                || (d.clarify === undefined && isPlannerMessage
+                || (d.clarify === undefined
                     && clarification?.status === "in_progress");
-              const showClarify = Boolean(
-                isClarifyMessage && !decisionCard && clarifyParsed
-                && clarifyParsed.questions.length > 0 && isPlannerMessage);
+              const hasQuestions = Boolean(
+                clarifyParsed && clarifyParsed.questions.length > 0);
+              const questionCard = Boolean(
+                hasQuestions && !decisionCard && d.mention === "human"
+                && role !== "human" && !SYSTEM_SENDERS[role]);
+              const showClarify = Boolean(questionCard && isClarifyMessage);
+              const showQuestions = Boolean(questionCard && !showClarify);
+              // @human 默认仅通知；显式 reply_required、决策/问题块/澄清
+              // 才需要回复。旧 payload 没有标记时按结构信号推断。
+              const replyRequired = d.replyRequired
+                ?? Boolean(decisionCard || hasQuestions || d.clarify
+                  || isClarifyMessage);
+              const questionTerminal = Boolean(
+                task?.status === "done" || task?.status === "closed"
+                || task?.archived_at);
               const isHuman = role === "human";
               const systemLabel = SYSTEM_SENDERS[role];
               // 聊天框用户名显示昵称；后台仍保留 slug 作为身份。
@@ -788,6 +802,13 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                         </>
                       )}
                       {d.runStatus && <span className={`status status-${d.runStatus}`}>{runStatusLabel(d.runStatus)}</span>}
+                      {d.mention === "human" && !replyRequired
+                        && !SYSTEM_SENDERS[role] && role !== "human" && (
+                        <span className="thread-notify-badge"
+                          title="默认仅通知，不需要回复；如需回复请在下方输入框 @ 该角色">
+                          仅通知
+                        </span>
+                      )}
                     </div>
                     <div className="thread-text">
                       {systemAlert ? (
@@ -849,13 +870,17 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                         renderMentionText(noteText, roleTokens)
                       )}
                     </div>
-                    {showClarify && clarifyParsed && (
+                    {(showClarify || showQuestions) && clarifyParsed && (
                       <ClarifyQuestions
                         taskId={id}
-                        planner={task?.planner || "cindy"}
+                        target={role}
+                        targetLabel={displayRole}
+                        title={showClarify ? "澄清问题" : "需要你选择"}
                         questions={clarifyParsed.questions}
-                        answered={answeredClarifyKeys.has(ev.key)}
+                        answered={answeredQuestionKeys.has(ev.key)}
                         clarifyStatus={clarification?.status ?? "none"}
+                        mode={showClarify ? "clarify" : "question"}
+                        terminal={questionTerminal}
                         onAnswered={() => { void refresh(); }}
                       />
                     )}
@@ -865,15 +890,13 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                         <DecisionCard
                           card={decisionCard}
                           state={record?.state}
-                          onAnswer={record?.state === "pending" && record?.role_slug
-                            ? (answer, message) =>
-                              answerDecision(decisionCard.decisionId, answer, message)
-                            : undefined}
+                          onAnswer={(answer, message) =>
+                            answerDecision(decisionCard.decisionId, answer, message, role)}
                         />
                       );
                     })()}
-                    {d.mention === "human" && !decisionCard && !showClarify
-                      && !SYSTEM_SENDERS[role] && role !== "human"
+                    {d.mention === "human" && replyRequired && !decisionCard
+                      && !questionCard && !SYSTEM_SENDERS[role] && role !== "human"
                       && !humanReplyAfter(ev.key, role) && (
                       <HumanReplyBox taskId={id} target={role}
                         onSent={() => { void refresh(); }} />

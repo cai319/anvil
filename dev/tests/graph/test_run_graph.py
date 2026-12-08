@@ -160,7 +160,8 @@ def test_process_exit_waiting_for_human_keeps_running(env):
     run = seed_task_run(env, "T-HUMAN")
     env["orch"].pump(env["db_path"], run["id"], "wake", {})
     conn = open_conn(env["db_path"])
-    tasks_service.mention(conn, "T-HUMAN", "dev", "human", "方案已产出，请确认")
+    tasks_service.mention(conn, "T-HUMAN", "dev", "human", "方案已产出，请确认",
+                          reply_required=True)
     conn.close()
 
     env["fake"].alive = False

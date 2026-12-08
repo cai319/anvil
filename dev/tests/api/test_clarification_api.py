@@ -423,9 +423,9 @@ async def test_legacy_slices_brief_reads_as_loop(client, seeded, app):
     assert state["ready"] is True
 
 
-async def test_clarify_flag_only_during_clarification_and_nonclarify_requires_decision(
+async def test_clarify_flag_only_during_clarification_and_questions_remain_actionable(
         client, seeded):
-    """澄清期问题可渲染澄清卡；确认后的拍板问题必须走 --decision。"""
+    """澄清期问题带 clarify 标记；确认后普通问题块仍按需要回复保存并可渲染。"""
     tid = await _create_task(client, "T-QFLAG")
     await _dispatch(client, tid)
     question = (
@@ -455,8 +455,15 @@ async def test_clarify_flag_only_during_clarification_and_nonclarify_requires_de
     r = await client.post(
         f"{API}/tasks/{tid}/mention", headers=auth_headers("pm"),
         json={"target": "human", "message": question})
-    assert r.status_code == 422, r.text
-    assert "--decision" in r.text
+    assert r.status_code == 200, r.text
+    timeline = (await client.get(
+        f"{API}/tasks/{tid}/timeline", headers=auth_headers())).json()
+    after = [e for e in timeline
+             if e.get("kind") == "mention"
+             and (e.get("payload") or {}).get("message") == question][-1]
+    # 不再是澄清期消息，但结构化问题自动视为需要回复。
+    assert after["payload"].get("clarify") is not True
+    assert after["payload"].get("reply_required") is True
 
 
 @pytest.mark.asyncio

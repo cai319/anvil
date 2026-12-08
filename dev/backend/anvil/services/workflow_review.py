@@ -284,6 +284,7 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                                "再跑一轮；调整步骤需要修改工作流；终止任务会停止后续步骤。"
                                f"最近反馈：{note}",
                     "event": "rework_exhausted", "workflow_id": wid, "step_id": step_id,
+                    "reply_required": True, "park_run": True,
                 }),
                 now=now)
             reviews.record_decision(
@@ -872,7 +873,8 @@ def _replan_slice_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             _mention(
                 conn, wf["task_id"], "human",
                 f"切片「{scope.get('slice_key')}」请求 replan 但需要人工批准"
-                f"（{code}）：{reason}。原因：{detail}。")
+                f"（{code}）：{reason}。原因：{detail}。",
+                reply_required=True, park_run=True)
             raise ConflictError(
                 f"{code}: {detail}; a human must approve this replan")
 

@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import sqlite3
 
-from ..util import jloads, seconds_since
-from . import memory as memory_service
+from ..util import jloads, now_iso, seconds_since
+from . import memory as memory_service, mention_semantics
 
 # 系统伪发送者：workflow 引擎/系统通知不是真实 Agent 角色。
 SYSTEM_SENDERS = {"workflow": "工作流引擎", "system": "系统"}
@@ -55,8 +55,35 @@ def _attach_task_titles(conn: sqlite3.Connection, items: list[dict]) -> None:
             meta["source_task_title"] = titles.get(str(source_task))
 
 
+def _acknowledged_ids(conn: sqlite3.Connection) -> set[str]:
+    try:
+        return {str(r["item_id"]) for r in conn.execute(
+            "SELECT item_id FROM inbox_acknowledgements")}
+    except sqlite3.OperationalError:
+        # 旧库尚未执行 ensure_inbox_ack 时按“没有已阅”处理。
+        return set()
+
+
+def acknowledge(conn: sqlite3.Connection, item_id: str, actor: str) -> None:
+    """人工确认一条仅通知条目已阅；只允许 notification: 前缀。"""
+    item_id = str(item_id or "").strip()
+    if not item_id.startswith("notification:"):
+        raise ValueError("only notification items can be acknowledged")
+    conn.execute(
+        "INSERT INTO inbox_acknowledgements (item_id, acknowledged_by, acknowledged_at) "
+        "VALUES (?,?,?) ON CONFLICT(item_id) DO UPDATE SET "
+        "acknowledged_by=excluded.acknowledged_by, "
+        "acknowledged_at=excluded.acknowledged_at",
+        (item_id, actor or "human", now_iso()))
+    conn.commit()
+
+
 def collect(conn: sqlite3.Connection) -> dict:
-    """聚合待人类处理条目：review / mention / draft / lesson / proposal，created_at 倒序。"""
+    """聚合待人类处理条目：review / mention / draft / lesson / proposal，created_at 倒序。
+
+    ``count`` 只统计真正需要人类动作的条目；仅通知条目计入 ``notice_count``，
+    但仍出现在 ``items`` 中，交给收件箱的「通知」分区展示和手动「已阅」。
+    """
     items: list[dict] = []
     items.extend(_reviews(conn))
     items.extend(_delegations(conn))
@@ -76,7 +103,12 @@ def collect(conn: sqlite3.Connection) -> dict:
     items.extend(_poc_approvals(conn))
     _attach_task_titles(conn, items)
     items.sort(key=lambda i: i["created_at"] or "", reverse=True)
-    return {"count": len(items), "items": items}
+    notice_count = sum(1 for i in items if i["kind"] == "notification")
+    return {
+        "count": len(items) - notice_count,
+        "notice_count": notice_count,
+        "items": items,
+    }
 
 
 def _reviews(conn: sqlite3.Connection) -> list[dict]:
@@ -195,16 +227,69 @@ def _delegation_requests(conn: sqlite3.Connection) -> list[dict]:
     return out
 
 
-def _mentions(conn: sqlite3.Connection) -> list[dict]:
-    """@human 提及：按 (任务, 发送角色) 各取最新一条。
+def _mention_handled(conn: sqlite3.Connection, r: sqlite3.Row) -> bool:
+    """该 mention 之后是否已有对应的人类回应/决策。"""
+    handled = conn.execute(
+        "SELECT 1 FROM activities WHERE task_id=? AND id>? "
+        "AND role_slug='human' AND (kind='comment' "
+        "OR json_extract(payload_json, '$.target')=? "
+        "OR json_extract(payload_json, '$.reply_to')=?) LIMIT 1",
+        (r["task_id"], r["aid"], r["role_slug"], r["aid"]),
+    ).fetchone()
+    if handled:
+        return True
+    decision_handled = conn.execute(
+        """SELECT 1 FROM activities d
+           JOIN workflow_steps ws ON ws.workflow_id=d.workflow_id
+                AND ws.step_id=d.step_id
+           WHERE d.task_id=? AND d.id>? AND d.role_slug='human'
+             AND d.kind IN ('decision','review')
+             AND ws.role_slug=?
+             AND (ws.kind='decision' OR ws.gate=1)
+             AND (ws.submitted_at IS NULL OR ws.submitted_at <= ?)
+           LIMIT 1""",
+        (r["task_id"], r["aid"], r["role_slug"] or "", r["created_at"]),
+    ).fetchone()
+    if decision_handled:
+        return True
+    approved = conn.execute(
+        "SELECT 1 FROM board_drafts WHERE source_task=? "
+        "AND status IN ('approved','rejected') "
+        "AND decided_at IS NOT NULL AND decided_at > ? LIMIT 1",
+        (r["task_id"], r["created_at"]),
+    ).fetchone()
+    return approved is not None
 
-    scheduler 判断 HITL 等待时，只把该角色最后一条 @human 之后的人类动作
-    视为回应；收件箱沿用同一口径。不同角色可能各自在等人类，不能被同任务
-    的其他角色提醒覆盖。工作流级 S6 判定统一走 ``human_wait``；这里的条目
-    列表是其展示超集（也覆盖没有 live run 的普通任务）。
+
+def _mention_is_reply_required(r: sqlite3.Row, p: dict, msg: str) -> bool:
+    if mention_semantics.requires_reply(p, msg):
+        return True
+    # Legacy 简报确认消息没有结构化标记，但它是真正的待办。
+    return bool(
+        "reply_required" not in p
+        and r["clarification_status"] == "in_progress"
+        and "简报卡" in msg
+        and ("确认" in msg or "跳过" in msg)
+    )
+
+
+def _mention_display(r: sqlite3.Row, msg: str) -> tuple[str, str, str]:
+    from . import slice_criteria
+    sender = r["role_slug"] or "human"
+    who = SYSTEM_SENDERS.get(sender, sender)
+    display_msg = (slice_criteria.strip_block(msg)
+                   or "（已记录本 slice 准则）")
+    return sender, who, display_msg
+
+
+def _mentions(conn: sqlite3.Connection) -> list[dict]:
+    """@human 提及：待回复与仅通知分开聚合，各按 (任务, 发送角色) 取最新一条。
+
+    - ``kind="mention"``：需要人类回复/决策；沿用原 HITL 生命周期。
+    - ``kind="notification"``：默认仅通知；不进 ``count``，可在收件箱手动「已阅」。
 
     任务进入 in_review 后，最终评审/问题板条目已经是该任务唯一的可执行待办；
-    此后的 @human 评价/交付件说明保留在任务时间线，但不再单独生成收件箱提醒。
+    此后的 @human 评价/交付件说明保留在任务时间线，但不再单独生成收件箱条目。
     """
     rows = conn.execute(
         """SELECT a.id AS aid, a.task_id, a.role_slug, a.payload_json, a.created_at,
@@ -214,73 +299,39 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             WHERE a.kind='mention' AND json_extract(a.payload_json, '$.target')='human'
             ORDER BY a.id"""
     ).fetchall()
-    latest: dict[tuple[str, str], sqlite3.Row] = {}
+    latest_reply: dict[tuple[str, str], sqlite3.Row] = {}
+    latest_notice: dict[tuple[str, str], sqlite3.Row] = {}
     for r in rows:
-        # slice 级决策由 _slice_decisions 专门列条目；同一 mention 不参与普通
-        # @human 提醒的「最新一条」判定。
-        if jloads(r["payload_json"], {}).get("decision_id"):
+        p = jloads(r["payload_json"], {})
+        # slice 级决策由 _slice_decisions 专门列条目。
+        if p.get("decision_id"):
             continue
-        latest[(r["task_id"], r["role_slug"] or "")] = r
-    out = []
-    for (tid, _sender), r in latest.items():
+        msg = str(p.get("message", ""))
+        key = (r["task_id"], r["role_slug"] or "")
+        if _mention_is_reply_required(r, p, msg):
+            latest_reply[key] = r
+        else:
+            latest_notice[key] = r
+
+    acked = _acknowledged_ids(conn)
+    out: list[dict] = []
+
+    for (tid, _sender), r in latest_reply.items():
         p = jloads(r["payload_json"], {})
         msg = str(p.get("message", ""))
-        # 只有 role_slug='human' 的活动才算人类回应；agent/system/workflow
-        # 的评论不能替人类清掉待办。人类 mention 只清它指向的发送角色——
-        # 回复 PM 不能替 developer 的问题销账。
-        handled = conn.execute(
-            "SELECT 1 FROM activities WHERE task_id=? AND id>? "
-            "AND role_slug='human' AND (kind='comment' "
-            "OR json_extract(payload_json, '$.target')=? "
-            "OR json_extract(payload_json, '$.reply_to')=?) LIMIT 1",
-            (tid, r["aid"], r["role_slug"], r["aid"]),
-        ).fetchone()
-        # 同一事件可能有多个入口：角色 @human 提醒去点决策卡/审核卡，human
-        # 也可能从任务页、收件箱或时间线完成同一决策。按“发送角色在 mention
-        # 之前已提交的人工决策步骤”做事件关联，任一入口完成即视为已处理；
-        # 不依赖提醒文案。其他角色的步骤不会误清本条。
-        decision_handled = conn.execute(
-            """SELECT 1 FROM activities d
-               JOIN workflow_steps ws ON ws.workflow_id=d.workflow_id
-                    AND ws.step_id=d.step_id
-               WHERE d.task_id=? AND d.id>? AND d.role_slug='human'
-                 AND d.kind IN ('decision','review')
-                 AND ws.role_slug=?
-                 AND (ws.kind='decision' OR ws.gate=1)
-                 AND (ws.submitted_at IS NULL OR ws.submitted_at <= ?)
-               LIMIT 1""",
-            (tid, r["aid"], r["role_slug"] or "", r["created_at"]),
-        ).fetchone()
-        # board draft 被批准/驳回 → 草案对应的审批提醒已处理。
-        approved = conn.execute(
-            "SELECT 1 FROM board_drafts WHERE source_task=? "
-            "AND status IN ('approved','rejected') "
-            "AND decided_at IS NOT NULL AND decided_at > ? LIMIT 1",
-            (tid, r["created_at"]),
-        ).fetchone()
-        if handled or approved or decision_handled:
+        if _mention_handled(conn, r):
             continue
         # 终态/归档任务没有 agent 在等人类回复。
         if r["task_status"] in ("done", "closed") or r["archived_at"]:
             continue
-        # in_review 由 review/finding 条目统一承载，避免“请评审”类 @human
-        # 与最终评审/问题板产生两条收件箱。消息仍保留在任务时间线。
+        # in_review 由 review/finding 条目统一承载。
         if r["task_status"] == "in_review":
             continue
-        # 人类确认/跳过简报/编辑简报后，早于该动作的澄清提醒不再需要处理；
-        # 晚于 clarification_confirmed_at 的新 mention 仍然保留。
+        # 人类确认/跳过简报/编辑简报后，早于该动作的澄清提醒不再需要处理。
         confirmed_at = r["clarification_confirmed_at"]
         if confirmed_at and str(confirmed_at) > str(r["created_at"]):
             continue
-        from . import slice_criteria
-        display_msg = (slice_criteria.strip_block(msg)
-                       or "（已记录本 slice 准则）")
-        # 非澄清阶段的问题块必须走正式 decision；历史遗留的普通 @human +
-        # anvil-questions 既不可操作也不应继续占用收件箱。
-        if (not p.get("clarify") and not p.get("decision_id")
-                and "```anvil-questions" in msg
-                and r["clarification_status"] != "in_progress"):
-            continue
+        # 结构化问题块现在是可操作卡片，不再因“没有走 --decision”而丢弃。
         if p.get("event") == "role_suggestion_rejected":
             bound = conn.execute(
                 "SELECT 1 FROM task_assignees WHERE task_id=? AND joined_at > ? LIMIT 1",
@@ -314,9 +365,8 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
                 resolved = failed is None
             if resolved:
                 continue  # 已重试/已提交/已通过，失败通知不再滞留
-        sender = r["role_slug"] or "human"
+        sender, who, display_msg = _mention_display(r, msg)
         is_system = sender in SYSTEM_SENDERS
-        who = SYSTEM_SENDERS.get(sender, sender)
         needs_brief_confirm = (
             r["clarification_status"] == "in_progress"
             and "简报卡" in msg
@@ -330,10 +380,11 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             "sender": sender,
             "message": display_msg,
             "event": p.get("event"),
+            "reply_required": True,
         }
         if needs_brief_confirm:
             meta["action_hint"] = "confirm_brief"
-        item = {
+        out.append({
             "id": f"mention:{tid}:{r['aid']}", "kind": "mention",
             "title": f"{who}：{display_msg}",
             "detail": detail,
@@ -342,8 +393,42 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             "actor": who,
             "actor_kind": _actor_kind(sender),
             "meta": meta,
-        }
-        out.append(item)
+        })
+
+    for (tid, _sender), r in latest_notice.items():
+        p = jloads(r["payload_json"], {})
+        msg = str(p.get("message", ""))
+        item_id = f"notification:{tid}:{r['aid']}"
+        if item_id in acked:
+            continue
+        if _mention_handled(conn, r):
+            continue
+        if r["task_status"] in ("done", "closed") or r["archived_at"]:
+            continue
+        if r["task_status"] == "in_review":
+            continue
+        confirmed_at = r["clarification_confirmed_at"]
+        if confirmed_at and str(confirmed_at) > str(r["created_at"]):
+            continue
+        sender, who, display_msg = _mention_display(r, msg)
+        is_system = sender in SYSTEM_SENDERS
+        out.append({
+            "id": item_id, "kind": "notification",
+            "title": f"{who}：{display_msg}",
+            "detail": "系统通知，仅告知" if is_system else "仅通知，无需回复",
+            "task_id": tid,
+            "created_at": r["created_at"],
+            "actor": who,
+            "actor_kind": _actor_kind(sender),
+            "meta": {
+                "activity_id": str(r["aid"]),
+                "sender": sender,
+                "message": display_msg,
+                "event": p.get("event"),
+                "reply_required": False,
+                "notification": True,
+            },
+        })
     return out
 
 

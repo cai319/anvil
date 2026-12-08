@@ -110,7 +110,8 @@ def test_tick_never_auto_retries_human_wait(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "STEP_NUDGE_SECONDS", 60)
     _seed_suspended_workflow(env, "T-HUMAN-WAIT")
     conn = open_conn(env["db_path"])
-    tasks_service.mention(conn, "T-HUMAN-WAIT", "dev", "human", "请确认口径")
+    tasks_service.mention(conn, "T-HUMAN-WAIT", "dev", "human", "请确认口径",
+                          reply_required=True)
     conn.commit()
     conn.close()
 

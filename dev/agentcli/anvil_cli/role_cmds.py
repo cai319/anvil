@@ -150,6 +150,8 @@ def role_propose(
     summary = "、".join(r["slug"] for r in normalized)
     _call("POST", f"/api/v1/tasks/{task}/mention", {
         "target": "human",
+        # 草案本身是收件箱待办；这条只是告知，但当前 run 继续等审批。
+        "park": True,
         "message": f"角色提案已提交（{summary}，draft {draft_id or '?'}）。"
                    "请审批或反馈；批准后再创建并加入任务。",
     })

@@ -132,6 +132,8 @@ def notify_brief_changed(conn: sqlite3.Connection, run: dict, reason: str) -> No
             "run_id": run.get("id"),
             "reason": reason,
             "failure_class": BRIEF_CHANGED,
+            "reply_required": True,
+            "park_run": True,
             "message": (
                 "任务简报在规划开始后已变更或不再有效，原规划 run 已终止，"
                 "不会按旧简报继续。请查看最新简报后重新规划。"),
@@ -892,7 +894,8 @@ def mark_stale(conn: sqlite3.Connection, task_id: str, *,
     try:
         tasks_service.mention(
             conn, task_id, "system", "human",
-            f"任务定义已变更，请在任务简报卡点击「确认规划」或「直接规划」：{reason or '任务定义已变更'}")
+            f"任务定义已变更，请在任务简报卡点击「确认规划」或「直接规划」：{reason or '任务定义已变更'}",
+            reply_required=True, park_run=True)
     except Exception:  # noqa: BLE001 —— 提醒失败不阻断 stale 状态
         pass
     conn.commit()

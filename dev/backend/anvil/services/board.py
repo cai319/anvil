@@ -326,7 +326,9 @@ def create_revision_draft(conn: sqlite3.Connection, wid: str, intent: dict,
     tasks_service.mention(
         conn, task_id, sender, "human",
         f"工作流增量修订待审批（workflow {wid}）：{impact.get('summary') or reason}。"
-        "批准后原地应用，不会重启当前执行。")
+        "批准后原地应用，不会重启当前执行。",
+        # 草案本身是收件箱待办；这条只是告知，但 planner run 继续等审批。
+        reply_required=False, park_run=True)
     return get_draft(conn, did)  # type: ignore[return-value]
 
 
@@ -681,7 +683,9 @@ def propose_assignee_additions(conn: sqlite3.Connection, task_id: str, agent: st
         conn, task_id, sender, "human",
         f"任务「{task_title}」的角色追加提案{'已更新' if revised else '已提交'}：{names}。"
         f"原因：{reason_text}。请在任务页的草案中批准或驳回；"
-        "批准只授权 planner 后续绑定这些角色，不会立即开始执行。")
+        "批准只授权 planner 后续绑定这些角色，不会立即开始执行。",
+        # 草案本身是收件箱待办；planner run 继续等审批。
+        reply_required=False, park_run=True)
     return get_draft(conn, draft_id)  # type: ignore[return-value]
 
 
@@ -1126,6 +1130,8 @@ def reject(conn: sqlite3.Connection, draft_id: str, by: str = "human",
                         "message": "角色建议已被拒绝，但任务当前没有可用角色；"
                                    "请先创建/绑定至少一个角色后重新派发。",
                         "event": "role_suggestion_rejected",
+                        "reply_required": True,
+                        "park_run": True,
                     }),
                     now=now)
         if feedback:

@@ -136,6 +136,7 @@
   .inbox-kind-delegation { --kind-color: var(--kind-delegation); --kind-bg: var(--kind-delegation-bg); }
   .inbox-kind-delegation_request { --kind-color: var(--kind-delegation-request); --kind-bg: var(--kind-delegation-request-bg); }
   .inbox-kind-mention { --kind-color: var(--kind-mention); --kind-bg: var(--kind-mention-bg); }
+  .inbox-kind-notification { --kind-color: var(--kind-notification); --kind-bg: var(--kind-notification-bg); }
   .inbox-kind-draft { --kind-color: var(--kind-draft); --kind-bg: var(--kind-draft-bg); }
   .inbox-kind-lesson { --kind-color: var(--kind-lesson); --kind-bg: var(--kind-lesson-bg); }
   .inbox-kind-proposal { --kind-color: var(--kind-proposal); --kind-bg: var(--kind-proposal-bg); }

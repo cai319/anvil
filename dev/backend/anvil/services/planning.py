@@ -281,7 +281,7 @@ def _brief_block(task: dict) -> str:
         "loop 的每个 body 阶段写 entry/acceptance（阶段/slice 级）；"
         "loop 级 acceptance 不替代 body 阶段 acceptance；"
         "简报验收必须逐条覆盖或显式 deferred，运行期切片只继承阶段准则、不回看简报；"
-        "若本轮 human 消息与简报冲突，不要产草案，先 `anvil task mention --to human` "
+        "若本轮 human 消息与简报冲突，不要产草案，先 `anvil task mention --to human --need-reply` "
         "说明冲突并等待重新澄清。")
     return "\n".join(lines)
 

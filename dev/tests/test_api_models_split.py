@@ -83,7 +83,9 @@ from anvil import api_models
 # human team-task submit fix add no model or route.
 # Re-captured for v1.81.7: additive InboxItemOut task_title/actor/actor_kind
 # fields plus version-pinned `info.version`; no route or status change.
-OPENAPI_SHA256 = "4f09f2c2d5d2460c3cbf8d15850e811a17bd6203136882880739271fa69ccba0"
+# Re-captured for v1.81.8: additive InboxOut.notice_count, POST /inbox/ack and
+# version-pinned `info.version`; no status values change.
+OPENAPI_SHA256 = "60d24de7101bb5e04d8651b567b7d912a0cc514666713db9b0aa44219addac20"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -183,7 +185,8 @@ def test_response_registry_is_unchanged():
     # POST /lessons/{lid}/restore now return a typed LessonOut (+2).
     # Recaptured for the workflow-template review fixes: migrate-v2 now
     # returns a typed WorkflowTemplateOut (+1).
-    assert len(api_models.RESPONSE_MODELS) == 296
+    # Recaptured for v1.81.8: POST /inbox/ack returns InboxAckOut (+1).
+    assert len(api_models.RESPONSE_MODELS) == 297
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

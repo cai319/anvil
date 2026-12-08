@@ -119,7 +119,7 @@ export function describe(
   ev: TimelineEvent,
   nameFor: (slug: string) => string = (slug) => slug,
 ): { text: string; runStatus?: string; mention?: string; decisionId?: string;
-     clarify?: boolean } {
+     clarify?: boolean; replyRequired?: boolean; parkRun?: boolean } {
   const p = ev.payload;
   switch (ev.kind) {
     case "comment":
@@ -135,7 +135,10 @@ export function describe(
       const decisionId = typeof p.decision_id === "string" && p.decision_id
         ? p.decision_id : undefined;
       return { text: body, mention: target, decisionId,
-               clarify: typeof p.clarify === "boolean" ? p.clarify : undefined };
+               clarify: typeof p.clarify === "boolean" ? p.clarify : undefined,
+               replyRequired: typeof p.reply_required === "boolean"
+                 ? p.reply_required : undefined,
+               parkRun: typeof p.park_run === "boolean" ? p.park_run : undefined };
     }
     case "submit":
       return { text: "提交了评审" + (p.summary ? `：${p.summary}` : "") };

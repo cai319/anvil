@@ -191,6 +191,8 @@ export function Inbox() {
 
   const now = useNow(30_000);
   const counts = bucketCounts(items);
+  // “待我处理”只算需要动作的条目；通知单独展示，不占待办徽章。
+  const actionableCount = counts.decide + counts.respond + counts.follow;
   const shown = filterInbox(items, bucket);
   const sections = groupInbox(shown, now);
   const inboxPhase = loadPhase({ loaded, error, count: shown.length });
@@ -318,6 +320,22 @@ export function Inbox() {
             <a className="small" href={`/tasks/${it.task_id}`}>看详情</a>
           </>
         );
+      case "notification": {
+        const activityId = it.meta?.activity_id
+          || it.id.split(":")[2] || "";
+        const href = activityId
+          ? `/tasks/${it.task_id}?tab=chat&highlight=activity-${activityId}`
+          : `/tasks/${it.task_id}`;
+        return (
+          <>
+            <a className="small" href={href}>去查看</a>
+            <button className="small" disabled={disabled}
+              onClick={() => act(it.id, () => api.ackInboxItem(it.id))}>
+              已阅
+            </button>
+          </>
+        );
+      }
       case "mention": {
         // inbox id = mention:<task_id>:<activity_id>；活动行在时间线里的 key
         // 是 activity-<id>，带上它才能定位到具体那条 @human。
@@ -794,7 +812,16 @@ export function Inbox() {
     <div className="session inbox-page">
       <PageHeader
         kicker="INBOX"
-        title={<>收件箱 · 待我处理 {items.length > 0 && <span className="badge badge-in_progress">{items.length}</span>}</>}
+        title={<>
+          收件箱 · 待我处理 {actionableCount > 0 && (
+            <span className="badge badge-in_progress">{actionableCount}</span>
+          )}
+          {counts.notice > 0 && (
+            <span className="muted" style={{ fontSize: 13, marginLeft: 8 }}>
+              通知 {counts.notice}
+            </span>
+          )}
+        </>}
       />
 
       {error && <p className="error">{error}</p>}

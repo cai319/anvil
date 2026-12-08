@@ -69,62 +69,89 @@ export function parseClarifyQuestions(message: string): {
 }
 
 export function ClarifyQuestions({
-  taskId, planner, questions, answered = false, clarifyStatus = "none",
+  taskId, target, targetLabel, questions, answered = false,
+  clarifyStatus = "none", mode = "clarify", terminal = false, title,
   onAnswered,
 }: {
   taskId: string;
-  planner: string;
+  /** 问题发送者：回答会定向 @ 回去。 */
+  target: string;
+  targetLabel?: string;
   questions: ClarifyQuestion[];
   /** 该条问题消息之后是否已经有人类回复；用于刷新/重进后仍保持锁定。 */
   answered?: boolean;
-  /** 当前任务澄清状态；只有 in_progress 时允许回答。 */
+  /** 当前任务澄清状态；mode=clarify 时只有 in_progress 允许回答。 */
   clarifyStatus?: string;
+  /** clarify：澄清阶段问题；question：普通/历史问题块（只要未回答即可点选）。 */
+  mode?: "clarify" | "question";
+  /** 任务已结束：普通问题块只读。 */
+  terminal?: boolean;
+  title?: string;
   onAnswered: () => void;
 }) {
   const [selected, setSelected] = useState<Record<number, string>>({});
+  const [freeText, setFreeText] = useState("");
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const allAnswered = questions.every((_, index) => Boolean(selected[index]));
   const clarified = sent || answered;
-  const active = clarifyStatus === "in_progress";
+  const active = mode === "question"
+    ? !terminal
+    : clarifyStatus === "in_progress";
   const locked = busy || clarified || !active;
-  const lockNote = !active
-    ? clarifyStatus === "confirmed"
-      ? "简报已确认，澄清问题已锁定。"
-      : clarifyStatus === "skipped"
-        ? "已直接规划，问题已锁定。"
-        : clarifyStatus === "stale"
-          ? "简报已过期，请重新澄清。"
-          : "澄清不在进行中，问题已锁定。"
-    : clarified
-      ? "已回答，等待 Cindy 下一轮。"
-      : "";
+  const lockNote = mode === "question"
+    ? terminal
+      ? "任务已结束，仅供查看。"
+      : clarified
+        ? "已回答，等待角色下一轮。"
+        : ""
+    : !active
+      ? clarifyStatus === "confirmed"
+        ? "简报已确认，澄清问题已锁定。"
+        : clarifyStatus === "skipped"
+          ? "已直接规划，问题已锁定。"
+          : clarifyStatus === "stale"
+            ? "简报已过期，请重新澄清。"
+            : "澄清不在进行中，问题已锁定。"
+      : clarified
+        ? "已回答，等待角色下一轮。"
+        : "";
+  const who = targetLabel || target;
   const buttonLabel = !active
-    ? clarifyStatus === "confirmed"
-      ? "已确认"
-      : clarifyStatus === "skipped"
-        ? "已直接规划"
-        : clarifyStatus === "stale"
-          ? "已失效"
-          : "已锁定"
+    ? mode === "question"
+      ? "已结束"
+      : clarifyStatus === "confirmed"
+        ? "已确认"
+        : clarifyStatus === "skipped"
+          ? "已直接规划"
+          : clarifyStatus === "stale"
+            ? "已失效"
+            : "已锁定"
     : clarified
       ? "已回答"
-      : "发送回答给 Cindy";
+      : "发送回答";
+  const canSend = Boolean(freeText.trim()) || allAnswered;
 
   const send = async () => {
-    if (!allAnswered || busy || sent || answered || !active) return;
+    if (busy || sent || answered || !active || !canSend) return;
     setBusy(true);
     setError(null);
     try {
-      const lines = questions.map((question, index) => {
+      const lines: string[] = [];
+      questions.forEach((question, index) => {
         const key = selected[index];
+        if (!key) return;
         const option = question.options.find((item) => item.key === key);
-        return `Q${index + 1} ${question.text} → ${key}. ${option?.text || ""}`;
+        lines.push(`Q${index + 1} ${question.text} → ${key}. ${option?.text || ""}`);
       });
-      await api.mentionTask(
-        taskId, planner || "cindy",
-        `回答 Cindy 的澄清问题：\n${lines.join("\n")}`);
+      const text = freeText.trim();
+      const parts = [
+        lines.length ? `回答 ${who} 的问题：\n${lines.join("\n")}` : "",
+        text ? `补充：${text}` : "",
+      ].filter(Boolean);
+      if (!parts.length) return;
+      await api.mentionTask(taskId, target, parts.join("\n"));
       setSent(true);
       onAnswered();
     } catch (e) {
@@ -136,7 +163,7 @@ export function ClarifyQuestions({
 
   return (
     <div className="clarify-questions">
-      <div className="cq-head">澄清问题</div>
+      <div className="cq-head">{title || "澄清问题"}</div>
       {questions.map((question, index) => (
         <div className="cq-question" key={question.id || index}>
           <div className="cq-text">Q{index + 1}. {question.text}</div>
@@ -160,22 +187,37 @@ export function ClarifyQuestions({
           </div>
           {question.recommend && question.why && (
             <div className="cq-why">
-              Cindy 推荐 {question.recommend}：{question.why}
+              {who} 推荐 {question.recommend}：{question.why}
             </div>
           )}
         </div>
       ))}
+      {!locked && (
+        <input
+          className="cq-free-text"
+          value={freeText}
+          placeholder="或直接文字回答/补充（不必点选选项）"
+          onChange={(e) => setFreeText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+          disabled={busy}
+        />
+      )}
       <div className="cq-actions">
         <button className="primary" type="button"
-          disabled={locked || !allAnswered} onClick={send}>
+          disabled={locked || !canSend} onClick={send}>
           {buttonLabel}
         </button>
-        {!allAnswered && !locked && (
-          <span className="muted">请为每个问题选择一个选项</span>
+        {!canSend && !locked && (
+          <span className="muted">选择选项，或直接输入文字回复</span>
         )}
         {!locked && (
           <span className="muted cq-lock-note">
-            选项是建议；也可以直接在会话框用文字回答或补充。
+            选项是建议；也可以不点选，直接文字回答。
           </span>
         )}
         {lockNote && <span className="muted cq-lock-note">{lockNote}</span>}

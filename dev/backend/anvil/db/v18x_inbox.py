@@ -47,6 +47,20 @@ def ensure_inbox_expand(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
+_INBOX_ACK_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS inbox_acknowledgements (
+        item_id TEXT PRIMARY KEY,
+        acknowledged_by TEXT NOT NULL,
+        acknowledged_at TEXT NOT NULL
+    )
+"""
+
+
+def ensure_inbox_ack(conn: sqlite3.Connection) -> None:
+    """Human inbox acknowledgement for notification-only items (v1.82)."""
+    conn.execute(_INBOX_ACK_SCHEMA)
+
+
 def shadow_inbox_cursor(conn: sqlite3.Connection, *,
                         role_slug: str,
                         task_id: str,

@@ -589,9 +589,12 @@ export function useTaskDetailData(id: string) {
     () => buildDecisionsById(decisions),
     [decisions],
   );
-  const answerDecision = useCallback((decisionId: string, answer: unknown, message: string) => {
-    const decision = decisionsById[decisionId];
-    const target = decision?.role_slug;
+  const answerDecision = useCallback((
+    decisionId: string, answer: unknown, message: string, targetFallback?: string,
+  ) => {
+    // 决策列表可能尚未加载/请求失败；时间线里的发送角色是可用的兜底 target。
+    // 后端仍会校验 decision 是否属于本任务且仍是 pending。
+    const target = decisionsById[decisionId]?.role_slug || targetFallback;
     if (!target) return;
     void act(() => api.answerDecision(id, target, decisionId, message, answer));
   }, [decisionsById, act, id]);

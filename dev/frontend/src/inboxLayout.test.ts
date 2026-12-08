@@ -51,25 +51,46 @@ function lesson(overrides: Partial<Lesson> = {}): Lesson {
 
 describe("category buckets", () => {
   it("maps every kind to exactly one bucket", () => {
-    expect(Object.keys(INBOX_KIND_META)).toHaveLength(16);
+    expect(Object.keys(INBOX_KIND_META)).toHaveLength(17);
     expect(bucketOf("review")).toBe("decide");
     expect(bucketOf("mention")).toBe("respond");
+    expect(bucketOf("notification")).toBe("notice");
     expect(bucketOf("governance_block")).toBe("follow");
     expect(bucketOf("runtime_proposal")).toBe("follow");
     expect(bucketOf("lesson")).toBe("decide");
   });
 
-  it("counts and filters the four buckets", () => {
+  it("counts and filters all buckets", () => {
     const items = [
       item({ id: "1", kind: "review" }),
       item({ id: "2", kind: "mention" }),
       item({ id: "3", kind: "governance_block" }),
       item({ id: "4", kind: "delegation_request" }),
       item({ id: "5", kind: "draft" }),
+      item({ id: "6", kind: "notification" }),
     ];
-    expect(bucketCounts(items)).toEqual({ all: 5, decide: 2, respond: 1, follow: 2 });
+    expect(bucketCounts(items)).toEqual({
+      all: 6, decide: 2, respond: 1, follow: 2, notice: 1,
+    });
     expect(filterInbox(items, "follow").map((x) => x.id)).toEqual(["3", "4"]);
-    expect(filterInbox(items, "all")).toHaveLength(5);
+    expect(filterInbox(items, "notice").map((x) => x.id)).toEqual(["6"]);
+    expect(filterInbox(items, "all")).toHaveLength(6);
+  });
+});
+
+describe("notification rows", () => {
+  it("strips the actor prefix and explains that no reply is needed", () => {
+    const notice = item({
+      id: "notification:T1:9",
+      kind: "notification",
+      title: "pm：进度：已完成第一步",
+      actor: "pm",
+      task_id: "T1",
+      meta: { sender: "pm", reply_required: false, notification: true },
+    });
+    expect(primaryTextOf(notice)).toBe("进度：已完成第一步");
+    expect(secondaryOf(notice)).toBe("仅通知，无需回复");
+    expect(hasExtraDetail(notice)).toBe(false);
   });
 });
 

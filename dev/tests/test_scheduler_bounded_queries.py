@@ -89,7 +89,8 @@ def test_waiting_for_human_does_not_load_full_timeline(tmp_path, monkeypatch):
     _seed_task(conn)
     _seed_run(conn)
     _bulk_history(conn, count=500)
-    tasks_service.mention(conn, "T-B", "dev", "human", "please confirm")
+    tasks_service.mention(conn, "T-B", "dev", "human", "please confirm",
+                          reply_required=True)
     conn.commit()
 
     def _boom(*args, **kwargs):

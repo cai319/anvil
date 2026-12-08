@@ -85,6 +85,21 @@ describe("describe mention", () => {
     expect(card.text).not.toContain("anvil-questions");
   });
 
+  it("exposes the reply-required semantics for @human notifications", () => {
+    const view = describeEvent({
+      kind: "mention",
+      role: "pm",
+      payload: {
+        target: "human",
+        message: "进度：已完成第一步",
+        reply_required: false,
+        park_run: false,
+      },
+    } as unknown as TimelineEvent);
+    expect(view.replyRequired).toBe(false);
+    expect(view.parkRun).toBe(false);
+  });
+
   it("still strips internal markers from ordinary comment bodies", () => {
     const view = describeEvent({
       kind: "comment",

@@ -658,9 +658,13 @@ def close_step_delegations(conn: sqlite3.Connection, wid: str, step_id: str,
 
 
 def _mention(conn, task_id: str, target: str, message: str,
-             sender: str | None = None) -> None:
+             sender: str | None = None, *,
+             reply_required: bool | None = None,
+             park_run: bool | None = None) -> None:
     """系统通知：发送者必须是人类能 @ 回去的真实角色（planner/Cindy/assignee）。"""
     from . import roles as roles_service
     from . import tasks as tasks_service
     who = sender or roles_service.notification_sender(conn, task_id)
-    tasks_service.mention(conn, task_id, who, target, message)
+    tasks_service.mention(
+        conn, task_id, who, target, message,
+        reply_required=reply_required, park_run=park_run)

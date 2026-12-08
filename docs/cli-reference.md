@@ -167,7 +167,9 @@ anvil task comment <id> "正文"                 # 也可 --message
 anvil task note <id> --for-step <step-id> "正文"  # 系统备注：带入未来步骤上下文，不唤醒
 anvil task mention <id> --to <role|human> "正文"  # 也可 --message
   [--cycle-id <cycle-id>] [--context-mode auto|reuse|switch|dispatch]
-  [--decision] [--reply-to <decision-id>]
+  [--need-reply] [--notify] [--park] [--decision] [--reply-to <decision-id>]
+  # @human 默认仅通知（进收件箱「通知」区，可手动已阅）；
+  # 需要人类回复/推进时必须加 --need-reply（普通问答）或 --decision（正式拍板）。
 anvil task clarify <id> --file <brief.json>      # 更新规划前澄清简报草稿（不确认/不跳过）
 anvil task dispatch <id> --to <role> "正文" [--cycle-id <cycle-id>] \
   [--acceptance "验收1;验收2"] [--scope-paths src/a,src/b] \
@@ -200,9 +202,12 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   `depends_on` 后继；agent/system mention 不清除；同一 slice 新决策 supersede 旧决策。
   查询：`GET /api/v1/tasks/{tid}/decisions`；slice/cycle/loop 读模型：
   `GET /api/v1/workflows/{wid}/slices`。
+- **@human 回复语义（v1.82）**：默认仅通知（收件箱「通知」区，可手动已阅）；
+  需要人类回复时加 `--need-reply`，正式拍板用 `--decision`；草案就绪但不需要
+  文字回复时用 `--park` 让 run 继续停住等待审批。
 - **规划前澄清**：只有 Cindy 的首次规划阶段会触发。Cindy 用
   `anvil task clarify <id> --file brief.json` 更新简报草稿，再用
-  `anvil task mention <id> --to human` 通知。`--file` 只接受任务简报 JSON，
+  `anvil task mention <id> --to human --need-reply` 通知。`--file` 只接受任务简报 JSON，
   只更新草稿，不会确认或跳过；确认/跳过是 human-only 的 Web 动作，CLI 不提供。
   任务定义材料性变更（标题/描述/验收/scope/repo/type/base_branch）会把已确认简报
   置为 `stale`。`cindy_clarification` 默认开启。简报 `acceptance` 每条都要求可验证；
@@ -848,7 +853,7 @@ anvil migrate-stuck-tasks --db data/anvil.db \
 ## 12. 最小自检
 
 ```bash
-anvil --version             # 预期 anvil 1.81.7
+anvil --version             # 预期 anvil 1.81.8
 anvil -h                    # 命令总览与规则
 anvil task -h               # 任务动作与示例
 anvil task clarify -h       # 规划前简报草稿

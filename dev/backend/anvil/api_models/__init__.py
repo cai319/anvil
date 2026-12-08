@@ -48,6 +48,7 @@ _EXPORTS: dict[str, str] = {
     "ArchiveCompletedOut": ".tasks",
     "InboxItemOut": ".inbox",
     "InboxOut": ".inbox",
+    "InboxAckOut": ".inbox",
     "AgentInboxOut": ".inbox",
     "AgentInboxCommitOut": ".inbox",
     "ActionCardOut": ".inbox",

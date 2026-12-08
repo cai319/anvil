@@ -32,23 +32,30 @@ export function DecisionCard({
 
   const submit = () => {
     if (!onAnswer || !answerable) return;
+    const message = text.trim();
     if (card.generic) {
-      const message = text.trim();
       if (!message) return;
       onAnswer({ text: message }, message);
       setSent(true);
       return;
     }
-    if (!allChosen) return;
+    // 选项和文字可以二选一，也可以同时提交：不点选项、直接按消息方式
+    // 文字回答同样有效。
+    if (!allChosen && !message) return;
     const answer: Record<string, string> = {};
     const parts: string[] = [];
     card.questions.forEach((question, index) => {
       const key = questionKey(question, index);
       const choice = selected[key];
+      if (!choice) return;
       answer[key] = choice;
       const label = question.options.find((o) => o.key === choice)?.text || choice;
       parts.push(`${question.text} → ${choice} ${label}`);
     });
+    if (message) {
+      answer.text = message;
+      parts.push(message);
+    }
     onAnswer(answer, parts.join("；"));
     setSent(true);
   };
@@ -97,11 +104,11 @@ export function DecisionCard({
           );
         })
       )}
-      {card.generic && answerable && (
+      {answerable && (
         <textarea
           className="dc-answer-input"
           value={text}
-          placeholder="写下你的答复…"
+          placeholder={card.generic ? "写下你的答复…" : "或直接文字回答/补充（不必点选选项）"}
           onChange={(e) => setText(e.target.value)}
         />
       )}
@@ -110,7 +117,7 @@ export function DecisionCard({
           type="button"
           className="small primary dc-send"
           onClick={submit}
-          disabled={card.generic ? !text.trim() : !allChosen}
+          disabled={card.generic ? !text.trim() : (!allChosen && !text.trim())}
         >
           发送答复
         </button>

@@ -114,7 +114,8 @@ def test_human_actor_identity_remains_valid_outside_roles(tmp_path, monkeypatch)
     conn = _conn(tmp_path, monkeypatch)
     try:
         task = tasks_service.create(conn, title="human flow", assignees=["pm"])
-        tasks_service.mention(conn, task["id"], "pm", "human", "请确认")
+        tasks_service.mention(conn, task["id"], "pm", "human", "请确认",
+                              reply_required=True)
         assert tasks_service.waiting_for_human(conn, task["id"], "pm") is True
         conn.execute(
             "INSERT INTO decision_requests (id, task_id, workflow_id, slice_id, "

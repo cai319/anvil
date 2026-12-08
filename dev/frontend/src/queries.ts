@@ -41,7 +41,7 @@ export const queries = {
       maxAgeMs: GLOBAL_LIST_MAX_AGE_MS,
     }),
 
-  inbox: (): Promise<{ count: number; items: InboxItem[] }> =>
+  inbox: (): Promise<{ count: number; notice_count: number; items: InboxItem[] }> =>
     queryFetch(queryKeys.inbox(), () => api.getInbox(), {
       maxAgeMs: INBOX_MAX_AGE_MS,
     }),

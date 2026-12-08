@@ -10,6 +10,10 @@ export interface InboxDraftMeta {
   sender?: string;
   message?: string;
   event?: string | null;
+  /** v1.82：这条 @human 是否需要人类回复；false = 仅通知。 */
+  reply_required?: boolean;
+  /** v1.82：仅通知条目标记（收件箱「通知」区）。 */
+  notification?: boolean;
   // 待创建委派请求（#37）
   request_id?: string;
   status?: string;
@@ -106,7 +110,7 @@ export interface InboxDraftMeta {
 
 export interface InboxItem {
   id: string;
-  kind: "review" | "delegation" | "delegation_request" | "mention" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job" | "slice_decision" | "governance_block";
+  kind: "review" | "delegation" | "delegation_request" | "mention" | "notification" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job" | "slice_decision" | "governance_block";
   title: string;
   detail: string;
   task_id: string | null;
@@ -124,6 +128,10 @@ export const inboxApi = {
     req("POST", `/action-cards/${id}/approve`, {}).then((r) => json(r)),
   rejectActionCard: (id: string): Promise<unknown> =>
     req("POST", `/action-cards/${id}/reject`, {}).then((r) => json(r)),
-  getInbox: (): Promise<{ count: number; items: InboxItem[] }> =>
-    authFetch(`${BASE}/inbox`).then((r) => json<{ count: number; items: InboxItem[] }>(r)),
+  getInbox: (): Promise<{ count: number; notice_count: number; items: InboxItem[] }> =>
+    authFetch(`${BASE}/inbox`).then((r) => json<{
+      count: number; notice_count: number; items: InboxItem[];
+    }>(r)),
+  ackInboxItem: (itemId: string): Promise<unknown> =>
+    req("POST", "/inbox/ack", { item_id: itemId }).then((r) => json(r)),
 };

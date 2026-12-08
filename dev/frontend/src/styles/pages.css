@@ -2364,6 +2364,17 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   font-size: var(--fs-hint);
   color: var(--muted);
 }
+.cq-free-text {
+  width: 100%;
+  margin-top: 6px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: var(--fs-hint);
+}
 .cq-actions {
   display: flex;
   align-items: center;

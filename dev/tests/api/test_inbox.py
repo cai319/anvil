@@ -24,7 +24,7 @@ async def _inbox(client) -> dict:
 
 
 async def test_inbox_empty(client, seeded):
-    assert await _inbox(client) == {"count": 0, "items": []}
+    assert await _inbox(client) == {"count": 0, "notice_count": 0, "items": []}
 
 
 async def test_inbox_review_item(client, seeded):
@@ -45,7 +45,7 @@ async def test_inbox_items_carry_task_title_and_actor(client, seeded):
         id="T-TITLE", title="带任务名的任务"), headers=auth_headers())
     await client.post(
         "/api/v1/tasks/T-TITLE/mention",
-        json={"target": "human", "message": "请确认规则"},
+        json={"target": "human", "message": "请确认规则", "need_reply": True},
         headers=auth_headers("pm"))
 
     item = next(i for i in (await _inbox(client))["items"] if i["kind"] == "mention")
@@ -85,14 +85,16 @@ async def test_inbox_review_suppresses_agent_review_mention(client, seeded):
 async def test_inbox_mention_lifecycle(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(id="T-MEN"), headers=auth_headers())
     await client.post("/api/v1/tasks/T-MEN/mention",
-                      json={"target": "human", "message": "请确认规则"},
+                      json={"target": "human", "message": "请确认规则",
+                            "need_reply": True},
                       headers=auth_headers("pm"))
     body = await _inbox(client)
     mens = [i for i in body["items"] if i["kind"] == "mention"]
     assert len(mens) == 1 and mens[0]["task_id"] == "T-MEN"
     # 同任务第二条 @human → 只保留最新一条
     await client.post("/api/v1/tasks/T-MEN/mention",
-                      json={"target": "human", "message": "再问一次"},
+                      json={"target": "human", "message": "再问一次",
+                            "need_reply": True},
                       headers=auth_headers("pm"))
     mens = [i for i in (await _inbox(client))["items"] if i["kind"] == "mention"]
     assert len(mens) == 1 and "再问一次" in mens[0]["title"]
@@ -109,10 +111,12 @@ async def test_inbox_keeps_latest_human_mention_per_sender(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(
         id="T-MULTI-MEN", assignees=["pm", "qa"]), headers=auth_headers())
     await client.post("/api/v1/tasks/T-MULTI-MEN/mention",
-                      json={"target": "human", "message": "PM 的问题"},
+                      json={"target": "human", "message": "PM 的问题",
+                            "need_reply": True},
                       headers=auth_headers("pm"))
     await client.post("/api/v1/tasks/T-MULTI-MEN/mention",
-                      json={"target": "human", "message": "QA 的问题"},
+                      json={"target": "human", "message": "QA 的问题",
+                            "need_reply": True},
                       headers=auth_headers("qa"))
     mens = [i for i in (await _inbox(client))["items"] if i["kind"] == "mention"]
     assert len(mens) == 2
@@ -161,7 +165,7 @@ async def test_inbox_decision_request_cleared_by_human_decision(client, seeded, 
     await client.post(
         "/api/v1/tasks/T-DEC-MEN/mention",
         json={"target": "human",
-              "message": "请完成放行前的最后一步"},
+              "message": "请完成放行前的最后一步", "need_reply": True},
         headers=auth_headers("pm"))
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
 
@@ -213,12 +217,14 @@ async def test_inbox_mention_reply_cutoff_is_per_sender(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(
         id="T-CUTOFF", assignees=["pm", "qa"]), headers=auth_headers())
     await client.post("/api/v1/tasks/T-CUTOFF/mention",
-                      json={"target": "human", "message": "先问 PM"},
+                      json={"target": "human", "message": "先问 PM",
+                            "need_reply": True},
                       headers=auth_headers("pm"))
     await client.post("/api/v1/tasks/T-CUTOFF/comment",
                       json={"body": "回复 PM"}, headers=human_headers())
     await client.post("/api/v1/tasks/T-CUTOFF/mention",
-                      json={"target": "human", "message": "QA 后问"},
+                      json={"target": "human", "message": "QA 后问",
+                            "need_reply": True},
                       headers=auth_headers("qa"))
     mens = [i for i in (await _inbox(client))["items"] if i["kind"] == "mention"]
     assert len(mens) == 1 and "QA 后问" in mens[0]["title"]
@@ -227,7 +233,8 @@ async def test_inbox_mention_reply_cutoff_is_per_sender(client, seeded):
 async def test_inbox_mention_clears_when_human_replies_to_sender(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(id="T-REPLY"), headers=auth_headers())
     await client.post("/api/v1/tasks/T-REPLY/mention",
-                      json={"target": "human", "message": "请确认是否继续"},
+                      json={"target": "human", "message": "请确认是否继续",
+                            "need_reply": True},
                       headers=auth_headers("pm"))
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
     # 自然人回复该角色（而不是评论）也应视为已响应。
@@ -243,7 +250,8 @@ async def test_human_mention_to_other_role_does_not_clear_pending(client, seeded
     await client.post("/api/v1/tasks", json=task_payload(
         id="T-OTHER-ROLE", assignees=["pm", "qa"]), headers=auth_headers())
     await client.post("/api/v1/tasks/T-OTHER-ROLE/mention",
-                      json={"target": "human", "message": "PM 在等确认"},
+                      json={"target": "human", "message": "PM 在等确认",
+                            "need_reply": True},
                       headers=auth_headers("pm"))
     await client.post("/api/v1/tasks/T-OTHER-ROLE/mention",
                       json={"target": "qa", "message": "另一件事"},
@@ -260,7 +268,8 @@ async def test_human_mention_to_other_role_does_not_clear_pending(client, seeded
 async def test_inbox_mention_clears_on_done_task(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(id="T-DONE"), headers=auth_headers())
     await client.post("/api/v1/tasks/T-DONE/mention",
-                      json={"target": "human", "message": "规划确认：任务已完成"},
+                      json={"target": "human", "message": "规划确认：任务已完成",
+                            "need_reply": True},
                       headers=auth_headers("pm"))
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
     await client.patch("/api/v1/tasks/T-DONE", json={"status": "in_review"},
@@ -282,6 +291,7 @@ async def test_inbox_labels_workflow_sender(client, app, seeded):
             "VALUES (?,?,?,?,?)",
             ("T-SYS", "workflow", "mention",
              json.dumps({"target": "human",
+                         "reply_required": True, "park_run": True,
                          "message": "工作流全部步骤完成，请做最终评审（通过/驳回）"}),
              now_iso()))
         conn.commit()
@@ -434,7 +444,8 @@ async def test_agent_comment_does_not_clear_human_mention(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(
         id="T-AGENT", assignees=["pm"]), headers=auth_headers())
     await client.post("/api/v1/tasks/T-AGENT/mention",
-                      json={"target": "human", "message": "请确认是否继续"},
+                      json={"target": "human", "message": "请确认是否继续",
+                            "need_reply": True},
                       headers=auth_headers("pm"))
     await client.post("/api/v1/tasks/T-AGENT/comment",
                       json={"body": "我先继续做别的步骤"},
@@ -452,7 +463,8 @@ async def test_clarification_confirmation_suppresses_older_mention(client, seede
     await client.post("/api/v1/tasks", json=task_payload(
         id="T-CLAR-INBOX", assignees=["pm"]), headers=auth_headers())
     await client.post("/api/v1/tasks/T-CLAR-INBOX/mention",
-                      json={"target": "human", "message": "请在任务简报卡确认或跳过"},
+                      json={"target": "human", "message": "请在任务简报卡确认或跳过",
+                            "need_reply": True},
                       headers=auth_headers("pm"))
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
 
@@ -468,16 +480,82 @@ async def test_clarification_confirmation_suppresses_older_mention(client, seede
     assert all(i["kind"] != "mention" for i in (await _inbox(client))["items"])
 
     await client.post("/api/v1/tasks/T-CLAR-INBOX/mention",
-                      json={"target": "human", "message": "确认后再问一个新的问题"},
+                      json={"target": "human", "message": "确认后再问一个新的问题",
+                            "need_reply": True},
                       headers=auth_headers("pm"))
     assert any(i["kind"] == "mention" for i in (await _inbox(client))["items"])
+
+
+async def test_inbox_plain_mention_is_notification_and_can_be_acknowledged(client, seeded):
+    """默认 @human 仅通知：不计入待办，可手动已阅。"""
+    await client.post("/api/v1/tasks", json=task_payload(id="T-NOTICE"),
+                      headers=auth_headers())
+    await client.post("/api/v1/tasks/T-NOTICE/mention",
+                      json={"target": "human", "message": "进度：已完成第一步"},
+                      headers=auth_headers("pm"))
+
+    body = await _inbox(client)
+    assert body["count"] == 0
+    assert body["notice_count"] == 1
+    item = next(i for i in body["items"] if i["kind"] == "notification")
+    assert item["task_id"] == "T-NOTICE"
+    assert item["detail"] == "仅通知，无需回复"
+    assert item["meta"]["reply_required"] is False
+
+    acked = await client.post("/api/v1/inbox/ack", json={"item_id": item["id"]},
+                              headers=human_headers())
+    assert acked.status_code == 200, acked.text
+    body = await _inbox(client)
+    assert body["notice_count"] == 0
+    assert all(i["id"] != item["id"] for i in body["items"])
+
+    # 时间线仍保留该消息。
+    timeline = await client.get("/api/v1/tasks/T-NOTICE/timeline",
+                                headers=human_headers())
+    assert any(e["kind"] == "mention" for e in timeline.json())
+
+
+async def test_inbox_need_reply_creates_actionable_mention(client, seeded):
+    await client.post("/api/v1/tasks", json=task_payload(id="T-ASK"),
+                      headers=auth_headers())
+    await client.post("/api/v1/tasks/T-ASK/mention",
+                      json={"target": "human", "message": "请确认规则",
+                            "need_reply": True},
+                      headers=auth_headers("pm"))
+    body = await _inbox(client)
+    assert body["count"] == 1
+    assert body["notice_count"] == 0
+    item = next(i for i in body["items"] if i["kind"] == "mention")
+    assert item["meta"]["reply_required"] is True
+    # 待回复条目不接受“已阅”，必须真正回复/决策。
+    acked = await client.post("/api/v1/inbox/ack", json={"item_id": item["id"]},
+                              headers=human_headers())
+    assert acked.status_code == 400
+
+
+async def test_inbox_notification_does_not_replace_pending_reply(client, seeded):
+    """同一角色先提问、后发通知：提问仍是待办，通知单独进通知区。"""
+    await client.post("/api/v1/tasks", json=task_payload(id="T-ASK-NOTICE"),
+                      headers=auth_headers())
+    await client.post("/api/v1/tasks/T-ASK-NOTICE/mention",
+                      json={"target": "human", "message": "请确认规则",
+                            "need_reply": True},
+                      headers=auth_headers("pm"))
+    await client.post("/api/v1/tasks/T-ASK-NOTICE/mention",
+                      json={"target": "human", "message": "补充进度：已定位问题"},
+                      headers=auth_headers("pm"))
+    body = await _inbox(client)
+    assert body["count"] == 1 and body["notice_count"] == 1
+    assert any(i["kind"] == "mention" for i in body["items"])
+    assert any(i["kind"] == "notification" for i in body["items"])
 
 
 async def test_closed_task_mention_hidden(client, seeded, app):
     await client.post("/api/v1/tasks", json=task_payload(
         id="T-CLOSED-MEN", assignees=["pm"]), headers=auth_headers())
     await client.post("/api/v1/tasks/T-CLOSED-MEN/mention",
-                      json={"target": "human", "message": "请处理"},
+                      json={"target": "human", "message": "请处理",
+                            "need_reply": True},
                       headers=auth_headers("pm"))
     conn = open_conn(app.state.db_path)
     try:

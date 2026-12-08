@@ -29,6 +29,7 @@ MAIN_EPILOG = """\b
   · 面向 human 的消息（@human、submit 摘要、评审说明）要让非技术读者看懂：
     先写结论与需要人类做什么，给选项/推荐/下一步；交付件列性质、内容简介与绝对路径，
     没有交付件就写「本次无具体交付件」。
+  · @human 默认仅通知；需要人类回复/决策时加 --need-reply 或 --decision。
   · 每个命令都支持 -h / --help，例如 anvil task -h。
   · 文件参数用当前目录相对路径或绝对路径；Windows 临时目录用 %TEMP%，
     不要写死 /tmp（macOS/Linux 的 /tmp 在 Windows 不存在）。
@@ -63,6 +64,10 @@ TASK_EPILOG = """\b
   note <id> --for-step <step> "正文"    系统备注：带入未来步骤上下文，不唤醒
   mention <id> --to <role> "正文"       @提及并唤醒；自动复用/切换切片上下文
           [--cycle-id C1] [--context-mode auto|reuse|switch|dispatch]
+          [--need-reply]                标记 @human 需要人类回复（普通问答/确认）
+                                        不加 = 仅通知：进收件箱「通知」区，不占待办
+          [--notify]                    显式标记仅通知（默认；不能与 --need-reply 同用）
+          [--park]                      发送方 run 继续停住等待（草案就绪等审批用）
           [--decision]                  在 slice 上请求人工决策（--to human）
                                         可附 anvil-questions 块；无块=通用回复卡
           [--reply-to <decision-id>]    答复该 slice 的待决策（human）

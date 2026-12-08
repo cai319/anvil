@@ -2,8 +2,8 @@ import type { InboxItem } from "./api/inbox";
 import { completionLabel } from "./knowledgeCard";
 import { parseTime } from "./time";
 
-/** 收件箱的四个筛选桶：全部 / 待决策 / 待回复 / 待跟进。 */
-export type InboxBucketKey = "all" | "decide" | "respond" | "follow";
+/** 收件箱的筛选桶：全部 / 待决策 / 待回复 / 待跟进 / 通知。 */
+export type InboxBucketKey = "all" | "decide" | "respond" | "follow" | "notice";
 export type InboxBucket = Exclude<InboxBucketKey, "all">;
 
 export interface InboxBucketDef {
@@ -16,6 +16,7 @@ export const INBOX_BUCKETS: InboxBucketDef[] = [
   { key: "decide", label: "待决策" },
   { key: "respond", label: "待回复" },
   { key: "follow", label: "待跟进" },
+  { key: "notice", label: "通知" },
 ];
 
 interface InboxKindMeta {
@@ -29,6 +30,7 @@ export const INBOX_KIND_META = {
   delegation: { label: "验收", bucket: "decide" },
   delegation_request: { label: "待委派", bucket: "follow" },
   mention: { label: "@我", bucket: "respond" },
+  notification: { label: "通知", bucket: "notice" },
   draft: { label: "草案", bucket: "decide" },
   lesson: { label: "经验", bucket: "decide" },
   proposal: { label: "提案", bucket: "decide" },
@@ -57,6 +59,7 @@ export function bucketCounts(items: InboxItem[]): Record<InboxBucketKey, number>
     decide: 0,
     respond: 0,
     follow: 0,
+    notice: 0,
   };
   for (const item of items) counts[bucketOf(item.kind)] += 1;
   return counts;
@@ -127,7 +130,8 @@ export function primaryTextOf(item: InboxItem): string {
       return "问题板待确认";
     case "governance_block":
       return "委派被阻塞";
-    case "mention": {
+    case "mention":
+    case "notification": {
       const prefix = item.actor ? `${item.actor}：` : "";
       if (prefix && item.title.startsWith(prefix)) {
         return item.title.slice(prefix.length).trim() || item.title;
@@ -203,6 +207,8 @@ export function secondaryOf(item: InboxItem): string | null {
       return meta?.reason || null;
     case "slice_decision":
       return meta?.group ? `分组 ${meta.group}` : null;
+    case "notification":
+      return item.actor_kind === "system" ? "系统通知，仅告知" : "仅通知，无需回复";
     default:
       return null;
   }

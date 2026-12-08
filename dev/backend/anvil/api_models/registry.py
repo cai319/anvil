@@ -43,6 +43,7 @@ from .inbox import (
     ActionCardOut,
     AgentInboxCommitOut,
     AgentInboxOut,
+    InboxAckOut,
     InboxOut,
 )
 from .knowledge import (
@@ -307,7 +308,7 @@ _register("findings", {
     "remove_reviewer": FindingSummaryOut,
 })
 
-_register("inbox", {"get_inbox": InboxOut})
+_register("inbox", {"get_inbox": InboxOut, "ack_inbox_item": InboxAckOut})
 _register("agent_inbox", {
     "check_inbox": AgentInboxOut,
     "commit_inbox": AgentInboxCommitOut,
