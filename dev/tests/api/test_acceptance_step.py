@@ -285,7 +285,8 @@ async def test_acceptance_blocked_while_independent_parallel_step_incomplete(
 
     r = await _decide(client, setup, approve=True)
     assert r.status_code == 409, r.text
-    assert "acceptance_blocked" in r.text
+    assert "acceptance_blocked: " in r.text
+    assert "incomplete steps" in r.text
     assert await _task_status(app, setup["task_id"]) == "in_progress"
     assert await _step_status(app, setup["workflow_id"], "D") == "running"
 

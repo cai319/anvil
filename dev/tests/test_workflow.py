@@ -100,6 +100,43 @@ def test_finalize_task_review_is_idempotent(conn):
     assert mention_count() == first
 
 
+def test_complete_accepted_task_blocks_on_pending_child(conn):
+    """验收完成同样走「最终评审」就绪：未完成子任务不得直接收口。"""
+    from anvil.services import workflow_review
+
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,parent_id,created_at,updated_at) "
+        "VALUES ('T-CHILD','child','todo','T1',?,?)", (now, now))
+    conn.commit()
+
+    assert workflow_review._complete_accepted_task(conn, "T1") is False
+    status = conn.execute(
+        "SELECT status FROM tasks WHERE id='T1'").fetchone()["status"]
+    assert status == "todo"
+
+
+def test_complete_accepted_task_blocks_on_running_workflow(conn):
+    from anvil.services import workflow_review
+
+    wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "x", "role": "dev"}]})
+
+    assert workflow_review._complete_accepted_task(conn, "T1") is False
+    status = conn.execute(
+        "SELECT status FROM tasks WHERE id='T1'").fetchone()["status"]
+    assert status == "in_progress"
+
+
+def test_complete_accepted_task_completes_when_ready(conn):
+    from anvil.services import workflow_review
+
+    assert workflow_review._complete_accepted_task(conn, "T1") is True
+    status = conn.execute(
+        "SELECT status FROM tasks WHERE id='T1'").fetchone()["status"]
+    assert status == "done"
+
+
 def test_same_role_steps_are_serialized(conn):
     definition = {
         "steps": [

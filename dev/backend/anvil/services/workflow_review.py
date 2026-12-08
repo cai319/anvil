@@ -175,11 +175,22 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                     f"step {step_id} is the task acceptance step; "
                     "only a human can approve it")
             else:
-                acceptance_result = _acceptance_readiness(conn, wf, wid)
-                if acceptance_result["blockers"]:
+                from .task_readiness import (
+                    ReadinessPhase, evaluate_task_readiness,
+                )
+                readiness = evaluate_task_readiness(
+                    conn, wf["task_id"], ReadinessPhase.ACCEPTANCE,
+                    workflow_id=wid, exclude_workflow_id=wid)
+                if not readiness.ready:
                     raise ConflictError(
                         "acceptance_blocked: "
-                        + "; ".join(acceptance_result["blockers"]))
+                        + "; ".join(
+                            blocker.message for blocker in readiness.blockers))
+                acceptance_result = {
+                    "ready": readiness.ready,
+                    "blockers": [
+                        blocker.message for blocker in readiness.blockers],
+                }
 
         if approve:
             # #33 decision 步骤也可能声明产物 spec：通过前按共享分支复验。
@@ -1003,8 +1014,10 @@ def _complete_accepted_task(conn: sqlite3.Connection, task_id: str, *,
                             actor: str | None = None) -> bool:
     """验收步骤已批准：就绪则通过共享 side effects 把任务直接置为 done。"""
     from . import tasks as tasks_service
-    blockers = tasks_service.task_finalization_blockers(conn, task_id)
-    if blockers:
+    from .task_readiness import ReadinessPhase, evaluate_task_readiness
+    readiness = evaluate_task_readiness(
+        conn, task_id, ReadinessPhase.FINAL_REVIEW)
+    if not readiness.ready:
         return False
     now = now_iso()
     moved = tasks_service.transition_task(

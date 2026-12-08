@@ -172,6 +172,107 @@ async def test_review_approve_closes_active_runs(client, app):
         conn.close()
 
 
+async def _insert_workflow(app, tid: str, wid: str, status: str,
+                           execution_no: int) -> None:
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO workflows (id, task_id, definition_json, status, created_by, "
+            "created_at, approved_at, updated_at, execution_no) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (wid, tid, "{}", status, "human", now, now, now, execution_no))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_review_approve_blocked_by_running_workflow(client, app):
+    await _make_review_task(client, app, "T-RBLK-WF")
+    await _insert_workflow(app, "T-RBLK-WF", "WF-RUN", "running", 2)
+
+    r = await client.post(
+        f"{API}/tasks/T-RBLK-WF/review", json={"approve": True},
+        headers=human_headers())
+
+    assert r.status_code == 409, r.text
+    assert "still has a running workflow WF-RUN" in r.text
+
+
+async def test_review_approve_blocked_by_pending_child(client, app):
+    await _make_review_task(client, app, "T-RBLK-CHILD")
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,parent_id,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?)",
+            ("T-RBLK-CHILD-1", "child", "todo", "T-RBLK-CHILD", now, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = await client.post(
+        f"{API}/tasks/T-RBLK-CHILD/review", json={"approve": True},
+        headers=human_headers())
+
+    assert r.status_code == 409, r.text
+    assert "open child task T-RBLK-CHILD-1" in r.text
+
+
+async def test_review_approve_blocked_by_undecided_findings(client, app):
+    await _make_review_task(client, app, "T-RBLK-FIND")
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "UPDATE tasks SET issue_board_enabled=1 WHERE id='T-RBLK-FIND'")
+        conn.execute(
+            "INSERT INTO task_finding_boards (task_id,status,created_at,updated_at) "
+            "VALUES (?,?,?,?)", ("T-RBLK-FIND", "completed", now, now))
+        conn.execute(
+            "INSERT INTO task_findings (id,task_id,author_role,title,status,"
+            "created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+            ("F-RBLK", "T-RBLK-FIND", "qa-role", "未确认问题", "submitted",
+             now, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = await client.post(
+        f"{API}/tasks/T-RBLK-FIND/review", json={"approve": True},
+        headers=human_headers())
+
+    assert r.status_code == 409, r.text
+    assert "unconfirmed findings" in r.text
+
+
+async def test_review_approve_proceeds_when_board_and_findings_decided(client, app):
+    await _make_review_task(client, app, "T-READY")
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute("UPDATE tasks SET issue_board_enabled=1 WHERE id='T-READY'")
+        conn.execute(
+            "INSERT INTO task_finding_boards (task_id,status,created_at,updated_at) "
+            "VALUES (?,?,?,?)", ("T-READY", "completed", now, now))
+        conn.execute(
+            "INSERT INTO task_findings (id,task_id,author_role,title,status,"
+            "created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+            ("F-READY", "T-READY", "qa-role", "已确认问题", "confirmed",
+             now, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+    r = await client.post(
+        f"{API}/tasks/T-READY/review", json={"approve": True},
+        headers=human_headers())
+
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "done"
+
+
 async def test_review_approve_applies_shared_completion_side_effects(client, app):
     """通过最终评审后走共享完成副作用：经验捕获 + 下游交接通知。"""
     await _make_review_task(client, app, "T-CS")

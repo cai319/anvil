@@ -680,9 +680,11 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
     if t["status"] != "in_review":
         raise ConflictError(f"task {tid} is {t['status']}, expected in_review")
     if approve:
-        blockers = task_finalization_blockers(conn, tid)
-        if blockers:
-            raise ConflictError(blockers[0])
+        from ..task_readiness import ReadinessPhase, evaluate_task_readiness
+        readiness = evaluate_task_readiness(
+            conn, tid, ReadinessPhase.FINAL_REVIEW)
+        if not readiness.ready:
+            raise ConflictError(readiness.blockers[0].message)
     new_status = "done" if approve else "in_progress"
     now = now_iso()
     # 驳回后重新起租：角色若始终不返工，治理 tick 仍能回收任务；返工 run 存活时
