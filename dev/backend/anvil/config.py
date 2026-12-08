@@ -359,6 +359,14 @@ HUMAN_TODO_WRITE = _env("ANVIL_HUMAN_TODO_WRITE", "0") == "1"
 # H4: 收件箱主列表改读 human_todos（L1+L2），通知区读 L4。仅当 write 也开启时
 # 生效；否则回退旧 collector，保持行为不变。
 HUMAN_TODO_INBOX = _env("ANVIL_HUMAN_TODO_INBOX", "0") == "1"
+# H7: 平台状态自愈。默认关闭；开启后 scheduler tick 自动修复安全类缺陷
+# （孤儿 run / 非 running 步骤的过期 lease / step-run 脱钩 / 过期 token），
+# 风险类只生成 l3_ops 运维待办，不自动推进等待人工的状态。
+HITL_SELF_HEAL_ENABLED = _env("ANVIL_HITL_SELF_HEAL_ENABLED", "0") == "1"
+HITL_SELF_HEAL_MAX_PER_TICK = int(
+    _env("ANVIL_HITL_SELF_HEAL_MAX_PER_TICK", "20"))
+HITL_SELF_HEAL_FAILURE_THRESHOLD = int(
+    _env("ANVIL_HITL_SELF_HEAL_FAILURE_THRESHOLD", "2"))
 
 # 派遣子任务：最多沿 source_task_id 链嵌套几层；Agent 之间 mention 自动派遣默认关闭。
 # 人类 @ 与显式 context_mode=dispatch 不受此开关限制。
