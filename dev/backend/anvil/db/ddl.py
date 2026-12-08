@@ -766,7 +766,7 @@ CREATE TABLE IF NOT EXISTS board_drafts (
     workspace_id TEXT,
     goal         TEXT NOT NULL,
     tree_json    TEXT NOT NULL,
-    status       TEXT NOT NULL DEFAULT 'pending',  -- pending|approved|rejected
+    status       TEXT NOT NULL DEFAULT 'pending',  -- pending|approved|rejected|superseded
     created_by   TEXT,
     created_at   TEXT NOT NULL,
     decided_at   TEXT,

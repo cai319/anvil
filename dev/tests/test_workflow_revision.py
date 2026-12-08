@@ -109,6 +109,65 @@ def test_revision_draft_ready_mention_is_a_parked_notification(revision_env):
     assert_mention_intent(payload, reply_required=False, park_run=True)
 
 
+def test_new_revision_draft_supersedes_prior_pending_and_todo(
+        revision_env, monkeypatch):
+    """H5: a newer revision draft replaces the pending one and its todo."""
+    from anvil.services import human_todos as ht
+    from anvil.services.human_todos import HumanTodoState
+
+    conn, wid = revision_env
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
+    first = board_service.create_revision_draft(
+        conn, wid, _append_slice_intent(), "认证补充", "cindy")
+    ht.sync(conn)
+    conn.commit()
+    old_todo = ht.get(conn, ("board_draft", first["id"], "approve"))
+    assert old_todo.state is HumanTodoState.OPEN
+
+    second = board_service.create_revision_draft(
+        conn, wid, {"add_slices": [{
+            "id": "auth3", "title": "认证再补充",
+            "scope_paths": ["src/auth/**"],
+            "execute_steps": [{"id": "static", "title": "再审计"}],
+        }], "rationale": "再来一轮"}, "再来一轮", "cindy")
+
+    assert board_service.get_draft(conn, first["id"])["status"] == "superseded"
+    assert board_service.get_draft(conn, second["id"])["status"] == "pending"
+    old_todo = ht.get(conn, old_todo.id)
+    assert old_todo.state is HumanTodoState.SUPERSEDED
+    assert old_todo.superseded_by == f"board_draft::{second['id']}::approve"
+    open_drafts = [t for t in ht.list_open(conn)
+                   if t.object_type == "board_draft"]
+    assert [t.object_id for t in open_drafts] == [second["id"]]
+    # One notification per draft; the superseded draft is not re-announced.
+    mentions = conn.execute(
+        "SELECT COUNT(*) AS n FROM activities WHERE task_id='T1' "
+        "AND kind='mention'").fetchone()["n"]
+    assert mentions == 2
+
+
+def test_repeated_identical_revision_submission_is_idempotent(
+        revision_env, monkeypatch):
+    """H5: retrying the same revision keeps one draft and one notification."""
+    conn, wid = revision_env
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
+
+    first = board_service.create_revision_draft(
+        conn, wid, _append_slice_intent(), "认证补充", "cindy")
+    second = board_service.create_revision_draft(
+        conn, wid, _append_slice_intent(), "认证补充", "cindy")
+
+    assert second["id"] == first["id"]
+    pending = conn.execute(
+        "SELECT COUNT(*) AS n FROM board_drafts WHERE source_task='T1' "
+        "AND kind='workflow_revision' AND status='pending'").fetchone()["n"]
+    assert pending == 1
+    mentions = conn.execute(
+        "SELECT COUNT(*) AS n FROM activities WHERE task_id='T1' "
+        "AND kind='mention'").fetchone()["n"]
+    assert mentions == 1
+
+
 def test_append_two_slices_while_current_slice_running(revision_env):
     """当前片 running 时只能在其后追加；不终止 run、不改 execution。"""
     conn, wid = revision_env
@@ -728,6 +787,51 @@ def test_revision_reaper_expires_old_draft(revision_env):
     row = conn.execute(
         "SELECT status FROM board_drafts WHERE id=?", (draft["id"],)).fetchone()
     assert row["status"] == "rejected"
+
+
+def test_revision_reaper_resolves_open_todo(revision_env, monkeypatch):
+    """H5: the TTL fallback still closes the draft's approval todo."""
+    from anvil.services import human_todos as ht
+    from anvil.services.human_todos import HumanTodoState
+
+    conn, wid = revision_env
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
+    draft = board_service.create_revision_draft(
+        conn, wid, _append_slice_intent(), "认证补充", "cindy")
+    ht.sync(conn)
+    conn.commit()
+    conn.execute(
+        "UPDATE board_drafts SET created_at='2000-01-01T00:00:00+00:00' "
+        "WHERE id=?", (draft["id"],))
+    conn.commit()
+
+    assert board_service.reap_stale_revision_drafts(conn, task_id="T1") == 1
+    todo = ht.get(conn, ("board_draft", draft["id"], "approve"))
+    assert todo.state is HumanTodoState.RESOLVED
+
+
+def test_revision_terminal_decisions_resolve_open_todos(revision_env, monkeypatch):
+    """H5: reject/approve resolve the revision draft's approval todo."""
+    from anvil.services import human_todos as ht
+    from anvil.services.human_todos import HumanTodoState
+
+    conn, wid = revision_env
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
+    rejected = board_service.create_revision_draft(
+        conn, wid, _append_slice_intent(), "认证补充", "cindy")
+    board_service.reject(conn, rejected["id"])
+    assert ht.get(conn, ("board_draft", rejected["id"], "approve")).state \
+        is HumanTodoState.RESOLVED
+
+    approved = board_service.create_revision_draft(
+        conn, wid, {"add_slices": [{
+            "id": "auth3", "title": "认证再补充",
+            "scope_paths": ["src/auth/**"],
+            "execute_steps": [{"id": "static", "title": "再审计"}],
+        }], "rationale": "再来一轮"}, "再来一轮", "cindy")
+    board_service.approve(conn, [approved["id"]], by="human")
+    assert ht.get(conn, ("board_draft", approved["id"], "approve")).state \
+        is HumanTodoState.RESOLVED
 
 
 def test_patch_steps_preserves_external_dependency(revision_env):

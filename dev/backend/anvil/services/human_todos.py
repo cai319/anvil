@@ -321,7 +321,7 @@ def _refresh_open(conn: sqlite3.Connection, existing: sqlite3.Row,
     current = {
         "blocking": bool(existing["blocking"]),
         "title": str(existing["title"] or ""),
-        "context_json": str(existing["context"] or "null"),
+        "context": str(existing["context"] or "null"),
         "expected_action": str(existing["expected_action"] or ""),
         "evidence_refs_json": str(existing["evidence_refs_json"] or "[]"),
         "provenance": str(existing["provenance"] or ""),
@@ -332,8 +332,13 @@ def _refresh_open(conn: sqlite3.Connection, existing: sqlite3.Row,
         # A producer retry that omits task_id must not detach the todo from its
         # task (task filters drive list_open and the inbox adapter).
         fields = dict(fields, task_id=current["task_id"])
-    changes = {key: value for key, value in fields.items()
-               if current.get(key) != value}
+    # ``fields`` carries the insert-time helper key ``context_json``; the
+    # materialized column is ``context``.
+    changes = {}
+    for key, value in fields.items():
+        column = "context" if key == "context_json" else key
+        if current.get(column) != value:
+            changes[column] = value
     if not changes:
         return _row_to_todo(existing)
     assignments = ", ".join(f"{column}=?" for column in changes)

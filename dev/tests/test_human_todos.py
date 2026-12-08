@@ -168,6 +168,19 @@ def test_ack_is_only_allowed_for_l4_notices(conn):
     assert acked.resolved_by == "human"
 
 
+def test_upsert_refreshes_open_context_and_refs_in_place(conn):
+    """Open rows are updatable; helper keys map onto real columns."""
+    first = _upsert(conn, context={"source": "board_draft"}, evidence_refs=[])
+    second = _upsert(conn, context={"draft_kind": "workflow",
+                                    "source": "board_draft"},
+                     evidence_refs=[{"ref": "x"}])
+
+    assert second.id == first.id
+    assert second.context == {"draft_kind": "workflow",
+                              "source": "board_draft"}
+    assert second.evidence_refs == ({"ref": "x"},)
+
+
 def test_supersede_records_successor_key(conn):
     old = _upsert(conn, object_id="T-OLD")
 

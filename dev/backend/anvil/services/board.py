@@ -161,11 +161,15 @@ def _prepare_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
         clarification.assert_workflow_allowed(conn, source_task)
     if kind == "workflow_revision":
         raise ConflictError("workflow_revision must be created via the revision endpoint")
-    if kind == "workflow" and source_task:
+    # A newer draft of the *same* kind supersedes the previous pending one (H5).
+    # Different mutation paths (full workflow vs running-workflow revision) still
+    # exclude each other so the task never has two competing change proposals.
+    if kind in ("workflow", "workflow_revision") and source_task:
+        other_kind = ("workflow_revision" if kind == "workflow"
+                      else "workflow")
         pending = conn.execute(
             "SELECT id, kind FROM board_drafts WHERE source_task=? AND status='pending' "
-            "AND kind IN ('workflow','workflow_revision') LIMIT 1",
-            (source_task,)).fetchone()
+            "AND kind=? LIMIT 1", (source_task, other_kind)).fetchone()
         if pending:
             raise ConflictError(
                 f"a {pending['kind']} draft is already pending for this task: "
@@ -238,6 +242,110 @@ def validate_draft(conn: sqlite3.Connection, *, kind: str, tree: dict,
     }
 
 
+def _pending_draft_rows(conn: sqlite3.Connection, *, source_task: str | None,
+                        kind: str) -> list[sqlite3.Row]:
+    """Pending drafts sharing ``(source_task, kind)``, oldest first.
+
+    ``source_task`` NULL and ``kind`` NULL (legacy rows) compare as empty/
+    ``tasks`` so a group matches the shadow read model's grouping.
+    """
+    return conn.execute(
+        "SELECT id FROM board_drafts WHERE status='pending' "
+        "AND COALESCE(source_task,'')=COALESCE(?,'') "
+        "AND COALESCE(kind,'tasks')=? ORDER BY created_at, rowid",
+        (source_task, kind)).fetchall()
+
+
+def _resolve_draft_todo(conn: sqlite3.Connection, draft_id: str, *, by: str,
+                        now: str | None = None) -> bool:
+    """Resolve the open approval todo of a draft that reached a terminal state."""
+    from . import human_todos
+
+    todo = human_todos.get(conn, ("board_draft", draft_id, "approve"))
+    if todo is None or todo.state.value != "open":
+        return False
+    human_todos.resolve(conn, todo.id, by=by, now=now)
+    return True
+
+
+def _supersede_draft_todos(conn: sqlite3.Connection, draft_ids: list[str], *,
+                           new_draft_id: str, now: str) -> int:
+    """Supersede open ``board_draft/approve`` todos for replaced drafts.
+
+    Missing or already closed todos are left alone; the materialized state is
+    still reconciled by ``human_todos.sync`` when the write flag is on.
+    """
+    from . import human_todos
+
+    changed = 0
+    for did in draft_ids:
+        todo = human_todos.get(conn, ("board_draft", did, "approve"))
+        if todo is None or todo.state.value != "open":
+            continue
+        human_todos.supersede(
+            conn, todo.id,
+            by_key=("board_draft", new_draft_id, "approve"), now=now)
+        changed += 1
+    return changed
+
+
+def _identical_pending_draft(conn: sqlite3.Connection, *, source_task: str | None,
+                             kind: str, goal: str, tree_json: str) -> str | None:
+    """Existing pending draft for an identical resubmission, if any.
+
+    A retry must not create a second draft (and a second notification) just
+    because the caller did not see the first response.
+    """
+    row = conn.execute(
+        "SELECT id FROM board_drafts WHERE status='pending' "
+        "AND COALESCE(source_task,'')=COALESCE(?,'') "
+        "AND COALESCE(kind,'tasks')=? AND goal=? AND tree_json=? "
+        "ORDER BY created_at, rowid LIMIT 1",
+        (source_task, kind, goal, tree_json)).fetchone()
+    return str(row["id"]) if row is not None else None
+
+
+def _materialize_draft_todo(conn: sqlite3.Connection, *, draft_id: str, goal: str,
+                            source_task: str | None, kind: str, now: str) -> None:
+    """Create/refresh the materialized approval todo for a new pending draft.
+
+    Gated by ``HUMAN_TODO_WRITE`` so the H3/H4 rollout flags keep their meaning;
+    the inbox adapter and ``human_todos.sync`` remain the reconciliation seam.
+    """
+    if not bool(getattr(config, "HUMAN_TODO_WRITE", False)):
+        return
+    from . import human_todos
+
+    human_todos.upsert(
+        conn, "board_draft", draft_id, "approve", "l1_gate",
+        blocking=True, title=f"草案审批 — {goal}", task_id=source_task,
+        expected_action="批准或驳回该草案",
+        context={"source": "board_draft", "draft_kind": kind or "tasks"},
+        provenance="human_todo_sync:board_draft", now=now)
+
+
+def _supersede_pending_drafts(conn: sqlite3.Connection, *, source_task: str | None,
+                              kind: str, new_draft_id: str,
+                              now: str | None = None) -> list[str]:
+    """Mark prior pending drafts of the same object/kind ``superseded``.
+
+    Supersede is the primary path; ``reap_stale_revision_drafts`` remains the
+    TTL fallback for drafts whose base object or task became terminal.
+    The caller owns the transaction.
+    """
+    stamp = now or now_iso()
+    old_ids = [str(row["id"]) for row in _pending_draft_rows(
+        conn, source_task=source_task, kind=kind)]
+    if not old_ids:
+        return []
+    for did in old_ids:
+        conn.execute(
+            "UPDATE board_drafts SET status='superseded', decided_at=? "
+            "WHERE id=? AND status='pending'", (stamp, did))
+    _supersede_draft_todos(conn, old_ids, new_draft_id=new_draft_id, now=stamp)
+    return old_ids
+
+
 def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
                  created_by: str = "orchestrator", workspace_id: str | None = None,
                  source_task: str | None = None, kind: str = "tasks",
@@ -261,14 +369,25 @@ def create_draft(conn: sqlite3.Connection, goal: str, tree: dict,
     if kind in ("workflow", "workflow_revision") and source_task:
         from . import clarification
         brief_version = clarification.confirmed_brief_version(conn, source_task)
+    existing = _identical_pending_draft(
+        conn, source_task=source_task, kind=kind, goal=goal,
+        tree_json=jdumps(tree))
+    if existing is not None:
+        return get_draft(conn, existing)  # type: ignore[return-value]
     did = new_id()
+    stamp = now_iso()
+    _supersede_pending_drafts(
+        conn, source_task=source_task, kind=kind, new_draft_id=did, now=stamp)
     conn.execute(
         "INSERT INTO board_drafts (id, workspace_id, goal, tree_json, status, created_by, "
         "created_at, source_task, kind, tree_schema_version, brief_version) "
         "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (did, workspace_id, goal, jdumps(tree), "pending", created_by, now_iso(),
+        (did, workspace_id, goal, jdumps(tree), "pending", created_by, stamp,
          source_task, kind, tree_version, brief_version),
     )
+    _materialize_draft_todo(
+        conn, draft_id=did, goal=goal, source_task=source_task, kind=kind,
+        now=stamp)
     conn.commit()
     return get_draft(conn, did)  # type: ignore[return-value]
 
@@ -420,17 +539,18 @@ def create_revision_draft(conn: sqlite3.Connection, wid: str, intent: dict,
         if wf is None:
             raise ConflictError(f"workflow {wid} not found")
         reap_stale_revision_drafts(conn, task_id=task_id)
+        # The same kind supersedes; a full workflow draft still excludes a
+        # revision so the task never carries two competing change proposals.
         pending = conn.execute(
             "SELECT id, kind FROM board_drafts WHERE source_task=? AND status='pending' "
-            "AND kind IN ('workflow','workflow_revision') LIMIT 1",
-            (task_id,)).fetchone()
+            "AND kind='workflow' LIMIT 1", (task_id,)).fetchone()
         if pending:
             raise ConflictError(
                 f"a {pending['kind'] or 'workflow'} draft is already pending: "
                 f"{pending['id']}")
         impact = workflow_service.preview_revision(conn, wid, intent)
-        _consult_revision_interrupt(conn, wf, wid, intent, impact)
         if not impact.get("safe"):
+            _consult_revision_interrupt(conn, wf, wid, intent, impact)
             # Shadow/ASK audit stays in the caller's transaction and rolls back
             # with the escalation, exactly like the pre-policy behaviour.
             raise workflow_service.RevisionConflict(impact)
@@ -444,7 +564,18 @@ def create_revision_draft(conn: sqlite3.Connection, wid: str, intent: dict,
             "intent": intent,
             "impact": impact,
         }
+        existing = _identical_pending_draft(
+            conn, source_task=task_id, kind="workflow_revision", goal=reason,
+            tree_json=jdumps(tree))
+        if existing is not None:
+            # Idempotent retry: same draft, same notification; no supersede.
+            return get_draft(conn, existing)  # type: ignore[return-value]
+        _consult_revision_interrupt(conn, wf, wid, intent, impact)
         did = new_id()
+        stamp = now_iso()
+        _supersede_pending_drafts(
+            conn, source_task=task_id, kind="workflow_revision",
+            new_draft_id=did, now=stamp)
         # #281: 服务端盖章当前已确认简报版本；无确认简报写 NULL。
         brief_version = clarification.confirmed_brief_version(conn, task_id)
         conn.execute(
@@ -452,7 +583,10 @@ def create_revision_draft(conn: sqlite3.Connection, wid: str, intent: dict,
             "created_by, created_at, source_task, kind, brief_version) "
             "VALUES (?,?,?,?,?,?,?,?,?,?)",
             (did, None, reason, jdumps(tree), "pending", f"agent:{agent}",
-             now_iso(), task_id, "workflow_revision", brief_version))
+             stamp, task_id, "workflow_revision", brief_version))
+        _materialize_draft_todo(
+            conn, draft_id=did, goal=reason, source_task=task_id,
+            kind="workflow_revision", now=stamp)
         conn.commit()
     sender = roles_service.notification_sender(conn, task_id, f"agent:{agent}")
     tasks_service.mention(
@@ -524,6 +658,7 @@ def reap_stale_revision_drafts(conn: sqlite3.Connection,
         if cur.rowcount != 1:
             continue
         reaped += 1
+        _resolve_draft_todo(conn, str(row["id"]), by="system", now=now)
         creator = str(row["created_by"] or "").strip()
         if creator.startswith("agent:"):
             creator = creator[6:]
@@ -1213,6 +1348,9 @@ def approve(conn: sqlite3.Connection, draft_ids: list[str], by: str = "human",
             raise ConflictError(
                 f"draft {did} state changed; refresh before approving")
         landed.append(did)
+    decision_stamp = now_iso()
+    for did in dict.fromkeys(landed):
+        _resolve_draft_todo(conn, did, by=by, now=decision_stamp)
     conn.commit()
     try:
         from . import repo_catalog
@@ -1308,6 +1446,7 @@ def reject(conn: sqlite3.Connection, draft_id: str, by: str = "human",
                 conn, task_id, "human", creator,
                 f"{label}被驳回：{feedback or '请根据当前执行状态重新评估'}。"
                 "请读取最新 workflow 后重新提交增量修订或完整草案。")
+    _resolve_draft_todo(conn, draft_id, by=by, now=now)
     conn.commit()
     return {"draft": get_draft(conn, draft_id), "replan": replan, "blocked": blocked}
 
