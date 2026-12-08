@@ -826,8 +826,7 @@ def _derive_mentions(conn: sqlite3.Connection) -> list[dict]:
             "context": {"source": "mention_reply",
                         "activity_id": str(row["aid"]),
                         "sender": row["role_slug"],
-                        "message": message,
-                        "reply_required": True},
+                        "message": message},
         })
 
     for row in latest_notice.values():
@@ -855,9 +854,7 @@ def _derive_mentions(conn: sqlite3.Connection) -> list[dict]:
             "context": {"source": "notice",
                         "activity_id": str(row["aid"]),
                         "sender": row["role_slug"],
-                        "message": message,
-                        "reply_required": False,
-                        "notification": True},
+                        "message": message},
         })
     return out
 
