@@ -973,27 +973,35 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     if step.get("kind") == "plan_slices":
         raise ConflictError(
             f"step {step_id} is a plan_slices step; use `anvil step plan`")
-    # 证据 seam：显式引用逐项解析（可访问性/sha256）；缺失时从当前 run 的
-    # worktree、沙箱产物、显式交付件与已有 packet 回填。只有解析不到任何有效
-    # 证据时才拒绝提交，避免 AI 已落盘却被格式/字段问题拦下。
+    # 证据 seam：evidence_required 步骤严格解析（可访问性/sha256），缺失时从
+    # 当前 run 的 worktree、沙箱产物、显式交付件与已有 packet 回填；只有解析
+    # 不到任何有效证据时才拒绝提交。非必需步骤保留既有的声明式证据契约
+    # （deliverables/历史写入依赖任意安全 ref，如未落盘路径或待过滤链接）。
     from . import evidence as evidence_service
 
     effective_run_id = run_id or step.get("run_id")
-    try:
-        resolved = evidence_service.resolve(
-            conn, evidence, task_id=wf["task_id"],
-            run_id=effective_run_id) if evidence is not None else \
-            evidence_service.ResolvedEvidence()
-        normalized = resolved.as_entries()
-        if step.get("evidence_required") and not normalized:
-            candidates = evidence_service.autofill(
-                conn, task_id=wf["task_id"], step_id=step_id,
-                run_id=effective_run_id)
-            normalized = evidence_service.resolve_best_effort(
-                conn, candidates, task_id=wf["task_id"],
+    requires_evidence = bool(step.get("evidence_required"))
+    if evidence is not None and requires_evidence:
+        try:
+            normalized = evidence_service.resolve(
+                conn, evidence, task_id=wf["task_id"],
                 run_id=effective_run_id).as_entries()
-    except evidence_service.EvidenceResolutionError as exc:
-        raise reviews.EvidenceError(f"{exc.code}: {exc.message}") from exc
+        except evidence_service.EvidenceResolutionError as exc:
+            raise reviews.EvidenceError(f"{exc.code}: {exc.message}") from exc
+    elif evidence is not None:
+        try:
+            normalized = reviews.normalize_evidence(evidence)
+        except reviews.EvidenceError as exc:
+            raise ConflictError(f"evidence_invalid: {exc}")
+    else:
+        normalized = []
+    if requires_evidence and not normalized:
+        candidates = evidence_service.autofill(
+            conn, task_id=wf["task_id"], step_id=step_id,
+            run_id=effective_run_id)
+        normalized = evidence_service.resolve_best_effort(
+            conn, candidates, task_id=wf["task_id"],
+            run_id=effective_run_id).as_entries()
     if step.get("evidence_required") and not normalized:
         raise ConflictError(
             f"evidence_missing: step {step_id} requires evidence; provide a JSON "

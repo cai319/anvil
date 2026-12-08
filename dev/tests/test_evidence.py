@@ -436,6 +436,43 @@ def test_submit_keeps_legacy_evidence_payloads(tmp_path):
     assert step["evidence"][0]["ref"] == "pytest -q"
 
 
+def test_submit_required_step_rejects_unresolvable_file(tmp_path):
+    conn = _conn(tmp_path)
+    _task(conn)
+    _seed_roles(conn)
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev", "evidence_required": True},
+    ]})
+    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
+
+    with pytest.raises(reviews.EvidenceError) as exc:
+        wf_service.submit_step(
+            conn, wf["id"], "S1", "dev", "完成",
+            evidence=[{"kind": "file", "ref": "reports/missing.txt"}])
+
+    assert "evidence_not_found" in str(exc.value)
+
+
+def test_submit_optional_step_keeps_declarative_evidence(tmp_path):
+    """Non-required steps keep the historical declarative evidence contract."""
+    conn = _conn(tmp_path)
+    _task(conn)
+    _seed_roles(conn)
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+    ]})
+    wf_service.advance(conn, wf["id"], starter=lambda *a: {"id": "r1"})
+
+    wf = wf_service.submit_step(
+        conn, wf["id"], "S1", "dev", "完成",
+        evidence=[{"kind": "file", "ref": "work/out.txt"},
+                  {"kind": "url", "ref": "javascript:alert(1)"}])
+
+    step = next(s for s in wf["steps"] if s["step_id"] == "S1")
+    assert [e["ref"] for e in step["evidence"]] == [
+        "work/out.txt", "javascript:alert(1)"]
+
+
 def test_submit_missing_evidence_returns_structured_error(tmp_path):
     conn = _conn(tmp_path)
     _task(conn)
