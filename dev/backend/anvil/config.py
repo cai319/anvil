@@ -330,6 +330,13 @@ STEP_MAX_NUDGES = int(_env("ANVIL_STEP_MAX_NUDGES", "3"))
 AUTO_RECOVER_ENABLED = _env("ANVIL_AUTO_RECOVER", "1") != "0"
 AUTO_RECOVER_MAX_ATTEMPTS = int(_env("ANVIL_AUTO_RECOVER_MAX_ATTEMPTS", "10"))
 
+# v1.82 P2a：replan 升级人工前咨询打断必要性。默认关闭（shadow，只记录
+# interrupt.decision 审计）；置 1 后，可逆且 retry 预算未耗尽时以本地 retry
+# 取代人工 replan。弱化 replan 永远保持人工审批。
+INTERRUPT_POLICY_REPLAN_ENFORCE = _env(
+    "ANVIL_INTERRUPT_POLICY_REPLAN_ENFORCE", "0").strip().lower() in (
+        "1", "true", "yes", "on")
+
 # 派遣子任务：最多沿 source_task_id 链嵌套几层；Agent 之间 mention 自动派遣默认关闭。
 # 人类 @ 与显式 context_mode=dispatch 不受此开关限制。
 DISPATCH_MAX_DEPTH = int(_env("ANVIL_DISPATCH_MAX_DEPTH", "2"))
