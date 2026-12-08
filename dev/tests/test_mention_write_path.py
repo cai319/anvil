@@ -147,20 +147,6 @@ def test_event_is_persisted_when_supplied_and_context_never_is(conn):
     assert payload["park_run"] is True
 
 
-def test_deprecated_reply_required_alias_still_asks(conn):
-    payload = _mention(conn, "请确认", reply_required=True)
-
-    assert payload["reply_required"] is True
-    assert payload["park_run"] is True
-
-
-def test_deprecated_park_run_alias_and_explicit_false(conn):
-    payload = _mention(conn, "FYI", reply_required=False, park_run=False)
-
-    assert payload["reply_required"] is False
-    assert payload["park_run"] is False
-
-
 def test_plain_mention_does_not_persist_an_event_key(conn):
     payload = _mention(conn, "进度：已完成第一步")
 

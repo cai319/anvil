@@ -158,9 +158,7 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             decision: bool = False,
             context: mention_intent.MentionContext | str | None = None,
             event: str | None = None,
-            question_block: mention_intent.QuestionBlock | None = None,
-            reply_required: bool | None = None,
-            park_run: bool | None = None) -> dict:
+            question_block: mention_intent.QuestionBlock | None = None) -> dict:
     """向目标（如 `human`）发起 @提及。
 
     ``@human`` 默认是**仅通知**（不需要回复、不进待办）。调用方用
@@ -174,17 +172,7 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
     渲染问题卡并显示精确的决策编号。``reply_to`` 标记 human 的答复指向哪条决策。
     ``step_id`` 是发送方所在的 slice；旧调用不传时保持 cycle 级时间线。
     ``run_id`` 标识发送方所在的回合，用于同一回合多条 mention 的轮次去重。
-
-    ``reply_required`` / ``park_run`` 是 v1.81 的兼容别名，E4 迁移调用方、
-    E5 删除。
     """
-    # Deprecated aliases keep old producers working until E4/E5.  An explicit
-    # ``park_run=False`` must not be overridden by the default ``park=False``.
-    if reply_required is not None:
-        need_reply = need_reply or bool(reply_required)
-    if park_run is not None:
-        park = park or bool(park_run)
-
     payload: dict = {"target": target, "message": message}
     # Only clarification-stage questions may render as the locked "澄清问题"
     # card; a post-confirmation human question is a normal mention/decision.
