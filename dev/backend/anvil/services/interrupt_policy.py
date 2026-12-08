@@ -11,14 +11,20 @@ Rule order (v1)
 1. task missing -> ``ask`` / ``task_missing``.
 2. an unresolved workflow/step/run/finding/packet reference (or any read error)
    -> ``ask`` / ``policy_insufficient_facts`` (fail open).
-3. collect gating facts: ``irreversible_action``, ``high_risk``,
-   ``core_deliverable``, packet escalation triggers, ``recovery_exhausted``.
+3. collect substantive gating facts: ``irreversible_action``, ``high_risk``,
+   ``core_deliverable`` and packet escalation triggers.
 4. gating -> ``decide`` only when the producer asked for ``decide``, else
    ``ask``; the first gating fact is the reason.
 5. no gating -> first available recovery candidate -> ``local_recovery``.
-6. no gating and no recovery -> ``notify`` / ``no_escalation_required`` (an
-   explicit ``ask``/``decide`` is downgraded).
+6. no gating and no available recovery -> if recovery candidates were offered
+   they are exhausted and the request fails open to ``ask`` /
+   ``recovery_exhausted``; with no candidates at all it falls back to
+   ``notify`` / ``no_escalation_required`` (an explicit ``ask``/``decide`` is
+   downgraded).
 7. the policy never raises a request to ``decide`` on its own.
+
+Budget exhaustion is therefore not a human-gating fact: it never justifies a
+formal decision by itself, but it also never silently drops an interruption.
 
 Hints are producer self-reports and can only escalate: only ``irreversible``,
 ``core_deliverable`` and ``risk_level`` are honoured, a true hint may add a
@@ -41,11 +47,14 @@ from enum import Enum
 from typing import Any, Mapping
 
 from .. import config
-from ..util import jloads
+from ..util import ConflictError, jloads
 from . import ledger
 
 # Bump when the decision matrix changes; recorded on every decision/audit.
 POLICY_VERSION = "v1"
+
+# Producer self-report keys the policy is willing to honour (escalate only).
+HINT_KEYS = frozenset({"irreversible", "core_deliverable", "risk_level"})
 
 
 class InterruptKind(str, Enum):
@@ -377,14 +386,15 @@ def _evaluate(conn: sqlite3.Connection,
         if available and first_available is None and action is not None:
             first_available = action
 
-    if request.recovery_candidates and first_available is None:
-        gating.append("recovery_exhausted")
+    exhausted = bool(request.recovery_candidates) and first_available is None
 
     evidence["gating_facts"] = gating
     evidence["recovery_candidates"] = candidate_results
+    evidence["recovery_exhausted"] = exhausted
 
     if gating:
-        # The only path to ``decide``: a gating fact plus an explicit decide.
+        # The only path to ``decide``: a substantive gating fact plus an
+        # explicit decide.
         disposition = (InterruptDisposition.DECIDE
                        if request.requested_strength == InterruptStrength.DECIDE
                        else InterruptDisposition.ASK)
@@ -394,8 +404,28 @@ def _evaluate(conn: sqlite3.Connection,
         return _decision(InterruptDisposition.LOCAL_RECOVERY, first_available,
                          "local_recovery_available", evidence)
 
+    if exhausted:
+        # Local recovery was attempted but its budget is spent. Ask rather
+        # than silently downgrade to a notification.
+        return _decision(InterruptDisposition.ASK, None,
+                         "recovery_exhausted", evidence)
+
     return _decision(InterruptDisposition.NOTIFY, None,
                      "no_escalation_required", evidence)
+
+
+def local_recovery_error(decision: InterruptDecision, *, prefix: str,
+                         suffix: str) -> ConflictError | None:
+    """Return the actionable 409-style error for a ``local_recovery`` outcome.
+
+    Callers own the transaction: commit the audit first when the raise must
+    survive request-level rollback, then ``raise`` the returned error.
+    """
+    if decision.disposition is not InterruptDisposition.LOCAL_RECOVERY:
+        return None
+    action = (_value(decision.recovery)
+              if decision.recovery is not None else "local_recovery")
+    return ConflictError(f"{prefix}: {action} {suffix}".strip())
 
 
 def record_interrupt_decision(conn: sqlite3.Connection,
@@ -404,7 +434,8 @@ def record_interrupt_decision(conn: sqlite3.Connection,
     """Write only the ``interrupt.decision`` audit; the caller owns the commit."""
     ledger.emit_audit(
         conn,
-        role_slug=request.producer,
+        # System-authored: ``request.producer`` is a function path, not a role.
+        role_slug=None,
         task_id=request.task_id,
         action="interrupt.decision",
         payload={

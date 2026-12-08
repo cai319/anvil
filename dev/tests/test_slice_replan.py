@@ -20,7 +20,10 @@ from anvil.services import workflow as wf_service
 from anvil.services.sandbox_worker import SandboxJobWorker
 from anvil.util import ConflictError, now_iso
 
-from tests.conftest import advance_workflow_n as _advance, get_workflow_step as _step
+from tests.conftest import (
+    advance_workflow_n as _advance, get_workflow_step as _step,
+    interrupt_decisions,
+)
 from tests.mention_test_support import assert_mention_intent, last_mention_payload
 
 WF = {
@@ -181,13 +184,6 @@ def _mention_targets(conn):
         "SELECT payload_json FROM events WHERE task_id='T10' "
         "AND event_type='message.mention' ORDER BY id").fetchall()
     return [json.loads(r["payload_json"]).get("target") for r in rows]
-
-
-def _interrupt_decisions(conn):
-    rows = conn.execute(
-        "SELECT payload_json FROM audit WHERE action='interrupt.decision' "
-        "ORDER BY id").fetchall()
-    return [json.loads(r["payload_json"]) for r in rows]
 
 
 # --- replan reset + audit ---------------------------------------------------
@@ -457,7 +453,7 @@ def test_replan_flag_off_keeps_human_escalation_and_writes_audit(
         conn, workflow_id=wid,
         event_type="slice.human_approval_required")["items"]
     assert len(escalations) == 1
-    decisions = _interrupt_decisions(conn)
+    decisions = interrupt_decisions(conn)
     assert len(decisions) == 1
     payload = decisions[0]
     assert payload["producer"] == "workflow_review.replan_slice"
@@ -488,7 +484,7 @@ def test_replan_enforce_downgrades_second_replan_to_local_retry(
         event_type="slice.human_approval_required")["items"] == []
     assert _mention_targets(conn) == []
     assert _step(conn, wid, "P1.auth.scope")["slice_replan"]["count"] == 1
-    decisions = _interrupt_decisions(conn)
+    decisions = interrupt_decisions(conn)
     assert len(decisions) == 1
     assert decisions[0]["disposition"] == "local_recovery"
     assert decisions[0]["recovery_action"] == "retry"
@@ -515,7 +511,7 @@ def test_replan_enforce_never_downgrades_a_weakening_replan(
         conn, workflow_id=wid,
         event_type="slice.human_approval_required")["items"]
     assert len(escalations) == 1
-    decisions = _interrupt_decisions(conn)
+    decisions = interrupt_decisions(conn)
     assert len(decisions) == 1
     assert decisions[0]["disposition"] == "ask"
     assert "irreversible_action" in decisions[0]["evidence"]["gating_facts"]
@@ -543,7 +539,7 @@ def test_replan_enforce_keeps_human_when_retry_budget_exhausted(
         conn, workflow_id=wid,
         event_type="slice.human_approval_required")["items"]
     assert len(escalations) == 1
-    decisions = _interrupt_decisions(conn)
+    decisions = interrupt_decisions(conn)
     assert len(decisions) == 1
     assert decisions[0]["disposition"] == "ask"
     assert decisions[0]["reason"] == "recovery_exhausted"
@@ -562,7 +558,7 @@ def test_replan_enforce_does_not_affect_the_first_replan(
 
     assert _step(conn, wid, "P1.auth.scope")["slice_replan"]["count"] == 1
     # count == 0 不经过升级评估点，因此不写打断审计。
-    assert _interrupt_decisions(conn) == []
+    assert interrupt_decisions(conn) == []
 
 
 def test_enabling_slice_replan_follows_the_same_constraints(replan_env):

@@ -899,15 +899,13 @@ def _replan_slice_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 conn, interrupt_request)
             interrupt_policy.record_interrupt_decision(
                 conn, interrupt_request, decision)
-            if (getattr(config, "INTERRUPT_POLICY_REPLAN_ENFORCE", False)
-                    and decision.disposition
-                    is interrupt_policy.InterruptDisposition.LOCAL_RECOVERY
-                    and decision.recovery
-                    is interrupt_policy.RecoveryAction.RETRY):
-                conn.commit()
-                raise ConflictError(
-                    "replan_local_recovery: retry "
-                    f"{scope['step_id']} instead of a human replan")
+            if getattr(config, "INTERRUPT_POLICY_REPLAN_ENFORCE", False):
+                error = interrupt_policy.local_recovery_error(
+                    decision, prefix="replan_local_recovery",
+                    suffix=f"{scope['step_id']} instead of a human replan")
+                if error is not None:
+                    conn.commit()
+                    raise error
             # 事件名刻意不含 replan：检查台账只把真正应用的 replan 计入指标，
             # 升级人工的尝试单独审计，不虚增 replan 次数。
             ledger.emit(

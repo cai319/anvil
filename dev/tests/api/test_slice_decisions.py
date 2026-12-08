@@ -17,10 +17,10 @@ from anvil.db import open_conn  # noqa: E402
 from anvil.services import mention_intent  # noqa: E402
 from anvil.services import tasks as tasks_service  # noqa: E402
 from anvil.services import workflow as wf_service  # noqa: E402
-from anvil.util import now_iso  # noqa: E402
+from anvil.util import ConflictError, now_iso  # noqa: E402
 from tests.conftest import (  # noqa: E402
-    API, auth_headers, human_headers, role_payload, runtime_payload,
-    task_payload,
+    API, auth_headers, human_headers, interrupt_audits, role_payload,
+    runtime_payload, task_payload,
 )
 
 VALID_BLOCK = {
@@ -318,10 +318,23 @@ async def test_mention_strip_prefers_display_name_and_respects_boundary(client, 
 def _interrupt_audits(app) -> list[dict]:
     conn = _open(app)
     try:
-        rows = conn.execute(
-            "SELECT payload_json FROM audit WHERE action='interrupt.decision' "
-            "ORDER BY id").fetchall()
-        return [json.loads(row["payload_json"]) for row in rows]
+        return interrupt_audits(conn)
+    finally:
+        conn.close()
+
+
+def _exhaust_recovery(app, setup: dict) -> None:
+    conn = _open(app)
+    try:
+        conn.execute(
+            "UPDATE runs SET recovery_count=? WHERE id=?",
+            (app_config.RUN_AUTO_RECOVER_MAX_ATTEMPTS, setup["run_id"]))
+        conn.execute(
+            "UPDATE workflow_steps SET recovery_count=? "
+            "WHERE workflow_id=? AND step_id=?",
+            (app_config.AUTO_RECOVER_MAX_ATTEMPTS, setup["workflow_id"],
+             setup["step_id"]))
+        conn.commit()
     finally:
         conn.close()
 
@@ -347,13 +360,13 @@ async def test_decision_policy_flag_off_keeps_decision_and_audits(
     items = await _decisions(client, setup["task_id"])
     assert len(items) == 1 and items[0]["state"] == "pending"
 
+    # One minimal audit smoke for this producer path; the policy matrix lives
+    # in tests/test_interrupt_policy.py.
     audits = _interrupt_audits(app)
     assert len(audits) == 1
     assert audits[0]["producer"] == "api.tasks.decisions.mention_task"
     assert audits[0]["kind"] == "slice_decision"
     assert audits[0]["requested_strength"] == "decide"
-    # Shadow only: the producer still creates the formal decision.
-    assert audits[0]["disposition"] == "notify"
 
     conn = _open(app)
     try:
@@ -363,6 +376,29 @@ async def test_decision_policy_flag_off_keeps_decision_and_audits(
     assert payload["decision_id"] == items[0]["id"]
 
 
+async def test_decision_policy_retry_available_uses_local_recovery(
+        client, seeded, monkeypatch):
+    app = seeded
+    monkeypatch.setattr(
+        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
+        raising=False)
+    setup = await _setup_slice(client, app, "T-P3B-LOCAL")
+
+    with pytest.raises(ConflictError) as exc:
+        await _decision_mention(client, setup)
+
+    assert "decision_local_recovery: retry" in str(exc.value)
+    assert await _decisions(client, setup["task_id"]) == []
+    conn = _open(app)
+    try:
+        assert _timeline_mentions(conn, setup["task_id"]) == []
+    finally:
+        conn.close()
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "local_recovery"
+
+
 async def test_decision_policy_downgrades_to_question_mention(
         client, seeded, monkeypatch):
     app = seeded
@@ -370,6 +406,7 @@ async def test_decision_policy_downgrades_to_question_mention(
         app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
         raising=False)
     setup = await _setup_slice(client, app, "T-P3B-ASK")
+    _exhaust_recovery(app, setup)
 
     r = await _decision_mention(client, setup)
     assert r.status_code == 200, r.text
@@ -390,12 +427,6 @@ async def test_decision_policy_downgrades_to_question_mention(
             is mention_intent.QuestionBlockStatus.RENDERABLE)
     assert resolved.question_block.questions
 
-    audits = _interrupt_audits(app)
-    assert len(audits) == 1
-    assert audits[0]["kind"] == "slice_decision"
-    assert audits[0]["disposition"] == "notify"
-    assert audits[0]["reason"] == "no_escalation_required"
-
 
 async def test_decision_policy_keeps_irreversible_decision(
         client, seeded, monkeypatch):
@@ -412,11 +443,6 @@ async def test_decision_policy_keeps_irreversible_decision(
     items = await _decisions(client, setup["task_id"])
     assert len(items) == 1 and items[0]["state"] == "pending"
 
-    audits = _interrupt_audits(app)
-    assert len(audits) == 1
-    assert audits[0]["disposition"] == "decide"
-    assert audits[0]["reason"] == "irreversible_action"
-
 
 async def test_decision_policy_keeps_core_deliverable_decision(
         client, seeded, monkeypatch):
@@ -432,11 +458,6 @@ async def test_decision_policy_keeps_core_deliverable_decision(
 
     items = await _decisions(client, setup["task_id"])
     assert len(items) == 1 and items[0]["state"] == "pending"
-
-    audits = _interrupt_audits(app)
-    assert len(audits) == 1
-    assert audits[0]["disposition"] == "decide"
-    assert audits[0]["reason"] == "core_deliverable"
 
 
 async def test_decision_policy_notify_still_rejects_both_flags(
@@ -461,6 +482,7 @@ async def test_decision_policy_audit_rolls_back_with_failed_mention(
         app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
         raising=False)
     setup = await _setup_slice(client, app, "T-P3B-TX")
+    _exhaust_recovery(app, setup)
 
     def boom(*args, **kwargs):
         raise RuntimeError("mention write failed")

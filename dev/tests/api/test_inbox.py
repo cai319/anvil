@@ -10,8 +10,11 @@ from anvil import config as app_config  # noqa: E402
 from anvil.db import open_conn  # noqa: E402
 from anvil.services import tasks as tasks_service  # noqa: E402
 from anvil.services import workflow as wf_service  # noqa: E402
-from anvil.util import now_iso  # noqa: E402
-from tests.conftest import API, auth_headers, role_payload, runtime_payload, task_payload, human_headers  # noqa: E402
+from anvil.util import ConflictError, now_iso  # noqa: E402
+from tests.conftest import (  # noqa: E402
+    API, auth_headers, human_headers, interrupt_audits, role_payload,
+    runtime_payload, task_payload,
+)
 
 
 @pytest.fixture
@@ -760,10 +763,7 @@ async def test_closed_task_mention_hidden(client, seeded, app):
 def _interrupt_audits(app) -> list[dict]:
     conn = open_conn(app.state.db_path)
     try:
-        rows = conn.execute(
-            "SELECT payload_json FROM audit WHERE action='interrupt.decision' "
-            "ORDER BY id").fetchall()
-        return [json.loads(row["payload_json"]) for row in rows]
+        return interrupt_audits(conn)
     finally:
         conn.close()
 
@@ -811,10 +811,6 @@ async def test_mention_policy_downgrades_reply_to_notification(
     assert body["count"] == 0 and body["notice_count"] == 1
     notice = next(i for i in body["items"] if i["kind"] == "notification")
     assert notice["meta"]["reply_required"] is False
-    audits = _interrupt_audits(app)
-    assert len(audits) == 1
-    assert audits[0]["disposition"] == "notify"
-    assert audits[0]["reason"] == "no_escalation_required"
 
 
 async def test_mention_policy_gating_hint_keeps_reply_required(
@@ -829,10 +825,6 @@ async def test_mention_policy_gating_hint_keeps_reply_required(
 
     body = await _inbox(client)
     assert body["count"] == 1 and body["notice_count"] == 0
-    audits = _interrupt_audits(app)
-    assert len(audits) == 1
-    assert audits[0]["disposition"] == "ask"
-    assert audits[0]["reason"] == "irreversible_action"
 
 
 async def test_mention_policy_park_only_stays_a_parked_notification(
@@ -850,10 +842,6 @@ async def test_mention_policy_park_only_stays_a_parked_notification(
     assert body["count"] == 0 and body["notice_count"] == 1
     notice = next(i for i in body["items"] if i["kind"] == "notification")
     assert notice["meta"]["reply_required"] is False
-    audits = _interrupt_audits(app)
-    assert len(audits) == 1
-    assert audits[0]["requested_strength"] == "notify"
-    assert audits[0]["disposition"] == "notify"
 
 
 async def test_mention_policy_ignores_unknown_hint_shapes(
@@ -873,9 +861,6 @@ async def test_mention_policy_ignores_unknown_hint_shapes(
     body = await _inbox(client)
     # Notifications from the same sender collapse to the latest one.
     assert body["count"] == 0 and body["notice_count"] == 1
-    audits = _interrupt_audits(app)
-    assert len(audits) == 2
-    assert all(audit["disposition"] == "notify" for audit in audits)
 
 
 def _setup_slice_run(app, tid: str, *, role: str = "pm",
@@ -896,9 +881,83 @@ def _setup_slice_run(app, tid: str, *, role: str = "pm",
             "VALUES (?,?,?,?,?)",
             (token, role, run_id, tid, now_iso()))
         conn.commit()
-        return {"token": token, "run_id": run_id}
+        return {"token": token, "run_id": run_id, "step_id": step_id,
+                "workflow_id": wf["id"]}
     finally:
         conn.close()
+
+
+def _exhaust_recovery(app, setup: dict) -> None:
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE runs SET recovery_count=? WHERE id=?",
+            (app_config.RUN_AUTO_RECOVER_MAX_ATTEMPTS, setup["run_id"]))
+        conn.execute(
+            "UPDATE workflow_steps SET recovery_count=? "
+            "WHERE workflow_id=? AND step_id=?",
+            (app_config.AUTO_RECOVER_MAX_ATTEMPTS, setup["workflow_id"],
+             setup["step_id"]))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_mention_policy_retry_available_uses_local_recovery(
+        client, seeded, app, monkeypatch):
+    """A reply-required mention in a run context defers to local retry."""
+    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    await _new_task(client, "T-P3A-RETRY")
+    setup = _setup_slice_run(app, "T-P3A-RETRY")
+
+    with pytest.raises(ConflictError) as exc:
+        await client.post(
+            f"{API}/tasks/T-P3A-RETRY/mention",
+            json={"target": "human", "message": "请确认规则", "need_reply": True},
+            headers={"X-Anvil-Session": setup["token"]})
+
+    assert "mention_local_recovery: retry" in str(exc.value)
+    body = await _inbox(client)
+    assert body["count"] == 0 and body["notice_count"] == 0
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "local_recovery"
+
+
+async def test_mention_policy_retry_exhausted_asks_for_reply(
+        client, seeded, app, monkeypatch):
+    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    await _new_task(client, "T-P3A-EXHAUST")
+    setup = _setup_slice_run(app, "T-P3A-EXHAUST")
+    _exhaust_recovery(app, setup)
+
+    r = await client.post(
+        f"{API}/tasks/T-P3A-EXHAUST/mention",
+        json={"target": "human", "message": "请确认规则", "need_reply": True},
+        headers={"X-Anvil-Session": setup["token"]})
+    assert r.status_code == 200, r.text
+
+    body = await _inbox(client)
+    assert body["count"] == 1 and body["notice_count"] == 0
+    item = next(i for i in body["items"] if i["kind"] == "mention")
+    assert item["meta"]["reply_required"] is True
+
+
+async def test_mention_policy_ask_upgrades_default_notification(
+        client, seeded, app, monkeypatch):
+    """ASK on a gating fact turns a default notification into a reply."""
+    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    await _new_task(client, "T-P3A-UPGRADE")
+
+    r = await _human_mention(
+        client, "T-P3A-UPGRADE",
+        interrupt_hints={"irreversible": True})
+    assert r.status_code == 200, r.text
+
+    body = await _inbox(client)
+    assert body["count"] == 1 and body["notice_count"] == 0
+    item = next(i for i in body["items"] if i["kind"] == "mention")
+    assert item["meta"]["reply_required"] is True
 
 
 async def test_mention_policy_leaves_decision_escalation_to_p3b(
@@ -923,7 +982,6 @@ async def test_mention_policy_leaves_decision_escalation_to_p3b(
     assert len(audits) == 1
     assert audits[0]["kind"] == "slice_decision"
     assert audits[0]["requested_strength"] == "decide"
-    assert audits[0]["disposition"] == "notify"
 
 
 async def test_mention_policy_audit_rolls_back_with_failed_mention(

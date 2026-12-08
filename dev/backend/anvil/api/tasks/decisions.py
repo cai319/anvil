@@ -7,7 +7,7 @@ from ... import config, services
 from ...deps import Auth, get_auth, get_db
 from ...schemas import DecisionRequestOut, TaskOut
 from ...services import interrupt_policy, ledger, mention_intent, slice_decisions
-from ...util import ConflictError, jdumps, now_iso
+from ...util import jdumps, now_iso
 from .. import access, events
 from ..cycle_input import reject_legacy_execution_inputs
 from ._core import (
@@ -17,22 +17,28 @@ from ._core import (
 )
 
 
-_MENTION_INTERRUPT_HINTS = frozenset(
-    {"irreversible", "core_deliverable", "risk_level"})
-
-
 def _mention_interrupt_hints(body: dict) -> dict:
     """Read the optional additive ``interrupt_hints`` body key safely.
 
-    The body stays an untyped dict (no OpenAPI model): only the policy's three
-    hint keys are honoured, and a non-object value is ignored. Hint values are
-    interpreted by the policy itself, which fails open on unknown shapes.
+    The request body stays an untyped dict (no OpenAPI model): this is an
+    additive, undocumented-typed channel. Only the policy's hint keys are
+    honoured, and a non-object value is ignored. Hint values are interpreted by
+    the policy itself, which fails open on unknown shapes.
     """
     raw = body.get("interrupt_hints")
     if not isinstance(raw, dict):
         return {}
     return {key: value for key, value in raw.items()
-            if key in _MENTION_INTERRUPT_HINTS}
+            if key in interrupt_policy.HINT_KEYS}
+
+
+def _consult_interrupt(
+        conn, request: interrupt_policy.InterruptRequest,
+) -> interrupt_policy.InterruptDecision:
+    """Evaluate and shadow-audit an interrupt request (caller owns commit)."""
+    decision = interrupt_policy.evaluate_interrupt(conn, request)
+    interrupt_policy.record_interrupt_decision(conn, request, decision)
+    return decision
 
 
 def _wake_mentioned_role(conn, request: Request, task: dict, target: str,
@@ -462,6 +468,11 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     # P3b 接管；非 human 目标不经过策略。审计与 mention 写在同一事务里
     # （record 不自提交，mention 末尾统一 commit）。flag 关闭时只 shadow。
     if target == "human" and not decision:
+        # Local retry is only a candidate for a reply-required mention with a
+        # concrete run/step context; a plain notification never recovers.
+        can_recover = (
+            need_reply
+            and bool(source_ctx.get("run_id") or source_ctx.get("step_id")))
         interrupt_request = interrupt_policy.InterruptRequest(
             task_id=tid,
             producer="api.tasks.decisions.mention_task",
@@ -473,25 +484,25 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
             run_id=source_ctx.get("run_id"),
             message=message,
             hints=_mention_interrupt_hints(body),
-            recovery_candidates=(),
+            recovery_candidates=(
+                (interrupt_policy.RecoveryAction.RETRY,) if can_recover else ()),
         )
-        interrupt_decision = interrupt_policy.evaluate_interrupt(
-            conn, interrupt_request)
-        interrupt_policy.record_interrupt_decision(
-            conn, interrupt_request, interrupt_decision)
+        interrupt_decision = _consult_interrupt(conn, interrupt_request)
         if config.INTERRUPT_POLICY_MENTION_ENFORCE:
-            if (interrupt_decision.disposition
-                    is interrupt_policy.InterruptDisposition.LOCAL_RECOVERY):
-                action = (interrupt_decision.recovery.value
-                          if interrupt_decision.recovery is not None
-                          else "local_recovery")
+            error = interrupt_policy.local_recovery_error(
+                interrupt_decision, prefix="mention_local_recovery",
+                suffix="instead of a human mention")
+            if error is not None:
                 # Commit the audit before handing back an actionable error;
                 # no mention activity is created.
                 conn.commit()
-                raise ConflictError(
-                    f"mention_local_recovery: {action} instead of a human "
-                    "mention")
+                raise error
             if (interrupt_decision.disposition
+                    is interrupt_policy.InterruptDisposition.ASK):
+                # Gating/fail-open upgrades a default notification to a
+                # reply-required mention.
+                need_reply = True
+            elif (interrupt_decision.disposition
                     is interrupt_policy.InterruptDisposition.NOTIFY):
                 # The message becomes a notification; the caller's park
                 # intent is preserved for the downstream mention write.
@@ -521,10 +532,10 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
             raise HTTPException(
                 status_code=400,
                 detail=question_block.diagnostic or "invalid anvil-questions block")
-        # v1.82 P3b：正式决策落库前咨询打断必要性。无 gating 事实时
-        # --decision 可降级为问题/通知 mention；不可逆/core/formal 决策保持
-        # 原行为。审计与 mention 写在同一事务（record 不自提交）；flag 关闭
-        # 时只 shadow，仍创建 decision。
+        # v1.82 P3b：正式决策落库前咨询打断必要性。不可逆/core gating 保持
+        # 正式 decision；无 gating 时可降级为本地 retry、问题或通知 mention。
+        # 审计与 mention 写在同一事务（record 不自提交）；flag 关闭时只
+        # shadow，仍创建 decision。
         interrupt_request = interrupt_policy.InterruptRequest(
             task_id=tid,
             producer="api.tasks.decisions.mention_task",
@@ -536,24 +547,20 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
             run_id=auth.run_id,
             message=message,
             hints=_mention_interrupt_hints(body),
-            recovery_candidates=(),
+            # A decision always runs inside a slice run, so a local retry is a
+            # valid candidate; budget exhaustion keeps the ask path reachable.
+            recovery_candidates=(interrupt_policy.RecoveryAction.RETRY,),
         )
-        interrupt_decision = interrupt_policy.evaluate_interrupt(
-            conn, interrupt_request)
-        interrupt_policy.record_interrupt_decision(
-            conn, interrupt_request, interrupt_decision)
+        interrupt_decision = _consult_interrupt(conn, interrupt_request)
         if config.INTERRUPT_POLICY_SLICE_DECISION_ENFORCE:
-            if (interrupt_decision.disposition
-                    is interrupt_policy.InterruptDisposition.LOCAL_RECOVERY):
-                action = (interrupt_decision.recovery.value
-                          if interrupt_decision.recovery is not None
-                          else "local_recovery")
+            error = interrupt_policy.local_recovery_error(
+                interrupt_decision, prefix="decision_local_recovery",
+                suffix="instead of a human decision")
+            if error is not None:
                 # Commit the audit before handing back an actionable error;
                 # no decision and no mention are created.
                 conn.commit()
-                raise ConflictError(
-                    f"decision_local_recovery: {action} instead of a human "
-                    "decision")
+                raise error
             if (interrupt_decision.disposition
                     is interrupt_policy.InterruptDisposition.ASK):
                 # 普通问答：不创建正式决策，保留问题块供问题卡渲染。

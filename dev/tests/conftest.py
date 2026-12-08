@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 
 import httpx
@@ -152,6 +153,19 @@ def seed_task_row(conn, tid: str = "T1") -> None:
         (tid, "t", now, now),
     )
     conn.commit()
+
+
+def interrupt_audits(conn) -> list[dict]:
+    """``interrupt.decision`` 审计 payload（x4 组）。"""
+    rows = conn.execute(
+        "SELECT payload_json FROM audit WHERE action='interrupt.decision' "
+        "ORDER BY id").fetchall()
+    return [json.loads(row["payload_json"]) for row in rows]
+
+
+def interrupt_decisions(conn) -> list[dict]:
+    """兼容旧测试名：打断策略审计 payload 与 ``interrupt_audits`` 同源。"""
+    return interrupt_audits(conn)
 
 
 def advance_workflow(conn, wf):

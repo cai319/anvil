@@ -278,19 +278,27 @@ def _has_add_slices(intent: dict) -> bool:
     return isinstance(add_slices, list) and bool(add_slices)
 
 
+def _revision_destructive(intent: dict) -> bool:
+    """True when the intent removes/updates/patches existing structure.
+
+    A pure append may still ``requires_restart`` but remains locally replannable;
+    only genuinely destructive changes are irreversibly unsafe.
+    """
+    return bool(
+        intent.get("remove_slices")
+        or intent.get("update_slices")
+        or intent.get("patch_steps")
+        or intent.get("external_nodes")
+    )
+
+
 def _is_local_extension(intent: dict) -> bool:
     """True only for a pure append: no removals, updates or static patches.
 
     A local replan can absorb an appended slice; it cannot also carry a
     destructive or static-step change, so those stay on the draft path.
     """
-    return (
-        _has_add_slices(intent)
-        and not intent.get("remove_slices")
-        and not intent.get("update_slices")
-        and not intent.get("patch_steps")
-        and not intent.get("external_nodes")
-    )
+    return _has_add_slices(intent) and not _revision_destructive(intent)
 
 
 def _revision_scope_step(wf: dict, intent: dict) -> str | None:
@@ -299,6 +307,9 @@ def _revision_scope_step(wf: dict, intent: dict) -> str | None:
     For an append this is the last slice's decision step (where the new slice
     attaches). For other intents, the first referenced existing step is used so
     the audit records what the revision targets.
+
+    The ``<plan>.<slice>.decide`` naming convention is owned by the planner /
+    slice builder; this helper only *reads* that projection the same way.
     """
     steps = wf.get("steps") or []
     by_id = {str(step.get("step_id") or ""): step for step in steps}
@@ -351,9 +362,9 @@ def _consult_revision_interrupt(conn: sqlite3.Connection, wf: dict, wid: str,
                                 intent: dict, impact: dict) -> None:
     """Shadow-evaluate (and optionally enforce) interrupt necessity.
 
-    Unsafe impacts carry ``irreversible=True`` so the policy can never downgrade
-    them. A local replan candidate is offered only for a pure append whose
-    anchor step exists.
+    Only genuinely destructive intents carry ``irreversible=True``; a pure
+    append that merely needs a restart stays locally replannable. A local replan
+    candidate is offered only for a pure append whose anchor step exists.
     """
     if str(impact.get("classification") or "") not in (
             "safe_loop", "safe_future", "safe_external", "requires_restart"):
@@ -368,23 +379,24 @@ def _consult_revision_interrupt(conn: sqlite3.Connection, wf: dict, wid: str,
         workflow_id=wid,
         step_id=step_id,
         message=str(impact.get("summary") or ""),
-        hints={"irreversible": True} if not impact.get("safe") else {},
+        hints=({"irreversible": True}
+               if not impact.get("safe") and _revision_destructive(intent)
+               else {}),
         recovery_candidates=(
             (interrupt_policy.RecoveryAction.REPLAN,)
             if local_extension and step_id else ()),
     )
     decision = interrupt_policy.evaluate_interrupt(conn, request)
     interrupt_policy.record_interrupt_decision(conn, request, decision)
-    if (config.INTERRUPT_POLICY_REVISION_ENFORCE
-            and decision.disposition
-            is interrupt_policy.InterruptDisposition.LOCAL_RECOVERY
-            and decision.recovery is interrupt_policy.RecoveryAction.REPLAN):
-        # The caller's transaction owns the audit; commit before handing the
-        # role an actionable local-recovery error instead of a draft.
-        conn.commit()
-        raise ConflictError(
-            f"revision_local_recovery: replan {step_id} instead of a "
-            "workflow revision draft")
+    if config.INTERRUPT_POLICY_REVISION_ENFORCE:
+        error = interrupt_policy.local_recovery_error(
+            decision, prefix="revision_local_recovery",
+            suffix=f"{step_id} instead of a workflow revision draft")
+        if error is not None:
+            # The caller's transaction owns the audit; commit before handing
+            # the role an actionable local-recovery error instead of a draft.
+            conn.commit()
+            raise error
 
 
 def create_revision_draft(conn: sqlite3.Connection, wid: str, intent: dict,
@@ -419,8 +431,8 @@ def create_revision_draft(conn: sqlite3.Connection, wid: str, intent: dict,
         impact = workflow_service.preview_revision(conn, wid, intent)
         _consult_revision_interrupt(conn, wf, wid, intent, impact)
         if not impact.get("safe"):
-            # Persist the shadow decision before the escalation path raises.
-            conn.commit()
+            # Shadow/ASK audit stays in the caller's transaction and rolls back
+            # with the escalation, exactly like the pre-policy behaviour.
             raise workflow_service.RevisionConflict(impact)
         reason = (rationale or "").strip() or "工作流增量修订"
         tree = {

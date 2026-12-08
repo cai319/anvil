@@ -398,13 +398,15 @@ def test_exhausted_retry_falls_through_to_replan(conn):
     assert [c["available"] for c in candidates] == [False, True]
 
 
-def test_recovery_exhausted_keeps_requested_decide(conn):
+def test_recovery_exhausted_downgrades_requested_decide(conn):
+    """Exhaustion is not a substantive gating fact: ask instead of deciding."""
     _task(conn)
     decision = ip.evaluate_interrupt(conn, _req(
         strength=ip.InterruptStrength.DECIDE,
         recovery_candidates=(ip.RecoveryAction.RETRY,)))
-    assert decision.disposition == DECIDE
+    assert decision.disposition == ASK
     assert decision.reason == "recovery_exhausted"
+    assert decision.evidence["recovery_exhausted"] is True
 
 
 # ---- rule 6: no gating, no recovery -------------------------------------
@@ -447,7 +449,8 @@ def test_record_interrupt_decision_writes_audit_payload(conn):
         "SELECT * FROM audit WHERE action='interrupt.decision'").fetchall()
     assert len(rows) == 1
     row = rows[0]
-    assert row["role_slug"] == "producer-role"
+    # System-authored audit; the producer path stays in the payload (fix 5).
+    assert row["role_slug"] is None
     assert row["task_id"] == "T1"
     payload = json.loads(row["payload_json"])
     assert payload["producer"] == "producer-role"
