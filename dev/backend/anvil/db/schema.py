@@ -37,6 +37,7 @@ from .migrations import (
     _migrate_context_return_v2,
     _migrate_context_return_v3,
     _migrate_context_stage_v1,
+    _migrate_decision_rework_v1,
     _migrate_decision_verdicts_v1,
     _migrate_delegation_request_v1,
     _migrate_delegation_scope_v1,
@@ -82,6 +83,7 @@ from .migrations import (
     _migrate_subagents_v2,
     _migrate_task_deliverables_v1,
     _migrate_task_knowledge_version_v1,
+    _migrate_task_rework_v1,
     _migrate_task_starvation_v1,
     _migrate_task_workspace_v1,
     _migrate_wake_requests_v1,
@@ -431,6 +433,9 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_finding_external_submit_v1(conn)
     # v1.83 H2: additive finding evidence refs (no SCHEMA_VERSION bump).
     _migrate_finding_evidence_v1(conn)
+    # v1.83 H9: structured rework targets/criteria and final-review counter.
+    _migrate_decision_rework_v1(conn)
+    _migrate_task_rework_v1(conn)
     _migrate_knowledge_hits_v1(conn)
     _migrate_task_workspace_v1(conn)
     _migrate_slice_context_v1(conn)

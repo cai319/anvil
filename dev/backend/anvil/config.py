@@ -371,6 +371,11 @@ HITL_SELF_HEAL_MAX_PER_TICK = int(
     _env("ANVIL_HITL_SELF_HEAL_MAX_PER_TICK", "20"))
 HITL_SELF_HEAL_FAILURE_THRESHOLD = int(
     _env("ANVIL_HITL_SELF_HEAL_FAILURE_THRESHOLD", "2"))
+# H9: consecutive rejects at one decision point before the automatic
+# reject -> rework loop stops and one structured l1_gate escalation todo is
+# raised. 0 disables the threshold (per-step max_rework still applies).
+HITL_REWORK_ESCALATE_AFTER = int(
+    _env("ANVIL_HITL_REWORK_ESCALATE_AFTER", "3"))
 
 # H11: SLA defaults and overrides for human todos. ``due_at`` is derived on
 # upsert when the producer does not supply one. The defaults live in

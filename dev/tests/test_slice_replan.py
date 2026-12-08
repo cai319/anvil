@@ -15,6 +15,7 @@ import pytest
 from anvil import config
 from anvil.db import connect
 from anvil.sandbox import jobs
+from anvil.services import human_todos as human_todos_service
 from anvil.services import inbox, ledger, reviews, sandbox, slice_spec, slice_verdicts
 from anvil.services import workflow as wf_service
 from anvil.services.sandbox_worker import SandboxJobWorker
@@ -222,6 +223,29 @@ def test_replan_resets_scope_and_downstream_and_audits_hashes(replan_env):
     assert payload["reason"] == "seam clarified"
     assert payload["old_spec_hash"] == slice_spec.spec_hash(old_spec)
     assert payload["new_spec_hash"] == slice_spec.spec_hash(expected_new)
+
+
+def test_replan_resolves_rework_escalation_for_reset_steps(replan_env):
+    """H9 adjust-scope path: replanning the slice clears pending escalations."""
+    conn, _db_path, wid, _ws = replan_env
+    _scope(conn, wid, _slice_spec())
+    _run_checks(conn, _db_path)
+    todos = []
+    for sid in ("P1.auth.scope", "P1.auth.decide"):
+        todos.append(human_todos_service.upsert(
+            conn, "workflow_step", f"{wid}:{sid}", "rework_escalation",
+            "l1_gate", task_id="T10",
+            context={"source": "rework_escalation"}))
+    todos.append(human_todos_service.upsert(
+        conn, "task", "T10", "rework_escalation", "l1_gate", task_id="T10",
+        context={"source": "rework_escalation"}))
+    conn.commit()
+
+    wf_service.replan_slice(
+        conn, wid, "P1.auth.scope", "lead", "adjust the slice scope")
+
+    for todo in todos:
+        assert human_todos_service.get(conn, todo.id).state.value == "resolved"
 
 
 def test_replan_cancels_check_jobs_with_canonical_status(replan_env, monkeypatch):

@@ -93,7 +93,9 @@ from anvil import api_models
 # Re-captured for H6: additive POST /tasks/{tid}/findings/batch/preview and
 # /batch/confirm plus FindingBatchIn/FindingBatchItemOut/FindingBatchOut. The
 # routes use response_model, so RESPONSE_MODELS stays at 298.
-OPENAPI_SHA256 = "584600375ed41f85a06300a6b407112108a5fb41e7dc37a767ddaea6f28490e3"
+# Re-captured for H9: ReviewIn gains rework_targets / acceptance_criteria
+# (structured final-review rework contract; additive only).
+OPENAPI_SHA256 = "c3439a2be9fd3d45308a3a9a80ae3be44f32b2d3ae533465cb23157c9e02da30"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

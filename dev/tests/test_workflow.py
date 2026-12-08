@@ -14,8 +14,10 @@ from anvil import config
 from anvil.db import connect
 from anvil.services import board as board_service
 from anvil.services import findings as findings_service
+from anvil.services import human_todos as human_todos_service
 from anvil.services import inbox
 from anvil.services import leases as leases_service
+from anvil.services import reviews
 from anvil.services import tasks as tasks_service
 from anvil.services import workflow as wf_service
 from anvil.util import ConflictError, now_iso
@@ -1118,8 +1120,9 @@ def test_task_review_rejects_running_workflow(conn):
         tasks_service.review(conn, "T1", True)
 
 
-def test_unlimited_rework_never_exhausts(conn):
-    """max_rework=-1 表示不限次数：一直自动打回返工，不升级人工。"""
+def test_unlimited_rework_never_exhausts(conn, monkeypatch):
+    """max_rework=-1 表示不限次数：关闭 H9 阈值后一直自动打回返工。"""
+    monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 0)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},
         {"id": "D1", "title": "决策", "role": "lead", "kind": "decision",
@@ -1138,6 +1141,234 @@ def test_unlimited_rework_never_exhausts(conn):
     assert steps["D1"]["failure_reason"] is None
     assert steps["D1"]["rework_count"] == 8
     assert steps["S1"]["status"] == "pending"
+
+
+def test_decision_reject_records_rework_targets_and_acceptance_criteria(conn):
+    """H9: a reject carries structured targets and acceptance criteria."""
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "D1", "title": "决策", "role": "lead", "kind": "decision",
+         "depends_on": ["S1"], "on_reject": ["S1"], "max_rework": -1,
+         "acceptance": ["回归测试通过"]},
+    ]})
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' WHERE workflow_id=? AND step_id='S1'",
+        (wf["id"],))
+    conn.execute(
+        "UPDATE workflow_steps SET status='running' WHERE workflow_id=? AND step_id='D1'",
+        (wf["id"],))
+    conn.commit()
+
+    wf_service.decide_step(
+        conn, wf["id"], "D1", "lead", False, "证据不足",
+        rework_targets=["S1"], acceptance_criteria=["补回归测试并附日志"])
+
+    decision = reviews.decisions_for_step(conn, wf["id"], "D1")[-1]
+    assert decision["decision"] == "reject"
+    assert decision["rework_targets"] == ["S1"]
+    assert decision["acceptance_criteria"] == ["补回归测试并附日志"]
+
+
+def test_decision_reject_uses_explicit_target_and_resets_downstream(conn):
+    """H9: an explicit target drives the reset, including its downstream closure."""
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "基线", "role": "dev"},
+        {"id": "S2", "title": "实现", "role": "dev", "depends_on": ["S1"]},
+        {"id": "D1", "title": "决策", "role": "lead", "kind": "decision",
+         "depends_on": ["S2"], "on_reject": ["S1"], "max_rework": -1},
+    ]})
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' WHERE workflow_id=? AND step_id IN ('S1','S2')",
+        (wf["id"],))
+    conn.execute(
+        "UPDATE workflow_steps SET status='running' WHERE workflow_id=? AND step_id='D1'",
+        (wf["id"],))
+    conn.commit()
+
+    wf_service.decide_step(
+        conn, wf["id"], "D1", "lead", False, "只重做实现",
+        rework_targets=["S2"], acceptance_criteria=["实现覆盖新口径"])
+
+    steps = _steps_by_id(conn, wf["id"])
+    assert steps["S2"]["status"] == "pending"
+    assert steps["S1"]["status"] == "approved"  # not part of the affected scope
+    assert steps["D1"]["status"] == "pending"
+    assert steps["D1"]["rework_count"] == 1
+
+
+def test_review_step_records_targets_and_acceptance_criteria(conn):
+    """H9: human gate rejects record the same structured contract."""
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "S2", "title": "审核", "role": "qa", "gate": True,
+         "depends_on": ["S1"], "acceptance": ["覆盖异常路径"]},
+    ]})
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' WHERE workflow_id=? AND step_id='S1'",
+        (wf["id"],))
+    conn.execute(
+        "UPDATE workflow_steps SET status='submitted' WHERE workflow_id=? AND step_id='S2'",
+        (wf["id"],))
+    conn.commit()
+
+    wf_service.review_step(
+        conn, wf["id"], "S2", False, "缺少异常路径",
+        rework_targets=["S1"], acceptance_criteria=["补异常路径用例"])
+
+    decision = reviews.decisions_for_step(conn, wf["id"], "S2")[-1]
+    assert decision["decision"] == "reject"
+    assert decision["rework_targets"] == ["S1", "S2"]
+    assert decision["acceptance_criteria"] == ["补异常路径用例"]
+    steps = _steps_by_id(conn, wf["id"])
+    assert steps["S2"]["rework_count"] == 1
+
+
+def _decision_workflow(conn, *, max_rework=-1):
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "D1", "title": "决策", "role": "lead", "kind": "decision",
+         "depends_on": ["S1"], "on_reject": ["S1"],
+         "max_rework": max_rework},
+    ]})
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' WHERE workflow_id=? AND step_id='S1'",
+        (wf["id"],))
+    conn.commit()
+    return wf
+
+
+def _escalation_todos(conn, wid):
+    return [todo for todo in human_todos_service.list_open(conn, kinds=["l1_gate"])
+            if todo.action == "rework_escalation"
+            and todo.object_id.startswith(f"{wid}:")]
+
+
+def test_rework_below_threshold_keeps_the_automatic_loop(conn, monkeypatch):
+    """H9: fewer consecutive rejects than the threshold behave as before."""
+    monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 3)
+    wf = _decision_workflow(conn)
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', rework_count=1 "
+        "WHERE workflow_id=? AND step_id='D1'", (wf["id"],))
+    conn.commit()
+
+    wf_service.decide_step(
+        conn, wf["id"], "D1", "lead", False, "还需要补一处",
+        acceptance_criteria=["补齐边界用例"])
+
+    steps = _steps_by_id(conn, wf["id"])
+    assert steps["D1"]["status"] == "pending"
+    assert steps["S1"]["status"] == "pending"
+    assert steps["D1"]["failure_reason"] is None
+    assert _escalation_todos(conn, wf["id"]) == []
+
+
+def test_rework_threshold_creates_one_l1_escalation_todo(conn, monkeypatch):
+    """H9: reaching the threshold stops the loop and raises one decision todo."""
+    monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    wf = _decision_workflow(conn)
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', rework_count=1 "
+        "WHERE workflow_id=? AND step_id='D1'", (wf["id"],))
+    conn.commit()
+
+    wf_service.decide_step(
+        conn, wf["id"], "D1", "lead", False, "仍然缺回归证据",
+        acceptance_criteria=["补回归证据"])
+
+    steps = _steps_by_id(conn, wf["id"])
+    assert steps["D1"]["status"] == "failed"
+    assert steps["D1"]["failure_reason"] == "rework_escalated"
+    assert steps["S1"]["status"] == "pending"
+    todos = _escalation_todos(conn, wf["id"])
+    assert len(todos) == 1
+    todo = todos[0]
+    assert todo.kind.value == "l1_gate"
+    assert todo.object_type == "workflow_step"
+    assert todo.object_id == f"{wf['id']}:D1"
+    context = todo.context
+    assert context["recent_rejections"]
+    assert context["recent_rejections"][-1]["feedback"] == "仍然缺回归证据"
+    assert context["recent_rejections"][-1]["acceptance_criteria"] == [
+        "补回归证据"]
+    assert context["current_state"]["status"] == "failed"
+    assert context["recommended_action"] in (
+        "continue_rework", "adjust_scope", "terminate")
+    assert context["options"] == [
+        "continue_rework", "adjust_scope", "terminate"]
+
+    # Repeated rejections at the same decision point do not add a second todo.
+    conn.execute(
+        "UPDATE workflow_steps SET status='running' WHERE workflow_id=? AND step_id='D1'",
+        (wf["id"],))
+    conn.commit()
+    wf_service.decide_step(conn, wf["id"], "D1", "lead", False, "同一个问题")
+    assert len(_escalation_todos(conn, wf["id"])) == 1
+
+
+def test_gate_review_threshold_stops_loop_and_escalates(conn, monkeypatch):
+    monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "实现", "role": "dev"},
+        {"id": "S2", "title": "审核", "role": "qa", "gate": True,
+         "depends_on": ["S1"]},
+    ]})
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' WHERE workflow_id=? AND step_id='S1'",
+        (wf["id"],))
+    conn.execute(
+        "UPDATE workflow_steps SET status='submitted', rework_count=1 "
+        "WHERE workflow_id=? AND step_id='S2'", (wf["id"],))
+    conn.commit()
+
+    wf_service.review_step(
+        conn, wf["id"], "S2", False, "仍然缺证据",
+        rework_targets=["S1"], acceptance_criteria=["补证据"])
+
+    steps = _steps_by_id(conn, wf["id"])
+    assert steps["S2"]["status"] == "failed"
+    assert steps["S2"]["failure_reason"] == "rework_escalated"
+    assert steps["S1"]["status"] == "pending"
+    todos = _escalation_todos(conn, wf["id"])
+    assert len(todos) == 1
+    assert todos[0].object_id == f"{wf['id']}:S2"
+    assert todos[0].context["recent_rejections"][-1][
+        "acceptance_criteria"] == ["补证据"]
+
+
+def test_rework_escalation_retry_continues_and_resolves_todo(conn, monkeypatch):
+    """H9 continue path: the existing retry action restarts the loop."""
+    monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    wf = _decision_workflow(conn)
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', rework_count=1 "
+        "WHERE workflow_id=? AND step_id='D1'", (wf["id"],))
+    conn.commit()
+    wf_service.decide_step(conn, wf["id"], "D1", "lead", False, "缺证据")
+    todo = _escalation_todos(conn, wf["id"])[0]
+
+    wf_service.retry_step(conn, wf["id"], "D1")
+
+    steps = _steps_by_id(conn, wf["id"])
+    assert steps["D1"]["status"] == "pending"
+    assert steps["D1"]["rework_count"] == 0
+    assert human_todos_service.get(conn, todo.id).state.value == "resolved"
+
+
+def test_rework_escalation_terminate_expires_todo(conn, monkeypatch):
+    """H9 terminate path: ending the execution expires the pending decision."""
+    monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    wf = _decision_workflow(conn)
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', rework_count=1 "
+        "WHERE workflow_id=? AND step_id='D1'", (wf["id"],))
+    conn.commit()
+    wf_service.decide_step(conn, wf["id"], "D1", "lead", False, "缺证据")
+    todo = _escalation_todos(conn, wf["id"])[0]
+
+    wf_service.terminate_running_workflows(conn, "T1", "human terminated")
+
+    assert human_todos_service.get(conn, todo.id).state.value == "expired"
 
 
 def test_rework_exhausted_retry_resets_on_reject_targets(conn):

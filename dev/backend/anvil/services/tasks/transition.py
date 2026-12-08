@@ -12,7 +12,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from ... import config, run_status
-from ...util import ConflictError, jdumps, now_iso
+from ...util import ConflictError, jdumps, jloads, now_iso
 from .. import governance, ledger, slice_decisions, task_workspace
 from ..mention_intent import MentionContext
 from .. import wake as wake_service
@@ -625,7 +625,11 @@ def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
 
 def review(conn: sqlite3.Connection, tid: str, approve: bool,
            role: str | None = None, *, feedback: str | None = None,
-           notify_rework: bool = True, notify_parent: bool = True) -> dict:
+           notify_rework: bool = True, notify_parent: bool = True,
+           rework_targets: list[str] | None = None,
+           acceptance_criteria: list[str] | None = None) -> dict:
+    from .. import rework_closure
+
     t = get(conn, tid)
     if t is None:
         raise LookupError(tid)
@@ -637,6 +641,19 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
             conn, tid, ReadinessPhase.FINAL_REVIEW)
         if not readiness.ready:
             raise ConflictError(readiness.blockers[0].message)
+    # H9: a reject records the rework contract, not just free text. Defaults
+    # come from the task's own assignees and acceptance criteria.
+    default_targets = list(dict.fromkeys(
+        [r for r in (t.get("assignees") or []) if r]
+        + ([t["assignee"]] if t.get("assignee") else [])))
+    targets = (rework_closure.normalize_targets(rework_targets)
+               or default_targets)
+    criteria = (rework_closure.normalize_criteria(acceptance_criteria)
+                or rework_closure.normalize_criteria(
+                    jloads(t.get("acceptance_json") or "[]", [])))
+    count = int(t.get("review_rework_count") or 0)
+    next_count = 0 if approve else count + 1
+    escalate = (not approve) and rework_closure.should_escalate(next_count)
     new_status = "done" if approve else "in_progress"
     now = now_iso()
     # 驳回后重新起租：角色若始终不返工，治理 tick 仍能回收任务；返工 run 存活时
@@ -649,7 +666,12 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
                 conn, tid, new_status,
                 from_statuses=("in_review",),
                 fields={"lease_expires_at": lease,
-                        "review_rejected_at": None if approve else now},
+                        "review_rejected_at": None if approve else now,
+                        "review_rework_count": next_count,
+                        "review_escalated_at": (
+                            now if escalate
+                            else (None if approve else t.get(
+                                "review_escalated_at")))},
                 now=now):
             raise ConflictError(
                 f"task {tid} state changed; refresh before reviewing")
@@ -666,15 +688,34 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
         _audit(conn, role, tid, "review", {
             "approve": approve,
             **({"feedback": feedback[:2000]} if feedback else {}),
+            **({} if approve else {
+                "rework_targets": targets,
+                "acceptance_criteria": criteria,
+                "review_rework_count": next_count,
+                "rework_escalated": escalate,
+            }),
         })
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
     if approve:
+        rework_closure.resolve_task_escalation(
+            conn, tid, by=role or "human", note="final_review_approved")
+        conn.commit()
         complete_task_side_effects(
             conn, tid, actor=role, notify_parent=notify_parent)
     else:
+        if escalate:
+            fresh = get(conn, tid) or t
+            rework_closure.record_task_escalation(
+                conn, fresh, count=next_count, actor=role)
+            conn.commit()
+        else:
+            rework_closure.resolve_task_escalation(
+                conn, tid, by=role or "human",
+                note="final_review_rejected_below_threshold")
+            conn.commit()
         if notify_rework:
             _notify_task_rework(conn, t, role, feedback)
         try:
@@ -800,7 +841,8 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     if not transition_task(
             conn, tid, "closed",
             from_statuses=("todo", "in_progress", "in_review"),
-            fields={"lease_expires_at": None},
+            fields={"lease_expires_at": None,
+                    "review_rework_count": 0, "review_escalated_at": None},
             now=now):
         raise ConflictError(f"task {tid} state changed; refresh before cancelling")
     _release_or_defer_claims(conn, tid, role, bool(t["assignees"]), now)
@@ -868,6 +910,9 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     from .. import knowledge_harvest  # 惰性导入，避免 services 循环
     knowledge_harvest.remove_task_reminder(conn, tid)
     slice_decisions.cancel_for_task(conn, tid, reason="task_closed")
+    from .. import rework_closure  # H9 terminate path
+    rework_closure.expire_task_escalation(
+        conn, tid, by=role, note="task_closed", now=now)
     _audit(conn, role, tid, "cancel")
     conn.commit()
     return get(conn, tid)
@@ -895,12 +940,16 @@ def close_after_workflow_termination(
             conn, tid, "closed", from_statuses=("in_progress",),
             # A closed task has no final review left; keep the rejected flag from
             # turning into a permanently unfixable dry-run hold (#294).
-            fields={"lease_expires_at": None, "review_rejected_at": None},
+            fields={"lease_expires_at": None, "review_rejected_at": None,
+                    "review_rework_count": 0, "review_escalated_at": None},
             now=now):
         return False
     _release_or_defer_claims(conn, tid, None, bool(t["assignees"]), now)
     # A closed task has no actionable human decision left.
     slice_decisions.cancel_for_task(conn, tid, reason="workflow_terminated")
+    from .. import rework_closure as rework_service
+    rework_service.expire_task_escalation(
+        conn, tid, by=actor, note="task_closed", now=now)
     _audit(conn, actor, tid, "close_after_termination", {
         "workflow_id": workflow_id,
         "reason": reason,
@@ -934,7 +983,8 @@ def reopen(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
             conn, tid, status,
             from_statuses=("closed",),
             fields={"assignee": None, "claimed_at": None, "lease_expires_at": None,
-                    "archived_at": None, "review_rejected_at": None},
+                    "archived_at": None, "review_rejected_at": None,
+                    "review_rework_count": 0, "review_escalated_at": None},
             now=now_iso()):
         raise ConflictError(f"task {tid} state changed; refresh before reopening")
     conn.execute(

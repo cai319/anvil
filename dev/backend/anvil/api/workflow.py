@@ -481,7 +481,7 @@ def decide_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
             auth.run_id, body.get("packet_id"), body.get("rework_targets"),
             body.get("reasons"), body.get("override_reason"),
             bool(body.get("acknowledge_stale")), body.get("verdicts"),
-            body.get("evidence"))
+            body.get("evidence"), body.get("acceptance_criteria"))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except PermissionError as exc:
@@ -566,7 +566,8 @@ def review_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
         wf = services.workflow.review_step(
             conn, wid, sid, bool(body.get("approve")), body.get("feedback"),
             body.get("reasons"), body.get("rework_targets"), body.get("packet_id"),
-            body.get("override_reason"), bool(body.get("acknowledge_stale")))
+            body.get("override_reason"), bool(body.get("acknowledge_stale")),
+            body.get("acceptance_criteria"))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ConflictError as exc:

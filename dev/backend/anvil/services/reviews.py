@@ -448,6 +448,8 @@ def decisions_for_step(conn: sqlite3.Connection, workflow_id: str, step_id: str)
         d = dict(row)
         d["reasons"] = jloads(d.pop("reasons_json"), [])
         d["rework_targets"] = jloads(d.pop("rework_targets_json"), [])
+        d["acceptance_criteria"] = jloads(
+            d.pop("acceptance_criteria_json", "[]"), [])
         d["verdicts"] = jloads(d.pop("verdicts_json", "[]"), [])
         out.append(d)
     return out
@@ -565,6 +567,7 @@ def record_decision(conn: sqlite3.Connection, wf: dict, step: dict, *,
                     feedback: str | None = None,
                     reasons: list[str] | None = None,
                     rework_targets: list[str] | None = None,
+                    acceptance_criteria: list[str] | None = None,
                     override_reason: str | None = None,
                     packet_id: str | None = None,
                     verdicts: list[dict] | None = None,
@@ -594,13 +597,14 @@ def record_decision(conn: sqlite3.Connection, wf: dict, step: dict, *,
     conn.execute(
         "INSERT INTO decisions (id, packet_id, task_id, workflow_id, execution_no, step_id, "
         "authority, decider_type, decider, decision, feedback, reasons_json, "
-        "rework_targets_json, evidence_digest, override_reason, latency_seconds, "
-        "verdicts_json, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "rework_targets_json, acceptance_criteria_json, evidence_digest, "
+        "override_reason, latency_seconds, verdicts_json, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (decision_id, packet["id"], wf["task_id"], wf["id"],
          int(wf.get("execution_no") or 1), step["step_id"], packet["authority"],
          actor_type, actor, decision, feedback, jdumps(reasons or []),
-         jdumps(rework_targets or []), packet.get("evidence_digest"),
+         jdumps(rework_targets or []), jdumps(acceptance_criteria or []),
+         packet.get("evidence_digest"),
          override_reason, latency,
          verdicts_json if verdicts_json is not None else "[]", now),
     )
@@ -626,6 +630,7 @@ def record_decision(conn: sqlite3.Connection, wf: dict, step: dict, *,
                  "authority": packet.get("authority"),
                  "feedback": feedback,
                  "rework_targets": rework_targets or [],
+                 "acceptance_criteria": acceptance_criteria or [],
                  "override_reason": override_reason,
                  "closed": closes_packet},
         mirror_activity=True, activity_kind="decision", activity_role=actor,

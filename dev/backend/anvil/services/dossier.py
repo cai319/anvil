@@ -25,6 +25,8 @@ def _packets(conn: sqlite3.Connection, wid: str) -> list[dict]:
             item = dict(dec)
             item["reasons"] = jloads(item.pop("reasons_json", "[]"), [])
             item["rework_targets"] = jloads(item.pop("rework_targets_json", "[]"), [])
+            item["acceptance_criteria"] = jloads(
+                item.pop("acceptance_criteria_json", "[]"), [])
             item["verdicts"] = jloads(item.pop("verdicts_json", "[]"), [])
             d["decisions"].append(item)
         out.append(d)

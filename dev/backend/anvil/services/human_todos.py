@@ -42,6 +42,7 @@ class HumanTodoState(str, Enum):
 VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
     ("l1_gate", "workflow_step", "review"),
     ("l1_gate", "workflow_step", "approve_acceptance"),
+    ("l1_gate", "workflow_step", "rework_escalation"),
     ("l1_gate", "decision_request", "answer"),
     ("l1_gate", "finding", "confirm"),
     ("l1_gate", "finding", "mark_false_positive"),
@@ -49,6 +50,7 @@ VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
     ("l1_gate", "finding_board", "confirm_board"),
     ("l1_gate", "board_draft", "approve"),
     ("l1_gate", "task", "review"),
+    ("l1_gate", "task", "rework_escalation"),
     ("l1_gate", "clarification", "confirm_brief"),
     ("l1_gate", "clarification", "skip_brief"),
     ("l2_request", "mention", "reply"),
@@ -985,6 +987,31 @@ def _supersede_successor(conn: sqlite3.Connection,
     return None
 
 
+def _rework_escalation_still_holds(conn: sqlite3.Connection,
+                                   todo: HumanTodo) -> bool:
+    """Whether the escalated decision point is still waiting for a human.
+
+    Mirrors the producer's state without refreshing the rich context the
+    producer wrote (recent rejections, diff, recommendation).
+    """
+    if todo.object_type == "workflow_step":
+        workflow_id, _, step_id = str(todo.object_id).partition(":")
+        if not workflow_id or not step_id:
+            return False
+        row = conn.execute(
+            "SELECT status, failure_reason FROM workflow_steps "
+            "WHERE workflow_id=? AND step_id=?",
+            (workflow_id, step_id)).fetchone()
+        return (row is not None and str(row["status"]) == "failed"
+                and str(row["failure_reason"] or "") == "rework_escalated")
+    if todo.object_type == "task":
+        row = conn.execute(
+            "SELECT review_escalated_at FROM tasks WHERE id=?",
+            (str(todo.object_id),)).fetchone()
+        return row is not None and bool(row["review_escalated_at"])
+    return False
+
+
 def _upsert_args(item: dict) -> dict:
     return {
         "object_type": item["object_type"],
@@ -1059,6 +1086,17 @@ def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
             expire(conn, todo.id, by="system", note=f"terminal:{reason}",
                    now=stamp)
             report["expired"] += 1
+            continue
+        if todo.action == "rework_escalation":
+            # H9: the producer owns this decision record, so it is not in the
+            # generic derived set. It stays open while the escalated state
+            # still holds and resolves once a business action clears it.
+            if _rework_escalation_still_holds(conn, todo):
+                report["unchanged"] += 1
+            else:
+                resolve(conn, todo.id, by="system",
+                        note="escalation_cleared", now=stamp)
+                report["resolved"] += 1
             continue
         successor = _supersede_successor(conn, todo)
         if successor is not None and successor != todo.key:

@@ -1526,6 +1526,9 @@ class SubmitIn(BaseModel):
 class ReviewIn(BaseModel):
     approve: bool
     feedback: str | None = None
+    # H9: structured rework contract for a final-review rejection.
+    rework_targets: list[str] | None = None
+    acceptance_criteria: list[str] | None = None
 
 
 class FindingIn(BaseModel):

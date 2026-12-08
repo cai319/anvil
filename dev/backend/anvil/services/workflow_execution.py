@@ -1233,8 +1233,13 @@ def _retry_step_locked(conn: sqlite3.Connection, wid: str, step_id: str) -> dict
                     "nudge_count": 0, "last_nudge_at": None,
                     "lease_id": None, "fence_token": 0}, now=now)
         slice_decisions.cancel_for_slice(conn, wid, step_id, reason="slice_rework")
-        if step and step.get("kind") == "decision":
+        if step:
+            # H9 continue path: a human retry ends the escalation and gives the
+            # decision point a fresh consecutive-reject window.
             workflow_state.reset_rework_count(conn, wid, step_id)
+            from . import rework_closure
+            rework_closure.resolve_step_escalation(
+                conn, wid, step_id, by="human", note="step_retried", now=now)
         if step:
             leases.release(conn, step.get("lease_id"), commit=False)
             # 人工重试计入「人工返工」指标；与 reject / reopen 同源可审计。

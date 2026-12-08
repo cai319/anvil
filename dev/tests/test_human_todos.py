@@ -82,6 +82,18 @@ def test_vocabulary_rejects_unknown_or_mismatched_combination(
         _upsert(conn, kind=kind, object_type=object_type, action=action)
 
 
+def test_rework_escalation_vocabulary_is_declared(conn):
+    """H9: escalation todos are valid for both decision-point shapes."""
+    for object_type in ("workflow_step", "task"):
+        todo = _upsert(
+            conn, kind="l1_gate", object_type=object_type,
+            object_id=f"{object_type}:esc", action="rework_escalation")
+        assert todo.kind is HumanTodoKind.L1_GATE
+    with pytest.raises(ValueError, match="vocabulary"):
+        _upsert(conn, kind="l2_request", object_type="task",
+                object_id="T-BAD", action="rework_escalation")
+
+
 # ---------------------------------------------------------------------------
 # Upsert idempotency / reopen semantics
 # ---------------------------------------------------------------------------
@@ -518,6 +530,70 @@ def test_sync_is_shadow_only_when_write_flag_is_off(conn, monkeypatch):
     assert report["persisted"] is False
     assert report["derived"] >= 1
     assert _todo_count(conn) == 0
+
+
+def test_sync_keeps_producer_owned_rework_escalation_until_terminal(
+        conn, monkeypatch):
+    """H9: sync is not the predicate owner of an escalation decision todo."""
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-ESC")
+    _shadow_workflow(conn, "W-ESC", "T-ESC")
+    _shadow_step(conn, "W-ESC", "STEP-ESC", status="failed")
+    conn.execute(
+        "UPDATE workflow_steps SET failure_reason='rework_escalated' "
+        "WHERE workflow_id='W-ESC' AND step_id='STEP-ESC'")
+    conn.execute(
+        "UPDATE tasks SET review_escalated_at=? WHERE id='T-ESC'", (OLD,))
+    conn.commit()
+    step_todo = _upsert(
+        conn, kind="l1_gate", object_type="workflow_step",
+        object_id="W-ESC:STEP-ESC", action="rework_escalation",
+        task_id="T-ESC", context={"source": "rework_escalation"})
+    task_todo = _upsert(
+        conn, kind="l1_gate", object_type="task", object_id="T-ESC",
+        action="rework_escalation", task_id="T-ESC",
+        context={"source": "rework_escalation"})
+
+    ht.sync(conn)
+
+    assert ht.get(conn, step_todo.id).state is HumanTodoState.OPEN
+    assert ht.get(conn, task_todo.id).state is HumanTodoState.OPEN
+
+    conn.execute("UPDATE tasks SET status='closed' WHERE id='T-ESC'")
+    conn.commit()
+    report = ht.sync(conn)
+
+    assert report["expired"] >= 2
+    assert ht.get(conn, step_todo.id).state is HumanTodoState.EXPIRED
+    assert ht.get(conn, task_todo.id).state is HumanTodoState.EXPIRED
+
+
+def test_sync_resolves_rework_escalation_when_state_clears(conn, monkeypatch):
+    """H9: a continued/approved decision point clears its escalation todo."""
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-ESC2")
+    _shadow_workflow(conn, "W-ESC2", "T-ESC2")
+    _shadow_step(conn, "W-ESC2", "STEP-ESC2", status="failed")
+    conn.execute(
+        "UPDATE workflow_steps SET failure_reason='rework_escalated' "
+        "WHERE workflow_id='W-ESC2' AND step_id='STEP-ESC2'")
+    conn.commit()
+    todo = _upsert(
+        conn, kind="l1_gate", object_type="workflow_step",
+        object_id="W-ESC2:STEP-ESC2", action="rework_escalation",
+        task_id="T-ESC2", context={"source": "rework_escalation"})
+
+    ht.sync(conn)
+    assert ht.get(conn, todo.id).state is HumanTodoState.OPEN
+
+    conn.execute(
+        "UPDATE workflow_steps SET status='pending', failure_reason=NULL "
+        "WHERE workflow_id='W-ESC2' AND step_id='STEP-ESC2'")
+    conn.commit()
+    report = ht.sync(conn)
+
+    assert report["resolved"] >= 1
+    assert ht.get(conn, todo.id).state is HumanTodoState.RESOLVED
 
 
 def test_sync_materializes_derived_todos_and_is_idempotent(conn, monkeypatch):

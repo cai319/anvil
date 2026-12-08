@@ -1157,6 +1157,38 @@ async def test_todo_inbox_adapter_maps_fields_and_separates_notices(
     assert notice["due_at"] is None
 
 
+async def test_todo_inbox_adapter_shows_rework_escalation_as_l1(
+        client, seeded, app, monkeypatch):
+    """H9: the escalation decision appears as a blocking gate item."""
+    _enable_todo_adapter(monkeypatch)
+    await client.post("/api/v1/tasks", json=task_payload(id="T-ESC"),
+                      headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE tasks SET review_escalated_at=? WHERE id='T-ESC'",
+            (now_iso(),))
+        human_todos_service.upsert(
+            conn, "task", "T-ESC", "rework_escalation", "l1_gate",
+            blocking=True, title="返工升级：T-ESC", task_id="T-ESC",
+            context={"source": "rework_escalation",
+                     "recommended_action": "continue_rework"},
+            expected_action="选择继续返工、调整范围或终止")
+        conn.commit()
+    finally:
+        conn.close()
+
+    body = await _inbox(client)
+
+    item = next(i for i in body["items"] if i["action"] == "rework_escalation")
+    assert item["kind"] == "gate"
+    assert item["todo_kind"] == "l1_gate"
+    assert item["object_type"] == "task"
+    assert item["blocking"] is True
+    assert item["task_id"] == "T-ESC"
+    assert body["count"] >= 1
+
+
 async def test_todo_inbox_adapter_excludes_l3_ops(client, seeded, app,
                                                   monkeypatch):
     _enable_todo_adapter(monkeypatch)

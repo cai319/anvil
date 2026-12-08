@@ -84,8 +84,14 @@ def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
     workflow_state.transition_steps(
         conn, wid, "skipped", from_statuses=("pending", "rejected"),
         fields={"failure_reason": "terminated", "ended_at": now}, now=now)
+    from .. import rework_closure  # lazy: avoid services import cycle
     for row in conn.execute(
             "SELECT step_id FROM workflow_steps WHERE workflow_id=?", (wid,)).fetchall():
+        # H9 terminate path: a pending rework decision is moot once the
+        # execution is terminated.
+        rework_closure.expire_step_escalation(
+            conn, wid, row["step_id"], by="system",
+            note="workflow_terminated", now=now)
         close_step_delegations(
             conn, wid, row["step_id"], reason="execution_terminated")
     wf = conn.execute(

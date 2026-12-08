@@ -7,7 +7,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from anvil import config as app_config
 from anvil.db import open_conn
+from anvil.services import human_todos
 from anvil.util import now_iso
 from tests.conftest import API, auth_headers, human_headers, role_payload, runtime_payload, task_payload
 
@@ -90,6 +92,133 @@ async def test_review_reject_wakes_and_does_not_bounce(client, app):
     task = (await client.get(f"{API}/tasks/T-RJ", headers=human_headers())).json()
     assert task["status"] == "in_review"
     assert not marker["review_rejected_at"]
+
+
+async def test_review_reject_records_rework_targets_and_acceptance_criteria(client, app):
+    """H9: final-review reject persists the structured rework contract."""
+    await _make_review_task(client, app, "T-RJ-STRUCT")
+    rejected = await client.post(
+        f"{API}/tasks/T-RJ-STRUCT/review",
+        json={"approve": False, "feedback": "证据不足",
+              "rework_targets": ["qa-role"],
+              "acceptance_criteria": ["补复现日志", "回归通过"]},
+        headers=human_headers())
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["status"] == "in_progress"
+
+    conn = open_conn(app.state.db_path)
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM events WHERE task_id='T-RJ-STRUCT' "
+            "AND event_type='audit.review' ORDER BY id DESC LIMIT 1").fetchone()
+        payload = json.loads(row["payload_json"])
+    finally:
+        conn.close()
+    assert payload["approve"] is False
+    assert payload["rework_targets"] == ["qa-role"]
+    assert payload["acceptance_criteria"] == ["补复现日志", "回归通过"]
+    assert payload["review_rework_count"] == 1
+
+
+async def _submit_rework(client, tid: str) -> None:
+    r = await client.post(
+        f"{API}/tasks/{tid}/submit", json={"summary": "rework"},
+        headers=auth_headers("qa-role"))
+    assert r.status_code == 200, r.text
+
+
+async def test_repeated_final_review_rejects_escalate_once(client, app, monkeypatch):
+    """H9: threshold creates one l1_gate todo; later rejects keep one row."""
+    monkeypatch.setattr(app_config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    tid = "T-RJ-ESC"
+    await _make_review_task(client, app, tid)
+
+    for feedback in ("第一次驳回", "第二次驳回"):
+        assert (await client.post(
+            f"{API}/tasks/{tid}/review",
+            json={"approve": False, "feedback": feedback},
+            headers=human_headers())).status_code == 200
+        if feedback != "第二次驳回":
+            await _submit_rework(client, tid)
+
+    conn = open_conn(app.state.db_path)
+    try:
+        task = conn.execute(
+            "SELECT review_rework_count, review_escalated_at FROM tasks WHERE id=?",
+            (tid,)).fetchone()
+        open_escalations = human_todos.list_open(
+            conn, task_id=tid, kinds=["l1_gate"])
+        open_escalations = [
+            todo for todo in open_escalations
+            if todo.action == "rework_escalation"]
+    finally:
+        conn.close()
+
+    assert task["review_rework_count"] == 2
+    assert task["review_escalated_at"]
+    assert len(open_escalations) == 1
+    todo = open_escalations[0]
+    assert todo.object_type == "task"
+    assert todo.object_id == tid
+    context = todo.context
+    assert [item["feedback"] for item in context["recent_rejections"]] == [
+        "第一次驳回", "第二次驳回"]
+    assert context["recommended_action"] in (
+        "continue_rework", "adjust_scope", "terminate")
+
+    # Repeated rejects after escalation keep the same single todo.
+    await _submit_rework(client, tid)
+    assert (await client.post(
+        f"{API}/tasks/{tid}/review",
+        json={"approve": False, "feedback": "第三次驳回"},
+        headers=human_headers())).status_code == 200
+    conn = open_conn(app.state.db_path)
+    try:
+        rows = conn.execute(
+            "SELECT COUNT(*) AS n FROM human_todos WHERE task_id=? "
+            "AND action='rework_escalation'", (tid,)).fetchone()["n"]
+    finally:
+        conn.close()
+    assert rows == 1
+
+    # Continue to review and approve: the decision todo resolves.
+    await _submit_rework(client, tid)
+    approved = await client.post(
+        f"{API}/tasks/{tid}/review", json={"approve": True},
+        headers=human_headers())
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "done"
+    conn = open_conn(app.state.db_path)
+    try:
+        state = conn.execute(
+            "SELECT state FROM human_todos WHERE task_id=? "
+            "AND action='rework_escalation'", (tid,)).fetchone()["state"]
+    finally:
+        conn.close()
+    assert state == "resolved"
+
+
+async def test_final_review_escalation_expires_on_task_termination(client, app, monkeypatch):
+    monkeypatch.setattr(app_config, "HITL_REWORK_ESCALATE_AFTER", 1)
+    tid = "T-RJ-TERM"
+    await _make_review_task(client, app, tid)
+    assert (await client.post(
+        f"{API}/tasks/{tid}/review",
+        json={"approve": False, "feedback": "终止前驳回"},
+        headers=human_headers())).status_code == 200
+
+    cancelled = await client.post(
+        f"{API}/tasks/{tid}/cancel", json={}, headers=human_headers())
+    assert cancelled.status_code == 200, cancelled.text
+
+    conn = open_conn(app.state.db_path)
+    try:
+        state = conn.execute(
+            "SELECT state FROM human_todos WHERE task_id=? "
+            "AND action='rework_escalation'", (tid,)).fetchone()["state"]
+    finally:
+        conn.close()
+    assert state == "expired"
 
 
 async def test_rejected_task_reenters_review_when_workflow_completes_after_rejection(

@@ -189,6 +189,41 @@ def _migrate_human_todos_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_decision_rework_v1(conn: sqlite3.Connection) -> None:
+    """v1.83 H9: structured acceptance criteria on reject decisions.
+
+    Idempotent and additive only; ``SCHEMA_VERSION`` deliberately stays 5.
+    """
+    if _setting(conn, "schema.decision_rework_v1"):
+        return
+    try:
+        conn.execute(
+            "ALTER TABLE decisions ADD COLUMN acceptance_criteria_json "
+            "TEXT NOT NULL DEFAULT '[]'")
+    except sqlite3.OperationalError:
+        pass
+    _set_setting(conn, "schema.decision_rework_v1", "1")
+    conn.commit()
+
+
+def _migrate_task_rework_v1(conn: sqlite3.Connection) -> None:
+    """v1.83 H9: consecutive final-review rejection counter and escalation mark.
+
+    Idempotent and additive only; ``SCHEMA_VERSION`` deliberately stays 5.
+    """
+    if _setting(conn, "schema.task_rework_v1"):
+        return
+    for column, ddl in (
+            ("review_rework_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("review_escalated_at", "TEXT")):
+        try:
+            conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} {ddl}")
+        except sqlite3.OperationalError:
+            pass
+    _set_setting(conn, "schema.task_rework_v1", "1")
+    conn.commit()
+
+
 def _migrate_finding_evidence_v1(conn: sqlite3.Connection) -> None:
     """v1.83 H2: additive ``task_findings.evidence_json`` for resolved refs.
 

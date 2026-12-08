@@ -67,7 +67,8 @@ def _workflow_signal(steps: list[dict], role: str, slice_key: str | None,
         # “继续返工 / 调整 / 终止”；角色状态不应显示成 agent 执行失败。
         "needs_human": any(
             s.get("status") == "failed"
-            and s.get("failure_reason") == "rework_exhausted"
+            and s.get("failure_reason") in (
+                "rework_exhausted", "rework_escalated")
             for s in selected),
         "all_done": bool(selected) and all(
             s.get("status") in ("approved", "skipped") for s in selected),

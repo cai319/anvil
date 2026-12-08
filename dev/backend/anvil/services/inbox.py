@@ -96,6 +96,7 @@ _TODO_SOURCE_KINDS = {
     "decision": "decision",
     "acceptance": "decision",
     "gate": "gate",
+    "rework_escalation": "gate",
     "finding": "finding",
     "finding_board": "finding",
     "board_draft": "draft",
@@ -111,7 +112,7 @@ def _todo_item_id(todo) -> str:
     object_id = str(todo.object_id)
     if source == "task_review":
         return f"review:{object_id}"
-    if source == "gate":
+    if source in ("gate", "rework_escalation"):
         return f"gate:{object_id}"
     if source in ("decision", "acceptance"):
         return f"decision:{object_id}"

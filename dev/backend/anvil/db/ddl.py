@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     reason           TEXT,                          -- 委派原因（血缘说明）
     due_at           TEXT,                          -- 委派工单截止时间（展示/后续告警）
     review_rejected_at TEXT,                        -- 最终评审驳回后等待返工；阻止自动回弹
+    review_rework_count INTEGER NOT NULL DEFAULT 0, -- H9：连续最终评审驳回次数
+    review_escalated_at TEXT,                       -- H9：达到阈值后升级人工决策的时间
     -- DEPRECATED: 旧版美元成本字段，仅保留兼容；不再写入/展示。Token 见 token_usage。
     cost_budget_usd  REAL,
     cost_used_usd    REAL NOT NULL DEFAULT 0,
@@ -573,6 +575,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     feedback           TEXT,
     reasons_json       TEXT NOT NULL DEFAULT '[]',
     rework_targets_json TEXT NOT NULL DEFAULT '[]',
+    acceptance_criteria_json TEXT NOT NULL DEFAULT '[]',
     evidence_digest    TEXT,
     override_reason    TEXT,
     latency_seconds    REAL,
