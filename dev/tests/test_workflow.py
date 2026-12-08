@@ -14,6 +14,7 @@ from anvil import config
 from anvil.db import connect
 from anvil.services import board as board_service
 from anvil.services import findings as findings_service
+from anvil.services import inbox
 from anvil.services import leases as leases_service
 from anvil.services import tasks as tasks_service
 from anvil.services import workflow as wf_service
@@ -1087,14 +1088,76 @@ def test_rework_exhausted_retry_resets_on_reject_targets(conn):
     row = conn.execute(
         "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
         "ORDER BY id DESC LIMIT 1").fetchone()
-    message = json.loads(row["payload_json"])["message"]
+    payload = json.loads(row["payload_json"])
+    message = payload["message"]
     assert "跳棋" in message
     assert "继续返工" in message and "最近反馈" in message
+    # E4b: rework-exhausted escalation is an actionable todo with a persisted event.
+    assert payload["reply_required"] is True
+    assert payload["park_run"] is True
+    assert payload["event"] == "rework_exhausted"
+    assert "context" not in payload
+    body = inbox.collect(conn)
+    item = next(i for i in body["items"] if i["kind"] == "mention"
+                and i["meta"].get("event") == "rework_exhausted")
+    assert item["meta"]["reply_required"] is True
+    assert body["count"] >= 1
     wf_service.retry_step(conn, wf["id"], "D1")
     steps = _steps_by_id(conn, wf["id"])
     assert steps["D1"]["status"] == "pending"
     assert steps["S1"]["status"] == "pending"
     assert steps["D1"]["rework_count"] == 0
+
+
+def test_final_review_reject_without_assignee_is_an_actionable_todo(conn):
+    """E4b: no-assignee final rejection asks a human to pick a rework role."""
+    conn.execute("UPDATE tasks SET status='in_review' WHERE id='T1'")
+    conn.commit()
+
+    tasks_service.review(conn, "T1", False, role="human", feedback="请返工")
+
+    row = conn.execute(
+        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    assert payload["target"] == "human"
+    assert payload["reply_required"] is True
+    assert payload["park_run"] is True
+    assert "context" not in payload
+
+    body = inbox.collect(conn)
+    item = next(i for i in body["items"] if i["kind"] == "mention")
+    assert item["meta"]["reply_required"] is True
+    assert body["count"] >= 1
+
+
+def test_self_delegation_submit_to_human_is_an_actionable_todo(conn):
+    """E4b: same-role delegation submit asks the human delegator to accept."""
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,type,parent_id,parent_step_id,assignee,"
+        "created_by,created_at,updated_at) VALUES "
+        "('C-DEL','构造 PoC','in_progress','delegation','T1','S1','pm',"
+        "'agent:pm',?,?)", (now, now))
+    conn.commit()
+
+    tasks_service.submit(conn, "C-DEL", summary="PoC 完成", role="pm")
+
+    row = conn.execute(
+        "SELECT payload_json FROM activities WHERE task_id='C-DEL' AND kind='mention' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    assert payload["target"] == "human"
+    assert payload["reply_required"] is True
+    assert payload["park_run"] is True
+    assert "context" not in payload
+
+    # The child task is in_review, so the surface is its review todo.
+    body = inbox.collect(conn)
+    assert any(i["task_id"] == "C-DEL" for i in body["items"])
+    assert body["count"] >= 1
 
 
 def test_review_step_rejects_plan_slice_as_rework_target(conn):

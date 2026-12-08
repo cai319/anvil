@@ -72,6 +72,35 @@ def test_assignee_addition_draft_ready_mention_is_a_parked_notification(conn):
     assert "context" not in payload
 
 
+def test_role_suggestion_rejection_without_roles_is_an_actionable_todo(conn):
+    """E4b: rejected role suggestion with no roles is a reply-required mention."""
+    from anvil.services import inbox
+
+    draft = board_service.create_draft(
+        conn, goal="角色提案", tree={"suggested_roles": [{"slug": "helper"}]},
+        created_by="agent:pm", source_task="T1", kind="role_suggestion")
+    # No feedback comment: a later human comment would mark the mention handled,
+    # so exercise the producer's surviving inbox item directly.
+    board_service.reject(conn, draft["id"])
+
+    row = conn.execute(
+        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    assert payload["target"] == "human"
+    assert payload["reply_required"] is True
+    assert payload["park_run"] is True
+    assert payload["event"] == "role_suggestion_rejected"
+    assert "context" not in payload
+
+    body = inbox.collect(conn)
+    item = next(i for i in body["items"] if i["kind"] == "mention"
+                and i["meta"].get("event") == "role_suggestion_rejected")
+    assert item["meta"]["reply_required"] is True
+    assert body["count"] >= 1
+
+
 def test_list_drafts_filters_by_source_task(conn):
     board_service.create_draft(conn, goal="五子棋 Web", tree=TREE,
                                created_by="agent:pm", source_task="T1")

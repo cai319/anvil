@@ -21,6 +21,7 @@ from typing import Any
 from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import ledger, roles as roles_service, task_workspace, tasks as tasks_service, weights
+from .mention_intent import MentionContext, payload_with_intent
 
 STATUSES = ("none", "in_progress", "confirmed", "skipped", "stale")
 ACTIVE_STATUSES = ("in_progress", "stale")
@@ -123,21 +124,21 @@ def notify_brief_changed(conn: sqlite3.Connection, run: dict, reason: str) -> No
     if not task_id:
         return
     sender = roles_service.notification_sender(conn, task_id)
+    message = ("任务简报在规划开始后已变更或不再有效，原规划 run 已终止，"
+               "不会按旧简报继续。请查看最新简报后重新规划。")
     ledger.emit_activity(
         conn, task_id=task_id, role_slug=sender, kind="mention",
         run_id=run.get("id"),
-        payload=jdumps({
-            "target": "human",
-            "event": "run.brief_changed",
-            "run_id": run.get("id"),
-            "reason": reason,
-            "failure_class": BRIEF_CHANGED,
-            "reply_required": True,
-            "park_run": True,
-            "message": (
-                "任务简报在规划开始后已变更或不再有效，原规划 run 已终止，"
-                "不会按旧简报继续。请查看最新简报后重新规划。"),
-        }),
+        payload=jdumps(payload_with_intent(
+            {
+                "target": "human",
+                "event": "run.brief_changed",
+                "run_id": run.get("id"),
+                "reason": reason,
+                "failure_class": BRIEF_CHANGED,
+                "message": message,
+            },
+            target="human", message=message, event="run.brief_changed")),
         now=now_iso())
 
 
@@ -895,7 +896,7 @@ def mark_stale(conn: sqlite3.Connection, task_id: str, *,
         tasks_service.mention(
             conn, task_id, "system", "human",
             f"任务定义已变更，请在任务简报卡点击「确认规划」或「直接规划」：{reason or '任务定义已变更'}",
-            reply_required=True, park_run=True)
+            context=MentionContext.CLARIFICATION_STALE)
     except Exception:  # noqa: BLE001 —— 提醒失败不阻断 stale 状态
         pass
     conn.commit()

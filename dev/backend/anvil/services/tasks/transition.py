@@ -756,7 +756,7 @@ def _notify_task_rework(conn: sqlite3.Connection, task: dict, reviewer: str | No
     if not targets:
         mention(conn, task["id"], reviewer or "human", "human",
                 f"最终评审驳回，但任务没有 assignee；请指定返工角色。{message[:800]}",
-                reply_required=True, park_run=True)
+                context=MentionContext.REWORK_UNASSIGNED)
     conn.commit()
 
 def _wake_parent_after_delegation(conn: sqlite3.Connection, task: dict,
@@ -1373,8 +1373,8 @@ def _notify_delegator(conn: sqlite3.Connection, t: dict, actor: str | None) -> b
     delegator = created[len("agent:"):]
     target = "human" if delegator == (actor or "") else delegator
     mention(conn, t["id"], actor or "system", target, "委派已提交，请验收",
-            reply_required=(target == "human"),
-            park_run=(target == "human"))
+            context=(MentionContext.DELEGATION_SUBMITTED
+                     if target == "human" else None))
     if target != "human":
         # 父任务时间线也留一条，派发者切回父任务时能在会话里看到。
         mention(conn, t["parent_id"], actor or "system", target,

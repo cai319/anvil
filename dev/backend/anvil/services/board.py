@@ -12,6 +12,7 @@ from .. import config
 from ..definition_schema import definition_schema_version
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 from . import ledger
+from . import mention_intent
 from .mention_intent import MentionContext
 
 DRAFT_KINDS = {"tasks", "workflow", "workflow_revision", "role_suggestion"}
@@ -1122,18 +1123,21 @@ def reject(conn: sqlite3.Connection, draft_id: str, by: str = "human",
                 blocked = "no_roles"
                 sender = roles_service.notification_sender(
                     conn, task_id, draft.get("created_by"))
+                message = (
+                    "角色建议已被拒绝，但任务当前没有可用角色；"
+                    "请先创建/绑定至少一个角色后重新派发。")
                 ledger.emit_activity(
                     conn, task_id=task_id,
                     role_slug=sender,
                     kind="mention",
-                    payload=jdumps({
-                        "target": "human",
-                        "message": "角色建议已被拒绝，但任务当前没有可用角色；"
-                                   "请先创建/绑定至少一个角色后重新派发。",
-                        "event": "role_suggestion_rejected",
-                        "reply_required": True,
-                        "park_run": True,
-                    }),
+                    payload=jdumps(mention_intent.payload_with_intent(
+                        {
+                            "target": "human",
+                            "message": message,
+                            "event": "role_suggestion_rejected",
+                        },
+                        target="human", message=message,
+                        event="role_suggestion_rejected")),
                     now=now)
         if feedback:
             ledger.emit_activity(

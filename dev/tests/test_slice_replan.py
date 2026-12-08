@@ -15,7 +15,7 @@ import pytest
 from anvil import config
 from anvil.db import connect
 from anvil.sandbox import jobs
-from anvil.services import ledger, reviews, sandbox, slice_spec, slice_verdicts
+from anvil.services import inbox, ledger, reviews, sandbox, slice_spec, slice_verdicts
 from anvil.services import workflow as wf_service
 from anvil.services.sandbox_worker import SandboxJobWorker
 from anvil.util import ConflictError, now_iso
@@ -307,6 +307,17 @@ def test_weakening_replan_escalates_to_human(replan_env, weakening):
     assert escalations[0]["payload"]["action"] == "replan"
     assert escalations[0]["payload"]["weakening"][0]["type"]
     assert _mention_targets(conn)[-1] == "human"
+    # E4b: replan approval is an actionable todo via REPLAN_APPROVAL context.
+    row = conn.execute(
+        "SELECT payload_json FROM activities WHERE task_id='T10' AND kind='mention' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    payload = json.loads(row["payload_json"])
+    assert payload["reply_required"] is True
+    assert payload["park_run"] is True
+    assert "context" not in payload
+    body = inbox.collect(conn)
+    item = next(i for i in body["items"] if i["kind"] == "mention")
+    assert item["meta"]["reply_required"] is True
     # 未应用的 replan 不写入 slice.replanned，避免台账虚增 replan 次数。
     assert ledger.list_events(
         conn, workflow_id=wid, event_type="slice.replanned")["items"] == []

@@ -8,7 +8,7 @@ from ..sandbox import job_status
 from ..util import ConflictError, jdumps, jloads, now_iso, parse_utc
 from ..workflow_limits import UNLIMITED_REWORK
 from . import dossier, leases, ledger, reviews, slice_decisions, workflow_state
-from .mention_intent import MentionContext
+from .mention_intent import MentionContext, payload_with_intent
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done, _mention,
     _step_activity, _transitive_downstream, get_workflow, logger,
@@ -273,20 +273,25 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             task_row = conn.execute(
                 "SELECT title FROM tasks WHERE id=?", (wf["task_id"],)).fetchone()
             task_title = (task_row["title"] if task_row else "") or "当前任务"
+            message = (
+                f"任务「{task_title}」的决策步骤「{step['title']}」"
+                f"已超过最大重做次数（{max_rework} 次），需要你决定："
+                "继续返工、调整步骤或终止任务。继续返工会按现有工作流 "
+                "再跑一轮；调整步骤需要修改工作流；终止任务会停止后续步骤。"
+                f"最近反馈：{note}")
             ledger.emit_activity(
                 conn, task_id=wf["task_id"],
                 role_slug=sender,
                 kind="mention",
-                payload=jdumps({
-                    "target": "human",
-                    "message": f"任务「{task_title}」的决策步骤「{step['title']}」"
-                               f"已超过最大重做次数（{max_rework} 次），需要你决定："
-                               "继续返工、调整步骤或终止任务。继续返工会按现有工作流 "
-                               "再跑一轮；调整步骤需要修改工作流；终止任务会停止后续步骤。"
-                               f"最近反馈：{note}",
-                    "event": "rework_exhausted", "workflow_id": wid, "step_id": step_id,
-                    "reply_required": True, "park_run": True,
-                }),
+                payload=jdumps(payload_with_intent(
+                    {
+                        "target": "human",
+                        "message": message,
+                        "event": "rework_exhausted",
+                        "workflow_id": wid,
+                        "step_id": step_id,
+                    },
+                    target="human", message=message, event="rework_exhausted")),
                 now=now)
             reviews.record_decision(
                 conn, wf, step, actor_type="human" if role == "human" else "role",
@@ -875,7 +880,7 @@ def _replan_slice_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 conn, wf["task_id"], "human",
                 f"切片「{scope.get('slice_key')}」请求 replan 但需要人工批准"
                 f"（{code}）：{reason}。原因：{detail}。",
-                reply_required=True, park_run=True)
+                context=MentionContext.REPLAN_APPROVAL)
             raise ConflictError(
                 f"{code}: {detail}; a human must approve this replan")
 

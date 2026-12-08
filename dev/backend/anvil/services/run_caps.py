@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .. import config
 from ..util import jdumps, jloads, now_iso
+from .mention_intent import payload_with_intent
 
 
 def _step_cycle(step: dict) -> str:
@@ -321,17 +322,19 @@ def escalate(conn: sqlite3.Connection, wf: dict, step: dict, report: dict) -> bo
     )
     ledger.emit_activity(
         conn, task_id=wf["task_id"], role_slug="workflow", kind="mention",
-        payload=jdumps({
-            "target": "human",
-            "message": message,
-            "event": "run_cap_exceeded",
-            "reply_required": True,
-            "park_run": True,
-            "workflow_id": wf["id"],
-            "step_id": step.get("step_id"),
-            "slice_key": _step_cycle(step),
-            "signals": signals,
-        }),
+        payload=jdumps(payload_with_intent(
+            {
+                "target": "human",
+                "message": message,
+                "event": "run_cap_exceeded",
+                "workflow_id": wf["id"],
+                "step_id": step.get("step_id"),
+                "slice_key": _step_cycle(step),
+                "signals": signals,
+            },
+            target="human", message=message,
+            event="run_cap_exceeded",
+        )),
         now=now_iso(), workflow_id=wf["id"], step_id=step.get("step_id"),
         slice_key=_step_cycle(step), execution_no=wf.get("execution_no"),
     )

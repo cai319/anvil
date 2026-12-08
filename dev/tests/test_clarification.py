@@ -11,7 +11,7 @@ import pytest
 
 from anvil import config
 from anvil.db import connect
-from anvil.services import clarification, roles, task_workspace, tasks
+from anvil.services import clarification, inbox, roles, task_workspace, tasks
 from anvil.util import ConflictError, new_id, now_iso
 
 
@@ -289,6 +289,33 @@ def test_update_brief_blocked_by_active_planner_run(conn):
         clarification.update_brief(conn, "T1", _brief(goal="新目标"), actor="human")
 
 
+def test_brief_changed_notice_is_an_actionable_todo(conn):
+    """E4b: brief-changed is a reply-required todo with a persisted event."""
+    from anvil.services import inbox
+
+    _task(conn)
+    _run(conn, status="running")
+    run = dict(conn.execute("SELECT * FROM runs").fetchone())
+    clarification.notify_brief_changed(conn, run, "简报在规划开始后已变更")
+
+    row = conn.execute(
+        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    assert payload["target"] == "human"
+    assert payload["reply_required"] is True
+    assert payload["park_run"] is True
+    assert payload["event"] == "run.brief_changed"
+    assert "context" not in payload
+
+    body = inbox.collect(conn)
+    item = next(i for i in body["items"] if i["kind"] == "mention"
+                and i["meta"].get("event") == "run.brief_changed")
+    assert item["meta"]["reply_required"] is True
+    assert body["count"] >= 1
+
+
 def test_mark_stale_after_task_change(conn):
     _task(conn)
     clarification.start(conn, "T1")
@@ -305,7 +332,15 @@ def test_mark_stale_after_task_change(conn):
         "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
         "ORDER BY id DESC LIMIT 1").fetchone()
     assert row is not None
-    assert json.loads(row["payload_json"])["target"] == "human"
+    payload = json.loads(row["payload_json"])
+    # E4b: stale reminder is an actionable todo (CLARIFICATION_STALE context).
+    assert payload["target"] == "human"
+    assert payload["reply_required"] is True
+    assert payload["park_run"] is True
+    assert "context" not in payload
+    body = inbox.collect(conn)
+    item = next(i for i in body["items"] if i["kind"] == "mention")
+    assert item["meta"]["reply_required"] is True
 
 
 def test_restart_from_skipped(conn):

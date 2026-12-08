@@ -14,11 +14,8 @@ Allow-list
 * ``services/tasks/timeline.py`` -- persistence of the resolved flags;
 * ``services/inbox.py`` -- display metadata built from the resolved flags.
 
-``PENDING_E4B_FILES`` lists modules that still carry *actionable-event* (
-E4b) sites.  E4b migrates those and empties this set; the conformance test then
-covers every producer.  ``workflow_common.py`` is pending because its
-``_mention`` helper still forwards the legacy ``reply_required`` / ``park_run``
-arguments until E4b removes them.
+The E4b migration emptied the pending set, so the scan now covers every
+producer module.
 """
 from __future__ import annotations
 
@@ -35,14 +32,8 @@ ALLOWED = frozenset({
     "services/inbox.py",
 })
 
-PENDING_E4B_FILES = frozenset({
-    "services/board.py",
-    "services/run_caps.py",
-    "services/clarification.py",
-    "services/workflow_review.py",
-    "services/tasks/transition.py",
-    "services/workflow_common.py",
-})
+# Empty since E4b: every producer module is now covered by the scan.
+PENDING_E4B_FILES: frozenset[str] = frozenset()
 
 
 def _flag_violations(source: str) -> list[tuple[int, str]]:

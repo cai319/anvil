@@ -104,6 +104,21 @@ def test_submit_records_numstat_and_escalates_diff_cap_to_inbox_and_packet(
     titles = [i["title"] for i in inbox.collect(conn)["items"]
               if i["kind"] == "mention"]
     assert any("diff" in title for title in titles)
+    # E4b: the escalation is an actionable todo, not a notification.
+    row = conn.execute(
+        "SELECT payload_json FROM activities WHERE task_id='T1' AND kind='mention' "
+        "AND json_extract(payload_json, '$.event')='run_cap_exceeded' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    assert row is not None
+    payload = json.loads(row["payload_json"])
+    assert payload["reply_required"] is True
+    assert payload["park_run"] is True
+    assert "context" not in payload
+    body = inbox.collect(conn)
+    item = next(i for i in body["items"] if i["kind"] == "mention"
+                and i["meta"].get("event") == "run_cap_exceeded")
+    assert item["meta"]["reply_required"] is True
+    assert body["count"] >= 1
     # 同切片的超限也进入 decide 评审包，AI 不能当作正常通过。
     wf_view = wf_service.get_workflow(conn, wid)
     decide_step = _step(conn, wid, "D1")
