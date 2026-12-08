@@ -9,7 +9,7 @@ from ... import config, services
 from ...deps import Auth, get_auth, get_db
 from ...schemas import DecisionRequestOut, TaskOut
 from ...services import interrupt_policy, ledger, mention_intent, slice_decisions
-from ...util import jdumps, now_iso
+from ...util import ConflictError, jdumps, now_iso
 from .. import access, events
 from ..cycle_input import reject_legacy_execution_inputs
 from ._core import (
@@ -679,6 +679,60 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         _wake_answered_decision(conn, request, answered, message)
     events.publish("task", {"id": tid, "kind": "mention", "target": target})
     return result
+
+
+def _mention_in_task(conn, tid: str, mention_id: str):
+    """Resolve a mention activity only when it belongs to the URL task."""
+    row = conn.execute(
+        "SELECT id, task_id FROM activities WHERE id=? AND kind='mention'",
+        (str(mention_id),)).fetchone()
+    if row is None or row["task_id"] != tid:
+        raise HTTPException(status_code=404, detail="mention not found")
+    return row
+
+
+def _mention_mutation_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, PermissionError):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, LookupError):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, ConflictError):
+        return HTTPException(status_code=409, detail=str(exc))
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+@router.patch("/{tid}/mentions/{mention_id}", response_model=TaskOut)
+def edit_task_mention(tid: str, mention_id: str, body: dict,
+                      conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """作者编辑自己仍 live 的 @human 提及（保留 activity id）。"""
+    _assert_session_task(conn, auth, tid)
+    _mention_in_task(conn, tid, mention_id)
+    message = str(body.get("message") or "")
+    if not message.strip():
+        raise HTTPException(status_code=422, detail="mention message is required")
+    try:
+        services.tasks.edit_mention(
+            conn, int(mention_id), actor=auth.role or "human", message=message)
+    except (LookupError, ConflictError, PermissionError) as exc:
+        raise _mention_mutation_error(exc)
+    events.publish("task", {"id": tid, "kind": "mention", "action": "edit"})
+    return services.tasks.get(conn, tid)
+
+
+@router.post("/{tid}/mentions/{mention_id}/withdraw", response_model=TaskOut)
+def withdraw_task_mention(tid: str, mention_id: str,
+                          conn=Depends(get_db),
+                          auth: Auth = Depends(get_auth)):
+    """作者撤回自己仍 live 的 @human 提及；相关待办随之解除。"""
+    _assert_session_task(conn, auth, tid)
+    _mention_in_task(conn, tid, mention_id)
+    try:
+        services.tasks.withdraw_mention(
+            conn, int(mention_id), actor=auth.role or "human")
+    except (LookupError, ConflictError, PermissionError) as exc:
+        raise _mention_mutation_error(exc)
+    events.publish("task", {"id": tid, "kind": "mention", "action": "withdraw"})
+    return services.tasks.get(conn, tid)
 
 
 @router.get("/{tid}/decisions", response_model=list[DecisionRequestOut])

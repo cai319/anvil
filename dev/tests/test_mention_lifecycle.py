@@ -47,6 +47,7 @@ from anvil.services.mention_lifecycle import (
     ROLE_BOUND,
     STEP_RECOVERED,
     TERMINAL,
+    WITHDRAWN,
     MentionLifecycle,
     MentionState,
     resolve_mention_lifecycle,
@@ -257,6 +258,20 @@ def seed_legacy_step_still_failed(conn):
     return _mention(conn, message="步骤 S1 执行失败，请处理")
 
 
+def seed_withdrawn(conn):
+    _task(conn)
+    return _mention(conn, extra_payload={
+        "withdrawn_at": NEW, "withdrawn_by": "dev"})
+
+
+def seed_withdrawn_after_human_comment(conn):
+    _task(conn)
+    aid = _mention(conn, extra_payload={
+        "withdrawn_at": NEW, "withdrawn_by": "dev"})
+    _human(conn, kind="comment", ts=NEW)
+    return aid
+
+
 def seed_human_comment(conn):
     _task(conn)
     aid = _mention(conn)
@@ -414,6 +429,9 @@ STATE_CASES = [
     ("terminal-done", seed_terminal_done, SUPPRESSED, TERMINAL, False, False),
     ("terminal-closed", seed_terminal_closed, SUPPRESSED, TERMINAL, False, False),
     ("archived", seed_archived, SUPPRESSED, ARCHIVED, False, False),
+    ("withdrawn", seed_withdrawn, SUPPRESSED, WITHDRAWN, False, False),
+    ("withdrawn-over-answered", seed_withdrawn_after_human_comment,
+     SUPPRESSED, WITHDRAWN, True, True),
     ("brief-confirmed", seed_brief_confirmed, SUPPRESSED, BRIEF_CONFIRMED,
      False, False),
     ("role-bound", seed_role_bound, SUPPRESSED, ROLE_BOUND, False, False),
@@ -1051,6 +1069,7 @@ def test_reason_constants_have_stable_values():
     assert MENTION_BACK == "mention_back"
     assert TERMINAL == "terminal"
     assert ARCHIVED == "archived"
+    assert WITHDRAWN == "withdrawn"
     assert BRIEF_CONFIRMED == "brief_confirmed"
     assert ROLE_BOUND == "role_bound"
     assert STEP_RECOVERED == "step_recovered"

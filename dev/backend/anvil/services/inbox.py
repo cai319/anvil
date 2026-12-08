@@ -499,8 +499,8 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
         lc = mention_lifecycle.resolve_mention_lifecycle(
             conn, int(r["aid"]), task_scoped=True)
         if lc.responded or lc.reason in (
-                mention_lifecycle.TERMINAL, mention_lifecycle.ARCHIVED,
-                mention_lifecycle.BRIEF_CONFIRMED):
+                mention_lifecycle.WITHDRAWN, mention_lifecycle.TERMINAL,
+                mention_lifecycle.ARCHIVED, mention_lifecycle.BRIEF_CONFIRMED):
             continue
         if r["task_status"] == "in_review":
             continue

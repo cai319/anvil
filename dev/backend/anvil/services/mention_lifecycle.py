@@ -25,8 +25,8 @@ only an observation; it never changes ``state``.
 
 State precedence
 ----------------
-``suppressed(terminal/archived)`` -> ``answered`` -> ``superseded`` ->
-``suppressed(event clear)`` -> ``live``.
+``suppressed(withdrawn)`` -> ``suppressed(terminal/archived)`` -> ``answered``
+-> ``superseded`` -> ``suppressed(event clear)`` -> ``live``.
 
 Evidence scope
 --------------
@@ -74,6 +74,7 @@ HUMAN_COMMENT: Final = "human_comment"      # any human comment
 # --- superseded -------------------------------------------------------------
 MENTION_BACK: Final = "mention_back"        # a role mentioned the sender back
 # --- suppressed -------------------------------------------------------------
+WITHDRAWN: Final = "withdrawn"              # author withdrew the mention
 TERMINAL: Final = "terminal"                # task done/closed
 ARCHIVED: Final = "archived"                # task archived
 BRIEF_CONFIRMED: Final = "brief_confirmed"  # human confirmed/skipped the brief
@@ -329,9 +330,16 @@ def resolve_mention_lifecycle(
                 "s.status='failed' LIMIT 1", (task_id,)).fetchone()
             step_recovered = failed is None
 
+    # An explicit author retraction wins over every other fact: the payload
+    # marker is the authoritative record that the mention no longer needs an
+    # answer, even if the task later became terminal or a human had replied.
+    withdrawn = bool(payload.get("withdrawn_at"))
+
     state = MentionState.LIVE
     reason: str | None = None
-    if terminal:
+    if withdrawn:
+        state, reason = MentionState.SUPPRESSED, WITHDRAWN
+    elif terminal:
         state, reason = MentionState.SUPPRESSED, TERMINAL
     elif archived:
         state, reason = MentionState.SUPPRESSED, ARCHIVED

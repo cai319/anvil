@@ -28,6 +28,12 @@ CONTRACT = {
     "task heartbeat": (["task", "heartbeat", "T-0001"], "POST", f"{API}/tasks/T-0001/heartbeat"),
     "task submit": (["task", "submit", "T-0001", "done"], "POST", f"{API}/tasks/T-0001/submit"),
     "task comment": (["task", "comment", "T-0001", "x"], "POST", f"{API}/tasks/T-0001/comment"),
+    "task mention-edit": (
+        ["task", "mention-edit", "T-0001", "--mention-id", "42",
+         "--message", "x"], "PATCH", f"{API}/tasks/T-0001/mentions/42"),
+    "task mention-withdraw": (
+        ["task", "mention-withdraw", "T-0001", "--mention-id", "42"],
+        "POST", f"{API}/tasks/T-0001/mentions/42/withdraw"),
     "task block": (["task", "block", "T-0001", "--on", "T-0002"], "POST", f"{API}/tasks/T-0001/deps"),
     "memory append": (["memory", "append", "x"], "POST", f"{API}/me/memory"),
     "memory search": (["memory", "search", "x"], "GET", f"{API}/me/memory/search"),
