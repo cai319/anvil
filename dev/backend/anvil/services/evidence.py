@@ -130,6 +130,8 @@ def _provided_sha(raw: dict) -> str | None:
     if digest in (None, ""):
         return None
     value = str(digest).strip().lower()
+    if value.startswith("sha256:"):
+        value = value[len("sha256:"):]
     if not _SHA256_RE.match(value):
         raise EvidenceResolutionError(
             "evidence_sha256_invalid",

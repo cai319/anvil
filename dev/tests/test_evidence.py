@@ -374,6 +374,18 @@ def test_guard_keeps_legacy_test_evidence_valid(tmp_path):
     assert "evidence_missing" not in triggers
 
 
+def test_guard_accepts_legacy_prefixed_digest(tmp_path):
+    conn = _conn(tmp_path)
+    _task(conn)
+    step = {"step_id": "S1", "evidence_required": True}
+    packet = {"task_id": "T1", "evidence": [
+        {"kind": "note", "ref": "step.diff_stats",
+         "digest": f"sha256:{'a' * 64}", "fresh": True}]}
+    triggers = reviews.escalation_triggers(
+        step, packet, conn=conn, task_id="T1")
+    assert "evidence_missing" not in triggers
+
+
 # ---- submit / answer persistence ----------------------------------------
 
 
