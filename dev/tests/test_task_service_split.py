@@ -68,7 +68,6 @@ RESPONSIBILITIES: dict[str, set[str]] = {
         "last_mention",
         "last_mention_index",
         "waiting_for_human",
-        "has_human_event_after",
         "has_mention_after",
     },
 }

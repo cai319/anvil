@@ -32,11 +32,11 @@ Evidence scope
 --------------
 Activity evidence (human replies, decisions, mention-backs, broad human
 activity) is narrowed by the caller's ``slice_key``/``step_id`` using the same
-semantics as the timeline (``_mention_scope_sql``).  Audit rows and board
-drafts are task-level, mirroring ``timeline.has_human_event_after`` and the
-inbox's board check.  "After" uses the timeline ordering
-(``_activity_after_sql``: ``created_at`` then ``activity-<id>``), not a bare
-``id >``.
+semantics as the timeline (``_mention_scope_sql``).  ``task_scoped=True``
+drops those clauses entirely for task-level consumers such as the inbox.
+Audit rows and board drafts are always task-level.  "After" uses the timeline
+ordering (``_activity_after_sql``: ``created_at`` then ``activity-<id>``), not
+a bare ``id >``.
 
 Boundaries
 ----------
@@ -57,9 +57,10 @@ from enum import Enum
 from typing import Final
 
 from ..util import jloads
-# Internal implementation detail shared with the timeline; importing (rather
-# than duplicating) keeps the two scope/after semantics in lockstep.
-from .tasks.timeline import _activity_after_sql, _mention_scope_sql
+# Internal SQL fragments shared with the timeline.  They live in their own
+# module so ``timeline`` can import this module (for ``waiting_for_human``)
+# without an import cycle.
+from .tasks.timeline_sql import _activity_after_sql, _mention_scope_sql
 
 
 class MentionState(str, Enum):
@@ -146,9 +147,12 @@ def _human_comment_exists(conn: sqlite3.Connection, task_id: str,
 def _decision_exists(conn: sqlite3.Connection, task_id: str, ts: str,
                      key: str, role_slug: str | None,
                      mention_created_at: str,
-                     slice_key: str | None, step_id: str | None) -> bool:
-    """Later human decision/review on a decision-or-gate step of this role."""
-    scope, scope_params = _mention_scope_sql(slice_key, step_id, alias="d")
+                     scope: list[str], scope_params: list) -> bool:
+    """Later human decision/review on a decision-or-gate step of this role.
+
+    ``scope``/``scope_params`` are pre-computed for alias ``d`` so a
+    task-scoped caller can pass empty clauses and ignore slice boundaries.
+    """
     clauses = [
         "d.task_id=?", _activity_after_sql("d"), "d.role_slug='human'",
         "d.kind IN ('decision','review')", "ws.role_slug=?",
@@ -186,12 +190,18 @@ def _mention_back_exists(conn: sqlite3.Connection, task_id: str, ts: str,
 def resolve_mention_lifecycle(
         conn: sqlite3.Connection, mention_id: int, *,
         slice_key: str | None = None,
-        step_id: str | None = None) -> MentionLifecycle:
+        step_id: str | None = None,
+        task_scoped: bool = False) -> MentionLifecycle:
     """Resolve one mention activity into a :class:`MentionLifecycle`.
 
     ``mention_id`` is an ``activities.id`` row.  A missing row raises
     ``LookupError``.  Only ``target="human"`` mentions are resolved; other
     targets return ``live`` immediately with both facts false.
+
+    ``task_scoped=True`` drops every activity slice/step clause, so evidence
+    carrying any ``cycle_key`` counts (the inbox is task-level).  The default
+    keeps the timeline semantics: ``slice_key=step_id=None`` still means "only
+    cycle-level activities" (``cycle_key IS NULL``).
     """
     row = conn.execute(
         "SELECT id, task_id, role_slug, payload_json, created_at "
@@ -208,7 +218,13 @@ def resolve_mention_lifecycle(
     role_slug = row["role_slug"]
     ts = row["created_at"]
     key = f"activity-{activity_id}"
-    scope, scope_params = _mention_scope_sql(slice_key, step_id)
+    if task_scoped:
+        scope, scope_params = [], []
+        decision_scope, decision_scope_params = [], []
+    else:
+        scope, scope_params = _mention_scope_sql(slice_key, step_id)
+        decision_scope, decision_scope_params = _mention_scope_sql(
+            slice_key, step_id, alias="d")
     task = _task_row(conn, task_id)
 
     # --- narrow: direct response (inbox parity) ----------------------------
@@ -219,7 +235,8 @@ def resolve_mention_lifecycle(
     comment = _human_comment_exists(
         conn, task_id, ts, key, scope, scope_params)
     decision = _decision_exists(
-        conn, task_id, ts, key, role_slug, ts, slice_key, step_id)
+        conn, task_id, ts, key, role_slug, ts,
+        decision_scope, decision_scope_params)
     board = bool(task_id) and _board_decision_exists(conn, task_id, ts)
 
     responded = reply_target or reply_to or decision or board or comment

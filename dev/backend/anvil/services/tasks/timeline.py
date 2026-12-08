@@ -9,7 +9,9 @@ import sqlite3
 
 from ...util import ConflictError, jloads
 from .. import ledger, mention_intent
+from .. import mention_lifecycle
 from .query import get
+from .timeline_sql import _activity_after_sql, _mention_scope_sql
 
 
 def _clarification_status(conn: sqlite3.Connection, tid: str) -> str | None:
@@ -228,33 +230,6 @@ def last_mention_index(timeline: list[dict], role: str) -> int | None:
         return index
     return None
 
-def _mention_scope_sql(slice_key: str | None, step_id: str | None,
-                       alias: str = "") -> tuple[list[str], list]:
-    """与 ``_in_slice_scope`` / 时间线过滤一致的 mention 作用域条件。
-
-    时间线行里 audit 的 step/slice 始终为 NULL，因此这些条件只约束 activities。
-    """
-    prefix = f"{alias}." if alias else ""
-    cycle_expr = f"{prefix}cycle_key"
-    clauses: list[str] = []
-    params: list = []
-    if step_id:
-        clauses.append(f"({prefix}step_id IS NULL OR {prefix}step_id=?)")
-        params.append(step_id)
-        if slice_key:
-            # 没有 step 坐标的历史事件按 cycle/slice 归属过滤。
-            clauses.append(
-                f"({prefix}step_id IS NOT NULL OR {cycle_expr} IS NULL "
-                f"OR {cycle_expr}=?)")
-            params.append(slice_key)
-    elif slice_key:
-        clauses.append(
-            f"({cycle_expr} IS NULL OR {cycle_expr}=?)")
-        params.append(slice_key)
-    else:
-        clauses.append(f"{cycle_expr} IS NULL")
-    return clauses, params
-
 def last_mention(conn: sqlite3.Connection, task_id: str, role: str, *,
                  slice_key: str | None = None, step_id: str | None = None,
                  since: str | None = None) -> dict | None:
@@ -288,38 +263,6 @@ def last_mention(conn: sqlite3.Connection, task_id: str, role: str, *,
     entry["id"] = row["id"]
     return entry
 
-def _activity_after_sql(alias: str = "") -> str:
-    """严格位于给定 activity 之后的行（按时间线的 ``(ts, key)`` 语义）。"""
-    prefix = f"{alias}." if alias else ""
-    # 时间线 key 是 ``activity-<id>`` 文本；同 created_at 时按该 key 排序。
-    return (f"({prefix}created_at > ? OR ({prefix}created_at = ? AND "
-            f"('activity-' || {prefix}id) > ?))")
-
-def has_human_event_after(conn: sqlite3.Connection, task_id: str, entry: dict,
-                          *, slice_key: str | None = None,
-                          step_id: str | None = None) -> bool:
-    """mention 之后是否有 human 作者事件（评论/操作），有界 EXISTS 查询。
-
-    与旧 ``timeline`` 全量扫描语义一致：audit 的 key 在相同时间戳下排在
-    activity 之后，因此 audit 用 ``created_at >= ts`` 判定为「之后」。
-    """
-    ts = entry["ts"]
-    key = entry["key"]
-    clauses = ["task_id=?", "role_slug='human'", _activity_after_sql()]
-    params: list = [task_id, ts, ts, key]
-    scope, scope_params = _mention_scope_sql(slice_key, step_id)
-    clauses.extend(scope)
-    params.extend(scope_params)
-    if conn.execute(
-            "SELECT 1 FROM activities WHERE " + " AND ".join(clauses) +
-            " LIMIT 1", tuple(params)).fetchone():
-        return True
-    if conn.execute(
-            "SELECT 1 FROM audit WHERE task_id=? AND role_slug='human' "
-            "AND created_at >= ? LIMIT 1", (task_id, ts)).fetchone():
-        return True
-    return False
-
 def has_mention_after(conn: sqlite3.Connection, task_id: str, entry: dict,
                       *, target: str, from_role: str | None = None,
                       slice_key: str | None = None,
@@ -344,16 +287,22 @@ def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
                       role: str, slice_key: str | None = None, *,
                       step_id: str | None = None,
                       since: str | None = None) -> bool:
-    """该角色最后一条 @ 是 @human 且之后没有人类回复 → 合法 HITL 等待。
+    """该角色最后一条 @ 是 @human 且生命周期仍为 live → 合法 HITL 等待。
 
-    这是 slice 级决策（``decision_requests``）之前的 legacy 回退，带三个收窄条件：
+    判定统一委托 :func:`anvil.services.mention_lifecycle.resolve_mention_lifecycle`；
+    本函数只保留调度器专属的收窄条件：
 
-    - ``step_id``：只作用于该 slice（``workflow_steps.step_id``）。没有 step 坐标
-      的旧事件仍按 ``slice_key``（旧 cycle）归属，避免跨 cycle 误判。
+    - ``slice_key``/``step_id``：传给 lifecycle 作为证据作用域（与 timeline 一致）。
+      没有 step 坐标的旧事件仍按 ``slice_key``（旧 cycle）归属，避免跨 cycle 误判。
     - ``since``：只考虑该时间点（通常是当前 run 的 ``started_at``）之后的提及；
       已被新一次执行取代的旧等待等价于取消。
     - 带 ``decision_id`` 的提及由新决策路径的状态决定（pending 阻塞、answered/
       cancelled 放行），不进入旧启发式；新路径优先。
+
+    lifecycle 的两个事实在这里这样用：``responded``（人类直接回应）与
+    ``human_activity``（作用域内任何后续人类活动）都会放行；``superseded``
+    （角色 @ 回本角色，形成新的工作请求）同样放行。``suppressed`` 的事件清除
+    （step 恢复 / 简报确认 / 角色绑定）不释放 run，保持旧看门狗行为。
     """
     if not task_id:
         return False
@@ -371,17 +320,12 @@ def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
         return False
     if payload.get("target") != "human":
         return False
-    # 人类评论/mention 都视为已回应；保持与旧看门狗行为一致。
-    if has_human_event_after(
-            conn, task_id, last, slice_key=slice_key, step_id=step_id):
-        return False
-    # @human 之后又有角色 @ 回本角色：这是新的工作请求，不是单纯等人工。
-    # 否则一条“无异议不用回复”的知会会永久压住后续 mention run 的自动恢复。
-    if has_mention_after(
-            conn, task_id, last, target=role,
-            slice_key=slice_key, step_id=step_id):
-        return False
-    return True
+    lc = mention_lifecycle.resolve_mention_lifecycle(
+        conn, int(last["id"]), slice_key=slice_key, step_id=step_id)
+    return not (
+        lc.responded
+        or lc.human_activity
+        or lc.state is mention_lifecycle.MentionState.SUPERSEDED)
 
 def timeline_events(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """timeline 的别名；避免调用方为了一个判断反复拼 audit/activities。"""

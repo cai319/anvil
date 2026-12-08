@@ -124,6 +124,38 @@ def test_legacy_wait_is_cleared_by_human_reply(tmp_path, monkeypatch):
     assert ("R1", "resume") in orch.pumped
 
 
+def test_legacy_wait_ignores_out_of_scope_human_reply(tmp_path, monkeypatch):
+    """人类活动只在当前 slice 作用域内回答提醒；兄弟 slice 不误清。"""
+    conn, sched, orch = _scheduler(tmp_path, monkeypatch)
+    _seed(conn)
+    conn.execute(
+        "INSERT INTO activities (task_id,role_slug,run_id,kind,payload_json,"
+        " slice_key,step_id,created_at) VALUES "
+        "('T1','human','R2','comment','{\"body\":\"别处\"}', 'A','S2',?)",
+        (_old(1200),))
+    conn.commit()
+
+    sched._nudge_stalled(conn)
+
+    assert ("R1", "resume") not in orch.pumped
+
+
+def test_legacy_wait_is_cleared_by_role_mention_back(tmp_path, monkeypatch):
+    """@human 之后角色又 @ 回等待角色 → 新的工作请求，不再等人工。"""
+    conn, sched, orch = _scheduler(tmp_path, monkeypatch)
+    _seed(conn)
+    conn.execute(
+        "INSERT INTO activities (task_id,role_slug,run_id,kind,payload_json,"
+        " slice_key,step_id,created_at) VALUES "
+        "('T1','qa','R1','mention',?, 'A','S1',?)",
+        ('{"target": "dev", "message": "继续实现"}', _old(1200)))
+    conn.commit()
+
+    sched._nudge_stalled(conn)
+
+    assert ("R1", "resume") in orch.pumped
+
+
 def test_legacy_wait_is_cancelled_by_newer_execution(tmp_path, monkeypatch):
     """旧提及早于当前 run 的开始时间 → 已被新执行取代，不再阻塞。"""
     conn, sched, orch = _scheduler(tmp_path, monkeypatch)

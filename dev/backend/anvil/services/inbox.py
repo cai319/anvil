@@ -7,7 +7,7 @@ from __future__ import annotations
 import sqlite3
 
 from ..util import jloads, now_iso, seconds_since
-from . import memory as memory_service, mention_intent
+from . import memory as memory_service, mention_intent, mention_lifecycle
 
 # 系统伪发送者：workflow 引擎/系统通知不是真实 Agent 角色。
 SYSTEM_SENDERS = {"workflow": "工作流引擎", "system": "系统"}
@@ -227,40 +227,6 @@ def _delegation_requests(conn: sqlite3.Connection) -> list[dict]:
     return out
 
 
-def _mention_handled(conn: sqlite3.Connection, r: sqlite3.Row) -> bool:
-    """该 mention 之后是否已有对应的人类回应/决策。"""
-    handled = conn.execute(
-        "SELECT 1 FROM activities WHERE task_id=? AND id>? "
-        "AND role_slug='human' AND (kind='comment' "
-        "OR json_extract(payload_json, '$.target')=? "
-        "OR json_extract(payload_json, '$.reply_to')=?) LIMIT 1",
-        (r["task_id"], r["aid"], r["role_slug"], r["aid"]),
-    ).fetchone()
-    if handled:
-        return True
-    decision_handled = conn.execute(
-        """SELECT 1 FROM activities d
-           JOIN workflow_steps ws ON ws.workflow_id=d.workflow_id
-                AND ws.step_id=d.step_id
-           WHERE d.task_id=? AND d.id>? AND d.role_slug='human'
-             AND d.kind IN ('decision','review')
-             AND ws.role_slug=?
-             AND (ws.kind='decision' OR ws.gate=1)
-             AND (ws.submitted_at IS NULL OR ws.submitted_at <= ?)
-           LIMIT 1""",
-        (r["task_id"], r["aid"], r["role_slug"] or "", r["created_at"]),
-    ).fetchone()
-    if decision_handled:
-        return True
-    approved = conn.execute(
-        "SELECT 1 FROM board_drafts WHERE source_task=? "
-        "AND status IN ('approved','rejected') "
-        "AND decided_at IS NOT NULL AND decided_at > ? LIMIT 1",
-        (r["task_id"], r["created_at"]),
-    ).fetchone()
-    return approved is not None
-
-
 def _mention_display(r: sqlite3.Row, msg: str) -> tuple[str, str, str]:
     from . import slice_criteria
     sender = r["role_slug"] or "human"
@@ -281,8 +247,7 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
     """
     rows = conn.execute(
         """SELECT a.id AS aid, a.task_id, a.role_slug, a.payload_json, a.created_at,
-                  t.title, t.status AS task_status, t.archived_at,
-                  t.clarification_status, t.clarification_confirmed_at
+                  t.title, t.status AS task_status, t.clarification_status
              FROM activities a JOIN tasks t ON t.id = a.task_id
             WHERE a.kind='mention' AND json_extract(a.payload_json, '$.target')='human'
             ORDER BY a.id"""
@@ -309,52 +274,14 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
     for (tid, _sender), r in latest_reply.items():
         p = jloads(r["payload_json"], {})
         msg = str(p.get("message", ""))
-        if _mention_handled(conn, r):
-            continue
-        # 终态/归档任务没有 agent 在等人类回复。
-        if r["task_status"] in ("done", "closed") or r["archived_at"]:
+        # 单一生命周期判定：直接回应，或已被终态/归档/事件清除抑制。
+        lc = mention_lifecycle.resolve_mention_lifecycle(
+            conn, int(r["aid"]), task_scoped=True)
+        if lc.responded or lc.state is mention_lifecycle.MentionState.SUPPRESSED:
             continue
         # in_review 由 review/finding 条目统一承载。
         if r["task_status"] == "in_review":
             continue
-        # 人类确认/跳过简报/编辑简报后，早于该动作的澄清提醒不再需要处理。
-        confirmed_at = r["clarification_confirmed_at"]
-        if confirmed_at and str(confirmed_at) > str(r["created_at"]):
-            continue
-        # 结构化问题块现在是可操作卡片，不再因“没有走 --decision”而丢弃。
-        if p.get("event") == "role_suggestion_rejected":
-            bound = conn.execute(
-                "SELECT 1 FROM task_assignees WHERE task_id=? AND joined_at > ? LIMIT 1",
-                (tid, r["created_at"]),
-            ).fetchone()
-            if bound:
-                continue  # human 已绑定角色，提示不再滞留
-        if p.get("event") == "rework_exhausted":
-            st = conn.execute(
-                "SELECT status FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-                (p.get("workflow_id"), p.get("step_id")),
-            ).fetchone()
-            if st and st["status"] != "failed":
-                continue  # 已 retry/重新决策，升级提醒不再滞留
-        if r["role_slug"] == "workflow" and "工作流全部步骤完成" in msg:
-            if r["task_status"] in ("in_review", "done"):
-                continue
-        if p.get("event") == "step_failed" or "执行失败" in msg:
-            if p.get("event") == "step_failed":
-                step = conn.execute(
-                    "SELECT status FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-                    (p.get("workflow_id"), p.get("step_id")),
-                ).fetchone()
-                resolved = step is None or step["status"] != "failed"
-            else:
-                # 历史记录没有结构化字段：任务当前没有任何 failed 步骤即可视为已解决
-                failed = conn.execute(
-                    "SELECT 1 FROM workflow_steps s JOIN workflows w ON w.id=s.workflow_id "
-                    "WHERE w.task_id=? AND s.status='failed' LIMIT 1", (tid,)
-                ).fetchone()
-                resolved = failed is None
-            if resolved:
-                continue  # 已重试/已提交/已通过，失败通知不再滞留
         sender, who, display_msg = _mention_display(r, msg)
         is_system = sender in SYSTEM_SENDERS
         needs_brief_confirm = (
@@ -395,14 +322,15 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
         item_id = f"notification:{tid}:{r['aid']}"
         if item_id in acked:
             continue
-        if _mention_handled(conn, r):
-            continue
-        if r["task_status"] in ("done", "closed") or r["archived_at"]:
+        # 通知分支只应用直接回应与终态/归档/简报确认；
+        # step/role 事件清除是 reply 分支专属（保持旧行为）。
+        lc = mention_lifecycle.resolve_mention_lifecycle(
+            conn, int(r["aid"]), task_scoped=True)
+        if lc.responded or lc.reason in (
+                mention_lifecycle.TERMINAL, mention_lifecycle.ARCHIVED,
+                mention_lifecycle.BRIEF_CONFIRMED):
             continue
         if r["task_status"] == "in_review":
-            continue
-        confirmed_at = r["clarification_confirmed_at"]
-        if confirmed_at and str(confirmed_at) > str(r["created_at"]):
             continue
         sender, who, display_msg = _mention_display(r, msg)
         is_system = sender in SYSTEM_SENDERS

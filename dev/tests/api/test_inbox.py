@@ -211,6 +211,70 @@ async def test_inbox_decision_request_cleared_by_human_decision(client, seeded, 
 
 
 @pytest.mark.asyncio
+async def test_inbox_mention_cleared_by_cycle_scoped_human_comment(
+        client, seeded, app):
+    """Inbox is task-level: a human comment carrying a cycle_key still clears."""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-CYCLE-COMMENT"), headers=auth_headers())
+    await client.post(
+        "/api/v1/tasks/T-CYCLE-COMMENT/mention",
+        json={"target": "human", "message": "请确认规则", "need_reply": True},
+        headers=auth_headers("pm"))
+    assert any(i["kind"] == "mention"
+               for i in (await _inbox(client))["items"])
+
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO activities (task_id, role_slug, kind, payload_json, "
+            "created_at, cycle_key) "
+            "VALUES ('T-CYCLE-COMMENT','human','comment','{\"body\":\"ok\"}',?,?)",
+            (now_iso(), "C1"))
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert all(i["kind"] != "mention"
+               for i in (await _inbox(client))["items"])
+
+
+@pytest.mark.asyncio
+async def test_inbox_mention_cleared_by_cycle_scoped_human_decision(
+        client, seeded, app):
+    """A human decision on the sender's step counts even inside a cycle."""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-CYCLE-DEC", assignees=["pm"]), headers=auth_headers())
+    await client.post(
+        "/api/v1/tasks/T-CYCLE-DEC/mention",
+        json={"target": "human", "message": "请做放行决策", "need_reply": True},
+        headers=auth_headers("pm"))
+
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO workflows (id, task_id, definition_json, status, "
+            "created_at, updated_at) VALUES "
+            "('W-CYCLE-DEC','T-CYCLE-DEC','{}','running',?,?)",
+            (now_iso(), now_iso()))
+        conn.execute(
+            "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
+            "status, kind, submitted_at, updated_at) "
+            "VALUES ('W-CYCLE-DEC','S1','放行','pm','submitted','decision',?,?)",
+            ("2026-01-01T00:00:00+00:00", now_iso()))
+        conn.execute(
+            "INSERT INTO activities (task_id, role_slug, kind, payload_json, "
+            "created_at, workflow_id, step_id, cycle_key) "
+            "VALUES ('T-CYCLE-DEC','human','decision','{}',?,'W-CYCLE-DEC','S1','C1')",
+            (now_iso(),))
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert all(i["kind"] != "mention"
+               for i in (await _inbox(client))["items"])
+
+
+@pytest.mark.asyncio
 async def test_inbox_mention_reply_cutoff_is_per_sender(client, seeded):
     """回复只清掉其之前的角色提醒，不会误清之后的新提醒。"""
     await client.post("/api/v1/roles", json=role_payload("qa"), headers=auth_headers())

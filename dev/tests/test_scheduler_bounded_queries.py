@@ -22,6 +22,7 @@ from anvil.util import now_iso
 from tests.graph.conftest import make_env
 
 OLD = "2020-01-01T00:00:00+00:00"
+NEW = "2020-01-02T00:00:00+00:00"
 
 
 class _QueryRecorder:
@@ -201,6 +202,122 @@ def test_explicit_nonparking_mention_is_not_waiting(tmp_path, monkeypatch):
         tasks_service.timeline(conn, "T-B"), "dev") is None
     assert tasks_service.waiting_for_human(conn, "T-B", "dev") is False
     conn.close()
+
+
+def _insert_activity(conn, *, role, kind, payload=None, ts=OLD,
+                     cycle_key=None, step_id=None, workflow_id=None,
+                     task_id="T-B"):
+    cur = conn.execute(
+        "INSERT INTO activities (task_id, role_slug, kind, payload_json, "
+        "created_at, slice_key, cycle_key, step_id, workflow_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (task_id, role, kind, json.dumps(payload or {}), ts,
+         cycle_key, cycle_key, step_id, workflow_id))
+    conn.commit()
+    return cur.lastrowid
+
+
+def test_waiting_for_human_ignores_out_of_scope_human_activity(
+        tmp_path, monkeypatch):
+    """Scheduler scope parity: only in-scope human activity clears the wait."""
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    _seed_task(conn)
+    _insert_mention(conn, {"target": "human", "message": "confirm"}, ts=OLD)
+
+    # Cycle-level wait (both args None) ignores a human action inside a cycle.
+    _insert_activity(conn, role="human", kind="comment", ts=NEW, cycle_key="C2")
+    assert tasks_service.waiting_for_human(conn, "T-B", "dev") is True
+
+    # In-scope (cycle_key IS NULL) human action clears it.
+    _insert_activity(conn, role="human", kind="comment",
+                     ts="2020-01-03T00:00:00+00:00")
+    assert tasks_service.waiting_for_human(conn, "T-B", "dev") is False
+    conn.close()
+
+
+def test_waiting_for_human_uses_slice_scope(tmp_path, monkeypatch):
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    _seed_task(conn)
+    _insert_mention(conn, {"target": "human", "message": "confirm"},
+                    slice_key="C1", ts=OLD)
+
+    _insert_activity(conn, role="human", kind="comment", ts=NEW,
+                     cycle_key="C2")
+    assert tasks_service.waiting_for_human(
+        conn, "T-B", "dev", slice_key="C1") is True
+
+    _insert_activity(conn, role="human", kind="comment",
+                     ts="2020-01-03T00:00:00+00:00", cycle_key="C1")
+    assert tasks_service.waiting_for_human(
+        conn, "T-B", "dev", slice_key="C1") is False
+    conn.close()
+
+
+def test_waiting_for_human_stops_on_mention_back(tmp_path, monkeypatch):
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    _seed_task(conn)
+    _insert_mention(conn, {"target": "human", "message": "confirm"}, ts=OLD)
+    assert tasks_service.waiting_for_human(conn, "T-B", "dev") is True
+
+    # Another role mentions the waiting role back: new work, not a human wait.
+    _insert_mention(conn, {"target": "dev", "message": "please do this"},
+                    role="tester", ts=NEW)
+    assert tasks_service.waiting_for_human(conn, "T-B", "dev") is False
+    conn.close()
+
+
+def test_waiting_for_human_ignores_step_recovered_event(tmp_path, monkeypatch):
+    """Event clears suppress the inbox row but never release a parked run."""
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    _seed_task(conn)
+    conn.execute(
+        "INSERT INTO workflows (id, task_id, definition_json, status, "
+        "created_at, updated_at) VALUES ('W-B','T-B','{}','running',?,?)",
+        (OLD, OLD))
+    conn.execute(
+        "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
+        "status, updated_at) VALUES ('W-B','S1','x','dev','running',?)",
+        (OLD,))
+    conn.commit()
+    _insert_mention(
+        conn, {"target": "human", "message": "step failed",
+               "event": "step_failed", "workflow_id": "W-B", "step_id": "S1"},
+        ts=OLD)
+
+    assert tasks_service.waiting_for_human(conn, "T-B", "dev") is True
+    conn.close()
+
+
+def test_waiting_for_human_ignores_brief_confirmed_and_role_bound_events(
+        tmp_path, monkeypatch):
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    _seed_task(conn)
+    conn.execute(
+        "UPDATE tasks SET clarification_confirmed_at=? WHERE id='T-B'",
+        ("2020-01-02T00:00:00+00:00",))
+    _insert_mention(conn, {"target": "human", "message": "确认简报"}, ts=OLD)
+    assert tasks_service.waiting_for_human(conn, "T-B", "dev") is True
+
+    conn2 = open_conn(env["db_path"])
+    conn2.execute(
+        "INSERT INTO tasks (id, title, status, scope_paths_json, acceptance_json, "
+        "created_at, updated_at) VALUES ('T-RB','t','in_progress','[]','[]',?,?)",
+        (OLD, OLD))
+    _insert_mention(
+        conn2, {"target": "human", "message": "role",
+                "event": "role_suggestion_rejected"}, task_id="T-RB", ts=OLD)
+    conn2.execute(
+        "INSERT INTO task_assignees (task_id, role_slug, joined_at) "
+        "VALUES ('T-RB','dev',?)", (NEW,))
+    conn2.commit()
+    assert tasks_service.waiting_for_human(conn2, "T-RB", "dev") is True
+    conn.close()
+    conn2.close()
 
 
 def test_waiting_for_busy_role_is_bounded(tmp_path, monkeypatch):

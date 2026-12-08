@@ -121,6 +121,19 @@ def _human_mention(conn, task_id="T1", role="dev", *, step_id="S1",
                           need_reply=True, park=True)
 
 
+def _human_activity(conn, task_id="T1", *, step_id="S1", ts=None,
+                    kind="comment") -> None:
+    # The mention is written with the real clock inside the test, so a fixed
+    # module-level ``NOW`` could sort before it.  Default to a later instant.
+    if ts is None:
+        ts = (datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat()
+    conn.execute(
+        "INSERT INTO activities (task_id, role_slug, kind, payload_json, "
+        "created_at, step_id) VALUES (?, 'human', ?, '{}', ?, ?)",
+        (task_id, kind, ts, step_id))
+    conn.commit()
+
+
 @pytest.fixture
 def conn(tmp_path):
     c = connect(str(tmp_path / "human-wait.db"))
@@ -472,6 +485,29 @@ def test_batch_skips_legacy_probe_without_active_runs(conn, monkeypatch):
     assert waits["T-idle"].awaiting is False
     # The idle workflow has no active run, so no semantic S6 check runs for it.
     assert calls == ["T-legacy"]
+
+
+def test_s6_signal_clears_on_in_scope_human_activity(conn):
+    """S6 delegates to the lifecycle: an in-scope human comment answers it."""
+    _seed_s6(conn)
+    result = human_wait.task_awaiting_human(conn, _task_model(conn))
+    assert result.awaiting is True and result.reason == "mention"
+
+    _human_activity(conn, step_id="S1")
+
+    assert human_wait.task_awaiting_human(
+        conn, _task_model(conn)).awaiting is False
+
+
+def test_s6_signal_ignores_out_of_scope_human_activity(conn):
+    """A human action in a sibling slice must not release this slice's wait."""
+    _seed_s6(conn)
+    _human_activity(conn, step_id="S2")
+
+    result = human_wait.task_awaiting_human(conn, _task_model(conn))
+
+    assert result.awaiting is True
+    assert result.reason == "mention"
 
 
 def test_acceptance_step_without_pending_packet_is_not_waiting(conn):

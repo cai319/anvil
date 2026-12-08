@@ -60,7 +60,6 @@ from .timeline import (
     _timeline_row,
     comment,
     context_note,
-    has_human_event_after,
     has_mention_after,
     last_mention,
     last_mention_index,

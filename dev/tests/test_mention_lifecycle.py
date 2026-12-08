@@ -24,14 +24,16 @@ acknowledgements, and the scheduler's decision-id path (ADR-0008).
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 
 import pytest
 
 from anvil.db import connect
-from anvil.services import inbox
-from anvil.services.tasks.timeline import (
-    has_human_event_after,
-    has_mention_after,
+from anvil.services.tasks.timeline import has_mention_after
+from anvil.services.tasks.timeline_sql import (
+    _activity_after_sql,
+    _mention_scope_sql,
 )
 from anvil.services.mention_lifecycle import (
     ARCHIVED,
@@ -554,6 +556,99 @@ def test_slice_only_scope_ignores_other_cycle(conn):
     assert result.human_activity is False
 
 
+# ---------------------------------------------------------------------------
+# Task-level scope (inbox parity): ``task_scoped=True`` drops activity scope.
+# ---------------------------------------------------------------------------
+
+def seed_cycle_scoped_human_comment(conn):
+    """A human comment carrying a cycle_key, mention itself is cycle-level."""
+    _task(conn)
+    aid = _mention(conn)
+    _human(conn, kind="comment", ts=NEW, slice_key="C1")
+    return aid
+
+
+def seed_cycle_scoped_human_decision(conn):
+    _task(conn)
+    _workflow(conn)
+    _step(conn, status="submitted", kind="decision", submitted_at=OLD)
+    aid = _mention(conn)
+    _human(conn, kind="decision", ts=NEW, workflow_id="W1", step_id="S1",
+           slice_key="C1")
+    return aid
+
+
+def seed_cycle_scoped_mention_back(conn):
+    _task(conn)
+    aid = _mention(conn, role="dev")
+    _mention(conn, role="qa", target="dev", ts=NEW, slice_key="C1")
+    return aid
+
+
+CYCLE_SCOPED_CASES = [
+    ("human-comment", seed_cycle_scoped_human_comment, ANSWERED, HUMAN_COMMENT),
+    ("human-decision", seed_cycle_scoped_human_decision, ANSWERED,
+     HUMAN_DECISION),
+    ("mention-back", seed_cycle_scoped_mention_back, SUPERSEDED, MENTION_BACK),
+]
+
+
+@pytest.mark.parametrize("name,seed,state,reason", CYCLE_SCOPED_CASES,
+                         ids=[c[0] for c in CYCLE_SCOPED_CASES])
+def test_cycle_scoped_evidence_ignored_without_task_scope(
+        conn, name, seed, state, reason):
+    """Cycle-level evidence (``cycle_key`` set) is invisible with both args None."""
+    aid = seed(conn)
+
+    result = resolve_mention_lifecycle(conn, aid)
+
+    assert result.state is LIVE
+    assert result.reason is None
+
+
+@pytest.mark.parametrize("name,seed,state,reason", CYCLE_SCOPED_CASES,
+                         ids=[c[0] for c in CYCLE_SCOPED_CASES])
+def test_cycle_scoped_evidence_counts_with_task_scope(
+        conn, name, seed, state, reason):
+    """Inbox is task-level: a cycle_key on the evidence must not hide it."""
+    aid = seed(conn)
+
+    result = resolve_mention_lifecycle(conn, aid, task_scoped=True)
+
+    assert result.state is state
+    assert result.reason == reason
+
+
+def test_task_scope_ignores_explicit_slice_and_step_filters(conn):
+    """``task_scoped=True`` disables every activity scope clause."""
+    _task(conn)
+    aid = _mention(conn, slice_key="C1", step_id="S1")
+    _human(conn, kind="comment", ts=NEW, slice_key="C2", step_id="S2")
+
+    scoped = resolve_mention_lifecycle(
+        conn, aid, slice_key="C1", step_id="S1")
+    task_level = resolve_mention_lifecycle(
+        conn, aid, slice_key="C1", step_id="S1", task_scoped=True)
+
+    assert scoped.state is LIVE
+    assert task_level.state is ANSWERED
+    assert task_level.responded is True
+    assert task_level.human_activity is True
+
+
+def test_task_scope_mention_back_ignores_slice_filter(conn):
+    _task(conn)
+    aid = _mention(conn, role="dev", slice_key="C1", step_id="S1")
+    _mention(conn, role="qa", target="dev", ts=NEW,
+             slice_key="C2", step_id="S2")
+
+    result = resolve_mention_lifecycle(
+        conn, aid, slice_key="C1", step_id="S1", task_scoped=True)
+
+    assert result.state is SUPERSEDED
+    assert result.reason == MENTION_BACK
+
+
 def test_in_scope_mention_back_supersedes(conn):
     _task(conn)
     aid = _mention(conn, role="dev", slice_key="C1", step_id="S1")
@@ -590,6 +685,44 @@ def _mention_row(conn, aid: int) -> dict:
     assert row is not None
     return {key: row[key] for key in
             ("aid", "task_id", "role_slug", "payload_json", "created_at")}
+
+
+def _old_mention_handled(conn, r: dict) -> bool:
+    """Verbatim copy of the pre-L2 ``inbox._mention_handled`` oracle.
+
+    The production helper is gone now that the inbox delegates to the
+    lifecycle; the copy keeps the narrow-response parity assertions honest.
+    """
+    handled = conn.execute(
+        "SELECT 1 FROM activities WHERE task_id=? AND id>? "
+        "AND role_slug='human' AND (kind='comment' "
+        "OR json_extract(payload_json, '$.target')=? "
+        "OR json_extract(payload_json, '$.reply_to')=?) LIMIT 1",
+        (r["task_id"], r["aid"], r["role_slug"], r["aid"]),
+    ).fetchone()
+    if handled:
+        return True
+    decision_handled = conn.execute(
+        """SELECT 1 FROM activities d
+           JOIN workflow_steps ws ON ws.workflow_id=d.workflow_id
+                AND ws.step_id=d.step_id
+           WHERE d.task_id=? AND d.id>? AND d.role_slug='human'
+             AND d.kind IN ('decision','review')
+             AND ws.role_slug=?
+             AND (ws.kind='decision' OR ws.gate=1)
+             AND (ws.submitted_at IS NULL OR ws.submitted_at <= ?)
+           LIMIT 1""",
+        (r["task_id"], r["aid"], r["role_slug"] or "", r["created_at"]),
+    ).fetchone()
+    if decision_handled:
+        return True
+    approved = conn.execute(
+        "SELECT 1 FROM board_drafts WHERE source_task=? "
+        "AND status IN ('approved','rejected') "
+        "AND decided_at IS NOT NULL AND decided_at > ? LIMIT 1",
+        (r["task_id"], r["created_at"]),
+    ).fetchone()
+    return approved is not None
 
 
 def _entry(conn, aid: int) -> dict:
@@ -654,8 +787,8 @@ RESPONDED_PARITY_CASES = [
                          ids=[s.__name__ for s in RESPONDED_PARITY_CASES])
 def test_responded_parity_with_inbox(conn, seed):
     aid = seed(conn)
-    new = resolve_mention_lifecycle(conn, aid)
-    old = inbox._mention_handled(conn, _mention_row(conn, aid))
+    new = resolve_mention_lifecycle(conn, aid, task_scoped=True)
+    old = _old_mention_handled(conn, _mention_row(conn, aid))
 
     assert new.responded is old
 
@@ -702,12 +835,34 @@ HUMAN_ACTIVITY_PARITY_CASES = [
 ]
 
 
+def _old_human_event_after(conn, task_id: str, entry: dict, *,
+                           slice_key: str | None = None,
+                           step_id: str | None = None) -> bool:
+    """Verbatim copy of the pre-L2 ``timeline.has_human_event_after`` oracle."""
+    ts = entry["ts"]
+    key = entry["key"]
+    clauses = ["task_id=?", "role_slug='human'", _activity_after_sql()]
+    params: list = [task_id, ts, ts, key]
+    scope, scope_params = _mention_scope_sql(slice_key, step_id)
+    clauses.extend(scope)
+    params.extend(scope_params)
+    if conn.execute(
+            "SELECT 1 FROM activities WHERE " + " AND ".join(clauses) +
+            " LIMIT 1", tuple(params)).fetchone():
+        return True
+    if conn.execute(
+            "SELECT 1 FROM audit WHERE task_id=? AND role_slug='human' "
+            "AND created_at >= ? LIMIT 1", (task_id, ts)).fetchone():
+        return True
+    return False
+
+
 @pytest.mark.parametrize("seed", HUMAN_ACTIVITY_PARITY_CASES,
                          ids=[s.__name__ for s in HUMAN_ACTIVITY_PARITY_CASES])
 def test_human_activity_parity_with_scheduler(conn, seed):
     aid = seed(conn)
     new = resolve_mention_lifecycle(conn, aid)
-    old = has_human_event_after(conn, "T1", _entry(conn, aid))
+    old = _old_human_event_after(conn, "T1", _entry(conn, aid))
 
     assert new.human_activity is old
 
@@ -836,6 +991,28 @@ def test_lifecycle_module_is_registered():
     assert "mention_lifecycle" in services.__all__
     assert services.mention_lifecycle.resolve_mention_lifecycle is (
         resolve_mention_lifecycle)
+
+
+def test_lifecycle_shares_scope_sql_with_timeline_helpers():
+    """Both modules read the same fragments from ``timeline_sql``."""
+    import anvil.services.mention_lifecycle as lifecycle
+    import anvil.services.tasks.timeline_sql as timeline_sql
+
+    assert lifecycle._mention_scope_sql is timeline_sql._mention_scope_sql
+    assert lifecycle._activity_after_sql is timeline_sql._activity_after_sql
+
+
+@pytest.mark.parametrize("module", [
+    "anvil.services.tasks",
+    "anvil.services.tasks.timeline",
+    "anvil.services.mention_lifecycle",
+])
+def test_modules_import_without_cycle(module):
+    """Fresh-process imports catch a cycle regardless of entry order."""
+    proc = subprocess.run(
+        [sys.executable, "-c", f"import {module}"],
+        capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_reason_constants_have_stable_values():
