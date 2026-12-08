@@ -95,3 +95,101 @@ def test_list_drafts_filters_by_source_task(conn):
     assert len(only) == 1
     assert only[0]["source_task"] == "T1"
     assert len(board_service.list_drafts(conn)) == 2
+
+
+def test_new_draft_supersedes_prior_pending_draft_and_todo(conn, monkeypatch):
+    """H5: only the newest draft for (source_task, kind) stays actionable."""
+    from anvil import config
+    from anvil.services import human_todos as ht
+    from anvil.services.human_todos import HumanTodoState
+
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
+    old = board_service.create_draft(
+        conn, goal="五子棋 v1", tree=TREE, created_by="human", source_task="T1")
+    ht.sync(conn)
+    conn.commit()
+    old_todo = ht.get(conn, ("board_draft", old["id"], "approve"))
+    assert old_todo.state is HumanTodoState.OPEN
+
+    newer_tree = {**TREE, "title": "五子棋 v2"}
+    new = board_service.create_draft(
+        conn, goal="五子棋 v2", tree=newer_tree, created_by="human",
+        source_task="T1")
+
+    assert board_service.get_draft(conn, old["id"])["status"] == "superseded"
+    assert board_service.get_draft(conn, new["id"])["status"] == "pending"
+    old_todo = ht.get(conn, old_todo.id)
+    assert old_todo.state is HumanTodoState.SUPERSEDED
+    assert old_todo.superseded_by == f"board_draft::{new['id']}::approve"
+    open_draft_todos = [t for t in ht.list_open(conn)
+                        if t.object_type == "board_draft"]
+    assert [t.object_id for t in open_draft_todos] == [new["id"]]
+
+
+def test_repeated_identical_draft_submission_is_idempotent(conn, monkeypatch):
+    """H5: resubmitting the same draft keeps one pending draft and one todo."""
+    from anvil import config
+    from anvil.services import human_todos as ht
+
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
+    first = board_service.create_draft(
+        conn, goal="五子棋 Web", tree=TREE, created_by="agent:pm",
+        source_task="T1")
+    second = board_service.create_draft(
+        conn, goal="五子棋 Web", tree=TREE, created_by="agent:pm",
+        source_task="T1")
+
+    assert second["id"] == first["id"]
+    pending = conn.execute(
+        "SELECT COUNT(*) AS n FROM board_drafts WHERE source_task='T1' "
+        "AND status='pending'").fetchone()["n"]
+    assert pending == 1
+    open_draft_todos = [t for t in ht.list_open(conn)
+                        if t.object_type == "board_draft"]
+    assert len(open_draft_todos) == 1
+
+
+def test_supersede_is_scoped_to_source_task_and_kind(conn):
+    """H5: a draft only supersedes its own (source_task, kind) peers."""
+    from anvil.util import now_iso as _now
+
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, created_at, updated_at) "
+        "VALUES ('T2','另一个任务','todo',?,?)", (_now(), _now()))
+    conn.commit()
+
+    t1 = board_service.create_draft(
+        conn, goal="五子棋 Web", tree=TREE, created_by="human",
+        source_task="T1")
+    t2 = board_service.create_draft(
+        conn, goal="五子棋 Web", tree=TREE, created_by="human",
+        source_task="T2")
+    suggestion = board_service.create_draft(
+        conn, goal="角色提案", tree={"suggested_roles": [{"slug": "helper"}]},
+        created_by="agent:pm", source_task="T1", kind="role_suggestion")
+
+    assert board_service.get_draft(conn, t1["id"])["status"] == "pending"
+    assert board_service.get_draft(conn, t2["id"])["status"] == "pending"
+    assert board_service.get_draft(conn, suggestion["id"])["status"] == "pending"
+
+
+def test_terminal_draft_decisions_resolve_their_todos(conn, monkeypatch):
+    """H5: approve/reject close the draft's open approval todo."""
+    from anvil import config
+    from anvil.services import human_todos as ht
+    from anvil.services.human_todos import HumanTodoState
+
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
+    approved = board_service.create_draft(
+        conn, goal="五子棋 Web", tree=TREE, created_by="human",
+        source_task="T1")
+    board_service.approve(conn, [approved["id"]])
+    approved_todo = ht.get(conn, ("board_draft", approved["id"], "approve"))
+    assert approved_todo.state is HumanTodoState.RESOLVED
+
+    rejected = board_service.create_draft(
+        conn, goal="另一版", tree={**TREE, "title": "另一版"},
+        created_by="human", source_task="T1")
+    board_service.reject(conn, rejected["id"])
+    rejected_todo = ht.get(conn, ("board_draft", rejected["id"], "approve"))
+    assert rejected_todo.state is HumanTodoState.RESOLVED

@@ -343,7 +343,7 @@ def _refresh_open(conn: sqlite3.Connection, existing: sqlite3.Row,
     current = {
         "blocking": bool(existing["blocking"]),
         "title": str(existing["title"] or ""),
-        "context_json": str(existing["context"] or "null"),
+        "context": str(existing["context"] or "null"),
         "expected_action": str(existing["expected_action"] or ""),
         "evidence_refs_json": str(existing["evidence_refs_json"] or "[]"),
         "provenance": str(existing["provenance"] or ""),
@@ -358,8 +358,13 @@ def _refresh_open(conn: sqlite3.Connection, existing: sqlite3.Row,
         # SLA due dates are set once and never slid by a producer retry. Rows
         # materialized before H11 get their default filled in from created_at.
         fields = dict(fields, due_at=current["due_at"] or _default_due_at(existing))
-    changes = {key: value for key, value in fields.items()
-               if current.get(key) != value}
+    # ``fields`` carries the insert-time helper key ``context_json``; the
+    # materialized column is ``context``.
+    changes = {}
+    for key, value in fields.items():
+        column = "context" if key == "context_json" else key
+        if current.get(column) != value:
+            changes[column] = value
     if not changes:
         return _row_to_todo(existing)
     assignments = ", ".join(f"{column}=?" for column in changes)

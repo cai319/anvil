@@ -96,6 +96,26 @@ async def test_create_and_apply_safe_revision(client, app):
     assert steps["F1"]["depends_on"] == ["P1.auth2.decide"]
 
 
+async def test_repeated_revision_submission_is_idempotent(client, app):
+    """H5: retrying the same revision yields one draft and one notification."""
+    wid = await _seed(client, app, "T-REV-IDEMPOTENT")
+    body = {"intent": INTENT, "rationale": "切片反馈"}
+
+    first = await client.post(
+        f"{API}/workflows/{wid}/revisions", headers=auth_headers(), json=body)
+    assert first.status_code == 201, first.text
+    second = await client.post(
+        f"{API}/workflows/{wid}/revisions", headers=auth_headers(), json=body)
+    assert second.status_code == 201, second.text
+    assert second.json()["id"] == first.json()["id"]
+
+    inbox = (await client.get(f"{API}/inbox", headers=human_headers())).json()
+    draft_items = [i for i in inbox["items"] if i["kind"] == "draft"]
+    assert [i["id"] for i in draft_items] == [f"draft:{first.json()['id']}"]
+    notices = [i for i in inbox["items"] if i["kind"] == "notification"]
+    assert len(notices) == 1
+
+
 async def test_revision_requires_restart_is_rejected_at_creation(client, app):
     wid = await _seed(client, app, "T-REV-UNSAFE")
     conn = open_conn(app.state.db_path)
