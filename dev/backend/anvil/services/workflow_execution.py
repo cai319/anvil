@@ -973,13 +973,41 @@ def _submit_step_locked(conn: sqlite3.Connection, wid: str, step_id: str, role: 
     if step.get("kind") == "plan_slices":
         raise ConflictError(
             f"step {step_id} is a plan_slices step; use `anvil step plan`")
-    try:
-        normalized = reviews.normalize_evidence(evidence) if evidence is not None else []
-    except reviews.EvidenceError as exc:
-        raise ConflictError(f"evidence_invalid: {exc}")
+    # 证据 seam：evidence_required 步骤严格解析（可访问性/sha256），缺失时从
+    # 当前 run 的 worktree、沙箱产物、显式交付件与已有 packet 回填；只有解析
+    # 不到任何有效证据时才拒绝提交。非必需步骤保留既有的声明式证据契约
+    # （deliverables/历史写入依赖任意安全 ref，如未落盘路径或待过滤链接）。
+    from . import evidence as evidence_service
+
+    effective_run_id = run_id or step.get("run_id")
+    requires_evidence = bool(step.get("evidence_required"))
+    if evidence is not None and requires_evidence:
+        try:
+            normalized = evidence_service.resolve(
+                conn, evidence, task_id=wf["task_id"],
+                run_id=effective_run_id).as_entries()
+        except evidence_service.EvidenceResolutionError as exc:
+            raise reviews.EvidenceError(f"{exc.code}: {exc.message}") from exc
+    elif evidence is not None:
+        try:
+            normalized = reviews.normalize_evidence(evidence)
+        except reviews.EvidenceError as exc:
+            raise ConflictError(f"evidence_invalid: {exc}")
+    else:
+        normalized = []
+    if requires_evidence and not normalized:
+        candidates = evidence_service.autofill(
+            conn, task_id=wf["task_id"], step_id=step_id,
+            run_id=effective_run_id)
+        normalized = evidence_service.resolve_best_effort(
+            conn, candidates, task_id=wf["task_id"],
+            run_id=effective_run_id).as_entries()
     if step.get("evidence_required") and not normalized:
         raise ConflictError(
-            f"evidence_required: step {step_id} requires at least one evidence item")
+            f"evidence_missing: step {step_id} requires evidence; provide a JSON "
+            "array like [{\"kind\":\"file|artifact|job|url\",\"ref\":\"...\","
+            "\"sha256\":\"...\"}] pointing at a run worktree file, sandbox job "
+            "artifact, or task deliverable, or produce an artifact for autofill")
     # #33 产物落盘门禁：设计/契约步骤按共享分支校验 branch/commit/文件指纹。
     # 提交前完成校验（失败即不落库），门步骤记录证据后进入人工审核再复验。
     task_row = conn.execute(

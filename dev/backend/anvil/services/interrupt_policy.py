@@ -255,7 +255,8 @@ def _hint_risk_critical(hints: Mapping[str, Any]) -> bool:
     return str(hints.get("risk_level") or "").strip().lower() == "critical"
 
 
-def _gating_facts(request: InterruptRequest, step: dict | None,
+def _gating_facts(conn: sqlite3.Connection, request: InterruptRequest,
+                  step: dict | None,
                   packet: dict | None) -> list[str]:
     facts: list[str] = []
     reversible_db = step is not None and not bool(step.get("reversible", 1))
@@ -272,7 +273,9 @@ def _gating_facts(request: InterruptRequest, step: dict | None,
         # module; keep the package edge out of the import-time graph.
         from . import reviews
 
-        for trigger in reviews.escalation_triggers(step or {}, packet):
+        for trigger in reviews.escalation_triggers(
+                step or {}, packet, conn=conn, task_id=request.task_id,
+                run_id=request.run_id):
             if trigger not in facts:
                 facts.append(trigger)
     return facts
@@ -370,7 +373,7 @@ def _evaluate(conn: sqlite3.Connection,
 
     _workflow, step, run, _finding, packet = _resolve_facts(conn, request)
 
-    gating = _gating_facts(request, step, packet)
+    gating = _gating_facts(conn, request, step, packet)
 
     candidate_results: list[dict] = []
     first_available: RecoveryAction | None = None

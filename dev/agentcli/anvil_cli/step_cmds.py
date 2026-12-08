@@ -157,6 +157,9 @@ def step_decide(
     verdicts_file: str = typer.Option(
         "", "--verdicts-file",
         help="逐项验收判定 JSON 文件（manual 项必需；引擎 verdict 不可覆盖）"),
+    evidence_file: str = typer.Option(
+        "", "--evidence-file",
+        help="证据 JSON 文件（数组：{kind: file|artifact|job|url, ref, sha256?}）"),
     json_out: bool = typer.Option(False, "--json"),
 ):
     """决策角色通过或打回 decision 步骤（只能二选一）。"""
@@ -185,6 +188,15 @@ def step_decide(
             _usage_error("--verdicts-file 顶层必须是 JSON 数组",
                          "每项 {id, status, evidence_refs}。")
         body["verdicts"] = verdicts
+    if evidence_file:
+        try:
+            body["evidence"] = json.loads(_read_text_file(evidence_file))
+        except (OSError, json.JSONDecodeError) as exc:
+            _usage_error(f"无法读取 --evidence-file: {exc}",
+                         "证据 JSON 顶层必须是数组。")
+        if not isinstance(body["evidence"], list):
+            _usage_error("--evidence-file 顶层必须是 JSON 数组",
+                         "每项 {kind: file|artifact|job|url, ref, sha256?}。")
     out = _call("POST", f"/api/v1/workflows/{workflow_id}/steps/{step_id}/decide", body)
     if json_out:
         _emit(out, True)

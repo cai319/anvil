@@ -56,7 +56,8 @@ def decide_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str | No
                 reasons: list[str] | None = None,
                 override_reason: str | None = None,
                 acknowledge_stale: bool = False,
-                verdicts: list[dict] | None = None) -> dict:
+                verdicts: list[dict] | None = None,
+                evidence: list | None = None) -> dict:
     wf = get_workflow(conn, wid)
     task_id = wf["task_id"] if wf else None
     prepared_artifact = None
@@ -71,7 +72,7 @@ def decide_step(conn: sqlite3.Connection, wid: str, step_id: str, role: str | No
         return _decide_step_locked(
             conn, wid, step_id, role, approve, feedback, run_id, packet_id,
             rework_targets, reasons, override_reason, acknowledge_stale,
-            verdicts, prepared_artifact=prepared_artifact)
+            verdicts, prepared_artifact=prepared_artifact, evidence=evidence)
 
 
 def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
@@ -84,7 +85,8 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                         override_reason: str | None = None,
                         acknowledge_stale: bool = False,
                         verdicts: list[dict] | None = None,
-                        prepared_artifact: dict | None = None) -> dict:
+                        prepared_artifact: dict | None = None,
+                        evidence: list | None = None) -> dict:
     """决策角色 approve/reject 一个 decision 步骤。
 
     reject 时把 on_reject 闭包内的步骤重置为 pending，并把 decision 自身重置为 pending；
@@ -133,7 +135,19 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                 f"override_reason_required: human override of ai decision {step_id}")
         packet = reviews.ensure_packet(
             conn, wf, step, created_by=role or "system", commit=False)
-        approval_triggers = reviews.escalation_triggers(step, packet)
+        if evidence is not None:
+            from . import evidence as evidence_service
+
+            resolved = evidence_service.resolve(
+                conn, evidence, task_id=wf["task_id"],
+                run_id=run_id or step.get("run_id"))
+            entries = resolved.as_entries()
+            if entries:
+                reviews.attach_packet_evidence(conn, packet["id"], entries)
+                packet = reviews.latest_packet(conn, wid, step_id) or packet
+        approval_triggers = reviews.escalation_triggers(
+            step, packet, conn=conn, task_id=wf["task_id"],
+            run_id=step.get("run_id"))
         if approve and reviews.packet_has_stale_evidence(packet) \
                 and not acknowledge_stale and not override_reason:
             raise ConflictError(
@@ -412,7 +426,9 @@ def _escalate_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
     packet = reviews.ensure_packet(
         conn, wf, step, created_by=role or "system", commit=False)
     triggers = sorted(set(triggers or []) | set(
-        reviews.escalation_triggers(step, packet)))
+        reviews.escalation_triggers(
+            step, packet, conn=conn, task_id=wf["task_id"],
+            run_id=step.get("run_id"))))
     if step["run_id"]:
         runs_service.set_status(
             conn, step["run_id"], "completed", ended_at=now,

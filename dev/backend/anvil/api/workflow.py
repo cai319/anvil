@@ -480,13 +480,16 @@ def decide_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
             conn, wid, sid, auth.role, bool(body.get("approve")), body.get("feedback"),
             auth.run_id, body.get("packet_id"), body.get("rework_targets"),
             body.get("reasons"), body.get("override_reason"),
-            bool(body.get("acknowledge_stale")), body.get("verdicts"))
+            bool(body.get("acknowledge_stale")), body.get("verdicts"),
+            body.get("evidence"))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except services.evidence.EvidenceResolutionError as exc:
+        raise HTTPException(status_code=422, detail=exc.as_dict())
     events.publish("task", {"id": wf["task_id"], "kind": "step_decision", "slice_id": sid, "workflow_id": wid})
     return strip_deprecated_cycle_fields(wf)
 
