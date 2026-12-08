@@ -20,6 +20,7 @@ import sqlite3
 from .. import config
 from ..status_vocab import FINDING_STATUSES
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
+from . import permissions
 
 RISK_TYPES: dict[str, str] = {
     "injection": "注入",
@@ -286,25 +287,78 @@ def is_reviewer(conn: sqlite3.Connection, task_id: str, role: str | None) -> boo
     ).fetchone() is not None
 
 
-def _require_reviewer(conn: sqlite3.Connection, task_id: str, role: str | None) -> None:
-    if not is_reviewer(conn, task_id, role):
-        raise PermissionError("only the task's reviewers can write findings")
+def _is_task_member(conn: sqlite3.Connection, task_id: str,
+                    role: str | None) -> bool:
+    if not role:
+        return False
+    if conn.execute(
+            "SELECT 1 FROM task_assignees WHERE task_id=? AND role_slug=? LIMIT 1",
+            (task_id, role)).fetchone() is not None:
+        return True
+    return conn.execute(
+        "SELECT 1 FROM tasks WHERE id=? AND assignee=? LIMIT 1",
+        (task_id, role)).fetchone() is not None
 
 
-def _require_author(finding: dict, role: str | None) -> None:
-    """H2 actor rule: only the finding author may retract/rewrite it.
+def _permission_actor(conn: sqlite3.Connection, task_id: str,
+                      role: str | None, *,
+                      owns_step: bool = False) -> permissions.Actor:
+    """Project the DB actor facts into the pure permission seam."""
+    slug = str(role or "").strip()
+    if slug in ("", "human"):
+        return permissions.Actor(kind="human", role="human")
+    if slug == "system":
+        return permissions.Actor(kind="system", role="system")
+    return permissions.Actor(
+        kind="role", role=slug,
+        is_reviewer=is_reviewer(conn, task_id, slug),
+        is_assignee=_is_task_member(conn, task_id, slug),
+        owns_step=owns_step,
+    )
 
-    H10 will move these checks into ``permissions.can``; keeping them in one
-    place now makes that move mechanical.
-    """
-    if not role or str(finding.get("author_role")) != str(role):
-        raise PermissionError("only the finding author can perform this action")
+
+def _permission_stage(conn: sqlite3.Connection,
+                      task_id: str) -> permissions.Stage:
+    task = _task(conn, task_id)
+    return permissions.Stage(
+        task_id=task_id,
+        task_status=str(task["status"]) if task is not None else None)
 
 
-def _require_human(actor: str | None) -> None:
-    """H2: confirm/false-positive/request-changes remain human-only."""
-    if actor not in (None, "human"):
-        raise PermissionError("only a human can decide findings")
+def _permission_target(finding: dict) -> permissions.Target:
+    return permissions.Target(
+        type="finding", id=finding.get("id"), state=finding.get("status"),
+        author_role=finding.get("author_role"),
+        decided_by=finding.get("decided_by"),
+        decided_at=finding.get("decided_at"),
+        task_id=finding.get("task_id"))
+
+
+def _enforce(decision: permissions.PermissionDecision) -> None:
+    """Compatibility wrapper: policy decision -> H2 HTTP semantics."""
+    if decision.allowed:
+        return
+    if decision.kind == permissions.CONFLICT:
+        raise ConflictError(decision.reason)
+    raise PermissionError(decision.reason)
+
+
+def _require_reviewer(conn: sqlite3.Connection, task_id: str,
+                      role: str | None, *,
+                      action: str = "finding.create") -> None:
+    _enforce(permissions.can(
+        _permission_actor(conn, task_id, role), action,
+        permissions.Target(type="finding"),
+        _permission_stage(conn, task_id)))
+
+
+def _require_human(conn: sqlite3.Connection, task_id: str,
+                   actor: str | None, action: str) -> None:
+    """Human-only boundary expressed through the same policy table."""
+    _enforce(permissions.can(
+        _permission_actor(conn, task_id, actor), action,
+        permissions.Target(type="finding"),
+        _permission_stage(conn, task_id)))
 
 
 def reviewer_roles(conn: sqlite3.Connection, task_id: str) -> list[str]:
@@ -502,24 +556,13 @@ def update_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
                    role: str, payload: dict, *,
                    evidence=None, autofill_evidence: bool = False) -> dict:
     _enabled_task(conn, task_id)
-    _require_reviewer(conn, task_id, role)
+    _require_reviewer(conn, task_id, role, action="finding.edit")
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
         raise LookupError(finding_id)
-    status = str(finding["status"])
-    if status in ("draft", "changes_requested"):
-        pass
-    elif status == "submitted":
-        # H2: the author may correct a submitted finding until a human
-        # disposition exists. Other reviewers cannot rewrite it.
-        _require_author(finding, role)
-        if finding.get("decided_by") or finding.get("decided_at"):
-            raise ConflictError(
-                "finding already has a human disposition; request changes instead")
-    else:
-        raise ConflictError(
-            f"finding is {status}; only draft/changes_requested/submitted "
-            "without a human disposition can be edited")
+    _enforce(permissions.can(
+        _permission_actor(conn, task_id, role), "finding.edit",
+        _permission_target(finding), _permission_stage(conn, task_id)))
     _writable_board(conn, task_id, role)
     fields = _validate_partial(payload)
     # Execution coordinates are not finding form fields; accept them as an
@@ -554,12 +597,13 @@ def update_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
 def submit_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
                    role: str) -> dict:
     _enabled_task(conn, task_id)
-    _require_reviewer(conn, task_id, role)
+    _require_reviewer(conn, task_id, role, action="finding.submit")
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
         raise LookupError(finding_id)
-    if finding["status"] not in ("draft", "changes_requested"):
-        raise ConflictError(f"finding is {finding['status']}; cannot submit")
+    _enforce(permissions.can(
+        _permission_actor(conn, task_id, role), "finding.submit",
+        _permission_target(finding), _permission_stage(conn, task_id)))
     _writable_board(conn, task_id, role)
     _assert_reviewer_independent(
         conn, task_id, role, workflow_id=finding.get("workflow_id"),
@@ -585,11 +629,9 @@ def delete_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
         raise LookupError(finding_id)
-    if by not in (None, "human"):
-        _require_reviewer(conn, task_id, by)
-        if finding["status"] not in ("draft", "changes_requested"):
-            raise ConflictError(
-                "only draft/changes_requested findings can be deleted")
+    _enforce(permissions.can(
+        _permission_actor(conn, task_id, by), "finding.delete",
+        _permission_target(finding), _permission_stage(conn, task_id)))
     # 交付件只解绑、不删除：删除 finding 后它们回到任务交付件页。
     try:
         conn.execute(
@@ -606,13 +648,16 @@ def delete_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
 
 def _decide(conn: sqlite3.Connection, task_id: str, finding_id: str,
             decided_by: str, status: str, note: str | None) -> dict:
-    _require_human(decided_by)
+    action = ("finding.confirm" if status == "confirmed"
+              else "finding.false_positive")
+    _require_human(conn, task_id, decided_by, action)
     _enabled_task(conn, task_id)
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
         raise LookupError(finding_id)
-    if finding["status"] != "submitted":
-        raise ConflictError(f"finding is {finding['status']}; expected submitted")
+    _enforce(permissions.can(
+        _permission_actor(conn, task_id, decided_by), action,
+        _permission_target(finding), _permission_stage(conn, task_id)))
     now = now_iso()
     label = "确认真实问题" if status == "confirmed" else "标记误报"
     conn.execute(
@@ -650,15 +695,11 @@ def withdraw_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
         raise LookupError(finding_id)
-    _require_author(finding, role)
+    _enforce(permissions.can(
+        _permission_actor(conn, task_id, role), "finding.withdraw",
+        _permission_target(finding), _permission_stage(conn, task_id)))
     if finding["status"] == "withdrawn":
         return finding
-    if finding["status"] != "submitted":
-        raise ConflictError(
-            f"finding is {finding['status']}; only submitted findings can be withdrawn")
-    if finding.get("decided_by") or finding.get("decided_at"):
-        raise ConflictError(
-            "finding already has a human disposition; it can no longer be withdrawn")
     _writable_board(conn, task_id, role)
     now = now_iso()
     conn.execute(
@@ -713,15 +754,16 @@ def _apply_rework(conn: sqlite3.Connection, task_id: str, finding: dict,
 
 def request_changes(conn: sqlite3.Connection, task_id: str, finding_id: str,
                     by: str, note: str | None) -> dict:
-    _require_human(by)
+    _require_human(conn, task_id, by, "finding.request_changes")
     if not str(note or "").strip():
         raise FindingValidationError([], ["要求重新评估必须填写说明"])
     _enabled_task(conn, task_id)
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
         raise LookupError(finding_id)
-    if finding["status"] not in ("submitted", "confirmed", "false_positive"):
-        raise ConflictError(f"finding is {finding['status']}; cannot request changes")
+    _enforce(permissions.can(
+        _permission_actor(conn, task_id, by), "finding.request_changes",
+        _permission_target(finding), _permission_stage(conn, task_id)))
     return _apply_rework(
         conn, task_id, finding, by, note.strip(),
         action="finding.request_changes",
@@ -734,17 +776,15 @@ def contest_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
                     role: str, note: str | None) -> dict:
     """A reviewer contests another reviewer's submitted finding (role-to-role)."""
     _enabled_task(conn, task_id)
-    _require_reviewer(conn, task_id, role)
+    _require_reviewer(conn, task_id, role, action="finding.contest")
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
         raise LookupError(finding_id)
-    if str(finding.get("author_role")) == str(role):
-        raise ConflictError("reviewers cannot contest their own finding")
+    _enforce(permissions.can(
+        _permission_actor(conn, task_id, role), "finding.contest",
+        _permission_target(finding), _permission_stage(conn, task_id)))
     if finding["status"] == "changes_requested" and finding.get("decided_by") == role:
         return finding  # idempotent retry by the same contesting reviewer
-    if finding["status"] != "submitted":
-        raise ConflictError(
-            f"finding is {finding['status']}; only submitted findings can be contested")
     if not str(note or "").strip():
         raise FindingValidationError([], ["提出异议必须填写说明"])
     return _apply_rework(
@@ -759,16 +799,15 @@ def resubmit_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
                      role: str) -> dict:
     """Author returns a changes_requested finding to submitted."""
     _enabled_task(conn, task_id)
-    _require_reviewer(conn, task_id, role)
+    _require_reviewer(conn, task_id, role, action="finding.resubmit")
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
         raise LookupError(finding_id)
-    _require_author(finding, role)
+    _enforce(permissions.can(
+        _permission_actor(conn, task_id, role), "finding.resubmit",
+        _permission_target(finding), _permission_stage(conn, task_id)))
     if finding["status"] == "submitted":
         return finding  # idempotent retry
-    if finding["status"] != "changes_requested":
-        raise ConflictError(
-            f"finding is {finding['status']}; only changes_requested can be resubmitted")
     _writable_board(conn, task_id, role)
     _assert_reviewer_independent(
         conn, task_id, role, workflow_id=finding.get("workflow_id"),
@@ -845,7 +884,7 @@ def _only_acceptance_step_open(conn: sqlite3.Connection, workflow_id: str) -> bo
 def complete_board(conn: sqlite3.Connection, task_id: str, role: str,
                    summary: str) -> dict:
     _enabled_task(conn, task_id)
-    _require_reviewer(conn, task_id, role)
+    _require_reviewer(conn, task_id, role, action="finding_board.complete")
     summary = str(summary or "").strip()
     if not summary:
         raise FindingValidationError(["summary"], ["问题板完成说明不能为空"])
