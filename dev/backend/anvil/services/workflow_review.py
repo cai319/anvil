@@ -7,7 +7,10 @@ from .. import config, run_status
 from ..sandbox import job_status
 from ..util import ConflictError, jdumps, jloads, now_iso, parse_utc
 from ..workflow_limits import UNLIMITED_REWORK
-from . import dossier, leases, ledger, reviews, slice_decisions, workflow_state
+from . import (
+    dossier, interrupt_policy, leases, ledger, reviews, slice_decisions,
+    workflow_state,
+)
 from .mention_intent import MentionContext, payload_with_intent
 from .task_readiness import ReadinessPhase, evaluate_task_readiness
 from .workflow_common import (
@@ -871,6 +874,40 @@ def _replan_slice_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                     else "replan_limit_escalated")
             detail = ("; ".join(f"{w['id']}:{w['type']}" for w in weakening)
                       if weakening else f"slice already replanned {count} time(s)")
+            # 先咨询打断必要性并 shadow 记录（同事务，不额外 commit）。弱化是
+            # 正式人工门禁：hint 标 irreversible 且不提供恢复候选，永不被降级。
+            hints: dict = {}
+            if weakening:
+                hints["irreversible"] = True
+            elif "reversible" in scope:
+                hints["irreversible"] = not bool(scope.get("reversible"))
+            interrupt_request = interrupt_policy.InterruptRequest(
+                task_id=wf["task_id"],
+                producer="workflow_review.replan_slice",
+                kind=interrupt_policy.InterruptKind.REPLAN,
+                requested_strength=interrupt_policy.InterruptStrength.ASK,
+                workflow_id=wid,
+                slice_id=_step_cycle(scope),
+                step_id=scope["step_id"],
+                message=reason,
+                hints=hints,
+                recovery_candidates=(
+                    () if weakening
+                    else (interrupt_policy.RecoveryAction.RETRY,)),
+            )
+            decision = interrupt_policy.evaluate_interrupt(
+                conn, interrupt_request)
+            interrupt_policy.record_interrupt_decision(
+                conn, interrupt_request, decision)
+            if (getattr(config, "INTERRUPT_POLICY_REPLAN_ENFORCE", False)
+                    and decision.disposition
+                    is interrupt_policy.InterruptDisposition.LOCAL_RECOVERY
+                    and decision.recovery
+                    is interrupt_policy.RecoveryAction.RETRY):
+                conn.commit()
+                raise ConflictError(
+                    "replan_local_recovery: retry "
+                    f"{scope['step_id']} instead of a human replan")
             # 事件名刻意不含 replan：检查台账只把真正应用的 replan 计入指标，
             # 升级人工的尝试单独审计，不虚增 replan 次数。
             ledger.emit(
