@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from .. import config
 from ..util import jloads, now_iso, seconds_since
 from . import memory as memory_service, mention_intent, mention_lifecycle
 
@@ -64,17 +65,174 @@ def _acknowledged_ids(conn: sqlite3.Connection) -> set[str]:
         return set()
 
 
-def acknowledge(conn: sqlite3.Connection, item_id: str, actor: str) -> None:
-    """人工确认一条仅通知条目已阅；只允许 notification: 前缀。"""
-    item_id = str(item_id or "").strip()
-    if not item_id.startswith("notification:"):
-        raise ValueError("only notification items can be acknowledged")
+def _record_acknowledgement(conn: sqlite3.Connection, item_id: str,
+                            actor: str) -> None:
     conn.execute(
         "INSERT INTO inbox_acknowledgements (item_id, acknowledged_by, acknowledged_at) "
         "VALUES (?,?,?) ON CONFLICT(item_id) DO UPDATE SET "
         "acknowledged_by=excluded.acknowledged_by, "
         "acknowledged_at=excluded.acknowledged_at",
         (item_id, actor or "human", now_iso()))
+
+
+def _adapter_enabled() -> bool:
+    """HumanTodo adapter needs both the inbox switch and persistence."""
+    return bool(getattr(config, "HUMAN_TODO_INBOX", False)
+                and getattr(config, "HUMAN_TODO_WRITE", False))
+
+
+def _todo_source(todo) -> str:
+    context = todo.context if isinstance(todo.context, dict) else {}
+    source = context.get("source")
+    if source:
+        return str(source)
+    provenance = str(todo.provenance or "")
+    return provenance.split(":", 1)[1] if ":" in provenance else ""
+
+
+# Source -> legacy inbox ``kind`` so existing UI partitions keep working.
+_TODO_SOURCE_KINDS = {
+    "slice_decision": "slice_decision",
+    "decision": "decision",
+    "acceptance": "decision",
+    "gate": "gate",
+    "finding": "finding",
+    "finding_board": "finding",
+    "board_draft": "draft",
+    "task_review": "review",
+    "clarification": "clarification",
+    "mention_reply": "mention",
+    "notice": "notification",
+}
+
+
+def _todo_item_id(todo) -> str:
+    source = _todo_source(todo)
+    object_id = str(todo.object_id)
+    if source == "task_review":
+        return f"review:{object_id}"
+    if source == "gate":
+        return f"gate:{object_id}"
+    if source in ("decision", "acceptance"):
+        return f"decision:{object_id}"
+    if source == "slice_decision":
+        return f"slice_decision:{object_id}"
+    if source == "board_draft":
+        return f"draft:{object_id}"
+    if source == "finding_board":
+        return f"finding:{object_id}"
+    if source == "finding":
+        return f"finding_item:{object_id}"
+    if source == "clarification":
+        return f"clarification:{object_id}"
+    if source == "mention_reply":
+        return f"mention:{todo.task_id}:{object_id}"
+    if source == "notice":
+        return f"notification:{todo.task_id}:{object_id}"
+    return f"{todo.kind.value}:{todo.id}"
+
+
+def _todo_item(todo) -> dict:
+    """Map a HumanTodo onto the additive InboxItemOut shape."""
+    context = todo.context if isinstance(todo.context, dict) else {}
+    source = _todo_source(todo)
+    sender = context.get("role_slug") or context.get("sender")
+    meta = {key: value for key, value in context.items() if key != "source"}
+    meta.update({
+        "todo_id": todo.id,
+        "todo_kind": todo.kind.value,
+        "object_type": todo.object_type,
+        "object_id": todo.object_id,
+        "action": todo.action,
+        "blocking": todo.blocking,
+        "expected_action": todo.expected_action,
+    })
+    detail = (context.get("question") or context.get("message")
+              or todo.expected_action or "")
+    return {
+        "id": _todo_item_id(todo),
+        "kind": _TODO_SOURCE_KINDS.get(source, todo.kind.value),
+        "title": todo.title,
+        "detail": detail,
+        "task_id": todo.task_id,
+        "created_at": todo.created_at,
+        "actor": sender,
+        "actor_kind": _actor_kind(sender),
+        "role_slug": context.get("role_slug"),
+        "meta": meta,
+        "todo_id": todo.id,
+        "todo_kind": todo.kind.value,
+        "object_type": todo.object_type,
+        "object_id": todo.object_id,
+        "action": todo.action,
+        "blocking": todo.blocking,
+        "due_at": todo.due_at,
+        "expected_action": todo.expected_action,
+        "evidence_refs": list(todo.evidence_refs),
+    }
+
+
+def _collect_from_todos(conn: sqlite3.Connection) -> dict:
+    """Adapter: L1+L2 in the main list, L4 in the notice area, L3 excluded."""
+    from . import human_todos
+
+    human_todos.sync(conn)
+    conn.commit()
+    todos = human_todos.list_open(
+        conn, kinds=["l1_gate", "l2_request", "l4_notice"])
+    items = [_todo_item(todo) for todo in todos]
+    _attach_task_titles(conn, items)
+    items.sort(key=lambda item: item["created_at"] or "", reverse=True)
+    notice_count = sum(1 for item in items if item["todo_kind"] == "l4_notice")
+    count = sum(1 for item in items
+                if item["todo_kind"] in ("l1_gate", "l2_request")
+                and item["blocking"])
+    return {"count": count, "notice_count": notice_count, "items": items}
+
+
+def _todo_for_ack(conn: sqlite3.Connection, item_id: str, todo_id: str):
+    from . import human_todos
+
+    if todo_id:
+        todo = human_todos.get(conn, todo_id)
+        if todo is not None:
+            return todo
+    if item_id:
+        todo = human_todos.get(conn, item_id)
+        if todo is not None:
+            return todo
+        for candidate in human_todos.list_open(conn):
+            if _todo_item_id(candidate) == item_id:
+                return candidate
+    return None
+
+
+def acknowledge(conn: sqlite3.Connection, item_id: str, actor: str, *,
+                todo_id: str | None = None) -> None:
+    """人工确认一条仅通知条目已阅。
+
+    With the HumanTodo adapter on, this resolves an ``l4_notice`` todo; L1/L2
+    todos reject the ack (they resolve through their business action). Without
+    the adapter the legacy ``notification:`` prefix rule is unchanged.
+    """
+    item_id = str(item_id or "").strip()
+    todo_id = str(todo_id or "").strip()
+    if _adapter_enabled():
+        todo = _todo_for_ack(conn, item_id, todo_id)
+        if todo is not None:
+            from . import human_todos
+
+            human_todos.ack(conn, todo.id, by=actor or "human")
+            legacy_id = _todo_item_id(todo)
+            if legacy_id.startswith("notification:"):
+                # Keep the legacy predicate/table in sync so a later fallback
+                # to the old collectors does not resurrect the notice.
+                _record_acknowledgement(conn, legacy_id, actor)
+            conn.commit()
+            return
+    if not item_id.startswith("notification:"):
+        raise ValueError("only notification items can be acknowledged")
+    _record_acknowledgement(conn, item_id, actor)
     conn.commit()
 
 
@@ -83,7 +241,14 @@ def collect(conn: sqlite3.Connection) -> dict:
 
     ``count`` 只统计真正需要人类动作的条目；仅通知条目计入 ``notice_count``，
     但仍出现在 ``items`` 中，交给收件箱的「通知」分区展示和手动「已阅」。
+
+    With ``HUMAN_TODO_INBOX`` and ``HUMAN_TODO_WRITE`` both on, the main view
+    is an adapter over ``human_todos`` (L1+L2) with L4 in the notice area. When
+    writes are off the legacy collectors remain the source of truth.
     """
+    if _adapter_enabled():
+        return _collect_from_todos(conn)
+
     items: list[dict] = []
     items.extend(_reviews(conn))
     items.extend(_delegations(conn))

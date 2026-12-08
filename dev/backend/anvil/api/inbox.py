@@ -29,12 +29,14 @@ def ack_inbox_item(body: dict,
                    auth: Auth = Depends(require_human)):
     """人工确认一条仅通知条目已阅（不唤醒任何角色）。"""
     item_id = str(body.get("item_id") or "").strip()
-    if not item_id.startswith("notification:"):
+    todo_id = str(body.get("todo_id") or "").strip() or None
+    if not item_id and not todo_id:
         raise HTTPException(
             status_code=400,
             detail="only notification items can be acknowledged")
     try:
-        services.inbox.acknowledge(conn, item_id, auth.role or "human")
+        services.inbox.acknowledge(
+            conn, item_id, auth.role or "human", todo_id=todo_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"ok": True, "item_id": item_id}
+    return {"ok": True, "item_id": todo_id or item_id}

@@ -15,9 +15,8 @@ pytest.importorskip("anvil.main")
 from anvil import config as app_config  # noqa: E402
 from anvil.db import open_conn  # noqa: E402
 from anvil.services import mention_intent  # noqa: E402
-from anvil.services import tasks as tasks_service  # noqa: E402
 from anvil.services import workflow as wf_service  # noqa: E402
-from anvil.util import ConflictError, now_iso  # noqa: E402
+from anvil.util import now_iso  # noqa: E402
 from tests.conftest import (  # noqa: E402
     API, auth_headers, human_headers, interrupt_audits, role_payload,
     runtime_payload, task_payload,
@@ -376,31 +375,37 @@ async def test_decision_policy_flag_off_keeps_decision_and_audits(
     assert payload["decision_id"] == items[0]["id"]
 
 
-async def test_decision_policy_retry_available_uses_local_recovery(
+async def test_decision_policy_retry_available_never_downgrades(
         client, seeded, monkeypatch):
+    """H12: a retry budget does not turn a formal L1 gate into local recovery."""
     app = seeded
     monkeypatch.setattr(
         app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
         raising=False)
     setup = await _setup_slice(client, app, "T-P3B-LOCAL")
 
-    with pytest.raises(ConflictError) as exc:
-        await _decision_mention(client, setup)
+    r = await _decision_mention(client, setup)
+    assert r.status_code == 200, r.text
 
-    assert "decision_local_recovery: retry" in str(exc.value)
-    assert await _decisions(client, setup["task_id"]) == []
+    items = await _decisions(client, setup["task_id"])
+    assert len(items) == 1 and items[0]["state"] == "pending"
     conn = _open(app)
     try:
-        assert _timeline_mentions(conn, setup["task_id"]) == []
+        payload = _timeline_mentions(conn, setup["task_id"])[-1]
     finally:
         conn.close()
+    assert payload["decision_id"] == items[0]["id"]
+
+    # Policy still runs for shadow audit/metrics, but cannot change behavior.
     audits = _interrupt_audits(app)
     assert len(audits) == 1
-    assert audits[0]["disposition"] == "local_recovery"
+    assert audits[0]["kind"] == "slice_decision"
+    assert audits[0]["requested_strength"] == "decide"
 
 
-async def test_decision_policy_downgrades_to_question_mention(
+async def test_decision_policy_exhausted_recovery_never_downgrades(
         client, seeded, monkeypatch):
+    """H12: even with local recovery exhausted, ``--decision`` stays formal."""
     app = seeded
     monkeypatch.setattr(
         app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
@@ -411,18 +416,19 @@ async def test_decision_policy_downgrades_to_question_mention(
     r = await _decision_mention(client, setup)
     assert r.status_code == 200, r.text
 
-    # No pending decision: the question is asked as a mention instead.
-    assert await _decisions(client, setup["task_id"]) == []
+    items = await _decisions(client, setup["task_id"])
+    assert len(items) == 1 and items[0]["state"] == "pending"
 
     conn = _open(app)
     try:
         payload = _timeline_mentions(conn, setup["task_id"])[-1]
     finally:
         conn.close()
-    assert payload.get("decision_id") is None
+    assert payload["decision_id"] == items[0]["id"]
     assert payload["reply_required"] is True
     resolved = mention_intent.resolve(payload)
-    assert resolved.intent is mention_intent.MentionIntent.ASK
+    # The card is the formal DECIDE gate, not a free-text ASK mention.
+    assert resolved.intent is mention_intent.MentionIntent.DECIDE
     assert (resolved.question_block.status
             is mention_intent.QuestionBlockStatus.RENDERABLE)
     assert resolved.question_block.questions
@@ -474,22 +480,3 @@ async def test_decision_policy_notify_still_rejects_both_flags(
     assert _interrupt_audits(app) == []
 
 
-async def test_decision_policy_audit_rolls_back_with_failed_mention(
-        client, seeded, monkeypatch):
-    """The audit rides the mention transaction while no decision is created."""
-    app = seeded
-    monkeypatch.setattr(
-        app_config, "INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", True,
-        raising=False)
-    setup = await _setup_slice(client, app, "T-P3B-TX")
-    _exhaust_recovery(app, setup)
-
-    def boom(*args, **kwargs):
-        raise RuntimeError("mention write failed")
-
-    monkeypatch.setattr(tasks_service, "mention", boom)
-    with pytest.raises(RuntimeError):
-        await _decision_mention(client, setup)
-
-    assert _interrupt_audits(app) == []
-    assert await _decisions(client, setup["task_id"]) == []

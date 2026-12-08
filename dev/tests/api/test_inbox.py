@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
 
@@ -799,9 +800,31 @@ async def test_mention_policy_flag_off_keeps_reply_and_writes_audit(
     assert audits[0]["disposition"] == "notify"
 
 
+async def test_mention_policy_without_todo_inbox_stays_shadow(
+        client, seeded, app, monkeypatch, caplog):
+    """H12: enforcement requires the HumanTodo inbox adapter, else shadow only."""
+    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", False)
+    await _new_task(client, "T-P3A-SHADOW")
+
+    with caplog.at_level(logging.WARNING):
+        r = await _human_mention(client, "T-P3A-SHADOW", need_reply=True)
+    assert r.status_code == 200, r.text
+
+    # Unchanged P3a-off behavior: a reply-required mention stays a todo.
+    body = await _inbox(client)
+    assert body["count"] == 1 and body["notice_count"] == 0
+    audits = _interrupt_audits(app)
+    assert len(audits) == 1
+    assert audits[0]["disposition"] == "notify"
+    assert any("HUMAN_TODO_INBOX" in record.getMessage()
+               for record in caplog.records)
+
+
 async def test_mention_policy_downgrades_reply_to_notification(
         client, seeded, app, monkeypatch):
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
     await _new_task(client, "T-P3A-DOWN")
 
     r = await _human_mention(client, "T-P3A-DOWN", need_reply=True)
@@ -816,6 +839,7 @@ async def test_mention_policy_downgrades_reply_to_notification(
 async def test_mention_policy_gating_hint_keeps_reply_required(
         client, seeded, app, monkeypatch):
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
     await _new_task(client, "T-P3A-IRREV")
 
     r = await _human_mention(
@@ -830,6 +854,7 @@ async def test_mention_policy_gating_hint_keeps_reply_required(
 async def test_mention_policy_park_only_stays_a_parked_notification(
         client, seeded, app, monkeypatch):
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
     await _new_task(client, "T-P3A-PARK")
 
     r = await client.post(
@@ -847,6 +872,7 @@ async def test_mention_policy_park_only_stays_a_parked_notification(
 async def test_mention_policy_ignores_unknown_hint_shapes(
         client, seeded, app, monkeypatch):
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
     await _new_task(client, "T-P3A-HINTS")
 
     r = await _human_mention(
@@ -907,6 +933,7 @@ async def test_mention_policy_retry_available_uses_local_recovery(
         client, seeded, app, monkeypatch):
     """A reply-required mention in a run context defers to local retry."""
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
     await _new_task(client, "T-P3A-RETRY")
     setup = _setup_slice_run(app, "T-P3A-RETRY")
 
@@ -927,6 +954,7 @@ async def test_mention_policy_retry_available_uses_local_recovery(
 async def test_mention_policy_retry_exhausted_asks_for_reply(
         client, seeded, app, monkeypatch):
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
     await _new_task(client, "T-P3A-EXHAUST")
     setup = _setup_slice_run(app, "T-P3A-EXHAUST")
     _exhaust_recovery(app, setup)
@@ -947,6 +975,7 @@ async def test_mention_policy_ask_upgrades_default_notification(
         client, seeded, app, monkeypatch):
     """ASK on a gating fact turns a default notification into a reply."""
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
     await _new_task(client, "T-P3A-UPGRADE")
 
     r = await _human_mention(
@@ -960,10 +989,11 @@ async def test_mention_policy_ask_upgrades_default_notification(
     assert item["meta"]["reply_required"] is True
 
 
-async def test_mention_policy_leaves_decision_escalation_to_p3b(
+async def test_mention_policy_leaves_decision_to_formal_l1_gate(
         client, seeded, app, monkeypatch):
-    """The P3a mention flag does not alter the decision branch; P3b owns it."""
+    """H12: the mention flag never downgrades a formal ``--decision`` gate."""
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
     await _new_task(client, "T-P3A-DEC")
     setup = _setup_slice_run(app, "T-P3A-DEC")
 
@@ -977,7 +1007,7 @@ async def test_mention_policy_leaves_decision_escalation_to_p3b(
                                  headers=human_headers())
     assert decisions.status_code == 200, decisions.text
     assert len(decisions.json()) == 1
-    # P3b records a shadow slice_decision audit even while its flag is off.
+    # The formal gate records a shadow slice_decision audit; enforcement is gone.
     audits = _interrupt_audits(app)
     assert len(audits) == 1
     assert audits[0]["kind"] == "slice_decision"
@@ -998,3 +1028,153 @@ async def test_mention_policy_audit_rolls_back_with_failed_mention(
         await _human_mention(client, "T-P3A-TX", need_reply=True)
 
     assert _interrupt_audits(app) == []
+
+
+# ---------------------------------------------------------------------------
+# H4: inbox as a HumanTodo adapter
+# ---------------------------------------------------------------------------
+
+from anvil.services import human_todos as human_todos_service  # noqa: E402
+
+
+def _enable_todo_adapter(monkeypatch, *, inbox=True, write=True) -> None:
+    monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", inbox)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_WRITE", write)
+
+
+async def _todo_item(client, *, kind: str) -> dict:
+    body = await _inbox(client)
+    return next(i for i in body["items"] if i["kind"] == kind)
+
+
+async def test_todo_inbox_adapter_maps_fields_and_separates_notices(
+        client, seeded, monkeypatch):
+    _enable_todo_adapter(monkeypatch)
+    await client.post("/api/v1/tasks", json=task_payload(id="T-AD-REV"),
+                      headers=auth_headers())
+    await client.patch("/api/v1/tasks/T-AD-REV", json={"status": "in_review"},
+                       headers=human_headers())
+    await client.post("/api/v1/tasks", json=task_payload(id="T-AD-L2"),
+                      headers=auth_headers())
+    await client.post("/api/v1/tasks/T-AD-L2/mention",
+                      json={"target": "human", "message": "需要拍板",
+                            "need_reply": True},
+                      headers=auth_headers("pm"))
+    await client.post("/api/v1/tasks", json=task_payload(id="T-AD-NOTICE"),
+                      headers=auth_headers())
+    await client.post("/api/v1/tasks/T-AD-NOTICE/mention",
+                      json={"target": "human", "message": "进度同步"},
+                      headers=auth_headers("pm"))
+
+    body = await _inbox(client)
+
+    assert body["count"] == 2
+    assert body["notice_count"] == 1
+    review = next(i for i in body["items"] if i["kind"] == "review")
+    mention = next(i for i in body["items"] if i["kind"] == "mention")
+    notice = next(i for i in body["items"] if i["kind"] == "notification")
+
+    assert review["todo_kind"] == "l1_gate"
+    assert review["object_type"] == "task"
+    assert review["object_id"] == "T-AD-REV"
+    assert review["action"] == "review"
+    assert review["blocking"] is True
+    assert review["due_at"] is None
+    assert review["expected_action"]
+    assert review["evidence_refs"] == []
+    assert review["todo_id"]
+    # Old fields survive the adapter.
+    for field in ("id", "kind", "title", "detail", "task_id", "created_at",
+                  "actor_kind"):
+        assert field in review
+
+    assert mention["todo_kind"] == "l2_request"
+    assert mention["object_type"] == "mention"
+    assert mention["action"] == "reply"
+    assert mention["blocking"] is True
+
+    assert notice["todo_kind"] == "l4_notice"
+    assert notice["action"] == "acknowledge_notice"
+    assert notice["blocking"] is False
+
+
+async def test_todo_inbox_adapter_excludes_l3_ops(client, seeded, app,
+                                                  monkeypatch):
+    _enable_todo_adapter(monkeypatch)
+    conn = open_conn(app.state.db_path)
+    try:
+        human_todos_service.upsert(
+            conn, "run", "RUN-OPS", "repair", "l3_ops",
+            title="修复孤儿 run")
+        conn.commit()
+    finally:
+        conn.close()
+
+    body = await _inbox(client)
+
+    assert body["count"] == 0
+    assert all(i.get("todo_kind") != "l3_ops" for i in body["items"])
+    assert all("RUN-OPS" != i.get("object_id") for i in body["items"])
+
+
+async def test_todo_inbox_adapter_ack_resolves_only_l4(
+        client, seeded, app, monkeypatch):
+    _enable_todo_adapter(monkeypatch)
+    await client.post("/api/v1/tasks", json=task_payload(id="T-AD-ACK"),
+                      headers=auth_headers())
+    await client.patch("/api/v1/tasks/T-AD-ACK", json={"status": "in_review"},
+                       headers=human_headers())
+    await client.post("/api/v1/tasks", json=task_payload(id="T-AD-ACK-N"),
+                      headers=auth_headers())
+    await client.post("/api/v1/tasks/T-AD-ACK-N/mention",
+                      json={"target": "human", "message": "仅通知"},
+                      headers=auth_headers("pm"))
+
+    body = await _inbox(client)
+    review = next(i for i in body["items"] if i["kind"] == "review")
+    notice = next(i for i in body["items"] if i["kind"] == "notification")
+
+    rejected = await client.post("/api/v1/inbox/ack",
+                                 json={"item_id": review["todo_id"]},
+                                 headers=human_headers())
+    assert rejected.status_code == 400
+    assert "l4_notice" in rejected.json()["detail"]
+
+    acked = await client.post("/api/v1/inbox/ack",
+                              json={"item_id": notice["todo_id"]},
+                              headers=human_headers())
+    assert acked.status_code == 200, acked.text
+
+    body = await _inbox(client)
+    assert body["notice_count"] == 0
+    assert body["count"] == 1
+
+    conn = open_conn(app.state.db_path)
+    try:
+        state = conn.execute(
+            "SELECT state FROM human_todos WHERE object_type='mention' "
+            "AND action='acknowledge_notice'").fetchone()["state"]
+        assert state == "resolved"
+    finally:
+        conn.close()
+
+
+async def test_todo_inbox_adapter_falls_back_when_write_disabled(
+        client, seeded, app, monkeypatch):
+    _enable_todo_adapter(monkeypatch, write=False)
+    await client.post("/api/v1/tasks", json=task_payload(id="T-AD-FALL"),
+                      headers=auth_headers())
+    await client.patch("/api/v1/tasks/T-AD-FALL", json={"status": "in_review"},
+                       headers=human_headers())
+
+    body = await _inbox(client)
+
+    review = next(i for i in body["items"] if i["kind"] == "review")
+    assert "todo_id" not in review
+    assert "todo_kind" not in review
+    conn = open_conn(app.state.db_path)
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM human_todos").fetchone()["n"] == 0
+    finally:
+        conn.close()

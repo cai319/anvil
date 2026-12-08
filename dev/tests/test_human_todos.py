@@ -476,3 +476,267 @@ def test_shadow_reports_drift_samples(conn, monkeypatch):
     assert report["differences"]["missing_in_inbox"]["count"] >= 1
     samples = report["differences"]["missing_in_inbox"]["samples"]
     assert any("finding::F-1::confirm" in sample for sample in samples)
+
+
+# ---------------------------------------------------------------------------
+# H4 sync: authoritative predicates -> materialized Todos
+# ---------------------------------------------------------------------------
+
+
+def _sync_enabled(monkeypatch) -> None:
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
+
+
+def _todo_count(conn) -> int:
+    return conn.execute("SELECT COUNT(*) AS n FROM human_todos").fetchone()["n"]
+
+
+def test_sync_is_shadow_only_when_write_flag_is_off(conn, monkeypatch):
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", False)
+    _shadow_task(conn, "T-GATE")
+    _shadow_workflow(conn, "W-GATE", "T-GATE")
+    _shadow_step(conn, "W-GATE", "STEP-G", status="submitted", gate=1)
+    conn.commit()
+
+    report = ht.sync(conn)
+
+    assert report["persisted"] is False
+    assert report["derived"] >= 1
+    assert _todo_count(conn) == 0
+
+
+def test_sync_materializes_derived_todos_and_is_idempotent(conn, monkeypatch):
+    _seed_all_shadow_sources(conn, monkeypatch)
+    _sync_enabled(monkeypatch)
+
+    first = ht.sync(conn)
+
+    assert first["persisted"] is True
+    assert first["created"] == first["derived"] > 0
+    assert _todo_count(conn) == first["derived"]
+
+    second = ht.sync(conn)
+
+    assert second["created"] == 0
+    assert second["updated"] == 0
+    assert second["reopened"] == 0
+    assert second["resolved"] == 0
+    assert second["expired"] == 0
+    assert second["superseded"] == 0
+    assert _todo_count(conn) == first["derived"]
+
+
+def test_sync_updates_the_same_todo_when_predicate_fields_change(
+        conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-UPD")
+    _shadow_workflow(conn, "W-UPD", "T-UPD")
+    _shadow_step(conn, "W-UPD", "STEP-U", status="submitted", gate=1)
+    conn.commit()
+
+    ht.sync(conn)
+    todo = ht.get(conn, ("workflow_step", "W-UPD:STEP-U", "review"))
+    assert todo.state is HumanTodoState.OPEN
+
+    conn.execute(
+        "UPDATE workflow_steps SET title='new title' "
+        "WHERE workflow_id='W-UPD' AND step_id='STEP-U'")
+    conn.commit()
+    report = ht.sync(conn)
+
+    updated = ht.get(conn, todo.id)
+    assert report["updated"] == 1
+    assert "new title" in updated.title
+    assert _todo_count(conn) == 1
+
+
+def test_sync_resolves_todo_when_business_action_completes(conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-GATE")
+    _shadow_workflow(conn, "W-GATE", "T-GATE")
+    _shadow_step(conn, "W-GATE", "STEP-G", status="submitted", gate=1)
+    conn.commit()
+
+    ht.sync(conn)
+    todo = ht.get(conn, ("workflow_step", "W-GATE:STEP-G", "review"))
+    assert todo.state is HumanTodoState.OPEN
+
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' "
+        "WHERE workflow_id='W-GATE' AND step_id='STEP-G'")
+    conn.commit()
+
+    report = ht.sync(conn)
+
+    assert report["resolved"] >= 1
+    assert ht.get(conn, todo.id).state is HumanTodoState.RESOLVED
+
+
+@pytest.mark.parametrize("status,archived_at", [
+    ("done", None), ("closed", None), ("in_progress", NOW)])
+def test_sync_expires_todos_when_task_is_terminal(
+        conn, monkeypatch, status, archived_at):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-F")
+    _shadow_finding(conn, "F-1", "T-F")
+    conn.commit()
+
+    ht.sync(conn)
+    todo = ht.get(conn, ("finding", "F-1", "confirm"))
+    assert todo.state is HumanTodoState.OPEN
+
+    conn.execute(
+        "UPDATE tasks SET status=?, archived_at=? WHERE id='T-F'",
+        (status, archived_at))
+    conn.commit()
+
+    report = ht.sync(conn)
+
+    assert report["expired"] >= 1
+    assert ht.get(conn, todo.id).state is HumanTodoState.EXPIRED
+
+
+def test_sync_expires_workflow_step_todos_when_workflow_is_terminal(
+        conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-WF")
+    _shadow_workflow(conn, "W-WF", "T-WF")
+    _shadow_step(conn, "W-WF", "STEP-W", status="submitted", gate=1)
+    conn.commit()
+
+    ht.sync(conn)
+    todo = ht.get(conn, ("workflow_step", "W-WF:STEP-W", "review"))
+    assert todo.state is HumanTodoState.OPEN
+
+    conn.execute("UPDATE workflows SET status='terminated' WHERE id='W-WF'")
+    conn.commit()
+
+    report = ht.sync(conn)
+
+    assert report["expired"] >= 1
+    assert ht.get(conn, todo.id).state is HumanTodoState.EXPIRED
+
+
+def test_sync_supersedes_old_board_draft_todo(conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-DRAFT")
+    _shadow_draft(conn, "D-OLD", source_task="T-DRAFT")
+    conn.commit()
+
+    ht.sync(conn)
+    old = ht.get(conn, ("board_draft", "D-OLD", "approve"))
+    assert old.state is HumanTodoState.OPEN
+
+    conn.execute(
+        "INSERT INTO board_drafts (id, workspace_id, goal, tree_json, status, "
+        "source_task, created_at) VALUES (?,?,?,?,?,?,?)",
+        ("D-NEW", None, "goal new", "{}", "pending", "T-DRAFT", NOW))
+    conn.commit()
+
+    report = ht.sync(conn)
+
+    old = ht.get(conn, old.id)
+    new = ht.get(conn, ("board_draft", "D-NEW", "approve"))
+    assert report["superseded"] >= 1
+    assert old.state is HumanTodoState.SUPERSEDED
+    assert old.superseded_by == "board_draft::D-NEW::approve"
+    assert new.state is HumanTodoState.OPEN
+
+
+def test_sync_supersedes_old_decision_request_todo(conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-DEC")
+    _shadow_workflow(conn, "W-DEC", "T-DEC")
+    _shadow_decision_request(conn, "D-OLD", "T-DEC", "W-DEC", "SLICE-1")
+    conn.commit()
+
+    ht.sync(conn)
+    old = ht.get(conn, ("decision_request", "D-OLD", "answer"))
+    assert old.state is HumanTodoState.OPEN
+
+    conn.execute(
+        "UPDATE decision_requests SET state='superseded', superseded_by='D-NEW' "
+        "WHERE id='D-OLD'")
+    _shadow_decision_request(conn, "D-NEW", "T-DEC", "W-DEC", "SLICE-1")
+    conn.commit()
+
+    report = ht.sync(conn)
+
+    old = ht.get(conn, old.id)
+    new = ht.get(conn, ("decision_request", "D-NEW", "answer"))
+    assert report["superseded"] >= 1
+    assert old.state is HumanTodoState.SUPERSEDED
+    assert old.superseded_by == "decision_request::D-NEW::answer"
+    assert new.state is HumanTodoState.OPEN
+
+
+def test_sync_resolves_l2_mention_when_human_replies(conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-REPLY")
+    _shadow_mention(conn, "T-REPLY", "dev", "please decide", reply_required=True)
+    conn.commit()
+
+    ht.sync(conn)
+    activity_id = conn.execute("SELECT id FROM activities").fetchone()["id"]
+    todo = ht.get(conn, ("mention", str(activity_id), "reply"))
+    assert todo.state is HumanTodoState.OPEN
+    assert todo.kind is HumanTodoKind.L2_REQUEST
+
+    conn.execute(
+        "INSERT INTO activities (task_id, role_slug, kind, payload_json, "
+        "created_at) VALUES ('T-REPLY','human','comment','{}',?)", (NOW,))
+    conn.commit()
+
+    report = ht.sync(conn)
+
+    assert report["resolved"] >= 1
+    assert ht.get(conn, todo.id).state is HumanTodoState.RESOLVED
+
+
+def test_repeated_mentions_leave_only_one_open_l2_todo(conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-REPEAT")
+    _shadow_mention(conn, "T-REPEAT", "dev", "first ask", reply_required=True)
+    conn.commit()
+    ht.sync(conn)
+
+    _shadow_mention(conn, "T-REPEAT", "dev", "second ask", reply_required=True)
+    conn.commit()
+    report = ht.sync(conn)
+
+    open_l2 = ht.list_open(conn, kinds=["l2_request"])
+    assert len(open_l2) == 1
+    assert "second ask" in open_l2[0].title
+    assert report["created"] == 1
+
+
+# ---------------------------------------------------------------------------
+# H7: self-heal routes risky platform states to l3_ops (governance only)
+# ---------------------------------------------------------------------------
+
+def test_reconcile_l3_ops_are_visible_in_governance_not_business_inbox(conn):
+    from anvil.services import inbox, reconcile
+
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, scope_paths_json, acceptance_json, "
+        "created_at, updated_at) VALUES ('T1','t','in_progress','[]','[]',?,?)",
+        (NOW, NOW))
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, started_at, "
+        "suspend_kind) VALUES ('R-wait','worker','T1','suspended',?, 'waiting_human')",
+        (NOW,))
+    conn.commit()
+
+    result = reconcile.self_heal(conn)
+
+    assert result["ops"]["waiting_human"] == 1
+    ops = ht.list_open(conn, kinds=["l3_ops"])
+    assert [(t.object_type, t.object_id, t.action) for t in ops] == [
+        ("run", "R-wait", "repair")]
+    # Governance-only: not part of the L1/L2 business list, not an L4 notice.
+    assert ht.list_open(conn, kinds=["l1_gate", "l2_request", "l4_notice"]) == []
+    inbox_items = inbox.collect(conn)["items"]
+    assert not any(item.get("kind") == "l3_ops" for item in inbox_items)
+    assert not any("R-wait" in str(item.get("id")) for item in inbox_items)
+    actions = _audit_actions(conn)
+    assert "human_todo.created" in actions
