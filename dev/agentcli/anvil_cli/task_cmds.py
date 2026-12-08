@@ -152,6 +152,11 @@ def task_cmd(
         help="mention：答复某条 slice 级人工决策的 decision_id（human 可用；"
              "不传时仅在唯一 pending 时自动匹配）",
         rich_help_panel="执行 / 协作"),
+    mention_id: str = typer.Option(
+        None, "--mention-id",
+        help="mention-edit/mention-withdraw：要修改或撤回的 @human 提及 activity id"
+             "（仅作者可操作，且仅在该提及仍 live、无人类回应时有效）",
+        rich_help_panel="执行 / 协作"),
     summary: str = typer.Option(
         None, "--summary",
         help="submit：摘要（结论 + 交付件清单；让非技术读者看懂；涉及交付件时"
@@ -227,10 +232,11 @@ def task_cmd(
     json_out: bool = typer.Option(False, "--json", help="输出 JSON",
                                   rich_help_panel="输出"),
 ):
-    """anvil task <list|show|delegations|create|assign|reviewers|claim|unclaim|heartbeat|submit|comment|mention|clarify|dispatch|delegation-requests|delegation-request|delegation-consume|artifact-sync|delegation-accept|delegation-reject|cancel|reopen|delete|block|archive|unarchive|knowledge-list|knowledge-write|knowledge-delete|deliverable> …"""
+    """anvil task <list|show|delegations|create|assign|reviewers|claim|unclaim|heartbeat|submit|comment|mention|mention-edit|mention-withdraw|clarify|dispatch|delegation-requests|delegation-request|delegation-consume|artifact-sync|delegation-accept|delegation-reject|cancel|reopen|delete|block|archive|unarchive|knowledge-list|knowledge-write|knowledge-delete|deliverable> …"""
     tid = target or DEFAULT_TASK
     needs_target = {"show", "delegations", "delegation-list", "note",
                     "claim", "unclaim", "heartbeat", "submit", "comment", "mention",
+                    "mention-edit", "mention-withdraw",
                     "dispatch", "delegation-accept", "delegation-reject",
                     "delegation-requests", "delegation-request",
                     "delegation-consume", "artifact-sync",
@@ -241,12 +247,13 @@ def task_cmd(
         _usage_error(
             f"task {action} 需要任务 id",
             "传入 <id>，或设置 ANVIL_TASK_ID；例如 `anvil task show T-0001`。")
-    if message is not None and action not in ("comment", "mention", "dispatch"):
+    if message is not None and action not in (
+            "comment", "mention", "mention-edit", "dispatch"):
         _usage_error(
             f"task {action} 不支持 --message",
-            "comment/mention 用位置参数或 --message；submit 用 --summary；"
+            "comment/mention/mention-edit 用位置参数或 --message；submit 用 --summary；"
             "create 用 --description。运行 `anvil task -h` 查看示例。")
-    message_channel = action in ("comment", "mention", "dispatch")
+    message_channel = action in ("comment", "mention", "mention-edit", "dispatch")
     message_path = message_file or (file if message_channel else None)
     if (message_path or stdin_input) and not message_channel:
         _usage_error(
@@ -556,6 +563,29 @@ def task_cmd(
         if force:
             payload["force"] = True
         method, path = "POST", f"/api/v1/tasks/{tid}/mention"
+    elif action == "mention-edit":
+        if not mention_id:
+            _usage_error(
+                "task mention-edit 需要 --mention-id <activity-id>",
+                "先 `anvil task show <task-id> --json` 找到 @human 提及 id；"
+                "只有作者可在该提及仍 live（无人类回应、未撤回）时编辑。")
+        if not body_text:
+            _usage_error(
+                "task mention-edit 需要新正文",
+                "例如 `anvil task mention-edit T-0001 --mention-id 42 "
+                "--message \"补充说明\"`；仅作者且提及仍 live 时可编辑。")
+        payload = {"message": body_text}
+        method, path = "PATCH", f"/api/v1/tasks/{tid}/mentions/{mention_id}"
+    elif action == "mention-withdraw":
+        if not mention_id:
+            _usage_error(
+                "task mention-withdraw 需要 --mention-id <activity-id>",
+                "例如 `anvil task mention-withdraw T-0001 --mention-id 42`；"
+                "仅作者且提及仍 live（无人类回应、未撤回）时可撤回，"
+                "撤回后相关待办消失。")
+        method, path = "POST", (
+            f"/api/v1/tasks/{tid}/mentions/{mention_id}/withdraw")
+        payload = {}
     elif action == "clarify":
         if not file:
             _usage_error(
@@ -690,7 +720,8 @@ def task_cmd(
         _usage_error(
             f"unknown task action: {action}",
             "可用动作: list/show/create/assign/reviewers/claim/unclaim/heartbeat/"
-            "submit/comment/mention/dispatch/delegation-requests/delegation-request/"
+            "submit/comment/mention/mention-edit/mention-withdraw/dispatch/"
+            "delegation-requests/delegation-request/"
             "delegation-consume/artifact-sync/delegation-accept/delegation-reject/"
             "cancel/reopen/delete/block/archive/unarchive/"
             "knowledge-list/knowledge-write/knowledge-delete/deliverable。"

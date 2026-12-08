@@ -71,6 +71,12 @@ TASK_EPILOG = """\b
           [--decision]                  在 slice 上请求人工决策（--to human）
                                         可附 anvil-questions 块；无块=通用回复卡
           [--reply-to <decision-id>]    答复该 slice 的待决策（human）
+  mention-edit <id> --mention-id <activity-id> "新正文"
+                                        编辑自己仍 live 的 @human 提及（保留原活动 id；
+                                        仅作者，人类已回应/已撤回/任务终态时拒绝）
+  mention-withdraw <id> --mention-id <activity-id>
+                                        撤回自己仍 live 的 @human 提及；相关待办消失
+                                        （仅作者，时间窗同 mention-edit）
   clarify <id> --file <brief.json>      更新规划前澄清简报草稿（不确认、不跳过）
   dispatch <id> --to <role> "正文"      创建来源 task 下的派遣子任务（不阻塞，submit 即 done）
           [--cycle-id C1] [--context-mode dispatch] [--acceptance "a;b"]

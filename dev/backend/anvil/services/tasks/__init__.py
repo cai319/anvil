@@ -60,6 +60,7 @@ from .timeline import (
     _timeline_row,
     comment,
     context_note,
+    edit_mention,
     has_mention_after,
     last_mention,
     last_mention_index,
@@ -69,6 +70,7 @@ from .timeline import (
     timeline,
     timeline_events,
     waiting_for_human,
+    withdraw_mention,
 )
 from .transition import (
     _active_run_for_role,

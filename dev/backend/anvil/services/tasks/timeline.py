@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import sqlite3
 
-from ...util import ConflictError, jloads
+from ...util import ConflictError, jdumps, jloads, now_iso
 from .. import ledger, mention_intent
 from .. import mention_lifecycle
+from ._common import _audit
 from .query import get
 from .timeline_sql import _activity_after_sql, _mention_scope_sql
 
@@ -225,6 +226,199 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
     conn.commit()
     return get(conn, tid)
 
+# --- mention edit / withdraw (H8) ------------------------------------------
+
+
+def _mention_activity(conn: sqlite3.Connection, mention_id: int) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT id, task_id, role_slug, payload_json, created_at "
+        "FROM activities WHERE id=? AND kind='mention'", (int(mention_id),)
+    ).fetchone()
+    if row is None:
+        raise LookupError(mention_id)
+    return row
+
+
+def _permission_actor(conn: sqlite3.Connection, task_id: str,
+                      actor: str | None) -> "permissions.Actor":
+    from .. import permissions
+
+    slug = str(actor or "").strip()
+    if slug in ("", "human"):
+        return permissions.Actor(kind="human", role="human")
+    if slug == "system":
+        return permissions.Actor(kind="system", role="system")
+    is_assignee = conn.execute(
+        "SELECT 1 FROM task_assignees WHERE task_id=? AND role_slug=? LIMIT 1",
+        (task_id, slug)).fetchone() is not None
+    if not is_assignee:
+        is_assignee = conn.execute(
+            "SELECT 1 FROM tasks WHERE id=? AND assignee=? LIMIT 1",
+            (task_id, slug)).fetchone() is not None
+    is_reviewer = conn.execute(
+        "SELECT 1 FROM task_reviewers WHERE task_id=? AND role_slug=? LIMIT 1",
+        (task_id, slug)).fetchone() is not None
+    return permissions.Actor(
+        kind="role", role=slug,
+        is_assignee=is_assignee, is_reviewer=is_reviewer)
+
+
+def _permission_stage(conn: sqlite3.Connection,
+                      task_id: str) -> "permissions.Stage":
+    from .. import permissions
+
+    row = conn.execute(
+        "SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()
+    return permissions.Stage(
+        task_id=task_id, task_status=str(row["status"]) if row is not None else None)
+
+
+def _authorize_mention_mutation(conn: sqlite3.Connection, row: sqlite3.Row,
+                                actor: str | None, action: str) -> dict:
+    """Apply the H10 mention matrix; return the current payload on success."""
+    from .. import permissions
+
+    payload = jloads(row["payload_json"], {})
+    if payload.get("target") != "human":
+        raise ConflictError(
+            "only @human mentions can be edited or withdrawn")
+    lifecycle = mention_lifecycle.resolve_mention_lifecycle(
+        conn, int(row["id"]), task_scoped=True)
+    decision = permissions.can(
+        _permission_actor(conn, row["task_id"], actor), action,
+        permissions.Target(
+            type="mention", id=str(row["id"]), state=lifecycle.state.value,
+            author_role=row["role_slug"], role_slug=row["role_slug"],
+            task_id=row["task_id"],
+            live=lifecycle.state is mention_lifecycle.MentionState.LIVE),
+        _permission_stage(conn, row["task_id"]))
+    if not decision.allowed:
+        if decision.kind == permissions.CONFLICT:
+            raise ConflictError(decision.reason)
+        raise PermissionError(decision.reason)
+    return payload
+
+
+def _mention_todo_fields(action: str, sender: str | None, message: str,
+                         mention_id: int) -> dict:
+    """The producer-shaped title/context for a mention's HumanTodo."""
+    who = sender or "角色"
+    if action == "acknowledge_notice":
+        return {
+            "kind": "l4_notice",
+            "blocking": False,
+            "title": f"{who}：{message[:80]}",
+            "context": {"source": "notice", "activity_id": str(mention_id),
+                        "sender": sender, "message": message,
+                        "reply_required": False, "notification": True},
+            "expected_action": "已阅该通知",
+        }
+    return {
+        "kind": "l2_request",
+        "blocking": True,
+        "title": f"{who} 请求回复：{message[:80]}",
+        "context": {"source": "mention_reply", "activity_id": str(mention_id),
+                    "sender": sender, "message": message,
+                    "reply_required": True},
+        "expected_action": "回复该角色",
+    }
+
+
+def _refresh_mention_todos(conn: sqlite3.Connection, row: sqlite3.Row,
+                           message: str) -> None:
+    """Refresh the title/context of the mention's open todo in place."""
+    from .. import human_todos
+
+    try:
+        todos = conn.execute(
+            "SELECT id, action, kind, provenance FROM human_todos "
+            "WHERE object_type='mention' AND object_id=? AND state='open'",
+            (str(row["id"]),)).fetchall()
+    except sqlite3.OperationalError:  # pragma: no cover - pre-H3 schema
+        return
+    for todo in todos:
+        fields = _mention_todo_fields(
+            str(todo["action"]), row["role_slug"], message, int(row["id"]))
+        human_todos.upsert(
+            conn, "mention", str(row["id"]), str(todo["action"]),
+            str(todo["kind"]), blocking=fields["blocking"],
+            title=fields["title"], context=fields["context"],
+            expected_action=fields["expected_action"],
+            task_id=row["task_id"],
+            provenance=str(todo["provenance"] or ""))
+
+
+def _resolve_mention_todos(conn: sqlite3.Connection, row: sqlite3.Row,
+                           actor: str) -> None:
+    """A withdrawal makes the related todo disappear, not just stale."""
+    from .. import human_todos
+
+    try:
+        todos = conn.execute(
+            "SELECT id FROM human_todos WHERE object_type='mention' "
+            "AND object_id=? AND state='open'", (str(row["id"]),)).fetchall()
+    except sqlite3.OperationalError:  # pragma: no cover - pre-H3 schema
+        return
+    for todo in todos:
+        human_todos.resolve(
+            conn, str(todo["id"]), by=actor, note="mention withdrawn")
+
+
+def edit_mention(conn: sqlite3.Connection, mention_id: int, *,
+                 actor: str | None, message: str) -> dict:
+    """Author edits a still-live ``@human`` mention in place.
+
+    The activity id is preserved (history is not rewritten as a new message);
+    the payload message and the related todo's title/context are refreshed.
+    """
+    row = _mention_activity(conn, mention_id)
+    current = _authorize_mention_mutation(conn, row, actor, "mention.edit")
+    message = str(message or "")
+    if not message.strip():
+        raise ConflictError("mention message is required")
+    target = str(current.get("target") or "human")
+    result = mention_intent.classify(
+        target=target, message=message,
+        need_reply=bool(current.get("reply_required")),
+        park=bool(current.get("park_run")),
+        decision_id=current.get("decision_id"),
+        event=current.get("event"))
+    updated = mention_intent.build_payload(
+        {**current, "message": message}, result)
+    conn.execute(
+        "UPDATE activities SET payload_json=? WHERE id=?",
+        (jdumps(updated), int(row["id"])))
+    _refresh_mention_todos(conn, row, message)
+    _audit(conn, actor, row["task_id"], "mention.edit",
+           {"mention_id": str(row["id"]), "message": message})
+    conn.commit()
+    return {"id": int(row["id"]), "task_id": row["task_id"],
+            "role_slug": row["role_slug"], "payload": updated}
+
+
+def withdraw_mention(conn: sqlite3.Connection, mention_id: int, *,
+                     actor: str | None) -> dict:
+    """Author withdraws a still-live ``@human`` mention.
+
+    The activity stays readable with ``withdrawn_at``/``withdrawn_by``;
+    ``mention_lifecycle`` reports ``suppressed(withdrawn)`` and the related
+    todo is resolved.
+    """
+    row = _mention_activity(conn, mention_id)
+    current = _authorize_mention_mutation(conn, row, actor, "mention.withdraw")
+    actor = str(actor or "human")
+    updated = {**current, "withdrawn_at": now_iso(), "withdrawn_by": actor}
+    conn.execute(
+        "UPDATE activities SET payload_json=? WHERE id=?",
+        (jdumps(updated), int(row["id"])))
+    _resolve_mention_todos(conn, row, actor)
+    _audit(conn, actor, row["task_id"], "mention.withdraw",
+           {"mention_id": str(row["id"])})
+    conn.commit()
+    return {"id": int(row["id"]), "task_id": row["task_id"],
+            "role_slug": row["role_slug"], "payload": updated}
+
+
 def notify_downstream(conn: sqlite3.Connection, tid: str) -> int:
     """任务 done 后，@提及依赖它的下游任务的参与角色，作为「可以开工」的交接信号。"""
     downstream = conn.execute("SELECT task_id FROM task_deps WHERE depends_on=?", (tid,)).fetchall()
@@ -329,8 +523,10 @@ def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
 
     lifecycle 的两个事实在这里这样用：``responded``（人类直接回应）与
     ``human_activity``（作用域内任何后续人类活动）都会放行；``superseded``
-    （角色 @ 回本角色，形成新的工作请求）同样放行。``suppressed`` 的事件清除
-    （step 恢复 / 简报确认 / 角色绑定）不释放 run，保持旧看门狗行为。
+    （角色 @ 回本角色，形成新的工作请求）同样放行；作者主动撤回
+    （``suppressed(withdrawn)``）也放行——请求已被取消，不应无限等待。
+    其它 ``suppressed`` 事件清除（step 恢复 / 简报确认 / 角色绑定）不释放 run，
+    保持旧看门狗行为。
     """
     if not task_id:
         return False
@@ -353,7 +549,8 @@ def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
     return not (
         lc.responded
         or lc.human_activity
-        or lc.state is mention_lifecycle.MentionState.SUPERSEDED)
+        or lc.state is mention_lifecycle.MentionState.SUPERSEDED
+        or lc.reason == mention_lifecycle.WITHDRAWN)
 
 def timeline_events(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """timeline 的别名；避免调用方为了一个判断反复拼 audit/activities。"""

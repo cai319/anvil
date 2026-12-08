@@ -830,8 +830,8 @@ def _derive_mentions(conn: sqlite3.Connection) -> list[dict]:
         lifecycle = mention_lifecycle.resolve_mention_lifecycle(
             conn, int(row["aid"]), task_scoped=True)
         if lifecycle.responded or lifecycle.reason in (
-                mention_lifecycle.TERMINAL, mention_lifecycle.ARCHIVED,
-                mention_lifecycle.BRIEF_CONFIRMED):
+                mention_lifecycle.WITHDRAWN, mention_lifecycle.TERMINAL,
+                mention_lifecycle.ARCHIVED, mention_lifecycle.BRIEF_CONFIRMED):
             continue
         payload = jloads(row["payload_json"], {})
         message = str(payload.get("message") or "")
