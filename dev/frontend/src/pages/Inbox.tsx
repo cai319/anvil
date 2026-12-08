@@ -535,6 +535,12 @@ export function Inbox() {
         && it.detail && (
         <p className="inbox-row-detail-text">{it.detail}</p>
       )}
+      {it.meta?.invalid_question && (
+        <p className="inbox-row-detail-text">
+          <span className="inbox-meta-chip">问题块无效</span>{" "}
+          {it.meta.invalid_question}
+        </p>
+      )}
       {it.kind === "runtime_proposal" && (
         <>
           {(it.meta?.related_task_id || it.meta?.related_task_title) && (

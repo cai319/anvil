@@ -12,6 +12,8 @@ export interface InboxDraftMeta {
   event?: string | null;
   /** v1.82：这条 @human 是否需要人类回复；false = 仅通知。 */
   reply_required?: boolean;
+  /** v1.82：问题块格式无效时的诊断；仍可按文字回复。 */
+  invalid_question?: string;
   /** v1.82：仅通知条目标记（收件箱「通知」区）。 */
   notification?: boolean;
   // 待创建委派请求（#37）

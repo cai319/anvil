@@ -711,11 +711,9 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                 && role !== "human" && !SYSTEM_SENDERS[role]);
               const showClarify = Boolean(questionCard && isClarifyMessage);
               const showQuestions = Boolean(questionCard && !showClarify);
-              // @human 默认仅通知；显式 reply_required、决策/问题块/澄清
-              // 才需要回复。旧 payload 没有标记时按结构信号推断。
-              const replyRequired = d.replyRequired
-                ?? Boolean(decisionCard || hasQuestions || d.clarify
-                  || isClarifyMessage);
+              // backend resolved flag is the single source of truth (v1.82);
+              // the UI never infers reply semantics from payload shape.
+              const replyRequired = d.replyRequired === true;
               const questionTerminal = Boolean(
                 task?.status === "done" || task?.status === "closed"
                 || task?.archived_at);
@@ -870,6 +868,17 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                         renderMentionText(noteText, roleTokens)
                       )}
                     </div>
+                    {d.mention === "human" && d.invalidQuestion && (
+                      <div className="thread-invalid-question" role="alert">
+                        <strong>问题块格式无效</strong>
+                        <div className="thread-invalid-question-diagnostic">
+                          {d.invalidQuestion}
+                        </div>
+                        <div>
+                          可直接文字回复，或让发送者重发合法问题块
+                        </div>
+                      </div>
+                    )}
                     {(showClarify || showQuestions) && clarifyParsed && (
                       <ClarifyQuestions
                         taskId={id}

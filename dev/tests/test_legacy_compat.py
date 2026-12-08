@@ -18,6 +18,7 @@ from anvil import db as db_module
 from anvil.db import connect
 from anvil.scheduler import Scheduler
 from anvil.services import slice_decisions
+from anvil.services import tasks as tasks_service
 from anvil.util import now_iso
 
 pytest.importorskip("anvil.graph")
@@ -92,6 +93,20 @@ def test_legacy_cycle_wait_blocks_only_its_own_slice(tmp_path, monkeypatch):
     assert ("R1", "resume") not in orch.pumped
     # 同一旧 cycle 的兄弟 slice S2 不被 S1 的等待牵连。
     assert ("R2", "resume") in orch.pumped
+
+
+def test_legacy_plain_mention_resolves_as_parked_notification(tmp_path, monkeypatch):
+    """Legacy plain @human: a notification on read, but still parks the old run."""
+    conn, _sched, _orch = _scheduler(tmp_path, monkeypatch)
+    _seed(conn)
+
+    last = tasks_service.last_mention(
+        conn, "T1", "dev", slice_key="A", step_id="S1")
+    assert last is not None
+    assert last["payload"]["reply_required"] is False
+    assert last["payload"]["park_run"] is True
+    assert tasks_service.waiting_for_human(
+        conn, "T1", "dev", slice_key="A", step_id="S1") is True
 
 
 def test_legacy_wait_is_cleared_by_human_reply(tmp_path, monkeypatch):

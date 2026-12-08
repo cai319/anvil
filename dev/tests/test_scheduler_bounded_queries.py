@@ -10,6 +10,8 @@ Acceptance covered here:
 """
 from __future__ import annotations
 
+import json
+
 from anvil import config
 from anvil.db import open_conn
 from anvil.scheduler import Scheduler
@@ -48,6 +50,17 @@ def _seed_run(conn, run_id="R-B", task_id="T-B", status="suspended", role="dev")
     conn.execute(
         "INSERT INTO runs (id, role_slug, task_id, status, started_at, timeout_seconds) "
         "VALUES (?,?,?,?,?,?)", (run_id, role, task_id, status, OLD, 3600))
+
+
+def _insert_mention(conn, payload, *, role="dev", task_id="T-B", ts=OLD,
+                    slice_key=None):
+    """Insert a raw activity row the way legacy writers did (no resolved flags)."""
+    cur = conn.execute(
+        "INSERT INTO activities (task_id, role_slug, run_id, kind, payload_json, "
+        "slice_key, created_at) VALUES (?,?,?,?,?,?,?)",
+        (task_id, role, "R-B", "mention", json.dumps(payload), slice_key, ts))
+    conn.commit()
+    return cur.lastrowid
 
 
 def _bulk_history(conn, task_id="T-B", count=400):
@@ -102,6 +115,90 @@ def test_waiting_for_human_does_not_load_full_timeline(tmp_path, monkeypatch):
     # A role reply after the @human releases the wait.
     tasks_service.mention(conn, "T-B", "tester", "dev", "answering for human")
     conn.commit()
+    assert tasks_service.waiting_for_human(conn, "T-B", "dev") is False
+    conn.close()
+
+
+def test_timeline_and_activities_resolve_legacy_human_mention(tmp_path, monkeypatch):
+    """Old rows without persisted flags read as a resolved notification + parked."""
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    _seed_task(conn)
+    _insert_mention(conn, {"target": "human", "message": "进度：已完成第一步"})
+
+    row = next(e for e in tasks_service.timeline(conn, "T-B") if e["kind"] == "mention")
+    assert row["payload"]["reply_required"] is False
+    assert row["payload"]["park_run"] is True
+    assert row["payload"]["intent"] == "notify"
+
+    activity = next(a for a in tasks_service.list_activities(conn, "T-B")
+                    if a["kind"] == "mention")
+    assert activity["payload"]["reply_required"] is False
+    assert activity["payload"]["park_run"] is True
+    assert activity["payload"]["intent"] == "notify"
+    conn.close()
+
+
+def test_timeline_uses_task_clarification_status_for_legacy_brief_confirm(
+        tmp_path, monkeypatch):
+    """The legacy brief-confirm heuristic keeps the task status as read context."""
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    _seed_task(conn)
+    conn.execute("UPDATE tasks SET clarification_status='in_progress' WHERE id='T-B'")
+    _insert_mention(conn, {"target": "human", "message": "请查看简报卡并确认或跳过"})
+
+    row = next(e for e in tasks_service.timeline(conn, "T-B") if e["kind"] == "mention")
+    assert row["payload"]["reply_required"] is True
+    assert row["payload"]["park_run"] is True
+    assert row["payload"]["intent"] == "ask"
+    conn.close()
+
+
+def test_last_mention_index_and_waiting_agree_on_legacy_parking(
+        tmp_path, monkeypatch):
+    """Legacy rows park; an explicit ``park_run=false`` row is not a wait."""
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    _seed_task(conn)
+    _insert_mention(conn, {"target": "human", "message": "progress"})
+
+    last = tasks_service.last_mention(conn, "T-B", "dev")
+    assert last is not None and last["payload"]["park_run"] is True
+    assert tasks_service.waiting_for_human(conn, "T-B", "dev") is True
+    timeline = tasks_service.timeline(conn, "T-B")
+    index = tasks_service.last_mention_index(timeline, "dev")
+    assert index is not None
+    assert timeline[index]["payload"]["message"] == "progress"
+
+    # A newer notification that explicitly does not park must be skipped by
+    # both bounded lookup and the timeline index scan.
+    _insert_mention(
+        conn, {"target": "human", "message": "FYI",
+               "reply_required": False, "park_run": False},
+        ts="2020-01-02T00:00:00+00:00")
+
+    last = tasks_service.last_mention(conn, "T-B", "dev")
+    assert last is not None and last["payload"]["message"] == "progress"
+    timeline = tasks_service.timeline(conn, "T-B")
+    index = tasks_service.last_mention_index(timeline, "dev")
+    assert index is not None
+    assert timeline[index]["payload"]["message"] == "progress"
+    assert tasks_service.waiting_for_human(conn, "T-B", "dev") is True
+    conn.close()
+
+
+def test_explicit_nonparking_mention_is_not_waiting(tmp_path, monkeypatch):
+    env = make_env(tmp_path, monkeypatch)
+    conn = open_conn(env["db_path"])
+    _seed_task(conn)
+    _insert_mention(
+        conn, {"target": "human", "message": "FYI",
+               "reply_required": False, "park_run": False})
+
+    assert tasks_service.last_mention(conn, "T-B", "dev") is None
+    assert tasks_service.last_mention_index(
+        tasks_service.timeline(conn, "T-B"), "dev") is None
     assert tasks_service.waiting_for_human(conn, "T-B", "dev") is False
     conn.close()
 

@@ -986,6 +986,27 @@ select { height: 34px; }
   font-size: 10px;
   font-weight: 600;
 }
+/* 无效问题块：可见诊断，同时保留文字回复入口（HumanReplyBox）。 */
+.thread-invalid-question {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--orange);
+  border-left: 3px solid var(--orange);
+  border-radius: 4px;
+  background: var(--paper-2);
+  color: var(--text-on-paper);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.thread-invalid-question strong { color: var(--ink-900); }
+.thread-invalid-question-diagnostic {
+  color: var(--text-on-paper-muted);
+  font-family: var(--mono, monospace);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
 .thread-scope-tag {
   display: inline-flex;
   align-items: center;

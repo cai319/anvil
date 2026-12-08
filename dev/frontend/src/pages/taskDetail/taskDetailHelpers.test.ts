@@ -100,6 +100,24 @@ describe("describe mention", () => {
     expect(view.parkRun).toBe(false);
   });
 
+  it("exposes the invalid-question diagnostic from the resolved payload", () => {
+    const view = describeEvent({
+      kind: "mention",
+      role: "pm",
+      payload: {
+        target: "human",
+        message: "请确认\n\n```anvil-questions\n{\"questions\": []}\n```",
+        reply_required: true,
+        park_run: true,
+        invalid_question: "anvil-questions has no renderable questions",
+      },
+    } as unknown as TimelineEvent);
+    expect(view.replyRequired).toBe(true);
+    expect(view.parkRun).toBe(true);
+    expect(view.invalidQuestion).toBe(
+      "anvil-questions has no renderable questions");
+  });
+
   it("still strips internal markers from ordinary comment bodies", () => {
     const view = describeEvent({
       kind: "comment",

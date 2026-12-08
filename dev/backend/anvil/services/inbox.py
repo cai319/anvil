@@ -7,7 +7,7 @@ from __future__ import annotations
 import sqlite3
 
 from ..util import jloads, now_iso, seconds_since
-from . import memory as memory_service, mention_semantics
+from . import memory as memory_service, mention_intent
 
 # 系统伪发送者：workflow 引擎/系统通知不是真实 Agent 角色。
 SYSTEM_SENDERS = {"workflow": "工作流引擎", "system": "系统"}
@@ -261,18 +261,6 @@ def _mention_handled(conn: sqlite3.Connection, r: sqlite3.Row) -> bool:
     return approved is not None
 
 
-def _mention_is_reply_required(r: sqlite3.Row, p: dict, msg: str) -> bool:
-    if mention_semantics.requires_reply(p, msg):
-        return True
-    # Legacy 简报确认消息没有结构化标记，但它是真正的待办。
-    return bool(
-        "reply_required" not in p
-        and r["clarification_status"] == "in_progress"
-        and "简报卡" in msg
-        and ("确认" in msg or "跳过" in msg)
-    )
-
-
 def _mention_display(r: sqlite3.Row, msg: str) -> tuple[str, str, str]:
     from . import slice_criteria
     sender = r["role_slug"] or "human"
@@ -308,7 +296,9 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             continue
         msg = str(p.get("message", ""))
         key = (r["task_id"], r["role_slug"] or "")
-        if _mention_is_reply_required(r, p, msg):
+        resolved = mention_intent.resolve(
+            p, msg, clarification_status=r["clarification_status"])
+        if resolved.reply_required:
             latest_reply[key] = r
         else:
             latest_notice[key] = r
@@ -375,13 +365,17 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
         detail = ("系统通知，请处理" if is_system
                   else "请在任务简报卡确认或跳过" if needs_brief_confirm
                   else "需要你回复后 agent 才继续")
+        resolved = mention_intent.resolve(
+            p, msg, clarification_status=r["clarification_status"])
         meta: dict = {
             "activity_id": str(r["aid"]),
             "sender": sender,
             "message": display_msg,
             "event": p.get("event"),
-            "reply_required": True,
+            "reply_required": resolved.reply_required,
         }
+        if resolved.invalid_question:
+            meta["invalid_question"] = resolved.invalid_question
         if needs_brief_confirm:
             meta["action_hint"] = "confirm_brief"
         out.append({
@@ -412,6 +406,18 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             continue
         sender, who, display_msg = _mention_display(r, msg)
         is_system = sender in SYSTEM_SENDERS
+        resolved = mention_intent.resolve(
+            p, msg, clarification_status=r["clarification_status"])
+        meta = {
+            "activity_id": str(r["aid"]),
+            "sender": sender,
+            "message": display_msg,
+            "event": p.get("event"),
+            "reply_required": resolved.reply_required,
+            "notification": True,
+        }
+        if resolved.invalid_question:
+            meta["invalid_question"] = resolved.invalid_question
         out.append({
             "id": item_id, "kind": "notification",
             "title": f"{who}：{display_msg}",
@@ -420,14 +426,7 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
             "created_at": r["created_at"],
             "actor": who,
             "actor_kind": _actor_kind(sender),
-            "meta": {
-                "activity_id": str(r["aid"]),
-                "sender": sender,
-                "message": display_msg,
-                "event": p.get("event"),
-                "reply_required": False,
-                "notification": True,
-            },
+            "meta": meta,
         })
     return out
 

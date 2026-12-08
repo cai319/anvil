@@ -1,9 +1,13 @@
 """Cindy 规划前澄清 API：dispatch 路由、门禁、确认/跳过、stale。"""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 pytest.importorskip("anvil.main")
+from anvil.db import open_conn  # noqa: E402
+from anvil.util import now_iso  # noqa: E402
 from tests.conftest import (  # noqa: E402
     API, auth_headers, human_headers, role_payload, runtime_payload, task_payload,
 )
@@ -467,6 +471,29 @@ async def test_clarify_flag_only_during_clarification_and_questions_remain_actio
 
 
 @pytest.mark.asyncio
+async def test_timeline_resolves_legacy_human_mention_flags(client, app, seeded):
+    """Legacy timeline rows expose resolved flags; the frontend stops inferring."""
+    tid = await _create_task(client, "T-TL-LEGACY")
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO activities (task_id, role_slug, kind, payload_json, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (tid, "pm", "mention",
+             json.dumps({"target": "human", "message": "进度：已完成第一步"}),
+             now_iso()))
+        conn.commit()
+    finally:
+        conn.close()
+
+    timeline = (await client.get(
+        f"{API}/tasks/{tid}/timeline", headers=auth_headers())).json()
+    row = next(e for e in timeline if e["kind"] == "mention")
+    assert row["payload"]["reply_required"] is False
+    assert row["payload"]["park_run"] is True
+    assert row["payload"]["intent"] == "notify"
+
+
 async def test_human_reply_to_cindy_restarts_planning_with_constraint(
         client, seeded):
     tid = await _create_task(client, "T-PLAN-REPLY")

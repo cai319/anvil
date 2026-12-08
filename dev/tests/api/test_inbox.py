@@ -515,6 +515,80 @@ async def test_inbox_plain_mention_is_notification_and_can_be_acknowledged(clien
     assert any(e["kind"] == "mention" for e in timeline.json())
 
 
+def _insert_legacy_mention(conn, task_id: str, payload: dict,
+                           *, role: str = "pm") -> None:
+    conn.execute(
+        "INSERT INTO activities (task_id, role_slug, kind, payload_json, created_at) "
+        "VALUES (?,?,?,?,?)",
+        (task_id, role, "mention", json.dumps(payload), now_iso()))
+    conn.commit()
+
+
+async def test_inbox_legacy_plain_mention_is_notification_and_timeline_resolved(
+        client, app, seeded):
+    """Legacy rows without flags read as notifications; timeline carries flags."""
+    await client.post("/api/v1/tasks", json=task_payload(id="T-LEGACY"),
+                      headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        _insert_legacy_mention(
+            conn, "T-LEGACY", {"target": "human", "message": "进度：已完成第一步"})
+    finally:
+        conn.close()
+
+    body = await _inbox(client)
+    assert body["count"] == 0 and body["notice_count"] == 1
+    item = next(i for i in body["items"] if i["kind"] == "notification")
+    assert item["task_id"] == "T-LEGACY"
+    assert item["meta"]["reply_required"] is False
+
+    timeline = await client.get("/api/v1/tasks/T-LEGACY/timeline",
+                                headers=human_headers())
+    row = next(e for e in timeline.json() if e["kind"] == "mention")
+    assert row["payload"]["reply_required"] is False
+    assert row["payload"]["park_run"] is True
+    assert row["payload"]["intent"] == "notify"
+
+
+async def test_inbox_legacy_actionable_event_is_mention(client, app, seeded):
+    await client.post("/api/v1/tasks", json=task_payload(id="T-EVT"),
+                      headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        _insert_legacy_mention(
+            conn, "T-EVT",
+            {"target": "human", "message": "预算用尽", "event": "run_cap_exceeded"})
+    finally:
+        conn.close()
+
+    body = await _inbox(client)
+    assert body["count"] == 1 and body["notice_count"] == 0
+    item = next(i for i in body["items"] if i["kind"] == "mention")
+    assert item["meta"]["reply_required"] is True
+
+
+async def test_inbox_invalid_question_block_is_mention_with_diagnostic(client, seeded):
+    await client.post("/api/v1/tasks", json=task_payload(id="T-BADQ"),
+                      headers=auth_headers())
+    invalid = "请确认\n\n```anvil-questions\n{\"questions\": []}\n```"
+    await client.post("/api/v1/tasks/T-BADQ/mention",
+                      json={"target": "human", "message": invalid},
+                      headers=auth_headers("pm"))
+
+    body = await _inbox(client)
+    item = next(i for i in body["items"] if i["kind"] == "mention")
+    assert item["meta"]["reply_required"] is True
+    assert item["meta"]["invalid_question"]
+
+    timeline = await client.get("/api/v1/tasks/T-BADQ/timeline",
+                                headers=human_headers())
+    row = next(e for e in timeline.json() if e["kind"] == "mention")
+    assert row["payload"]["reply_required"] is True
+    assert row["payload"]["park_run"] is True
+    assert row["payload"]["question_block"] == "invalid"
+    assert row["payload"]["invalid_question"]
+
+
 async def test_inbox_need_reply_creates_actionable_mention(client, seeded):
     await client.post("/api/v1/tasks", json=task_payload(id="T-ASK"),
                       headers=auth_headers())

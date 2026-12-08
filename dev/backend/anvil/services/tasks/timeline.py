@@ -8,14 +8,41 @@ from __future__ import annotations
 import sqlite3
 
 from ...util import ConflictError, jloads
-from .. import ledger, mention_semantics
+from .. import ledger, mention_intent, mention_semantics
 from .query import get
+
+
+def _clarification_status(conn: sqlite3.Connection, tid: str) -> str | None:
+    """Read the task's clarification stage once for legacy mention resolution."""
+    row = conn.execute(
+        "SELECT clarification_status FROM tasks WHERE id=?", (tid,)).fetchone()
+    return row["clarification_status"] if row is not None else None
+
+
+def _resolve_mention_payload(payload: dict,
+                             clarification_status: str | None) -> dict:
+    """Add resolved intent/flags/question diagnostic to a human @mention payload.
+
+    Persisted flags win; legacy rows are normalized through the single read-time
+    resolver.  ``build_payload`` writes the persisted subset (``reply_required``,
+    ``park_run``, ``invalid_question``); ``intent`` and the question-block status
+    are read-model-only additions.
+    """
+    result = mention_intent.resolve(
+        payload, clarification_status=clarification_status)
+    enriched = mention_intent.build_payload(payload, result)
+    enriched["intent"] = result.intent.value
+    enriched["question_block"] = result.question_block.status.value
+    return enriched
+
 
 def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """任务会话时间线：合并 audit（任务动作）与 activities（评论 + 运行事件），按时间排序。
 
     这是「任务即会话」视图的数据源——多角色围绕一个任务的认领/处理/评论/交接/运行全记录。
+    ``@human`` 提及在读取时统一解析意图与 parking 标志，前端不再自行推断。
     """
+    clarification_status = _clarification_status(conn, tid)
     out: list[dict] = []
     for r in conn.execute(
         "SELECT id, role_slug, task_id, NULL AS run_id, action AS kind, payload_json, created_at, "
@@ -29,11 +56,17 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
         "event_id, workflow_id, step_id, cycle_key, execution_no "
         "FROM activities WHERE task_id=? ORDER BY created_at, id", (tid,)
     ).fetchall():
-        out.append(_timeline_row("activity", r))
+        out.append(_timeline_row(
+            "activity", r, clarification_status=clarification_status))
     out.sort(key=lambda x: (x["ts"], x["key"]))
     return out
 
-def _timeline_row(src: str, r) -> dict:
+
+def _timeline_row(src: str, r, clarification_status: str | None = None) -> dict:
+    payload = jloads(r["payload_json"], {})
+    if (src == "activity" and r["kind"] == "mention"
+            and payload.get("target") == "human"):
+        payload = _resolve_mention_payload(payload, clarification_status)
     return {
         "key": f"{src}-{r['id']}",
         "ts": r["created_at"],
@@ -46,11 +79,13 @@ def _timeline_row(src: str, r) -> dict:
         "step_id": r["step_id"],
         "cycle_key": r["cycle_key"],
         "execution_no": r["execution_no"],
-        "payload": jloads(r["payload_json"], {}),
+        "payload": payload,
     }
+
 
 def list_activities(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """任务的评论 / @提及 / 运行迁移事件（与 audit 分离）。"""
+    clarification_status = _clarification_status(conn, tid)
     rows = conn.execute(
         "SELECT id, task_id, role_slug, run_id, kind, payload_json, created_at "
         "FROM activities WHERE task_id=? ORDER BY created_at, id", (tid,)
@@ -58,7 +93,10 @@ def list_activities(conn: sqlite3.Connection, tid: str) -> list[dict]:
     out = []
     for r in rows:
         d = dict(r)
-        d["payload"] = jloads(d.pop("payload_json"), {})
+        payload = jloads(d.pop("payload_json"), {})
+        if d["kind"] == "mention" and payload.get("target") == "human":
+            payload = _resolve_mention_payload(payload, clarification_status)
+        d["payload"] = payload
         out.append(d)
     return out
 
@@ -182,7 +220,7 @@ def last_mention_index(timeline: list[dict], role: str) -> int | None:
         event = timeline[index]
         if event.get("kind") != "mention" or event.get("role") != role:
             continue
-        if not mention_semantics.parks_run(event.get("payload") or {}):
+        if not mention_intent.resolve(event.get("payload") or {}).park_run:
             continue
         return index
     return None
@@ -223,9 +261,10 @@ def last_mention(conn: sqlite3.Connection, task_id: str, role: str, *,
     ``ORDER BY created_at DESC, id DESC LIMIT 1`` 只取一行。``slice_key`` /
     ``step_id`` / ``since`` 与 ``timeline`` 的过滤语义保持一致。
     """
+    # 仅通知不参与“还在等谁”的判定；legacy 没有 park_run 时保持旧行为。
+    # parked_sql() 与读时 resolve 的 parking 语义保持一致。
     clauses = ["task_id=?", "kind='mention'", "role_slug=?",
-               # 仅通知不参与“还在等谁”的判定；legacy 没有 park_run 时保持旧行为。
-               "COALESCE(json_extract(payload_json, '$.park_run'), 1) != 0"]
+               f"{mention_intent.parked_sql()} != 0"]
     params: list = [task_id, role]
     scope, scope_params = _mention_scope_sql(slice_key, step_id)
     clauses.extend(scope)
@@ -320,6 +359,11 @@ def waiting_for_human(conn: sqlite3.Connection, task_id: str | None,
     if last is None:
         return False
     payload = last.get("payload") or {}
+    # last_mention 已按 parking 语义过滤；显式 ``park_run=false`` 的提及不是等待。
+    # Legacy 纯文本 @human 没有标志，读时归一为 parked，故意保留旧 run 的挂起，
+    # 避免升级后调度器自动恢复仍在等人工的旧 planner run。
+    if not mention_intent.resolve(payload).park_run:
+        return False
     # 新 slice 级决策路径优先：决策提及不参与旧启发式。
     if payload.get("decision_id"):
         return False
