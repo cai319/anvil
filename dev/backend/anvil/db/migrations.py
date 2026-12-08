@@ -189,6 +189,19 @@ def _migrate_human_todos_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_finding_evidence_v1(conn: sqlite3.Connection) -> None:
+    """v1.83 H2: additive ``task_findings.evidence_json`` for resolved refs.
+
+    Idempotent, additive only; existing v5 databases keep opening without an
+    offline conversion (no ``SCHEMA_VERSION`` bump).
+    """
+    if _setting(conn, "schema.finding_evidence_v1"):
+        return
+    _add_column(conn, "task_findings", "evidence_json TEXT NOT NULL DEFAULT '[]'")
+    _set_setting(conn, "schema.finding_evidence_v1", "1")
+    conn.commit()
+
+
 def _migrate_task_deliverables_v1(conn: sqlite3.Connection) -> None:
     """任务交付件显式登记表（幂等建表，不升全局 SCHEMA_VERSION）。"""
     if _setting(conn, "schema.task_deliverables_v1"):

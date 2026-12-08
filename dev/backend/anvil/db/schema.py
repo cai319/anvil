@@ -42,6 +42,7 @@ from .migrations import (
     _migrate_delegation_scope_v1,
     _migrate_dispatch_child_v1,
     _migrate_dispatch_notify_v1,
+    _migrate_finding_evidence_v1,
     _migrate_finding_external_submit_v1,
     _migrate_human_todos_v1,
     _migrate_inbox_cursor_cycle_v1,
@@ -428,6 +429,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_human_todos_v1(conn)
     _migrate_task_deliverables_v1(conn)
     _migrate_finding_external_submit_v1(conn)
+    # v1.83 H2: additive finding evidence refs (no SCHEMA_VERSION bump).
+    _migrate_finding_evidence_v1(conn)
     _migrate_knowledge_hits_v1(conn)
     _migrate_task_workspace_v1(conn)
     _migrate_slice_context_v1(conn)

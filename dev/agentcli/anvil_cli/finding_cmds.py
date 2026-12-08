@@ -43,6 +43,9 @@ FINDING_TEMPLATE = {
     "fix_priority": "P1",
     "fix_suggestion": "修复建议",
     "confidence": 80,
+    # Optional H2 evidence refs, validated through the evidence seam.
+    # "evidence": [{"kind": "file", "ref": "reports/proof.txt"}],
+    # "evidence_autofill": False,
 }
 
 
@@ -108,10 +111,48 @@ def finding_update(
     task: str = typer.Option(None, "--task", help="任务 id（默认 $ANVIL_TASK_ID）"),
     json_out: bool = typer.Option(False, "--json"),
 ):
-    """更新 draft/changes_requested finding。"""
+    """更新 finding：draft/changes_requested，或作者在 human 处置前修正 submitted。"""
     tid = _finding_task(task)
     _emit(_call("PATCH", f"/api/v1/tasks/{tid}/findings/{finding_id}",
                 _read_json_file(file)), json_out)
+
+
+@finding_app.command("withdraw")
+def finding_withdraw(
+    finding_id: str = typer.Argument(...),
+    note: str = typer.Option(None, "--note", help="撤回说明"),
+    task: str = typer.Option(None, "--task", help="任务 id（默认 $ANVIL_TASK_ID）"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """作者撤回自己 submitted 且未被人处置的 finding（终态 withdrawn）。"""
+    tid = _finding_task(task)
+    _emit(_call("POST", f"/api/v1/tasks/{tid}/findings/{finding_id}/withdraw",
+                {"note": note}), json_out)
+
+
+@finding_app.command("contest")
+def finding_contest(
+    finding_id: str = typer.Argument(...),
+    note: str = typer.Option(..., "--note", help="异议说明（必填）"),
+    task: str = typer.Option(None, "--task", help="任务 id（默认 $ANVIL_TASK_ID）"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """reviewer 对他人的 submitted finding 提出异议并唤醒作者。"""
+    tid = _finding_task(task)
+    _emit(_call("POST", f"/api/v1/tasks/{tid}/findings/{finding_id}/contest",
+                {"note": note}), json_out)
+
+
+@finding_app.command("resubmit")
+def finding_resubmit(
+    finding_id: str = typer.Argument(...),
+    task: str = typer.Option(None, "--task", help="任务 id（默认 $ANVIL_TASK_ID）"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """作者在 changes_requested 后重新提交 finding。"""
+    tid = _finding_task(task)
+    _emit(_call("POST", f"/api/v1/tasks/{tid}/findings/{finding_id}/resubmit"),
+          json_out)
 
 
 @finding_app.command("submit")

@@ -61,6 +61,7 @@ export interface FindingArtifacts {
   poc_artifact_count: number;
   deliverables: DeliverableItem[];
   poc_jobs: FindingPocJob[];
+  evidence?: Record<string, unknown>[];
 }
 
 interface JunitSummary {

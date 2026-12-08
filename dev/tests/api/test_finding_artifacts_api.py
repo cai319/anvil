@@ -138,6 +138,8 @@ async def test_finding_artifacts_empty_structure(client, app):
         "task_id": tid, "finding_id": "F-empty", "count": 0,
         "deliverable_count": 0, "poc_artifact_count": 0,
         "deliverables": [], "poc_jobs": [],
+        # H2: resolved evidence is additive on the artifact view.
+        "evidence": [],
     }
 
 

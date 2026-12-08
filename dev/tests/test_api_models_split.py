@@ -87,7 +87,10 @@ from anvil import api_models
 # version-pinned `info.version`; no status values change.
 # Re-captured for H11: additive GET /hitl/metrics (HitlMetricsOut); no status
 # values or existing models change.
-OPENAPI_SHA256 = "4a80db7d44bd26396fd76acce3e1feedff9608d0eb16a76583d92fe6ddd8cf38"
+# Re-captured for H2: FindingOut.evidence plus FindingIn/Patch evidence fields
+# (additive) and the terminal `withdrawn` FindingStatusLiteral value; the new
+# correction routes reuse FindingOut so RESPONSE_MODELS stays at 298.
+OPENAPI_SHA256 = "058043eb35a2777f40db2cafeed1a013946903f879a0f4f98faa6360f22491f6"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

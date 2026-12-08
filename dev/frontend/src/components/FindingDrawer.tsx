@@ -15,6 +15,7 @@ export const FINDING_STATUS_LABEL: Record<string, string> = {
   confirmed: "已确认真实",
   false_positive: "误报",
   changes_requested: "需重新评估",
+  withdrawn: "已撤回",
 };
 
 const DECISION_STATE: Record<string, { label: string; icon: IconName }> = {
@@ -403,6 +404,12 @@ export function FindingDrawer({ taskId, findingId, schema, trackerConfigured = f
               <div className="finding-callout is-draft" role="status">
                 <Icon name="file-text" size={16} aria-hidden="true" />
                 <span>审核者仍在填写草稿，字段不完整时不能提交。</span>
+              </div>
+            )}
+            {finding.status === "withdrawn" && (
+              <div className="finding-callout is-draft" role="status">
+                <Icon name="x" size={16} aria-hidden="true" />
+                <span>作者已撤回该 finding，不计入问题板统计与最终评审。</span>
               </div>
             )}
 

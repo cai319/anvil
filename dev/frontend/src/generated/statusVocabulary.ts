@@ -98,6 +98,16 @@ export const DISPATCH_STATUSES = [
 ] as const;
 export type DispatchStatus = (typeof DISPATCH_STATUSES)[number];
 
+export const FINDING_STATUSES = [
+  "draft",
+  "submitted",
+  "confirmed",
+  "false_positive",
+  "changes_requested",
+  "withdrawn",
+] as const;
+export type FindingStatus = (typeof FINDING_STATUSES)[number];
+
 export const MENTION_STATES = [
   "live",
   "answered",
@@ -116,5 +126,6 @@ export const STATUS_VOCABULARY = {
   taskRoleState: TASK_ROLE_STATES,
   sandboxJob: SANDBOX_JOB_STATUSES,
   dispatch: DISPATCH_STATUSES,
+  finding: FINDING_STATUSES,
   mentionState: MENTION_STATES,
 } as const;

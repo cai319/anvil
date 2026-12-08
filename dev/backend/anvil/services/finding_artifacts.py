@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from ..util import jloads
 from . import deliverables, sandbox
 
 
@@ -17,6 +18,13 @@ def read_model(conn: sqlite3.Connection, tid: str, finding_id: str) -> dict:
         conn, task_id=tid, finding_id=finding_id)
     deliverable_count = len(items)
     poc_artifact_count = sum(len(job["artifacts"]) for job in poc_jobs)
+    try:
+        row = conn.execute(
+            "SELECT evidence_json FROM task_findings WHERE id=? AND task_id=?",
+            (finding_id, tid)).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    evidence = jloads(row["evidence_json"] if row is not None else None, [])
     return {
         "task_id": tid,
         "finding_id": finding_id,
@@ -25,4 +33,5 @@ def read_model(conn: sqlite3.Connection, tid: str, finding_id: str) -> dict:
         "poc_artifact_count": poc_artifact_count,
         "deliverables": items,
         "poc_jobs": poc_jobs,
+        "evidence": evidence,
     }

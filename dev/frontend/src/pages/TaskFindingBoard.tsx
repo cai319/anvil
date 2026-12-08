@@ -22,6 +22,7 @@ const STATUS_FILTERS: { key: string; label: string }[] = [
   { key: "false_positive", label: "误报" },
   { key: "changes_requested", label: "需重新评估" },
   { key: "draft", label: "草稿" },
+  { key: "withdrawn", label: "已撤回" },
 ];
 
 const SEVERITY_FILTERS: { key: string; label: string }[] = [
@@ -294,7 +295,7 @@ export function TaskFindingBoard({
         </div>
       )}
 
-      {!completed && summary?.total === 0 && (
+      {!completed && items.length === 0 && (
         <div className="finding-empty">
           <Icon name="shield" />
           <p>审核者尚未录入 finding。</p>
@@ -306,7 +307,7 @@ export function TaskFindingBoard({
         </div>
       )}
 
-      {summary?.total === 0 && completed && (
+      {items.length === 0 && completed && (
         <div className="finding-empty is-done">
           <Icon name="shield" />
           <p>审核者已完成问题板：本任务未发现安全问题。</p>
@@ -314,7 +315,7 @@ export function TaskFindingBoard({
         </div>
       )}
 
-      {summary?.total !== 0 && (
+      {items.length !== 0 && (
         <>
           <div className="finding-board-filters">
             <label className="finding-search">

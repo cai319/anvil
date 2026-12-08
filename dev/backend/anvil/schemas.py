@@ -14,6 +14,7 @@ from pydantic import (
 
 from .status_vocab import (
     CLAIM_STATUSES,
+    FINDING_STATUSES,
     ROLE_RUNTIME_STATUSES,
     TASK_ROLE_STATES,
     WORKFLOW_STATUSES,
@@ -851,8 +852,7 @@ class TaskOut(BaseModel):
     archived_at: str | None = None
 
 
-FindingStatusLiteral = Literal[
-    "draft", "submitted", "confirmed", "false_positive", "changes_requested"]
+FindingStatusLiteral = Literal[*FINDING_STATUSES]
 
 
 class FindingOut(BaseModel):
@@ -887,6 +887,8 @@ class FindingOut(BaseModel):
     fix_priority: str
     fix_suggestion: str
     confidence: int = 0
+    # H2: resolved evidence entries attached through the evidence seam.
+    evidence: list[dict] = Field(default_factory=list)
     status: FindingStatusLiteral
     decided_by: str | None = None
     decided_at: str | None = None
@@ -1545,6 +1547,9 @@ class FindingIn(BaseModel):
     fix_priority: str = ""
     fix_suggestion: str = ""
     confidence: int = 0
+    # H2: optional evidence refs; resolved through services.evidence.
+    evidence: list[str | dict] | None = None
+    evidence_autofill: bool = False
     workflow_id: str | None = None
     step_id: str | None = None
     # v1.8x #232 execution coordinates; slice_id supersedes step_id.
@@ -1572,6 +1577,9 @@ class FindingPatch(BaseModel):
     fix_priority: str | None = None
     fix_suggestion: str | None = None
     confidence: int | None = None
+    # H2: attaching evidence is additive; omitting it preserves existing refs.
+    evidence: list[str | dict] | None = None
+    evidence_autofill: bool = False
     workflow_id: str | None = None
     step_id: str | None = None
     slice_id: str | None = None

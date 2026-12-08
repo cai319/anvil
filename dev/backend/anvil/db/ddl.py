@@ -1050,14 +1050,15 @@ CREATE TABLE IF NOT EXISTS task_findings (
     fix_suggestion   TEXT NOT NULL DEFAULT '',
     confidence       INTEGER NOT NULL DEFAULT 0, -- 0..100
     status           TEXT NOT NULL DEFAULT 'draft',
-    -- draft|submitted|confirmed|false_positive|changes_requested
+    -- draft|submitted|confirmed|false_positive|changes_requested|withdrawn
     decided_by       TEXT,
     decided_at       TEXT,
     decision_note    TEXT,
     version          INTEGER NOT NULL DEFAULT 1,
     created_at       TEXT NOT NULL,
     updated_at       TEXT NOT NULL,
-    submitted_at     TEXT
+    submitted_at     TEXT,
+    evidence_json    TEXT NOT NULL DEFAULT '[]'  -- H2 resolved evidence entries
 );
 
 CREATE INDEX IF NOT EXISTS idx_task_findings_task_status

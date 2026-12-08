@@ -8,6 +8,7 @@
 状态：
 - finding: draft -> submitted -> confirmed / false_positive / changes_requested；
   changes_requested -> submitted（reviewer 补证/修改后重交）；
+  submitted -> withdrawn（作者在 human 处置前撤回；终态，不计入门禁统计）；
 - board: in_progress -> completed；human request-changes/reopen -> in_progress；
 - task: board completed + workflow done -> in_review；review approve 要求所有 finding
   已 confirmed/false_positive。
@@ -17,7 +18,8 @@ from __future__ import annotations
 import sqlite3
 
 from .. import config
-from ..util import ConflictError, jloads, new_id, now_iso
+from ..status_vocab import FINDING_STATUSES
+from ..util import ConflictError, jdumps, jloads, new_id, now_iso
 
 RISK_TYPES: dict[str, str] = {
     "injection": "注入",
@@ -75,7 +77,8 @@ FIELD_SPECS: dict[str, dict] = {
 }
 FIELD_ORDER = tuple(FIELD_SPECS)
 REQUIRED_FIELDS = tuple(k for k, v in FIELD_SPECS.items() if v.get("required"))
-STATUSES = ("draft", "submitted", "confirmed", "false_positive", "changes_requested")
+# Single source shared with generated frontend vocabulary and OpenAPI.
+STATUSES = FINDING_STATUSES
 
 
 class FindingValidationError(ConflictError):
@@ -123,6 +126,7 @@ def _decorate(item: dict) -> dict:
         item["slice_id"] = item.get("step_id")
     item.setdefault("cycle_id", None)
     item.setdefault("loop_item_id", None)
+    item["evidence"] = jloads(item.pop("evidence_json", None) or "[]", [])
     return item
 
 
@@ -287,6 +291,22 @@ def _require_reviewer(conn: sqlite3.Connection, task_id: str, role: str | None) 
         raise PermissionError("only the task's reviewers can write findings")
 
 
+def _require_author(finding: dict, role: str | None) -> None:
+    """H2 actor rule: only the finding author may retract/rewrite it.
+
+    H10 will move these checks into ``permissions.can``; keeping them in one
+    place now makes that move mechanical.
+    """
+    if not role or str(finding.get("author_role")) != str(role):
+        raise PermissionError("only the finding author can perform this action")
+
+
+def _require_human(actor: str | None) -> None:
+    """H2: confirm/false-positive/request-changes remain human-only."""
+    if actor not in (None, "human"):
+        raise PermissionError("only a human can decide findings")
+
+
 def reviewer_roles(conn: sqlite3.Connection, task_id: str) -> list[str]:
     return [r["role_slug"] for r in conn.execute(
         "SELECT role_slug FROM task_reviewers WHERE task_id=? ORDER BY added_at, role_slug",
@@ -407,11 +427,35 @@ def _infer_run_context(conn: sqlite3.Connection, task_id: str,
     return row["workflow_id"], row["step_id"], row["id"]
 
 
+def _finding_evidence(conn: sqlite3.Connection, task_id: str, *,
+                      run_id: str | None, step_id: str | None,
+                      evidence, autofill_evidence: bool) -> list[dict] | None:
+    """Validate explicit refs or derive candidates through the H1 seam.
+
+    Returns ``None`` when the caller did not ask to touch evidence, so an edit
+    preserves the existing attachment unchanged.
+    """
+    from . import evidence as evidence_service
+
+    if evidence is not None:
+        resolved = evidence_service.resolve(
+            conn, evidence, task_id=task_id, run_id=run_id)
+        return resolved.as_entries()
+    if autofill_evidence:
+        candidates = evidence_service.autofill(
+            conn, task_id=task_id, step_id=step_id, run_id=run_id)
+        resolved = evidence_service.resolve_best_effort(
+            conn, candidates, task_id=task_id, run_id=run_id)
+        return resolved.as_entries()
+    return None
+
+
 def create_finding(conn: sqlite3.Connection, task_id: str, role: str,
                    payload: dict, *, workflow_id: str | None = None,
                    step_id: str | None = None, run_id: str | None = None,
                    slice_id: str | None = None, cycle_id: str | None = None,
-                   loop_item_id: str | None = None) -> dict:
+                   loop_item_id: str | None = None,
+                   evidence=None, autofill_evidence: bool = False) -> dict:
     _enabled_task(conn, task_id)
     _require_reviewer(conn, task_id, role)
     _writable_board(conn, task_id, role)
@@ -425,6 +469,9 @@ def create_finding(conn: sqlite3.Connection, task_id: str, role: str,
     coords = _slice_coordinates(conn, wid, canonical_slice)
     _assert_reviewer_independent(
         conn, task_id, role, workflow_id=wid, slice_id=coords["slice_id"])
+    resolved_evidence = _finding_evidence(
+        conn, task_id, run_id=run_id or ctx_run, step_id=legacy_step,
+        evidence=evidence, autofill_evidence=autofill_evidence)
     fid = new_id()
     now = now_iso()
     values = {
@@ -437,6 +484,7 @@ def create_finding(conn: sqlite3.Connection, task_id: str, role: str,
         "run_id": run_id or ctx_run,
         "status": "draft", "version": 1,
         "created_at": now, "updated_at": now,
+        "evidence_json": jdumps(resolved_evidence or []),
     }
     values.update({key: fields.get(key, 0 if key == "confidence" else "")
                    for key in FIELD_ORDER})
@@ -451,15 +499,27 @@ def create_finding(conn: sqlite3.Connection, task_id: str, role: str,
 
 
 def update_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
-                   role: str, payload: dict) -> dict:
+                   role: str, payload: dict, *,
+                   evidence=None, autofill_evidence: bool = False) -> dict:
     _enabled_task(conn, task_id)
     _require_reviewer(conn, task_id, role)
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
         raise LookupError(finding_id)
-    if finding["status"] not in ("draft", "changes_requested"):
+    status = str(finding["status"])
+    if status in ("draft", "changes_requested"):
+        pass
+    elif status == "submitted":
+        # H2: the author may correct a submitted finding until a human
+        # disposition exists. Other reviewers cannot rewrite it.
+        _require_author(finding, role)
+        if finding.get("decided_by") or finding.get("decided_at"):
+            raise ConflictError(
+                "finding already has a human disposition; request changes instead")
+    else:
         raise ConflictError(
-            f"finding is {finding['status']}; only draft/changes_requested can be edited")
+            f"finding is {status}; only draft/changes_requested/submitted "
+            "without a human disposition can be edited")
     _writable_board(conn, task_id, role)
     fields = _validate_partial(payload)
     # Execution coordinates are not finding form fields; accept them as an
@@ -469,6 +529,12 @@ def update_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
             fields[key] = payload[key]
     if "step_id" in payload and "slice_id" not in payload:
         fields["slice_id"] = payload["step_id"]
+    resolved_evidence = _finding_evidence(
+        conn, task_id, run_id=finding.get("run_id"),
+        step_id=finding.get("step_id"), evidence=evidence,
+        autofill_evidence=autofill_evidence)
+    if resolved_evidence is not None:
+        fields["evidence_json"] = jdumps(resolved_evidence)
     if not fields:
         return finding
     _assert_reviewer_independent(
@@ -540,6 +606,7 @@ def delete_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
 
 def _decide(conn: sqlite3.Connection, task_id: str, finding_id: str,
             decided_by: str, status: str, note: str | None) -> dict:
+    _require_human(decided_by)
     _enabled_task(conn, task_id)
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
@@ -572,19 +639,55 @@ def mark_false_positive(conn: sqlite3.Connection, task_id: str, finding_id: str,
     return _decide(conn, task_id, finding_id, by, "false_positive", note)
 
 
-def request_changes(conn: sqlite3.Connection, task_id: str, finding_id: str,
-                    by: str, note: str | None) -> dict:
-    if not str(note or "").strip():
-        raise FindingValidationError([], ["要求重新评估必须填写说明"])
+def withdraw_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
+                     role: str, note: str | None = None) -> dict:
+    """Author retracts a submitted finding before any human disposition.
+
+    Terminal: withdrawn findings stay readable but are excluded from board
+    totals, gating, S7 and final review. Repeating the call is a no-op.
+    """
     _enabled_task(conn, task_id)
     finding = get_finding(conn, finding_id, task_id)
     if finding is None:
         raise LookupError(finding_id)
-    if finding["status"] not in ("submitted", "confirmed", "false_positive"):
-        raise ConflictError(f"finding is {finding['status']}; cannot request changes")
+    _require_author(finding, role)
+    if finding["status"] == "withdrawn":
+        return finding
+    if finding["status"] != "submitted":
+        raise ConflictError(
+            f"finding is {finding['status']}; only submitted findings can be withdrawn")
+    if finding.get("decided_by") or finding.get("decided_at"):
+        raise ConflictError(
+            "finding already has a human disposition; it can no longer be withdrawn")
+    _writable_board(conn, task_id, role)
+    now = now_iso()
+    conn.execute(
+        "UPDATE task_findings SET status='withdrawn', version=version+1, "
+        "updated_at=? WHERE id=?", (now, finding_id))
+    _audit(conn, role, task_id, "finding.withdraw",
+           {"finding_id": finding_id, "note": note})
+    conn.commit()
+    _comment(conn, task_id, role,
+             f"问题板：finding「{finding['title']}」已由作者撤回。"
+             + (f" 说明：{note.strip()}" if note and note.strip() else ""))
+    return get_finding(conn, finding_id, task_id)  # type: ignore[return-value]
+
+
+def _apply_rework(conn: sqlite3.Connection, task_id: str, finding: dict,
+                  by: str | None, note: str, *, action: str,
+                  message: str) -> dict:
+    """Shared compound side effects for human request_changes and role contest.
+
+    Finding state, board reopen, task fall-back to in_progress, audit and the
+    author wake mention live here so both entry points stay identical.
+    """
     task = _task(conn, task_id)
+    if task is None:
+        raise LookupError(task_id)
     if task["status"] in ("done", "closed"):
-        raise ConflictError("task is terminal; reopen it before requesting finding changes")
+        raise ConflictError(
+            "task is terminal; reopen it before requesting finding changes")
+    finding_id = str(finding["id"])
     now = now_iso()
     conn.execute(
         "UPDATE task_findings SET status='changes_requested', decided_by=?, decided_at=?, "
@@ -600,13 +703,87 @@ def request_changes(conn: sqlite3.Connection, task_id: str, finding_id: str,
     tasks_service.transition_task(
         conn, task_id, "in_progress",
         from_statuses=("in_review",), now=now)
-    _audit(conn, by, task_id, "finding.request_changes",
+    _audit(conn, by, task_id, action,
            {"finding_id": finding_id, "note": note})
     conn.commit()
     tasks_service.mention(
-        conn, task_id, "human", finding["author_role"],
-        f"问题板 finding「{finding['title']}」需要重新评估：{note.strip()}。"
-        "请与其他相关角色复核后更新 finding 并重新提交。")
+        conn, task_id, by or "human", str(finding["author_role"]), message)
+    return get_finding(conn, finding_id, task_id)  # type: ignore[return-value]
+
+
+def request_changes(conn: sqlite3.Connection, task_id: str, finding_id: str,
+                    by: str, note: str | None) -> dict:
+    _require_human(by)
+    if not str(note or "").strip():
+        raise FindingValidationError([], ["要求重新评估必须填写说明"])
+    _enabled_task(conn, task_id)
+    finding = get_finding(conn, finding_id, task_id)
+    if finding is None:
+        raise LookupError(finding_id)
+    if finding["status"] not in ("submitted", "confirmed", "false_positive"):
+        raise ConflictError(f"finding is {finding['status']}; cannot request changes")
+    return _apply_rework(
+        conn, task_id, finding, by, note.strip(),
+        action="finding.request_changes",
+        message=(
+            f"问题板 finding「{finding['title']}」需要重新评估：{note.strip()}。"
+            "请与其他相关角色复核后更新 finding 并重新提交。"))
+
+
+def contest_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
+                    role: str, note: str | None) -> dict:
+    """A reviewer contests another reviewer's submitted finding (role-to-role)."""
+    _enabled_task(conn, task_id)
+    _require_reviewer(conn, task_id, role)
+    finding = get_finding(conn, finding_id, task_id)
+    if finding is None:
+        raise LookupError(finding_id)
+    if str(finding.get("author_role")) == str(role):
+        raise ConflictError("reviewers cannot contest their own finding")
+    if finding["status"] == "changes_requested" and finding.get("decided_by") == role:
+        return finding  # idempotent retry by the same contesting reviewer
+    if finding["status"] != "submitted":
+        raise ConflictError(
+            f"finding is {finding['status']}; only submitted findings can be contested")
+    if not str(note or "").strip():
+        raise FindingValidationError([], ["提出异议必须填写说明"])
+    return _apply_rework(
+        conn, task_id, finding, role, note.strip(),
+        action="finding.contest",
+        message=(
+            f"问题板 finding「{finding['title']}」被 {role} 提出异议：{note.strip()}。"
+            "请作者复核并更新 finding 后重新提交。"))
+
+
+def resubmit_finding(conn: sqlite3.Connection, task_id: str, finding_id: str,
+                     role: str) -> dict:
+    """Author returns a changes_requested finding to submitted."""
+    _enabled_task(conn, task_id)
+    _require_reviewer(conn, task_id, role)
+    finding = get_finding(conn, finding_id, task_id)
+    if finding is None:
+        raise LookupError(finding_id)
+    _require_author(finding, role)
+    if finding["status"] == "submitted":
+        return finding  # idempotent retry
+    if finding["status"] != "changes_requested":
+        raise ConflictError(
+            f"finding is {finding['status']}; only changes_requested can be resubmitted")
+    _writable_board(conn, task_id, role)
+    _assert_reviewer_independent(
+        conn, task_id, role, workflow_id=finding.get("workflow_id"),
+        slice_id=finding.get("slice_id"))
+    _validate_submit(finding)
+    now = now_iso()
+    conn.execute(
+        "UPDATE task_findings SET status='submitted', submitted_at=?, "
+        "version=version+1, decided_by=NULL, decided_at=NULL, decision_note=NULL, "
+        "updated_at=? WHERE id=?", (now, now, finding_id))
+    _audit(conn, role, task_id, "finding.resubmit",
+           {"finding_id": finding_id, "severity": finding["severity"]})
+    conn.commit()
+    _comment(conn, task_id, role,
+             f"问题板：finding「{finding['title']}」已重新提交。")
     return get_finding(conn, finding_id, task_id)  # type: ignore[return-value]
 
 
@@ -722,11 +899,14 @@ def board_summary(conn: sqlite3.Connection, task_id: str) -> dict:
     severity = {s: 0 for s in SEVERITIES}
     for r in conn.execute(
         "SELECT severity, COUNT(*) AS n FROM task_findings WHERE task_id=? "
-        "AND status NOT IN ('false_positive') GROUP BY severity", (task_id,),
+        "AND status NOT IN ('false_positive','withdrawn') GROUP BY severity",
+        (task_id,),
     ).fetchall():
         if r["severity"] in severity:
             severity[r["severity"]] = int(r["n"])
-    total = sum(counts.values())
+    # ``withdrawn`` is historical only: keep it in ``counts`` for display but
+    # exclude it from the active board total and every gating predicate.
+    total = sum(n for status, n in counts.items() if status != "withdrawn")
     pending = counts["submitted"] + counts["changes_requested"] + counts["draft"]
     can_complete = (board["status"] == "in_progress"
                     and counts["draft"] == 0 and counts["changes_requested"] == 0)
@@ -780,8 +960,8 @@ def task_review_blockers(conn: sqlite3.Connection, task_id: str, *,
         return []
     rows = conn.execute(
         "SELECT status, COUNT(*) AS n FROM task_findings WHERE task_id=? "
-        "AND status NOT IN ('confirmed','false_positive') GROUP BY status",
-        (task_id,),
+        "AND status NOT IN ('confirmed','false_positive','withdrawn') "
+        "GROUP BY status", (task_id,),
     ).fetchall()
     pending = {r["status"]: int(r["n"]) for r in rows}
     if not pending:

@@ -125,6 +125,21 @@ class DispatchStatus(str, Enum):
     cancelled = "cancelled"
 
 
+class FindingStatus(str, Enum):
+    """task_findings.status（H2 adds the terminal ``withdrawn`` state）。
+
+    ``withdrawn`` is author-retraction before a human disposition: retained for
+    history but excluded from board totals, gating, S7 and final review.
+    """
+
+    draft = "draft"
+    submitted = "submitted"
+    confirmed = "confirmed"
+    false_positive = "false_positive"
+    changes_requested = "changes_requested"
+    withdrawn = "withdrawn"
+
+
 class MentionState(str, Enum):
     """``@human`` 提醒的生命周期状态（timeline payload 的 ``mention_state``）。
 
@@ -154,5 +169,7 @@ SANDBOX_JOB_STATUSES: tuple[str, ...] = tuple(
     status.value for status in SandboxJobStatus)
 DISPATCH_STATUSES: tuple[str, ...] = tuple(
     status.value for status in DispatchStatus)
+FINDING_STATUSES: tuple[str, ...] = tuple(
+    status.value for status in FindingStatus)
 MENTION_STATES: tuple[str, ...] = tuple(
     state.value for state in MentionState)

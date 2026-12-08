@@ -1978,6 +1978,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/findings/{fid}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw Finding
+         * @description 作者撤回自己 submitted 且未被人处置的 finding（H2，终态）。
+         */
+        post: operations["withdraw_finding_api_v1_tasks__tid__findings__fid__withdraw_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/findings/{fid}/contest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Contest Finding
+         * @description reviewer 对他人的 submitted finding 提出异议（H2，角色间纠错）。
+         */
+        post: operations["contest_finding_api_v1_tasks__tid__findings__fid__contest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/findings/{fid}/resubmit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resubmit Finding
+         * @description 作者在 changes_requested 后重新提交（H2）。
+         */
+        post: operations["resubmit_finding_api_v1_tasks__tid__findings__fid__resubmit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/findings/{fid}/confirm": {
         parameters: {
             query?: never;
@@ -8464,6 +8524,10 @@ export interface components {
             deliverables?: components["schemas"]["DeliverableOut"][];
             /** Poc Jobs */
             poc_jobs?: components["schemas"]["FindingPocJobOut"][];
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            }[];
         } & {
             [key: string]: unknown;
         };
@@ -8631,6 +8695,15 @@ export interface components {
              * @default 0
              */
             confidence: number;
+            /** Evidence */
+            evidence?: (string | {
+                [key: string]: unknown;
+            })[] | null;
+            /**
+             * Evidence Autofill
+             * @default false
+             */
+            evidence_autofill: boolean;
             /** Workflow Id */
             workflow_id?: string | null;
             /** Step Id */
@@ -8707,11 +8780,15 @@ export interface components {
              * @default 0
              */
             confidence: number;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            }[];
             /**
              * Status
              * @enum {string}
              */
-            status: "draft" | "submitted" | "confirmed" | "false_positive" | "changes_requested";
+            status: "draft" | "submitted" | "confirmed" | "false_positive" | "changes_requested" | "withdrawn";
             /** Decided By */
             decided_by?: string | null;
             /** Decided At */
@@ -8772,6 +8849,15 @@ export interface components {
             fix_suggestion?: string | null;
             /** Confidence */
             confidence?: number | null;
+            /** Evidence */
+            evidence?: (string | {
+                [key: string]: unknown;
+            })[] | null;
+            /**
+             * Evidence Autofill
+             * @default false
+             */
+            evidence_autofill: boolean;
             /** Workflow Id */
             workflow_id?: string | null;
             /** Step Id */
@@ -19030,6 +19116,119 @@ export interface operations {
         };
     };
     submit_finding_api_v1_tasks__tid__findings__fid__submit_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+                fid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    withdraw_finding_api_v1_tasks__tid__findings__fid__withdraw_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+                fid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FindingDecisionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    contest_finding_api_v1_tasks__tid__findings__fid__contest_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+                fid: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FindingDecisionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resubmit_finding_api_v1_tasks__tid__findings__fid__resubmit_post: {
         parameters: {
             query?: never;
             header?: {

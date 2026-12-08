@@ -40,3 +40,5 @@ class FindingArtifactsOut(ApiModel):
     poc_artifact_count: int = 0
     deliverables: list[DeliverableOut] = Field(default_factory=list)
     poc_jobs: list[FindingPocJobOut] = Field(default_factory=list)
+    # H2: resolved evidence entries attached to the finding (additive).
+    evidence: list[dict] = Field(default_factory=list)

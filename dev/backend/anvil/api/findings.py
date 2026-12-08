@@ -10,6 +10,7 @@ from ..schemas import (
     FindingSchemaOut, FindingSummaryOut, ReviewersIn,
 )
 from ..services import findings as findings_service
+from ..services.evidence import EvidenceResolutionError
 from ..services.tasks import ConflictError
 from . import access, events
 
@@ -28,6 +29,8 @@ def _publish_finding(tid: str, action: str,
 
 
 def _conflict(exc: Exception, *, not_found: bool = False) -> HTTPException:
+    if isinstance(exc, EvidenceResolutionError):
+        return HTTPException(status_code=422, detail=exc.as_dict())
     if isinstance(exc, findings_service.FindingValidationError):
         return HTTPException(status_code=422, detail={
             "missing_fields": exc.missing_fields,
@@ -242,13 +245,18 @@ def create_finding(tid: str, body: FindingIn, conn=Depends(get_db),
                    auth: Auth = Depends(get_auth)):
     access.assert_task_read(conn, auth, tid)
     _reviewer(conn, auth, tid)
+    payload = body.model_dump()
+    evidence = payload.pop("evidence", None)
+    autofill = bool(payload.pop("evidence_autofill", False))
     try:
         finding = findings_service.create_finding(
-            conn, tid, auth.role or "", body.model_dump(),
+            conn, tid, auth.role or "", payload,
             workflow_id=body.workflow_id, step_id=body.step_id,
             run_id=body.run_id, slice_id=body.slice_id, cycle_id=body.cycle_id,
-            loop_item_id=body.loop_item_id)
-    except (LookupError, ConflictError) as exc:
+            loop_item_id=body.loop_item_id,
+            evidence=evidence, autofill_evidence=autofill)
+    except (LookupError, ConflictError, PermissionError,
+            EvidenceResolutionError) as exc:
         raise _conflict(exc, not_found=True)
     _publish_finding(tid, "create", finding.get("id"))
     return finding
@@ -268,10 +276,15 @@ def update_finding(tid: str, fid: str, body: FindingPatch, conn=Depends(get_db),
                    auth: Auth = Depends(get_auth)):
     access.assert_task_read(conn, auth, tid)
     _reviewer(conn, auth, tid)
+    payload = body.model_dump(exclude_unset=True)
+    evidence = payload.pop("evidence", None)
+    autofill = bool(payload.pop("evidence_autofill", False))
     try:
         finding = findings_service.update_finding(
-            conn, tid, fid, auth.role or "", body.model_dump(exclude_unset=True))
-    except (LookupError, ConflictError) as exc:
+            conn, tid, fid, auth.role or "", payload,
+            evidence=evidence, autofill_evidence=autofill)
+    except (LookupError, ConflictError, PermissionError,
+            EvidenceResolutionError) as exc:
         raise _conflict(exc, not_found=True)
     _publish_finding(tid, "update", fid)
     return finding
@@ -283,9 +296,57 @@ def submit_finding(tid: str, fid: str, conn=Depends(get_db), auth: Auth = Depend
     _reviewer(conn, auth, tid)
     try:
         finding = findings_service.submit_finding(conn, tid, fid, auth.role or "")
-    except (LookupError, ConflictError) as exc:
+    except (LookupError, ConflictError, PermissionError) as exc:
         raise _conflict(exc, not_found=True)
     _publish_finding(tid, "submit", fid)
+    return finding
+
+
+@router.post("/tasks/{tid}/findings/{fid}/withdraw", response_model=FindingOut)
+def withdraw_finding(tid: str, fid: str, body: FindingDecisionIn,
+                     conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """作者撤回自己 submitted 且未被人处置的 finding（H2，终态）。"""
+    access.assert_task_read(conn, auth, tid)
+    _reviewer(conn, auth, tid)
+    try:
+        finding = findings_service.withdraw_finding(
+            conn, tid, fid, auth.role or "", body.note)
+    except (LookupError, ConflictError, PermissionError) as exc:
+        raise _conflict(exc, not_found=True)
+    _publish_finding(tid, "withdraw", fid)
+    return finding
+
+
+@router.post("/tasks/{tid}/findings/{fid}/contest", response_model=FindingOut)
+def contest_finding(tid: str, fid: str, body: FindingDecisionIn, request: Request,
+                    conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """reviewer 对他人的 submitted finding 提出异议（H2，角色间纠错）。"""
+    access.assert_task_read(conn, auth, tid)
+    _reviewer(conn, auth, tid)
+    try:
+        finding = findings_service.contest_finding(
+            conn, tid, fid, auth.role or "", body.note)
+    except (LookupError, ConflictError, PermissionError) as exc:
+        raise _conflict(exc, not_found=True)
+    _wake_finding_author(
+        request, conn, tid, finding["author_role"],
+        (body.note or "").strip() or "你的 finding 被其他 reviewer 提出异议，请复核。")
+    _publish_finding(tid, "contest", fid)
+    return finding
+
+
+@router.post("/tasks/{tid}/findings/{fid}/resubmit", response_model=FindingOut)
+def resubmit_finding(tid: str, fid: str, conn=Depends(get_db),
+                     auth: Auth = Depends(get_auth)):
+    """作者在 changes_requested 后重新提交（H2）。"""
+    access.assert_task_read(conn, auth, tid)
+    _reviewer(conn, auth, tid)
+    try:
+        finding = findings_service.resubmit_finding(
+            conn, tid, fid, auth.role or "")
+    except (LookupError, ConflictError, PermissionError) as exc:
+        raise _conflict(exc, not_found=True)
+    _publish_finding(tid, "resubmit", fid)
     return finding
 
 

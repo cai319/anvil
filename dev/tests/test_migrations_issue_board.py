@@ -57,3 +57,25 @@ def test_issue_board_schema_and_upgrade(tmp_path):
         assert _table_exists(conn, "task_findings")
     finally:
         conn.close()
+
+
+def test_finding_evidence_migration_is_additive_and_idempotent(tmp_path):
+    """H2: existing v5 databases gain evidence_json without a version bump."""
+    path = str(tmp_path / "anvil.db")
+    conn = db.connect(path)
+    try:
+        assert "evidence_json" in _columns(conn, "task_findings")
+        conn.execute("DELETE FROM settings WHERE key='schema.finding_evidence_v1'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    conn = db.connect(path)  # reruns the additive migration, which is a no-op
+    try:
+        assert "evidence_json" in _columns(conn, "task_findings")
+        marker = conn.execute(
+            "SELECT value FROM settings WHERE key='schema.finding_evidence_v1'"
+        ).fetchone()
+        assert marker is not None and marker["value"] == "1"
+    finally:
+        conn.close()
