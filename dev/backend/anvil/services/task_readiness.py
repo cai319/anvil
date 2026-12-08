@@ -90,8 +90,8 @@ def _board_blockers(conn: sqlite3.Connection, task_id: str, *,
     ]
 
 
-def _stuck_child_blocker(conn: sqlite3.Connection, task_id: str,
-                         workflow_id: str | None):
+def _pending_child_blocker(conn: sqlite3.Connection, task_id: str,
+                           workflow_id: str | None):
     child = _pending_child(conn, task_id, workflow_id)
     if child is None:
         return None
@@ -119,6 +119,19 @@ def _running_workflow_blocker(conn: sqlite3.Connection, task_id: str,
         workflow_id=running["id"],
         status="running",
     )
+
+
+def _child_and_board_blockers(conn: sqlite3.Connection, task_id: str,
+                              workflow_id: str | None, *,
+                              require_decided: bool) -> list[ReadinessBlocker]:
+    """Shared child-then-board sequence; only the board depth differs by phase."""
+    blockers: list[ReadinessBlocker] = []
+    child = _pending_child_blocker(conn, task_id, workflow_id)
+    if child is not None:
+        blockers.append(child)
+    blockers.extend(_board_blockers(
+        conn, task_id, require_decided=require_decided))
+    return blockers
 
 
 def _sibling_steps_blocker(conn: sqlite3.Connection, workflow_id: str):
@@ -184,11 +197,8 @@ def evaluate_task_readiness(
                 "task_not_in_progress",
                 f"task {task_id} is not in progress",
                 task_id=task_id, status=task["status"]))
-        child = _stuck_child_blocker(conn, task_id, scoped_id)
-        if child is not None:
-            blockers.append(child)
-        blockers.extend(_board_blockers(
-            conn, task_id, require_decided=False))
+        blockers.extend(_child_and_board_blockers(
+            conn, task_id, scoped_id, require_decided=False))
         if latest is not None and latest["status"] != "done":
             blockers.append(_blocker(
                 "workflow_not_done",
@@ -200,11 +210,8 @@ def evaluate_task_readiness(
             conn, task_id, exclude_workflow_id)
         if running is not None:
             blockers.append(running)
-        child = _stuck_child_blocker(conn, task_id, scoped_id)
-        if child is not None:
-            blockers.append(child)
-        blockers.extend(_board_blockers(
-            conn, task_id, require_decided=True))
+        blockers.extend(_child_and_board_blockers(
+            conn, task_id, scoped_id, require_decided=True))
         if phase is ReadinessPhase.ACCEPTANCE and scoped_id:
             siblings = _sibling_steps_blocker(conn, scoped_id)
             if siblings is not None:

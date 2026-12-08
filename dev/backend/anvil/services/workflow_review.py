@@ -9,6 +9,7 @@ from ..util import ConflictError, jdumps, jloads, now_iso, parse_utc
 from ..workflow_limits import UNLIMITED_REWORK
 from . import dossier, leases, ledger, reviews, slice_decisions, workflow_state
 from .mention_intent import MentionContext, payload_with_intent
+from .task_readiness import ReadinessPhase, evaluate_task_readiness
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done, _mention,
     _step_activity, _transitive_downstream, get_workflow, logger,
@@ -175,9 +176,6 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                     f"step {step_id} is the task acceptance step; "
                     "only a human can approve it")
             else:
-                from .task_readiness import (
-                    ReadinessPhase, evaluate_task_readiness,
-                )
                 readiness = evaluate_task_readiness(
                     conn, wf["task_id"], ReadinessPhase.ACCEPTANCE,
                     workflow_id=wid, exclude_workflow_id=wid)
@@ -988,7 +986,6 @@ def _complete_accepted_task(conn: sqlite3.Connection, task_id: str, *,
                             actor: str | None = None) -> bool:
     """验收步骤已批准：就绪则通过共享 side effects 把任务直接置为 done。"""
     from . import tasks as tasks_service
-    from .task_readiness import ReadinessPhase, evaluate_task_readiness
     readiness = evaluate_task_readiness(
         conn, task_id, ReadinessPhase.FINAL_REVIEW)
     if not readiness.ready:
@@ -1049,7 +1046,6 @@ def finalize_task_review_if_ready(conn: sqlite3.Connection, task_id: str,
     """
     if not task_requires_final_review(conn, task_id):
         return _complete_accepted_task(conn, task_id, actor=actor)
-    from .task_readiness import ReadinessPhase, evaluate_task_readiness
     if not evaluate_task_readiness(
             conn, task_id, ReadinessPhase.ENTER_REVIEW).ready:
         return False
@@ -1130,8 +1126,6 @@ def _finalize_if_done(conn: sqlite3.Connection, wid: str,
         try:
             if not finalize_task_review_if_ready(
                     conn, wf["task_id"], actor=actor):
-                from .task_readiness import (
-                    ReadinessPhase, evaluate_task_readiness)
                 readiness = evaluate_task_readiness(
                     conn, wf["task_id"], ReadinessPhase.ENTER_REVIEW)
                 blockers = readiness.blockers

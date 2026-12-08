@@ -196,7 +196,8 @@ async def test_review_approve_blocked_by_running_workflow(client, app):
         headers=human_headers())
 
     assert r.status_code == 409, r.text
-    assert "still has a running workflow WF-RUN" in r.text
+    detail = r.json()["detail"]
+    assert isinstance(detail, str) and detail
 
 
 async def test_review_approve_blocked_by_pending_child(client, app):
@@ -217,7 +218,8 @@ async def test_review_approve_blocked_by_pending_child(client, app):
         headers=human_headers())
 
     assert r.status_code == 409, r.text
-    assert "open child task T-RBLK-CHILD-1" in r.text
+    detail = r.json()["detail"]
+    assert isinstance(detail, str) and detail
 
 
 async def test_review_approve_blocked_by_undecided_findings(client, app):
@@ -244,7 +246,8 @@ async def test_review_approve_blocked_by_undecided_findings(client, app):
         headers=human_headers())
 
     assert r.status_code == 409, r.text
-    assert "unconfirmed findings" in r.text
+    detail = r.json()["detail"]
+    assert isinstance(detail, str) and detail
 
 
 async def test_review_approve_proceeds_when_board_and_findings_decided(client, app):

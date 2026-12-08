@@ -21,6 +21,7 @@
 |---|---|---|---|
 | 任务状态机 / 单写者 | `test_task_transition.py` | `api/test_task_state_machine.py`、`api/test_tasks.py` | API 保留 4xx/409 与响应 `status` token；CAS 明细只在 service |
 | 工作流 / 步骤 / 审批 | `test_workflow.py`、`test_workflow_revision.py`、`test_workflow_state.py` | `api/test_workflow_api.py`、`api/test_workflow_revision_api.py`、`api/test_workflow_slices_api.py` | API 保留状态码与响应形状；revision 的 kind/依赖重连只在 service |
+| 任务就绪 | `test_task_readiness.py`、`test_findings_readiness.py` | `api/test_task_state_review.py`、`api/test_acceptance_step.py` | API 保留 409/200 与 `acceptance_blocked:` 前缀；blocker code/message/order 只在 service |
 | 运行 / 生命周期 | `test_runs_lifecycle.py`、`graph/test_state_cas.py` | `api/test_runs_api.py`、`api/test_run_restart_*.py` | API 保留 `cycle_key` 响应契约；`slice_key` 列不写入只在 service |
 | 角色 / inbox | `test_agent_inbox.py`、`test_role_effort.py`、`test_role_eval.py` | `api/test_agent_inbox_api.py`、`api/test_inbox.py`、`api/test_role_effort_api.py` | API 保留 cursor/未读数与 403；cursor 行只写 `cycle_key` 只在 service |
 | 派遣 / 委派 | `test_dispatch_task.py`、`test_delegation_starvation.py`、`test_workflow.py`（步骤阻塞） | `api/test_dispatch_api.py`、`api/test_delegation.py`、`api/test_delegation_request.py` | API 保留 201/409/403 与 dispatch 响应；行级持久化只在 service |

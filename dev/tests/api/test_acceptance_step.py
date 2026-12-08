@@ -185,7 +185,8 @@ async def test_incomplete_board_conflicts_without_state_change(client, seeded, a
 
     r = await _decide(client, setup, approve=True)
     assert r.status_code == 409, r.text
-    assert "issue board is not completed" in r.text
+    detail = r.json()["detail"]
+    assert isinstance(detail, str) and detail
     assert await _task_status(app, setup["task_id"]) == "in_progress"
     assert await _step_status(app, setup["workflow_id"], "D") == "running"
 
@@ -195,7 +196,8 @@ async def test_unconfirmed_findings_conflict_without_state_change(client, seeded
 
     r = await _decide(client, setup, approve=True)
     assert r.status_code == 409, r.text
-    assert "unconfirmed findings" in r.text
+    detail = r.json()["detail"]
+    assert isinstance(detail, str) and detail
     assert await _task_status(app, setup["task_id"]) == "in_progress"
     assert await _step_status(app, setup["workflow_id"], "D") == "running"
 
@@ -215,7 +217,8 @@ async def test_open_child_task_conflicts_without_state_change(client, seeded, ap
 
     r = await _decide(client, setup, approve=True)
     assert r.status_code == 409, r.text
-    assert "open child task" in r.text
+    detail = r.json()["detail"]
+    assert isinstance(detail, str) and detail
     assert await _task_status(app, setup["task_id"]) == "in_progress"
     assert await _step_status(app, setup["workflow_id"], "D") == "running"
 
@@ -285,8 +288,9 @@ async def test_acceptance_blocked_while_independent_parallel_step_incomplete(
 
     r = await _decide(client, setup, approve=True)
     assert r.status_code == 409, r.text
-    assert "acceptance_blocked: " in r.text
-    assert "incomplete steps" in r.text
+    detail = r.json()["detail"]
+    assert isinstance(detail, str) and detail
+    assert "acceptance_blocked: " in detail
     assert await _task_status(app, setup["task_id"]) == "in_progress"
     assert await _step_status(app, setup["workflow_id"], "D") == "running"
 
