@@ -356,6 +356,9 @@ INTERRUPT_POLICY_SLICE_DECISION_ENFORCE = (
 # 不改变收件箱行为）；write 允许 H4 生产者物化 todo。两者默认关闭。
 HUMAN_TODO_SHADOW = _env("ANVIL_HUMAN_TODO_SHADOW", "0") == "1"
 HUMAN_TODO_WRITE = _env("ANVIL_HUMAN_TODO_WRITE", "0") == "1"
+# H4: 收件箱主列表改读 human_todos（L1+L2），通知区读 L4。仅当 write 也开启时
+# 生效；否则回退旧 collector，保持行为不变。
+HUMAN_TODO_INBOX = _env("ANVIL_HUMAN_TODO_INBOX", "0") == "1"
 
 # 派遣子任务：最多沿 source_task_id 链嵌套几层；Agent 之间 mention 自动派遣默认关闭。
 # 人类 @ 与显式 context_mode=dispatch 不受此开关限制。

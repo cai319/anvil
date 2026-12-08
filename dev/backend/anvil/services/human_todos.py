@@ -589,7 +589,10 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
 
     def add(*, object_type: str, object_id: str, action: str, kind: str,
             title: str, source: str, task_id: str | None = None,
-            blocking: bool = True) -> None:
+            blocking: bool = True, expected_action: str = "",
+            context: dict | None = None,
+            evidence_refs: list[dict] | None = None,
+            provenance: str | None = None) -> None:
         out.append({
             "object_type": object_type,
             "object_id": str(object_id),
@@ -599,6 +602,11 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
             "title": title,
             "task_id": task_id,
             "source": source,
+            "expected_action": expected_action,
+            "context": dict(context or {}, source=source),
+            "evidence_refs": list(evidence_refs or []),
+            "provenance": provenance or f"human_todo_sync:{source}",
+            "due_at": None,
         })
 
     from . import human_wait, slice_decisions
@@ -608,7 +616,11 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
         add(object_type="decision_request", object_id=decision["id"],
             action="answer", kind="l1_gate",
             title=f"待决策：{decision.get('slice_title') or decision['slice_id']}",
-            source="slice_decision", task_id=decision.get("task_id"))
+            source="slice_decision", task_id=decision.get("task_id"),
+            expected_action="答复该 slice 决策",
+            context={"workflow_id": decision.get("workflow_id"),
+                     "slice_id": decision.get("slice_id"),
+                     "role_slug": decision.get("role_slug")})
 
     # S1/S3/S8: pending human decision packets (acceptance is its own action).
     for packet in human_wait.pending_decision_packets(conn):
@@ -618,7 +630,14 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
             action=action, kind="l1_gate",
             title=f"待决策：{packet.get('title') or packet['step_id']}",
             source="acceptance" if action == "approve_acceptance" else "decision",
-            task_id=packet.get("task_id"))
+            task_id=packet.get("task_id"),
+            expected_action="通过或驳回该决策",
+            context={"workflow_id": packet.get("workflow_id"),
+                     "step_id": packet.get("step_id"),
+                     "packet_id": packet.get("id"),
+                     "role_slug": packet.get("role_slug"),
+                     "question": packet.get("question") or "",
+                     "accepts_task": bool(packet.get("accepts_task"))})
 
     # S2: submitted gate steps.
     for step in human_wait.submitted_gate_steps(conn, kinds=("task", "plan_slices")):
@@ -626,7 +645,12 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
             object_id=f"{step['workflow_id']}:{step['step_id']}",
             action="review", kind="l1_gate",
             title=f"步骤审核：{step['title']}",
-            source="gate", task_id=step.get("task_id"))
+            source="gate", task_id=step.get("task_id"),
+            expected_action="审核该步骤",
+            context={"workflow_id": step.get("workflow_id"),
+                     "step_id": step.get("step_id"),
+                     "role_slug": step.get("role_slug"),
+                     "summary": step.get("summary") or ""})
 
     # Pending findings (individually confirmable) and completed boards.
     for row in conn.execute(
@@ -637,24 +661,40 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
         add(object_type="finding", object_id=row["id"], action="confirm",
             kind="l1_gate",
             title=f"确认 finding：{row['title'] or row['id']}",
-            source="finding", task_id=row["task_id"])
+            source="finding", task_id=row["task_id"],
+            expected_action="确认或标记误报",
+            context={"finding_id": row["id"],
+                     "severity": row["severity"]})
     for board in human_wait.completed_boards_with_submitted_findings(
             conn, task_statuses=("in_review", "in_progress")):
         add(object_type="finding_board", object_id=board["task_id"],
             action="confirm_board", kind="l1_gate",
             title=f"问题板待确认 — {board['title']}",
-            source="finding_board", task_id=board["task_id"])
+            source="finding_board", task_id=board["task_id"],
+            expected_action="确认问题板",
+            context={"pending": int(board.get("pending") or 0),
+                     "confirmed": int(board.get("confirmed") or 0),
+                     "false_positive": int(board.get("false_positive") or 0)})
 
-    # Pending board drafts (mirrors inbox._drafts active-task filter).
-    for row in conn.execute(
-            "SELECT d.id, d.goal, d.source_task, d.kind FROM board_drafts d "
-            "LEFT JOIN tasks t ON t.id=d.source_task "
-            "WHERE d.status='pending' AND (d.source_task IS NULL OR "
-            "(t.id IS NOT NULL AND t.status NOT IN ('done','closed') "
-            "AND t.archived_at IS NULL)) ORDER BY d.created_at").fetchall():
+    # Pending board drafts (mirrors inbox._drafts active-task filter). Only the
+    # newest pending draft per ``(source task, kind)`` is actionable; an older
+    # pending draft is superseded by the newer one (spec §6).
+    draft_rows = conn.execute(
+        "SELECT d.id, d.goal, d.source_task, d.kind FROM board_drafts d "
+        "LEFT JOIN tasks t ON t.id=d.source_task "
+        "WHERE d.status='pending' AND (d.source_task IS NULL OR "
+        "(t.id IS NOT NULL AND t.status NOT IN ('done','closed') "
+        "AND t.archived_at IS NULL)) ORDER BY d.created_at, d.rowid").fetchall()
+    newest_drafts: dict[tuple[str, str], sqlite3.Row] = {}
+    for row in draft_rows:
+        group = (str(row["source_task"] or ""), str(row["kind"] or "tasks"))
+        newest_drafts[group] = row
+    for row in newest_drafts.values():
         add(object_type="board_draft", object_id=row["id"], action="approve",
             kind="l1_gate", title=f"草案审批 — {row['goal']}",
-            source="board_draft", task_id=row["source_task"])
+            source="board_draft", task_id=row["source_task"],
+            expected_action="批准或驳回该草案",
+            context={"draft_kind": row["kind"] or "tasks"})
 
     # Final task review (the inbox excludes tasks covered by a pending board).
     for row in conn.execute(
@@ -666,7 +706,8 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
             "  AND f.status='submitted') ORDER BY t.updated_at").fetchall():
         add(object_type="task", object_id=row["id"], action="review",
             kind="l1_gate", title=f"最终评审：{row['title']}",
-            source="task_review", task_id=row["id"])
+            source="task_review", task_id=row["id"],
+            expected_action="通过或驳回任务")
 
     # Clarification in progress / stale.
     for row in conn.execute(
@@ -676,7 +717,8 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
         add(object_type="clarification", object_id=row["id"],
             action="confirm_brief", kind="l1_gate",
             title=f"简报确认：{row['title']}", source="clarification",
-            task_id=row["id"])
+            task_id=row["id"], expected_action="确认或跳过简报",
+            context={})
 
     out.extend(_derive_mentions(conn))
 
@@ -739,6 +781,13 @@ def _derive_mentions(conn: sqlite3.Connection) -> list[dict]:
             "action": "reply", "kind": "l2_request", "blocking": True,
             "title": f"{row['role_slug'] or '角色'} 请求回复：{message[:80]}",
             "task_id": row["task_id"], "source": "mention_reply",
+            "expected_action": "回复该角色", "evidence_refs": [],
+            "provenance": "human_todo_sync:mention_reply", "due_at": None,
+            "context": {"source": "mention_reply",
+                        "activity_id": str(row["aid"]),
+                        "sender": row["role_slug"],
+                        "message": message,
+                        "reply_required": True},
         })
 
     for row in latest_notice.values():
@@ -761,6 +810,14 @@ def _derive_mentions(conn: sqlite3.Connection) -> list[dict]:
             "blocking": False,
             "title": f"{row['role_slug'] or '角色'}：{message[:80]}",
             "task_id": row["task_id"], "source": "notice",
+            "expected_action": "已阅该通知", "evidence_refs": [],
+            "provenance": "human_todo_sync:notice", "due_at": None,
+            "context": {"source": "notice",
+                        "activity_id": str(row["aid"]),
+                        "sender": row["role_slug"],
+                        "message": message,
+                        "reply_required": False,
+                        "notification": True},
         })
     return out
 
@@ -771,3 +828,231 @@ def _acknowledged_item_ids(conn: sqlite3.Connection) -> set[str]:
             "SELECT item_id FROM inbox_acknowledgements")}
     except sqlite3.OperationalError:
         return set()
+
+
+# ---------------------------------------------------------------------------
+# H4: central sync adapter (predicates -> materialized todos)
+# ---------------------------------------------------------------------------
+
+_TERMINAL_TASK_STATUSES = frozenset({"done", "closed", "terminated"})
+_TERMINAL_WORKFLOW_STATUSES = frozenset({"done", "terminated"})
+
+
+def _task_is_terminal(conn: sqlite3.Connection, task_id: str) -> bool:
+    row = conn.execute(
+        "SELECT status, archived_at FROM tasks WHERE id=?", (str(task_id),)
+    ).fetchone()
+    if row is None:
+        return True
+    return (str(row["status"]) in _TERMINAL_TASK_STATUSES
+            or bool(row["archived_at"]))
+
+
+def _workflow_is_terminal(conn: sqlite3.Connection, workflow_id: str) -> bool:
+    row = conn.execute(
+        "SELECT status FROM workflows WHERE id=?", (str(workflow_id),)
+    ).fetchone()
+    if row is None:
+        return True
+    return str(row["status"]) in _TERMINAL_WORKFLOW_STATUSES
+
+
+def _terminal_reason(conn: sqlite3.Connection, object_type: str, object_id: str,
+                     task_id: str | None) -> str | None:
+    """Why the object graph behind a todo is terminal, if it is.
+
+    Terminal objects expire their todos; a merely completed business action
+    resolves them. Missing rows are treated as terminal so deleted objects do
+    not leave orphan cards.
+    """
+    if task_id and _task_is_terminal(conn, task_id):
+        return "task_terminal"
+
+    if object_type == "workflow_step":
+        workflow_id = str(object_id).split(":", 1)[0]
+        if _workflow_is_terminal(conn, workflow_id):
+            return "workflow_terminal"
+        row = conn.execute(
+            "SELECT task_id FROM workflows WHERE id=?", (workflow_id,)).fetchone()
+        if row is not None and row["task_id"] and _task_is_terminal(
+                conn, row["task_id"]):
+            return "task_terminal"
+    elif object_type == "decision_request":
+        row = conn.execute(
+            "SELECT task_id, workflow_id FROM decision_requests WHERE id=?",
+            (str(object_id),)).fetchone()
+        if row is None:
+            return "object_missing"
+        if row["workflow_id"] and _workflow_is_terminal(conn, row["workflow_id"]):
+            return "workflow_terminal"
+        if row["task_id"] and _task_is_terminal(conn, row["task_id"]):
+            return "task_terminal"
+    elif object_type == "board_draft":
+        row = conn.execute(
+            "SELECT source_task FROM board_drafts WHERE id=?",
+            (str(object_id),)).fetchone()
+        if row is None:
+            return "object_missing"
+        if row["source_task"] and _task_is_terminal(conn, row["source_task"]):
+            return "task_terminal"
+    elif object_type == "mention":
+        row = conn.execute(
+            "SELECT task_id FROM activities WHERE id=?",
+            (str(object_id),)).fetchone()
+        if row is None:
+            return "object_missing"
+        if row["task_id"] and _task_is_terminal(conn, row["task_id"]):
+            return "task_terminal"
+    elif object_type in ("finding", "finding_board"):
+        row = conn.execute(
+            "SELECT task_id FROM task_findings WHERE id=?",
+            (str(object_id),)).fetchone() if object_type == "finding" else None
+        if row is not None and row["task_id"] and _task_is_terminal(
+                conn, row["task_id"]):
+            return "task_terminal"
+    elif object_type in ("clarification", "task"):
+        if _task_is_terminal(conn, str(object_id)):
+            return "task_terminal"
+    return None
+
+
+def _supersede_successor(conn: sqlite3.Connection,
+                         todo: HumanTodo) -> tuple[str, str, str] | None:
+    """Successor key when a newer object/decision replaced this todo's object."""
+    if todo.object_type == "board_draft":
+        row = conn.execute(
+            "SELECT source_task, kind, status FROM board_drafts WHERE id=?",
+            (todo.object_id,)).fetchone()
+        if row is None or str(row["status"]) != "pending":
+            return None
+        newest = conn.execute(
+            "SELECT d.id FROM board_drafts d "
+            "WHERE d.status='pending' AND d.id<>? "
+            "AND COALESCE(d.source_task,'')=COALESCE(?, '') "
+            "AND COALESCE(d.kind,'tasks')=COALESCE(?, 'tasks') "
+            "ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1",
+            (todo.object_id, row["source_task"] or "",
+             row["kind"] or "tasks")).fetchone()
+        if newest is not None:
+            return ("board_draft", str(newest["id"]), "approve")
+    elif todo.object_type == "decision_request":
+        row = conn.execute(
+            "SELECT state, superseded_by FROM decision_requests WHERE id=?",
+            (todo.object_id,)).fetchone()
+        if (row is not None and str(row["state"]) == "superseded"
+                and row["superseded_by"]):
+            return ("decision_request", str(row["superseded_by"]), "answer")
+    return None
+
+
+def _upsert_args(item: dict) -> dict:
+    return {
+        "object_type": item["object_type"],
+        "object_id": item["object_id"],
+        "action": item["action"],
+        "kind": item["kind"],
+        "blocking": item.get("blocking"),
+        "title": item.get("title", ""),
+        "context": item.get("context"),
+        "expected_action": item.get("expected_action", ""),
+        "evidence_refs": item.get("evidence_refs") or [],
+        "provenance": item.get("provenance", ""),
+        "task_id": item.get("task_id"),
+        "due_at": item.get("due_at"),
+    }
+
+
+def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
+    """Reconcile materialized todos against the authoritative predicates.
+
+    Gated by ``HUMAN_TODO_WRITE``: when off this is a read-only shadow pass and
+    nothing is persisted. When on it is idempotent by key:
+
+    * derived predicates with no row are created;
+    * open rows are refreshed in place;
+    * resolved rows are reopened only while the predicate still holds (L4
+      notices stay acknowledged -- a new notice is a new activity key);
+    * open rows whose predicate no longer holds are superseded when a newer
+      object/decision exists, expired when the object graph is terminal, and
+      resolved otherwise.
+
+    The caller owns the transaction. Returns counts so shadow parity tests and
+    operators can see what the pass would do.
+    """
+    write = bool(getattr(config, "HUMAN_TODO_WRITE", False))
+    stamp = now or now_iso()
+    derived = _derive_shadow(conn)
+    derived_by_key = {}
+    for item in derived:
+        # Belt-and-braces: even if a predicate query misses an archived filter,
+        # a terminal object graph must never (re)open a todo.
+        if _terminal_reason(conn, item["object_type"], item["object_id"],
+                            item.get("task_id")) is not None:
+            continue
+        derived_by_key[
+            (item["object_type"], item["object_id"], item["action"])] = item
+    report = {
+        "enabled": write,
+        "persisted": write,
+        "derived": len(derived_by_key),
+        "created": 0,
+        "updated": 0,
+        "reopened": 0,
+        "resolved": 0,
+        "expired": 0,
+        "superseded": 0,
+        "unchanged": 0,
+    }
+    if not write:
+        return report
+
+    # Close open todos whose predicate cleared.
+    open_rows = conn.execute(
+        _SELECT + "WHERE state=?", (HumanTodoState.OPEN.value,)).fetchall()
+    for row in open_rows:
+        todo = _row_to_todo(row)
+        if todo.key in derived_by_key:
+            continue
+        reason = _terminal_reason(
+            conn, todo.object_type, todo.object_id, todo.task_id)
+        if reason is not None:
+            expire(conn, todo.id, by="system", note=f"terminal:{reason}",
+                   now=stamp)
+            report["expired"] += 1
+            continue
+        successor = _supersede_successor(conn, todo)
+        if successor is not None and successor != todo.key:
+            supersede(conn, todo.id, by_key=successor, now=stamp)
+            report["superseded"] += 1
+            continue
+        resolve(conn, todo.id, by="system", note="predicate_cleared", now=stamp)
+        report["resolved"] += 1
+
+    # Materialize the predicates that currently hold.
+    for key, item in derived_by_key.items():
+        existing = _by_key(conn, *key)
+        if existing is not None:
+            state = HumanTodoState(str(existing["state"]))
+            if state is HumanTodoState.OPEN:
+                before = _row_to_todo(existing)
+                after = upsert(conn, **_upsert_args(item), now=stamp)
+                if after.updated_at != before.updated_at:
+                    report["updated"] += 1
+                else:
+                    report["unchanged"] += 1
+                continue
+            if state is HumanTodoState.RESOLVED:
+                if item["kind"] == HumanTodoKind.L4_NOTICE.value:
+                    # Acknowledged notices are not re-raised by the same
+                    # activity; a new notice arrives under a new key.
+                    report["unchanged"] += 1
+                    continue
+                todo = upsert(conn, **_upsert_args(item), reopen=True, now=stamp)
+                report["reopened"] += 1
+                continue
+            # Expired/superseded rows are terminal: never silently recreate.
+            report["unchanged"] += 1
+            continue
+        upsert(conn, **_upsert_args(item), now=stamp)
+        report["created"] += 1
+    return report
