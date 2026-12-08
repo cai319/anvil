@@ -1,0 +1,773 @@
+"""HumanTodo: the single authoritative "human needs to act" object (H3).
+
+A todo is keyed by ``(object_type, object_id, action)``. One row per key; the
+row carries its current state and moves in place. The module is the only writer
+of ``human_todos`` and never commits: callers own the transaction.
+
+H3 scope is the model, its lifecycle and a read-only *shadow* derivation from
+the authoritative predicates. Producers, the inbox adapter and materialization
+behind ``HUMAN_TODO_WRITE`` arrive in H4, so nothing here changes existing
+inbox behaviour.
+"""
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Iterable, Sequence
+
+from .. import config
+from ..util import jdumps, jloads, new_id, now_iso
+from . import ledger
+
+# --- kinds / states ---------------------------------------------------------
+
+
+class HumanTodoKind(str, Enum):
+    L1_GATE = "l1_gate"
+    L2_REQUEST = "l2_request"
+    L3_OPS = "l3_ops"
+    L4_NOTICE = "l4_notice"
+
+
+class HumanTodoState(str, Enum):
+    OPEN = "open"
+    RESOLVED = "resolved"
+    SUPERSEDED = "superseded"
+    EXPIRED = "expired"
+
+
+# ``(kind, object_type, action)`` is the controlled vocabulary from spec §14.
+# Producers declare the kind; an unknown or mismatched combination is rejected.
+VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
+    ("l1_gate", "workflow_step", "review"),
+    ("l1_gate", "workflow_step", "approve_acceptance"),
+    ("l1_gate", "decision_request", "answer"),
+    ("l1_gate", "finding", "confirm"),
+    ("l1_gate", "finding", "mark_false_positive"),
+    ("l1_gate", "finding", "request_changes"),
+    ("l1_gate", "finding_board", "confirm_board"),
+    ("l1_gate", "board_draft", "approve"),
+    ("l1_gate", "task", "review"),
+    ("l1_gate", "clarification", "confirm_brief"),
+    ("l1_gate", "clarification", "skip_brief"),
+    ("l2_request", "mention", "reply"),
+    ("l4_notice", "mention", "acknowledge_notice"),
+    ("l4_notice", "task", "acknowledge_notice"),
+    ("l3_ops", "run", "repair"),
+    ("l3_ops", "workflow", "repair"),
+})
+
+
+@dataclass(frozen=True)
+class HumanTodo:
+    id: str
+    object_type: str
+    object_id: str
+    action: str
+    kind: HumanTodoKind
+    state: HumanTodoState
+    blocking: bool
+    title: str = ""
+    context: Any = None
+    expected_action: str = ""
+    evidence_refs: tuple[dict, ...] = ()
+    provenance: str = ""
+    task_id: str | None = None
+    created_at: str = ""
+    updated_at: str = ""
+    due_at: str | None = None
+    resolved_at: str | None = None
+    resolved_by: str | None = None
+    superseded_by: str | None = None
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.object_type, self.object_id, self.action)
+
+    def as_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "object_type": self.object_type,
+            "object_id": self.object_id,
+            "action": self.action,
+            "kind": self.kind.value,
+            "state": self.state.value,
+            "blocking": self.blocking,
+            "title": self.title,
+            "context": self.context,
+            "expected_action": self.expected_action,
+            "evidence_refs": list(self.evidence_refs),
+            "provenance": self.provenance,
+            "task_id": self.task_id,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "due_at": self.due_at,
+            "resolved_at": self.resolved_at,
+            "resolved_by": self.resolved_by,
+            "superseded_by": self.superseded_by,
+        }
+
+
+# --- vocabulary helpers -----------------------------------------------------
+
+
+def _normalize_kind(kind: str | HumanTodoKind) -> HumanTodoKind:
+    try:
+        return kind if isinstance(kind, HumanTodoKind) else HumanTodoKind(str(kind))
+    except ValueError as exc:
+        raise ValueError(
+            f"unknown human todo kind {kind!r}; expected one of "
+            f"{', '.join(k.value for k in HumanTodoKind)}") from exc
+
+
+def validate_combination(kind: str | HumanTodoKind, object_type: str,
+                         action: str) -> HumanTodoKind:
+    """Return the validated kind or raise a clear vocabulary error."""
+    normalized = _normalize_kind(kind)
+    combo = (normalized.value, str(object_type), str(action))
+    if combo not in VOCABULARY:
+        allowed = sorted(
+            f"{ot}:{act}" for k, ot, act in VOCABULARY if k == normalized.value)
+        raise ValueError(
+            f"human todo vocabulary violation: ({normalized.value!r}, "
+            f"{object_type!r}, {action!r}) is not a declared combination; "
+            f"allowed {normalized.value} object:action pairs: "
+            f"{', '.join(allowed) or '<none>'}")
+    return normalized
+
+
+# --- row plumbing -----------------------------------------------------------
+
+
+_SELECT = "SELECT * FROM human_todos "
+
+
+def _row_to_todo(row: sqlite3.Row) -> HumanTodo:
+    return HumanTodo(
+        id=str(row["id"]),
+        object_type=str(row["object_type"]),
+        object_id=str(row["object_id"]),
+        action=str(row["action"]),
+        kind=HumanTodoKind(str(row["kind"])),
+        state=HumanTodoState(str(row["state"])),
+        blocking=bool(row["blocking"]),
+        title=str(row["title"] or ""),
+        context=jloads(row["context"], None),
+        expected_action=str(row["expected_action"] or ""),
+        evidence_refs=tuple(jloads(row["evidence_refs_json"], []) or []),
+        provenance=str(row["provenance"] or ""),
+        task_id=row["task_id"],
+        created_at=str(row["created_at"] or ""),
+        updated_at=str(row["updated_at"] or ""),
+        due_at=row["due_at"],
+        resolved_at=row["resolved_at"],
+        resolved_by=row["resolved_by"],
+        superseded_by=row["superseded_by"],
+    )
+
+
+def _by_key(conn: sqlite3.Connection, object_type: str, object_id: str,
+            action: str) -> sqlite3.Row | None:
+    return conn.execute(
+        _SELECT + "WHERE object_type=? AND object_id=? AND action=?",
+        (str(object_type), str(object_id), str(action))).fetchone()
+
+
+def _by_id(conn: sqlite3.Connection, todo_id: str) -> sqlite3.Row | None:
+    return conn.execute(_SELECT + "WHERE id=?", (str(todo_id),)).fetchone()
+
+
+def _parse_key(ref: Any) -> tuple[str, str, str] | None:
+    if isinstance(ref, (tuple, list)) and len(ref) == 3:
+        return (str(ref[0]), str(ref[1]), str(ref[2]))
+    if isinstance(ref, str) and "::" in ref:
+        parts = ref.split("::")
+        if len(parts) == 3:
+            return (parts[0], parts[1], parts[2])
+    return None
+
+
+def _lookup(conn: sqlite3.Connection, key_or_id: Any) -> sqlite3.Row | None:
+    """Resolve an id, a 3-tuple key or a canonical ``a::b::c`` key."""
+    if isinstance(key_or_id, HumanTodo):
+        return _by_id(conn, key_or_id.id)
+    if isinstance(key_or_id, (tuple, list)):
+        return _by_key(conn, *key_or_id)
+    raw = str(key_or_id)
+    row = _by_id(conn, raw)
+    if row is not None:
+        return row
+    parsed = _parse_key(raw)
+    return _by_key(conn, *parsed) if parsed is not None else None
+
+
+def _canonical_key(object_type: str, object_id: str, action: str) -> str:
+    return f"{object_type}::{object_id}::{action}"
+
+
+def _audit(conn: sqlite3.Connection, action: str, todo: HumanTodo | sqlite3.Row,
+           *, actor: str | None = None, now: str | None = None,
+           extra: dict | None = None) -> None:
+    row = todo if isinstance(todo, sqlite3.Row) else None
+    task_id = row["task_id"] if row is not None else todo.task_id
+    payload = {
+        "id": str(row["id"] if row is not None else todo.id),
+        "object_type": str(row["object_type"] if row is not None else todo.object_type),
+        "object_id": str(row["object_id"] if row is not None else todo.object_id),
+        "action": str(row["action"] if row is not None else todo.action),
+        "kind": str(row["kind"] if row is not None else todo.kind.value),
+        "state": str(row["state"] if row is not None else todo.state.value),
+    }
+    if extra:
+        payload.update(extra)
+    ledger.emit_audit(
+        conn, role_slug=actor, task_id=task_id, action=action,
+        payload=payload, now=now)
+
+
+def _default_blocking(kind: HumanTodoKind, blocking: bool | None) -> bool:
+    if kind is HumanTodoKind.L4_NOTICE:
+        return False
+    if kind is HumanTodoKind.L3_OPS:
+        return False if blocking is None else bool(blocking)
+    return True if blocking is None else bool(blocking)
+
+
+# --- lifecycle --------------------------------------------------------------
+
+
+def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
+           action: str, kind: str | HumanTodoKind, *,
+           blocking: bool | None = None,
+           title: str = "",
+           context: Any = None,
+           expected_action: str = "",
+           evidence_refs: Iterable[dict] | None = None,
+           provenance: str = "",
+           task_id: str | None = None,
+           due_at: str | None = None,
+           reopen: bool = False,
+           now: str | None = None) -> HumanTodo:
+    """Create or update the todo for ``(object_type, object_id, action)``.
+
+    Idempotent by key. Open rows have their fields refreshed. Resolved rows stay
+    closed unless ``reopen=True``; expired/superseded rows are terminal and can
+    never be reopened. The caller owns the transaction.
+    """
+    validated = validate_combination(kind, object_type, action)
+    object_type = str(object_type)
+    object_id = str(object_id)
+    action = str(action)
+    stamp = now or now_iso()
+    refs = [dict(item) for item in (evidence_refs or [])]
+    fields = {
+        "blocking": _default_blocking(validated, blocking),
+        "title": str(title or ""),
+        "context_json": jdumps(context),
+        "expected_action": str(expected_action or ""),
+        "evidence_refs_json": jdumps(refs),
+        "provenance": str(provenance or ""),
+        "task_id": task_id,
+        "due_at": due_at,
+    }
+
+    existing = _by_key(conn, object_type, object_id, action)
+    if existing is None:
+        todo_id = new_id()
+        conn.execute(
+            "INSERT INTO human_todos (id, object_type, object_id, action, kind, "
+            "state, blocking, title, context, expected_action, evidence_refs_json, "
+            "provenance, task_id, created_at, updated_at, due_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (todo_id, object_type, object_id, action, validated.value,
+             HumanTodoState.OPEN.value, int(fields["blocking"]),
+             fields["title"], fields["context_json"], fields["expected_action"],
+             fields["evidence_refs_json"], fields["provenance"], task_id,
+             stamp, stamp, due_at))
+        created = _by_id(conn, todo_id)
+        _audit(conn, "human_todo.created", created, now=stamp,
+               extra={"provenance": fields["provenance"]})
+        return _row_to_todo(created)
+
+    state = HumanTodoState(str(existing["state"]))
+    if state is HumanTodoState.OPEN:
+        return _refresh_open(conn, existing, fields, stamp)
+    if state is HumanTodoState.RESOLVED and reopen:
+        kept_task_id = task_id if task_id is not None else existing["task_id"]
+        conn.execute(
+            "UPDATE human_todos SET state=?, blocking=?, title=?, context=?, "
+            "expected_action=?, evidence_refs_json=?, provenance=?, task_id=?, "
+            "due_at=?, resolved_at=NULL, resolved_by=NULL, superseded_by=NULL, "
+            "updated_at=? WHERE id=?",
+            (HumanTodoState.OPEN.value, int(fields["blocking"]),
+             fields["title"], fields["context_json"], fields["expected_action"],
+             fields["evidence_refs_json"], fields["provenance"], kept_task_id,
+             due_at, stamp, existing["id"]))
+        reopened = _by_id(conn, existing["id"])
+        _audit(conn, "human_todo.updated", reopened, now=stamp,
+               extra={"reopened": True, "previous_state": state.value})
+        return _row_to_todo(reopened)
+    if reopen:
+        raise ValueError(
+            f"human todo {existing['id']} is {state.value} (terminal) and "
+            "cannot be reopened; create a new key or use reopen on a resolved todo")
+    # Closed by an explicit transition: never silently reopen or overwrite.
+    return _row_to_todo(existing)
+
+
+def _refresh_open(conn: sqlite3.Connection, existing: sqlite3.Row,
+                  fields: dict, stamp: str) -> HumanTodo:
+    current = {
+        "blocking": bool(existing["blocking"]),
+        "title": str(existing["title"] or ""),
+        "context_json": str(existing["context"] or "null"),
+        "expected_action": str(existing["expected_action"] or ""),
+        "evidence_refs_json": str(existing["evidence_refs_json"] or "[]"),
+        "provenance": str(existing["provenance"] or ""),
+        "task_id": existing["task_id"],
+        "due_at": existing["due_at"],
+    }
+    if fields["task_id"] is None and current["task_id"] is not None:
+        # A producer retry that omits task_id must not detach the todo from its
+        # task (task filters drive list_open and the inbox adapter).
+        fields = dict(fields, task_id=current["task_id"])
+    changes = {key: value for key, value in fields.items()
+               if current.get(key) != value}
+    if not changes:
+        return _row_to_todo(existing)
+    assignments = ", ".join(f"{column}=?" for column in changes)
+    conn.execute(
+        f"UPDATE human_todos SET {assignments}, updated_at=? WHERE id=?",
+        (*changes.values(), stamp, existing["id"]))
+    updated = _by_id(conn, existing["id"])
+    _audit(conn, "human_todo.updated", updated, now=stamp,
+           extra={"changed": sorted(changes)})
+    return _row_to_todo(updated)
+
+
+def get(conn: sqlite3.Connection, key_or_id: Any) -> HumanTodo | None:
+    row = _lookup(conn, key_or_id)
+    return _row_to_todo(row) if row is not None else None
+
+
+def resolve(conn: sqlite3.Connection, key_or_id: Any, *, by: str,
+            note: str | None = None, now: str | None = None) -> HumanTodo:
+    """Resolve an open todo through its business action. Idempotent."""
+    row = _lookup(conn, key_or_id)
+    if row is None:
+        raise LookupError(key_or_id)
+    if HumanTodoState(str(row["state"])) is not HumanTodoState.OPEN:
+        return _row_to_todo(row)
+    stamp = now or now_iso()
+    conn.execute(
+        "UPDATE human_todos SET state=?, resolved_at=?, resolved_by=?, "
+        "updated_at=? WHERE id=? AND state=?",
+        (HumanTodoState.RESOLVED.value, stamp, by, stamp, row["id"],
+         HumanTodoState.OPEN.value))
+    resolved = _by_id(conn, row["id"])
+    _audit(conn, "human_todo.resolved", resolved, actor=by, now=stamp,
+           extra={"note": note})
+    return _row_to_todo(resolved)
+
+
+def ack(conn: sqlite3.Connection, todo_id: str, *, by: str,
+        now: str | None = None) -> HumanTodo:
+    """Acknowledge an ``l4_notice`` only; L1/L2/L3 must use their action."""
+    row = _by_id(conn, todo_id)
+    if row is None:
+        raise LookupError(todo_id)
+    if HumanTodoKind(str(row["kind"])) is not HumanTodoKind.L4_NOTICE:
+        raise ValueError(
+            f"human todo {todo_id} is {row['kind']}; only l4_notice todos can "
+            "be acknowledged (l1_gate/l2_request/l3_ops resolve through their action)")
+    return resolve(conn, todo_id, by=by, now=now)
+
+
+def supersede(conn: sqlite3.Connection, todo_id: str, *, by_key: Any,
+              now: str | None = None) -> HumanTodo:
+    """Mark a todo superseded and point at the successor key."""
+    row = _by_id(conn, todo_id)
+    if row is None:
+        raise LookupError(todo_id)
+    if HumanTodoState(str(row["state"])) is HumanTodoState.SUPERSEDED:
+        return _row_to_todo(row)
+    if isinstance(by_key, HumanTodo):
+        successor = _canonical_key(*by_key.key)
+    else:
+        parsed = _parse_key(by_key)
+        successor = _canonical_key(*parsed) if parsed is not None else str(by_key)
+    stamp = now or now_iso()
+    conn.execute(
+        "UPDATE human_todos SET state=?, superseded_by=?, resolved_at=?, "
+        "updated_at=? WHERE id=?",
+        (HumanTodoState.SUPERSEDED.value, successor, stamp, stamp, todo_id))
+    superseded = _by_id(conn, todo_id)
+    _audit(conn, "human_todo.superseded", superseded, now=stamp,
+           extra={"superseded_by": successor})
+    return _row_to_todo(superseded)
+
+
+def expire(conn: sqlite3.Connection, key_or_id: Any = None, *, by: str | None = None,
+           note: str | None = None, object_type: str | None = None,
+           object_id: str | None = None, now: str | None = None) -> int:
+    """Expire one todo or every open todo for an object graph.
+
+    ``expire(conn, id_or_key, by=...)`` expires one; passing ``object_type``
+    (and optional ``object_id``) expires all matching open rows. Returns the
+    number of rows transitioned. Expired todos are terminal.
+    """
+    stamp = now or now_iso()
+    if key_or_id is not None:
+        row = _lookup(conn, key_or_id)
+        if row is None:
+            raise LookupError(key_or_id)
+        rows = [row]
+    else:
+        if object_type is None:
+            raise ValueError("expire requires a key/id or an object_type")
+        sql = _SELECT + "WHERE state=? AND object_type=?"
+        params: list = [HumanTodoState.OPEN.value, str(object_type)]
+        if object_id is not None:
+            sql += " AND object_id=?"
+            params.append(str(object_id))
+        rows = conn.execute(sql, params).fetchall()
+
+    expired = 0
+    for row in rows:
+        if HumanTodoState(str(row["state"])) is not HumanTodoState.OPEN:
+            continue
+        conn.execute(
+            "UPDATE human_todos SET state=?, resolved_at=?, updated_at=? "
+            "WHERE id=? AND state=?",
+            (HumanTodoState.EXPIRED.value, stamp, stamp, row["id"],
+             HumanTodoState.OPEN.value))
+        expired += 1
+        changed = _by_id(conn, row["id"])
+        _audit(conn, "human_todo.expired", changed, actor=by, now=stamp,
+               extra={"note": note, "object_graph": object_id is None})
+    return expired
+
+
+def list_open(conn: sqlite3.Connection, *, kinds: Sequence[str | HumanTodoKind] | None = None,
+              task_id: str | None = None, overdue: bool = False,
+              now: str | None = None) -> list[HumanTodo]:
+    """Open todos, optionally by kind, task and SLA overdue state."""
+    sql = _SELECT + "WHERE state=?"
+    params: list = [HumanTodoState.OPEN.value]
+    if kinds:
+        normalized = [_normalize_kind(kind).value for kind in kinds]
+        sql += " AND kind IN (" + ",".join("?" for _ in normalized) + ")"
+        params.extend(normalized)
+    if task_id is not None:
+        sql += " AND task_id=?"
+        params.append(str(task_id))
+    if overdue:
+        sql += " AND due_at IS NOT NULL AND due_at < ?"
+        params.append(now or now_iso())
+    sql += " ORDER BY due_at IS NULL, due_at, created_at, id"
+    return [_row_to_todo(row) for row in conn.execute(sql, params).fetchall()]
+
+
+# ---------------------------------------------------------------------------
+# Shadow derivation (read-only; never persists)
+# ---------------------------------------------------------------------------
+
+
+def reconcile_shadow(conn: sqlite3.Connection) -> dict:
+    """Compare predicate-derived would-be todos with the inbox collectors.
+
+    Gated by ``HUMAN_TODO_SHADOW`` (default off). The report never writes a
+    todo and never changes inbox behaviour: differences are reported with
+    counts and sample keys only.
+    """
+    enabled = bool(getattr(config, "HUMAN_TODO_SHADOW", False))
+    if not enabled:
+        return {
+            "enabled": False,
+            "shadow": True,
+            "persisted": False,
+            "derived_count": 0,
+            "inbox_count": 0,
+            "match_count": 0,
+            "counts": {
+                "derived_by_kind": {},
+                "derived_by_source": {},
+                "inbox_supported": 0,
+            },
+            "differences": {
+                "missing_in_todos": {"count": 0, "samples": []},
+                "missing_in_inbox": {"count": 0, "samples": []},
+            },
+        }
+
+    derived = _derive_shadow(conn)
+    derived_keys = {(item["object_type"], item["object_id"], item["action"])
+                    for item in derived}
+
+    from . import inbox as inbox_service  # lazy: shadow must not affect startup
+
+    inbox_keys: set[tuple[str, str, str]] = set()
+    inbox_items = inbox_service.collect(conn).get("items", [])
+    for item in inbox_items:
+        key = _inbox_key(item)
+        if key is not None:
+            inbox_keys.add(key)
+
+    missing_in_todos = sorted(inbox_keys - derived_keys)
+    missing_in_inbox = sorted(derived_keys - inbox_keys)
+
+    by_kind: dict[str, int] = {}
+    by_source: dict[str, int] = {}
+    for item in derived:
+        by_kind[item["kind"]] = by_kind.get(item["kind"], 0) + 1
+        by_source[item["source"]] = by_source.get(item["source"], 0) + 1
+
+    return {
+        "enabled": True,
+        "shadow": True,
+        "persisted": False,
+        "derived_count": len(derived_keys),
+        "inbox_count": len(inbox_keys),
+        "match_count": len(derived_keys & inbox_keys),
+        "counts": {
+            "derived_by_kind": by_kind,
+            "derived_by_source": by_source,
+            "inbox_supported": len(inbox_keys),
+        },
+        "differences": {
+            "missing_in_todos": {
+                "count": len(missing_in_todos),
+                "samples": [_key_text(key) for key in missing_in_todos[:20]],
+            },
+            "missing_in_inbox": {
+                "count": len(missing_in_inbox),
+                "samples": [_key_text(key) for key in missing_in_inbox[:20]],
+            },
+        },
+    }
+
+
+def _key_text(key: tuple[str, str, str]) -> str:
+    return _canonical_key(*key)
+
+
+def _inbox_key(item: dict) -> tuple[str, str, str] | None:
+    """Map a legacy inbox item onto the HumanTodo key it represents.
+
+    Only the sources in H3's shadow scope are mapped; other collectors are
+    ignored so the comparison stays a drift signal, not a false alarm.
+    """
+    kind = item.get("kind")
+    meta = item.get("meta") or {}
+    item_id = str(item.get("id") or "")
+    if kind == "review" and item.get("task_id"):
+        return ("task", str(item["task_id"]), "review")
+    if kind == "gate" and meta.get("workflow_id") and meta.get("step_id"):
+        return ("workflow_step",
+                f"{meta['workflow_id']}:{meta['step_id']}", "review")
+    if kind == "decision" and meta.get("workflow_id") and meta.get("step_id"):
+        action = ("approve_acceptance" if meta.get("accepts_task") else "review")
+        return ("workflow_step",
+                f"{meta['workflow_id']}:{meta['step_id']}", action)
+    if kind == "slice_decision" and meta.get("decision_id"):
+        return ("decision_request", str(meta["decision_id"]), "answer")
+    if kind == "draft" and item_id.startswith("draft:"):
+        return ("board_draft", item_id.split(":", 1)[1], "approve")
+    if kind == "finding" and item.get("task_id"):
+        return ("finding_board", str(item["task_id"]), "confirm_board")
+    if kind == "mention" and meta.get("activity_id"):
+        return ("mention", str(meta["activity_id"]), "reply")
+    if kind == "notification" and meta.get("activity_id"):
+        return ("mention", str(meta["activity_id"]), "acknowledge_notice")
+    return None
+
+
+def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
+    """Build the would-be todo set from the authoritative predicates."""
+    out: list[dict] = []
+
+    def add(*, object_type: str, object_id: str, action: str, kind: str,
+            title: str, source: str, task_id: str | None = None,
+            blocking: bool = True) -> None:
+        out.append({
+            "object_type": object_type,
+            "object_id": str(object_id),
+            "action": action,
+            "kind": kind,
+            "blocking": blocking,
+            "title": title,
+            "task_id": task_id,
+            "source": source,
+        })
+
+    from . import human_wait, slice_decisions
+
+    # S5: pending slice-level decisions.
+    for decision in slice_decisions.list_pending(conn):
+        add(object_type="decision_request", object_id=decision["id"],
+            action="answer", kind="l1_gate",
+            title=f"待决策：{decision.get('slice_title') or decision['slice_id']}",
+            source="slice_decision", task_id=decision.get("task_id"))
+
+    # S1/S3/S8: pending human decision packets (acceptance is its own action).
+    for packet in human_wait.pending_decision_packets(conn):
+        action = ("approve_acceptance" if packet.get("accepts_task") else "review")
+        add(object_type="workflow_step",
+            object_id=f"{packet['workflow_id']}:{packet['step_id']}",
+            action=action, kind="l1_gate",
+            title=f"待决策：{packet.get('title') or packet['step_id']}",
+            source="acceptance" if action == "approve_acceptance" else "decision",
+            task_id=packet.get("task_id"))
+
+    # S2: submitted gate steps.
+    for step in human_wait.submitted_gate_steps(conn, kinds=("task", "plan_slices")):
+        add(object_type="workflow_step",
+            object_id=f"{step['workflow_id']}:{step['step_id']}",
+            action="review", kind="l1_gate",
+            title=f"步骤审核：{step['title']}",
+            source="gate", task_id=step.get("task_id"))
+
+    # Pending findings (individually confirmable) and completed boards.
+    for row in conn.execute(
+            "SELECT f.id, f.task_id, f.title, f.severity FROM task_findings f "
+            "JOIN tasks t ON t.id=f.task_id "
+            "WHERE f.status='submitted' AND t.status NOT IN ('done','closed') "
+            "AND t.archived_at IS NULL ORDER BY f.id").fetchall():
+        add(object_type="finding", object_id=row["id"], action="confirm",
+            kind="l1_gate",
+            title=f"确认 finding：{row['title'] or row['id']}",
+            source="finding", task_id=row["task_id"])
+    for board in human_wait.completed_boards_with_submitted_findings(
+            conn, task_statuses=("in_review", "in_progress")):
+        add(object_type="finding_board", object_id=board["task_id"],
+            action="confirm_board", kind="l1_gate",
+            title=f"问题板待确认 — {board['title']}",
+            source="finding_board", task_id=board["task_id"])
+
+    # Pending board drafts (mirrors inbox._drafts active-task filter).
+    for row in conn.execute(
+            "SELECT d.id, d.goal, d.source_task, d.kind FROM board_drafts d "
+            "LEFT JOIN tasks t ON t.id=d.source_task "
+            "WHERE d.status='pending' AND (d.source_task IS NULL OR "
+            "(t.id IS NOT NULL AND t.status NOT IN ('done','closed') "
+            "AND t.archived_at IS NULL)) ORDER BY d.created_at").fetchall():
+        add(object_type="board_draft", object_id=row["id"], action="approve",
+            kind="l1_gate", title=f"草案审批 — {row['goal']}",
+            source="board_draft", task_id=row["source_task"])
+
+    # Final task review (the inbox excludes tasks covered by a pending board).
+    for row in conn.execute(
+            "SELECT t.id, t.title FROM tasks t "
+            "WHERE t.status='in_review' AND NOT EXISTS ("
+            "  SELECT 1 FROM task_finding_boards b "
+            "  JOIN task_findings f ON f.task_id=b.task_id "
+            "  WHERE b.task_id=t.id AND b.status='completed' "
+            "  AND f.status='submitted') ORDER BY t.updated_at").fetchall():
+        add(object_type="task", object_id=row["id"], action="review",
+            kind="l1_gate", title=f"最终评审：{row['title']}",
+            source="task_review", task_id=row["id"])
+
+    # Clarification in progress / stale.
+    for row in conn.execute(
+            "SELECT id, title FROM tasks WHERE clarification_status IN "
+            "('in_progress','stale') AND status NOT IN ('done','closed') "
+            "AND archived_at IS NULL ORDER BY updated_at").fetchall():
+        add(object_type="clarification", object_id=row["id"],
+            action="confirm_brief", kind="l1_gate",
+            title=f"简报确认：{row['title']}", source="clarification",
+            task_id=row["id"])
+
+    out.extend(_derive_mentions(conn))
+
+    # De-duplicate by key, keeping the first (source order is deterministic).
+    unique: dict[tuple[str, str, str], dict] = {}
+    for item in out:
+        unique.setdefault(
+            (item["object_type"], item["object_id"], item["action"]), item)
+    return sorted(unique.values(),
+                  key=lambda i: (i["source"], i["object_type"],
+                                 i["object_id"], i["action"]))
+
+
+def _derive_mentions(conn: sqlite3.Connection) -> list[dict]:
+    """Live reply-required human mentions (L2) and notices (L4).
+
+    Mirrors the inbox's latest-per-(task, sender) selection and lifecycle
+    suppression without going through the collector.
+    """
+    from . import mention_intent, mention_lifecycle
+
+    rows = conn.execute(
+        "SELECT a.id AS aid, a.task_id, a.role_slug, a.payload_json, "
+        "       a.created_at, t.title, t.status AS task_status, "
+        "       t.clarification_status "
+        "FROM activities a JOIN tasks t ON t.id=a.task_id "
+        "WHERE a.kind='mention' "
+        "  AND json_extract(a.payload_json, '$.target')='human' "
+        "ORDER BY a.id").fetchall()
+
+    latest_reply: dict[tuple[str, str], sqlite3.Row] = {}
+    latest_notice: dict[tuple[str, str], sqlite3.Row] = {}
+    for row in rows:
+        payload = jloads(row["payload_json"], {})
+        if payload.get("decision_id"):
+            continue
+        message = str(payload.get("message") or "")
+        key = (str(row["task_id"]), str(row["role_slug"] or ""))
+        resolved = mention_intent.resolve(
+            payload, message, clarification_status=row["clarification_status"])
+        if resolved.reply_required:
+            latest_reply[key] = row
+        else:
+            latest_notice[key] = row
+
+    acked = _acknowledged_item_ids(conn)
+    out: list[dict] = []
+
+    for row in latest_reply.values():
+        if row["task_status"] == "in_review" or row["task_status"] in ("done", "closed"):
+            continue
+        lifecycle = mention_lifecycle.resolve_mention_lifecycle(
+            conn, int(row["aid"]), task_scoped=True)
+        if lifecycle.responded or lifecycle.state is mention_lifecycle.MentionState.SUPPRESSED:
+            continue
+        payload = jloads(row["payload_json"], {})
+        message = str(payload.get("message") or "")
+        out.append({
+            "object_type": "mention", "object_id": str(row["aid"]),
+            "action": "reply", "kind": "l2_request", "blocking": True,
+            "title": f"{row['role_slug'] or '角色'} 请求回复：{message[:80]}",
+            "task_id": row["task_id"], "source": "mention_reply",
+        })
+
+    for row in latest_notice.values():
+        if row["task_status"] == "in_review" or row["task_status"] in ("done", "closed"):
+            continue
+        item_id = f"notification:{row['task_id']}:{row['aid']}"
+        if item_id in acked:
+            continue
+        lifecycle = mention_lifecycle.resolve_mention_lifecycle(
+            conn, int(row["aid"]), task_scoped=True)
+        if lifecycle.responded or lifecycle.reason in (
+                mention_lifecycle.TERMINAL, mention_lifecycle.ARCHIVED,
+                mention_lifecycle.BRIEF_CONFIRMED):
+            continue
+        payload = jloads(row["payload_json"], {})
+        message = str(payload.get("message") or "")
+        out.append({
+            "object_type": "mention", "object_id": str(row["aid"]),
+            "action": "acknowledge_notice", "kind": "l4_notice",
+            "blocking": False,
+            "title": f"{row['role_slug'] or '角色'}：{message[:80]}",
+            "task_id": row["task_id"], "source": "notice",
+        })
+    return out
+
+
+def _acknowledged_item_ids(conn: sqlite3.Connection) -> set[str]:
+    try:
+        return {str(row["item_id"]) for row in conn.execute(
+            "SELECT item_id FROM inbox_acknowledgements")}
+    except sqlite3.OperationalError:
+        return set()
