@@ -70,6 +70,21 @@ class ReconcilePhases:
                 result["repaired"], result["ops_created"],
                 result["capped"], result["failures"])
 
+    def _hitl_sla(self, conn) -> None:
+        """H11: compute overdue todos and emit one reminder per todo per day.
+
+        Never changes todo state, never creates an L1/L2 decision. Gated by
+        ``HITL_SLA_ENABLED`` (default on); a no-op when no todos exist.
+        """
+        if not config.HITL_SLA_ENABLED:
+            return
+        from ..services import hitl_metrics
+        result = hitl_metrics.mark_overdue(conn)
+        if result["reminders"]:
+            logger.info("hitl sla overdue=%s reminders=%s by_kind=%s",
+                        result["overdue"], result["reminders"],
+                        result["overdue_by_kind"])
+
     def _reconcile(self, conn) -> None:
         """对账 phase：稳态只读（v1.70 P2-1 / #164）。
 

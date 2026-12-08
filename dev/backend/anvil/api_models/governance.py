@@ -42,6 +42,14 @@ class TokenResetOut(ApiModel):
     previous_reset_at: str | None = None
 
 
+class HitlMetricsOut(ApiModel):
+    """H11 read model: SLA/health metrics, noise report and open L3 ops."""
+
+    metrics: dict = Field(default_factory=dict)
+    noise: dict = Field(default_factory=dict)
+    l3_ops: list[dict] = Field(default_factory=list)
+
+
 class WorkItemOut(ApiModel):
     id: str
     kind: str

@@ -34,6 +34,7 @@ from .governance import (
     FeatureFlagOut,
     FeatureFlagsOut,
     FreezeOut,
+    HitlMetricsOut,
     TickOut,
     TokenResetOut,
     TokenSummaryOut,
@@ -443,6 +444,7 @@ _register("governance", {
     "reset_tokens": TokenResetOut,
     "list_work_items": WorkItemsOut,
     "list_audit": list[AuditRowOut],
+    "get_hitl_metrics": HitlMetricsOut,
 })
 
 _register("feature_flags", {

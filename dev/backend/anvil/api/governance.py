@@ -90,6 +90,20 @@ def list_work_items(kind: str | None = None, pending: bool = True,
         role=role, task_id=task_id, limit=limit)
 
 
+@router.get("/hitl/metrics")
+def get_hitl_metrics(now: str | None = None, since: str | None = None,
+                     until: str | None = None, task_id: str | None = None,
+                     conn=Depends(get_db),
+                     auth: Auth = Depends(require_human)):
+    """HITL health: SLA/noise/autonomy metrics + open L3 ops (H11)."""
+    metrics = services.hitl_metrics.snapshot(
+        conn, now=now, since=since, until=until, task_id=task_id)
+    noise = services.hitl_metrics.noise_report(
+        conn, now=now, since=since, until=until, task_id=task_id)
+    ops = services.hitl_metrics.open_ops(conn, task_id=task_id)
+    return {"metrics": metrics, "noise": noise, "l3_ops": ops}
+
+
 @router.get("/audit")
 def list_audit(task_id: str | None = None, role: str | None = None,
                action: str | None = None,

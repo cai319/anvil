@@ -884,6 +884,7 @@ def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
         "cleanup_workspaces",
         "cleanup_sandbox",
         "self_heal",
+        "hitl_sla",
         "reconcile",
     ]
     assert len(domains) <= 12
@@ -1045,3 +1046,50 @@ def test_scheduler_self_heal_flag_on_repairs_and_audits(tmp_path, monkeypatch):
 
     assert _run_status(env, "R-self-heal") == "abandoned"
     assert _repair_actions(env) == ["reconcile.repair"]
+
+
+def _seed_overdue_todo(env):
+    from anvil.services import human_todos as ht
+
+    conn = open_conn(env["db_path"])
+    try:
+        conn.execute(
+            "INSERT INTO tasks (id, title, status, created_at, updated_at) "
+            "VALUES ('T-SLA','t','todo','2020-01-01T00:00:00+00:00',"
+            "'2020-01-01T00:00:00+00:00')")
+        ht.upsert(
+            conn, object_type="task", object_id="T-SLA", action="review",
+            kind="l1_gate", task_id="T-SLA",
+            now="2020-01-01T00:00:00+00:00")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _sla_audits(env):
+    conn = open_conn(env["db_path"])
+    try:
+        return [r[0] for r in conn.execute(
+            "SELECT action FROM audit WHERE action='hitl.sla_overdue'")]
+    finally:
+        conn.close()
+
+
+def test_scheduler_hitl_sla_flag_off_writes_no_reminder(tmp_path, monkeypatch):
+    env = make_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "HITL_SLA_ENABLED", False)
+    _seed_overdue_todo(env)
+
+    Scheduler(env["db_path"], env["orch"]).tick_once()
+
+    assert _sla_audits(env) == []
+
+
+def test_scheduler_hitl_sla_flag_on_emits_one_reminder(tmp_path, monkeypatch):
+    env = make_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "HITL_SLA_ENABLED", True)
+    _seed_overdue_todo(env)
+
+    Scheduler(env["db_path"], env["orch"]).tick_once()
+
+    assert _sla_audits(env) == ["hitl.sla_overdue"]

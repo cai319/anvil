@@ -372,6 +372,28 @@ HITL_SELF_HEAL_MAX_PER_TICK = int(
 HITL_SELF_HEAL_FAILURE_THRESHOLD = int(
     _env("ANVIL_HITL_SELF_HEAL_FAILURE_THRESHOLD", "2"))
 
+# H11: SLA defaults and overrides for human todos. ``due_at`` is derived on
+# upsert when the producer does not supply one. The defaults live in
+# ``services.hitl_metrics``; this map allows overriding them via JSON, e.g.
+# ``ANVIL_HITL_SLA_HOURS='{"l2_request": 2, "critical": 1}'``.
+# Keys: kind names (l1_gate/l2_request/l3_ops/l4_notice), condition names
+# (critical/irreversible) or ``kind:action``. A null value disables the SLA.
+def _json_map(name: str, default: str = "{}") -> dict:
+    try:
+        value = json.loads(_env(name, default))
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+HITL_SLA_HOURS: dict[str, float | None] = {
+    str(key): (None if value is None else float(value))
+    for key, value in _json_map("ANVIL_HITL_SLA_HOURS").items()
+}
+# The SLA phase only computes overdue state and writes at most one reminder
+# audit per todo per day; it never changes todo state or creates decisions.
+HITL_SLA_ENABLED = _env("ANVIL_HITL_SLA_ENABLED", "1") != "0"
+
 # 派遣子任务：最多沿 source_task_id 链嵌套几层；Agent 之间 mention 自动派遣默认关闭。
 # 人类 @ 与显式 context_mode=dispatch 不受此开关限制。
 DISPATCH_MAX_DEPTH = int(_env("ANVIL_DISPATCH_MAX_DEPTH", "2"))

@@ -2113,14 +2113,35 @@ export interface paths {
         };
         /**
          * Get Inbox
-         * @description 聚合四类人机决策点：评审请求 / @human 提及 / 待审草案 / 待审提案（lessons+proposals）。
+         * @description 聚合人机决策点与仅通知消息。
          *
-         *     只读；操作复用现有端点（POST /tasks/{id}/review、/board/drafts/approve、
-         *     /lessons/{id}/approve、/proposals/{id}/approve 等）。
+         *     ``count`` 只统计需要人类动作的条目；仅通知条目在 ``items`` 中
+         *     ``kind="notification"``，计入 ``notice_count``，可手动「已阅」。
+         *     操作复用现有端点；仅通知的已阅走 ``POST /inbox/ack``。
          */
         get: operations["get_inbox_api_v1_inbox_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ack Inbox Item
+         * @description 人工确认一条仅通知条目已阅（不唤醒任何角色）。
+         */
+        post: operations["ack_inbox_item_api_v1_inbox_ack_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4655,6 +4676,26 @@ export interface paths {
          * @description 四类 durable work item 的统一只读清单（wake/reminder/action_card/draft）。
          */
         get: operations["list_work_items_api_v1_work_items_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/hitl/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Hitl Metrics
+         * @description HITL health: SLA/noise/autonomy metrics + open L3 ops (H11).
+         */
+        get: operations["get_hitl_metrics_api_v1_hitl_metrics_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -8919,6 +8960,38 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * HitlMetricsOut
+         * @description H11 read model: SLA/health metrics, noise report and open L3 ops.
+         */
+        HitlMetricsOut: {
+            /** Metrics */
+            metrics?: {
+                [key: string]: unknown;
+            };
+            /** Noise */
+            noise?: {
+                [key: string]: unknown;
+            };
+            /** L3 Ops */
+            l3_ops?: {
+                [key: string]: unknown;
+            }[];
+        } & {
+            [key: string]: unknown;
+        };
+        /** InboxAckOut */
+        InboxAckOut: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+            /** Item Id */
+            item_id: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** InboxItemOut */
         InboxItemOut: {
             /** Id */
@@ -8931,8 +9004,14 @@ export interface components {
             detail?: string | null;
             /** Task Id */
             task_id?: string | null;
+            /** Task Title */
+            task_title?: string | null;
             /** Role Slug */
             role_slug?: string | null;
+            /** Actor */
+            actor?: string | null;
+            /** Actor Kind */
+            actor_kind?: string | null;
             /** Created At */
             created_at?: string | null;
         } & {
@@ -8945,6 +9024,11 @@ export interface components {
              * @default 0
              */
             count: number;
+            /**
+             * Notice Count
+             * @default 0
+             */
+            notice_count: number;
             /** Items */
             items?: components["schemas"]["InboxItemOut"][];
         } & {
@@ -19275,6 +19359,44 @@ export interface operations {
             };
         };
     };
+    ack_inbox_item_api_v1_inbox_ack_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxAckOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     check_inbox_api_v1_me_inbox_get: {
         parameters: {
             query?: {
@@ -25147,6 +25269,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkItemsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_hitl_metrics_api_v1_hitl_metrics_get: {
+        parameters: {
+            query?: {
+                now?: string | null;
+                since?: string | null;
+                until?: string | null;
+                task_id?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HitlMetricsOut"];
                 };
             };
             /** @description Validation Error */

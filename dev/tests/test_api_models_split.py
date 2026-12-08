@@ -85,7 +85,9 @@ from anvil import api_models
 # fields plus version-pinned `info.version`; no route or status change.
 # Re-captured for v1.81.8: additive InboxOut.notice_count, POST /inbox/ack and
 # version-pinned `info.version`; no status values change.
-OPENAPI_SHA256 = "60d24de7101bb5e04d8651b567b7d912a0cc514666713db9b0aa44219addac20"
+# Re-captured for H11: additive GET /hitl/metrics (HitlMetricsOut); no status
+# values or existing models change.
+OPENAPI_SHA256 = "4a80db7d44bd26396fd76acce3e1feedff9608d0eb16a76583d92fe6ddd8cf38"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -186,7 +188,8 @@ def test_response_registry_is_unchanged():
     # Recaptured for the workflow-template review fixes: migrate-v2 now
     # returns a typed WorkflowTemplateOut (+1).
     # Recaptured for v1.81.8: POST /inbox/ack returns InboxAckOut (+1).
-    assert len(api_models.RESPONSE_MODELS) == 297
+    # Recaptured for H11: GET /hitl/metrics returns HitlMetricsOut (+1).
+    assert len(api_models.RESPONSE_MODELS) == 298
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

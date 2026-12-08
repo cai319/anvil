@@ -1079,7 +1079,8 @@ async def test_todo_inbox_adapter_maps_fields_and_separates_notices(
     assert review["object_id"] == "T-AD-REV"
     assert review["action"] == "review"
     assert review["blocking"] is True
-    assert review["due_at"] is None
+    # H11: L1/L2 todos carry an SLA due date; L4 notices do not.
+    assert review["due_at"] is not None
     assert review["expected_action"]
     assert review["evidence_refs"] == []
     assert review["todo_id"]
@@ -1096,6 +1097,7 @@ async def test_todo_inbox_adapter_maps_fields_and_separates_notices(
     assert notice["todo_kind"] == "l4_notice"
     assert notice["action"] == "acknowledge_notice"
     assert notice["blocking"] is False
+    assert notice["due_at"] is None
 
 
 async def test_todo_inbox_adapter_excludes_l3_ops(client, seeded, app,

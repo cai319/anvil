@@ -39,4 +39,15 @@ export const governanceApi = {
     authFetch(`${BASE}/audit?task_id=${taskId}`).then((r) => json(r)),
   updateBudget: (body: Record<string, unknown>): Promise<Record<string, unknown>> =>
     req("PUT", "/budget", body).then((r) => json(r)),
+  getHitlMetrics: (opts?: {
+    now?: string; since?: string; until?: string; task_id?: string;
+  }): Promise<Schemas["HitlMetricsOut"]> => {
+    const q = new URLSearchParams();
+    if (opts?.now) q.set("now", opts.now);
+    if (opts?.since) q.set("since", opts.since);
+    if (opts?.until) q.set("until", opts.until);
+    if (opts?.task_id) q.set("task_id", opts.task_id);
+    const qs = q.toString();
+    return authFetch(`${BASE}/hitl/metrics${qs ? `?${qs}` : ""}`).then((r) => json(r));
+  },
 };

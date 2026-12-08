@@ -52,6 +52,49 @@ interface TokenSummary {
 }
 
 const fmt = (n: number) => n.toLocaleString();
+const pct = (ratio: number) => `${(ratio * 100).toFixed(1)}%`;
+
+interface HitlSnapshot {
+  open: {
+    total: number;
+    blocking: number;
+    by_kind: Record<string, number>;
+  };
+  duplicate: { rate: number; extra_open: number };
+  transfer: { rate: number; l3_ops: number; human_actions: number };
+  autonomy: { rate: number; resolved: number; autonomous: number };
+  orphan: { rate: number; open: number };
+  noise: { rate: number; l4_open_notices: number; l4_in_main: number };
+  sla: {
+    rate: number;
+    due: number;
+    overdue: number;
+    overdue_by_kind: Record<string, number>;
+  };
+}
+
+interface NoiseProducer {
+  producer: string;
+  count: number;
+  open: number;
+  resolved: number;
+}
+
+interface HitlOps {
+  id: string;
+  object_type: string;
+  object_id: string;
+  action: string;
+  title?: string;
+  task_id?: string | null;
+  created_at?: string | null;
+}
+
+interface HitlMetrics {
+  metrics: HitlSnapshot;
+  noise: { total: number; by_producer: NoiseProducer[] };
+  l3_ops: HitlOps[];
+}
 
 export function Governance() {
   const [frozen, setFrozen] = useState(false);
@@ -59,6 +102,7 @@ export function Governance() {
   const [tokens, setTokens] = useState<TokenSummary | null>(null);
   const [sandbox, setSandbox] = useState<SandboxStatus | null>(null);
   const [selfCheck, setSelfCheck] = useState<SandboxSelfCheck | null>(null);
+  const [hitl, setHitl] = useState<HitlMetrics | null>(null);
   const [reconcile, setReconcile] = useState<
     Awaited<ReturnType<typeof api.getReconcile>> | null>(null);
   const [repairing, setRepairing] = useState<string | null>(null);
@@ -74,15 +118,16 @@ export function Governance() {
 
   const refresh = async () => {
     try {
-      const [f, b, a, t, s, r] = await Promise.all([
+      const [f, b, a, t, s, r, h] = await Promise.all([
         queries.freeze(), api.getBudget(), api.listAudit(), queries.tokens(),
-        api.getSandboxStatus(), api.getReconcile(),
+        api.getSandboxStatus(), api.getReconcile(), api.getHitlMetrics(),
       ]);
       setFrozen(f.frozen);
       setAudit(a as AuditRow[]);
       setTokens(t as TokenSummary);
       setSandbox(s);
       setReconcile(r);
+      setHitl(h as unknown as HitlMetrics);
       const bb = b as BudgetInfo;
       setLimits({
         max_parallel_system: bb.max_parallel_system ?? 6,
@@ -170,6 +215,65 @@ export function Governance() {
           <span className="muted">今日 {fmt(tokens.today_total_tokens)} tokens</span>
         )}
       </div>
+
+      <section className="governance-limits hitl-health">
+        <div className="governance-panel-head">
+          <h2>HITL 健康</h2>
+          {hitl && (
+            <span className="muted">
+              L1 {hitl.metrics.open.by_kind.l1_gate ?? 0} ·
+              L2 {hitl.metrics.open.by_kind.l2_request ?? 0} ·
+              L3 {hitl.metrics.open.by_kind.l3_ops ?? 0} ·
+              L4 {hitl.metrics.open.by_kind.l4_notice ?? 0}
+            </span>
+          )}
+        </div>
+        {hitl ? (
+          <>
+            <p className="muted">
+              待办 {hitl.metrics.open.total}（阻塞 {hitl.metrics.open.blocking}）·
+              SLA 超时 {hitl.metrics.sla.overdue}/{hitl.metrics.sla.due}
+              （{pct(hitl.metrics.sla.rate)}）·
+              重复 {pct(hitl.metrics.duplicate.rate)} ·
+              孤儿 {pct(hitl.metrics.orphan.rate)} ·
+              自治 {pct(hitl.metrics.autonomy.rate)} ·
+              噪音 {pct(hitl.metrics.noise.rate)} ·
+              L3 转嫁 {pct(hitl.metrics.transfer.rate)}
+            </p>
+            {hitl.noise.by_producer.length > 0 && (
+              <p className="muted">
+                噪音来源：
+                {hitl.noise.by_producer.slice(0, 3)
+                  .map((p) => `${p.producer}×${p.count}`)
+                  .join(" · ")}
+              </p>
+            )}
+            <div className="table-scroll governance-table-scroll">
+              <table className="board">
+                <thead>
+                  <tr><th>L3 运维待办</th><th>对象</th><th>任务</th><th>创建</th></tr>
+                </thead>
+                <tbody>
+                  {hitl.l3_ops.length === 0 ? (
+                    <tr><td colSpan={4} className="muted">无开放的 L3 运维待办。</td></tr>
+                  ) : hitl.l3_ops.map((op) => (
+                    <tr key={op.id}>
+                      <td>{op.title || op.action}</td>
+                      <td className="mono">{op.object_type}:{op.object_id}</td>
+                      <td>{op.task_id ?? "—"}</td>
+                      <td className="mono">
+                        {op.created_at ? formatDateTime(op.created_at) : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <p className="muted">加载中…</p>
+        )}
+      </section>
 
       <section className="governance-limits">
         <h2>闸门上限</h2>

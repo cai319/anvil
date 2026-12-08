@@ -226,6 +226,22 @@ def _audit(conn: sqlite3.Connection, action: str, todo: HumanTodo | sqlite3.Row,
         payload=payload, now=now)
 
 
+def _sla_due_at(kind: HumanTodoKind, action: str, context: Any,
+                base: str) -> str | None:
+    """Default ``due_at`` from the H11 SLA policy (lazy import, no cycle)."""
+    from . import hitl_metrics
+
+    return hitl_metrics.due_at_for(
+        base, kind.value, action=str(action), context=context)
+
+
+def _default_due_at(existing: sqlite3.Row) -> str | None:
+    """SLA due for an open row that was created before due dates existed."""
+    return _sla_due_at(
+        HumanTodoKind(str(existing["kind"])), str(existing["action"]),
+        jloads(existing["context"], None), str(existing["created_at"]))
+
+
 def _default_blocking(kind: HumanTodoKind, blocking: bool | None) -> bool:
     if kind is HumanTodoKind.L4_NOTICE:
         return False
@@ -275,6 +291,9 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
     existing = _by_key(conn, object_type, object_id, action)
     if existing is None:
         todo_id = new_id()
+        effective_due = due_at
+        if effective_due is None:
+            effective_due = _sla_due_at(validated, action, context, stamp)
         conn.execute(
             "INSERT INTO human_todos (id, object_type, object_id, action, kind, "
             "state, blocking, title, context, expected_action, evidence_refs_json, "
@@ -284,7 +303,7 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
              HumanTodoState.OPEN.value, int(fields["blocking"]),
              fields["title"], fields["context_json"], fields["expected_action"],
              fields["evidence_refs_json"], fields["provenance"], task_id,
-             stamp, stamp, due_at))
+             stamp, stamp, effective_due))
         created = _by_id(conn, todo_id)
         _audit(conn, "human_todo.created", created, now=stamp,
                extra={"provenance": fields["provenance"]})
@@ -295,6 +314,9 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
         return _refresh_open(conn, existing, fields, stamp)
     if state is HumanTodoState.RESOLVED and reopen:
         kept_task_id = task_id if task_id is not None else existing["task_id"]
+        effective_due = due_at
+        if effective_due is None:
+            effective_due = _sla_due_at(validated, action, context, stamp)
         conn.execute(
             "UPDATE human_todos SET state=?, blocking=?, title=?, context=?, "
             "expected_action=?, evidence_refs_json=?, provenance=?, task_id=?, "
@@ -303,7 +325,7 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
             (HumanTodoState.OPEN.value, int(fields["blocking"]),
              fields["title"], fields["context_json"], fields["expected_action"],
              fields["evidence_refs_json"], fields["provenance"], kept_task_id,
-             due_at, stamp, existing["id"]))
+             effective_due, stamp, existing["id"]))
         reopened = _by_id(conn, existing["id"])
         _audit(conn, "human_todo.updated", reopened, now=stamp,
                extra={"reopened": True, "previous_state": state.value})
@@ -332,6 +354,10 @@ def _refresh_open(conn: sqlite3.Connection, existing: sqlite3.Row,
         # A producer retry that omits task_id must not detach the todo from its
         # task (task filters drive list_open and the inbox adapter).
         fields = dict(fields, task_id=current["task_id"])
+    if fields.get("due_at") is None:
+        # SLA due dates are set once and never slid by a producer retry. Rows
+        # materialized before H11 get their default filled in from created_at.
+        fields = dict(fields, due_at=current["due_at"] or _default_due_at(existing))
     changes = {key: value for key, value in fields.items()
                if current.get(key) != value}
     if not changes:
