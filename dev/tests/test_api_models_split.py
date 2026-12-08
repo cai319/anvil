@@ -90,7 +90,10 @@ from anvil import api_models
 # Re-captured for H2: FindingOut.evidence plus FindingIn/Patch evidence fields
 # (additive) and the terminal `withdrawn` FindingStatusLiteral value; the new
 # correction routes reuse FindingOut so RESPONSE_MODELS stays at 298.
-OPENAPI_SHA256 = "058043eb35a2777f40db2cafeed1a013946903f879a0f4f98faa6360f22491f6"
+# Re-captured for H6: additive POST /tasks/{tid}/findings/batch/preview and
+# /batch/confirm plus FindingBatchIn/FindingBatchItemOut/FindingBatchOut. The
+# routes use response_model, so RESPONSE_MODELS stays at 298.
+OPENAPI_SHA256 = "584600375ed41f85a06300a6b407112108a5fb41e7dc37a767ddaea6f28490e3"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

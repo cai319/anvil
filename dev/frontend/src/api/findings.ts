@@ -149,6 +149,36 @@ type FindingInput = Partial<Omit<Finding,
   "decided_at" | "decision_note" | "external_id" | "external_source" |
   "external_submitted_at">>;
 
+export interface FindingBatchItem {
+  finding_id: string;
+  title: string;
+  severity: string;
+  risk_type: string;
+}
+
+/** H6 batch preview/confirm result; only non-gating findings are eligible. */
+export interface FindingBatchResult {
+  task_id: string;
+  mode: "preview" | "confirm";
+  scope: string;
+  batch_id?: string | null;
+  count: number;
+  confirmed: number;
+  finding_ids: string[];
+  gating_skipped: string[];
+  skipped: { finding_id: string; reason: string }[];
+  sample: FindingBatchItem[];
+  filters: Record<string, unknown>;
+}
+
+export interface FindingBatchInput {
+  finding_ids?: string[];
+  severity?: string;
+  risk_type?: string;
+  board?: boolean;
+  note?: string;
+}
+
 export interface FindingExportResult {
   source: string;
   submitted_at: string;
@@ -204,6 +234,14 @@ export const findingsApi = {
       .then((r) => json<FindingExportResult>(r)),
   confirmFinding: (taskId: string, fid: string, note?: string): Promise<Finding> =>
     req("POST", `/tasks/${taskId}/findings/${fid}/confirm`, { note }).then((r) => json<Finding>(r)),
+  /** H6 preview: counts, gating-skipped and a sample; changes nothing. */
+  previewFindingBatch: (taskId: string, body?: FindingBatchInput): Promise<FindingBatchResult> =>
+    req("POST", `/tasks/${taskId}/findings/batch/preview`, body || {})
+      .then((r) => json<FindingBatchResult>(r)),
+  /** H6 confirm: one audited batch of non-gating findings; gating stays manual. */
+  confirmFindingBatch: (taskId: string, body?: FindingBatchInput): Promise<FindingBatchResult> =>
+    req("POST", `/tasks/${taskId}/findings/batch/confirm`, body || {})
+      .then((r) => json<FindingBatchResult>(r)),
   falsePositiveFinding: (taskId: string, fid: string, note?: string): Promise<Finding> =>
     req("POST", `/tasks/${taskId}/findings/${fid}/false-positive`, { note }).then((r) => json<Finding>(r)),
   requestFindingChanges: (taskId: string, fid: string, note: string): Promise<Finding> =>

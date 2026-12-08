@@ -6,15 +6,15 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from .. import services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..schemas import (
-    FindingCompleteIn, FindingDecisionIn, FindingIn, FindingOut, FindingPatch,
-    FindingSchemaOut, FindingSummaryOut, ReviewersIn,
+    FindingBatchIn, FindingCompleteIn, FindingDecisionIn, FindingIn, FindingOut,
+    FindingPatch, FindingSchemaOut, FindingSummaryOut, ReviewersIn,
 )
 from ..services import findings as findings_service
 from ..services.evidence import EvidenceResolutionError
 from ..services.tasks import ConflictError
 from . import access, events
 
-from ..api_models import ContractRouter, FindingArtifactsOut
+from ..api_models import ContractRouter, FindingArtifactsOut, FindingBatchOut
 
 router = ContractRouter()
 
@@ -191,6 +191,41 @@ def list_findings(tid: str, status: str | None = None, severity: str | None = No
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
     return {**summary, "items": items}
+
+
+@router.post("/tasks/{tid}/findings/batch/preview",
+             response_model=FindingBatchOut)
+def preview_finding_batch(tid: str, body: FindingBatchIn | None = None,
+                          conn=Depends(get_db),
+                          auth: Auth = Depends(require_human)):
+    """H6 preview: counts, gating-skipped and a sample before any confirmation."""
+    access.assert_task_read(conn, auth, tid)
+    body = body or FindingBatchIn()
+    try:
+        return findings_service.batch_preview(
+            conn, tid, finding_ids=body.finding_ids, severity=body.severity,
+            risk_type=body.risk_type, board=body.board)
+    except (LookupError, ConflictError) as exc:
+        raise _conflict(exc, not_found=True)
+
+
+@router.post("/tasks/{tid}/findings/batch/confirm",
+             response_model=FindingBatchOut)
+def confirm_finding_batch(tid: str, body: FindingBatchIn | None = None,
+                          conn=Depends(get_db),
+                          auth: Auth = Depends(require_human)):
+    """H6 confirm: one audited batch of non-gating findings; gating stays manual."""
+    access.assert_task_read(conn, auth, tid)
+    body = body or FindingBatchIn()
+    try:
+        result = findings_service.batch_confirm(
+            conn, tid, auth.role or "human", finding_ids=body.finding_ids,
+            severity=body.severity, risk_type=body.risk_type,
+            board=body.board, note=body.note)
+    except (LookupError, ConflictError) as exc:
+        raise _conflict(exc, not_found=True)
+    _publish_finding(tid, "batch_confirm")
+    return result
 
 
 def _external_error(exc: Exception) -> HTTPException:

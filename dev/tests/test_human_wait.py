@@ -101,11 +101,13 @@ def _board(conn, task_id="T1", *, status="completed") -> None:
     conn.commit()
 
 
-def _finding(conn, fid="F1", task_id="T1", *, status="submitted") -> None:
+def _finding(conn, fid="F1", task_id="T1", *, status="submitted",
+             severity="high", risk_type="injection") -> None:
     conn.execute(
         "INSERT INTO task_findings (id, task_id, author_role, status, "
-        "created_at, updated_at) VALUES (?,?,'reviewer',?,?,?)",
-        (fid, task_id, status, OLD, OLD))
+        "severity, risk_type, created_at, updated_at) "
+        "VALUES (?,?,'reviewer',?,?,?,?,?)",
+        (fid, task_id, status, severity, risk_type, OLD, OLD))
     conn.commit()
 
 
@@ -391,6 +393,40 @@ def test_board_without_submitted_findings_is_not_waiting(conn):
     _finding(conn, fid="F2", status="false_positive")
     assert human_wait.task_awaiting_human(
         conn, _task_model(conn)).awaiting is False
+
+
+def test_session_wait_ignores_non_gating_submitted_findings(conn):
+    """S7 gates only on gating findings; low/info can be batch-covered later."""
+    _task(conn)
+    _workflow(conn, status="done")
+    _board(conn)
+    _finding(conn, status="submitted", severity="low")
+    _finding(conn, fid="F2", status="submitted", severity="info")
+
+    assert human_wait.completed_boards_with_submitted_findings(
+        conn, task_ids=["T1"]) == []
+    assert human_wait.task_awaiting_human(
+        conn, _task_model(conn)).awaiting is False
+
+
+def test_session_wait_still_gates_on_high_and_medium_core(conn):
+    _task(conn)
+    _workflow(conn, status="done")
+    _board(conn)
+    _finding(conn, status="submitted", severity="medium",
+             risk_type="logic_flaw")
+    assert human_wait.task_awaiting_human(
+        conn, _task_model(conn)).awaiting is False
+
+    # Linking a core deliverable makes the medium finding gating.
+    conn.execute(
+        "INSERT INTO task_deliverables "
+        "(id,task_id,kind,title,ref,digest,finding_id,created_at,updated_at) "
+        "VALUES ('D1','T1','file','core','reports/x.txt',?,'F1',?,?)",
+        ("0" * 64, OLD, OLD))
+    conn.commit()
+    assert human_wait.task_awaiting_human(
+        conn, _task_model(conn)).reason == "findings"
 
 
 # ---------------------------------------------------------------------------

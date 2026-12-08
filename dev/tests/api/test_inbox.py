@@ -46,6 +46,63 @@ async def test_inbox_review_item(client, seeded):
     assert (await _inbox(client))["count"] == 0
 
 
+async def test_inbox_review_survives_non_gating_findings_only(
+        client, seeded, app):
+    """H6: low/info findings must not hide the task's final-review action."""
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-NONGATE"), headers=auth_headers())
+    await client.patch("/api/v1/tasks/T-NONGATE", json={"status": "in_review"},
+                       headers=human_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO task_finding_boards (task_id, status, created_at, "
+            "updated_at, completed_at) VALUES ('T-NONGATE','completed',?,?,?)",
+            (now, now, now))
+        conn.execute(
+            "INSERT INTO task_findings (id, task_id, author_role, status, "
+            "severity, risk_type, created_at, updated_at) "
+            "VALUES ('F-LOW','T-NONGATE','reviewer','submitted','low',"
+            "'logic_flaw',?,?)", (now, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+    items = (await _inbox(client))["items"]
+    assert any(item["id"] == "review:T-NONGATE" for item in items)
+    assert not any(item["kind"] == "finding" for item in items)
+
+
+async def test_inbox_finding_board_surfaces_only_for_gating_finding(
+        client, seeded, app):
+    await client.post("/api/v1/tasks", json=task_payload(
+        id="T-GATE-F"), headers=auth_headers())
+    await client.patch("/api/v1/tasks/T-GATE-F", json={"status": "in_review"},
+                       headers=human_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO task_finding_boards (task_id, status, created_at, "
+            "updated_at, completed_at) VALUES ('T-GATE-F','completed',?,?,?)",
+            (now, now, now))
+        conn.execute(
+            "INSERT INTO task_findings (id, task_id, author_role, status, "
+            "severity, risk_type, created_at, updated_at) "
+            "VALUES ('F-HIGH','T-GATE-F','reviewer','submitted','high',"
+            "'injection',?,?)", (now, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+    items = (await _inbox(client))["items"]
+    assert not any(item["id"] == "review:T-GATE-F" for item in items)
+    finding = next(item for item in items if item["kind"] == "finding")
+    assert finding["task_id"] == "T-GATE-F"
+    assert finding["meta"]["finding_pending"] == 1
+
+
 async def test_inbox_items_carry_task_title_and_actor(client, seeded):
     """收件箱要能直接回答“来自哪个任务 / 谁触发”。"""
     await client.post("/api/v1/tasks", json=task_payload(

@@ -330,11 +330,13 @@ def _shadow_decision_request(conn, did, tid, wid, sid):
         (did, tid, wid, 1, sid, "[]", "pending", OLD))
 
 
-def _shadow_finding(conn, fid, tid, *, status="submitted"):
+def _shadow_finding(conn, fid, tid, *, status="submitted",
+                    severity="high", risk_type="injection"):
     conn.execute(
         "INSERT INTO task_findings (id, task_id, author_role, status, "
-        "created_at, updated_at) VALUES (?,?,?,?,?,?)",
-        (fid, tid, "reviewer", status, OLD, OLD))
+        "severity, risk_type, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (fid, tid, "reviewer", status, severity, risk_type, OLD, OLD))
 
 
 def _shadow_board(conn, tid, *, status="completed"):
@@ -537,6 +539,41 @@ def test_sync_materializes_derived_todos_and_is_idempotent(conn, monkeypatch):
     assert second["expired"] == 0
     assert second["superseded"] == 0
     assert _todo_count(conn) == first["derived"]
+
+
+def test_sync_derives_finding_todo_only_for_gating_findings(
+        conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-GATING")
+    _shadow_finding(conn, "F-HIGH", "T-GATING", severity="high")
+    _shadow_finding(conn, "F-LOW", "T-GATING", severity="low")
+    _shadow_finding(conn, "F-INFO", "T-GATING", severity="info")
+    conn.commit()
+
+    ht.sync(conn)
+
+    assert ht.get(conn, ("finding", "F-HIGH", "confirm")) is not None
+    assert ht.get(conn, ("finding", "F-LOW", "confirm")) is None
+    assert ht.get(conn, ("finding", "F-INFO", "confirm")) is None
+    assert _todo_count(conn) == 1
+
+
+def test_sync_derives_medium_finding_todo_when_core_linked(
+        conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-CORE")
+    _shadow_finding(conn, "F-MED", "T-CORE", severity="medium",
+                    risk_type="logic_flaw")
+    conn.execute(
+        "INSERT INTO task_deliverables "
+        "(id,task_id,kind,title,ref,digest,finding_id,created_at,updated_at) "
+        "VALUES ('D-CORE','T-CORE','file','core','reports/x.txt',?,"
+        "'F-MED',?,?)", ("0" * 64, OLD, OLD))
+    conn.commit()
+
+    ht.sync(conn)
+
+    assert ht.get(conn, ("finding", "F-MED", "confirm")) is not None
 
 
 def test_sync_updates_the_same_todo_when_predicate_fields_change(

@@ -684,20 +684,30 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
                      "summary": step.get("summary") or ""})
 
     # Pending findings (individually confirmable) and completed boards.
-    for row in conn.execute(
-            "SELECT f.id, f.task_id, f.title, f.severity FROM task_findings f "
-            "JOIN tasks t ON t.id=f.task_id "
-            "WHERE f.status='submitted' AND t.status NOT IN ('done','closed') "
-            "AND t.archived_at IS NULL ORDER BY f.id").fetchall():
-        add(object_type="finding", object_id=row["id"], action="confirm",
-            kind="l1_gate",
-            title=f"确认 finding：{row['title'] or row['id']}",
-            source="finding", task_id=row["task_id"],
-            expected_action="确认或标记误报",
-            context={"finding_id": row["id"],
-                     "severity": row["severity"]})
-    for board in human_wait.completed_boards_with_submitted_findings(
-            conn, task_statuses=("in_review", "in_progress")):
+    # H6: only gating findings produce a per-finding human todo; low/info
+    # findings stay batch/board-coverable and must not become blockers.
+    from . import findings as findings_service
+
+    submitted_tasks = [str(row["task_id"]) for row in conn.execute(
+        "SELECT DISTINCT f.task_id FROM task_findings f "
+        "JOIN tasks t ON t.id=f.task_id "
+        "WHERE f.status='submitted' AND t.status NOT IN ('done','closed') "
+        "AND t.archived_at IS NULL").fetchall()]
+    gating_by_task = findings_service.gating_pending_batch(
+        conn, submitted_tasks, statuses=("submitted",))
+    for task_id, findings in gating_by_task.items():
+        for finding in findings:
+            add(object_type="finding", object_id=finding["id"], action="confirm",
+                kind="l1_gate",
+                title=f"确认 finding：{finding.get('title') or finding['id']}",
+                source="finding", task_id=task_id,
+                expected_action="确认或标记误报",
+                context={"finding_id": finding["id"],
+                         "severity": finding.get("severity")})
+    boards = human_wait.completed_boards_with_submitted_findings(
+        conn, task_statuses=("in_review", "in_progress"))
+    board_task_ids = {str(board["task_id"]) for board in boards}
+    for board in boards:
         add(object_type="finding_board", object_id=board["task_id"],
             action="confirm_board", kind="l1_gate",
             title=f"问题板待确认 — {board['title']}",
@@ -728,13 +738,12 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
             context={"draft_kind": row["kind"] or "tasks"})
 
     # Final task review (the inbox excludes tasks covered by a pending board).
+    # H6: only gating submitted findings suppress the review card.
     for row in conn.execute(
             "SELECT t.id, t.title FROM tasks t "
-            "WHERE t.status='in_review' AND NOT EXISTS ("
-            "  SELECT 1 FROM task_finding_boards b "
-            "  JOIN task_findings f ON f.task_id=b.task_id "
-            "  WHERE b.task_id=t.id AND b.status='completed' "
-            "  AND f.status='submitted') ORDER BY t.updated_at").fetchall():
+            "WHERE t.status='in_review' ORDER BY t.updated_at").fetchall():
+        if str(row["id"]) in board_task_ids:
+            continue
         add(object_type="task", object_id=row["id"], action="review",
             kind="l1_gate", title=f"最终评审：{row['title']}",
             source="task_review", task_id=row["id"],

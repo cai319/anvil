@@ -32,6 +32,29 @@ class FindingPocJobOut(ApiModel):
     artifacts: list[FindingPocArtifactOut] = Field(default_factory=list)
 
 
+class FindingBatchItemOut(ApiModel):
+    finding_id: str
+    title: str = ""
+    severity: str = ""
+    risk_type: str = ""
+
+
+class FindingBatchOut(ApiModel):
+    """H6 batch preview/confirm result (non-gating findings only)."""
+
+    task_id: str
+    mode: str
+    scope: str = "selection"
+    batch_id: str | None = None
+    count: int = 0
+    confirmed: int = 0
+    finding_ids: list[str] = Field(default_factory=list)
+    gating_skipped: list[str] = Field(default_factory=list)
+    skipped: list[dict] = Field(default_factory=list)
+    sample: list[FindingBatchItemOut] = Field(default_factory=list)
+    filters: dict = Field(default_factory=dict)
+
+
 class FindingArtifactsOut(ApiModel):
     task_id: str
     finding_id: str

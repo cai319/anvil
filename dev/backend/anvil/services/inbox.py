@@ -277,16 +277,22 @@ def collect(conn: sqlite3.Connection) -> dict:
 
 
 def _reviews(conn: sqlite3.Connection) -> list[dict]:
+    from . import human_wait
+
+    # H6: only a completed board with *gating* submitted findings suppresses the
+    # final-review card; low/info findings are batch-coverable and must not hide
+    # the task's real next action.
+    board_blocked = {str(item["task_id"])
+                     for item in human_wait.completed_boards_with_submitted_findings(
+                         conn, task_statuses=("in_review",))}
     out = []
     for r in conn.execute(
         """SELECT t.id, t.title, t.updated_at FROM tasks t
             WHERE t.status='in_review'
-              AND NOT EXISTS (
-                SELECT 1 FROM task_finding_boards b
-                  JOIN task_findings f ON f.task_id=b.task_id
-                 WHERE b.task_id=t.id AND b.status='completed' AND f.status='submitted')
             ORDER BY t.updated_at"""
     ).fetchall():
+        if str(r["id"]) in board_blocked:
+            continue
         roles = [x["role_slug"] for x in conn.execute(
             "SELECT role_slug FROM task_role_claims WHERE task_id=? AND status IN ('submitted','approved')",
             (r["id"],),
