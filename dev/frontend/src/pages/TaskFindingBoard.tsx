@@ -60,6 +60,9 @@ export function TaskFindingBoard({
   const [bulkBusy, setBulkBusy] = useState(false);
   const [exportResult, setExportResult] = useState<FindingExportResult | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchMessage, setBatchMessage] = useState<string | null>(null);
+  const [batchError, setBatchError] = useState<string | null>(null);
   const [findingLimit, setFindingLimit] = useState(DEFAULT_LIST_LIMIT);
 
   const load = useCallback((silent = false) => {
@@ -157,6 +160,57 @@ export function TaskFindingBoard({
     }
   };
 
+  const batchConfirmLowRisk = async () => {
+    setBatchBusy(true);
+    setBatchMessage(null);
+    setBatchError(null);
+    try {
+      const preview = await api.previewFindingBatch(taskId, { board: true });
+      if (preview.count === 0) {
+        setBatchMessage(
+          preview.gating_skipped.length > 0
+            ? `没有可批量确认的低风险项；另有 ${preview.gating_skipped.length} 条高风险 finding 需逐条确认。`
+            : "没有可批量确认的低风险项。");
+        return;
+      }
+      const ok = await confirmDialog({
+        title: "批量确认低风险 finding？",
+        message: (
+          <span>
+            <span>
+              将确认 {preview.count} 条非阻塞 finding
+              {preview.gating_skipped.length > 0
+                ? `；另有 ${preview.gating_skipped.length} 条高风险 finding 需逐条确认`
+                : ""}。
+            </span>
+            {preview.sample.length > 0 && (
+              <>
+                <br /><br />
+                {preview.sample.map((item, index) => (
+                  <span key={item.finding_id} className="muted">
+                    {index > 0 ? <br /> : null}
+                    {item.title || item.finding_id}
+                  </span>
+                ))}
+              </>
+            )}
+          </span>
+        ),
+        confirmLabel: "批量确认",
+      });
+      if (!ok) return;
+      const result = await api.confirmFindingBatch(taskId, {
+        board: true, note: "问题板批量确认低风险",
+      });
+      setBatchMessage(`已批量确认 ${result.confirmed} 条低风险 finding。`);
+      notifyChanged();
+    } catch (e) {
+      setBatchError(String(e));
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   return (
     <div className="finding-board">
       <div className="finding-board-head">
@@ -169,10 +223,21 @@ export function TaskFindingBoard({
             </span>
           </h2>
           <p className="muted">
-            本任务排查出的安全问题集中在这里。审核者通过 CLI 按固定字段填写，你在这里逐条确认真实问题或误报；全部确认后任务才能最终通过。
+            本任务排查出的安全问题集中在这里。审核者通过 CLI 按固定字段填写，你在这里逐条确认真实问题或误报；高风险必须逐条确认，低风险/提示级可批量确认。
           </p>
         </div>
         <div className="finding-board-head-side">
+          {(counts.submitted || 0) > 0 && (
+            <div className="finding-board-batch">
+              <button type="button" className="small"
+                disabled={batchBusy}
+                title="只批量确认不阻塞最终评审的低风险/提示级 finding；高风险必须逐条确认"
+                onClick={() => { void batchConfirmLowRisk(); }}>
+                <Icon name="check" size={14} />
+                {batchBusy ? "处理中…" : "批量确认低风险"}
+              </button>
+            </div>
+          )}
           {summary && summary.total !== 0 && (
             <div className="finding-board-submit">
               <button type="button" className="primary"
@@ -255,6 +320,33 @@ export function TaskFindingBoard({
           </div>
           <button type="button" className="finding-submit-dismiss"
             aria-label="关闭提交错误" onClick={() => setExportError(null)}>
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      )}
+
+      {batchMessage && (
+        <div className="finding-submit-result is-success" role="status">
+          <Icon name="check" size={16} />
+          <div className="finding-submit-result-body">
+            <strong>{batchMessage}</strong>
+          </div>
+          <button type="button" className="finding-submit-dismiss"
+            aria-label="关闭批量确认结果" onClick={() => setBatchMessage(null)}>
+            <Icon name="x" size={14} />
+          </button>
+        </div>
+      )}
+
+      {batchError && (
+        <div className="finding-submit-result is-error" role="alert">
+          <Icon name="alert" size={16} />
+          <div className="finding-submit-result-body">
+            <strong>批量确认失败</strong>
+            <span>{batchError}</span>
+          </div>
+          <button type="button" className="finding-submit-dismiss"
+            aria-label="关闭批量确认错误" onClick={() => setBatchError(null)}>
             <Icon name="x" size={14} />
           </button>
         </div>

@@ -9,7 +9,7 @@ import pytest
 
 from anvil.db import connect
 from anvil.services import findings as findings_service
-from anvil.util import now_iso
+from anvil.util import ConflictError, now_iso
 
 
 @pytest.fixture
@@ -39,12 +39,25 @@ def _board(conn, tid, *, status):
     conn.commit()
 
 
-def _finding(conn, fid, tid, *, status):
+def _finding(conn, fid, tid, *, status, severity="high", risk_type="injection"):
     now = now_iso()
     conn.execute(
-        "INSERT INTO task_findings (id,task_id,author_role,status,created_at,updated_at) "
-        "VALUES (?,?,?,?,?,?)",
-        (fid, tid, "reviewer", status, now, now),
+        "INSERT INTO task_findings "
+        "(id,task_id,author_role,status,severity,risk_type,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (fid, tid, "reviewer", status, severity, risk_type, now, now),
+    )
+    conn.commit()
+
+
+def _link_core(conn, did, tid, fid):
+    """Explicit deliverables are core by ADR-0012."""
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO task_deliverables "
+        "(id,task_id,kind,title,ref,digest,finding_id,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (did, tid, "file", "core", f"reports/{did}.txt", "0" * 64, fid, now, now),
     )
     conn.commit()
 
@@ -95,3 +108,182 @@ def test_board_probe_ignores_disabled_boards(conn):
 
     assert findings_service.task_review_blockers(
         conn, "T-disabled", require_decided=True) == []
+
+
+# ---------------------------------------------------------------------------
+# H6: disposition gating formula
+# ---------------------------------------------------------------------------
+
+GATING_MATRIX = [
+    # severity, core_linked, risk_type, expected
+    ("critical", False, "", True),
+    ("critical", False, "other", True),
+    ("high", False, "", True),
+    ("high", True, "logic_flaw", True),
+    ("medium", True, "other", True),
+    ("medium", False, "injection", True),
+    ("medium", False, "authn_authz", True),
+    ("medium", False, "logic_flaw", False),
+    ("medium", False, "", False),
+    ("low", True, "injection", False),
+    ("info", True, "injection", False),
+    # Unknown/missing severity is a safe default: gate until classified.
+    ("", False, "other", True),
+]
+
+
+@pytest.mark.parametrize("severity,core_linked,risk_type,expected", GATING_MATRIX)
+def test_gates_task_formula(severity, core_linked, risk_type, expected):
+    finding = {
+        "id": "F", "severity": severity, "risk_type": risk_type,
+        "core_linked": core_linked,
+    }
+    task = {"id": "T", "issue_board_enabled": 1}
+    assert findings_service.gates_task(finding, task) is expected
+
+
+def test_gating_pending_excludes_non_gating_and_withdrawn(conn):
+    _task(conn, "T-gate")
+    _finding(conn, "F-critical", "T-gate", status="submitted",
+             severity="critical")
+    _finding(conn, "F-high", "T-gate", status="submitted", severity="high")
+    _finding(conn, "F-medium-core", "T-gate", status="submitted",
+             severity="medium", risk_type="logic_flaw")
+    _link_core(conn, "D-medium", "T-gate", "F-medium-core")
+    _finding(conn, "F-medium-risk", "T-gate", status="submitted",
+             severity="medium", risk_type="injection")
+    _finding(conn, "F-medium-plain", "T-gate", status="submitted",
+             severity="medium", risk_type="logic_flaw")
+    _finding(conn, "F-low", "T-gate", status="submitted", severity="low")
+    _finding(conn, "F-info", "T-gate", status="submitted", severity="info")
+    _finding(conn, "F-withdrawn", "T-gate", status="withdrawn",
+             severity="critical")
+    _finding(conn, "F-confirmed", "T-gate", status="confirmed",
+             severity="critical")
+
+    gating = findings_service.gating_pending(conn, "T-gate")
+
+    assert {f["id"] for f in gating} == {
+        "F-critical", "F-high", "F-medium-core", "F-medium-risk"}
+    assert all(f["gating"] for f in gating)
+    assert findings_service.gating_pending(
+        conn, "T-gate", statuses=("submitted",)) == gating
+
+
+def test_final_review_blocks_only_on_gating_findings(conn):
+    _task(conn, "T-final", board=True)
+    _board(conn, "T-final", status="completed")
+    _finding(conn, "F-low", "T-final", status="submitted", severity="low")
+
+    # Non-gating findings are batch/board-covered later: final review proceeds.
+    assert findings_service.task_review_blockers(
+        conn, "T-final", require_decided=True) == []
+
+    _finding(conn, "F-high", "T-final", status="submitted", severity="high")
+    blockers = findings_service.task_review_blockers(
+        conn, "T-final", require_decided=True)
+    assert [b["code"] for b in blockers] == ["findings_not_decided"]
+    assert blockers[0]["evidence"]["pending"] == {"submitted": 1}
+
+
+# ---------------------------------------------------------------------------
+# H6: batch preview/confirm
+# ---------------------------------------------------------------------------
+
+def _batch_task(conn, tid="T-batch"):
+    _task(conn, tid, board=True)
+    _finding(conn, "F-low", tid, status="submitted", severity="low")
+    _finding(conn, "F-info", tid, status="submitted", severity="info")
+    _finding(conn, "F-high", tid, status="submitted", severity="high")
+    _finding(conn, "F-withdrawn", tid, status="withdrawn", severity="low")
+
+
+def _audit_actions(conn, tid):
+    return [r["action"] for r in conn.execute(
+        "SELECT action FROM audit WHERE task_id=? ORDER BY id", (tid,)).fetchall()]
+
+
+def test_batch_preview_lists_eligible_and_skips_gating(conn):
+    _batch_task(conn)
+
+    preview = findings_service.batch_preview(conn, "T-batch", severity="low")
+
+    assert preview["mode"] == "preview"
+    assert preview["count"] == 1
+    assert preview["finding_ids"] == ["F-low"]
+    assert "F-high" in preview["gating_skipped"]
+    assert {item["finding_id"] for item in preview["sample"]} == {"F-low"}
+    assert preview["batch_id"] is None
+
+
+def test_batch_confirm_filter_confirms_only_non_gating(conn):
+    _batch_task(conn)
+
+    result = findings_service.batch_confirm(
+        conn, "T-batch", "human", severity="low", note="批量确认低风险")
+
+    assert result["mode"] == "confirm"
+    assert result["confirmed"] == 1
+    assert result["finding_ids"] == ["F-low"]
+    assert result["batch_id"]
+    statuses = {r["id"]: r["status"] for r in conn.execute(
+        "SELECT id, status FROM task_findings WHERE task_id='T-batch'")}
+    assert statuses["F-low"] == "confirmed"
+    assert statuses["F-high"] == "submitted"
+    assert statuses["F-withdrawn"] == "withdrawn"
+    audits = conn.execute(
+        "SELECT payload_json FROM audit WHERE task_id='T-batch' "
+        "AND action='finding.batch_confirm'").fetchall()
+    assert len(audits) == 1
+    assert result["batch_id"] in audits[0]["payload_json"]
+
+
+def test_batch_confirm_is_idempotent_and_single_audit(conn):
+    _batch_task(conn)
+
+    first = findings_service.batch_confirm(
+        conn, "T-batch", "human", severity="low")
+    second = findings_service.batch_confirm(
+        conn, "T-batch", "human", severity="low")
+
+    assert first["confirmed"] == 1
+    assert second["confirmed"] == 0
+    assert second["batch_id"] is None
+    assert _audit_actions(conn, "T-batch").count("finding.batch_confirm") == 1
+
+
+def test_batch_confirm_explicit_gating_finding_is_rejected(conn):
+    _batch_task(conn)
+
+    with pytest.raises(ConflictError):
+        findings_service.batch_confirm(
+            conn, "T-batch", "human", finding_ids=["F-high"])
+    # Nothing changed and no audit was written.
+    high = conn.execute(
+        "SELECT status FROM task_findings WHERE id='F-high'").fetchone()
+    assert high["status"] == "submitted"
+    assert "finding.batch_confirm" not in _audit_actions(conn, "T-batch")
+
+
+def test_batch_confirm_board_scope_covers_low_risk(conn):
+    _batch_task(conn)
+
+    preview = findings_service.batch_preview(conn, "T-batch", board=True)
+    assert preview["scope"] == "board"
+    assert set(preview["finding_ids"]) == {"F-low", "F-info"}
+    assert preview["gating_skipped"] == ["F-high"]
+
+    result = findings_service.batch_confirm(conn, "T-batch", "human", board=True)
+    assert result["confirmed"] == 2
+    assert set(result["finding_ids"]) == {"F-low", "F-info"}
+
+
+def test_batch_preview_excludes_withdrawn_explicit_ids(conn):
+    _batch_task(conn)
+
+    preview = findings_service.batch_preview(
+        conn, "T-batch", finding_ids=["F-withdrawn", "F-low"])
+
+    assert preview["finding_ids"] == ["F-low"]
+    reasons = {item["finding_id"]: item["reason"] for item in preview["skipped"]}
+    assert reasons["F-withdrawn"] == "withdrawn"

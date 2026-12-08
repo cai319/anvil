@@ -81,6 +81,139 @@ REQUIRED_FIELDS = tuple(k for k, v in FIELD_SPECS.items() if v.get("required"))
 # Single source shared with generated frontend vocabulary and OpenAPI.
 STATUSES = FINDING_STATUSES
 
+# --- H6 disposition gating (spec §14) -------------------------------------
+# A finding gates final review/acceptance when it can affect the real
+# deliverable, not merely because it is still ``submitted``.
+GATING_SEVERITIES = frozenset({"critical", "high"})
+NON_GATING_SEVERITIES = frozenset({"low", "info"})
+# Risk types that keep a medium finding gating even without a core-deliverable
+# link. Keep this list deliberately small: everything else is batch-coverable.
+CRITICAL_RISK_TYPES = frozenset({
+    "injection", "authn_authz", "deserialization", "path_traversal", "ssrf",
+    "memory_safety", "race_condition", "crypto", "supply_chain",
+    "info_disclosure",
+})
+PENDING_FINDING_STATUSES = ("draft", "submitted", "changes_requested")
+BATCH_SAMPLE_LIMIT = 5
+_BATCH_CHUNK = 500
+
+
+def _core_linked(finding: dict | None) -> bool:
+    """Whether the finding is linked to a core deliverable (ADR-0012).
+
+    Explicit ``task_deliverables`` entries are core by definition; the flag is
+    attached by :func:`gating_pending` / :func:`_classify_batch`.
+    """
+    finding = finding or {}
+    return bool(
+        finding.get("core_linked")
+        or finding.get("linked_core_deliverable")
+        or finding.get("core_deliverable"))
+
+
+def gates_task(finding: dict | None, task: dict | None = None) -> bool:
+    """Disposition-aware gating formula: severity × core link × risk type.
+
+    - critical/high always gate, linked or not;
+    - medium gates only when linked to a core deliverable or a critical risk;
+    - low/info never gate;
+    - an unclassified (empty/unknown) severity stays gating as a safe default.
+
+    ``task`` is accepted for the shared seam signature; the formula itself is
+    task-independent.
+    """
+    severity = str((finding or {}).get("severity") or "").strip().lower()
+    risk_type = str((finding or {}).get("risk_type") or "").strip().lower()
+    if severity in GATING_SEVERITIES:
+        return True
+    if severity in NON_GATING_SEVERITIES:
+        return False
+    if severity == "medium":
+        return _core_linked(finding) or risk_type in CRITICAL_RISK_TYPES
+    return True
+
+
+def _chunks(items: list, size: int = _BATCH_CHUNK):
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
+
+def _core_linked_finding_ids(conn: sqlite3.Connection,
+                             task_ids: list[str]) -> set[str]:
+    ids = list(dict.fromkeys(str(t) for t in task_ids if t))
+    linked: set[str] = set()
+    for chunk in _chunks(ids):
+        marks = ",".join("?" for _ in chunk)
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT finding_id FROM task_deliverables "
+                f"WHERE task_id IN ({marks}) AND finding_id IS NOT NULL",
+                chunk).fetchall()
+        except sqlite3.OperationalError:
+            return linked
+        linked.update(str(row["finding_id"]) for row in rows)
+    return linked
+
+
+def gating_pending_batch(
+        conn: sqlite3.Connection, task_ids: list[str] | tuple[str, ...],
+        *, statuses: tuple[str, ...] = PENDING_FINDING_STATUSES,
+) -> dict[str, list[dict]]:
+    """Gating findings per task, excluding non-gating, withdrawn and decided.
+
+    The gating formula is evaluated once in :func:`gates_task`; this helper only
+    gathers candidate rows and core-link flags with a bounded number of queries.
+    """
+    ids = list(dict.fromkeys(str(t) for t in task_ids if t))
+    out: dict[str, list[dict]] = {tid: [] for tid in ids}
+    selected = tuple(str(s) for s in statuses)
+    if not ids or not selected:
+        return out
+    linked = _core_linked_finding_ids(conn, ids)
+    status_marks = ",".join("?" for _ in selected)
+    for chunk in _chunks(ids):
+        marks = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            "SELECT * FROM task_findings "
+            f"WHERE task_id IN ({marks}) AND status IN ({status_marks}) "
+            "AND status NOT IN ('withdrawn','confirmed','false_positive') "
+            "ORDER BY updated_at DESC, id DESC",
+            (*chunk, *selected)).fetchall()
+        for row in rows:
+            item = _row(row)
+            if item is None:
+                continue
+            item["core_linked"] = str(row["id"]) in linked
+            item["gating"] = gates_task(item)
+            if item["gating"]:
+                out.setdefault(str(row["task_id"]), []).append(item)
+    return out
+
+
+def gating_pending(
+        conn: sqlite3.Connection, task_id: str,
+        *, statuses: tuple[str, ...] = PENDING_FINDING_STATUSES) -> list[dict]:
+    """Only the findings that actually block final review/acceptance."""
+    return gating_pending_batch(
+        conn, [task_id], statuses=statuses).get(str(task_id), [])
+
+
+def gating_blockers(conn: sqlite3.Connection, task_id: str,
+                    *, statuses: tuple[str, ...] = PENDING_FINDING_STATUSES
+                    ) -> dict:
+    """Pending gating findings grouped for the readiness blocker payload."""
+    items = gating_pending(conn, task_id, statuses=statuses)
+    by_status: dict[str, int] = {}
+    for item in items:
+        status = str(item.get("status") or "")
+        by_status[status] = by_status.get(status, 0) + 1
+    return {
+        "pending": by_status,
+        "pending_count": len(items),
+        "finding_ids": [str(item["id"]) for item in items],
+        "findings": items,
+    }
+
 
 class FindingValidationError(ConflictError):
     """字段缺失/非法；API 映射为 422 并返回 missing_fields。"""
@@ -997,12 +1130,10 @@ def task_review_blockers(conn: sqlite3.Connection, task_id: str, *,
         }]
     if not require_decided:
         return []
-    rows = conn.execute(
-        "SELECT status, COUNT(*) AS n FROM task_findings WHERE task_id=? "
-        "AND status NOT IN ('confirmed','false_positive','withdrawn') "
-        "GROUP BY status", (task_id,),
-    ).fetchall()
-    pending = {r["status"]: int(r["n"]) for r in rows}
+    # H6: only gating findings block final review. Non-gating low/info findings
+    # may be batch/board-confirmed later without delaying the critical path.
+    gating = gating_blockers(conn, task_id)
+    pending = gating["pending"]
     if not pending:
         return []
     detail = "、".join(f"{k}={v}" for k, v in sorted(pending.items()))
@@ -1014,9 +1145,215 @@ def task_review_blockers(conn: sqlite3.Connection, task_id: str, *,
         "evidence": {
             "task_id": task_id,
             "pending": pending,
-            "pending_count": sum(pending.values()),
+            "pending_count": gating["pending_count"],
+            "finding_ids": gating["finding_ids"],
         },
     }]
+
+
+# --- H6 batch confirmation ------------------------------------------------
+
+
+def _batch_filters(*, finding_ids, severity, risk_type, board) -> dict:
+    return {
+        "finding_ids": list(finding_ids) if finding_ids is not None else None,
+        "severity": severity,
+        "risk_type": risk_type,
+        "board": bool(board),
+    }
+
+
+def _batch_rows(conn: sqlite3.Connection, task_id: str, *,
+                finding_ids: list[str] | None, severity: str | None,
+                risk_type: str | None, board: bool) -> list[sqlite3.Row]:
+    if finding_ids is not None:
+        requested = list(dict.fromkeys(
+            str(fid) for fid in finding_ids if str(fid).strip()))
+        if not requested:
+            return []
+        found: dict[str, sqlite3.Row] = {}
+        for chunk in _chunks(requested):
+            marks = ",".join("?" for _ in chunk)
+            for row in conn.execute(
+                    "SELECT * FROM task_findings WHERE task_id=? "
+                    f"AND id IN ({marks})", (task_id, *chunk)).fetchall():
+                found[str(row["id"])] = row
+        missing = [fid for fid in requested if fid not in found]
+        if missing:
+            raise LookupError(missing[0])
+        return [found[fid] for fid in requested]
+
+    clauses = ["task_id=?", "status='submitted'"]
+    params: list = [task_id]
+    # Board scope covers every still-submitted finding; explicit severity/risk
+    # filters narrow a batch selection instead.
+    if not board:
+        if severity:
+            clauses.append("severity=?")
+            params.append(str(severity))
+        if risk_type:
+            clauses.append("risk_type=?")
+            params.append(str(risk_type))
+    return conn.execute(
+        f"SELECT * FROM task_findings WHERE {' AND '.join(clauses)} "
+        "ORDER BY updated_at DESC, id DESC", params).fetchall()
+
+
+def _classify_batch(conn: sqlite3.Connection, task_id: str, rows,
+                    ) -> tuple[list[dict], list[str], list[dict]]:
+    linked = _core_linked_finding_ids(conn, [task_id])
+    eligible: list[dict] = []
+    gating: list[str] = []
+    skipped: list[dict] = []
+    for row in rows:
+        item = _row(row)
+        if item is None:
+            continue
+        fid = str(item["id"])
+        item["core_linked"] = fid in linked
+        item["gating"] = gates_task(item)
+        status = str(item.get("status") or "")
+        if status == "withdrawn":
+            skipped.append({"finding_id": fid, "reason": "withdrawn"})
+        elif status in ("confirmed", "false_positive"):
+            skipped.append({"finding_id": fid, "reason": "already_decided"})
+        elif status != "submitted":
+            skipped.append({"finding_id": fid, "reason": f"status:{status}"})
+        elif item["gating"]:
+            gating.append(fid)
+            skipped.append({"finding_id": fid, "reason": "gating"})
+        else:
+            eligible.append(item)
+    return eligible, gating, skipped
+
+
+def _batch_sample(items: list[dict]) -> list[dict]:
+    return [{
+        "finding_id": str(item["id"]),
+        "title": str(item.get("title") or ""),
+        "severity": str(item.get("severity") or ""),
+        "risk_type": str(item.get("risk_type") or ""),
+    } for item in items[:BATCH_SAMPLE_LIMIT]]
+
+
+def _batch_payload(conn: sqlite3.Connection, task_id: str, *,
+                   finding_ids, severity, risk_type, board: bool) -> dict:
+    rows = _batch_rows(
+        conn, task_id, finding_ids=finding_ids, severity=severity,
+        risk_type=risk_type, board=board)
+    eligible, gating, skipped = _classify_batch(conn, task_id, rows)
+    if finding_ids is None:
+        # Filter/board scope always reports every gating submitted finding so
+        # the human sees what still needs an individual decision, even when the
+        # filter itself selected only low/info rows.
+        gating = [str(item["id"]) for item in gating_pending(
+            conn, task_id, statuses=("submitted",))]
+    return {
+        "eligible": eligible,
+        "gating_skipped": gating,
+        "skipped": skipped,
+        "filters": _batch_filters(
+            finding_ids=finding_ids, severity=severity,
+            risk_type=risk_type, board=board),
+        "scope": "board" if board and finding_ids is None else "selection",
+    }
+
+
+def batch_preview(conn: sqlite3.Connection, task_id: str, *,
+                  finding_ids: list[str] | None = None,
+                  severity: str | None = None,
+                  risk_type: str | None = None,
+                  board: bool = False,
+                  sample_limit: int = BATCH_SAMPLE_LIMIT) -> dict:
+    """Preview a batch confirmation without changing any finding."""
+    _enabled_task(conn, task_id)
+    payload = _batch_payload(
+        conn, task_id, finding_ids=finding_ids, severity=severity,
+        risk_type=risk_type, board=board)
+    eligible = payload["eligible"]
+    return {
+        "task_id": task_id,
+        "mode": "preview",
+        "scope": payload["scope"],
+        "batch_id": None,
+        "count": len(eligible),
+        "confirmed": 0,
+        "finding_ids": [str(item["id"]) for item in eligible],
+        "gating_skipped": payload["gating_skipped"],
+        "skipped": payload["skipped"],
+        "sample": _batch_sample(eligible[:max(1, int(sample_limit or 1))]),
+        "filters": payload["filters"],
+    }
+
+
+def batch_confirm(conn: sqlite3.Connection, task_id: str, by: str, *,
+                  finding_ids: list[str] | None = None,
+                  severity: str | None = None,
+                  risk_type: str | None = None,
+                  board: bool = False,
+                  note: str | None = None) -> dict:
+    """Confirm every eligible non-gating finding in one audited batch.
+
+    Gating findings must be confirmed individually. With explicit IDs a gating
+    selection is rejected; with filters/board scope gating findings are reported
+    as ``gating_skipped`` and left untouched. Idempotent: a retry that resolves
+    nothing writes no second audit row.
+    """
+    _require_human(conn, task_id, by, "finding.confirm")
+    _enabled_task(conn, task_id)
+    explicit = finding_ids is not None
+    payload = _batch_payload(
+        conn, task_id, finding_ids=finding_ids, severity=severity,
+        risk_type=risk_type, board=board)
+    gating = payload["gating_skipped"]
+    if explicit and gating:
+        raise ConflictError(
+            "gating findings require individual confirmation: "
+            + ", ".join(gating))
+    eligible = payload["eligible"]
+    resolved: list[str] = []
+    batch_id: str | None = None
+    now = now_iso()
+    if eligible:
+        batch_id = f"batch_{new_id()}"
+        for item in eligible:
+            fid = str(item["id"])
+            cur = conn.execute(
+                "UPDATE task_findings SET status='confirmed', decided_by=?, "
+                "decided_at=?, decision_note=?, version=version+1, updated_at=? "
+                "WHERE id=? AND task_id=? AND status='submitted'",
+                (by, now, (note or "").strip() or None, now, fid, task_id))
+            if cur.rowcount:
+                resolved.append(fid)
+        if resolved:
+            _audit(conn, by, task_id, "finding.batch_confirm", {
+                "batch_id": batch_id,
+                "finding_ids": resolved,
+                "count": len(resolved),
+                "scope": payload["scope"],
+                "filters": payload["filters"],
+                "note": (note or "").strip() or None,
+            })
+            conn.commit()
+            _comment(
+                conn, task_id, by,
+                f"问题板：批量确认 {len(resolved)} 条非阻塞 finding。"
+                + (f" 说明：{note.strip()}" if note and note.strip() else ""))
+        else:
+            batch_id = None
+    return {
+        "task_id": task_id,
+        "mode": "confirm",
+        "scope": payload["scope"],
+        "batch_id": batch_id,
+        "count": len(resolved),
+        "confirmed": len(resolved),
+        "finding_ids": resolved,
+        "gating_skipped": gating,
+        "skipped": payload["skipped"],
+        "sample": _batch_sample(eligible),
+        "filters": payload["filters"],
+    }
 
 
 def _implementer_roles(conn: sqlite3.Connection,

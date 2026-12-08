@@ -147,6 +147,62 @@ async def test_poc_exemption_and_false_positive(client, app):
     assert approved.status_code == 200, approved.text
 
 
+async def test_finding_batch_preview_and_confirm(client, app):
+    reviewer = await _seed(client, app, "T-IB-BATCH")
+    created = {}
+    for key, severity, risk in (
+            ("low", "low", "logic_flaw"), ("high", "high", "injection")):
+        resp = await client.post(
+            f"{API}/tasks/T-IB-BATCH/findings",
+            json=finding_payload(
+                title=f"{key} finding", severity=severity, risk_type=risk),
+            headers=reviewer)
+        assert resp.status_code == 201, resp.text
+        fid = resp.json()["id"]
+        submitted = await client.post(
+            f"{API}/tasks/T-IB-BATCH/findings/{fid}/submit", headers=reviewer)
+        assert submitted.status_code == 200, submitted.text
+        created[key] = fid
+
+    preview = await client.post(
+        f"{API}/tasks/T-IB-BATCH/findings/batch/preview",
+        json={"severity": "low"}, headers=human_headers())
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body["mode"] == "preview"
+    assert body["count"] == 1
+    assert body["finding_ids"] == [created["low"]]
+    assert body["gating_skipped"] == [created["high"]]
+
+    confirmed = await client.post(
+        f"{API}/tasks/T-IB-BATCH/findings/batch/confirm",
+        json={"severity": "low", "note": "批量确认低风险"},
+        headers=human_headers())
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["confirmed"] == 1
+    assert confirmed.json()["batch_id"]
+    low = await client.get(
+        f"{API}/tasks/T-IB-BATCH/findings/{created['low']}",
+        headers=human_headers())
+    high = await client.get(
+        f"{API}/tasks/T-IB-BATCH/findings/{created['high']}",
+        headers=human_headers())
+    assert low.json()["status"] == "confirmed"
+    assert high.json()["status"] == "submitted"
+
+    # Gating findings must be confirmed individually.
+    rejected = await client.post(
+        f"{API}/tasks/T-IB-BATCH/findings/batch/confirm",
+        json={"finding_ids": [created["high"]]}, headers=human_headers())
+    assert rejected.status_code == 409, rejected.text
+
+    # Batch confirm remains human-only.
+    forbidden = await client.post(
+        f"{API}/tasks/T-IB-BATCH/findings/batch/confirm",
+        json={}, headers=reviewer)
+    assert forbidden.status_code == 403, forbidden.text
+
+
 async def test_empty_board_requires_explicit_complete(client, app):
     """空问题板也必须显式 complete + summary，之后 human 才能通过任务。"""
     reviewer = await _seed(client, app, "T-IB-EMPTY")

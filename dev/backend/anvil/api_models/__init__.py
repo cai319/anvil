@@ -55,6 +55,8 @@ _EXPORTS: dict[str, str] = {
     "FindingExternalResultOut": ".findings",
     "FindingPocArtifactOut": ".findings",
     "FindingPocJobOut": ".findings",
+    "FindingBatchItemOut": ".findings",
+    "FindingBatchOut": ".findings",
     "FindingArtifactsOut": ".findings",
     "CheckLedgerRatioOut": ".workflow",
     "CheckLedgerReportOut": ".workflow",

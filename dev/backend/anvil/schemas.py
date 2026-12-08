@@ -1592,6 +1592,16 @@ class FindingDecisionIn(BaseModel):
     note: str | None = None
 
 
+class FindingBatchIn(BaseModel):
+    """H6 batch confirmation selection: explicit IDs or a severity/risk filter."""
+
+    finding_ids: list[str] | None = None
+    severity: str | None = None
+    risk_type: str | None = None
+    board: bool = False
+    note: str | None = None
+
+
 class FindingCompleteIn(BaseModel):
     summary: str
 
