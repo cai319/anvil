@@ -1066,6 +1066,40 @@ CREATE INDEX IF NOT EXISTS idx_task_reviewers_role
     ON task_reviewers(role_slug);
 """
 
+# HITL 治理 HumanTodo（v1.83 H3）：以 (object_type, object_id, action) 唯一
+# 的人工待办物化表。既有 v5 库通过 _migrate_human_todos_v1 幂等创建，
+# 不升全局 SCHEMA_VERSION（v1.8x 例外，见 db/constants.py）。
+HUMAN_TODOS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS human_todos (
+    id                TEXT PRIMARY KEY,
+    object_type       TEXT NOT NULL,
+    object_id         TEXT NOT NULL,
+    action            TEXT NOT NULL,
+    kind              TEXT NOT NULL,            -- l1_gate|l2_request|l3_ops|l4_notice
+    state             TEXT NOT NULL DEFAULT 'open',
+    -- open|resolved|superseded|expired
+    blocking          INTEGER NOT NULL DEFAULT 1,
+    title             TEXT NOT NULL DEFAULT '',
+    context           TEXT NOT NULL DEFAULT 'null',
+    expected_action   TEXT NOT NULL DEFAULT '',
+    evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+    provenance        TEXT NOT NULL DEFAULT '',
+    task_id           TEXT,
+    due_at            TEXT,
+    resolved_at       TEXT,
+    resolved_by       TEXT,
+    superseded_by     TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_human_todos_key
+    ON human_todos(object_type, object_id, action);
+CREATE INDEX IF NOT EXISTS idx_human_todos_state_kind_due
+    ON human_todos(state, kind, due_at);
+CREATE INDEX IF NOT EXISTS idx_human_todos_object
+    ON human_todos(object_type, object_id);
+"""
+
 # 任务交付件显式登记：自动聚合仍由 evidence 读模型即时计算，这里只存人工/
 # 角色登记的条目。既有库通过 _migrate_task_deliverables_v1 幂等创建。
 TASK_DELIVERABLES_SCHEMA = """

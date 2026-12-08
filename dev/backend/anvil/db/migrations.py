@@ -8,7 +8,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from .constants import _add_column, _has_column, _set_setting, _setting
-from .ddl import ISSUE_BOARD_SCHEMA, TASK_DELIVERABLES_SCHEMA
+from .ddl import HUMAN_TODOS_SCHEMA, ISSUE_BOARD_SCHEMA, TASK_DELIVERABLES_SCHEMA
 from .fts import (
     _ensure_repo_knowledge_fts,
     _ensure_task_knowledge_fts,
@@ -172,6 +172,20 @@ def _migrate_issue_board_v1(conn: sqlite3.Connection) -> None:
         pass
     conn.executescript(ISSUE_BOARD_SCHEMA)
     _set_setting(conn, "schema.issue_board_v1", "1")
+    conn.commit()
+
+
+def _migrate_human_todos_v1(conn: sqlite3.Connection) -> None:
+    """v1.83 H3: additive ``human_todos`` table, indexes and unique key.
+
+    Idempotent (``CREATE ... IF NOT EXISTS`` behind a settings marker), additive
+    only, and deliberately does **not** bump ``SCHEMA_VERSION``: existing v5
+    databases must keep opening without an offline conversion.
+    """
+    if _setting(conn, "schema.human_todos_v1"):
+        return
+    conn.executescript(HUMAN_TODOS_SCHEMA)
+    _set_setting(conn, "schema.human_todos_v1", "1")
     conn.commit()
 
 

@@ -352,6 +352,11 @@ INTERRUPT_POLICY_MENTION_ENFORCE = (
 INTERRUPT_POLICY_SLICE_DECISION_ENFORCE = (
     _env("ANVIL_INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", "0") == "1")
 
+# v1.83 HITL 治理：HumanTodo 分阶段上线。shadow 只生成对比报告（不落库、
+# 不改变收件箱行为）；write 允许 H4 生产者物化 todo。两者默认关闭。
+HUMAN_TODO_SHADOW = _env("ANVIL_HUMAN_TODO_SHADOW", "0") == "1"
+HUMAN_TODO_WRITE = _env("ANVIL_HUMAN_TODO_WRITE", "0") == "1"
+
 # 派遣子任务：最多沿 source_task_id 链嵌套几层；Agent 之间 mention 自动派遣默认关闭。
 # 人类 @ 与显式 context_mode=dispatch 不受此开关限制。
 DISPATCH_MAX_DEPTH = int(_env("ANVIL_DISPATCH_MAX_DEPTH", "2"))
