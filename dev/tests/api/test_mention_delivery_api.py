@@ -157,6 +157,39 @@ async def test_reply_with_explicit_mentions_targets_only_those_recipients(
         conn.close()
 
 
+async def test_human_thread_reply_routes_back_to_parent_sender(
+        client, app, seeded):
+    r = await client.post(f"{API}/tasks", headers=auth_headers(),
+                          json=task_payload(id="T-HUMAN-THREAD", assignee="pm"))
+    assert r.status_code == 201, r.text
+
+    parent = await client.post(
+        f"{API}/tasks/T-HUMAN-THREAD/mention", headers=auth_headers("pm"),
+        json={"target": "qa", "message": "请确认接口"})
+    assert parent.status_code == 200, parent.text
+
+    conn = open_conn(app.state.db_path)
+    try:
+        parent_id = _mentions(conn, "T-HUMAN-THREAD")[-1]["id"]
+    finally:
+        conn.close()
+
+    reply = await client.post(
+        f"{API}/tasks/T-HUMAN-THREAD/mention", headers=auth_headers("human"),
+        json={"reply_to": str(parent_id), "message": "同意，按这个来"})
+    assert reply.status_code == 200, reply.text
+
+    conn = open_conn(app.state.db_path)
+    try:
+        child = _mentions(conn, "T-HUMAN-THREAD")[-1]
+        payload = json.loads(child["payload_json"])
+        assert payload["reply_to"] == str(parent_id)
+        assert payload["recipients"] == ["pm"]
+        assert _deliveries(conn, child["id"]) == {"pm": "woken"}
+    finally:
+        conn.close()
+
+
 async def test_non_activity_reply_to_keeps_legacy_decision_behavior(
         client, app, seeded):
     r = await client.post(f"{API}/tasks", headers=auth_headers(),
