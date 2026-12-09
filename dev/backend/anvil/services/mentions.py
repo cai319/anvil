@@ -184,6 +184,10 @@ def send(conn: sqlite3.Connection, *, task_id: str, sender: str, body: str,
     primary = HUMAN if HUMAN in recipients else recipients[0]
     flags = {key: value for key, value in (intent_flags or {}).items()
              if key in _ALLOWED_INTENT_FLAGS}
+    # A formal decision has exactly one human owner; fanning it out would
+    # require several humans to answer the same gate.
+    if flags.get("decision") and recipients != [HUMAN]:
+        raise ValueError("decision requires a single human recipient")
     tasks_service.mention(conn, task_id, sender, primary, message, **flags)
     row = conn.execute(
         "SELECT id, payload_json FROM activities "
@@ -252,6 +256,66 @@ def pending(conn: sqlite3.Connection, role: str, *, task_id: str | None = None,
             "created_at": r["created_at"],
         })
     return out
+
+
+# --- human delivery state ---------------------------------------------------
+
+
+def human_delivery(conn: sqlite3.Connection, activity_id: int):
+    """The one human delivery row of a mention activity, if materialised."""
+    return conn.execute(
+        "SELECT * FROM mention_deliveries WHERE activity_id=? AND role_slug=?",
+        (int(activity_id), HUMAN)).fetchone()
+
+
+def human_state(conn: sqlite3.Connection, activity_id: int) -> str | None:
+    row = human_delivery(conn, activity_id)
+    return str(row["state"]) if row is not None else None
+
+
+def mark_human(conn: sqlite3.Connection, activity_id: int, state: str, *,
+               by: str | None = None, note: str | None = None,
+               now: str | None = None) -> bool:
+    """Move the human delivery of one mention (terminal rows stay settled).
+
+    Human inbox actions (acknowledge/read, reply/decision=answered) write here;
+    role deliveries are never touched by this helper.
+    """
+    row = human_delivery(conn, activity_id)
+    if row is None or str(row["state"]) == state:
+        return False
+    try:
+        mark(conn, str(row["id"]), state, by=by, note=note, now=now)
+    except ValueError:  # terminal row -> not resurrected
+        return False
+    return True
+
+
+def answer_human_deliveries(conn: sqlite3.Connection, *, task_id: str,
+                            sender_role: str, state: str = ANSWERED,
+                            by: str | None = None) -> int:
+    """Answer the human deliveries addressed by ``sender_role`` on a task.
+
+    This mirrors ``mention_lifecycle``'s "human replied to the sender" rule:
+    only human deliveries whose mention was authored by ``sender_role`` move;
+    role deliveries and mentions from other senders are untouched.
+    """
+    if state not in (READ, ANSWERED):
+        raise ValueError("human delivery answer state must be read/answered")
+    rows = conn.execute(
+        "SELECT d.id FROM mention_deliveries d "
+        "JOIN activities a ON a.id=d.activity_id "
+        "WHERE d.task_id=? AND d.role_slug=? AND a.role_slug=? "
+        "  AND d.state IN ('pending','notified','woken','read')",
+        (str(task_id), HUMAN, str(sender_role))).fetchall()
+    changed = 0
+    for row in rows:
+        try:
+            mark(conn, str(row["id"]), state, by=by)
+        except ValueError:
+            continue
+        changed += 1
+    return changed
 
 
 # --- state machine ----------------------------------------------------------

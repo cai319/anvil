@@ -319,6 +319,29 @@ def _todo_for_ack(conn: sqlite3.Connection, item_id: str, todo_id: str):
     return None
 
 
+def _ack_human_delivery(conn: sqlite3.Connection, *, item_id: str,
+                        todo, actor: str) -> None:
+    """Write an inbox acknowledgement back to the human mention delivery.
+
+    Only the human delivery moves (``read``); the role deliveries of the same
+    message keep their own unread state.
+    """
+    from . import mentions
+
+    activity_id = None
+    if todo is not None and str(todo.object_type) == "mention":
+        activity_id = str(todo.object_id)
+    elif item_id.startswith("notification:"):
+        activity_id = item_id.rsplit(":", 1)[-1]
+    if not activity_id:
+        return
+    try:
+        mentions.mark_human(
+            conn, int(activity_id), mentions.READ, by=actor or "human")
+    except (TypeError, ValueError):
+        return
+
+
 def acknowledge(conn: sqlite3.Connection, item_id: str, actor: str, *,
                 todo_id: str | None = None) -> None:
     """人工确认一条仅通知条目已阅。
@@ -336,6 +359,7 @@ def acknowledge(conn: sqlite3.Connection, item_id: str, actor: str, *,
 
             human_todos.ack(conn, todo.id, by=actor or "human")
             legacy_id = _todo_item_id(todo)
+            _ack_human_delivery(conn, item_id=legacy_id, todo=todo, actor=actor)
             if legacy_id.startswith("notification:"):
                 # Keep the legacy predicate/table in sync so a later fallback
                 # to the old collectors does not resurrect the notice.
@@ -344,6 +368,7 @@ def acknowledge(conn: sqlite3.Connection, item_id: str, actor: str, *,
             return
     if not item_id.startswith("notification:"):
         raise ValueError("only notification items can be acknowledged")
+    _ack_human_delivery(conn, item_id=item_id, todo=None, actor=actor)
     _record_acknowledgement(conn, item_id, actor)
     conn.commit()
 
@@ -530,9 +555,14 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
     """
     rows = conn.execute(
         """SELECT a.id AS aid, a.task_id, a.role_slug, a.payload_json, a.created_at,
-                  t.title, t.status AS task_status, t.clarification_status
+                  t.title, t.status AS task_status, t.clarification_status,
+                  d.state AS delivery_state
              FROM activities a JOIN tasks t ON t.id = a.task_id
-            WHERE a.kind='mention' AND json_extract(a.payload_json, '$.target')='human'
+             LEFT JOIN mention_deliveries d
+                    ON d.activity_id = a.id AND d.role_slug = 'human'
+            WHERE a.kind='mention'
+              AND (d.id IS NOT NULL
+                   OR json_extract(a.payload_json, '$.target')='human')
             ORDER BY a.id"""
     ).fetchall()
     latest_reply: dict[tuple[str, str], sqlite3.Row] = {}

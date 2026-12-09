@@ -25,8 +25,15 @@ only an observation; it never changes ``state``.
 
 State precedence
 ----------------
-``suppressed(withdrawn)`` -> ``suppressed(terminal/archived)`` -> ``answered``
--> ``superseded`` -> ``suppressed(event clear)`` -> ``live``.
+``suppressed(withdrawn)`` -> ``suppressed(delivery/terminal/archived)`` ->
+``answered(delivery)`` -> ``answered(evidence)`` -> ``superseded`` ->
+``suppressed(event clear)`` -> ``live``.
+
+For a human recipient the materialised ``mention_deliveries`` row is the
+authoritative modern signal: ``read``/``answered`` map to ``answered`` and
+``suppressed`` maps to ``suppressed``.  Legacy activities without a delivery
+row (and the pre-upgrade backfill itself) fall back to ``payload.target`` and
+the evidence queries below.
 
 Evidence scope
 --------------
@@ -40,8 +47,9 @@ a bare ``id >``.
 
 Boundaries
 ----------
-* Only human-target mentions are resolved here.  A non-human target returns
-  ``live`` with both facts false and runs no evidence queries.
+* Only human-target mentions are resolved here.  A non-human target with no
+  human delivery row returns ``live`` with both facts false and runs no
+  evidence queries.
 * Slice-level human decisions remain owned by ADR-0008's state machine; this
   module does not interpret ``reply_required`` / ``park_run`` / ``decision_id``.
 * Inbox ``in_review`` routing, acknowledgements, and the legacy workflow
@@ -71,6 +79,10 @@ HUMAN_REPLY: Final = "human_reply"          # target=role or reply_to=mention id
 HUMAN_DECISION: Final = "human_decision"    # human decision/review on the step
 BOARD_DECISION: Final = "board_decision"    # board draft approved/rejected
 HUMAN_COMMENT: Final = "human_comment"      # any human comment
+# --- delivery state (human recipient) ---------------------------------------
+DELIVERY_ANSWERED: Final = "delivery_answered"  # human delivery moved to answered
+DELIVERY_READ: Final = "delivery_read"          # human delivery acknowledged/read
+DELIVERY_SUPPRESSED: Final = "delivery_suppressed"  # delivery cancelled
 # --- superseded -------------------------------------------------------------
 MENTION_BACK: Final = "mention_back"        # a role mentioned the sender back
 # --- suppressed -------------------------------------------------------------
@@ -237,10 +249,20 @@ def resolve_mention_lifecycle(
         raise LookupError(mention_id)
 
     payload = jloads(row["payload_json"], {})
-    if payload.get("target") != "human":
+    activity_id = int(row["id"])
+    # The human delivery row is the modern authority; ``payload.target`` stays
+    # as the legacy/backfill fallback for activities written before deliveries.
+    try:
+        delivery = conn.execute(
+            "SELECT state FROM mention_deliveries "
+            "WHERE activity_id=? AND role_slug='human'",
+            (activity_id,)).fetchone()
+    except sqlite3.OperationalError:  # pragma: no cover - pre-migration schema
+        delivery = None
+    delivery_state = str(delivery["state"]) if delivery is not None else None
+    if payload.get("target") != "human" and delivery_state is None:
         return MentionLifecycle(MentionState.LIVE, None, False, False)
 
-    activity_id = int(row["id"])
     task_id = row["task_id"]
     role_slug = row["role_slug"]
     ts = row["created_at"]
@@ -266,7 +288,10 @@ def resolve_mention_lifecycle(
         decision_scope, decision_scope_params)
     board = bool(task_id) and _board_decision_exists(conn, task_id, ts)
 
-    responded = reply_target or reply_to or decision or board or comment
+    delivery_answered = delivery_state in ("read", "answered")
+    delivery_suppressed = delivery_state == "suppressed"
+    responded = (reply_target or reply_to or decision or board or comment
+                 or delivery_answered)
     if reply_target or reply_to:
         answered_reason: str | None = HUMAN_REPLY
     elif decision:
@@ -339,10 +364,24 @@ def resolve_mention_lifecycle(
     reason: str | None = None
     if withdrawn:
         state, reason = MentionState.SUPPRESSED, WITHDRAWN
+    elif delivery_suppressed:
+        # A suppressed delivery is a settled cancellation.  Reuse the concrete
+        # legacy reasons when they are observable so existing consumers keep
+        # their meaning; otherwise report the delivery fact itself.
+        if terminal:
+            state, reason = MentionState.SUPPRESSED, TERMINAL
+        elif archived:
+            state, reason = MentionState.SUPPRESSED, ARCHIVED
+        else:
+            state, reason = MentionState.SUPPRESSED, DELIVERY_SUPPRESSED
     elif terminal:
         state, reason = MentionState.SUPPRESSED, TERMINAL
     elif archived:
         state, reason = MentionState.SUPPRESSED, ARCHIVED
+    elif delivery_state == "answered":
+        state, reason = MentionState.ANSWERED, DELIVERY_ANSWERED
+    elif delivery_state == "read":
+        state, reason = MentionState.ANSWERED, DELIVERY_READ
     elif responded:
         state, reason = MentionState.ANSWERED, answered_reason
     elif mention_back:

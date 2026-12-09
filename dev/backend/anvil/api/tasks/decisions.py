@@ -458,6 +458,13 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     # 也不允许通过 @ 唤醒它。
     pseudo_targets = {"workflow", "system"}
     role_recipients = [r for r in recipients if r != "human"]
+    # A human reply/decision only settles the human deliveries of the role it
+    # answers; role deliveries of the same message stay untouched.
+    if (auth.role or "human") == "human" and role_recipients:
+        for recipient in role_recipients:
+            services.mentions.answer_human_deliveries(
+                conn, task_id=tid, sender_role=recipient, by="human")
+        conn.commit()
     if role_recipients:
         wf = services.workflow.get_for_task(conn, tid)
         # 唤醒范围不只 task_assignees：单负责人 assignee、workflow 步骤角色、
