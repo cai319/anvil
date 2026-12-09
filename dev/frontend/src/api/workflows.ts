@@ -1,0 +1,313 @@
+import { BASE, authFetch, json, req } from "./http";
+import type { Schemas } from "./http";
+import type { WorkflowStatus } from "../generated/statusVocabulary";
+
+/** 工作流步骤状态：由后端单一来源生成的枚举派生。 */
+export type { WorkflowStepStatus } from "../generated/statusVocabulary";
+
+export type WorkflowStep = Required<Schemas["WorkflowStepOut"]> & {
+  role_slug: string;
+  artifact?: ArtifactSpec | null;
+  artifact_verification?: ArtifactVerification | null;
+};
+
+/** 工作流状态：由生成词表派生，只有 running/done/terminated（历史 failed 读取时归一）。 */
+export type { WorkflowStatus } from "../generated/statusVocabulary";
+
+export type Workflow = Required<Omit<Schemas["WorkflowOut"], "steps" | "status">> & {
+  status: WorkflowStatus;
+  steps: WorkflowStep[];
+};
+
+/** slices 只读模型（GET /workflows/{wid}/slices）：loops/cycles/slices 三段。 */
+type WorkflowSlice = Required<Schemas["WorkflowSliceOut"]>;
+type WorkflowCycle = Required<Schemas["WorkflowCycleOut"]>;
+type WorkflowLoop = Required<Schemas["WorkflowLoopOut"]>;
+
+export interface WorkflowSlices {
+  workflow_id: string;
+  task_id: string;
+  loops: WorkflowLoop[];
+  cycles: WorkflowCycle[];
+  slices: WorkflowSlice[];
+}
+
+/** 任务流程强度：由后端 OpenAPI（WorkflowOut.weight）派生。 */
+export type WorkflowWeight = NonNullable<Schemas["WorkflowOut"]["weight"]>;
+
+export type WorkflowMetrics = Required<
+  Omit<Schemas["WorkflowMetricsOut"],
+    "steps" | "gates" | "decisions" | "waiting" | "evidence" | "tokens">
+> & {
+  steps: Required<Schemas["WorkflowMetricsStepsOut"]> & {
+    by_status: Record<string, number>;
+  };
+  gates: Required<Schemas["WorkflowMetricsGatesOut"]>;
+  decisions: Required<Schemas["WorkflowMetricsDecisionsOut"]>;
+  waiting: Required<Schemas["WorkflowMetricsWaitingOut"]>;
+  evidence: Required<Schemas["WorkflowMetricsEvidenceOut"]>;
+  tokens: Required<Schemas["WorkflowMetricsTokensOut"]>;
+};
+
+type WorkflowGraphNode = Required<Schemas["WorkflowGraphNodeOut"]>;
+
+export type WorkflowGraphResponse = Omit<Schemas["WorkflowGraphOut"], "nodes" | "added" | "missing" | "changed"> & {
+  nodes?: WorkflowGraphNode[];
+  added?: WorkflowGraphNode[];
+  missing?: WorkflowGraphNode[];
+  changed?: { step_id: string; field: string; planned: unknown; actual: unknown }[];
+};
+
+export interface WorkflowDossier {
+  workflow: Record<string, unknown>;
+  metrics: WorkflowMetrics;
+  steps: WorkflowStep[];
+  packets: ReviewPacket[];
+  planned: WorkflowGraphResponse;
+  actual: WorkflowGraphResponse;
+  diff: WorkflowGraphResponse;
+  event_counts: Record<string, number>;
+  digest: string;
+  generated_at: string;
+};
+
+export type TaskWeightResult = Schemas["TaskWeightOut"];
+
+export type WorkflowHistoryItem = Required<Schemas["WorkflowHistoryOut"]>;
+
+/** 决策权限：由后端 OpenAPI 派生；空字符串表示「按步骤派生」。 */
+export type DecisionAuthority = NonNullable<
+  Schemas["WorkflowStepOut"]["decision_authority"]
+>;
+
+interface ReviewEvidence {
+  id: string;
+  kind: string;
+  ref: string;
+  label: string;
+  digest?: string | null;
+  captured_at?: string | null;
+  fresh: boolean;
+}
+
+interface ReviewAcceptance {
+  id?: string;
+  kind?: string;
+  criterion: string;
+  status: string;
+  source?: "engine" | "manual" | string;
+  evidence_refs: string[];
+}
+
+interface ReviewUpstream {
+  step_id: string;
+  title?: string | null;
+  summary?: string | null;
+  decision?: string | null;
+}
+
+export interface PacketRecommendation {
+  decision?: string;
+  actor?: string;
+  feedback?: string | null;
+  confidence?: number | null;
+  triggers?: string[];
+  escalated?: boolean;
+  at?: string;
+}
+
+interface PlanSliceRow {
+  id: string;
+  title: string;
+  scope_paths: string[];
+  out_of_scope: string[];
+  acceptance: string[];
+  brief_refs: string[];
+  enabling: boolean;
+  enables: string[];
+  execute_steps: number;
+}
+
+interface PlanCoverageRow {
+  acceptance: string;
+  index: number;
+  status: "covered" | "deferred" | "uncovered";
+  source?: "slices" | "workflow" | "deferred" | "acknowledged" | null;
+  slices: string[];
+  deferred_reason?: string | null;
+}
+
+interface PlanManualEstimate {
+  total: number;
+  manual: number;
+  ratio: number;
+  threshold: number;
+  exceeds_threshold: boolean;
+}
+
+interface PlanEnablingSlice {
+  slice_id: string;
+  title: string;
+  enables: string[];
+  scope_paths: string[];
+  checks: string[];
+}
+
+interface PlanNonGoalConflict {
+  non_goal: string;
+  slice_id: string;
+  scope_paths: string[];
+}
+
+interface PlanReview {
+  brief: { present: boolean; acceptance_count: number; non_goals: string[] };
+  slices: PlanSliceRow[];
+  coverage: PlanCoverageRow[];
+  manual_estimate: PlanManualEstimate;
+  enabling: PlanEnablingSlice[];
+  non_goal_conflicts: PlanNonGoalConflict[];
+  blocking: string[];
+}
+
+interface ArtifactFileSpec {
+  path: string;
+  sha256: string;
+}
+
+interface ArtifactSpec {
+  branch: string;
+  commit?: string | null;
+  files: ArtifactFileSpec[];
+}
+
+interface ArtifactFileFingerprint {
+  path: string;
+  expected_sha256: string;
+  actual_sha256?: string | null;
+  ok: boolean;
+}
+
+interface ArtifactVerification {
+  ok: boolean;
+  status: string;
+  canonical_root?: string;
+  branch?: string | null;
+  commit?: string | null;
+  expected_commit?: string | null;
+  repo?: string | null;
+  files: ArtifactFileFingerprint[];
+  errors: string[];
+  checked_at?: string | null;
+}
+
+interface ArtifactBundle {
+  spec?: ArtifactSpec | null;
+  verification?: ArtifactVerification | null;
+}
+
+interface ReviewPacket {
+  id: string;
+  task_id: string;
+  workflow_id: string;
+  execution_no: number;
+  step_id: string;
+  kind: "gate" | "decision";
+  revision: number;
+  status: "pending_human" | "pending_ai" | "decided" | "superseded";
+  authority: DecisionAuthority;
+  question: string;
+  options: { id?: string; label?: string; decision: string; requires_note?: boolean }[];
+  acceptance: ReviewAcceptance[];
+  evidence: ReviewEvidence[];
+  upstream: ReviewUpstream[];
+  risks: string[];
+  recommendation: PacketRecommendation;
+  plan_review?: PlanReview | null;
+  artifact?: ArtifactBundle | null;
+  evidence_digest?: string | null;
+  sla_seconds?: number | null;
+  deadline_at?: string | null;
+  created_at: string;
+}
+
+export interface DecisionRecord {
+  id: string;
+  packet_id: string;
+  step_id: string;
+  authority: DecisionAuthority;
+  decider_type: string;
+  decider: string;
+  decision: string;
+  feedback?: string | null;
+  reasons: string[];
+  rework_targets: string[];
+  override_reason?: string | null;
+  latency_seconds?: number | null;
+  created_at: string;
+}
+
+export interface StepPacketResponse {
+  step: WorkflowStep | null;
+  packet: ReviewPacket | null;
+  decisions: DecisionRecord[];
+  can_decide: {
+    human: boolean;
+    role: boolean;
+    authority: DecisionAuthority;
+    stale_evidence: boolean;
+  };
+}
+
+export const workflowsApi = {
+  getTaskWorkflow: (taskId: string): Promise<Workflow> =>
+    authFetch(`${BASE}/tasks/${taskId}/workflow`).then((r) => json<Workflow>(r)),
+  getWorkflow: (wid: string): Promise<Workflow> =>
+    authFetch(`${BASE}/workflows/${wid}`).then((r) => json<Workflow>(r)),
+  getWorkflowSlices: (wid: string): Promise<WorkflowSlices> =>
+    authFetch(`${BASE}/workflows/${wid}/slices`).then((r) => json<WorkflowSlices>(r)),
+  listTaskWorkflows: (taskId: string): Promise<WorkflowHistoryItem[]> =>
+    authFetch(`${BASE}/tasks/${taskId}/workflows`).then((r) => json<WorkflowHistoryItem[]>(r)),
+  getWorkflowMetrics: (wid: string): Promise<WorkflowMetrics> =>
+    authFetch(`${BASE}/workflows/${wid}/metrics`).then((r) => json<WorkflowMetrics>(r)),
+  getWorkflowGraph: (wid: string, mode: "planned" | "actual" | "diff"): Promise<WorkflowGraphResponse> =>
+    authFetch(`${BASE}/workflows/${wid}/graph?mode=${mode}`).then((r) => json<WorkflowGraphResponse>(r)),
+  getWorkflowDossier: (wid: string): Promise<WorkflowDossier> =>
+    authFetch(`${BASE}/workflows/${wid}/dossier`).then((r) => json<WorkflowDossier>(r)),
+  rebuildWorkflowDossier: (wid: string): Promise<WorkflowDossier> =>
+    req("POST", `/workflows/${wid}/dossier/rebuild`, {}).then((r) => json<WorkflowDossier>(r)),
+  downloadWorkflowDossier: async (wid: string, format: "json" | "md"): Promise<Blob> => {
+    const res = await authFetch(`${BASE}/workflows/${wid}/dossier?format=${format}`);
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.blob();
+  },
+  setTaskWorkflowWeight: (taskId: string, weight: WorkflowWeight, reason?: string): Promise<TaskWeightResult> =>
+    req("POST", `/tasks/${taskId}/workflow-weight`, { weight, reason }).then((r) => json<TaskWeightResult>(r)),
+  clearTaskWorkflowWeight: (taskId: string): Promise<TaskWeightResult> =>
+    req("DELETE", `/tasks/${taskId}/workflow-weight`).then((r) => json<TaskWeightResult>(r)),
+  restartTaskWorkflow: (taskId: string, reason?: string, note?: string): Promise<Workflow> =>
+    req("POST", `/tasks/${taskId}/workflow/restart`, { reason, note }).then((r) => json<Workflow>(r)),
+  reviewWorkflowStep: (wid: string, sid: string, approve: boolean, feedback?: string,
+    opts?: { rework_targets?: string[]; reasons?: string[]; packet_id?: string; override_reason?: string; acknowledge_stale?: boolean }): Promise<Workflow> =>
+    req("POST", `/workflows/${wid}/steps/${sid}/review`, {
+      approve, feedback, ...opts,
+    }).then((r) => json<Workflow>(r)),
+  decideWorkflowStep: (wid: string, sid: string, body: {
+    approve: boolean; feedback?: string; packet_id?: string;
+    rework_targets?: string[]; reasons?: string[]; override_reason?: string;
+    acknowledge_stale?: boolean;
+    verdicts?: { id: string; status: string; evidence_refs?: string[] }[];
+  }): Promise<Workflow> =>
+    req("POST", `/workflows/${wid}/steps/${sid}/decide`, body).then((r) => json<Workflow>(r)),
+  escalateWorkflowStep: (wid: string, sid: string, body: {
+    reason: string; triggers?: string[]; proposed_decision?: string; proposed_feedback?: string;
+  }): Promise<Workflow> =>
+    req("POST", `/workflows/${wid}/steps/${sid}/escalate`, body).then((r) => json<Workflow>(r)),
+  getStepPacket: (wid: string, sid: string): Promise<StepPacketResponse> =>
+    authFetch(`${BASE}/workflows/${wid}/steps/${sid}/packet`)
+      .then((r) => json<StepPacketResponse>(r)),
+  refreshStepPacket: (wid: string, sid: string): Promise<{ packet: ReviewPacket; decisions: DecisionRecord[] }> =>
+    req("POST", `/workflows/${wid}/steps/${sid}/packet/refresh`, {})
+      .then((r) => json<{ packet: ReviewPacket; decisions: DecisionRecord[] }>(r)),
+  retryWorkflowStep: (wid: string, sid: string): Promise<Workflow> =>
+    req("POST", `/workflows/${wid}/steps/${sid}/retry`, {}).then((r) => json<Workflow>(r)),
+};

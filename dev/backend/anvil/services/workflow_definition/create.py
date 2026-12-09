@@ -1,0 +1,327 @@
+"""工作流创建、重启终止与 slice 上下文清理。"""
+from __future__ import annotations
+
+import sqlite3
+from ...definition_schema import (
+    definition_schema_version,
+)
+from ...util import (
+    ConflictError, jdumps, new_id, now_iso,
+)
+from .. import dossier, leases, ledger, weights, workflow_state
+from ..workflow_common import (
+    close_step_delegations, get_workflow, workflow_lifecycle_lock,
+)
+from ._shared import (
+    _apply_entry,
+)
+from .loop import (
+    _validate_loop, expand_step_loops,
+)
+from .normalize import (
+    _plan_steps, normalize_definition,
+)
+from .participants import (
+    _validate_issue_board, preview_participant_sync,
+    sync_workflow_participants,
+)
+from .validate import (
+    validate_role_coverage,
+)
+
+
+def terminate_running_workflows(conn: sqlite3.Connection, task_id: str,
+                                reason: str) -> int:
+    """人类强制收口时终止该 task 所有 running workflow（保留历史）。"""
+    with workflow_lifecycle_lock(
+            conn, task_id, required=True, wait_seconds=2.0):
+        rows = conn.execute(
+            "SELECT id FROM workflows WHERE task_id=? AND status='running'",
+            (task_id,)).fetchall()
+        now = now_iso()
+        for row in rows:
+            _terminate_running_workflow(conn, row["id"], reason, now)
+        conn.commit()
+        return len(rows)
+
+
+def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
+                                now: str) -> None:
+    """终止一次执行但保留其 workflow/step/run 历史。终态 workflow 不可再终止。"""
+    from .. import runs as runs_service
+    current = conn.execute(
+        "SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()
+    if current is None or current["status"] != "running":
+        return
+    for st in conn.execute(
+        "SELECT run_id FROM workflow_steps WHERE workflow_id=? "
+        "AND status IN ('running','submitted')", (wid,)
+    ).fetchall():
+        if st["run_id"]:
+            try:
+                # 终态不可逆：已完成/失败的 submitted gate run 不能再改 abandoned。
+                runs_service.set_status(
+                    conn, st["run_id"], "abandoned", ended_at=now,
+                    from_statuses=("created", "projecting", "running",
+                                   "suspended", "submitted", "reviewing"))
+            except Exception:  # noqa: BLE001
+                pass
+    for lease in leases.for_workflow(conn, wid):
+        if lease.get("status") == "active":
+            leases.release(conn, lease["id"], commit=False)
+    workflow_state.transition_steps(
+        conn, wid, "failed", from_statuses=("running", "submitted"),
+        fields={"failure_reason": "terminated", "ended_at": now}, now=now)
+    workflow_state.transition_steps(
+        conn, wid, "skipped", from_statuses=("pending", "rejected"),
+        fields={"failure_reason": "terminated", "ended_at": now}, now=now)
+    for row in conn.execute(
+            "SELECT step_id FROM workflow_steps WHERE workflow_id=?", (wid,)).fetchall():
+        close_step_delegations(
+            conn, wid, row["step_id"], reason="execution_terminated")
+    wf = conn.execute(
+        "SELECT task_id, execution_no FROM workflows WHERE id=?", (wid,)).fetchone()
+    workflow_state.transition_workflow(
+        conn, wid, "terminated", from_statuses=("running",),
+        fields={"termination_reason": reason, "terminated_at": now,
+                "finished_at": now}, now=now)
+    if wf:
+        ledger.emit(
+            conn, "execution.terminated", task_id=wf["task_id"], workflow_id=wid,
+            execution_no=wf["execution_no"], actor_type="human",
+            payload={"reason": reason},
+        )
+        dossier.persist(conn, wid, commit=False)
+
+
+def _clear_restarted_slice_contexts(conn: sqlite3.Connection, task_id: str) -> None:
+    """新 execution 不复用上一次执行的 slice 会话；task 级上下文保留。"""
+    roles = [r["role_slug"] for r in conn.execute(
+        "SELECT DISTINCT role_slug FROM role_task_sessions WHERE task_id=? "
+        "AND (slice_key IS NOT NULL OR task_key LIKE '%::slice::%')",
+        (task_id,)).fetchall()]
+    if not roles:
+        return
+    from .. import daemon as daemon_service
+    mgr = daemon_service.get_manager()
+    for role in roles:
+        try:
+            if mgr is not None and getattr(mgr, "enabled", False):
+                mgr.reset_task_slices(role, task_id)
+            else:
+                daemon_service.clear_slice_sessions(conn, role, task_id)
+        except Exception:  # noqa: BLE001 —— 上下文清理失败不阻断新执行落板
+            pass
+
+
+def create_workflow(conn: sqlite3.Connection, task_id: str, definition: dict,
+                    created_by: str = "agent:cindy",
+                    *, enforce_role_coverage: bool = True,
+                    restart_running: bool = False,
+                    restart_reason: str | None = None,
+                    restart_note: str | None = None,
+                    draft_id: str | None = None,
+                    sync_participants: bool = False,
+                    allow_equal_decide_verify: bool = False) -> dict:
+    with workflow_lifecycle_lock(
+            conn, task_id, required=True, wait_seconds=2.0):
+        return _create_workflow_locked(
+            conn, task_id, definition, created_by,
+            enforce_role_coverage=enforce_role_coverage,
+            restart_running=restart_running,
+            restart_reason=restart_reason,
+            restart_note=restart_note,
+            draft_id=draft_id,
+            sync_participants=sync_participants,
+            allow_equal_decide_verify=allow_equal_decide_verify)
+
+
+def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: dict,
+                            created_by: str = "agent:cindy",
+                            *, enforce_role_coverage: bool = True,
+                            restart_running: bool = False,
+                            restart_reason: str | None = None,
+                            restart_note: str | None = None,
+                            draft_id: str | None = None,
+                            sync_participants: bool = False,
+                            allow_equal_decide_verify: bool = False) -> dict:
+    """落板 workflow（Cindy 草案批准后调用）：创建步骤并把任务置为进行中。
+
+    decision 步骤（kind=decision）由决策角色评审后 approve/reject；reject 时把
+    on_reject 目标及其到 decision 之间的下游闭包一起重置为 pending。
+    `enforce_role_coverage=False` 仅供 human 明确确认“模板未覆盖任务角色”后使用。
+
+    运行中的 workflow 不允许被中途替换。需要换流程时，human 显式确认
+    `restart_running=True`：旧执行被标记为 terminated 并保留历史，新执行从第一步重新开始。
+    """
+    task_row = conn.execute(
+        "SELECT status, archived_at FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if task_row is None:
+        raise LookupError(task_id)
+    if task_row["status"] in ("done", "closed") or task_row["archived_at"]:
+        raise ConflictError(
+            "task is terminal; reopen it before creating a new workflow")
+
+    definition = normalize_definition(conn, definition)
+    definition = expand_step_loops(conn, definition, task_id=task_id)
+    steps = definition.get("steps") or definition.get("children") or []
+    if not steps:
+        raise ConflictError("workflow has no steps")
+
+    # 最终审批路径：workflow 角色与任务参与者双向一致。
+    # 先补齐 workflow 中的现有角色，再校验 no missing（human 指定角色必须参与）。
+    if sync_participants:
+        sync_workflow_participants(conn, task_id, definition)
+        preview = preview_participant_sync(conn, task_id, definition)
+        if preview["add"] or preview["missing"]:
+            raise ConflictError(
+                "workflow participants are inconsistent: "
+                f"add={preview['add']} missing={preview['missing']}")
+
+    # ---- 预校验：id/依赖/环/decision 元数据 ----
+    raw, plan = _plan_steps(conn, steps, task_id=task_id)
+    _validate_loop(conn, definition, raw, task_id=task_id,
+                   allow_equal_decide_verify=allow_equal_decide_verify)
+    _validate_issue_board(conn, task_id, definition)
+    if enforce_role_coverage:
+        validate_role_coverage(conn, task_id, definition)
+
+    template_block = definition.get("template") if isinstance(definition.get("template"), dict) else {}
+    seed_block = definition.get("template_seed") if isinstance(definition.get("template_seed"), dict) else {}
+    template_id = template_block.get("id") or seed_block.get("template_id")
+    template_version = template_block.get("version") or seed_block.get("version")
+    weight, weight_source, weight_reason = weights.resolve(conn, task_id, definition)
+    wf_hash = weights.definition_hash(definition)
+    definition_version = definition_schema_version(definition)
+
+    wid = new_id()
+    now = now_iso()
+    running = conn.execute(
+        "SELECT id, execution_no FROM workflows WHERE task_id=? AND status='running' "
+        "ORDER BY created_at DESC, rowid DESC", (task_id,)
+    ).fetchall()
+    if running and not restart_running:
+        raise ConflictError(
+            "task already has a running workflow; workflow replacement is not allowed. "
+            "Terminate the current execution and restart the task instead.")
+    previous_workflow_id = None
+    if running:
+        previous_workflow_id = running[0]["id"]
+        reason = (restart_reason or "").strip() or "人工确认终止当前执行并重新开始"
+        for old in running:
+            _terminate_running_workflow(conn, old["id"], reason, now)
+    else:
+        latest = conn.execute(
+            "SELECT id FROM workflows WHERE task_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        previous_workflow_id = latest["id"] if latest else None
+    execution_no = conn.execute(
+        "SELECT COALESCE(MAX(execution_no), 0) + 1 AS n FROM workflows WHERE task_id=?",
+        (task_id,),
+    ).fetchone()["n"]
+    conn.execute(
+        "INSERT INTO workflows (id, task_id, definition_json, status, created_by, "
+        "created_at, approved_at, updated_at, template_id, template_version, "
+        "previous_workflow_id, execution_no, weight, weight_source, weight_reason, "
+        "definition_hash, definition_schema_version) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (wid, task_id, jdumps(definition), "running", created_by, now, now, now,
+         template_id, template_version, previous_workflow_id, execution_no,
+         weight, weight_source, weight_reason, wf_hash, definition_version),
+    )
+    ledger.emit(
+        conn, "execution.started", task_id=task_id, workflow_id=wid,
+        execution_no=execution_no,
+        actor_type="human" if str(created_by).startswith("human") else "role",
+        actor=created_by,
+        payload={"previous_workflow_id": previous_workflow_id,
+                 "template_id": template_id, "template_version": template_version,
+                 "weight": weight, "weight_source": weight_source,
+                 "definition_hash": wf_hash},
+    )
+    for sid, role, kind, reviewer, gate, on_reject, max_rework, meta in plan:
+        s = raw[sid]
+        conn.execute(
+            "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, instructions, "
+            "depends_on_json, acceptance_json, gate, reviewer, contract, kind, on_reject_json, "
+            "max_rework, rework_count, decision_authority, risk_level, reversible, escalate_json, "
+            "decision_question, decision_options_json, evidence_required, scope_paths_json, "
+            "subagent_hint, artifact_json, stage, source_step_id, cycle_key, slice_kind, "
+            "body_step_id, loop_id, loop_header_id, parent_slice_id, slice_index, "
+            "cycle_spec_json, status, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (wid, sid, str(s.get("title") or sid), role,
+             _apply_entry(
+                 str(s.get("instructions") or s.get("description") or ""),
+                 s.get("entry")),
+             jdumps(s.get("depends_on") or []), jdumps(s.get("acceptance") or []),
+             gate, reviewer or None, str(s.get("contract") or "") or None,
+             kind, jdumps(on_reject), max_rework, 0,
+             meta["decision_authority"], meta["risk_level"], meta["reversible"],
+             jdumps(meta["escalate"]), meta["decision_question"],
+             jdumps(meta["decision_options"]),
+             1 if (meta["evidence_required"] or (weight == "strict" and kind == "task")) else 0,
+             jdumps(meta["scope_paths"]), meta["subagent_hint"],
+             jdumps(meta["artifact"] or {}),
+             s.get("stage"), s.get("source_step_id"),
+             s.get("cycle_key") or s.get("slice_key") or sid,
+             str(s.get("slice_kind") or "plain"),
+             s.get("body_step_id"), s.get("loop_id"), s.get("loop_header_id"),
+             s.get("parent_slice_id"), s.get("slice_index"),
+             jdumps(s.get("cycle_spec") or {}), "pending", now),
+        )
+    from .. import tasks as tasks_service
+    if not tasks_service.transition_task(
+            conn, task_id, "in_progress",
+            from_statuses=("todo", "in_progress", "in_review"),
+            fields={"assignee": None, "lease_expires_at": None,
+                    "claimed_at": None, "review_rejected_at": None},
+            now=now):
+        conn.rollback()
+        raise ConflictError(
+            "task is no longer active; refresh before starting a workflow")
+    # 在 in_review 上启动新 workflow 时，旧最终评审失效：已提交/通过的角色
+    # 回到 working，让新执行的步骤能正常认领。
+    conn.execute(
+        "UPDATE task_role_claims SET status='working', submitted_at=NULL, updated_at=? "
+        "WHERE task_id=? AND status IN ('submitted','approved')",
+        (now, task_id))
+    if running:
+        note = (restart_note or "").strip()
+        body = (
+            f"已终止第 {running[0]['execution_no']} 次执行并重新开始第 {execution_no} 次执行。"
+            f"原因：{(restart_reason or '').strip() or '人工确认重新执行'}。"
+            "旧执行与产物保留在任务历史中。"
+        )
+        if note:
+            body += f" 保留/沿用说明：{note}"
+        ledger.emit_activity(
+            conn, task_id=task_id,
+            role_slug="human",
+            kind="comment",
+            payload=jdumps({
+                "body": body,
+                "event": "workflow_restarted",
+                "previous_workflow_id": previous_workflow_id,
+                "workflow_id": wid,
+                "execution_no": execution_no,
+                "reason": (restart_reason or "").strip() or "人工确认重新执行",
+                "previous_execution_no": running[0]["execution_no"],
+            }),
+            now=now)
+    if draft_id:
+        cur = conn.execute(
+            "UPDATE board_drafts SET status='approved', decided_at=? "
+            "WHERE id=? AND status='pending'", (now, draft_id))
+        if cur.rowcount != 1:
+            conn.rollback()
+            raise ConflictError(
+                "draft state changed; refresh before approving")
+    # 工作流落板执行后才创建知识收割提醒；子任务/未规划任务不创建。
+    from .. import knowledge_harvest  # 惰性导入，避免 services 循环
+    knowledge_harvest.ensure_task_reminder_by_id(conn, task_id)
+    conn.commit()
+    if previous_workflow_id:
+        _clear_restarted_slice_contexts(conn, task_id)
+    return get_workflow(conn, wid)  # type: ignore[return-value]

@@ -122,7 +122,7 @@ async def test_non_list_fields_are_normalized_on_read(client, seeded, app):
     assert steps["S2"]["depends_on"] == ["S1"]
     assert steps["S2"]["decision_authority"] == ""
     assert body["weight"] is None
-    assert body["status"] == "failed"
+    assert body["status"] == "terminated"
 
     r = await client.get(f"/api/v1/workflows/{wf['id']}", headers=auth_headers())
     assert r.status_code == 200, r.text

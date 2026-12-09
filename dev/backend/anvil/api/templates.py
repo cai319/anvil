@@ -11,7 +11,9 @@ from ..util import ConflictError
 from ..services import ledger
 from ..services import templates as template_service
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 def _audit(conn: sqlite3.Connection, request: Request, action: str, payload: dict) -> None:
@@ -34,7 +36,7 @@ def _audit(conn: sqlite3.Connection, request: Request, action: str, payload: dic
 
 @router.get("/workflow-templates")
 def list_templates(q: str | None = None, status: str | None = None,
-                   conn=Depends(get_db)):
+                   conn=Depends(get_db), auth: Auth = Depends(require_human)):
     return template_service.list_templates(conn, q=q, status=status)
 
 

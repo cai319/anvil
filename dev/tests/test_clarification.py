@@ -81,6 +81,15 @@ def _brief(**overrides) -> dict:
     return brief
 
 
+def _confirm_legacy_brief(conn, tid: str = "T1", plan_shape: str = "slices") -> None:
+    """模拟升级前已确认的旧简报：直接落库，绕过新写入校验。"""
+    brief = _brief(plan_shape=plan_shape, plan_shape_rationale="旧版切片闭环")
+    conn.execute(
+        "UPDATE tasks SET clarification_status='confirmed', intent_brief_json=? "
+        "WHERE id=?", (json.dumps(brief, ensure_ascii=False), tid))
+    conn.commit()
+
+
 @pytest.fixture
 def conn(tmp_path):
     c = connect(str(tmp_path / "c.db"))
@@ -360,11 +369,41 @@ def test_confirmed_weight_overrides_draft_tree(conn):
             conn, "T1", {**tree, "loop": {"execute": {"role": "dev"}}})
 
 
-def test_plan_shape_slices_requires_loop(conn):
+def test_new_writes_reject_legacy_slices_shape(conn):
+    """新写入只接受 flat/loop/auto；slices 只是历史只读值。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    with pytest.raises(ValueError):
+        clarification.save_draft(
+            conn, "T1", _brief(plan_shape="slices"), actor="cindy")
+    clarification.save_draft(conn, "T1", _brief(), actor="cindy")
+    with pytest.raises(ValueError):
+        clarification.confirm(conn, "T1", plan_shape="slices", actor="human")
+
+
+def test_plan_shape_loop_is_accepted(conn):
     _task(conn)
     clarification.start(conn, "T1")
     clarification.save_draft(conn, "T1", _brief(), actor="cindy")
-    clarification.confirm(conn, "T1", plan_shape="slices", actor="human")
+    state = clarification.confirm(conn, "T1", plan_shape="loop", actor="human")
+    assert state["plan_shape"] == "loop"
+    assert state["brief"]["plan_shape"] == "loop"
+
+
+def test_legacy_slices_maps_to_loop_on_read(conn):
+    """旧简报的 slices 在读取时呈现为 loop，且仍可继续规划。"""
+    _task(conn)
+    _confirm_legacy_brief(conn, "T1", "slices")
+    state = clarification.get_state(conn, "T1")
+    assert state["plan_shape"] == "loop"
+    assert state["brief"]["plan_shape"] == "loop"
+    assert state["ready"] is True
+
+
+def test_legacy_slices_brief_requires_plan_slices_and_loop(conn):
+    """旧简报仍走 plan_slices + 顶层 loop 的旧规划路径。"""
+    _task(conn)
+    _confirm_legacy_brief(conn, "T1", "slices")
     flat = {"steps": [{"id": "S1", "title": "实现", "role": "dev"}]}
     with pytest.raises(ConflictError):
         clarification.enforce_plan_shape(conn, "T1", flat)
@@ -374,6 +413,17 @@ def test_plan_shape_slices_requires_loop(conn):
         "loop": {"execute": {"role": "dev"}},
     }
     clarification.enforce_plan_shape(conn, "T1", sliced)
+
+
+def test_loop_shape_does_not_demand_legacy_structure(conn):
+    """新 loop 形态不强制旧 plan_slices 结构（结构化校验留待后续）。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    clarification.save_draft(conn, "T1", _brief(), actor="cindy")
+    clarification.confirm(conn, "T1", plan_shape="loop", actor="human")
+    tree = {"steps": [{"id": "L1", "title": "交付循环", "role": "dev",
+                       "loop": {"kind": "delivery"}}]}
+    clarification.enforce_plan_shape(conn, "T1", tree)
 
 
 def test_plan_shape_auto_allows_any(conn):
@@ -413,7 +463,8 @@ def test_start_clarify_run_prompt_and_round(conn, tmp_path):
     assert run["prompt"].startswith("[anvil:clarify]")
     assert "规划前澄清" in run["prompt"]
     assert "[anvil:plan]" not in run["prompt"]
-    assert tasks.get(conn, "T1")["clarification_round"] == 1
+    # run 本身不消耗轮次；只有 Cindy 发出结构化问题时才推进。
+    assert tasks.get(conn, "T1")["clarification_round"] == 0
     assert clarification.get_state(conn, "T1")["thinking"] is True
 
     run2 = clarification.start_clarify_run(
@@ -421,17 +472,81 @@ def test_start_clarify_run_prompt_and_round(conn, tmp_path):
         human_message="补充：必须支持 SSO", replace_active=True)
     assert "human 本轮回复" in run2["prompt"]
     assert "补充：必须支持 SSO" in run2["prompt"]
-    assert tasks.get(conn, "T1")["clarification_round"] == 2
+    assert tasks.get(conn, "T1")["clarification_round"] == 0
+
+
+def test_any_planner_mention_counts_as_round(conn):
+    """澄清 in_progress 期间，任意 planner→human mention 都计一轮。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    marker = "```anvil-questions\n{\"questions\":[{\"text\":\"范围？\"}]}\n```"
+    # 没有结构化问题块的 mention 也推进轮次。
+    tasks.mention(conn, "T1", "cindy", "human", "没有结构化问题")
+    assert clarification.get_state(conn, "T1")["round"] == 1
+    # human 主动发言/追问，即使正文提到问题块，也不计数。
+    tasks.mention(conn, "T1", "human", "cindy", marker)
+    assert clarification.get_state(conn, "T1")["round"] == 1
+    tasks.mention(conn, "T1", "cindy", "human", marker)
+    assert clarification.get_state(conn, "T1")["round"] == 2
+    tasks.mention(conn, "T1", "cindy", "human", "再补充一点")
+    assert clarification.get_state(conn, "T1")["round"] == 3
+    assert tasks.get(conn, "T1")["clarification_round"] == 3
+
+
+def test_same_turn_mentions_count_once(conn):
+    """同一回合（同一 run）的多条 mention 按最近序号去重，只计一轮。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    tasks.mention(conn, "T1", "cindy", "human", "第一段", run_id="run-A")
+    tasks.mention(conn, "T1", "cindy", "human", "同一回合并补充", run_id="run-A")
+    assert clarification.get_state(conn, "T1")["round"] == 1
+    tasks.mention(conn, "T1", "cindy", "human", "下一回合", run_id="run-B")
+    assert clarification.get_state(conn, "T1")["round"] == 2
+
+
+def test_switch_off_restores_question_batch_counting(conn, monkeypatch):
+    """关闭开关后回退旧规则：只有带合法问题块的 mention 才计轮。"""
+    monkeypatch.setattr(config, "CLARIFY_ROUNDS_ANY_MENTION", False)
+    _task(conn)
+    clarification.start(conn, "T1")
+    marker = "```anvil-questions\n{\"questions\":[{\"text\":\"范围？\"}]}\n```"
+    tasks.mention(conn, "T1", "cindy", "human", "没有结构化问题")
+    assert clarification.get_state(conn, "T1")["round"] == 0
+    tasks.mention(conn, "T1", "cindy", "human", marker)
+    assert clarification.get_state(conn, "T1")["round"] == 1
+
+
+def test_malformed_question_block_counts_and_warns(conn):
+    """格式错误的问题块仍计一轮，并追加一条系统提醒。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    malformed = "```anvil-questions\n{这条不是合法 JSON}\n```"
+    tasks.mention(conn, "T1", "cindy", "human", malformed)
+    round_no = clarification.record_question_round(
+        conn, "T1", actor="cindy", message=malformed)
+    assert round_no == 1
+    notes = [a for a in tasks.list_activities(conn, "T1")
+             if a["kind"] == "comment" and not a["role_slug"]]
+    assert any("问题块" in str((a["payload"] or {}).get("body") or "")
+               for a in notes)
 
 
 def test_start_clarify_run_must_conclude(conn, tmp_path):
     _task(conn)
     clarification.start(conn, "T1")
-    conn.execute("UPDATE tasks SET clarification_round=5 WHERE id='T1'")
-    conn.commit()
+    marker = "```anvil-questions\n{\"questions\":[{\"text\":\"范围？\"}]}\n```"
+    for _ in range(9):
+        tasks.mention(conn, "T1", "cindy", "human", marker)
+    run = clarification.start_clarify_run(
+        conn, str(tmp_path / "c.db"), None, "T1", "cindy")
+    assert "must_conclude：false" in run["prompt"]
+    assert "已消耗的澄清轮次：9/10" in run["prompt"]
+
+    tasks.mention(conn, "T1", "cindy", "human", marker)
     run = clarification.start_clarify_run(
         conn, str(tmp_path / "c.db"), None, "T1", "cindy")
     assert "must_conclude：true" in run["prompt"]
+    assert "已达 grill 问题上限" in run["prompt"]
 
 
 def test_thinking_stops_when_waiting_for_human(conn, tmp_path):

@@ -1,0 +1,319 @@
+import { BASE, authFetch, json, req } from "./http";
+import type { Schemas } from "./http";
+import type { Workflow, WorkflowWeight } from "./workflows";
+import type { Run, TimelineEvent } from "./runs";
+import type { RunStatus } from "../generated/statusVocabulary";
+
+export interface TaskRoleStatusSummary {
+  task_id: string;
+  workflow: Pick<Workflow, "id" | "status" | "steps"> | null;
+  run_statuses: Record<string, { status: RunStatus; started_at: string | null }>;
+}
+
+export type Task = Required<Schemas["TaskOut"]>;
+
+/** Slice 级人工决策（GET /tasks/{id}/decisions）。 */
+export interface TaskDecision {
+  id: string;
+  task_id: string;
+  workflow_id: string;
+  execution_no: number;
+  slice_id: string;
+  role_slug?: string | null;
+  slice_title?: string | null;
+  cycle_key?: string | null;
+  loop_id?: string | null;
+  questions: Array<{
+    id?: string;
+    text: string;
+    options: Array<{ key: string; text: string }>;
+    recommend?: string;
+    why?: string;
+  }>;
+  state: "pending" | "answered" | "superseded" | "cancelled";
+  answer?: unknown;
+  answered_by?: string | null;
+  created_at: string;
+  answered_at?: string | null;
+}
+
+export type Delegation = Required<Schemas["DelegationOut"]>;
+
+export type TaskChild = Required<Omit<Schemas["TaskChildOut"], "raw">> & {
+  raw: Delegation | TaskDispatch;
+};
+
+interface TaskChildren {
+  items: TaskChild[];
+  counts: { total: number; delegation: number; dispatch: number };
+}
+
+export type TaskDispatch = Required<Schemas["TaskDispatchOut"]>;
+
+export type TaskLeases = Required<Schemas["TaskLeasesOut"]>;
+
+export interface DeliverableItem {
+  id: string;
+  kind: "file" | "artifact" | "url" | "note" | string;
+  ref: string;
+  title: string;
+  description: string;
+  source: string;
+  step_id?: string | null;
+  step_title?: string | null;
+  role?: string | null;
+  openable: boolean;
+  /** 自动聚合 vs 角色显式登记。 */
+  origin?: "auto" | "explicit";
+  /** 核心交付件 / 过程文件；缺省按 core 处理。 */
+  category?: "core" | "process" | null;
+  /** 显式挂到 finding 的交付件；任务页会过滤掉。 */
+  finding_id?: string | null;
+  created_by?: string | null;
+  created_at?: string | null;
+}
+
+export interface TaskDeliverables {
+  task_id: string;
+  count: number;
+  core_count?: number;
+  process_count?: number;
+  items: DeliverableItem[];
+  by_kind: Record<string, number>;
+  by_category?: Record<string, number>;
+}
+
+type ClarificationStatus =
+  | "none" | "in_progress" | "confirmed" | "skipped" | "stale";
+export type ClarificationPlanShape = "flat" | "loop" | "auto";
+
+export interface IntentBrief {
+  goal?: string;
+  true_intent?: string;
+  non_goals?: string[];
+  constraints?: string[];
+  acceptance?: string[];
+  assumptions?: string[];
+  open_questions?: string[];
+  weight?: WorkflowWeight;
+  weight_rationale?: string;
+  plan_shape?: ClarificationPlanShape;
+  plan_shape_rationale?: string;
+  risks?: string[];
+  basis_hash?: string;
+  confirmed_at?: string;
+  confirmed_by?: string;
+}
+
+export interface ClarificationState {
+  task_id: string;
+  status: ClarificationStatus;
+  round: number;
+  max_rounds: number;
+  brief: IntentBrief | null;
+  brief_version: number;
+  ready: boolean;
+  weight: WorkflowWeight | null;
+  weight_source: string | null;
+  plan_shape: ClarificationPlanShape | null;
+  waiting_for_human: boolean;
+  thinking: boolean;
+  stale_reason: string | null;
+  can_start: boolean;
+  can_confirm: boolean;
+  can_skip: boolean;
+  can_edit: boolean;
+}
+
+export type TaskRoleState = Schemas["TaskRoleStateOut"];
+
+export const tasksApi = {
+  // tasks
+  listTasks: (params?: {
+    workspace_id?: string; include_archived?: boolean; archived_only?: boolean;
+    parent_id?: string; status?: string;
+  }): Promise<Task[]> => {
+    const qs = new URLSearchParams();
+    if (params?.workspace_id) qs.set("workspace_id", params.workspace_id);
+    if (params?.include_archived) qs.set("include_archived", "true");
+    if (params?.archived_only) qs.set("archived_only", "true");
+    if (params?.parent_id) qs.set("parent_id", params.parent_id);
+    if (params?.status) qs.set("status", params.status);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return authFetch(`${BASE}/tasks${suffix}`).then((r) => json<Task[]>(r));
+  },
+  getTask: (id: string): Promise<Task> => authFetch(`${BASE}/tasks/${id}`).then((r) => json<Task>(r)),
+  getTaskRoleStates: (id: string): Promise<{ task_id: string; roles: TaskRoleState[] }> =>
+    authFetch(`${BASE}/tasks/${id}/role-states`)
+      .then((r) => json<{ task_id: string; roles: TaskRoleState[] }>(r)),
+  getTaskRoleStatesBatch: (ids: string[]): Promise<{ tasks: Record<string, TaskRoleState[]> }> =>
+    authFetch(`${BASE}/tasks/role-states?task_ids=${encodeURIComponent(ids.join(","))}`)
+      .then((r) => json<{ tasks: Record<string, TaskRoleState[]> }>(r)),
+  createTask: (title: string, opts?: {
+    description?: string; assignees?: string[]; plan_first?: boolean; planner?: string;
+    plan_seed?: { template_id: string; version: number; name?: string } | null;
+    tags?: string[]; repo?: string | null; workspace_id?: string | null;
+    base_branch?: string | null; knowledge_repos?: (string | { repo: string; reason?: string })[];
+    issue_board_enabled?: boolean;
+  }): Promise<Task> =>
+    req("POST", "/tasks", { title, scope_paths: ["**"], ...opts }).then((r) => json<Task>(r)),
+  patchTask: (id: string, patch: {
+    knowledge_repos?: (string | { repo: string; reason?: string })[];
+    tags?: string[];
+    issue_board_enabled?: boolean;
+    force?: boolean;
+  }): Promise<Task> =>
+    req("PATCH", `/tasks/${id}`, patch).then((r) => json<Task>(r)),
+  listTaskChildren: (parentId: string): Promise<Task[]> =>
+    authFetch(`${BASE}/tasks?parent_id=${encodeURIComponent(parentId)}`).then((r) => json<Task[]>(r)),
+  listTaskDelegations: (taskId: string): Promise<Delegation[]> =>
+    authFetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/delegations`)
+      .then((r) => json<Delegation[]>(r)),
+  listTaskChildrenUnified: (taskId: string): Promise<TaskChildren> =>
+    authFetch(`${BASE}/tasks/${encodeURIComponent(taskId)}/children`)
+      .then((r) => json<TaskChildren>(r)),
+  acceptDelegation: (id: string): Promise<Task> =>
+    req("POST", `/tasks/${id}/delegation/accept`, {}).then((r) => json<Task>(r)),
+  rejectDelegation: (id: string, feedback: string): Promise<Task> =>
+    req("POST", `/tasks/${id}/delegation/reject`, { feedback }).then((r) => json<Task>(r)),
+  listTaskRuns: (taskId: string): Promise<Run[]> =>
+    authFetch(`${BASE}/runs?task_id=${encodeURIComponent(taskId)}`).then((r) => json<Run[]>(r)),
+  getTaskStatusSummaries: (taskIds: string[]): Promise<TaskRoleStatusSummary[]> =>
+    authFetch(`${BASE}/tasks/status-summary?task_ids=${encodeURIComponent(taskIds.join(","))}`)
+      .then((r) => json<TaskRoleStatusSummary[]>(r)),
+  downloadTaskReplayLog: async (taskId: string): Promise<Blob> => {
+    const res = await authFetch(`${BASE}/tasks/${taskId}/replay/log`);
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.blob();
+  },
+  getTaskDeliverables: (taskId: string): Promise<TaskDeliverables> =>
+    authFetch(`${BASE}/tasks/${taskId}/deliverables`)
+      .then((r) => json<TaskDeliverables>(r)),
+  openDeliverableFile: async (taskId: string, deliverableId: string): Promise<Blob> => {
+    const res = await authFetch(
+      `${BASE}/tasks/${taskId}/deliverables/${encodeURIComponent(deliverableId)}/file`);
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.blob();
+  },
+  listTaskLeases: (taskId: string): Promise<TaskLeases> =>
+    authFetch(`${BASE}/tasks/${taskId}/leases`).then((r) => json<TaskLeases>(r)),
+  reserveTaskPaths: (taskId: string, paths: string[], holder?: string): Promise<TaskLeases> =>
+    req("POST", `/tasks/${taskId}/reservations`, { paths, holder }).then((r) => json<TaskLeases>(r)),
+  releaseTaskPaths: (taskId: string, paths: string[], holder?: string): Promise<{ released: number }> =>
+    req("DELETE", `/tasks/${taskId}/reservations`, { paths, holder }).then((r) => json<{ released: number }>(r)),
+  planTask: (id: string): Promise<Run> =>
+    req("POST", `/tasks/${id}/plan`).then((r) => json<Run>(r)),
+  dispatchTask: (id: string): Promise<{
+    mode: "planning" | "clarifying" | "pending_review" | "direct";
+    planner?: string; run?: Run; runs?: Run[]; draft_id?: string;
+    draft_kind?: "tasks" | "workflow" | "role_suggestion";
+    clarification?: ClarificationState;
+  }> => req("POST", `/tasks/${id}/dispatch`).then((r) => json(r)),
+  getClarification: (taskId: string): Promise<ClarificationState> =>
+    authFetch(`${BASE}/tasks/${taskId}/clarification`).then((r) => json<ClarificationState>(r)),
+  startClarification: (taskId: string, reason?: string): Promise<{
+    clarification: ClarificationState; run: Run;
+  }> => req("POST", `/tasks/${taskId}/clarification/start`, { reason }).then((r) => json(r)),
+  saveClarificationDraft: (taskId: string, brief: IntentBrief): Promise<ClarificationState> =>
+    req("PUT", `/tasks/${taskId}/clarification/draft`, { brief })
+      .then((r) => json<ClarificationState>(r)),
+  /** human 只读查看工作区 brief.json；不会自动导入。 */
+  previewWorkspaceBrief: (taskId: string): Promise<{
+    exists: boolean;
+    path: string | null;
+    relative_path: string | null;
+    brief: IntentBrief | null;
+    error: string | null;
+  }> => authFetch(`${BASE}/tasks/${taskId}/clarification/workspace-brief`)
+    .then((r) => json(r)),
+  /** human 查看后导入为草稿；仍需走 confirmClarification 的结构化确认。 */
+  importWorkspaceBrief: (taskId: string, brief: IntentBrief): Promise<{
+    imported: boolean;
+    requires_confirmation: boolean;
+    source: string | null;
+    clarification: ClarificationState;
+  }> => req("POST", `/tasks/${taskId}/clarification/import`, {
+    reviewed: true, brief,
+  }).then((r) => json(r)),
+  confirmClarification: (taskId: string, body: {
+    brief?: IntentBrief;
+    weight?: WorkflowWeight;
+    plan_shape?: ClarificationPlanShape;
+    acknowledge_open_questions?: boolean;
+    reason?: string;
+  }): Promise<{ clarification: ClarificationState; run: Run }> =>
+    req("POST", `/tasks/${taskId}/clarification/confirm`, body).then((r) => json(r)),
+  skipClarification: (taskId: string, reason?: string): Promise<{
+    clarification: ClarificationState; run: Run;
+  }> => req("POST", `/tasks/${taskId}/clarification/skip`, { reason }).then((r) => json(r)),
+  updateClarificationBrief: (taskId: string, brief: IntentBrief,
+                             reason?: string): Promise<ClarificationState> =>
+    req("PUT", `/tasks/${taskId}/clarification/brief`, { brief, reason })
+      .then((r) => json<ClarificationState>(r)),
+  assignRoles: (id: string, roles: string[]): Promise<Task> =>
+    req("POST", `/tasks/${id}/assign`, { roles }).then((r) => json<Task>(r)),
+  assignTask: (id: string, assignee: string): Promise<Task> =>
+    req("PATCH", `/tasks/${id}`, { assignee }).then((r) => json<Task>(r)),
+  claimTask: (id: string, role: string): Promise<Task> =>
+    req("POST", `/tasks/${id}/claim`, {}, role).then((r) => json<Task>(r)),
+  unclaimTask: (id: string): Promise<Task> =>
+    req("POST", `/tasks/${id}/unclaim`, {}).then((r) => json<Task>(r)),
+  submitTask: (id: string, opts?: { force_terminate_workflow?: boolean }): Promise<Task> =>
+    req("POST", `/tasks/${id}/submit`, { summary: "web submit", ...opts })
+      .then((r) => json<Task>(r)),
+  reviewTask: (id: string, approve: boolean): Promise<Task> =>
+    req("POST", `/tasks/${id}/review`, { approve }).then((r) => json<Task>(r)),
+  getTaskTimeline: (id: string): Promise<TimelineEvent[]> =>
+    authFetch(`${BASE}/tasks/${id}/timeline`).then((r) => json<TimelineEvent[]>(r)),
+  commentTask: (id: string, body: string, role?: string): Promise<Task> =>
+    req("POST", `/tasks/${id}/comment`, { body }, role).then((r) => json<Task>(r)),
+  mentionTask: (id: string, target: string, message: string, role?: string): Promise<Task> =>
+    req("POST", `/tasks/${id}/mention`, { target, message }, role).then((r) => json<Task>(r)),
+  listTaskDecisions: (id: string): Promise<TaskDecision[]> =>
+    authFetch(`${BASE}/tasks/${id}/decisions`).then((r) => json<TaskDecision[]>(r)),
+  answerDecision: (
+    id: string,
+    target: string,
+    decisionId: string,
+    message: string,
+    answer?: unknown,
+  ): Promise<Task> =>
+    req("POST", `/tasks/${id}/mention`, {
+      target, message, reply_to: decisionId,
+      ...(answer === undefined ? {} : { answer }),
+    }).then((r) => json<Task>(r)),
+  createDispatch: (
+    id: string,
+    payload: {
+      target_role: string;
+      message: string;
+      title?: string;
+      acceptance?: string[];
+      scope_paths?: string[];
+      cycle_key?: string | null;
+      context_mode?: "auto" | "reuse" | "switch" | "dispatch";
+      force?: boolean;
+    },
+    role?: string,
+  ): Promise<{ task: Task; run: Run; dispatch: TaskDispatch; reused: boolean }> =>
+    req("POST", `/tasks/${id}/dispatches`, payload, role)
+      .then((r) => json<{ task: Task; run: Run; dispatch: TaskDispatch; reused: boolean }>(r)),
+  listDispatches: (id: string): Promise<TaskDispatch[]> =>
+    authFetch(`${BASE}/tasks/${id}/dispatches`).then((r) => json<TaskDispatch[]>(r)),
+
+  // tasks（补齐 cancel/reopen）
+  cancelTask: (id: string): Promise<Task> => req("POST", `/tasks/${id}/cancel`, {}).then((r) => json<Task>(r)),
+  reopenTask: (id: string): Promise<Task> => req("POST", `/tasks/${id}/reopen`, {}).then((r) => json<Task>(r)),
+  archiveTask: (id: string): Promise<Task> =>
+    req("POST", `/tasks/${id}/archive`, {}).then((r) => json<Task>(r)),
+  unarchiveTask: (id: string): Promise<Task> =>
+    req("POST", `/tasks/${id}/unarchive`, {}).then((r) => json<Task>(r)),
+  archiveCompletedTasks: (workspaceId?: string): Promise<Task[]> => {
+    const qs = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : "";
+    return req("POST", `/tasks/archive-completed${qs}`, {}).then((r) => json<Task[]>(r));
+  },
+  deleteTask: (id: string, force = false): Promise<void> =>
+    req("DELETE", `/tasks/${id}${force ? "?force=true" : ""}`).then((r) => {
+      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    }),
+};

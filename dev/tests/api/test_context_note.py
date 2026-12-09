@@ -143,3 +143,20 @@ async def test_context_note_permission_and_future_prompt(client, app):
         assert "workflow-only 角色的备注" in prompt
     finally:
         conn.close()
+
+
+async def test_waiting_for_human_clears_when_role_is_mentioned_again(client, app):
+    """知会式 @human 不应压住后续 @本角色的新请求。"""
+    from anvil.services import tasks as tasks_service
+
+    await _seed(client)
+    await _task(client)
+    conn = open_conn(app.state.db_path)
+    try:
+        tasks_service.mention(conn, "T-NOTE", "dev", "human", "无异议不用回复")
+        assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is True
+
+        tasks_service.mention(conn, "T-NOTE", "qa", "dev", "请处理 S2 errata")
+        assert tasks_service.waiting_for_human(conn, "T-NOTE", "dev") is False
+    finally:
+        conn.close()

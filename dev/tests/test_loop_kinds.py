@@ -1,0 +1,178 @@
+"""Loop schema v2（issue #66 / T09）：kind、roles 与显式 body。
+
+新定义声明 ``schema_version=2`` 后，step-level loop 必须写 kind 与 roles，
+并且必须由规划者为该任务显式设计 body；服务端不再按 kind 生成默认阶段序列。
+没有 schema_version 的旧定义保持原行为：body 必填、cycles 可为字符串。
+"""
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+from anvil.db import connect
+from anvil.services import roles as roles_service
+from anvil.services import workflow as wf_service
+from anvil.util import ConflictError, now_iso
+
+ROLES = {
+    "implement": "developer",
+    "verify": "tester",
+    "fix": "developer",
+    "decide": "pm",
+}
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = connect(str(tmp_path / "loop-kinds.db"))
+    now = now_iso()
+    c.execute(
+        "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+        "VALUES ('T1','循环类型','todo',?,?)", (now, now))
+    c.commit()
+    for slug in ("developer", "tester", "pm"):
+        roles_service.create(c, slug=slug, display_name=slug, definition={})
+    yield c
+    c.close()
+
+
+# T18：refactor loop 必须按 expand → migrate → contract 表达（issue #75）。
+_REFACTOR_CYCLES = [
+    {"key": "expand", "title": "展开", "phase": "expand",
+     "delivers": ["盘点待改名符号"], "acceptance": ["清单可复核"]},
+    {"key": "migrate", "title": "迁移", "phase": "migrate",
+     "blocked_by": ["expand"],
+     "delivers": ["调用方改用新名"], "acceptance": ["旧名无残留"]},
+    {"key": "contract", "title": "收敛", "phase": "contract",
+     "blocked_by": ["migrate"],
+     "delivers": ["删除兼容层"], "acceptance": ["CI 全绿"]},
+]
+
+
+def _v2_definition(kind: str, *, roles: dict | None = None,
+                   body: list | None = None, **loop_extra) -> dict:
+    # schema_version=2 要求每个 cycle 写非空 delivers/acceptance（issue #70）。
+    if kind == "refactor":
+        cycles = copy.deepcopy(_REFACTOR_CYCLES)
+    else:
+        cycles = [{"key": "c1", "title": "迭代一",
+                   "delivers": ["可演示的交付物"],
+                   "acceptance": ["验收标准可验证"]}]
+    loop = {"kind": kind, "roles": copy.deepcopy(ROLES if roles is None else roles),
+            "cycles": cycles}
+    if body is not None:
+        loop["body"] = copy.deepcopy(body)
+    loop.update(loop_extra)
+    return {
+        "schema_version": 2,
+        "steps": [{"id": "deliver", "title": "交付循环", "loop": loop}],
+    }
+
+
+def _stored_loop(wf: dict) -> dict:
+    return wf["definition"]["steps"][0]["loop"]
+
+
+def test_missing_body_is_rejected_with_design_guidance(conn):
+    """v2 loop 缺 body 必须被拒绝，并提示规划者为该任务设计阶段。"""
+    with pytest.raises(ConflictError, match=r"\.body is required.*design"):
+        wf_service.create_workflow(conn, "T1", _v2_definition("delivery"))
+
+
+def test_empty_body_is_rejected(conn):
+    with pytest.raises(ConflictError, match=r"\.body is required"):
+        wf_service.create_workflow(
+            conn, "T1", _v2_definition("delivery", body=[]))
+
+
+def test_explicit_body_is_preserved(conn):
+    body = [
+        {"id": "build", "role": "developer"},
+        {"id": "check", "role": "tester", "depends_on": ["build"]},
+        {"id": "ship", "role": "pm", "kind": "decision", "depends_on": ["check"],
+         "on_reject": ["build"]},
+    ]
+    wf = wf_service.create_workflow(
+        conn, "T1", _v2_definition("delivery", body=body))
+
+    assert [step["id"] for step in _stored_loop(wf)["body"]] == [
+        "build", "check", "ship"]
+
+
+def test_missing_kind_is_rejected(conn):
+    definition = _v2_definition("delivery")
+    definition["steps"][0]["loop"].pop("kind")
+    with pytest.raises(ConflictError, match=r"\.kind"):
+        wf_service.create_workflow(conn, "T1", definition)
+
+
+def test_unknown_kind_is_rejected(conn):
+    with pytest.raises(ConflictError, match=r"kind .*invalid"):
+        wf_service.create_workflow(conn, "T1", _v2_definition("deploy"))
+
+
+def test_missing_roles_is_rejected(conn):
+    definition = _v2_definition("delivery")
+    definition["steps"][0]["loop"].pop("roles")
+    with pytest.raises(ConflictError, match=r"\.roles"):
+        wf_service.create_workflow(conn, "T1", definition)
+
+
+def test_explicit_body_can_use_task_specific_stage_roles(conn):
+    """显式 body 决定阶段；roles 里不再要求固定阶段名。"""
+    body = [
+        {"id": "build", "role": "developer"},
+        {"id": "check", "role": "tester", "depends_on": ["build"]},
+    ]
+    wf = wf_service.create_workflow(
+        conn, "T1", _v2_definition("delivery", roles={"build": "developer"}, body=body))
+    stored = _stored_loop(wf)
+    assert [step["id"] for step in stored["body"]] == ["build", "check"]
+    assert [step["role"] for step in stored["body"]] == ["developer", "tester"]
+    ids = [step["step_id"] for step in wf["steps"]
+           if step["slice_kind"] == "loop_body"]
+    assert ids == ["deliver.c1.build", "deliver.c1.check"]
+
+
+def test_unknown_role_slug_is_rejected(conn):
+    roles = dict(ROLES, verify="ghost-role")
+    with pytest.raises(ConflictError, match="ghost-role"):
+        wf_service.create_workflow(conn, "T1", _v2_definition("delivery", roles=roles))
+
+
+def test_onboarding_role_cannot_be_used(conn):
+    roles_service.create(conn, slug="cindy", display_name="Cindy",
+                         definition={"kind": "onboarding"})
+    roles = dict(ROLES, decide="cindy")
+    with pytest.raises(ConflictError, match="onboarding"):
+        wf_service.create_workflow(conn, "T1", _v2_definition("delivery", roles=roles))
+
+
+def test_unsupported_schema_version_is_rejected(conn):
+    definition = _v2_definition("delivery")
+    definition["schema_version"] = 3
+    with pytest.raises(ConflictError, match="schema_version"):
+        wf_service.create_workflow(conn, "T1", definition)
+
+
+def test_legacy_definition_without_schema_version_still_requires_body(conn):
+    definition = {"steps": [{
+        "id": "deliver", "title": "交付循环",
+        "loop": {"cycles": ["c1"]},
+    }]}
+    with pytest.raises(ConflictError, match="body"):
+        wf_service.create_workflow(conn, "T1", definition)
+
+
+def test_legacy_definition_keeps_string_cycles_and_no_roles(conn):
+    definition = {"steps": [{
+        "id": "deliver", "title": "交付循环",
+        "loop": {
+            "cycles": ["c1", "c2"],
+            "body": [{"id": "implement", "role": "developer"}],
+        },
+    }]}
+    wf = wf_service.create_workflow(conn, "T1", definition)
+    ids = [step["step_id"] for step in wf["steps"] if step["slice_kind"] == "loop_body"]
+    assert ids == ["deliver.c1.implement", "deliver.c2.implement"]

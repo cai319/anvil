@@ -8,7 +8,9 @@ from ..deps import Auth, get_auth, get_db, require_human
 from ..services.tasks import ConflictError
 from . import access, events
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 def _publish_card(card: dict) -> None:
@@ -48,6 +50,9 @@ def list_actions(status: str | None = None, conn=Depends(get_db),
     cards = services.actions.list_cards(conn, status)
     if access.is_agent(auth):
         cards = [card for card in cards if card.get("role_slug") == auth.role]
+        # 运行级 token 进一步按任务收窄，避免同角色跨任务越界读取（P0-6）。
+        if auth.task_id:
+            cards = [card for card in cards if card.get("task_id") == auth.task_id]
     return cards
 
 

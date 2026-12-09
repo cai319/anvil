@@ -6,6 +6,7 @@ import {
   type Workflow,
 } from "../api/client";
 import { formatDateTime } from "../time";
+import { taskDeliverablesHref } from "../taskTab";
 import { Icon } from "./Icon";
 
 /**
@@ -41,14 +42,31 @@ const EVIDENCE_KIND_LABEL: Record<string, string> = {
   summary: "摘要",
 };
 
+const VERDICT_LABEL: Record<string, string> = {
+  met: "通过",
+  unmet: "未通过",
+  "n.a.": "不适用",
+  unknown: "未判定",
+};
+
+const VERDICT_MARK: Record<string, string> = {
+  met: "✓",
+  unmet: "✗",
+  "n.a.": "—",
+  unknown: "?",
+};
+
 export function GateReviewDrawer({
   wid,
   sid,
+  taskId,
   onClose,
   onDone,
 }: {
   wid: string;
   sid: string;
+  /** 已知任务时在抽屉内提供交付件深链；缺省则不渲染。 */
+  taskId?: string | null;
   onClose: () => void;
   onDone: (workflow: Workflow) => void;
 }) {
@@ -57,6 +75,9 @@ export function GateReviewDrawer({
   const [overrideReason, setOverrideReason] = useState("");
   const [acknowledgeStale, setAcknowledgeStale] = useState(false);
   const [reworkTargets, setReworkTargets] = useState<string[]>([]);
+  const [manualVerdicts, setManualVerdicts] = useState<
+    Record<string, { status: string; evidence_refs: string }>
+  >({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -77,10 +98,31 @@ export function GateReviewDrawer({
   const authority = packet?.authority ?? step?.decision_authority ?? (step?.gate ? "human" : "ai");
   const stale = Boolean(data?.can_decide.stale_evidence);
   const isDecision = step?.kind === "decision";
+  const manualItems = useMemo(
+    () => (packet?.acceptance ?? []).filter(
+      (a) => a.source === "manual" && a.id),
+    [packet]);
+  const planReview = packet?.plan_review && (packet.plan_review.slices?.length ?? 0) > 0
+    ? packet.plan_review
+    : null;
+  // 设计/契约步骤的共享分支产物（branch canonical + 文件指纹）。
+  const artifactSpec = packet?.artifact?.spec ?? null;
+  const artifactVerification = packet?.artifact?.verification ?? null;
   const reworkChoices = useMemo(() => {
     if (!step || isDecision) return step?.on_reject ?? [];
     return [...new Set([step.step_id, ...(step.depends_on ?? [])])];
   }, [step, isDecision]);
+
+  useEffect(() => {
+    const next: Record<string, { status: string; evidence_refs: string }> = {};
+    for (const item of manualItems) {
+      next[item.id!] = {
+        status: item.status === "unknown" ? "" : item.status,
+        evidence_refs: (item.evidence_refs ?? []).join(", "),
+      };
+    }
+    setManualVerdicts(next);
+  }, [manualItems]);
 
   useEffect(() => {
     // Rejecting always resets the current step; decision steps default to the
@@ -104,9 +146,26 @@ export function GateReviewDrawer({
       setError("证据已过期，请先确认接受过期证据或刷新证据");
       return;
     }
+    if (isDecision && manualItems.some((item) => !manualVerdicts[item.id!]?.status)) {
+      setError("manual 验收项必须逐项判定后才能通过（met / unmet / n.a.）");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
+      const verdicts = isDecision
+        ? manualItems
+          .filter((item) => manualVerdicts[item.id!]?.status)
+          .map((item) => {
+            const value = manualVerdicts[item.id!];
+            return {
+              id: item.id!,
+              status: value.status,
+              evidence_refs: value.evidence_refs
+                .split(",").map((ref) => ref.trim()).filter(Boolean),
+            };
+          })
+        : undefined;
       const body = {
         approve,
         feedback: feedback.trim() || undefined,
@@ -114,6 +173,7 @@ export function GateReviewDrawer({
         rework_targets: approve ? undefined : reworkTargets,
         override_reason: overrideReason.trim() || undefined,
         acknowledge_stale: acknowledgeStale,
+        verdicts,
       };
       const wf = isDecision
         ? await api.decideWorkflowStep(wid, sid, body)
@@ -191,6 +251,9 @@ export function GateReviewDrawer({
                     {packet.status === "pending_human" ? "等待人工" : packet.status === "pending_ai" ? "等待 AI" : "已决策"}
                   </span>
                   {stale && <span className="badge gate-stale">证据过期</span>}
+                  {taskId && (
+                    <a className="small" href={taskDeliverablesHref(taskId)}>查看交付件</a>
+                  )}
                 </div>
                 <h3>{packet.question}</h3>
                 {packet.recommendation?.decision && (
@@ -201,6 +264,75 @@ export function GateReviewDrawer({
                   </p>
                 )}
               </div>
+
+              {artifactSpec && (
+                <section className="gate-section">
+                  <h4>
+                    产物落盘（共享分支 canonical）
+                    <span className={`badge ${artifactVerification?.ok ? "badge-done" : "gate-stale"}`}>
+                      {artifactVerification?.ok ? "指纹匹配" : "未匹配"}
+                    </span>
+                  </h4>
+                  <div className="gate-upstream">
+                    <span className="muted">分支</span>
+                    <span className="mono">{artifactSpec.branch}</span>
+                    <span className="muted">commit</span>
+                    <span className="mono">
+                      {artifactVerification?.commit || artifactSpec.commit || "—"}
+                    </span>
+                    {artifactVerification?.expected_commit && (
+                      <>
+                        <span className="muted">期望 commit</span>
+                        <span className="mono">{artifactVerification.expected_commit}</span>
+                      </>
+                    )}
+                  </div>
+                  {artifactSpec.files.length > 0 && (
+                    <table className="gate-plan-table">
+                      <thead>
+                        <tr>
+                          <th>required file</th>
+                          <th>期望 sha256</th>
+                          <th>实际 sha256</th>
+                          <th>状态</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {artifactSpec.files.map((file) => {
+                          const checked = artifactVerification?.files?.find(
+                            (f) => f.path === file.path);
+                          return (
+                            <tr key={file.path}>
+                              <td className="mono">{file.path}</td>
+                              <td className="mono muted" title={file.sha256}>
+                                {file.sha256.slice(0, 12)}…
+                              </td>
+                              <td className="mono muted"
+                                title={checked?.actual_sha256 ?? ""}>
+                                {checked?.actual_sha256
+                                  ? `${checked.actual_sha256.slice(0, 12)}…`
+                                  : "缺失"}
+                              </td>
+                              <td>
+                                {checked?.ok
+                                  ? <span className="badge badge-done">匹配</span>
+                                  : <span className="badge gate-stale">不匹配</span>}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                  {(artifactVerification?.errors?.length ?? 0) > 0 && (
+                    <div className="gate-tags">
+                      {artifactVerification!.errors.map((err) => (
+                        <span key={err} className="badge gate-risk">{err}</span>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
 
               <section className="gate-section">
                 <h4>证据 <span className="muted">{packet.evidence.length}</span></h4>
@@ -232,20 +364,161 @@ export function GateReviewDrawer({
               </section>
 
               <section className="gate-section">
-                <h4>验收清单</h4>
+                <h4>逐项验收判定</h4>
                 {packet.acceptance.length === 0 && <p className="muted">未定义验收标准。</p>}
                 <ul className="gate-acceptance">
                   {packet.acceptance.map((a, i) => (
-                    <li key={`${a.criterion}-${i}`}>
-                      <span className={`gate-check is-${a.status}`}>{a.status === "met" ? "✓" : "?"}</span>
+                    <li key={`${a.id ?? a.criterion}-${i}`}>
+                      <span className={`gate-check is-${a.status}`}>
+                        {VERDICT_MARK[a.status] ?? "?"}
+                      </span>
                       <span>{a.criterion}</span>
+                      <span className="muted">
+                        {VERDICT_LABEL[a.status] ?? a.status}
+                        {a.source ? ` · ${a.source === "manual" ? "manual" : "engine"}` : ""}
+                      </span>
                       {a.evidence_refs.length > 0 && (
                         <span className="muted">证据 {a.evidence_refs.join("、")}</span>
+                      )}
+                      {isDecision && a.source === "manual" && a.id && (
+                        <span className="gate-manual-verdict">
+                          <select
+                            value={manualVerdicts[a.id]?.status ?? ""}
+                            onChange={(e) => setManualVerdicts((prev) => ({
+                              ...prev,
+                              [a.id!]: {
+                                status: e.target.value,
+                                evidence_refs: prev[a.id!]?.evidence_refs ?? "",
+                              },
+                            }))}>
+                            <option value="">请选择</option>
+                            <option value="met">通过</option>
+                            <option value="unmet">未通过</option>
+                            <option value="n.a.">不适用</option>
+                          </select>
+                          <input
+                            placeholder="证据引用（逗号分隔）"
+                            value={manualVerdicts[a.id]?.evidence_refs ?? ""}
+                            onChange={(e) => setManualVerdicts((prev) => ({
+                              ...prev,
+                              [a.id!]: {
+                                status: prev[a.id!]?.status ?? "",
+                                evidence_refs: e.target.value,
+                              },
+                            }))} />
+                        </span>
                       )}
                     </li>
                   ))}
                 </ul>
               </section>
+
+              {planReview && (
+                <>
+                  <section className="gate-section">
+                    <h4>切片表 <span className="muted">{planReview.slices.length}</span></h4>
+                    <table className="gate-plan-table">
+                      <thead>
+                        <tr>
+                          <th>切片</th><th>范围</th><th>验收</th><th>标记</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {planReview.slices.map((slice) => (
+                          <tr key={slice.id}>
+                            <td>
+                              <span className="mono">{slice.id}</span>
+                              <span>{slice.title}</span>
+                            </td>
+                            <td className="muted">
+                              {slice.scope_paths.length > 0
+                                ? slice.scope_paths.join("、") : "—"}
+                            </td>
+                            <td className="muted">{slice.acceptance.join("、") || "—"}</td>
+                            <td>
+                              {slice.enabling && (
+                                <span className="badge gate-risk">enabling</span>
+                              )}
+                              {slice.enabling && (
+                                <span className="muted"> → {slice.enables.join("、")}</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </section>
+
+                  <section className="gate-section">
+                    <h4>Brief 覆盖矩阵 <span className="muted">{planReview.coverage.length}</span></h4>
+                    {planReview.coverage.length === 0 && (
+                      <p className="muted">未确认 Brief 或没有验收条目。</p>
+                    )}
+                    <ul className="gate-plan-coverage">
+                      {planReview.coverage.map((row) => (
+                        <li key={`${row.index}-${row.acceptance}`}>
+                          <span className={`gate-plan-status is-${row.status}`}>
+                            {row.status === "covered" ? "覆盖" : row.status === "deferred" ? "延期" : "未覆盖"}
+                          </span>
+                          <span>{row.acceptance}</span>
+                          <span className="muted">
+                            {row.status === "covered"
+                              ? row.source === "workflow"
+                                ? "工作流阶段出口准则"
+                                : row.slices.length
+                                  ? `切片 ${row.slices.join("、")}`
+                                  : "已覆盖"
+                              : row.status === "deferred"
+                                ? `理由：${row.deferred_reason || "未填写"}`
+                                : "无切片覆盖"}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    {planReview.non_goal_conflicts.length > 0 && (
+                      <div className="gate-plan-blocking">
+                        非目标冲突：
+                        {planReview.non_goal_conflicts.map((conflict) => (
+                          <div key={`${conflict.non_goal}-${conflict.slice_id}`}>
+                            {conflict.non_goal} ↔ {conflict.slice_id}（
+                            {conflict.scope_paths.join("、")}）
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {planReview.blocking.length > 0 && (
+                      <div className="gate-tags">
+                        {planReview.blocking.map((item) => (
+                          <span key={item} className="badge gate-risk">{item}</span>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  <section className="gate-section">
+                    <h4>manual 预估与 enabling</h4>
+                    <p className="muted">
+                      manual {planReview.manual_estimate.manual}/
+                      {planReview.manual_estimate.total}
+                      （{(planReview.manual_estimate.ratio * 100).toFixed(0)}%，
+                      阈值 {(planReview.manual_estimate.threshold * 100).toFixed(0)}%）
+                      {planReview.manual_estimate.exceeds_threshold ? " · 超过阈值" : ""}
+                    </p>
+                    {planReview.enabling.length === 0 ? (
+                      <p className="muted">没有 enabling 切片。</p>
+                    ) : (
+                      <div className="gate-tags">
+                        {planReview.enabling.map((entry) => (
+                          <span key={entry.slice_id} className="badge">
+                            {entry.slice_id} → {entry.enables.join("、")} ·
+                            {entry.checks.join("/")}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </>
+              )}
 
               {packet.upstream.length > 0 && (
                 <section className="gate-section">

@@ -9,7 +9,8 @@ __pycache__/
 dev/.venv/
 
 # Node deps / build output
-dev/frontend/node_modules/
+# no trailing slash so a local symlink to another checkout is ignored too
+dev/frontend/node_modules
 dev/frontend/dist/
 dev/build/
 dev/dist/
@@ -32,6 +33,7 @@ log/
 
 # Local-only planning / design / ADR / internal docs (not published)
 /CLAUDE.md
+/GLOSSARY.md
 /docs/agents/
 /docs/adr/
 /docs/superpowers/
@@ -81,5 +83,8 @@ log/
 /docs/demo/live-demo/
 /docs/demo/assets/
 
-# Keep tracked recovery evidence and the published demo HTML; do not add broad
-# /recovered/ or /docs/demo/ ignores without explicit file exceptions.
+# Recovered artifacts are unrelated to Anvil functionality; keep local only.
+/recovered/
+
+# Keep the published demo HTML tracked; do not add broad /docs/demo/ ignores
+# without explicit file exceptions.

@@ -32,15 +32,21 @@ def record(conn: sqlite3.Connection, *, run_id: str | None, role_slug: str,
            task_id: str | None, kind: str, budget_chars: int,
            total_chars: int, blocks: list[dict],
            omitted: list[dict] | None = None,
-           slice_key: str | None = None) -> int | None:
+           slice_key: str | None = None,
+           stage: str | None = None,
+           overrun_chars: int = 0) -> int | None:
     if not config.CONTEXT_MANIFEST_ENABLED:
         return None
     cur = conn.execute(
         "INSERT INTO context_manifests "
-        "(run_id, role_slug, task_id, slice_key, kind, budget_chars, total_chars, "
-        " blocks_json, omitted_json, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (run_id, role_slug, task_id, slice_key, kind, int(budget_chars),
+        "(run_id, role_slug, task_id, cycle_key, kind, stage, "
+        " budget_chars, total_chars, overrun_chars, blocks_json, omitted_json, "
+        " created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (run_id, role_slug, task_id, slice_key, kind, stage,
+         int(budget_chars),
          int(total_chars),
+         max(0, int(overrun_chars)),
          jdumps([_clean_block(b) for b in (blocks or [])]),
          jdumps([_clean_block(b) for b in (omitted or [])]),
          now_iso()),
@@ -66,20 +72,3 @@ def list_for_run(conn: sqlite3.Connection, run_id: str, *,
     return out
 
 
-def latest_for_task(conn: sqlite3.Connection, task_id: str, *,
-                    role_slug: str | None = None, limit: int = 20) -> list[dict]:
-    sql = "SELECT * FROM context_manifests WHERE task_id=?"
-    params: list = [task_id]
-    if role_slug:
-        sql += " AND role_slug=?"
-        params.append(role_slug)
-    sql += " ORDER BY id DESC LIMIT ?"
-    params.append(max(1, min(200, int(limit or 20))))
-    rows = conn.execute(sql, params).fetchall()
-    out = []
-    for row in rows:
-        d = dict(row)
-        d["blocks"] = jloads(d.pop("blocks_json", "[]"), [])
-        d["omitted"] = jloads(d.pop("omitted_json", "[]"), [])
-        out.append(d)
-    return out

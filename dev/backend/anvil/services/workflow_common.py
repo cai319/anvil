@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -10,16 +11,35 @@ from contextlib import contextmanager
 from .. import config
 from ..util import ConflictError, jloads, now_iso
 from ..workflow_payload import normalize_weight, normalize_workflow_payload
-from . import leases, ledger
+from . import leases, ledger, workflow_state
 
 # 保持原有 logger 名称，拆分不改变日志通道。
 logger = logging.getLogger("anvil.services.workflow")
 
 
-RUN_ACTIVE = ("created", "projecting", "running")
-
-
 STEP_DONE = ("approved", "skipped")
+
+
+def cycle_key_of(step: dict) -> str:
+    """slice 所属 cycle：显式 cycle_key → 平铺步骤自成一 cycle。"""
+    return str(step.get("cycle_key") or step.get("step_id") or "")
+
+
+def record_slice_completion(conn: sqlite3.Connection, wf: dict, step: dict,
+                            role: str) -> None:
+    """slice 完成（approved/skipped）后把 cycle 进度压缩成摘要。
+
+    必须在事务提交后调用（write_note 会提交）；失败只记日志，不影响流程。
+    """
+    try:
+        from . import memory as memory_service
+        memory_service.record_cycle_summary(
+            conn, task_id=wf.get("task_id"), workflow_id=wf.get("id"),
+            cycle_key=cycle_key_of(step), role=role or step.get("role_slug") or "system",
+            trigger="slice-approved", loop_id=step.get("loop_id"))
+    except Exception:  # noqa: BLE001 —— 摘要失败不阻断步骤推进
+        logger.exception("record cycle summary failed workflow=%s step=%s",
+                         wf.get("id"), step.get("step_id"))
 
 
 def _assert_current_run(step: dict, run_id: str | None) -> None:
@@ -105,6 +125,47 @@ def _assert_delegations_done(conn: sqlite3.Connection, wf: dict, step_id: str) -
             f"delegations not all done: {pending[0]['id']} is still open")
 
 
+def reconcile_loop_headers(conn: sqlite3.Connection, wid: str,
+                           now: str | None = None) -> list[str]:
+    """把已全部完成 slice 的 loop header 聚合为完成。
+
+    header 是 DAG 聚合节点，不执行、不派发；它的完成由该 loop 的直接 slice
+    与直接子 loop header 聚合而来。嵌套 loop 由内向外收口，因此重复扫描到
+    稳定为止。返回本轮新标记完成的 header step_id 列表。
+    """
+    now = now or now_iso()
+    approved: list[str] = []
+    while True:
+        changed = False
+        headers = conn.execute(
+            "SELECT step_id FROM workflow_steps WHERE workflow_id=? "
+            "AND slice_kind='loop_header' AND status NOT IN ('approved','skipped')",
+            (wid,)).fetchall()
+        for header in headers:
+            slices = conn.execute(
+                "SELECT status FROM workflow_steps WHERE workflow_id=? "
+                "AND loop_header_id=? AND slice_kind='loop_body'",
+                (wid, header["step_id"])).fetchall()
+            # 嵌套 loop header 是外层 loop 的直接聚合子节点。
+            children = conn.execute(
+                "SELECT status FROM workflow_steps WHERE workflow_id=? "
+                "AND parent_slice_id=? AND slice_kind='loop_header'",
+                (wid, header["step_id"])).fetchall()
+            members = [str(row["status"]) for row in (*slices, *children)]
+            if not members:
+                continue
+            if all(status in STEP_DONE for status in members):
+                if workflow_state.transition_step(
+                        conn, wid, header["step_id"], "approved",
+                        status_exclude=("approved", "skipped"),
+                        fields={"ended_at": now}, now=now):
+                    approved.append(header["step_id"])
+                    changed = True
+        if not changed:
+            break
+    return approved
+
+
 def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
     r = conn.execute("SELECT * FROM workflows WHERE id=?", (wid,)).fetchone()
     if not r:
@@ -133,7 +194,12 @@ def list_for_task(conn: sqlite3.Connection, task_id: str) -> list[dict]:
                   w.weight, w.weight_source, w.weight_reason, w.definition_hash,
                   w.finished_at,
                   COUNT(s.step_id) AS step_count,
-                  SUM(CASE WHEN s.status='approved' THEN 1 ELSE 0 END) AS approved_count
+                  SUM(CASE WHEN s.status='approved' THEN 1 ELSE 0 END) AS approved_count,
+                  COALESCE(SUM(CASE WHEN s.status='running' AND EXISTS (
+                        SELECT 1 FROM runs r
+                         WHERE r.id=s.run_id AND r.status='suspended'
+                           AND r.suspend_kind='waiting_human'
+                      ) THEN 1 ELSE 0 END), 0) AS waiting_human_count
              FROM workflows w
              LEFT JOIN workflow_steps s ON s.workflow_id = w.id
             WHERE w.task_id=?
@@ -152,8 +218,41 @@ def list_for_task(conn: sqlite3.Connection, task_id: str) -> list[dict]:
     return out
 
 
+def _blocked_by_map(conn: sqlite3.Connection, wid: str) -> dict[str, list[dict]]:
+    """仍阻塞各 step 的委派工单，一次性按 parent_step_id 分组（#37）。
+
+    只取当前 workflow/execution 下的委派；done/closed 视为已解除，派遣不阻塞。
+    """
+    from . import delegation_lineage
+
+    rows = conn.execute(
+        """SELECT t.parent_step_id, t.id, t.title, t.status, t.assignee,
+                  t.artifact_step_id, t.blocking_step_id,
+                  aws.title AS artifact_step_title
+             FROM tasks t
+             LEFT JOIN workflow_steps aws
+               ON aws.workflow_id=? AND aws.step_id=t.artifact_step_id
+            WHERE t.parent_step_id IS NOT NULL
+              AND t.parent_id=(SELECT task_id FROM workflows WHERE id=?)
+              AND t.type='delegation'
+              AND t.status NOT IN ('done','closed')
+              AND (t.parent_workflow_id IS NULL OR t.parent_workflow_id=?)
+            ORDER BY t.created_at, t.id""",
+        (wid, wid, wid)).fetchall()
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        d = dict(r)
+        step_id = str(d.pop("parent_step_id"))
+        d["task_id"] = d.pop("id")
+        d["lineage"] = delegation_lineage.lineage_label(
+            d.get("artifact_step_id"), d.get("blocking_step_id"))
+        out.setdefault(step_id, []).append(d)
+    return out
+
+
 def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
     out = []
+    blocked_by = _blocked_by_map(conn, wid)
     for r in conn.execute(
             "SELECT s.*, l.holder AS lease_holder, l.expires_at AS lease_expires_at, "
             "l.fence AS lease_fence FROM workflow_steps s "
@@ -174,6 +273,16 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
         d["decision_options"] = jloads(d.get("decision_options_json") or "[]", [])
         d["escalate"] = jloads(d.get("escalate_json") or "[]", [])
         d["scope_paths"] = jloads(d.get("scope_paths_json") or "[]", [])
+        d["slice_spec"] = jloads(d.get("slice_spec_json") or "{}", {}) or None
+        d["cycle_spec"] = jloads(d.get("cycle_spec_json") or "{}", {}) or None
+        d["slice_lock"] = jloads(d.get("slice_lock_json") or "{}", {}) or None
+        d["slice_replan"] = jloads(d.get("slice_replan_json") or "{}", {}) or None
+        d["diff_stats"] = jloads(d.get("diff_stats_json") or "{}", {}) or {}
+        # 设计步骤产物门禁：spec 与最近一次共享分支校验结果。
+        d["artifact"] = jloads(d.get("artifact_json") or "{}", {}) or None
+        d["artifact_verification"] = (
+            jloads(d.get("artifact_verify_json") or "{}", {}) or None)
+        d["blocked_by"] = blocked_by.get(str(d.get("step_id")), [])
         out.append(d)
     return out
 
@@ -200,7 +309,8 @@ def _step_activity(conn: sqlite3.Connection, task_id: str, role: str | None,
     ledger.emit(
         conn, f"step.{status}", task_id=task_id, workflow_id=workflow_id,
         execution_no=execution_no, step_id=step.get("step_id"),
-        slice_key=step.get("slice_key"), run_id=step.get("run_id"),
+        slice_key=step.get("cycle_key"),
+        run_id=step.get("run_id"),
         actor_type="role" if role else "system", actor=role or "workflow",
         payload=payload, mirror_activity=True, activity_kind="step",
         activity_role=role or "workflow",
@@ -209,8 +319,64 @@ def _step_activity(conn: sqlite3.Connection, task_id: str, role: str | None,
 
 _ADVANCE_LOCK = threading.RLock()
 
+# #186：task 作用域下的进程内锁注册表。key = task_id，value = {lock, refs}。
+# refs 在抢锁前递增、释放后递减，归零即移除条目，避免按任务无限增长。
+_TASK_LOCKS: dict[str, dict] = {}
+_TASK_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_scope() -> str:
+    """当前生命周期锁作用域：task（默认）或显式回退的 global。"""
+    return config.normalize_workflow_lock_scope(
+        getattr(config, "WORKFLOW_LOCK_SCOPE", "task"))
+
+
+def _try_acquire_process_lock(key: str):
+    """非阻塞抢进程内锁，返回用于释放的句柄；抢不到返回 None。
+
+    global 模式返回共享的 ``_ADVANCE_LOCK``；task 模式返回该 task 的注册表
+    条目（持有期间 refs > 0，条目不会被并发移除）。
+    """
+    if _lock_scope() == "task":
+        with _TASK_LOCKS_GUARD:
+            entry = _TASK_LOCKS.get(key)
+            if entry is None:
+                entry = {"lock": threading.RLock(), "refs": 0}
+                _TASK_LOCKS[key] = entry
+            entry["refs"] += 1
+            lock = entry["lock"]
+        if lock.acquire(blocking=False):
+            return entry
+        _release_task_lock(key, entry, release_lock=False)
+        return None
+    if _ADVANCE_LOCK.acquire(blocking=False):
+        return _ADVANCE_LOCK
+    return None
+
+
+def _release_task_lock(key: str, entry: dict, *, release_lock: bool = True) -> None:
+    if release_lock:
+        entry["lock"].release()
+    with _TASK_LOCKS_GUARD:
+        entry["refs"] -= 1
+        if entry["refs"] <= 0:
+            _TASK_LOCKS.pop(key, None)
+
+
+def _release_process_lock(key: str, handle) -> None:
+    if handle is _ADVANCE_LOCK:
+        _ADVANCE_LOCK.release()
+    else:
+        _release_task_lock(key, handle)
+
 
 _LIFECYCLE_HELD = threading.local()
+
+
+# v1.70 P1-6 / #162：临界区计时。按调用方函数分桶，记录等待（抢进程锁）、
+# DB lease 获取与持锁时长，供测试/基准读取；不参与业务逻辑。
+_LIFECYCLE_STATS: dict[str, dict] = {}
+_LIFECYCLE_STATS_LOCK = threading.Lock()
 
 
 def _held_lifecycles() -> set[str]:
@@ -221,38 +387,133 @@ def _held_lifecycles() -> set[str]:
     return held
 
 
+def _infer_lifecycle_operation() -> str:
+    """推断当前生命周期操作的调用函数名，用于分桶计时。
+
+    ``@contextmanager`` 会把生成器包进 contextlib，因此跳过 contextlib 帧与
+    本模块的生成器帧，取第一个真实调用者。
+    """
+    try:
+        frame = sys._getframe(1)
+    except ValueError:  # pragma: no cover —— 极浅栈
+        return "unknown"
+    while frame is not None:
+        module = frame.f_globals.get("__name__", "")
+        name = frame.f_code.co_name
+        if module != "contextlib" and not (
+                module == __name__ and name == "workflow_lifecycle_lock"):
+            return name
+        frame = frame.f_back
+    return "unknown"
+
+
+def _record_lifecycle_lock(op: str, *, wait_ms: float, lease_ms: float,
+                           held_ms: float, outcome: str) -> None:
+    with _LIFECYCLE_STATS_LOCK:
+        row = _LIFECYCLE_STATS.get(op)
+        if row is None:
+            row = {
+                "count": 0, "wait_ms_total": 0.0, "wait_ms_max": 0.0,
+                "lease_ms_total": 0.0, "lease_ms_max": 0.0,
+                "held_ms_total": 0.0, "held_ms_max": 0.0,
+                "last_wait_ms": 0.0, "last_lease_ms": 0.0, "last_held_ms": 0.0,
+                "ok": 0, "skipped": 0, "timeout": 0, "reentrant": 0, "noop": 0,
+            }
+            _LIFECYCLE_STATS[op] = row
+        row["count"] += 1
+        row["wait_ms_total"] += wait_ms
+        row["lease_ms_total"] += lease_ms
+        row["held_ms_total"] += held_ms
+        row["wait_ms_max"] = max(row["wait_ms_max"], wait_ms)
+        row["lease_ms_max"] = max(row["lease_ms_max"], lease_ms)
+        row["held_ms_max"] = max(row["held_ms_max"], held_ms)
+        row["last_wait_ms"] = wait_ms
+        row["last_lease_ms"] = lease_ms
+        row["last_held_ms"] = held_ms
+        row[outcome] = row.get(outcome, 0) + 1
+
+
+def lifecycle_lock_metrics() -> dict[str, dict]:
+    """返回 workflow 生命周期锁的累计计时快照（供测试/基准读取）。"""
+    with _LIFECYCLE_STATS_LOCK:
+        snapshot: dict[str, dict] = {}
+        for op, row in _LIFECYCLE_STATS.items():
+            count = row["count"]
+            snapshot[op] = {
+                **row,
+                "avg_wait_ms": row["wait_ms_total"] / count if count else 0.0,
+                "avg_lease_ms": row["lease_ms_total"] / count if count else 0.0,
+                "avg_held_ms": row["held_ms_total"] / count if count else 0.0,
+            }
+        return snapshot
+
+
+def reset_lifecycle_lock_metrics() -> None:
+    """清空计时累计（测试与基准用；不影响锁本身）。"""
+    with _LIFECYCLE_STATS_LOCK:
+        _LIFECYCLE_STATS.clear()
+
+
 @contextmanager
 def workflow_lifecycle_lock(conn: sqlite3.Connection, task_id: str | None, *,
-                            required: bool = True, wait_seconds: float = 0.0):
+                            required: bool = True, wait_seconds: float = 0.0,
+                            operation: str | None = None):
     """task 级 workflow 生命周期锁：进程内 RLock + 跨进程 DB lease。
 
     必须在 BEGIN IMMEDIATE / 任何写操作之前进入。嵌套调用（advance → finalize、
     review_step → finalize）通过线程本地集合重入，不会重复申请 DB lease。
     required=False 时抢不到锁返回 False，由调用方跳过本轮。
+
+    ``config.WORKFLOW_LOCK_SCOPE`` 决定进程内互斥作用域：``task``（v1.71 默认）
+    按 task_id 使用注册表中的 RLock，无关任务可并行；``global``（显式回退，
+    保留一个 release）使用单个 ``_ADVANCE_LOCK``。两种模式下跨进程 DB lease
+    都是 ``lifecycle:<task_id>``。
+
+    临界区从抢到进程内锁起算，到释放为止；进入前的只读准备
+    （如产物/slice 外部校验）由调用方在锁外完成。持锁时长会按操作分桶记录，
+    超过 ``WORKFLOW_LOCK_WARN_MS`` 时写 warning。
     """
+    op = operation or _infer_lifecycle_operation()
     key = str(task_id or "").strip()
     if not key:
+        _record_lifecycle_lock(
+            op, wait_ms=0.0, lease_ms=0.0, held_ms=0.0, outcome="noop")
         yield True
         return
     held = _held_lifecycles()
     if key in held:
+        _record_lifecycle_lock(
+            op, wait_ms=0.0, lease_ms=0.0, held_ms=0.0, outcome="reentrant")
         yield True
         return
 
-    # 进程内先互斥，避免同进程线程空转 DB lease。
+    # 进程内先互斥，避免同进程线程空转 DB lease。作用域由
+    # WORKFLOW_LOCK_SCOPE 决定：global 为单锁，task 为按 task_id 分桶。
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
+    wait_started = time.perf_counter()
+    process_handle = None
     while True:
-        if _ADVANCE_LOCK.acquire(blocking=False):
+        process_handle = _try_acquire_process_lock(key)
+        if process_handle is not None:
             break
         if time.monotonic() >= deadline:
+            _record_lifecycle_lock(
+                op, wait_ms=(time.perf_counter() - wait_started) * 1000.0,
+                lease_ms=0.0, held_ms=0.0,
+                outcome="timeout" if required else "skipped")
             if required:
                 raise ConflictError(
                     "workflow_busy: another lifecycle operation is running")
             yield False
             return
         time.sleep(0.05)
+    wait_ms = (time.perf_counter() - wait_started) * 1000.0
 
     lease = None
+    body_started = time.perf_counter()
+    lease_started = body_started
+    lease_ms = 0.0
+    outcome = "ok"
     try:
         while True:
             try:
@@ -261,9 +522,11 @@ def workflow_lifecycle_lock(conn: sqlite3.Connection, task_id: str | None, *,
                     holder_type="system", holder="workflow",
                     ttl_seconds=config.WORKFLOW_LOCK_TTL_SECONDS,
                     commit=True)
+                lease_ms = (time.perf_counter() - lease_started) * 1000.0
                 break
             except ConflictError:
                 if time.monotonic() >= deadline:
+                    outcome = "timeout" if required else "skipped"
                     if required:
                         raise ConflictError(
                             "workflow_busy: another process is operating on this task")
@@ -282,7 +545,17 @@ def workflow_lifecycle_lock(conn: sqlite3.Connection, task_id: str | None, *,
             except sqlite3.Error:
                 pass
     finally:
-        _ADVANCE_LOCK.release()
+        held_ms = (time.perf_counter() - body_started) * 1000.0
+        _release_process_lock(key, process_handle)
+        _record_lifecycle_lock(
+            op, wait_ms=wait_ms, lease_ms=lease_ms, held_ms=held_ms,
+            outcome=outcome)
+        threshold = float(getattr(config, "WORKFLOW_LOCK_WARN_MS", 0.0) or 0.0)
+        if threshold > 0 and held_ms >= threshold:
+            logger.warning(
+                "workflow lifecycle lock %s held %.1fms "
+                "(wait %.1fms, lease %.1fms, threshold %.1fms)",
+                op, held_ms, wait_ms, lease_ms, threshold)
 
 
 def _transitive_downstream(steps: list[dict], roots: set[str]) -> set[str]:
@@ -314,10 +587,8 @@ def _close_child_task_rows(conn: sqlite3.Connection, ids: list[str], now: str) -
             "UPDATE task_role_claims SET status='released', lease_expires_at=NULL, "
             "updated_at=? WHERE task_id=? AND status IN ('pending','working')",
             (now, tid))
-        conn.execute(
-            "UPDATE runs SET status='abandoned', ended_at=? WHERE task_id=? "
-            "AND status IN ('created','projecting','running','suspended',"
-            "'submitted','reviewing')", (now, tid))
+        from . import runs as runs_service  # 惰性导入避免循环
+        runs_service.abandon_active_runs_for_task(conn, tid, commit=False)
 
 
 def close_step_delegations(conn: sqlite3.Connection, wid: str, step_id: str,

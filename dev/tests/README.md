@@ -1,5 +1,7 @@
 # Anvil 测试说明
 
+> 作者 / 维护者：ikaruga 00818083
+
 Anvil 的测试覆盖后端服务、FastAPI 集成、LangGraph/调度、CLI 契约与模型评测。
 默认不依赖真实 Agent 模型；只有显式配置环境变量时才运行外部评测。
 
@@ -22,7 +24,7 @@ source .venv/bin/activate
 pytest tests/ -q
 ```
 
-当前基线：**1266 passed / 63 skipped**。
+当前基线：**2356 passed / 77 skipped**（2433 collected）。
 
 跳过条件：
 
@@ -37,6 +39,12 @@ pytest tests/api/test_role_gate_api.py -q
 pytest tests/api/test_inbox.py -q
 pytest tests/api/test_clarification_api.py -q
 ```
+
+## service / API 测试所有权
+
+每一对 service↔API 测试的契约归属（哪层拥有领域/持久化、哪层只保留 HTTP/序列化
+smoke）见 `tests/contract-ownership.md`。新增或修改测试时先查该表，避免同一领域
+规则在两个层次重复断言。
 
 ## 契约假设
 

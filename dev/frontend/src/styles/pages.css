@@ -136,7 +136,16 @@ input, select, textarea {
 }
 select { height: 36px; padding-top: 0.3rem; padding-bottom: 0.3rem; }
 input[type="checkbox"], input[type="radio"] { min-height: 0; height: auto; }
-.session-actions select { max-width: 260px; }
+/* 任务指派角色选择器：控件文字跟随控件尺度（与相邻按钮一致），不继承正文大字号；
+   窄行内不撑出容器，超长角色名由原生 select 截断。 */
+.session-actions select {
+  max-width: min(280px, 100%);
+  font-size: var(--fs-control);
+  line-height: 1.25;
+  flex: 0 1 auto;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
 .content textarea { max-width: 1200px; }
 .modal textarea { max-width: none; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
@@ -657,6 +666,7 @@ dd { margin: 0; }
 .delegation-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; margin-top: 4px;
   color: var(--text-on-paper-muted); }
 .delegation-acceptance, .delegation-result { font-size: 12px; margin-top: 4px; }
+.delegation-blocked { font-size: 12px; margin-top: 4px; color: var(--danger, #c0392b); }
 .delegation-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px;
   font-size: 12px; }
 .delegation-actions a { color: var(--cyan); }
@@ -702,6 +712,15 @@ dd { margin: 0; }
 .wf-node-id { color: var(--muted); }
 .wf-node-gate { color: var(--yellow); font-size: 10px; }
 .wf-node-status { margin-left: auto; font-weight: 600; }
+.wf-node-kind { font-size: 10px; padding: 0 5px; border-radius: 6px;
+  border: 1px solid var(--accent-strong); color: var(--accent-strong); white-space: nowrap; }
+.wf-node-concurrency { font-size: 10px; padding: 0 5px; border-radius: 6px;
+  border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.wf-node-concurrency.is-parallel { color: var(--accent-strong); border-color: var(--accent-strong); }
+.wf-loop-concurrency { font-size: 10px; }
+.wf-loop-concurrency.is-parallel { color: var(--accent-strong); border-color: var(--accent-strong); }
+.wf-concurrency-note { font-size: 11px; margin: 6px 2px; color: var(--accent-strong); }
+.wf-summary-loops { font-size: 11px; }
 .wf-node-title { font-size: 12px; font-weight: 600; line-height: 1.3; overflow: hidden;
   text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .wf-node-role { font-size: 10px; color: var(--muted); }
@@ -1939,13 +1958,16 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   gap: 4px 12px;
   margin: 8px 0;
   font-size: var(--fs-hint);
+  min-width: 0;
 }
 .ibc-summary dt {
   color: var(--muted);
 }
 .ibc-summary dd {
   margin: 0;
+  min-width: 0;
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .ibc-open {
   margin: 6px 0;
@@ -1987,6 +2009,7 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
 .ibc-body {
   max-height: calc(100vh / 3);
   overflow-y: auto;
+  overflow-x: hidden;
   min-height: 0;
   padding-right: 4px;
 }
@@ -2025,25 +2048,37 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .ibc-bar-main {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1 1 16rem;
   flex-wrap: wrap;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ibc-bar-main > * {
+  min-width: 0;
+}
+.ibc-bar-main .ibc-warn {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ibc-bar-options {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
 }
 .ibc-bar-actions {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex: 0 0 auto;
   flex-wrap: wrap;
 }
 .ibc-bar .field-inline {
@@ -2056,6 +2091,11 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   min-height: 32px;
   box-sizing: border-box;
   line-height: 1.2;
+}
+/* 简报栏下拉：文字跟随控件字号，固定 32px 高度内不再继承正文/提示大字号；
+   垂直居中由 type-scale.css 末尾的全局 select 规则统一处理（去掉上下 padding）。 */
+.ibc-bar select.ibc-control {
+  font-size: var(--fs-control);
 }
 .ibc-warn-dot {
   width: 8px;
@@ -2133,6 +2173,108 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   font-style: normal;
   font-size: 10px;
   color: var(--amber);
+}
+.decision-card {
+  margin-top: 8px;
+  border: 1px solid var(--amber);
+  border-radius: 8px;
+  background: var(--surface, var(--bg-soft));
+  color: var(--text);
+  padding: 8px 10px;
+}
+.dc-head {
+  font-weight: 600;
+  font-size: var(--fs-hint);
+  margin-bottom: 6px;
+}
+.dc-question + .dc-question {
+  margin-top: 8px;
+}
+.dc-text {
+  font-size: var(--fs-hint);
+  margin-bottom: 4px;
+}
+.dc-options {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.dc-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-soft);
+  padding: 4px 10px;
+  font-size: var(--fs-hint);
+}
+.dc-option strong {
+  color: var(--accent);
+}
+.dc-option.is-rec {
+  border-color: var(--amber);
+}
+.dc-rec {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--amber);
+}
+.dc-why {
+  margin-top: 4px;
+  font-size: var(--fs-hint);
+  color: var(--muted);
+}
+.dc-meta {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.dc-meta code {
+  color: var(--text);
+}
+.dc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dc-state {
+  font-size: 10px;
+  font-weight: 500;
+  border-radius: 999px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.dc-state-pending { color: var(--amber); border-color: var(--amber); }
+.dc-state-answered { color: var(--green, #2e7d32); border-color: currentColor; }
+.dc-state-superseded,
+.dc-state-cancelled { color: var(--muted); }
+.dc-option {
+  cursor: pointer;
+}
+.dc-option:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+.dc-option.is-picked {
+  border-color: var(--accent);
+  background: var(--surface, var(--bg-soft));
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.dc-answer-input {
+  width: 100%;
+  margin-top: 6px;
+  min-height: 48px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-soft);
+  color: var(--text);
+  padding: 6px 8px;
+  font-size: var(--fs-hint);
+}
+.dc-send {
+  margin-top: 6px;
 }
 .cq-option.is-active .cq-rec {
   color: var(--ink-900);

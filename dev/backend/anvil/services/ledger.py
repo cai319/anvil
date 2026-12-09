@@ -50,7 +50,7 @@ def emit(conn: sqlite3.Connection, event_type: str, *,
             (activity_role or (actor if actor_type == "role" else "workflow")))
         conn.execute(
             "INSERT INTO activities (task_id, role_slug, run_id, kind, payload_json, "
-            "created_at, event_id, workflow_id, step_id, slice_key, execution_no) "
+            "created_at, event_id, workflow_id, step_id, cycle_key, execution_no) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (task_id, role_value,
              run_id, activity_kind or event_type.split(".", 1)[0], jdumps(payload or {}),
@@ -172,7 +172,7 @@ def emit_activity(conn: sqlite3.Connection, *, kind: str,
     event_id = int(cur.lastrowid)
     cur = conn.execute(
         "INSERT INTO activities (task_id, role_slug, run_id, kind, payload_json, "
-        "created_at, event_id, workflow_id, step_id, slice_key, execution_no) "
+        "created_at, event_id, workflow_id, step_id, cycle_key, execution_no) "
         "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (task_id, role_slug, run_id, kind, payload_json, stamp, event_id,
          workflow_id, step_id, slice_key, execution_no),

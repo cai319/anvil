@@ -1,5 +1,7 @@
 # Anvil CLI 参考
 
+> 作者 / 维护者：ikaruga 00818083
+
 面向人和 Agent 的命令参考。**不要凭直觉猜命令**：先运行 `anvil <command> -h`，
 每个命令的帮助里都有动作列表、必填参数与示例。参数错误会返回 `error:` 原因和
 `hint:` 下一步提示；状态冲突（409）先查状态再重试。
@@ -29,6 +31,27 @@ pip install --force-reinstall <anvil-cli-wheel-or-sdist>
 参数错误提示（`error:` / `hint:`）在 `dev/agentcli/anvil_cli/main.py` 中维护；
 `docs/cli-reference.md` 为人工维护，新增/修改 CLI 命令时需同步更新。
 
+### 升级数据库
+
+`anvil upgrade` 是本地命令，不依赖后端已启动，但需要同一环境安装 `anvil` 后端包；
+读取 `ANVIL_SQLITE_PATH`，或由后端配置推导默认 `data/anvil.db`，也可用 `--db` 显式指定。
+
+```bash
+anvil upgrade --check [--json]    # 当前/期望版本、是否待迁移；待迁移或版本过高退出 3
+anvil upgrade --backup [--json]   # 在线备份，输出备份路径
+anvil upgrade --migrate [--json]  # 先备份再应用幂等迁移；失败回滚并非零退出
+anvil upgrade --doctor [--json]   # integrity_check、schema、备份目录与运行态对账
+```
+
+规则：
+
+- 四个动作互斥；不传动作时默认 `--check`。
+- 数据库版本高于当前 Anvil 构建时，`--check`/`--migrate` 返回 3，后端也会拒绝启动；
+  不要用旧版本打开新库，改用匹配版本或恢复备份。
+- 启动时检测到旧库会先写 `backups/anvil-pre-upgrade-<UTC>.db`，再跑迁移；迁移失败
+  自动恢复该备份。
+- `--doctor` 默认只报告，不改运行态；`--migrate` 才写 schema。
+
 ## 1. 身份与环境
 
 | 环境变量 | 作用 |
@@ -39,6 +62,9 @@ pip install --force-reinstall <anvil-cli-wheel-or-sdist>
 | `ANVIL_AGENT_SLUG` | 角色 slug；缺失时 CLI 以 human 身份调用 |
 | `ANVIL_TASK_ID` | 当前任务 id；多数任务/步骤命令的默认 target |
 | `ANVIL_RUN_ID` | 当前 run id（由运行时注入，用于 stale-run 围栏） |
+| `ANVIL_SANDBOX` | 执行沙箱模式：`enforce`（默认）/ `host-unsafe`（显式关闭，审计+警示） |
+| `ANVIL_SANDBOX_IMAGE` | 严格档工具链镜像，默认 `anvil-toolchain:1.60.0` |
+| `ANVIL_WSL_DISTRO` | Windows 严格档使用的 WSL2 发行版（默认 WSL 默认发行版） |
 
 规则：
 
@@ -75,14 +101,19 @@ pip install --force-reinstall <anvil-cli-wheel-or-sdist>
 | 命令 | 用途 |
 |---|---|
 | `anvil --version` | 查看 CLI 版本 |
-| `anvil task ...` | 任务：列表/创建/澄清/委派工单/验收/认领/评论/提交/归档/任务知识 |
-| `anvil step ...` | 工作流步骤：show/plan/submit/decide/escalate/packet |
+| `anvil upgrade ...` | 本地 schema 检查/备份/迁移/自检（不依赖后端已启动） |
+| `anvil task ...` | 任务：列表/创建/澄清/委派工单/验收/认领/评论/提交/归档/任务知识/交付件 |
+| `anvil step ...` | 工作流步骤：show/plan/submit/decide/escalate/replan/packet |
+| `anvil workflow ledger` | 工作流检查台账与指标报告（N_total、有效红、harness 比例等） |
+| `anvil check ...` | 引擎执行的验收检查：template/run/list/show/result/logs/artifacts/cancel |
 | `anvil finding ...` | 问题板：安全 finding 的填写/提交/完成（reviewer） |
 | `anvil knowledge ...` | 角色知识：检索/索引/补全/仓库/知识卡 |
 | `anvil note write` | 写入角色笔记（实践门控） |
 | `anvil role ...` | 角色：list/propose/expand/export/import；思考强度走 Web/API |
 | `anvil rsi ...` | 角色 RSI：show/observations/trigger/retro/candidates/eval |
-| `anvil runtime ...` | 运行时改进提案：propose/evidence/proposals/show/export |
+| `anvil runtime ...` | 运行时兼容矩阵 + 改进提案：matrix/propose/evidence/proposals/show/export |
+| `anvil poc ...` | 受控 PoC/动态验证：template/run/list/show/logs/artifacts/cancel |
+| `anvil sandbox ...` | 执行沙箱：status/self-check/provision（Windows WSL2） |
 | `anvil workspace ...` | 频道与频道知识卡 |
 | `anvil lesson propose/fill` | 提议共享经验 / 收割角色补全字段（human 审批） |
 | `anvil reminder ...` | 定时提醒（含任务完成知识收割提醒） |
@@ -98,11 +129,23 @@ pip install --force-reinstall <anvil-cli-wheel-or-sdist>
 anvil task list [--type T] [--tag T] [--parent <id>] [--json]
 anvil task show <id> [--json]
 anvil task delegations <id> [--json]          # 父任务下的委派工单与父 step 状态
+anvil task delegation-requests <id> [--json]  # 结构化委派请求（pending/consumed）
+anvil task delegation-request <id> --parent-step <step-id> --assignee <role>
+  [--artifact-step <step-id>] [--blocking-step <step-id>]
+  [--acceptance "验收1;验收2"] [--scope-paths design/,evidence/] [--ttl 3600]
+  [--template artifact-sync] [--reason "..."]  # PM 登记请求，不建 task
+anvil task delegation-consume <request-id>     # 父 step 角色消费请求并创建委派
+anvil task artifact-sync <id> --parent-step <step-id> --assignee <role>
+  --artifact-step <step-id> [--blocking-step <step-id>]
+  [--scope-paths design/,evidence/] [--ttl 86400] [--reason "..."]
+                                                # 父 step 角色直接建标准同步委派
 anvil task create --title "..." [--description "..."] [--assignee <role>]
                  [--assignees a,b] [--parent <id>] [--parent-step <step-id>]
                  [--workspace <id>] [--repo <name>] [--base-branch <branch>]
                  [--acceptance "验收1;验收2"] [--scope-paths src/a,src/b]
                  [--due-at 2026-12-01T18:00:00+08:00]
+                 [--artifact-step <step-id>] [--blocking-step <step-id>]
+                 [--reason "..."] [--template artifact-sync] [--ttl 3600]
                  [--knowledge-repos a,b] [--tags a,b] [--type T]
                  [--plan-first] [--planner <role>] [--issue-board]
 anvil task assign <id> --assignees a,b
@@ -116,9 +159,10 @@ anvil task delegation-reject <id> --feedback "打回原因"
 anvil task comment <id> "正文"                 # 也可 --message
 anvil task note <id> --for-step <step-id> "正文"  # 系统备注：带入未来步骤上下文，不唤醒
 anvil task mention <id> --to <role|human> "正文"  # 也可 --message
-  [--slice <slice-key>] [--context-mode auto|reuse|switch|dispatch]
+  [--cycle <cycle-key>] [--context-mode auto|reuse|switch|dispatch]
+  [--decision] [--reply-to <decision-id>]
 anvil task clarify <id> --file <brief.json>      # 更新规划前澄清简报草稿（不确认/不跳过）
-anvil task dispatch <id> --to <role> "正文" [--slice <slice-key>] \
+anvil task dispatch <id> --to <role> "正文" [--cycle <cycle-key>] \
   [--acceptance "验收1;验收2"] [--scope-paths src/a,src/b] \
   [--title "..."] [--context-mode auto|reuse|switch|dispatch] [--force]
 anvil task block <id> --on <task-id>
@@ -139,14 +183,25 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
 - `comment` 只写时间线，不唤醒；`mention` 才唤醒目标角色。
 - `mention` 默认按来源/当前切片自动路由：同 task 同 slice 复用；同 task 已知
   slice 切回该槽；`--context-mode` 可显式覆盖（`reuse/switch/dispatch`）。
-- `--slice` 标记来源切片；跨 task/跨切片的请求会通过一次性 wake_note 带入目标
+- `--cycle` 标记来源迭代；跨 task/跨迭代的请求会通过一次性 wake_note 带入目标
   上下文，避免只 resume 旧 prompt 而看不到新消息。
+- **slice 级人工决策（v1.63.0）**：角色在 slice run 里用
+  `anvil task mention <id> --to human --decision "..."` 发起（可附 `anvil-questions`
+  块；非法块 400；无块生成通用回复卡）。human 用
+  `anvil task mention <id> --to <role> --reply-to <decision-id> "答复"` 精确答复；
+  不传 `--reply-to` 时只在唯一 pending 时自动匹配。pending 只阻塞该 slice 及其
+  `depends_on` 后继；agent/system mention 不清除；同一 slice 新决策 supersede 旧决策。
+  查询：`GET /api/v1/tasks/{tid}/decisions`；slice/cycle/loop 读模型：
+  `GET /api/v1/workflows/{wid}/slices`。
 - **规划前澄清**：只有 Cindy 的首次规划阶段会触发。Cindy 用
   `anvil task clarify <id> --file brief.json` 更新简报草稿，再用
   `anvil task mention <id> --to human` 通知。`--file` 只接受任务简报 JSON，
   只更新草稿，不会确认或跳过；确认/跳过是 human-only 的 Web 动作，CLI 不提供。
   任务定义材料性变更（标题/描述/验收/scope/repo/type/base_branch）会把已确认简报
-  置为 `stale`。`cindy_clarification` 默认开启。
+  置为 `stale`。`cindy_clarification` 默认开启。简报 `acceptance` 每条都要求可验证；
+  Cindy 在规划时为每个静态步骤与 loop 阶段写 `entry`（入口准则）与 `acceptance`
+  （出口准则）。已确认简报的 acceptance 必须由某个步骤/阶段的出口准则覆盖，或在
+  草案根级 `deferred` 写明理由；否则创建/编辑/审批 workflow 草案返回 409（v1.65.0）。
 - **角色建议门禁**：pending `role_suggestion` 会阻止 workflow / workflow_revision
   审批；`create_bind` 在批准时创建并绑定角色，`authorize` 只授权 planner 创建/绑定，
   完成前审批保持锁定。已有 running workflow 时，绑定未被 workflow 覆盖的角色会被拒绝。
@@ -165,6 +220,16 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   `--parent <父任务> --parent-step <步骤ID>`，写清目标/输入/输出/验收/scope/owner/TTL；
   父 step 在委派 done/closed 前不能 submit/decide；提交/验收/打回/取消会主动唤醒父 step
   或负责人。负责人不能验收自己的产出；父任务最终评审仍由 human 完成。
+- **谁委派谁创建**：只有父 step 角色能创建委派，`created_by` 固定为
+  `agent:<父 step 角色>`；PM/planner/human 不能代建。父 step 为 `pending|running`
+  时可创建，`submitted|approved` 时拒绝并提示 reopen 或走 artifact-sync。
+  PM 用 `task delegation-request` 登记结构化请求（不建 task 行），父 step 角色用
+  `task delegation-consume <request-id>` 消费后创建；请求会唤醒父 step 角色。
+- **artifact-sync 模板**：`task artifact-sync` 由父 step 角色一条命令创建标准同步委派，
+  默认 scope 仅 `design/`、`evidence/`，验收含共享分支 commit + 文件 sha256，
+  不得改 AC/源码，默认 TTL 24h；PM 请求可带 `--template artifact-sync` 引用同一模板。
+  设计/契约 step 的 `artifact` 规格（branch/commit/files.sha256）在提交与审批时由引擎
+  校验共享分支；不匹配时非门步骤拒绝提交，门步骤拒绝 approve。
 - **派遣子任务**：只有“与本切片弱相关、本 step 不依赖其结果、需要另一角色独立上下文、
   结果不要求本 step 等待”才用 `task dispatch`。派遣不阻塞父 step，submit 即 done；
   回切只在原切片仍 running 时尝试。同 task 同 slice 的复核/澄清用 `mention`，不要派遣。
@@ -176,9 +241,24 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
   `GET /board/drafts/{id}/participants` 预览；参与者与 workflow 角色以最终评审结果为准。
 - `anvil task delegations <父任务>` 查看父任务下的委派工单与父 step 状态；
   `anvil subagent list` 只读查询运行时子代理观测记录（Anvil 不调度其状态）。
-- `--issue-board` 只能由 human 在顶层任务启用；任务会强制走 Cindy 计划先行。
-  Cindy 用 `task reviewers <id> --assignees <role>` 指定审核者（必须是已存在且被
-  workflow 覆盖的角色），之后 reviewer 用 `anvil finding ...` 填写问题板。
+- `--issue-board` 由 human 在创建任务时启用；创建时任务会强制走 Cindy 计划先行。
+  任务创建后也可在任务档案侧栏后启用（workflow 运行中、`in_review`、`done` 均可，
+  归档任务拒绝）；human 只负责开板，Cindy 用 `task reviewers <id> --assignees <role>`
+  指定审核者（必须是已存在且被 running workflow 覆盖的角色），之后 reviewer 用
+  `anvil finding ...` 填写问题板。审查者必须独立于实现者与发现问题者。
+- **交付件页面**：执行角色用 `anvil task deliverable add <任务> --title ... --path|--url`
+  登记最终交付件；`list` 查看自动聚合 + 显式登记，`update/remove --id` 维护显式条目。
+  页面只读展示，文件经任务鉴权端点打开；自动聚合来自步骤证据、切片 `deliverables`
+  与设计/契约产物。自动条目按读取时规则分类：URL 证据、切片声明与设计/契约产物为
+  核心交付件，其余 step evidence 的 file/artifact 为过程文件（页面折叠展示）。
+  交付件可用 `--finding <finding-id>` 显式挂到某个问题板 finding（`add`/`update`），
+  `update --no-finding` 解除关联；finding 详情只展示该 finding 名下的交付件与 POC
+  artifacts，任务交付件页不再列出这些条目。删除 finding 只解绑交付件，不删除条目。
+- **交付件按属性登记，不逐文件**：先整理成 5–15 个类别（项目源码、设计文档、问题清单、
+  自动化测试、构建产物、验证证据、配置等），每类只登记 1 条；`--kind artifact`
+  的 `--path` 指向目录或类别清单，`--description` 写范围、文件数与索引。只有独立可
+  评审的单文件（最终报告、发布包）才单列；一个软件开发任务不应出现成百上千条交付件。
+  每个任务最多 50 条显式交付件，超过返回 422。
 - **已有 Roster 时 `assign` 只追加新角色**：首次调用会创建/更新角色追加提案并
   @human（返回 202 / `pending_review`）；human 反馈或批准后重新执行同一命令即可。
   批准只授权 planner，角色仍由 planner 创建/绑定，不会替换已有 assignees。
@@ -202,12 +282,16 @@ anvil task knowledge-delete <id> --id <knowledge-id>   # human
 anvil step show <workflow-id> [--json]
 anvil step plan <wf> <plan-step> --file plan.json
 anvil step submit <wf> <step> --summary "..." \
-  [--evidence-file evidence.json] [--changed-paths src/a,src/b]
-anvil step decide <wf> <decision-step> --approve --feedback "通过"
+  [--evidence-file evidence.json] [--changed-paths src/a,src/b] \
+  [--slice-spec-file spec.json]
+anvil step decide <wf> <decision-step> --approve --feedback "通过" \
+  [--verdicts-file verdicts.json]
 anvil step decide <wf> <decision-step> --reject --feedback "..." \
-  [--rework-targets S3,S4] [--reason ...]
+  [--rework-targets S3,S4] [--reason ...] [--verdicts-file verdicts.json]
 anvil step escalate <wf> <decision-step> --reason "..." \
   [--triggers risk,compliance] [--proposed-decision approve|reject]
+anvil step replan <wf> <slice-step> --reason "..." \
+  [--slice-spec-file spec-v2.json] [--red-evidence JOB,...] [--approve]
 anvil step packet <wf> <step> [--json]
 ```
 
@@ -216,6 +300,24 @@ anvil step packet <wf> <step> [--json]
 
 `step packet` 是只读查询；没有 packet 时用 Web「刷新证据」创建/刷新。
 人工通过时若证据已过期，必须显式确认 `acknowledge_stale`（Web 勾选；API 同名字段）。
+
+**v1.62 切片验收**：
+
+- `step submit --slice-spec-file` 只用于 slice scope 步骤，提交结构化切片 spec；
+  引擎随后在 base 上跑红校验。spec 顶层字段：`acceptance`、`seam`、`out_of_scope`、
+  `contract`、`deliverables`、`stubs`。每个验收项含 `id`、`kind`
+  （`test|command|file_assert|manual`）、`criterion`、`verification`、`evidence`；
+  `command` 必须在 `verification` 中声明断言失败 `exit_code`，否则无法锁定。
+- `step decide --verdicts-file` 提交逐项判定 JSON 数组：
+  `[{"id":"a1","status":"met|unmet|n.a.","evidence_refs":["check:c1"]}]`。
+  `test/command/file_assert` 项由引擎证据给出状态，agent 不能覆盖；`manual` 项由
+  decide 判定。存在 `unknown` 或 `unmet` 时通过会被拒绝。
+- `step replan` 显式重开切片 scope 并记录原因与新旧 spec 哈希；复用驳回重开机制，
+  scope 与下游回到 `pending`，之后必须重新提交 spec 以重跑红校验。删除检查、
+  把检查降为 `manual`、修改断言但没有新的红证据属于弱化，需 human 批准
+  （`--approve` 或 human 身份）。每片最多 1 次，第二次升级人工。
+- 新 loop 模板要求 `decide.role ≠ verify.role`；存量 equal-role 模板使用按阶段隔离的
+  上下文槽（role, task, slice, stage）。
 
 `plan.json` 最小结构：
 
@@ -229,7 +331,9 @@ anvil step packet <wf> <step> [--json]
       "scope_paths": ["src/auth/**"],
       "objective": "梳理认证链路并找出可复现问题",
       "instructions": "...",
+      "entry": ["本片依赖的迁移已完成"],
       "acceptance": ["..."],
+      "brief_refs": ["1"],
       "execute_steps": [
         {"id": "static", "title": "静态审计", "instructions": "..."}
       ]
@@ -249,6 +353,9 @@ anvil step packet <wf> <step> [--json]
 - `anvil step show <wf>` 还会显示待审批的增量修订（`pending_revision`）及影响摘要。
 - `plan_slices` 用 `step plan`，`decision` 用 `step decide`，普通步骤用 `step submit`。
 - 切片只描述范围/粒度/轮次，**不得指定角色或 loop 阶段**；角色由 Cindy 的 loop 模板定义。
+- loop 阶段的 `entry`（入口准则）与 `acceptance`（出口准则）会合并进每片；切片可追加
+  本片 `entry`/`acceptance`，但不能删除或弱化模板准则。切片计划不需要回看简报；简报
+  覆盖由 workflow 层承接（v1.65.0）。
 - 不是工作流任务时才用 `anvil task submit`。
 - `step submit --summary` 涉及具体交付件时，必须逐项列出**性质、内容简介与绝对路径**；
   无交付件时写「本次提交无具体交付件」。Cindy 会把这些要求的核验落到 check 环节
@@ -495,6 +602,7 @@ anvil rsi eval --suite <suite-id> --version <candidate-version> [--baseline <n>]
 ## 9.2 运行时改进提案：`anvil runtime`
 
 ```bash
+anvil runtime matrix [--json]            # 兼容性矩阵 + 发布门禁
 anvil runtime proposals [--status draft|open|triaged|accepted|implemented|verified|closed]
 anvil runtime propose --type skill --component <key> --title "..." \
   --summary-file symptom.md --proposed-file change.md --evidence-file evidence.json \
@@ -506,6 +614,9 @@ anvil runtime export <RTP-id>            # human
 
 规则：
 
+- `runtime matrix` 由 `runtime_canaries` 自动生成：runtime × CLI 版本 × OS/沙箱后端；
+  `missing`（无记录）、`stale`（当前版本无记录）、`failed`（当前版本无成功）都会让
+  `gate.ok=false`；不要手工维护兼容性数据，先运行沙箱自检刷新 canary。
 - 组件类型：skill / mcp_server / runtime_yaml / feature_flag / tool_preset / model /
   environment / harness_part；禁止 eval/security/anvil-source/role-config。
 - Agent 只能创建 draft、追加 evidence；`open→triaged→accepted→implemented→verified→closed`
@@ -513,6 +624,88 @@ anvil runtime export <RTP-id>            # human
 - 提案 md 生成在 `data/runtime-proposals/<id>/proposal.md`；`export` 复制为 human 可执行文档，
   不会自动改运行时。
 - 自动检测器 `runtime_proposal_detector` 默认关闭；开启后只创建 draft/追加证据。
+
+## 9.3 执行沙箱与受控 PoC：`anvil sandbox` / `anvil poc`
+
+```bash
+anvil sandbox status [--json]
+anvil sandbox self-check [--json]
+anvil sandbox provision --consent          # Windows：兼容入口；wsl_direct 下 no-op
+
+anvil poc template
+anvil poc run --file job.json [--task T] [--finding F] [--wait] [--json]
+anvil poc list [--task T] [--finding F] [--status ...]
+anvil poc show <JOB>
+anvil poc logs <JOB>
+anvil poc artifacts <JOB>
+anvil poc cancel <JOB>
+```
+
+规则：
+
+- safe 作业（`network=none`、默认镜像/限额）可由绑定任务的 Agent 直接发起；放宽网络、
+  资源、时长或使用非默认镜像会进入 `waiting_approval`，由 human 在收件箱批准/驳回。
+- 作业在严格档沙箱执行：只读工作区快照、独立 scratch、资源/时限；失败不自动重试。
+  产物只导出 spec `artifacts` 匹配的文件，并计算 sha256。
+- Windows `wsl_direct` 使用 WSL2 直跑：`/mnt` 被隐藏，`/src`、`/job` 只读，
+  UID 65534 运行；**不做网络隔离**，动态验证使用 WSL 宿主网络。PoC spec 可在
+  `inputs` 中声明需要复制的相对路径；未声明时保留全量快照兼容。
+- `anvil sandbox provision` 在 Windows 必须显式 `--consent`，但 `wsl_direct` 下是
+  no-op：不安装 bubblewrap/工具链、不创建 `anvil-sbx`。
+- `host-unsafe` 下严格档默认仍不执行；仅显式允许时才回退宿主直跑（审计+警示）。
+
+## 9.4 引擎验收检查：`anvil check`
+
+```bash
+anvil check template [--kind test|command|file_assert] [--json]
+anvil check run --file check.json [--task <id>] [--wait] [--json]
+anvil check list [--task <id>] [--status ...] [--json]
+anvil check show <JOB> [--json]
+anvil check result <JOB> [--json]
+anvil check logs <JOB> [--json]
+anvil check artifacts <JOB> [--json]
+anvil check cancel <JOB> [--json]
+```
+
+检查 spec（`anvil check template` 输出）：
+
+```json
+{
+  "task_id": "T-...",
+  "network": "none",
+  "check": {
+    "id": "c1",
+    "kind": "test",
+    "cmd": "pytest -q --junit-xml=/out/junit.xml",
+    "junit": ["junit.xml"]
+  }
+}
+```
+
+规则：
+
+- 检查种类：`test`、`command`、`file_assert`；`manual` 不执行，随切片 spec 交给
+  decide 判定。`command` 必须声明断言失败 `exit_code`；`file_assert` 由引擎原生实现
+  （`path` + `contains`）。
+- 作业在 standard 档沙箱执行，默认 `network=none`；联网或非默认环境需要人工批准。
+- 结果记录退出码、信号、超时、junit 摘要、收集到的测试数、环境哈希与运行 id。
+  只有 `AssertionError` / `NotImplementedError` 算合法红；导入/收集错误、用法错误、
+  超时、信号是 harness 错误。
+- 失败作业的 `failure_reason`：`check_failed`（断言失败）、`check_signal`（信号终止）、
+  `check_timeout`（超时）、`check_error`（harness/执行错误）。
+- 绿跑必须守住红跑记录的基础环境哈希与测试数基线；收集数少于基线或新增 skip 判失败。
+- Agent 只能对绑定任务创建/读取检查作业；任务队列配额已满时返回 HTTP 429。
+
+## 9.5 检查台账：`anvil workflow ledger`
+
+```bash
+anvil workflow ledger <workflow-id> [--json]
+```
+
+只读输出该工作流的检查台账与指标：`N_total`、`N_qualified`、有效红占比、
+harness 错误红占比、可机械化占比（按 test / command / file_assert / manual 分列）、
+假通过输入、人工返工、human authority 片占比、replan 次数与弱化次数。
+指标定义与阈值见本地术语表（`GLOSSARY.md`，不随仓库发布）与本地 ADR；`--json` 输出原始报告。
 
 ## 10. 其他命令
 
@@ -534,8 +727,8 @@ anvil reminder list
 anvil reminder remove <id>
 anvil reminder fire-now <id>
 
-anvil inbox check [--task <id>] [--slice <slice-key> | --task-wide] [--limit 30]
-anvil inbox commit --up-to <max-message-id> [--task <id>] [--slice <slice-key> | --task-wide]
+anvil inbox check [--task <id>] [--cycle <cycle-key> | --task-wide] [--limit 30]
+anvil inbox commit --up-to <max-message-id> [--task <id>] [--cycle <cycle-key> | --task-wide]
 
 anvil lease list <task-id>
 anvil lease reserve <path>... [--task <id>] [--ttl 600]
@@ -556,7 +749,7 @@ anvil action list
 - `self reset-context` 只清当前 run 所属的 `(task, slice)` 上下文；同 task 其他切片
   的会话保留。角色级全量重置由 human 的 runtime reset 负责。
 - `inbox check/commit` 默认取当前 run 的 slice，只返回本切片 + task-wide 消息；
-  显式 `--slice` 指定切片，`--task-wide` 才拉整个任务。slice 与 task-wide 的
+  显式 `--cycle` 指定迭代，`--task-wide` 才拉整个任务。slice 与 task-wide 的
   cursor 相互独立。
 - `task note --for-step` 写入 task-wide、system 作者的备注：不产生 mention、不唤醒，
   后续 slice/step 启动时会进入其未读/上下文；用于“本 step 不需要结果但未来步骤需要”的信息。
@@ -586,6 +779,15 @@ anvil action list
 | `stale_run` | 旧 run 的 token 已失效 | 等新 run 唤醒；不要用旧上下文重试 |
 | `lease_expired` / `lease_fenced` | 步骤租约失效 | 等待自动恢复；先 `step show` 确认 |
 | `step ... already expanded` | 切片计划已应用 | 查看现有切片，不要重复 plan |
+| `slice_spec_required` | slice scope 步骤未提交结构化 spec（或 replan 后未重交） | 用 `--slice-spec-file` 重新提交；字段见 `anvil step submit -h` |
+| `slice_spec_unlockable` | spec 无法锁定（如 command 未声明断言失败退出码） | 按错误指出的验收项补 `verification.exit_code`/`cmd` |
+| `lock_scope_conflict` / `lock_violation` | execute 的 `scope_paths` 与锁定集合相交，或改动了锁定文件/签名 | 执行只填实现；范围调整走 `step replan` |
+| `verdict_unknown` / `acceptance_unmet` | decide 通过时仍有 `unknown` 或 `unmet` 验收项 | 补证据或判定；确需改口径走 `step replan` |
+| `plan_gate_blocked` | plan 评审包缺切片列表，或 Brief 覆盖/non-goals 校验未过（workflow 层出口准则、根级 deferred 与 human 知会已计入） | 修正 `plan_json` 后重新提交 plan |
+| `409 brief coverage ...` | 已确认简报验收未被任何步骤/loop 阶段出口准则覆盖且未 deferred（草案创建/编辑/审批/模板套用） | 在 step/loop 阶段 `acceptance` 覆盖或草案根级 `deferred`+reason；模板套用可由 human `acknowledge_uncovered` 明确越过 |
+| `replan_weakening_requires_human` | replan 删除/降级检查或改断言但无新红证据 | 由 human 批准（`--approve` 或 human 身份） |
+| `replan_limit_escalated` | 同一片已 replan 过一次 | 第二次必须由 human 批准 |
+| `429` 检查作业 | 任务检查作业队列配额已满 | 等现有作业结束/取消，或减少并发 |
 | `409 clarification ... not confirmed` | 任务简报未确认或已过期 | 在任务简报卡确认/跳过，或重新澄清 |
 | `409 workflow approval blocked by role suggestions` | 存在未解决的 `role_suggestion` | 先批准/驳回角色建议；`authorize` 还需 planner 完成创建/绑定 |
 | `409` 其他 | 状态冲突 | 先 show/查询当前状态，再决定是否重试 |
@@ -594,11 +796,13 @@ anvil action list
 ## 12. 最小自检
 
 ```bash
-anvil --version             # 预期 anvil 1.51.1
+anvil --version             # 预期 anvil 1.72.1
 anvil -h                    # 命令总览与规则
 anvil task -h               # 任务动作与示例
 anvil task clarify -h       # 规划前简报草稿
-anvil step -h               # 工作流步骤顺序
+anvil step -h               # 工作流步骤顺序（含 replan）
+anvil check -h              # 引擎验收检查
+anvil workflow ledger -h    # 检查台账
 anvil knowledge -h          # 知识动作
 anvil role list             # 系统现有角色
 anvil whoami                # 当前身份/任务/会话

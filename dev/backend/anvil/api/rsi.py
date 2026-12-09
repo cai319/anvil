@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import (APIRouter, Depends, File, Form, HTTPException, UploadFile)
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from ..deps import Auth, get_auth, get_db, require_human
 from ..services import eval_suite
@@ -18,7 +19,9 @@ from ..services import rsi as rsi_service
 from ..services import roles as roles_service
 from . import access
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 class RetroIn(BaseModel):
@@ -195,19 +198,40 @@ def export_version(slug: str, version: int, conn=Depends(get_db),
                         media_type="application/zip")
 
 
+def _with_uploaded_package(data: bytes):
+    """把上传字节落成临时包文件；调用方负责删除。"""
+    with tempfile.NamedTemporaryFile(suffix=".anvil.zip", delete=False) as tmp:
+        tmp.write(data)
+        return Path(tmp.name)
+
+
+def _preview_import_sync(conn, data: bytes):
+    path = _with_uploaded_package(data)
+    try:
+        return role_export.preview_import(conn, path)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _import_role_sync(conn, data: bytes, *, mode, slug, allow_charter_change):
+    path = _with_uploaded_package(data)
+    try:
+        return role_export.import_role(
+            conn, path, mode=mode, slug=slug,
+            allow_charter_change=allow_charter_change)
+    finally:
+        path.unlink(missing_ok=True)
+
+
 @router.post("/roles/import/preview")
 async def import_preview(file: UploadFile = File(...), conn=Depends(get_db),
                          auth: Auth = Depends(require_human)):
     data = await file.read()
-    with tempfile.NamedTemporaryFile(suffix=".anvil.zip", delete=False) as tmp:
-        tmp.write(data)
-        path = Path(tmp.name)
+    # 同步落盘/解包/DB 操作放到线程池，避免阻塞事件循环（SSE/读接口保持响应）。
     try:
-        return role_export.preview_import(conn, path)
+        return await run_in_threadpool(_preview_import_sync, conn, data)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    finally:
-        path.unlink(missing_ok=True)
 
 
 @router.post("/roles/import")
@@ -217,17 +241,13 @@ async def import_role(file: UploadFile = File(...), mode: str = Form("new_role")
                       conn=Depends(get_db),
                       auth: Auth = Depends(require_human)):
     data = await file.read()
-    with tempfile.NamedTemporaryFile(suffix=".anvil.zip", delete=False) as tmp:
-        tmp.write(data)
-        path = Path(tmp.name)
+    # 同步落盘/解包/DB 操作放到线程池，避免阻塞事件循环（SSE/读接口保持响应）。
     try:
-        return role_export.import_role(
-            conn, path, mode=mode, slug=slug,
+        return await run_in_threadpool(
+            _import_role_sync, conn, data, mode=mode, slug=slug,
             allow_charter_change=allow_charter_change)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    finally:
-        path.unlink(missing_ok=True)
 
 
 @router.get("/rsi/suite/status")

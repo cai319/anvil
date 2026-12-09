@@ -137,7 +137,7 @@ export function ExecutionDossier({ id }: { id: string }) {
           ).toLocaleString("en-US")}</strong>
         </div>
         <div title={METRIC_TIPS.generatedSlices}>
-          <span>切片步骤</span><strong>{m.steps.generated_slices}</strong>
+          <span>块步骤</span><strong>{m.steps.generated_slices}</strong>
         </div>
       </div>
 

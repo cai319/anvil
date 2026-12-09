@@ -124,6 +124,22 @@ def test_scope_violation_rejected_on_submit(tmp_path):
         changed_paths=["src/app.ts"])
 
 
+def test_active_lease_expiry_is_persisted_immediately(tmp_path):
+    """过期标记必须立即落库：调用方后续回滚不能把它改回 active。"""
+    conn = _conn(tmp_path)
+    lease = leases.acquire(conn, "path", "T1:a.ts", holder="dev")
+    past = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+    conn.execute("UPDATE leases SET expires_at=? WHERE id=?", (past, lease["id"]))
+    conn.commit()
+
+    assert leases.active(conn, "path", "T1:a.ts") is None
+    # 模拟调用方（如 workflow lifecycle lock）异常回滚。
+    conn.rollback()
+    row = conn.execute(
+        "SELECT status FROM leases WHERE id=?", (lease["id"],)).fetchone()
+    assert row["status"] == "expired"
+
+
 def test_lease_reap_and_fence_monotonic(tmp_path):
     conn = _conn(tmp_path)
     first = leases.acquire(conn, "path", "T1:a.ts", holder="dev")

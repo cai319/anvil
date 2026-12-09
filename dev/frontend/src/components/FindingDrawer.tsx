@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { PocJobsPanel } from "./PocJobsPanel";
+import { FindingArtifactsSection } from "./FindingArtifactsSection";
 import { api, type Finding, type FindingSchema } from "../api/client";
 import { canCloseOnBackdrop } from "../dialogGuard";
 import { useLiveRefresh } from "../useLiveRefresh";
@@ -21,7 +23,7 @@ const DECISION_STATE: Record<string, { label: string; icon: IconName }> = {
   changes_requested: { label: "要求重新评估", icon: "alert" },
 };
 
-export const SEVERITY_LABEL: Record<string, string> = {
+const SEVERITY_LABEL: Record<string, string> = {
   critical: "严重",
   high: "高",
   medium: "中",
@@ -86,7 +88,7 @@ function parseEntryNumber(raw: string): number | null {
  * 是分隔符（或已有换行）。单条内容内部的普通分隔符、内部子列表不会被当作边界。
  * 原始 finding 字段不做修改。
  */
-export function formatFindingEntries(text: string): string {
+function formatFindingEntries(text: string): string {
   if (!text) return text;
   const normalized = text.replace(/\r\n/g, "\n");
   const markerRe = /([（(【\[])\s*(\d+|[一二三四五六七八九十百两]+)\s*([）)】\]])|(\d+|[一二三四五六七八九十百两]+)(\.(?!\d)|[、)])/g;
@@ -471,6 +473,10 @@ export function FindingDrawer({ taskId, findingId, schema, trackerConfigured = f
                 ))}
               </dl>
             </section>
+
+            <FindingArtifactsSection taskId={taskId} findingId={findingId} />
+
+            <PocJobsPanel taskId={taskId} findingId={findingId} />
           </div>
         )}
 

@@ -11,7 +11,7 @@ import sqlite3
 from pathlib import Path
 
 from .. import config
-from ..util import ConflictError, jdumps, jloads, new_id, now_iso
+from ..util import ConflictError, jloads, new_id, now_iso
 from . import knowledge, repo_catalog
 
 
@@ -135,14 +135,6 @@ def list_task_bindings(conn: sqlite3.Connection, task_id: str) -> list[dict]:
     return out
 
 
-def primary_binding(conn: sqlite3.Connection, task_id: str) -> dict | None:
-    row = conn.execute(
-        "SELECT * FROM task_knowledge_repos WHERE task_id=? "
-        "AND status='applied' ORDER BY is_primary DESC, score DESC, repo LIMIT 1",
-        (task_id,)).fetchone()
-    return dict(row) if row is not None else None
-
-
 def _set_primary(conn: sqlite3.Connection, task_id: str, repo: str, *,
                  scope: str, path: str | None = None,
                  mode: str = "bound") -> None:
@@ -248,14 +240,6 @@ def create_local_for_task(conn: sqlite3.Connection, task: dict, *,
     if commit:
         conn.commit()
     return {"repo": name, "repo_id": key, "path": str(local), "scope": "local"}
-
-
-def local_knowledge_path(conn: sqlite3.Connection, task_id: str) -> str:
-    row = conn.execute(
-        "SELECT path FROM task_knowledge_repos WHERE task_id=? AND scope='local' "
-        "AND status='applied' ORDER BY is_primary DESC, score DESC LIMIT 1",
-        (task_id,)).fetchone()
-    return str(row["path"]) if row is not None and row["path"] else ""
 
 
 def rename(conn: sqlite3.Connection, name: str, new_name: str, *,

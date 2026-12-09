@@ -1,4 +1,5 @@
 import type { WorkflowStep } from "./api/client";
+import type { WorkflowStepStatus } from "./generated/statusVocabulary";
 import { workflowSliceState, workflowStepTone, type StatusTone } from "./roleStatus";
 
 const TONE_COLOR: Record<StatusTone, string> = {
@@ -16,13 +17,13 @@ const TONE_BG: Record<StatusTone, string> = {
   gray: "rgba(139,132,150,.14)",
 };
 
-function stepMeta(label: string, status: WorkflowStep["status"]) {
+function stepMeta(label: string, status: WorkflowStepStatus) {
   const tone = workflowStepTone(status);
   return { label, tone, color: TONE_COLOR[tone], bg: TONE_BG[tone] };
 }
 
 /** 工作流步骤状态的展示元数据（图谱与列表共用）；tone 由统一状态函数给出。 */
-export const STATUS_META: Record<WorkflowStep["status"], {
+export const STATUS_META: Record<WorkflowStepStatus, {
   label: string; tone: StatusTone; color: string; bg: string;
 }> = {
   // 橙=处理中，黄=等人工，红=需关注，绿=完成，灰=未开始/结束
@@ -40,6 +41,12 @@ export const WAITING_WAKE_META = {
   color: TONE_COLOR.gray, bg: TONE_BG.gray,
 };
 
+/** 等待 human 回复的 run 用黄色，避免和“空闲等待唤醒”混为一谈。 */
+export const WAITING_HUMAN_META = {
+  label: "等待人工", tone: "yellow" as StatusTone,
+  color: TONE_COLOR.yellow, bg: TONE_BG.yellow,
+};
+
 /** 步骤已派发但 run 处于 suspended：工作流侧也应显示“等待唤醒”。 */
 export function stepWaitingWake(
   step: WorkflowStep | null | undefined,
@@ -48,6 +55,48 @@ export function stepWaitingWake(
   return Boolean(
     step && suspendedStepIds && step.status === "running"
     && suspendedStepIds.has(step.step_id));
+}
+
+/** 步骤的 run 因 @human 问题挂起：显示“等待人工”。 */
+export function stepWaitingHuman(
+  step: WorkflowStep | null | undefined,
+  waitingHumanStepIds?: Set<string>,
+): boolean {
+  return Boolean(
+    step && waitingHumanStepIds && step.status === "running"
+    && waitingHumanStepIds.has(step.step_id));
+}
+
+export interface HumanWaitEvent {
+  kind: string;
+  role?: string | null;
+  ts: string;
+  payload?: Record<string, unknown> | null;
+}
+
+/**
+ * 每个角色最后一条尚未被人类回复的 @human 提及时间。
+ *
+ * - 人类 comment 视为对全任务回复；
+ * - 人类 mention 只回复其 target 角色（回复 PM 不清 developer 的账）；
+ * - 后续角色之间的 mention 不清除等待，避免复核消息把待人工问题掩盖。
+ */
+export function pendingHumanMentions(
+  events: HumanWaitEvent[],
+): Map<string, string> {
+  const pending = new Map<string, string>();
+  for (const event of events) {
+    const payload = event.payload ?? {};
+    const target = typeof payload.target === "string" ? payload.target : null;
+    if (event.kind === "mention" && target === "human"
+      && event.role && event.role !== "human") {
+      pending.set(event.role, event.ts);
+    } else if (event.role === "human") {
+      if (event.kind === "comment") pending.clear();
+      else if (event.kind === "mention" && target) pending.delete(target);
+    }
+  }
+  return pending;
 }
 
 export function displayStepMeta(
@@ -60,22 +109,41 @@ export function displayStepMeta(
   return STATUS_META[step.status];
 }
 
-export function isDoneStatus(status: WorkflowStep["status"]): boolean {
+function isDoneStatus(status: WorkflowStepStatus): boolean {
   return status === "approved" || status === "skipped";
 }
 
-/** 运行期切片生成的步骤带 source_step_id / slice_key。 */
+/** loop header 是聚合节点，不是 slice/步骤；展示与计数时应排除。 */
+export function isLoopHeader(step: WorkflowStep): boolean {
+  return step.slice_kind === "loop_header";
+}
+
+/**
+ * 属于 loop 展开、应在图谱里折叠成“循环节点”的步骤：
+ * - 旧 plan_slices 运行期展开带 source_step_id；
+ * - 新 step 级 loop 展开带 slice_kind=loop_body（header 不折叠，也不单独展示）。
+ */
 export function isDynamicStep(step: WorkflowStep): boolean {
-  return Boolean(step.source_step_id);
+  return Boolean(step.source_step_id) || step.slice_kind === "loop_body";
+}
+
+/** loop 聚合键：旧动态切片用 source_step_id，新 loop-mode 用 loop_id。 */
+export function loopKeyOf(step: WorkflowStep): string {
+  return step.source_step_id || step.loop_id || "";
+}
+
+/** 该步骤所属 cycle。 */
+function cycleKeyOf(step: WorkflowStep): string {
+  return step.cycle_key || "";
 }
 
 /** 该步骤是否允许角色使用运行时只读子代理（subagent_hint）。 */
-export function hasSubagentHint(step: WorkflowStep): boolean {
+function hasSubagentHint(step: WorkflowStep): boolean {
   return Boolean(step.subagent_hint);
 }
 
 /** 把步骤 id 后缀映射成闭环阶段名：scope/execute/verify/fix/verify2/decide。 */
-export function phaseLabel(step: WorkflowStep): string {
+function phaseLabel(step: WorkflowStep): string {
   const suffix = step.step_id.split(".").pop() || "";
   switch (suffix) {
     case "scope": return "范围确认";
@@ -87,7 +155,7 @@ export function phaseLabel(step: WorkflowStep): string {
   }
 }
 
-function groupStatus(steps: WorkflowStep[]): WorkflowStep["status"] {
+function groupStatus(steps: WorkflowStep[]): WorkflowStepStatus {
   // 统一走 roleStatus.workflowSliceState，避免图谱与角色卡片各自维护聚合优先级。
   switch (workflowSliceState(steps).key) {
     case "failed": return "failed";
@@ -99,7 +167,7 @@ function groupStatus(steps: WorkflowStep[]): WorkflowStep["status"] {
   }
 }
 
-export interface LoopGroup {
+interface LoopGroup {
   key: string;
   sourceStepId: string;
   sliceKey: string;
@@ -107,7 +175,7 @@ export interface LoopGroup {
   steps: WorkflowStep[];
   total: number;
   done: number;
-  status: WorkflowStep["status"];
+  status: WorkflowStepStatus;
   /** 本片带 subagent_hint 的步骤数。 */
   subagentCount: number;
   /** 真正处于 running/submitted/rejected/failed 的步骤（无则 null）。 */
@@ -118,19 +186,23 @@ export interface LoopGroup {
   roleSlug: string;
 }
 
-/** 按 source_step_id + slice_key 把动态步骤聚合成“一片”。 */
+/** 按 loop + cycle 把动态步骤聚合成“一片”。 */
 export function groupSliceLoops(steps: WorkflowStep[]): LoopGroup[] {
   const groups = new Map<string, WorkflowStep[]>();
   for (const step of steps) {
     if (!isDynamicStep(step)) continue;
-    const key = `${step.source_step_id}::${step.slice_key ?? ""}`;
+    const key = `${loopKeyOf(step)}::${cycleKeyOf(step)}`;
     const list = groups.get(key);
     if (list) list.push(step);
     else groups.set(key, [step]);
   }
   return [...groups.entries()].map(([key, groupSteps]) => {
     const first = groupSteps[0];
-    const title = (first.title || "").split(" · ")[0] || first.slice_key || first.step_id;
+    const titleParts = (first.title || "").split(" · ");
+    // loop-mode 标题形如「loop · cycle · body」，cycle 名在中间；旧动态切片取前缀。
+    const title = (first.slice_kind === "loop_body"
+      ? (titleParts[1] || cycleKeyOf(first))
+      : titleParts[0]) || cycleKeyOf(first) || first.step_id;
     const active =
       groupSteps.find((s) =>
         s.status === "running" || s.status === "submitted"
@@ -141,8 +213,8 @@ export function groupSliceLoops(steps: WorkflowStep[]): LoopGroup[] {
       ?? null;
     return {
       key,
-      sourceStepId: first.source_step_id || "",
-      sliceKey: first.slice_key || "",
+      sourceStepId: loopKeyOf(first),
+      sliceKey: cycleKeyOf(first),
       title,
       steps: groupSteps,
       total: groupSteps.length,
@@ -157,13 +229,13 @@ export function groupSliceLoops(steps: WorkflowStep[]): LoopGroup[] {
   });
 }
 
-export type SlicePhaseKey = "scope" | "execute" | "verify" | "fix" | "verify2" | "decide";
+type SlicePhaseKey = "scope" | "execute" | "verify" | "fix" | "verify2" | "decide";
 
-export interface SlicePhase {
+interface SlicePhase {
   key: SlicePhaseKey;
   label: string;
   steps: WorkflowStep[];
-  status: WorkflowStep["status"];
+  status: WorkflowStepStatus;
   done: number;
   total: number;
   /** 该阶段内带 subagent_hint 的步骤数。 */
@@ -216,6 +288,10 @@ export function slicePhases(group: LoopGroup): SlicePhase[] {
 
 export interface LoopSummary {
   sourceStepId: string;
+  /** 嵌套 loop 的父 loop；顶层为 null。 */
+  parentSourceStepId: string | null;
+  /** 嵌套层级：顶层 loop 为 0。 */
+  depth: number;
   groups: LoopGroup[];
   totalSlices: number;
   doneSlices: number;
@@ -223,24 +299,28 @@ export interface LoopSummary {
   doneSteps: number;
   /** 循环内带 subagent_hint 的步骤数。 */
   subagentCount: number;
-  status: WorkflowStep["status"];
+  status: WorkflowStepStatus;
   currentGroup: LoopGroup | null;
   currentStep: WorkflowStep | null;
   currentPhase: string;
   currentProgress: string;
 }
 
-/** 每个 plan_slices 步骤对应一个循环；图谱里只画一个循环节点。 */
+/** 每个 loop（旧 plan_slices 或新 loop-mode）对应一个循环节点。 */
 export function summarizeLoops(steps: WorkflowStep[]): LoopSummary[] {
   const bySource = new Map<string, WorkflowStep[]>();
   for (const step of steps) {
     if (!isDynamicStep(step)) continue;
-    const source = step.source_step_id || "";
+    const source = loopKeyOf(step);
     const list = bySource.get(source);
     if (list) list.push(step);
     else bySource.set(source, [step]);
   }
-  return [...bySource.entries()].map(([sourceStepId, sourceSteps]) => {
+  const headerById = new Map<string, WorkflowStep>();
+  for (const step of steps) {
+    if (step.slice_kind === "loop_header") headerById.set(step.step_id, step);
+  }
+  const summaries = [...bySource.entries()].map(([sourceStepId, sourceSteps]) => {
     const groups = groupSliceLoops(sourceSteps);
     const currentGroup =
       groups.find((g) => g.status === "running" || g.status === "rejected")
@@ -250,6 +330,8 @@ export function summarizeLoops(steps: WorkflowStep[]): LoopSummary[] {
     const currentStep = currentGroup?.current ?? null;
     return {
       sourceStepId,
+      parentSourceStepId: null as string | null,
+      depth: 0,
       groups,
       totalSlices: groups.length,
       doneSlices: groups.filter((g) => g.status === "approved").length,
@@ -263,4 +345,29 @@ export function summarizeLoops(steps: WorkflowStep[]): LoopSummary[] {
       currentProgress: currentGroup ? `${currentGroup.done}/${currentGroup.total}` : "0/0",
     };
   });
+  // 嵌套 loop：header 的 parent_slice_id 指向外层 loop header。
+  const known = new Set(summaries.map((s) => s.sourceStepId));
+  const parentOf = new Map<string, string | null>();
+  for (const summary of summaries) {
+    const parent = headerById.get(summary.sourceStepId)?.parent_slice_id ?? null;
+    parentOf.set(summary.sourceStepId, parent && known.has(parent) ? parent : null);
+  }
+  const depthOf = (source: string): number => {
+    let depth = 0;
+    let cur = parentOf.get(source) ?? null;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      depth += 1;
+      cur = parentOf.get(cur) ?? null;
+    }
+    return depth;
+  };
+  return summaries
+    .map((summary) => ({
+      ...summary,
+      parentSourceStepId: parentOf.get(summary.sourceStepId) ?? null,
+      depth: depthOf(summary.sourceStepId),
+    }))
+    .sort((a, b) => a.depth - b.depth);
 }

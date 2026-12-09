@@ -4,12 +4,15 @@ from __future__ import annotations
 import json
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from .. import config, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..util import ConflictError
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 def _public_mcp(server: dict | None) -> dict | None:
@@ -197,8 +200,10 @@ async def import_skills(
     auth: Auth = Depends(require_human),
 ):
     uploads, rel_paths = await _read_uploads(files, paths)
+    # 同步 DB/文件导入放到线程池，避免阻塞事件循环（SSE/读接口保持响应）。
     try:
-        return services.tool_import.import_skills(
+        return await run_in_threadpool(
+            services.tool_import.import_skills,
             conn, runtime, uploads, rel_paths, overwrite=overwrite)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
@@ -216,8 +221,10 @@ async def import_mcp(
     auth: Auth = Depends(require_human),
 ):
     uploads, rel_paths = await _read_uploads(files, paths)
+    # 同步 DB/文件导入放到线程池，避免阻塞事件循环（SSE/读接口保持响应）。
     try:
-        return services.tool_import.import_mcp(
+        return await run_in_threadpool(
+            services.tool_import.import_mcp,
             conn, runtime, uploads, rel_paths, overwrite=overwrite)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))

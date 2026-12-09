@@ -4,29 +4,22 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .workflow_payload import normalize_weight, normalize_workflow_payload
+from .status_vocab import (
+    CLAIM_STATUSES,
+    ROLE_RUNTIME_STATUSES,
+    TASK_ROLE_STATES,
+    WORKFLOW_STATUSES,
+    RunStatus,
+    TaskStatus,
+    WorkflowStepStatus,
+)
+from .workflow_payload import normalize_workflow_payload
+from .public_contract import LEGACY_CYCLE_INPUT_HINT, strip_deprecated_cycle_fields
 
-
-class TaskStatus(str, Enum):
-    todo = "todo"
-    in_progress = "in_progress"
-    in_review = "in_review"
-    done = "done"
-    closed = "closed"
-
-
-class RunStatus(str, Enum):
-    created = "created"
-    projecting = "projecting"
-    running = "running"
-    submitted = "submitted"
-    reviewing = "reviewing"
-    suspended = "suspended"
-    completed = "completed"
-    failed = "failed"
-    abandoned = "abandoned"
+# TaskStatus / RunStatus / WorkflowStepStatus 由 anvil.status_vocab 定义并在此
+# 重新导出，保证旧导入路径 (`anvil.schemas.RunStatus`) 继续可用。
 
 
 class RuntimeStatus(str, Enum):
@@ -138,7 +131,12 @@ class TaskIn(BaseModel):
     created_by: str | None = None
     parent_id: str | None = None
     parent_step_id: str | None = None
+    artifact_step_id: str | None = None
+    blocking_step_id: str | None = None
+    reason: str | None = None
     due_at: str | None = None
+    template: Literal["artifact-sync"] | None = None
+    ttl: int | None = None
     depends_on: list[str] = Field(default_factory=list)
     knowledge_repos: list[str | KnowledgeRepoIn] | None = None
     issue_board_enabled: bool = False
@@ -161,6 +159,63 @@ class TaskPatch(BaseModel):
     issue_board_enabled: bool | None = None
 
 
+DeliverableKindLiteral = Literal["file", "url", "artifact", "note"]
+
+
+class DeliverableIn(BaseModel):
+    """显式登记交付件；ref 是路径或 URL，kind=url 时必须是 http(s)。"""
+
+    kind: DeliverableKindLiteral = "file"
+    title: str = Field(max_length=240)
+    description: str = Field(default="", max_length=2000)
+    ref: str = Field(max_length=2000)
+    step_id: str | None = Field(default=None, max_length=120)
+    finding_id: str | None = Field(default=None, max_length=120)
+
+    @field_validator("title", "ref")
+    @classmethod
+    def _non_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def _strip_description(cls, value: str) -> str:
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _url_scheme(self) -> "DeliverableIn":
+        if self.kind == "url" and not self.ref.startswith(("http://", "https://")):
+            raise ValueError("url deliverable requires an http(s) ref")
+        return self
+
+
+class DeliverablePatch(BaseModel):
+    kind: DeliverableKindLiteral | None = None
+    title: str | None = Field(default=None, max_length=240)
+    description: str | None = Field(default=None, max_length=2000)
+    ref: str | None = Field(default=None, max_length=2000)
+    step_id: str | None = Field(default=None, max_length=120)
+    finding_id: str | None = Field(default=None, max_length=120)
+
+    @field_validator("title", "ref")
+    @classmethod
+    def _non_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def _strip_description(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
+
 class TaskWorkspaceOut(BaseModel):
     source_repo: str | None = None
     path: str | None = None
@@ -176,7 +231,7 @@ class WorkspaceRefOut(BaseModel):
 
 class TaskRoleClaimOut(BaseModel):
     role_slug: str
-    status: str
+    status: Literal[*CLAIM_STATUSES]
     summary: str | None = None
     run_id: str | None = None
     claimed_at: str | None = None
@@ -217,6 +272,7 @@ class RunOut(BaseModel):
     profile_snapshot: str | None = None
     worktree_path: str | None = None
     native_session_id: str | None = None
+    sandbox_instance_id: str | None = None
     log_path: str | None = None
     prompt: str | None = None
     started_at: str | None = None
@@ -225,9 +281,11 @@ class RunOut(BaseModel):
     workflow_id: str | None = None
     timeout_seconds: int | None = None
     failure_class: str | None = None
+    failure_message: str | None = None
+    suspend_kind: str | None = None
     context_reset_count: int = 0
     context_rotation_count: int = 0
-    slice_key: str | None = None
+    cycle_key: str | None = None
     wake_note: str | None = None
     dispatch_id: str | None = None
     origin: str | None = None
@@ -299,6 +357,19 @@ class PendingRevisionOut(BaseModel):
     created_by: str | None = None
 
 
+class StepDelegationBlockOut(BaseModel):
+    """父 step 卡片上的阻塞委派：谁在修哪个产物、阻塞哪个步骤（#37）。"""
+
+    task_id: str
+    title: str | None = None
+    status: str | None = None
+    assignee: str | None = None
+    artifact_step_id: str | None = None
+    artifact_step_title: str | None = None
+    blocking_step_id: str | None = None
+    lineage: str | None = None
+
+
 class WorkflowStepOut(BaseModel):
     workflow_id: str
     step_id: str
@@ -321,7 +392,15 @@ class WorkflowStepOut(BaseModel):
     rework_count: int = 0
     feedback: str | None = None
     source_step_id: str | None = None
-    slice_key: str | None = None
+    stage: str | None = None
+    # slice/cycle/loop 读模型（issue #25）：loop-mode 展开后的行坐标。
+    cycle_key: str | None = None
+    loop_id: str | None = None
+    loop_header_id: str | None = None
+    body_step_id: str | None = None
+    parent_slice_id: str | None = None
+    slice_kind: Literal["plain", "loop_body", "loop_header"] = "plain"
+    slice_index: int | None = None
     plan_json: str | None = None
     decision_authority: Literal["ai", "human", "joint", ""] | None = None
     risk_level: str | None = None
@@ -335,9 +414,17 @@ class WorkflowStepOut(BaseModel):
     packet_id: str | None = None
     submitted_at: str | None = None
     scope_paths: list[str] = Field(default_factory=list)
+    slice_lock: dict | None = None
+    slice_replan: dict | None = None
+    # #33 设计步骤产物门禁：artifact spec 与最近一次共享分支校验结果。
+    artifact: dict | None = None
+    artifact_verification: dict | None = None
+    # #37 可观测性：仍阻塞本 step 的委派（含 artifact 血缘）。
+    blocked_by: list[StepDelegationBlockOut] = Field(default_factory=list)
+    diff_stats: dict = Field(default_factory=dict)
     lease_id: str | None = None
     fence_token: int = 0
-    status: str
+    status: WorkflowStepStatus
     run_id: str | None = None
     summary: str | None = None
     started_at: str | None = None
@@ -348,16 +435,96 @@ class WorkflowStepOut(BaseModel):
     lease_fence: int | None = None
 
 
+class SliceCriteriaOut(BaseModel):
+    """slice 首轮结构化 comment 里细化出的准则；缺失只提醒，不阻断提交。"""
+
+    present: bool = False
+    entry: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    invalid: bool = False
+    warning: str | None = None
+
+
+class WorkflowSliceOut(BaseModel):
+    """一个 slice（workflow_steps 行）；不含多个逻辑 step。"""
+
+    step_id: str
+    title: str | None = None
+    role_slug: str | None = None
+    cycle_key: str | None = None
+    loop_id: str | None = None
+    loop_header_id: str | None = None
+    body_step_id: str | None = None
+    parent_slice_id: str | None = None
+    slice_kind: Literal["plain", "loop_body", "loop_header"] = "plain"
+    slice_index: int = 0
+    status: str = "pending"
+    run_id: str | None = None
+    context_key: str | None = None
+    # 该 slice 当前 pending 的人工决策 id。
+    pending_decision_id: str | None = None
+    updated_at: str | None = None
+    # T15：所属 cycle 的规格（含交付物/验收/阶段/阻塞）。
+    cycle_spec: dict | None = None
+    # T16：slice 自己细化后的入口/验收准则（缺失带非阻断 warning）。
+    criteria: SliceCriteriaOut | None = None
+
+
+class WorkflowCycleOut(BaseModel):
+    cycle_key: str
+    title: str | None = None
+    loop_id: str | None = None
+    status: str = "pending"
+    slice_count: int = 0
+    done_count: int = 0
+    pending_decision_count: int = 0
+    # 审批/读模型：cycle 交付物与验收（schema_version=2 必填）。
+    delivers: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    # T15/T16：cycle 入口准则，与 slice 细化准则一起展示。
+    entry: list[str] = Field(default_factory=list)
+    # cycle 间阻塞关系（T14）：同 loop 内更早的 cycle key。
+    blocked_by: list[str] = Field(default_factory=list)
+    # refactor loop 的阶段：expand → migrate → contract（其他 kind 为 None）。
+    phase: Literal["expand", "migrate", "contract"] | None = None
+
+
+class WorkflowLoopOut(BaseModel):
+    loop_id: str
+    kind: Literal["delivery", "verification", "integration", "refactor"] | None = None
+    parent_loop_id: str | None = None
+    depth: int = 0
+    status: str = "pending"
+    cycles: list[str] = Field(default_factory=list)
+    body: list[str] = Field(default_factory=list)
+    concurrency: Literal["serial", "parallel"] = "serial"
+    # 嵌套 loop：外层 loop 的计数覆盖整棵子树。
+    slice_count: int = 0
+    done_count: int = 0
+    pending_decision_count: int = 0
+
+
+class WorkflowSlicesOut(BaseModel):
+    workflow_id: str
+    task_id: str
+    loops: list[WorkflowLoopOut] = Field(default_factory=list)
+    cycles: list[WorkflowCycleOut] = Field(default_factory=list)
+    slices: list[WorkflowSliceOut] = Field(default_factory=list)
+
+
 class WorkflowOut(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _normalize_payload(cls, data):
         """兼容历史/Agent 写入的非标准形状；响应序列化不再因字段形状 500。"""
-        return normalize_workflow_payload(data) if isinstance(data, dict) else data
+        if not isinstance(data, dict):
+            return data
+        # T46 contract：公开输出只留 cycle_key（含 definition 内的旧字段）。
+        return strip_deprecated_cycle_fields(normalize_workflow_payload(data))
 
     id: str
     task_id: str
-    status: Literal["running", "done", "failed", "terminated"]
+    status: Literal[*WORKFLOW_STATUSES]
     created_by: str | None = None
     created_at: str
     approved_at: str | None = None
@@ -434,6 +601,34 @@ class WorkflowMetricsTokensOut(BaseModel):
     task_records: int = 0
 
 
+class WorkflowMetricsStageSlotOut(BaseModel):
+    decide_steps: int = 0
+    runs: int = 0
+    workflows: int = 0
+    by_role: dict[str, int] = Field(default_factory=dict)
+
+
+class WorkflowMetricsDelegationRequestsOut(BaseModel):
+    pending: int = 0
+    consumed: int = 0
+    cancelled: int = 0
+
+
+class WorkflowMetricsDelegationsOut(BaseModel):
+    """委派/产物可观测性指标（#37）。"""
+
+    total: int = 0
+    post_approval_artifact_sync: int = 0
+    create_blocked: int = 0
+    requests: WorkflowMetricsDelegationRequestsOut = Field(
+        default_factory=WorkflowMetricsDelegationRequestsOut)
+    starvation_seconds: float = 0.0
+    max_starvation_seconds: float = 0.0
+    request_create_latency_seconds: float = 0.0
+    avg_request_create_seconds: float = 0.0
+    max_request_create_seconds: float = 0.0
+
+
 class WorkflowMetricsOut(BaseModel):
     workflow_id: str
     task_id: str
@@ -453,6 +648,10 @@ class WorkflowMetricsOut(BaseModel):
         default_factory=WorkflowMetricsWaitingOut)
     evidence: WorkflowMetricsEvidenceOut = Field(
         default_factory=WorkflowMetricsEvidenceOut)
+    delegations: WorkflowMetricsDelegationsOut = Field(
+        default_factory=WorkflowMetricsDelegationsOut)
+    stage_slot: WorkflowMetricsStageSlotOut = Field(
+        default_factory=WorkflowMetricsStageSlotOut)
     tokens: WorkflowMetricsTokensOut = Field(default_factory=WorkflowMetricsTokensOut)
 
 
@@ -466,7 +665,7 @@ class WorkflowGraphNodeOut(BaseModel):
     decision_authority: str = ""
     status: str | None = None
     run_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
     source_step_id: str | None = None
     rework_count: int = 0
     origin: str
@@ -489,15 +688,7 @@ class WorkflowGraphOut(BaseModel):
 
 
 class WorkflowHistoryOut(BaseModel):
-    @model_validator(mode="before")
-    @classmethod
-    def _normalize_weight(cls, data):
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        out["weight"] = normalize_weight(out.get("weight"))
-        return out
-
+    # weight 已在 services.workflow.list_for_task 经单一入口归一化，此处不再重复。
     id: str
     task_id: str
     status: str
@@ -517,7 +708,25 @@ class WorkflowHistoryOut(BaseModel):
     finished_at: str | None = None
     step_count: int = 0
     approved_count: int | None = None
+    # 有步骤的 run 正 suspended 等待 human 回复（否则历史行只显示“执行中”）。
+    waiting_human_count: int = 0
     metrics: WorkflowMetricsOut | None = None
+
+
+class TaskWeightOut(BaseModel):
+    """任务级流程强度覆盖（POST/DELETE /tasks/{tid}/workflow-weight）。
+
+    Every key is emitted by ``services.weights.set_task_weight`` (nullable
+    values stay ``null``), so the response shape is fixed and the frontend can
+    use the generated type directly instead of wrapping it in ``Required<>``.
+    """
+
+    task_id: str
+    weight: Literal["light", "standard", "strict"] | None
+    requires_restart: bool
+    running_workflow_id: str | None
+    running_execution_no: int | None
+    running_weight: Literal["light", "standard", "strict"] | None
 
 
 class TaskOut(BaseModel):
@@ -557,8 +766,11 @@ class TaskOut(BaseModel):
     created_by: str | None = None
     parent_id: str | None = None
     parent_step_id: str | None = None
+    artifact_step_id: str | None = None
+    blocking_step_id: str | None = None
+    reason: str | None = None
     source_task_id: str | None = None
-    source_slice_key: str | None = None
+    source_cycle_key: str | None = None
     source_step_id: str | None = None
     source_workflow_id: str | None = None
     requested_by: str | None = None
@@ -602,6 +814,7 @@ class FindingOut(BaseModel):
     trigger_point: str
     poc_status: str
     poc: str
+    verification: dict | None = None
     fix_priority: str
     fix_suggestion: str
     confidence: int = 0
@@ -810,7 +1023,7 @@ class SubagentRecordOut(BaseModel):
     proc_generation: int | None = None
     native_session_id: str | None = None
     parent_tool_use_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
     step_id: str | None = None
     interrupt_reason: str | None = None
 
@@ -836,8 +1049,9 @@ class ContextManifestOut(BaseModel):
     run_id: str | None = None
     role_slug: str
     task_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
     kind: str
+    stage: str | None = None
     budget_chars: int = 0
     total_chars: int = 0
     blocks: list[ContextManifestBlockOut] = Field(default_factory=list)
@@ -846,18 +1060,43 @@ class ContextManifestOut(BaseModel):
 
 
 class TimelineEventOut(BaseModel):
+    """Task timeline row; ``tasks._timeline_row`` always emits every key."""
+
     key: str
     ts: str
     kind: str
-    role: str | None = None
-    task_id: str | None = None
+    role: str | None
+    task_id: str | None
+    run_id: str | None
+    seq: int | None
+    workflow_id: str | None
+    step_id: str | None
+    cycle_key: str | None
+    execution_no: int | None
+    payload: dict[str, Any]
+
+
+class DecisionRequestOut(BaseModel):
+    """Slice 级人工决策请求；questions 为空表示通用回复卡。"""
+
+    id: str
+    task_id: str
+    workflow_id: str
+    execution_no: int = 1
+    slice_id: str
+    role_slug: str | None = None
+    slice_title: str | None = None
+    parent_slice_id: str | None = None
+    cycle_key: str | None = None
+    loop_id: str | None = None
     run_id: str | None = None
-    seq: int | None = None
-    workflow_id: str | None = None
-    step_id: str | None = None
-    slice_key: str | None = None
-    execution_no: int | None = None
-    payload: dict[str, Any] = Field(default_factory=dict)
+    questions: list[dict[str, Any]] = Field(default_factory=list)
+    state: Literal["pending", "answered", "superseded", "cancelled"] = "pending"
+    answer: Any = None
+    answered_by: str | None = None
+    created_at: str
+    answered_at: str | None = None
+    superseded_by: str | None = None
 
 
 class LeaseRecordOut(BaseModel):
@@ -896,7 +1135,7 @@ class TaskLeasesOut(BaseModel):
 class RoleTaskContextOut(BaseModel):
     context_key: str | None = None
     task_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
     slice_title: str | None = None
     task_title: str
     task_status: str | None = None
@@ -912,7 +1151,7 @@ class RoleTaskContextOut(BaseModel):
 class RoleQueueItemOut(BaseModel):
     run_id: str | None = None
     task_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
 
 
 class RoleQueueTaskOut(BaseModel):
@@ -925,7 +1164,7 @@ class RoleQueueTaskOut(BaseModel):
 
 class RoleQueueContextOut(BaseModel):
     task_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
     count: int = 0
     ahead_count: int = 0
 
@@ -960,16 +1199,16 @@ class TaskRefOut(BaseModel):
 class RoleRuntimeStatusOut(BaseModel):
     role_slug: str
     alive: bool = False
-    status: str = "dead"
+    status: Literal[*ROLE_RUNTIME_STATUSES] = "dead"
     busy_since: str | None = None
     pid: int | None = None
     session_id: str | None = None
     current_task_id: str | None = None
     current_run_id: str | None = None
     current_step_id: str | None = None
-    current_slice_key: str | None = None
+    current_cycle_key: str | None = None
     context_task_id: str | None = None
-    context_slice_key: str | None = None
+    context_cycle_key: str | None = None
     context_key: str | None = None
     switching: bool = False
     queue_len: int = 0
@@ -1000,6 +1239,48 @@ class RoleRuntimeStatusOut(BaseModel):
     contexts: list[RoleTaskContextOut] = Field(default_factory=list)
 
 
+class DelegationRequestIn(BaseModel):
+    """结构化委派请求：不创建 tasks 行，只唤醒父 step 角色。"""
+    parent_step_id: str
+    assignee: str
+    artifact_step_id: str | None = None
+    blocking_step_id: str | None = None
+    scope_paths: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    title: str | None = None
+    description: str | None = None
+    reason: str | None = None
+    ttl: int | None = None
+    template: Literal["artifact-sync"] | None = None
+
+
+class DelegationRequestOut(BaseModel):
+    id: str
+    task_id: str
+    workflow_id: str | None = None
+    parent_step_id: str
+    assignee: str
+    artifact_step_id: str | None = None
+    blocking_step_id: str | None = None
+    artifact_step_title: str | None = None
+    blocking_step_title: str | None = None
+    lineage: str | None = None
+    scope_paths: list[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
+    title: str | None = None
+    description: str | None = None
+    reason: str | None = None
+    ttl_seconds: int | None = None
+    due_at: str | None = None
+    requested_by: str | None = None
+    status: str = "pending"
+    created_task_id: str | None = None
+    consumed_at: str | None = None
+    consumed_by: str | None = None
+    created_at: str
+    updated_at: str
+
+
 class DelegationOut(BaseModel):
     """委派工单：声明前端/CLI 使用的稳定字段；其余 task 列透传。"""
     model_config = ConfigDict(extra="allow")
@@ -1011,6 +1292,12 @@ class DelegationOut(BaseModel):
     parent_id: str | None = None
     parent_step_id: str | None = None
     step_title: str | None = None
+    artifact_step_id: str | None = None
+    blocking_step_id: str | None = None
+    artifact_step_title: str | None = None
+    blocking_step_title: str | None = None
+    lineage: str | None = None
+    reason: str | None = None
     created_by: str | None = None
     assignee: str | None = None
     assignees: list[str] = Field(default_factory=list)
@@ -1021,6 +1308,8 @@ class DelegationOut(BaseModel):
     run_id: str | None = None
     run_status: str | None = None
     run_failure_class: str | None = None
+    run_failure_message: str | None = None
+    run_suspend_kind: str | None = None
     submitted_summary: str | None = None
     created_at: str
     updated_at: str
@@ -1034,7 +1323,7 @@ class TaskDispatchOut(BaseModel):
     source_task_id: str
     source_workflow_id: str | None = None
     source_step_id: str | None = None
-    source_slice_key: str | None = None
+    source_cycle_key: str | None = None
     requester_run_id: str | None = None
     requested_by: str | None = None
     target_task_id: str
@@ -1055,15 +1344,13 @@ class TaskDispatchOut(BaseModel):
 
 
 class TaskRoleStateOut(BaseModel):
+    """Derived per-role task state; ``derive_task_role_state`` emits every key."""
+
     role_slug: str
-    state: Literal[
-        "working", "closed", "done", "rework", "failed", "queued", "retry",
-        "waiting_human", "not_involved", "released", "return_pending", "idle",
-        "todo",
-    ]
-    queued: int = 0
-    working_here: bool = False
-    busy_elsewhere: bool = False
+    state: Literal[*TASK_ROLE_STATES]
+    queued: int
+    working_here: bool
+    busy_elsewhere: bool
 
 
 class TaskRoleStatesOut(BaseModel):
@@ -1093,6 +1380,12 @@ class TaskChildOut(BaseModel):
     created_by: str | None = None
     parent_step_id: str | None = None
     step_title: str | None = None
+    artifact_step_id: str | None = None
+    blocking_step_id: str | None = None
+    artifact_step_title: str | None = None
+    blocking_step_title: str | None = None
+    lineage: str | None = None
+    reason: str | None = None
     due_at: str | None = None
     acceptance: list[str] = Field(default_factory=list)
     scope_paths: list[str] = Field(default_factory=list)
@@ -1101,11 +1394,15 @@ class TaskChildOut(BaseModel):
     run_id: str | None = None
     run_status: str | None = None
     run_failure_class: str | None = None
+    run_failure_message: str | None = None
+    run_suspend_kind: str | None = None
     blocking: bool = False
     dispatch_status: str | None = None
     return_pending: bool = False
     return_context_key: str | None = None
     returned_at: str | None = None
+    blocked_reason: str | None = None
+    blocked_since: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
     raw: dict[str, Any] = Field(default_factory=dict)
@@ -1219,12 +1516,20 @@ class MemoryAppendIn(BaseModel):
 
 
 class NoteWriteIn(BaseModel):
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_legacy_slice_key(cls, data):
+        """v1.71 #182：legacy ``slice_key`` 输入显式拒绝（模型里不再声明该字段）。"""
+        if isinstance(data, dict) and "slice_key" in data:
+            raise ValueError(LEGACY_CYCLE_INPUT_HINT)
+        return data
+
     path: str
     content: str
     kind: str | None = None
     scope: str | None = None
     task_id: str | None = None
-    slice_key: str | None = None
+    cycle_key: str | None = None
     source_task: str | None = None
     tags: list[str] = Field(default_factory=list)
     repo: str | None = None
@@ -1260,3 +1565,106 @@ class LessonIn(BaseModel):
 
 class InstructionIn(BaseModel):
     content: str
+
+
+class ReconcileExpiredTokenOut(BaseModel):
+    role_slug: str
+    expires_at: str
+
+
+class ReconcileRunOut(BaseModel):
+    run_id: str
+    role_slug: str | None = None
+    task_id: str | None = None
+    status: str
+    started_at: str | None = None
+    suspend_kind: str | None = None
+
+
+class ReconcileWorkflowOut(BaseModel):
+    workflow_id: str
+    task_id: str
+    status: str
+    updated_at: str | None = None
+
+
+class ReconcileRuntimeRefOut(BaseModel):
+    role_slug: str
+    task_key: str
+    runtime_id: str
+    runtime_status: str | None = None
+    runtime_enabled: int | None = None
+
+
+class ReconcileStateDriftOut(BaseModel):
+    kind: str
+    run_id: str
+    role_slug: str | None = None
+    task_id: str | None = None
+    run_status: str
+    task_status: str
+
+
+class ReconcileCountsOut(BaseModel):
+    expired_role_tokens: int = 0
+    stale_runs: int = 0
+    stale_workflows: int = 0
+    missing_or_disabled_runtimes: int = 0
+    legacy_context_slots: int = 0
+    state_drift: int = 0
+
+
+class ReconcileReportOut(BaseModel):
+    ok: bool
+    stale_hours: float
+    checked_at: str
+    counts: ReconcileCountsOut
+    expired_role_tokens: list[ReconcileExpiredTokenOut] = Field(default_factory=list)
+    stale_runs: list[ReconcileRunOut] = Field(default_factory=list)
+    stale_workflows: list[ReconcileWorkflowOut] = Field(default_factory=list)
+    missing_or_disabled_runtimes: list[ReconcileRuntimeRefOut] = Field(
+        default_factory=list)
+    state_drift: list[ReconcileStateDriftOut] = Field(default_factory=list)
+
+
+class ReconcileRepairOut(BaseModel):
+    action: str
+    changed: int
+    before: ReconcileReportOut
+    after: ReconcileReportOut
+
+
+class RuntimeCanaryOut(BaseModel):
+    runtime_id: str | None = None
+    cli_version: str
+    policy_digest: str | None = None
+    os: str
+    sandbox_backend: str
+    ok: int
+    skipped: int = 0
+    detail: str | None = None
+    checked_at: str
+
+
+class RuntimeCompatibilityItemOut(BaseModel):
+    runtime_id: str
+    display_name: str
+    enabled: bool
+    runtime_status: str | None = None
+    detected_version: str | None = None
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+    compatibility: Literal["ok", "missing", "stale", "failed"]
+    canaries: list[RuntimeCanaryOut] = Field(default_factory=list)
+
+
+class RuntimeCompatibilityGateOut(BaseModel):
+    ok: bool
+    missing: list[str] = Field(default_factory=list)
+    stale: list[str] = Field(default_factory=list)
+    failed: list[str] = Field(default_factory=list)
+
+
+class RuntimeCompatibilityMatrixOut(BaseModel):
+    generated_at: str
+    runtimes: list[RuntimeCompatibilityItemOut] = Field(default_factory=list)
+    gate: RuntimeCompatibilityGateOut
