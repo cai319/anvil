@@ -108,7 +108,9 @@ from anvil import api_models
 # Recaptured for ticket 05: TimelineEventOut gains additive thread_id/reply_to
 # (threaded replies read model); no route or response-model count change.
 # Recaptured again after merging ticket 06 (message-level edit/withdraw).
-OPENAPI_SHA256 = "5f3f227eccf2e4864fdbd0c76f813dbc7acdf0a0c8efdf61f797950fa590d33e"
+# Recaptured for v1.83.2: version-pinned `info.version` only; the mention
+# delivery contract adds event-catalog payload fields, not routes or models.
+OPENAPI_SHA256 = "bf7e106057df3407a6d1cd15d27a2d37b59b487640f3d13e25e78fb9610855c8"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
