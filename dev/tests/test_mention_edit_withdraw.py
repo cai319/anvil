@@ -13,10 +13,12 @@ import json
 import pytest
 
 from anvil.db import connect
+from anvil.services import agent_inbox, mentions
 from anvil.services import human_todos
 from anvil.services import mention_lifecycle
 from anvil.services import tasks as tasks_service
 from anvil.util import ConflictError
+from anvil.util import now_iso
 
 OLD = "2020-01-01T00:00:00+00:00"
 VALID_BLOCK = (
@@ -286,3 +288,156 @@ def test_sync_does_not_resurrect_a_withdrawn_todo(conn, monkeypatch,
     human_todos.sync(conn)
 
     assert human_todos.list_open(conn, task_id="T-1") == []
+
+
+# ---------------------------------------------------------------------------
+# Message level: one activity + N deliveries (ticket 06)
+# ---------------------------------------------------------------------------
+
+def _multi(conn, recipients=("qa", "dev"), *, sender="pm",
+           message="请会签") -> int:
+    result = mentions.send(
+        conn, task_id="T-1", sender=sender, body=message,
+        mentions=list(recipients))
+    return int(result["activity_id"])
+
+
+def _delivery(conn, activity_id: int, role: str):
+    return conn.execute(
+        "SELECT * FROM mention_deliveries WHERE activity_id=? AND role_slug=?",
+        (activity_id, role)).fetchone()
+
+
+def _states(conn, activity_id: int) -> dict[str, str]:
+    return {str(r["role_slug"]): str(r["state"]) for r in conn.execute(
+        "SELECT role_slug, state FROM mention_deliveries WHERE activity_id=?",
+        (activity_id,)).fetchall()}
+
+
+def test_withdraw_is_message_level_and_suppresses_every_recipient(conn):
+    activity_id = _multi(conn)
+
+    tasks_service.withdraw_mention(conn, activity_id, actor="pm")
+
+    payload = _payload(conn, activity_id)
+    assert payload["withdrawn_at"]
+    assert payload["withdrawn_by"] == "pm"
+    assert _states(conn, activity_id) == {"qa": "suppressed", "dev": "suppressed"}
+    # The message leaves every recipient's pull surfaces.
+    assert mentions.pending(conn, "qa") == []
+    assert mentions.pending(conn, "dev") == []
+    assert agent_inbox.unread_count(conn, "qa", "T-1") == 0
+    assert agent_inbox.unread_count(conn, "dev", "T-1") == 0
+
+
+def test_withdraw_mixed_human_and_role_message(conn):
+    from anvil.services import inbox as inbox_service
+
+    result = mentions.send(
+        conn, task_id="T-1", sender="pm", body="请确认",
+        mentions=["human", "qa"], intent_flags={"need_reply": True})
+    activity_id = int(result["activity_id"])
+    assert inbox_service.collect(conn)["count"] == 1
+
+    tasks_service.withdraw_mention(conn, activity_id, actor="pm")
+
+    assert _states(conn, activity_id) == {
+        "human": "suppressed", "qa": "suppressed"}
+    assert inbox_service.collect(conn)["count"] == 0
+    assert mentions.pending(conn, "qa") == []
+
+
+def test_withdraw_suppresses_retry_exhausted_deliveries_too(conn):
+    activity_id = _multi(conn)
+    delivery = _delivery(conn, activity_id, "qa")
+    mentions.mark(conn, delivery["id"], mentions.UNDELIVERABLE)
+
+    tasks_service.withdraw_mention(conn, activity_id, actor="pm")
+
+    assert _states(conn, activity_id) == {
+        "qa": "suppressed", "dev": "suppressed"}
+
+
+def test_withdraw_does_not_wake_suppressed_recipients(conn):
+    activity_id = _multi(conn)
+    tasks_service.withdraw_mention(conn, activity_id, actor="pm")
+
+    report = mentions.process_due(conn, now=now_iso())
+
+    assert report["attempted"] == 0
+    assert _states(conn, activity_id) == {"qa": "suppressed", "dev": "suppressed"}
+
+
+@pytest.mark.parametrize("received", [mentions.READ, mentions.ANSWERED])
+def test_any_recipient_response_blocks_withdraw(conn, received):
+    activity_id = _multi(conn)
+    delivery = _delivery(conn, activity_id, "qa")
+    mentions.mark(conn, delivery["id"], received, by="qa")
+
+    with pytest.raises(ConflictError):
+        tasks_service.withdraw_mention(conn, activity_id, actor="pm")
+
+    assert "withdrawn_at" not in _payload(conn, activity_id)
+    # Nothing else was suppressed: an unresponded recipient keeps its delivery.
+    assert _states(conn, activity_id) == {"qa": received, "dev": "pending"}
+
+
+def test_edit_updates_the_body_every_recipient_reads(conn):
+    activity_id = _multi(conn)
+
+    tasks_service.edit_mention(
+        conn, activity_id, actor="pm", message="更新后的会签")
+
+    assert _payload(conn, activity_id)["message"] == "更新后的会签"
+    assert _payload(conn, activity_id)["recipients"] == ["qa", "dev"]
+    for role in ("qa", "dev"):
+        pending = mentions.pending(conn, role)
+        assert [p["message"] for p in pending] == ["更新后的会签"]
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM activities WHERE kind='mention'"
+    ).fetchone()["n"] == 1
+
+
+@pytest.mark.parametrize("received", [mentions.READ, mentions.ANSWERED])
+def test_any_recipient_response_blocks_edit(conn, received):
+    activity_id = _multi(conn)
+    delivery = _delivery(conn, activity_id, "dev")
+    mentions.mark(conn, delivery["id"], received, by="dev")
+
+    with pytest.raises(ConflictError):
+        tasks_service.edit_mention(
+            conn, activity_id, actor="pm", message="x")
+
+    assert _payload(conn, activity_id)["message"] == "请会签"
+
+
+@pytest.mark.parametrize("mutation", ["edit", "withdraw"])
+def test_only_the_author_role_can_mutate_a_message(conn, mutation):
+    activity_id = _multi(conn)
+
+    def run(actor: str) -> None:
+        if mutation == "edit":
+            tasks_service.edit_mention(
+                conn, activity_id, actor=actor, message="x")
+        else:
+            tasks_service.withdraw_mention(conn, activity_id, actor=actor)
+
+    with pytest.raises(PermissionError):
+        run("qa")           # another role, even a recipient
+    with pytest.raises(PermissionError):
+        run("human")        # humans cannot mutate an agent-authored message
+    assert "withdrawn_at" not in _payload(conn, activity_id)
+    assert _payload(conn, activity_id)["message"] == "请会签"
+
+
+def test_legacy_single_target_role_message_keeps_its_old_restriction(conn):
+    tasks_service.mention(conn, "T-1", "pm", "qa", "直接写时间线")
+    activity_id = int(conn.execute(
+        "SELECT id FROM activities WHERE kind='mention' "
+        "ORDER BY id DESC LIMIT 1").fetchone()["id"])
+
+    with pytest.raises(ConflictError):
+        tasks_service.edit_mention(conn, activity_id, actor="pm", message="x")
+    with pytest.raises(ConflictError):
+        tasks_service.withdraw_mention(conn, activity_id, actor="pm")
+    assert "withdrawn_at" not in _payload(conn, activity_id)

@@ -353,22 +353,38 @@ def _permission_stage(conn: sqlite3.Connection,
 
 def _authorize_mention_mutation(conn: sqlite3.Connection, row: sqlite3.Row,
                                 actor: str | None, action: str) -> dict:
-    """Apply the H10 mention matrix; return the current payload on success."""
+    """Apply the H10 mention matrix; return the current payload on success.
+
+    Edit/withdraw are message-level: the window closes when *any* recipient
+    delivery is read/answered (``mentions.responded_recipients``) as well as
+    when the human lifecycle or a prior withdrawal says the message is settled.
+
+    Legacy rows written by direct ``tasks.mention`` callers (no ``recipients``)
+    keep the original restriction: only ``@human`` mentions were mutable.  New
+    messages (``mentions.send`` always writes ``recipients``) are handled
+    transparently regardless of how many recipients they address.
+    """
     from .. import permissions
+    from .. import mentions as mentions_service
 
     payload = jloads(row["payload_json"], {})
-    if payload.get("target") != "human":
+    modern_message = isinstance(payload.get("recipients"), list)
+    if not modern_message and payload.get("target") != "human":
         raise ConflictError(
             "only @human mentions can be edited or withdrawn")
     lifecycle = mention_lifecycle.resolve_mention_lifecycle(
         conn, int(row["id"]), task_scoped=True)
+    responded = mentions_service.responded_recipients(conn, int(row["id"]))
+    live = (
+        lifecycle.state is mention_lifecycle.MentionState.LIVE
+        and not payload.get("withdrawn_at")
+        and not responded)
     decision = permissions.can(
         _permission_actor(conn, row["task_id"], actor), action,
         permissions.Target(
             type="mention", id=str(row["id"]), state=lifecycle.state.value,
             author_role=row["role_slug"], role_slug=row["role_slug"],
-            task_id=row["task_id"],
-            live=lifecycle.state is mention_lifecycle.MentionState.LIVE),
+            task_id=row["task_id"], live=live),
         _permission_stage(conn, row["task_id"]))
     if not decision.allowed:
         if decision.kind == permissions.CONFLICT:
@@ -444,10 +460,14 @@ def _resolve_mention_todos(conn: sqlite3.Connection, row: sqlite3.Row,
 
 def edit_mention(conn: sqlite3.Connection, mention_id: int, *,
                  actor: str | None, message: str) -> dict:
-    """Author edits a still-live ``@human`` mention in place.
+    """Author edits a still-live mention message in place (message-level).
 
-    The activity id is preserved (history is not rewritten as a new message);
-    the payload message and the related todo's title/context are refreshed.
+    The activity id is preserved (history is not rewritten as a new message).
+    Because every delivery reads its content from this one activity payload,
+    updating it is what refreshes the context every recipient sees; the related
+    human todo's title/context are refreshed too.  The edit window closes as
+    soon as *any* recipient delivery is read/answered (see
+    ``_authorize_mention_mutation``).
     """
     row = _mention_activity(conn, mention_id)
     current = _authorize_mention_mutation(conn, row, actor, "mention.edit")
@@ -476,11 +496,14 @@ def edit_mention(conn: sqlite3.Connection, mention_id: int, *,
 
 def withdraw_mention(conn: sqlite3.Connection, mention_id: int, *,
                      actor: str | None) -> dict:
-    """Author withdraws a still-live ``@human`` mention.
+    """Author withdraws a still-live mention message (message-level).
 
     The activity stays readable with ``withdrawn_at``/``withdrawn_by``;
     ``mention_lifecycle`` reports ``suppressed(withdrawn)`` and the related
-    todo is resolved.
+    human todo is resolved.  Every still-unresponded delivery of the message is
+    suppressed, so it leaves each recipient's inbox and the scheduler no longer
+    wakes it.  A message with any read/answered delivery cannot be withdrawn
+    (the caller gets ``ConflictError``).
     """
     row = _mention_activity(conn, mention_id)
     current = _authorize_mention_mutation(conn, row, actor, "mention.withdraw")

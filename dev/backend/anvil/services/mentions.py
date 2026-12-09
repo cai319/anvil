@@ -34,6 +34,9 @@ STATES = frozenset({
     PENDING, NOTIFIED, WOKEN, READ, ANSWERED, UNDELIVERABLE, SUPPRESSED})
 UNREAD_STATES = (PENDING, NOTIFIED, WOKEN)
 TERMINAL_STATES = (READ, ANSWERED, UNDELIVERABLE, SUPPRESSED)
+# A recipient has responded once they read or answer the message.  Either
+# closes the author's edit/withdraw window for the whole message.
+RESPONDED_STATES = (READ, ANSWERED)
 HUMAN = "human"
 PSEUDO_ROLES = frozenset({"system", "workflow"})
 MAX_RECIPIENTS = 20
@@ -430,14 +433,35 @@ def mark_activity(conn: sqlite3.Connection, activity_id: int, state: str, *,
     return len(rows)
 
 
+def responded_recipients(conn: sqlite3.Connection,
+                         activity_id: int) -> list[str]:
+    """Recipients of one message that already read or answered it.
+
+    Edit/withdraw are message-level: the first response by *any* recipient
+    settles the whole message, so the author may no longer change it.
+    """
+    placeholders = ",".join("?" for _ in RESPONDED_STATES)
+    rows = conn.execute(
+        "SELECT role_slug FROM mention_deliveries WHERE activity_id=? "
+        f"AND state IN ({placeholders}) ORDER BY role_slug",
+        (int(activity_id), *RESPONDED_STATES)).fetchall()
+    return [str(row["role_slug"]) for row in rows]
+
+
 def suppress_for_activity(conn: sqlite3.Connection, activity_id: int, *,
                           note: str | None = None) -> int:
-    """Suppress every still-unresponded delivery of a withdrawn message."""
+    """Suppress every still-unresponded delivery of a withdrawn message.
+
+    Read/answered deliveries are settled responses and are left untouched; a
+    retry-exhausted ``undeliverable`` delivery is still unresponded, so a
+    withdrawal suppresses it too.
+    """
     stamp = now_iso()
     cur = conn.execute(
         "UPDATE mention_deliveries SET state=?, updated_at=?, resolved_at=?, "
         "resolved_by=?, last_error=COALESCE(?, last_error) "
-        "WHERE activity_id=? AND state IN ('pending','notified','woken')",
+        "WHERE activity_id=? AND state IN "
+        "('pending','notified','woken','undeliverable')",
         (SUPPRESSED, stamp, stamp, "suppress", note, int(activity_id)))
     return cur.rowcount
 
