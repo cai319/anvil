@@ -105,7 +105,9 @@ from anvil import api_models
 # governance review fixes add no route or schema changes beyond the note above.
 # Re-captured for v1.83.1: version-pinned `info.version` only; the inbox ack
 # cache-invalidation fix is frontend-only.
-OPENAPI_SHA256 = "19f7b8c5177c4b5a7ec3c6db7ddc656a67496402466a0382b1f790e926ae2d29"
+# Recaptured for ticket 05: TimelineEventOut gains additive thread_id/reply_to
+# (threaded replies read model); no route or response-model count change.
+OPENAPI_SHA256 = "7ad85519f6f0d9cbfd6535724d5b286e2e08fc61cbd750d21bd11c1719264a86"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
