@@ -107,7 +107,8 @@ from anvil import api_models
 # cache-invalidation fix is frontend-only.
 # Recaptured for ticket 05: TimelineEventOut gains additive thread_id/reply_to
 # (threaded replies read model); no route or response-model count change.
-OPENAPI_SHA256 = "7ad85519f6f0d9cbfd6535724d5b286e2e08fc61cbd750d21bd11c1719264a86"
+# Recaptured again after merging ticket 06 (message-level edit/withdraw).
+OPENAPI_SHA256 = "5f3f227eccf2e4864fdbd0c76f813dbc7acdf0a0c8efdf61f797950fa590d33e"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
