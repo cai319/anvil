@@ -18,9 +18,11 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 from .. import config
+from ..definition_schema import DELIVERABLE_CATEGORIES
 from ..util import jloads, now_iso
 from . import task_workspace
 
@@ -29,11 +31,17 @@ EXPLICIT_KINDS = ("file", "artifact", "url", "note")
 _KIND_SET = frozenset(DELIVERABLE_KINDS)
 _EXPLICIT_KIND_SET = frozenset(EXPLICIT_KINDS)
 EXPLICIT_SOURCE = "显式登记"
-DELIVERABLE_CATEGORIES = (
-    "source", "design", "tests", "run_instructions", "report", "poc",
-    "evidence", "other")
 # 显式登记按属性分类，不逐文件；50 条已足够覆盖常见类别，超过视为登记粒度过细。
 MAX_EXPLICIT_DELIVERABLES = 50
+
+
+@dataclass(frozen=True)
+class DeliverableBlocker:
+    """Structured readiness blocker raised by the deliverable contract."""
+
+    code: str
+    message: str
+    evidence: dict
 
 
 class DeliverablePathError(ValueError):
@@ -150,6 +158,20 @@ def _latest_workflow_id(conn: sqlite3.Connection, tid: str) -> str | None:
         "SELECT id FROM workflows WHERE task_id=? "
         "ORDER BY created_at DESC, rowid DESC LIMIT 1", (tid,)).fetchone()
     return str(row["id"]) if row else None
+
+
+def _workflow_for_task(conn: sqlite3.Connection, tid: str,
+                       workflow_id: str | None = None) -> str | None:
+    """Resolve an explicit workflow scoped to the task, else the latest one."""
+    if not workflow_id:
+        return _latest_workflow_id(conn, tid)
+    row = conn.execute(
+        "SELECT id FROM workflows WHERE id=? AND task_id=?",
+        (str(workflow_id), tid)).fetchone()
+    if row is None:
+        raise LookupError(
+            f"workflow {workflow_id} does not belong to task {tid}")
+    return str(row["id"])
 
 
 def _slice_deliverables(raw) -> list[str]:
@@ -307,14 +329,16 @@ def lost_source_declarations(definition,
     return sorted(_source_declaration_keys(definition) - compiled)
 
 
-def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
-    """当前任务最新执行里证据、切片声明与设计产物的合并条目。
+def collect(conn: sqlite3.Connection, tid: str, *,
+            workflow_id: str | None = None) -> list[dict]:
+    """当前任务执行里证据、切片声明与设计产物的合并条目。
 
+    默认取最新执行；传入 ``workflow_id`` 时只看该执行（门禁验收旧执行时用）。
     分类在读取时计算：URL 证据、切片声明、设计/契约产物是 core；其余 step
     evidence 的 file/artifact 是 process。同一 (kind, ref) 先出现 process、后出现
     core 时把已有条目就地提升为 core，保留先出现的标题/说明/位置与稳定 id。
     """
-    wid = _latest_workflow_id(conn, tid)
+    wid = _workflow_for_task(conn, tid, workflow_id)
     if wid is None:
         return []
     rows = conn.execute(
@@ -437,11 +461,20 @@ def _explicit_item(row: sqlite3.Row) -> dict:
 
 
 def explicit_entries(conn: sqlite3.Connection, tid: str, *,
-                     finding_id: str | None = None) -> list[dict]:
-    """显式条目；传 ``finding_id`` 时只返回挂在该 finding 下的条目。"""
+                     finding_id: str | None = None,
+                     workflow_id: str | None = None) -> list[dict]:
+    """显式条目；可按 finding 或执行范围过滤。
+
+    任务级登记（``workflow_id`` 为空）在所有执行范围内都有效；绑定到其他
+    执行的显式条目不能为当前执行的完整性门禁充数。
+    """
     rows = _explicit_rows(conn, tid)
     if finding_id is not None:
         rows = [row for row in rows if row["finding_id"] == finding_id]
+    if workflow_id is not None:
+        rows = [row for row in rows
+                if not row["workflow_id"]
+                or str(row["workflow_id"]) == str(workflow_id)]
     return [_explicit_item(row) for row in rows]
 
 
@@ -466,10 +499,11 @@ def _merge_entry(auto: dict, explicit: dict) -> dict:
     return merged
 
 
-def collect_merged(conn: sqlite3.Connection, tid: str) -> list[dict]:
+def collect_merged(conn: sqlite3.Connection, tid: str, *,
+                   workflow_id: str | None = None) -> list[dict]:
     """自动 + 显式合并后的条目；显式覆盖同 (kind, normalized_ref)。"""
-    auto_items = collect(conn, tid)
-    explicit_items = explicit_entries(conn, tid)
+    auto_items = collect(conn, tid, workflow_id=workflow_id)
+    explicit_items = explicit_entries(conn, tid, workflow_id=workflow_id)
 
     def key_of(item: dict) -> str:
         return (f"{item['kind']}\0"
@@ -668,12 +702,8 @@ def materialize_declared(conn: sqlite3.Connection, tid: str, step: dict, *,
     """
     step_id = str(step.get("step_id") or "")
     created: list[dict] = []
-    for decl in step.get("deliverables") or []:
-        if not isinstance(decl, dict):
-            continue
-        ref = str(decl.get("ref") or "").strip()
-        if not ref:
-            continue
+    for decl in normalize_declarations(step.get("deliverables")):
+        ref = decl["ref"]
         path = _resolve_ref_path(conn, tid, ref)
         kind = str(decl.get("kind") or "").strip().lower()
         if kind not in _EXPLICIT_KIND_SET:
@@ -701,30 +731,34 @@ def materialize_declared(conn: sqlite3.Connection, tid: str, step: dict, *,
     return created
 
 
-def completeness(conn: sqlite3.Connection, tid: str) -> dict:
-    """Coverage/staleness report for the task's required deliverable classes."""
-    wid = _latest_workflow_id(conn, tid)
+def declarations_for_workflow(conn: sqlite3.Connection,
+                              workflow_id: str) -> list[dict]:
+    """Canonical declarations for one execution, each annotated with its step."""
+    out: list[dict] = []
+    for row in conn.execute(
+            "SELECT step_id, deliverables_json FROM workflow_steps "
+            "WHERE workflow_id=? ORDER BY rowid", (workflow_id,)).fetchall():
+        for decl in normalize_declarations(
+                jloads(row["deliverables_json"] or "[]", [])):
+            out.append({"step_id": str(row["step_id"]), **decl})
+    return out
+
+
+def completeness(conn: sqlite3.Connection, tid: str, *,
+                 workflow_id: str | None = None) -> dict:
+    """Coverage/staleness report for one execution (default: the latest)."""
+    wid = _workflow_for_task(conn, tid, workflow_id)
     required: set[str] = set()
-    declared: list[dict] = []
-    if wid is not None:
-        for row in conn.execute(
-                "SELECT step_id, deliverables_json FROM workflow_steps "
-                "WHERE workflow_id=? ORDER BY rowid", (wid,)).fetchall():
-            for decl in jloads(row["deliverables_json"] or "[]", []):
-                if not isinstance(decl, dict):
-                    continue
-                category = str(decl.get("category") or "").strip().lower()
-                if category not in DELIVERABLE_CATEGORIES:
-                    continue
-                declared.append({"step_id": str(row["step_id"]), **decl})
-                if decl.get("required", True):
-                    required.add(category)
+    declared = declarations_for_workflow(conn, wid) if wid else []
+    for decl in declared:
+        if decl.get("required", True):
+            required.add(str(decl["category"]))
     if not required:
         required = _infer_required_categories(conn, tid)
 
     covered: dict[str, list[str]] = {category: [] for category in required}
     stale: list[dict] = []
-    for item in collect_merged(conn, tid):
+    for item in collect_merged(conn, tid, workflow_id=wid):
         if item.get("finding_id"):
             continue
         category = (item.get("deliverable_category")
@@ -745,6 +779,7 @@ def completeness(conn: sqlite3.Connection, tid: str) -> dict:
                if category in required and not covered.get(category)]
     return {
         "task_id": tid,
+        "workflow_id": wid,
         "required": [c for c in DELIVERABLE_CATEGORIES if c in required],
         "covered": {c: sorted(set(covered.get(c, []))) for c in required},
         "missing": missing,
@@ -830,16 +865,23 @@ def item_stale(conn: sqlite3.Connection, tid: str,
     return False, None
 
 
-def deliverable_blockers(conn: sqlite3.Connection, tid: str) -> list[str]:
-    report = completeness(conn, tid)
-    blockers: list[str] = []
+def deliverable_blockers(conn: sqlite3.Connection, tid: str, *,
+                         workflow_id: str | None = None) -> list[DeliverableBlocker]:
+    """Structured blockers for the scoped execution's required deliverables."""
+    report = completeness(conn, tid, workflow_id=workflow_id)
+    blockers: list[DeliverableBlocker] = []
     if report["missing"]:
-        blockers.append(
-            "deliverables_missing: " + ", ".join(report["missing"]))
+        blockers.append(DeliverableBlocker(
+            code="deliverables_missing",
+            message="deliverables_missing: " + ", ".join(report["missing"]),
+            evidence={"workflow_id": report["workflow_id"],
+                      "missing": list(report["missing"])}))
     if report["stale"]:
-        blockers.append(
-            "deliverables_stale: "
-            + ", ".join(entry["ref"] for entry in report["stale"][:5]))
+        refs = [entry["ref"] for entry in report["stale"][:5]]
+        blockers.append(DeliverableBlocker(
+            code="deliverables_stale",
+            message="deliverables_stale: " + ", ".join(refs),
+            evidence={"workflow_id": report["workflow_id"], "stale": refs}))
     return blockers
 
 

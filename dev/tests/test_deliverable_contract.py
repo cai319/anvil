@@ -121,8 +121,9 @@ def test_completeness_reports_missing_and_stale(tmp_path):
         report = deliverables.completeness(conn, "T-MISS")
         assert "source" in report["missing"]
         assert "design" in report["missing"]
-        assert "deliverables_missing" in " ".join(
-            deliverables.deliverable_blockers(conn, "T-MISS"))
+        assert "deliverables_missing" in {
+            blocker.code for blocker in
+            deliverables.deliverable_blockers(conn, "T-MISS")}
 
         # Materialize source, then change the directory -> stale.
         deliverables.materialize_declared(
@@ -133,8 +134,9 @@ def test_completeness_reports_missing_and_stale(tmp_path):
         (root / "work" / "game" / "index.html").write_text("v2", encoding="utf-8")
         report = deliverables.completeness(conn, "T-MISS")
         assert any(entry["ref"] == "work/game" for entry in report["stale"])
-        assert "deliverables_stale" in " ".join(
-            deliverables.deliverable_blockers(conn, "T-MISS"))
+        assert "deliverables_stale" in {
+            blocker.code for blocker in
+            deliverables.deliverable_blockers(conn, "T-MISS")}
     finally:
         conn.close()
 
@@ -197,8 +199,8 @@ def test_legacy_software_task_still_requires_source(tmp_path):
 
         assert "source" in report["required"]
         assert "source" in report["missing"]
-        assert "deliverables_missing" in deliverables.deliverable_blockers(
-            conn, "T-LEGACY")[0]
+        assert deliverables.deliverable_blockers(
+            conn, "T-LEGACY")[0].code == "deliverables_missing"
     finally:
         conn.close()
 
@@ -264,6 +266,121 @@ def test_lost_source_declarations_walks_loop_body_and_slices():
     }]}
     assert deliverables.lost_source_declarations(slice_definition, []) == [
         ("source", "src/app.py")]
+
+
+def _workflow_step(conn, tid: str, *, wid: str, step_id: str = "S3",
+                   deliverables_json: str = "[]", status: str = "done",
+                   created_at: str = "2026-01-01T00:00:00+00:00") -> None:
+    conn.execute(
+        "INSERT INTO workflows (id, task_id, status, definition_json, "
+        "created_at, updated_at) VALUES (?,?,?,'{}',?,?)",
+        (wid, tid, status, created_at, created_at))
+    conn.execute(
+        "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
+        "deliverables_json, status, updated_at) "
+        "VALUES (?,?,'实现','dev',?,?,?)",
+        (wid, step_id, deliverables_json, status, created_at))
+    conn.commit()
+
+
+def test_completeness_scopes_to_the_requested_workflow(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        seed_task_row(conn, "T-SCOPE")
+        _workflow_step(
+            conn, "T-SCOPE", wid="W1", step_id="S1",
+            deliverables_json=jdumps([
+                {"category": "design", "ref": "docs/spec"}]),
+            created_at="2026-01-01T00:00:00+00:00")
+        _workflow_step(
+            conn, "T-SCOPE", wid="W2", step_id="S2",
+            deliverables_json=jdumps([
+                {"category": "source", "ref": "src/app"}]),
+            created_at="2026-01-02T00:00:00+00:00")
+        root = _workspace("T-SCOPE")
+        (root / "docs" / "spec").mkdir(parents=True)
+        (root / "docs" / "spec" / "rules.md").write_text(
+            "spec", encoding="utf-8")
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO task_deliverables (id, task_id, workflow_id, kind, "
+            "title, description, ref, digest, deliverable_category, "
+            "created_by, created_at, updated_at) "
+            "VALUES ('dlv_w2','T-SCOPE','W2','artifact','spec','',"
+            "'docs/spec',NULL,'design','human',?,?)", (now, now))
+        conn.commit()
+
+        default = deliverables.completeness(conn, "T-SCOPE")
+        assert default["workflow_id"] == "W2"
+        assert default["required"] == ["source"]
+
+        scoped = deliverables.completeness(conn, "T-SCOPE", workflow_id="W1")
+        assert scoped["workflow_id"] == "W1"
+        assert scoped["required"] == ["design"]
+        assert scoped["declared"][0]["step_id"] == "S1"
+        # W2 的显式交付件不能替 W1 的执行范围充数。
+        assert "design" in scoped["missing"]
+    finally:
+        conn.close()
+
+
+def test_deliverable_blockers_are_typed_and_scoped(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        seed_task_row(conn, "T-SCOPE-B")
+        _workflow_step(
+            conn, "T-SCOPE-B", wid="W1", step_id="S1",
+            deliverables_json=jdumps([
+                {"category": "design", "ref": "docs/spec"}]),
+            created_at="2026-01-01T00:00:00+00:00")
+        _workflow_step(
+            conn, "T-SCOPE-B", wid="W2", step_id="S2",
+            deliverables_json=jdumps([
+                {"category": "source", "ref": "src/app"}]),
+            created_at="2026-01-02T00:00:00+00:00")
+
+        scoped = deliverables.deliverable_blockers(
+            conn, "T-SCOPE-B", workflow_id="W1")
+        assert [b.code for b in scoped] == ["deliverables_missing"]
+        assert scoped[0].evidence == {
+            "workflow_id": "W1", "missing": ["design"]}
+
+        default = deliverables.deliverable_blockers(conn, "T-SCOPE-B")
+        assert default[0].evidence["workflow_id"] == "W2"
+    finally:
+        conn.close()
+
+
+def test_final_review_uses_the_scoped_workflow_contract(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        seed_task_row(conn, "T-SCOPE-R")
+        conn.execute(
+            "UPDATE tasks SET status='in_review' WHERE id='T-SCOPE-R'")
+        _workflow_step(
+            conn, "T-SCOPE-R", wid="W1", step_id="S1",
+            deliverables_json=jdumps([
+                {"category": "design", "ref": "docs/spec"}]),
+            created_at="2026-01-01T00:00:00+00:00")
+        _workflow_step(
+            conn, "T-SCOPE-R", wid="W2", step_id="S2",
+            created_at="2026-01-02T00:00:00+00:00")
+
+        scoped = task_readiness.evaluate_task_readiness(
+            conn, "T-SCOPE-R", task_readiness.ReadinessPhase.FINAL_REVIEW,
+            workflow_id="W1")
+        codes = [b.code for b in scoped.blockers]
+        assert "deliverables_missing" in codes
+        blocker = next(
+            b for b in scoped.blockers if b.code == "deliverables_missing")
+        assert blocker.evidence["workflow_id"] == "W1"
+
+        latest = task_readiness.evaluate_task_readiness(
+            conn, "T-SCOPE-R", task_readiness.ReadinessPhase.FINAL_REVIEW)
+        assert "deliverables_missing" not in [
+            b.code for b in latest.blockers]
+    finally:
+        conn.close()
 
 
 def test_revision_generated_step_keeps_declarations(tmp_path):

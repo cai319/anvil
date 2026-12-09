@@ -219,8 +219,10 @@ def evaluate_task_readiness(
         # 放行/终验前必须能看到核心交付件覆盖：源码/设计/测试/运行说明。
         from . import deliverables as deliverables_service
 
-        for message in deliverables_service.deliverable_blockers(conn, task_id):
-            code = message.split(":", 1)[0]
-            blockers.append(_blocker(code, message, task_id=task_id))
+        for blocker in deliverables_service.deliverable_blockers(
+                conn, task_id, workflow_id=scoped_id):
+            blockers.append(_blocker(
+                blocker.code, blocker.message, task_id=task_id,
+                **blocker.evidence))
 
     return TaskReadiness(phase=phase, blockers=tuple(blockers))
