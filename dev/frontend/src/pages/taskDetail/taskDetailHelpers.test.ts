@@ -3,8 +3,17 @@ import type { TimelineEvent } from "../../api/client";
 import { parseClarifyQuestions } from "../../components/ClarifyQuestions";
 import { parseDecisionCard } from "../../decisionCard";
 import {
-  describe as describeEvent, humanizeGovernanceReason, parseSystemNotice,
+  describe as describeEvent, humanizeGovernanceReason, mentionChips,
+  parseSystemNotice,
 } from "./taskDetailHelpers";
+
+const DISPLAY_NAMES: Record<string, string> = {
+  cindy: "Cindy",
+  dev: "开发",
+  human: "你（自然人）",
+  qa: "质检",
+};
+const nameFor = (slug: string) => DISPLAY_NAMES[slug] ?? slug;
 
 const QUESTIONS = {
   questions: [{
@@ -160,5 +169,63 @@ describe("describe mention", () => {
       },
     } as unknown as TimelineEvent);
     expect(view.text).toBe("正文");
+  });
+});
+
+describe("multi-recipient mention card", () => {
+  const multi = (payload: Record<string, unknown>) => describeEvent({
+    kind: "mention",
+    role: "pm",
+    payload,
+  } as unknown as TimelineEvent);
+
+  it("renders one card with a chip per recipient and the body once", () => {
+    const view = multi({
+      target: "qa",
+      recipients: ["qa", "dev", "cindy"],
+      message: "请会签",
+      delivery_states: { qa: "woken", dev: "undeliverable", cindy: "read" },
+    });
+
+    expect(view.recipients).toEqual(["qa", "dev", "cindy"]);
+    expect(view.text.split("请会签")).toHaveLength(2); // body rendered once
+
+    const chips = mentionChips(view, nameFor);
+    expect(chips.map((chip) => chip.label)).toEqual(["质检", "开发", "Cindy"]);
+    expect(chips.map((chip) => chip.undelivered))
+      .toEqual([false, true, false]);
+  });
+
+  it("does not repeat the leading @ list that the server already stripped", () => {
+    const view = multi({
+      target: "qa",
+      recipients: ["qa", "dev"],
+      message: "请会签",
+    });
+
+    expect(view.text).toBe("请会签");
+    expect(view.text).not.toContain("@qa");
+    expect(view.text).not.toContain("@dev");
+  });
+
+  it("falls back to the legacy single target when recipients are absent", () => {
+    const view = describeEvent(mention("@human 进度：已完成第一步"));
+
+    expect(view.recipients).toEqual(["human"]);
+    expect(view.text).toBe("进度：已完成第一步");
+    expect(mentionChips(view, nameFor)).toEqual([
+      { slug: "human", label: "你（自然人）", undelivered: false },
+    ]);
+  });
+
+  it("keeps a legacy target mention's rendering unchanged", () => {
+    const view = describeEvent(mention("@human 进度：已完成第一步"), nameFor);
+
+    expect(view.mention).toBe("human"); // payload target, not the sender
+    expect(view.recipients).toEqual(["human"]);
+    expect(view.text).toBe("进度：已完成第一步");
+    expect(mentionChips(view, nameFor)).toEqual([
+      { slug: "human", label: "你（自然人）", undelivered: false },
+    ]);
   });
 });

@@ -15,7 +15,7 @@ import { stripSliceCriteria } from "../../internalMarkers";
 import { TaskSidePanel } from "./TaskSidePanel";
 import {
   MENTION_BOUNDARY, SYSTEM_SENDERS, TL_FILTERS, describe, draftBlockerText,
-  parseSystemNotice, renderMentionText,
+  mentionChips, parseSystemNotice, renderMentionText,
 } from "./taskDetailHelpers";
 import type { TaskDetailModel } from "./useTaskDetailData";
 
@@ -257,9 +257,8 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
     const clarifying = clarification?.status === "in_progress";
     await act(async () => {
       if (targets.length) {
-        for (const target of targets) {
-          await api.mentionTask(id, target, text);
-        }
+        // 一条消息 @ 多个角色：只发一次请求，服务端写一条 activity + N 条投递。
+        await api.mentionTask(id, targets, text);
       } else if (clarifying) {
         // 澄清期间不强制用户手动 @：直接回复就是给 Cindy 的答案，进入下一轮。
         await api.mentionTask(id, task?.planner || "cindy", text);
@@ -818,9 +817,20 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                           <>
                             {!systemNotice && (
                               <>
-                                <span className="mention-tag">
-                                  @{displayNameFor(d.mention)}
-                                </span>{" "}
+                                {mentionChips(d, displayNameFor).map((chip) => (
+                                  <span
+                                    key={chip.slug}
+                                    className={`mention-tag${chip.undelivered ? " is-undelivered" : ""}`}
+                                    title={chip.undelivered
+                                      ? `未送达：${chip.label}` : undefined}
+                                  >
+                                    @{chip.label}
+                                    {chip.undelivered && (
+                                      <span className="mention-undelivered">未送达</span>
+                                    )}
+                                  </span>
+                                ))}
+                                {" "}
                               </>
                             )}
                             {renderMentionText(

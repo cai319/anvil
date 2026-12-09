@@ -116,10 +116,36 @@ export function renderMentionText(text: string, tokens: Map<string, string>): Re
   return out;
 }
 
+export interface MentionChipView {
+  slug: string;
+  label: string;
+  undelivered: boolean;
+}
+
+/**
+ * 一条 mention 的收件人标签：新消息读 ``payload.recipients``，旧消息回退
+ * ``payload.target``。未送达标记只来自读模型给出的投递状态，前端不自行推断。
+ */
+export function mentionChips(
+  view: { mention?: string; recipients?: string[];
+          deliveryStates?: Record<string, string> },
+  nameFor: (slug: string) => string = (slug) => slug,
+): MentionChipView[] {
+  const slugs = view.recipients?.length
+    ? view.recipients
+    : (view.mention ? [view.mention] : []);
+  return slugs.map((slug) => ({
+    slug,
+    label: nameFor(slug),
+    undelivered: view.deliveryStates?.[slug] === "undeliverable",
+  }));
+}
+
 export function describe(
   ev: TimelineEvent,
   nameFor: (slug: string) => string = (slug) => slug,
-): { text: string; runStatus?: string; mention?: string; decisionId?: string;
+): { text: string; runStatus?: string; mention?: string; recipients?: string[];
+     deliveryStates?: Record<string, string>; decisionId?: string;
      clarify?: boolean; replyRequired?: boolean; parkRun?: boolean;
      invalidQuestion?: string; mentionState?: MentionState;
      mentionReason?: string | null } {
@@ -129,12 +155,30 @@ export function describe(
       return { text: stripSliceCriteria(String(p.body ?? "")) };
     case "mention": {
       const target = String(p.target ?? "human");
+      // 新消息的收件人列表由服务端写入并已剥离正文开头 @ 列表；旧消息只有
+      // 单值 target，继续按原样回退，保证历史卡片渲染不变。
+      const rawRecipients = p.recipients;
+      const recipients = Array.isArray(rawRecipients)
+        ? rawRecipients.filter((slug): slug is string =>
+            typeof slug === "string" && slug.length > 0)
+        : [];
+      const addresses = recipients.length ? recipients : [target];
       // 这里不能提前 stripInternalMarkers：anvil-questions 是澄清/决策卡的
       // 数据来源，必须原样交给 parseClarifyQuestions / parseDecisionCard。
       // 只有最终渲染的普通正文才在 UI 分支里做内部标记清理。
       const raw = String(p.message ?? "");
       // 正文可能以昵称或 slug 开头；优先匹配更长的显示名，并检查边界。
-      const body = stripLeadingMention(raw, [nameFor(target), target]);
+      // 旧数据只会命中单 target，行为与改造前一致。
+      const body = stripLeadingMention(
+        raw, addresses.flatMap((slug) => [nameFor(slug), slug]));
+      // 读模型的每收件人投递状态；缺失时不推断，旧消息保持无标记。
+      const deliveryStates: Record<string, string> = {};
+      const rawStates = p.delivery_states;
+      if (rawStates && typeof rawStates === "object" && !Array.isArray(rawStates)) {
+        for (const [slug, state] of Object.entries(rawStates)) {
+          if (typeof state === "string") deliveryStates[slug] = state;
+        }
+      }
       const decisionId = typeof p.decision_id === "string" && p.decision_id
         ? p.decision_id : undefined;
       // Only trust a lifecycle state that is in the generated vocabulary;
@@ -142,7 +186,10 @@ export function describe(
       const mentionState = typeof p.mention_state === "string"
         && (MENTION_STATES as readonly string[]).includes(p.mention_state)
         ? (p.mention_state as MentionState) : undefined;
-      return { text: body, mention: target, decisionId,
+      return { text: body, mention: target, recipients: addresses,
+               deliveryStates: Object.keys(deliveryStates).length
+                 ? deliveryStates : undefined,
+               decisionId,
                clarify: typeof p.clarify === "boolean" ? p.clarify : undefined,
                replyRequired: typeof p.reply_required === "boolean"
                  ? p.reply_required : undefined,
