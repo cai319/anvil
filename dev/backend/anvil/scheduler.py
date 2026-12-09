@@ -255,6 +255,7 @@ class Scheduler(
                  lambda: self._reap_context_slots(conn)),
             )),
             ("reconcile", (
+                ("mention_delivery", lambda: self._mention_delivery(conn)),
                 ("cleanup_workspaces", lambda: self._cleanup_workspaces(conn)),
                 ("cleanup_sandbox", lambda: self._cleanup_sandbox(conn)),
                 ("self_heal", lambda: self._self_heal(conn)),

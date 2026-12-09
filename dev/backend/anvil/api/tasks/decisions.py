@@ -8,8 +8,8 @@ from fastapi import Depends, HTTPException, Query, Request
 from ... import config, services
 from ...deps import Auth, get_auth, get_db
 from ...schemas import DecisionRequestOut, TaskOut
-from ...services import interrupt_policy, ledger, mention_intent, slice_decisions
-from ...util import ConflictError, jdumps, now_iso
+from ...services import interrupt_policy, mention_intent, slice_decisions
+from ...util import ConflictError
 from .. import access, events
 from ..cycle_input import reject_legacy_execution_inputs
 from ._core import (
@@ -50,248 +50,17 @@ def _wake_mentioned_role(conn, request: Request, task: dict, target: str,
                          *, source_slice_key: str | None = None,
                          source_run_id: str | None = None,
                          source_step_id: str | None = None,
-                         explicit_mode: str | None = None) -> None:
-    """按上下文路由唤醒被 @ 的角色：复用当前 / 切换切片 / 新建派遣子任务。
+                         explicit_mode: str | None = None) -> bool:
+    """Delegate routing/wake to the service layer (scheduler shares it)."""
+    from ...services import mention_wake
 
-    - 同 task 同 slice：复用现有上下文；
-    - 同 task 已知 slice：切回该 slice 槽；
-    - 无关/无归属：创建派遣子任务（人类/显式模式始终允许；Agent 自动路由受开关控制），否则退化为本任务新回复 run。
-    """
-    orch = getattr(request.app.state, "orchestrator", None)
-    findings_mode = (
-        bool(task.get("issue_board_enabled"))
-        and target in services.findings.reviewer_roles(conn, task["id"])
-        and services.findings.board_status(conn, task["id"]) == "in_progress")
-    if findings_mode:
-        from ...services import daemon as daemon_service
-        decision = {
-            "mode": "switch",
-            "target_task_id": task["id"],
-            "target_slice_key": None,
-            "context_key": daemon_service.context_key(task["id"]),
-            "current_context_key": None,
-            "current_run_id": None,
-            "reasons": ["findings_task_level"],
-            "score": None,
-            "confidence": "hard",
-        }
-    else:
-        decision = services.context_router.route(
-            conn, target_role=target, source_task_id=task["id"],
-            source_slice_key=source_slice_key,
-            source_step_id=source_step_id, source_run_id=source_run_id,
-            action_kind="mention", message=message,
-            explicit_mode=explicit_mode)
-    try:
-        ledger.emit_audit(
-            conn, role_slug=sender,
-            task_id=task["id"],
-            action="context.routing",
-            payload=jdumps({
-                 "target": target, "message": message[:200],
-                 "source_slice_key": source_slice_key,
-                 "source_run_id": source_run_id,
-                 **decision,
-             }),
-            now=now_iso())
-        conn.commit()
-    except Exception:  # noqa: BLE001 —— 审计失败不阻断唤醒
-        pass
-
-    mode = decision.get("mode")
-    # 人类/显式 dispatch 是明确意图，不受 Agent 自动路由开关限制；
-    # 开关只控制 Agent 之间的自动升级。
-    allow_dispatch = (
-        config.DISPATCH_AUTO_FROM_MENTION
-        or sender in (None, "human")
-        or explicit_mode == "dispatch"
-    )
-    downgrade_reason = None
-    if mode == "dispatch" and allow_dispatch:
-        try:
-            result = services.dispatch.create_dispatch(
-                conn, source_task_id=task["id"], target_role=target,
-                message=message, requester=sender,
-                source_slice_key=source_slice_key,
-                source_step_id=source_step_id,
-                source_run_id=source_run_id,
-                reason_code="auto_route",
-                reason_json={"score": decision.get("score"),
-                             "reasons": decision.get("reasons")},
-            )
-            run = result.get("run")
-            if orch and run and not result.get("reused"):
-                try:
-                    orch.pump(request.app.state.db_path, run["id"], "wake", {})
-                except Exception:  # noqa: BLE001
-                    pass
-            return
-        except services.dispatch.DispatchError as exc:
-            if str(exc).startswith("dispatch blocked by governance"):
-                # frozen/预算/并发达限：不能再退化成 reply run 绕过治理闸门。
-                try:
-                    ledger.emit_audit(
-                        conn, role_slug=sender,
-                        task_id=task["id"],
-                        action="dispatch.suppressed",
-                        payload=jdumps({"target": target, "message": message[:200],
-                                 "reason": str(exc)}),
-                        now=now_iso())
-                    conn.commit()
-                except Exception:  # noqa: BLE001
-                    pass
-                return
-            # 其他派遣失败（深度/权限/去重冲突）退化为本任务内的回复 run。
-            mode = "new_slice"
-            downgrade_reason = f"dispatch_failed: {exc}"
-    if mode == "dispatch":
-        mode = "new_slice"
-        downgrade_reason = downgrade_reason or "dispatch_disabled_by_config"
-    if downgrade_reason:
-        # 首条 context.routing 审计记录的是路由决策；补一条最终生效模式，避免审计
-        # 一直停留在未执行的 "dispatch"。
-        try:
-            ledger.emit_audit(
-                conn, role_slug=sender,
-                task_id=task["id"],
-                action="context.routing.downgraded",
-                payload=jdumps({"target": target, "original_mode": "dispatch",
-                         "final_mode": mode, "reason": downgrade_reason,
-                         "source_slice_key": source_slice_key,
-                         "source_run_id": source_run_id}),
-                now=now_iso())
-            conn.commit()
-        except Exception:  # noqa: BLE001 —— 审计失败不阻断唤醒
-            pass
-
-    target_task_id = decision.get("target_task_id") or task["id"]
-    target_slice = decision.get("target_slice_key")
-    # 同 task 的 mention 优先落在当前 running step 的 run 上：否则一旦创建过
-    # reply run，find_active_run 会持续选中最新的 reply run，步骤 run 永久 suspended。
-    step_run = None
-    if target_task_id == task["id"]:
-        step_run = services.runs.find_running_step_run(
-            conn, target_task_id, target, slice_key=target_slice)
-    active = step_run or services.runs.find_active_run(
-        conn, target_task_id, target, slice_key=target_slice)
-    using_step_run = active is step_run and step_run is not None
-    if active:
-        status = str(active.get("status") or "")
-        if status == "suspended":
-            # 挂起等待下一条消息：resume 现有 run，复用该上下文。
-            hidden = (
-                target_task_id != task["id"]
-                or (source_slice_key is not None
-                    and source_slice_key != target_slice))
-            if hidden:
-                # 跨 task/跨切片的 mention 不在目标 run 的 transcript 里；
-                # 用一次性 wake_note 把请求本身带过去。
-                try:
-                    services.dispatch.append_wake_note(
-                        conn, active["id"],
-                        f"来源任务 {task['id']} 的 {sender} @你：\n{message}\n\n"
-                        "请在本上下文处理该请求；处理完按系统回切提示返回原上下文。")
-                except Exception:  # noqa: BLE001
-                    pass
-            if mode == "switch" and not using_step_run:
-                try:
-                    services.dispatch.record_context_return(
-                        conn, switched_run_id=active["id"],
-                        return_context_key=decision.get("current_context_key"),
-                        return_run_id=decision.get("current_run_id"))
-                except Exception:  # noqa: BLE001
-                    pass
-            if orch:
-                try:
-                    orch.pump(request.app.state.db_path, active["id"], "resume", {})
-                except Exception:  # noqa: BLE001
-                    pass
-            return
-        if status in ("submitted", "reviewing"):
-            # HITL 评审中的 run 不能被 mention 拉回执行。
-            return
-        if status in ("created", "projecting"):
-            # run 还没真正启动：把 mention 作为一次性 wake_note 带过去，由它
-            # 自己的 spawn 渲染进提示词，不另建 reply run。
-            try:
-                services.dispatch.append_wake_note(
-                    conn, active["id"],
-                    f"来源任务 {task['id']} 的 {sender} @你：\n{message}")
-                conn.commit()
-            except Exception:  # noqa: BLE001
-                pass
-            if orch:
-                try:
-                    orch.pump(request.app.state.db_path, active["id"], "wake", {})
-                except Exception:  # noqa: BLE001
-                    pass
-            return
-        # running：不能 resume（会重复投递）。若已有排队 run，合并到那一条；
-        # 否则才新建一条排队 run，避免连续 @ 生成多个同任务 run 占满并发额度。
-        if status == "running" and target_task_id == task["id"]:
-            queued = conn.execute(
-                "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
-                "AND status IN ('created','projecting') "
-                "ORDER BY started_at DESC LIMIT 1",
-                (target_task_id, target),
-            ).fetchone()
-            if queued:
-                try:
-                    services.dispatch.append_wake_note(
-                        conn, queued["id"],
-                        f"来源任务 {task['id']} 的 {sender} @你：\n{message}")
-                    conn.commit()
-                except Exception:  # noqa: BLE001
-                    pass
-                if orch:
-                    try:
-                        orch.pump(request.app.state.db_path, queued["id"], "wake", {})
-                    except Exception:  # noqa: BLE001
-                        pass
-                return
-
-    source_note = (
-        f"来源任务：{task['id']}"
-        + (f" / 切片 {source_slice_key}" if source_slice_key else "")
-        + f"\n路由：{mode}（{', '.join(decision.get('reasons') or [])}）\n\n")
-    if findings_mode:
-        run = services.runs.create_run(
-            conn, target, target_task_id,
-            prompt=("[anvil:findings]你在任务会话中被 "
-                    f"{sender} @：\n{message}\n\n"
-                    "请复核/更新问题板 findings；完成后执行 "
-                    "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。"))
-    elif wf is not None or target == services.roles.ONBOARDING_SLUG:
-        run = services.runs.create_run(
-            conn, target, target_task_id,
-            prompt=("[anvil:reply]你在任务会话中被 "
-                    f"{sender} @：\n{source_note}{message}\n\n"
-                    "请评估该反馈并回复你的判断与依据。"),
-            slice_key=target_slice, origin="mention")
-    else:
-        run = services.runs.create_run(
-            conn, target, target_task_id, slice_key=target_slice, origin="mention")
-    # 回复 run 结束后应回到步骤 run：即使 mode=reuse（同 task+slice），只要
-    # 已找到 running step 的 run 也要 arm 回切，而不是只写一条 activity。
-    return_run_id = step_run["id"] if step_run else decision.get("current_run_id")
-    if return_run_id and (step_run or mode == "switch"):
-        return_key = decision.get("current_context_key")
-        if step_run:
-            from ...services import daemon as daemon_service
-            return_key = daemon_service.context_key(
-                target_task_id, target_slice,
-                slice_id=str(step_run.get("step_id") or "").strip() or None)
-        try:
-            services.dispatch.record_context_return(
-                conn, switched_run_id=run["id"],
-                return_context_key=return_key, return_run_id=return_run_id)
-        except Exception:  # noqa: BLE001
-            pass
-    if orch:
-        try:
-            orch.pump(request.app.state.db_path, run["id"], "wake", {})
-        except Exception:  # noqa: BLE001
-            pass
+    return mention_wake.wake_mentioned_role(
+        conn, getattr(request.app.state, "orchestrator", None),
+        request.app.state.db_path, task, target, message, sender, wf,
+        source_slice_key=source_slice_key,
+        source_run_id=source_run_id,
+        source_step_id=source_step_id,
+        explicit_mode=explicit_mode)
 
 
 def _decision_coordinates(conn, tid: str, auth: Auth) -> dict:
@@ -589,19 +358,28 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         mention_step_id = created["slice_id"]
     else:
         mention_step_id = source_ctx.get("step_id")
-    result = services.tasks.mention(
-        conn, tid, auth.role or "human", target, message,
-        slice_key=(answered.get("cycle_key") if answered else source_ctx["slice_key"]),
-        decision_id=decision_id,
-        reply_to=answered["id"] if answered else None,
-        step_id=mention_step_id,
-        run_id=source_ctx["run_id"],
-        clarify=clarify,
-        need_reply=need_reply,
-        notify=notify_only,
-        park=park,
-        decision=decision,
-        question_block=question_block)
+    sent = services.mentions.send(
+        conn, task_id=tid, sender=auth.role or "human", body=message,
+        mentions=[target], thread_id=body.get("thread_id"),
+        intent_flags={
+            "slice_key": (
+                answered.get("cycle_key") if answered else source_ctx["slice_key"]),
+            "decision_id": decision_id,
+            "reply_to": answered["id"] if answered else None,
+            "step_id": mention_step_id,
+            "run_id": source_ctx["run_id"],
+            "clarify": clarify,
+            "need_reply": need_reply,
+            "notify": notify_only,
+            "park": park,
+            "decision": decision,
+            "question_block": question_block,
+        })
+    result = sent["task"]
+    activity_id = sent["activity_id"]
+    # The delivery stays pending unless this request actually wakes a role;
+    # unhandled deliveries are picked up by the scheduler outbox.
+    delivery_woken = False
     # 澄清 in_progress 期间，默认只有附带合法 anvil-questions 块的问题批次
     # 消耗一轮；回滚开关 CLARIFY_ROUNDS_ANY_MENTION 打开时，任意
     # planner/onboarding→human mention 都消耗一轮。同一回合多条按 run_id
@@ -665,12 +443,15 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                             "角色分配只能由 planner 在 workflow/loop 模板中定义。"),
                         replace_active=True,
                     )
+                    delivery_woken = True
                     events.publish(
                         "task", {"id": tid, "kind": "plan", "planner": target})
                 except Exception:  # noqa: BLE001 —— 规划失败不阻断已记录的 mention
                     pass
+            else:
+                delivery_woken = True
         elif answered is None:
-            _wake_mentioned_role(
+            delivery_woken = _wake_mentioned_role(
                 conn, request, task, target, message,
                 auth.role or "human", wf,
                 source_slice_key=source_ctx["slice_key"],
@@ -680,6 +461,11 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     if answered is not None:
         # 精确唤醒该决策所在 slice 的 run；不经过上下文路由，避免唤醒别的 slice。
         _wake_answered_decision(conn, request, answered, message)
+        if target != "human":
+            delivery_woken = True
+    if delivery_woken:
+        services.mentions.mark_activity(conn, activity_id, "woken", by="api")
+        conn.commit()
     events.publish("task", {"id": tid, "kind": "mention", "target": target})
     return result
 

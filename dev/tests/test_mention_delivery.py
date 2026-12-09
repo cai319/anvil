@@ -1,0 +1,351 @@
+"""Mention delivery core (ticket 01): outbox rows, state machine, backfill."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from anvil.db import connect
+from anvil.services import agent_inbox, mentions
+from anvil.services import tasks as tasks_service
+from anvil.util import now_iso
+
+OLD = "2026-01-01T00:00:00+00:00"
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = connect(str(tmp_path / "mention-delivery.db"))
+    now = now_iso()
+    c.execute(
+        "INSERT INTO tasks (id, title, status, created_at, updated_at) "
+        "VALUES ('T1','t','in_progress',?,?)", (now, now))
+    for slug in ("pm", "qa", "dev"):
+        c.execute(
+            "INSERT INTO roles (slug, display_name, home_path, created_at, "
+            "updated_at, enabled) VALUES (?,?,?,?,?,1)",
+            (slug, slug.upper(), f"agents/{slug}", now, now))
+    c.commit()
+    try:
+        yield c
+    finally:
+        c.close()
+
+
+def _deliveries(conn, activity_id=None):
+    sql = "SELECT * FROM mention_deliveries"
+    params: tuple = ()
+    if activity_id is not None:
+        sql += " WHERE activity_id=?"
+        params = (activity_id,)
+    sql += " ORDER BY role_slug"
+    return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def _last_activity(conn):
+    row = conn.execute(
+        "SELECT * FROM activities WHERE task_id='T1' AND kind='mention' "
+        "ORDER BY id DESC LIMIT 1").fetchone()
+    return dict(row) if row else None
+
+
+# --- migration --------------------------------------------------------------
+
+
+def test_migration_creates_delivery_table_and_indexes(conn):
+    table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='mention_deliveries'").fetchone()
+    assert table is not None
+    indexes = {
+        r["name"] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' "
+            "AND tbl_name='mention_deliveries'").fetchall()
+    }
+    assert {
+        "uq_mention_deliveries_recipient",
+        "idx_mention_deliveries_role_state",
+        "idx_mention_deliveries_task",
+    } <= indexes
+
+
+def test_migration_is_idempotent_and_does_not_bump_schema_version(conn):
+    from anvil.db.constants import SCHEMA_VERSION, _setting
+    from anvil.db.migrations import _migrate_mention_deliveries_v1
+
+    assert _setting(conn, "schema.mention_deliveries_v1") == "1"
+    before = conn.execute(
+        "SELECT COUNT(*) AS n FROM mention_deliveries").fetchone()["n"]
+    conn.execute("DELETE FROM settings WHERE key='schema.mention_deliveries_v1'")
+    _migrate_mention_deliveries_v1(conn)
+    _migrate_mention_deliveries_v1(conn)
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM mention_deliveries").fetchone()["n"] == before
+    assert SCHEMA_VERSION == 5
+
+
+# --- send -------------------------------------------------------------------
+
+
+def test_send_writes_one_activity_and_one_delivery_per_recipient(conn):
+    result = mentions.send(
+        conn, task_id="T1", sender="pm", body="@qa @dev: 请会签",
+        mentions=["qa", "dev"])
+
+    activities = conn.execute(
+        "SELECT COUNT(*) AS n FROM activities WHERE task_id='T1' "
+        "AND kind='mention'").fetchone()["n"]
+    assert activities == 1
+    deliveries = _deliveries(conn, result["activity_id"])
+    assert {d["role_slug"]: d["state"] for d in deliveries} == {
+        "qa": "pending", "dev": "pending"}
+
+    payload = json.loads(_last_activity(conn)["payload_json"])
+    assert payload["recipients"] == ["qa", "dev"]
+    assert payload["target"] == "qa"
+    assert payload["message"] == "请会签"           # leading @ list stripped
+    assert payload["reply_required"] is False
+
+
+def test_send_dedupes_recipients_and_rejects_empty(conn):
+    mentions.send(conn, task_id="T1", sender="pm", body="hi",
+                  mentions=["qa", "qa", "dev"])
+    assert [d["role_slug"] for d in _deliveries(conn)] == ["dev", "qa"]
+
+    with pytest.raises(ValueError):
+        mentions.send(conn, task_id="T1", sender="pm", body="hi", mentions=[])
+
+
+def test_send_human_and_role_mix_keeps_human_intent(conn):
+    result = mentions.send(
+        conn, task_id="T1", sender="dev", body="请确认方案",
+        mentions=["dev", "human"],
+        intent_flags={"need_reply": True})
+
+    payload = json.loads(_last_activity(conn)["payload_json"])
+    assert payload["target"] == "human"
+    assert payload["recipients"] == ["dev", "human"]
+    assert payload["reply_required"] is True
+    states = {d["role_slug"]: d["state"]
+              for d in _deliveries(conn, result["activity_id"])}
+    assert states == {"dev": "pending", "human": "pending"}
+
+
+def test_legacy_single_target_write_also_records_a_delivery(conn):
+    tasks_service.mention(conn, "T1", "pm", "qa", "直接写时间线")
+    activity = _last_activity(conn)
+    deliveries = _deliveries(conn, activity["id"])
+    assert len(deliveries) == 1
+    assert deliveries[0]["role_slug"] == "qa"
+    # Legacy internal mentions keep inbox visibility but are not outbox jobs.
+    assert deliveries[0]["state"] == "woken"
+
+
+# --- state machine ----------------------------------------------------------
+
+
+def test_mark_transitions_and_rejects_illegal_moves(conn):
+    result = mentions.send(conn, task_id="T1", sender="pm", body="hi",
+                           mentions=["qa"])
+    delivery_id = _deliveries(conn, result["activity_id"])[0]["id"]
+
+    assert mentions.mark(conn, delivery_id, "notified")["state"] == "notified"
+    assert mentions.mark(conn, delivery_id, "woken")["state"] == "woken"
+    read = mentions.mark(conn, delivery_id, "read", by="qa")
+    assert read["state"] == "read"
+    assert read["resolved_by"] == "qa"
+    assert mentions.mark(conn, delivery_id, "answered", by="qa")["state"] == "answered"
+    with pytest.raises(ValueError):
+        mentions.mark(conn, delivery_id, "pending")
+
+
+def test_suppress_for_activity_only_touches_unresponded(conn):
+    result = mentions.send(conn, task_id="T1", sender="pm", body="hi",
+                           mentions=["qa", "dev"])
+    rows = {d["role_slug"]: d for d in _deliveries(conn, result["activity_id"])}
+    mentions.mark(conn, rows["qa"]["id"], "answered", by="qa")
+
+    mentions.suppress_for_activity(conn, result["activity_id"], note="withdrawn")
+    after = {d["role_slug"]: d["state"]
+             for d in _deliveries(conn, result["activity_id"])}
+    assert after == {"qa": "answered", "dev": "suppressed"}
+
+
+def test_pending_reads_only_unread_deliveries_for_role(conn):
+    result = mentions.send(conn, task_id="T1", sender="pm", body="请处理",
+                           mentions=["qa", "dev"])
+    qa_pending = mentions.pending(conn, "qa")
+    assert [p["activity_id"] for p in qa_pending] == [result["activity_id"]]
+    assert qa_pending[0]["message"] == "请处理"
+    assert qa_pending[0]["sender"] == "pm"
+
+    delivery_id = qa_pending[0]["delivery_id"]
+    mentions.mark(conn, delivery_id, "read", by="qa")
+    assert mentions.pending(conn, "qa") == []
+    assert [p["role_slug"] for p in mentions.pending(conn, "dev")] == ["dev"]
+
+
+# --- agent inbox ------------------------------------------------------------
+
+
+def test_agent_inbox_mention_branch_reads_deliveries(conn):
+    result = mentions.send(conn, task_id="T1", sender="pm", body="请看接口",
+                           mentions=["qa", "dev"])
+
+    for role in ("qa", "dev"):
+        items = agent_inbox.items(conn, role, "T1")
+        assert [i["kind"] for i in items] == ["mention"]
+        assert "请看接口" in items[0]["text"]
+        assert agent_inbox.unread_count(conn, role, "T1") == 1
+
+    # Reading (delivery state) removes the mention from the inbox; the activity
+    # payload target no longer decides visibility.
+    qa_delivery = next(
+        d for d in _deliveries(conn, result["activity_id"]) if d["role_slug"] == "qa")
+    mentions.mark(conn, qa_delivery["id"], "read", by="qa")
+    assert agent_inbox.items(conn, "qa", "T1") == []
+    assert agent_inbox.unread_count(conn, "qa", "T1") == 0
+    assert agent_inbox.unread_count(conn, "dev", "T1") == 1
+
+
+# --- backfill ---------------------------------------------------------------
+
+
+def _raw_mention(conn, *, role_slug, target, created_at=OLD, recipients=None):
+    payload = {"target": target, "message": "legacy"}
+    if recipients is not None:
+        payload["recipients"] = recipients
+    cur = conn.execute(
+        "INSERT INTO activities (task_id, role_slug, kind, payload_json, created_at) "
+        "VALUES ('T1',?,'mention',?,?)",
+        (role_slug, json.dumps(payload), created_at))
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def test_backfill_derives_human_and_role_state_idempotently(conn):
+    human_id = _raw_mention(conn, role_slug="dev", target="human",
+                            created_at=_iso(datetime(2026, 1, 1, tzinfo=timezone.utc)))
+    # Later human reply answers the @human mention.
+    conn.execute(
+        "INSERT INTO activities (task_id, role_slug, kind, payload_json, created_at) "
+        "VALUES ('T1','human','comment',?,?)",
+        (json.dumps({"body": "答"}),
+         _iso(datetime(2026, 1, 1, 1, tzinfo=timezone.utc))))
+    unread_human_id = _raw_mention(
+        conn, role_slug="pm", target="human",
+        created_at=_iso(datetime(2026, 1, 2, tzinfo=timezone.utc)))
+    role_id = _raw_mention(conn, role_slug="pm", target="qa", created_at=OLD)
+    conn.commit()
+
+    conn.execute("DELETE FROM settings WHERE key='schema.mention_deliveries_backfill_v1'")
+    assert mentions.backfill(conn) == 3
+
+    states = {(d["activity_id"], d["role_slug"]): d["state"]
+              for d in _deliveries(conn)}
+    assert states[(human_id, "human")] == "answered"
+    assert states[(unread_human_id, "human")] == "read"
+    assert states[(role_id, "qa")] == "read"
+
+    # Re-run with the marker cleared: unique key prevents duplicates.
+    conn.execute("DELETE FROM settings WHERE key='schema.mention_deliveries_backfill_v1'")
+    assert mentions.backfill(conn) == 0
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM mention_deliveries").fetchone()["n"] == 3
+
+
+def test_backfill_handles_recipients_list_without_duplicates(conn):
+    activity_id = _raw_mention(conn, role_slug="pm", target="qa",
+                               recipients=["qa", "dev"])
+    conn.execute("DELETE FROM settings WHERE key='schema.mention_deliveries_backfill_v1'")
+    assert mentions.backfill(conn) == 2
+    assert {d["role_slug"] for d in _deliveries(conn, activity_id)} == {"qa", "dev"}
+
+
+# --- outbox / scheduler -----------------------------------------------------
+
+
+def _due(conn, now):
+    return mentions.process_due(conn, now=now, orchestrator=None, db_path=None)
+
+
+def test_outbox_retries_with_backoff_then_raises_l3_ops(conn, monkeypatch):
+    from anvil import config
+    from anvil.services import human_todos
+
+    monkeypatch.setattr(config, "MENTION_DELIVERY_MAX_ATTEMPTS", 3)
+    monkeypatch.setattr(config, "MENTION_DELIVERY_BACKOFF", (30, 120, 600))
+
+    result = mentions.send(conn, task_id="T1", sender="pm", body="请处理",
+                           mentions=["ghost"])
+    delivery_id = _deliveries(conn, result["activity_id"])[0]["id"]
+    base = datetime(2026, 2, 1, tzinfo=timezone.utc)
+
+    _due(conn, _iso(base))
+    row = _deliveries(conn)[0]
+    assert row["state"] == "notified"
+    assert row["attempts"] == 1
+    assert row["next_attempt_at"] == _iso(base + timedelta(seconds=30))
+
+    _due(conn, _iso(base + timedelta(seconds=31)))
+    row = _deliveries(conn)[0]
+    assert row["attempts"] == 2
+    assert row["next_attempt_at"] == _iso(base + timedelta(seconds=151))
+
+    _due(conn, _iso(base + timedelta(seconds=152)))
+    row = _deliveries(conn)[0]
+    assert row["state"] == "undeliverable"
+    assert row["attempts"] == 3
+    assert row["resolved_at"] is not None
+    todos = human_todos.list_todos(conn)
+    assert len(todos) == 1
+    assert todos[0].kind.value == "l3_ops"
+    assert todos[0].object_id == delivery_id
+    assert "ghost" in todos[0].title
+
+
+def test_outbox_wakes_due_delivery_and_marks_it_woken(conn, monkeypatch):
+    from anvil.services import mention_wake
+
+    calls = []
+
+    def fake_wake(conn, orchestrator, db_path, task, target, message, sender, wf,
+                  **kwargs):
+        calls.append((task["id"], target, message, sender))
+        return True
+
+    monkeypatch.setattr(mention_wake, "wake_mentioned_role", fake_wake)
+    result = mentions.send(conn, task_id="T1", sender="pm", body="请处理",
+                           mentions=["qa"])
+
+    report = mentions.process_due(
+        conn, now=_iso(datetime(2026, 3, 1, tzinfo=timezone.utc)),
+        orchestrator=object(), db_path="db")
+    assert calls == [("T1", "qa", "请处理", "pm")]
+    assert report["woken"] == 1
+    assert _deliveries(conn, result["activity_id"])[0]["state"] == "woken"
+
+
+def test_outbox_leaves_future_and_human_deliveries_alone(conn, monkeypatch):
+    from anvil.services import mention_wake
+
+    monkeypatch.setattr(
+        mention_wake, "wake_mentioned_role",
+        lambda *a, **k: pytest.fail("should not wake"))
+    mentions.send(conn, task_id="T1", sender="pm", body="hi", mentions=["human"])
+    result = mentions.send(conn, task_id="T1", sender="pm", body="later",
+                           mentions=["qa"])
+    conn.execute(
+        "UPDATE mention_deliveries SET next_attempt_at=? WHERE activity_id=?",
+        ("2099-01-01T00:00:00+00:00", result["activity_id"]))
+    conn.commit()
+
+    report = mentions.process_due(
+        conn, now=_iso(datetime(2026, 3, 1, tzinfo=timezone.utc)),
+        orchestrator=object(), db_path="db")
+    assert report["attempted"] == 0

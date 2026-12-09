@@ -113,8 +113,11 @@ def items(conn: sqlite3.Connection, role: str, task_id: str, limit: int = 30,
                   AND (
                         kind='comment'
                      OR kind='step'
-                     OR (kind='mention'
-                         AND json_extract(payload_json, '$.target')=?)
+                     OR (kind='mention' AND EXISTS (
+                            SELECT 1 FROM mention_deliveries md
+                             WHERE md.activity_id=activities.id
+                               AND md.role_slug=?
+                               AND md.state IN ('pending','notified','woken')))
                   )
                 ORDER BY id LIMIT ?""",
             (cur, role, *where_params, role, limit),
@@ -133,7 +136,11 @@ def items(conn: sqlite3.Connection, role: str, task_id: str, limit: int = 30,
               AND (
                     kind='comment'
                  OR kind='step'
-                 OR (kind='mention' AND json_extract(payload_json, '$.target')=?)
+                 OR (kind='mention' AND EXISTS (
+                        SELECT 1 FROM mention_deliveries md
+                         WHERE md.activity_id=activities.id
+                           AND md.role_slug=?
+                           AND md.state IN ('pending','notified','woken')))
               )
             ORDER BY id LIMIT ?""",
         (task_id, cur, role, *scope_params, role, limit),
@@ -159,8 +166,11 @@ def unread_count(conn: sqlite3.Connection, role: str, task_id: str,
                   AND (
                         kind='comment'
                      OR kind='step'
-                     OR (kind='mention'
-                         AND json_extract(payload_json, '$.target')=?)
+                     OR (kind='mention' AND EXISTS (
+                            SELECT 1 FROM mention_deliveries md
+                             WHERE md.activity_id=activities.id
+                               AND md.role_slug=?
+                               AND md.state IN ('pending','notified','woken')))
                   )""",
             (cur, role, *where_params, role),
         ).fetchone()
@@ -174,7 +184,11 @@ def unread_count(conn: sqlite3.Connection, role: str, task_id: str,
               AND (
                     kind='comment'
                  OR kind='step'
-                 OR (kind='mention' AND json_extract(payload_json, '$.target')=?)
+                 OR (kind='mention' AND EXISTS (
+                        SELECT 1 FROM mention_deliveries md
+                         WHERE md.activity_id=activities.id
+                           AND md.role_slug=?
+                           AND md.state IN ('pending','notified','woken')))
               )""",
         (task_id, cur, role, *scope_params, role),
     ).fetchone()

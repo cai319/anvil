@@ -363,6 +363,16 @@ HUMAN_TODO_WRITE = _env("ANVIL_HUMAN_TODO_WRITE", "0") == "1"
 # 生效；否则回退旧 collector，保持行为不变。H12: 也是 MENTION 准入强制的
 # 前置条件——adapter 未启用时 INTERRUPT_POLICY_MENTION_ENFORCE 只做 shadow。
 HUMAN_TODO_INBOX = _env("ANVIL_HUMAN_TODO_INBOX", "0") == "1"
+
+# v1.84 mention delivery outbox：调度器按退避唤醒未被请求内消费的投递。
+# 最多尝试次数与每次失败后的等待秒数（逗号分隔，缺省 30s/2m/10m）。
+MENTION_DELIVERY_MAX_ATTEMPTS = int(
+    _env("ANVIL_MENTION_DELIVERY_MAX_ATTEMPTS", "3"))
+MENTION_DELIVERY_BACKOFF = tuple(
+    int(part) for part in
+    _env("ANVIL_MENTION_DELIVERY_BACKOFF", "30,120,600").split(",")
+    if part.strip()) or (30, 120, 600)
+MENTION_DELIVERY_BATCH = int(_env("ANVIL_MENTION_DELIVERY_BATCH", "50"))
 # H7: 平台状态自愈。默认关闭；开启后 scheduler tick 自动修复安全类缺陷
 # （孤儿 run / 非 running 步骤的过期 lease / step-run 脱钩 / 过期 token），
 # 风险类只生成 l3_ops 运维待办，不自动推进等待人工的状态。

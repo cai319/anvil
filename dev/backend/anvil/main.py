@@ -39,6 +39,7 @@ from .services import eval_runner as eval_runner_service
 from .services import features as features_service
 from .services import knowledge_harvest as knowledge_harvest_service
 from .services import ledger as ledger_service
+from .services import mentions as mentions_service
 from .services import roles as roles_service
 from .services import runs as runs_service
 from .services import sandbox as sandbox_service
@@ -310,6 +311,8 @@ def create_app(
     except Exception:  # noqa: BLE001
         logger.exception("failed to install built-in acceptance template")
     ledger_service.backfill_once(_init)
+    # v1.84: materialise mention deliveries for legacy activities (idempotent).
+    mentions_service.backfill(_init)
     # 历史删除遗留的孤儿 workflow/run：启动时清理，避免调度器继续推进已删除任务。
     _cleanup_orphans(_init)
     # 内置规划助理 Cindy 默认存在；创建任务/规划时也会幂等补齐。

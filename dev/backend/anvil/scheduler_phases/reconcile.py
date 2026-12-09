@@ -12,6 +12,26 @@ logger = logging.getLogger("anvil.scheduler")
 
 
 class ReconcilePhases:
+    def _mention_delivery(self, conn: sqlite3.Connection) -> None:
+        """v1.84 mention outbox: wake due deliveries, retry with backoff.
+
+        Retry budget exhaustion marks the delivery ``undeliverable`` and floats
+        an L3 ops HumanTodo.  Human deliveries are left to the human inbox.
+        """
+        from ..services import mentions
+
+        try:
+            report = mentions.process_due(
+                conn, orchestrator=self.orchestrator, db_path=self.db_path)
+        except sqlite3.OperationalError:
+            # Pre-migration database: the additive table is created on startup.
+            return
+        if report["attempted"]:
+            logger.info(
+                "mention delivery attempted=%s woken=%s retried=%s undeliverable=%s",
+                report["attempted"], report["woken"], report["retried"],
+                report["undeliverable"])
+
     def _cleanup_workspaces(self, conn: sqlite3.Connection) -> None:
         """每天清理一次过期 task workspace；跳过 active/busy 槽。"""
         if not config.TASK_WORKSPACE_ENABLED or not config.TASK_WORKSPACE_CLEANUP_ENABLED:

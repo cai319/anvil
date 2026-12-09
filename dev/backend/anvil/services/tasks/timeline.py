@@ -216,13 +216,23 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
         need_reply=need_reply, notify=notify, park=park, decision=decision,
         decision_id=decision_id, question_block=question_block)
     payload = mention_intent.build_payload(payload, result)
-    ledger.emit(
+    event_id = ledger.emit(
         conn, "message.mention", task_id=tid, slice_key=slice_key,
         step_id=step_id, run_id=run_id,
         actor_type="human" if role == "human" else "role", actor=role,
         payload=payload,
         mirror_activity=True, activity_kind="mention", activity_role=role,
     )
+    # Every mention gets a delivery row. Direct callers keep legacy behaviour
+    # (visible in the agent inbox, not an outbox job -> woken); mentions.send
+    # upgrades the row to pending so the scheduler owns the wake.
+    from .. import mentions as mentions_service
+    activity = conn.execute(
+        "SELECT id FROM activities WHERE event_id=? AND kind='mention' "
+        "ORDER BY id DESC LIMIT 1", (event_id,)).fetchone()
+    if activity is not None:
+        mentions_service.record_delivery_for_activity(
+            conn, int(activity["id"]), tid, target)
     conn.commit()
     return get(conn, tid)
 
@@ -412,6 +422,9 @@ def withdraw_mention(conn: sqlite3.Connection, mention_id: int, *,
         "UPDATE activities SET payload_json=? WHERE id=?",
         (jdumps(updated), int(row["id"])))
     _resolve_mention_todos(conn, row, actor)
+    from .. import mentions as mentions_service
+    mentions_service.suppress_for_activity(
+        conn, int(row["id"]), note="mention withdrawn")
     _audit(conn, actor, row["task_id"], "mention.withdraw",
            {"mention_id": str(row["id"])})
     conn.commit()

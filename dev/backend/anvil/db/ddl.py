@@ -1104,6 +1104,35 @@ CREATE INDEX IF NOT EXISTS idx_human_todos_object
     ON human_todos(object_type, object_id);
 """
 
+# 提及投递（v1.84，Raft 式频道消息 + 每收件人投递）：一条 mention activity
+# 可按收件人产生多行投递，状态机 pending → notified/woken → read/answered，
+# 另有 undeliverable（重试耗尽）与 suppressed（撤回/终态）。既有库通过
+# _migrate_mention_deliveries_v1 幂等创建，不升全局 SCHEMA_VERSION。
+MENTION_DELIVERIES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS mention_deliveries (
+    id               TEXT PRIMARY KEY,
+    activity_id      INTEGER NOT NULL,
+    task_id          TEXT,
+    role_slug        TEXT NOT NULL,
+    state            TEXT NOT NULL DEFAULT 'pending',
+    -- pending|notified|woken|read|answered|undeliverable|suppressed
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at  TEXT,
+    last_error       TEXT,
+    wake_ref         TEXT,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    resolved_at      TEXT,
+    resolved_by      TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mention_deliveries_recipient
+    ON mention_deliveries(activity_id, role_slug);
+CREATE INDEX IF NOT EXISTS idx_mention_deliveries_role_state
+    ON mention_deliveries(role_slug, state, next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_mention_deliveries_task
+    ON mention_deliveries(task_id, state);
+"""
+
 # 任务交付件显式登记：自动聚合仍由 evidence 读模型即时计算，这里只存人工/
 # 角色登记的条目。既有库通过 _migrate_task_deliverables_v1 幂等创建。
 TASK_DELIVERABLES_SCHEMA = """
