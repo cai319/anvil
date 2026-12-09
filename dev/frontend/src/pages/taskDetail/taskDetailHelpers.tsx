@@ -148,7 +148,7 @@ export function describe(
      deliveryStates?: Record<string, string>; decisionId?: string;
      clarify?: boolean; replyRequired?: boolean; parkRun?: boolean;
      invalidQuestion?: string; mentionState?: MentionState;
-     mentionReason?: string | null } {
+     mentionReason?: string | null; threadId?: string; replyTo?: string } {
   const p = ev.payload;
   switch (ev.kind) {
     case "comment":
@@ -186,6 +186,16 @@ export function describe(
       const mentionState = typeof p.mention_state === "string"
         && (MENTION_STATES as readonly string[]).includes(p.mention_state)
         ? (p.mention_state as MentionState) : undefined;
+      // Thread link (ticket 05): new rows carry thread_id; legacy rows only
+      // carry a numeric reply_to pointing at the parent activity.  A decision
+      // answer reuses reply_to for its (non-numeric) decision id, so it is not
+      // rendered as a thread reply.
+      const threadId = typeof p.thread_id === "string" && p.thread_id
+        ? p.thread_id : undefined;
+      const rawReplyTo = p.reply_to;
+      const replyTo = typeof rawReplyTo === "string" && rawReplyTo
+        && (threadId !== undefined || /^\d+$/.test(rawReplyTo))
+        ? rawReplyTo : undefined;
       return { text: body, mention: target, recipients: addresses,
                deliveryStates: Object.keys(deliveryStates).length
                  ? deliveryStates : undefined,
@@ -199,7 +209,8 @@ export function describe(
                mentionState,
                mentionReason: typeof p.mention_reason === "string"
                  ? p.mention_reason
-                 : p.mention_reason === null ? null : undefined };
+                 : p.mention_reason === null ? null : undefined,
+               threadId, replyTo };
     }
     case "submit":
       return { text: "提交了评审" + (p.summary ? `：${p.summary}` : "") };

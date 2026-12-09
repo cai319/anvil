@@ -21,18 +21,18 @@ from ._core import (
 logger = logging.getLogger(__name__)
 
 
-def _mention_recipients(body: dict) -> list[str]:
+def _mention_recipients(body: dict, *, default: str = "human") -> list[str]:
     """Resolve the recipient list from ``mentions`` or the legacy ``target``.
 
     Accepts a structured list (or a single string) and normalises it: entries
     are stripped, empty values are dropped, duplicates collapse in order, and
-    the count is capped.  A missing ``mentions`` keeps the exact old
-    single-target behaviour.
+    the count is capped.  A missing ``mentions``/``target`` falls back to
+    ``default`` (``human`` for a new message, the parent sender for a reply).
     """
     raw = body.get("mentions")
     if raw is None:
-        target = str(body.get("target") or "human").strip()
-        return [target or "human"]
+        target = str(body.get("target") or default).strip()
+        return [target or default]
     if isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, (list, tuple)):
@@ -249,7 +249,21 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     held = _held_response(conn, tid, auth, body)
     if held is not None:
         return held
-    recipients = _mention_recipients(body)
+    reply_to = str(body.get("reply_to") or "").strip() or None
+    # ``reply_to`` names a thread parent only when it is a mention activity in
+    # this task; any other value keeps the legacy slice-decision answer path.
+    thread_parent = (
+        services.mentions.thread_parent(conn, task_id=tid, activity_id=reply_to)
+        if reply_to else None)
+    thread_reply = thread_parent is not None
+    explicit_address = (
+        body.get("mentions") is not None or body.get("target") is not None)
+    default_recipient = "human"
+    if thread_reply and not explicit_address:
+        default_recipient = str(thread_parent["role_slug"] or "human")
+        if default_recipient in ("human", "system", "workflow"):
+            default_recipient = "human"
+    recipients = _mention_recipients(body, default=default_recipient)
     multi = len(recipients) > 1
     # Legacy single-value key: human wins when mixed in, otherwise the first
     # recipient is the message address (``mentions.send`` uses the same rule).
@@ -266,7 +280,8 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         source_ctx = {**source_ctx, "step_id": explicit_step}
     sender = auth.role or "human"
     clarify = (
-        target == "human" and sender != "human"
+        not thread_reply
+        and target == "human" and sender != "human"
         and str(task.get("clarification_status") or "none")
         in services.clarification.ACTIVE_STATUSES
     )
@@ -277,7 +292,6 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     need_reply = bool(body.get("need_reply") or body.get("reply_required"))
     notify_only = bool(body.get("notify"))
     decision = bool(body.get("decision"))
-    reply_to = str(body.get("reply_to") or "").strip() or None
     if notify_only and (need_reply or decision):
         raise HTTPException(
             status_code=400,
@@ -288,7 +302,7 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         raise HTTPException(
             status_code=400,
             detail="decision requires a single human recipient")
-    if multi and reply_to:
+    if multi and reply_to and not thread_reply:
         raise HTTPException(
             status_code=400, detail="reply_to requires a single recipient")
     if multi and clarify:
@@ -354,8 +368,9 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                 # intent is preserved for the downstream mention write.
                 need_reply = False
     answered = None
-    # A fan-out message has no single decision/thread to answer implicitly.
-    if not decision and not multi:
+    # A fan-out message has no single decision to answer implicitly, and a
+    # thread reply's ``reply_to`` names the parent message, not a decision.
+    if not decision and not multi and not thread_reply:
         try:
             answered = _route_decision_answer(
                 conn, task_id=tid, sender=sender, target=target,
@@ -416,25 +431,32 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         mention_step_id = created["slice_id"]
     else:
         mention_step_id = source_ctx.get("step_id")
+    intent_flags = {
+        "slice_key": (
+            answered.get("cycle_key") if answered
+            else source_ctx["slice_key"]),
+        "decision_id": decision_id,
+        "reply_to": answered["id"] if answered else None,
+        "step_id": mention_step_id,
+        "run_id": source_ctx["run_id"],
+        "clarify": clarify,
+        "need_reply": need_reply,
+        "notify": notify_only,
+        "park": park,
+        "decision": decision,
+        "question_block": question_block,
+    }
     try:
-        sent = services.mentions.send(
-            conn, task_id=tid, sender=auth.role or "human", body=message,
-            mentions=recipients, thread_id=body.get("thread_id"),
-            intent_flags={
-                "slice_key": (
-                    answered.get("cycle_key") if answered
-                    else source_ctx["slice_key"]),
-                "decision_id": decision_id,
-                "reply_to": answered["id"] if answered else None,
-                "step_id": mention_step_id,
-                "run_id": source_ctx["run_id"],
-                "clarify": clarify,
-                "need_reply": need_reply,
-                "notify": notify_only,
-                "park": park,
-                "decision": decision,
-                "question_block": question_block,
-            })
+        if thread_reply:
+            sent = services.mentions.reply(
+                conn, activity_id=int(thread_parent["id"]),
+                sender=auth.role or "human", body=message,
+                mentions=recipients, intent_flags=intent_flags)
+        else:
+            sent = services.mentions.send(
+                conn, task_id=tid, sender=auth.role or "human", body=message,
+                mentions=recipients, thread_id=body.get("thread_id"),
+                intent_flags=intent_flags)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     result = sent["task"]

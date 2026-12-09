@@ -167,13 +167,14 @@ def record_delivery_for_activity(conn: sqlite3.Connection, activity_id: int,
 
 def send(conn: sqlite3.Connection, *, task_id: str, sender: str, body: str,
          mentions, thread_id: str | None = None,
+         reply_to: str | int | None = None,
          intent_flags: dict | None = None) -> dict:
     """Write one mention activity plus one delivery row per recipient.
 
     The legacy payload keys (``target``/``message``) are preserved; new rows
-    additionally carry ``recipients`` (and ``thread_id`` when replying in a
-    thread).  This function only writes state — wake happens in the scheduler
-    outbox (``process_due``) or the caller's explicit wake path.
+    additionally carry ``recipients`` (and ``thread_id``/``reply_to`` when
+    replying in a thread).  This function only writes state — wake happens in
+    the scheduler outbox (``process_due``) or the caller's explicit wake path.
     """
     from . import tasks as tasks_service
 
@@ -196,16 +197,80 @@ def send(conn: sqlite3.Connection, *, task_id: str, sender: str, body: str,
     payload["recipients"] = recipients
     if thread_id:
         payload["thread_id"] = str(thread_id)
+    if reply_to is not None:
+        # Thread replies point at the parent activity.  Decision answers keep
+        # their own ``reply_to`` via ``intent_flags`` when no thread is used.
+        payload["reply_to"] = str(reply_to)
     conn.execute("UPDATE activities SET payload_json=? WHERE id=?",
                  (jdumps(payload), activity_id))
     for target in recipients:
         _ensure_delivery(conn, activity_id, task_id, target, PENDING)
     conn.commit()
-    return {
+    result = {
         "activity_id": activity_id,
         "recipients": recipients,
         "task": tasks_service.get(conn, task_id),
     }
+    if thread_id:
+        result["thread_id"] = str(thread_id)
+    if reply_to is not None:
+        result["reply_to"] = str(reply_to)
+    return result
+
+
+def thread_parent(conn: sqlite3.Connection, *, task_id: str,
+                  activity_id) -> sqlite3.Row | None:
+    """Resolve ``activity_id`` to a mention activity in ``task_id``.
+
+    ``reply_to`` historically doubles as a decision-answer id.  Only an id that
+    actually names a mention activity in the same task is a thread parent;
+    everything else keeps the legacy decision-answer path.
+    """
+    try:
+        parent_id = int(str(activity_id).strip())
+    except (TypeError, ValueError):
+        return None
+    row = conn.execute(
+        "SELECT id, task_id, role_slug, payload_json, created_at "
+        "FROM activities WHERE id=? AND kind='mention'",
+        (parent_id,)).fetchone()
+    if row is None or row["task_id"] != task_id:
+        return None
+    return row
+
+
+def reply(conn: sqlite3.Connection, *, activity_id, sender: str, body: str,
+          mentions=None, intent_flags: dict | None = None) -> dict:
+    """Append a reply message to a mention thread and deliver it.
+
+    A reply is a *new* activity (the parent is never mutated).  Its deliveries
+    go to the explicit ``mentions`` when supplied, otherwise back to the
+    parent's sender.  Thread participants who are not addressed get no
+    delivery, so they are neither woken nor handed new unread state.
+    """
+    parent = conn.execute(
+        "SELECT id, task_id, role_slug, payload_json FROM activities "
+        "WHERE id=? AND kind='mention'", (int(activity_id),)).fetchone()
+    if parent is None:
+        raise LookupError(activity_id)
+    if not parent["task_id"]:
+        raise ValueError("mention activity has no task")
+
+    parent_payload = jloads(parent["payload_json"], {})
+    thread_id = str(parent_payload.get("thread_id") or parent["id"])
+    if mentions is None:
+        default = str(parent["role_slug"] or HUMAN)
+        if default in PSEUDO_ROLES:
+            default = HUMAN
+        mentions = [default]
+    flags = dict(intent_flags or {})
+    # The thread link is the message's reply_to; never let a producer flag
+    # overwrite it with an unrelated decision id.
+    flags.pop("reply_to", None)
+    return send(
+        conn, task_id=str(parent["task_id"]), sender=sender, body=body,
+        mentions=mentions, thread_id=thread_id, reply_to=int(parent["id"]),
+        intent_flags=flags)
 
 
 # --- read surface -----------------------------------------------------------

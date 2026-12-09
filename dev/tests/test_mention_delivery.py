@@ -283,6 +283,131 @@ def test_backfill_handles_recipients_list_without_duplicates(conn):
     assert {d["role_slug"] for d in _deliveries(conn, activity_id)} == {"qa", "dev"}
 
 
+# --- thread replies (ticket 05) --------------------------------------------
+
+
+def test_reply_creates_new_activity_with_thread_ids_and_keeps_parent(conn):
+    parent = mentions.send(conn, task_id="T1", sender="pm", body="请会签",
+                           mentions=["qa", "dev"])
+    parent_row = conn.execute(
+        "SELECT * FROM activities WHERE id=?", (parent["activity_id"],)).fetchone()
+    parent_payload_before = json.loads(parent_row["payload_json"])
+
+    result = mentions.reply(
+        conn, activity_id=parent["activity_id"], sender="qa",
+        body="收到，已确认", mentions=["pm"])
+
+    assert result["activity_id"] != parent["activity_id"]
+    assert result["activity_id"] > parent["activity_id"]
+    payload = json.loads(_last_activity(conn)["payload_json"])
+    assert payload["thread_id"] == str(parent["activity_id"])
+    assert payload["reply_to"] == str(parent["activity_id"])
+    assert payload["message"] == "收到，已确认"
+    assert payload["recipients"] == ["pm"]
+
+    # The parent message is append-only: never mutated or copied.
+    parent_row = conn.execute(
+        "SELECT * FROM activities WHERE id=?", (parent["activity_id"],)).fetchone()
+    assert json.loads(parent_row["payload_json"]) == parent_payload_before
+
+
+def test_reply_defaults_to_parent_sender_when_no_explicit_mention(conn):
+    parent = mentions.send(conn, task_id="T1", sender="pm", body="请会签",
+                           mentions=["qa", "dev"])
+
+    result = mentions.reply(
+        conn, activity_id=parent["activity_id"], sender="qa", body="已完成")
+
+    assert result["recipients"] == ["pm"]
+    deliveries = _deliveries(conn, result["activity_id"])
+    assert {d["role_slug"]: d["state"] for d in deliveries} == {"pm": "pending"}
+
+
+def test_reply_explicit_mentions_win_and_are_deduped(conn):
+    parent = mentions.send(conn, task_id="T1", sender="pm", body="请会签",
+                           mentions=["qa", "dev"])
+
+    result = mentions.reply(
+        conn, activity_id=parent["activity_id"], sender="qa",
+        body="@dev @dev：补充说明", mentions=["dev", "dev", "pm"])
+
+    assert result["recipients"] == ["dev", "pm"]
+    assert {d["role_slug"] for d in _deliveries(conn, result["activity_id"])} == {
+        "dev", "pm"}
+
+
+def test_unaddressed_thread_participant_is_not_woken_and_has_no_new_unread(conn):
+    parent = mentions.send(conn, task_id="T1", sender="pm", body="请会签",
+                           mentions=["qa", "dev"])
+    # Both participants have the parent message unread.
+    assert agent_inbox.unread_count(conn, "qa", "T1") == 1
+    assert agent_inbox.unread_count(conn, "dev", "T1") == 1
+
+    reply = mentions.reply(
+        conn, activity_id=parent["activity_id"], sender="qa",
+        body="回复 pm", mentions=["pm"])
+
+    assert _deliveries(conn, reply["activity_id"]) and {
+        d["role_slug"] for d in _deliveries(conn, reply["activity_id"])} == {"pm"}
+    # dev is a thread participant but was not addressed: no new delivery, no
+    # extra unread entry beyond the parent.
+    assert agent_inbox.unread_count(conn, "dev", "T1") == 1
+    dev_items = agent_inbox.items(conn, "dev", "T1")
+    assert [item["id"] for item in dev_items] == [parent["activity_id"]]
+
+
+def test_nested_reply_keeps_root_thread_id(conn):
+    root = mentions.send(conn, task_id="T1", sender="pm", body="根消息",
+                         mentions=["qa"])
+    first = mentions.reply(conn, activity_id=root["activity_id"], sender="qa",
+                           body="回复 1")
+    second = mentions.reply(conn, activity_id=first["activity_id"], sender="pm",
+                            body="回复 2")
+
+    payload = json.loads(_last_activity(conn)["payload_json"])
+    assert payload["thread_id"] == str(root["activity_id"])
+    assert payload["reply_to"] == str(first["activity_id"])
+
+
+def test_timeline_exposes_thread_relation_for_new_and_legacy_rows(conn):
+    parent = mentions.send(conn, task_id="T1", sender="pm", body="根消息",
+                           mentions=["qa", "dev"])
+    reply = mentions.reply(conn, activity_id=parent["activity_id"], sender="qa",
+                           body="线程回复")
+    # A legacy row that only carries reply_to (no thread_id) must still be
+    # grouped under the same thread by the read model.
+    cur = conn.execute(
+        "INSERT INTO activities (task_id, role_slug, kind, payload_json, created_at) "
+        "VALUES ('T1','dev','mention',?,?)",
+        (json.dumps({"target": "qa", "message": "旧回复",
+                     "reply_to": str(parent["activity_id"])}), OLD))
+    legacy_id = int(cur.lastrowid)
+    # A decision answer reuses reply_to for a decision id, not an activity.
+    conn.execute(
+        "INSERT INTO activities (task_id, role_slug, kind, payload_json, created_at) "
+        "VALUES ('T1','human','mention',?,?)",
+        (json.dumps({"target": "qa", "message": "答复决策",
+                     "reply_to": "dec-xyz"}), OLD))
+    conn.commit()
+
+    entries = {e["key"]: e for e in tasks_service.timeline(conn, "T1")}
+    parent_entry = entries[f"activity-{parent['activity_id']}"]
+    reply_entry = entries[f"activity-{reply['activity_id']}"]
+    legacy_entry = entries[f"activity-{legacy_id}"]
+
+    assert parent_entry["thread_id"] is None
+    assert reply_entry["thread_id"] == str(parent["activity_id"])
+    assert reply_entry["reply_to"] == str(parent["activity_id"])
+    assert legacy_entry["thread_id"] == str(parent["activity_id"])
+    assert legacy_entry["reply_to"] == str(parent["activity_id"])
+    # Decision replies keep the legacy payload but are not shown as threads.
+    decision_entry = next(
+        e for e in tasks_service.timeline(conn, "T1")
+        if e["payload"].get("message") == "答复决策")
+    assert decision_entry["thread_id"] is None
+    assert decision_entry["reply_to"] is None
+
+
 # --- outbox / scheduler -----------------------------------------------------
 
 

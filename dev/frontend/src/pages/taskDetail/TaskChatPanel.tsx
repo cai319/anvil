@@ -760,6 +760,12 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                           <span className="mention-tag">@{displayNameFor(d.mention)}</span>
                         </span>
                       )}
+                      {d.replyTo && (
+                        <span className="muted mono"
+                          title={`回复消息 #${d.replyTo}`}>
+                          ↳ 回复 #{d.replyTo.slice(-6)}
+                        </span>
+                      )}
                       {isSystemNote && (
                         <>
                           {noteAuthor && (

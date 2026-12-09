@@ -229,3 +229,40 @@ describe("multi-recipient mention card", () => {
     ]);
   });
 });
+
+describe("thread reply marker", () => {
+  const reply = (payload: Record<string, unknown>) => describeEvent({
+    kind: "mention",
+    role: "qa",
+    payload,
+  } as unknown as TimelineEvent);
+
+  it("exposes thread_id and reply_to for a threaded reply", () => {
+    const view = reply({
+      target: "pm",
+      message: "收到",
+      thread_id: "41",
+      reply_to: "41",
+    });
+
+    expect(view.threadId).toBe("41");
+    expect(view.replyTo).toBe("41");
+  });
+
+  it("resolves a legacy numeric reply_to without thread_id", () => {
+    const view = reply({ target: "pm", message: "旧回复", reply_to: "17" });
+
+    expect(view.threadId).toBeUndefined();
+    expect(view.replyTo).toBe("17");
+  });
+
+  it("does not mistake a decision-id reply_to for a thread", () => {
+    const view = reply({
+      target: "qa",
+      message: "答复决策",
+      reply_to: "dec-0f6c3a3e-2ba7-4f23-9b11-2f2d2b0f6d5e",
+    });
+
+    expect(view.replyTo).toBeUndefined();
+  });
+});

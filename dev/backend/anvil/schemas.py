@@ -1172,6 +1172,10 @@ class TimelineEventOut(BaseModel):
     step_id: str | None
     cycle_key: str | None
     execution_no: int | None
+    # Additive thread read model (ticket 05): replies expose their root thread
+    # and immediate parent; unrelated rows stay null.
+    thread_id: str | None = None
+    reply_to: str | None = None
     payload: dict[str, Any]
 
 

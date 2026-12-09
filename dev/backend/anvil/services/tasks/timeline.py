@@ -73,6 +73,43 @@ def _delivery_states_by_activity(
     return grouped
 
 
+def _mention_thread_index(conn: sqlite3.Connection, tid: str) -> dict[int, dict]:
+    """Resolve each mention's thread link for the read model.
+
+    New rows carry ``thread_id``/``reply_to`` directly.  Legacy rows only carry
+    ``reply_to`` (sometimes a slice-decision id), so a reply is treated as a
+    thread child only when ``reply_to`` names another mention activity in the
+    same task; otherwise it keeps the legacy decision-answer semantics.
+    """
+    rows = conn.execute(
+        "SELECT id, payload_json FROM activities "
+        "WHERE task_id=? AND kind='mention'", (tid,)).fetchall()
+    payloads = {int(r["id"]): jloads(r["payload_json"], {}) for r in rows}
+    index: dict[int, dict] = {}
+    for activity_id in sorted(payloads):
+        payload = payloads[activity_id]
+        thread_id = str(payload.get("thread_id") or "") or None
+        reply_to: str | None = None
+        raw_parent = payload.get("reply_to")
+        try:
+            parent_id = (int(str(raw_parent).strip())
+                         if raw_parent is not None else None)
+        except (TypeError, ValueError):
+            parent_id = None
+        if parent_id is not None and parent_id in payloads:
+            reply_to = str(parent_id)
+            if thread_id is None:
+                parent = index.get(parent_id)
+                if parent is not None and parent["thread_id"]:
+                    thread_id = str(parent["thread_id"])
+                else:
+                    parent_payload = payloads[parent_id]
+                    thread_id = str(
+                        parent_payload.get("thread_id") or parent_id)
+        index[activity_id] = {"thread_id": thread_id, "reply_to": reply_to}
+    return index
+
+
 def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """任务会话时间线：合并 audit（任务动作）与 activities（评论 + 运行事件），按时间排序。
 
@@ -81,6 +118,7 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """
     clarification_status = _clarification_status(conn, tid)
     delivery_states = _delivery_states_by_activity(conn, tid)
+    thread_index = _mention_thread_index(conn, tid)
     out: list[dict] = []
     for r in conn.execute(
         "SELECT id, role_slug, task_id, NULL AS run_id, action AS kind, payload_json, created_at, "
@@ -96,14 +134,16 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
     ).fetchall():
         out.append(_timeline_row(
             "activity", r, clarification_status=clarification_status,
-            conn=conn, delivery_states=delivery_states.get(int(r["id"]))))
+            conn=conn, delivery_states=delivery_states.get(int(r["id"])),
+            thread=thread_index.get(int(r["id"]))))
     out.sort(key=lambda x: (x["ts"], x["key"]))
     return out
 
 
 def _timeline_row(src: str, r, clarification_status: str | None = None,
                   conn: sqlite3.Connection | None = None,
-                  delivery_states: dict[str, str] | None = None) -> dict:
+                  delivery_states: dict[str, str] | None = None,
+                  thread: dict | None = None) -> dict:
     payload = jloads(r["payload_json"], {})
     if (src == "activity" and r["kind"] == "mention"
             and payload.get("target") == "human"):
@@ -128,6 +168,10 @@ def _timeline_row(src: str, r, clarification_status: str | None = None,
         "step_id": r["step_id"],
         "cycle_key": r["cycle_key"],
         "execution_no": r["execution_no"],
+        # Additive read-model link: a reply joins its thread without the
+        # frontend parsing payload JSON itself.  Non-thread rows stay null.
+        "thread_id": thread.get("thread_id") if thread else None,
+        "reply_to": thread.get("reply_to") if thread else None,
         "payload": payload,
     }
 
