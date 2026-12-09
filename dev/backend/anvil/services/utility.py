@@ -16,6 +16,7 @@ import os
 import sqlite3
 import subprocess
 import tempfile
+from pathlib import Path
 
 from .. import config
 from ..graph.render import render_template
@@ -129,6 +130,13 @@ def generate(conn: sqlite3.Connection, prompt: str, *, runtime_id: str | None = 
 
     timeout_s = float(timeout or config.UTILITY_TIMEOUT_SECONDS)
     with tempfile.TemporaryDirectory(prefix="anvil-utility-") as tmp:
+        # The runtime args reference --mcp-config; keep an empty config so a
+        # one-shot utility call never fails on a missing file.
+        try:
+            Path(tmp, ".mcp.json").write_text(
+                '{"mcpServers": {}}', encoding="utf-8")
+        except OSError:
+            pass
         ctx = {
             "prompt": prompt,
             "workspace_path": tmp,

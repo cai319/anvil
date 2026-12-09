@@ -327,6 +327,12 @@ class ReplayRunner:
             runtime_cfg.get("permission_mode")
             if isinstance(runtime_cfg, dict) else None
         ) or config.DEFAULT_PERMISSION_MODE
+        try:
+            mcp_file = Path(workspace, ".mcp.json")
+            if not mcp_file.exists():
+                mcp_file.write_text('{"mcpServers": {}}', encoding="utf-8")
+        except OSError:
+            pass
         ctx = {
             "permission_mode": permission_mode,
             "prompt": _prompt_from_item(item),

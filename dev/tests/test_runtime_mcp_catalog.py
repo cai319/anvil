@@ -94,3 +94,20 @@ def test_mcp_catalog_entry_without_description_keeps_only_hint():
         })
     assert entry["description"] == ""
     assert entry["hint"] == "python macro_cli.py"
+
+
+def test_claude_code_loads_projected_mcp_via_mcp_config():
+    """Claude Code reads MCP from .mcp.json/--mcp-config, not settings.json."""
+    definition = runtime.load_definitions()["claude-code"]
+    projection = definition["projection"]["mcp"]
+    assert projection["target"].endswith("/.mcp.json")
+    assert projection["settings_target"].endswith("/.claude/settings.json")
+    invocation = definition["invocation"]["args"]
+    assert "--mcp-config" in invocation
+    mcp_index = invocation.index("--mcp-config")
+    assert invocation[mcp_index + 1].endswith("/.mcp.json")
+    session = definition["session"]
+    for args in (session["args_new"], session["args_resume"]):
+        assert "--mcp-config" in args
+        idx = args.index("--mcp-config")
+        assert args[idx + 1].endswith("/.mcp.json")

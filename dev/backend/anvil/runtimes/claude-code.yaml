@@ -34,6 +34,8 @@ invocation:
     - "{{ permission_mode }}"
     - "--effort"
     - "{{ effort }}"
+    - "--mcp-config"
+    - "{{ workspace_path }}/.mcp.json"
     - "{{ prompt }}"
   cwd: "{{ workspace_path }}"
   env:
@@ -55,6 +57,8 @@ session:
     - "{{ permission_mode }}"
     - "--effort"
     - "{{ effort }}"
+    - "--mcp-config"
+    - "{{ workspace_path }}/.mcp.json"
     - "--input-format"
     - "stream-json"
     - "--output-format"
@@ -68,6 +72,8 @@ session:
     - "{{ permission_mode }}"
     - "--effort"
     - "{{ effort }}"
+    - "--mcp-config"
+    - "{{ workspace_path }}/.mcp.json"
     - "--input-format"
     - "stream-json"
     - "--output-format"
@@ -96,10 +102,14 @@ projection:
     format: directory_of_md
     strategy: symlink_or_copy
   mcp:
-    target: "{{ workspace_path }}/.claude/settings.json"
+    # Claude Code loads MCP servers from .mcp.json via --mcp-config; it does NOT
+    # read an `mcpServers` key from .claude/settings.json.
+    target: "{{ workspace_path }}/.mcp.json"
     format: json
     pointer: "mcpServers"
     schema: claude_mcp_v1
+    # Tool allowlist/permissions remain in the legitimate settings file.
+    settings_target: "{{ workspace_path }}/.claude/settings.json"
 
 health:
   probe_prompt: "Reply with exactly: ANVIL_OK"
