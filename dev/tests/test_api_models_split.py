@@ -101,7 +101,9 @@ from anvil import api_models
 # Re-captured for the HITL review fixes: additive HumanTodo read/act routes
 # (HumanTodoOut/HumanTodosOut/HumanTodoAckOut), FindingBatchOut.preview_id,
 # InboxItemOut todo/evidence/history fields and FindingBatchIn.preview_id.
-OPENAPI_SHA256 = "ab6151d68eaca43137ef42c1bfba02797c3f6f96c6d6dcb678337d4d90316fe2"
+# Re-captured for v1.83.0: version-pinned `info.version` only; the HITL
+# governance review fixes add no route or schema changes beyond the note above.
+OPENAPI_SHA256 = "e715c15d27fbc539201833a4abb7b34d4805c14477df4fa83ddfc1c491778331"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
