@@ -114,7 +114,9 @@ from anvil import api_models
 # contract adds the completeness/entries/archive routes above.
 # Re-captured for v1.83.4: version-pinned `info.version` only; declaring
 # conservation and the .mcp.json projection ignore add no routes or models.
-OPENAPI_SHA256 = "7d80735c5722eeaab14bb00f71a954e739741cd605aa4c2ea0815a5a8055e95f"
+# Re-captured for v1.83.5: version-pinned `info.version` only; the inbox
+# adapter adds no routes or response models.
+OPENAPI_SHA256 = "78a0efd0a50c61d2500b7a87558f90d1ad117ea1f7177ded7fe74eb014e79b07"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

@@ -866,3 +866,195 @@ def test_reconcile_l3_ops_are_visible_in_governance_not_business_inbox(conn):
     assert not any("R-wait" in str(item.get("id")) for item in inbox_items)
     actions = _audit_actions(conn)
     assert "human_todo.created" in actions
+
+
+# ---------------------------------------------------------------------------
+# Inbox migration: governance approvals, delegation merge and L3 exclusions
+# ---------------------------------------------------------------------------
+
+def test_sync_derives_human_governance_approvals(conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-GOV")
+    conn.execute(
+        "INSERT INTO lessons (id, content, title, tldr, fields_json, "
+        "tags_json, source_task, source_role, repo, status, lifecycle, "
+        "hit_count, created_at, approved_at) "
+        "VALUES ('L1','经验正文','共享经验','tldr','{}','[]',NULL,'dev',"
+        "'shared','pending','active',0,?,NULL)", (OLD,))
+    conn.execute(
+        "INSERT INTO proposals (id, role_slug, field, proposed_json, "
+        "rationale, status, created_at) "
+        "VALUES ('P1','dev','style','{}','r','pending',?)", (OLD,))
+    conn.execute(
+        "INSERT INTO action_cards (id, role_slug, task_id, kind, "
+        "payload_json, reason, status, created_at) "
+        "VALUES ('C1','dev','T-GOV','task.cancel','{}','r','pending',?)",
+        (OLD,))
+    conn.execute(
+        "INSERT INTO sandbox_jobs (id, kind, task_id, created_by, spec_json, "
+        "spec_hash, status, created_at, updated_at) "
+        "VALUES ('J1','poc','T-GOV','dev','{}','h','waiting_approval',?,?)",
+        (OLD, OLD))
+    conn.execute(
+        "INSERT INTO runtime_proposals (id, dedupe_sig, component_type, "
+        "component_key, title, status, summary, proposed_change_md, "
+        "created_at, updated_at) "
+        "VALUES ('RTP1','sig-1','skill','skill:x','提案','open','s','p',?,?)",
+        (OLD, OLD))
+    for pid, status, tier in (
+            ("RS1", "draft", "human_approval"),
+            ("RS2", "evaluating", "human_approval"),
+            ("RS3", "draft", "autonomous")):
+        conn.execute(
+            "INSERT INTO proposals (id, role_slug, field, proposed_json, "
+            "rationale, status, created_at, kind, tier) "
+            "VALUES (?,?,?, '{}','r',?,?,'strategy',?)",
+            (pid, "dev", "x", status, OLD, tier))
+    conn.commit()
+
+    ht.sync(conn)
+
+    todos = {(t.object_type, t.object_id): t
+             for t in ht.list_open(conn)}
+    assert set(todos) == {
+        ("lesson", "L1"), ("proposal", "P1"), ("action_card", "C1"),
+        ("sandbox_job", "J1"), ("runtime_proposal", "RTP1"),
+        ("rsi_candidate", "RS1"),
+    }
+    assert todos[("lesson", "L1")].blocking is True
+    assert todos[("proposal", "P1")].blocking is True
+    assert todos[("action_card", "C1")].blocking is True
+    assert todos[("sandbox_job", "J1")].blocking is True
+    assert todos[("runtime_proposal", "RTP1")].blocking is False
+    assert todos[("rsi_candidate", "RS1")].blocking is False
+    # Strategy rows are not duplicated as field proposals, and automated
+    # stages/autonomous candidates never become human todos.
+    assert ("proposal", "RS1") not in todos
+    assert ("rsi_candidate", "RS2") not in todos
+    assert ("rsi_candidate", "RS3") not in todos
+
+
+def test_sync_resolves_governance_todo_after_business_action(conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-GOV")
+    conn.execute(
+        "INSERT INTO lessons (id, content, title, tldr, fields_json, "
+        "tags_json, source_task, source_role, repo, status, lifecycle, "
+        "hit_count, created_at, approved_at) "
+        "VALUES ('L1','经验正文','共享经验','tldr','{}','[]',NULL,'dev',"
+        "'shared','pending','active',0,?,NULL)", (OLD,))
+    conn.commit()
+    ht.sync(conn)
+    assert any(t.object_type == "lesson" for t in ht.list_open(conn))
+
+    conn.execute("UPDATE lessons SET status='approved' WHERE id='L1'")
+    conn.commit()
+    ht.sync(conn)
+
+    assert not any(t.object_type == "lesson" for t in ht.list_open(conn))
+
+
+def test_sync_merges_delegation_review_with_parent_context(conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-PARENT")
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, type, parent_id, "
+        "parent_step_id, assignee, created_at, updated_at) "
+        "VALUES ('D1','修复登录页','in_review','delegation','T-PARENT',"
+        "'S3','dev',?,?)", (OLD, OLD))
+    conn.commit()
+
+    ht.sync(conn)
+
+    todos = ht.list_open(conn)
+    assert len(todos) == 1
+    todo = todos[0]
+    assert (todo.object_type, todo.object_id, todo.action) == (
+        "task", "D1", "review")
+    assert todo.context["source"] == "delegation"
+    assert todo.context["parent_step_id"] == "S3"
+    assert todo.title.startswith("委派待验收")
+
+
+def test_sync_excludes_agent_and_ops_sources(conn, monkeypatch):
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-PARENT")
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, type, parent_id, "
+        "parent_step_id, assignee, created_at, updated_at) "
+        "VALUES ('D1','修复','in_progress','delegation','T-PARENT',"
+        "'S3','dev',?,?)", (OLD, OLD))
+    conn.execute(
+        "INSERT INTO delegation_requests (id, task_id, workflow_id, "
+        "parent_step_id, assignee, requested_by, status, created_at, "
+        "updated_at) VALUES ('RQ1','T-PARENT',NULL,'S3','dev','pm',"
+        "'pending',?,?)", (OLD, OLD))
+    conn.execute(
+        "INSERT INTO task_starvation (task_id, reason, first_seen_at, "
+        "last_seen_at, alerted_at) VALUES ('D1','concurrency',?,?,?)",
+        (OLD, OLD, OLD))
+    conn.commit()
+
+    ht.sync(conn)
+
+    assert ht.list_open(conn) == []
+
+
+def test_shadow_parity_covers_governance_and_classifies_l3(conn, monkeypatch):
+    monkeypatch.setattr(config, "HUMAN_TODO_SHADOW", True)
+    _shadow_task(conn, "T-PARENT")
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, type, parent_id, "
+        "parent_step_id, assignee, created_at, updated_at) "
+        "VALUES ('D1','修复登录页','in_review','delegation','T-PARENT',"
+        "'S3','dev',?,?)", (OLD, OLD))
+    conn.execute(
+        "INSERT INTO lessons (id, content, title, tldr, fields_json, "
+        "tags_json, source_task, source_role, repo, status, lifecycle, "
+        "hit_count, created_at, approved_at) "
+        "VALUES ('L1','经验正文','共享经验','tldr','{}','[]',NULL,'dev',"
+        "'shared','pending','active',0,?,NULL)", (OLD,))
+    conn.execute(
+        "INSERT INTO proposals (id, role_slug, field, proposed_json, "
+        "rationale, status, created_at) "
+        "VALUES ('P1','dev','style','{}','r','pending',?)", (OLD,))
+    conn.execute(
+        "INSERT INTO proposals (id, role_slug, field, proposed_json, "
+        "rationale, status, created_at, kind, tier) "
+        "VALUES ('RS1','dev','x','{}','r','draft',?,'strategy',"
+        "'human_approval')", (OLD,))
+    conn.execute(
+        "INSERT INTO action_cards (id, role_slug, task_id, kind, "
+        "payload_json, reason, status, created_at) "
+        "VALUES ('C1','dev','T-PARENT','task.cancel','{}','r','pending',?)",
+        (OLD,))
+    conn.execute(
+        "INSERT INTO sandbox_jobs (id, kind, task_id, created_by, spec_json, "
+        "spec_hash, status, created_at, updated_at) "
+        "VALUES ('J1','poc','T-PARENT','dev','{}','h','waiting_approval',?,?)",
+        (OLD, OLD))
+    conn.execute(
+        "INSERT INTO runtime_proposals (id, dedupe_sig, component_type, "
+        "component_key, title, status, summary, proposed_change_md, "
+        "created_at, updated_at) "
+        "VALUES ('RTP1','sig-1','skill','skill:x','提案','open','s','p',?,?)",
+        (OLD, OLD))
+    conn.execute(
+        "INSERT INTO delegation_requests (id, task_id, workflow_id, "
+        "parent_step_id, assignee, requested_by, status, created_at, "
+        "updated_at) VALUES ('RQ1','T-PARENT',NULL,'S3','dev','dev',"
+        "'pending',?,?)", (OLD, OLD))
+    conn.execute(
+        "INSERT INTO task_starvation (task_id, reason, first_seen_at, "
+        "last_seen_at, alerted_at) VALUES ('D1','concurrency',?,?,?)",
+        (OLD, OLD, OLD))
+    conn.commit()
+
+    report = ht.reconcile_shadow(conn)
+
+    assert report["differences"]["missing_in_todos"]["count"] == 0
+    assert report["differences"]["missing_in_inbox"]["count"] == 0
+    assert report["derived_count"] == 7
+    assert report["inbox_count"] == 7
+    assert report["counts"]["l3_excluded"] == 2
+    assert report["counts"]["unmapped"] == 0

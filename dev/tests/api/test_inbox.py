@@ -1312,3 +1312,116 @@ async def test_todo_inbox_adapter_falls_back_when_write_disabled(
             "SELECT COUNT(*) AS n FROM human_todos").fetchone()["n"] == 0
     finally:
         conn.close()
+
+
+async def test_todo_inbox_adapter_renders_governance_approvals(
+        client, seeded, app, monkeypatch):
+    _enable_todo_adapter(monkeypatch)
+    await client.post("/api/v1/tasks", json=task_payload(id="T-GOV"),
+                      headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO lessons (id, content, title, tldr, fields_json, "
+            "tags_json, source_task, source_role, repo, status, lifecycle, "
+            "hit_count, created_at, approved_at) "
+            "VALUES ('L1','经验正文','共享经验','tldr','{}','[]',NULL,'pm',"
+            "'shared','pending','active',0,?,NULL)", (now,))
+        conn.execute(
+            "INSERT INTO proposals (id, role_slug, field, proposed_json, "
+            "rationale, status, created_at) "
+            "VALUES ('P1','pm','style','{}','r','pending',?)", (now,))
+        conn.execute(
+            "INSERT INTO action_cards (id, role_slug, task_id, kind, "
+            "payload_json, reason, status, created_at) "
+            "VALUES ('C1','pm','T-GOV','task.cancel','{}','r','pending',?)",
+            (now,))
+        conn.execute(
+            "INSERT INTO sandbox_jobs (id, kind, task_id, created_by, "
+            "spec_json, spec_hash, status, created_at, updated_at) "
+            "VALUES ('J1','poc','T-GOV','pm','{}','h','waiting_approval',?,?)",
+            (now, now))
+        conn.execute(
+            "INSERT INTO runtime_proposals (id, dedupe_sig, component_type, "
+            "component_key, title, status, summary, proposed_change_md, "
+            "created_at, updated_at) "
+            "VALUES ('RTP1','sig-1','skill','skill:x','提案','open','s','p',"
+            "?,?)", (now, now))
+        conn.execute(
+            "INSERT INTO proposals (id, role_slug, field, proposed_json, "
+            "rationale, status, created_at, kind, tier) "
+            "VALUES ('RS1','pm','x','{}','r','draft',?,'strategy',"
+            "'human_approval')", (now,))
+        conn.execute(
+            "INSERT INTO proposals (id, role_slug, field, proposed_json, "
+            "rationale, status, created_at, kind, tier) "
+            "VALUES ('RS2','pm','x','{}','r','evaluating',?,'strategy',"
+            "'human_approval')", (now,))
+        conn.commit()
+    finally:
+        conn.close()
+    _sync_todos(app)
+
+    body = await _inbox(client)
+    items = {item["id"]: item for item in body["items"]}
+
+    assert items["lesson:L1"]["kind"] == "lesson"
+    assert items["lesson:L1"]["meta"]["lesson"]["id"] == "L1"
+    assert items["lesson:L1"]["blocking"] is True
+    assert items["proposal:P1"]["kind"] == "proposal"
+    assert items["proposal:P1"]["meta"]["field"] == "style"
+    assert items["action:C1"]["kind"] == "action"
+    assert items["action:C1"]["meta"]["reason"] == "r"
+    assert items["poc_job:J1"]["kind"] == "poc_job"
+    assert items["poc_job:J1"]["meta"]["job_id"] == "J1"
+    assert items["rsi_candidate:RS1"]["kind"] == "rsi_candidate"
+    assert items["rsi_candidate:RS1"]["blocking"] is False
+    assert items["runtime_proposal:RTP1"]["kind"] == "runtime_proposal"
+    assert items["runtime_proposal:RTP1"]["meta"]["component_key"] == "skill:x"
+    assert "proposal:RS1" not in items       # strategy is not a field proposal
+    assert "rsi_candidate:RS2" not in items  # automated evaluation stage
+    assert body["count"] == 4                 # lesson/proposal/action/poc
+    assert body["notice_count"] == 0
+
+
+async def test_todo_inbox_adapter_merges_delegation_and_excludes_l3(
+        client, seeded, app, monkeypatch):
+    _enable_todo_adapter(monkeypatch)
+    await client.post("/api/v1/tasks", json=task_payload(id="T-PARENT"),
+                      headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO tasks (id, title, status, type, parent_id, "
+            "parent_step_id, assignee, created_at, updated_at) "
+            "VALUES ('D1','修复登录页','in_review','delegation','T-PARENT',"
+            "'S3','pm',?,?)", (now, now))
+        conn.execute(
+            "INSERT INTO delegation_requests (id, task_id, workflow_id, "
+            "parent_step_id, assignee, requested_by, status, created_at, "
+            "updated_at) VALUES ('RQ1','T-PARENT',NULL,'S3','pm','pm',"
+            "'pending',?,?)", (now, now))
+        conn.execute(
+            "INSERT INTO task_starvation (task_id, reason, first_seen_at, "
+            "last_seen_at, alerted_at) VALUES ('D1','concurrency',?,?,?)",
+            (now, now, now))
+        conn.commit()
+    finally:
+        conn.close()
+    _sync_todos(app)
+
+    body = await _inbox(client)
+    delegation = [item for item in body["items"]
+                  if item["kind"] == "delegation"]
+
+    assert len(delegation) == 1
+    item = delegation[0]
+    assert item["id"] == "delegation:D1"
+    assert item["title"].startswith("委派待验收")
+    assert item["meta"]["parent_step_id"] == "S3"
+    assert not any(i["kind"] == "review" for i in body["items"])
+    assert not any("delegation_request" in i["id"] for i in body["items"])
+    assert not any(i["kind"] == "governance_block" for i in body["items"])
+    assert body["count"] == 1

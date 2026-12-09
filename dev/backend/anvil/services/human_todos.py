@@ -53,6 +53,15 @@ VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
     ("l1_gate", "task", "rework_escalation"),
     ("l1_gate", "clarification", "confirm_brief"),
     ("l1_gate", "clarification", "skip_brief"),
+    # Human governance approvals (not task-scoped; blocking means the source
+    # process cannot proceed).
+    ("l1_gate", "lesson", "approve"),
+    ("l1_gate", "proposal", "approve"),
+    ("l1_gate", "action_card", "approve"),
+    ("l1_gate", "sandbox_job", "approve"),
+    # Governance follow-ups: human decisions that do not block a task.
+    ("l1_gate", "rsi_candidate", "approve"),
+    ("l1_gate", "runtime_proposal", "transition"),
     ("l2_request", "mention", "reply"),
     ("l4_notice", "mention", "acknowledge_notice"),
     ("l4_notice", "task", "acknowledge_notice"),
@@ -549,6 +558,8 @@ def reconcile_shadow(conn: sqlite3.Connection) -> dict:
                 "derived_by_kind": {},
                 "derived_by_source": {},
                 "inbox_supported": 0,
+                "l3_excluded": 0,
+                "unmapped": 0,
             },
             "differences": {
                 "missing_in_todos": {"count": 0, "samples": []},
@@ -564,10 +575,16 @@ def reconcile_shadow(conn: sqlite3.Connection) -> dict:
 
     inbox_keys: set[tuple[str, str, str]] = set()
     inbox_items = inbox_service.collect(conn).get("items", [])
+    l3_excluded = 0
+    unmapped = 0
     for item in inbox_items:
         key = _inbox_key(item)
         if key is not None:
             inbox_keys.add(key)
+        elif item.get("kind") in SHADOW_L3_SOURCES:
+            l3_excluded += 1
+        else:
+            unmapped += 1
 
     missing_in_todos = sorted(inbox_keys - derived_keys)
     missing_in_inbox = sorted(derived_keys - inbox_keys)
@@ -589,6 +606,8 @@ def reconcile_shadow(conn: sqlite3.Connection) -> dict:
             "derived_by_kind": by_kind,
             "derived_by_source": by_source,
             "inbox_supported": len(inbox_keys),
+            "l3_excluded": l3_excluded,
+            "unmapped": unmapped,
         },
         "differences": {
             "missing_in_todos": {
@@ -607,17 +626,37 @@ def _key_text(key: tuple[str, str, str]) -> str:
     return _canonical_key(*key)
 
 
+# Legacy collectors that are intentionally not human todos (HITL L3):
+# the parent step role consumes delegation requests, and task starvation is
+# owned by ops/self-heal. Shadow parity reports them separately from drift.
+SHADOW_L3_SOURCES = frozenset({"delegation_request", "governance_block"})
+
+
 def _inbox_key(item: dict) -> tuple[str, str, str] | None:
     """Map a legacy inbox item onto the HumanTodo key it represents.
 
-    Only the sources in H3's shadow scope are mapped; other collectors are
-    ignored so the comparison stays a drift signal, not a false alarm.
+    Sources outside the human todo model (L3 ops/agent coordination) are not
+    mapped; they are counted under ``l3_excluded`` by ``reconcile_shadow``.
     """
     kind = item.get("kind")
     meta = item.get("meta") or {}
     item_id = str(item.get("id") or "")
     if kind == "review" and item.get("task_id"):
         return ("task", str(item["task_id"]), "review")
+    if kind == "delegation" and item.get("task_id"):
+        return ("task", str(item["task_id"]), "review")
+    if kind == "lesson" and meta.get("lesson_id"):
+        return ("lesson", str(meta["lesson_id"]), "approve")
+    if kind == "proposal" and item_id.startswith("proposal:"):
+        return ("proposal", item_id.split(":", 1)[1], "approve")
+    if kind == "action" and item_id.startswith("action:"):
+        return ("action_card", item_id.split(":", 1)[1], "approve")
+    if kind == "rsi_candidate" and meta.get("candidate_id"):
+        return ("rsi_candidate", str(meta["candidate_id"]), "approve")
+    if kind == "runtime_proposal" and meta.get("proposal_id"):
+        return ("runtime_proposal", str(meta["proposal_id"]), "transition")
+    if kind == "poc_job" and meta.get("job_id"):
+        return ("sandbox_job", str(meta["job_id"]), "approve")
     if kind == "gate" and meta.get("workflow_id") and meta.get("step_id"):
         return ("workflow_step",
                 f"{meta['workflow_id']}:{meta['step_id']}", "review")
@@ -763,10 +802,30 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
 
     # Final task review (the inbox excludes tasks covered by a pending board).
     # H6: only gating submitted findings suppress the review card.
+    # Delegation children are reviewed through the same key; their context is
+    # enriched so the merged card still shows the parent step and artifact.
     for row in conn.execute(
-            "SELECT t.id, t.title FROM tasks t "
-            "WHERE t.status='in_review' ORDER BY t.updated_at").fetchall():
+            "SELECT t.id, t.title, t.type, t.parent_id, t.parent_step_id, "
+            "       t.artifact_step_id, t.blocking_step_id, t.assignee "
+            "FROM tasks t WHERE t.status='in_review' "
+            "ORDER BY t.updated_at").fetchall():
         if str(row["id"]) in board_task_ids:
+            continue
+        if str(row["type"] or "") == "delegation":
+            assignee = str(row["assignee"] or "负责人")
+            add(object_type="task", object_id=row["id"], action="review",
+                kind="l1_gate", title=f"委派待验收：{row['title']}",
+                source="delegation", task_id=row["id"],
+                expected_action="通过或打回委派",
+                context={
+                    "parent_id": row["parent_id"],
+                    "parent_step_id": row["parent_step_id"],
+                    "artifact_step_id": row["artifact_step_id"],
+                    "blocking_step_id": row["blocking_step_id"],
+                    "assignee": row["assignee"],
+                    "role_slug": row["assignee"],
+                    "detail": f"{assignee} 已提交 · 等你通过或打回",
+                })
             continue
         add(object_type="task", object_id=row["id"], action="review",
             kind="l1_gate", title=f"最终评审：{row['title']}",
@@ -784,6 +843,137 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
             task_id=row["id"], expected_action="确认或跳过简报",
             context={})
 
+    # Human governance approvals: lessons, role proposals, dangerous actions,
+    # PoC jobs. These are L1 gates even when they are not task-scoped.
+    from . import memory as memory_service
+
+    try:
+        lesson_rows = conn.execute(
+            "SELECT * FROM lessons WHERE status='pending' "
+            "ORDER BY created_at").fetchall()
+    except sqlite3.OperationalError:
+        lesson_rows = []
+    for row in lesson_rows:
+        lesson = memory_service.lesson_view(row, conn)
+        add(object_type="lesson", object_id=lesson["id"], action="approve",
+            kind="l1_gate", blocking=True,
+            title=lesson["title"] or "待审批共享经验", source="lesson",
+            expected_action="批准或驳回该经验",
+            context={"lesson": lesson,
+                     "role_slug": lesson.get("source_role"),
+                     "detail": lesson.get("tldr") or "知识库升格提案"})
+
+    try:
+        proposal_rows = conn.execute(
+            "SELECT id, role_slug, field, rationale, created_at FROM proposals "
+            "WHERE status='pending' AND COALESCE(kind,'')!='strategy' "
+            "ORDER BY created_at").fetchall()
+    except sqlite3.OperationalError:
+        proposal_rows = []
+    for row in proposal_rows:
+        detail = f"by {row['role_slug']} · 字段 {row['field']}"
+        if row["rationale"]:
+            detail += f" · 依据：{str(row['rationale'])[:40]}"
+        add(object_type="proposal", object_id=row["id"], action="approve",
+            kind="l1_gate", blocking=True,
+            title=f"角色自改提案 — {row['field']}", source="proposal",
+            expected_action="批准或驳回该提案",
+            context={"role_slug": row["role_slug"], "field": row["field"],
+                     "rationale": row["rationale"], "detail": detail})
+
+    from . import actions as actions_service
+
+    try:
+        cards = actions_service.pending_for_inbox(conn)
+    except sqlite3.OperationalError:
+        cards = []
+    for card in cards:
+        detail = f"by {card['role_slug']} · 任务 {card['task_id']}"
+        if card.get("reason"):
+            detail += f" · {str(card['reason'])[:50]}"
+        add(object_type="action_card", object_id=card["id"], action="approve",
+            kind="l1_gate", blocking=True,
+            title=f"操作申请：{card['label']}", source="action",
+            task_id=card.get("task_id"), expected_action="执行或拒绝该操作",
+            context={"role_slug": card.get("role_slug"),
+                     "reason": card.get("reason"), "detail": detail})
+
+    try:
+        poc_rows = conn.execute(
+            "SELECT j.id, j.task_id, j.finding_id, j.profile, "
+            "       json_extract(j.spec_json, '$.network') AS network, "
+            "       j.created_by, j.created_at, t.title "
+            "FROM sandbox_jobs j LEFT JOIN tasks t ON t.id=j.task_id "
+            "WHERE j.status='waiting_approval' ORDER BY j.created_at"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        poc_rows = []
+    for row in poc_rows:
+        label = row["title"] or row["finding_id"] or row["id"]
+        add(object_type="sandbox_job", object_id=row["id"], action="approve",
+            kind="l1_gate", blocking=True,
+            title=f"PoC 作业待批准 — {label}", source="poc_job",
+            task_id=row["task_id"], expected_action="批准或拒绝该 PoC 作业",
+            context={"job_id": row["id"], "finding_id": row["finding_id"],
+                     "profile": row["profile"], "network": row["network"],
+                     "created_by": row["created_by"],
+                     "role_slug": row["created_by"],
+                     "detail": (f"profile {row['profile']} · "
+                                f"network {row['network']} · "
+                                f"by {row['created_by']}")})
+
+    # Governance follow-ups: human decisions that do not block a task. Only
+    # human-actionable states are materialized; automated evaluation/queue
+    # stages stay out of the inbox.
+    try:
+        rsi_rows = conn.execute(
+            "SELECT id, role_slug, status, tier, created_at FROM proposals "
+            "WHERE kind='strategy' AND tier='human_approval' "
+            "AND status IN ('draft','pending') ORDER BY created_at"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        rsi_rows = []
+    for row in rsi_rows:
+        add(object_type="rsi_candidate", object_id=row["id"], action="approve",
+            kind="l1_gate", blocking=False,
+            title=f"角色演化候选 — {row['role_slug']}",
+            source="rsi_candidate", expected_action="批准或驳回角色演化",
+            context={"candidate_id": row["id"], "role": row["role_slug"],
+                     "status": row["status"], "tier": row["tier"],
+                     "role_slug": row["role_slug"],
+                     "detail": f"状态 {row['status']} · 层级 {row['tier']}"})
+
+    try:
+        runtime_rows = conn.execute(
+            "SELECT id, component_type, component_key, title, severity, status, "
+            "       origin, origin_role, summary, proposed_change_md, "
+            "       evidence_count, runtime_id, created_at "
+            "FROM runtime_proposals WHERE status IN ('draft','open','triaged') "
+            "ORDER BY created_at").fetchall()
+    except sqlite3.OperationalError:
+        runtime_rows = []
+    for row in runtime_rows:
+        add(object_type="runtime_proposal", object_id=row["id"],
+            action="transition", kind="l1_gate", blocking=False,
+            title=f"运行时提案 — {row['title']}", source="runtime_proposal",
+            expected_action="分流、接受或驳回该提案",
+            context={"proposal_id": row["id"],
+                     "component_type": row["component_type"],
+                     "component_key": row["component_key"],
+                     "severity": row["severity"], "status": row["status"],
+                     "origin": row["origin"], "origin_role": row["origin_role"],
+                     "runtime_id": row["runtime_id"], "summary": row["summary"],
+                     "proposed_change_md": row["proposed_change_md"],
+                     "evidence_count": row["evidence_count"],
+                     "role_slug": row["origin_role"],
+                     "detail": (f"{row['component_type']} · "
+                                f"{row['component_key']} · "
+                                f"{row['severity']} · {row['status']}")})
+
+    # Intentionally not human todos (HITL L3):
+    # - delegation_request: the parent step role consumes it; the request
+    #   already enqueues a wake note for that role.
+    # - governance_block: a task_starvation alert owned by ops/self-heal.
     out.extend(_derive_mentions(conn))
 
     # De-duplicate by key, keeping the first (source order is deterministic).
@@ -977,6 +1167,20 @@ def _terminal_reason(conn: sqlite3.Connection, object_type: str, object_id: str,
     elif object_type in ("clarification", "task"):
         if _task_is_terminal(conn, str(object_id)):
             return "task_terminal"
+    elif object_type in ("lesson", "proposal", "rsi_candidate",
+                         "runtime_proposal", "action_card", "sandbox_job"):
+        table = {
+            "lesson": "lessons",
+            "proposal": "proposals",
+            "rsi_candidate": "proposals",
+            "runtime_proposal": "runtime_proposals",
+            "action_card": "action_cards",
+            "sandbox_job": "sandbox_jobs",
+        }[object_type]
+        row = conn.execute(
+            f"SELECT 1 FROM {table} WHERE id=?", (str(object_id),)).fetchone()
+        if row is None:
+            return "object_missing"
     return None
 
 

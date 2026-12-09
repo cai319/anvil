@@ -101,7 +101,14 @@ _TODO_SOURCE_KINDS = {
     "finding_board": "finding",
     "board_draft": "draft",
     "task_review": "review",
+    "delegation": "delegation",
     "clarification": "clarification",
+    "lesson": "lesson",
+    "proposal": "proposal",
+    "action": "action",
+    "rsi_candidate": "rsi_candidate",
+    "runtime_proposal": "runtime_proposal",
+    "poc_job": "poc_job",
     "mention_reply": "mention",
     "notice": "notification",
 }
@@ -112,6 +119,20 @@ def _todo_item_id(todo) -> str:
     object_id = str(todo.object_id)
     if source == "task_review":
         return f"review:{object_id}"
+    if source == "delegation":
+        return f"delegation:{object_id}"
+    if source == "lesson":
+        return f"lesson:{object_id}"
+    if source == "proposal":
+        return f"proposal:{object_id}"
+    if source == "action":
+        return f"action:{object_id}"
+    if source == "rsi_candidate":
+        return f"rsi_candidate:{object_id}"
+    if source == "runtime_proposal":
+        return f"runtime_proposal:{object_id}"
+    if source == "poc_job":
+        return f"poc_job:{object_id}"
     if source in ("gate", "rework_escalation"):
         return f"gate:{object_id}"
     if source in ("decision", "acceptance"):
@@ -254,8 +275,8 @@ def _todo_item(conn: sqlite3.Connection, todo) -> dict:
         for key in ("reply_required", "park_run", "invalid_question"):
             if key in payload:
                 meta.setdefault(key, payload[key])
-    detail = (context.get("question") or context.get("message")
-              or todo.expected_action or "")
+    detail = (context.get("detail") or context.get("question")
+              or context.get("message") or todo.expected_action or "")
     return {
         "id": _todo_item_id(todo),
         "kind": _TODO_SOURCE_KINDS.get(source, todo.kind.value),
@@ -426,6 +447,7 @@ def _reviews(conn: sqlite3.Connection) -> list[dict]:
     for r in conn.execute(
         """SELECT t.id, t.title, t.updated_at FROM tasks t
             WHERE t.status='in_review'
+              AND COALESCE(t.type,'')!='delegation'
             ORDER BY t.updated_at"""
     ).fetchall():
         if str(r["id"]) in board_blocked:
@@ -1063,8 +1085,8 @@ def _poc_approvals(conn: sqlite3.Connection) -> list[dict]:
 def _rsi_candidates(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         "SELECT id, role_slug, status, tier, created_at FROM proposals "
-        "WHERE kind='strategy' AND status IN ('draft','queued','evaluating','pending') "
-        "ORDER BY created_at").fetchall()
+        "WHERE kind='strategy' AND tier='human_approval' "
+        "AND status IN ('draft','pending') ORDER BY created_at").fetchall()
     return [{
         "id": f"rsi_candidate:{r['id']}",
         "kind": "rsi_candidate",
@@ -1161,7 +1183,8 @@ def _proposals(conn: sqlite3.Connection) -> list[dict]:
     out = []
     for r in conn.execute(
         "SELECT id, role_slug, field, rationale, created_at FROM proposals "
-        "WHERE status='pending' ORDER BY created_at"
+        "WHERE status='pending' AND COALESCE(kind,'')!='strategy' "
+        "ORDER BY created_at"
     ).fetchall():
         detail = f"by {r['role_slug']} · 字段 {r['field']}"
         if r["rationale"]:
