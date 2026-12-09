@@ -358,10 +358,10 @@ def test_human_only_boundaries_are_enforced_in_the_service(conn):
 
 
 def test_create_finding_persists_resolved_evidence(conn, tmp_path):
-    from anvil import config
+    from anvil.services import task_workspace
 
     rel = "reports/h2-evidence.txt"
-    path = config.REPOS_DIR / rel
+    path = task_workspace.path_for("T1") / "work" / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("proof", encoding="utf-8")
     _task(conn, "T1")
@@ -386,10 +386,10 @@ def test_create_finding_rejects_unresolvable_evidence(conn):
 
 
 def test_edit_can_attach_and_preserve_evidence(conn):
-    from anvil import config
+    from anvil.services import task_workspace
 
     rel = "reports/h2-edit.txt"
-    path = config.REPOS_DIR / rel
+    path = task_workspace.path_for("T1") / "work" / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("proof", encoding="utf-8")
     _task(conn, "T1")

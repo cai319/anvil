@@ -46,6 +46,7 @@ class FindingBatchOut(ApiModel):
     mode: str
     scope: str = "selection"
     batch_id: str | None = None
+    preview_id: str | None = None
     count: int = 0
     confirmed: int = 0
     finding_ids: list[str] = Field(default_factory=list)

@@ -5,6 +5,7 @@ from fastapi import Depends, HTTPException, Request
 
 from ... import services
 from ...deps import Auth, get_auth, get_db, require_human
+from ..access import enforce_task_permission
 from ...schemas import (
     ClaimIn, ReviewIn, SubagentRecordOut, SubmitIn, TaskChildrenOut, TaskOut,
 )
@@ -114,6 +115,7 @@ def submit_task(tid: str, body: SubmitIn, request: Request, conn=Depends(get_db)
 @router.post("/{tid}/review", response_model=TaskOut)
 def review_task(tid: str, body: ReviewIn, request: Request, conn=Depends(get_db),
                 auth: Auth = Depends(require_human)):
+    enforce_task_permission(conn, tid, "task.final_review")
     try:
         result = services.tasks.review(
             conn, tid, body.approve, auth.role, feedback=body.feedback,

@@ -482,12 +482,24 @@ def expire(conn: sqlite3.Connection, key_or_id: Any = None, *, by: str | None = 
     return expired
 
 
-def list_open(conn: sqlite3.Connection, *, kinds: Sequence[str | HumanTodoKind] | None = None,
-              task_id: str | None = None, overdue: bool = False,
-              now: str | None = None) -> list[HumanTodo]:
-    """Open todos, optionally by kind, task and SLA overdue state."""
-    sql = _SELECT + "WHERE state=?"
-    params: list = [HumanTodoState.OPEN.value]
+def list_todos(conn: sqlite3.Connection, *,
+               kinds: Sequence[str | HumanTodoKind] | None = None,
+               states: Sequence[str | HumanTodoState] | None = None,
+               task_id: str | None = None, overdue: bool = False,
+               now: str | None = None) -> list[HumanTodo]:
+    """Todos filtered by kind/state/task and SLA overdue state.
+
+    ``states`` defaults to open so existing callers keep the ``list_open``
+    semantics; the HTTP read model passes an explicit state filter.
+    """
+    sql = _SELECT + "WHERE 1=1"
+    params: list = []
+    if states:
+        normalized_states = [
+            state.value if isinstance(state, HumanTodoState)
+            else HumanTodoState(str(state)).value for state in states]
+        sql += " AND state IN (" + ",".join("?" for _ in normalized_states) + ")"
+        params.extend(normalized_states)
     if kinds:
         normalized = [_normalize_kind(kind).value for kind in kinds]
         sql += " AND kind IN (" + ",".join("?" for _ in normalized) + ")"
@@ -496,10 +508,18 @@ def list_open(conn: sqlite3.Connection, *, kinds: Sequence[str | HumanTodoKind] 
         sql += " AND task_id=?"
         params.append(str(task_id))
     if overdue:
-        sql += " AND due_at IS NOT NULL AND due_at < ?"
-        params.append(now or now_iso())
+        sql += " AND state=? AND due_at IS NOT NULL AND due_at < ?"
+        params.extend([HumanTodoState.OPEN.value, now or now_iso()])
     sql += " ORDER BY due_at IS NULL, due_at, created_at, id"
     return [_row_to_todo(row) for row in conn.execute(sql, params).fetchall()]
+
+
+def list_open(conn: sqlite3.Connection, *, kinds: Sequence[str | HumanTodoKind] | None = None,
+              task_id: str | None = None, overdue: bool = False,
+              now: str | None = None) -> list[HumanTodo]:
+    """Open todos, optionally by kind, task and SLA overdue state."""
+    return list_todos(conn, kinds=kinds, states=(HumanTodoState.OPEN,),
+                      task_id=task_id, overdue=overdue, now=now)
 
 
 # ---------------------------------------------------------------------------
@@ -1009,6 +1029,17 @@ def _rework_escalation_still_holds(conn: sqlite3.Connection,
     return False
 
 
+def _sync_owned(todo: HumanTodo) -> bool:
+    """Whether ``sync`` owns closing this row.
+
+    Todos materialized from the authoritative predicates carry a
+    ``human_todo_sync:`` provenance; producer-owned todos (rework escalation,
+    L3 ops repair, SLA reminders) are resolved by their business action and
+    must not be closed as "predicate cleared" by the generic pass.
+    """
+    return str(todo.provenance or "").startswith("human_todo_sync:")
+
+
 def _upsert_args(item: dict) -> dict:
     return {
         "object_type": item["object_type"],
@@ -1094,6 +1125,11 @@ def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
                 resolve(conn, todo.id, by="system",
                         note="escalation_cleared", now=stamp)
                 report["resolved"] += 1
+            continue
+        if not _sync_owned(todo):
+            # Producer-owned rows (L3 ops repairs, SLA reminders) only close
+            # through their own action; the generic pass never resolves them.
+            report["unchanged"] += 1
             continue
         successor = _supersede_successor(conn, todo)
         if successor is not None and successor != todo.key:

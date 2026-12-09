@@ -388,12 +388,45 @@ def _reminded_today(conn: sqlite3.Connection, today: str) -> set[str]:
     return reminded
 
 
-def mark_overdue(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
-    """Compute overdue todos and emit at most one reminder audit per day.
+def _sla_notice(conn: sqlite3.Connection, todo_ids: list[str],
+                task_id: str | None, today: str,
+                stamp: str) -> bool:
+    """Create/refresh today's L4 reminder for a task; never auto-decides.
 
-    Read-only with respect to todos: state, ``due_at`` and decisions are never
-    changed, and no new todo is created. Returns the computed overdue counts so
-    the scheduler can log them.
+    One ``l4_notice`` per task per day, acknowledged through the normal ack
+    path. A resolved notice from an earlier day is reopened with the new day's
+    context; no L1/L2 todo is created.
+    """
+    if not task_id or not bool(getattr(config, "HUMAN_TODO_WRITE", False)):
+        return False
+    from . import human_todos
+
+    key = ("task", str(task_id), "acknowledge_notice")
+    existing = human_todos.get(conn, key)
+    reopen = False
+    if existing is not None:
+        previous = existing.context if isinstance(existing.context, dict) else {}
+        reopen = (existing.state is human_todos.HumanTodoState.RESOLVED
+                  and str(previous.get("date") or "") != today)
+    context = {"source": "sla_overdue", "date": today,
+               "todo_ids": sorted(todo_ids)}
+    human_todos.upsert(
+        conn, key[0], key[1], key[2], "l4_notice", blocking=False,
+        title=f"SLA 提醒：{len(todo_ids)} 项人工待办已超时",
+        context=context,
+        expected_action="已阅该提醒；超时项仍需通过各自业务动作处理",
+        provenance="hitl_metrics:sla", task_id=str(task_id),
+        reopen=reopen, now=stamp)
+    return True
+
+
+def mark_overdue(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
+    """Compute overdue todos, emit one audit per todo per day, and remind.
+
+    State, ``due_at`` and decisions are never changed. When
+    ``HUMAN_TODO_WRITE`` is on, each task with overdue todos also gets one
+    ``l4_notice`` todo per day so the reminder is visible in the notice area;
+    it never creates an L1/L2 decision and never auto-resolves anything.
     """
     from . import human_todos, ledger
 
@@ -404,8 +437,11 @@ def mark_overdue(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
     reminded = _reminded_today(conn, today)
     emitted = 0
     by_kind: dict[str, int] = {}
+    by_task: dict[str, list[str]] = {}
     for todo in overdue:
         by_kind[todo.kind.value] = by_kind.get(todo.kind.value, 0) + 1
+        if todo.task_id:
+            by_task.setdefault(str(todo.task_id), []).append(str(todo.id))
         if str(todo.id) in reminded:
             continue
         due = _parse(todo.due_at) or current
@@ -425,8 +461,13 @@ def mark_overdue(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
             },
             now=stamp)
         emitted += 1
+    notices = 0
+    for task_id, todo_ids in by_task.items():
+        if _sla_notice(conn, todo_ids, task_id, today, stamp):
+            notices += 1
     return {
         "overdue": len(overdue),
         "reminders": emitted,
+        "notices": notices,
         "overdue_by_kind": by_kind,
     }

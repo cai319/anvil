@@ -274,9 +274,22 @@ def answer(conn: sqlite3.Connection, decision_id: str, *,
     if evidence is not None:
         from . import evidence as evidence_service
 
-        resolved = evidence_service.resolve(
-            conn, evidence, task_id=item["task_id"],
-            run_id=run_id or item.get("run_id"))
+        effective_run = run_id or item.get("run_id")
+        try:
+            resolved = evidence_service.resolve(
+                conn, evidence, task_id=item["task_id"],
+                run_id=effective_run)
+        except evidence_service.EvidenceResolutionError:
+            # H1 parity: an answer that cannot strictly resolve its supplied
+            # refs may still be backed by artifacts the agent already produced.
+            # Only surface the structured 422 when autofill finds nothing.
+            candidates = evidence_service.autofill(
+                conn, task_id=item["task_id"], run_id=effective_run)
+            resolved = evidence_service.resolve_best_effort(
+                conn, candidates, task_id=item["task_id"],
+                run_id=effective_run)
+            if not resolved.ok:
+                raise
         entries = resolved.as_entries()
         if entries:
             if isinstance(payload, dict):

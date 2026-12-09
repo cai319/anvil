@@ -221,7 +221,7 @@ def confirm_finding_batch(tid: str, body: FindingBatchIn | None = None,
         result = findings_service.batch_confirm(
             conn, tid, auth.role or "human", finding_ids=body.finding_ids,
             severity=body.severity, risk_type=body.risk_type,
-            board=body.board, note=body.note)
+            board=body.board, note=body.note, preview_id=body.preview_id)
     except (LookupError, ConflictError) as exc:
         raise _conflict(exc, not_found=True)
     _publish_finding(tid, "batch_confirm")

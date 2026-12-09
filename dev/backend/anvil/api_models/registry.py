@@ -42,6 +42,9 @@ from .governance import (
 )
 from .inbox import (
     ActionCardOut,
+    HumanTodoAckOut,
+    HumanTodoOut,
+    HumanTodosOut,
     AgentInboxCommitOut,
     AgentInboxOut,
     InboxAckOut,
@@ -445,6 +448,13 @@ _register("governance", {
     "list_work_items": WorkItemsOut,
     "list_audit": list[AuditRowOut],
     "get_hitl_metrics": HitlMetricsOut,
+})
+
+_register("human_todos", {
+    "list_human_todos": HumanTodosOut,
+    "get_human_todo": HumanTodoOut,
+    "resolve_human_todo": HumanTodoOut,
+    "ack_human_todo": HumanTodoAckOut,
 })
 
 _register("feature_flags", {

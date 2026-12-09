@@ -369,3 +369,43 @@ def test_mark_overdue_emits_one_reminder_per_todo_per_day(conn):
     assert conn.execute(
         "SELECT COUNT(*) AS n FROM human_todos WHERE state='open'").fetchone()["n"] == 3
     assert conn.execute("SELECT COUNT(*) AS n FROM human_todos").fetchone()["n"] == before
+
+
+def test_mark_overdue_creates_one_l4_notice_per_task_per_day(conn, monkeypatch):
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
+    _task_row(conn, "T1")
+    _upsert(conn, object_id="T1", task_id="T1",
+            now=NOW - timedelta(hours=30))
+    _upsert(conn, kind="l2_request", object_type="mention", object_id="401",
+            action="reply", task_id="T1", now=NOW - timedelta(hours=30))
+
+    first = hitl_metrics.mark_overdue(conn, now=_iso(NOW))
+    assert first["notices"] == 1
+    notice = ht.get(conn, ("task", "T1", "acknowledge_notice"))
+    assert notice is not None
+    assert notice.kind.value == "l4_notice"
+    assert notice.blocking is False
+    assert notice.context["date"] == NOW.date().isoformat()
+    assert len(notice.context["todo_ids"]) == 2
+    assert notice.provenance == "hitl_metrics:sla"
+
+    # Same day: one notice, no duplicate.
+    second = hitl_metrics.mark_overdue(conn, now=_iso(NOW + timedelta(hours=2)))
+    assert second["notices"] == 1
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM human_todos WHERE kind='l4_notice'"
+    ).fetchone()["n"] == 1
+
+    # Acknowledged notice is reopened the next day with the new date.
+    ht.ack(conn, notice.id, by="human", now=_iso(NOW + timedelta(hours=3)))
+    third = hitl_metrics.mark_overdue(
+        conn, now=_iso(NOW + timedelta(days=1)))
+    reopened = ht.get(conn, notice.id)
+    assert third["notices"] == 1
+    assert reopened.state is ht.HumanTodoState.OPEN
+    assert reopened.context["date"] == (NOW + timedelta(days=1)).date().isoformat()
+
+    # No L1/L2 todo was fabricated and the original due dates are untouched.
+    assert conn.execute(
+        "SELECT COUNT(*) AS n FROM human_todos WHERE kind IN ('l1_gate','l2_request')"
+    ).fetchone()["n"] == 2

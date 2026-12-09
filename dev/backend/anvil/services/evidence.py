@@ -195,6 +195,45 @@ def _safe_relpath(ref: str) -> Path | None:
     return path
 
 
+def _task_repo_roots(conn: sqlite3.Connection, task_id: str) -> list[Path]:
+    """Repos/knowledge bindings that belong to this task.
+
+    Only ``status='applied'`` bindings count. A ``local`` binding is a path
+    inside the task workspace; a ``shared`` binding is the registered knowledge
+    repo directory. Nothing global (``REPOS_DIR``/``AGENTS_DIR``) is scanned:
+    another task's files are never evidence for this task.
+    """
+    try:
+        rows = conn.execute(
+            "SELECT repo, repo_id, scope, path FROM task_knowledge_repos "
+            "WHERE task_id=? AND status='applied'", (str(task_id),)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    roots: list[Path] = []
+    for row in rows:
+        if str(row["scope"] or "shared") == "local":
+            if not row["path"]:
+                continue
+            try:
+                from . import task_workspace
+                workspace = task_workspace.path_for(task_id).resolve()
+                candidate = Path(str(row["path"])).resolve()
+                candidate.relative_to(workspace)
+            except (ValueError, OSError):
+                continue
+            roots.append(candidate)
+            continue
+        try:
+            from . import repo_knowledge, repo_catalog
+            repo_id = row["repo_id"] or repo_catalog.repo_key(row["repo"])
+            root = repo_knowledge.repo_dir(str(repo_id))
+        except (ValueError, OSError):
+            continue
+        if root.is_dir():
+            roots.append(root)
+    return roots
+
+
 def _file_roots(conn: sqlite3.Connection, task_id: str,
                 run_id: str | None) -> list[Path]:
     roots: list[Path] = []
@@ -209,7 +248,7 @@ def _file_roots(conn: sqlite3.Connection, task_id: str,
         roots.extend([workspace / "work", workspace])
     except (ValueError, OSError):
         pass
-    roots.extend([Path(config.REPOS_DIR), Path(config.AGENTS_DIR)])
+    roots.extend(_task_repo_roots(conn, task_id))
     return roots
 
 
@@ -306,7 +345,7 @@ def _resolve_file(conn: sqlite3.Connection, task_id: str, run_id: str | None,
     raise EvidenceResolutionError(
         "evidence_not_found",
         f"file evidence {item['ref']} was not found in the run worktree, "
-        "task workspace, repos, agents, or existing packet evidence",
+        "task workspace, task-bound repos, or existing packet evidence",
         ref=item["ref"], kind="file")
 
 
@@ -425,9 +464,41 @@ def _resolve_url(item: dict) -> dict:
     return _entry(item, digest=None, source="url")
 
 
-def _resolve_legacy(item: dict) -> dict:
+_PATH_LIKE_RE = re.compile(r"^[^\s]+/[^\s]+$")
+
+
+def _legacy_path_like(ref: str) -> bool:
+    """A legacy ref is a path only when it looks like a relative path.
+
+    ``test``/``command``/``note`` values are usually free text (``pytest -q``)
+    and stay valid as text. Anything with a ``/`` and no whitespace must be a
+    file inside a task-owned root; that keeps the trust boundary honest
+    without rejecting existing textual evidence.
+    """
+    return bool(_PATH_LIKE_RE.match(ref)) and not ref.startswith("/")
+
+
+def _resolve_legacy(conn: sqlite3.Connection, task_id: str,
+                    run_id: str | None, item: dict) -> dict:
     expected = _provided_sha(item["raw"])
-    return _entry(item, digest=expected, source="legacy")
+    if _legacy_path_like(item["ref"]):
+        rel = _safe_relpath(item["ref"])
+        path = _find_file(_file_roots(conn, task_id, run_id), rel)
+        if path is None:
+            raise EvidenceResolutionError(
+                "evidence_not_found",
+                f"legacy evidence {item['ref']} is not a file in a task-owned root",
+                ref=item["ref"], kind=item["kind"])
+        digest = _file_digest(path)
+        _check_digest(expected, digest, item=item)
+        return _entry(item, digest=digest, source="legacy_file")
+    if expected is not None:
+        raise EvidenceResolutionError(
+            "evidence_sha256_unavailable",
+            "cannot verify sha256 for textual legacy evidence; point the ref "
+            "at a task-owned file or drop the digest",
+            ref=item["ref"], kind=item["kind"])
+    return _entry(item, digest=None, source="legacy")
 
 
 # ---- public seam ---------------------------------------------------------
@@ -453,7 +524,7 @@ def resolve(conn: sqlite3.Connection, refs, *, task_id: str,
         elif kind == "url":
             entries.append(_resolve_url(item))
         else:
-            entries.append(_resolve_legacy(item))
+            entries.append(_resolve_legacy(conn, task_id, run_id, item))
     return ResolvedEvidence(entries)
 
 

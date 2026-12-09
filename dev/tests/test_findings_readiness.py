@@ -198,6 +198,10 @@ def _batch_task(conn, tid="T-batch"):
     _finding(conn, "F-withdrawn", tid, status="withdrawn", severity="low")
 
 
+def _preview(conn, tid, **kwargs):
+    return findings_service.batch_preview(conn, tid, **kwargs)
+
+
 def _audit_actions(conn, tid):
     return [r["action"] for r in conn.execute(
         "SELECT action FROM audit WHERE task_id=? ORDER BY id", (tid,)).fetchall()]
@@ -219,8 +223,10 @@ def test_batch_preview_lists_eligible_and_skips_gating(conn):
 def test_batch_confirm_filter_confirms_only_non_gating(conn):
     _batch_task(conn)
 
+    preview = _preview(conn, "T-batch", severity="low")
     result = findings_service.batch_confirm(
-        conn, "T-batch", "human", severity="low", note="批量确认低风险")
+        conn, "T-batch", "human", severity="low", note="批量确认低风险",
+        preview_id=preview["preview_id"])
 
     assert result["mode"] == "confirm"
     assert result["confirmed"] == 1
@@ -241,10 +247,14 @@ def test_batch_confirm_filter_confirms_only_non_gating(conn):
 def test_batch_confirm_is_idempotent_and_single_audit(conn):
     _batch_task(conn)
 
+    first_preview = _preview(conn, "T-batch", severity="low")
     first = findings_service.batch_confirm(
-        conn, "T-batch", "human", severity="low")
+        conn, "T-batch", "human", severity="low",
+        preview_id=first_preview["preview_id"])
+    second_preview = _preview(conn, "T-batch", severity="low")
     second = findings_service.batch_confirm(
-        conn, "T-batch", "human", severity="low")
+        conn, "T-batch", "human", severity="low",
+        preview_id=second_preview["preview_id"])
 
     assert first["confirmed"] == 1
     assert second["confirmed"] == 0
@@ -255,9 +265,11 @@ def test_batch_confirm_is_idempotent_and_single_audit(conn):
 def test_batch_confirm_explicit_gating_finding_is_rejected(conn):
     _batch_task(conn)
 
+    preview = _preview(conn, "T-batch", finding_ids=["F-high"])
     with pytest.raises(ConflictError):
         findings_service.batch_confirm(
-            conn, "T-batch", "human", finding_ids=["F-high"])
+            conn, "T-batch", "human", finding_ids=["F-high"],
+            preview_id=preview["preview_id"])
     # Nothing changed and no audit was written.
     high = conn.execute(
         "SELECT status FROM task_findings WHERE id='F-high'").fetchone()
@@ -273,7 +285,9 @@ def test_batch_confirm_board_scope_covers_low_risk(conn):
     assert set(preview["finding_ids"]) == {"F-low", "F-info"}
     assert preview["gating_skipped"] == ["F-high"]
 
-    result = findings_service.batch_confirm(conn, "T-batch", "human", board=True)
+    result = findings_service.batch_confirm(
+        conn, "T-batch", "human", board=True,
+        preview_id=preview["preview_id"])
     assert result["confirmed"] == 2
     assert set(result["finding_ids"]) == {"F-low", "F-info"}
 

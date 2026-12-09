@@ -15,6 +15,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 
 from .. import config
@@ -1259,6 +1261,19 @@ def _batch_payload(conn: sqlite3.Connection, task_id: str, *,
     }
 
 
+def _preview_id(task_id: str, scope: str, filters: dict,
+                eligible_ids: list[str]) -> str:
+    """Stable proof of the exact batch the human reviewed."""
+    canonical = json.dumps({
+        "task_id": str(task_id),
+        "scope": scope,
+        "filters": filters,
+        "finding_ids": sorted(str(fid) for fid in eligible_ids),
+        "count": len(eligible_ids),
+    }, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return "preview_" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+
+
 def batch_preview(conn: sqlite3.Connection, task_id: str, *,
                   finding_ids: list[str] | None = None,
                   severity: str | None = None,
@@ -1271,14 +1286,17 @@ def batch_preview(conn: sqlite3.Connection, task_id: str, *,
         conn, task_id, finding_ids=finding_ids, severity=severity,
         risk_type=risk_type, board=board)
     eligible = payload["eligible"]
+    eligible_ids = [str(item["id"]) for item in eligible]
     return {
         "task_id": task_id,
         "mode": "preview",
         "scope": payload["scope"],
         "batch_id": None,
+        "preview_id": _preview_id(
+            task_id, payload["scope"], payload["filters"], eligible_ids),
         "count": len(eligible),
         "confirmed": 0,
-        "finding_ids": [str(item["id"]) for item in eligible],
+        "finding_ids": eligible_ids,
         "gating_skipped": payload["gating_skipped"],
         "skipped": payload["skipped"],
         "sample": _batch_sample(eligible[:max(1, int(sample_limit or 1))]),
@@ -1291,13 +1309,16 @@ def batch_confirm(conn: sqlite3.Connection, task_id: str, by: str, *,
                   severity: str | None = None,
                   risk_type: str | None = None,
                   board: bool = False,
-                  note: str | None = None) -> dict:
+                  note: str | None = None,
+                  preview_id: str | None = None) -> dict:
     """Confirm every eligible non-gating finding in one audited batch.
 
     Gating findings must be confirmed individually. With explicit IDs a gating
     selection is rejected; with filters/board scope gating findings are reported
-    as ``gating_skipped`` and left untouched. Idempotent: a retry that resolves
-    nothing writes no second audit row.
+    as ``gating_skipped`` and left untouched. The caller must prove it confirmed
+    the preview the human saw: ``preview_id`` is recomputed from the current
+    scope/filters/eligible set and a missing or stale proof is a 409. Idempotent:
+    a retry that resolves nothing writes no second audit row.
     """
     _require_human(conn, task_id, by, "finding.confirm")
     _enabled_task(conn, task_id)
@@ -1305,6 +1326,15 @@ def batch_confirm(conn: sqlite3.Connection, task_id: str, by: str, *,
     payload = _batch_payload(
         conn, task_id, finding_ids=finding_ids, severity=severity,
         risk_type=risk_type, board=board)
+    expected_preview = _preview_id(
+        task_id, payload["scope"], payload["filters"],
+        [str(item["id"]) for item in payload["eligible"]])
+    if not preview_id:
+        raise ConflictError(
+            "preview_required: preview the batch before confirming it")
+    if str(preview_id) != expected_preview:
+        raise ConflictError(
+            "preview_stale: findings changed since the preview; preview again")
     gating = payload["gating_skipped"]
     if explicit and gating:
         raise ConflictError(
@@ -1346,6 +1376,7 @@ def batch_confirm(conn: sqlite3.Connection, task_id: str, by: str, *,
         "mode": "confirm",
         "scope": payload["scope"],
         "batch_id": batch_id,
+        "preview_id": expected_preview,
         "count": len(resolved),
         "confirmed": len(resolved),
         "finding_ids": resolved,

@@ -29,6 +29,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from . import config, run_status
 from . import shutdown as shutdown_service
 from .api import (
+    human_todos,
     actions, agent_inbox, board, check_jobs, context_slots, event_log, events, evidence_release, feature_flags, findings, governance, inbox, knowledge_repos, memory, poc_jobs, reminders, replies, roles, runs, runtimes, rsi, runtime_proposals, sandbox, system, tasks, templates, tooling, workflow, workspaces,
 )
 from .db import connect, open_conn
@@ -477,6 +478,7 @@ def create_app(
         tasks.delegation_request_router, prefix="/api/v1", tags=["tasks"])
     app.include_router(findings.router, prefix="/api/v1", tags=["findings"])
     app.include_router(inbox.router, prefix="/api/v1", tags=["inbox"])
+    app.include_router(human_todos.router, prefix="/api/v1", tags=["human-todos"])
     app.include_router(agent_inbox.router, prefix="/api/v1", tags=["agent-inbox"])
     app.include_router(actions.router, prefix="/api/v1", tags=["actions"])
     app.include_router(workflow.router, prefix="/api/v1", tags=["workflow"])

@@ -162,6 +162,7 @@ export interface FindingBatchResult {
   mode: "preview" | "confirm";
   scope: string;
   batch_id?: string | null;
+  preview_id?: string | null;
   count: number;
   confirmed: number;
   finding_ids: string[];
@@ -177,6 +178,7 @@ export interface FindingBatchInput {
   risk_type?: string;
   board?: boolean;
   note?: string;
+  preview_id?: string;
 }
 
 export interface FindingExportResult {

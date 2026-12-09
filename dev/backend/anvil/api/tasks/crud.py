@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from ... import run_status, services
 from ...deps import Auth, get_auth, get_db, require_human
+from ..access import enforce_task_permission
 from ...schemas import (
     TaskIn, TaskOut, TaskRoleStatesBatchOut, TaskRoleStatesOut,
 )
@@ -280,6 +281,7 @@ def create_task(body: TaskIn, conn=Depends(get_db),
 def assign_roles(tid: str, body: dict, conn=Depends(get_db),
                  auth: Auth = Depends(require_human)):
     """绑定任务参与角色（团队协作，多角色）。body: {roles: [slug, ...]}"""
+    enforce_task_permission(conn, tid, "task.reassign")
     task = services.tasks.get(conn, tid)
     if task is None:
         raise HTTPException(status_code=404, detail="task not found")

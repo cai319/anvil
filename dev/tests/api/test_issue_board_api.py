@@ -176,7 +176,8 @@ async def test_finding_batch_preview_and_confirm(client, app):
 
     confirmed = await client.post(
         f"{API}/tasks/T-IB-BATCH/findings/batch/confirm",
-        json={"severity": "low", "note": "批量确认低风险"},
+        json={"severity": "low", "note": "批量确认低风险",
+              "preview_id": body["preview_id"]},
         headers=human_headers())
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["confirmed"] == 1
@@ -190,10 +191,22 @@ async def test_finding_batch_preview_and_confirm(client, app):
     assert low.json()["status"] == "confirmed"
     assert high.json()["status"] == "submitted"
 
+    # A confirm without the preview proof is rejected before anything changes.
+    unproven = await client.post(
+        f"{API}/tasks/T-IB-BATCH/findings/batch/confirm",
+        json={"severity": "low"}, headers=human_headers())
+    assert unproven.status_code == 409, unproven.text
+    assert "preview_required" in unproven.text
+
     # Gating findings must be confirmed individually.
+    gating_preview = await client.post(
+        f"{API}/tasks/T-IB-BATCH/findings/batch/preview",
+        json={"finding_ids": [created["high"]]}, headers=human_headers())
     rejected = await client.post(
         f"{API}/tasks/T-IB-BATCH/findings/batch/confirm",
-        json={"finding_ids": [created["high"]]}, headers=human_headers())
+        json={"finding_ids": [created["high"]],
+              "preview_id": gating_preview.json()["preview_id"]},
+        headers=human_headers())
     assert rejected.status_code == 409, rejected.text
 
     # Batch confirm remains human-only.

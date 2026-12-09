@@ -179,7 +179,9 @@ async def test_human_only_decision_endpoints_reject_roles(client, app):
 
 async def test_finding_evidence_is_resolved_and_attached(client, app):
     rel = "reports/h2-api-evidence.txt"
-    path = config.REPOS_DIR / rel
+    from anvil.services import task_workspace
+
+    path = task_workspace.path_for("T-H2-EV") / "work" / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("proof", encoding="utf-8")
     author, other, dev = await _seed(client, app, "T-H2-EV")

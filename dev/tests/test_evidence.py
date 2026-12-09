@@ -38,8 +38,26 @@ def _write_file(root, rel: str, text: str = "ok") -> tuple[str, str]:
     return rel, _sha(text)
 
 
-def _repo_file(rel: str = "reports/out.txt", text: str = "ok") -> tuple[str, str]:
-    return _write_file(config.REPOS_DIR, rel, text)
+def _bind_repo(conn, repo: str = "demo", task_id: str = "T1") -> Path:
+    """Bind a shared knowledge repo to a task and return its on-disk root."""
+    from anvil.services import repo_knowledge
+
+    root = repo_knowledge.repo_dir(repo)
+    root.mkdir(parents=True, exist_ok=True)
+    now = now_iso()
+    conn.execute(
+        "INSERT OR REPLACE INTO task_knowledge_repos "
+        "(task_id, repo, source, status, confidence, score, "
+        "matched_tags_json, scope, is_primary, created_at, updated_at) "
+        "VALUES (?, ?, 'human', 'applied', 1.0, 0, '[]', 'shared', 1, ?, ?)",
+        (task_id, repo, now, now))
+    conn.commit()
+    return root
+
+
+def _repo_file(conn, rel: str = "reports/out.txt",
+               text: str = "ok") -> tuple[str, str]:
+    return _write_file(_bind_repo(conn), rel, text)
 
 
 def _seed_job(conn, *, task_id: str = "T1", job_id: str = "J1",
@@ -97,7 +115,7 @@ def _run_with_worktree(conn, tmp_path: Path, *, task_id: str = "T1",
 def test_resolve_valid_file_ref_with_matching_sha256(tmp_path):
     conn = _conn(tmp_path)
     _task(conn)
-    rel, digest = _repo_file()
+    rel, digest = _repo_file(conn)
 
     resolved = evidence.resolve(
         conn, [{"kind": "file", "ref": rel, "sha256": digest}], task_id="T1")
@@ -108,6 +126,34 @@ def test_resolve_valid_file_ref_with_matching_sha256(tmp_path):
     assert entry["ref"] == rel
     assert entry["digest"] == digest
     assert entry["fresh"] is True
+
+
+def test_resolve_rejects_another_tasks_repo_file(tmp_path):
+    conn = _conn(tmp_path)
+    _task(conn)
+    _task(conn, "T2")
+    root = _bind_repo(conn, "other", task_id="T2")
+    rel, digest = _write_file(root, "reports/other.txt")
+
+    with pytest.raises(evidence.EvidenceResolutionError) as exc:
+        evidence.resolve(
+            conn, [{"kind": "file", "ref": rel, "sha256": digest}],
+            task_id="T1")
+
+    assert exc.value.code == "evidence_not_found"
+
+
+def test_resolve_rejects_legacy_sha_mismatch(tmp_path):
+    conn = _conn(tmp_path)
+    _task(conn)
+    rel, _digest = _repo_file(conn)
+
+    with pytest.raises(evidence.EvidenceResolutionError) as exc:
+        evidence.resolve(
+            conn, [{"kind": "note", "ref": rel, "sha256": "0" * 64}],
+            task_id="T1")
+
+    assert exc.value.code == "evidence_sha256_mismatch"
 
 
 def test_resolve_file_ref_under_run_worktree(tmp_path):
@@ -139,7 +185,7 @@ def test_resolve_rejects_missing_file_with_actionable_error(tmp_path):
 def test_resolve_rejects_sha256_mismatch(tmp_path):
     conn = _conn(tmp_path)
     _task(conn)
-    rel, _digest = _repo_file()
+    rel, _digest = _repo_file(conn)
 
     with pytest.raises(evidence.EvidenceResolutionError) as exc:
         evidence.resolve(
@@ -377,10 +423,11 @@ def test_guard_keeps_legacy_test_evidence_valid(tmp_path):
 def test_guard_accepts_legacy_prefixed_digest(tmp_path):
     conn = _conn(tmp_path)
     _task(conn)
+    rel, digest = _repo_file(conn)
     step = {"step_id": "S1", "evidence_required": True}
     packet = {"task_id": "T1", "evidence": [
-        {"kind": "note", "ref": "step.diff_stats",
-         "digest": f"sha256:{'a' * 64}", "fresh": True}]}
+        {"kind": "note", "ref": rel, "digest": f"sha256:{digest}",
+         "fresh": True}]}
     triggers = reviews.escalation_triggers(
         step, packet, conn=conn, task_id="T1")
     assert "evidence_missing" not in triggers
@@ -412,7 +459,7 @@ def test_submit_persists_resolved_evidence_in_packet(tmp_path):
     conn = _conn(tmp_path)
     _task(conn)
     _seed_roles(conn)
-    rel, digest = _repo_file()
+    rel, digest = _repo_file(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "评审", "role": "dev", "gate": True,
          "reviewer": "lead", "evidence_required": True},
@@ -506,7 +553,7 @@ def test_decision_step_attaches_resolved_evidence_to_packet(tmp_path):
     conn = _conn(tmp_path)
     _task(conn)
     _seed_roles(conn)
-    rel, digest = _repo_file()
+    rel, digest = _repo_file(conn)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},
         {"id": "D1", "title": "验收", "role": "lead", "kind": "decision",
@@ -532,7 +579,7 @@ def test_decision_step_attaches_resolved_evidence_to_packet(tmp_path):
 def test_decision_answer_attaches_resolved_evidence(tmp_path):
     conn = _conn(tmp_path)
     _task(conn)
-    rel, digest = _repo_file()
+    rel, digest = _repo_file(conn)
     now = now_iso()
     conn.execute(
         "INSERT INTO decision_requests (id, task_id, workflow_id, execution_no, "
@@ -569,3 +616,24 @@ def test_decision_answer_rejects_unresolvable_evidence(tmp_path):
     assert exc.value.code == "evidence_not_found"
     # The failed resolution must not consume the pending decision.
     assert slice_decisions.get(conn, "DR1")["state"] == "pending"
+
+
+def test_decision_answer_autofills_when_supplied_refs_are_stale(tmp_path):
+    """H1 parity: a stale answer ref falls back to task-owned artifacts."""
+    conn = _conn(tmp_path)
+    _task(conn)
+    _run_with_worktree(conn, tmp_path)
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO decision_requests (id, task_id, workflow_id, execution_no, "
+        "slice_id, state, created_at) VALUES ('DR-AF','T1','W1',1,'S1','pending',?)",
+        (now,))
+    conn.commit()
+
+    answered = slice_decisions.answer(
+        conn, "DR-AF", answered_by="human", answer_data={"text": "可以"},
+        evidence=[{"kind": "file", "ref": "reports/missing.txt"}],
+        run_id="R1")
+
+    refs = [entry.get("ref") for entry in answered["answer"]["evidence"]]
+    assert "reports/new.txt" in refs

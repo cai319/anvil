@@ -70,6 +70,25 @@ class ReconcilePhases:
                 result["repaired"], result["ops_created"],
                 result["capped"], result["failures"])
 
+    def _human_todo_sync(self, conn) -> None:
+        """H4: materialize HumanTodos from the authoritative predicates.
+
+        The inbox read path no longer syncs; this phase is the single writer,
+        gated by ``HUMAN_TODO_WRITE`` (a no-op shadow pass when off).
+        """
+        if not config.HUMAN_TODO_WRITE:
+            return
+        from ..services import human_todos
+
+        report = human_todos.sync(conn)
+        if report.get("created") or report.get("resolved") or report.get(
+                "expired") or report.get("superseded"):
+            logger.info(
+                "human todo sync derived=%s created=%s updated=%s resolved=%s "
+                "expired=%s superseded=%s",
+                report["derived"], report["created"], report["updated"],
+                report["resolved"], report["expired"], report["superseded"])
+
     def _hitl_sla(self, conn) -> None:
         """H11: compute overdue todos and emit one reminder per todo per day.
 

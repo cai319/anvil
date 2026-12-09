@@ -1603,6 +1603,7 @@ class FindingBatchIn(BaseModel):
     risk_type: str | None = None
     board: bool = False
     note: str | None = None
+    preview_id: str | None = None
 
 
 class FindingCompleteIn(BaseModel):

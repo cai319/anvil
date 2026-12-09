@@ -241,7 +241,9 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
             workflow_state.transition_step(
                 conn, wid, step_id, "approved",
                 from_statuses=("running", "submitted"),
-                fields={"ended_at": now},
+                # H9: a successful approval ends the reject streak; a later
+                # reject must not inherit an old count and escalate early.
+                fields={"ended_at": now, "rework_count": 0},
                 expressions=(("feedback=COALESCE(?, feedback)", (feedback,)),),
                 now=now)
             _step_activity(conn, wf["task_id"], step["role_slug"], step,
@@ -690,7 +692,8 @@ def _review_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
         if approve:
             approved = workflow_state.transition_step(
                 conn, wid, step_id, "approved", from_statuses=("submitted",),
-                fields={"ended_at": now},
+                # H9: clear the consecutive-reject counter on approval.
+                fields={"ended_at": now, "rework_count": 0},
                 expressions=(("feedback=COALESCE(?, feedback)", (feedback,)),),
                 now=now)
             if not approved:

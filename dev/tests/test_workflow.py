@@ -1266,6 +1266,7 @@ def test_rework_below_threshold_keeps_the_automatic_loop(conn, monkeypatch):
 def test_rework_threshold_creates_one_l1_escalation_todo(conn, monkeypatch):
     """H9: reaching the threshold stops the loop and raises one decision todo."""
     monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
     wf = _decision_workflow(conn)
     conn.execute(
         "UPDATE workflow_steps SET status='running', rework_count=1 "
@@ -1308,6 +1309,7 @@ def test_rework_threshold_creates_one_l1_escalation_todo(conn, monkeypatch):
 
 def test_gate_review_threshold_stops_loop_and_escalates(conn, monkeypatch):
     monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
     wf = wf_service.create_workflow(conn, "T1", {"steps": [
         {"id": "S1", "title": "实现", "role": "dev"},
         {"id": "S2", "title": "审核", "role": "qa", "gate": True,
@@ -1339,6 +1341,7 @@ def test_gate_review_threshold_stops_loop_and_escalates(conn, monkeypatch):
 def test_rework_escalation_retry_continues_and_resolves_todo(conn, monkeypatch):
     """H9 continue path: the existing retry action restarts the loop."""
     monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
     wf = _decision_workflow(conn)
     conn.execute(
         "UPDATE workflow_steps SET status='running', rework_count=1 "
@@ -1358,6 +1361,7 @@ def test_rework_escalation_retry_continues_and_resolves_todo(conn, monkeypatch):
 def test_rework_escalation_terminate_expires_todo(conn, monkeypatch):
     """H9 terminate path: ending the execution expires the pending decision."""
     monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
     wf = _decision_workflow(conn)
     conn.execute(
         "UPDATE workflow_steps SET status='running', rework_count=1 "
@@ -1713,3 +1717,40 @@ def test_one_running_workflow_per_task_constraint(conn):
             "created_at, updated_at) VALUES ('wf-dup','T1','{}','running',?,?)",
             (now, now))
     conn.rollback()
+
+
+def test_rework_escalation_without_write_flag_is_shadow_only(conn, monkeypatch):
+    """H9: with HUMAN_TODO_WRITE off the loop still stops, but no todo exists."""
+    monkeypatch.setattr(config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", False)
+    wf = _decision_workflow(conn)
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', rework_count=1 "
+        "WHERE workflow_id=? AND step_id='D1'", (wf["id"],))
+    conn.commit()
+
+    wf_service.decide_step(conn, wf["id"], "D1", "lead", False, "缺证据")
+
+    steps = _steps_by_id(conn, wf["id"])
+    assert steps["D1"]["status"] == "failed"
+    assert steps["D1"]["failure_reason"] == "rework_escalated"
+    assert _escalation_todos(conn, wf["id"]) == []
+    shadow = conn.execute(
+        "SELECT COUNT(*) AS n FROM audit "
+        "WHERE action='hitl.rework_escalation_shadow'").fetchone()["n"]
+    assert shadow == 1
+
+
+def test_step_approval_resets_rework_counter(conn):
+    """H9: a later reject must not inherit a pre-approval reject streak."""
+    wf = _decision_workflow(conn)
+    conn.execute(
+        "UPDATE workflow_steps SET status='running', rework_count=2 "
+        "WHERE workflow_id=? AND step_id='D1'", (wf["id"],))
+    conn.commit()
+
+    wf_service.decide_step(conn, wf["id"], "D1", "lead", True, "通过")
+
+    steps = _steps_by_id(conn, wf["id"])
+    assert steps["D1"]["status"] == "approved"
+    assert steps["D1"]["rework_count"] == 0

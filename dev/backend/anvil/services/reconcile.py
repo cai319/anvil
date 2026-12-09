@@ -636,12 +636,15 @@ def _self_heal_expired_leases(conn: sqlite3.Connection, *, budget: int,
                 (row["lease_id"],))
             changed = (cur.rowcount or 0) > 0
         if wid and row["step_id"] is not None:
-            cur = conn.execute(
-                "UPDATE workflow_steps SET lease_id=NULL, fence_token=0, "
-                "updated_at=? WHERE workflow_id=? AND step_id=? "
-                "AND lease_id=? AND status!='running'",
-                (now, wid, row["step_id"], row["lease_id"]))
-            changed = changed or (cur.rowcount or 0) > 0
+            # H7: step lifecycle columns go through the state-writer seam.
+            from . import workflow_state
+
+            cleared = workflow_state.update_step_fields(
+                conn, str(wid), str(row["step_id"]),
+                {"lease_id": None, "fence_token": 0},
+                extra_where="lease_id=? AND status!='running'",
+                extra_params=(row["lease_id"],), now=now)
+            changed = changed or cleared > 0
         if changed:
             _self_heal_audit(
                 conn, action="expired_lease", outcome="repaired",

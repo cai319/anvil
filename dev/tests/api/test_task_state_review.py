@@ -130,6 +130,7 @@ async def _submit_rework(client, tid: str) -> None:
 async def test_repeated_final_review_rejects_escalate_once(client, app, monkeypatch):
     """H9: threshold creates one l1_gate todo; later rejects keep one row."""
     monkeypatch.setattr(app_config, "HITL_REWORK_ESCALATE_AFTER", 2)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_WRITE", True)
     tid = "T-RJ-ESC"
     await _make_review_task(client, app, tid)
 
@@ -200,6 +201,7 @@ async def test_repeated_final_review_rejects_escalate_once(client, app, monkeypa
 
 async def test_final_review_escalation_expires_on_task_termination(client, app, monkeypatch):
     monkeypatch.setattr(app_config, "HITL_REWORK_ESCALATE_AFTER", 1)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_WRITE", True)
     tid = "T-RJ-TERM"
     await _make_review_task(client, app, tid)
     assert (await client.post(

@@ -133,7 +133,106 @@ def _todo_item_id(todo) -> str:
     return f"{todo.kind.value}:{todo.id}"
 
 
-def _todo_item(todo) -> dict:
+def _finding_evidence(conn: sqlite3.Connection, finding_id: str) -> list[dict]:
+    try:
+        row = conn.execute(
+            "SELECT evidence_json FROM task_findings WHERE id=?",
+            (str(finding_id),)).fetchone()
+    except sqlite3.OperationalError:
+        return []
+    if row is None:
+        return []
+    return [entry for entry in jloads(row["evidence_json"] or "[]", [])
+            if isinstance(entry, dict)]
+
+
+def _mention_payload(conn: sqlite3.Connection, activity_id: str) -> dict:
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM activities WHERE id=?",
+            (str(activity_id),)).fetchone()
+    except sqlite3.OperationalError:
+        return {}
+    if row is None:
+        return {}
+    payload = jloads(row["payload_json"] or "{}", {})
+    return payload if isinstance(payload, dict) else {}
+
+
+def _mention_evidence(conn: sqlite3.Connection, activity_id: str) -> list[dict]:
+    payload = _mention_payload(conn, activity_id)
+    refs = payload.get("evidence")
+    return [entry for entry in (refs or []) if isinstance(entry, dict)]
+
+
+def _packet_evidence(conn: sqlite3.Connection, object_id: str) -> list[dict]:
+    """Evidence recorded on the latest gate packet of a workflow step."""
+    workflow_id, _, step_id = str(object_id).partition(":")
+    if not workflow_id or not step_id:
+        return []
+    try:
+        row = conn.execute(
+            "SELECT evidence_json FROM gate_packets WHERE workflow_id=? "
+            "AND step_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (workflow_id, step_id)).fetchone()
+    except sqlite3.OperationalError:
+        return []
+    if row is None:
+        return []
+    return [entry for entry in jloads(row["evidence_json"] or "[]", [])
+            if isinstance(entry, dict)]
+
+
+def _todo_evidence(conn: sqlite3.Connection, todo, context: dict) -> list[dict]:
+    """Evidence the human can inspect without leaving the card.
+
+    Prefer the todo's own refs, then the producer context, then the source
+    object (finding evidence / mention payload evidence). Read-only and
+    bounded; never fetched from an external system here.
+    """
+    refs = [dict(item) for item in todo.evidence_refs if isinstance(item, dict)]
+    if refs:
+        return refs[:20]
+    from_context = context.get("evidence_refs") or context.get("evidence")
+    if isinstance(from_context, list):
+        refs = [item for item in from_context if isinstance(item, dict)]
+    if not refs and todo.object_type == "finding":
+        refs = _finding_evidence(conn, todo.object_id)
+    if not refs and todo.object_type == "mention":
+        refs = _mention_evidence(conn, todo.object_id)
+    if not refs and todo.object_type == "workflow_step":
+        refs = _packet_evidence(conn, todo.object_id)
+    return refs[:20]
+
+
+def _todo_history(context: dict) -> list[dict]:
+    """Small folded history (last rejections/events), newest last."""
+    recent = context.get("recent_rejections")
+    if isinstance(recent, list) and recent:
+        return [
+            {"at": item.get("at"), "actor": item.get("actor"),
+             "text": str(item.get("feedback") or "")[:240]}
+            for item in recent[-3:] if isinstance(item, dict)
+        ][-3:]
+    history = context.get("history")
+    if isinstance(history, list):
+        return [item for item in history[-3:] if isinstance(item, dict)]
+    return []
+
+
+def _todo_recommended_default(context: dict) -> str | None:
+    recommendation = context.get("recommendation")
+    if isinstance(recommendation, dict):
+        for key in ("recommended_default", "action", "recommended_action"):
+            if recommendation.get(key):
+                return str(recommendation[key])
+    for key in ("recommended_default", "recommended_action"):
+        if context.get(key):
+            return str(context[key])
+    return None
+
+
+def _todo_item(conn: sqlite3.Connection, todo) -> dict:
     """Map a HumanTodo onto the additive InboxItemOut shape."""
     context = todo.context if isinstance(todo.context, dict) else {}
     source = _todo_source(todo)
@@ -148,6 +247,13 @@ def _todo_item(todo) -> dict:
         "blocking": todo.blocking,
         "expected_action": todo.expected_action,
     })
+    if todo.object_type == "mention":
+        # Read-model display flags come from the mention payload; they are not
+        # copied into the todo context (that would fork the intent source).
+        payload = _mention_payload(conn, todo.object_id)
+        for key in ("reply_required", "park_run", "invalid_question"):
+            if key in payload:
+                meta.setdefault(key, payload[key])
     detail = (context.get("question") or context.get("message")
               or todo.expected_action or "")
     return {
@@ -169,19 +275,24 @@ def _todo_item(todo) -> dict:
         "blocking": todo.blocking,
         "due_at": todo.due_at,
         "expected_action": todo.expected_action,
-        "evidence_refs": list(todo.evidence_refs),
+        "evidence_refs": _todo_evidence(conn, todo, context),
+        "recommended_default": _todo_recommended_default(context),
+        "history": _todo_history(context),
     }
 
 
 def _collect_from_todos(conn: sqlite3.Connection) -> dict:
-    """Adapter: L1+L2 in the main list, L4 in the notice area, L3 excluded."""
+    """Adapter: L1+L2 in the main list, L4 in the notice area, L3 excluded.
+
+    Read-only with respect to ``human_todos``: materialization happens in the
+    scheduler's ``reconcile.human_todo_sync`` phase, so a GET never writes,
+    commits, or races a concurrent request.
+    """
     from . import human_todos
 
-    human_todos.sync(conn)
-    conn.commit()
     todos = human_todos.list_open(
         conn, kinds=["l1_gate", "l2_request", "l4_notice"])
-    items = [_todo_item(todo) for todo in todos]
+    items = [_todo_item(conn, todo) for todo in todos]
     _attach_task_titles(conn, items)
     items.sort(key=lambda item: item["created_at"] or "", reverse=True)
     notice_count = sum(1 for item in items if item["todo_kind"] == "l4_notice")

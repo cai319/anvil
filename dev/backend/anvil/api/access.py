@@ -187,3 +187,29 @@ def assert_run_read(conn: sqlite3.Connection, auth: Auth, run: dict) -> None:
         assert_task_read(conn, auth, str(run["task_id"]))
         return
     raise HTTPException(status_code=403, detail="run belongs to another role")
+
+
+def enforce_task_permission(conn, task_id: str, action: str) -> None:
+    """Apply the H10 permission matrix to a human-only task action.
+
+    ``require_human`` already proves the actor; this adds the stage/state gate
+    from the single ``permissions.can`` table so a final review on a non-review
+    task or a cancel on a terminal task fails with the same 409 everywhere.
+    """
+    from fastapi import HTTPException
+
+    from ..services import permissions, tasks as tasks_service
+
+    task = tasks_service.get(conn, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    decision = permissions.can(
+        "human", action,
+        permissions.Target(type="task", id=str(task_id),
+                           task_id=str(task_id)),
+        permissions.Stage(task_id=str(task_id),
+                          task_status=str(task["status"])))
+    if decision.allowed:
+        return
+    status_code = 409 if decision.kind == permissions.CONFLICT else 403
+    raise HTTPException(status_code=status_code, detail=decision.reason)

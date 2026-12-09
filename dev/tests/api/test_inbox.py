@@ -878,14 +878,36 @@ async def test_mention_policy_without_todo_inbox_stays_shadow(
                for record in caplog.records)
 
 
+async def test_mention_policy_requires_write_flag_too(
+        client, seeded, app, monkeypatch, caplog):
+    """H12: the adapter must actually persist todos, so INBOX alone is shadow."""
+    monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_WRITE", False)
+    await _new_task(client, "T-P3A-NOWRITE")
+
+    with caplog.at_level(logging.WARNING):
+        r = await _human_mention(client, "T-P3A-NOWRITE", need_reply=True)
+    assert r.status_code == 200, r.text
+
+    body = await _inbox(client)
+    assert body["count"] == 1 and body["notice_count"] == 0
+    audits = _interrupt_audits(app)
+    assert audits[-1]["disposition"] == "notify"
+    assert any("HUMAN_TODO_WRITE" in record.getMessage()
+               for record in caplog.records)
+
+
 async def test_mention_policy_downgrades_reply_to_notification(
         client, seeded, app, monkeypatch):
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_WRITE", True)
     await _new_task(client, "T-P3A-DOWN")
 
     r = await _human_mention(client, "T-P3A-DOWN", need_reply=True)
     assert r.status_code == 200, r.text
+    _sync_todos(app)
 
     body = await _inbox(client)
     assert body["count"] == 0 and body["notice_count"] == 1
@@ -897,12 +919,14 @@ async def test_mention_policy_gating_hint_keeps_reply_required(
         client, seeded, app, monkeypatch):
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_WRITE", True)
     await _new_task(client, "T-P3A-IRREV")
 
     r = await _human_mention(
         client, "T-P3A-IRREV", need_reply=True,
         interrupt_hints={"irreversible": True})
     assert r.status_code == 200, r.text
+    _sync_todos(app)
 
     body = await _inbox(client)
     assert body["count"] == 1 and body["notice_count"] == 0
@@ -912,6 +936,7 @@ async def test_mention_policy_park_only_stays_a_parked_notification(
         client, seeded, app, monkeypatch):
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_WRITE", True)
     await _new_task(client, "T-P3A-PARK")
 
     r = await client.post(
@@ -919,6 +944,7 @@ async def test_mention_policy_park_only_stays_a_parked_notification(
         json={"target": "human", "message": "草案已就绪，等审批", "park": True},
         headers=auth_headers("pm"))
     assert r.status_code == 200, r.text
+    _sync_todos(app)
 
     body = await _inbox(client)
     assert body["count"] == 0 and body["notice_count"] == 1
@@ -930,6 +956,7 @@ async def test_mention_policy_ignores_unknown_hint_shapes(
         client, seeded, app, monkeypatch):
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_WRITE", True)
     await _new_task(client, "T-P3A-HINTS")
 
     r = await _human_mention(
@@ -940,6 +967,7 @@ async def test_mention_policy_ignores_unknown_hint_shapes(
         client, "T-P3A-HINTS", need_reply=True,
         interrupt_hints={"bogus": True, "irreversible": False})
     assert r.status_code == 200, r.text
+    _sync_todos(app)
 
     body = await _inbox(client)
     # Notifications from the same sender collapse to the latest one.
@@ -991,6 +1019,7 @@ async def test_mention_policy_retry_available_uses_local_recovery(
     """A reply-required mention in a run context defers to local retry."""
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_WRITE", True)
     await _new_task(client, "T-P3A-RETRY")
     setup = _setup_slice_run(app, "T-P3A-RETRY")
 
@@ -1033,12 +1062,14 @@ async def test_mention_policy_ask_upgrades_default_notification(
     """ASK on a gating fact turns a default notification into a reply."""
     monkeypatch.setattr(app_config, "INTERRUPT_POLICY_MENTION_ENFORCE", True)
     monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", True)
+    monkeypatch.setattr(app_config, "HUMAN_TODO_WRITE", True)
     await _new_task(client, "T-P3A-UPGRADE")
 
     r = await _human_mention(
         client, "T-P3A-UPGRADE",
         interrupt_hints={"irreversible": True})
     assert r.status_code == 200, r.text
+    _sync_todos(app)
 
     body = await _inbox(client)
     assert body["count"] == 1 and body["notice_count"] == 0
@@ -1094,6 +1125,16 @@ async def test_mention_policy_audit_rolls_back_with_failed_mention(
 from anvil.services import human_todos as human_todos_service  # noqa: E402
 
 
+def _sync_todos(app) -> None:
+    """Run the scheduler's human_todo_sync phase (GET /inbox never writes)."""
+    conn = open_conn(app.state.db_path)
+    try:
+        human_todos_service.sync(conn)
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _enable_todo_adapter(monkeypatch, *, inbox=True, write=True) -> None:
     monkeypatch.setattr(app_config, "HUMAN_TODO_INBOX", inbox)
     monkeypatch.setattr(app_config, "HUMAN_TODO_WRITE", write)
@@ -1105,7 +1146,7 @@ async def _todo_item(client, *, kind: str) -> dict:
 
 
 async def test_todo_inbox_adapter_maps_fields_and_separates_notices(
-        client, seeded, monkeypatch):
+        client, seeded, app, monkeypatch):
     _enable_todo_adapter(monkeypatch)
     await client.post("/api/v1/tasks", json=task_payload(id="T-AD-REV"),
                       headers=auth_headers())
@@ -1122,6 +1163,7 @@ async def test_todo_inbox_adapter_maps_fields_and_separates_notices(
     await client.post("/api/v1/tasks/T-AD-NOTICE/mention",
                       json={"target": "human", "message": "进度同步"},
                       headers=auth_headers("pm"))
+    _sync_todos(app)
 
     body = await _inbox(client)
 
@@ -1220,6 +1262,7 @@ async def test_todo_inbox_adapter_ack_resolves_only_l4(
     await client.post("/api/v1/tasks/T-AD-ACK-N/mention",
                       json={"target": "human", "message": "仅通知"},
                       headers=auth_headers("pm"))
+    _sync_todos(app)
 
     body = await _inbox(client)
     review = next(i for i in body["items"] if i["kind"] == "review")

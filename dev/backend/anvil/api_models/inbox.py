@@ -17,6 +17,18 @@ class InboxItemOut(ApiModel):
     actor: str | None = None
     actor_kind: str | None = None
     created_at: str | None = None
+    meta: dict | None = None
+    todo_id: str | None = None
+    todo_kind: str | None = None
+    object_type: str | None = None
+    object_id: str | None = None
+    action: str | None = None
+    blocking: bool | None = None
+    due_at: str | None = None
+    expected_action: str | None = None
+    evidence_refs: list[dict] = Field(default_factory=list)
+    recommended_default: str | None = None
+    history: list[dict] = Field(default_factory=list)
 
 
 class InboxOut(ApiModel):
@@ -55,3 +67,38 @@ class ActionCardOut(ApiModel):
     decision_note: str | None = None
     created_at: str | None = None
     decided_at: str | None = None
+
+
+class HumanTodoOut(ApiModel):
+    """One human-action todo, keyed by (object_type, object_id, action)."""
+
+    id: str
+    object_type: str
+    object_id: str
+    action: str
+    kind: str
+    state: str
+    blocking: bool = False
+    title: str = ""
+    context: dict | None = None
+    expected_action: str = ""
+    evidence_refs: list[dict] = Field(default_factory=list)
+    provenance: str = ""
+    task_id: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    due_at: str | None = None
+    resolved_at: str | None = None
+    resolved_by: str | None = None
+    superseded_by: str | None = None
+
+
+class HumanTodosOut(ApiModel):
+    count: int = 0
+    items: list[HumanTodoOut] = Field(default_factory=list)
+
+
+class HumanTodoAckOut(ApiModel):
+    ok: bool = True
+    id: str
+    state: str

@@ -5,6 +5,7 @@ from fastapi import Depends, HTTPException, Query, Request
 
 from ... import services
 from ...deps import Auth, get_auth, get_db, require_human
+from ..access import enforce_task_permission
 from ...schemas import TaskOut, TaskPatch
 from ...services.tasks import ConflictError
 from .. import events
@@ -15,6 +16,7 @@ from ._core import router
 def delete_task(tid: str, force: bool = False, conn=Depends(get_db),
                 auth: Auth = Depends(require_human)):
     """物理删除任务（含 runs/评论/依赖）。有活跃 run 或子任务时需 force=true。"""
+    enforce_task_permission(conn, tid, "task.delete")
     try:
         deleted = services.tasks.delete(conn, tid, force=force, role=auth.role)
     except ConflictError as exc:
@@ -27,6 +29,7 @@ def delete_task(tid: str, force: bool = False, conn=Depends(get_db),
 
 @router.post("/{tid}/cancel", response_model=TaskOut)
 def cancel_task(tid: str, conn=Depends(get_db), auth: Auth = Depends(require_human)):
+    enforce_task_permission(conn, tid, "task.cancel")
     try:
         result = services.tasks.cancel(conn, tid, auth.role)
     except LookupError:
@@ -40,6 +43,7 @@ def cancel_task(tid: str, conn=Depends(get_db), auth: Auth = Depends(require_hum
 @router.post("/{tid}/reopen", response_model=TaskOut)
 def reopen_task(tid: str, request: Request, conn=Depends(get_db),
                 auth: Auth = Depends(require_human)):
+    enforce_task_permission(conn, tid, "task.reopen")
     try:
         result = services.tasks.reopen(conn, tid, auth.role)
     except LookupError:

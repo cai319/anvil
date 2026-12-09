@@ -1486,6 +1486,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/mentions/{mention_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Edit Task Mention
+         * @description 作者编辑自己仍 live 的 @human 提及（保留 activity id）。
+         */
+        patch: operations["edit_task_mention_api_v1_tasks__tid__mentions__mention_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/mentions/{mention_id}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw Task Mention
+         * @description 作者撤回自己仍 live 的 @human 提及；相关待办随之解除。
+         */
+        post: operations["withdraw_task_mention_api_v1_tasks__tid__mentions__mention_id__withdraw_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/decisions": {
         parameters: {
             query?: never;
@@ -1902,6 +1942,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/findings/batch/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Finding Batch
+         * @description H6 preview: counts, gating-skipped and a sample before any confirmation.
+         */
+        post: operations["preview_finding_batch_api_v1_tasks__tid__findings_batch_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/findings/batch/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Finding Batch
+         * @description H6 confirm: one audited batch of non-gating findings; gating stays manual.
+         */
+        post: operations["confirm_finding_batch_api_v1_tasks__tid__findings_batch_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/findings/external-submit": {
         parameters: {
             query?: never;
@@ -2202,6 +2282,83 @@ export interface paths {
          * @description 人工确认一条仅通知条目已阅（不唤醒任何角色）。
          */
         post: operations["ack_inbox_item_api_v1_inbox_ack_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/human-todos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Human Todos
+         * @description List human todos, defaulting to open, with kind/state/task/SLA filters.
+         */
+        get: operations["list_human_todos_api_v1_human_todos_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/human-todos/{todo_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Human Todo */
+        get: operations["get_human_todo_api_v1_human_todos__todo_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/human-todos/{todo_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve Human Todo
+         * @description Resolve an L3 platform-ops todo; L1/L2/L4 must use their own action.
+         */
+        post: operations["resolve_human_todo_api_v1_human_todos__todo_id__resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/human-todos/{todo_id}/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ack Human Todo
+         * @description Acknowledge an L4 notice (resolves it); other kinds are a 409.
+         */
+        post: operations["ack_human_todo_api_v1_human_todos__todo_id__ack_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8531,6 +8688,94 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * FindingBatchIn
+         * @description H6 batch confirmation selection: explicit IDs or a severity/risk filter.
+         */
+        FindingBatchIn: {
+            /** Finding Ids */
+            finding_ids?: string[] | null;
+            /** Severity */
+            severity?: string | null;
+            /** Risk Type */
+            risk_type?: string | null;
+            /**
+             * Board
+             * @default false
+             */
+            board: boolean;
+            /** Note */
+            note?: string | null;
+            /** Preview Id */
+            preview_id?: string | null;
+        };
+        /** FindingBatchItemOut */
+        FindingBatchItemOut: {
+            /** Finding Id */
+            finding_id: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Severity
+             * @default
+             */
+            severity: string;
+            /**
+             * Risk Type
+             * @default
+             */
+            risk_type: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * FindingBatchOut
+         * @description H6 batch preview/confirm result (non-gating findings only).
+         */
+        FindingBatchOut: {
+            /** Task Id */
+            task_id: string;
+            /** Mode */
+            mode: string;
+            /**
+             * Scope
+             * @default selection
+             */
+            scope: string;
+            /** Batch Id */
+            batch_id?: string | null;
+            /** Preview Id */
+            preview_id?: string | null;
+            /**
+             * Count
+             * @default 0
+             */
+            count: number;
+            /**
+             * Confirmed
+             * @default 0
+             */
+            confirmed: number;
+            /** Finding Ids */
+            finding_ids?: string[];
+            /** Gating Skipped */
+            gating_skipped?: string[];
+            /** Skipped */
+            skipped?: {
+                [key: string]: unknown;
+            }[];
+            /** Sample */
+            sample?: components["schemas"]["FindingBatchItemOut"][];
+            /** Filters */
+            filters?: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
         /** FindingBoardOut */
         FindingBoardOut: {
             /** Task Id */
@@ -9066,6 +9311,94 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** HumanTodoAckOut */
+        HumanTodoAckOut: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+            /** Id */
+            id: string;
+            /** State */
+            state: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * HumanTodoOut
+         * @description One human-action todo, keyed by (object_type, object_id, action).
+         */
+        HumanTodoOut: {
+            /** Id */
+            id: string;
+            /** Object Type */
+            object_type: string;
+            /** Object Id */
+            object_id: string;
+            /** Action */
+            action: string;
+            /** Kind */
+            kind: string;
+            /** State */
+            state: string;
+            /**
+             * Blocking
+             * @default false
+             */
+            blocking: boolean;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /** Context */
+            context?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Expected Action
+             * @default
+             */
+            expected_action: string;
+            /** Evidence Refs */
+            evidence_refs?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Provenance
+             * @default
+             */
+            provenance: string;
+            /** Task Id */
+            task_id?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Due At */
+            due_at?: string | null;
+            /** Resolved At */
+            resolved_at?: string | null;
+            /** Resolved By */
+            resolved_by?: string | null;
+            /** Superseded By */
+            superseded_by?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** HumanTodosOut */
+        HumanTodosOut: {
+            /**
+             * Count
+             * @default 0
+             */
+            count: number;
+            /** Items */
+            items?: components["schemas"]["HumanTodoOut"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** InboxAckOut */
         InboxAckOut: {
             /**
@@ -9100,6 +9433,36 @@ export interface components {
             actor_kind?: string | null;
             /** Created At */
             created_at?: string | null;
+            /** Meta */
+            meta?: {
+                [key: string]: unknown;
+            } | null;
+            /** Todo Id */
+            todo_id?: string | null;
+            /** Todo Kind */
+            todo_kind?: string | null;
+            /** Object Type */
+            object_type?: string | null;
+            /** Object Id */
+            object_id?: string | null;
+            /** Action */
+            action?: string | null;
+            /** Blocking */
+            blocking?: boolean | null;
+            /** Due At */
+            due_at?: string | null;
+            /** Expected Action */
+            expected_action?: string | null;
+            /** Evidence Refs */
+            evidence_refs?: {
+                [key: string]: unknown;
+            }[];
+            /** Recommended Default */
+            recommended_default?: string | null;
+            /** History */
+            history?: {
+                [key: string]: unknown;
+            }[];
         } & {
             [key: string]: unknown;
         };
@@ -10479,6 +10842,10 @@ export interface components {
             approve: boolean;
             /** Feedback */
             feedback?: string | null;
+            /** Rework Targets */
+            rework_targets?: string[] | null;
+            /** Acceptance Criteria */
+            acceptance_criteria?: string[] | null;
         };
         /** ReviewersIn */
         ReviewersIn: {
@@ -18082,6 +18449,82 @@ export interface operations {
             };
         };
     };
+    edit_task_mention_api_v1_tasks__tid__mentions__mention_id__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+                mention_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    withdraw_task_mention_api_v1_tasks__tid__mentions__mention_id__withdraw_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+                mention_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_decisions_api_v1_tasks__tid__decisions_get: {
         parameters: {
             query?: {
@@ -18933,6 +19376,82 @@ export interface operations {
             };
         };
     };
+    preview_finding_batch_api_v1_tasks__tid__findings_batch_preview_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["FindingBatchIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingBatchOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_finding_batch_api_v1_tasks__tid__findings_batch_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["FindingBatchIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingBatchOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     external_submit_findings_api_v1_tasks__tid__findings_external_submit_post: {
         parameters: {
             query?: never;
@@ -19583,6 +20102,151 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InboxAckOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_human_todos_api_v1_human_todos_get: {
+        parameters: {
+            query?: {
+                kind?: string | null;
+                state?: string | null;
+                task_id?: string | null;
+                overdue?: boolean;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HumanTodosOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_human_todo_api_v1_human_todos__todo_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                todo_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HumanTodoOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resolve_human_todo_api_v1_human_todos__todo_id__resolve_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                todo_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HumanTodoOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ack_human_todo_api_v1_human_todos__todo_id__ack_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                todo_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HumanTodoAckOut"];
                 };
             };
             /** @description Validation Error */

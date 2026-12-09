@@ -201,6 +201,7 @@ export function TaskFindingBoard({
       if (!ok) return;
       const result = await api.confirmFindingBatch(taskId, {
         board: true, note: "问题板批量确认低风险",
+        preview_id: preview.preview_id ?? undefined,
       });
       setBatchMessage(`已批量确认 ${result.confirmed} 条低风险 finding。`);
       notifyChanged();

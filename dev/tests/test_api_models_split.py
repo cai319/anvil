@@ -98,7 +98,10 @@ from anvil import api_models
 # RESPONSE_MODELS stays at 298.
 # Re-captured for H9: ReviewIn gains rework_targets / acceptance_criteria
 # (structured final-review rework contract; additive only).
-OPENAPI_SHA256 = "c927da08088d360ac4a6dfc2454eb9af1c51be7d616024d74f201084f49f3221"
+# Re-captured for the HITL review fixes: additive HumanTodo read/act routes
+# (HumanTodoOut/HumanTodosOut/HumanTodoAckOut), FindingBatchOut.preview_id,
+# InboxItemOut todo/evidence/history fields and FindingBatchIn.preview_id.
+OPENAPI_SHA256 = "ab6151d68eaca43137ef42c1bfba02797c3f6f96c6d6dcb678337d4d90316fe2"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -200,7 +203,8 @@ def test_response_registry_is_unchanged():
     # returns a typed WorkflowTemplateOut (+1).
     # Recaptured for v1.81.8: POST /inbox/ack returns InboxAckOut (+1).
     # Recaptured for H11: GET /hitl/metrics returns HitlMetricsOut (+1).
-    assert len(api_models.RESPONSE_MODELS) == 298
+    # Recaptured for the HITL review fixes: the four HumanTodo routes (+4).
+    assert len(api_models.RESPONSE_MODELS) == 302
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):
