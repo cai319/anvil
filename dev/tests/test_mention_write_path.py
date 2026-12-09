@@ -27,11 +27,15 @@ NOTIFY_CONTEXTS = [
 ]
 
 # Keys a single mention may persist: target/message plus the flags written by
-# ``build_payload``, optional persisted event, and the E3 payload-only context
-# keys.  Producer ``context``/``intent`` must never appear.
+# ``build_payload``, optional persisted event, the E3 payload-only context
+# keys, and the mention-delivery address fields written by
+# ``mentions.send`` (``recipients``/``thread_id``/``reply_to``; delivery states
+# are a read-model projection and are never stored).  Producer
+# ``context``/``intent`` must never appear.
 PERSISTABLE_PAYLOAD_KEYS = {
     "target", "message", "event", "clarify", "decision_id", "reply_to",
     "reply_required", "park_run", "invalid_question",
+    "recipients", "thread_id",
 }
 NON_PERSISTED_INTENT_KEYS = {"context", "intent", "need_reply", "notify", "park"}
 

@@ -816,7 +816,7 @@
     {
       "name": "message.mention",
       "surface": "message",
-      "description": "Task/slice conversation message.",
+      "description": "Task/slice conversation message addressed to one or more recipients; ``target`` is the legacy single address, ``recipients`` the structured list, and ``delivery_states`` projects per-recipient delivery state.",
       "required_coordinates": [
         "task_id"
       ],
@@ -848,6 +848,18 @@
           },
           "reply_scope": {
             "type": "string"
+          },
+          "recipients": {
+            "type": "array"
+          },
+          "thread_id": {
+            "type": "string"
+          },
+          "reply_to": {
+            "type": "string"
+          },
+          "delivery_states": {
+            "type": "object"
           }
         },
         "required": [],

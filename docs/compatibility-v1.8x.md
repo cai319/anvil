@@ -99,6 +99,22 @@
 `POST /inbox/ack` 手动已阅。运行时提案的 `meta` 增加 `summary`、
 `proposed_change_md` 与证据关联任务字段。
 
+### 2.3 提及投递与旧数据回填（1.83.2）
+
+- 一条 mention 在 `activities` 中仍是**一行消息**；新增 additive 表
+  `mention_deliveries`（一行 per 收件人），不改变 `SCHEMA_VERSION=5`。
+- 消息 payload 新增可选 `recipients`（slug 数组）、`thread_id`、`reply_to`；读取面
+  还投影 `delivery_states`（收件人 → 状态）。旧的单值 `target` 继续有效，旧客户端
+  仍可只发 `target`，新消息一律写 `recipients`。
+- 回填：迁移为每条旧 `kind='mention'` activity 幂等插入 delivery。human 按
+  `mention_lifecycle` 推导 `answered`/`read`，角色历史 target 标 `read`；旧 payload
+  不回写。
+- 两套读路径短期共存：有 `recipients` 时按列表渲染，否则回退 `target` 并只剥离
+  开头单个 `@`。agent inbox 只读定向 delivery；human 收件项按
+  `(task, sender)` 折叠最新一条。
+- CLI/API：`anvil task mention` 的 `--to` 可重复；一个收件人仍发 `target`，多个收件人
+  发 `mentions` 列表（API 字段）。`decision`/`reply_to`/`clarify` 仍只允许单个 human。
+
 ## 3. CLI
 
 | 命令 | 1.81.8 行为 |
@@ -110,6 +126,7 @@
 | `anvil upgrade --doctor` | integrity/schema/备份目录/运行态对账 |
 | `anvil migrate-1.8x` | 离线 v4→v5：`--from/--to/--dry-run/--report/--quarantine/--reconcile/--no-reconcile/--import-native-sessions/--verify-native-sessions/--json` |
 | `anvil task mention --to human` | 1.81.8 默认仅通知；需要回复加 `--need-reply`，正式拍板用 `--decision`，草案就绪用 `--park` |
+| `anvil task mention --to a --to b --to c` | 1.83.2 `--to` 可重复：一次请求只写一条消息，每个收件人一行 delivery |
 
 ## 4. 事件 / SSE
 
@@ -118,6 +135,8 @@
 - 事件行与 SSE 信封带 canonical 坐标：`workflow_id`、`slice_id`、`cycle_id`、
   `loop_item_id`、`run_id`、`attempt_id`；旧的 `slice_key` 不再作为权威地址。
 - 事件类型/字段仍由 `tests/test_event_catalog_contract.py` 固定；新增字段为 additive。
+- `message.mention` payload 在 1.83.2 增加可选 `recipients`/`thread_id`/`reply_to`/
+  `delivery_states`；`target` 保留为旧单地址，`additionalProperties` 仍为 true。
 
 ## 5. Context Manifest / CIC
 

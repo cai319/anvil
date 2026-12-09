@@ -245,6 +245,16 @@ _MESSAGE_PAYLOAD = {
     "source": "string",
     "reply_scope": "string",
 }
+# A mention is one channel message addressed to a set of recipients.  The
+# legacy single ``target`` key stays valid; new rows additionally publish the
+# structured recipient list plus thread/delivery projections.
+_MENTION_MESSAGE_PAYLOAD = {
+    **_MESSAGE_PAYLOAD,
+    "recipients": "array",
+    "thread_id": "string",
+    "reply_to": "string",
+    "delivery_states": "object",
+}
 _ADMIN_PAYLOAD = {
     "reason": "string",
     "status": "string",
@@ -385,9 +395,15 @@ _add("brief.verification_bypassed", "planning",
 # Message / mention / reply
 # ---------------------------------------------------------------------------
 
-_add(("message.comment", "message.mention", "message.context_note"),
+_add(("message.comment", "message.context_note"),
      "message", description="Task/slice conversation message.",
      payload=_MESSAGE_PAYLOAD)
+_add("message.mention", "message",
+     description=(
+         "Task/slice conversation message addressed to one or more recipients; "
+         "``target`` is the legacy single address, ``recipients`` the structured "
+         "list, and ``delivery_states`` projects per-recipient delivery state."),
+     payload=_MENTION_MESSAGE_PAYLOAD)
 _add("mention.routed", "reply",
      description="Mention routed to an authorized, idle target context.",
      payload={"target": "string", "reply_scope": "string", "queued": "boolean"})

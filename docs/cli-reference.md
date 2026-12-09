@@ -170,6 +170,8 @@ anvil task mention <id> --to <role|human> "正文"  # 也可 --message
   [--need-reply] [--notify] [--park] [--decision] [--reply-to <decision-id>]
   # @human 默认仅通知（进收件箱「通知」区，可手动已阅）；
   # 需要人类回复/推进时必须加 --need-reply（普通问答）或 --decision（正式拍板）。
+  # --to 可重复：`--to a --to b --to c` 只写一条消息，每个收件人独立投递；
+  # 多个收件人时不要用逗号分隔。
 anvil task clarify <id> --file <brief.json>      # 更新规划前澄清简报草稿（不确认/不跳过）
 anvil task dispatch <id> --to <role> "正文" [--cycle-id <cycle-id>] \
   [--acceptance "验收1;验收2"] [--scope-paths src/a,src/b] \
