@@ -15,10 +15,48 @@ from ..cycle_input import reject_legacy_execution_inputs
 from ._core import (
     _assert_session_task, _assignee_slugs, _auth_run_context,
     _clarify_if_needed, _held_response, _start_planner_run,
-    _strip_leading_mention, router,
+    _strip_leading_mentions, router,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _mention_recipients(body: dict) -> list[str]:
+    """Resolve the recipient list from ``mentions`` or the legacy ``target``.
+
+    Accepts a structured list (or a single string) and normalises it: entries
+    are stripped, empty values are dropped, duplicates collapse in order, and
+    the count is capped.  A missing ``mentions`` keeps the exact old
+    single-target behaviour.
+    """
+    raw = body.get("mentions")
+    if raw is None:
+        target = str(body.get("target") or "human").strip()
+        return [target or "human"]
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        raise HTTPException(
+            status_code=400, detail="mentions must be a list of role slugs")
+    recipients: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            raise HTTPException(
+                status_code=400, detail="mentions must contain role slugs")
+        slug = item.strip()
+        if not slug or slug in seen:
+            continue
+        seen.add(slug)
+        recipients.append(slug)
+    if not recipients:
+        raise HTTPException(
+            status_code=400, detail="at least one mention recipient is required")
+    limit = services.mentions.MAX_RECIPIENTS
+    if len(recipients) > limit:
+        raise HTTPException(
+            status_code=400, detail=f"too many recipients (max {limit})")
+    return recipients
 
 
 def _mention_interrupt_hints(body: dict) -> dict:
@@ -211,8 +249,13 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     held = _held_response(conn, tid, auth, body)
     if held is not None:
         return held
-    target = str(body.get("target") or "human")
-    message = _strip_leading_mention(conn, str(body.get("message") or ""), target)
+    recipients = _mention_recipients(body)
+    multi = len(recipients) > 1
+    # Legacy single-value key: human wins when mixed in, otherwise the first
+    # recipient is the message address (``mentions.send`` uses the same rule).
+    target = "human" if "human" in recipients else recipients[0]
+    message = _strip_leading_mentions(
+        conn, str(body.get("message") or ""), recipients)
     source_ctx = _auth_run_context(conn, auth, tid)
     # v1.8x #227：公开输入是 cycle_id / slice_id（legacy 输入已在上方 422 拒绝）。
     explicit_slice = str(body.get("cycle_id") or "").strip() or None
@@ -234,10 +277,24 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     need_reply = bool(body.get("need_reply") or body.get("reply_required"))
     notify_only = bool(body.get("notify"))
     decision = bool(body.get("decision"))
+    reply_to = str(body.get("reply_to") or "").strip() or None
     if notify_only and (need_reply or decision):
         raise HTTPException(
             status_code=400,
             detail="--notify cannot be combined with --need-reply/--decision")
+    # Single-recipient semantics must not fan out: a decision, a decision
+    # answer, or a clarification round only makes sense for one human.
+    if multi and decision:
+        raise HTTPException(
+            status_code=400,
+            detail="decision requires a single human recipient")
+    if multi and reply_to:
+        raise HTTPException(
+            status_code=400, detail="reply_to requires a single recipient")
+    if multi and clarify:
+        raise HTTPException(
+            status_code=400,
+            detail="clarification requires a single human recipient")
     park = bool(body.get("park"))
     # v1.82 P3a：真正创建 human mention 之前咨询打断必要性。decision 分支
     # 由正式 L1 门禁接管；非 human 目标不经过策略。审计与 mention 写在同一
@@ -297,11 +354,12 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                 # intent is preserved for the downstream mention write.
                 need_reply = False
     answered = None
-    if not decision:
+    # A fan-out message has no single decision/thread to answer implicitly.
+    if not decision and not multi:
         try:
             answered = _route_decision_answer(
                 conn, task_id=tid, sender=sender, target=target,
-                reply_to=str(body.get("reply_to") or "").strip() or None,
+                reply_to=reply_to,
                 message=message, answer=body.get("answer"),
                 evidence=body.get("evidence"))
         except services.evidence.EvidenceResolutionError as exc:
@@ -358,28 +416,37 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         mention_step_id = created["slice_id"]
     else:
         mention_step_id = source_ctx.get("step_id")
-    sent = services.mentions.send(
-        conn, task_id=tid, sender=auth.role or "human", body=message,
-        mentions=[target], thread_id=body.get("thread_id"),
-        intent_flags={
-            "slice_key": (
-                answered.get("cycle_key") if answered else source_ctx["slice_key"]),
-            "decision_id": decision_id,
-            "reply_to": answered["id"] if answered else None,
-            "step_id": mention_step_id,
-            "run_id": source_ctx["run_id"],
-            "clarify": clarify,
-            "need_reply": need_reply,
-            "notify": notify_only,
-            "park": park,
-            "decision": decision,
-            "question_block": question_block,
-        })
+    try:
+        sent = services.mentions.send(
+            conn, task_id=tid, sender=auth.role or "human", body=message,
+            mentions=recipients, thread_id=body.get("thread_id"),
+            intent_flags={
+                "slice_key": (
+                    answered.get("cycle_key") if answered
+                    else source_ctx["slice_key"]),
+                "decision_id": decision_id,
+                "reply_to": answered["id"] if answered else None,
+                "step_id": mention_step_id,
+                "run_id": source_ctx["run_id"],
+                "clarify": clarify,
+                "need_reply": need_reply,
+                "notify": notify_only,
+                "park": park,
+                "decision": decision,
+                "question_block": question_block,
+            })
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     result = sent["task"]
     activity_id = sent["activity_id"]
-    # The delivery stays pending unless this request actually wakes a role;
-    # unhandled deliveries are picked up by the scheduler outbox.
-    delivery_woken = False
+    # One delivery per recipient; a recipient is marked woken only when this
+    # request actually woke it.  Everything else stays pending for the
+    # scheduler outbox.
+    delivery_ids = {
+        row["role_slug"]: row["id"] for row in conn.execute(
+            "SELECT id, role_slug FROM mention_deliveries WHERE activity_id=?",
+            (activity_id,)).fetchall()}
+    woken: set[str] = set()
     # 澄清 in_progress 期间，默认只有附带合法 anvil-questions 块的问题批次
     # 消耗一轮；回滚开关 CLARIFY_ROUNDS_ANY_MENTION 打开时，任意
     # planner/onboarding→human mention 都消耗一轮。同一回合多条按 run_id
@@ -390,8 +457,8 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     # workflow/system 是系统伪发送者，不是真实角色；即使历史数据里有同名 role 行，
     # 也不允许通过 @ 唤醒它。
     pseudo_targets = {"workflow", "system"}
-    if target != "human":
-        target_role = services.roles.get(conn, target)
+    role_recipients = [r for r in recipients if r != "human"]
+    if role_recipients:
         wf = services.workflow.get_for_task(conn, tid)
         # 唤醒范围不只 task_assignees：单负责人 assignee、workflow 步骤角色、
         # 以及被明确 @ 的现有角色都算“可拉入”，否则子任务/工作流角色会漏唤醒。
@@ -404,69 +471,86 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         if wf is not None:
             bound.update(str(s.get("role_slug")) for s in (wf.get("steps") or [])
                          if s.get("role_slug"))
-        is_planner = (
-            target == services.roles.ONBOARDING_SLUG
-            or (bool(task.get("planner")) and target == task.get("planner")))
-        # Cindy（内置 onboarding 助理）即使没有 roles 行也应可被 @ 触发重规划；
-        # workflow/system 永远不作为可唤醒目标。
-        target_exists = (
-            target not in pseudo_targets
-            and (target == services.roles.ONBOARDING_SLUG
-                 or (target_role is not None
-                     and bool(target_role.get("enabled", True))))
-        )
         sender = auth.role or "human"
-        if not target_exists:
-            pass  # 角色不存在/已禁用：只记录 mention，不唤醒
-        elif is_planner and task.get("status") not in ("done", "closed"):
-            # 自然人或其它角色 @planner/Cindy：首次规划阶段先澄清；已有 workflow 的
-            # 任务仍走原来的规划/修订判断。
-            clarified = _clarify_if_needed(
-                conn, request, tid, target, _assignee_slugs(conn, tid),
-                human_message=f"{sender} 通过 @{target} 指示：\n{message}",
-                sender=sender)
-            if clarified is None:
-                # 由 planner 自己判断如何处理，不是系统替人决策。
+        for recipient in role_recipients:
+            target_role = services.roles.get(conn, recipient)
+            is_planner = (
+                recipient == services.roles.ONBOARDING_SLUG
+                or (bool(task.get("planner"))
+                    and recipient == task.get("planner")))
+            # Cindy（内置 onboarding 助理）即使没有 roles 行也应可被 @ 触发重规划；
+            # workflow/system 永远不作为可唤醒目标。
+            target_exists = (
+                recipient not in pseudo_targets
+                and (recipient == services.roles.ONBOARDING_SLUG
+                     or (target_role is not None
+                         and bool(target_role.get("enabled", True))))
+            )
+            if not target_exists:
+                continue  # 角色不存在/已禁用：只记录 mention，不唤醒
+            if is_planner and task.get("status") not in ("done", "closed"):
+                # 自然人或其它角色 @planner/Cindy：首次规划阶段先澄清；已有
+                # workflow 的任务仍走原来的规划/修订判断。
+                clarified = _clarify_if_needed(
+                    conn, request, tid, recipient, _assignee_slugs(conn, tid),
+                    human_message=f"{sender} 通过 @{recipient} 指示：\n{message}",
+                    sender=sender)
+                if clarified is None:
+                    # 由 planner 自己判断如何处理，不是系统替人决策。
+                    try:
+                        services.planning.start_planner_run(
+                            conn,
+                            request.app.state.db_path,
+                            getattr(request.app.state, "orchestrator", None),
+                            tid,
+                            recipient,
+                            assignees=_assignee_slugs(conn, tid),
+                            extra_constraint=(
+                                f"{sender} 通过 @{recipient} 指示：\n{message}\n\n"
+                                "请按你的规划职责判断下一步：能用增量修订表达时先用 "
+                                "`anvil workflow revise --preview` 判断并提交修订草案；"
+                                "否则提交/修订完整 workflow 草案；不需要时直接回复并说明理由。"
+                                "角色分配只能由 planner 在 workflow/loop 模板中定义。"),
+                            replace_active=True,
+                        )
+                        woken.add(recipient)
+                        events.publish(
+                            "task",
+                            {"id": tid, "kind": "plan", "planner": recipient})
+                    except Exception:  # noqa: BLE001 —— 规划失败不阻断 mention
+                        pass
+                else:
+                    woken.add(recipient)
+            elif answered is None:
                 try:
-                    services.planning.start_planner_run(
-                        conn,
-                        request.app.state.db_path,
-                        getattr(request.app.state, "orchestrator", None),
-                        tid,
-                        target,
-                        assignees=_assignee_slugs(conn, tid),
-                        extra_constraint=(
-                            f"{sender} 通过 @{target} 指示：\n{message}\n\n"
-                            "请按你的规划职责判断下一步：能用增量修订表达时先用 "
-                            "`anvil workflow revise --preview` 判断并提交修订草案；"
-                            "否则提交/修订完整 workflow 草案；不需要时直接回复并说明理由。"
-                            "角色分配只能由 planner 在 workflow/loop 模板中定义。"),
-                        replace_active=True,
-                    )
-                    delivery_woken = True
-                    events.publish(
-                        "task", {"id": tid, "kind": "plan", "planner": target})
-                except Exception:  # noqa: BLE001 —— 规划失败不阻断已记录的 mention
-                    pass
-            else:
-                delivery_woken = True
-        elif answered is None:
-            delivery_woken = _wake_mentioned_role(
-                conn, request, task, target, message,
-                auth.role or "human", wf,
-                source_slice_key=source_ctx["slice_key"],
-                source_run_id=source_ctx["run_id"],
-                source_step_id=source_ctx["step_id"],
-                explicit_mode=body.get("context_mode"))
+                    woke = _wake_mentioned_role(
+                        conn, request, task, recipient, message, sender, wf,
+                        source_slice_key=source_ctx["slice_key"],
+                        source_run_id=source_ctx["run_id"],
+                        source_step_id=source_ctx["step_id"],
+                        explicit_mode=body.get("context_mode"))
+                except Exception as exc:  # one recipient must not fail the batch
+                    logger.warning(
+                        "mention wake failed for %s on %s: %s",
+                        recipient, tid, exc)
+                    woke = False
+                if woke:
+                    woken.add(recipient)
     if answered is not None:
         # 精确唤醒该决策所在 slice 的 run；不经过上下文路由，避免唤醒别的 slice。
         _wake_answered_decision(conn, request, answered, message)
-        if target != "human":
-            delivery_woken = True
-    if delivery_woken:
-        services.mentions.mark_activity(conn, activity_id, "woken", by="api")
+        woken.update(recipient for recipient in recipients
+                     if recipient != "human")
+    if woken:
+        for recipient in woken:
+            delivery_id = delivery_ids.get(recipient)
+            if delivery_id is None:
+                continue
+            services.mentions.mark(conn, delivery_id, "woken", by="api")
         conn.commit()
-    events.publish("task", {"id": tid, "kind": "mention", "target": target})
+    for recipient in recipients:
+        events.publish(
+            "task", {"id": tid, "kind": "mention", "target": recipient})
     return result
 
 

@@ -7,7 +7,7 @@ MAIN_EPILOG = """\b
   anvil task show <id>                查看任务详情
   anvil task claim <id>               认领任务（工作流步骤不要 claim）
   anvil task comment <id> "进展"      同步进展（不唤醒）
-  anvil task mention <id> --to r "…"  同切片复核/追问（复用上下文）
+  anvil task mention <id> --to r [--to r2] "…"  同切片复核/追问；可一次多收件人
   anvil task dispatch <id> --to r "…" 无关工作 → 来源 task 下的派遣子任务
   anvil inbox check --task <id>       拉取当前切片未读（--task-wide 看全任务）
   anvil step show <workflow-id>       查看工作流步骤
@@ -62,7 +62,10 @@ TASK_EPILOG = """\b
   delegation-reject <id> --feedback "…" 派发者打回委派工单
   comment <id> "正文"                   评论，不唤醒任何人
   note <id> --for-step <step> "正文"    系统备注：带入未来步骤上下文，不唤醒
-  mention <id> --to <role> "正文"       @提及并唤醒；自动复用/切换切片上下文
+  mention <id> --to <role> [--to <role> ...] "正文"
+                                        @提及并唤醒；可重复 --to 一次发给多个收件人
+                                        （一条消息 + 每人一条投递；不按逗号拆分）
+                                        自动复用/切换切片上下文
           [--cycle-id C1] [--context-mode auto|reuse|switch|dispatch]
           [--need-reply]                标记 @human 需要人类回复（普通问答/确认）
                                         不加 = 仅通知：进收件箱「通知」区，不占待办
@@ -113,6 +116,7 @@ TASK_EPILOG = """\b
   anvil task reviewers $ANVIL_TASK_ID --assignees auditor
   anvil task comment $ANVIL_TASK_ID "已完成接口联调"
   anvil task mention $ANVIL_TASK_ID --to tester "请复跑回归"        # 同切片复核：复用上下文
+  anvil task mention $ANVIL_TASK_ID --to tester --to developer "请会签"  # 一次发给多个收件人
   anvil task mention $ANVIL_TASK_ID --to developer --cycle-id C1 "A 模块异常，请复核"
   anvil task mention $ANVIL_TASK_ID --to human --decision "请确认方案"  # slice 级人工决策
   anvil task mention $ANVIL_TASK_ID --to developer --reply-to <decision-id> "同意方案"

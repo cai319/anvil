@@ -104,10 +104,11 @@ def task_cmd(
                                   rich_help_panel="查询 / 创建"),
     on: str = typer.Option(None, "--on", help="block：依赖的任务 id",
                            rich_help_panel="执行 / 协作"),
-    to: str = typer.Option(None, "--to",
-                           help="mention/dispatch：目标角色或 human（写给 human 时"
-                                "用平实、自包含的说明：诉求/背景/选项/交付件/下一步）",
-                           rich_help_panel="执行 / 协作"),
+    to: list[str] = typer.Option([], "--to",
+                                 help="mention/dispatch：目标角色或 human（写给 human 时"
+                                      "用平实、自包含的说明：诉求/背景/选项/交付件/下一步）。"
+                                      "mention 可重复 --to 一次发给多个收件人，不按逗号拆分",
+                                 rich_help_panel="执行 / 协作"),
     cycle_id: str = typer.Option(
         None, "--cycle-id",
         help="mention/dispatch：来源迭代（cycle）canonical id",
@@ -467,12 +468,16 @@ def task_cmd(
                 "task dispatch 需要 --to <role>",
                 "例如 `anvil task dispatch $ANVIL_TASK_ID --to dev "
                 "-m \"处理另一个领域的问题\" --cycle-id C1`。")
+        if len(to) > 1:
+            _usage_error(
+                "task dispatch 只接受一个 --to <role>",
+                "多个收件人请改用 `anvil task mention ... --to a --to b`。")
         if not body_text:
             _usage_error(
                 "task dispatch 需要请求正文",
                 "用位置参数或 -m/--message 传入；它会成为派遣子任务的描述。")
         payload = {
-            "target_role": to.strip(),
+            "target_role": to[0].strip(),
             "message": body_text,
             "cycle_id": (cycle_id or "").strip() or None,
         }
@@ -532,12 +537,17 @@ def task_cmd(
             payload["force"] = True
         method, path = "POST", f"/api/v1/tasks/{tid}/comment"
     elif action == "mention":
-        if not to:
+        targets = [value.strip() for value in to if value.strip()]
+        if not targets:
             _usage_error(
                 "task mention 需要 --to <role|human>",
                 "例如 `anvil task mention T-0001 --to tester \"请复核\"`；"
+                "多个收件人重复 --to：`--to tester --to developer`；"
                 "@ 文本不会唤醒角色。")
-        payload = {"target": to, "message": body_text}
+        if len(targets) == 1:
+            payload = {"target": targets[0], "message": body_text}
+        else:
+            payload = {"mentions": targets, "message": body_text}
         if cycle_id:
             payload["cycle_id"] = cycle_id.strip()
         if slice_id:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from anvil.api.tasks import _strip_leading_mention
+from anvil.api.tasks import _strip_leading_mention, _strip_leading_mentions
 
 
 def _conn() -> sqlite3.Connection:
@@ -34,6 +34,34 @@ def test_strips_slug_and_punctuation():
     try:
         assert _strip_leading_mention(conn, "@cindy 继续", "cindy") == "继续"
         assert _strip_leading_mention(conn, "@Cindy，继续", "cindy") == "继续"
+    finally:
+        conn.close()
+
+
+def test_strips_leading_run_of_multiple_recipients():
+    conn = _conn()
+    try:
+        conn.execute(
+            "INSERT INTO roles (slug, display_name) VALUES (?, ?)",
+            ("qa", "QA 角色"))
+        assert _strip_leading_mentions(
+            conn, "@cindy @qa: 请会签", ["cindy", "qa"]) == "请会签"
+        # Display names participate, and repeated tokens are consumed.
+        assert _strip_leading_mentions(
+            conn, "@Cindy · 规划助理 @QA 角色，请会签",
+            ["cindy", "qa"]) == "请会签"
+        assert _strip_leading_mentions(
+            conn, "@cindy @cindy：继续", ["cindy"]) == "继续"
+    finally:
+        conn.close()
+
+
+def test_stops_at_token_that_is_not_a_recipient():
+    conn = _conn()
+    try:
+        # Only a leading *run* is stripped; a non-recipient keeps the rest.
+        assert _strip_leading_mentions(
+            conn, "@cindy @other @cindy 继续", ["cindy"]) == "@other @cindy 继续"
     finally:
         conn.close()
 

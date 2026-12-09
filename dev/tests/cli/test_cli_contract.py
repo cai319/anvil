@@ -390,6 +390,32 @@ def test_task_mention_accepts_message_option(mock_backend):
     assert _Handler.bodies[-1] == {"target": "qa-role", "message": "hi"}
 
 
+def test_task_mention_single_to_sends_legacy_target(mock_backend):
+    """One --to keeps the legacy single-target payload."""
+    r = _run(["task", "mention", "T-0001", "--to", "qa-role", "hi"],
+             mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    assert _Handler.bodies[-1] == {"target": "qa-role", "message": "hi"}
+
+
+def test_task_mention_repeated_to_sends_mentions_list(mock_backend):
+    """Repeated --to sends one request with a structured mentions list."""
+    r = _run(["task", "mention", "T-0001", "--to", "qa", "--to", "dev",
+              "--to", "pm", "hi"], mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    body = _Handler.bodies[-1]
+    assert body == {"mentions": ["qa", "dev", "pm"], "message": "hi"}
+    assert "target" not in body
+
+
+def test_task_mention_to_is_not_comma_split(mock_backend):
+    """A repeatable option must not silently split comma values."""
+    r = _run(["task", "mention", "T-0001", "--to", "qa,dev", "hi"],
+             mock_backend)
+    assert r.returncode == EXIT["ok"], r.stderr
+    assert _Handler.bodies[-1] == {"target": "qa,dev", "message": "hi"}
+
+
 def test_task_mention_need_reply_and_park_payload(mock_backend):
     """--need-reply / --park 映射到显式回复与停住等待语义。"""
     r = _run(["task", "mention", "T-0001", "--to", "human",

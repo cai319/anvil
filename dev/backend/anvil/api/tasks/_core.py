@@ -1,8 +1,6 @@
 """Shared task router instances and helpers used across resource modules."""
 from __future__ import annotations
 
-import re
-
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
@@ -69,28 +67,22 @@ def _held_response(conn, tid: str, auth: Auth, body: dict):
     })
 
 
-def _strip_leading_mention(conn, message: str, target: str) -> str:
-    """消息开头的 @target / @显示名 去掉（时间线用独立标签展示，避免重复）。
+def _strip_leading_mentions(conn, message: str, targets) -> str:
+    """Strip a leading run of @mentions matching any recipient.
 
-    显示名通常比 slug 长（如 slug=qa1、显示名=QA1 审核角色），必须先匹配更长的
-    名字，否则 slug 会截断显示名。名字后必须是边界（结尾/空白/标点），
-    避免 ``@human`` 误吃 ``@humanity`` 的前缀。
+    Delegates to :func:`anvil.services.mentions.strip_leading_mentions`, which
+    knows both slugs and display names and only consumes a *leading* run (a
+    non-recipient token stops the strip).
     """
-    row = conn.execute("SELECT display_name FROM roles WHERE slug=?", (target,)).fetchone()
-    names = [target]
-    if row and row["display_name"]:
-        names.append(str(row["display_name"]))
-    # 去重、按长度降序：最长匹配优先。
-    ordered = sorted({name for name in names if name}, key=len, reverse=True)
-    for name in ordered:
-        pattern = (
-            rf"^@\s*{re.escape(name)}"
-            rf"(?=$|[\s，,。；;：:、!！?？）)\]】])"
-            rf"\s*(?:[，,。；;：:、!！?？]\s*)?")
-        match = re.match(pattern, message, flags=re.IGNORECASE)
-        if match:
-            return message[match.end():]
-    return message
+    names = [str(target) for target in targets if target]
+    if not names:
+        return message
+    return services.mentions.strip_leading_mentions(conn, message, names)
+
+
+def _strip_leading_mention(conn, message: str, target: str) -> str:
+    """Single-target compatibility wrapper around the multi-recipient helper."""
+    return _strip_leading_mentions(conn, message, [target])
 
 
 def _assignee_slugs(conn, tid: str) -> list[str]:
