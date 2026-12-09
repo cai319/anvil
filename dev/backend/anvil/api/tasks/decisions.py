@@ -584,7 +584,7 @@ def _mention_mutation_error(exc: Exception) -> HTTPException:
 @router.patch("/{tid}/mentions/{mention_id}", response_model=TaskOut)
 def edit_task_mention(tid: str, mention_id: str, body: dict,
                       conn=Depends(get_db), auth: Auth = Depends(get_auth)):
-    """作者编辑自己仍 live 的 @human 提及（保留 activity id）。"""
+    """作者编辑自己仍 live 的整条提及消息（保留 activity id，多收件人一起更新）。"""
     _assert_session_task(conn, auth, tid)
     _mention_in_task(conn, tid, mention_id)
     message = str(body.get("message") or "")
@@ -603,7 +603,7 @@ def edit_task_mention(tid: str, mention_id: str, body: dict,
 def withdraw_task_mention(tid: str, mention_id: str,
                           conn=Depends(get_db),
                           auth: Auth = Depends(get_auth)):
-    """作者撤回自己仍 live 的 @human 提及；相关待办随之解除。"""
+    """作者撤回自己仍 live 的整条提及消息；抑制所有未响应投递并解除待办。"""
     _assert_session_task(conn, auth, tid)
     _mention_in_task(conn, tid, mention_id)
     try:
