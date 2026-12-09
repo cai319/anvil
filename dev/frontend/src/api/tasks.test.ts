@@ -1,0 +1,76 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+function memoryStorage() {
+  const store = new Map<string, string>();
+  return {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, value); },
+    removeItem: (key: string) => { store.delete(key); },
+    clear: () => { store.clear(); },
+  };
+}
+
+function okResponse(body: unknown = {}): Response {
+  return {
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response;
+}
+
+describe("mentionTask request shape", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse());
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sends one mentions request for multiple recipients", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.mentionTask("T-1", ["qa", "dev"], "请会签");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-1/mention");
+    expect(JSON.parse(String(init.body))).toEqual({
+      mentions: ["qa", "dev"],
+      message: "请会签",
+    });
+  });
+
+  it("keeps the legacy target field for a single recipient", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.mentionTask("T-2", "qa", "请处理");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      target: "qa",
+      message: "请处理",
+    });
+  });
+
+  it("accepts a one-element array without switching to the mentions field", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.mentionTask("T-3", ["qa"], "请处理");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      target: "qa",
+      message: "请处理",
+    });
+  });
+});

@@ -280,8 +280,20 @@ export const tasksApi = {
     authFetch(`${BASE}/tasks/${id}/timeline`).then((r) => json<TimelineEvent[]>(r)),
   commentTask: (id: string, body: string, role?: string): Promise<Task> =>
     req("POST", `/tasks/${id}/comment`, { body }, role).then((r) => json<Task>(r)),
-  mentionTask: (id: string, target: string, message: string, role?: string): Promise<Task> =>
-    req("POST", `/tasks/${id}/mention`, { target, message }, role).then((r) => json<Task>(r)),
+  /**
+   * One mention message for one or more recipients. A single recipient keeps
+   * the legacy ``target`` field; multiple recipients send one ``mentions``
+   * request instead of looping per recipient on the client.
+   */
+  mentionTask: (id: string, target: string | string[], message: string,
+                role?: string): Promise<Task> => {
+    const targets = Array.isArray(target) ? target : [target];
+    const body = targets.length > 1
+      ? { mentions: targets, message }
+      : { target: targets[0], message };
+    return req("POST", `/tasks/${id}/mention`, body, role)
+      .then((r) => json<Task>(r));
+  },
   listTaskDecisions: (id: string): Promise<TaskDecision[]> =>
     authFetch(`${BASE}/tasks/${id}/decisions`).then((r) => json<TaskDecision[]>(r)),
   answerDecision: (

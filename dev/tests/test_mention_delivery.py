@@ -112,6 +112,22 @@ def test_send_writes_one_activity_and_one_delivery_per_recipient(conn):
     assert payload["reply_required"] is False
 
 
+def test_timeline_exposes_per_recipient_delivery_states(conn):
+    """Chat card read model: one additive map, no frontend inference."""
+    result = mentions.send(
+        conn, task_id="T1", sender="pm", body="请会签",
+        mentions=["qa", "dev"])
+    qa_delivery = next(d for d in _deliveries(conn, result["activity_id"])
+                       if d["role_slug"] == "qa")
+    mentions.mark(conn, qa_delivery["id"], mentions.UNDELIVERABLE)
+
+    entry = next(e for e in tasks_service.timeline(conn, "T1")
+                 if e["kind"] == "mention")
+    assert entry["payload"]["recipients"] == ["qa", "dev"]
+    assert entry["payload"]["delivery_states"] == {
+        "qa": "undeliverable", "dev": "pending"}
+
+
 def test_send_dedupes_recipients_and_rejects_empty(conn):
     mentions.send(conn, task_id="T1", sender="pm", body="hi",
                   mentions=["qa", "qa", "dev"])

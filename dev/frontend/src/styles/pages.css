@@ -350,6 +350,17 @@ dd { margin: 0; }
   padding: 0.05em 0.45em;
   margin-right: 0.25em;
 }
+/* 投递状态为 undeliverable 的收件人标签：可辨识的红色「未送达」。 */
+.mention-tag.is-undelivered {
+  color: var(--red-700, #b91c1c);
+  background: rgba(220, 38, 38, 0.12);
+  border: 1px solid rgba(220, 38, 38, 0.35);
+}
+.mention-undelivered {
+  margin-left: 0.3em;
+  font-size: 0.85em;
+  font-weight: 700;
+}
 
 /* 任务会话双栏布局由 app shell 的响应式规则接管 */
 .task-main {

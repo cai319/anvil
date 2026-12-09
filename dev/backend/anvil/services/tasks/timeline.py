@@ -54,6 +54,25 @@ def _resolve_mention_payload(payload: dict,
     return enriched
 
 
+def _delivery_states_by_activity(
+        conn: sqlite3.Connection, tid: str) -> dict[int, dict[str, str]]:
+    """每收件人投递状态（读模型），按 activity 分组、一次查询取回。
+
+    会话卡片用它显示未送达标记；历史数据没有 delivery 行时返回空映射，
+    前端因此保持旧渲染、不自行推断状态。
+    """
+    rows = conn.execute(
+        "SELECT d.activity_id, d.role_slug, d.state "
+        "FROM mention_deliveries d JOIN activities a ON a.id=d.activity_id "
+        "WHERE a.task_id=? AND a.kind='mention'", (tid,)
+    ).fetchall()
+    grouped: dict[int, dict[str, str]] = {}
+    for row in rows:
+        grouped.setdefault(int(row["activity_id"]), {})[
+            str(row["role_slug"])] = str(row["state"])
+    return grouped
+
+
 def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """任务会话时间线：合并 audit（任务动作）与 activities（评论 + 运行事件），按时间排序。
 
@@ -61,6 +80,7 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
     ``@human`` 提及在读取时统一解析意图与 parking 标志，前端不再自行推断。
     """
     clarification_status = _clarification_status(conn, tid)
+    delivery_states = _delivery_states_by_activity(conn, tid)
     out: list[dict] = []
     for r in conn.execute(
         "SELECT id, role_slug, task_id, NULL AS run_id, action AS kind, payload_json, created_at, "
@@ -76,13 +96,14 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
     ).fetchall():
         out.append(_timeline_row(
             "activity", r, clarification_status=clarification_status,
-            conn=conn))
+            conn=conn, delivery_states=delivery_states.get(int(r["id"]))))
     out.sort(key=lambda x: (x["ts"], x["key"]))
     return out
 
 
 def _timeline_row(src: str, r, clarification_status: str | None = None,
-                  conn: sqlite3.Connection | None = None) -> dict:
+                  conn: sqlite3.Connection | None = None,
+                  delivery_states: dict[str, str] | None = None) -> dict:
     payload = jloads(r["payload_json"], {})
     if (src == "activity" and r["kind"] == "mention"
             and payload.get("target") == "human"):
@@ -92,6 +113,9 @@ def _timeline_row(src: str, r, clarification_status: str | None = None,
         payload = _resolve_mention_payload(
             payload, clarification_status, conn,
             r["id"] if conn is not None else None)
+    if src == "activity" and r["kind"] == "mention" and delivery_states:
+        # Additive read-model field for the chat card's per-recipient state.
+        payload["delivery_states"] = delivery_states
     return {
         "key": f"{src}-{r['id']}",
         "ts": r["created_at"],
