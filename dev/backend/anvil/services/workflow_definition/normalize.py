@@ -41,6 +41,7 @@ def _expand_slices(definition: dict) -> dict:
 
     steps: list[dict] = []
     seen: set[str] = set()
+    declared_execute_steps: list[dict] = []
     previous_decide: str | None = None
     slice_decide: dict[str, str] = {}
     current_slice: str | None = None
@@ -176,8 +177,14 @@ def _expand_slices(definition: dict) -> dict:
                                   f"slice {base}.{slug}")
                     or _hint_flag(raw_slice.get("execute_hint"),
                                   f"slice {base}.execute")) else 0,
+                # 交付契约：静态切片的声明挂在 execute step 上。
+                "deliverables": raw_execute.get("deliverables"),
             })
             execute_ids.append(execute_id)
+            declared_execute_steps.append({
+                "id": execute_id,
+                "deliverables": raw_execute.get("deliverables"),
+            })
             previous_execute = execute_id
 
         verify_spec = raw_slice.get("verify") if isinstance(raw_slice.get("verify"), dict) else {}
@@ -286,6 +293,17 @@ def _expand_slices(definition: dict) -> dict:
         slice_decide[base] = decide_id
         previous_decide = decide_id
 
+    from ..deliverables import uncarried_declarations
+
+    missing = uncarried_declarations(
+        declared_execute_steps, steps,
+        source_id=lambda step: str(step.get("id") or ""),
+        compiled_id=lambda step: str(step.get("id") or ""),
+    )
+    if missing:
+        raise ConflictError(
+            "static slices lost deliverable declarations for execute step(s): "
+            + ", ".join(sorted(set(missing))))
     return {**definition, "steps": steps}
 
 

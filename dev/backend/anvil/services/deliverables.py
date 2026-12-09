@@ -186,6 +186,127 @@ def _artifact_files(raw) -> list[str]:
     return refs
 
 
+def normalize_declarations(raw) -> list[dict]:
+    """Canonical deliverable declaration IR.
+
+    Accepts both shapes written over time: legacy bare path strings and the
+    ``{category, ref, required}`` objects introduced by ADR-0019. Non-object
+    entries are ignored, keeping legacy definitions on their previous
+    (non-gating) behaviour.
+    """
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    for decl in raw:
+        if not isinstance(decl, dict):
+            continue
+        category = str(decl.get("category") or "").strip().lower()
+        ref = str(decl.get("ref") or "").strip()
+        if category not in DELIVERABLE_CATEGORIES or not ref:
+            continue
+        item: dict = {
+            "category": category,
+            "ref": ref,
+            "required": bool(decl.get("required", True)),
+        }
+        kind = str(decl.get("kind") or "").strip().lower()
+        if kind in _EXPLICIT_KIND_SET:
+            item["kind"] = kind
+        for key in ("title", "description"):
+            value = str(decl.get(key) or "").strip()
+            if value:
+                item[key] = value
+        out.append(item)
+    return out
+
+
+def _declaration_keys(raw) -> set[tuple[str, str]]:
+    return {(item["category"], item["ref"])
+            for item in normalize_declarations(raw)}
+
+
+def uncarried_declarations(source_steps, compiled_steps, *,
+                           source_id, compiled_id) -> list[str]:
+    """返回声明没有被编译行完整携带的 source step id。
+
+    展开可能把一个逻辑步骤复制成多行（loop 的每个 cycle 一行），因此每个
+    对应编译行都必须携带同一份声明。缺少任何一行、或任一行声明不一致，都
+    视为未携带。
+    """
+    carried: dict[str, list[set[tuple[str, str]]]] = {}
+    for step in compiled_steps:
+        sid = str(compiled_id(step) or "")
+        if not sid:
+            continue
+        carried.setdefault(sid, []).append(
+            _declaration_keys(step.get("deliverables")))
+    missing: list[str] = []
+    for step in source_steps:
+        declarations = normalize_declarations(step.get("deliverables"))
+        if not declarations:
+            continue
+        sid = str(source_id(step) or "")
+        expected = {(item["category"], item["ref"]) for item in declarations}
+        rows = carried.get(sid)
+        if not rows or any(row != expected for row in rows):
+            missing.append(sid or "<unknown>")
+    return missing
+
+
+def _source_declaration_keys(definition) -> set[tuple[str, str]]:
+    """definitions 中可执行叶子步骤声明的交付件键集合。
+
+    只统计最终会提交产出的 step：loop-mode step 自身不是产出者（其声明在
+    schema 层被拒绝），loop body 递归统计；静态切片的 execute 步骤单独统计。
+    """
+    keys: set[tuple[str, str]] = set()
+    if not isinstance(definition, dict):
+        return keys
+
+    def walk(step) -> None:
+        if not isinstance(step, dict):
+            return
+        loop = step.get("loop")
+        if isinstance(loop, dict):
+            body = loop.get("body")
+            if isinstance(body, list):
+                for nested in body:
+                    walk(nested)
+            return
+        keys.update(_declaration_keys(step.get("deliverables")))
+
+    roots = definition.get("steps")
+    if roots is None:
+        roots = definition.get("children")
+    if isinstance(roots, list):
+        for step in roots:
+            walk(step)
+    slices = definition.get("slices")
+    if isinstance(slices, list):
+        for raw_slice in slices:
+            if not isinstance(raw_slice, dict):
+                continue
+            specs = raw_slice.get("execute_steps") or raw_slice.get("tasks") or []
+            if isinstance(specs, dict):
+                specs = [specs]
+            if isinstance(specs, list):
+                for spec in specs:
+                    if isinstance(spec, dict):
+                        keys.update(_declaration_keys(
+                            spec.get("deliverables")))
+    return keys
+
+
+def lost_source_declarations(definition,
+                             compiled_steps) -> list[tuple[str, str]]:
+    """创建期 backstop：源定义里声明过、但落库步骤中完全不存在的键。"""
+    compiled: set[tuple[str, str]] = set()
+    for step in compiled_steps:
+        if isinstance(step, dict):
+            compiled.update(_declaration_keys(step.get("deliverables")))
+    return sorted(_source_declaration_keys(definition) - compiled)
+
+
 def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
     """当前任务最新执行里证据、切片声明与设计产物的合并条目。
 

@@ -188,6 +188,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
         raise ConflictError(
             "task is terminal; reopen it before creating a new workflow")
 
+    source_definition = copy.deepcopy(definition)
     definition = normalize_definition(conn, definition)
     # #251: keep the logical layer before cycle/slice expansion. Template applies
     # carry the original Meeple/Logical Step definition; other definitions use
@@ -199,6 +200,14 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
     steps = definition.get("steps") or definition.get("children") or []
     if not steps:
         raise ConflictError("workflow has no steps")
+    # 交付契约 backstop：源定义里声明过的键必须至少有一个落库步骤携带。
+    from .. import deliverables as deliverables_service
+    lost = deliverables_service.lost_source_declarations(
+        source_definition, steps)
+    if lost:
+        raise ConflictError(
+            "workflow creation lost deliverable declarations: "
+            + ", ".join(f"{category}:{ref}" for category, ref in lost))
     required_meeple = _required_meeple_keys(definition)
     if required_meeple:
         bindings = _binding_map(definition)
@@ -303,7 +312,8 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
              1 if (meta["evidence_required"] or (weight == "strict" and kind == "task")) else 0,
              jdumps(meta["scope_paths"]), meta["subagent_hint"],
              jdumps(meta["artifact"] or {}),
-             jdumps(s.get("deliverables") or []),
+             jdumps(deliverables_service.normalize_declarations(
+                 s.get("deliverables"))),
              s.get("stage"), s.get("source_step_id"),
              s.get("cycle_key") or s.get("slice_key") or sid,
              str(s.get("slice_kind") or "plain"),

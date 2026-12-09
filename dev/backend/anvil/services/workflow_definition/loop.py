@@ -510,6 +510,8 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
                     # 设计/契约 body step 的 artifact spec 对该 loop 的每个 cycle
                     # slice 生效；不复制会在展开时被静默丢弃（#33）。
                     "artifact": spec.get("artifact"),
+                    # 交付契约：body step 的 delivery 声明必须复制到每个 cycle 行。
+                    "deliverables": spec.get("deliverables"),
                     "slice_kind": "loop_body",
                     "loop_id": loop_id,
                     "loop_header_id": loop_id,
@@ -522,6 +524,20 @@ def _expand_loop_node(conn: sqlite3.Connection, step: dict, *,
         terminals_by_cycle[ckey] = terminals
         previous_cycle_key = ckey
         previous_terminals = terminals
+    from ..deliverables import uncarried_declarations
+
+    missing = uncarried_declarations(
+        [spec for spec in body.values()
+         if not isinstance(spec.get("loop"), dict)],
+        [row for row in expanded
+         if row.get("loop_id") == loop_id and not row.get("loop_expanded")],
+        source_id=lambda row: str(row.get("id") or ""),
+        compiled_id=lambda row: str(row.get("body_step_id") or ""),
+    )
+    if missing:
+        raise ConflictError(
+            f"loop {loop_id} lost deliverable declarations for body step(s): "
+            + ", ".join(sorted(set(missing))))
     return expanded
 
 

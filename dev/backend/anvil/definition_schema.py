@@ -167,25 +167,33 @@ def _validate_acceptance(value, *, where: str) -> None:
                 f"{type(item).__name__}")
 
 
+def _validate_declarations(value, *, where: str) -> None:
+    items = as_dict_list(value, where=where)
+    for index, item in enumerate(items):
+        category = str(item.get("category") or "").strip()
+        if category not in DELIVERABLE_CATEGORIES:
+            raise ConflictError(
+                f"{where}[{index}].category must be one of "
+                f"{'|'.join(DELIVERABLE_CATEGORIES)}, got {category!r}")
+        if not str(item.get("ref") or "").strip():
+            raise ConflictError(f"{where}[{index}].ref is required")
+
+
 def _validate_step_shapes(step, *, where: str) -> None:
     if not isinstance(step, dict):
         raise ConflictError(f"{where} must be an object, got {type(step).__name__}")
+    if isinstance(step.get("loop"), dict) and step.get("deliverables"):
+        raise ConflictError(
+            f"{where}: loop-mode steps cannot declare deliverables; "
+            "declare them on loop body steps")
     for key in ("depends_on", "on_reject", "scope_paths", "escalate"):
         if key in step and step[key] is not None:
             as_text_list(step[key], where=f"{where}.{key}")
     if "acceptance" in step and step["acceptance"] is not None:
         _validate_acceptance(step["acceptance"], where=f"{where}.acceptance")
     if "deliverables" in step and step["deliverables"] is not None:
-        items = as_dict_list(step["deliverables"], where=f"{where}.deliverables")
-        for index, item in enumerate(items):
-            category = str(item.get("category") or "").strip()
-            if category not in DELIVERABLE_CATEGORIES:
-                raise ConflictError(
-                    f"{where}.deliverables[{index}].category must be one of "
-                    f"{'|'.join(DELIVERABLE_CATEGORIES)}, got {category!r}")
-            if not str(item.get("ref") or "").strip():
-                raise ConflictError(
-                    f"{where}.deliverables[{index}].ref is required")
+        _validate_declarations(step["deliverables"],
+                               where=f"{where}.deliverables")
     if "entry" in step and step["entry"] is not None:
         validate_entry(step["entry"], where=f"{where}.entry")
     for key in ("role", "role_slug", "title", "contract"):
@@ -205,6 +213,31 @@ def _validate_step_shapes(step, *, where: str) -> None:
             as_dict_list(body, where=f"{where}.loop.body")
             for index, spec in enumerate(body):
                 _validate_step_shapes(spec, where=f"{where}.loop.body[{index}]")
+
+
+def _validate_slice_shapes(raw_slice, *, where: str) -> None:
+    if not isinstance(raw_slice, dict):
+        raise ConflictError(
+            f"{where} must be an object, got {type(raw_slice).__name__}")
+    if raw_slice.get("deliverables"):
+        raise ConflictError(
+            f"{where}.deliverables is not supported; declare deliverables on "
+            f"{where}.execute_steps[i]")
+    for key in ("scope", "verify", "fix", "verify2", "decide"):
+        spec = raw_slice.get(key)
+        if isinstance(spec, dict) and spec.get("deliverables"):
+            raise ConflictError(
+                f"{where}.{key}.deliverables is not supported; declare "
+                f"deliverables on {where}.execute_steps[i]")
+    specs = raw_slice.get("execute_steps") or raw_slice.get("tasks") or []
+    if isinstance(specs, dict):
+        specs = [specs]
+    if isinstance(specs, list):
+        for index, spec in enumerate(specs):
+            if isinstance(spec, dict) and spec.get("deliverables") is not None:
+                _validate_declarations(
+                    spec["deliverables"],
+                    where=f"{where}.execute_steps[{index}].deliverables")
 
 
 def validate_definition_shapes(definition) -> None:
@@ -231,6 +264,12 @@ def validate_definition_shapes(definition) -> None:
         as_dict_list(value, where=f"definition.{key}")
         for index, step in enumerate(value):
             _validate_step_shapes(step, where=f"definition.{key}[{index}]")
+    slices = definition.get("slices")
+    if slices is not None:
+        as_dict_list(slices, where="definition.slices")
+        for index, raw_slice in enumerate(slices):
+            _validate_slice_shapes(
+                raw_slice, where=f"definition.slices[{index}]")
     loop = definition.get("loop")
     if loop is not None:
         if not isinstance(loop, dict):

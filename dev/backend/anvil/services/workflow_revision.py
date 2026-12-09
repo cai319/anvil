@@ -904,6 +904,7 @@ def _validate_runtime_graph(conn: sqlite3.Connection, wid: str) -> None:
 
 def _insert_revision_steps(conn: sqlite3.Connection, wid: str,
                            generated: list[dict], now: str) -> None:
+    from . import deliverables as deliverables_service
     task_row = conn.execute(
         "SELECT task_id FROM workflows WHERE id=?", (wid,)).fetchone()
     task_id = task_row["task_id"] if task_row else None
@@ -916,8 +917,8 @@ def _insert_revision_steps(conn: sqlite3.Connection, wid: str,
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
             "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
             "kind, on_reject_json, max_rework, rework_count, source_step_id, cycle_key, "
-            "stage, evidence_required, subagent_hint, status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "stage, evidence_required, subagent_hint, deliverables_json, status, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, raw_step["id"], raw_step.get("title") or raw_step["id"],
              raw_step.get("role") or "", raw_step.get("instructions") or "",
              jdumps(raw_step.get("depends_on") or []),
@@ -932,6 +933,8 @@ def _insert_revision_steps(conn: sqlite3.Connection, wid: str,
              raw_step.get("stage"),
              1 if raw_step.get("evidence_required") else 0,
              hint,
+             jdumps(deliverables_service.normalize_declarations(
+                 raw_step.get("deliverables"))),
              "pending", now),
         )
     # v1.8x #242: revision-generated steps become canonical Slices immediately.
@@ -942,6 +945,7 @@ def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
                              impact: dict, actor: str, draft_id: str | None,
                              now: str) -> dict:
     """应用旁路验证节点：插入节点、回链目标、重置需要重跑的目标/下游。"""
+    from . import deliverables as deliverables_service
     wid = wf["id"]
     nodes = state["nodes"]
     for node in nodes:
@@ -949,14 +953,16 @@ def _apply_external_revision(conn: sqlite3.Connection, wf: dict, state: dict,
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
             "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
             "kind, on_reject_json, max_rework, rework_count, source_step_id, cycle_key, "
-            "evidence_required, subagent_hint, status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "evidence_required, subagent_hint, deliverables_json, status, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, node["step_id"], node["title"], node["role"],
              node["instructions"], jdumps(node["depends_on"]),
              jdumps(node["acceptance"]), 0, None, node["contract"],
              "external", jdumps([]), 0, 0, None,
              node.get("cycle_key") or node.get("slice_key") or node["step_id"],
              1 if node["evidence_required"] else 0, node["subagent_hint"],
+             jdumps(deliverables_service.normalize_declarations(
+                 node.get("deliverables"))),
              "pending", now),
         )
     for entry, ext_ids in state["target_entries"].items():

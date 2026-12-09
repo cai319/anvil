@@ -7,7 +7,8 @@ from anvil.db import connect
 from anvil.services import deliverables
 from anvil.services import task_readiness
 from anvil.services import task_workspace
-from anvil.util import jdumps, now_iso
+from anvil.services import workflow as wf_service
+from anvil.util import jdumps, jloads, now_iso
 
 from tests.conftest import seed_task_row
 
@@ -198,5 +199,92 @@ def test_legacy_software_task_still_requires_source(tmp_path):
         assert "source" in report["missing"]
         assert "deliverables_missing" in deliverables.deliverable_blockers(
             conn, "T-LEGACY")[0]
+    finally:
+        conn.close()
+
+
+def test_normalize_declarations_keeps_required_kind_and_drops_noise():
+    raw = [
+        {"category": "source", "ref": " work/game ", "required": False,
+         "kind": "artifact", "title": "游戏", "noise": 1},
+        {"category": "bogus", "ref": "x"},
+        {"category": "tests", "ref": ""},
+        "legacy-path",
+    ]
+
+    assert deliverables.normalize_declarations(raw) == [{
+        "category": "source",
+        "ref": "work/game",
+        "required": False,
+        "kind": "artifact",
+        "title": "游戏",
+    }]
+
+
+def test_uncarried_declarations_requires_every_replicated_row():
+    source = [{"id": "implement", "deliverables": [
+        {"category": "source", "ref": "work/game"}]}]
+    rows = [
+        {"body_step_id": "implement", "deliverables": [
+            {"category": "source", "ref": "work/game"}]},
+        {"body_step_id": "implement", "deliverables": []},
+    ]
+
+    assert deliverables.uncarried_declarations(
+        source, rows,
+        source_id=lambda step: step.get("id"),
+        compiled_id=lambda step: step.get("body_step_id"),
+    ) == ["implement"]
+    assert deliverables.uncarried_declarations(
+        source, rows[:1],
+        source_id=lambda step: step.get("id"),
+        compiled_id=lambda step: step.get("body_step_id"),
+    ) == []
+
+
+def test_lost_source_declarations_walks_loop_body_and_slices():
+    loop_definition = {"steps": [{
+        "id": "deliver",
+        "loop": {"body": [{
+            "id": "implement",
+            "deliverables": [{"category": "report", "ref": "docs/report.md"}],
+        }]},
+    }]}
+    assert deliverables.lost_source_declarations(loop_definition, [{
+        "deliverables": [{"category": "report", "ref": "docs/report.md"}],
+    }]) == []
+    assert deliverables.lost_source_declarations(loop_definition, []) == [
+        ("report", "docs/report.md")]
+
+    slice_definition = {"slices": [{
+        "id": "A",
+        "execute_steps": [{
+            "deliverables": [{"category": "source", "ref": "src/app.py"}],
+        }],
+    }]}
+    assert deliverables.lost_source_declarations(slice_definition, []) == [
+        ("source", "src/app.py")]
+
+
+def test_revision_generated_step_keeps_declarations(tmp_path):
+    conn = _conn(tmp_path)
+    try:
+        seed_task_row(conn, "T-REV")
+        wf = wf_service.create_workflow(
+            conn, "T-REV", {"steps": [{"id": "S1", "title": "x", "role": "dev"}]},
+            enforce_role_coverage=False)
+        wf_service._insert_revision_steps(conn, wf["id"], [{
+            "id": "R1", "title": "新增", "role": "dev",
+            "subagent_hint": False, "depends_on": [], "acceptance": [],
+            "kind": "task",
+            "deliverables": [{"category": "source", "ref": "src/app.py"}],
+        }], now_iso())
+        conn.commit()
+
+        row = conn.execute(
+            "SELECT deliverables_json FROM workflow_steps "
+            "WHERE workflow_id=? AND step_id='R1'", (wf["id"],)).fetchone()
+        assert jloads(row["deliverables_json"], []) == [{
+            "category": "source", "ref": "src/app.py", "required": True}]
     finally:
         conn.close()
