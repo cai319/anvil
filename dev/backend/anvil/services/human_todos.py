@@ -415,6 +415,22 @@ def resolve(conn: sqlite3.Connection, key_or_id: Any, *, by: str,
     return _row_to_todo(resolved)
 
 
+def resolve_key(conn: sqlite3.Connection, object_type: str, object_id: str,
+                action: str, *, by: str = "human", note: str | None = None,
+                now: str | None = None) -> bool:
+    """Resolve an open todo for a business action; no-op when absent.
+
+    The caller owns the transaction, so the resolution commits together with
+    the business write. Used by approval endpoints to close the inbox card
+    immediately instead of waiting for the next scheduler sync.
+    """
+    todo = get(conn, (object_type, str(object_id), action))
+    if todo is None or todo.state is not HumanTodoState.OPEN:
+        return False
+    resolve(conn, todo.id, by=by, note=note, now=now)
+    return True
+
+
 def ack(conn: sqlite3.Connection, todo_id: str, *, by: str,
         now: str | None = None) -> HumanTodo:
     """Acknowledge an ``l4_notice`` only; L1/L2/L3 must use their action."""

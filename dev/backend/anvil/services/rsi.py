@@ -815,6 +815,9 @@ def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
          version["version"]))
     conn.commit()
     proposals.mark_applied(conn, candidate_id, version["version"], decided_by=actor)
+    from . import human_todos
+    human_todos.resolve_key(conn, "rsi_candidate", candidate_id, "approve",
+                            by=actor, note="rsi_promoted")
     ledger.emit(
         conn, "rsi.candidate_applied", actor_type="human", actor=actor,
         payload={"role": candidate["role_slug"], "candidate_id": candidate_id,

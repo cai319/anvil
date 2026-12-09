@@ -77,6 +77,9 @@ def decide(conn: sqlite3.Connection, cid: str, approve: bool, by: str = "human")
     if not approve:
         conn.execute("UPDATE action_cards SET status='rejected', decided_at=? WHERE id=?",
                      (now, cid))
+        from . import human_todos
+        human_todos.resolve_key(conn, "action_card", cid, "approve", by=by,
+                                note="action_rejected")
         conn.commit()
         return get(conn, cid)  # type: ignore[return-value]
     from . import tasks as tasks_service
@@ -91,6 +94,9 @@ def decide(conn: sqlite3.Connection, cid: str, approve: bool, by: str = "human")
         conn.execute(
             "UPDATE action_cards SET status='executed', result_json=?, decided_at=? WHERE id=?",
             (jdumps({"task_status": result.get("status")}), now, cid))
+        from . import human_todos
+        human_todos.resolve_key(conn, "action_card", cid, "approve", by=by,
+                                note="action_executed")
     except Exception as exc:  # noqa: BLE001
         conn.execute(
             "UPDATE action_cards SET status='failed', result_json=?, decided_at=? WHERE id=?",

@@ -1058,3 +1058,131 @@ def test_shadow_parity_covers_governance_and_classifies_l3(conn, monkeypatch):
     assert report["inbox_count"] == 7
     assert report["counts"]["l3_excluded"] == 2
     assert report["counts"]["unmapped"] == 0
+
+
+# ---------------------------------------------------------------------------
+# P1: business actions resolve the inbox card in the same transaction
+# ---------------------------------------------------------------------------
+
+def test_lesson_approval_resolves_todo_immediately(conn, monkeypatch):
+    from anvil.services import memory
+    from tests.lesson_fixtures import LESSON_FIELDS
+
+    monkeypatch.setattr(
+        memory, "_rebuild_lesson_file_safe", lambda *a, **k: None)
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-GOV")
+    conn.execute(
+        "INSERT INTO lessons (id, content, title, tldr, fields_json, "
+        "tags_json, source_task, source_role, repo, status, lifecycle, "
+        "hit_count, created_at, approved_at) "
+        "VALUES ('L1','经验正文','共享经验','tldr',?,'[]',NULL,'dev',"
+        "'shared','pending','active',0,?,NULL)",
+        (json.dumps(LESSON_FIELDS), OLD))
+    conn.commit()
+    ht.sync(conn)
+    assert ht.get(conn, ("lesson", "L1", "approve")).state is \
+        HumanTodoState.OPEN
+
+    memory.approve_lesson(conn, "L1")
+
+    assert ht.get(conn, ("lesson", "L1", "approve")).state is \
+        HumanTodoState.RESOLVED
+
+
+def test_proposal_approval_resolves_todo_immediately(conn, monkeypatch):
+    from anvil.services import memory
+
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-GOV")
+    conn.execute(
+        "INSERT INTO proposals (id, role_slug, field, proposed_json, "
+        "rationale, status, created_at) "
+        "VALUES ('P1','dev','claim','{}','r','pending',?)", (OLD,))
+    conn.commit()
+    ht.sync(conn)
+
+    memory.approve_proposal(conn, "P1")
+
+    assert ht.get(conn, ("proposal", "P1", "approve")).state is \
+        HumanTodoState.RESOLVED
+
+
+def test_action_decision_resolves_todo_immediately(conn, monkeypatch):
+    from anvil.services import actions
+
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-GOV")
+    conn.execute(
+        "INSERT INTO action_cards (id, role_slug, task_id, kind, "
+        "payload_json, reason, status, created_at) "
+        "VALUES ('C1','dev','T-GOV','task.cancel','{}','r','pending',?)",
+        (OLD,))
+    conn.commit()
+    ht.sync(conn)
+
+    actions.decide(conn, "C1", False, by="human")
+
+    assert ht.get(conn, ("action_card", "C1", "approve")).state is \
+        HumanTodoState.RESOLVED
+
+
+def test_poc_decision_resolves_todo_immediately(conn, monkeypatch):
+    from anvil.services import sandbox
+
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-GOV")
+    conn.execute(
+        "INSERT INTO sandbox_jobs (id, kind, task_id, created_by, spec_json, "
+        "spec_hash, status, created_at, updated_at) "
+        "VALUES ('J1','poc','T-GOV','dev','{}','h','waiting_approval',?,?)",
+        (OLD, OLD))
+    conn.commit()
+    ht.sync(conn)
+
+    sandbox.approve_job(conn, "J1", actor_role="human")
+
+    assert ht.get(conn, ("sandbox_job", "J1", "approve")).state is \
+        HumanTodoState.RESOLVED
+
+
+def test_runtime_transition_resolves_todo_immediately(conn, monkeypatch):
+    from anvil.services import runtime_proposals
+
+    monkeypatch.setattr(runtime_proposals, "_write_md", lambda *a, **k: None)
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-GOV")
+    conn.execute(
+        "INSERT INTO runtime_proposals (id, dedupe_sig, component_type, "
+        "component_key, title, status, summary, proposed_change_md, "
+        "created_at, updated_at) "
+        "VALUES ('RTP1','sig-1','skill','skill:x','提案','open','s','p',?,?)",
+        (OLD, OLD))
+    conn.commit()
+    ht.sync(conn)
+
+    runtime_proposals.transition(conn, "RTP1", "rejected", actor="human")
+
+    assert ht.get(
+        conn, ("runtime_proposal", "RTP1", "transition")).state is \
+        HumanTodoState.RESOLVED
+
+
+def test_rsi_reject_resolves_todo_immediately(conn, monkeypatch):
+    from anvil.services import proposals
+
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-GOV")
+    conn.execute(
+        "INSERT INTO proposals (id, role_slug, field, proposed_json, "
+        "rationale, status, created_at, kind, tier) "
+        "VALUES ('RS1','dev','x','{}','r','draft',?,'strategy',"
+        "'human_approval')", (OLD,))
+    conn.commit()
+    ht.sync(conn)
+
+    proposals.transition_candidate(
+        conn, "RS1", "rejected", decided_by="human")
+
+    assert ht.get(conn, ("rsi_candidate", "RS1", "approve")).state is \
+        HumanTodoState.RESOLVED

@@ -231,6 +231,11 @@ def transition(conn: sqlite3.Connection, proposal_id: str, status: str, *,
         (status, now, actor, now, note, proposal_id, current["status"]))
     if cur.rowcount == 0:
         raise ConflictError("proposal status changed; refresh")
+    if status not in ("draft", "open", "triaged"):
+        from . import human_todos
+        human_todos.resolve_key(
+            conn, "runtime_proposal", proposal_id, "transition",
+            by=actor, note=f"runtime_{status}")
     conn.commit()
     proposal = get_proposal(conn, proposal_id)
     _write_md(proposal)

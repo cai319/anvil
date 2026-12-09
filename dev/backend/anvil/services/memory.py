@@ -1335,6 +1335,10 @@ def approve_lesson(conn: sqlite3.Connection, lid: str,
         return None
     lesson = _lesson_row(row, conn)
     if lesson["status"] == "approved":
+        from . import human_todos
+        if human_todos.resolve_key(conn, "lesson", lid, "approve",
+                                   by="human", note="lesson_already_approved"):
+            conn.commit()
         return lesson
     # 入库也必须完整：旧待审数据缺字段时先补全，不能直接批准。
     knowledge_card.assert_submittable(
@@ -1375,6 +1379,9 @@ def approve_lesson(conn: sqlite3.Connection, lid: str,
             conn.rollback()
             raise ConflictError("replacement target is no longer active")
     # 单事务提交：新卡 active 与旧卡 superseded 同时生效，检索不会看到两版并存。
+    from . import human_todos
+    human_todos.resolve_key(conn, "lesson", lid, "approve", by="human",
+                            note="lesson_approved")
     conn.commit()
     _invalidate_repo_catalog()
     # 文件是 DB 的导出：提交后再重建；重建失败不回滚批准。新旧卡同 repo。
@@ -1388,6 +1395,9 @@ def reject_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
         return None
     knowledge_completion.cancel(conn, "lesson", lid)
     conn.execute("UPDATE lessons SET status='rejected' WHERE id=?", (lid,))
+    from . import human_todos
+    human_todos.resolve_key(conn, "lesson", lid, "approve", by="human",
+                            note="lesson_rejected")
     conn.commit()
     _invalidate_repo_catalog()
     return get_lesson(conn, lid)
@@ -1539,6 +1549,10 @@ def approve_proposal(conn: sqlite3.Connection, pid: str) -> dict | None:
         _apply_proposal(conn, r)
         conn.execute("UPDATE proposals SET status='approved', decided_at=? WHERE id=?", (now_iso(), pid))
         conn.commit()
+    from . import human_todos
+    if human_todos.resolve_key(conn, "proposal", pid, "approve", by="human",
+                               note="proposal_approved"):
+        conn.commit()
     r = conn.execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone()
     return _proposal_row(r)
 
@@ -1548,6 +1562,9 @@ def reject_proposal(conn: sqlite3.Connection, pid: str) -> dict | None:
     if r is None:
         return None
     conn.execute("UPDATE proposals SET status='rejected', decided_at=? WHERE id=?", (now_iso(), pid))
+    from . import human_todos
+    human_todos.resolve_key(conn, "proposal", pid, "approve", by="human",
+                            note="proposal_rejected")
     conn.commit()
     r = conn.execute("SELECT * FROM proposals WHERE id=?", (pid,)).fetchone()
     return _proposal_row(r)

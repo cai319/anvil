@@ -95,10 +95,32 @@ class ReconcilePhases:
 
         The inbox read path no longer syncs; this phase is the single writer,
         gated by ``HUMAN_TODO_WRITE`` (a no-op shadow pass when off).
+        ``HUMAN_TODO_SHADOW`` additionally compares the derived set with the
+        legacy collectors so drift is visible in logs before flipping flags.
         """
+        from ..services import human_todos
+
+        if config.HUMAN_TODO_SHADOW:
+            shadow = human_todos.reconcile_shadow(conn)
+            differences = shadow["differences"]
+            counts = shadow["counts"]
+            if (differences["missing_in_todos"]["count"]
+                    or differences["missing_in_inbox"]["count"]
+                    or counts["unmapped"]):
+                logger.warning(
+                    "human todo shadow drift derived=%s inbox=%s match=%s "
+                    "missing_in_todos=%s missing_in_inbox=%s l3_excluded=%s "
+                    "unmapped=%s samples=%s/%s",
+                    shadow["derived_count"], shadow["inbox_count"],
+                    shadow["match_count"],
+                    differences["missing_in_todos"]["count"],
+                    differences["missing_in_inbox"]["count"],
+                    counts["l3_excluded"], counts["unmapped"],
+                    differences["missing_in_todos"]["samples"][:5],
+                    differences["missing_in_inbox"]["samples"][:5])
+
         if not config.HUMAN_TODO_WRITE:
             return
-        from ..services import human_todos
 
         report = human_todos.sync(conn)
         if report.get("created") or report.get("resolved") or report.get(

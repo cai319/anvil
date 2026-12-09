@@ -1022,6 +1022,9 @@ def approve_job(conn, job_id: str, *, actor_role: str = "human",
             payload={"job_id": job_id, "note": note})
     except Exception:  # noqa: BLE001
         pass
+    from . import human_todos
+    human_todos.resolve_key(conn, "sandbox_job", job_id, "approve",
+                            by=actor_role, note="poc_approved")
     conn.commit()
     return get_job(conn, job_id)  # type: ignore[return-value]
 
@@ -1048,6 +1051,9 @@ def reject_job(conn, job_id: str, *, actor_role: str = "human",
             payload={"job_id": job_id, "note": note})
     except Exception:  # noqa: BLE001
         pass
+    from . import human_todos
+    human_todos.resolve_key(conn, "sandbox_job", job_id, "approve",
+                            by=actor_role, note="poc_rejected")
     conn.commit()
     return get_job(conn, job_id)  # type: ignore[return-value]
 
