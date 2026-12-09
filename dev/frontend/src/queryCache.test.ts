@@ -125,6 +125,10 @@ describe("mutationInvalidations", () => {
     );
   });
 
+  it("invalidates inbox immediately after acknowledging a notification", () => {
+    expect(mutationInvalidations("POST", "/inbox/ack")).toEqual(["inbox"]);
+  });
+
   it("invalidates inbox after board/draft/lesson actions", () => {
     expect(mutationInvalidations("POST", "/board/drafts/approve")).toEqual(
       expect.arrayContaining(["inbox", "tasks"]),

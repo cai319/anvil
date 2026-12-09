@@ -131,6 +131,7 @@ export function mutationInvalidations(method: string, path: string): QueryKey[] 
     || pathname.startsWith("/runtime-proposals")
     || pathname.startsWith("/rsi/")
     || pathname === "/inbox"
+    || pathname.startsWith("/inbox/")
     || pathname.startsWith("/me/inbox")
   ) {
     keys.add("inbox");
