@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { api } from "../api/client";
+import { api, type SandboxSelfCheck, type SandboxStatus } from "../api/client";
 import { formatDateTime } from "../time";
 import { PageHeader } from "../components/ui";
+import { confirmDialog } from "../components/dialogs";
 import { useLiveRefresh } from "../useLiveRefresh";
+import { queries } from "../queries";
 
 interface AuditRow {
   created_at: string;
@@ -55,6 +57,12 @@ export function Governance() {
   const [frozen, setFrozen] = useState(false);
   const [audit, setAudit] = useState<AuditRow[]>([]);
   const [tokens, setTokens] = useState<TokenSummary | null>(null);
+  const [sandbox, setSandbox] = useState<SandboxStatus | null>(null);
+  const [selfCheck, setSelfCheck] = useState<SandboxSelfCheck | null>(null);
+  const [reconcile, setReconcile] = useState<
+    Awaited<ReturnType<typeof api.getReconcile>> | null>(null);
+  const [repairing, setRepairing] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
   const [limits, setLimits] = useState({
     max_parallel_system: 6,
     max_parallel_runtime: 4,
@@ -64,12 +72,15 @@ export function Governance() {
 
   const refresh = async () => {
     try {
-      const [f, b, a, t] = await Promise.all([
-        api.getFreeze(), api.getBudget(), api.listAudit(), api.getTokens(),
+      const [f, b, a, t, s, r] = await Promise.all([
+        queries.freeze(), api.getBudget(), api.listAudit(), queries.tokens(),
+        api.getSandboxStatus(), api.getReconcile(),
       ]);
       setFrozen(f.frozen);
       setAudit(a as AuditRow[]);
       setTokens(t as TokenSummary);
+      setSandbox(s);
+      setReconcile(r);
       const bb = b as BudgetInfo;
       setLimits({
         max_parallel_system: bb.max_parallel_system ?? 6,
@@ -111,6 +122,24 @@ export function Governance() {
       setFrozen(r.frozen);
     } catch (e) {
       setError(String(e));
+    }
+  };
+
+  const repair = async (action: string, label: string) => {
+    const ok = await confirmDialog({
+      title: `执行对账修复：${label}？`,
+      message: "这是人工授权操作，会修改运行态并写入审计。只应清理已确认陈旧/过期的条目。",
+      confirmLabel: "执行修复",
+    });
+    if (!ok) return;
+    setRepairing(action);
+    try {
+      await api.repairReconcile(action);
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setRepairing(null);
     }
   };
 
@@ -160,6 +189,154 @@ export function Governance() {
           </label>
           <button onClick={saveLimits}>保存</button>
         </div>
+      </section>
+
+      <section className="governance-limits sandbox-status-panel">
+        <h2>执行沙箱</h2>
+        {sandbox ? (
+          <>
+            <div className="toolbar">
+              <span>模式 <strong>{sandbox.mode}</strong></span>
+              <span>标准档 <strong>{sandbox.standard.backend}</strong></span>
+              <span className={sandbox.standard.capabilities.write_scope ? "muted" : "error"}>
+                写范围 {sandbox.standard.capabilities.write_scope ? "已强制" : "未强制"}
+              </span>
+              <span className="muted">
+                读拒绝 {sandbox.standard.capabilities.read_deny ? "开启" : "关闭"}
+              </span>
+              <button
+                disabled={checking}
+                onClick={() => {
+                  setChecking(true);
+                  api.runSandboxSelfCheck()
+                    .then(setSelfCheck)
+                    .catch((e) => setError(String(e)))
+                    .finally(() => setChecking(false));
+                }}
+              >{checking ? "自检中…" : "重新自检"}</button>
+              <button
+                disabled={checking}
+                title="忽略金丝雀缓存，真实启动目标运行时执行一次 Bash 工具调用"
+                onClick={() => {
+                  setChecking(true);
+                  api.runSandboxSelfCheck(true)
+                    .then(setSelfCheck)
+                    .catch((e) => setError(String(e)))
+                    .finally(() => setChecking(false));
+                }}
+              >{checking ? "金丝雀中…" : "强制金丝雀"}</button>
+            </div>
+            {sandbox.runtime_capabilities && (
+              <p className={
+                sandbox.runtime_capabilities.unavailable.length > 0 ? "error" : "muted"
+              }>
+                运行时金丝雀（
+                {sandbox.runtime_capabilities.os} /{" "}
+                {sandbox.runtime_capabilities.sandbox_backend}）：
+                {sandbox.runtime_capabilities.runtimes.length === 0
+                  ? "尚未注册运行时"
+                  : sandbox.runtime_capabilities.runtimes.map((rt) => {
+                    const state = rt.available ? "可用"
+                      : rt.canary && !rt.canary.ok ? "不可用" : "未检查";
+                    const detail = !rt.available && rt.canary?.detail
+                      ? `（${rt.canary.detail}）` : "";
+                    return `${rt.display_name}：${state}${detail}`;
+                  }).join(" · ")}
+              </p>
+            )}
+            <p className="muted">
+              严格档（PoC/动态验证，可选）：
+              {sandbox.strict.available
+                ? sandbox.strict.backend
+                : `未启用（${sandbox.strict.detail}）`}
+            </p>
+            <p className="muted">
+              普通任务派发只需标准档运行时金丝雀通过；严格档仅用于 PoC/动态验证，
+              未启用不会阻断普通任务派发。
+            </p>
+            {sandbox.strict.backend === "wsl_direct" && (
+              <p className="muted">
+                Windows 严格档使用 WSL2 直跑：/mnt 已隐藏，工具需预装，不做网络隔离。
+              </p>
+            )}
+            {sandbox.warnings.length > 0 && (
+              <p className="sandbox-warning">
+                能力/模式提示：{sandbox.warnings.join(" · ")}
+              </p>
+            )}
+            {selfCheck && (
+              <p className={selfCheck.ok ? "muted" : "error"}>
+                自检：{selfCheck.ok ? "通过" : "未通过"}
+                {selfCheck.warnings.length > 0 ? ` · ${selfCheck.warnings.join(" · ")}` : ""}
+              </p>
+            )}
+          </>
+        ) : (
+          <p className="muted">加载中…</p>
+        )}
+      </section>
+
+      <section className="governance-limits">
+        <div className="governance-panel-head">
+          <h2>运行态对账</h2>
+          <span className={reconcile?.ok ? "muted" : "error"}>
+            {reconcile ? (reconcile.ok ? "无异常" : "有待处理项") : "加载中…"}
+          </span>
+        </div>
+        {reconcile && (
+          <>
+            <p className="muted">
+              过期角色 token {reconcile.counts.expired_role_tokens ?? 0} ·
+              陈旧 run {reconcile.counts.stale_runs ?? 0} ·
+              陈旧 workflow {reconcile.counts.stale_workflows ?? 0} ·
+              旧上下文槽 {reconcile.counts.legacy_context_slots ?? 0} ·
+              状态漂移 {reconcile.counts.state_drift ?? 0} ·
+              缺失/禁用 runtime {reconcile.counts.missing_or_disabled_runtimes ?? 0}
+            </p>
+            <div className="toolbar">
+              <button
+                disabled={repairing !== null
+                  || (reconcile.counts.expired_role_tokens ?? 0) === 0}
+                onClick={() => repair("expired_tokens", "过期角色 token")}
+              >
+                {repairing === "expired_tokens" ? "处理中…" : "清理过期 token"}
+              </button>
+              <button
+                disabled={repairing !== null
+                  || (reconcile.counts.stale_runs ?? 0) === 0}
+                onClick={() => repair("stale_runs", "陈旧 run")}
+              >
+                {repairing === "stale_runs" ? "处理中…" : "放弃陈旧 run"}
+              </button>
+              <button
+                disabled={repairing !== null
+                  || (reconcile.counts.stale_workflows ?? 0) === 0}
+                onClick={() => repair("stale_workflows", "陈旧 workflow")}
+              >
+                {repairing === "stale_workflows" ? "处理中…" : "终止陈旧 workflow"}
+              </button>
+              <button
+                disabled={repairing !== null
+                  || (reconcile.counts.legacy_context_slots ?? 0) === 0}
+                onClick={() => repair("legacy_context_slots", "旧上下文槽")}
+              >
+                {repairing === "legacy_context_slots" ? "处理中…" : "清理旧上下文槽"}
+              </button>
+              <button
+                disabled={repairing !== null
+                  || (reconcile.counts.state_drift ?? 0) === 0}
+                onClick={() => repair("state_drift", "状态漂移")}
+              >
+                {repairing === "state_drift" ? "处理中…" : "修复状态漂移"}
+              </button>
+            </div>
+            {(reconcile.counts.missing_or_disabled_runtimes ?? 0) > 0 && (
+              <p className="error">
+                缺失/禁用 runtime 只报告：请先补装/启用运行时，再重新对账。
+              </p>
+            )}
+          </>
+        )}
       </section>
 
       <div className="governance-panels">

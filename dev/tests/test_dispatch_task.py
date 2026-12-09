@@ -58,7 +58,8 @@ def test_dispatch_creates_non_blocking_child_task(env):
     assert task["type"] == "dispatch"
     assert task["assignee"] == "dev"
     assert task["source_task_id"] == source["id"]
-    assert task["source_slice_key"] == "A"
+    assert task["source_cycle_key"] == "A"
+    assert task["source_slice_key"] in (None, "")
     assert task["requested_by"] == "qa"
     assert task["dispatch_status"] == "open"
     # 继承来源任务的 repo/workspace；但对话上下文独立。
@@ -76,6 +77,13 @@ def test_dispatch_creates_non_blocking_child_task(env):
         "SELECT kind, payload_json FROM activities WHERE task_id=? "
         "AND kind='dispatch'", (source["id"],)).fetchall()
     assert len(acts) == 1
+    # #181 contract：dispatch.created payload 只暴露 cycle_key，不再带 slice_key。
+    ev = conn.execute(
+        "SELECT payload_json FROM events WHERE event_type='dispatch.created'"
+    ).fetchone()
+    payload = __import__("json").loads(ev["payload_json"])
+    assert payload["cycle_key"] == "A"
+    assert "slice_key" not in payload
 
     # 来源任务不被阻塞：仍可正常提交/推进（无 parent_step 绑定）。
     assert tasks_service.get(conn, source["id"])["status"] == "todo"
@@ -145,7 +153,7 @@ def test_dispatch_captures_return_point_after_idle_release(env):
         " last_active_at) VALUES ('dev',?,?,'A','sid','idle',?,?,?)",
         (f"{source['id']}::slice::A", source["id"], now, now, now))
     conn.execute(
-        "INSERT INTO runs (id,role_slug,task_id,status,slice_key,step_id,started_at) "
+        "INSERT INTO runs (id,role_slug,task_id,status,cycle_key,step_id,started_at) "
         "VALUES ('R-return','dev',?,'suspended','A','A.scope',?)",
         (source["id"], now))
     conn.commit()

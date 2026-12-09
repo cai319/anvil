@@ -70,3 +70,15 @@ def test_invalid_weight_rejected(tmp_path):
     _task(conn)
     with pytest.raises(ConflictError):
         weights.set_task_weight(conn, "T1", "heavy")
+
+
+def test_weight_normalization_has_one_consistent_entry_point():
+    """响应层与权重服务的归一化必须一致（T38：单一入口，大小写/空白宽容）。"""
+    from anvil.workflow_payload import normalize_weight, normalize_workflow_payload
+
+    assert normalize_weight(" Strict ") == weights.normalize(" Strict ") == "strict"
+    assert normalize_weight("heavy") == weights.normalize("heavy")
+    assert normalize_weight("heavy") is None
+    out = normalize_workflow_payload(
+        {"id": "W", "weight": " Light ", "definition": {}})
+    assert out["weight"] == "light"

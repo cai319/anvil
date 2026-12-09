@@ -1,5 +1,7 @@
 # 故障排查
 
+> 作者 / 维护者：ikaruga 00818083
+
 > 本文承接 README 的详细排查步骤；常见问题速查见 README。
 
 ## 常见问题
@@ -78,7 +80,7 @@ netstat -ano | findstr :7317
 ### Q10. 测试全部 skipped
 
 venv 缺少 `langgraph`。执行 `pip install -r backend/requirements.txt`，再运行测试。
-完整基线为 **1266 passed / 63 skipped**；未设置 `ANVIL_BIN` 或
+完整基线为 **2114 passed / 77 skipped**；未设置 `ANVIL_BIN` 或
 `ANVIL_COLLAB_EVAL_CMD` 时，CLI 契约与模型评测用例会增加跳过数。
 
 ### Q11. 修改了任务但 Agent 看不到最新配置
@@ -269,8 +271,9 @@ legacy 控制台 I/O 的 `PYTHONLEGACYWINDOWSSTDIO`。
    只写一条**非阻塞 comment**，不产生待回复的 `@human`；
 4. 重跑时步骤提示会带“上次失败原因”，帮助 agent 避免重复踩坑；
 5. 人工确认点（评审、gate、审批、决策僵局）不受影响，仍走 HITL；
-   角色最后一条 @ 是 @human 且人类尚未回复时，看门狗不会自动重试/重排队，
-   human 回复后由 mention 端点唤醒。
+   角色最后一条 @ 是 @human 且人类尚未回复时，看门狗不会自动重试/重排队；
+   human 回复后由 mention 端点唤醒。若该角色随后收到新的 `@` 工作请求，legacy
+   等待也会解除，避免一条知会式 `@human` 永久压住后续 run。
 
 调度器每轮（默认 5 秒）还会自愈：`created` 重投、`projecting` 卡住重投、死进程回收、
 挂起步骤续跑、失败 run 重排队。可用 `ANVIL_AUTO_RECOVER=0` 关闭自动重试。
@@ -608,6 +611,84 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 
 ---
 
+## v1.70 升级后的行为变化与开关
+
+### `GET /system/reconcile` 返回 403
+
+- v1.70 起该接口仅 human 可读（报告聚合跨任务运行态，无法安全按任务过滤）。
+  使用 agent token 的脚本改用 human token；治理页不受影响。
+
+### 角色 run 的 `GET /action-cards` 卡片变少
+
+- run 级 token 现在按绑定的 `task_id` 过滤，只返回本任务卡片；需要跨任务看板请用
+  human token。这是安全收紧，不是数据丢失。
+
+### 升级后需要手动迁移数据库吗
+
+- 不需要。本版 `schema.version` 由 `1` 升到 `2`，启动时自动完成迁移前在线备份，
+  并幂等补齐热路径索引与 `context_manifests.overrun_chars`、canary `env_contract`
+  列。
+- 自动备份之外，仍建议升级前手动 `anvil upgrade --backup` 或打包 `data/`。
+  仍可运行 `anvil upgrade --check` / `--doctor` 复核。
+
+### 如何确认 SSE 在推送、队列有没有丢事件
+
+```bash
+curl -H "X-Anvil-Session: <human-token>" \
+  http://127.0.0.1:7317/api/v1/events/stats
+```
+
+- `subscribers`：当前订阅数；`queue_depth` / `capacity`：队列水位；
+  `dropped` / `coalesced`：慢客户端丢弃/合并计数；`published`：已发布事件数。
+- `dropped` 持续增长通常表示前端消费过慢或网络卡顿；刷新页面即可重连。
+- 无状态变化时 SSE 不再每 5 秒空推，`ANVIL_SSE_TICK_FALLBACK`（默认 30 秒）提供
+  低频兜底。
+
+### 升级后想临时回到 v1.68 行为
+
+- `ANVIL_SQLITE_SYNC=FULL`：恢复每次 commit fsync。
+- `ANVIL_WORKFLOW_LOCK_PREPARE_OUTSIDE=0`：准备阶段重新放回生命周期锁内。
+- `ANVIL_SCHEDULER_RECONCILE_AUTO_REPAIR=1`：恢复旧 tick 自动对账修复（不推荐，
+  人工确认优先）。
+
+### 升级后首次唤醒触发 canary、启动略慢
+
+- 预期行为。canary 缓存 key 已加入环境契约版本，升级后旧证据自动失效，首次恢复
+  的 run 会重跑一次当前版本 canary。
+
+## 升级、schema 与运行态对账（v1.64）
+
+### `anvil upgrade --check` 返回 3
+
+- `pending=true`：数据库需要迁移，运行 `anvil upgrade --migrate`（会先备份）。
+- `newer=true`：数据库版本高于当前 Anvil 构建；不要用旧版本打开新库。改用匹配版本，
+  或按 `docs/operations.md` 恢复迁移前备份。
+
+### 迁移失败 / 启动被拒绝
+
+迁移失败会恢复 `data/backups/anvil-pre-upgrade-<UTC>.db` 并拒绝启动。确认备份文件存在后，
+停后端，把备份复制回 `anvil.db`，删除 `anvil.db-wal` / `anvil.db-shm`，再用旧版本启动。
+不要手工删除 `schema.version` 试图绕过版本守卫。
+
+### `anvil upgrade --doctor` 报 reconciliation 问题
+
+- 过期角色 token / 陈旧 run/workflow / 旧上下文槽：在治理页「运行态对账」确认后执行修复；
+  修复是 human 授权动作并写审计。
+- 缺失/禁用 runtime：只报告，不自动修复；先补装/启用运行时，再跑
+  `anvil sandbox self-check` 刷新 canary。
+- 修复前先备份 `data/`；不要批量清理仍在使用的 run 或上下文槽。
+
+### `anvil runtime matrix` 的 gate 不通过
+
+`missing` 表示没有 canary；`stale` 表示当前 CLI 版本没有 canary；`failed` 表示当前版本
+canary 失败。先运行 `anvil sandbox self-check`，检查 runtime 路径/版本/登录态，再重新
+生成矩阵；不要手工写 `runtime_canaries`。
+
+### 打包版蓝绿升级被拒绝
+
+`dev/scripts/upgrade_dist.sh` 检测到 7317 仍有响应时会拒绝执行。先停旧后端，确认没有
+Agent 子进程，再运行脚本；迁移失败会恢复旧 dist 与数据备份。
+
 ## 工作流步骤一直 running / 委派不唤醒 / subagent 显示中断
 
 **步骤 running 但 nudge_count 一直是 0**
@@ -634,3 +715,227 @@ Select-String -Path .\log\anvil.log -Pattern 'tracker|http id=|ERROR|Traceback'
 - `run_subagents` 只是观测：turn 结束、进程退出、daemon 重启、上下文切换都会把仍
   running 的子代理标 `interrupted`，这是预期语义；Anvil 不负责其跨 turn 存活。
 - 需要跨 turn 的结果应写入 step summary/evidence，或改用委派工单。
+
+---
+
+## 执行沙箱与 PoC
+
+### 角色 Bash 工具报 `EPERM: operation not permitted, mkdir '/private/tmp/claude-501/...'`
+
+- v1.62.1 起角色环境设置 `CLAUDE_CODE_TMPDIR` 指向沙箱实例 tmp，并剥掉宿主会话变量；
+  正常不会再出现。
+- 仍出现时：确认版本 ≥ 1.62.1；重启后端；执行 `anvil sandbox self-check` 查看
+  `host_session_env` 与 `profile_preflight`；不要用 `host-unsafe` 绕过。
+- 若升级了 Claude Code CLI 后复现，说明临时目录契约变化，需要重跑金丝雀并更新兼容性矩阵。
+
+### 严格档 PoC 返回 409 `strict_sandbox_unavailable`
+
+- macOS/Linux：安装并启动 Docker Desktop/OrbStack/Podman，`docker info` 可用后重试；
+  首次作业会本地构建 `anvil-toolchain:1.60.0`（需要一次联网）。
+- Windows：确认 `wsl -l -v` 目标发行版 VERSION=2；`anvil sandbox status` 应显示
+  `strict.backend=wsl_direct`。若不可用，检查 `strict.detail` 中的工具探测错误。
+  `anvil sandbox provision --consent` 在 `wsl_direct` 下是 no-op，不再安装
+  bubblewrap 或创建 `anvil-sbx`。
+- 检查 `anvil sandbox status` 的 `strict.detail` 与 `warnings`；`host-unsafe` 下严格档
+  默认仍不执行。
+
+### WSL2 直跑探测失败 / 工具缺失
+
+- `strict.detail` 会指出缺失的工具或探针失败。WSL 内需预装 `unshare`、`setpriv`、
+  `prlimit`、`mount`、`setsid`、`ps`、`tar`、`cp`、`bash`、`timeout`、`wslpath`、
+  `test` 等；Anvil 不会自动安装或修改发行版。
+- **v1.72.1+ 使用 `wsl.exe --exec` 直接执行 argv**：`--` 只停止选项解析，参数仍会
+  被 WSL 默认 shell 二次展开，是“工具已安装却判缺失/含变量脚本损坏”的根因。
+- 以 root 手工确认 namespace 可用：
+  `wsl -d <distro> -u root --exec unshare --mount --pid --fork --mount-proc --kill-child --propagation private -- true`。
+- 产物为空时先看作业 evidence 的 `runner.export_error` 与
+  `logs/export-error.txt`；v1.72.1+ 不再把 `tar ... .` 的 `./` 根目录成员判为不安全。
+- `/mnt` 在作业内被空 tmpfs 覆盖，`/mnt/c` 不可见是预期行为。需要 Windows 侧文件或
+  测试代码时，在 PoC spec 的 `inputs` 中声明相对路径；未声明 `inputs` 的旧 spec 仍走
+  全量快照兼容。
+- Windows 直跑**不做网络隔离**；动态验证需要访问对端设备时使用 WSL 宿主网络。
+  若对端不可达，检查 WSL 网络/防火墙，而不是寻找断网开关。
+- 作业退出、取消或后端重启后，Anvil 会清理 `/var/lib/anvil/jobs/anvil-poc-*`；
+  若发现残留，先确认对应进程已结束，再手工删除该作业目录。
+
+### 角色执行被阻止 / 想临时恢复旧行为
+
+- v1.60 默认 `ANVIL_SANDBOX=enforce`。底座缺失时 standard 档会降级 Host 并显示能力
+  横幅；需要完全关闭沙箱时显式设置 `ANVIL_SANDBOX=host-unsafe`（审计 + 常驻警示，
+  仅排障用）。
+- **Windows standard 当前只提供 Job Object 的进程树/进程数/Job 内存上限**；
+  文件写范围、敏感文件读拒绝和网络限制尚未实现。界面显示「写范围未强制」是当前
+  能力缺口，不是临时故障；不要依赖 standard 执行不可信代码，改用严格档 PoC。
+
+### Windows 打包版角色无法启动 / Job launcher 失败
+
+- 检查 `%TEMP%\anvil-sandbox-launcher.log` 是否有 `pywin32 unavailable` 或
+  `job setup failed`；安装 `pywin32`（或后端 `windows` extra）后重启。
+- 源码/pip 安装（v1.68.1+）以**绝对脚本路径**启动
+  `anvil/sandbox/launcher.py`，任务 cwd 和金丝雀 probe cwd 里不再需要能
+  import `anvil`。若日志仍出现
+  `ModuleNotFoundError: No module named 'anvil'`，说明跑的是旧版本
+  （`python -m anvil.sandbox.launcher`），优先升级到 v1.68.1。
+- 旧版本临时绕过（仅限源码/Python 安装）：让后端包可被 import，例如
+  `pip install -e dev/backend`，或在启动 anvil 前把 `dev/backend` 加入
+  `PYTHONPATH`，然后重启服务。冻结包不适用这一绕过。
+- 冻结（PyInstaller）打包版没有独立的 launcher 脚本，会明确报
+  「打包版 launcher 尚未支持，请使用源码/Python 安装」，不会静默再起一个
+  server。该路径需要专用 launcher exe；在 Windows QA 机验证修复前不要升级
+  生产 Windows 实例。
+- Job Object 建立失败会降级为普通子进程：没有进程树/内存/进程数限制，也没有
+  Windows 资源采样。此时应停止角色执行，不要假定 standard 档仍有资源隔离。
+
+### 沙箱 HOME 重定向后 Claude/Codex 登录态丢失
+
+- 任务 run 的 `HOME` 指向 `<workspace>/.anvil/home`，宿主 `~/.claude` / `~/.codex`
+  不再可见。
+- **Codex（v1.72.1+）**：Anvil 会把宿主 `CODEX_HOME`（未设置时取
+  `%USERPROFILE%\.codex` / `$HOME/.codex`）作为路径透传给沙箱子进程；只透传路径，
+  不复制 `config.toml` / `auth.json`。目录不存在时不会设置 `CODEX_HOME`，否则 Codex
+  会直接报错。`CODEX_API_KEY` / `CODEX_ACCESS_TOKEN` 继续继承。
+- **Windows v1.68.4+（推荐给 settings 用户）**：如果 Claude Code 的网关/token
+  配置写在宿主 `%USERPROFILE%\.claude\settings.json` / `settings.local.json` 的
+  `env` 里，后端不需要再设环境变量；Anvil 会直接读取并桥接
+  `ANTHROPIC_*`、`CLAUDE_CODE_OAUTH_TOKEN`、`API_TIMEOUT_MS` 等到沙箱 Claude
+  子进程。`settings.local.json` 覆盖 `settings.json`。只要后端与 Claude Code 用
+  同一个 Windows 用户启动即可。v1.68.4 兼容 UTF-8 BOM。
+- 也可以在启动后端的终端显式设置持久网关凭证（`ANTHROPIC_BASE_URL`、
+  `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`）；
+  显式 env 原样透传且优先级最高。会话级 `http://127.0.0.1:<port>` 本地代理会随
+  会话失效，不建议写死给后端长期用。
+- 没有代理/API env 时，才回退到读取
+  `%USERPROFILE%\.claude\.credentials.json`（或 `CLAUDE_CONFIG_DIR\.credentials.json`）
+  的 `claudeAiOauth.accessToken`，注入 `CLAUDE_CODE_OAUTH_TOKEN`。
+- 策略 digest 含环境契约版本，升级后旧 canary 缓存会自动失效并重跑一次。
+- 仍然报 `Not logged in` 时：确认宿主的本地代理已启动、settings 文件路径与启动
+  后端的是同一个 Windows 用户；`127.0.0.1` 代理只在 Windows 宿主可用（WSL 严格档
+  内需要换 host 网关地址）。`host-unsafe` 可临时恢复旧行为。
+- **宿主 Codex 会话标记**：`CODEX_SESSION_ID`、`CODEX_THREAD_ID`、
+  `CODEX_TOOL_CALL_ID`、`CODEX_CI`、`CODEX_SANDBOX*`、`CODEX_PERMISSION_PROFILE`
+  不会传给子 CLI；需要额外清洗时设置 `ANVIL_SANDBOX_STRIP_ENV`（逗号/空白分隔）。
+- **“Registered Core” 不是环境变量**：它是 Windows sandbox-service 对已注册包身份
+  的措辞，没有同名宿主变量可清洗。Windows desktop app 沙箱后无法执行 shell 对应
+  openai/codex issue #62397；v1.72.1+ 的 Codex 派发使用
+  `--dangerously-bypass-approvals-and-sandbox`，若仍失败请提供真机 `codex --version`
+  与父进程环境。
+- 安全边界：token 会进入沙箱环境，standard Windows 不是文件/网络安全边界；不可信
+  代码必须走 WSL 严格档。
+- 角色会话 transcript 迁移失败时会自动改用 CIC 新会话，不会直接失败 run；审计出现
+  `sandbox.session_unavailable` 属预期。
+
+### PoC 作业 `failed` 且 `failure_reason=sandbox_timeout/resource_*`
+
+- `sandbox_timeout`：作业超时（spec `resources.timeout_seconds` 或单命令超时）已杀树。
+- `sandbox_resource_rss/pids/disk`：supervisor 超限杀树；调大 spec 资源或缩小输入。
+- `sandbox_build_failed`：prepare/build 阶段非零退出；看 `anvil poc logs <JOB>`。
+- `sandbox_expectation_failed`：`expect` 与实际 exit/signal/stdout 不符；PoC 需要预期
+  崩溃时写 `{"phase":"run","signal":"SIGSEGV"}`。
+- 以上失败都不自动重试；修正后新建作业。
+
+### MCP 探针失败但命令在宿主可运行
+
+- v1.60 探针在 standard 沙箱内启动，`HOME/TMP` 指向临时 prober 目录；依赖宿主
+  `~/.claude`、宿主绝对路径写权限或网络的 MCP server 需要显式配置或在
+  `host-unsafe` 下排查。
+- 探针失败不会影响角色主流程；检查 `data/sandbox/probes` 是否有残留（正常应被清理）。
+
+---
+
+## 验收检查与判定（v1.62）
+
+v1.62 的验收证据只由引擎产生：scope 提交结构化切片 spec 后，引擎在 base 上跑红、
+verify 上跑绿，decide 逐项记录 `met / unmet / n.a.`。常见 409/失败与处理：
+
+### `slice_spec_required`
+
+- 原因：slice scope 步骤没有提交 `--slice-spec-file`，或 replan 后尚未重新提交 spec。
+- 处理：用 `anvil step submit <wf> <scope-step> --slice-spec-file spec.json` 重新提交。
+  spec 顶层字段：`acceptance`、`seam`、`out_of_scope`、`contract`、`deliverables`、
+  `stubs`；每个验收项需要稳定的 `id`、`kind`、`criterion` 与结构化 `verification`。
+
+### `slice_spec_unlockable`
+
+- 原因：spec 结构可解析但无法锁定。最常见是 `command` 验收项没有声明断言失败
+  `exit_code`（或既无 `cmd` 也无 `argv`）。
+- 处理：按错误指出的 `acceptance[i]` 补 `verification.exit_code` 与 `cmd`/`argv`；
+  test 项需提供 `verification.pytest.paths`；file_assert 需提供 `verification.path`。
+  `manual` 项不需要引擎执行，但必须能被 decide 判定。
+
+### `lock_violation` / `lock_scope_conflict`
+
+- 原因：execute 改动了锁定集合（测试文件、运行器配置段、独立 runner 配置、测试依赖组、
+  stub 签名），或在检查目录新增文件；`lock_scope_conflict` 表示该片 `scope_paths`
+  与锁定集合相交。
+- 处理：execute 只填实现，不改签名、测试与配置。范围/验收确需调整时走
+  `anvil step replan`，不要直接改文件绕过锁定。stub 签名变化按 AST 哈希检测；
+  只改函数体不改签名是允许的。
+
+### `verdict_unknown` / `acceptance_unmet`
+
+- 原因：decide 通过时仍有验收项状态为 `unknown` 或 `unmet`。`unknown` 通常是引擎
+  test/command/file_assert 项没有拿到绿跑结果（检查未跑、harness 错误或环境不一致）；
+  `unmet` 是引擎明确判定未满足，或 manual 项被判 `unmet`。
+- 处理：先看 `anvil check result <JOB>` 与 `anvil workflow ledger <wf> --json`，
+  区分“检查没跑起来”和“真的没过”。manual 项补 `--verdicts-file`；
+  引擎项不能手工覆盖，需要先让绿跑成功。确需改验收口径走 `step replan`。
+
+### `brief coverage`（草案创建/编辑/审批 409）
+
+- 原因：任务有已确认简报，但某条 acceptance 没有被任何静态步骤 / loop 阶段 /
+  step-level loop body 的出口准则覆盖，也没有在草案根级 `deferred` 写明理由。
+- 处理：让 Cindy 把该验收映射到 step/loop 阶段的 `acceptance`（原文或 `brief_refs`
+  序号），或在草案根级写 `deferred:[{acceptance|ref, reason}]`。模板直接套用时，
+  human 可以 `acknowledge_uncovered=true` 明确越过；agent 草案不能自带该标记。
+- 注意：切片计划不回看简报；不要要求切片角色引用简报。
+
+### `plan_gate_blocked`
+
+- 原因：`plan_slices` 人工门开启时，评审包缺 `slices` 列表，或 Brief 覆盖矩阵校验
+  未通过（有 Brief acceptance 既未被切片覆盖也未被显式 deferred，或 non-goals 与
+  out-of-scope/scope_paths 冲突）。
+- v1.65.0：覆盖来源包括 workflow 层（静态步骤 / loop 阶段的出口准则，
+  `source=workflow`）与草案根级 `deferred`；human 在模板套用时明确知会的缺口显示为
+  `source=acknowledged`。
+- 处理：补齐 `plan_json` 的切片与 `deferred` 理由，重新提交 plan；若简报应由 Cindy
+  在 workflow 层覆盖，驳回草案让其补充 step/loop 阶段的 acceptance，而不是让切片
+  回引简报。
+
+### `replan_weakening_requires_human` / `replan_limit_escalated`
+
+- `replan_weakening_requires_human`：这次 replan 删除了检查、把检查降为 `manual`，
+  或修改断言但没有新的红证据。必须由 human 批准（`--approve` 或 human 身份）。
+- `replan_limit_escalated`：同一片已经 replan 过一次；第二次必须人工批准。
+- 处理：提供新的 `--red-evidence <job-id>` 证明断言仍成立，或由 human 确认弱化。
+  replan 后 scope 与下游回到 `pending`，必须重新提交 spec 并重跑红校验。
+
+### 检查作业失败 `failure_reason`
+
+| `failure_reason` | 含义 | 处理 |
+|---|---|---|
+| `check_failed` | 断言失败（exit 非 0 且不是 harness 错误） | 目标行为未满足；正常红/失败 |
+| `check_signal` | 被信号终止 | 看 `anvil check logs <JOB>`；崩溃/OOM/外部 kill |
+| `check_timeout` | 超时 | 调大 spec 超时或缩小检查范围；超时不算合法红 |
+| `check_error` | harness/执行错误（导入、收集、用法、环境） | 修检查或环境，不消耗 fix 预算 |
+
+### `collected_count_regressed`
+
+- 原因：绿跑收集到的测试数少于红跑基线，或新增了 skip（pytest 退出码 0 也判失败）。
+  常见于删测试、`importorskip` 静默跳过、改 pytest 配置或插件未加载。
+- 处理：恢复测试或显式声明所需插件（spec 中 `verification.pytest.plugins`）；
+  不要通过减少测试数让检查“变绿”。
+
+### 环境/依赖不匹配
+
+- 绿跑前引擎要求基础环境哈希（镜像 digest、runner 命令、环境变量）与红跑一致；
+  不一致时拒绝绿跑、该检查保持 `unknown`。先确认两次运行使用同一镜像/runner/环境变量。
+- 生产依赖变化会记录 delta 并在 base 代码 + 新依赖集上重跑反事实检验：
+  变成通过 → 检查失效；变成 harness 错误 → 升级人工。
+- 测试依赖闭包变化（`dependency_test_closure_changed`）与 `pytest11` entry point
+  变化会升级人工；不要当作普通通过。
+
+### HTTP 429（检查作业队列配额）
+
+- 原因：该任务的检查作业排队/运行数达到配额上限。
+- 处理：等现有作业结束，或 `anvil check cancel <JOB>` 取消不再需要的作业；
+  不要并发刷单。429 是临时状态，不是检查失败。

@@ -1,8 +1,276 @@
 # 运维、打包与数据管理
 
+> 作者 / 维护者：ikaruga 00818083
+
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
-## 升级到 v1.51.1
+## 升级到 v1.72.1（WSL/产物导出与 Codex 自检修复）
+
+1. 停止后端并备份 `data/`（`tar -czf` 或 `anvil upgrade --backup`）。
+2. 更新代码/安装包并重建前端：
+   ```bash
+   cd dev
+   pip install -r backend/requirements.txt
+   pip install -e agentcli
+   cd frontend && npm run rebuild
+   ```
+3. 重启后端；**无 schema 变化**，不需要迁移。
+4. 自检：
+   ```bash
+   anvil --version                    # 预期 anvil 1.72.1
+   anvil sandbox self-check --force   # 环境契约已 bump，刷新金丝雀证据
+   anvil upgrade --doctor
+   ```
+5. 行为变化（详见 `docs/v1.72.1-release.md`）：
+   - WSL2 直跑统一使用 `wsl.exe --exec`，含中文/空格/`$`/引号的路径不再被
+     WSL 默认 shell 二次展开。
+   - 产物导出接受 `tar -C out -czf - .` 的根目录成员；导出/解包失败出现在
+     作业 evidence 的 `runner.export_error`。
+   - 新增 Codex 金丝雀适配器；宿主 `CODEX_HOME` 路径透传，不复制认证文件。
+   - 兼容矩阵只认可当前 `ENV_CONTRACT_VERSION` 的金丝雀证据。
+6. 环境契约版本变化会改变 `policy_digest`，升级后角色运行时可能重建一次；
+   Windows + WSL2 真机冒烟清单见发布说明。
+7. 回滚：停止后端，恢复升级前备份与旧代码、重建前端后启动；无 schema 版本差异。
+
+## 升级到 v1.72.0（交付件核心优先与 finding 产物归位）
+
+1. 停止后端并备份 `data/`（`tar -czf` 或 `anvil upgrade --backup`）。
+2. 更新代码/安装包并重建前端：
+   ```bash
+   cd dev
+   pip install -r backend/requirements.txt
+   pip install -e agentcli
+   cd frontend && npm run rebuild
+   ```
+3. 重启后端。`schema.version` 由 `3` 升到 `4`，迁移前会自动在线备份，并幂等
+   给 `task_deliverables` 增加 `finding_id` 列与
+   `idx_task_deliverables_finding` 索引。一般无需手动 `anvil upgrade --migrate`；
+   第 1 步的手动备份仍建议保留。
+4. 复核版本与运行态：
+   ```bash
+   anvil --version           # 预期 anvil 1.72.0
+   anvil upgrade --doctor
+   ```
+5. 行为变化（详见 `docs/v1.72.0-release.md`）：
+   - 交付件读模型新增 `category`（core/process）与 `core_count` / `process_count`
+     / `by_category`；显式登记、切片声明、设计/契约产物、URL 证据算核心，其余
+     step evidence 文件算过程文件。
+   - 显式交付件可用 `--finding <id>` 关联 finding，`update --no-finding` 解除；
+     任务交付件页不再列出 finding 关联条目。
+   - 新增 `GET /api/v1/tasks/{tid}/findings/{fid}/artifacts`，只按 `finding_id`
+     归集该 finding 的交付件与 POC 作业产物。
+   - 删除 finding 只解绑交付件（`finding_id` 置空），不删除条目或 POC 作业。
+   - 附带修复：任务简报长文本换行，强度/形态控件不再换行；loop 规划要求显式
+     `body`，缺 body 直接报错，不再套默认阶段模板。
+   - 迁移只向前；v1.71 代码不能直接打开 `schema.version=4` 的新库。
+6. 回滚：停后端，把 `data/backups/anvil-pre-upgrade-*.db` 恢复为
+   `data/anvil.db`，删除同目录 `anvil.db-wal` / `anvil.db-shm`，切回旧代码并重建
+   前端后启动。
+
+## 升级到 v1.71.0（契约收口、单写者状态与按任务并发）
+
+1. 停止后端并备份 `data/`（`tar -czf` 或 `anvil upgrade --backup`）。
+2. 更新代码/安装包并重建前端：
+   ```bash
+   cd dev
+   pip install -r backend/requirements.txt
+   pip install -e agentcli
+   cd frontend && npm run rebuild
+   ```
+3. 重启后端。`schema.version` 由 `2` 升到 `3`，迁移前会自动在线备份，并幂等
+   执行 `slice_key` → `cycle_key` backfill、把 `role_inbox_cursors` 主键重建为
+   `(role_slug, task_id, cycle_key)`、重跑 v1.70 的增量索引/列。一般无需手动
+   `anvil upgrade --migrate`；第 1 步的手动备份仍建议保留。
+4. 复核版本与运行态：
+   ```bash
+   anvil --version           # 预期 anvil 1.71.0
+   anvil upgrade --doctor
+   anvil runtime matrix
+   ```
+5. 行为变化（详见 `docs/v1.71.0-release.md`）：
+   - **唯一破坏性变更**：移除 `slice_key` 输入。HTTP 请求体/查询参数传
+     `slice_key` 返回 422 并提示改用 `cycle_key`；CLI 的 `--slice` 已移除，
+     改用 `--cycle`。`--slice-spec-file` 保留（它是真正的切片 spec）。
+   - workflow 生命周期锁默认改为 per-task（`ANVIL_WORKFLOW_LOCK_SCOPE=task`），
+     无关任务可并行；同一任务仍串行，跨进程 per-task DB lease 不变。
+   - 旧 `slice_key` 列在 1.7x 内**只读保留**，旧任务/run/workflow 继续可用；
+     1.8x 才做数据模型切割。迁移只向前，回滚依赖升级前备份。
+   - 模块拆分与测试治理不改变外部契约；公开响应不再返回 `*_slice_key` 字段。
+6. 临时回退旧路径（保留一个 release）：
+   ```bash
+   ANVIL_WORKFLOW_LOCK_SCOPE=global anvil ...   # 回到进程级全局生命周期锁
+   ```
+   `ANVIL_STRICT_STATE_CAS`、`ANVIL_WORKFLOW_LOCK_PREPARE_OUTSIDE` 等 v1.70
+   开关继续有效；锁作用域需在启动前设置并重启服务。
+7. 回滚：停后端，把 `data/backups/anvil-pre-upgrade-*.db` 恢复为
+   `data/anvil.db`，删除同目录 `anvil.db-wal` / `anvil.db-shm`，切回旧代码并重建
+   前端后启动。
+
+## 升级到 v1.70.0（架构优化：正确性、性能与结构）
+
+1. 停止后端并备份 `data/`（`tar -czf` 或 `anvil upgrade --backup`）。
+2. 更新代码/安装包并重建前端：
+   ```bash
+   cd dev
+   pip install -r backend/requirements.txt
+   pip install -e agentcli
+   cd frontend && npm run rebuild
+   ```
+3. 重启后端。`schema.version` 由 `1` 升到 `2`，迁移前会自动在线备份，并幂等
+   补齐三个热路径索引（activities / audit / token_usage）、
+   `context_manifests.overrun_chars` 与 sandbox canary 的 `env_contract` 列。
+   一般无需手动 `anvil upgrade --migrate`；第 1 步的手动备份仍建议保留。
+4. 复核版本与运行态：
+   ```bash
+   anvil --version           # 预期 anvil 1.70.0
+   anvil upgrade --doctor
+   anvil runtime matrix
+   ```
+5. 行为变化（详见 `docs/v1.70.0-release.md`）：
+   - `GET /system/reconcile` 现在仅 human 可读；`GET /action-cards` 对 run 级
+     token 只返回绑定任务的卡片。
+   - SSE 改为事件驱动并新增 `GET /api/v1/events/stats`；低频兜底轮询仍保留。
+   - 稳态对账只读；陈旧 run/workflow 需人工通过治理页或
+     `POST /system/reconcile/repair` 显式修复。
+   - 升级后首次恢复的 run 会按当前环境契约重跑 canary 证据。
+6. 临时回退旧路径（保留一个 release）：
+   `ANVIL_SQLITE_SYNC=FULL`、`ANVIL_WORKFLOW_LOCK_PREPARE_OUTSIDE=0`、
+   `ANVIL_SCHEDULER_RECONCILE_AUTO_REPAIR=1`。
+7. 回滚：停后端，把 `data/backups/anvil-pre-upgrade-*.db` 恢复为
+   `data/anvil.db`，删除同目录 `anvil.db-wal` / `anvil.db-shm`，切回旧代码并重建
+   前端后启动。
+
+## 升级到 v1.65.0（工作流入口/出口准则与简报覆盖门禁）
+
+1. 停止后端并备份 `data/`；
+2. 更新代码/安装包并重启后端；本版无数据库迁移，不需要 `anvil upgrade --migrate`；
+3. 重新构建前端：`cd dev/frontend && npm run rebuild`；
+4. 已有 pending workflow 草案若未覆盖已确认简报，审批会返回 409；驳回后让 Cindy 按新
+   准则重规划，或在模板直接套用时由 human 明确 `acknowledge_uncovered`；
+5. 可运行 `anvil upgrade --doctor` 复核运行态；本版不改变 schema。
+
+## 升级到 v1.62.1（角色运行时临时目录修复）
+
+1. 停止后端并备份 `data/`；
+2. 更新代码/安装包并重启后端；本版无数据库迁移；
+3. 执行 `anvil sandbox self-check`：`host_session_env` 非空表示后端从 agent shell 启动；
+   角色环境会自动清洗，建议用独立终端启动后端；
+4. 角色 Bash 临时目录现在由 `CLAUDE_CODE_TMPDIR` 指向沙箱实例 tmp；standard/strict 均可。
+   `CLAUDE_CODE_TMPDIR` 未在 Claude Code 官方文档中，按 CLI 版本绑定；升级 CLI 后重跑金丝雀。
+
+## 升级到 v1.62.0（验收检查与运行上限）
+
+1. 停止后端并备份 `data/`；
+2. 更新代码/安装包，重新执行 `pip install -r backend/requirements.txt` 与
+   `pip install -e agentcli`；
+3. 重启后端。`init_schema` 幂等补齐检查作业、切片 spec/锁定、逐项判定与检查台账
+   所需字段/表，无需手工迁移；
+4. 重新构建前端：`cd frontend && npm run rebuild`；
+5. 验证 `anvil --version` 为 `1.62.0`，并运行 `anvil check template` 与
+   `anvil workflow ledger <wf> --json` 确认新命令可用。
+
+**检查作业与沙箱**：`anvil check` 作业在 standard 档执行，默认 `network=none`。
+需要联网、放宽资源或非默认镜像时按 ADR-0003 由 human 批准；严格档准备与清理见下节。
+Agent 只能对自己绑定的任务创建/读取检查作业，任务队列配额满时返回 HTTP 429。
+
+**检查台账**：`anvil workflow ledger <wf> [--json]` 只读汇总 `N_total`、
+`N_qualified`、有效红、harness 错误红、可机械化占比、假通过输入、人工返工、
+human authority 片占比与 replan/弱化计数。台账只由引擎写入，不接受 agent 覆盖。
+
+**运行上限（环境变量，重启生效）**：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `ANVIL_DIFF_CAP_LINES` | `400` | 每片 diff 行数上限；`0`=不限。超限升级人工，不硬失败 |
+| `ANVIL_TASK_DURATION_CAP_SECONDS` | `0` | 每任务总时长上限（秒）；`0`=只记录、不升级 |
+| `ANVIL_RUN_CAP_ENFORCE` | `1` | `1`=超限升级人工；`0`=只记录不执行（试点阶段一） |
+
+diff 上限初始为 400 行占位，试点阶段一按 P90 重算；时长上限在阶段二基线运行后定值。
+超限只会进入人工收件箱，不会直接判失败。
+
+**依赖与环境**：生产依赖允许变化但会记录 delta，verify 前在 base 代码 + 新依赖集上
+重跑反事实检验：变成通过判检查失效，变成 harness 错误升级人工；测试依赖闭包变化
+与基础环境哈希不一致同样升级人工。升级后首次绿跑若报环境不一致，先确认红跑与绿跑
+使用同一镜像/runner/环境变量，再重新跑红。
+
+## 升级到 v1.60.0（执行沙箱）
+
+1. 停止后端并备份 `data/`；
+2. 更新代码/安装包，重新执行 `pip install -r backend/requirements.txt` 与
+   `pip install -e agentcli`；
+3. 重启后端。`init_schema` 幂等新增 `sandbox_instances`、`sandbox_jobs`、
+   `sandbox_job_phases`、`sandbox_job_artifacts` 与 `tasks.sandbox_json`；
+4. 重新构建前端：`cd frontend && npm run rebuild`；
+5. 验证 `anvil --version` 为 `1.60.0`，并运行 `anvil sandbox status`；
+6. 按需准备严格档底座（见下节）；缺底座时普通角色仍走 standard 档，PoC 会返回
+   409 `strict_sandbox_unavailable`。
+
+> v1.60 默认启用沙箱。`ANVIL_SANDBOX=host-unsafe` 只用于排障：会关闭写范围/读拒绝，
+> 审计并常驻警示；生产不要设置。
+
+## 执行沙箱准备与清理
+
+严格档（strict）是**可选**的：普通任务派发只需要标准档运行时金丝雀通过，严格档仅用于
+PoC/动态验证；严格档未启用不会阻断普通任务派发。
+
+- Windows 上 Claude Code 把网关/token 写在宿主
+  `.claude/settings.json` / `settings.local.json` 的 `env` 时，canary/角色启动会
+  直接读取并桥接 `ANTHROPIC_*`、`CLAUDE_CODE_OAUTH_TOKEN`、`API_TIMEOUT_MS` 等，
+  不需要给后端重复设置环境变量；`settings.local.json` 覆盖 `settings.json`。
+  只要后端与 Claude Code 用同一个 Windows 用户启动。v1.68.4 兼容 UTF-8 BOM。
+- 也可以在启动后端的终端显式设置持久网关凭证（`ANTHROPIC_BASE_URL`、
+  `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`），
+  显式 env 原样透传、优先级最高。会话级 `127.0.0.1` 代理不建议长期写死。
+- 没有 settings/env 凭证时才回退到宿主
+  `%USERPROFILE%\.claude\.credentials.json` 的 OAuth token。
+  token 会进入沙箱进程，standard 档不是安全边界；不可信代码用 WSL 严格档。
+  WSL 内 `127.0.0.1` 指向 WSL 自身，需要改用宿主网关地址。
+- 目录：`data/sandbox/instances`（角色实例/探针）、`data/sandbox/jobs`（严格档作业）、
+  `data/sandbox/probes`（MCP 探针临时 home）。这些目录都不应提交到 Git。
+- **Windows standard**：命名 Job Object 提供进程树回收、进程数上限（256）与 Job
+  内存上限（4096 MiB）。**文件写范围、敏感文件读拒绝、网络限制当前未实现**；
+  AppContainer/受限令牌的写/读隔离仍是 pending。standard 只能视为可信本地模式的
+  资源隔离，不是安全边界；不可信代码必须使用 strict。
+- **macOS/Linux 严格档**：安装 Docker Desktop/OrbStack/Podman 并启动。首次 PoC 会按
+  `backend/anvil/sandbox/images/toolchain.Dockerfile` 本地构建
+  `anvil-toolchain:1.60.0` 并缓存；删除该镜像可在下次作业时重建。
+  `docker info` 可用后 `anvil sandbox status` 会显示 `strict.backend=docker`。
+- **Windows 严格档（WSL2 直跑，可选）**：启用 WSL2 并保留默认发行版（`wsl -l -v`
+  显示 VERSION 2），或设置 `ANVIL_WSL_DISTRO` 指定发行版。严格档直接在 WSL2 中
+  运行 PoC，不再安装 bubblewrap、不再创建专用用户，也不需要 root provisioning。
+  WSL 内需预装 `unshare`、`setpriv`、`prlimit`、`mount`、`setsid`、`ps`、`tar`、
+  `cp`、`bash`、`timeout` 等工具；工具缺失时作业会明确失败，Anvil 不会自动安装。
+  `anvil sandbox status` 显示 `strict.backend=wsl_direct` 即表示探测通过。
+  作业会在独立 mount/pid namespace 中把 `/mnt` 覆盖为空 tmpfs（`/mnt/c` 不可见），
+  `/src`、`/job` 只读，`/scratch`、`/out` 可写，以 UID 65534 运行；退出、取消或
+  后端重启后清理 WSL 内作业目录。**Windows 直跑不做网络隔离**，动态验证使用 WSL
+  宿主网络访问对端设备。**Windows 真机 live WSL2 作业验收仍未自动化**；打包版还需
+  确认 `anvil-sandbox-launcher`/Job Object 在冻结 exe 下可启动。
+- **清理**：任务归档/删除时会取消活跃作业并删除其作业目录（保留 DB 元数据/evidence/
+  sha256）；调度器每日清理过期作业（默认 180 天）与实例目录（默认 7 天）。手工清理
+  只应删除终态作业目录；不要删除 `data/sandbox` 根或 DB 行。
+- **验证**：macOS `ANVIL_SANDBOX_IT=1 pytest tests/test_sandbox_seatbelt.py`；
+  Docker `ANVIL_SANDBOX_IT=1 pytest tests/test_sandbox_docker.py`。Windows 按
+  `docs/superpowers/specs/2026-11-28-windows-sandbox-qa.md`（本地）执行真实链路验收。
+
+### Windows 严格档（WSL2 直跑，可选）
+
+严格档未启用不影响普通任务派发。Windows 主机只需确认 WSL2 和工具链已就绪：
+
+```powershell
+wsl -l -v                            # 确认目标发行版的 VERSION 为 2
+anvil sandbox status                 # strict.backend 应为 wsl_direct
+anvil sandbox self-check --force     # 忽略缓存，真实启动运行时执行一次 Bash 金丝雀
+```
+
+`anvil sandbox provision --consent` 仍保留为兼容入口，但在 `wsl_direct` 下是 no-op：
+不会以 root 安装软件包、不会创建 `anvil-sbx`，只返回成功。严格档工具链由用户在 WSL
+内自行准备；不要依赖 Anvil 自动安装。`/mnt` 会被空 tmpfs 覆盖，因此 PoC 不能读取
+Windows 盘；需要的文件或测试代码应在 PoC spec 的 `inputs` 中声明，Anvil 只复制这些
+相对路径，未声明 `inputs` 的旧 spec 仍使用全量快照兼容。Windows 直跑不做网络隔离，
+动态验证可直接访问对端漏洞设备。
+
+## 升级到 v1.51.1（历史）
 
 源码安装（editable）：
 
@@ -90,6 +358,44 @@ cd C:\path\to\aliceAgent\dev\dist\anvil-dist
 - Agent 运行时会反向调用 `anvil`，所以要把 `anvil-dist` 目录加入 PATH（或在 Agent 的 shell 中可用），否则角色无法认领/提交任务；
 - 打包后的前端已内嵌，无需 Node.js。
 
+### 打包版蓝绿升级
+
+1. 停后端，确认没有 Agent 子进程；
+2. 准备新版本 `anvil-dist`（并行安装到另一个目录）；
+3. 运行升级助手（先备份数据、换目录、再迁移）：
+
+```bash
+dev/scripts/upgrade_dist.sh <新 anvil-dist> <当前 anvil-dist> [data-dir]
+```
+
+助手会备份 `data/` 到 `data/backups/upgrade-<UTC>.tgz`，把旧目录保留为
+`<当前 anvil-dist>.pre-upgrade-<UTC>`，并执行 `anvil upgrade --migrate`；迁移失败
+自动恢复旧目录。成功后启动新 `anvil-server`，检查 UI、`anvil upgrade --doctor`
+与 `anvil runtime matrix`，确认无误再删除旧目录。
+
+回滚：停新后端，把旧目录移回原位置，并按「数据库 schema 升级与回滚」恢复
+`anvil-pre-upgrade-*.db`（如迁移已写入）。
+
+### 容器化升级
+
+数据卷必须在镜像之外，升级不覆盖 `/data`：
+
+```bash
+# 1) 一次性迁移 job（新镜像）
+docker run --rm -v anvil-data:/data -e ANVIL_DATA_DIR=/data \
+  <registry>/anvil:<new-version> anvil upgrade --migrate
+
+# 2) 启动新版本，保留旧容器用于回滚
+docker run -d --name anvil-new -p 7317:7317 -v anvil-data:/data \
+  <registry>/anvil:<new-version>
+curl -fsS http://127.0.0.1:7317/api/v1/control/freeze
+
+# 3) 通过后停旧容器；失败则停新容器，恢复迁移前备份并启动旧镜像
+```
+
+容器健康检查使用 `/api/v1/control/freeze`（只读、无需 token）；迁移 job 失败时
+不要启动新镜像。
+
 ---
 
 ## 数据备份、迁移与重置
@@ -111,6 +417,44 @@ cd C:\path\to\aliceAgent\dev\dist\anvil-dist
 > `data/backups/anvil-YYYYMMDD.db`，默认保留 7 天（`ANVIL_BACKUP` /
 > `ANVIL_BACKUP_KEEP_DAYS`）。`data/` 已被 `.gitignore` 忽略，**不要提交到 Git**；
 > 若怀疑 token 泄漏，执行 `python dev/scripts/revoke_sessions.py --db data/anvil.db --yes`。
+
+### 数据库 schema 升级与回滚
+
+后端启动时读取数据库中的 `schema.version`：
+
+- 版本与当前构建一致：正常启动；
+- 无版本或旧版本：先把数据库在线备份到 `data/backups/anvil-pre-upgrade-<UTC>.db`，
+  再执行幂等迁移，成功后写回当前版本；
+- 迁移失败：恢复迁移前备份并拒绝启动；
+- 数据库版本高于当前构建：拒绝启动，避免旧代码写坏新 schema。
+
+手动升级（先停后端）：
+
+```bash
+anvil upgrade --check
+anvil upgrade --backup
+anvil upgrade --migrate
+anvil upgrade --doctor
+```
+
+`--doctor` 还会做只读运行态对账：过期角色 token、超过
+`ANVIL_RECONCILE_STALE_HOURS`（默认 24）的 running/suspended run 或 running
+workflow、缺失/禁用 runtime、旧 per-cycle 上下文槽。对账只报告，不改运行态。
+治理页「运行态对账」展示同一份结果；清理过期 token、放弃陈旧 run、终止陈旧
+workflow、清理旧上下文槽必须由 human 明确确认，并写 `reconcile.repair` 审计。
+缺失/禁用 runtime 只报告，需先补装/启用运行时。
+
+发布前检查运行时兼容性：`anvil runtime matrix --json`。`gate.ok=false` 时按
+`missing/stale/failed` 刷新对应 runtime 的沙箱 canary；矩阵只来自 canary 数据，
+不手工维护。
+
+`--check` 发现待迁移或版本过高时返回 3。回滚：停后端，把对应的
+`anvil-pre-upgrade-*.db` 复制回 `data/anvil.db`，删除同目录的 `anvil.db-wal` /
+`anvil.db-shm`，再用旧版本启动。回滚前先确认备份文件可打开：
+
+```bash
+sqlite3 data/backups/anvil-pre-upgrade-YYYYMMDDTHHMMSSZ.db "PRAGMA integrity_check;"
+```
 
 ### 迁移到另一台机器
 

@@ -1,0 +1,187 @@
+"""Local `anvil upgrade` command: check/backup/migrate/doctor (#40)."""
+from __future__ import annotations
+
+import gzip
+import json
+import sqlite3
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from anvil import db
+from anvil_cli.main import app
+
+runner = CliRunner()
+
+
+def _new_db(tmp_path: Path) -> Path:
+    path = tmp_path / "anvil.db"
+    db.connect(str(path)).close()
+    return path
+
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "legacy-db"
+
+
+def _restore_snapshot(tmp_path: Path, name: str = "v1.68.6") -> Path:
+    target = tmp_path / f"{name}.db"
+    with gzip.open(FIXTURES / f"{name}.db.gz", "rb") as src:
+        target.write_bytes(src.read())
+    return target
+
+
+def _set_version(path: Path, value: int) -> None:
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (db.SCHEMA_VERSION_KEY, str(value), "2026-01-01T00:00:00+00:00"))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _invoke(*args: str):
+    return runner.invoke(app, ["upgrade", *args])
+
+
+def _output(result) -> str:
+    return result.output + getattr(result, "stderr", "")
+
+
+def test_check_current_database(tmp_path):
+    path = _new_db(tmp_path)
+    result = _invoke("--check", "--db", str(path), "--json")
+    assert result.exit_code == 0, _output(result)
+    payload = json.loads(result.output)
+    assert payload["current_version"] == db.SCHEMA_VERSION
+    assert payload["expected_version"] == db.SCHEMA_VERSION
+    assert payload["pending"] is False
+
+
+def test_check_pending_database_exits_conflict(tmp_path):
+    path = _new_db(tmp_path)
+    _set_version(path, 0)
+    result = _invoke("--check", "--db", str(path), "--json")
+    assert result.exit_code == 3, _output(result)
+    payload = json.loads(result.output)
+    assert payload["current_version"] == 0
+    assert payload["pending"] is True
+
+
+def test_check_newer_database_exits_conflict(tmp_path):
+    path = _new_db(tmp_path)
+    _set_version(path, db.SCHEMA_VERSION + 1)
+    result = _invoke("--check", "--db", str(path), "--json")
+    assert result.exit_code == 3, _output(result)
+    payload = json.loads(result.output)
+    assert payload["newer"] is True
+
+
+def test_backup_creates_openable_database(tmp_path):
+    path = _new_db(tmp_path)
+    result = _invoke("--backup", "--db", str(path), "--json")
+    assert result.exit_code == 0, _output(result)
+    payload = json.loads(result.output)
+    backup = Path(payload["backup"])
+    assert backup.exists()
+    conn = sqlite3.connect(str(backup))
+    try:
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'"
+        ).fetchone() is not None
+    finally:
+        conn.close()
+
+
+def test_migrate_updates_version_and_creates_backup(tmp_path):
+    path = _new_db(tmp_path)
+    _set_version(path, 0)
+    result = _invoke("--migrate", "--db", str(path), "--json")
+    assert result.exit_code == 0, _output(result)
+    payload = json.loads(result.output)
+    assert payload["current_version"] == db.SCHEMA_VERSION
+    conn = sqlite3.connect(str(path))
+    try:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key=?",
+            (db.SCHEMA_VERSION_KEY,)).fetchone()
+        assert row[0] == str(db.SCHEMA_VERSION)
+    finally:
+        conn.close()
+    assert list((tmp_path / "backups").glob("anvil-pre-upgrade-*.db"))
+
+
+def test_doctor_reports_integrity_and_version(tmp_path):
+    path = _new_db(tmp_path)
+    result = _invoke("--doctor", "--db", str(path), "--json")
+    assert result.exit_code == 0, _output(result)
+    payload = json.loads(result.output)
+    assert payload["ok"] is True
+    assert payload["integrity"] == "ok"
+    assert payload["current_version"] == db.SCHEMA_VERSION
+
+
+def test_doctor_reports_reconciliation_issues(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    path = _new_db(tmp_path)
+    old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, status, started_at) "
+            "VALUES ('R-old','worker','running',?)", (old,))
+        conn.commit()
+    finally:
+        conn.close()
+    result = _invoke("--doctor", "--db", str(path), "--json")
+    assert result.exit_code == 3, _output(result)
+    payload = json.loads(result.output)
+    assert payload["ok"] is False
+    assert payload["reconciliation"]["counts"]["stale_runs"] == 1
+    assert any(c["name"] == "reconciliation" and not c["ok"]
+               for c in payload["checks"])
+
+
+def test_actions_are_mutually_exclusive(tmp_path):
+    path = _new_db(tmp_path)
+    result = _invoke("--check", "--backup", "--db", str(path))
+    assert result.exit_code == 2
+    assert "一次只能" in _output(result)
+
+
+def test_migrate_requires_existing_database(tmp_path):
+    result = _invoke("--migrate", "--db", str(tmp_path / "missing.db"))
+    assert result.exit_code == 2
+    assert "不存在" in _output(result)
+
+
+def test_v1686_snapshot_check_backup_migrate_are_consistent(tmp_path):
+    """#review-B7: a real v1.68.6 DB reports a pending migration, --migrate
+    backs up first, and both --check and the DB agree on version 2."""
+    path = _restore_snapshot(tmp_path)
+
+    check = _invoke("--check", "--db", str(path), "--json")
+    assert check.exit_code == 3, _output(check)
+    check_payload = json.loads(check.output)
+    assert check_payload["current_version"] == 1
+    assert check_payload["expected_version"] == db.SCHEMA_VERSION
+    assert check_payload["pending"] is True
+
+    backup = _invoke("--backup", "--db", str(path), "--json")
+    assert backup.exit_code == 0, _output(backup)
+    assert Path(json.loads(backup.output)["backup"]).exists()
+
+    migrated = _invoke("--migrate", "--db", str(path), "--json")
+    assert migrated.exit_code == 0, _output(migrated)
+    payload = json.loads(migrated.output)
+    assert payload["before"] == 1
+    assert payload["current_version"] == db.SCHEMA_VERSION
+    assert list((tmp_path / "backups").glob("anvil-pre-upgrade-*.db"))
+
+    after = _invoke("--check", "--db", str(path), "--json")
+    assert after.exit_code == 0, _output(after)
+    assert json.loads(after.output)["current_version"] == db.SCHEMA_VERSION

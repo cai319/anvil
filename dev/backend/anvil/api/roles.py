@@ -15,7 +15,9 @@ from ..services import ledger, role_space, tokens as tokens_service, utility
 from ..util import ConflictError
 from . import access
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 logger = logging.getLogger("anvil.roles")
 
 
@@ -542,6 +544,16 @@ def role_runtime(slug: str, conn=Depends(get_db),
             "active_subagents": [],
         }
 
+    # #181 contract：公开输出只暴露 cycle 字段。role_sessions.current_slice_key
+    # 是没有 cycle 兄弟列的 legacy DB 列（不扩 schema），这里仅在内部映射为
+    # current_cycle_key / context_cycle_key，且不再回吐 legacy 字段。
+    current_cycle = st.get("current_cycle_key") or st.get("current_slice_key")
+    context_cycle = st.get("context_cycle_key") or st.get("context_slice_key")
+    st.pop("current_slice_key", None)
+    st.pop("context_slice_key", None)
+    st["current_cycle_key"] = current_cycle
+    st["context_cycle_key"] = context_cycle
+
     def task_info(task_id):
         if not task_id:
             return None
@@ -561,7 +573,7 @@ def role_runtime(slug: str, conn=Depends(get_db),
         if tid:
             counts[tid] = counts.get(tid, 0) + 1
             first_index.setdefault(tid, idx)
-            ckey = (tid, item.get("slice_key"))
+            ckey = (tid, item.get("cycle_key") or item.get("slice_key"))
             context_counts[ckey] = context_counts.get(ckey, 0) + 1
             context_first.setdefault(ckey, idx)
         else:
@@ -574,7 +586,7 @@ def role_runtime(slug: str, conn=Depends(get_db),
     queue_contexts = [
         {
             "task_id": tid,
-            "slice_key": slice_key,
+            "cycle_key": slice_key,
             "count": n,
             "ahead_count": context_first[(tid, slice_key)],
         }
@@ -602,8 +614,10 @@ def role_runtime(slug: str, conn=Depends(get_db),
         key = row["task_key"]
         stored_task_id = row["task_id"] if "task_id" in row.keys() else None
         stored_slice_key = row["slice_key"] if "slice_key" in row.keys() else None
+        stored_cycle_key = row["cycle_key"] if "cycle_key" in row.keys() else None
         if stored_task_id:
-            ctx_task_id, ctx_slice_key = stored_task_id, stored_slice_key
+            ctx_task_id, ctx_slice_key = (
+                stored_task_id, stored_cycle_key or stored_slice_key)
         else:
             ctx_task_id, ctx_slice_key = daemon_service.context_parts(key)
             if ctx_task_id == daemon_service.GLOBAL_TASK_KEY:
@@ -614,14 +628,15 @@ def role_runtime(slug: str, conn=Depends(get_db),
             step = conn.execute(
                 "SELECT ws.title FROM workflow_steps ws "
                 "JOIN workflows w ON w.id=ws.workflow_id "
-                "WHERE w.task_id=? AND ws.slice_key=? LIMIT 1",
+                f"WHERE w.task_id=? AND ws.cycle_key=? "
+                "LIMIT 1",
                 (ctx_task_id, ctx_slice_key),
             ).fetchone()
             slice_title = step["title"] if step else None
         contexts.append({
             "context_key": key,
             "task_id": ctx_task_id,
-            "slice_key": ctx_slice_key,
+            "cycle_key": ctx_slice_key,
             "slice_title": slice_title,
             "task_title": (info or {}).get("title", ctx_task_id or key),
             "task_status": (info or {}).get("status"),

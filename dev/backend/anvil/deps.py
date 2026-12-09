@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hmac
-import os
 import sqlite3
 from dataclasses import dataclass
 
@@ -26,15 +25,49 @@ class Auth:
 # 运行级 session token 仍然有效，但只代表其绑定角色。
 
 
-def _session_row(request: Request, token: str):
-    conn = open_conn(request.app.state.db_path)
+_REQUEST_CONN_ATTR = "_anvil_request_conn"
+_SESSION_ROWS_ATTR = "_anvil_session_rows"
+
+
+def request_conn(request: Request) -> sqlite3.Connection:
+    """返回本请求共享的 SQLite 连接（鉴权与端点复用，P1-1 #151）。
+
+    连接仍按请求隔离（不跨请求/不并发共享），由中间件在响应结束后统一关闭。
+    """
+    conn = getattr(request.state, _REQUEST_CONN_ATTR, None)
+    if conn is None:
+        conn = open_conn(request.app.state.db_path)
+        setattr(request.state, _REQUEST_CONN_ATTR, conn)
+    return conn
+
+
+def close_request_conn(request: Request) -> None:
+    """关闭 ``request_conn`` 打开的连接；无连接时是幂等空操作。"""
+    conn = getattr(request.state, _REQUEST_CONN_ATTR, None)
+    if conn is None:
+        return
+    setattr(request.state, _REQUEST_CONN_ATTR, None)
     try:
-        return conn.execute(
-            "SELECT role_slug, task_id, run_id, expires_at FROM sessions WHERE token=?",
-            (token,),
-        ).fetchone()
-    finally:
         conn.close()
+    except sqlite3.Error:
+        pass
+
+
+def _session_row(request: Request, token: str):
+    """每请求只查一次 sessions 行，中间件与依赖共用缓存（#151）。"""
+    rows = getattr(request.state, _SESSION_ROWS_ATTR, None)
+    if rows is None:
+        rows = {}
+        setattr(request.state, _SESSION_ROWS_ATTR, rows)
+    if token in rows:
+        return rows[token]
+    conn = request_conn(request)
+    row = conn.execute(
+        "SELECT role_slug, task_id, run_id, expires_at FROM sessions WHERE token=?",
+        (token,),
+    ).fetchone()
+    rows[token] = row
+    return row
 
 
 def token_is_valid(request: Request, token: str | None) -> bool:
@@ -48,12 +81,11 @@ def token_is_valid(request: Request, token: str | None) -> bool:
 
 
 def get_db(request: Request):
-    """每请求独立连接（P1#2 修复：不跨线程共享 connection）。"""
-    conn = open_conn(request.app.state.db_path)
-    try:
-        yield conn
-    finally:
-        conn.close()
+    """每请求一个连接（P1#2 修复：不跨线程共享 connection）。
+
+    鉴权已经为本请求打开连接时直接复用；生命周期由中间件统一收口（#151）。
+    """
+    yield request_conn(request)
 
 
 def _resolve_auth(request: Request, session_token: str | None,
@@ -71,7 +103,7 @@ def _resolve_auth(request: Request, session_token: str | None,
                         task_id=row["task_id"], run_id=row["run_id"])
 
     # 测试旁路（仅测试环境用；M2 上真 session 校验时须确保生产关死 ANVIL_TEST_AUTH）。
-    test_auth = bool(getattr(request.app.state, "test_auth", False)) or os.environ.get("ANVIL_TEST_AUTH") == "1"
+    test_auth = bool(getattr(request.app.state, "test_auth", False)) or config.test_auth_enabled()
     if test_auth:
         return Auth(
             session=session_token or "test-session",
@@ -119,7 +151,7 @@ def require_human(request: Request, auth: Auth = Depends(get_auth)) -> Auth:
 
     `ANVIL_TEST_AUTH=1` 是测试专用全量旁路（默认 qa-role）；生产绝不能开启。
     """
-    test_auth = bool(getattr(request.app.state, "test_auth", False)) or os.environ.get("ANVIL_TEST_AUTH") == "1"
+    test_auth = bool(getattr(request.app.state, "test_auth", False)) or config.test_auth_enabled()
     if test_auth and auth.role == "qa-role":
         return auth
     if auth.role != "human":

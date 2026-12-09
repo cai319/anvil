@@ -2,18 +2,21 @@
 from __future__ import annotations
 
 import shutil
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from .. import config, services
+from .. import config, run_status, services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..platform import factory
 from ..schemas import ContextManifestOut, RunOut, SubagentRecordOut
-from ..util import ConflictError, now_iso
+from ..public_contract import strip_deprecated_cycle_fields
+from ..util import ConflictError, now_iso, now_utc
 from . import access
+from .cycle_input import reject_legacy_slice_key
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 @router.post("/runs", status_code=201)
@@ -24,6 +27,7 @@ def start_run(body: dict, request: Request, conn=Depends(get_db),
     Agent 的唤醒路径是 @mention/step 调度，不经过该端点；若允许 Agent 调用，
     它就能替任意角色拉起进程（冒充/烧 token）。
     """
+    reject_legacy_slice_key(body)
     role = body.get("role_slug") or auth.role or "qa-role"
     role_row = services.roles.get(conn, role)
     if role_row is None and services.roles.is_deleted(conn, role):
@@ -41,23 +45,24 @@ def start_run(body: dict, request: Request, conn=Depends(get_db),
         conflict = services.tasks.planning_conflict(conn, task)
         if conflict:
             raise HTTPException(status_code=409, detail=conflict)
-    # 幂等：同任务/切片同角色已有活跃 run 时直接返回它（不二次 spawn；多角色可各有一 run）。
-    exact_slice = "slice_key" in body
-    slice_key = body.get("slice_key") if exact_slice else None
+    # 幂等：同任务/cycle 同角色已有活跃 run 时直接返回它（不二次 spawn；多角色可各有一 run）。
+    # v1.71 #182：唯一输入是 cycle_key（legacy slice_key 已在上方 422 拒绝）。
+    exact_cycle = "cycle_key" in body
+    cycle_key = body.get("cycle_key")
     if task_id and role:
         existing = (services.runs.find_active_run(
-            conn, task_id, role, slice_key=slice_key)
-            if exact_slice else services.runs.find_active_run(conn, task_id, role))
+            conn, task_id, role, cycle_key=cycle_key)
+            if exact_cycle else services.runs.find_active_run(conn, task_id, role))
         if existing:
-            return existing
-    run = services.runs.create_run(conn, role, task_id, slice_key=slice_key)
+            return strip_deprecated_cycle_fields(existing)
+    run = services.runs.create_run(conn, role, task_id, cycle_key=cycle_key)
     orch = getattr(request.app.state, "orchestrator", None)
     if orch:
         try:
             orch.pump(request.app.state.db_path, run["id"], "wake", {})
         except Exception:  # noqa: BLE001
             pass
-    return run
+    return strip_deprecated_cycle_fields(run)
 
 
 @router.get("/runs", response_model=list[RunOut])
@@ -76,7 +81,7 @@ def list_runs(role_slug: str | None = None, task_id: str | None = None,
             raise HTTPException(status_code=403, detail="cannot list another role's runs")
         else:
             role_slug = auth.role
-    statuses = list(services.runs.ACTIVE_RUN_STATUSES) if active else None
+    statuses = list(run_status.ACTIVE_RUN_STATUSES) if active else None
     runs = services.runs.list_runs(
         conn, role_slug=role_slug, task_id=task_id, statuses=statuses)
     if active:
@@ -98,6 +103,17 @@ def get_run(rid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
         raise HTTPException(status_code=404, detail="run not found")
     access.assert_run_read(conn, auth, run)
     return run
+
+
+@router.get("/runs/{rid}/sandbox")
+def run_sandbox(rid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """该 run 的沙箱实例/能力/峰值/退出原因；前端运行详情卡片使用。"""
+    run = services.runs.get_run(conn, rid)
+    if run is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    access.assert_run_read(conn, auth, run)
+    from ..services import sandbox as sandbox_service
+    return sandbox_service.run_view(conn, run)
 
 
 @router.get("/runs/{rid}/timeline")
@@ -157,7 +173,7 @@ def _backup_home(role_slug: str) -> str | None:
         return None
     backups = config.DATA_DIR / "backups"
     backups.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = now_utc().strftime("%Y%m%d-%H%M%SZ")
     target = backups / f"{role_slug}-{stamp}"
     try:
         return shutil.make_archive(str(target), "gztar", root_dir=str(home))
@@ -182,6 +198,12 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
     run = services.runs.get_run(conn, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="run not found")
+    # 已完成/已放弃的 run 不得被 reset 复活：重新执行会覆盖已交付的工作。
+    # failed 仍保留人工 restart 恢复路径（由 check_step_run_restart / 自动恢复处理）。
+    if run["status"] in ("completed", "abandoned"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"run is {run['status']}; cannot reset a finished run")
     from ..services import daemon as daemon_service
     from ..services import dispatch as dispatch_service
     from ..services import workflow as workflow_service
@@ -205,12 +227,13 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
         dispatch_service.clear_inbound_context_returns(conn, run_id)
     mgr = daemon_service.get_manager()
     _terminate(run)
+    run_cycle = run.get("cycle_key")
     if mode == "session":
         # 丢弃任务上下文前先固化知识快照（full reset 会连 notes 一起清，不需要）。
         try:
             services.memory.consolidate_context(
                 conn, run["role_slug"], run.get("task_id"),
-                "run-session-reset", run_id, slice_key=run.get("slice_key"))
+                "run-session-reset", run_id, slice_key=run_cycle)
         except Exception:  # noqa: BLE001 —— 快照失败不阻断 reset
             pass
 
@@ -224,17 +247,24 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
             mgr.restart_process(run["role_slug"], flush_queue=False)
         elif mode == "session":
             # 只清该 run 所属的 context；角色在其它任务/切片上的会话保留。
+            # 传 run.stage 让 decide 等 stage 独立槽真正被清（队列/进程/session）。
             mgr.reset_session(
                 run["role_slug"], task_id=run.get("task_id"),
-                slice_key=run.get("slice_key"))
+                slice_key=run_cycle,
+                slice_id=str(run.get("step_id") or "").strip() or None,
+                stage=run.get("stage"))
         else:
             mgr.reset_session(run["role_slug"])
     elif mode == "session":
         # one-shot / daemon 未启用：只清该 run 所属 context。
+        _slice_id = str(run.get("step_id") or "").strip() or None
         daemon_service.clear_session(
             conn, run["role_slug"], "session reset",
             task_key_value=daemon_service.context_key(
-                run.get("task_id"), run.get("slice_key")))
+                run.get("task_id"), run_cycle,
+                slice_id=_slice_id, stage=run.get("stage")),
+            task_id=run.get("task_id"), slice_id=_slice_id,
+            stage=run.get("stage"))
     elif mode == "full":
         daemon_service.clear_session(conn, run["role_slug"], "full reset")
 
@@ -244,10 +274,7 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
 
     services.runs.set_native_session(conn, run_id, None)
     # 人工显式重启：清理失败/恢复标记，让 UI 不再显示旧的失败徽标。
-    conn.execute(
-        "UPDATE runs SET failure_class=NULL, ended_at=NULL, "
-        "recovery_exhausted=0, next_retry_at=NULL, recovered_by=NULL "
-        "WHERE id=?", (run_id,))
+    services.runs.clear_recovery_markers(conn, run_id)
     conn.commit()
 
     backup = None
@@ -275,7 +302,13 @@ def _reset(run_id: str, mode: str, request: Request, conn) -> dict:
 
     # 三档重置都回到 created，由调度器重新 project + spawn：
     # restart 保留 session_id；session/full 已清空 session_id。
-    services.runs.set_status(conn, run_id, "created")
+    # CAS：仅活跃态 + failed 可复位；completed/abandoned 是不可逆终态。
+    if not services.runs.set_status(
+            conn, run_id, "created",
+            from_statuses=run_status.RESTARTABLE_RUN_STATUSES):
+        raise HTTPException(
+            status_code=409,
+            detail="run finished while resetting; cannot revive terminal run")
     orch = getattr(request.app.state, "orchestrator", None)
     if orch:
         try:
@@ -314,13 +347,26 @@ def full_reset(rid: str, request: Request, conn=Depends(get_db),
 
 @router.delete("/runs/{rid}", status_code=204)
 def release_run(rid: str, conn=Depends(get_db), auth: Auth = Depends(require_human)):
-    """释放进程（design §10 DELETE /runs/{id}）。"""
+    """释放进程（design §10 DELETE /runs/{id}）。
+
+    与投影/唤醒并发时靠 CAS 先行协调：只有从活跃态成功迁到 abandoned 才算赢得
+    取消；随后再终止进程、清 session。这样不会出现「已取消却拉起进程」——spawn
+    投递前的 CAS 会因终态失败，刚起的进程由 spawn 的清理分支回收。
+    """
     run = services.runs.get_run(conn, rid)
     if run is None:
         raise HTTPException(status_code=404, detail="run not found")
-    _terminate(run)
-    services.runs.set_native_session(conn, rid, None)
-    services.runs.set_status(conn, rid, "abandoned", ended_at=now_iso())
+    # 终态不可逆：已完成/失败/已放弃的 run 不重写状态。
+    if not services.runs.is_terminal_status(run["status"]):
+        won = services.runs.set_status(
+            conn, rid, "abandoned", ended_at=now_iso(),
+            from_statuses=run_status.ACTIVE_RUN_STATUSES)
+        if not won:
+            return None  # 并发写者已推进状态；取消不再覆盖
+        # 赢得取消后重新读会话，终止可能刚被投影/唤醒拉起的进程。
+        run = services.runs.get_run(conn, rid) or run
+        _terminate(run)
+        services.runs.set_native_session(conn, rid, None)
     try:
         from ..services import daemon as daemon_service
         mgr = daemon_service.get_manager()

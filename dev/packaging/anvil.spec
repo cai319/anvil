@@ -30,7 +30,9 @@ UVICORN_HIDDEN = [
 # ---- anvil CLI ---------------------------------------------------------
 cli = Analysis(
     [str(ROOT / "agentcli" / "anvil_cli" / "main.py")],
-    pathex=[str(ROOT / "agentcli")],
+    # `anvil upgrade` 是本地命令，需要后端 schema/迁移模块；把 backend 放入
+    # CLI 的搜索路径，避免打包版只剩 REST 客户端而无法升级数据库。
+    pathex=[str(ROOT / "agentcli"), str(ROOT / "backend")],
     binaries=[],
     datas=[],
     hiddenimports=[],
@@ -55,6 +57,7 @@ server = Analysis(
     binaries=[],
     datas=[
         (str(ROOT / "backend" / "anvil" / "runtimes"), "anvil/runtimes"),
+        (str(ROOT / "backend" / "anvil" / "sandbox" / "images"), "anvil/sandbox/images"),
         (str(ROOT / "backend" / "anvil" / "tools.yaml"), "anvil"),
         (str(ROOT / "frontend" / "dist"), "frontend"),
     ],

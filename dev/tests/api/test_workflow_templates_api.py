@@ -1,9 +1,12 @@
 """Workflow template studio: versioning, import, apply and draft editing."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 pytest.importorskip("anvil.main")
+from anvil.db import open_conn
 from tests.conftest import API, auth_headers, human_headers, role_payload, runtime_payload, task_payload
 
 
@@ -108,6 +111,43 @@ async def test_template_publish_and_apply(client, seeded):
                                headers=human_headers(), json={"version": 1})
     assert rolled.status_code == 200, rolled.text
     assert rolled.json()["draft_version"] == 2
+
+
+@pytest.mark.asyncio
+async def test_template_apply_enforces_brief_coverage(client, seeded, app):
+    template = await _published_template(client)
+    tid = template["id"]
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "UPDATE tasks SET clarification_status='confirmed', intent_brief_json=? "
+            "WHERE id='T-TPL'",
+            (json.dumps({
+                "goal": "g", "true_intent": "t",
+                "acceptance": ["模板未覆盖的验收"],
+            }),))
+        conn.commit()
+    finally:
+        conn.close()
+
+    payload = {"template_id": tid, "version": 1,
+               "role_mapping": {"executor": "developer"}}
+    blocked = await client.post(f"{API}/tasks/T-TPL/workflow/from-template",
+                                headers=human_headers(), json=payload)
+    assert blocked.status_code == 409, blocked.text
+    assert "brief coverage" in blocked.text
+
+    # 草案模式下的明确知会也必须生效，而不是被 create_draft 再次拦截。
+    draft = await client.post(
+        f"{API}/tasks/T-TPL/workflow/from-template", headers=human_headers(),
+        json={**payload, "mode": "draft", "acknowledge_uncovered": True})
+    assert draft.status_code == 200, draft.text
+
+    applied = await client.post(
+        f"{API}/tasks/T-TPL/workflow/from-template", headers=human_headers(),
+        json={**payload, "acknowledge_uncovered": True,
+              "reject_pending_drafts": True})
+    assert applied.status_code == 200, applied.text
 
 
 @pytest.mark.asyncio

@@ -71,6 +71,56 @@ async def test_dispatch_starts_clarification_and_blocks_drafts_and_runs(
     assert run.status_code == 409, run.text
 
 
+async def test_workspace_brief_preview_then_import_requires_human_and_confirm(
+        client, seeded, tmp_path):
+    """工作区 brief.json 不自动导入；human 查看后导入为草稿，仍需结构化确认。"""
+    import json
+
+    from anvil.services import task_workspace
+
+    tid = await _create_task(client, "T-IMPORT")
+    await _dispatch(client, tid)
+    ws = task_workspace.path_for(tid)
+    (ws / "brief.json").write_text(json.dumps(_brief()), encoding="utf-8")
+
+    # agent 不能看/导入
+    # 测试鉴权的 qa-role 是 human 旁路；这里用普通 agent 身份验证 human-only。
+    agent_headers = auth_headers("developer")
+    agent_preview = await client.get(
+        f"{API}/tasks/{tid}/clarification/workspace-brief", headers=agent_headers)
+    assert agent_preview.status_code in (401, 403)
+    agent_import = await client.post(
+        f"{API}/tasks/{tid}/clarification/import", headers=agent_headers,
+        json={"reviewed": True, "brief": _brief()})
+    assert agent_import.status_code in (401, 403)
+
+    # human 先只读预览；DB 不变
+    preview = await client.get(
+        f"{API}/tasks/{tid}/clarification/workspace-brief", headers=human_headers())
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body["exists"] is True and body["brief"]["goal"] == "实现登录"
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["brief"] is None
+
+    # 未标记 reviewed 不能导入
+    missing_review = await client.post(
+        f"{API}/tasks/{tid}/clarification/import", headers=human_headers(),
+        json={"brief": body["brief"]})
+    assert missing_review.status_code == 422
+
+    imported = await client.post(
+        f"{API}/tasks/{tid}/clarification/import", headers=human_headers(),
+        json={"reviewed": True, "brief": body["brief"]})
+    assert imported.status_code == 200, imported.text
+    result = imported.json()
+    assert result["imported"] is True
+    assert result["requires_confirmation"] is True
+    assert result["clarification"]["status"] == "in_progress"
+    assert result["clarification"]["brief"].get("confirmed_by") is None
+
+
 async def test_mention_continues_clarification(client, seeded):
     tid = await _create_task(client)
     await _dispatch(client, tid)
@@ -82,7 +132,8 @@ async def test_mention_continues_clarification(client, seeded):
     state = (await client.get(
         f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
     assert state["status"] == "in_progress"
-    assert state["round"] == 2
+    # human 主动补充/追问不消耗澄清轮次。
+    assert state["round"] == 0
 
     runs = (await client.get(f"{API}/runs", headers=human_headers())).json()
     clarify_runs = [x for x in runs if x.get("task_id") == tid
@@ -90,6 +141,36 @@ async def test_mention_continues_clarification(client, seeded):
     assert len(clarify_runs) >= 2
     assert any("补充：必须支持 SSO" in (x.get("prompt") or "")
                for x in clarify_runs)
+
+
+async def test_cindy_mentions_consume_rounds(client, seeded):
+    tid = await _create_task(client)
+    await _dispatch(client, tid)
+    marker = '```anvil-questions\n{"questions":[{"text":"范围？"}]}\n```'
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
+        json={"target": "human", "message": f"请确认\n{marker}"})
+    assert r.status_code == 200, r.text
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["round"] == 1
+
+    # 任意 planner→human mention 都计轮，不再只数结构化问题批次。
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
+        json={"target": "human", "message": "补充说明，不提问"})
+    assert r.status_code == 200, r.text
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["round"] == 2
+
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
+        json={"target": "human", "message": f"还有问题\n{marker}"})
+    assert r.status_code == 200, r.text
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["round"] == 3
 
 
 async def test_confirm_starts_planner_with_brief(client, seeded):
@@ -107,7 +188,12 @@ async def test_confirm_starts_planner_with_brief(client, seeded):
     body = confirm.json()
     assert body["clarification"]["status"] == "confirmed"
     assert "[anvil:plan]" in body["run"]["prompt"]
-    assert "已确认任务简报" in body["run"]["prompt"]
+    # 简报不再冻结进 run prompt：由上下文装配器冷唤醒时实时读取。
+    assert "已确认任务简报" not in body["run"]["prompt"]
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["status"] == "confirmed"
+    assert state["brief"]["goal"] == "实现登录"
 
     task = (await client.get(
         f"{API}/tasks/{tid}", headers=auth_headers())).json()
@@ -230,8 +316,60 @@ async def test_confirmed_weight_normalizes_workflow_draft(client, seeded):
             "goal": "g", "source_task": tid, "kind": "workflow",
             "tree": {"weight": "strict", "steps": [
                 {"id": "S1", "title": "需求", "role": "pm"},
-                {"id": "S2", "title": "实现", "role": "developer"},
+                {"id": "S2", "title": "实现", "role": "developer",
+                 "acceptance": ["登录成功返回 token"]},
             ]},
         })
     assert draft.status_code == 201, draft.text
     assert draft.json()["tree"]["weight"] == "light"
+
+
+async def test_confirm_rejects_legacy_slices_shape(client, seeded):
+    tid = await _create_task(client, "T-SHAPE")
+    await _dispatch(client, tid)
+    await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})
+    resp = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"plan_shape": "slices"})
+    assert resp.status_code == 422, resp.text
+    assert "plan_shape" in resp.text
+
+
+async def test_confirm_accepts_loop_shape(client, seeded):
+    tid = await _create_task(client, "T-LOOP")
+    await _dispatch(client, tid)
+    await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})
+    resp = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"plan_shape": "loop", "acknowledge_open_questions": True})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["clarification"]["plan_shape"] == "loop"
+
+
+async def test_legacy_slices_brief_reads_as_loop(client, seeded, app):
+    import json
+
+    from anvil.db import open_conn
+
+    tid = await _create_task(client, "T-LEGACY")
+    await _dispatch(client, tid)
+    conn = open_conn(app.state.db_path)
+    try:
+        brief = _brief()
+        brief["plan_shape"] = "slices"
+        conn.execute(
+            "UPDATE tasks SET clarification_status='confirmed', "
+            "intent_brief_json=? WHERE id=?",
+            (json.dumps(brief, ensure_ascii=False), tid))
+        conn.commit()
+    finally:
+        conn.close()
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["plan_shape"] == "loop"
+    assert state["brief"]["plan_shape"] == "loop"
+    assert state["ready"] is True

@@ -180,7 +180,8 @@ async def test_role_runtime_reports_slice_contexts(client, app):
 
     r = await client.get(f"{API}/roles/qa-role/runtime")
     assert r.status_code == 200, r.text
-    contexts = {c["slice_key"]: c for c in r.json()["contexts"]}
+    contexts = {c["cycle_key"]: c for c in r.json()["contexts"]}
+    assert all("slice_key" not in c for c in r.json()["contexts"])
     assert set(contexts) == {"A", "B"}
     assert contexts["A"]["task_id"] == task_id
     assert contexts["A"]["context_key"] == f"{task_id}::slice::A"

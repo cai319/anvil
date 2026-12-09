@@ -9,6 +9,8 @@ import pytest
 from anvil import config
 from tests.conftest import API, app_factory, auth_headers, role_payload, runtime_payload, human_headers  # noqa: E402
 
+from tests.api.conftest import seed_echo_runtime_role as _seed
+
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
@@ -25,12 +27,6 @@ def app(tmp_path, monkeypatch):
     return app_factory.create_app(
         {"db_url": f"sqlite+aiosqlite:///{tmp_path}/test.db", "test_auth": True}
     )
-
-
-async def _seed(client):
-    await client.post(f"{API}/runtimes", json=runtime_payload(executable_path="/bin/echo"),
-                      headers=auth_headers())
-    await client.post(f"{API}/roles", json=role_payload(), headers=auth_headers())
 
 
 async def test_skill_crud_versions_and_projection(client):

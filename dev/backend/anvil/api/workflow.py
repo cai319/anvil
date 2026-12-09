@@ -6,20 +6,26 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from .. import services
 from ..deps import Auth, get_auth, get_db, require_human
 from ..workflow_payload import normalize_affected_steps
+from ..public_contract import strip_deprecated_cycle_fields
 from ..schemas import (
-    TaskLeasesOut, WorkflowGraphOut, WorkflowHistoryOut, WorkflowMetricsOut,
-    WorkflowOut,
+    TaskLeasesOut, TaskWeightOut, WorkflowGraphOut, WorkflowHistoryOut,
+    WorkflowMetricsOut, WorkflowOut, WorkflowSlicesOut,
 )
+from ..sandbox.errors import QuotaExceeded
 from ..services.tasks import ConflictError
+from ..services import check_ledger as check_ledger_service
 from ..services import dossier as dossier_service
 from ..services import leases as lease_service
 from ..services import metrics as metrics_service
 from ..services import replay as replay_service
 from ..services import reviews as review_service
+from ..services import slices as slices_service
 from ..services import weights as weight_service
 from . import access, events
 
-router = APIRouter()
+from ..api_models import ContractRouter
+
+router = ContractRouter()
 
 
 def _attach_pending_revision(conn, wf: dict) -> dict:
@@ -37,7 +43,7 @@ def _attach_pending_revision(conn, wf: dict) -> dict:
             "impact": impact,
             "created_by": rev.get("created_by"),
         }
-    return wf
+    return strip_deprecated_cycle_fields(wf)
 
 
 @router.get("/tasks/{tid}/workflow", response_model=WorkflowOut)
@@ -66,6 +72,19 @@ def get_workflow(wid: str, conn=Depends(get_db),
     return _attach_pending_revision(conn, wf)
 
 
+@router.get("/workflows/{wid}/slices", response_model=WorkflowSlicesOut)
+def get_slices(wid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """Slice/cycle 只读模型：每行 step 一个 slice，cycle_key 分组为 cycle。
+
+    契约保持可扩展；loop、cycle 规格与 pending 决策字段由 read_model 填充。
+    """
+    _assert_workflow_task(conn, wid, auth)
+    payload = slices_service.read_model(conn, wid)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="workflow not found")
+    return payload
+
+
 @router.get("/workflows/{wid}/metrics", response_model=WorkflowMetricsOut)
 def get_metrics(wid: str, conn=Depends(get_db),
                 auth: Auth = Depends(get_auth)):
@@ -74,6 +93,26 @@ def get_metrics(wid: str, conn=Depends(get_db),
         return metrics_service.compute(conn, wid)
     except LookupError:
         raise HTTPException(status_code=404, detail="workflow not found")
+
+
+@router.get("/workflows/{wid}/check-ledger")
+def get_check_ledger(wid: str, conn=Depends(get_db),
+                     auth: Auth = Depends(get_auth)):
+    """结构化检查台账与 GLOSSARY 指标报告（N_total / 有效红 / 可机械化等）。"""
+    _assert_workflow_task(conn, wid, auth)
+    try:
+        return check_ledger_service.report(conn, wid)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="workflow not found")
+
+
+@router.get("/workflows/{wid}/check-ledger/rows")
+def get_check_ledger_rows(wid: str, record_type: str | None = None,
+                          conn=Depends(get_db),
+                          auth: Auth = Depends(get_auth)):
+    _assert_workflow_task(conn, wid, auth)
+    return check_ledger_service.rows(
+        conn, workflow_id=wid, record_type=record_type)
 
 
 @router.get("/workflows/{wid}/graph", response_model=WorkflowGraphOut)
@@ -223,6 +262,9 @@ def restart_workflow(tid: str, body: dict, conn=Depends(get_db),
         new_wf = services.workflow.create_workflow(
             conn, tid, definition, created_by="human",
             enforce_role_coverage=False, restart_running=True,
+            # 重新执行的是已有定义：存量 decide==verify 模板必须继续可用，
+            # decide 走 stage 槽；新定义仍在校验阶段拒绝相等角色。
+            allow_equal_decide_verify=True,
             restart_reason=body.get("reason") or "人工调整流程强度后重新执行",
             restart_note=body.get("note"))
     except ConflictError as exc:
@@ -231,7 +273,7 @@ def restart_workflow(tid: str, body: dict, conn=Depends(get_db),
     return new_wf
 
 
-@router.post("/tasks/{tid}/workflow-weight")
+@router.post("/tasks/{tid}/workflow-weight", response_model=TaskWeightOut)
 def set_workflow_weight(tid: str, body: dict, conn=Depends(get_db),
                         auth: Auth = Depends(require_human)):
     try:
@@ -243,7 +285,7 @@ def set_workflow_weight(tid: str, body: dict, conn=Depends(get_db),
         raise HTTPException(status_code=409, detail=str(exc))
 
 
-@router.delete("/tasks/{tid}/workflow-weight")
+@router.delete("/tasks/{tid}/workflow-weight", response_model=TaskWeightOut)
 def clear_workflow_weight(tid: str, conn=Depends(get_db),
                           auth: Auth = Depends(require_human)):
     try:
@@ -360,15 +402,18 @@ def submit_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
     try:
         wf = services.workflow.submit_step(
             conn, wid, sid, auth.role or "", body.get("summary"), auth.run_id,
-            body.get("evidence"), body.get("changed_paths"))
+            body.get("evidence"), body.get("changed_paths"),
+            body.get("slice_spec"))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=429, detail=str(exc))
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except review_service.EvidenceError as exc:
         raise HTTPException(status_code=422, detail=f"evidence_invalid: {exc}")
     events.publish("task", {"id": wf["task_id"], "kind": "step_submitted", "step": sid})
-    return wf
+    return strip_deprecated_cycle_fields(wf)
 
 
 @router.post("/workflows/{wid}/steps/{sid}/decide")
@@ -381,7 +426,7 @@ def decide_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
             conn, wid, sid, auth.role, bool(body.get("approve")), body.get("feedback"),
             auth.run_id, body.get("packet_id"), body.get("rework_targets"),
             body.get("reasons"), body.get("override_reason"),
-            bool(body.get("acknowledge_stale")))
+            bool(body.get("acknowledge_stale")), body.get("verdicts"))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except PermissionError as exc:
@@ -389,7 +434,7 @@ def decide_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     events.publish("task", {"id": wf["task_id"], "kind": "step_decision", "step": sid})
-    return wf
+    return strip_deprecated_cycle_fields(wf)
 
 
 @router.post("/workflows/{wid}/steps/{sid}/escalate")
@@ -409,7 +454,33 @@ def escalate_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     events.publish("task", {"id": wf["task_id"], "kind": "step_escalated", "step": sid})
-    return wf
+    return strip_deprecated_cycle_fields(wf)
+
+
+@router.post("/workflows/{wid}/steps/{sid}/replan")
+def replan_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
+                auth: Auth = Depends(get_auth)):
+    """显式 replan：重开切片 scope，记录原因与新旧 spec 哈希。
+
+    弱化 diff 或第二次 replan 需要由 human 身份批准；旧红/绿证据作废。
+    """
+    _assert_workflow_task(conn, wid, auth)
+    try:
+        wf = services.workflow.replan_slice(
+            conn, wid, sid, auth.role, str(body.get("reason") or ""),
+            new_spec=body.get("slice_spec"),
+            red_evidence=body.get("red_evidence"),
+            actor_is_human=auth.role == "human",
+            approve=bool(body.get("approve")))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    events.publish("task", {"id": wf["task_id"], "kind": "step_replanned",
+                            "step": sid})
+    return strip_deprecated_cycle_fields(wf)
 
 
 @router.post("/workflows/{wid}/steps/{sid}/plan")
@@ -427,7 +498,7 @@ def plan_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     events.publish("task", {"id": wf["task_id"], "kind": "step_planned", "step": sid})
-    return wf
+    return strip_deprecated_cycle_fields(wf)
 
 
 @router.post("/workflows/{wid}/steps/{sid}/review")
@@ -444,7 +515,7 @@ def review_step(wid: str, sid: str, body: dict, conn=Depends(get_db),
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     events.publish("task", {"id": wf["task_id"], "kind": "step_review", "step": sid})
-    return wf
+    return strip_deprecated_cycle_fields(wf)
 
 
 @router.post("/workflows/{wid}/steps/{sid}/retry")
@@ -458,4 +529,4 @@ def retry_step(wid: str, sid: str, conn=Depends(get_db),
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     events.publish("task", {"id": wf["task_id"], "kind": "step_retry", "step": sid})
-    return wf
+    return strip_deprecated_cycle_fields(wf)

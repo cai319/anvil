@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { api, type Run, type TimelineEvent } from "../api/client";
+import { api, type Run, type RunSandbox, type TimelineEvent } from "../api/client";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { formatClock, formatDateTime, parseTime, useNow } from "../time";
 import { Icon } from "../components/Icon";
+import { ErrorNotice } from "../components/ErrorNotice";
 import { confirmDialog } from "../components/dialogs";
 import { HEADER_ONLY_RUN_LOG_HINT, isHeaderOnlyRunLog } from "../runLog";
-import { runStatusLabel } from "../statusVocabulary";
+import { runStatusLabel } from "../statusPresentation";
 
 function fmtDuration(start: string | null, end: string | null, now = Date.now()): string {
   const a = parseTime(start);
@@ -17,21 +18,40 @@ function fmtDuration(start: string | null, end: string | null, now = Date.now())
   return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
+function sandboxBackendLabel(backend: string | null): string {
+  const labels: Record<string, string> = {
+    seatbelt: "Seatbelt",
+    windows_job: "Windows Job",
+    host: "Host（无隔离）",
+    docker: "Docker",
+    wsl_direct: "WSL2 直跑",
+    wsl_bwrap: "WSL + bwrap",
+  };
+  return backend ? labels[backend] || backend : "未绑定";
+}
+
 export function RunSession({ id }: { id: string }) {
   const [run, setRun] = useState<Run | null>(null);
   const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
   const [snapshot, setSnapshot] = useState<Record<string, unknown> | null>(null);
   const [log, setLog] = useState<{ exists: boolean; content: string } | null>(null);
+  const [sandbox, setSandbox] = useState<RunSandbox | null>(null);
   const [error, setError] = useState<string | null>(null);
   const now = useNow(30_000); // 运行时长按系统当前时间刷新
 
   const refresh = () =>
-    Promise.all([api.getRun(id), api.getRunTimeline(id), api.getRunSnapshot(id), api.getRunLog(id)])
-      .then(([r, tl, snap, lg]) => {
+    Promise.all([
+      api.getRun(id), api.getRunTimeline(id), api.getRunSnapshot(id),
+      api.getRunLog(id), api.getRunSandbox(id),
+    ])
+      .then(([r, tl, snap, lg, sb]) => {
         setRun(r);
         setTimeline(tl);
         setSnapshot(snap);
         setLog(lg);
+        setSandbox(sb);
+        // 成功加载后清除旧的瞬时错误，页面可自愈。
+        setError(null);
       })
       .catch((e) => setError(String(e)));
 
@@ -46,11 +66,23 @@ export function RunSession({ id }: { id: string }) {
     initial: false,
   });
 
-  if (error) return <p className="error">{error}</p>;
-  if (!run) return <p className="muted">加载中…</p>;
+  // 首次加载失败也保留外壳并给出重试，而不是整页错误/永久加载中。
+  if (!run) {
+    return (
+      <div className="session">
+        <p className="session-back"><a href="/"><Icon name="chevron-left" /> 任务大厅</a></p>
+        {error
+          ? <ErrorNotice message={error} onRetry={() => { setError(null); void refresh(); }} />
+          : <p className="muted">加载中…</p>}
+      </div>
+    );
+  }
 
   return (
     <div className="session">
+      {error && (
+        <ErrorNotice message={error} onRetry={() => { setError(null); void refresh(); }} />
+      )}
       <p className="session-back">
         <a href={`/agents/${run.role_slug}`}><Icon name="chevron-left" /> {run.role_slug}</a>
       </p>
@@ -65,7 +97,22 @@ export function RunSession({ id }: { id: string }) {
               : undefined}
           >{runStatusLabel(run.status)}</span>
           {run.failure_class && (
-            <span className="badge badge-in_progress" title="失败分类（P0-4）">{run.failure_class}</span>
+            <span className="badge badge-in_progress"
+              title={run.failure_message || "失败分类（P0-4）"}>
+              {run.failure_class === "runtime_env_error"
+                ? "运行时环境错误（修复后可重试）" : run.failure_class}
+            </span>
+          )}
+          {run.status === "suspended" && run.suspend_kind && (
+            <span className="badge badge-in_progress" title="挂起分类">
+              {run.suspend_kind === "waiting_human"
+                ? "等待人工回复（不自动恢复）"
+                : run.suspend_kind === "environment"
+                  ? "环境异常（修复后可恢复）"
+                  : run.suspend_kind === "system_restart"
+                    ? "后端重启（自动恢复）"
+                    : "系统挂起（可恢复）"}
+            </span>
           )}
         </div>
         <div className="session-meta">
@@ -79,6 +126,32 @@ export function RunSession({ id }: { id: string }) {
           <span className="muted mono">worktree {run.worktree_path ?? "—"}</span>
         </div>
       </div>
+
+      {sandbox && sandbox.instance && (
+        <div className="sandbox-card">
+          <div className="sandbox-card-head">
+            <span className="sandbox-badge">{sandboxBackendLabel(sandbox.backend)}</span>
+            <span className="muted">
+              profile {sandbox.profile ?? "standard"} · 网络 {sandbox.network === "host" ? "宿主" : sandbox.network}
+            </span>
+            {sandbox.exit_reason && (
+              <span className="muted mono">退出 {sandbox.exit_reason}</span>
+            )}
+            <span className="muted mono">{sandbox.instance.id.slice(0, 12)}</span>
+          </div>
+          <div className="sandbox-card-meta">
+            <span>峰值 RSS {sandbox.peak.rss_mib ?? "—"} MiB</span>
+            <span>进程 {sandbox.peak.pids ?? "—"}</span>
+            {sandbox.peak.disk_mib != null && <span>磁盘 {sandbox.peak.disk_mib} MiB</span>}
+            <span>状态 {sandbox.instance.status}</span>
+          </div>
+          {!sandbox.capabilities.write_scope && (
+            <p className="sandbox-warning">
+              当前后端未强制工作区写范围；能力缺口与残余风险见治理页。
+            </p>
+          )}
+        </div>
+      )}
 
       {run.status === "projecting" && (
         <p className="muted">

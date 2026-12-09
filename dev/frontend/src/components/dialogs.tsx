@@ -10,7 +10,7 @@ import { Icon } from "./Icon";
  * approvals, deletions and resets stay inside the app UI.
  */
 
-export interface DialogOptions {
+interface DialogOptions {
   title: string;
   message?: ReactNode;
   confirmLabel?: string;

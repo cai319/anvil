@@ -13,7 +13,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .. import config
+from .. import config, run_status
 from ..util import now_iso
 from . import ledger
 from . import rsi_operators
@@ -45,7 +45,6 @@ def redact(text: str, limit: int = 1200) -> str:
     value = _HOME_RE.sub("~", value)
     return value[:max(0, int(limit))]
 
-ACTIVE_RUN_STATUSES = ("created", "projecting", "running", "submitted", "reviewing", "suspended")
 EXCLUDED_ROLES = {"human", "system", "workflow"}
 SEVERE_TRIGGERS = {"step_failure", "rework", "review_reject"}
 
@@ -348,15 +347,21 @@ def preempt(conn: sqlite3.Connection, role: str, *, reason: str = "task wake") -
         return {"preempted": 0, "run_ids": []}
     rows = conn.execute(
         "SELECT id FROM runs WHERE role_slug=? AND origin='rsi_reflect' "
-        "AND status IN (" + ",".join("?" * len(ACTIVE_RUN_STATUSES)) + ")",
-        (role, *ACTIVE_RUN_STATUSES)).fetchall()
+        "AND status IN ("
+        + run_status.sql_placeholders(run_status.ACTIVE_RUN_STATUSES) + ")",
+        (role, *run_status.ACTIVE_RUN_STATUSES)).fetchall()
+    from . import runs as runs_service  # 惰性导入避免循环
     now = now_iso()
     ids: list[str] = []
     for row in rows:
         run_id = str(row["id"])
-        conn.execute(
-            "UPDATE runs SET status='abandoned', ended_at=?, failure_class='preempted' "
-            "WHERE id=?", (now, run_id))
+        # CAS：只抢占仍是活跃态的 run；并发进入终态（完成/失败）不覆盖。
+        if not runs_service.set_status(
+            conn, run_id, "abandoned", ended_at=now,
+            failure_class="preempted",
+            from_statuses=run_status.ACTIVE_RUN_STATUSES, commit=False,
+        ):
+            continue
         _emit_once(
             conn, PREEMPT_EVENT, task_id=None, role=role, trigger="preempt",
             key=run_id, payload={"role": role, "run_id": run_id, "reason": reason,
@@ -405,19 +410,6 @@ def soak_check(conn: sqlite3.Connection, role: str, version: int, *,
     return {"action": "rolled_back", "from_version": version,
             "to_version": baseline_version,
             "current": current, "baseline": baseline}
-
-
-def evolving_state(conn: sqlite3.Connection, role: str) -> dict:
-    if not enabled():
-        return {"state": None, "run_id": None}
-    row = conn.execute(
-        "SELECT id FROM runs WHERE role_slug=? AND origin='rsi_reflect' "
-        "AND status IN (" + ",".join("?" * len(ACTIVE_RUN_STATUSES)) + ") "
-        "ORDER BY started_at DESC LIMIT 1",
-        (role, *ACTIVE_RUN_STATUSES)).fetchone()
-    if row is None:
-        return {"state": None, "run_id": None}
-    return {"state": "evolving", "run_id": str(row["id"])}
 
 
 def _active_version(conn: sqlite3.Connection, role: str) -> int | None:
@@ -1092,7 +1084,8 @@ def reap_reflections(conn: sqlite3.Connection, *, limit: int = 10) -> list[dict]
         return []
     rows = conn.execute(
         "SELECT * FROM runs WHERE origin='rsi_reflect' AND status IN "
-        "('completed','failed','abandoned') ORDER BY COALESCE(ended_at, started_at) "
+        f"({run_status.sql_list(run_status.TERMINAL_RUN_STATUSES)}) "
+        "ORDER BY COALESCE(ended_at, started_at) "
         "LIMIT ?", (max(1, min(int(limit), 100)),)).fetchall()
     out: list[dict] = []
     for run in rows:

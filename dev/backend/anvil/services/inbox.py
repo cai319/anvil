@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from ..util import jloads
+from ..util import jloads, seconds_since
 from . import memory as memory_service
 
 # 系统伪发送者：workflow 引擎/系统通知不是真实 Agent 角色。
@@ -18,16 +18,20 @@ def collect(conn: sqlite3.Connection) -> dict:
     items: list[dict] = []
     items.extend(_reviews(conn))
     items.extend(_delegations(conn))
+    items.extend(_delegation_requests(conn))
     items.extend(_mentions(conn))
+    items.extend(_slice_decisions(conn))
     items.extend(_drafts(conn))
     items.extend(_lessons(conn))
     items.extend(_proposals(conn))
     items.extend(_workflow_gates(conn))
     items.extend(_workflow_decisions(conn))
     items.extend(_action_cards(conn))
+    items.extend(_blocked_delegations(conn))
     items.extend(_finding_boards(conn))
     items.extend(_rsi_candidates(conn))
     items.extend(_runtime_proposals(conn))
+    items.extend(_poc_approvals(conn))
     items.sort(key=lambda i: i["created_at"] or "", reverse=True)
     return {"count": len(items), "items": items}
 
@@ -60,7 +64,8 @@ def _delegations(conn: sqlite3.Connection) -> list[dict]:
     out = []
     rows = conn.execute(
         """SELECT t.id, t.title, t.updated_at, t.parent_id, t.parent_step_id,
-                  t.created_by, t.assignee, ws.title AS step_title
+                  t.created_by, t.assignee, t.artifact_step_id,
+                  t.blocking_step_id, t.reason, ws.title AS step_title
              FROM tasks t
              JOIN tasks p ON p.id=t.parent_id
              LEFT JOIN workflow_steps ws ON ws.workflow_id=t.parent_workflow_id
@@ -80,8 +85,62 @@ def _delegations(conn: sqlite3.Connection) -> list[dict]:
             "meta": {"parent_id": r["parent_id"],
                      "parent_step_id": r["parent_step_id"],
                      "step_title": r["step_title"],
+                     "artifact_step_id": r["artifact_step_id"],
+                     "blocking_step_id": r["blocking_step_id"],
+                     "reason": r["reason"],
                      "assignee": r["assignee"],
                      "created_by": r["created_by"]},
+        })
+    return out
+
+
+def _delegation_requests(conn: sqlite3.Connection) -> list[dict]:
+    """待创建的结构化委派请求：PM 已登记意图，父 step 角色尚未消费（#37）。
+
+    请求不是 delegation，不写 tasks 行；这里把它显示成待办，避免「已经
+    发起委派」与「父 step 还没创建」之间出现黑箱。
+    """
+    from . import delegation_lineage
+
+    out = []
+    rows = conn.execute(
+        """SELECT r.*, t.title AS task_title, ws.title AS parent_step_title
+             FROM delegation_requests r
+             JOIN tasks t ON t.id=r.task_id
+             LEFT JOIN workflow_steps ws
+               ON ws.workflow_id=r.workflow_id AND ws.step_id=r.parent_step_id
+            WHERE r.status='pending' AND t.status NOT IN ('done','closed')
+            ORDER BY r.created_at"""
+    ).fetchall()
+    for r in rows:
+        lineage = delegation_lineage.lineage_label(
+            r["artifact_step_id"], r["blocking_step_id"])
+        step = r["parent_step_title"] or r["parent_step_id"] or "-"
+        title = r["title"] or f"修复 {r['artifact_step_id'] or '产物'}"
+        detail = f"父步骤 {step} · 待 {r['assignee']} 创建"
+        if lineage:
+            detail += f" · {lineage}"
+        out.append({
+            "id": f"delegation_request:{r['id']}",
+            "kind": "delegation_request",
+            "title": f"待创建委派：{title}",
+            "detail": detail,
+            "task_id": r["task_id"],
+            "created_at": r["created_at"],
+            "meta": {
+                "request_id": r["id"],
+                "status": r["status"],
+                "workflow_id": r["workflow_id"],
+                "parent_step_id": r["parent_step_id"],
+                "step_title": r["parent_step_title"],
+                "assignee": r["assignee"],
+                "artifact_step_id": r["artifact_step_id"],
+                "blocking_step_id": r["blocking_step_id"],
+                "lineage": lineage,
+                "reason": r["reason"],
+                "requested_by": r["requested_by"],
+                "due_at": r["due_at"],
+            },
         })
     return out
 
@@ -106,15 +165,22 @@ def _mentions(conn: sqlite3.Connection) -> list[dict]:
     ).fetchall()
     latest: dict[tuple[str, str], sqlite3.Row] = {}
     for r in rows:
+        # slice 级决策由 _slice_decisions 专门列条目；同一 mention 不参与普通
+        # @human 提醒的「最新一条」判定。
+        if jloads(r["payload_json"], {}).get("decision_id"):
+            continue
         latest[(r["task_id"], r["role_slug"] or "")] = r
     out = []
     for (tid, _sender), r in latest.items():
         # 只有 role_slug='human' 的活动才算人类回应；agent/system/workflow
-        # 的评论不能替人类清掉待办。
+        # 的评论不能替人类清掉待办。人类 mention 只清它指向的发送角色——
+        # 回复 PM 不能替 developer 的问题销账。
         handled = conn.execute(
             "SELECT 1 FROM activities WHERE task_id=? AND id>? "
-            "AND role_slug='human' LIMIT 1",
-            (tid, r["aid"]),
+            "AND role_slug='human' AND (kind='comment' "
+            "OR json_extract(payload_json, '$.target')=? "
+            "OR json_extract(payload_json, '$.reply_to')=?) LIMIT 1",
+            (tid, r["aid"], r["role_slug"], r["aid"]),
         ).fetchone()
         # board draft 被批准/驳回 → 草案对应的审批提醒已处理。
         approved = conn.execute(
@@ -316,23 +382,82 @@ def _action_cards(conn: sqlite3.Connection) -> list[dict]:
     return out
 
 
+def _slice_decisions(conn: sqlite3.Connection) -> list[dict]:
+    """Slice 级 pending 决策：按 slice 列条目，meta 带 cycle/loop 供分组。
+
+    与正式 gate/decision packet 同列一个收件箱；答复或取消后不再出现。
+    """
+    from . import slice_decisions as decision_service
+
+    out = []
+    for d in decision_service.list_pending(conn):
+        questions = d.get("questions") or []
+        first = questions[0].get("text") if questions else ""
+        detail = first or f"{d.get('role_slug') or '角色'} 已在该块发起人工决策，等待你答复"
+        out.append({
+            "id": f"slice_decision:{d['id']}",
+            "kind": "slice_decision",
+            "title": f"待决策：{d.get('slice_title') or d['slice_id']}",
+            "detail": detail,
+            "task_id": d["task_id"],
+            "created_at": d["created_at"],
+            "meta": {
+                "decision_id": d["id"],
+                "workflow_id": d["workflow_id"],
+                "slice_id": d["slice_id"],
+                "cycle_key": d.get("cycle_key"),
+                "loop_id": d.get("loop_id"),
+                # 分组键：loop 聚合优先，否则按 cycle。
+                "group": d.get("loop_id") or d.get("cycle_key") or d["slice_id"],
+                "role_slug": d.get("role_slug"),
+                "question_count": len(questions),
+                "state": d["state"],
+            },
+        })
+    return out
+
+
+def _blocked_delegations(conn: sqlite3.Connection) -> list[dict]:
+    """委派被治理闸门阻塞且已超过告警阈值：可见，不只是 audit 事件。"""
+    out = []
+    rows = conn.execute(
+        """SELECT s.task_id, s.reason, s.first_seen_at, t.title, t.parent_id,
+                  t.parent_step_id, ws.title AS step_title
+             FROM task_starvation s
+             JOIN tasks t ON t.id=s.task_id
+             LEFT JOIN workflow_steps ws ON ws.workflow_id=t.parent_workflow_id
+                  AND ws.step_id=t.parent_step_id
+            WHERE t.type='delegation' AND t.status NOT IN ('done','closed')
+              AND s.alerted_at IS NOT NULL
+            ORDER BY s.first_seen_at"""
+    ).fetchall()
+    for r in rows:
+        step = r["step_title"] or r["parent_step_id"] or "-"
+        out.append({
+            "id": f"governance_block:{r['task_id']}", "kind": "governance_block",
+            "title": f"委派被治理阻塞：{r['title']}",
+            "detail": f"父步骤 {step} 等待 · {r['reason']}",
+            "task_id": r["task_id"], "created_at": r["first_seen_at"],
+            "meta": {"reason": r["reason"], "parent_id": r["parent_id"],
+                     "parent_step_id": r["parent_step_id"]},
+        })
+    return out
+
+
 def _workflow_gates(conn: sqlite3.Connection) -> list[dict]:
     """工作流 gate 步骤：角色已提交，等待自然人审核。"""
     from . import workflow as workflow_service
 
     from . import reviews as review_service
-    from datetime import datetime, timezone
 
     out = []
     for r in workflow_service.gates(conn):
         packet = review_service.latest_packet(conn, r["workflow_id"], r["step_id"])
         waiting = 0
         if packet and packet.get("created_at"):
-            try:
-                start = datetime.fromisoformat(str(packet["created_at"]))
-                waiting = max(0, int((datetime.now(timezone.utc) - start).total_seconds()))
-            except (TypeError, ValueError):
-                waiting = 0
+            elapsed = seconds_since(packet["created_at"])
+            if elapsed is not None:
+                waiting = max(0, int(elapsed))
         question = (packet or {}).get("question") or ""
         out.append({
             "id": f"gate:{r['workflow_id']}:{r['step_id']}", "kind": "gate",
@@ -357,17 +482,14 @@ def _workflow_gates(conn: sqlite3.Connection) -> list[dict]:
 def _workflow_decisions(conn: sqlite3.Connection) -> list[dict]:
     """Decision steps waiting for a human (human or joint authority)."""
     from . import reviews as review_service
-    from datetime import datetime, timezone
 
     out = []
     for p in review_service.human_decision_items(conn):
         waiting = 0
         if p.get("created_at"):
-            try:
-                start = datetime.fromisoformat(str(p["created_at"]))
-                waiting = max(0, int((datetime.now(timezone.utc) - start).total_seconds()))
-            except (TypeError, ValueError):
-                waiting = 0
+            elapsed = seconds_since(p["created_at"])
+            if elapsed is not None:
+                waiting = max(0, int(elapsed))
         recommendation = p.get("recommendation") or {}
         detail = p.get("question") or f"{p.get('role_slug')} 的决策等待人工确认"
         if recommendation.get("decision"):
@@ -458,6 +580,35 @@ def _finding_boards(conn: sqlite3.Connection) -> list[dict]:
             },
         })
     return out
+
+
+def _poc_approvals(conn: sqlite3.Connection) -> list[dict]:
+    """等待人工批准的 relaxed PoC 作业。"""
+    try:
+        rows = conn.execute(
+            "SELECT j.id, j.task_id, j.finding_id, j.profile, "
+            "       json_extract(j.spec_json, '$.network') AS network, "
+            "       j.created_by, j.created_at, t.title "
+            "FROM sandbox_jobs j LEFT JOIN tasks t ON t.id=j.task_id "
+            "WHERE j.status='waiting_approval' ORDER BY j.created_at"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [{
+        "id": f"poc_job:{r['id']}",
+        "kind": "poc_job",
+        "title": f"PoC 作业待批准 — {r['title'] or r['finding_id'] or r['id']}",
+        "detail": f"profile {r['profile']} · network {r['network']} · by {r['created_by']}",
+        "task_id": r["task_id"],
+        "created_at": r["created_at"] or "",
+        "meta": {
+            "job_id": r["id"],
+            "finding_id": r["finding_id"],
+            "profile": r["profile"],
+            "network": r["network"],
+            "created_by": r["created_by"],
+        },
+    } for r in rows]
 
 
 def _rsi_candidates(conn: sqlite3.Connection) -> list[dict]:

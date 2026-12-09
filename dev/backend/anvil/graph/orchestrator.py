@@ -3,6 +3,10 @@
 事件驱动而非长驻图：`pump` 每次用同一 thread_id（= run_id）invoke，图从检查点续跑、
 迁移状态后即返回；子进程在外部运行。`resume_review` 用 `Command(resume=...)` 恢复
 `await_review_node` 里的 interrupt。
+
+`_locks` 按 run 引用计数淘汰（P2-3）：只有被 `pump`/`resume_review` 持有的锁存活，
+超过 ``max_locks`` 时从最久未使用的空闲锁开始回收，因此长时间运行不会随 run 数
+无界增长。正在等待/执行的锁不会被淘汰。
 """
 from __future__ import annotations
 
@@ -11,17 +15,76 @@ from typing import Any
 
 from langgraph.types import Command
 
+from .. import config
+
+
+class _LockHandle:
+    """``with orchestrator._lock(run_id):`` 的句柄，退出时释放并触发淘汰。"""
+
+    __slots__ = ("_owner", "_run_id", "_lock", "_acquired")
+
+    def __init__(self, owner: "Orchestrator", run_id: str,
+                 lock: threading.Lock) -> None:
+        self._owner = owner
+        self._run_id = run_id
+        self._lock = lock
+        self._acquired = False
+
+    def __enter__(self) -> "_LockHandle":
+        self._lock.acquire()
+        self._acquired = True
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if self._acquired:
+            self._acquired = False
+            self._lock.release()
+        self._owner._release(self._run_id)
+        return False
+
 
 class Orchestrator:
-    def __init__(self, graph, checkpointer) -> None:
+    def __init__(self, graph, checkpointer, max_locks: int | None = None) -> None:
         self.graph = graph
         self.checkpointer = checkpointer
+        self.max_locks = max(1, int(
+            config.ORCHESTRATOR_MAX_RUN_LOCKS if max_locks is None else max_locks))
+        # 插入顺序即 LRU 顺序；每次取用把条目移到末尾。
         self._locks: dict[str, threading.Lock] = {}
+        self._refs: dict[str, int] = {}
         self._guard = threading.Lock()
 
-    def _lock(self, run_id: str) -> threading.Lock:
+    def _lock(self, run_id: str) -> _LockHandle:
         with self._guard:
-            return self._locks.setdefault(run_id, threading.Lock())
+            lock = self._locks.get(run_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._locks[run_id] = lock
+            else:
+                # 重新插入以维护 LRU 顺序（dict 保持插入顺序）。
+                self._locks.pop(run_id)
+                self._locks[run_id] = lock
+            self._refs[run_id] = self._refs.get(run_id, 0) + 1
+        return _LockHandle(self, run_id, lock)
+
+    def _release(self, run_id: str) -> None:
+        with self._guard:
+            remaining = self._refs.get(run_id, 1) - 1
+            if remaining > 0:
+                self._refs[run_id] = remaining
+                return
+            self._refs.pop(run_id, None)
+            self._evict_locked()
+
+    def _evict_locked(self) -> None:
+        """超出上限时回收最久未使用的空闲锁；活跃锁保留（上限是软约束）。"""
+        while len(self._locks) > self.max_locks:
+            for stale_id in list(self._locks):
+                if not self._refs.get(stale_id):
+                    del self._locks[stale_id]
+                    break
+            else:  # 全部仍在执行，无法安全淘汰
+                break
 
     def _config(self, db_path: str, run_id: str) -> dict:
         return {"configurable": {"thread_id": run_id, "db_path": db_path}}

@@ -9,6 +9,8 @@ from tests.conftest import (
     API, auth_headers, human_headers, role_payload, runtime_payload, task_payload,
 )
 
+from tests.api.conftest import agent_headers as _agent_headers
+
 pytestmark = pytest.mark.usefixtures("client")
 
 WF_TREE = {
@@ -18,34 +20,30 @@ WF_TREE = {
     ],
 }
 
+# 父 step 由 developer 负责：pm/planner/human 都不是授权委派者。
+# 每个角色都有步骤，任务参与者才能全部映射到 workflow。
+WF_TREE_DEV = {
+    "steps": [
+        {"id": "S1", "title": "构造", "role": "developer", "depends_on": []},
+        {"id": "S2", "title": "规划", "role": "planner", "depends_on": []},
+        {"id": "S3", "title": "裁决", "role": "pm", "depends_on": []},
+    ],
+}
+
 
 async def _seed(client):
     await client.post(f"{API}/runtimes", json=runtime_payload(), headers=auth_headers())
-    for slug in ("pm", "developer", "other-role"):
+    for slug in ("pm", "developer", "other-role", "planner"):
         await client.post(f"{API}/roles", json=role_payload(slug), headers=auth_headers())
 
 
-def _agent_headers(app, role: str, token: str) -> dict:
-    conn = sqlite3.connect(app.state.db_path)
-    try:
-        conn.execute(
-            "INSERT OR REPLACE INTO sessions "
-            "(token, role_slug, run_id, task_id, created_at, expires_at) "
-            "VALUES (?,?,?,?,?,?)",
-            (token, role, None, None, "2026-01-01T00:00:00+00:00",
-             "2999-01-01T00:00:00+00:00"),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    return {"X-Anvil-Session": token}
-
-
-async def _workflow(client, app) -> str:
+async def _workflow(client, app, tree=None, step_status: str = "running") -> str:
+    tree = tree or WF_TREE
+    assignees = sorted({s["role"] for s in tree["steps"]})
     await client.post(f"{API}/tasks", json=task_payload(
-        id_="T-WF", assignees=["pm", "developer"]), headers=auth_headers())
+        id_="T-WF", assignees=assignees), headers=auth_headers())
     draft = await client.post(f"{API}/board/drafts", headers=auth_headers("pm"), json={
-        "goal": "委派测试", "source_task": "T-WF", "kind": "workflow", "tree": WF_TREE})
+        "goal": "委派测试", "source_task": "T-WF", "kind": "workflow", "tree": tree})
     assert draft.status_code == 201, draft.text
     approved = await client.post(
         f"{API}/board/drafts/approve", headers=human_headers(),
@@ -53,7 +51,7 @@ async def _workflow(client, app) -> str:
     assert approved.status_code == 200, approved.text
     wid = (await client.get(f"{API}/tasks/T-WF/workflow",
                             headers=auth_headers())).json()["id"]
-    _set_step(app, wid, "S1", "running")
+    _set_step(app, wid, "S1", step_status)
     return wid
 
 
@@ -119,30 +117,93 @@ async def test_delegator_creates_delegation_with_parent_step(client, app):
 async def test_only_step_role_can_create_delegation(client, app):
     await _seed(client)
     await _workflow(client, app)
+    # developer 是任务参与者但不是父 step（S1=pm）角色 → 拒绝并指路。
     r = await client.post(
         f"{API}/tasks", json={
             "title": "越权委派", "parent_id": "T-WF", "parent_step_id": "S1",
             "assignee": "developer",
         },
-        headers=_agent_headers(app, "other-role", "tok-other"),
+        headers=_agent_headers(app, "developer", "tok-other"),
     )
     assert r.status_code == 403
+    assert "pm" in r.text  # 父 step 角色
+    assert "anvil task create" in r.text  # 可执行命令
+    assert "--parent-step S1" in r.text
 
 
-async def test_delegation_requires_running_step_and_parent(client, app):
+async def test_delegation_allows_pending_parent_step(client, app):
+    """父 step 仍为 pending（首次创建窗口）时允许委派，不再要求 running。"""
     await _seed(client)
-    await _workflow(client, app)
-    _set_step(app, (await client.get(
-        f"{API}/tasks/T-WF/workflow", headers=auth_headers())).json()["id"],
-        "S1", "pending")
+    await _workflow(client, app, step_status="pending")
     r = await _delegation(client, app)
-    assert r.status_code == 409
+    assert r.status_code == 201, r.text
+    assert r.json()["created_by"] == "agent:pm"
 
+
+async def test_delegation_requires_parent_task(client, app):
     await _seed(client)
     r = await client.post(
         f"{API}/tasks", json={"title": "无父任务", "parent_step_id": "S1"},
         headers=auth_headers("pm"))
     assert r.status_code == 422
+
+
+@pytest.mark.parametrize("status", ["submitted", "approved"])
+async def test_delegation_rejected_when_step_window_closed(client, app, status):
+    """父 step 已提交/通过 → 拒绝，并指路 reopen / artifact-sync。"""
+    await _seed(client)
+    await _workflow(client, app, step_status=status)
+    r = await _delegation(client, app)
+    assert r.status_code == 409, r.text
+    assert "reopen" in r.text.lower()
+    assert "artifact-sync" in r.text
+
+
+def _delegation_rows(app) -> int:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE parent_id='T-WF' "
+            "AND parent_step_id='S1'").fetchone()[0]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("role", ["pm", "planner"])
+async def test_non_delegator_agent_gets_role_and_command(client, app, role):
+    """父 step 由 developer 负责时，pm/planner 不能代建，需拿到角色+命令指路。"""
+    await _seed(client)
+    await _workflow(client, app, tree=WF_TREE_DEV)
+    r = await client.post(
+        f"{API}/tasks", json={
+            "title": "代建委派", "parent_id": "T-WF", "parent_step_id": "S1",
+            "assignee": "pm",
+        },
+        headers=_agent_headers(app, role, f"tok-{role}"),
+    )
+    assert r.status_code == 403, r.text
+    assert "developer" in r.text  # 父 step 角色
+    assert "anvil task create" in r.text
+    assert "--parent-step S1" in r.text
+    assert _delegation_rows(app) == 0  # 未产生代建 task 行
+
+
+async def test_human_cannot_create_delegation(client, app):
+    """人类不能代建委派；错误信息含父 step 角色与命令。"""
+    await _seed(client)
+    await _workflow(client, app, tree=WF_TREE_DEV)
+    r = await client.post(
+        f"{API}/tasks", json={
+            "title": "人类代建", "parent_id": "T-WF", "parent_step_id": "S1",
+            "assignee": "pm",
+        },
+        headers=human_headers(),
+    )
+    assert r.status_code == 403, r.text
+    assert "developer" in r.text
+    assert "anvil task create" in r.text
+    assert "--parent-step S1" in r.text
+    assert _delegation_rows(app) == 0
 
 
 async def test_step_submit_waits_for_delegations(client, app):

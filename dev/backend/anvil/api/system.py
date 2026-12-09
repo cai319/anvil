@@ -1,0 +1,65 @@
+"""System-level read-only diagnostics and authorized repairs (#43)."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+from ..deps import Auth, get_db, require_human
+from ..schemas import ReconcileRepairOut, ReconcileReportOut
+from ..services import reconcile
+
+from ..api_models import ContractRouter
+
+router = ContractRouter()
+REPAIR_ACTIONS = (
+    "expired_tokens", "stale_runs", "stale_workflows", "legacy_context_slots",
+    "state_drift")
+
+
+@router.get("/system/reconcile", response_model=ReconcileReportOut)
+def get_reconcile(conn=Depends(get_db), auth: Auth = Depends(require_human)):
+    """Read-only runtime reconciliation report (doctor/status page).
+
+    报告聚合了全库跨任务的 run/task/role/过期 token 信息，无法按单个任务再
+    安全脱敏，因此只对 human 开放（P0-6）；agent token 越权读取返回 403。
+    """
+    return reconcile.report(conn)
+
+
+@router.post("/system/reconcile/repair", response_model=ReconcileRepairOut)
+def repair_reconcile(body: dict, request: Request, conn=Depends(get_db),
+                     auth: Auth = Depends(require_human)):
+    """Human-authorized repair of one reconciliation category; writes audit.
+
+    ``state_drift`` 修复需要推进生命周期图，因此使用 app 的 orchestrator；
+    该动作仍只对 human 开放，scheduler tick 不会自动调用。
+    """
+    action = str(body.get("action") or "").strip()
+    if action not in REPAIR_ACTIONS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"unknown reconcile action {action!r}; choose one of "
+                   f"{', '.join(REPAIR_ACTIONS)}")
+    confirm_run_ids = body.get("confirm_run_ids") or []
+    if not isinstance(confirm_run_ids, list) or not all(
+            isinstance(run_id, str) for run_id in confirm_run_ids):
+        raise HTTPException(
+            status_code=422,
+            detail="confirm_run_ids must be a list of run ids")
+    # 报告时快照：客户端可回传 GET /system/reconcile 的结果，修复按该快照里的
+    # 状态集合做 CAS，并逐行重读跳过报告后已变化的行（P0 对账语义）。
+    snapshot = body.get("snapshot")
+    if snapshot is not None and not isinstance(snapshot, dict):
+        raise HTTPException(
+            status_code=422,
+            detail="snapshot must be the JSON object returned by "
+                   "GET /system/reconcile")
+    if (action == "state_drift"
+            and getattr(request.app.state, "orchestrator", None) is None):
+        raise HTTPException(
+            status_code=503,
+            detail="state_drift repair requires the lifecycle orchestrator")
+    return reconcile.repair(
+        conn, action, actor=auth.role or "human",
+        confirm_run_ids=confirm_run_ids, snapshot=snapshot,
+        orchestrator=getattr(request.app.state, "orchestrator", None),
+        db_path=getattr(request.app.state, "db_path", None))

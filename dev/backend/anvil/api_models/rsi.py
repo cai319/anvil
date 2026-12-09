@@ -1,0 +1,180 @@
+"""RSI, evaluation-suite and role-version response models."""
+from __future__ import annotations
+
+from pydantic import Field
+
+from .base import ApiModel
+
+
+class RsiCandidateOut(ApiModel):
+    id: str
+    role_slug: str | None = None
+    kind: str | None = None
+    status: str | None = None
+    content_md: str | None = None
+    portrait_refs: list | None = None
+    diagnosis_ref: str | None = None
+    predicted_effect: dict | None = None
+    decision_note: str | None = None
+    created_at: str | None = None
+    decided_at: str | None = None
+
+
+class RsiCandidatesOut(ApiModel):
+    items: list[RsiCandidateOut] = Field(default_factory=list)
+
+
+class RsiApproveOut(ApiModel):
+    candidate_id: str
+    version: int | None = None
+
+
+class RoleRsiOut(ApiModel):
+    slug: str
+    rsi: dict = Field(default_factory=dict)
+
+
+class RoleBaselineOut(ApiModel):
+    slug: str | None = None
+    version: int | None = None
+    created: bool | None = None
+    changed: bool | None = None
+
+
+class RoleSwitchOut(ApiModel):
+    slug: str | None = None
+    version: int | None = None
+    previous_version: int | None = None
+    switched: bool | None = None
+    charter_restored: bool | None = None
+
+
+class RoleVersionDiffOut(ApiModel):
+    slug: str | None = None
+    from_version: int | None = None
+    to_version: int | None = None
+    changes: list | dict | None = None
+    charter_changed: bool | None = None
+    blocking: list | None = None
+
+
+class RoleRestoreConfigOut(ApiModel):
+    slug: str | None = None
+    version: int | None = None
+    dry_run: bool | None = None
+    restored: dict | None = None
+    changed: list | None = None
+
+
+class RolePerformanceOut(ApiModel):
+    slug: str | None = None
+    version: int | None = None
+    runs: int | None = None
+    success_rate: float | None = None
+    metrics: dict | None = None
+
+
+class RsiObservationsOut(ApiModel):
+    items: list[dict] = Field(default_factory=list)
+    count: int = 0
+
+
+class RsiTriggerOut(ApiModel):
+    due: bool | None = None
+    reasons: list | None = None
+    observations: int | None = None
+    cooldown_until: str | None = None
+
+
+class RoleWorkingSetOut(ApiModel):
+    slug: str | None = None
+    hash: str | None = None
+    files: list | None = None
+    size_bytes: int | None = None
+
+
+class RoleVersionSummaryOut(ApiModel):
+    slug: str | None = None
+    total: int | None = None
+    by_kind: dict | None = None
+    by_status: dict | None = None
+    latest: dict | None = None
+
+
+class RoleVersionDuplicatesOut(ApiModel):
+    slug: str | None = None
+    groups: list | None = None
+
+
+class RoleDedupeOut(ApiModel):
+    slug: str | None = None
+    dry_run: bool | None = None
+    deleted: list | None = None
+    kept: list | None = None
+    skipped: list | None = None
+
+
+class RolePurgeOut(ApiModel):
+    slug: str | None = None
+    dry_run: bool | None = None
+    purged: list | None = None
+    blocked: list | None = None
+
+
+class RoleImportPreviewOut(ApiModel):
+    slug: str | None = None
+    display_name: str | None = None
+    version: int | None = None
+    conflicts: list | None = None
+    charter_change: bool | None = None
+    files: list | None = None
+
+
+class RoleImportOut(ApiModel):
+    slug: str | None = None
+    created: bool | None = None
+    mode: str | None = None
+    version: int | None = None
+
+
+class SuiteStatusOut(ApiModel):
+    suites: list[dict] = Field(default_factory=list)
+
+
+class SuiteItemOut(ApiModel):
+    suite_id: str
+    item_id: str
+
+
+class SuiteFreezeOut(ApiModel):
+    suite_id: str
+    digest: str
+
+
+class EvaluationEnqueueOut(ApiModel):
+    run_id: str
+    status: str | None = None
+    candidate_version: int | None = None
+    baseline_version: int | None = None
+
+
+class EvaluationsOut(ApiModel):
+    items: list[dict] = Field(default_factory=list)
+
+
+class EvaluationOut(ApiModel):
+    id: str
+    role_slug: str | None = None
+    suite_id: str | None = None
+    status: str | None = None
+    candidate_version: int | None = None
+    baseline_version: int | None = None
+    result: dict | None = None
+    created_at: str | None = None
+    finished_at: str | None = None
+
+
+class RetroOut(ApiModel):
+    event_id: str | None = None
+    role: str | None = None
+    task_id: str | None = None

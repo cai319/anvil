@@ -22,8 +22,56 @@ _CJK_CODECS = {
 }
 
 
+def now_utc() -> datetime:
+    """当前时刻（aware UTC）；调度/收件箱/备份统一使用这一个时钟入口。"""
+    return datetime.now(timezone.utc)
+
+
 def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return now_utc().isoformat()
+
+
+def parse_utc(value: str | datetime | None) -> datetime | None:
+    """把 ISO 时间字符串/日期解析成 aware UTC。
+
+    - 空值或无法解析返回 ``None``；
+    - 无时区（legacy naive）按 UTC 解释，绝不抛 ``TypeError``；
+    - 带时区（含末尾 ``Z``）统一转换到 UTC。
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
+        if text[-1] in ("Z", "z"):
+            text = f"{text[:-1]}+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except (TypeError, ValueError):
+            return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def seconds_since(value: str | datetime | None, *,
+                  now: datetime | None = None) -> float | None:
+    """返回 ``now - value`` 的秒数（浮点）；value 无效时返回 ``None``。
+
+    ``now`` 默认取当前 UTC。naive/aware 处理与 :func:`parse_utc` 一致：legacy
+    naive 值按 UTC 解释，既不会因混用 aware/naive 抛错，也不会被调用方静默
+    吞成 0。调用方据此决定超时/回退逻辑。
+    """
+    start = parse_utc(value)
+    if start is None:
+        return None
+    current = parse_utc(now) if now is not None else now_utc()
+    if current is None:
+        return None
+    return (current - start).total_seconds()
 
 
 def new_id() -> str:
@@ -68,6 +116,38 @@ def validate_component_id(value: Any, *, label: str = "id") -> str:
             or "\x00" in text or not text.strip(".")):
         raise ValueError(f"invalid {label}")
     return text
+
+
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+
+
+def validate_repo_name(value: Any, *, label: str = "repo") -> Any:
+    """仓库名校验：拒绝绝对路径、`.`/`..` 点段与路径穿越。
+
+    `repo`/`source_repo` 最终会作为目录段拼到 REPOS_DIR 下；入口处拒绝恶意值，
+    避免任务读取/执行目录逃出仓库根目录。合法值原样返回，便于链式使用。
+    """
+    if value is None:
+        return None
+    text = str(value)
+    if not text.strip():
+        return value
+    if "\x00" in text:
+        raise ValueError(f"invalid {label}")
+    normalized = text.strip().replace("\\", "/")
+    if (normalized.startswith("/") or normalized.startswith("~")
+            or _DRIVE_PREFIX_RE.match(normalized)):
+        raise ValueError(f"invalid {label}")
+    for part in normalized.split("/"):
+        if part in (".", "..") or not part.strip("."):
+            raise ValueError(f"invalid {label}")
+    return value
+
+
+def safe_repo_segment(value: Any, *, fallback: str = "repo", max_len: int = 120) -> str:
+    """仓库名映射成 REPOS_DIR 下的单段安全目录名（统一复用 safe_component）。"""
+    raw = str(value or "").strip()
+    return safe_component(raw or fallback, fallback=fallback, max_len=max_len)
 
 
 def jdumps(obj: Any) -> str:
