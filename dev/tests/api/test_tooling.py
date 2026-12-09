@@ -98,13 +98,15 @@ async def test_mcp_crud_probe_and_projection(client, tmp_path):
     assert tools["tools"][0]["name"] == "ping"
     assert tools["tools"][0]["estimated_tokens"] > 0
 
-    # 角色勾选 MCP → 投影到 settings.json
+    # 角色勾选 MCP → 投影到 .mcp.json（Claude Code 通过 --mcp-config 加载）
     await client.put(f"{API}/roles/qa-role/catalog", json={"skills": [], "mcp": ["fake-mcp"]},
                      headers=human_headers())
     await client.post(f"{API}/runs", json={"role_slug": "qa-role"}, headers=auth_headers())
-    settings = Path(config.AGENTS_DIR) / "qa-role" / ".claude" / "settings.json"
-    assert settings.is_file()
-    assert "fake-mcp" in settings.read_text(encoding="utf-8")
+    mcp_file = Path(config.AGENTS_DIR) / "qa-role" / ".mcp.json"
+    assert mcp_file.is_file()
+    import json as _json
+    projected = _json.loads(mcp_file.read_text(encoding="utf-8"))
+    assert "fake-mcp" in projected["mcpServers"]
 
     deleted = await client.delete(f"{API}/mcp/servers/{mid}", headers=human_headers())
     assert deleted.status_code == 204

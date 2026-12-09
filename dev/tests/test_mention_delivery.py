@@ -152,6 +152,62 @@ def test_send_human_and_role_mix_keeps_human_intent(conn):
     assert states == {"dev": "pending", "human": "pending"}
 
 
+def test_human_delivery_state_drives_lifecycle(conn):
+    from anvil.services.mention_lifecycle import (
+        DELIVERY_READ, DELIVERY_SUPPRESSED, MentionState,
+        resolve_mention_lifecycle,
+    )
+
+    result = mentions.send(
+        conn, task_id="T1", sender="pm", body="请确认方案",
+        mentions=["human"], intent_flags={"need_reply": True})
+    activity_id = result["activity_id"]
+
+    live = resolve_mention_lifecycle(conn, activity_id, task_scoped=True)
+    assert live.state is MentionState.LIVE
+    assert live.responded is False
+
+    assert mentions.mark_human(
+        conn, activity_id, mentions.READ, by="human") is True
+    answered = resolve_mention_lifecycle(conn, activity_id, task_scoped=True)
+    assert answered.state is MentionState.ANSWERED
+    assert answered.responded is True
+    assert answered.reason == DELIVERY_READ
+    # read -> answered is legal; answered is settled and never resurrected.
+    assert mentions.mark_human(
+        conn, activity_id, mentions.ANSWERED, by="human") is True
+    assert mentions.mark_human(
+        conn, activity_id, mentions.PENDING, by="human") is False
+
+    withdrawn = mentions.send(
+        conn, task_id="T1", sender="pm", body="请确认另一件事",
+        mentions=["human"], intent_flags={"need_reply": True})
+    mentions.suppress_for_activity(conn, withdrawn["activity_id"])
+    suppressed = resolve_mention_lifecycle(
+        conn, withdrawn["activity_id"], task_scoped=True)
+    assert suppressed.state is MentionState.SUPPRESSED
+    assert suppressed.reason == DELIVERY_SUPPRESSED
+
+
+def test_answer_human_deliveries_only_matches_sender_and_recipient(conn):
+    mixed = mentions.send(
+        conn, task_id="T1", sender="pm", body="请确认",
+        mentions=["human", "qa"], intent_flags={"need_reply": True})
+    other = mentions.send(
+        conn, task_id="T1", sender="dev", body="也请确认",
+        mentions=["human"], intent_flags={"need_reply": True})
+
+    changed = mentions.answer_human_deliveries(
+        conn, task_id="T1", sender_role="pm", by="human")
+    assert changed == 1
+
+    states = {(d["activity_id"], d["role_slug"]): d["state"]
+              for d in _deliveries(conn)}
+    assert states[(mixed["activity_id"], "human")] == "answered"
+    assert states[(mixed["activity_id"], "qa")] == "pending"
+    assert states[(other["activity_id"], "human")] == "pending"
+
+
 def test_legacy_single_target_write_also_records_a_delivery(conn):
     tasks_service.mention(conn, "T1", "pm", "qa", "直接写时间线")
     activity = _last_activity(conn)

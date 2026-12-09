@@ -807,10 +807,13 @@ def _derive_mentions(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         "SELECT a.id AS aid, a.task_id, a.role_slug, a.payload_json, "
         "       a.created_at, t.title, t.status AS task_status, "
-        "       t.clarification_status "
+        "       t.clarification_status, d.state AS delivery_state "
         "FROM activities a JOIN tasks t ON t.id=a.task_id "
+        "LEFT JOIN mention_deliveries d "
+        "       ON d.activity_id=a.id AND d.role_slug='human' "
         "WHERE a.kind='mention' "
-        "  AND json_extract(a.payload_json, '$.target')='human' "
+        "  AND (d.id IS NOT NULL "
+        "       OR json_extract(a.payload_json, '$.target')='human') "
         "ORDER BY a.id").fetchall()
 
     latest_reply: dict[tuple[str, str], sqlite3.Row] = {}

@@ -712,9 +712,16 @@ def _project_catalog(conn: sqlite3.Connection, effective: dict, workspace_path: 
     # mcp：运行时自身配置 + Anvil 注册表合并
     mcp_config = os.path.expanduser(str(cat.get("mcp_config", "")))
     mcp_pointer = str(cat.get("mcp_pointer", "mcpServers"))
-    mcp_target_tpl = ((proj.get("mcp") or {}).get("target")
-                      or "{{workspace_path}}/.claude/settings.json")
+    mcp_cfg = proj.get("mcp") or {}
+    mcp_target_tpl = (mcp_cfg.get("target")
+                      or "{{workspace_path}}/.mcp.json")
     mcp_target = Path(render.render_template(str(mcp_target_tpl), {"workspace_path": workspace_path}))
+    # Claude Code reads MCP servers from .mcp.json/--mcp-config, not from
+    # .claude/settings.json; only the tool allowlist belongs in settings.
+    settings_target_tpl = (mcp_cfg.get("settings_target")
+                           or "{{workspace_path}}/.claude/settings.json")
+    settings_target = Path(render.render_template(
+        str(settings_target_tpl), {"workspace_path": workspace_path}))
     chosen: dict = {}
     if mcp_config and os.path.isfile(mcp_config):
         try:
@@ -724,7 +731,7 @@ def _project_catalog(conn: sqlite3.Connection, effective: dict, workspace_path: 
         except Exception:  # noqa: BLE001
             pass
     chosen.update(tooling_service.mcp_config_for(conn, selected_mcp, runtime_id))
-    if selected_mcp and chosen:
+    if (selected_mcp and chosen) or mcp_target.name == ".mcp.json":
         try:
             settings = mcp_target
             settings.parent.mkdir(parents=True, exist_ok=True)
@@ -738,7 +745,7 @@ def _project_catalog(conn: sqlite3.Connection, effective: dict, workspace_path: 
     allow = _allow_entries(tools.get("allowlist") or [])
     if allow:
         try:
-            settings = mcp_target
+            settings = settings_target
             settings.parent.mkdir(parents=True, exist_ok=True)
             existing = json.loads(read_text_file(settings)) if settings.exists() else {}
             permissions = existing.get("permissions") or {}
