@@ -103,7 +103,9 @@ from anvil import api_models
 # InboxItemOut todo/evidence/history fields and FindingBatchIn.preview_id.
 # Re-captured for v1.83.0: version-pinned `info.version` only; the HITL
 # governance review fixes add no route or schema changes beyond the note above.
-OPENAPI_SHA256 = "e715c15d27fbc539201833a4abb7b34d4805c14477df4fa83ddfc1c491778331"
+# Re-captured for v1.83.1: version-pinned `info.version` only; the inbox ack
+# cache-invalidation fix is frontend-only.
+OPENAPI_SHA256 = "19f7b8c5177c4b5a7ec3c6db7ddc656a67496402466a0382b1f790e926ae2d29"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
