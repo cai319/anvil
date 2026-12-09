@@ -18,6 +18,8 @@ export interface DeliverableViewItem {
   origin: DeliverableOrigin;
   /** 核心交付件 / 过程文件。 */
   category: DeliverableCategory;
+  /** 语义类别：source|design|tests|run_instructions|evidence|other。 */
+  semanticCategory: string | null;
   /** 显式挂到 finding 的交付件；任务页面会过滤掉。 */
   findingId: string | null;
   /** 执行坐标；flat 交付件没有 cycle/loop。 */
@@ -149,6 +151,7 @@ function normalizeItem(raw: unknown, taskId: string): DeliverableViewItem | null
     role: text(raw.role),
     origin,
     category,
+    semanticCategory: text(raw.deliverable_category) || null,
     findingId: text(raw.finding_id) || null,
     workflowId: text(raw.workflow_id) || null,
     sliceId: text(raw.slice_id) || null,

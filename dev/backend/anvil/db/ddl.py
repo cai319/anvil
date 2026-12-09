@@ -313,6 +313,7 @@ CREATE TABLE IF NOT EXISTS workflow_steps (
     decision_options_json TEXT NOT NULL DEFAULT '[]',
     evidence_json    TEXT NOT NULL DEFAULT '[]',
     evidence_required INTEGER NOT NULL DEFAULT 0,
+    deliverables_json TEXT NOT NULL DEFAULT '[]',  -- 步骤交付契约：类别/入口/是否必需
     subagent_hint    INTEGER NOT NULL DEFAULT 0,  -- 1 = 该 step 注入只读 subagent 调查提示
     packet_id        TEXT,
     submitted_at     TEXT,
@@ -1145,6 +1146,7 @@ CREATE TABLE IF NOT EXISTS task_deliverables (
     description TEXT NOT NULL DEFAULT '',
     ref         TEXT NOT NULL,
     digest      TEXT,
+    deliverable_category TEXT,                  -- source|design|tests|run_instructions|evidence|other
     finding_id  TEXT,                           -- explicit link to task_findings.id
     created_by  TEXT,
     created_at  TEXT NOT NULL,

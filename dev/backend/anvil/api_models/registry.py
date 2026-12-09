@@ -158,6 +158,8 @@ from .sandbox import (
 from .shared import ActivityOut
 from .tasks import (
     ArchiveCompletedOut,
+    DeliverableCompletenessOut,
+    DeliverableEntriesOut,
     ClarificationBriefOut,
     ClarificationStateOut,
     DeliverableOut,
@@ -254,6 +256,13 @@ _register("tasks.crud", {
 })
 _register("tasks.deliverables", {
     "get_task_deliverables": TaskDeliverablesOut,
+    "get_deliverable_completeness": DeliverableCompletenessOut,
+    "list_deliverable_entries": DeliverableEntriesOut,
+    "download_deliverable_archive": {
+        "content": {"application/zip": {
+            "schema": {"type": "string", "format": "binary"}}},
+        "response_class": "Response",
+    },
     "create_task_deliverable": DeliverableOut,
     "update_task_deliverable": DeliverableOut,
     "get_task_deliverable_file": {

@@ -216,5 +216,11 @@ def evaluate_task_readiness(
             siblings = _sibling_steps_blocker(conn, scoped_id)
             if siblings is not None:
                 blockers.append(siblings)
+        # 放行/终验前必须能看到核心交付件覆盖：源码/设计/测试/运行说明。
+        from . import deliverables as deliverables_service
+
+        for message in deliverables_service.deliverable_blockers(conn, task_id):
+            code = message.split(":", 1)[0]
+            blockers.append(_blocker(code, message, task_id=task_id))
 
     return TaskReadiness(phase=phase, blockers=tuple(blockers))

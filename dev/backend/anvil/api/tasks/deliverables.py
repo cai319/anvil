@@ -1,8 +1,11 @@
 """Task deliverable read model and explicit CRUD."""
 from __future__ import annotations
 
+import os
+
 from fastapi import Depends, HTTPException
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from ... import services
 from ...deps import Auth, get_auth, get_db
@@ -22,6 +25,16 @@ def get_task_deliverables(tid: str, conn=Depends(get_db),
     return deliverables.read_model(conn, tid)
 
 
+@router.get("/{tid}/deliverables/completeness")
+def get_deliverable_completeness(tid: str, conn=Depends(get_db),
+                                 auth: Auth = Depends(get_auth)):
+    """Release gate read model: required categories, covered refs, missing/stale."""
+    access.assert_task_read(conn, auth, tid)
+    if services.tasks.get(conn, tid) is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    return deliverables.completeness(conn, tid)
+
+
 @router.post("/{tid}/deliverables", status_code=201)
 def create_task_deliverable(tid: str, body: DeliverableIn,
                             conn=Depends(get_db),
@@ -35,7 +48,8 @@ def create_task_deliverable(tid: str, body: DeliverableIn,
             conn, tid, kind=body.kind, title=body.title,
             description=body.description, ref=body.ref,
             step_id=body.step_id, finding_id=body.finding_id,
-            created_by=auth.role)
+            created_by=auth.role,
+            deliverable_category=body.deliverable_category)
     except deliverables.DeliverableConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
@@ -90,3 +104,37 @@ def get_task_deliverable_file(tid: str, did: str, conn=Depends(get_db),
     except LookupError:
         raise HTTPException(status_code=404, detail="deliverable not found")
     return FileResponse(path)
+
+
+@router.get("/{tid}/deliverables/{did}/entries")
+def list_deliverable_entries(tid: str, did: str, limit: int = 500,
+                             conn=Depends(get_db),
+                             auth: Auth = Depends(get_auth)):
+    """Directory index for an artifact deliverable (read-only, bounded)."""
+    access.assert_task_read(conn, auth, tid)
+    try:
+        return deliverables.list_entries(conn, tid, did, limit=limit)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="deliverable not found")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="directory not found")
+    except deliverables.DeliverablePathError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/{tid}/deliverables/{did}/archive")
+def download_deliverable_archive(tid: str, did: str, conn=Depends(get_db),
+                                 auth: Auth = Depends(get_auth)):
+    """Download an artifact directory as a zip; root-validated and temp-deleted."""
+    access.assert_task_read(conn, auth, tid)
+    try:
+        path, name = deliverables.archive_directory(conn, tid, did)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="deliverable not found")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="directory not found")
+    except deliverables.DeliverablePathError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return FileResponse(
+        path, media_type="application/zip", filename=name,
+        background=BackgroundTask(os.unlink, path))

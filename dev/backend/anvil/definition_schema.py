@@ -7,6 +7,9 @@
 """
 from __future__ import annotations
 
+DELIVERABLE_CATEGORIES = ("source", "design", "tests", "run_instructions",
+                          "report", "poc", "evidence", "other")
+
 from .util import ConflictError
 
 DEFINITION_SCHEMA_V2 = 2
@@ -172,6 +175,17 @@ def _validate_step_shapes(step, *, where: str) -> None:
             as_text_list(step[key], where=f"{where}.{key}")
     if "acceptance" in step and step["acceptance"] is not None:
         _validate_acceptance(step["acceptance"], where=f"{where}.acceptance")
+    if "deliverables" in step and step["deliverables"] is not None:
+        items = as_dict_list(step["deliverables"], where=f"{where}.deliverables")
+        for index, item in enumerate(items):
+            category = str(item.get("category") or "").strip()
+            if category not in DELIVERABLE_CATEGORIES:
+                raise ConflictError(
+                    f"{where}.deliverables[{index}].category must be one of "
+                    f"{'|'.join(DELIVERABLE_CATEGORIES)}, got {category!r}")
+            if not str(item.get("ref") or "").strip():
+                raise ConflictError(
+                    f"{where}.deliverables[{index}].ref is required")
     if "entry" in step and step["entry"] is not None:
         validate_entry(step["entry"], where=f"{where}.entry")
     for key in ("role", "role_slug", "title", "contract"):

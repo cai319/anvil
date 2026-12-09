@@ -127,3 +127,30 @@ class TaskConfigSnapshotOut(ApiModel):
 class ArchiveCompletedOut(ApiModel):
     archived: int = 0
     ids: list[str] = Field(default_factory=list)
+
+
+class DeliverableCompletenessOut(ApiModel):
+    """Core-deliverable coverage for release/final acceptance."""
+
+    task_id: str
+    required: list[str] = Field(default_factory=list)
+    covered: dict[str, list[str]] = Field(default_factory=dict)
+    missing: list[str] = Field(default_factory=list)
+    stale: list[dict] = Field(default_factory=list)
+    declared: list[dict] = Field(default_factory=list)
+    complete: bool = False
+
+
+class DeliverableEntryOut(ApiModel):
+    path: str
+    size: int = 0
+
+
+class DeliverableEntriesOut(ApiModel):
+    task_id: str
+    deliverable_id: str
+    root: str
+    count: int = 0
+    total_bytes: int = 0
+    truncated: bool = False
+    entries: list[DeliverableEntryOut] = Field(default_factory=list)

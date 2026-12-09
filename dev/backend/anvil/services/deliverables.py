@@ -29,6 +29,9 @@ EXPLICIT_KINDS = ("file", "artifact", "url", "note")
 _KIND_SET = frozenset(DELIVERABLE_KINDS)
 _EXPLICIT_KIND_SET = frozenset(EXPLICIT_KINDS)
 EXPLICIT_SOURCE = "显式登记"
+DELIVERABLE_CATEGORIES = (
+    "source", "design", "tests", "run_instructions", "report", "poc",
+    "evidence", "other")
 # 显式登记按属性分类，不逐文件；50 条已足够覆盖常见类别，超过视为登记粒度过细。
 MAX_EXPLICIT_DELIVERABLES = 50
 
@@ -228,6 +231,8 @@ def collect(conn: sqlite3.Connection, tid: str) -> list[dict]:
             "ref": ref,
             "title": title,
             "description": description,
+            "digest": None,
+            "deliverable_category": None,
             "source": step_title or step_id,
             "step_id": step_id,
             "step_title": step_title,
@@ -274,8 +279,9 @@ def _explicit_rows(conn: sqlite3.Connection, tid: str) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT id, task_id, step_id, workflow_id, slice_id, cycle_id, "
         "loop_item_id, run_id, kind, title, description, ref, digest, "
-        "finding_id, created_by, created_at, updated_at FROM task_deliverables "
-        "WHERE task_id=? ORDER BY created_at, rowid", (tid,)).fetchall()
+        "deliverable_category, finding_id, created_by, created_at, updated_at "
+        "FROM task_deliverables WHERE task_id=? ORDER BY created_at, rowid",
+        (tid,)).fetchall()
 
 
 def _explicit_item(row: sqlite3.Row) -> dict:
@@ -287,6 +293,8 @@ def _explicit_item(row: sqlite3.Row) -> dict:
         "ref": str(row["ref"]),
         "title": str(row["title"]),
         "description": str(row["description"] or ""),
+        "digest": row["digest"],
+        "deliverable_category": row["deliverable_category"],
         "source": EXPLICIT_SOURCE,
         "step_id": row["step_id"],
         "step_title": None,
@@ -369,6 +377,21 @@ def read_model(conn: sqlite3.Connection, tid: str) -> dict:
     merged = collect_merged(conn, tid)
     # finding 关联条目只在 finding 详情展示，从任务交付件页移出。
     items = [item for item in merged if not item.get("finding_id")]
+    # 目录级核心交付件吸收其下的逐文件自动条目，避免 core + process 双份。
+    core_dirs = [
+        str(item["ref"]).rstrip("/") for item in items
+        if item.get("category") == "core" and item.get("kind") == "artifact"
+        and any(part in str(item["ref"]).lower() for part in ("/", "."))
+    ]
+    if core_dirs:
+        items = [
+            item for item in items
+            if not (item.get("origin") == "auto"
+                    and item.get("category") == "process"
+                    and any(str(item["ref"]) == directory
+                            or str(item["ref"]).startswith(directory + "/")
+                            for directory in core_dirs))
+        ]
     counts = {kind: 0 for kind in DELIVERABLE_KINDS}
     core_count = 0
     for item in items:
@@ -391,8 +414,8 @@ def get_explicit(conn: sqlite3.Connection, tid: str, did: str) -> dict | None:
     row = conn.execute(
         "SELECT id, task_id, step_id, workflow_id, slice_id, cycle_id, "
         "loop_item_id, run_id, kind, title, description, ref, digest, "
-        "finding_id, created_by, created_at, updated_at FROM task_deliverables "
-        "WHERE task_id=? AND id=?", (tid, did)).fetchone()
+        "deliverable_category, finding_id, created_by, created_at, updated_at "
+        "FROM task_deliverables WHERE task_id=? AND id=?", (tid, did)).fetchone()
     return _explicit_item(row) if row else None
 
 
@@ -435,12 +458,282 @@ def _check_finding(conn: sqlite3.Connection, tid: str,
     return fid
 
 
+
+def _check_category(value: str | None) -> str | None:
+    if value is None or str(value).strip() == "":
+        return None
+    category = str(value).strip().lower()
+    if category not in DELIVERABLE_CATEGORIES:
+        raise ValueError(
+            f"unsupported deliverable category: {value!r}; expected one of "
+            f"{', '.join(DELIVERABLE_CATEGORIES)}")
+    return category
+
+
+def _resolve_ref_path(conn: sqlite3.Connection, tid: str,
+                      ref: str) -> Path | None:
+    """Resolve a file/dir ref inside an allowed root; None when missing."""
+    raw = Path(str(ref))
+    if any(part == ".." for part in raw.parts):
+        return None
+    for root in _allowed_roots(conn, tid):
+        try:
+            root_resolved = root.resolve()
+        except OSError:
+            continue
+        candidate = raw if raw.is_absolute() else root_resolved / raw
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if _within(resolved, root_resolved):
+            return resolved
+    return None
+
+
+def _snapshot_digest(path: Path | None) -> str | None:
+    """sha256 of a file, or a stable manifest hash for a directory."""
+    if path is None:
+        return None
+    try:
+        if path.is_file():
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(65536), b""):
+                    digest.update(chunk)
+            return digest.hexdigest()
+        if path.is_dir():
+            lines: list[str] = []
+            for child in sorted(path.rglob("*")):
+                if not child.is_file() or child.is_symlink():
+                    continue
+                rel = child.relative_to(path).as_posix()
+                file_digest = _snapshot_digest(child) or ""
+                lines.append(f"{rel} {file_digest}")
+            return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+    except OSError:
+        return None
+    return None
+
+
+def _category_for_ref(ref: str, *, kind: str = "",
+                      process: bool = False) -> str:
+    """Best-effort semantic category for auto/legacy entries."""
+    text = str(ref or "").replace("\\", "/").lower()
+    if "/tests/" in text or text.endswith((".test.mjs", ".test.js", ".spec.ts")):
+        return "tests"
+    if ("docs/spec" in text or "rules.md" in text or "ui-contract" in text
+            or "topology.json" in text):
+        return "design"
+    if ("release-note" in text or "runbook" in text or "readme" in text
+            or "运行" in text):
+        return "run_instructions"
+    if ("/src/" in text or "/work/game/" in text
+            or text.endswith((".js", ".mjs", ".ts", ".tsx", ".py", ".html",
+                              ".css", ".vue", ".go", ".rs"))):
+        return "source"
+    if process or "/.anvil/" in text or "evidence" in text or "/work/s" in text:
+        return "evidence"
+    return "other"
+
+
+def materialize_declared(conn: sqlite3.Connection, tid: str, step: dict, *,
+                         created_by: str | None = None) -> list[dict]:
+    """Materialize a step's declared deliverables exactly once.
+
+    Declarations are the machine-readable contract; this runs inside the step
+    submit transaction (``commit=False``) and is idempotent by
+    ``(task_id, step_id, kind, ref)``.
+    """
+    step_id = str(step.get("step_id") or "")
+    created: list[dict] = []
+    for decl in step.get("deliverables") or []:
+        if not isinstance(decl, dict):
+            continue
+        ref = str(decl.get("ref") or "").strip()
+        if not ref:
+            continue
+        path = _resolve_ref_path(conn, tid, ref)
+        kind = str(decl.get("kind") or "").strip().lower()
+        if kind not in _EXPLICIT_KIND_SET:
+            kind = "file" if path is not None and path.is_file() else "artifact"
+        exists = conn.execute(
+            "SELECT 1 FROM task_deliverables WHERE task_id=? AND step_id=? "
+            "AND kind=? AND ref=?", (tid, step_id, kind, ref)).fetchone()
+        if exists is not None:
+            continue
+        did = f"dlv_{uuid.uuid4().hex[:16]}"
+        now = now_iso()
+        coords = _resolve_explicit_coordinates(conn, tid, step_id, None)
+        conn.execute(
+            "INSERT INTO task_deliverables "
+            "(id, task_id, step_id, workflow_id, slice_id, cycle_id, loop_item_id, "
+            " run_id, kind, title, description, ref, digest, deliverable_category, "
+            " finding_id, created_by, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (did, tid, step_id, coords["workflow_id"], coords["slice_id"],
+             coords["cycle_id"], coords["loop_item_id"], coords["run_id"], kind,
+             str(decl.get("title") or ref), str(decl.get("description") or ""),
+             ref, _snapshot_digest(path), _check_category(decl.get("category")),
+             None, created_by, now, now))
+        created.append({"id": did, "ref": ref})
+    return created
+
+
+def completeness(conn: sqlite3.Connection, tid: str) -> dict:
+    """Coverage/staleness report for the task's required deliverable classes."""
+    wid = _latest_workflow_id(conn, tid)
+    required: set[str] = set()
+    declared: list[dict] = []
+    if wid is not None:
+        for row in conn.execute(
+                "SELECT step_id, deliverables_json FROM workflow_steps "
+                "WHERE workflow_id=? ORDER BY rowid", (wid,)).fetchall():
+            for decl in jloads(row["deliverables_json"] or "[]", []):
+                if not isinstance(decl, dict):
+                    continue
+                category = str(decl.get("category") or "").strip().lower()
+                if category not in DELIVERABLE_CATEGORIES:
+                    continue
+                declared.append({"step_id": str(row["step_id"]), **decl})
+                if decl.get("required", True):
+                    required.add(category)
+    if not required:
+        required = _infer_required_categories(conn, tid)
+
+    covered: dict[str, list[str]] = {category: [] for category in required}
+    stale: list[dict] = []
+    for item in collect_merged(conn, tid):
+        if item.get("finding_id"):
+            continue
+        category = (item.get("deliverable_category")
+                    or _category_for_ref(item["ref"], kind=item["kind"],
+                                         process=item.get("category") == "process"))
+        if category not in required:
+            continue
+        if item["kind"] in ("file", "artifact") and _resolve_ref_path(
+                conn, tid, item["ref"]) is None:
+            stale.append({"ref": item["ref"], "reason": "missing"})
+            continue
+        is_stale, reason = item_stale(conn, tid, item)
+        if is_stale:
+            stale.append({"ref": item["ref"], "reason": reason})
+            continue
+        covered[category].append(item["ref"])
+    missing = [category for category in DELIVERABLE_CATEGORIES
+               if category in required and not covered.get(category)]
+    return {
+        "task_id": tid,
+        "required": [c for c in DELIVERABLE_CATEGORIES if c in required],
+        "covered": {c: sorted(set(covered.get(c, []))) for c in required},
+        "missing": missing,
+        "stale": stale,
+        "declared": declared,
+        "complete": not missing and not stale,
+    }
+
+
+# Inputs/evidence that must never turn into "required product deliverables".
+_NON_PRODUCT_SEGMENTS = (
+    ".anvil", "input", "inputs", "target", "targets", "repo", "repos",
+    "vendor", "node_modules", "base-game", "base-tests", "red-baseline",
+    "s4-", "s5-", "verify", "evidence", "fixtures", "tests", "docs",
+)
+
+
+def _product_output_dirs(root: Path) -> list[Path]:
+    """Candidate product-output roots (never input/evidence/test dirs)."""
+    candidates: list[Path] = []
+    for child in (root / "src", root / "app", root / "work"):
+        if child.is_dir():
+            candidates.append(child)
+    products: list[Path] = []
+    for candidate in candidates:
+        for path in candidate.iterdir():
+            if not path.is_dir():
+                continue
+            rel = path.relative_to(root).as_posix().lower()
+            if any(segment in rel for segment in _NON_PRODUCT_SEGMENTS):
+                continue
+            if (path / "src").is_dir() or (path / "package.json").is_file() \
+                    or (path / "pyproject.toml").is_file() \
+                    or (path / "index.html").is_file():
+                products.append(path)
+    return products
+
+
+def _infer_required_categories(conn: sqlite3.Connection, tid: str) -> set[str]:
+    """Fallback contract for legacy software workflows.
+
+    Deliberately conservative: only tasks that own a product-output root get
+    required source/design/tests/run-instruction categories. Assessment/audit
+    tasks (target repos, PoC scripts, evidence dirs) infer nothing, so the
+    gate does not demand "source" for someone else's code or for test scripts.
+    """
+    try:
+        root = task_workspace.path_for(tid)
+    except (ValueError, OSError):
+        return set()
+    if not root.exists():
+        return set()
+    products = _product_output_dirs(root)
+    if not products:
+        return set()
+    found: set[str] = {"source"}
+    if (root / "docs" / "spec").is_dir():
+        found.add("design")
+    if (root / "work" / "tests").is_dir() or (root / "tests").is_dir():
+        found.add("tests")
+    docs = root / "docs"
+    if docs.is_dir() and any(
+            "release" in p.name.lower() or "readme" in p.name.lower()
+            for p in docs.rglob("*.md")):
+        found.add("run_instructions")
+    return found
+
+
+def item_stale(conn: sqlite3.Connection, tid: str,
+               item: dict) -> tuple[bool, str | None]:
+    """Compare a snapshot digest with the current file/dir when available."""
+    expected = item.get("digest")
+    if not expected:
+        return False, None
+    path = _resolve_ref_path(conn, tid, item["ref"])
+    if path is None:
+        return True, "missing"
+    current = _snapshot_digest(path)
+    if current is None:
+        return True, "unreadable"
+    if str(current) != str(expected):
+        return True, "changed"
+    return False, None
+
+
+def deliverable_blockers(conn: sqlite3.Connection, tid: str) -> list[str]:
+    report = completeness(conn, tid)
+    blockers: list[str] = []
+    if report["missing"]:
+        blockers.append(
+            "deliverables_missing: " + ", ".join(report["missing"]))
+    if report["stale"]:
+        blockers.append(
+            "deliverables_stale: "
+            + ", ".join(entry["ref"] for entry in report["stale"][:5]))
+    return blockers
+
+
 def create_explicit(conn: sqlite3.Connection, tid: str, *, kind: str, title: str,
                     description: str = "", ref: str, step_id: str | None = None,
                     finding_id: str | None = None,
-                    created_by: str | None = None) -> dict:
+                    created_by: str | None = None,
+                    deliverable_category: str | None = None,
+                    digest: str | None = None) -> dict:
     kind = _check_explicit_kind(kind)
     ref = _check_ref(kind, ref)
+    category = _check_category(deliverable_category)
+    if digest is None and kind != "url":
+        path = _resolve_ref_path(conn, tid, ref)
+        digest = _snapshot_digest(path) if path is not None else None
     checked_finding = _check_finding(conn, tid, finding_id)
     count = conn.execute(
         "SELECT COUNT(*) FROM task_deliverables WHERE task_id=?", (tid,)
@@ -456,13 +749,13 @@ def create_explicit(conn: sqlite3.Connection, tid: str, *, kind: str, title: str
     conn.execute(
         "INSERT INTO task_deliverables "
         "(id, task_id, step_id, workflow_id, slice_id, cycle_id, loop_item_id, "
-        " run_id, kind, title, description, ref, digest, finding_id, created_by, "
-        " created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " run_id, kind, title, description, ref, digest, deliverable_category, "
+        " finding_id, created_by, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (did, tid, step_id, coords["workflow_id"], coords["slice_id"],
          coords["cycle_id"], coords["loop_item_id"], coords["run_id"],
-         kind, title, description, ref, None, checked_finding, created_by,
-         now, now))
+         kind, title, description, ref, digest, category, checked_finding,
+         created_by, now, now))
     conn.commit()
     item = get_explicit(conn, tid, did)
     assert item is not None
@@ -477,6 +770,10 @@ def update_explicit(conn: sqlite3.Connection, tid: str, did: str, fields: dict) 
     ref = _check_ref(
         kind, fields.get("ref") if fields.get("ref") is not None else current["ref"])
     _check_duplicate(conn, tid, kind, ref, exclude_id=did)
+    category = (fields.get("deliverable_category")
+                if fields.get("deliverable_category") is not None
+                else current.get("deliverable_category"))
+    category = _check_category(category)
     title = fields.get("title") if fields.get("title") is not None else current["title"]
     description = (fields.get("description")
                    if fields.get("description") is not None
@@ -491,9 +788,10 @@ def update_explicit(conn: sqlite3.Connection, tid: str, did: str, fields: dict) 
     coords = _resolve_explicit_coordinates(conn, tid, step_id, finding_id)
     conn.execute(
         "UPDATE task_deliverables SET kind=?, title=?, description=?, ref=?, "
-        "step_id=?, workflow_id=?, slice_id=?, cycle_id=?, loop_item_id=?, "
-        "run_id=?, finding_id=?, updated_at=? WHERE task_id=? AND id=?",
-        (kind, title, description, ref, step_id, coords["workflow_id"],
+        "deliverable_category=?, step_id=?, workflow_id=?, slice_id=?, "
+        "cycle_id=?, loop_item_id=?, run_id=?, finding_id=?, updated_at=? "
+        "WHERE task_id=? AND id=?",
+        (kind, title, description, ref, category, step_id, coords["workflow_id"],
          coords["slice_id"], coords["cycle_id"], coords["loop_item_id"],
          coords["run_id"], finding_id, now_iso(), tid, did))
     conn.commit()
@@ -580,3 +878,76 @@ def resolve_file(conn: sqlite3.Connection, tid: str, deliverable_id: str) -> Pat
     if raw.is_absolute() and not inside_root:
         raise DeliverablePathError("absolute path is outside allowed roots")
     raise FileNotFoundError(ref)
+
+
+def resolve_directory(conn: sqlite3.Connection, tid: str,
+                      deliverable_id: str) -> Path:
+    """Resolve an artifact deliverable that points at a directory."""
+    item = next((i for i in collect_merged(conn, tid)
+                 if i["id"] == deliverable_id), None)
+    if item is None:
+        raise LookupError("deliverable not found")
+    if item["kind"] != "artifact":
+        raise LookupError("deliverable is not an artifact")
+    path = _resolve_ref_path(conn, tid, item["ref"])
+    if path is None:
+        raise FileNotFoundError(item["ref"])
+    if not path.is_dir():
+        raise DeliverablePathError("artifact is not a directory")
+    return path
+
+
+def list_entries(conn: sqlite3.Connection, tid: str, deliverable_id: str,
+                 *, limit: int = 500) -> dict:
+    """Read-only directory index for an artifact deliverable."""
+    root = resolve_directory(conn, tid, deliverable_id)
+    entries: list[dict] = []
+    total = 0
+    total_bytes = 0
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        total += 1
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        total_bytes += size
+        if len(entries) < max(1, limit):
+            entries.append({
+                "path": path.relative_to(root).as_posix(),
+                "size": size,
+            })
+    return {
+        "task_id": tid,
+        "deliverable_id": deliverable_id,
+        "root": str(root),
+        "count": total,
+        "total_bytes": total_bytes,
+        "truncated": total > len(entries),
+        "entries": entries,
+    }
+
+
+def archive_directory(conn: sqlite3.Connection, tid: str,
+                      deliverable_id: str) -> tuple[Path, str]:
+    """Build a temporary zip of an artifact directory; caller deletes it."""
+    import tempfile
+    import zipfile
+
+    root = resolve_directory(conn, tid, deliverable_id)
+    handle = tempfile.NamedTemporaryFile(
+        prefix="anvil-deliverable-", suffix=".zip", delete=False)
+    handle.close()
+    target = Path(handle.name)
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(root.rglob("*")):
+            if not path.is_file() or path.is_symlink():
+                continue
+            try:
+                resolved = path.resolve()
+                resolved.relative_to(root.resolve())
+            except (OSError, ValueError):
+                continue
+            archive.write(resolved, resolved.relative_to(root).as_posix())
+    return target, f"{root.name}.zip"

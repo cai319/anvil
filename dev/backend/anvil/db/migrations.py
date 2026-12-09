@@ -2280,6 +2280,17 @@ def _migrate_runtime_canary_v170(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_deliverable_contract_v1(conn: sqlite3.Connection) -> None:
+    """交付件契约：步骤声明 deliverables + 语义类别快照。幂等、只增列。"""
+    if _setting(conn, "schema.deliverable_contract_v1"):
+        return
+    _add_column(conn, "workflow_steps",
+                "deliverables_json TEXT NOT NULL DEFAULT '[]'")
+    _add_column(conn, "task_deliverables", "deliverable_category TEXT")
+    _set_setting(conn, "schema.deliverable_contract_v1", "1")
+    conn.commit()
+
+
 def _migrate_artifact_gate_v1(conn: sqlite3.Connection) -> None:
     """#33 设计步骤产物门禁：共享分支 canonical + 文件指纹。幂等、只增列。
 

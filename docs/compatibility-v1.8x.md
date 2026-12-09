@@ -1,4 +1,4 @@
-# v1.8x 兼容性矩阵（Anvil 1.83.2）
+# v1.8x 兼容性矩阵（Anvil 1.83.3）
 
 本文列出 v1.8x 相对 v1.7x 的数据库、API、CLI、事件、Manifest 与迁移差异。
 规范依据：v1.8x spec 第 4.13 节与附录 E/F；实现以本仓库代码为准。
@@ -47,7 +47,7 @@
 
 `GET /api/v1/system/meta` 是兼容性探针，返回：
 
-| 字段 | 1.83.2 值/含义 |
+| 字段 | 1.83.3 值/含义 |
 |---|---|
 | `schema_version` | `5` |
 | `database_schema_version` | 当前库版本（v5 为 `5`） |
@@ -55,7 +55,7 @@
 | `definition_schema_version` | `2` |
 | `api_version` | `v1.8x` |
 | `event_schema_version` | `2` |
-| `build_version` | `1.83.2` |
+| `build_version` | `1.83.3` |
 | `conversion_required` | v4/更早为 `true`；v5 为 `false` |
 | `conversion_status` | `requires-1.8x-conversion` / `up-to-date` |
 
@@ -99,7 +99,7 @@
 `POST /inbox/ack` 手动已阅。运行时提案的 `meta` 增加 `summary`、
 `proposed_change_md` 与证据关联任务字段。
 
-### 2.3 提及投递与旧数据回填（1.83.2）
+### 2.3 提及投递与旧数据回填（1.83.3）
 
 - 一条 mention 在 `activities` 中仍是**一行消息**；新增 additive 表
   `mention_deliveries`（一行 per 收件人），不改变 `SCHEMA_VERSION=5`。
@@ -115,18 +115,33 @@
 - CLI/API：`anvil task mention` 的 `--to` 可重复；一个收件人仍发 `target`，多个收件人
   发 `mentions` 列表（API 字段）。`decision`/`reply_to`/`clarify` 仍只允许单个 human。
 
+### 2.4 交付契约 / 完整性门禁（1.83.3）
+
+- `workflow_steps.deliverables_json`：步骤声明的交付契约（category/ref/required）；
+  提交时物化为 `task_deliverables` 并记录 sha256 快照（目录为 manifest 哈希）。
+- `task_deliverables.deliverable_category`：语义类别
+  `source|design|tests|run_instructions|report|poc|evidence|other`。
+- 新增只读端点：
+  - `GET /tasks/{tid}/deliverables/completeness`（required/covered/missing/stale）
+  - `GET /tasks/{tid}/deliverables/{did}/entries`（目录索引，最多 500 条）
+  - `GET /tasks/{tid}/deliverables/{did}/archive`（目录 zip 下载）
+- 放行/终验：`task_readiness` 在 FINAL_REVIEW/ACCEPTANCE 注入
+  `deliverables_missing` / `deliverables_stale`；旧任务无声明时仅对存在产品输出根
+  的软件任务做保守推断，评估/测试任务的 target/input/evidence/test 目录不参与推断。
+- 兼容：新增列幂等加列，`SCHEMA_VERSION` 仍为 5；旧显式条目 digest 为空不判过期。
+
 ## 3. CLI
 
-| 命令 | 1.83.2 行为 |
+| 命令 | 1.83.3 行为 |
 |---|---|
-| `anvil --version` | `anvil 1.83.2` |
+| `anvil --version` | `anvil 1.83.3` |
 | `anvil upgrade --check` | 报告 `current/expected/target`、`pending/newer`、`conversion_status`；v4 退出 3 并显示 `requires-1.8x-conversion` |
 | `anvil upgrade --backup` | 仍在线的只读备份（不改 schema） |
 | `anvil upgrade --migrate` | **仅 v5 可用**；v4/更早退出 3，提示离线转换，不写库 |
 | `anvil upgrade --doctor` | integrity/schema/备份目录/运行态对账 |
 | `anvil migrate-1.8x` | 离线 v4→v5：`--from/--to/--dry-run/--report/--quarantine/--reconcile/--no-reconcile/--import-native-sessions/--verify-native-sessions/--json` |
 | `anvil task mention --to human` | 1.81.8 默认仅通知；需要回复加 `--need-reply`，正式拍板用 `--decision`，草案就绪用 `--park` |
-| `anvil task mention --to a --to b --to c` | 1.83.2 `--to` 可重复：一次请求只写一条消息，每个收件人一行 delivery |
+| `anvil task mention --to a --to b --to c` | 1.83.3 `--to` 可重复：一次请求只写一条消息，每个收件人一行 delivery |
 
 ## 4. 事件 / SSE
 
@@ -135,7 +150,7 @@
 - 事件行与 SSE 信封带 canonical 坐标：`workflow_id`、`slice_id`、`cycle_id`、
   `loop_item_id`、`run_id`、`attempt_id`；旧的 `slice_key` 不再作为权威地址。
 - 事件类型/字段仍由 `tests/test_event_catalog_contract.py` 固定；新增字段为 additive。
-- `message.mention` payload 在 1.83.2 增加可选 `recipients`/`thread_id`/`reply_to`/
+- `message.mention` payload 在 1.83.3 增加可选 `recipients`/`thread_id`/`reply_to`/
   `delivery_states`；`target` 保留为旧单地址，`additionalProperties` 仍为 true。
 
 ## 5. Context Manifest / CIC

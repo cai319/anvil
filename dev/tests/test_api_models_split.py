@@ -110,7 +110,9 @@ from anvil import api_models
 # Recaptured again after merging ticket 06 (message-level edit/withdraw).
 # Recaptured for v1.83.2: version-pinned `info.version` only; the mention
 # delivery contract adds event-catalog payload fields, not routes or models.
-OPENAPI_SHA256 = "bf7e106057df3407a6d1cd15d27a2d37b59b487640f3d13e25e78fb9610855c8"
+# Re-captured for v1.83.3: version-pinned `info.version` only; the deliverable
+# contract adds the completeness/entries/archive routes above.
+OPENAPI_SHA256 = "66928c346ee61ace94a6cd5b42b5a1d53c2dc5bf1bdfb5e3e6c448eecca4ee5a"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -213,7 +215,8 @@ def test_response_registry_is_unchanged():
     # Recaptured for v1.81.8: POST /inbox/ack returns InboxAckOut (+1).
     # Recaptured for H11: GET /hitl/metrics returns HitlMetricsOut (+1).
     # Recaptured for the HITL review fixes: the four HumanTodo routes (+4).
-    assert len(api_models.RESPONSE_MODELS) == 302
+    # Recaptured for the deliverable contract: completeness/entries/archive (+3).
+    assert len(api_models.RESPONSE_MODELS) == 305
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

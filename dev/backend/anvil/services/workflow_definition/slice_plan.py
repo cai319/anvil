@@ -578,8 +578,8 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
             "INSERT INTO workflow_steps (workflow_id, step_id, title, role_slug, "
             "instructions, depends_on_json, acceptance_json, gate, reviewer, contract, "
             "kind, on_reject_json, max_rework, rework_count, source_step_id, cycle_key, "
-            "stage, evidence_required, subagent_hint, status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "stage, evidence_required, subagent_hint, deliverables_json, status, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, raw_step["id"], raw_step.get("title") or raw_step["id"],
              raw_step.get("role") or "",
              _apply_entry(raw_step.get("instructions") or "", raw_step.get("entry")),
@@ -595,6 +595,7 @@ def _insert_generated_steps(conn: sqlite3.Connection, wid: str, step_id: str,
              raw_step.get("stage"),
              1 if raw_step.get("evidence_required") else 0,
              1 if raw_step.get("subagent_hint") else 0,
+             jdumps(raw_step.get("deliverables") or []),
              "pending", now),
         )
         if str(raw_step.get("kind") or "task") == "decision":
@@ -691,8 +692,8 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
             "decision_options_json, evidence_required, scope_paths_json, "
             "subagent_hint, artifact_json, stage, source_step_id, "
             "cycle_key, slice_kind, body_step_id, loop_id, loop_header_id, "
-            "parent_slice_id, slice_index, cycle_spec_json, status, updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "parent_slice_id, slice_index, cycle_spec_json, deliverables_json, status, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (wid, sid, str(raw.get("title") or sid),
              str(raw.get("role") or ""),
              _apply_entry(str(raw.get("instructions") or ""), raw.get("entry")),
@@ -712,7 +713,8 @@ def _insert_runtime_loop_rows(conn: sqlite3.Connection, wid: str,
              str(raw.get("slice_kind") or "loop_body"),
              raw.get("body_step_id"), raw.get("loop_id"), raw.get("loop_header_id"),
              raw.get("parent_slice_id"), raw.get("slice_index"),
-             jdumps(raw.get("cycle_spec") or {}), "pending", now),
+             jdumps(raw.get("cycle_spec") or {}),
+             jdumps(raw.get("deliverables") or []), "pending", now),
         )
     # v1.8x #242: runtime consumer loops become canonical Slices immediately.
     shadow_execution_expand(conn, wid)

@@ -184,6 +184,7 @@ class DeliverableIn(BaseModel):
     ref: str = Field(max_length=2000)
     step_id: str | None = Field(default=None, max_length=120)
     finding_id: str | None = Field(default=None, max_length=120)
+    deliverable_category: str | None = Field(default=None, max_length=40)
 
     @field_validator("title", "ref")
     @classmethod
@@ -212,6 +213,7 @@ class DeliverablePatch(BaseModel):
     ref: str | None = Field(default=None, max_length=2000)
     step_id: str | None = Field(default=None, max_length=120)
     finding_id: str | None = Field(default=None, max_length=120)
+    deliverable_category: str | None = Field(default=None, max_length=40)
 
     @field_validator("title", "ref")
     @classmethod
@@ -428,6 +430,8 @@ class WorkflowStepOut(BaseModel):
     decision_options: list[DecisionOptionOut] = Field(default_factory=list)
     evidence: list[ReviewEvidenceOut] = Field(default_factory=list)
     evidence_required: bool = False
+    # 交付契约：步骤声明的类别/入口/是否必需；提交时物化为交付件。
+    deliverables: list[dict] = Field(default_factory=list)
     subagent_hint: bool | None = None
     packet_id: str | None = None
     submitted_at: str | None = None

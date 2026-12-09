@@ -4377,3 +4377,52 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
   gap: 6px;
 }
 .exec-flat h4 { margin: 0; }
+
+/* 交付件完整性横幅与目录浏览（交付契约） */
+.deliverables-completeness {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.deliverables-completeness.is-ok {
+  background: rgba(46, 125, 50, 0.08);
+  color: #2e7d32;
+}
+.deliverables-completeness.is-missing {
+  background: rgba(198, 108, 30, 0.1);
+  color: #a8561c;
+}
+.chip.is-category {
+  background: rgba(66, 99, 140, 0.12);
+  color: #33506e;
+}
+.chip.is-stale {
+  background: rgba(190, 60, 60, 0.12);
+  color: #a33;
+}
+.deliverable-entries {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border-color, #d8d0c0);
+  border-radius: 6px;
+  max-height: 240px;
+  overflow: auto;
+}
+.deliverable-entries ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+.deliverable-entries li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  padding: 1px 0;
+}
+.deliverable-entries code {
+  word-break: break-all;
+}

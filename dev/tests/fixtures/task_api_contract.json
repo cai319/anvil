@@ -137,6 +137,21 @@
       "include_in_schema": true
     },
     {
+      "path": "/{tid}/deliverables/completeness",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_deliverable_completeness",
+      "endpoint": "get_deliverable_completeness",
+      "status_code": null,
+      "response_model": null,
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "include_in_schema": true
+    },
+    {
       "path": "/{tid}/deliverables",
       "methods": [
         "POST"
@@ -188,6 +203,36 @@
       ],
       "name": "get_task_deliverable_file",
       "endpoint": "get_task_deliverable_file",
+      "status_code": null,
+      "response_model": null,
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "include_in_schema": true
+    },
+    {
+      "path": "/{tid}/deliverables/{did}/entries",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_deliverable_entries",
+      "endpoint": "list_deliverable_entries",
+      "status_code": null,
+      "response_model": null,
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "include_in_schema": true
+    },
+    {
+      "path": "/{tid}/deliverables/{did}/archive",
+      "methods": [
+        "GET"
+      ],
+      "name": "download_deliverable_archive",
+      "endpoint": "download_deliverable_archive",
       "status_code": null,
       "response_model": null,
       "dependencies": [
@@ -1059,7 +1104,7 @@
       "include_in_schema": true
     }
   ],
-  "openapi_path_count": 94,
-  "openapi_schema_count": 59,
-  "openapi_task_contract_sha256": "7c354df5f3dd24ac023f540ebf04f125b10ce91d0c844660f281132b06a8664d"
+  "openapi_path_count": 97,
+  "openapi_schema_count": 61,
+  "openapi_task_contract_sha256": "75368ab3a2d8e37730a91a1454de232b64f65f4d51d8b648aecce5da80831f03"
 }

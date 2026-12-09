@@ -830,6 +830,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/deliverables/completeness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Deliverable Completeness
+         * @description Release gate read model: required categories, covered refs, missing/stale.
+         */
+        get: operations["get_deliverable_completeness_api_v1_tasks__tid__deliverables_completeness_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/deliverables/{did}": {
         parameters: {
             query?: never;
@@ -866,6 +886,46 @@ export interface paths {
          * @description 鉴权打开 file 类交付件；路径必须落在任务工作区/repo/agent 允许根内。
          */
         get: operations["get_task_deliverable_file_api_v1_tasks__tid__deliverables__did__file_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/deliverables/{did}/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Deliverable Entries
+         * @description Directory index for an artifact deliverable (read-only, bounded).
+         */
+        get: operations["list_deliverable_entries_api_v1_tasks__tid__deliverables__did__entries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/deliverables/{did}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Deliverable Archive
+         * @description Download an artifact directory as a zip; root-validated and temp-deleted.
+         */
+        get: operations["download_deliverable_archive_api_v1_tasks__tid__deliverables__did__archive_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1501,7 +1561,7 @@ export interface paths {
         head?: never;
         /**
          * Edit Task Mention
-         * @description 作者编辑自己仍 live 的 @human 提及（保留 activity id）。
+         * @description 作者编辑自己仍 live 的整条提及消息（保留 activity id，多收件人一起更新）。
          */
         patch: operations["edit_task_mention_api_v1_tasks__tid__mentions__mention_id__patch"];
         trace?: never;
@@ -1517,7 +1577,7 @@ export interface paths {
         put?: never;
         /**
          * Withdraw Task Mention
-         * @description 作者撤回自己仍 live 的 @human 提及；相关待办随之解除。
+         * @description 作者撤回自己仍 live 的整条提及消息；抑制所有未响应投递并解除待办。
          */
         post: operations["withdraw_task_mention_api_v1_tasks__tid__mentions__mention_id__withdraw_post"];
         delete?: never;
@@ -8303,6 +8363,77 @@ export interface components {
             updated_at: string;
         };
         /**
+         * DeliverableCompletenessOut
+         * @description Core-deliverable coverage for release/final acceptance.
+         */
+        DeliverableCompletenessOut: {
+            /** Task Id */
+            task_id: string;
+            /** Required */
+            required?: string[];
+            /** Covered */
+            covered?: {
+                [key: string]: string[];
+            };
+            /** Missing */
+            missing?: string[];
+            /** Stale */
+            stale?: {
+                [key: string]: unknown;
+            }[];
+            /** Declared */
+            declared?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Complete
+             * @default false
+             */
+            complete: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** DeliverableEntriesOut */
+        DeliverableEntriesOut: {
+            /** Task Id */
+            task_id: string;
+            /** Deliverable Id */
+            deliverable_id: string;
+            /** Root */
+            root: string;
+            /**
+             * Count
+             * @default 0
+             */
+            count: number;
+            /**
+             * Total Bytes
+             * @default 0
+             */
+            total_bytes: number;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
+            /** Entries */
+            entries?: components["schemas"]["DeliverableEntryOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** DeliverableEntryOut */
+        DeliverableEntryOut: {
+            /** Path */
+            path: string;
+            /**
+             * Size
+             * @default 0
+             */
+            size: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * DeliverableIn
          * @description 显式登记交付件；ref 是路径或 URL，kind=url 时必须是 http(s)。
          */
@@ -8326,6 +8457,8 @@ export interface components {
             step_id?: string | null;
             /** Finding Id */
             finding_id?: string | null;
+            /** Deliverable Category */
+            deliverable_category?: string | null;
         };
         /** DeliverableOut */
         DeliverableOut: {
@@ -8391,6 +8524,8 @@ export interface components {
             step_id?: string | null;
             /** Finding Id */
             finding_id?: string | null;
+            /** Deliverable Category */
+            deliverable_category?: string | null;
         };
         /** DepIn */
         DepIn: {
@@ -13636,6 +13771,10 @@ export interface components {
             cycle_key: string | null;
             /** Execution No */
             execution_no: number | null;
+            /** Thread Id */
+            thread_id?: string | null;
+            /** Reply To */
+            reply_to?: string | null;
             /** Payload */
             payload: {
                 [key: string]: unknown;
@@ -14663,6 +14802,10 @@ export interface components {
              * @default false
              */
             evidence_required: boolean;
+            /** Deliverables */
+            deliverables?: {
+                [key: string]: unknown;
+            }[];
             /** Subagent Hint */
             subagent_hint?: boolean | null;
             /** Packet Id */
@@ -17044,6 +17187,40 @@ export interface operations {
             };
         };
     };
+    get_deliverable_completeness_api_v1_tasks__tid__deliverables_completeness_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliverableCompletenessOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     delete_task_deliverable_api_v1_tasks__tid__deliverables__did__delete: {
         parameters: {
             query?: never;
@@ -17138,6 +17315,78 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_deliverable_entries_api_v1_tasks__tid__deliverables__did__entries_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+                did: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliverableEntriesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_deliverable_archive_api_v1_tasks__tid__deliverables__did__archive_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+                did: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
                 };
             };
             /** @description Validation Error */

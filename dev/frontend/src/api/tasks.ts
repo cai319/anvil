@@ -79,6 +79,33 @@ export interface DeliverableItem {
   run_id?: string | null;
   created_by?: string | null;
   created_at?: string | null;
+  digest?: string | null;
+  deliverable_category?: string | null;
+}
+
+export interface DeliverableCompleteness {
+  task_id: string;
+  required: string[];
+  covered: Record<string, string[]>;
+  missing: string[];
+  stale: { ref: string; reason: string }[];
+  declared: Record<string, unknown>[];
+  complete: boolean;
+}
+
+export interface DeliverableEntry {
+  path: string;
+  size: number;
+}
+
+export interface DeliverableEntries {
+  task_id: string;
+  deliverable_id: string;
+  root: string;
+  count: number;
+  total_bytes: number;
+  truncated: boolean;
+  entries: DeliverableEntry[];
 }
 
 export interface TaskDeliverables {
@@ -202,6 +229,18 @@ export const tasksApi = {
   getTaskDeliverables: (taskId: string): Promise<TaskDeliverables> =>
     authFetch(`${BASE}/tasks/${taskId}/deliverables`)
       .then((r) => json<TaskDeliverables>(r)),
+  getDeliverableCompleteness: (taskId: string): Promise<DeliverableCompleteness> =>
+    authFetch(`${BASE}/tasks/${taskId}/deliverables/completeness`)
+      .then((r) => json<DeliverableCompleteness>(r)),
+  listDeliverableEntries: (taskId: string, deliverableId: string): Promise<DeliverableEntries> =>
+    authFetch(`${BASE}/tasks/${taskId}/deliverables/${encodeURIComponent(deliverableId)}/entries`)
+      .then((r) => json<DeliverableEntries>(r)),
+  downloadDeliverableArchive: async (taskId: string, deliverableId: string): Promise<Blob> => {
+    const res = await authFetch(
+      `${BASE}/tasks/${taskId}/deliverables/${encodeURIComponent(deliverableId)}/archive`);
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.blob();
+  },
   openDeliverableFile: async (taskId: string, deliverableId: string): Promise<Blob> => {
     const res = await authFetch(
       `${BASE}/tasks/${taskId}/deliverables/${encodeURIComponent(deliverableId)}/file`);

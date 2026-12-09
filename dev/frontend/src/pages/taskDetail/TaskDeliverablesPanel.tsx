@@ -1,5 +1,8 @@
-import { useState } from "react";
-import type { TaskDeliverables } from "../../api/client";
+import { useEffect, useState } from "react";
+import type {
+  DeliverableCompleteness, DeliverableEntries, TaskDeliverables,
+} from "../../api/client";
+import { api } from "../../api/client";
 import { Icon, type IconName } from "../../components/Icon";
 import {
   deliverableCoordinateLabel, deliverableKindLabel, deliverableOriginLabel,
@@ -17,18 +20,52 @@ const KIND_ICONS: Record<string, IconName> = {
   note: "file-text",
 };
 
+const CATEGORY_LABELS: Record<string, string> = {
+  source: "源码",
+  design: "设计",
+  tests: "测试",
+  run_instructions: "运行说明",
+  report: "报告",
+  poc: "PoC",
+  evidence: "证据",
+  other: "其他",
+};
+
 function kindIcon(kind: string): IconName {
   return KIND_ICONS[kind] ?? "file-text";
 }
 
+function categoryLabel(value: string | null | undefined): string | null {
+  if (!value) return null;
+  return CATEGORY_LABELS[value] ?? value;
+}
+
+function saveBlob(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 function DeliverableRow({
-  item, busy, onOpen, onCopy,
+  item, busy, stale, entries, entriesOpen,
+  onOpen, onCopy, onBrowse, onArchive,
 }: {
   item: DeliverableViewItem;
   busy: boolean;
+  stale: boolean;
+  entries: DeliverableEntries | null;
+  entriesOpen: boolean;
   onOpen: (item: DeliverableViewItem) => void;
   onCopy: (ref: string) => void;
+  onBrowse: (item: DeliverableViewItem) => void;
+  onArchive: (item: DeliverableViewItem) => void;
 }) {
+  const semantic = categoryLabel(item.semanticCategory);
   return (
     <li className={`deliverable-row is-${item.kind} is-${item.category}`}>
       <div className="deliverable-main">
@@ -38,6 +75,8 @@ function DeliverableRow({
             {deliverableOriginLabel(item.origin)}
             {item.source && item.source !== "显式登记" ? ` · ${item.source}` : ""}
           </span>
+          {semantic && <span className="chip is-category">{semantic}</span>}
+          {stale && <span className="chip is-stale">已过期</span>}
           {item.role && <span className="muted deliverable-role">{item.role}</span>}
           {deliverableCoordinateLabel(item) && (
             <span className="muted deliverable-coords">
@@ -63,9 +102,42 @@ function DeliverableRow({
               {busy ? "打开中…" : "打开"}
             </button>
           ) : null}
+          {item.kind === "artifact" && (
+            <>
+              <button className="small" onClick={() => onBrowse(item)}>
+                <Icon name={entriesOpen ? "chevron-down" : "chevron-right"} size={12} />
+                {entriesOpen ? "收起目录" : "浏览目录"}
+              </button>
+              <button className="small" onClick={() => onArchive(item)}>
+                <Icon name="package" size={12} /> 下载 zip
+              </button>
+            </>
+          )}
           <code className="deliverable-ref" title={item.ref}>{item.ref}</code>
           <button className="small" onClick={() => onCopy(item.ref)}>复制路径</button>
         </div>
+        {entriesOpen && (
+          <div className="deliverable-entries">
+            {entries === null ? (
+              <p className="muted">目录加载中…</p>
+            ) : (
+              <>
+                <p className="muted">
+                  {entries.count} 个文件 · {Math.round(entries.total_bytes / 1024)} KB
+                  {entries.truncated ? " · 仅显示前 500 条" : ""}
+                </p>
+                <ul>
+                  {entries.entries.map((entry) => (
+                    <li key={entry.path}>
+                      <code>{entry.path}</code>
+                      <span className="muted">{entry.size} B</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
       </div>
     </li>
   );
@@ -74,10 +146,8 @@ function DeliverableRow({
 /**
  * 任务交付件面板（只读）。
  *
- * 交付件由执行角色通过 `anvil task deliverable add` 登记，或从工作流证据自动
- * 聚合；评审者只负责查看/打开/复制，不在评审页人工新增交付件。
- *
- * 核心交付件按属性分组置顶；过程文件收进默认折叠的「过程文件 (N)」。
+ * 顶部显示核心交付件完整性（源码/设计/测试/运行说明）；目录类产物支持
+ * 浏览索引与 zip 下载。过程文件仍收在默认折叠区。
  */
 export function TaskDeliverablesPanel({
   taskId, deliverables, loading, loadError, onRefresh,
@@ -95,12 +165,64 @@ export function TaskDeliverablesPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [processOpen, setProcessOpen] = useState(false);
+  const [completeness, setCompleteness] = useState<DeliverableCompleteness | null>(null);
+  const [entriesById, setEntriesById] = useState<Record<string, DeliverableEntries>>({});
+  const [openEntriesId, setOpenEntriesId] = useState<string | null>(null);
+
+  const loadCompleteness = async () => {
+    try {
+      setCompleteness(await api.getDeliverableCompleteness(taskId));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  useEffect(() => {
+    void loadCompleteness();
+  }, [taskId]);
+
+  const refreshAll = () => {
+    onRefresh();
+    void loadCompleteness();
+    setEntriesById({});
+    setOpenEntriesId(null);
+  };
+
+  const staleRefs = new Set((completeness?.stale ?? []).map((item) => item.ref));
 
   const openFile = async (item: DeliverableViewItem) => {
     setBusyId(item.id);
     setError(null);
     try {
       await openDeliverableFile(taskId, item.id);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const browse = async (item: DeliverableViewItem) => {
+    if (openEntriesId === item.id) {
+      setOpenEntriesId(null);
+      return;
+    }
+    setOpenEntriesId(item.id);
+    if (entriesById[item.id]) return;
+    try {
+      const entries = await api.listDeliverableEntries(taskId, item.id);
+      setEntriesById((prev) => ({ ...prev, [item.id]: entries }));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const archive = async (item: DeliverableViewItem) => {
+    setBusyId(item.id);
+    setError(null);
+    try {
+      const blob = await api.downloadDeliverableArchive(taskId, item.id);
+      saveBlob(blob, `${item.title || "deliverable"}.zip`);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -127,16 +249,34 @@ export function TaskDeliverablesPanel({
             </span>
           </h2>
           <p className="muted">
-            核心交付件按属性分组；工作流证据里的过程文件收在折叠区。评审时可直接打开或复制路径。
+            核心交付件按属性分组；工作流证据里的过程文件收在折叠区。评审时可直接打开、浏览目录或复制路径。
           </p>
         </div>
         <div className="deliverables-head-side">
-          <button className="small" onClick={onRefresh}>刷新</button>
+          <button className="small" onClick={refreshAll}>刷新</button>
         </div>
       </header>
 
       {loadError && <p className="error">{loadError}</p>}
       {error && <p className="error">{error}</p>}
+
+      {completeness && (
+        <div className={`deliverables-completeness ${completeness.complete ? "is-ok" : "is-missing"}`}>
+          {completeness.complete ? (
+            <span><Icon name="check" size={14} /> 核心交付件齐全</span>
+          ) : (
+            <span>
+              <Icon name="alert" size={14} /> 核心交付件不完整
+              {completeness.missing.length > 0 && (
+                <> · 缺少 {completeness.missing.map((c) => categoryLabel(c) ?? c).join("、")}</>
+              )}
+              {completeness.stale.length > 0 && (
+                <> · {completeness.stale.length} 项已过期</>
+              )}
+            </span>
+          )}
+        </div>
+      )}
 
       {phase !== "empty" && !view.empty && (
         <div className="deliverables-stats">
@@ -182,8 +322,13 @@ export function TaskDeliverablesPanel({
                 {group.items.map((item) => (
                   <DeliverableRow key={item.id} item={item}
                     busy={busyId === item.id}
+                    stale={staleRefs.has(item.ref)}
+                    entries={entriesById[item.id] ?? null}
+                    entriesOpen={openEntriesId === item.id}
                     onOpen={(target) => void openFile(target)}
-                    onCopy={copyRef} />
+                    onCopy={copyRef}
+                    onBrowse={(target) => void browse(target)}
+                    onArchive={(target) => void archive(target)} />
                 ))}
               </ul>
             </section>
@@ -212,8 +357,13 @@ export function TaskDeliverablesPanel({
                   {view.processGroup.items.map((item) => (
                     <DeliverableRow key={item.id} item={item}
                       busy={busyId === item.id}
+                      stale={staleRefs.has(item.ref)}
+                      entries={entriesById[item.id] ?? null}
+                      entriesOpen={openEntriesId === item.id}
                       onOpen={(target) => void openFile(target)}
-                      onCopy={copyRef} />
+                      onCopy={copyRef}
+                      onBrowse={(target) => void browse(target)}
+                      onArchive={(target) => void archive(target)} />
                   ))}
                 </ul>
               )}

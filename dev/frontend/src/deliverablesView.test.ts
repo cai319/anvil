@@ -32,6 +32,17 @@ describe("toDeliverablesView", () => {
     expect(view.items.map((i) => i.id)).toEqual(["dlv_a", "dlv_b", "dlv_c", "dlv_d"]);
   });
 
+  it("exposes the semantic deliverable category", () => {
+    const view = toDeliverablesView({
+      task_id: "T1", count: 1, items: [{
+        id: "dlv_s", kind: "artifact", ref: "work/game", title: "源码",
+        deliverable_category: "source",
+      }],
+    }, "T1");
+    expect(view.items[0].semanticCategory).toBe("source");
+    expect(view.items[0].category).toBe("core");
+  });
+
   it("exposes source, description and per-kind links", () => {
     const view = toDeliverablesView(payload, "T1");
     const file = view.groups[0].items[0];

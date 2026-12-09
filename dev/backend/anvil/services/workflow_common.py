@@ -309,6 +309,7 @@ def _steps(conn: sqlite3.Connection, wid: str) -> list[dict]:
         d["reversible"] = bool(d.get("reversible", 1))
         d["evidence_required"] = bool(d.get("evidence_required"))
         d["evidence"] = jloads(d.get("evidence_json") or "[]", [])
+        d["deliverables"] = jloads(d.get("deliverables_json") or "[]", [])
         d["decision_options"] = jloads(d.get("decision_options_json") or "[]", [])
         d["escalate"] = jloads(d.get("escalate_json") or "[]", [])
         d["scope_paths"] = jloads(d.get("scope_paths_json") or "[]", [])

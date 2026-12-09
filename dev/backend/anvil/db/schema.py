@@ -22,6 +22,7 @@ from .v18x_reply import ensure_reply_expand
 from .v18x_deliverable_coords import ensure_deliverable_coords
 from .v18x_event_coords import ensure_event_coords
 from .migrations import (
+    _migrate_deliverable_contract_v1,
     _ensure_notes_path_unique,
     _migrate_artifact_gate_v1,
     _migrate_brief_pin_v1,
@@ -491,6 +492,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_runtime_canary_v162(conn)
     _migrate_runtime_canary_v170(conn)
     _migrate_artifact_gate_v1(conn)
+    _migrate_deliverable_contract_v1(conn)
     # v1.70 SCHEMA_VERSION=2 aggregate step: hot-path indexes + overrun_chars.
     _migrate_schema_v170(conn)
     # v1.71 SCHEMA_VERSION=3 aggregate step: idempotent slice_key -> cycle_key
