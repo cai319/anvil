@@ -290,7 +290,8 @@ async def test_metrics_expose_delegation_observability(client, app):
 
     # 直接创建 + 请求消费各产生一条委派；artifact S2 已 approved。
     direct = await _create_delegation(client, app)
-    req = (await _create_request(client, app)).json()
+    req = (await _create_request(
+        client, app, title="修复 S2 产物（请求）")).json()
     _backdate_request(app, req["id"], 120)
     consumed = await client.post(
         f"{API}/delegation-requests/{req['id']}/consume",

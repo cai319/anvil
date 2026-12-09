@@ -112,7 +112,9 @@ from anvil import api_models
 # delivery contract adds event-catalog payload fields, not routes or models.
 # Re-captured for v1.83.3: version-pinned `info.version` only; the deliverable
 # contract adds the completeness/entries/archive routes above.
-OPENAPI_SHA256 = "66928c346ee61ace94a6cd5b42b5a1d53c2dc5bf1bdfb5e3e6c448eecca4ee5a"
+# Re-captured for v1.83.4: version-pinned `info.version` only; declaring
+# conservation and the .mcp.json projection ignore add no routes or models.
+OPENAPI_SHA256 = "7d80735c5722eeaab14bb00f71a954e739741cd605aa4c2ea0815a5a8055e95f"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

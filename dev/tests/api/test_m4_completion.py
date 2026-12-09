@@ -608,7 +608,7 @@ async def test_submit_checks_real_git_diff(client):
     (worktree / "src" / "a.py").write_text("print('ok')\n", encoding="utf-8")
     accepted = await client.post(f"{API}/tasks/T-DIFF/submit", json={"summary": "x"},
                                  headers=auth_headers())
-    assert accepted.status_code == 200
+    assert accepted.status_code == 200, accepted.text
 
     diff = (await client.get(f"{API}/tasks/T-DIFF/diff", headers=auth_headers())).json()
     assert "src/a.py" in diff["changed"]

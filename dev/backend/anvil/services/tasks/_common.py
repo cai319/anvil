@@ -25,7 +25,7 @@ DENIED_PREFIXES = (".anvil/", ".git/", ".env", "secrets/")
 def _is_anvil_managed(path: str) -> bool:
     p = path[2:] if path.startswith("./") else path
     # 只排除投影产物与沙箱 HOME；其余 `.anvil/` 仍是受保护目录（改它必须被拒）。
-    return (p in ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+    return (p in ("CLAUDE.md", "AGENTS.md", "GEMINI.md", ".mcp.json")
             or p.startswith((".claude/", ".gemini/", ".anvil/home/")))
 
 def _init_role_claims(conn: sqlite3.Connection, tid: str, roles: list[str], now: str) -> None:

@@ -1,7 +1,7 @@
 {
   "name": "anvil-frontend",
   "private": true,
-  "version": "1.83.3",
+  "version": "1.83.4",
   "author": "ikaruga 00818083",
   "type": "module",
   "scripts": {
