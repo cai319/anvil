@@ -17,7 +17,7 @@ _MODULES = frozenset({
     "context_manifest", "context_packet", "context_router", "daemon",
     "daemon_common",
     "delegation_lineage", "delegation_requests", "deliverables",
-    "delivery_queue", "dispatch", "dossier", "env_integrity",
+    "delivery_queue", "dispatch", "dispatch_policy", "dossier", "env_integrity",
     "evidence", "evidence_release", "eval_runner",
     "eval_suite", "experience_capture", "features", "finding_artifacts",
     "findings", "governance",

@@ -30,6 +30,24 @@ class BudgetOut(ApiModel):
     daily_token_budget: int | None = None
 
 
+class DispatchDecisionOut(ApiModel):
+    """#303: current dispatch decision + circuit state for a (task, role)."""
+
+    outcome: str
+    reason: str
+    scope: str | None = None
+    task_id: str | None = None
+    role: str | None = None
+    runtime_id: str | None = None
+    backoff_until: str | None = None
+    evidence: dict = Field(default_factory=dict)
+    circuit: dict = Field(default_factory=dict)
+    observed_at: str
+    shadow: bool = True
+    enforced: bool = False
+    override_applied: bool = False
+
+
 class TokenSummaryOut(TokenUsageOut):
     scope: str | None = None
     reset_at: str | None = None

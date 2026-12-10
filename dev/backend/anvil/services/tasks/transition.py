@@ -201,6 +201,14 @@ def claim(conn: sqlite3.Connection, tid: str, role: str, paths: list[str] | None
             raise LookupError(tid)
         _assert_claimable(conn, t)
         governance.check_claim_allowed(conn, t, role)
+        # #303: manual claim and the scheduler tick share one dispatch decision
+        # surface. Shadow mode (flag off) only audits; it must not change the
+        # existing claim result or error text.
+        from .. import dispatch_policy
+        decision = dispatch_policy.evaluate(conn, t, role)
+        if not decision.allows_dispatch() and config.DISPATCH_CIRCUIT_BREAKER:
+            raise ConflictError(
+                f"dispatch paused ({decision.outcome}): {decision.reason}")
         lease = (datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)).isoformat()
         now = now_iso()
         if t["assignees"]:

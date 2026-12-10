@@ -240,9 +240,27 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
     woken = 0
     starved = 0
     if dispatch:
+        from . import dispatch_policy
         from . import starvation as starvation_service
         # 预加载一次角色定义：逐个候选反复查 roles 是 tick 内的 N+1。
         role_definitions = _load_role_definitions(conn)
+        # #303: runtime history is shared by every candidate on the same
+        # runtime; load it at most once per runtime per tick.
+        runtime_history_cache: dict[str, list] = {}
+
+        def _dispatch_decision(task_row: dict, role: str):
+            runtime_id = runtime_of_role(
+                conn, role, role_definitions=role_definitions)
+            runtime_history = None
+            if runtime_id:
+                if runtime_id not in runtime_history_cache:
+                    runtime_history_cache[runtime_id] = (
+                        dispatch_policy.load_runtime_history(
+                            conn, runtime_id, now=now))
+                runtime_history = runtime_history_cache[runtime_id]
+            return dispatch_policy.evaluate(
+                conn, task_row, role, now=now, runtime_id=runtime_id,
+                runtime_history=runtime_history, audit_allow=False)
         for t in conn.execute(
             "SELECT * FROM tasks WHERE status='todo' AND archived_at IS NULL "
             "AND NOT EXISTS ("
@@ -267,6 +285,14 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                         role_definitions=role_definitions)
                     if denial is not None:
                         blocked.append(f"{role}: {denial}")
+                        continue
+                    # #303: the scheduler and the manual claim share this one
+                    # decision surface. While the flag is off the decision is
+                    # audited only; dispatch ordering is unchanged.
+                    decision = _dispatch_decision(task_dict, role)
+                    if not decision.allows_dispatch() and config.DISPATCH_CIRCUIT_BREAKER:
+                        blocked.append(
+                            f"{role}: {decision.outcome}: {decision.reason}")
                         continue
                     if _wake(conn, role, t["id"]):
                         woken += 1
@@ -293,7 +319,19 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
             role = _pick_eligible_agent(
                 conn, task_dict, role_definitions=role_definitions)
             if role:
-                if _wake(conn, role, t["id"]):
+                decision = _dispatch_decision(task_dict, role)
+                if not decision.allows_dispatch() and config.DISPATCH_CIRCUIT_BREAKER:
+                    ledger.emit_audit(
+                        conn, role_slug=None,
+                        task_id=t["id"],
+                        action="starvation",
+                        payload=jdumps({
+                            "reason": f"{decision.outcome}: {decision.reason}",
+                            "dispatch_policy": decision.as_dict(),
+                        }),
+                        now=now)
+                    starved += 1
+                elif _wake(conn, role, t["id"]):
                     woken += 1
             else:
                 # 饥饿升级：无 eligible agent → 审计告警

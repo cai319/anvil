@@ -31,6 +31,7 @@ from .findings import (
 from .governance import (
     AuditRowOut,
     BudgetOut,
+    DispatchDecisionOut,
     FeatureFlagOut,
     FeatureFlagsOut,
     FreezeOut,
@@ -452,6 +453,7 @@ _register("governance", {
     "resume_all": FreezeOut,
     "get_budget": BudgetOut,
     "update_budget": BudgetOut,
+    "get_dispatch_decision": DispatchDecisionOut,
     "token_summary": TokenSummaryOut,
     "reset_tokens": TokenResetOut,
     "list_work_items": WorkItemsOut,
