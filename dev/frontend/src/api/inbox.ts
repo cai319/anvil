@@ -112,7 +112,7 @@ export interface InboxDraftMeta {
 
 export interface InboxItem {
   id: string;
-  kind: "review" | "delegation" | "delegation_request" | "mention" | "notification" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job" | "slice_decision" | "governance_block";
+  kind: "review" | "delegation" | "delegation_request" | "mention" | "notification" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job" | "slice_decision" | "governance_block" | "clarification";
   title: string;
   detail: string;
   task_id: string | null;

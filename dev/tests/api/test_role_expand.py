@@ -1,6 +1,8 @@
 """Agent 自行扩展团队：继承 runtime、每日配额、human 不可调用、通知 human。"""
 from __future__ import annotations
 
+from tests.inbox_support import sync_todos
+
 import json
 
 import pytest
@@ -73,6 +75,7 @@ async def test_agent_expands_team_and_notifies_human(client, seeded, monkeypatch
     assert definition["runtime"]["id"] == "claude-code"
     assert definition["created_by"] == "agent:pm"
     # human 在任务会话收到通知
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
     assert any(i["kind"] == "notification" and "新 agent" in i["title"]
                for i in inbox["items"])

@@ -1,6 +1,8 @@
 """问题板（Issue Board）：reviewer CLI/API 填写、human 逐条确认、任务最终闸门。"""
 from __future__ import annotations
 
+from tests.inbox_support import sync_todos
+
 import sqlite3
 
 import pytest
@@ -301,6 +303,7 @@ async def test_inbox_lists_pending_finding_board(client, app):
     await client.post(f"{API}/tasks/T-IB-INBOX/findings/{fid}/submit", headers=reviewer)
     await client.post(f"{API}/tasks/T-IB-INBOX/findings/complete",
                       json={"summary": "待确认"}, headers=reviewer)
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=human_headers())).json()
     item = next((i for i in inbox["items"] if i["id"] == "finding:T-IB-INBOX"), None)
     assert item is not None
@@ -314,12 +317,14 @@ async def test_inbox_lists_pending_finding_board(client, app):
                       json={"target": "human",
                             "message": "问题板已完成，请查看问题板并做最终评审"},
                       headers=reviewer)
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=human_headers())).json()
     assert not any(i["kind"] == "mention" for i in inbox["items"])
     assert any(i["id"] == "finding:T-IB-INBOX" for i in inbox["items"])
 
     await client.post(f"{API}/tasks/T-IB-INBOX/findings/{fid}/confirm",
                       json={}, headers=human_headers())
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=human_headers())).json()
     assert not any(i["id"] == "finding:T-IB-INBOX" for i in inbox["items"])
     # 全部确认后交回普通任务评审入口

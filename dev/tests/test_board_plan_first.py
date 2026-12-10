@@ -1,6 +1,8 @@
 """P1-0：agent 创建带 source_task 的草案；approve 落在父任务下并带 assignees/deps/验收/反馈路径。"""
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 import pytest
 
 from anvil.db import connect
@@ -80,7 +82,7 @@ def test_role_suggestion_rejection_without_roles_is_an_actionable_todo(conn):
     assert_mention_intent(payload, reply_required=True, park_run=True,
                           event="role_suggestion_rejected")
 
-    body = inbox.collect(conn)
+    body = collect_inbox(conn)
     item = next(i for i in body["items"] if i["kind"] == "mention"
                 and i["meta"].get("event") == "role_suggestion_rejected")
     assert item["meta"]["reply_required"] is True
@@ -99,11 +101,9 @@ def test_list_drafts_filters_by_source_task(conn):
 
 def test_new_draft_supersedes_prior_pending_draft_and_todo(conn, monkeypatch):
     """H5: only the newest draft for (source_task, kind) stays actionable."""
-    from anvil import config
     from anvil.services import human_todos as ht
     from anvil.services.human_todos import HumanTodoState
 
-    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
     old = board_service.create_draft(
         conn, goal="五子棋 v1", tree=TREE, created_by="human", source_task="T1")
     ht.sync(conn)
@@ -128,10 +128,8 @@ def test_new_draft_supersedes_prior_pending_draft_and_todo(conn, monkeypatch):
 
 def test_repeated_identical_draft_submission_is_idempotent(conn, monkeypatch):
     """H5: resubmitting the same draft keeps one pending draft and one todo."""
-    from anvil import config
     from anvil.services import human_todos as ht
 
-    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
     first = board_service.create_draft(
         conn, goal="五子棋 Web", tree=TREE, created_by="agent:pm",
         source_task="T1")
@@ -175,11 +173,9 @@ def test_supersede_is_scoped_to_source_task_and_kind(conn):
 
 def test_terminal_draft_decisions_resolve_their_todos(conn, monkeypatch):
     """H5: approve/reject close the draft's open approval todo."""
-    from anvil import config
     from anvil.services import human_todos as ht
     from anvil.services.human_todos import HumanTodoState
 
-    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
     approved = board_service.create_draft(
         conn, goal="五子棋 Web", tree=TREE, created_by="human",
         source_task="T1")

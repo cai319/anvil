@@ -116,7 +116,6 @@ def test_new_revision_draft_supersedes_prior_pending_and_todo(
     from anvil.services.human_todos import HumanTodoState
 
     conn, wid = revision_env
-    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
     first = board_service.create_revision_draft(
         conn, wid, _append_slice_intent(), "认证补充", "cindy")
     ht.sync(conn)
@@ -150,7 +149,6 @@ def test_repeated_identical_revision_submission_is_idempotent(
         revision_env, monkeypatch):
     """H5: retrying the same revision keeps one draft and one notification."""
     conn, wid = revision_env
-    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
 
     first = board_service.create_revision_draft(
         conn, wid, _append_slice_intent(), "认证补充", "cindy")
@@ -795,7 +793,6 @@ def test_revision_reaper_resolves_open_todo(revision_env, monkeypatch):
     from anvil.services.human_todos import HumanTodoState
 
     conn, wid = revision_env
-    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
     draft = board_service.create_revision_draft(
         conn, wid, _append_slice_intent(), "认证补充", "cindy")
     ht.sync(conn)
@@ -816,7 +813,6 @@ def test_revision_terminal_decisions_resolve_open_todos(revision_env, monkeypatc
     from anvil.services.human_todos import HumanTodoState
 
     conn, wid = revision_env
-    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
     rejected = board_service.create_revision_draft(
         conn, wid, _append_slice_intent(), "认证补充", "cindy")
     board_service.reject(conn, rejected["id"])

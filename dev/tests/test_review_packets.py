@@ -1,6 +1,8 @@
 """Review packets and immutable decision records."""
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -180,7 +182,7 @@ def test_human_authority_decision_skips_ai_run_and_opens_packet(tmp_path):
     assert d1["run_id"] is None
     packet = reviews.latest_packet(conn, wf["id"], "D1")
     assert packet["status"] == "pending_human"
-    items = inbox.collect(conn)["items"]
+    items = collect_inbox(conn)["items"]
     assert any(i["kind"] == "decision" and i["meta"]["step_id"] == "D1" for i in items)
     wf = wf_service.decide_step(conn, wf["id"], "D1", "human", True, "同意")
     assert next(s for s in wf["steps"] if s["step_id"] == "D1")["status"] == "approved"

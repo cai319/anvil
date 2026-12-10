@@ -1,6 +1,8 @@
 """API write path (ticket 01): a single-target mention records a delivery."""
 from __future__ import annotations
 
+from tests.inbox_support import sync_todos
+
 import json
 
 import pytest
@@ -260,6 +262,7 @@ async def test_mixed_human_and_role_mention_creates_both_deliveries(
     finally:
         conn.close()
 
+    sync_todos(client)
     inbox = await client.get(f"{API}/inbox", headers=human_headers())
     assert inbox.status_code == 200, inbox.text
     mentions = [i for i in inbox.json()["items"] if i["kind"] == "mention"]
@@ -277,6 +280,7 @@ async def test_human_ack_marks_only_human_delivery_read(client, app, seeded):
               "notify": True})
     assert m.status_code == 200, m.text
 
+    sync_todos(client)
     inbox = await client.get(f"{API}/inbox", headers=human_headers())
     item = next(i for i in inbox.json()["items"]
                 if i["kind"] == "notification")
@@ -295,6 +299,7 @@ async def test_human_ack_marks_only_human_delivery_read(client, app, seeded):
     finally:
         conn.close()
 
+    sync_todos(client)
     after = await client.get(f"{API}/inbox", headers=human_headers())
     assert all(i["kind"] != "notification" for i in after.json()["items"])
 
@@ -345,6 +350,7 @@ async def test_human_deliveries_collapse_latest_per_sender(client, app, seeded):
             json={"target": "human", "message": message, "need_reply": True})
         assert sent.status_code == 200, sent.text
 
+    sync_todos(client)
     inbox = await client.get(f"{API}/inbox", headers=human_headers())
     mentions = [i for i in inbox.json()["items"] if i["kind"] == "mention"]
     assert len(mentions) == 1

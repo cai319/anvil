@@ -1,6 +1,8 @@
 """委派饥饿：被治理闸门阻塞超过阈值后产生可见 inbox/mention 告警与阻塞原因。"""
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -106,11 +108,10 @@ def test_blocked_delegation_alert_after_threshold_is_visible(env):
     assert "concurrency" in child["blocked_reason"]
     assert child["blocked_since"]
 
-    # 人类 inbox 也能看到该阻塞条目。
-    items = inbox_service.collect(conn)["items"]
-    blocked = [i for i in items if i["kind"] == "governance_block"]
-    assert len(blocked) == 1
-    assert blocked[0]["task_id"] == "D1"
+    # L3 governance blocks stay out of the human inbox after the cutover; the
+    # child projection and audit above are their visible surface.
+    items = collect_inbox(conn)["items"]
+    assert not [i for i in items if i["kind"] == "governance_block"]
 
 
 def test_starvation_clears_when_delegation_leaves_todo(env):

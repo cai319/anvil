@@ -1,6 +1,8 @@
 """PoC 作业服务：创建/列表/取消/领取与状态守卫（M2a）。"""
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 import pytest
 
 from anvil.db import connect
@@ -344,7 +346,7 @@ def test_inbox_lists_poc_approval(tmp_path):
              "waiting_approval", "pending",
              "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"))
         conn.commit()
-        data = inbox_service.collect(conn)
+        data = collect_inbox(conn)
         kinds = [item["kind"] for item in data["items"]]
         assert "poc_job" in kinds
     finally:

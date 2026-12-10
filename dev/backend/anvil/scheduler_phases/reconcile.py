@@ -91,12 +91,11 @@ class ReconcilePhases:
                 result["capped"], result["failures"])
 
     def _human_todo_sync(self, conn) -> None:
-        """H4: materialize HumanTodos from the authoritative predicates.
+        """Materialize HumanTodos from the authoritative predicates.
 
-        The inbox read path no longer syncs; this phase is the single writer,
-        gated by ``HUMAN_TODO_WRITE`` (a no-op shadow pass when off).
-        ``HUMAN_TODO_SHADOW`` additionally compares the derived set with the
-        legacy collectors so drift is visible in logs before flipping flags.
+        The inbox reads the table only; this phase and app startup are the
+        writers. ``HUMAN_TODO_SHADOW`` optionally re-derives and compares the
+        persisted set to itself, surfacing drift when a source was missed.
         """
         from ..services import child_handoff, human_todos
 
@@ -105,6 +104,15 @@ class ReconcilePhases:
         ensured = child_handoff.reconcile(conn)
         if ensured:
             logger.info("child handoff wakes ensured=%s", ensured)
+
+        report = human_todos.sync(conn)
+        if report.get("created") or report.get("resolved") or report.get(
+                "expired") or report.get("superseded"):
+            logger.info(
+                "human todo sync derived=%s created=%s updated=%s resolved=%s "
+                "expired=%s superseded=%s",
+                report["derived"], report["created"], report["updated"],
+                report["resolved"], report["expired"], report["superseded"])
 
         if config.HUMAN_TODO_SHADOW:
             shadow = human_todos.reconcile_shadow(conn)
@@ -124,18 +132,6 @@ class ReconcilePhases:
                     counts["l3_excluded"], counts["unmapped"],
                     differences["missing_in_todos"]["samples"][:5],
                     differences["missing_in_inbox"]["samples"][:5])
-
-        if not config.HUMAN_TODO_WRITE:
-            return
-
-        report = human_todos.sync(conn)
-        if report.get("created") or report.get("resolved") or report.get(
-                "expired") or report.get("superseded"):
-            logger.info(
-                "human todo sync derived=%s created=%s updated=%s resolved=%s "
-                "expired=%s superseded=%s",
-                report["derived"], report["created"], report["updated"],
-                report["resolved"], report["expired"], report["superseded"])
 
     def _hitl_sla(self, conn) -> None:
         """H11: compute overdue todos and emit one reminder per todo per day.

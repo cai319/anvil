@@ -1,6 +1,8 @@
 """v1.62 #13：提交记录 numstat；diff / 任务时长超限升级人工，不硬失败。"""
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 import json
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -101,7 +103,7 @@ def test_submit_records_numstat_and_escalates_diff_cap_to_inbox_and_packet(
     packet = reviews.latest_packet(conn, wid, "S1")
     assert packet is not None
     assert "diff_cap_exceeded" in packet["risks"]
-    titles = [i["title"] for i in inbox.collect(conn)["items"]
+    titles = [i["title"] for i in collect_inbox(conn)["items"]
               if i["kind"] == "mention"]
     assert any("diff" in title for title in titles)
     # E4b: the escalation is an actionable todo, not a notification.
@@ -114,7 +116,7 @@ def test_submit_records_numstat_and_escalates_diff_cap_to_inbox_and_packet(
     assert payload["reply_required"] is True
     assert payload["park_run"] is True
     assert "context" not in payload
-    body = inbox.collect(conn)
+    body = collect_inbox(conn)
     item = next(i for i in body["items"] if i["kind"] == "mention"
                 and i["meta"].get("event") == "run_cap_exceeded")
     assert item["meta"]["reply_required"] is True
@@ -144,7 +146,7 @@ def test_enforcement_off_still_records_numstat(tmp_path, monkeypatch):
     packet = reviews.latest_packet(conn, wid, "S1")
     assert packet is not None
     assert "diff_cap_exceeded" not in packet["risks"]
-    assert not any(i["kind"] == "mention" for i in inbox.collect(conn)["items"])
+    assert not any(i["kind"] == "mention" for i in collect_inbox(conn)["items"])
 
 
 def test_task_duration_cap_escalates_to_human(tmp_path, monkeypatch):
@@ -162,7 +164,7 @@ def test_task_duration_cap_escalates_to_human(tmp_path, monkeypatch):
     packet = reviews.latest_packet(conn, wid, "S1")
     assert packet is not None
     assert "task_duration_cap_exceeded" in packet["risks"]
-    titles = [i["title"] for i in inbox.collect(conn)["items"]
+    titles = [i["title"] for i in collect_inbox(conn)["items"]
               if i["kind"] == "mention"]
     assert any("时长" in title or "duration" in title.lower() for title in titles)
 

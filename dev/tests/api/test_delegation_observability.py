@@ -5,6 +5,8 @@ its artifact lineage, not just the raw child task list.
 """
 from __future__ import annotations
 
+from tests.inbox_support import sync_todos
+
 import sqlite3
 
 import pytest
@@ -156,29 +158,31 @@ async def test_parent_step_exposes_blocking_delegation_and_artifact(client, app)
 
 # --- Slice 2: Inbox 列出待委派请求及状态 ---------------------------------
 
-async def test_inbox_lists_pending_delegation_requests(client, app):
+async def test_delegation_request_stays_out_of_human_inbox(client, app):
+    """L3 delegation requests are visible on the task, not in the human inbox."""
     await _seed(client)
     await _workflow(client, app)
     req = (await _create_request(client, app)).json()
 
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
-    item = next(i for i in inbox["items"] if i["kind"] == "delegation_request")
-    assert item["id"] == f"delegation_request:{req['id']}"
-    assert item["task_id"] == "T-OBS"
-    assert "修复 S2 产物" in item["title"]
-    assert item["meta"]["status"] == "pending"
-    assert item["meta"]["request_id"] == req["id"]
-    assert item["meta"]["parent_step_id"] == "S3"
-    assert item["meta"]["assignee"] == "developer"
-    assert item["meta"]["artifact_step_id"] == "S2"
-    assert item["meta"]["lineage"] == "fixes S2 artifact → blocks S3"
-    assert item["meta"]["requested_by"] == "agent:pm"
+    assert all(i["kind"] != "delegation_request" for i in inbox["items"])
 
-    # 父 step 角色消费后，请求不再是待办。
+    listed = (await client.get(
+        f"{API}/tasks/T-OBS/delegation-requests",
+        headers=auth_headers())).json()
+    item = next(i for i in listed if i["id"] == req["id"])
+    assert item["status"] == "pending"
+    assert item["parent_step_id"] == "S3"
+    assert item["assignee"] == "developer"
+    assert item["artifact_step_id"] == "S2"
+
+    # 父 step 角色消费后，请求从任务视图消失；仍然不进入人类收件箱。
     consumed = await client.post(
         f"{API}/delegation-requests/{req['id']}/consume",
         headers=_reviewer_headers(app))
     assert consumed.status_code == 200, consumed.text
+    sync_todos(client)
     inbox2 = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
     assert all(i["kind"] != "delegation_request" for i in inbox2["items"])
 

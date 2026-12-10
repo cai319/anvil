@@ -51,7 +51,8 @@ function lesson(overrides: Partial<Lesson> = {}): Lesson {
 
 describe("category buckets", () => {
   it("maps every kind to exactly one bucket", () => {
-    expect(Object.keys(INBOX_KIND_META)).toHaveLength(17);
+    expect(Object.keys(INBOX_KIND_META)).toHaveLength(18);
+    expect(bucketOf("clarification")).toBe("decide");
     expect(bucketOf("review")).toBe("decide");
     expect(bucketOf("mention")).toBe("respond");
     expect(bucketOf("notification")).toBe("notice");

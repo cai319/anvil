@@ -397,7 +397,7 @@ def _sla_notice(conn: sqlite3.Connection, todo_ids: list[str],
     path. A resolved notice from an earlier day is reopened with the new day's
     context; no L1/L2 todo is created.
     """
-    if not task_id or not bool(getattr(config, "HUMAN_TODO_WRITE", False)):
+    if not task_id:
         return False
     from . import human_todos
 
@@ -423,9 +423,9 @@ def _sla_notice(conn: sqlite3.Connection, todo_ids: list[str],
 def mark_overdue(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
     """Compute overdue todos, emit one audit per todo per day, and remind.
 
-    State, ``due_at`` and decisions are never changed. When
-    ``HUMAN_TODO_WRITE`` is on, each task with overdue todos also gets one
-    ``l4_notice`` todo per day so the reminder is visible in the notice area;
+    State, ``due_at`` and decisions are never changed. Each task with overdue
+    todos also gets one ``l4_notice`` todo per day so the reminder is visible
+    in the notice area;
     it never creates an L1/L2 decision and never auto-resolves anything.
     """
     from . import human_todos, ledger

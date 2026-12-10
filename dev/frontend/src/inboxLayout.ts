@@ -37,6 +37,7 @@ export const INBOX_KIND_META = {
   gate: { label: "审核门", bucket: "decide" },
   decision: { label: "决策", bucket: "decide" },
   slice_decision: { label: "待决策", bucket: "decide" },
+  clarification: { label: "简报", bucket: "decide" },
   action: { label: "操作", bucket: "decide" },
   finding: { label: "问题板", bucket: "decide" },
   governance_block: { label: "阻塞", bucket: "follow" },

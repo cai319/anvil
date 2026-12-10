@@ -37,6 +37,7 @@ from .deps import close_request_conn, token_is_valid
 from .services import daemon as daemon_service
 from .services import eval_runner as eval_runner_service
 from .services import features as features_service
+from .services import human_todos as human_todos_service
 from .services import knowledge_harvest as knowledge_harvest_service
 from .services import ledger as ledger_service
 from .services import mentions as mentions_service
@@ -315,6 +316,13 @@ def create_app(
     mentions_service.backfill(_init)
     # 历史删除遗留的孤儿 workflow/run：启动时清理，避免调度器继续推进已删除任务。
     _cleanup_orphans(_init)
+    # HumanTodo is the inbox source of truth: materialize after orphan cleanup,
+    # before serving reads. A failure must not prevent startup; the scheduler retries.
+    try:
+        human_todos_service.sync(_init)
+        _init.commit()
+    except Exception:  # noqa: BLE001
+        logger.exception("human todo startup sync failed")
     # 内置规划助理 Cindy 默认存在；创建任务/规划时也会幂等补齐。
     if config.onboarding_enabled():
         roles_service.ensure_onboarding(_init)

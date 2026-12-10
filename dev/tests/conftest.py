@@ -78,6 +78,9 @@ async def client(app):
     async with httpx.AsyncClient(
         transport=transport, base_url="http://test"
     ) as c:
+        # Tests seed business rows after app startup; expose the app so inbox
+        # helpers can run the same HumanTodo sync the scheduler would.
+        c.app = app  # type: ignore[attr-defined]
         yield c
 
 

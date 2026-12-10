@@ -211,39 +211,12 @@ def _step_state(step: dict) -> dict:
     }
 
 
-def _escalation_enabled() -> bool:
-    """Escalation todos exist only when the HumanTodo store is writable.
-
-    With ``HUMAN_TODO_WRITE`` off the decision point stays failed/blocked and
-    the escalation is recorded as a shadow audit row, never as a todo.
-    """
-    return bool(getattr(config, "HUMAN_TODO_WRITE", False))
-
-
-def _shadow_escalation(conn: sqlite3.Connection, *, object_type: str,
-                       object_id: str, task_id: str | None, count: int,
-                       now: str | None) -> None:
-    from . import ledger
-
-    ledger.emit_audit(
-        conn, role_slug=None, task_id=task_id,
-        action="hitl.rework_escalation_shadow",
-        payload={"object_type": object_type, "object_id": object_id,
-                 "rework_count": int(count)},
-        now=now)
-
-
 def record_step_escalation(conn: sqlite3.Connection, wf: dict, step: dict, *,
                            count: int, actor: str | None = None,
                            now: str | None = None) -> human_todos.HumanTodo | None:
     """Create/refresh the single escalation todo for a stopped step loop."""
     wid = str(wf["id"])
     sid = str(step["step_id"])
-    if not _escalation_enabled():
-        _shadow_escalation(conn, object_type="workflow_step",
-                           object_id=step_object_id(wid, sid),
-                           task_id=wf.get("task_id"), count=count, now=now)
-        return None
     rejections = recent_step_rejections(conn, wid, sid)
     replan = step.get("slice_replan") or {}
     recommendation = _recommendation_payload(
@@ -326,10 +299,6 @@ def record_task_escalation(conn: sqlite3.Connection, task: dict, *,
                            now: str | None = None) -> human_todos.HumanTodo | None:
     """Create/refresh the single escalation todo for final-review rejections."""
     tid = str(task["id"])
-    if not _escalation_enabled():
-        _shadow_escalation(conn, object_type="task", object_id=tid,
-                           task_id=tid, count=count, now=now)
-        return None
     rejections = recent_task_rejections(conn, tid)
     recommendation = _recommendation_payload(rejections)
     context = {

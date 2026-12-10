@@ -350,6 +350,10 @@ export function Inbox() {
           </a>
         );
       }
+      case "clarification":
+        return it.task_id ? (
+          <a className="small button-like" href={`/tasks/${it.task_id}`}>去确认简报</a>
+        ) : null;
       case "slice_decision":
         return (
           <>

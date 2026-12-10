@@ -7,6 +7,8 @@ context is classification input only and must never leak into the payload.
 """
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 import json
 
 import pytest
@@ -172,7 +174,7 @@ def test_notify_context_is_notification_and_keeps_run_parked(conn, context):
     assert set(payload) <= PERSISTABLE_PAYLOAD_KEYS
     assert not (NON_PERSISTED_INTENT_KEYS & set(payload))
 
-    box = inbox_service.collect(conn)
+    box = collect_inbox(conn)
     assert box["count"] == 0
     assert box["notice_count"] == 1
     notice = next(i for i in box["items"] if i["kind"] == "notification")

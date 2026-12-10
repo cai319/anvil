@@ -365,14 +365,13 @@ def test_mark_overdue_emits_one_reminder_per_todo_per_day(conn):
     assert third["reminders"] == 3
     assert len(_overdue_audits(conn)) == 5
 
-    # State is untouched and no new todo was created.
+    # Original todo state is untouched; the only added row is the L4 SLA notice.
     assert conn.execute(
-        "SELECT COUNT(*) AS n FROM human_todos WHERE state='open'").fetchone()["n"] == 3
-    assert conn.execute("SELECT COUNT(*) AS n FROM human_todos").fetchone()["n"] == before
+        "SELECT COUNT(*) AS n FROM human_todos WHERE state='open'").fetchone()["n"] == 4
+    assert conn.execute("SELECT COUNT(*) AS n FROM human_todos").fetchone()["n"] == before + 1
 
 
 def test_mark_overdue_creates_one_l4_notice_per_task_per_day(conn, monkeypatch):
-    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
     _task_row(conn, "T1")
     _upsert(conn, object_id="T1", task_id="T1",
             now=NOW - timedelta(hours=30))

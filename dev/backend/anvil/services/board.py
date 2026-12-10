@@ -309,18 +309,22 @@ def _materialize_draft_todo(conn: sqlite3.Connection, *, draft_id: str, goal: st
                             source_task: str | None, kind: str, now: str) -> None:
     """Create/refresh the materialized approval todo for a new pending draft.
 
-    Gated by ``HUMAN_TODO_WRITE`` so the H3/H4 rollout flags keep their meaning;
-    the inbox adapter and ``human_todos.sync`` remain the reconciliation seam.
+    The producer writes immediately so the card appears before the next
+    scheduler tick; ``human_todos.sync`` remains the reconciliation seam.
     """
-    if not bool(getattr(config, "HUMAN_TODO_WRITE", False)):
-        return
     from . import human_todos
 
+    fields = human_todos.draft_todo_fields(conn, draft_id)
+    title = fields["title"] if fields else f"草案审批 — {goal}"
+    task_id = fields["task_id"] if fields else source_task
+    context = dict(fields["context"]) if fields else {
+        "draft_kind": kind or "tasks"}
+    context["source"] = "board_draft"
     human_todos.upsert(
         conn, "board_draft", draft_id, "approve", "l1_gate",
-        blocking=True, title=f"草案审批 — {goal}", task_id=source_task,
+        blocking=True, title=title, task_id=task_id,
         expected_action="批准或驳回该草案",
-        context={"source": "board_draft", "draft_kind": kind or "tasks"},
+        context=context,
         provenance="human_todo_sync:board_draft", now=now)
 
 

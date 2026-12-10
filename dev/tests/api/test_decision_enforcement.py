@@ -6,6 +6,8 @@ agent/system mention 不清除；rework/close/archive 取消；inbox/角色状�
 """
 from __future__ import annotations
 
+from tests.inbox_support import sync_todos
+
 import json
 
 import pytest
@@ -330,6 +332,7 @@ async def test_inbox_lists_pending_decision_once_and_clears(client, seeded):
     # 另一个 slice 走完提交，形成正式 gate 条目，与 in-step 决策同列收件箱。
     assert (await _submit(client, setup, "S2")).status_code == 200
 
+    sync_todos(client)
     r = await client.get(f"{API}/inbox", headers=human_headers())
     assert r.status_code == 200, r.text
     items = r.json()["items"]
@@ -352,6 +355,7 @@ async def test_inbox_lists_pending_decision_once_and_clears(client, seeded):
         f"{API}/tasks/{setup['task_id']}/mention", headers=human_headers(),
         json={"target": "dev", "message": "按 A", "reply_to": decision["id"]})
     assert r.status_code == 200, r.text
+    sync_todos(client)
     r = await client.get(f"{API}/inbox", headers=human_headers())
     assert not [i for i in r.json()["items"] if i["kind"] == "slice_decision"]
 

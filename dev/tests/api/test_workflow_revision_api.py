@@ -1,6 +1,8 @@
 """Workflow 增量修订 API：预览、草案、human 审批、驳回反馈。"""
 from __future__ import annotations
 
+from tests.inbox_support import sync_todos
+
 import json
 
 import pytest
@@ -79,6 +81,7 @@ async def test_create_and_apply_safe_revision(client, app):
     assert draft["kind"] == "workflow_revision"
     assert draft["tree"]["impact"]["classification"] == "safe_loop"
 
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=human_headers())).json()
     item = next(i for i in inbox["items"] if i["id"] == f"draft:{draft['id']}")
     assert item["meta"]["draft_kind"] == "workflow_revision"
@@ -109,6 +112,7 @@ async def test_repeated_revision_submission_is_idempotent(client, app):
     assert second.status_code == 201, second.text
     assert second.json()["id"] == first.json()["id"]
 
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=human_headers())).json()
     draft_items = [i for i in inbox["items"] if i["kind"] == "draft"]
     assert [i["id"] for i in draft_items] == [f"draft:{first.json()['id']}"]

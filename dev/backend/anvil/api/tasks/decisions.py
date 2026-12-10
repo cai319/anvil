@@ -335,19 +335,9 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
                 (interrupt_policy.RecoveryAction.RETRY,) if can_recover else ()),
         )
         interrupt_decision = _consult_interrupt(conn, interrupt_request)
-        # H12: MENTION enforcement is only meaningful once the HumanTodo
-        # adapter is the human inbox (H4) AND todos are actually persisted:
-        # with the inbox switch on but writes off the adapter has nothing to
-        # read, so enforcement would only move noise between views.
+        # H12: HumanTodo is now the only human inbox, so the policy switch is
+        # sufficient; there is no adapter/write prerequisite to satisfy.
         mention_enforce = bool(config.INTERRUPT_POLICY_MENTION_ENFORCE)
-        adapter_active = bool(config.HUMAN_TODO_INBOX) and bool(
-            config.HUMAN_TODO_WRITE)
-        if mention_enforce and not adapter_active:
-            logger.warning(
-                "INTERRUPT_POLICY_MENTION_ENFORCE ignored: HUMAN_TODO_INBOX "
-                "and HUMAN_TODO_WRITE are both required; interrupt policy "
-                "stays shadow")
-            mention_enforce = False
         if mention_enforce:
             error = interrupt_policy.local_recovery_error(
                 interrupt_decision, prefix="mention_local_recovery",

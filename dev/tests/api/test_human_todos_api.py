@@ -70,7 +70,6 @@ async def test_list_get_and_filters(client, app):
 
 async def test_read_path_never_materializes_todos(client, app, monkeypatch):
     """GET /human-todos and /inbox must not sync or commit."""
-    monkeypatch.setattr("anvil.config.HUMAN_TODO_WRITE", True)
     await _seed_task(client, "T-NOWRITE")
 
     conn = open_conn(app.state.db_path)

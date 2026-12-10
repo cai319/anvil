@@ -1,6 +1,8 @@
 """plan_slices 可选人工门与 Brief 覆盖矩阵（issue #8 / v1.62）。"""
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 import json
 
 import pytest
@@ -249,7 +251,7 @@ def test_gated_plan_appears_in_human_inbox(tmp_path):
     wf = _start(conn)
     wf_service.apply_slice_plan(
         conn, wf["id"], "P1", "lead", {"slices": [{"id": "auth", "title": "认证"}]})
-    items = inbox.collect(conn)["items"]
+    items = collect_inbox(conn)["items"]
     assert any(
         item["kind"] == "gate" and item["meta"]["step_id"] == "P1"
         for item in items)

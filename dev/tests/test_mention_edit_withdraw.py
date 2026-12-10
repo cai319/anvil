@@ -8,6 +8,8 @@ inside.
 """
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 import json
 
 import pytest
@@ -254,31 +256,29 @@ def test_withdrawn_ask_disappears_from_the_inbox(conn):
     from anvil.services import inbox as inbox_service
 
     mention_id = _mention(conn)
-    assert inbox_service.collect(conn)["count"] == 1
+    assert collect_inbox(conn)["count"] == 1
 
     tasks_service.withdraw_mention(conn, mention_id, actor="dev")
 
-    assert inbox_service.collect(conn)["count"] == 0
+    assert collect_inbox(conn)["count"] == 0
 
 
 def test_withdrawn_notice_disappears_from_the_inbox(conn):
     from anvil.services import inbox as inbox_service
 
     mention_id = _mention(conn, "进度更新", need_reply=False)
-    assert inbox_service.collect(conn)["notice_count"] == 1
+    assert collect_inbox(conn)["notice_count"] == 1
 
     tasks_service.withdraw_mention(conn, mention_id, actor="dev")
 
-    assert inbox_service.collect(conn)["notice_count"] == 0
+    assert collect_inbox(conn)["notice_count"] == 0
 
 
 @pytest.mark.parametrize("need_reply", [True, False],
                          ids=["ask", "notice"])
 def test_sync_does_not_resurrect_a_withdrawn_todo(conn, monkeypatch,
                                                   need_reply):
-    from anvil import config
 
-    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
     mention_id = _mention(conn, "进度" if not need_reply else "请确认",
                           need_reply=need_reply)
     human_todos.sync(conn)
@@ -337,13 +337,13 @@ def test_withdraw_mixed_human_and_role_message(conn):
         conn, task_id="T-1", sender="pm", body="请确认",
         mentions=["human", "qa"], intent_flags={"need_reply": True})
     activity_id = int(result["activity_id"])
-    assert inbox_service.collect(conn)["count"] == 1
+    assert collect_inbox(conn)["count"] == 1
 
     tasks_service.withdraw_mention(conn, activity_id, actor="pm")
 
     assert _states(conn, activity_id) == {
         "human": "suppressed", "qa": "suppressed"}
-    assert inbox_service.collect(conn)["count"] == 0
+    assert collect_inbox(conn)["count"] == 0
     assert mentions.pending(conn, "qa") == []
 
 

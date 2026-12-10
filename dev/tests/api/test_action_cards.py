@@ -1,6 +1,8 @@
 """Action Cards：Agent 只能 prepare；自然人批准后以人的身份执行。"""
 from __future__ import annotations
 
+from tests.inbox_support import sync_todos
+
 import pytest
 
 pytest.importorskip("anvil.main")
@@ -23,6 +25,7 @@ async def test_agent_prepares_human_executes(client, seeded):
     cid = r.json()["id"]
 
     # 收件箱出现操作申请
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
     assert any(i["kind"] == "action" for i in inbox["items"])
 
@@ -34,6 +37,7 @@ async def test_agent_prepares_human_executes(client, seeded):
     assert r.status_code == 200 and r.json()["status"] == "executed"
     task = (await client.get(f"{API}/tasks/T-ACT", headers=auth_headers())).json()
     assert task["status"] == "closed"
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
     assert not any(i["kind"] == "action" for i in inbox["items"])
 

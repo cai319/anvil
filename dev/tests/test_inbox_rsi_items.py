@@ -1,6 +1,8 @@
 """Inbox aggregates RSI candidates and runtime proposals."""
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 from anvil import config, db
 from anvil.services import inbox, proposals, roles, runtime_proposals
 from anvil.util import now_iso
@@ -31,7 +33,7 @@ def test_inbox_includes_rsi_candidate_and_runtime_proposal(tmp_path, monkeypatch
                 "payload": {"title": "被删除的任务"},
             },
         })
-        body = inbox.collect(conn)
+        body = collect_inbox(conn)
         kinds = {item["kind"] for item in body["items"]}
         assert "rsi_candidate" in kinds
         assert "runtime_proposal" in kinds

@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -83,7 +85,7 @@ def test_inbox_gate_waiting_seconds_handles_naive_timestamp(tmp_path):
     conn.execute("UPDATE gate_packets SET created_at=?", (_naive_minutes_ago(5),))
     conn.commit()
 
-    gates = [i for i in inbox.collect(conn)["items"] if i["kind"] == "gate"]
+    gates = [i for i in collect_inbox(conn)["items"] if i["kind"] == "gate"]
     assert len(gates) == 1
     assert gates[0]["meta"]["waiting_seconds"] >= 300
 
@@ -102,7 +104,7 @@ def test_inbox_decision_waiting_seconds_handles_naive_timestamp(tmp_path):
     conn.execute("UPDATE gate_packets SET created_at=?", (_naive_minutes_ago(7),))
     conn.commit()
 
-    decisions = [i for i in inbox.collect(conn)["items"] if i["kind"] == "decision"]
+    decisions = [i for i in collect_inbox(conn)["items"] if i["kind"] == "decision"]
     assert len(decisions) == 1
     assert decisions[0]["meta"]["waiting_seconds"] >= 420
 

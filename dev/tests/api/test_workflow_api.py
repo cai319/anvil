@@ -1,6 +1,8 @@
 """Workflow API：草案批准 → 创建工作流（不生成子任务）、步骤提交、gate 审核、收件箱聚合。"""
 from __future__ import annotations
 
+from tests.inbox_support import sync_todos
+
 import json
 
 import pytest
@@ -113,6 +115,7 @@ async def test_step_submit_gate_and_review(client, seeded, app):
     assert step["status"] == "submitted"       # gate 等待人工
 
     # 收件箱出现 gate 审核项
+    sync_todos(client)
     inbox = (await client.get("/api/v1/inbox", headers=auth_headers())).json()
     gates = [i for i in inbox["items"] if i["kind"] == "gate"]
     assert len(gates) == 1
@@ -121,6 +124,7 @@ async def test_step_submit_gate_and_review(client, seeded, app):
                           json={"approve": True})
     step = next(s for s in r.json()["steps"] if s["step_id"] == "S1")
     assert step["status"] == "approved"
+    sync_todos(client)
     inbox = (await client.get("/api/v1/inbox", headers=auth_headers())).json()
     assert all(i["kind"] != "gate" for i in inbox["items"])
 

@@ -343,9 +343,8 @@ INTERRUPT_POLICY_REPLAN_ENFORCE = (
     _env("ANVIL_INTERRUPT_POLICY_REPLAN_ENFORCE", "0") == "1")
 
 # v1.82 P3a：角色 @human 前咨询打断必要性。默认关闭（shadow，只记录
-# interrupt.decision 审计）。v1.83 H12：只有 HumanTodo adapter 成为人类
-# 收件箱（HUMAN_TODO_INBOX 开启）时该 flag 才生效；否则保持 shadow 并记录
-# 原因——在 adapter 之前把 reply 降为 notice 只是把噪音换个视图。
+# interrupt.decision 审计）。v1.83 H12 / 硬切换后 HumanTodo adapter 是人类
+# 收件箱的唯一入口，因此该 flag 开启即生效。
 INTERRUPT_POLICY_MENTION_ENFORCE = (
     _env("ANVIL_INTERRUPT_POLICY_MENTION_ENFORCE", "0") == "1")
 
@@ -355,14 +354,9 @@ INTERRUPT_POLICY_MENTION_ENFORCE = (
 INTERRUPT_POLICY_SLICE_DECISION_ENFORCE = (
     _env("ANVIL_INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", "0") == "1")
 
-# v1.83 HITL 治理：HumanTodo 分阶段上线。shadow 只生成对比报告（不落库、
-# 不改变收件箱行为）；write 允许 H4 生产者物化 todo。两者默认关闭。
+# v1.83 HITL 治理：HumanTodo 是收件箱的唯一事实源；物化在启动与每轮 reconcile
+# 中无条件执行。shadow 仅作派生结果与已物化 todo 的一致性诊断，默认关闭。
 HUMAN_TODO_SHADOW = _env("ANVIL_HUMAN_TODO_SHADOW", "0") == "1"
-HUMAN_TODO_WRITE = _env("ANVIL_HUMAN_TODO_WRITE", "0") == "1"
-# H4: 收件箱主列表改读 human_todos（L1+L2），通知区读 L4。仅当 write 也开启时
-# 生效；否则回退旧 collector，保持行为不变。H12: 也是 MENTION 准入强制的
-# 前置条件——adapter 未启用时 INTERRUPT_POLICY_MENTION_ENFORCE 只做 shadow。
-HUMAN_TODO_INBOX = _env("ANVIL_HUMAN_TODO_INBOX", "0") == "1"
 
 # v1.84 mention delivery outbox：调度器按退避唤醒未被请求内消费的投递。
 # 最多尝试次数与每次失败后的等待秒数（逗号分隔，缺省 30s/2m/10m）。

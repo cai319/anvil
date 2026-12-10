@@ -16,6 +16,8 @@ Signals:
 """
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -660,15 +662,21 @@ def test_inbox_finding_item_uses_shared_board_signal(conn):
     _workflow(conn, status="done")
     _board(conn)
     _finding(conn, status="submitted")
-    items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "finding"]
-    assert [i["id"] for i in items] == ["finding:T1"]
+    items = [i for i in collect_inbox(conn)["items"] if i["kind"] == "finding"]
+    boards = [i for i in items if i["object_type"] == "finding_board"]
+    per_finding = [i for i in items if i["object_type"] == "finding"]
+    assert [i["id"] for i in boards] == ["finding:T1"]
+    assert [i["id"] for i in per_finding] == ["finding_item:F1"]
 
     # #289: task still in_progress but board completed with submitted findings
     # must also appear, so the human can confirm without hunting for the task.
     conn.execute("UPDATE tasks SET status='in_progress' WHERE id='T1'")
     conn.commit()
-    items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "finding"]
-    assert [i["id"] for i in items] == ["finding:T1"]
+    items = [i for i in collect_inbox(conn)["items"] if i["kind"] == "finding"]
+    boards = [i for i in items if i["object_type"] == "finding_board"]
+    per_finding = [i for i in items if i["object_type"] == "finding"]
+    assert [i["id"] for i in boards] == ["finding:T1"]
+    assert [i["id"] for i in per_finding] == ["finding_item:F1"]
 
 
 def test_inbox_finding_item_hidden_for_reopened_or_changes_requested(conn):
@@ -683,7 +691,7 @@ def test_inbox_finding_item_hidden_for_reopened_or_changes_requested(conn):
 
     # A completed board with a finding still in changes_requested is role
     # rework, not a human confirmation wait.
-    items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "finding"]
+    items = [i for i in collect_inbox(conn)["items"] if i["kind"] == "finding"]
     assert items == []
 
     # Reopened board (completed_at cleared) with only a submitted finding is
@@ -693,7 +701,7 @@ def test_inbox_finding_item_hidden_for_reopened_or_changes_requested(conn):
         "UPDATE task_finding_boards SET status='in_progress', completed_at=NULL "
         "WHERE task_id='T1'")
     conn.commit()
-    items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "finding"]
+    items = [i for i in collect_inbox(conn)["items"] if i["kind"] == "finding"]
     assert items == []
 
 
@@ -705,7 +713,7 @@ def test_inbox_gate_and_decision_items_still_surface(conn):
     _step(conn, step_id="D1", status="submitted", kind="decision")
     _packet(conn, pid="PD1", step_id="D1")
 
-    items = inbox.collect(conn)["items"]
+    items = collect_inbox(conn)["items"]
     kinds = {i["id"]: i["kind"] for i in items}
     assert kinds.get("gate:W1:G1") == "gate"
     assert kinds.get("decision:W1:D1") == "decision"
@@ -717,7 +725,7 @@ def test_inbox_acceptance_decision_makes_completion_consequence_clear(conn):
 
     config.ACCEPTANCE_STEP_ENABLED = True
     _seed_s8(conn)
-    items = [i for i in inbox.collect(conn)["items"] if i["kind"] == "decision"]
+    items = [i for i in collect_inbox(conn)["items"] if i["kind"] == "decision"]
     assert len(items) == 1
     item = items[0]
     assert "最终验收" in item["title"]

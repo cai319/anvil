@@ -125,7 +125,9 @@ from anvil import api_models
 # Re-captured for the Slice execution summary: WorkflowSlicesOut gains
 # done_count/total_count/aggregate_status (additive response fields).
 # Re-captured again for WorkflowOut's additive progress fields.
-OPENAPI_SHA256 = "addee478a13bbbb054cbe3b018ae2295cceb7544c1921e9b66bbc77c5b766e6a"
+# Re-captured for v1.83.9: version-pinned `info.version` only; the HumanTodo
+# inbox cutover removes no routes or response models.
+OPENAPI_SHA256 = "b86f0214fbde61e844a7f28e21578042fa90859feaca811e0d532922d599a675"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

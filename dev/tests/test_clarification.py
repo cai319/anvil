@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 import json
 
 import pytest
@@ -304,7 +306,7 @@ def test_brief_changed_notice_is_an_actionable_todo(conn):
     assert_mention_intent(payload, reply_required=True, park_run=True,
                           event="run.brief_changed")
 
-    body = inbox.collect(conn)
+    body = collect_inbox(conn)
     item = next(i for i in body["items"] if i["kind"] == "mention"
                 and i["meta"].get("event") == "run.brief_changed")
     assert item["meta"]["reply_required"] is True
@@ -326,7 +328,7 @@ def test_mark_stale_after_task_change(conn):
     payload = last_mention_payload(conn, "T1")
     # E4b: stale reminder is an actionable todo (CLARIFICATION_STALE context).
     assert_mention_intent(payload, reply_required=True, park_run=True)
-    body = inbox.collect(conn)
+    body = collect_inbox(conn)
     item = next(i for i in body["items"] if i["kind"] == "mention")
     assert item["meta"]["reply_required"] is True
 

@@ -7,6 +7,8 @@ never SQL internals beyond the additive schema contract.
 """
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -464,7 +466,7 @@ def test_shadow_derives_every_source_without_persisting(conn, monkeypatch):
     assert conn.execute("SELECT COUNT(*) AS n FROM human_todos").fetchone()["n"] == 0
 
 
-def test_shadow_compares_against_inbox_collectors(conn, monkeypatch):
+def test_shadow_matches_persisted_inbox_after_sync(conn, monkeypatch):
     monkeypatch.setattr(config, "HUMAN_TODO_SHADOW", True)
     _shadow_task(conn, "T-GATE")
     _shadow_workflow(conn, "W-GATE", "T-GATE")
@@ -473,6 +475,7 @@ def test_shadow_compares_against_inbox_collectors(conn, monkeypatch):
     _shadow_workflow(conn, "W-SLICE", "T-SLICE")
     _shadow_decision_request(conn, "D-SLICE", "T-SLICE", "W-SLICE", "STEP-S")
     conn.commit()
+    ht.sync(conn)
 
     report = ht.reconcile_shadow(conn)
 
@@ -489,10 +492,9 @@ def test_shadow_compares_against_inbox_collectors(conn, monkeypatch):
     assert isinstance(report["differences"]["missing_in_todos"]["samples"], list)
 
 
-def test_shadow_reports_drift_samples(conn, monkeypatch):
+def test_shadow_reports_unsynced_derived_samples(conn, monkeypatch):
     monkeypatch.setattr(config, "HUMAN_TODO_SHADOW", True)
-    # A submitted finding derives a per-finding todo; the legacy inbox only has
-    # a board-level item, so the drift is reported as missing_in_inbox.
+    # Derived but not yet materialized: the diagnostic reports it as missing.
     _shadow_task(conn, "T-BOARD")
     _shadow_board(conn, "T-BOARD")
     _shadow_finding(conn, "F-1", "T-BOARD")
@@ -511,15 +513,14 @@ def test_shadow_reports_drift_samples(conn, monkeypatch):
 
 
 def _sync_enabled(monkeypatch) -> None:
-    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", True)
+    """No-op after the hard cutover: sync always materializes."""
 
 
 def _todo_count(conn) -> int:
     return conn.execute("SELECT COUNT(*) AS n FROM human_todos").fetchone()["n"]
 
 
-def test_sync_is_shadow_only_when_write_flag_is_off(conn, monkeypatch):
-    monkeypatch.setattr(config, "HUMAN_TODO_WRITE", False)
+def test_sync_always_persists(conn):
     _shadow_task(conn, "T-GATE")
     _shadow_workflow(conn, "W-GATE", "T-GATE")
     _shadow_step(conn, "W-GATE", "STEP-G", status="submitted", gate=1)
@@ -527,9 +528,9 @@ def test_sync_is_shadow_only_when_write_flag_is_off(conn, monkeypatch):
 
     report = ht.sync(conn)
 
-    assert report["persisted"] is False
+    assert report["persisted"] is True
     assert report["derived"] >= 1
-    assert _todo_count(conn) == 0
+    assert _todo_count(conn) >= 1
 
 
 def test_sync_keeps_producer_owned_rework_escalation_until_terminal(
@@ -861,7 +862,7 @@ def test_reconcile_l3_ops_are_visible_in_governance_not_business_inbox(conn):
         ("run", "R-wait", "repair")]
     # Governance-only: not part of the L1/L2 business list, not an L4 notice.
     assert ht.list_open(conn, kinds=["l1_gate", "l2_request", "l4_notice"]) == []
-    inbox_items = inbox.collect(conn)["items"]
+    inbox_items = collect_inbox(conn)["items"]
     assert not any(item.get("kind") == "l3_ops" for item in inbox_items)
     assert not any("R-wait" in str(item.get("id")) for item in inbox_items)
     actions = _audit_actions(conn)
@@ -1069,6 +1070,7 @@ def test_shadow_parity_covers_governance_and_classifies_l3(conn, monkeypatch):
         "last_seen_at, alerted_at) VALUES ('D1','concurrency',?,?,?)",
         (OLD, OLD, OLD))
     conn.commit()
+    ht.sync(conn)
 
     report = ht.reconcile_shadow(conn)
 
@@ -1076,7 +1078,9 @@ def test_shadow_parity_covers_governance_and_classifies_l3(conn, monkeypatch):
     assert report["differences"]["missing_in_inbox"]["count"] == 0
     assert report["derived_count"] == 7
     assert report["inbox_count"] == 7
-    assert report["counts"]["l3_excluded"] == 2
+    # L3 sources never enter the human inbox after the cutover, so the adapter
+    # has nothing to classify as excluded; they live in the governance view.
+    assert report["counts"]["l3_excluded"] == 0
     assert report["counts"]["unmapped"] == 0
 
 

@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+from tests.inbox_support import collect_inbox
+
 import copy
 import json
 
@@ -338,7 +340,7 @@ def test_weakening_replan_escalates_to_human(replan_env, weakening):
     # E4b: replan approval is an actionable todo via REPLAN_APPROVAL context.
     payload = last_mention_payload(conn, "T10")
     assert_mention_intent(payload, reply_required=True, park_run=True)
-    body = inbox.collect(conn)
+    body = collect_inbox(conn)
     item = next(i for i in body["items"] if i["kind"] == "mention")
     assert item["meta"]["reply_required"] is True
     # 未应用的 replan 不写入 slice.replanned，避免台账虚增 replan 次数。

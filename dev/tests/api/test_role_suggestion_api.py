@@ -1,6 +1,8 @@
 """Cindy 角色建议：审批创建/绑定/重规划，驳回用现有角色重规划。"""
 from __future__ import annotations
 
+from tests.inbox_support import sync_todos
+
 import pytest
 
 from anvil import config
@@ -115,6 +117,7 @@ async def test_reject_role_suggestion_without_roles_blocks(client, tmp_path, mon
     assert r.json()["blocked"] == "no_roles"
     assert calls == []
 
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
     assert any(i["kind"] == "mention" and "角色建议" in i["title"] for i in inbox["items"])
 
@@ -158,6 +161,7 @@ async def test_invalid_runtime_keeps_draft_pending(client, tmp_path, monkeypatch
 
 async def test_inbox_shows_role_suggestion_meta(client, seeded):
     await _draft(client)
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
     item = next(i for i in inbox["items"] if i["title"].startswith("角色建议"))
     assert item["meta"]["draft_kind"] == "role_suggestion"
@@ -173,6 +177,7 @@ async def test_inbox_workflow_draft_counts_steps(client, seeded):
         ]},
     })
     assert r.status_code == 201, r.text
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=auth_headers())).json()
     item = next(i for i in inbox["items"]
                 if i["task_id"] == "T-ROLE" and i["title"].startswith("工作流草案"))
@@ -278,6 +283,7 @@ async def test_role_addition_to_existing_roster_creates_proposal(client, tmp_pat
     assert draft["tree"]["apply_mode"] == "authorize"
     assert draft["tree"]["requested_assignees"] == ["designer"]
 
+    sync_todos(client)
     inbox = (await client.get(f"{API}/inbox", headers=human_headers())).json()
     titles = [i["title"] for i in inbox["items"] if "角色追加提案" in i["title"]]
     assert titles

@@ -4,10 +4,9 @@ A todo is keyed by ``(object_type, object_id, action)``. One row per key; the
 row carries its current state and moves in place. The module is the only writer
 of ``human_todos`` and never commits: callers own the transaction.
 
-H3 scope is the model, its lifecycle and a read-only *shadow* derivation from
-the authoritative predicates. Producers, the inbox adapter and materialization
-behind ``HUMAN_TODO_WRITE`` arrive in H4, so nothing here changes existing
-inbox behaviour.
+Producers upsert event-driven todos; ``sync`` materializes the predicate-driven
+ones at startup and on every reconcile tick. The inbox is an adapter over
+``list_open`` — there is no second collector path.
 """
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ from enum import Enum
 from typing import Any, Iterable, Sequence
 
 from .. import config
-from ..util import jdumps, jloads, new_id, now_iso
+from ..util import jdumps, jloads, new_id, now_iso, seconds_since
 from . import child_handoff, ledger
 
 # --- kinds / states ---------------------------------------------------------
@@ -556,11 +555,11 @@ def list_open(conn: sqlite3.Connection, *, kinds: Sequence[str | HumanTodoKind] 
 
 
 def reconcile_shadow(conn: sqlite3.Connection) -> dict:
-    """Compare predicate-derived would-be todos with the inbox collectors.
+    """Compare predicate-derived todos with the persisted inbox adapter.
 
     Gated by ``HUMAN_TODO_SHADOW`` (default off). The report never writes a
-    todo and never changes inbox behaviour: differences are reported with
-    counts and sample keys only.
+    todo: differences are reported with counts and sample keys only. Run it
+    after ``sync``; a non-empty difference means a source was missed.
     """
     enabled = bool(getattr(config, "HUMAN_TODO_SHADOW", False))
     if not enabled:
@@ -576,6 +575,7 @@ def reconcile_shadow(conn: sqlite3.Connection) -> dict:
                 "derived_by_source": {},
                 "inbox_supported": 0,
                 "l3_excluded": 0,
+                "producer_owned": 0,
                 "unmapped": 0,
             },
             "differences": {
@@ -584,19 +584,29 @@ def reconcile_shadow(conn: sqlite3.Connection) -> dict:
             },
         }
 
-    derived = _derive_shadow(conn)
+    derived = _derive_todos(conn)
     derived_keys = {(item["object_type"], item["object_id"], item["action"])
                     for item in derived}
 
     from . import inbox as inbox_service  # lazy: shadow must not affect startup
 
+    # Producer-owned rows (rework escalation, L3 ops, SLA reminders) are closed
+    # by their business action, not by sync's predicate pass; exclude them from
+    # the parity comparison instead of reporting them as permanent drift.
+    producer_keys = {
+        (todo.object_type, todo.object_id, todo.action)
+        for todo in list_open(conn) if not _sync_owned(todo)}
+
     inbox_keys: set[tuple[str, str, str]] = set()
     inbox_items = inbox_service.collect(conn).get("items", [])
     l3_excluded = 0
+    producer_owned = 0
     unmapped = 0
     for item in inbox_items:
         key = _inbox_key(item)
-        if key is not None:
+        if key is not None and key in producer_keys:
+            producer_owned += 1
+        elif key is not None:
             inbox_keys.add(key)
         elif item.get("kind") in SHADOW_L3_SOURCES:
             l3_excluded += 1
@@ -624,6 +634,7 @@ def reconcile_shadow(conn: sqlite3.Connection) -> dict:
             "derived_by_source": by_source,
             "inbox_supported": len(inbox_keys),
             "l3_excluded": l3_excluded,
+            "producer_owned": producer_owned,
             "unmapped": unmapped,
         },
         "differences": {
@@ -650,11 +661,17 @@ SHADOW_L3_SOURCES = frozenset({"delegation_request", "governance_block"})
 
 
 def _inbox_key(item: dict) -> tuple[str, str, str] | None:
-    """Map a legacy inbox item onto the HumanTodo key it represents.
+    """Map an inbox item onto the HumanTodo key it represents.
 
-    Sources outside the human todo model (L3 ops/agent coordination) are not
-    mapped; they are counted under ``l3_excluded`` by ``reconcile_shadow``.
+    The adapter emits the key explicitly; the legacy kind mapping below only
+    serves pre-cutover item shapes in tests. Sources outside the human todo
+    model are counted under ``l3_excluded`` by ``reconcile_shadow``.
     """
+    object_type = item.get("object_type")
+    object_id = item.get("object_id")
+    action = item.get("action")
+    if object_type and object_id and action:
+        return (str(object_type), str(object_id), str(action))
     kind = item.get("kind")
     meta = item.get("meta") or {}
     item_id = str(item.get("id") or "")
@@ -694,8 +711,128 @@ def _inbox_key(item: dict) -> tuple[str, str, str] | None:
     return None
 
 
-def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
-    """Build the would-be todo set from the authoritative predicates."""
+def draft_todo_fields(conn: sqlite3.Connection, draft_id: str) -> dict | None:
+    """The draft card's title/context, shared by the producer and sync.
+
+    Mirrors the removed inbox draft collector: the card keeps its kind-specific
+    title, detail and review metadata so the adapter is a display drop-in.
+    """
+    row = conn.execute(
+        "SELECT d.id, d.goal, d.tree_json, d.created_by, d.source_task, "
+        "       d.created_at, d.kind FROM board_drafts d WHERE d.id=?",
+        (str(draft_id),)).fetchone()
+    if row is None:
+        return None
+    from . import board as board_service
+    from . import roles as roles_service
+
+    tree = jloads(row["tree_json"], {})
+    kind = row["kind"] or "tasks"
+    context: dict = {"draft_kind": kind, "created_by": row["created_by"]}
+    raw_repos = tree.get("knowledge_repos") or []
+    context["tags"] = tree.get("tags") or []
+    context["knowledge_repos"] = [
+        {"repo": x.get("repo") or x.get("name") or str(x),
+         "reason": x.get("reason") if isinstance(x, dict) else None}
+        for x in raw_repos if isinstance(x, (str, dict))
+    ]
+    if row["source_task"]:
+        task = conn.execute(
+            "SELECT knowledge_repos_locked FROM tasks WHERE id=?",
+            (row["source_task"],)).fetchone()
+        context["binding_locked"] = bool(
+            task and task["knowledge_repos_locked"])
+        running = conn.execute(
+            "SELECT id, execution_no FROM workflows "
+            "WHERE task_id=? AND status='running' "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (row["source_task"],)).fetchone()
+        context["running_workflow"] = bool(running)
+        context["running_workflow_id"] = running["id"] if running else None
+        context["running_execution_no"] = (
+            running["execution_no"] if running else None)
+
+    if kind == "role_suggestion":
+        roles = tree.get("suggested_roles") or tree.get("roles") or []
+        missing = tree.get("missing_capabilities") or []
+        mode = board_service.role_suggestion_apply_mode(tree)
+        requested = tree.get("requested_assignees") or [
+            x.get("slug") for x in roles if isinstance(x, dict) and x.get("slug")]
+        requested = [str(x) for x in requested if str(x).strip()]
+        bound = {x["role_slug"] for x in conn.execute(
+            "SELECT role_slug FROM task_assignees WHERE task_id=?",
+            (row["source_task"],))} if row["source_task"] else set()
+        running_id, running_roles = (
+            board_service.running_workflow_roles(conn, row["source_task"])
+            if row["source_task"] else (None, set()))
+        covered = (set(requested) <= running_roles) if running_id else None
+        if mode == board_service.ROLE_SUGGESTION_AUTHORIZE:
+            detail = (f"by {row['created_by']} · 授权制：请求 {len(requested)} 个角色"
+                      " · 批准后由规划者创建/绑定")
+            title = f"角色追加授权 — {row['goal']}"
+        else:
+            detail = f"by {row['created_by']} · 建议 {len(roles)} 个角色"
+            title = f"角色建议 — {row['goal']}"
+        if missing:
+            detail += " · 缺失能力：" + "、".join(str(x) for x in missing[:6])
+        context.update({
+            "assessment": tree.get("assessment") or "",
+            "missing_capabilities": missing,
+            "apply_mode": mode,
+            "requested_assignees": requested,
+            "already_bound": [slug for slug in requested if slug in bound],
+            "covered_by_running_workflow": covered,
+            "suggested_roles": [
+                {"slug": x.get("slug"), "display_name": x.get("display_name"),
+                 "description": x.get("description"),
+                 "exists": roles_service.get(
+                     conn, str(x.get("slug") or "")) is not None,
+                 "bound": str(x.get("slug") or "") in bound}
+                for x in roles if isinstance(x, dict)
+            ],
+            "detail": detail,
+        })
+    elif kind == "workflow_revision":
+        impact = tree.get("impact") or {}
+        detail = f"by {row['created_by']} · {impact.get('summary') or '增量修订'}"
+        context["workflow_revision"] = {
+            "draft_id": row["id"],
+            "base_workflow_id": tree.get("base_workflow_id"),
+            "impact": impact,
+        }
+        if row["source_task"]:
+            context["role_suggestion_blockers"] = (
+                board_service.role_suggestion_blockers(
+                    conn, row["source_task"], include_unconsumed=False))
+        title = f"工作流修订 — {row['goal']}"
+    elif kind == "workflow":
+        n = len(tree.get("steps") or [])
+        detail = (f"by {row['created_by']} · {n} 个步骤"
+                  " · 批准后按依赖自动派发")
+        context["step_count"] = n
+        if row["source_task"]:
+            context["role_suggestion_blockers"] = (
+                board_service.role_suggestion_blockers(
+                    conn, row["source_task"], include_unconsumed=True))
+        title = f"工作流草案 — {row['goal']}"
+    else:
+        n = len(tree.get("children") or [])
+        detail = (f"by {row['created_by']} · {n} 个子任务"
+                  " · 批准后按依赖自动派发")
+        title = f"工作流草案 — {row['goal']}"
+    context["detail"] = detail
+    return {"title": title, "context": context, "task_id": row["source_task"]}
+
+
+def _waiting_seconds(stamp) -> int:
+    if not stamp:
+        return 0
+    elapsed = seconds_since(stamp)
+    return max(0, int(elapsed)) if elapsed is not None else 0
+
+
+def _derive_todos(conn: sqlite3.Connection) -> list[dict]:
+    """Build the todo set from the authoritative predicates."""
     out: list[dict] = []
 
     def add(*, object_type: str, object_id: str, action: str, kind: str,
@@ -724,23 +861,53 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
 
     # S5: pending slice-level decisions.
     for decision in slice_decisions.list_pending(conn):
+        questions = decision.get("questions") or []
+        first = questions[0].get("text") if questions else ""
+        detail = first or (f"{decision.get('role_slug') or '角色'} 已在该块发起"
+                           "人工决策，等待你答复")
         add(object_type="decision_request", object_id=decision["id"],
             action="answer", kind="l1_gate",
             title=f"待决策：{decision.get('slice_title') or decision['slice_id']}",
             source="slice_decision", task_id=decision.get("task_id"),
             expected_action="答复该 slice 决策",
-            context={"workflow_id": decision.get("workflow_id"),
+            context={"decision_id": decision["id"],
+                     "workflow_id": decision.get("workflow_id"),
                      "slice_id": decision.get("slice_id"),
-                     "role_slug": decision.get("role_slug")})
+                     "cycle_key": decision.get("cycle_key"),
+                     "loop_item_id": decision.get("loop_item_id"),
+                     "group": (decision.get("loop_item_id")
+                               or decision.get("cycle_key")
+                               or decision["slice_id"]),
+                     "role_slug": decision.get("role_slug"),
+                     "question_count": len(questions),
+                     "state": decision.get("state"),
+                     "detail": detail})
 
     # S1/S3/S8: pending human decision packets (acceptance is its own action).
     for packet in human_wait.pending_decision_packets(conn):
-        action = ("approve_acceptance" if packet.get("accepts_task") else "review")
+        accepts = bool(packet.get("accepts_task"))
+        action = "approve_acceptance" if accepts else "review"
+        recommendation = packet.get("recommendation") or {}
+        if accepts:
+            title = (f"最终验收（通过即结项）："
+                     f"{packet.get('title') or packet['step_id']}")
+            detail = (
+                "通过即结项：批准后任务直接完成，不再进行任务级最终评审。 "
+                + (packet.get("question")
+                   or f"{packet.get('role_slug')} 的最终验收等待人工确认"))
+        else:
+            title = f"待决策：{packet.get('title') or packet['step_id']}"
+            detail = (packet.get("question")
+                      or f"{packet.get('role_slug')} 的决策等待人工确认")
+        if recommendation.get("decision"):
+            detail += f" · AI 建议：{recommendation['decision']}"
+            if recommendation.get("feedback"):
+                detail += f"（{str(recommendation['feedback'])[:60]}）"
         add(object_type="workflow_step",
             object_id=f"{packet['workflow_id']}:{packet['step_id']}",
             action=action, kind="l1_gate",
-            title=f"待决策：{packet.get('title') or packet['step_id']}",
-            source="acceptance" if action == "approve_acceptance" else "decision",
+            title=title,
+            source="acceptance" if accepts else "decision",
             task_id=packet.get("task_id"),
             expected_action="通过或驳回该决策",
             context={"workflow_id": packet.get("workflow_id"),
@@ -748,10 +915,26 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
                      "packet_id": packet.get("id"),
                      "role_slug": packet.get("role_slug"),
                      "question": packet.get("question") or "",
-                     "accepts_task": bool(packet.get("accepts_task"))})
+                     "accepts_task": accepts,
+                     "authority": packet.get("authority") or "human",
+                     "deadline_at": packet.get("deadline_at"),
+                     "recommendation": recommendation,
+                     "evidence_count": len(packet.get("evidence") or []),
+                     "waiting_seconds": _waiting_seconds(
+                         packet.get("created_at")),
+                     "detail": detail})
 
     # S2: submitted gate steps.
+    from . import reviews as review_service
+
     for step in human_wait.submitted_gate_steps(conn, kinds=("task", "plan_slices")):
+        packet = review_service.latest_packet(
+            conn, step["workflow_id"], step["step_id"])
+        question = (packet or {}).get("question") or ""
+        summary = step.get("summary") or ""
+        detail = question or (
+            f"{step.get('role_slug')} 已提交 · {step.get('task_title') or ''}"
+            + (f" · {summary[:40]}" if summary else ""))
         add(object_type="workflow_step",
             object_id=f"{step['workflow_id']}:{step['step_id']}",
             action="review", kind="l1_gate",
@@ -761,20 +944,51 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
             context={"workflow_id": step.get("workflow_id"),
                      "step_id": step.get("step_id"),
                      "role_slug": step.get("role_slug"),
-                     "summary": step.get("summary") or ""})
+                     "summary": summary,
+                     "packet_id": (packet or {}).get("id"),
+                     "authority": (packet or {}).get("authority") or "human",
+                     "question": question,
+                     "evidence_count": len((packet or {}).get("evidence") or []),
+                     "waiting_seconds": _waiting_seconds(
+                         (packet or {}).get("created_at")),
+                     "detail": detail})
 
     # Pending findings (individually confirmable) and completed boards.
     # H6: only gating findings produce a per-finding human todo; low/info
-    # findings stay batch/board-coverable and must not become blockers.
+    # findings stay batch/board-coverable and must not become blockers. The
+    # board signal is the gate: a board still in rework does not surface
+    # per-finding confirmations yet.
     from . import findings as findings_service
 
+    boards = human_wait.completed_boards_with_submitted_findings(
+        conn, task_statuses=("in_review", "in_progress"))
+    board_task_ids = {str(board["task_id"]) for board in boards}
+    # A per-finding todo needs the board to be confirmable. With no board row
+    # (unit fixtures / legacy tasks) the finding itself is the signal; with a
+    # board, it must be completed and free of role rework.
+    try:
+        board_state = {
+            str(row["task_id"]): str(row["status"])
+            for row in conn.execute(
+                "SELECT task_id, status FROM task_finding_boards").fetchall()}
+        rework_tasks = {
+            str(row["task_id"]) for row in conn.execute(
+                "SELECT DISTINCT task_id FROM task_findings "
+                "WHERE status='changes_requested'").fetchall()}
+    except sqlite3.OperationalError:
+        board_state, rework_tasks = {}, set()
     submitted_tasks = [str(row["task_id"]) for row in conn.execute(
         "SELECT DISTINCT f.task_id FROM task_findings f "
         "JOIN tasks t ON t.id=f.task_id "
         "WHERE f.status='submitted' AND t.status NOT IN ('done','closed') "
         "AND t.archived_at IS NULL").fetchall()]
+    eligible_tasks = [
+        task_id for task_id in submitted_tasks
+        if task_id not in board_state
+        or (board_state[task_id] == "completed"
+            and task_id not in rework_tasks)]
     gating_by_task = findings_service.gating_pending_batch(
-        conn, submitted_tasks, statuses=("submitted",))
+        conn, eligible_tasks, statuses=("submitted",))
     for task_id, findings in gating_by_task.items():
         for finding in findings:
             add(object_type="finding", object_id=finding["id"], action="confirm",
@@ -783,19 +997,40 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
                 source="finding", task_id=task_id,
                 expected_action="确认或标记误报",
                 context={"finding_id": finding["id"],
-                         "severity": finding.get("severity")})
-    boards = human_wait.completed_boards_with_submitted_findings(
-        conn, task_statuses=("in_review", "in_progress"))
-    board_task_ids = {str(board["task_id"]) for board in boards}
+                         "severity": finding.get("severity"),
+                         "risk_type": finding.get("risk_type"),
+                         "detail": f"{finding.get('severity') or ''} · "
+                                   f"{finding.get('risk_type') or ''}"})
+    reviewers_by_task: dict[str, list[str]] = {}
+    if board_task_ids:
+        marks = ",".join("?" for _ in board_task_ids)
+        for row in conn.execute(
+                f"SELECT task_id, role_slug FROM task_reviewers "
+                f"WHERE task_id IN ({marks}) ORDER BY added_at",
+                tuple(board_task_ids)).fetchall():
+            reviewers_by_task.setdefault(str(row["task_id"]), []).append(
+                str(row["role_slug"]))
     for board in boards:
-        add(object_type="finding_board", object_id=board["task_id"],
+        task_id = str(board["task_id"])
+        reviewers = reviewers_by_task.get(task_id, [])
+        pending = int(board.get("pending") or 0)
+        detail = f"{pending} 条 finding 待确认" + (
+            f" · reviewer: {', '.join(reviewers)}" if reviewers else "")
+        add(object_type="finding_board", object_id=task_id,
             action="confirm_board", kind="l1_gate",
             title=f"问题板待确认 — {board['title']}",
-            source="finding_board", task_id=board["task_id"],
+            source="finding_board", task_id=task_id,
             expected_action="确认问题板",
-            context={"pending": int(board.get("pending") or 0),
+            context={"pending": pending,
                      "confirmed": int(board.get("confirmed") or 0),
-                     "false_positive": int(board.get("false_positive") or 0)})
+                     "false_positive": int(board.get("false_positive") or 0),
+                     # Legacy inbox field names survive the adapter.
+                     "finding_pending": pending,
+                     "finding_confirmed": int(board.get("confirmed") or 0),
+                     "finding_false_positive": int(
+                         board.get("false_positive") or 0),
+                     "finding_summary": board.get("summary") or "",
+                     "reviewers": reviewers, "detail": detail})
 
     # Pending board drafts (mirrors inbox._drafts active-task filter). Only the
     # newest pending draft per ``(source task, kind)`` is actionable; an older
@@ -811,11 +1046,14 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
         group = (str(row["source_task"] or ""), str(row["kind"] or "tasks"))
         newest_drafts[group] = row
     for row in newest_drafts.values():
+        fields = draft_todo_fields(conn, str(row["id"]))
+        if fields is None:
+            continue
         add(object_type="board_draft", object_id=row["id"], action="approve",
-            kind="l1_gate", title=f"草案审批 — {row['goal']}",
-            source="board_draft", task_id=row["source_task"],
+            kind="l1_gate", title=fields["title"],
+            source="board_draft", task_id=fields["task_id"],
             expected_action="批准或驳回该草案",
-            context={"draft_kind": row["kind"] or "tasks"})
+            context=fields["context"])
 
     # Final task review (the inbox excludes tasks covered by a pending board).
     # H6: only gating submitted findings suppress the review card.
@@ -824,8 +1062,11 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
     for row in conn.execute(
             "SELECT t.id, t.title, t.type, t.parent_id, t.parent_step_id, "
             "       t.parent_workflow_id, t.artifact_step_id, t.blocking_step_id, "
-            "       t.assignee, t.created_by, t.status "
-            "FROM tasks t WHERE t.status='in_review' "
+            "       t.assignee, t.created_by, t.status, ws.title AS step_title "
+            "FROM tasks t "
+            "LEFT JOIN workflow_steps ws ON ws.workflow_id=t.parent_workflow_id "
+            "     AND ws.step_id=t.parent_step_id "
+            "WHERE t.status='in_review' "
             "ORDER BY t.updated_at").fetchall():
         if str(row["id"]) in board_task_ids:
             continue
@@ -836,6 +1077,7 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
             if not handoff.is_human:
                 continue
             assignee = str(row["assignee"] or "负责人")
+            step = row["step_title"] or row["parent_step_id"] or "-"
             add(object_type="task", object_id=row["id"], action="review",
                 kind="l1_gate", title=f"委派待验收：{row['title']}",
                 source="delegation", task_id=row["id"],
@@ -843,13 +1085,14 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
                 context={
                     "parent_id": row["parent_id"],
                     "parent_step_id": row["parent_step_id"],
+                    "step_title": row["step_title"],
                     "artifact_step_id": row["artifact_step_id"],
                     "blocking_step_id": row["blocking_step_id"],
                     "assignee": row["assignee"],
                     "role_slug": row["assignee"],
                     "handoff_audience": handoff.audience,
                     "handoff_reason": handoff.reason,
-                    "detail": f"{assignee} 已提交 · 等你通过或打回",
+                    "detail": f"父步骤 {step} · {assignee} 已提交 · 等你通过或打回",
                 })
             continue
         add(object_type="task", object_id=row["id"], action="review",
@@ -884,7 +1127,13 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
             kind="l1_gate", blocking=True,
             title=lesson["title"] or "待审批共享经验", source="lesson",
             expected_action="批准或驳回该经验",
-            context={"lesson": lesson,
+            context={"lesson_id": lesson["id"],
+                     "tldr": lesson["tldr"],
+                     "tags": lesson["tags"],
+                     "repo": lesson["repo"],
+                     "source_role": lesson["source_role"],
+                     "source_task": lesson["source_task"],
+                     "lesson": lesson,
                      "role_slug": lesson.get("source_role"),
                      "detail": lesson.get("tldr") or "知识库升格提案"})
 
@@ -977,7 +1226,33 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
             "ORDER BY created_at").fetchall()
     except sqlite3.OperationalError:
         runtime_rows = []
+    evidence_by_id: dict[str, dict] = {}
     for row in runtime_rows:
+        event = conn.execute(
+            "SELECT payload_json FROM events "
+            "WHERE event_type='runtime_proposal.evidence' AND correlation_id=? "
+            "ORDER BY id DESC LIMIT 1", (str(row["id"]),)).fetchone()
+        if event is not None:
+            payload = jloads(event["payload_json"], {}) or {}
+            evidence_by_id[str(row["id"])] = payload.get("evidence") or {}
+    for row in runtime_rows:
+        evidence = evidence_by_id.get(str(row["id"])) or {}
+        audit = evidence.get("audit_row") or {}
+        event_row = evidence.get("event_row") or {}
+        related_task_id = (evidence.get("task_id") or audit.get("task_id")
+                           or event_row.get("task_id"))
+        related_task_title = (
+            evidence.get("task_title") or (audit.get("payload") or {}).get("title")
+            or (evidence.get("task") or {}).get("title"))
+        related_task_deleted = False
+        if related_task_id:
+            task = conn.execute(
+                "SELECT title FROM tasks WHERE id=?",
+                (str(related_task_id),)).fetchone()
+            if task is not None:
+                related_task_title = task["title"]
+            else:
+                related_task_deleted = True
         add(object_type="runtime_proposal", object_id=row["id"],
             action="transition", kind="l1_gate", blocking=False,
             title=f"运行时提案 — {row['title']}", source="runtime_proposal",
@@ -990,6 +1265,11 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
                      "runtime_id": row["runtime_id"], "summary": row["summary"],
                      "proposed_change_md": row["proposed_change_md"],
                      "evidence_count": row["evidence_count"],
+                     "related_task_id": (str(related_task_id)
+                                         if related_task_id else None),
+                     "related_task_title": (str(related_task_title)
+                                            if related_task_title else None),
+                     "related_task_deleted": related_task_deleted,
                      "role_slug": row["origin_role"],
                      "detail": (f"{row['component_type']} · "
                                 f"{row['component_key']} · "
@@ -1014,10 +1294,18 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
 def _derive_mentions(conn: sqlite3.Connection) -> list[dict]:
     """Live reply-required human mentions (L2) and notices (L4).
 
-    Mirrors the inbox's latest-per-(task, sender) selection and lifecycle
-    suppression without going through the collector.
+    Keeps the inbox's latest-per-(task, sender) selection and lifecycle
+    suppression in one derivation; there is no second read path.
     """
-    from . import mention_intent, mention_lifecycle
+    from . import mention_intent, mention_lifecycle, slice_criteria
+    from .inbox import SYSTEM_SENDERS
+
+    def display(row, payload) -> tuple[str, str, str]:
+        sender = str(row["role_slug"] or "human")
+        who = SYSTEM_SENDERS.get(sender, sender)
+        raw = str(payload.get("message") or "")
+        shown = slice_criteria.strip_block(raw) or "（已记录本 slice 准则）"
+        return sender, f"{who}：{shown}", shown
 
     rows = conn.execute(
         "SELECT a.id AS aid, a.task_id, a.role_slug, a.payload_json, "
@@ -1057,18 +1345,19 @@ def _derive_mentions(conn: sqlite3.Connection) -> list[dict]:
         if lifecycle.responded or lifecycle.state is mention_lifecycle.MentionState.SUPPRESSED:
             continue
         payload = jloads(row["payload_json"], {})
-        message = str(payload.get("message") or "")
+        sender, title, shown = display(row, payload)
         out.append({
             "object_type": "mention", "object_id": str(row["aid"]),
             "action": "reply", "kind": "l2_request", "blocking": True,
-            "title": f"{row['role_slug'] or '角色'} 请求回复：{message[:80]}",
+            "title": title,
             "task_id": row["task_id"], "source": "mention_reply",
             "expected_action": "回复该角色", "evidence_refs": [],
             "provenance": "human_todo_sync:mention_reply", "due_at": None,
             "context": {"source": "mention_reply",
                         "activity_id": str(row["aid"]),
-                        "sender": row["role_slug"],
-                        "message": message},
+                        "sender": sender,
+                        "message": shown,
+                        "event": payload.get("event")},
         })
 
     for row in latest_notice.values():
@@ -1084,19 +1373,20 @@ def _derive_mentions(conn: sqlite3.Connection) -> list[dict]:
                 mention_lifecycle.ARCHIVED, mention_lifecycle.BRIEF_CONFIRMED):
             continue
         payload = jloads(row["payload_json"], {})
-        message = str(payload.get("message") or "")
+        sender, title, shown = display(row, payload)
         out.append({
             "object_type": "mention", "object_id": str(row["aid"]),
             "action": "acknowledge_notice", "kind": "l4_notice",
             "blocking": False,
-            "title": f"{row['role_slug'] or '角色'}：{message[:80]}",
+            "title": title,
             "task_id": row["task_id"], "source": "notice",
             "expected_action": "已阅该通知", "evidence_refs": [],
             "provenance": "human_todo_sync:notice", "due_at": None,
             "context": {"source": "notice",
                         "activity_id": str(row["aid"]),
-                        "sender": row["role_slug"],
-                        "message": message},
+                        "sender": sender,
+                        "message": shown,
+                        "event": payload.get("event")},
         })
     return out
 
@@ -1294,8 +1584,7 @@ def _upsert_args(item: dict) -> dict:
 def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
     """Reconcile materialized todos against the authoritative predicates.
 
-    Gated by ``HUMAN_TODO_WRITE``: when off this is a read-only shadow pass and
-    nothing is persisted. When on it is idempotent by key:
+    Idempotent by key:
 
     * derived predicates with no row are created;
     * open rows are refreshed in place;
@@ -1305,12 +1594,11 @@ def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
       object/decision exists, expired when the object graph is terminal, and
       resolved otherwise.
 
-    The caller owns the transaction. Returns counts so shadow parity tests and
-    operators can see what the pass would do.
+    The caller owns the transaction. Returns counts so operators and tests can
+    see what the pass did.
     """
-    write = bool(getattr(config, "HUMAN_TODO_WRITE", False))
     stamp = now or now_iso()
-    derived = _derive_shadow(conn)
+    derived = _derive_todos(conn)
     derived_by_key = {}
     for item in derived:
         # Belt-and-braces: even if a predicate query misses an archived filter,
@@ -1321,8 +1609,8 @@ def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
         derived_by_key[
             (item["object_type"], item["object_id"], item["action"])] = item
     report = {
-        "enabled": write,
-        "persisted": write,
+        "enabled": True,
+        "persisted": True,
         "derived": len(derived_by_key),
         "created": 0,
         "updated": 0,
@@ -1332,8 +1620,6 @@ def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
         "superseded": 0,
         "unchanged": 0,
     }
-    if not write:
-        return report
 
     # Close open todos whose predicate cleared.
     open_rows = conn.execute(
