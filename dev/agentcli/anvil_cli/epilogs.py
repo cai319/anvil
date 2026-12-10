@@ -58,7 +58,13 @@ TASK_EPILOG = """\b
   reviewers <id> --assignees a,b        指定问题板 reviewer（planner/onboarding/human）
   claim | unclaim <id>                  认领/释放（工作流步骤不要 claim）
   submit <id> "摘要"                    提交任务（不是工作流步骤）
-  delegation-accept <id>                派发者验收委派工单
+  delegation-accept <id>                派发者验收委派工单（负责人已提交）
+  delegation-accept-covered <id> [--reason "…"]
+                                        派发者在负责人提交前按「已被覆盖」验收
+                                        （子任务 done，父步骤继续）
+  delegation-withdraw <id> [--reason "…"]
+                                        派发者在负责人提交前撤回委派
+                                        （子任务 closed，父步骤继续）
   delegation-reject <id> --feedback "…" 派发者打回委派工单
   comment <id> "正文"                   评论，不唤醒任何人
   note <id> --for-step <step> "正文"    系统备注：带入未来步骤上下文，不唤醒
@@ -112,6 +118,8 @@ TASK_EPILOG = """\b
     --assignee developer --artifact-step S2 --template artifact-sync
     # PM 结构化请求引用同一模板；父 step 角色 delegation-consume 后落同样字段
   anvil task delegation-accept <子任务ID>
+  anvil task delegation-accept-covered <子任务ID> --reason "成果已由其他委派覆盖"
+  anvil task delegation-withdraw <子任务ID> --reason "输出不再需要"
   anvil task delegation-reject <子任务ID> --feedback "缺少命令输出"
   anvil task reviewers $ANVIL_TASK_ID --assignees auditor
   anvil task comment $ANVIL_TASK_ID "已完成接口联调"

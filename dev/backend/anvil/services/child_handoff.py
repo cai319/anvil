@@ -15,7 +15,7 @@ execution.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from ..util import jdumps
@@ -39,6 +39,10 @@ class ChildHandoff:
     step_id: str | None = None
     reason: str = ""
     child_id: str | None = None
+    #: Wake request created by :func:`notify` for the publisher, when one was
+    #: enqueued. Closeout audit records this as the parent-wake result.
+    wake_id: int | None = None
+    wake_reason: str | None = None
 
     @property
     def is_human(self) -> bool:
@@ -242,6 +246,16 @@ def _event_note(conn: sqlite3.Connection, handoff: ChildHandoff, event: str,
         return "delegation.cancelled", (
             f"[委派已取消] 子任务 {child_id}《{title}》被人工终止，视为已解除；"
             f"父步骤 {handoff.step_id} 不再被阻塞，继续推进并提交。")
+    if event == "withdrawn":
+        return "delegation.withdrawn", (
+            f"[委派已撤回] 子任务 {child_id}《{title}》由发布者撤回，视为已解除；"
+            f"父步骤 {handoff.step_id} 不再被阻塞，继续推进并提交。"
+            + (f" 原因：{summary[:800]}" if summary else ""))
+    if event == "covered":
+        return "delegation.covered", (
+            f"[委派已覆盖] 子任务 {child_id}《{title}》无需负责人提交即被视为已覆盖；"
+            f"父步骤 {handoff.step_id} 不再被阻塞，继续推进并提交。"
+            + (f" 原因：{summary[:800]}" if summary else ""))
     return "delegation.updated", (
         f"[委派更新] 子任务 {child_id}《{title}》{event}；请查看后继续父步骤。")
 
@@ -252,15 +266,15 @@ def _child_title(conn: sqlite3.Connection, child_id: str) -> str:
 
 
 def _enqueue(conn: sqlite3.Connection, handoff: ChildHandoff, event: str,
-             child_id: str, summary: str) -> int | None:
+             child_id: str, summary: str) -> tuple[int | None, str | None]:
     from . import wake as wake_service
     if not handoff.publisher or not handoff.task_id or not handoff.step_id:
-        return None
+        return None, None
     reason, note = _event_note(conn, handoff, event, child_id, summary)
     return wake_service.enqueue(
         conn, task_id=handoff.task_id, role_slug=handoff.publisher,
         workflow_id=handoff.workflow_id, step_id=handoff.step_id,
-        reason=reason, note=note)
+        reason=reason, note=note), reason
 
 
 def _ops_alert(conn: sqlite3.Connection, handoff: ChildHandoff, child: dict,
@@ -309,8 +323,9 @@ def notify(conn: sqlite3.Connection, child, event: str, *,
     """Write the handoff mention/wake and return the audience it used.
 
     The caller owns the transaction. Events handled here are result handoffs:
-    ``submitted``, ``accepted`` and ``cancelled``. Rejecting a child wakes its
-    owner for rework and stays on the existing task-level wake path.
+    ``submitted``, ``accepted``, ``cancelled`` plus the publisher closeout
+    events ``withdrawn`` and ``covered``. Rejecting a child wakes its owner for
+    rework and stays on the existing task-level wake path.
     """
     child = _as_dict(child)
     child_id = str(child.get("id") or "")
@@ -346,7 +361,21 @@ def notify(conn: sqlite3.Connection, child, event: str, *,
             mention(
                 conn, handoff.task_id, actor or "system", target,
                 f"委派 {child_id}《{title}》已取消，视为解除；父步骤可继续。")
-        _enqueue(conn, handoff, event, child_id, text)
+        elif event == "withdrawn" and handoff.task_id:
+            mention(
+                conn, handoff.task_id, actor or "system", target,
+                f"委派 {child_id}《{title}》已由发布者撤回；父步骤门已释放。"
+                + (f"原因：{text[:800]}" if text else ""))
+        elif event == "covered" and handoff.task_id:
+            mention(
+                conn, handoff.task_id, actor or "system", target,
+                f"委派 {child_id}《{title}》已按「无需提交即覆盖」关闭；"
+                "父步骤门已释放。"
+                + (f"原因：{text[:800]}" if text else ""))
+        wake_id, wake_reason = _enqueue(conn, handoff, event, child_id, text)
+        if wake_id is not None:
+            handoff = replace(
+                handoff, wake_id=wake_id, wake_reason=wake_reason)
         return handoff
 
     if handoff.audience == AUDIENCE_HUMAN:
@@ -396,7 +425,8 @@ def ensure_wake(conn: sqlite3.Connection, child) -> bool:
     if recent is not None:
         return False
     summary = result_summary(conn, child_id)
-    wake_id = _enqueue(conn, handoff, "submitted", child_id, summary)
+    wake_id, _wake_reason = _enqueue(
+        conn, handoff, "submitted", child_id, summary)
     if wake_id is None:
         return False
     from . import ledger

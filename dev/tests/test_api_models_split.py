@@ -127,7 +127,10 @@ from anvil import api_models
 # Re-captured again for WorkflowOut's additive progress fields.
 # Re-captured for v1.83.9: version-pinned `info.version` only; the HumanTodo
 # inbox cutover removes no routes or response models.
-OPENAPI_SHA256 = "b86f0214fbde61e844a7f28e21578042fa90859feaca811e0d532922d599a675"
+# Re-captured for #302: additive POST /tasks/{tid}/delegation/withdraw and
+# /delegation/accept-covered plus DelegationCloseoutIn; no existing routes or
+# response models change.
+OPENAPI_SHA256 = "500bfd839349b1c94c7f15d7be8a1a2dec2f11a024b52776c312181ad088e68b"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

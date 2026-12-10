@@ -91,6 +91,7 @@ from .transition import (
     _submit_locked,
     _team_all_submitted,
     _wake_parent_after_delegation,
+    accept_covered_delegation,
     accept_delegation,
     archive,
     archive_completed,
@@ -109,4 +110,5 @@ from .transition import (
     unarchive,
     unclaim,
     update_task_fields,
+    withdraw_delegation,
 )

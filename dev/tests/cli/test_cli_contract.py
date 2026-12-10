@@ -80,6 +80,13 @@ CONTRACT = {
                                 f"{API}/tasks/T-0001/delegation-requests"),
     "task delegation-consume": (["task", "delegation-consume", "DR-1"], "POST",
                                f"{API}/delegation-requests/DR-1/consume"),
+    "task delegation-withdraw": (
+        ["task", "delegation-withdraw", "T-0001", "--reason", "输出已覆盖"],
+        "POST", f"{API}/tasks/T-0001/delegation/withdraw"),
+    "task delegation-accept-covered": (
+        ["task", "delegation-accept-covered", "T-0001",
+         "--reason", "无需负责人提交"], "POST",
+        f"{API}/tasks/T-0001/delegation/accept-covered"),
     "task delegation-request template": (
         ["task", "delegation-request", "T-0001", "--parent-step", "S3",
          "--assignee", "developer", "--artifact-step", "S2",

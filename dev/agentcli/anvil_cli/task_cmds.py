@@ -81,7 +81,8 @@ def task_cmd(
         rich_help_panel="查询 / 创建"),
     reason: str = typer.Option(
         None, "--reason",
-        help="create/delegation-request：委派原因/血缘说明",
+        help="create/delegation-request：委派原因/血缘说明；"
+             "delegation-withdraw/delegation-accept-covered：收口原因（写入审计）",
         rich_help_panel="查询 / 创建"),
     ttl: int = typer.Option(
         None, "--ttl",
@@ -233,12 +234,13 @@ def task_cmd(
     json_out: bool = typer.Option(False, "--json", help="输出 JSON",
                                   rich_help_panel="输出"),
 ):
-    """anvil task <list|show|delegations|create|assign|reviewers|claim|unclaim|heartbeat|submit|comment|mention|mention-edit|mention-withdraw|clarify|dispatch|delegation-requests|delegation-request|delegation-consume|artifact-sync|delegation-accept|delegation-reject|cancel|reopen|delete|block|archive|unarchive|knowledge-list|knowledge-write|knowledge-delete|deliverable> …"""
+    """anvil task <list|show|delegations|create|assign|reviewers|claim|unclaim|heartbeat|submit|comment|mention|mention-edit|mention-withdraw|clarify|dispatch|delegation-requests|delegation-request|delegation-consume|artifact-sync|delegation-accept|delegation-accept-covered|delegation-withdraw|delegation-reject|cancel|reopen|delete|block|archive|unarchive|knowledge-list|knowledge-write|knowledge-delete|deliverable> …"""
     tid = target or DEFAULT_TASK
     needs_target = {"show", "delegations", "delegation-list", "note",
                     "claim", "unclaim", "heartbeat", "submit", "comment", "mention",
                     "mention-edit", "mention-withdraw",
-                    "dispatch", "delegation-accept", "delegation-reject",
+                    "dispatch", "delegation-accept", "delegation-accept-covered",
+                    "delegation-withdraw", "delegation-reject",
                     "delegation-requests", "delegation-request",
                     "delegation-consume", "artifact-sync",
                     "cancel", "reopen", "delete", "block", "assign", "reviewers",
@@ -454,6 +456,12 @@ def task_cmd(
         method, path, payload = "POST", f"/api/v1/tasks/{tid}/submit", {"summary": summary or body}
     elif action == "delegation-accept":
         method, path, payload = "POST", f"/api/v1/tasks/{tid}/delegation/accept", {}
+    elif action == "delegation-accept-covered":
+        method, path = "POST", f"/api/v1/tasks/{tid}/delegation/accept-covered"
+        payload = {"reason": reason.strip()} if reason and reason.strip() else {}
+    elif action == "delegation-withdraw":
+        method, path = "POST", f"/api/v1/tasks/{tid}/delegation/withdraw"
+        payload = {"reason": reason.strip()} if reason and reason.strip() else {}
     elif action == "delegation-reject":
         reason = (feedback or body_text).strip()
         if not reason:
@@ -732,7 +740,8 @@ def task_cmd(
             "可用动作: list/show/create/assign/reviewers/claim/unclaim/heartbeat/"
             "submit/comment/mention/mention-edit/mention-withdraw/dispatch/"
             "delegation-requests/delegation-request/"
-            "delegation-consume/artifact-sync/delegation-accept/delegation-reject/"
+            "delegation-consume/artifact-sync/delegation-accept/"
+            "delegation-accept-covered/delegation-withdraw/delegation-reject/"
             "cancel/reopen/delete/block/archive/unarchive/"
             "knowledge-list/knowledge-write/knowledge-delete/deliverable。"
             "运行 `anvil task -h` 查看示例。")
