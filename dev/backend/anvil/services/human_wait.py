@@ -18,17 +18,20 @@ S8  acceptance step (``accepts_task``) waiting on a pending human packet
 S8 takes precedence over the generic decision reason for the same packet, so the
 display reads 「待最终验收」 instead of 「待决策」.
 
-The module is dependency-light: it only imports ``sqlite3``/``dataclasses`` and
-the config flag holder at module import time, and lazily reaches for the
-task/slice services inside the legacy signal. The batch entry point groups the SQL signals into a constant
-number of queries so list callers (the lobby read model) do not issue N+1
-queries; the legacy mention fallback is only evaluated for workflows that have
-no cheaper signal.
+The signal catalogue at the bottom of this module is the only place that knows
+a signal's id, reason, precedence, scope and reconcile eligibility. The scalar
+entry point (``workflow_awaiting_human`` / ``task_awaiting_human``) and the
+batched one (``task_awaiting_human_batch``) both fold that same table, so they
+cannot drift: each detector accepts a list of ids, which makes the scalar call
+a one-element batch. Detectors run in precedence order and only for ids not yet
+matched, which keeps the SQL grouped (no N+1) while preserving the "legacy
+mention is a fallback" cost model.
 """
 from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
+from typing import Callable
 
 from .. import config
 from ..util import jloads
@@ -49,41 +52,6 @@ REASON_MENTION = "mention"
 REASON_SLICE_DECISION = "slice_decision"
 REASON_FINDINGS = "findings"
 REASON_ACCEPTANCE = "acceptance"
-
-_SIGNAL_REASON = {
-    SIGNAL_ACCEPTANCE: REASON_ACCEPTANCE,
-    SIGNAL_DECISION_PACKET: REASON_DECISION,
-    SIGNAL_GATE: REASON_GATE,
-    SIGNAL_SUSPENDED: REASON_MENTION,
-    SIGNAL_SLICE_DECISION: REASON_SLICE_DECISION,
-    SIGNAL_LEGACY_MENTION: REASON_MENTION,
-    SIGNAL_FINDINGS: REASON_FINDINGS,
-}
-
-_WORKFLOW_SIGNALS = frozenset({
-    SIGNAL_ACCEPTANCE, SIGNAL_DECISION_PACKET, SIGNAL_GATE, SIGNAL_SUSPENDED,
-    SIGNAL_SLICE_DECISION, SIGNAL_LEGACY_MENTION,
-})
-ALL_SIGNALS = _WORKFLOW_SIGNALS | {SIGNAL_FINDINGS}
-
-# Reconcile must not terminate a workflow that is waiting on a human (#288).
-# It honours every workflow-level signal: an acceptance step (S8), pending
-# decision packets (S1/S3), submitted gate steps (S2), suspended waiting_human
-# runs (S4), pending slice decisions (S5) and legacy @human mentions (S6). S7
-# is board/task-level and never applies to a running workflow, so it is not
-# selected here.
-RECONCILE_SIGNALS = frozenset({
-    SIGNAL_ACCEPTANCE, SIGNAL_DECISION_PACKET, SIGNAL_GATE, SIGNAL_SUSPENDED,
-    SIGNAL_SLICE_DECISION, SIGNAL_LEGACY_MENTION,
-})
-
-# Ascending precedence used when several signals coexist; earlier wins.
-# S8 must precede S1/S3 or an acceptance packet would read as a generic
-# decision wait.
-_SIGNAL_ORDER = (
-    SIGNAL_ACCEPTANCE, SIGNAL_DECISION_PACKET, SIGNAL_GATE, SIGNAL_SUSPENDED,
-    SIGNAL_SLICE_DECISION, SIGNAL_LEGACY_MENTION, SIGNAL_FINDINGS,
-)
 
 
 @dataclass(frozen=True)
@@ -137,6 +105,20 @@ def latest_workflow(conn: sqlite3.Connection, task_id: str) -> dict | None:
 # the same rows; the combined predicate only needs truthiness.
 # ---------------------------------------------------------------------------
 
+# Shared S1/S3 clause: the evidence probe (inbox) and the lean detectors must
+# agree on what counts as a pending decision packet.
+_PENDING_DECISION_JOINS = (
+    "FROM gate_packets p "
+    "JOIN workflow_steps s ON s.workflow_id=p.workflow_id "
+    "     AND s.step_id=p.step_id "
+    "JOIN workflows w ON w.id=p.workflow_id "
+)
+_PENDING_DECISION_WHERE = (
+    "WHERE p.status='pending_human' AND w.status='running' "
+    "  AND COALESCE(s.kind,'task')='decision' "
+)
+
+
 def pending_decision_packets(conn: sqlite3.Connection, *,
                              workflow_id: str | None = None) -> list[dict]:
     """S1/S3: ``pending_human`` packet on a running workflow's decision step.
@@ -154,13 +136,9 @@ def pending_decision_packets(conn: sqlite3.Connection, *,
         "p.created_by, p.created_at, p.superseded_by, "
         "s.title, s.role_slug, s.status AS step_status, s.kind AS step_kind, "
         "t.title AS task_title, w.definition_json AS workflow_definition_json "
-        "FROM gate_packets p "
-        "JOIN workflow_steps s ON s.workflow_id=p.workflow_id "
-        "     AND s.step_id=p.step_id "
-        "JOIN workflows w ON w.id=p.workflow_id "
-        "LEFT JOIN tasks t ON t.id=p.task_id "
-        "WHERE p.status='pending_human' AND w.status='running' "
-        "  AND COALESCE(s.kind,'task')='decision'"
+        + _PENDING_DECISION_JOINS
+        + "LEFT JOIN tasks t ON t.id=p.task_id "
+        + _PENDING_DECISION_WHERE
     )
     params: list = []
     if workflow_id is not None:
@@ -270,12 +248,6 @@ def pending_slice_decisions(conn: sqlite3.Connection, *,
     return decisions
 
 
-def workflow_has_pending_slice_decision(conn: sqlite3.Connection,
-                                        workflow_id: str) -> bool:
-    from . import slice_decisions
-    return bool(slice_decisions.pending_for_workflow(conn, workflow_id))
-
-
 def legacy_mention_wait_for_runs(conn: sqlite3.Connection, task_id: str,
                                  runs) -> bool:
     """S6 over a pre-fetched run set: last role @human with no human reply.
@@ -295,18 +267,6 @@ def legacy_mention_wait_for_runs(conn: sqlite3.Connection, task_id: str,
                 since=run["started_at"]):
             return True
     return False
-
-
-def legacy_mention_wait(conn: sqlite3.Connection, workflow_id: str,
-                        task_id: str | None) -> bool:
-    """S6: role last said @human and no human activity followed (legacy path)."""
-    if not workflow_id or not task_id:
-        return False
-    runs = conn.execute(
-        "SELECT role_slug, step_id, cycle_key, started_at FROM runs "
-        "WHERE workflow_id=? AND status IN ('running','submitted')",
-        (workflow_id,)).fetchall()
-    return legacy_mention_wait_for_runs(conn, task_id, runs)
 
 
 def completed_boards_with_submitted_findings(
@@ -381,6 +341,197 @@ def _chunks(items: list[str], size: int = 500):
 
 
 # ---------------------------------------------------------------------------
+# Detectors. Every detector answers the same question for a set of ids, so the
+# scalar fold is just a batch of one. They return only ids that matched.
+# ---------------------------------------------------------------------------
+
+def _placeholders(ids: list[str]) -> str:
+    return ",".join("?" for _ in ids)
+
+
+def _pending_decision_rows(conn: sqlite3.Connection,
+                           workflow_ids: list[str]) -> list[sqlite3.Row]:
+    """S1/S3 evidence rows (with definition) for the given workflows."""
+    ids = [str(w) for w in workflow_ids]
+    if not ids:
+        return []
+    return conn.execute(
+        "SELECT p.workflow_id, p.step_id, w.definition_json "
+        + _PENDING_DECISION_JOINS
+        + _PENDING_DECISION_WHERE
+        + f" AND p.workflow_id IN ({_placeholders(ids)}) "
+        "ORDER BY p.created_at", ids).fetchall()
+
+
+def _detect_acceptance(conn: sqlite3.Connection,
+                       workflow_ids: list[str]) -> set[str]:
+    if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
+        return set()
+    from .workflow_common import definition_accepts_task_ids
+    accepts: dict[str, set[str]] = {}
+    hits: set[str] = set()
+    for row in _pending_decision_rows(conn, workflow_ids):
+        wid = str(row["workflow_id"])
+        if wid not in accepts:
+            # ``accepts_task`` lives in the workflow definition JSON
+            # (ADR-0010), never on ``workflow_steps``.
+            accepts[wid] = definition_accepts_task_ids(
+                jloads(row["definition_json"], {}))
+        if str(row["step_id"]) in accepts[wid]:
+            hits.add(wid)
+    return hits
+
+
+def _detect_decision_packet(conn: sqlite3.Connection,
+                            workflow_ids: list[str]) -> set[str]:
+    ids = [str(w) for w in workflow_ids]
+    if not ids:
+        return set()
+    return {str(r["workflow_id"]) for r in conn.execute(
+        "SELECT DISTINCT p.workflow_id "
+        + _PENDING_DECISION_JOINS
+        + _PENDING_DECISION_WHERE
+        + f" AND p.workflow_id IN ({_placeholders(ids)})", ids).fetchall()}
+
+
+def _detect_gate(conn: sqlite3.Connection,
+                 workflow_ids: list[str]) -> set[str]:
+    ids = [str(w) for w in workflow_ids]
+    if not ids:
+        return set()
+    return {str(r["workflow_id"]) for r in conn.execute(
+        "SELECT DISTINCT s.workflow_id FROM workflow_steps s "
+        "JOIN workflows w ON w.id=s.workflow_id "
+        "WHERE s.gate=1 AND s.status='submitted' AND w.status='running' "
+        f" AND s.workflow_id IN ({_placeholders(ids)})", ids).fetchall()}
+
+
+def _detect_suspended(conn: sqlite3.Connection,
+                      workflow_ids: list[str]) -> set[str]:
+    return suspended_waiting_human_ids(conn, workflow_ids)
+
+
+def _detect_slice_decision(conn: sqlite3.Connection,
+                           workflow_ids: list[str]) -> set[str]:
+    return pending_slice_decision_ids(conn, workflow_ids)
+
+
+def _detect_legacy_mention(conn: sqlite3.Connection,
+                           workflow_ids: list[str]) -> set[str]:
+    ids = [str(w) for w in workflow_ids]
+    if not ids:
+        return set()
+    runs_by_workflow: dict[str, list[dict]] = {}
+    task_by_workflow: dict[str, str] = {}
+    for row in conn.execute(
+            "SELECT r.workflow_id, r.role_slug, r.step_id, r.cycle_key, "
+            "r.started_at, w.task_id FROM runs r "
+            "JOIN workflows w ON w.id=r.workflow_id "
+            "WHERE r.status IN ('running','submitted') "
+            f" AND r.workflow_id IN ({_placeholders(ids)})", ids).fetchall():
+        wid = str(row["workflow_id"])
+        runs_by_workflow.setdefault(wid, []).append(dict(row))
+        task_by_workflow[wid] = str(row["task_id"])
+    return {
+        wid for wid, runs in runs_by_workflow.items()
+        if legacy_mention_wait_for_runs(conn, task_by_workflow.get(wid), runs)
+    }
+
+
+def _detect_findings(conn: sqlite3.Connection,
+                     task_ids: list[str]) -> set[str]:
+    return {str(b["task_id"]) for b in
+            completed_boards_with_submitted_findings(
+                conn, task_ids=[str(t) for t in task_ids])}
+
+
+# ---------------------------------------------------------------------------
+# Signal catalogue: id, display reason, precedence, scope, reconcile flag and
+# the one detector that implements it. Order matters: earlier entries win.
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SignalDef:
+    id: str
+    reason: str
+    precedence: int
+    scope: str            # "workflow" (S1-S6, S8) or "task" (S7 findings)
+    reconcile: bool       # may a waiting workflow be exempt from reconcile?
+    detect: Callable[[sqlite3.Connection, list[str]], set[str]]
+
+
+SIGNALS: tuple[SignalDef, ...] = (
+    # S8 must precede S1/S3 or an acceptance packet would read as a generic
+    # decision wait.
+    SignalDef(SIGNAL_ACCEPTANCE, REASON_ACCEPTANCE, 0, "workflow", True,
+              _detect_acceptance),
+    SignalDef(SIGNAL_DECISION_PACKET, REASON_DECISION, 1, "workflow", True,
+              _detect_decision_packet),
+    SignalDef(SIGNAL_GATE, REASON_GATE, 2, "workflow", True, _detect_gate),
+    SignalDef(SIGNAL_SUSPENDED, REASON_MENTION, 3, "workflow", True,
+              _detect_suspended),
+    SignalDef(SIGNAL_SLICE_DECISION, REASON_SLICE_DECISION, 4, "workflow",
+              True, _detect_slice_decision),
+    SignalDef(SIGNAL_LEGACY_MENTION, REASON_MENTION, 5, "workflow", True,
+              _detect_legacy_mention),
+    # S7 is board/task-level: a completed board waits on a human even after
+    # the workflow finished, and it never applies to a running workflow.
+    SignalDef(SIGNAL_FINDINGS, REASON_FINDINGS, 6, "task", False,
+              _detect_findings),
+)
+
+ALL_SIGNALS = frozenset(s.id for s in SIGNALS)
+
+# Reconcile must not terminate a workflow that is waiting on a human (#288).
+# Derived from the table so a new workflow-level signal cannot be forgotten.
+RECONCILE_SIGNALS = frozenset(s.id for s in SIGNALS if s.reconcile)
+
+
+def _selected_signals(signals) -> frozenset[str]:
+    return ALL_SIGNALS if signals is None else frozenset(signals)
+
+
+def _evaluate(conn: sqlite3.Connection, ids: list[str], *, scope: str,
+              signals) -> dict[str, SignalDef]:
+    """Fold the catalogue once: first matching signal (by precedence) wins.
+
+    Each detector is called with the ids still unmatched and returns the
+    subset it owns. Grouping at every step keeps the batch path at a constant
+    number of queries and makes the scalar path a list of one.
+    """
+    selected = _selected_signals(signals)
+    remaining = {str(i) for i in ids if i}
+    matched: dict[str, SignalDef] = {}
+    for sig in SIGNALS:
+        if not remaining:
+            break
+        if sig.scope != scope or sig.id not in selected:
+            continue
+        hits = sig.detect(conn, sorted(remaining))
+        for item_id in hits:
+            if item_id in remaining:
+                matched[item_id] = sig
+                remaining.discard(item_id)
+    return matched
+
+
+def evaluate_workflow_signals(
+        conn: sqlite3.Connection, workflow_ids: list[str], *,
+        signals: frozenset[str] | set[str] | None = None,
+) -> dict[str, SignalDef]:
+    """``workflow_id -> SignalDef`` for the first waiting signal, if any."""
+    return _evaluate(conn, workflow_ids, scope="workflow", signals=signals)
+
+
+def evaluate_task_signals(
+        conn: sqlite3.Connection, task_ids: list[str], *,
+        signals: frozenset[str] | set[str] | None = None,
+) -> dict[str, SignalDef]:
+    """``task_id -> SignalDef`` for task-level signals (S7)."""
+    return _evaluate(conn, task_ids, scope="task", signals=signals)
+
+
+# ---------------------------------------------------------------------------
 # Combined predicate
 # ---------------------------------------------------------------------------
 
@@ -393,7 +544,6 @@ def workflow_awaiting_human(conn: sqlite3.Connection, workflow_id: str,
     ``check_task`` re-reads the task's active status; callers that already
     filtered the task (the batched read-model path) can skip that query.
     """
-    selected = ALL_SIGNALS if signals is None else frozenset(signals)
     if not workflow_id:
         return NOT_WAITING
     if check_task and task_id is not None:
@@ -403,28 +553,11 @@ def workflow_awaiting_human(conn: sqlite3.Connection, workflow_id: str,
         if task is None or not _task_active(dict(task)):
             return NOT_WAITING
 
-    for signal in _SIGNAL_ORDER:
-        if signal not in selected or signal == SIGNAL_FINDINGS:
-            continue
-        if signal == SIGNAL_ACCEPTANCE:
-            if pending_acceptance_packets(conn, workflow_id=workflow_id):
-                return HumanWait(True, _SIGNAL_REASON[signal], workflow_id, signal)
-        elif signal == SIGNAL_DECISION_PACKET:
-            if pending_decision_packets(conn, workflow_id=workflow_id):
-                return HumanWait(True, _SIGNAL_REASON[signal], workflow_id, signal)
-        elif signal == SIGNAL_GATE:
-            if submitted_gate_steps(conn, workflow_id=workflow_id):
-                return HumanWait(True, _SIGNAL_REASON[signal], workflow_id, signal)
-        elif signal == SIGNAL_SUSPENDED:
-            if workflow_id in suspended_waiting_human_ids(conn, [workflow_id]):
-                return HumanWait(True, _SIGNAL_REASON[signal], workflow_id, signal)
-        elif signal == SIGNAL_SLICE_DECISION:
-            if workflow_has_pending_slice_decision(conn, workflow_id):
-                return HumanWait(True, _SIGNAL_REASON[signal], workflow_id, signal)
-        elif signal == SIGNAL_LEGACY_MENTION:
-            if legacy_mention_wait(conn, workflow_id, task_id):
-                return HumanWait(True, _SIGNAL_REASON[signal], workflow_id, signal)
-    return NOT_WAITING
+    matched = evaluate_workflow_signals(
+        conn, [workflow_id], signals=signals).get(str(workflow_id))
+    if matched is None:
+        return NOT_WAITING
+    return HumanWait(True, matched.reason, str(workflow_id), matched.id)
 
 
 def task_awaiting_human(
@@ -438,7 +571,7 @@ def task_awaiting_human(
     applying when the latest workflow has already finished, because the human
     still has to confirm the findings before the task can be reviewed.
     """
-    selected = ALL_SIGNALS if signals is None else frozenset(signals)
+    selected = _selected_signals(signals)
     task = _as_dict(task)
     if not _task_active(task):
         return NOT_WAITING
@@ -450,15 +583,16 @@ def task_awaiting_human(
     latest_id = str(latest["id"]) if latest is not None else None
 
     if latest is not None and str(latest["status"]) == "running":
-        wait = workflow_awaiting_human(
-            conn, latest_id, task_id, signals=selected - {SIGNAL_FINDINGS},
-            check_task=False)
-        if wait.awaiting:
-            return wait
+        matched = evaluate_workflow_signals(
+            conn, [latest_id], signals=selected).get(latest_id)
+        if matched is not None:
+            return HumanWait(True, matched.reason, latest_id, matched.id)
 
     if SIGNAL_FINDINGS in selected and task_id:
-        if completed_boards_with_submitted_findings(conn, task_ids=[task_id]):
-            return HumanWait(True, REASON_FINDINGS, latest_id, SIGNAL_FINDINGS)
+        matched = evaluate_task_signals(
+            conn, [task_id], signals=selected).get(task_id)
+        if matched is not None:
+            return HumanWait(True, matched.reason, latest_id, matched.id)
     return NOT_WAITING
 
 
@@ -468,14 +602,13 @@ def task_awaiting_human_batch(
         require_in_progress: bool = True) -> dict[str, HumanWait]:
     """Batched form of :func:`task_awaiting_human` for list read models.
 
-    SQL signals are pre-fetched with a constant number of grouped queries. The
-    legacy mention heuristic (S6) is fallback-only: its active-run lookup is one
-    more grouped query, and the bounded per-run semantic check is skipped
-    entirely for workflows with no active run. It therefore runs only for
-    workflows that have neither a cheaper signal nor active work, not for every
-    task in the list.
+    It folds the same catalogue as the scalar path: one grouped query per
+    signal, each detector called only for ids no earlier signal matched. The
+    legacy mention heuristic (S6) therefore remains fallback-only: the grouped
+    run lookup skips workflows with no active run, and the bounded per-run
+    semantic check runs only for workflows with no cheaper signal.
     """
-    selected = ALL_SIGNALS if signals is None else frozenset(signals)
+    selected = _selected_signals(signals)
     out: dict[str, HumanWait] = {
         str(t.get("id")): NOT_WAITING for t in tasks if t.get("id")}
     eligible = [
@@ -487,7 +620,7 @@ def task_awaiting_human_batch(
     if not eligible:
         return out
     ids = [str(t["id"]) for t in eligible]
-    placeholders = ",".join("?" for _ in ids)
+    placeholders = _placeholders(ids)
 
     latest: dict[str, dict] = {}
     for row in conn.execute(
@@ -499,95 +632,21 @@ def task_awaiting_human_batch(
                     FROM workflows WHERE task_id IN ({placeholders})
                 ) WHERE rn=1""", ids).fetchall():
         latest[str(row["task_id"])] = dict(row)
-    running_ids = [wf["id"] for wf in latest.values()
+    running_ids = [str(wf["id"]) for wf in latest.values()
                    if str(wf["status"]) == "running"]
 
-    acceptance_wfs: set[str] = set()
-    decision_wfs: set[str] = set()
-    gate_wfs: set[str] = set()
-    suspended_wfs: set[str] = set()
-    slice_wfs: set[str] = set()
-    legacy_runs: dict[str, list[dict]] = {}
-    if running_ids:
-        ph = ",".join("?" for _ in running_ids)
-        if SIGNAL_ACCEPTANCE in selected and getattr(
-                config, "ACCEPTANCE_STEP_ENABLED", False):
-            from .workflow_common import definition_accepts_task_ids
-            accepts_cache: dict[str, set[str]] = {}
-            for r in conn.execute(
-                "SELECT p.workflow_id, p.step_id, w.definition_json "
-                "FROM gate_packets p "
-                "JOIN workflow_steps s ON s.workflow_id=p.workflow_id "
-                "     AND s.step_id=p.step_id "
-                "JOIN workflows w ON w.id=p.workflow_id "
-                "WHERE p.status='pending_human' AND w.status='running' "
-                "  AND COALESCE(s.kind,'task')='decision' "
-                f" AND p.workflow_id IN ({ph})", running_ids).fetchall():
-                wid = str(r["workflow_id"])
-                if wid not in accepts_cache:
-                    accepts_cache[wid] = definition_accepts_task_ids(
-                        jloads(r["definition_json"], {}))
-                if str(r["step_id"]) in accepts_cache[wid]:
-                    acceptance_wfs.add(wid)
-        if SIGNAL_DECISION_PACKET in selected:
-            decision_wfs = {str(r["workflow_id"]) for r in conn.execute(
-                "SELECT DISTINCT p.workflow_id FROM gate_packets p "
-                "JOIN workflow_steps s ON s.workflow_id=p.workflow_id "
-                "     AND s.step_id=p.step_id "
-                "JOIN workflows w ON w.id=p.workflow_id "
-                "WHERE p.status='pending_human' AND w.status='running' "
-                "  AND COALESCE(s.kind,'task')='decision' "
-                f" AND p.workflow_id IN ({ph})", running_ids).fetchall()}
-        if SIGNAL_GATE in selected:
-            gate_wfs = {str(r["workflow_id"]) for r in conn.execute(
-                "SELECT DISTINCT workflow_id FROM workflow_steps "
-                "WHERE gate=1 AND status='submitted' "
-                f" AND workflow_id IN ({ph})", running_ids).fetchall()}
-        if SIGNAL_SUSPENDED in selected:
-            suspended_wfs = suspended_waiting_human_ids(conn, running_ids)
-        if SIGNAL_SLICE_DECISION in selected:
-            slice_wfs = pending_slice_decision_ids(conn, running_ids)
-        if SIGNAL_LEGACY_MENTION in selected:
-            # S6 fallback: one grouped lookup for every active run, so workflows
-            # with no active run never trigger a per-task query below.
-            for r in conn.execute(
-                    "SELECT workflow_id, role_slug, step_id, cycle_key, "
-                    "started_at FROM runs WHERE status IN "
-                    f"('running','submitted') AND workflow_id IN ({ph})",
-                    running_ids).fetchall():
-                legacy_runs.setdefault(str(r["workflow_id"]), []).append(
-                    dict(r))
-
-    board_tasks: set[str] = set()
-    if SIGNAL_FINDINGS in selected:
-        board_tasks = {str(r["task_id"])
-                       for r in completed_boards_with_submitted_findings(
-                           conn, task_ids=ids)}
+    workflow_matches = evaluate_workflow_signals(
+        conn, running_ids, signals=selected)
+    task_matches = evaluate_task_signals(conn, ids, signals=selected)
 
     for tid in ids:
         wf = latest.get(tid)
         wid = str(wf["id"]) if wf is not None else None
-        signal = None
-        if wf is not None and str(wf["status"]) == "running":
-            if SIGNAL_ACCEPTANCE in selected and wid in acceptance_wfs:
-                signal = SIGNAL_ACCEPTANCE
-            elif SIGNAL_DECISION_PACKET in selected and wid in decision_wfs:
-                signal = SIGNAL_DECISION_PACKET
-            elif SIGNAL_GATE in selected and wid in gate_wfs:
-                signal = SIGNAL_GATE
-            elif SIGNAL_SUSPENDED in selected and wid in suspended_wfs:
-                signal = SIGNAL_SUSPENDED
-            elif SIGNAL_SLICE_DECISION in selected and wid in slice_wfs:
-                signal = SIGNAL_SLICE_DECISION
-            elif (SIGNAL_LEGACY_MENTION in selected
-                  and legacy_runs.get(wid)
-                  and legacy_mention_wait_for_runs(
-                      conn, tid, legacy_runs[wid])):
-                signal = SIGNAL_LEGACY_MENTION
-        if signal is None and SIGNAL_FINDINGS in selected and tid in board_tasks:
-            signal = SIGNAL_FINDINGS
-        if signal is not None:
-            out[tid] = HumanWait(True, _SIGNAL_REASON[signal], wid, signal)
+        matched = workflow_matches.get(wid) if wid is not None else None
+        if matched is None:
+            matched = task_matches.get(tid)
+        if matched is not None:
+            out[tid] = HumanWait(True, matched.reason, wid, matched.id)
     return out
 
 

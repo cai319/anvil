@@ -116,10 +116,12 @@ from anvil import api_models
 # conservation and the .mcp.json projection ignore add no routes or models.
 # Re-captured for v1.83.5: version-pinned `info.version` only; the inbox
 # adapter adds no routes or response models.
+# Re-captured for v1.83.6: version-pinned `info.version` only; the human-wait
+# signal catalogue is a backend refactor with no route or model changes.
 # Re-captured for the Slice execution summary: WorkflowSlicesOut gains
 # done_count/total_count/aggregate_status (additive response fields).
 # Re-captured again for WorkflowOut's additive progress fields.
-OPENAPI_SHA256 = "4ab2db0d4556b354395e11c50a609bf76ec8a327218433a6d464a93eb90dbc2e"
+OPENAPI_SHA256 = "bde8d05f32d4c88d01da474b8fa90828addb711f9ed81706f9befa440e0536c4"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

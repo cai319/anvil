@@ -475,6 +475,20 @@ def test_workflow_predicate_does_not_exempt_finished_task(conn):
         conn, "W1", "T1").awaiting is False
 
 
+@pytest.mark.parametrize("seed,reason", SIGNAL_CASES)
+def test_scalar_and_batch_folds_agree_for_every_signal(conn, seed, reason):
+    """Both entry points must fold the same catalogue for every signal."""
+    if reason == "acceptance":
+        config.ACCEPTANCE_STEP_ENABLED = True
+    seed(conn)
+    tasks = tasks_service.list_all(conn)
+    by_id = {t["id"]: t for t in tasks}
+    single = human_wait.task_awaiting_human(conn, by_id["T1"])
+    batch = human_wait.task_awaiting_human_batch(conn, tasks)["T1"]
+    assert (batch.awaiting, batch.reason, batch.signal) == (
+        single.awaiting, single.reason, single.signal)
+
+
 def test_batch_matches_single_task_result(conn):
     _task(conn, tid="T-decision"); _workflow(conn, wid="W-dec", tid="T-decision")
     _step(conn, wid="W-dec", status="running", kind="decision")
@@ -496,31 +510,92 @@ def test_batch_matches_single_task_result(conn):
         assert batch[tid].reason == single.reason
 
 
-def test_batch_skips_legacy_probe_without_active_runs(conn, monkeypatch):
-    """A running-but-idle workflow must not fan out into a per-task S6 query."""
-    _task(conn, tid="T-idle"); _workflow(conn, wid="W-idle", tid="T-idle")
-    _task(conn, tid="T-legacy")
-    _workflow(conn, wid="W-legacy", tid="T-legacy")
-    _human_mention(conn, task_id="T-legacy", wid="W-legacy")
+def _count_batch_queries(conn, tasks) -> int:
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        human_wait.task_awaiting_human_batch(conn, tasks)
+    finally:
+        conn.set_trace_callback(None)
+    return len(statements)
 
-    calls: list[str] = []
-    original = tasks_service.waiting_for_human
 
-    def spy(c, task_id, *args, **kwargs):
-        calls.append(task_id)
-        return original(c, task_id, *args, **kwargs)
+def test_batch_query_count_does_not_grow_with_idle_tasks(conn):
+    """The batched fold must stay grouped, not issue one query per idle task."""
+    _task(conn, tid="T-0"); _workflow(conn, wid="W-0", tid="T-0")
+    baseline = _count_batch_queries(conn, tasks_service.list_all(conn))
 
-    monkeypatch.setattr(tasks_service, "waiting_for_human", spy)
+    for i in range(1, 6):
+        _task(conn, tid=f"T-{i}")
+        _workflow(conn, wid=f"W-{i}", tid=f"T-{i}")
+    many = tasks_service.list_all(conn)
 
-    tasks = tasks_service.list_all(conn)
-    calls.clear()  # list_all itself goes through the batched predicate
-    waits = human_wait.task_awaiting_human_batch(conn, tasks)
+    assert _count_batch_queries(conn, many) == baseline
 
-    assert waits["T-legacy"].awaiting is True
-    assert waits["T-legacy"].reason == "mention"
-    assert waits["T-idle"].awaiting is False
-    # The idle workflow has no active run, so no semantic S6 check runs for it.
-    assert calls == ["T-legacy"]
+
+# ---------------------------------------------------------------------------
+# The catalogue is the single fold: ids, precedence, scope and reconcile are
+# declared once and consumed by both entry points.
+# ---------------------------------------------------------------------------
+
+def test_signal_table_is_internally_consistent():
+    ids = [s.id for s in human_wait.SIGNALS]
+    assert len(ids) == len(set(ids))
+    assert [s.precedence for s in human_wait.SIGNALS] == list(range(len(ids)))
+    assert human_wait.ALL_SIGNALS == frozenset(ids)
+    assert human_wait.RECONCILE_SIGNALS == frozenset(
+        s.id for s in human_wait.SIGNALS if s.reconcile)
+    # Findings is the only task-scoped signal; every workflow signal is
+    # eligible for reconcile, so a new one cannot be silently omitted.
+    assert human_wait.RECONCILE_SIGNALS == frozenset(
+        s.id for s in human_wait.SIGNALS if s.scope == "workflow")
+
+
+def test_evaluate_returns_nothing_for_an_empty_id_list(conn):
+    assert human_wait.evaluate_workflow_signals(conn, []) == {}
+    assert human_wait.evaluate_task_signals(conn, []) == {}
+
+
+def test_acceptance_outranks_a_generic_decision_packet(conn):
+    config.ACCEPTANCE_STEP_ENABLED = True
+    _task(conn)
+    _workflow(conn, definition=ACCEPTS_TASK_DEF)
+    _step(conn, step_id="S1", status="running", kind="decision")
+    _step(conn, step_id="S2", status="running", kind="decision")
+    _packet(conn, pid="P-accept", step_id="S1")
+    _packet(conn, pid="P-plain", step_id="S2")
+
+    assert human_wait.task_awaiting_human(
+        conn, _task_model(conn)).signal == "acceptance"
+    batch = human_wait.task_awaiting_human_batch(
+        conn, tasks_service.list_all(conn))
+    assert batch["T1"].signal == "acceptance"
+
+
+def test_gate_outranks_a_pending_slice_decision(conn):
+    _task(conn); _workflow(conn)
+    _step(conn, step_id="S1", status="submitted", gate=1)
+    _slice_decision(conn)
+
+    assert human_wait.task_awaiting_human(
+        conn, _task_model(conn)).signal == "gate"
+    batch = human_wait.task_awaiting_human_batch(
+        conn, tasks_service.list_all(conn))
+    assert batch["T1"].signal == "gate"
+
+
+def test_running_workflow_signal_outranks_task_findings(conn):
+    _task(conn); _workflow(conn)
+    _step(conn, status="running", kind="decision")
+    _packet(conn)
+    _board(conn)
+    _finding(conn, status="submitted")
+
+    assert human_wait.task_awaiting_human(
+        conn, _task_model(conn)).signal == "decision_packet"
+    batch = human_wait.task_awaiting_human_batch(
+        conn, tasks_service.list_all(conn))
+    assert batch["T1"].signal == "decision_packet"
 
 
 def test_s6_signal_clears_on_in_scope_human_activity(conn):
