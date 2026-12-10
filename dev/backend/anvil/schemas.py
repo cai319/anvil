@@ -297,6 +297,8 @@ class RunOut(BaseModel):
     timeout_seconds: int | None = None
     failure_class: str | None = None
     failure_message: str | None = None
+    # #301: pointer to the run log tail that produced the failure class.
+    failure_log_tail_ref: dict[str, Any] | None = None
     suspend_kind: str | None = None
     context_reset_count: int = 0
     context_rotation_count: int = 0

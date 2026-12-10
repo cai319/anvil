@@ -136,9 +136,16 @@ def mark_reply_run(conn: sqlite3.Connection, run_id: str, *,
     return bool(cur.rowcount)
 
 
+def _decode_failure_log_tail_ref(row: dict | None) -> dict | None:
+    """Expose the persisted log-tail reference as a dict in the read model."""
+    if row and isinstance(row.get("failure_log_tail_ref"), str):
+        row["failure_log_tail_ref"] = jloads(row["failure_log_tail_ref"], None)
+    return row
+
+
 def get_run(conn: sqlite3.Connection, rid: str) -> dict | None:
     r = conn.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
-    return dict(r) if r else None
+    return _decode_failure_log_tail_ref(dict(r)) if r else None
 
 
 # Run-status category sets live in `anvil.run_status` (single source, T36).
@@ -167,7 +174,8 @@ def list_runs(conn: sqlite3.Connection, role_slug: str | None = None,
     if clauses:
         q += " WHERE " + " AND ".join(clauses)
     q += " ORDER BY started_at DESC"
-    return [dict(r) for r in conn.execute(q, params)]
+    return [_decode_failure_log_tail_ref(dict(r))
+            for r in conn.execute(q, params)]
 
 
 _ANY_SLICE = object()
@@ -204,7 +212,7 @@ def find_active_run(conn: sqlite3.Connection, task_id: str,
             params.append(scope_key)
     q += " ORDER BY started_at DESC LIMIT 1"
     r = conn.execute(q, params).fetchone()
-    return dict(r) if r else None
+    return _decode_failure_log_tail_ref(dict(r)) if r else None
 
 
 def find_running_step_run(conn: sqlite3.Connection, task_id: str,
@@ -239,6 +247,7 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
                failure_class: str | None = None,
                from_statuses: tuple[str, ...] | list[str] | None = None,
                failure_message: str | None = None,
+               failure_log_tail_ref: dict | None = None,
                suspend_kind: str | None = None,
                commit: bool = True, *,
                actor_type: str | None = None,
@@ -301,6 +310,9 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
     if failure_message is not None:
         sets.append("failure_message=?")
         values.append(failure_message)
+    if failure_log_tail_ref is not None:
+        sets.append("failure_log_tail_ref=?")
+        values.append(jdumps(failure_log_tail_ref))
     if status == "suspended":
         if suspend_kind is not None:
             sets.append("suspend_kind=?")
@@ -478,9 +490,9 @@ def reset_context_rotation_count(conn: sqlite3.Connection, run_id: str) -> bool:
 def clear_recovery_markers(conn: sqlite3.Connection, run_id: str) -> None:
     """人工重启：清理旧的失败/恢复标记，避免 UI 继续显示失败徽标。"""
     conn.execute(
-        "UPDATE runs SET failure_class=NULL, ended_at=NULL, "
-        "recovery_exhausted=0, next_retry_at=NULL, recovered_by=NULL "
-        "WHERE id=?", (run_id,))
+        "UPDATE runs SET failure_class=NULL, failure_log_tail_ref=NULL, "
+        "ended_at=NULL, recovery_exhausted=0, next_retry_at=NULL, "
+        "recovered_by=NULL WHERE id=?", (run_id,))
 
 
 def mark_recovery_exhausted(conn: sqlite3.Connection, run_id: str, *,
@@ -989,6 +1001,24 @@ def _read_log_tail(path: Path, limit: int = RUN_LOG_TAIL_BYTES) -> tuple[bytes, 
     if data and not data.endswith(b"\n"):
         data = _drop_incomplete_utf8_tail(data)
     return data, True
+
+
+def read_log_tail_text(log_path: str | Path | None,
+                       limit: int = RUN_LOG_TAIL_BYTES) -> str:
+    """Decoded tail of a run log, for failure-evidence classification.
+
+    Best-effort: a missing/unreadable log yields ``""`` (unknown evidence).
+    """
+    if not log_path:
+        return ""
+    path = Path(log_path)
+    if not path.exists():
+        return ""
+    try:
+        data, _truncated = _read_log_tail(path, limit=limit)
+    except OSError:
+        return ""
+    return decode_text_file(data)
 
 
 def get_run_log(conn: sqlite3.Connection, run_id: str) -> dict:

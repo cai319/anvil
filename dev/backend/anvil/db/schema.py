@@ -292,6 +292,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             pass
     # 迁移：P0 可靠性——run 级超时 / 失败分类；P1-0——任务规划字段 / 草案关联任务
     for col in ("timeout_seconds INTEGER", "failure_class TEXT",
+                "failure_log_tail_ref TEXT",
                 "context_reset_count INTEGER NOT NULL DEFAULT 0",
                 "context_rotation_count INTEGER NOT NULL DEFAULT 0"):
         try:
