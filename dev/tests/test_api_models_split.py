@@ -136,7 +136,10 @@ from anvil import api_models
 # DispatchDecisionOut; no existing route, field or behavior removed.
 # Re-captured for #306: ClaimIn gains an optional work_class (execution/
 # closeout/verification); no route or response model is added or removed.
-OPENAPI_SHA256 = "2de021e7640ff6cb1b38e4f6ee6863aaa76767d12c3d9600d2c794e50d227ccd"
+# Re-captured for #308: additive GET /control/runtime-circuits and
+# POST /control/runtime-circuits/{runtime_id}/resume with RuntimeCircuitsOut and
+# RuntimeCircuitResumeOut; no existing route, field or behavior removed.
+OPENAPI_SHA256 = "6acaf63322b53cdbe7f22c04f162dcec56e141db62079f15853031dc36200659"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -241,7 +244,8 @@ def test_response_registry_is_unchanged():
     # Recaptured for the HITL review fixes: the four HumanTodo routes (+4).
     # Recaptured for the deliverable contract: completeness/entries/archive (+3).
     # Recaptured for #303: GET /control/dispatch-decision (+1).
-    assert len(api_models.RESPONSE_MODELS) == 306
+    # Recaptured for #308: runtime circuit status + manual resume (+2).
+    assert len(api_models.RESPONSE_MODELS) == 308
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

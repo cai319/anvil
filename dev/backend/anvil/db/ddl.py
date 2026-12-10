@@ -775,6 +775,24 @@ CREATE TABLE IF NOT EXISTS dispatch_circuit_resets (
     PRIMARY KEY (scope, scope_key)
 );
 
+-- #308 运行时配额/限流事故：每个 runtime 至多一条当前事故记录。一次事故窗口内
+-- 只创建一张人工升级卡（escalation_todo_id）；冷却结束或成功运行后关闭，
+-- 下一次配额失败开启新事故。失败类别与日志尾部引用随记录持久化，供治理状态面展示。
+CREATE TABLE IF NOT EXISTS runtime_quota_incidents (
+    runtime_id             TEXT PRIMARY KEY,
+    state                  TEXT NOT NULL DEFAULT 'open',   -- open | closed
+    incident_started_at    TEXT NOT NULL,
+    open_until             TEXT NOT NULL,
+    failure_class          TEXT,
+    failure_log_tail_ref   TEXT,
+    run_id                 TEXT,
+    task_id                TEXT,
+    escalation_todo_id     TEXT,
+    escalation_object_id   TEXT,
+    created_at             TEXT NOT NULL,
+    updated_at             TEXT NOT NULL
+);
+
 -- 目标拆解 draft（编排者产出任务树，人类审阅后落板）
 CREATE TABLE IF NOT EXISTS board_drafts (
     id           TEXT PRIMARY KEY,

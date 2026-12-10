@@ -17,7 +17,8 @@ from pathlib import Path
 from .. import config, run_status
 from ..public_contract import strip_deprecated_cycle_fields
 from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
-                    now_iso, safe_repo_segment, validate_repo_name)
+                    now_iso, now_utc, parse_utc, safe_repo_segment,
+                    validate_repo_name)
 from . import ledger
 from . import roles as roles_service
 from . import tasks as tasks_service
@@ -358,6 +359,31 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
                 now=ended_at or now_iso())
         except sqlite3.OperationalError:
             # Pre-migration database: the additive table is created on startup.
+            pass
+    if status == "failed" and failure_class and prev:
+        # #308: a provider limit failure opens the *runtime* circuit. Record the
+        # incident and create (at most) one escalation card through #307's seam.
+        from .failure_taxonomy import PROVIDER_LIMIT_FAILURE_CLASSES
+        if str(failure_class) in PROVIDER_LIMIT_FAILURE_CLASSES:
+            from . import runtime_quota as runtime_quota_service
+            try:
+                runtime_quota_service.observe_provider_failure(
+                    conn, task_id=prev["task_id"],
+                    role=prev["role_slug"], run_id=run_id,
+                    failure_class=failure_class,
+                    failure_log_tail_ref=failure_log_tail_ref,
+                    ended_at=ended_at or now_iso())
+            except sqlite3.OperationalError:
+                # Pre-migration database: additive table is created on startup.
+                pass
+    if status == "completed" and prev and prev["role_slug"]:
+        # #308: a successful run ends the runtime's provider-limit incident
+        # (the same fact the dispatch decision derives from run history).
+        from . import runtime_quota as runtime_quota_service
+        try:
+            runtime_quota_service.observe_run_success(
+                conn, prev["role_slug"], now=parse_utc(ended_at) or now_utc())
+        except sqlite3.OperationalError:
             pass
     if commit:
         conn.commit()

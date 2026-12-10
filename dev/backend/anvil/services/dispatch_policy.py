@@ -368,16 +368,21 @@ def _load_task_history(conn: sqlite3.Connection | None, task_id: str,
     return [_row(r) for r in rows]
 
 
+def _runtime_from_definition(definition: Any) -> str | None:
+    if not isinstance(definition, Mapping):
+        return None
+    runtime = definition.get("runtime")
+    if isinstance(runtime, Mapping):
+        return runtime.get("id")
+    return runtime or None
+
+
 def _runtime_of_role(conn: sqlite3.Connection, role: str) -> str | None:
     row = conn.execute(
         "SELECT definition_json FROM roles WHERE slug=?", (role,)).fetchone()
     if row is None:
         return None
-    definition = jloads(row["definition_json"], {})
-    runtime = (definition or {}).get("runtime")
-    if isinstance(runtime, Mapping):
-        return runtime.get("id")
-    return runtime or None
+    return _runtime_from_definition(jloads(row["definition_json"], {}))
 
 
 def _load_runtime_history(conn: sqlite3.Connection | None, runtime_id: str,
@@ -389,9 +394,7 @@ def _load_runtime_history(conn: sqlite3.Connection | None, runtime_id: str,
     for row in conn.execute(
             "SELECT slug, definition_json FROM roles WHERE enabled=1").fetchall():
         definition = jloads(row["definition_json"], {})
-        runtime = (definition or {}).get("runtime")
-        rt_id = runtime.get("id") if isinstance(runtime, Mapping) else runtime
-        if rt_id == runtime_id:
+        if _runtime_from_definition(definition) == runtime_id:
             roles.append(str(row["slug"]))
     if not roles:
         return []
@@ -540,6 +543,7 @@ def evaluate(conn: sqlite3.Connection | None = None, task: Any = None,
              runtime_id: str | None = None,
              run_history: Sequence[Any] | None = None,
              runtime_history: Sequence[Any] | None = None,
+             runtime_incident: Any = None,
              circuit_state: Any = None, circuit_resets: Any = None,
              override: Any = None,
              audit: bool = True, audit_allow: bool = True) -> DispatchDecision:
@@ -585,6 +589,15 @@ def evaluate(conn: sqlite3.Connection | None = None, task: Any = None,
     task_circuit = _task_role_circuit(counted, observed, task_id, role)
     provider_circuit, provider_at = _provider_circuit(
         runtime_rows, observed, runtime_id)
+
+    # #308: attach the durable incident facts (escalation todo, incident start)
+    # to the runtime circuit for observability. The incident never decides
+    # whether the circuit is open; the runtime run history above does.
+    if runtime_incident is None and conn is not None and runtime_id:
+        runtime_incident = _load_runtime_incident(conn, runtime_id)
+    if provider_circuit is not None and runtime_incident:
+        provider_circuit = {**provider_circuit,
+                            **_incident_fields(runtime_incident)}
 
     external_runtime, external_runtime_open = _external_circuit(
         circuit_state, SCOPE_RUNTIME, observed)
@@ -738,6 +751,91 @@ def load_runtime_history(conn: sqlite3.Connection, runtime_id: str, *,
     return _load_runtime_history(conn, runtime_id, observed)
 
 
+def _incident_fields(incident: Any) -> dict:
+    if not isinstance(incident, Mapping):
+        return {}
+    todo_id = incident.get("escalation_todo_id")
+    return {
+        "incident_started_at": incident.get("incident_started_at"),
+        "escalation_todo_id": todo_id,
+        "last_escalation_todo_id": todo_id,
+        "escalation_object_id": incident.get("escalation_object_id"),
+    }
+
+
+def _load_runtime_incident(conn: sqlite3.Connection | None,
+                           runtime_id: str | None) -> dict | None:
+    if conn is None or not runtime_id:
+        return None
+    from . import runtime_quota  # lazy: runtime_quota imports this lazily too
+    return runtime_quota.get_incident(conn, runtime_id)
+
+
+def load_runtime_incidents(conn: sqlite3.Connection) -> dict[str, dict]:
+    """Load every runtime incident once (the scheduler evaluates many rows)."""
+    from . import runtime_quota
+    return runtime_quota.list_incidents(conn)
+
+
+def runtime_circuits(conn: sqlite3.Connection, *, now: Any = None) -> dict:
+    """#308 governance status read model: runtime-scoped circuit state.
+
+    Lists every known runtime even when closed, so operators see the full
+    picture. Additive read-only surface; :func:`evaluate` stays authoritative
+    for the actual decision.
+    """
+    from . import runtime_quota
+
+    observed = parse_utc(now) or now_utc()
+    runtime_ids: set[str] = set()
+    try:
+        for row in conn.execute("SELECT id FROM runtimes").fetchall():
+            if row["id"]:
+                runtime_ids.add(str(row["id"]))
+    except sqlite3.Error:
+        pass
+    for row in conn.execute("SELECT definition_json FROM roles").fetchall():
+        runtime = _runtime_from_definition(jloads(row["definition_json"], {}))
+        if runtime:
+            runtime_ids.add(str(runtime))
+    incidents = runtime_quota.list_incidents(conn)
+    runtime_ids.update(incidents)
+    resets = load_circuit_resets(conn)
+
+    circuits: list[dict] = []
+    for runtime_id in sorted(runtime_ids):
+        history = _after_reset(
+            _load_runtime_history(conn, runtime_id, observed),
+            _reset_at(resets, SCOPE_RUNTIME, runtime_id))
+        provider, _at = _provider_circuit(history, observed, runtime_id)
+        if provider is None:
+            provider = {
+                "scope": SCOPE_RUNTIME,
+                "scope_key": runtime_id,
+                "state": "closed",
+                "reason": "no provider limit circuit",
+                "failure_class": None,
+                "opened_at": None,
+                "open_until": None,
+                "run_id": None,
+                "log_tail_ref": None,
+            }
+        incident = incidents.get(runtime_id)
+        if incident is not None:
+            provider = {
+                **provider,
+                **_incident_fields(incident),
+                "incident_state": incident.get("state"),
+            }
+        circuits.append(provider)
+    return {
+        "circuits": circuits,
+        "observed_at": _iso(observed) or now_iso(),
+        "enforced": bool(getattr(config, "DISPATCH_CIRCUIT_BREAKER", False)),
+        "cooldown_seconds": _quota_cooldown(),
+    }
+
+
 __all__ = [
     "DispatchBlockedError",
     "DispatchDecision",
@@ -752,4 +850,6 @@ __all__ = [
     "evaluate",
     "load_circuit_resets",
     "load_runtime_history",
+    "load_runtime_incidents",
+    "runtime_circuits",
 ]
