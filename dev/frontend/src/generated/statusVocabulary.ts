@@ -116,6 +116,52 @@ export const MENTION_STATES = [
 ] as const;
 export type MentionState = (typeof MENTION_STATES)[number];
 
+export const INBOX_KINDS = [
+  "review",
+  "delegation",
+  "delegation_request",
+  "mention",
+  "notification",
+  "draft",
+  "lesson",
+  "proposal",
+  "gate",
+  "decision",
+  "action",
+  "finding",
+  "rsi_candidate",
+  "runtime_proposal",
+  "poc_job",
+  "slice_decision",
+  "governance_block",
+  "blocker",
+  "clarification",
+] as const;
+export type InboxKind = (typeof INBOX_KINDS)[number];
+
+export const INBOX_KIND_META = {
+  "review": { "label": "评审", "bucket": "decide" },
+  "delegation": { "label": "验收", "bucket": "decide" },
+  "delegation_request": { "label": "待委派", "bucket": "follow" },
+  "mention": { "label": "@我", "bucket": "respond" },
+  "notification": { "label": "通知", "bucket": "notice" },
+  "draft": { "label": "草案", "bucket": "decide" },
+  "lesson": { "label": "经验", "bucket": "decide" },
+  "proposal": { "label": "提案", "bucket": "decide" },
+  "gate": { "label": "审核门", "bucket": "decide" },
+  "decision": { "label": "决策", "bucket": "decide" },
+  "slice_decision": { "label": "待决策", "bucket": "decide" },
+  "clarification": { "label": "简报", "bucket": "decide" },
+  "action": { "label": "操作", "bucket": "decide" },
+  "finding": { "label": "问题板", "bucket": "decide" },
+  "governance_block": { "label": "阻塞", "bucket": "follow" },
+  "blocker": { "label": "阻塞升级", "bucket": "follow" },
+  "rsi_candidate": { "label": "角色演化", "bucket": "follow" },
+  "runtime_proposal": { "label": "运行时", "bucket": "follow" },
+  "poc_job": { "label": "PoC", "bucket": "decide" },
+} as const;
+export type InboxBucket = (typeof INBOX_KIND_META)[InboxKind]["bucket"];
+
 export const STATUS_VOCABULARY = {
   task: TASK_STATUSES,
   run: RUN_STATUSES,
@@ -128,4 +174,5 @@ export const STATUS_VOCABULARY = {
   dispatch: DISPATCH_STATUSES,
   finding: FINDING_STATUSES,
   mentionState: MENTION_STATES,
+  inboxKind: INBOX_KINDS,
 } as const;

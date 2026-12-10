@@ -10,6 +10,7 @@ without importing the FastAPI/pydantic application.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
 
 # ---- enums (the wire vocabulary) -----------------------------------------
@@ -162,6 +163,71 @@ class MentionState(str, Enum):
     SUPPRESSED = "suppressed"
 
 
+class InboxBucket(str, Enum):
+    """收件箱导航桶（前端「全部」之外的四类）。"""
+
+    decide = "decide"
+    respond = "respond"
+    follow = "follow"
+    notice = "notice"
+
+
+class InboxKind(str, Enum):
+    """收件箱条目的精确类型（行首胶囊），由 ``human_todos`` adapter 产生。"""
+
+    review = "review"
+    delegation = "delegation"
+    delegation_request = "delegation_request"
+    mention = "mention"
+    notification = "notification"
+    draft = "draft"
+    lesson = "lesson"
+    proposal = "proposal"
+    gate = "gate"
+    decision = "decision"
+    action = "action"
+    finding = "finding"
+    rsi_candidate = "rsi_candidate"
+    runtime_proposal = "runtime_proposal"
+    poc_job = "poc_job"
+    slice_decision = "slice_decision"
+    governance_block = "governance_block"
+    blocker = "blocker"
+    clarification = "clarification"
+
+
+@dataclass(frozen=True)
+class InboxKindMeta:
+    """人类可读标签与所属导航桶；前端从生成物读取。"""
+
+    label: str
+    bucket: InboxBucket
+
+
+INBOX_KIND_META: dict[InboxKind, InboxKindMeta] = {
+    InboxKind.review: InboxKindMeta("评审", InboxBucket.decide),
+    InboxKind.delegation: InboxKindMeta("验收", InboxBucket.decide),
+    InboxKind.delegation_request: InboxKindMeta(
+        "待委派", InboxBucket.follow),
+    InboxKind.mention: InboxKindMeta("@我", InboxBucket.respond),
+    InboxKind.notification: InboxKindMeta("通知", InboxBucket.notice),
+    InboxKind.draft: InboxKindMeta("草案", InboxBucket.decide),
+    InboxKind.lesson: InboxKindMeta("经验", InboxBucket.decide),
+    InboxKind.proposal: InboxKindMeta("提案", InboxBucket.decide),
+    InboxKind.gate: InboxKindMeta("审核门", InboxBucket.decide),
+    InboxKind.decision: InboxKindMeta("决策", InboxBucket.decide),
+    InboxKind.slice_decision: InboxKindMeta("待决策", InboxBucket.decide),
+    InboxKind.clarification: InboxKindMeta("简报", InboxBucket.decide),
+    InboxKind.action: InboxKindMeta("操作", InboxBucket.decide),
+    InboxKind.finding: InboxKindMeta("问题板", InboxBucket.decide),
+    InboxKind.governance_block: InboxKindMeta("阻塞", InboxBucket.follow),
+    InboxKind.blocker: InboxKindMeta("阻塞升级", InboxBucket.follow),
+    InboxKind.rsi_candidate: InboxKindMeta("角色演化", InboxBucket.follow),
+    InboxKind.runtime_proposal: InboxKindMeta("运行时", InboxBucket.follow),
+    InboxKind.poc_job: InboxKindMeta("PoC", InboxBucket.decide),
+}
+
+
 # ---- ordered tuples (stable for codegen and tests) -----------------------
 
 TASK_STATUSES: tuple[str, ...] = tuple(status.value for status in TaskStatus)
@@ -181,3 +247,5 @@ FINDING_STATUSES: tuple[str, ...] = tuple(
     status.value for status in FindingStatus)
 MENTION_STATES: tuple[str, ...] = tuple(
     state.value for state in MentionState)
+INBOX_KINDS: tuple[str, ...] = tuple(kind.value for kind in InboxKind)
+INBOX_BUCKETS: tuple[str, ...] = tuple(bucket.value for bucket in InboxBucket)
