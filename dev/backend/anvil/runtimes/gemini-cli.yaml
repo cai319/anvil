@@ -22,7 +22,7 @@ discovery:
         - "/opt/homebrew/bin/gemini"
   version_probe:
     args: ["--version"]
-    parse: "regex:(\\d+\\.\\d+\\.\\d+)"
+    parse: "regex:(\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?)"
 
 invocation:
   args:

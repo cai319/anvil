@@ -22,6 +22,31 @@ _CJK_CODECS = {
 }
 
 
+# ---- Version normalization ------------------------------------------------
+
+# 从带产品名前缀/尾注的 CLI 输出中提取完整版本：MAJOR.MINOR.PATCH，可选
+# 预发布段（``-alpha.17``）和构建段（``+build.5``）。例如：
+#   ``codex-cli 0.174.0-alpha.17`` -> ``0.174.0-alpha.17``
+#   ``2.1.334 (Claude Code)``      -> ``2.1.334``
+#   ``v1.2.3+build.5``             -> ``1.2.3+build.5``
+_VERSION_RE = re.compile(
+    r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+
+
+def normalize_version(value: str | None) -> str:
+    """Return the canonical version string (``""`` when none is found).
+
+    Product-name prefixes (``codex-cli``) and trailing notes (``(Claude Code)``)
+    are tolerated. Prerelease/build identifiers are preserved verbatim so that
+    ``0.174.0-alpha.17`` and ``0.174.0`` compare as different versions.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    match = _VERSION_RE.search(text)
+    return match.group(0) if match else ""
+
+
 def now_utc() -> datetime:
     """当前时刻（aware UTC）；调度/收件箱/备份统一使用这一个时钟入口。"""
     return datetime.now(timezone.utc)

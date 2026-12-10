@@ -81,6 +81,71 @@ def test_matrix_normalizes_cli_version_suffix(tmp_path):
         conn.close()
 
 
+def test_version_key_extracts_full_version_with_prefix_and_suffix():
+    assert compat._version_key("codex-cli 0.174.0-alpha.17") == "0.174.0-alpha.17"
+    assert compat._version_key("2.1.334 (Claude Code)") == "2.1.334"
+    assert compat._version_key("v1.2.3+build.5") == "1.2.3+build.5"
+    assert compat._version_key("release 0.174.0-alpha.17 (build abc)") == "0.174.0-alpha.17"
+    assert compat._version_key("no version here") == ""
+    assert compat._version_key(None) == ""
+
+
+def test_matrix_matches_prefixed_codex_probe_with_full_canary(tmp_path):
+    """#310：运行时装 `codex-cli 0.174.0-alpha.17`，金丝雀也存完整版本 -> ok。"""
+    conn = connect(str(tmp_path / "codex-prefixed.db"))
+    try:
+        _runtime(conn, "codex-full", detected="codex-cli 0.174.0-alpha.17")
+        _canary(conn, "codex-full", version="codex-cli 0.174.0-alpha.17", ok=1)
+
+        by_id = {r["runtime_id"]: r for r in compat.matrix(conn)["runtimes"]}
+        assert by_id["codex-full"]["compatibility"] == "ok"
+    finally:
+        conn.close()
+
+
+def test_matrix_does_not_reuse_truncated_prerelease_evidence(tmp_path):
+    """历史金丝雀只存了 ``0.174.0``，不能为预发布版本背书；必须重跑。"""
+    conn = connect(str(tmp_path / "codex-truncated.db"))
+    try:
+        _runtime(conn, "codex-truncated", detected="codex-cli 0.174.0-alpha.17")
+        _canary(conn, "codex-truncated", version="codex-cli 0.174.0", ok=1)
+
+        result = compat.matrix(conn)
+        by_id = {r["runtime_id"]: r for r in result["runtimes"]}
+        assert by_id["codex-truncated"]["compatibility"] == "stale"
+        assert result["gate"]["stale"] == ["codex-truncated"]
+    finally:
+        conn.close()
+
+
+def test_matrix_keeps_different_prereleases_distinct(tmp_path):
+    conn = connect(str(tmp_path / "codex-prerelease.db"))
+    try:
+        _runtime(conn, "codex-next-pre", detected="codex-cli 0.174.0-alpha.17")
+        _canary(conn, "codex-next-pre", version="codex-cli 0.174.0-alpha.18", ok=1)
+
+        _runtime(conn, "codex-stable", detected="codex-cli 0.174.0")
+        _canary(conn, "codex-stable", version="codex-cli 0.174.0-alpha.17", ok=1)
+
+        by_id = {r["runtime_id"]: r for r in compat.matrix(conn)["runtimes"]}
+        assert by_id["codex-next-pre"]["compatibility"] == "stale"
+        assert by_id["codex-stable"]["compatibility"] == "stale"
+    finally:
+        conn.close()
+
+
+def test_matrix_matches_stable_codex_version(tmp_path):
+    conn = connect(str(tmp_path / "codex-stable-ok.db"))
+    try:
+        _runtime(conn, "codex-stable-ok", detected="codex-cli 0.174.0")
+        _canary(conn, "codex-stable-ok", version="codex-cli 0.174.0", ok=1)
+
+        by_id = {r["runtime_id"]: r for r in compat.matrix(conn)["runtimes"]}
+        assert by_id["codex-stable-ok"]["compatibility"] == "ok"
+    finally:
+        conn.close()
+
+
 def test_matrix_ignores_evidence_from_other_env_contract(tmp_path):
     conn = connect(str(tmp_path / "env-contract.db"))
     try:

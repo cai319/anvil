@@ -388,3 +388,40 @@ def test_capability_matrix_ignores_evidence_from_other_env_contract(conn, monkey
     stale = _entry()
     assert stale["key_matches"] is False
     assert stale["available"] is False
+
+
+def _fake_version_output(monkeypatch, text: str) -> None:
+    def fake_run(cmd, **kwargs):
+        return SimpleNamespace(returncode=0, stdout=text, stderr="")
+
+    monkeypatch.setattr(canary.subprocess, "run", fake_run)
+
+
+def test_probe_cli_version_keeps_prerelease_from_nested_probe(monkeypatch):
+    """#310：旧定义把 version_probe 放在 discovery 下，且正则要保留 alpha 段。"""
+    _fake_version_output(monkeypatch, "codex-cli 0.174.0-alpha.17\n")
+    definition = {
+        "discovery": {
+            "version_probe": {
+                "args": ["--version"],
+                "parse": r"regex:(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)",
+            },
+        },
+    }
+    assert canary._probe_cli_version(
+        "/bin/codex", definition) == "0.174.0-alpha.17"
+
+
+def test_probe_cli_version_default_regex_keeps_prerelease(monkeypatch):
+    _fake_version_output(monkeypatch, "codex-cli 0.174.0-alpha.17\n")
+    definition = {"version_probe": {"args": ["--version"]}}
+    assert canary._probe_cli_version(
+        "/bin/codex", definition) == "0.174.0-alpha.17"
+
+
+def test_probe_cli_version_fallback_extracts_full_version(monkeypatch):
+    """探针正则未命中时回退到完整版本提取，而不是截断。"""
+    _fake_version_output(monkeypatch, "codex-cli 0.174.0-alpha.17\n")
+    definition = {"version_probe": {"args": ["--version"], "parse": r"regex:^NOPE$"}}
+    assert canary._probe_cli_version(
+        "/bin/codex", definition) == "0.174.0-alpha.17"

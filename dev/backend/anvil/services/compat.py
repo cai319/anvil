@@ -9,18 +9,23 @@ from __future__ import annotations
 import sqlite3
 
 from ..sandbox.policy import ENV_CONTRACT_VERSION
-from ..util import jloads, now_iso
+from ..util import jloads, normalize_version, now_iso
 
 
 def _version_key(value: str | None) -> str:
     """Normalize CLI version strings before matching.
 
-    Runtime probes may store ``2.1.334 (Claude Code)`` while canaries store
-    ``2.1.334`` (or the reverse). Matching them verbatim hides successful
-    canaries and can mark the runtime failed because of one transient probe.
+    Runtime probes may store a product-name prefix (``codex-cli 0.174.0-alpha.17``)
+    or a trailing note (``2.1.332 (Claude Code)``), while canaries may store just
+    the version (or an older truncated probe stored only ``0.174.0``). Extract the
+    complete version, including prerelease/build identifiers, so a successful
+    canary for the same CLI build is recognized.
+
+    Prerelease versions stay distinct: ``0.174.0-alpha.17`` != ``0.174.0-alpha.18``
+    != ``0.174.0``. Historical suffix-less evidence therefore cannot validate a
+    prerelease canary; the canary must be rerun.
     """
-    text = str(value or "").strip()
-    return text.split()[0] if text else ""
+    return normalize_version(value)
 
 
 def _status(entries: list[dict], detected_version: str | None) -> str:
