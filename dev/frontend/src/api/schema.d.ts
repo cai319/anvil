@@ -7699,6 +7699,8 @@ export interface components {
         ClaimIn: {
             /** Paths */
             paths?: string[] | null;
+            /** Work Class */
+            work_class?: ("execution" | "closeout" | "verification") | null;
         };
         /** ClarificationBriefOut */
         ClarificationBriefOut: {

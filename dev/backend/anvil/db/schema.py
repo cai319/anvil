@@ -26,6 +26,7 @@ from .migrations import (
     _ensure_notes_path_unique,
     _migrate_artifact_gate_v1,
     _migrate_brief_pin_v1,
+    _migrate_blockage_gate_facts_v1,
     _migrate_draft_brief_version_v1,
     _migrate_channel_knowledge_harvest_v2,
     _migrate_channel_knowledge_v1,
@@ -457,6 +458,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_task_starvation_v1(conn)
     # #304: additive blockage record with reason timeline; legacy rows copied.
     _migrate_task_blockage_v1(conn)
+    # #306: structured claim-denial facts on the blockage record (additive).
+    _migrate_blockage_gate_facts_v1(conn)
     _migrate_dispatch_notify_v1(conn)
     _migrate_context_return_v1(conn)
     _migrate_context_return_v2(conn)

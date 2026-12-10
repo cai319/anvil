@@ -189,8 +189,14 @@ def _team_all_submitted(conn: sqlite3.Connection, tid: str, assignees: list[str]
     statuses = {r["role_slug"]: r["status"] for r in rows}
     return all(statuses.get(a) in ("submitted", "approved") for a in assignees)
 
-def claim(conn: sqlite3.Connection, tid: str, role: str, paths: list[str] | None = None) -> dict:
-    """认领任务。单负责人任务保持排他；多角色任务允许每个参与角色并行认领。"""
+def claim(conn: sqlite3.Connection, tid: str, role: str,
+          paths: list[str] | None = None,
+          work_class: str | None = None) -> dict:
+    """认领任务。单负责人任务保持排他；多角色任务允许每个参与角色并行认领。
+
+    ``work_class``（#306）缺省按 execution；委派 closeout 有明确信号时可安全
+    推断为 closeout。工作类别只影响额度判定，不改变认领状态机。
+    """
     from .. import roles as roles_service
     if roles_service.is_onboarding(conn, role):
         raise ConflictError("onboarding assistant cannot claim tasks")
@@ -200,7 +206,8 @@ def claim(conn: sqlite3.Connection, tid: str, role: str, paths: list[str] | None
         if t is None:
             raise LookupError(tid)
         _assert_claimable(conn, t)
-        governance.check_claim_allowed(conn, t, role)
+        resolved_class = governance.resolve_work_class(conn, t, work_class)
+        governance.check_claim_allowed(conn, t, role, work_class=resolved_class)
         # #303: manual claim and the scheduler tick share one dispatch decision
         # surface. Shadow mode (flag off) only audits; it must not change the
         # existing claim result or error text.
@@ -267,7 +274,10 @@ def claim(conn: sqlite3.Connection, tid: str, role: str, paths: list[str] | None
                 "release_requested_at=NULL, updated_at=excluded.updated_at",
                 (tid, role, "working", run["id"] if run else None, now, lease, now),
             )
-        _audit(conn, role, tid, "claim", {"paths": paths, "team": bool(t["assignees"])})
+        _audit(conn, role, tid, "claim", {
+            "paths": paths, "team": bool(t["assignees"]),
+            "work_class": resolved_class,
+        })
     except BaseException:
         conn.rollback()
         raise

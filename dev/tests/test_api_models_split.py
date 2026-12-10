@@ -134,7 +134,9 @@ from anvil import api_models
 # #302 routes above; no route renamed and no response model removed.
 # Re-captured for #303: additive GET /control/dispatch-decision with
 # DispatchDecisionOut; no existing route, field or behavior removed.
-OPENAPI_SHA256 = "138f549edbf4b17d7b15d6bd455222cff990b4081be6319d118558bd1a16d963"
+# Re-captured for #306: ClaimIn gains an optional work_class (execution/
+# closeout/verification); no route or response model is added or removed.
+OPENAPI_SHA256 = "2de021e7640ff6cb1b38e4f6ee6863aaa76767d12c3d9600d2c794e50d227ccd"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

@@ -1539,6 +1539,9 @@ class TaskChildrenOut(BaseModel):
 
 class ClaimIn(BaseModel):
     paths: list[str] | None = None
+    # #306: claim work class. Absent -> execution (derived where a safe signal
+    # exists). closeout/verification can use the reserved capacity slot.
+    work_class: Literal["execution", "closeout", "verification"] | None = None
 
 
 class SubmitIn(BaseModel):
