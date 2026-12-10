@@ -41,6 +41,7 @@ export const INBOX_KIND_META = {
   action: { label: "操作", bucket: "decide" },
   finding: { label: "问题板", bucket: "decide" },
   governance_block: { label: "阻塞", bucket: "follow" },
+  blocker: { label: "阻塞升级", bucket: "follow" },
   rsi_candidate: { label: "角色演化", bucket: "follow" },
   runtime_proposal: { label: "运行时", bucket: "follow" },
   poc_job: { label: "PoC", bucket: "decide" },
@@ -206,6 +207,8 @@ export function secondaryOf(item: InboxItem): string | null {
       return meta?.rationale || null;
     case "governance_block":
       return meta?.reason || null;
+    case "blocker":
+      return meta?.reason || meta?.failure_class || null;
     case "slice_decision":
       return meta?.group ? `分组 ${meta.group}` : null;
     case "notification":
@@ -251,6 +254,13 @@ export function hasExtraDetail(item: InboxItem): boolean {
       );
     case "delegation_request":
       return true;
+    case "blocker":
+      return Boolean(
+        (item.history?.length ?? 0) > 0
+        || (item.evidence_refs?.length ?? 0) > 0
+        || meta?.reason
+        || meta?.failure_class,
+      );
     case "delegation":
       return Boolean(meta?.reason);
     case "runtime_proposal":

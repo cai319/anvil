@@ -22,7 +22,12 @@ export async function json<T>(res: Response): Promise<T> {
         detailText = parsed.detail;
       } else if (parsed?.detail != null) {
         detail = parsed.detail;
-        detailText = JSON.stringify(parsed.detail);
+        // 结构化 detail（如 #305 的 dispatch 暂停）带可读 message 时优先展示，
+        // 完整事实仍在 ApiError.detail 里供调用方判断。
+        const readable = parsed.detail?.message;
+        detailText = typeof readable === "string" && readable.trim()
+          ? readable
+          : JSON.stringify(parsed.detail);
       }
     } catch {
       // 非 JSON 响应：保留原文

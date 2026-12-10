@@ -608,6 +608,42 @@ export function Inbox() {
           )}
         </div>
       )}
+      {it.kind === "blocker" && (
+        <>
+          <div className="inbox-lesson-meta">
+            {it.meta?.failure_class && (
+              <span className="inbox-meta-chip">{it.meta.failure_class}</span>
+            )}
+            {(it.meta?.contributors?.length ?? 0) > 0 && (
+              <span className="inbox-meta-chip">
+                贡献者{" "}
+                {it.meta!.contributors!
+                  .map((c) => c.sender || "unknown")
+                  .join("、")}
+              </span>
+            )}
+            <span className="inbox-meta-chip">
+              证据 {it.evidence_refs?.length ?? 0}
+            </span>
+          </div>
+          {it.meta?.reason && (
+            <p className="inbox-row-detail-text">{it.meta.reason}</p>
+          )}
+          {(it.history?.length ?? 0) > 1 && (
+            <div className="inbox-detail-section">
+              <strong>阻塞历史</strong>
+              {it.history!.slice(-5).map((h, i) => (
+                <p className="inbox-row-detail-text" key={i}>
+                  <span className="inbox-meta-muted">
+                    {String(h.at ?? "")}
+                  </span>{" "}
+                  {String(h.reason ?? "")}
+                </p>
+              ))}
+            </div>
+          )}
+        </>
+      )}
       {it.kind === "delegation_request" && (
         <div className="inbox-lesson-meta">
           <span className="inbox-meta-chip">状态 {it.meta?.status ?? "pending"}</span>

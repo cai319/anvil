@@ -94,3 +94,39 @@ describe("auth token rejection", () => {
     expect(http.getSessionToken()).toBe("env-token");
   });
 });
+
+describe("structured error detail", () => {
+  function conflict(detail: unknown): Response {
+    return {
+      ok: false,
+      status: 409,
+      statusText: "Conflict",
+      text: async () => JSON.stringify({ detail }),
+    } as unknown as Response;
+  }
+
+  it("prefers a structured detail message as the readable error", async () => {
+    const { json } = await import("./http");
+    const err = await json(conflict({
+      error: "dispatch_paused",
+      message: "dispatch paused (circuit_open): 3 consecutive transient failures",
+      outcome: "circuit_open",
+      consecutive_failures: 3,
+    })).catch((e) => e) as { message: string; detail: Record<string, unknown> };
+
+    expect(err.message).toContain("dispatch paused (circuit_open)");
+    expect(err.message).not.toContain("{");
+    expect(err.detail).toMatchObject({
+      outcome: "circuit_open",
+      consecutive_failures: 3,
+    });
+  });
+
+  it("falls back to serialized detail when there is no message", async () => {
+    const { json } = await import("./http");
+    const err = await json(conflict({ outcome: "circuit_open" }))
+      .catch((e) => e) as { message: string };
+
+    expect(err.message).toContain('{"outcome":"circuit_open"}');
+  });
+});

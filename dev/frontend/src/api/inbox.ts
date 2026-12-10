@@ -108,14 +108,21 @@ export interface InboxDraftMeta {
   source_task?: string | null;
   source_task_title?: string | null;
   lesson?: Lesson;
+  // blocker escalation (#307)
+  failure_class?: string | null;
+  blocker_fingerprint?: string;
+  contributors?: { sender?: string | null; at?: string | null; reason?: string | null }[];
 }
 
 export interface InboxItem {
   id: string;
-  kind: "review" | "delegation" | "delegation_request" | "mention" | "notification" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job" | "slice_decision" | "governance_block" | "clarification";
+  kind: "review" | "delegation" | "delegation_request" | "mention" | "notification" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job" | "slice_decision" | "governance_block" | "blocker" | "clarification";
   title: string;
   detail: string;
   task_id: string | null;
+  /** 阻塞升级的贡献者与证据（#307）；仅 blocker 卡片使用。 */
+  evidence_refs?: Record<string, unknown>[];
+  history?: Record<string, unknown>[];
   /** 聚合端点补出的任务名；无关联任务或任务已删除时为 null。 */
   task_title?: string | null;
   /** 触发者展示名（角色 slug / 系统伪发送者）。 */
