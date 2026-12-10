@@ -96,6 +96,8 @@ _TODO_SOURCE_KINDS = {
     "poc_job": "poc_job",
     "mention_reply": "mention",
     "notice": "notification",
+    # #307: one card per blocker, with folded contributor history/evidence.
+    "blocker_escalation": "blocker",
 }
 
 
@@ -136,6 +138,8 @@ def _todo_item_id(todo) -> str:
         return f"mention:{todo.task_id}:{object_id}"
     if source == "notice":
         return f"notification:{todo.task_id}:{object_id}"
+    if source == "blocker_escalation":
+        return f"blocker:{object_id}"
     return f"{todo.kind.value}:{todo.id}"
 
 

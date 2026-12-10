@@ -279,6 +279,51 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     if explicit_step:
         source_ctx = {**source_ctx, "step_id": explicit_step}
     sender = auth.role or "human"
+    # #307: a structured blocker escalation is keyed by the blocker, not this
+    # mention activity.  The adapter validates the payload and delegates the
+    # dedupe/evidence/routing to the blockage escalation seam.
+    raw_blocker = body.get("blocker")
+    if raw_blocker is None:
+        raw_blocker = body.get("blocker_escalation")
+    if raw_blocker is None:
+        raw_blocker = body.get("escalation")
+    if raw_blocker is not None:
+        from ...services import blocker_escalation
+
+        if not isinstance(raw_blocker, dict):
+            raise HTTPException(
+                status_code=400, detail="blocker must be an object")
+        reason = str(
+            raw_blocker.get("reason") or body.get("message") or "").strip()
+        if not reason:
+            raise HTTPException(
+                status_code=400, detail="blocker.reason is required")
+        evidence = raw_blocker.get("evidence")
+        if evidence is None:
+            evidence = body.get("evidence")
+        if evidence is not None and not isinstance(evidence, list):
+            raise HTTPException(
+                status_code=400, detail="blocker.evidence must be a list")
+        log_ref = raw_blocker.get("log_tail_ref")
+        if log_ref is None:
+            log_ref = raw_blocker.get("failure_log_tail_ref")
+        try:
+            blocker_escalation.escalate(
+                conn, tid, sender=sender, reason=reason,
+                level=raw_blocker.get("level"),
+                parent_step_id=(
+                    raw_blocker.get("parent_step_id")
+                    or task.get("parent_step_id")
+                    or source_ctx.get("step_id")),
+                failure_class=raw_blocker.get("failure_class"),
+                failure_log_tail_ref=log_ref,
+                evidence_refs=evidence,
+                run_id=raw_blocker.get("run_id") or source_ctx.get("run_id"))
+        except blocker_escalation.BlockerEscalationError as exc:
+            raise HTTPException(
+                status_code=422, detail=exc.as_dict()) from exc
+        conn.commit()
+        return services.tasks.get(conn, tid)
     clarify = (
         not thread_reply
         and target == "human" and sender != "human"

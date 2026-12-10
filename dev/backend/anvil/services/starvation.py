@@ -348,6 +348,7 @@ def clear(conn: sqlite3.Connection, task_id: str, *,
     if blocker_fingerprint is None:
         conn.execute("DELETE FROM task_blockage WHERE task_id=?", (task_id,))
         conn.execute("DELETE FROM task_starvation WHERE task_id=?", (task_id,))
+        _resolve_escalations(conn, task_id)
         return
     conn.execute(
         "DELETE FROM task_blockage WHERE task_id=? AND blocker_fingerprint=?",
@@ -357,17 +358,35 @@ def clear(conn: sqlite3.Connection, task_id: str, *,
         (task_id,)).fetchone()
     if remaining is None:
         conn.execute("DELETE FROM task_starvation WHERE task_id=?", (task_id,))
+        _resolve_escalations(conn, task_id)
+
+
+def _resolve_escalations(conn: sqlite3.Connection, task_id: str) -> None:
+    """Resolve the one human escalation tied to a cleared blocker (#307)."""
+    from . import blocker_escalation  # lazy: avoids an import cycle
+
+    blocker_escalation.resolve_for_task(
+        conn, task_id, by="system", note="blocker_cleared")
 
 
 def prune(conn: sqlite3.Connection) -> int:
     """Drop records for tasks that are no longer in ``todo``."""
     in_todo = ("SELECT id FROM tasks WHERE status='todo' AND archived_at IS NULL")
+    stale = [str(row["task_id"]) for row in conn.execute(
+        f"SELECT DISTINCT task_id FROM task_blockage WHERE task_id NOT IN ({in_todo})"
+    ).fetchall()]
+    stale += [str(row["task_id"]) for row in conn.execute(
+        f"SELECT DISTINCT task_id FROM task_starvation WHERE task_id NOT IN ({in_todo})"
+    ).fetchall()]
     cur = conn.execute(
         f"DELETE FROM task_blockage WHERE task_id NOT IN ({in_todo})")
     removed = int(cur.rowcount or 0)
     cur = conn.execute(
         f"DELETE FROM task_starvation WHERE task_id NOT IN ({in_todo})")
-    return removed + int(cur.rowcount or 0)
+    removed += int(cur.rowcount or 0)
+    for task_id in set(stale):
+        _resolve_escalations(conn, task_id)
+    return removed
 
 
 # ---------------------------------------------------------------------------
@@ -548,6 +567,14 @@ def maybe_alert(conn: sqlite3.Connection, task_id: str,
     conn.execute(
         "UPDATE task_starvation SET alerted_at=? WHERE task_id=?",
         (stamp_iso, task_id))
+    # #307: the alert also owns the single human escalation for this blocker.
+    # A changed reason refreshes the same open todo instead of creating a
+    # second card; the todo key is the blocker, not this tick's mention.
+    from . import blocker_escalation  # lazy: avoids an import cycle
+
+    blocker_escalation.escalate_from_record(
+        conn, task_id, get(conn, task_id, blocker_fingerprint=fingerprint),
+        now=stamp_iso)
     return True
 
 
@@ -556,3 +583,14 @@ def alert(conn: sqlite3.Connection, task_id: str, now: str | None = None, *,
     """Alias for :func:`maybe_alert` (blockage alert decision)."""
     return maybe_alert(conn, task_id, now,
                        blocker_fingerprint=blocker_fingerprint)
+
+
+def escalate(conn: sqlite3.Connection, task_id: str, **kwargs) -> dict:
+    """Create or join the one human escalation for this blocker (#307).
+
+    Thin delegate to :mod:`services.blocker_escalation`; the blockage record
+    module remains the named home of ``observe`` / ``escalate`` / ``clear``.
+    """
+    from . import blocker_escalation  # lazy: avoids an import cycle
+
+    return blocker_escalation.escalate(conn, task_id, **kwargs)
