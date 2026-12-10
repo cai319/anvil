@@ -48,6 +48,7 @@ from .migrations import (
     _migrate_finding_evidence_v1,
     _migrate_finding_external_submit_v1,
     _migrate_human_todos_v1,
+    _migrate_human_todos_source_v1,
     _migrate_inbox_cursor_cycle_v1,
     _migrate_issue_board_v1,
     _migrate_knowledge_completion_v1,
@@ -434,6 +435,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_issue_board_v1(conn)
     # v1.83 H3: additive HumanTodo table (no SCHEMA_VERSION bump).
     _migrate_human_todos_v1(conn)
+    # S2 #313: additive ``source`` column + backfill (no SCHEMA_VERSION bump).
+    _migrate_human_todos_source_v1(conn)
     # v1.84: additive mention delivery outbox (no SCHEMA_VERSION bump).
     _migrate_mention_deliveries_v1(conn)
     _migrate_task_deliverables_v1(conn)

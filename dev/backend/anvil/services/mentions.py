@@ -480,7 +480,6 @@ def undeliverable_ops(conn: sqlite3.Connection, delivery_id: str):
     message = str(payload.get("message") or "")
     title = f"提及投递失败：@{row['role_slug']}（任务 {row['task_id'] or '-'}）"
     context = {
-        "source": "mention_delivery",
         "delivery_id": str(row["id"]),
         "activity_id": int(row["activity_id"]),
         "task_id": row["task_id"],
@@ -492,7 +491,7 @@ def undeliverable_ops(conn: sqlite3.Connection, delivery_id: str):
     }
     todo = human_todos.upsert(
         conn, "mention_delivery", str(row["id"]), "repair", "l3_ops",
-        blocking=False,
+        source="mention_delivery", blocking=False,
         title=title,
         context=context,
         expected_action="检查收件角色运行状态，必要时重试或人工转达",

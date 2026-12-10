@@ -67,6 +67,15 @@ def _record_acknowledgement(conn: sqlite3.Connection, item_id: str,
 
 
 def _todo_source(todo) -> str:
+    """The canonical source id stored on the todo.
+
+    The ``source`` column is authoritative for current rows; legacy rows that
+    predate S2 keep their value in ``context["source"]`` (and, older still,
+    after the ``human_todo_sync:`` provenance prefix).
+    """
+    column = str(getattr(todo, "source", "") or "")
+    if column:
+        return column
     context = todo.context if isinstance(todo.context, dict) else {}
     source = context.get("source")
     if source:

@@ -342,7 +342,6 @@ def _todo_fields(*, level: str, task_info: dict, parent_step_id: str | None,
     detail = (f"父步骤 {parent_step_id} · " if parent_step_id else "")
     detail += f"{failure_class or fingerprint} · {count} 位贡献者 · {reason[:160]}"
     context = {
-        "source": "blocker_escalation",
         "task_id": str(task_info["id"]),
         "parent_step_id": parent_step_id,
         "parent_id": task_info.get("parent_id"),
@@ -370,6 +369,7 @@ def _todo_fields(*, level: str, task_info: dict, parent_step_id: str | None,
         human_todos.HumanTodoKind.L3_OPS)
     return {
         "kind": kind,
+        "source": PROVENANCE,
         "blocking": level == L2,
         "title": (f"阻塞升级：{title}" if level == L2
                   else f"平台阻塞：{title}"),
@@ -523,6 +523,7 @@ def escalate(conn: sqlite3.Connection, task_id: str,
               and existing.state is human_todos.HumanTodoState.RESOLVED)
     todo = human_todos.upsert(
         conn, OBJECT_TYPE, object_id, ACTION, fields["kind"],
+        source=fields["source"],
         blocking=fields["blocking"], title=fields["title"],
         context=fields["context"], expected_action=fields["expected_action"],
         evidence_refs=fields["evidence_refs"],

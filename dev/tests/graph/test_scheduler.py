@@ -1061,7 +1061,7 @@ def _seed_overdue_todo(env):
             "'2020-01-01T00:00:00+00:00')")
         ht.upsert(
             conn, object_type="task", object_id="T-SLA", action="review",
-            kind="l1_gate", task_id="T-SLA",
+            kind="l1_gate", source="task_review", task_id="T-SLA",
             now="2020-01-01T00:00:00+00:00")
         conn.commit()
     finally:
