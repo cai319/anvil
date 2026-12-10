@@ -18,11 +18,26 @@ from pathlib import Path
 import yaml  # type: ignore
 
 from .. import config
-from ..util import (ConflictError, jdumps, jloads, now_iso, read_text_file,
-                    scrub_agent_env)
+from ..util import (ConflictError, jdumps, jloads, normalize_version, now_iso,
+                    read_text_file, scrub_agent_env)
 
 
 # ---- 定义加载（存储分层） -------------------------------------------------
+
+
+def _hoist_version_probe(definition: dict) -> None:
+    """把历史/内置 YAML 的 ``discovery.version_probe`` 提升到顶层。
+
+    规范 schema（``RuntimeDefinitionIn.version_probe``）和两个探针读取方
+    （runtime 版本探针、金丝雀版本探针）都只读顶层；旧定义把配置放在
+    ``discovery`` 下，导致探针悄悄回退默认值。顶层的值优先，两者都有时
+    保持顶层不变。``_raw`` 不修改，定义哈希因此不受影响。
+    """
+    if definition.get("version_probe"):
+        return
+    discovery = definition.get("discovery")
+    if isinstance(discovery, dict) and discovery.get("version_probe"):
+        definition["version_probe"] = discovery["version_probe"]
 
 
 def load_definitions() -> dict[str, dict]:
@@ -34,6 +49,7 @@ def load_definitions() -> dict[str, dict]:
         for p in sorted(d.glob("*.yaml")):
             raw = read_text_file(p)
             definition = yaml.safe_load(raw) or {}
+            _hoist_version_probe(definition)
             rid = definition.get("id") or p.stem
             definition["_raw"] = raw
             definition["_source"] = str(p)
@@ -249,8 +265,12 @@ def _satisfies_range(version: str | None, vr: str | None) -> bool:
     if not m:
         return True  # 无法解析的范围不硬卡
     op, target = m.group(1) or "==", m.group(2)
+    # 预发布/构建后缀不参与范围比较（0.174.0-alpha.17 按 0.174.0 比较）。
+    core = re.match(r"(\d+(?:\.\d+)*)", normalize_version(version) or str(version))
+    if not core:
+        return True
     try:
-        v = tuple(int(x) for x in version.split(".") if x.isdigit())
+        v = tuple(int(x) for x in core.group(1).split("."))
         t = tuple(int(x) for x in target.split(".") if x.isdigit())
     except ValueError:
         return True
@@ -260,10 +280,19 @@ def _satisfies_range(version: str | None, vr: str | None) -> bool:
     return {"==": v == t, ">=": v >= t, "<=": v <= t, ">": v > t, "<": v < t}[op]
 
 
+def _version_probe(definition: dict | None) -> dict:
+    """读取探针配置：顶层优先；兼容旧定义把配置放在 ``discovery`` 下。"""
+    definition = definition or {}
+    vp = definition.get("version_probe")
+    if not vp:
+        vp = (definition.get("discovery") or {}).get("version_probe")
+    return vp if isinstance(vp, dict) else {}
+
+
 def _run_version_probe(executable: str, definition: dict | None) -> tuple[str, str | None, str | None]:
     """返回 (status, version, log)。definition 为 None 时用默认 --version。"""
     executable = effective_executable(executable) or executable
-    vp = (definition or {}).get("version_probe") or {}
+    vp = _version_probe(definition)
     args = vp.get("args") or ["--version"]
     try:
         out = subprocess.run(

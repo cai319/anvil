@@ -28,14 +28,17 @@ from pathlib import Path
 from typing import Protocol
 
 from .. import config
-from ..util import decode_child_output, now_iso, scrub_agent_env
+from ..util import (decode_child_output, normalize_version, now_iso,
+                    scrub_agent_env)
 from . import env as sandbox_env
 from .policy import ENV_CONTRACT_VERSION, resolve_for_run
 from .ports import SandboxPolicy, SpawnRequest
 
 CANARY_TIMEOUT_SECONDS = 120
 MARKER_PREFIX = "anvil-canary-"
-_VERSION_RE = re.compile(r"(\d+\.\d+\.\d+)")
+# 保留完整的预发布/构建段（0.174.0-alpha.17），避免金丝雀只存 0.174.0。
+_VERSION_RE = re.compile(r"(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)")
+_DEFAULT_VERSION_PARSE = f"regex:{_VERSION_RE.pattern}"
 
 
 class CanaryAdapter(Protocol):
@@ -56,10 +59,17 @@ class CanaryAdapter(Protocol):
 
 
 def _probe_cli_version(executable: str, definition: dict) -> str | None:
-    """按运行时定义的 ``version_probe`` 探测版本；失败不影响金丝雀本身。"""
-    vp = (definition or {}).get("version_probe") or {}
+    """按运行时定义的 ``version_probe`` 探测版本；失败不影响金丝雀本身。
+
+    顶层 ``version_probe`` 优先；旧定义放在 ``discovery`` 下时也接受。
+    默认正则保留预发布/构建段，使 Codex 的 ``0.174.0-alpha.17`` 完整入库。
+    """
+    vp = (definition or {}).get("version_probe")
+    if not vp:
+        vp = ((definition or {}).get("discovery") or {}).get("version_probe")
+    vp = vp if isinstance(vp, dict) else {}
     args = vp.get("args") or ["--version"]
-    parse = vp.get("parse") or "regex:(\\d+\\.\\d+\\.\\d+)"
+    parse = vp.get("parse") or _DEFAULT_VERSION_PARSE
     try:
         out = subprocess.run(
             [executable, *args], capture_output=True, text=True,
@@ -72,8 +82,11 @@ def _probe_cli_version(executable: str, definition: dict) -> str | None:
         m = re.search(parse[len("regex:"):], text)
         if m:
             return m.group(1)
-    m = _VERSION_RE.search(text)
-    return m.group(1) if m else (text.strip().splitlines()[0][:80] if text.strip() else None)
+    # 探针正则未命中（或自定义格式）时提取完整版本，而不是截断到 x.y.z。
+    normalized = normalize_version(text)
+    if normalized:
+        return normalized
+    return text.strip().splitlines()[0][:80] if text.strip() else None
 
 
 class ClaudeCodeCanaryAdapter:

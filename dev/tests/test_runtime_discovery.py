@@ -161,3 +161,66 @@ def test_effective_executable_is_noop_on_non_windows(tmp_path, monkeypatch):
     cmd = tmp_path / "claude.cmd"
     cmd.write_text("@echo off\n", encoding="utf-8")
     assert runtime_service.effective_executable(str(cmd)) == str(cmd)
+
+
+def test_load_definitions_hoists_discovery_version_probe(tmp_path, monkeypatch):
+    """#310：内置 YAML 把 version_probe 放在 discovery 下；加载时应提升到顶层。"""
+    pkg = tmp_path / "pkg"
+    usr = tmp_path / "usr"
+    pkg.mkdir()
+    usr.mkdir()
+    (pkg / "nested.yaml").write_text(
+        "id: nested\n"
+        "discovery:\n"
+        "  version_probe:\n"
+        "    args: ['--version']\n"
+        "    parse: 'regex:(\\d+\\.\\d+\\.\\d+)'\n",
+        encoding="utf-8")
+    (usr / "top.yaml").write_text(
+        "id: top\n"
+        "version_probe:\n"
+        "  args: ['-V']\n",
+        encoding="utf-8")
+    (usr / "both.yaml").write_text(
+        "id: both\n"
+        "version_probe:\n"
+        "  args: ['--top']\n"
+        "discovery:\n"
+        "  version_probe:\n"
+        "    args: ['--nested']\n",
+        encoding="utf-8")
+    monkeypatch.setattr(runtime_service.config, "PACKAGE_RUNTIMES_DIR", pkg)
+    monkeypatch.setattr(runtime_service.config, "USER_RUNTIMES_DIR", usr)
+
+    defs = runtime_service.load_definitions()
+    assert defs["nested"]["version_probe"]["args"] == ["--version"]
+    assert defs["nested"]["_raw"].startswith("id: nested")
+    assert defs["top"]["version_probe"]["args"] == ["-V"]
+    # 顶层优先于 discovery。
+    assert defs["both"]["version_probe"]["args"] == ["--top"]
+
+
+def test_run_version_probe_accepts_nested_discovery_probe(monkeypatch):
+    """即使定义未经 load_definitions 提升，探针也应读取 discovery.version_probe。"""
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout="codex-cli 0.174.0-alpha.17\n", stderr="")
+
+    monkeypatch.setattr(runtime_service.subprocess, "run", fake_run)
+    definition = {
+        "discovery": {
+            "version_probe": {
+                "args": ["--version"],
+                "parse": r"regex:(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)",
+            },
+        },
+    }
+    status, version, _log = runtime_service._run_version_probe("/bin/codex", definition)
+    assert status == "ready"
+    assert version == "0.174.0-alpha.17"
+
+
+def test_satisfies_range_ignores_prerelease_suffix():
+    assert runtime_service._satisfies_range("0.174.0-alpha.17", ">=0.1.0") is True
+    assert runtime_service._satisfies_range("0.174.0-alpha.17", ">=0.200.0") is False
