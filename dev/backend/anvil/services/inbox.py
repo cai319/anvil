@@ -105,6 +105,9 @@ _TODO_SOURCE_KINDS = {
     "poc_job": "poc_job",
     "mention_reply": "mention",
     "notice": "notification",
+    # S5 (#315): interim until S3 replaces this table with source descriptors.
+    # ``sla_overdue`` emits an l4_notice that the UI must bucket as a notice.
+    "sla_overdue": "notification",
     # #307: one card per blocker, with folded contributor history/evidence.
     "blocker_escalation": "blocker",
 }

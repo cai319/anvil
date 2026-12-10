@@ -1217,6 +1217,36 @@ async def test_todo_inbox_adapter_shows_rework_escalation_as_l1(
     assert body["count"] >= 1
 
 
+async def test_todo_inbox_adapter_maps_sla_overdue_notice_to_notification(
+        client, seeded, app):
+    """S5: ``sla_overdue`` emits an l4_notice; the adapter must expose the
+    known ``notification`` kind so the frontend ``bucketCounts()`` never sees
+    the unknown ``l4_notice`` kind."""
+    await client.post("/api/v1/tasks", json=task_payload(id="T-SLA"),
+                      headers=auth_headers())
+    conn = open_conn(app.state.db_path)
+    try:
+        human_todos_service.upsert(
+            conn, "task", "T-SLA", "acknowledge_notice", "l4_notice",
+            blocking=False,
+            title="SLA 提醒：1 项人工待办已超时",
+            context={"source": "sla_overdue", "date": "2026-12-10",
+                     "todo_ids": ["todo-1"]},
+            expected_action="已阅该提醒",
+            provenance="hitl_metrics:sla",
+            task_id="T-SLA")
+        conn.commit()
+    finally:
+        conn.close()
+
+    body = await _inbox(client)
+
+    item = next(i for i in body["items"] if i["todo_kind"] == "l4_notice")
+    assert item["kind"] == "notification"
+    assert item["action"] == "acknowledge_notice"
+    assert body["notice_count"] == 1
+
+
 async def test_todo_inbox_adapter_excludes_l3_ops(client, seeded, app,
                                                   monkeypatch):
     _enable_todo_adapter(monkeypatch)
