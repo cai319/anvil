@@ -93,6 +93,26 @@ def test_fresh_database_has_a_nullable_source_column():
         fresh.close()
 
 
+def test_fresh_and_upgraded_schemas_have_the_same_columns():
+    fresh = sqlite3.connect(":memory:")
+    upgraded = sqlite3.connect(":memory:")
+    fresh.row_factory = upgraded.row_factory = sqlite3.Row
+    try:
+        db_schema.init_schema(fresh)
+        upgraded.executescript(_LEGACY_HUMAN_TODOS)
+        db_schema.init_schema(upgraded)
+
+        def columns(conn):
+            return [row["name"] for row in conn.execute(
+                "PRAGMA table_info(human_todos)")]
+
+        assert columns(fresh) == columns(upgraded)
+        assert columns(fresh)[-1] == "source"
+    finally:
+        fresh.close()
+        upgraded.close()
+
+
 def test_legacy_rows_are_backfilled_once_and_idempotently():
     legacy = sqlite3.connect(":memory:")
     legacy.row_factory = sqlite3.Row

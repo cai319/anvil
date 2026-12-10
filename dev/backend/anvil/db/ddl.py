@@ -1110,7 +1110,6 @@ CREATE TABLE IF NOT EXISTS human_todos (
     object_id         TEXT NOT NULL,
     action            TEXT NOT NULL,
     kind              TEXT NOT NULL,            -- l1_gate|l2_request|l3_ops|l4_notice
-    source            TEXT,                     -- canonical human_todo_sources id
     state             TEXT NOT NULL DEFAULT 'open',
     -- open|resolved|superseded|expired
     blocking          INTEGER NOT NULL DEFAULT 1,
@@ -1125,7 +1124,8 @@ CREATE TABLE IF NOT EXISTS human_todos (
     resolved_by       TEXT,
     superseded_by     TEXT,
     created_at        TEXT NOT NULL,
-    updated_at        TEXT NOT NULL
+    updated_at        TEXT NOT NULL,
+    source            TEXT                      -- canonical human_todo_sources id
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_human_todos_key
     ON human_todos(object_type, object_id, action);
