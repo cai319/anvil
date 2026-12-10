@@ -124,7 +124,10 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
         "SELECT id, role_slug, task_id, NULL AS run_id, action AS kind, payload_json, created_at, "
         "NULL AS event_id, NULL AS workflow_id, NULL AS step_id, "
         "NULL AS cycle_key, NULL AS execution_no "
-        "FROM audit WHERE task_id=? ORDER BY created_at, id", (tid,)
+        # #303: shadow dispatch decisions are internal governance traces, not
+        # conversation events; they stay queryable without crowding the timeline.
+        "FROM audit WHERE task_id=? AND action!='dispatch.decision' "
+        "ORDER BY created_at, id", (tid,)
     ).fetchall():
         out.append(_timeline_row("audit", r))
     for r in conn.execute(

@@ -820,73 +820,20 @@ def reject_delegation(conn: sqlite3.Connection, tid: str, actor: str | None,
     conn.commit()
     return get(conn, tid)
 
-def _delegation_closeout(conn: sqlite3.Connection, tid: str, actor: str | None,
-                         *, action: str, reason: str | None = None) -> dict:
-    """Publisher closeout before owner submission; the audit row is the retry key."""
-    target, event = ("closed", "withdrawn") if action == "withdraw" else ("done", "covered")
-    audit_action = f"delegation.{action}"
-    reason = (reason or "").strip() or (
-        "publisher withdrew before owner submission" if action == "withdraw"
-        else "accepted as covered without owner submission")
-    now = now_iso()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        t = get(conn, tid)
-        if t is None:
-            raise LookupError(tid)
-        if not t.get("parent_step_id"):
-            raise ConflictError(f"task {tid} is not a delegation task")
-        status = str(t.get("status") or "")
-        prior = conn.execute(
-            "SELECT 1 FROM audit WHERE task_id=? AND action=? LIMIT 1",
-            (tid, audit_action)).fetchone()  # retry key
-        if status == target and prior is not None:
-            conn.rollback()
-            return get(conn, tid)
-        if status == "in_review":
-            raise ConflictError(f"task {tid} is in_review; the owner has submitted. "
-                                "Use delegation accept/reject instead of publisher closeout")
-        if status not in ("todo", "in_progress"):
-            raise ConflictError(
-                f"task {tid} is {status}; closeout requires todo or in_progress")
-        if not transition_task(
-                conn, tid, target, from_statuses=("todo", "in_progress"),
-                fields={"lease_expires_at": None}, now=now):
-            raise ConflictError(f"task {tid} state changed; refresh before closeout")
-        from .. import runs as runs_service
-        runs_service.abandon_active_runs_for_task(conn, tid, commit=False)
-        _release_or_defer_claims(conn, tid, None, False, now)
-        conn.execute(
-            "UPDATE wake_requests SET status='skipped', claimed_at=?, detail=? "
-            "WHERE task_id=? AND status='pending'", (now, f"delegation {event}", tid))
-        from .. import child_handoff
-        handoff = child_handoff.notify(
-            conn, get(conn, tid) or t, event, actor=actor, summary=reason)
-        _audit(conn, actor, tid, audit_action, {
-            "delegator": t.get("created_by"), "owner": t.get("assignee"),
-            "reason": reason, "outcome": event, "status": target,
-            "idempotency_key": f"{audit_action}:{tid}",
-            "parent_wake": {
-                "status": "enqueued" if handoff.wake_id else "none",
-                "wake_id": handoff.wake_id, "reason": handoff.wake_reason,
-                "audience": handoff.audience, "publisher": handoff.publisher},
-        })
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    return get(conn, tid)
-
 def withdraw_delegation(conn: sqlite3.Connection, tid: str, actor: str | None,
                         *, reason: str | None = None) -> dict:
     """发布者在负责人提交前撤回委派：子任务 closed，父步骤委派门释放。"""
-    return _delegation_closeout(conn, tid, actor, action="withdraw", reason=reason)
+    from .delegation_lifecycle import closeout
+    return closeout(conn, tid, actor, action="withdraw", reason=reason)
+
 
 def accept_covered_delegation(conn: sqlite3.Connection, tid: str,
                               actor: str | None, *,
                               reason: str | None = None) -> dict:
     """发布者将尚未提交的委派按「已被覆盖」验收：子任务 done，父步骤继续。"""
-    return _delegation_closeout(conn, tid, actor, action="accept_covered", reason=reason)
+    from .delegation_lifecycle import closeout
+    return closeout(conn, tid, actor, action="accept_covered", reason=reason)
+
 
 def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     """人工终止任务（design §10 tasks/{id}/cancel）：终态 closed，保留审计。

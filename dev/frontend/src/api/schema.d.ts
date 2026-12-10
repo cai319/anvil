@@ -4944,6 +4944,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/control/dispatch-decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Dispatch Decision
+         * @description #303: current dispatch decision + circuit state for a (task, role).
+         *
+         *     Read-only: it evaluates the same seam the scheduler and manual claim use
+         *     and never changes dispatch state. ``now`` may be supplied to inspect a
+         *     decision at a specific instant.
+         */
+        get: operations["get_dispatch_decision_api_v1_control_dispatch_decision_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tokens": {
         parameters: {
             query?: never;
@@ -8579,6 +8603,53 @@ export interface components {
         DepIn: {
             /** Depends On */
             depends_on: string[];
+        };
+        /**
+         * DispatchDecisionOut
+         * @description #303: current dispatch decision + circuit state for a (task, role).
+         */
+        DispatchDecisionOut: {
+            /** Outcome */
+            outcome: string;
+            /** Reason */
+            reason: string;
+            /** Scope */
+            scope?: string | null;
+            /** Task Id */
+            task_id?: string | null;
+            /** Role */
+            role?: string | null;
+            /** Runtime Id */
+            runtime_id?: string | null;
+            /** Backoff Until */
+            backoff_until?: string | null;
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            };
+            /** Circuit */
+            circuit?: {
+                [key: string]: unknown;
+            };
+            /** Observed At */
+            observed_at: string;
+            /**
+             * Shadow
+             * @default true
+             */
+            shadow: boolean;
+            /**
+             * Enforced
+             * @default false
+             */
+            enforced: boolean;
+            /**
+             * Override Applied
+             * @default false
+             */
+            override_applied: boolean;
+        } & {
+            [key: string]: unknown;
         };
         /** DossierOut */
         DossierOut: {
@@ -26440,6 +26511,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BudgetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_dispatch_decision_api_v1_control_dispatch_decision_get: {
+        parameters: {
+            query: {
+                task_id: string;
+                role: string;
+                now?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DispatchDecisionOut"];
                 };
             };
             /** @description Validation Error */
