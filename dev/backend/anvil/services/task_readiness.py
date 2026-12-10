@@ -144,13 +144,19 @@ def _sibling_steps_blocker(conn: sqlite3.Connection, workflow_id: str):
     if getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
         accepts_ids = definition_accepts_task_ids(
             jloads(wf["definition_json"] or "{}", {}))
+    from . import slice_state
+    statuses = slice_state.readiness_statuses(conn, workflow_id)
+    if statuses is None:
+        # Legacy fixture / pre-v5 rows: no canonical Slices to read yet.
+        statuses = [
+            {"step_id": row["step_id"], "status": row["status"]}
+            for row in conn.execute(
+                "SELECT step_id, status FROM workflow_steps WHERE workflow_id=? "
+                "ORDER BY rowid", (workflow_id,)).fetchall()
+        ]
     remaining = [
-        {"step_id": row["step_id"], "status": row["status"]}
-        for row in conn.execute(
-            "SELECT step_id, status FROM workflow_steps WHERE workflow_id=? "
-            "ORDER BY rowid", (workflow_id,)
-        ).fetchall()
-        if row["step_id"] not in accepts_ids and row["status"] not in STEP_DONE
+        step for step in statuses
+        if step["step_id"] not in accepts_ids and step["status"] not in STEP_DONE
     ]
     if not remaining:
         return None

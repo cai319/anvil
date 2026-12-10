@@ -47,10 +47,18 @@ describe("taskTabBadges", () => {
     }).chat).toBeUndefined();
   });
 
-  it("shows approved/total for the workflow", () => {
+  it("shows done/total for the workflow", () => {
     expect(taskTabBadges({
       timelineLength: 0,
       workflow: { steps: [{ status: "approved" }, { status: "running" }, { status: "approved" }] },
+      deliverables: null, findingSummary: null, childrenCount: 0, assigneeCount: 0,
+    }).workflow).toEqual({ text: "2/3" });
+  });
+
+  it("counts skipped steps as done", () => {
+    expect(taskTabBadges({
+      timelineLength: 0,
+      workflow: { steps: [{ status: "approved" }, { status: "skipped" }, { status: "running" }] },
       deliverables: null, findingSummary: null, childrenCount: 0, assigneeCount: 0,
     }).workflow).toEqual({ text: "2/3" });
   });

@@ -14,7 +14,9 @@ import sqlite3
 from collections import defaultdict
 
 from ..util import jloads
-from .slices import STEP_DONE, aggregate_status
+from .slice_state import (
+    DONE_STATUSES as STEP_DONE, aggregate_status, summary as state_summary,
+)
 
 _MAX_PAGE_LIMIT = 1000
 
@@ -53,7 +55,8 @@ def _slice_statuses(conn: sqlite3.Connection, workflow_id: str
 def _loop_summaries(conn: sqlite3.Connection, workflow_id: str,
                     loop_item_id: str | None = None) -> list[dict]:
     sql = ("SELECT loop_item_id, cycle_id, status FROM workflow_slices "
-           "WHERE workflow_id=? AND loop_item_id IS NOT NULL")
+           "WHERE workflow_id=? AND loop_item_id IS NOT NULL "
+           "AND COALESCE(slice_kind,'')!='loop_header'")
     params: list = [workflow_id]
     if loop_item_id is not None:
         sql += " AND loop_item_id=?"
@@ -135,6 +138,7 @@ def list_cycles(conn: sqlite3.Connection, workflow_id: str, *,
         "workflow_id": workflow_id,
         "cycles": cycles,
         "loops": _loop_summaries(conn, workflow_id, loop_item_id),
+        "summary": state_summary(conn, workflow_id),
         "total": int(total),
         "limit": limit,
         "offset": offset,
@@ -199,6 +203,7 @@ def list_slices(conn: sqlite3.Connection, workflow_id: str, *,
     return {
         "workflow_id": workflow_id,
         "slices": slices,
+        "summary": state_summary(conn, workflow_id),
         "total": int(total),
         "limit": limit,
         "offset": offset,

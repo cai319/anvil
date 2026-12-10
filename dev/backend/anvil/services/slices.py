@@ -23,17 +23,13 @@ import sqlite3
 from ..util import jloads
 from . import slice_criteria
 from . import slice_decisions
-
-STEP_DONE = ("approved", "skipped")
+from .slice_state import DONE_STATUSES as STEP_DONE, aggregate_status, progress
 
 # loop kind 的公开词表；读侧只透传已知值，避免历史/脏数据让响应校验失败。
 LOOP_KINDS = ("delivery", "verification", "integration", "refactor")
 
 # refactor loop 的 cycle 阶段词表；同样只透传已知值。
 REFACTOR_CYCLE_PHASES = ("expand", "migrate", "contract")
-
-# 聚合优先级：失败/驳回/进行中/待审核优先于“全部完成”。
-_STATUS_PRIORITY = ("failed", "rejected", "running", "submitted")
 
 # canonical slice_kind -> 公开读模型词表（WorkflowSliceOut 只接受这三个值）。
 _PUBLIC_SLICE_KIND = {
@@ -43,17 +39,6 @@ _PUBLIC_SLICE_KIND = {
     "split_plan": "plain",
     "external": "plain",
 }
-
-
-def aggregate_status(statuses: list[str]) -> str:
-    """把一组 slice 状态聚合成 cycle/loop 状态。"""
-    values = [str(s or "pending") for s in statuses]
-    for wanted in _STATUS_PRIORITY:
-        if wanted in values:
-            return wanted
-    if values and all(value in STEP_DONE for value in values):
-        return "approved"
-    return "pending"
 
 
 def _context_key(task_id: str, slice_id: str, stage: str | None = None) -> str:
@@ -463,4 +448,8 @@ def read_model(conn: sqlite3.Connection, wid: str) -> dict | None:
         "loops": loops,
         "cycles": cycles,
         "slices": slices,
+        **progress([
+            row["status"] for row in rows
+            if str(row["slice_kind"] or "") != "loop_header"
+        ]),
     }

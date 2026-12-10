@@ -116,7 +116,9 @@ from anvil import api_models
 # conservation and the .mcp.json projection ignore add no routes or models.
 # Re-captured for v1.83.5: version-pinned `info.version` only; the inbox
 # adapter adds no routes or response models.
-OPENAPI_SHA256 = "78a0efd0a50c61d2500b7a87558f90d1ad117ea1f7177ded7fe74eb014e79b07"
+# Re-captured for the Slice execution summary: WorkflowSlicesOut gains
+# done_count/total_count/aggregate_status (additive response fields).
+OPENAPI_SHA256 = "a94b11f026b22d8163afb3b1190c16e25763c1d4ee8463ca07942c4bc6c821c2"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

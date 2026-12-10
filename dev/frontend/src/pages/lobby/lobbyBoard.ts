@@ -13,6 +13,7 @@ import {
   TASK_REVIEW_BADGE,
 } from "../../awaitingHuman";
 import { TASK_STATUSES, type TaskStatus } from "../../generated/statusVocabulary";
+import { isDoneStatus } from "../../stepProgress";
 import { parseTime } from "../../time";
 
 /** 卡片渲染需要的最小任务结构；Task 可直接赋给它。 */
@@ -151,7 +152,7 @@ export function workflowProgress(
   const steps = summary?.workflow?.steps ?? [];
   if (steps.length === 0) return null;
   return {
-    done: steps.filter((s) => s.status === "approved" || s.status === "skipped").length,
+    done: steps.filter((s) => isDoneStatus(s.status)).length,
     total: steps.length,
   };
 }

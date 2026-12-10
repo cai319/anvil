@@ -56,6 +56,14 @@ class WorkflowStepStatus(str, Enum):
     skipped = "skipped"
 
 
+#: Step/Slice statuses that count as done for progress, aggregation and
+#: readiness. ``skipped`` is a deliberate completion, not an omission.
+STEP_DONE_STATUSES: tuple[str, ...] = (
+    WorkflowStepStatus.approved.value,
+    WorkflowStepStatus.skipped.value,
+)
+
+
 class ClaimStatus(str, Enum):
     """task_role_claims.status（见 db.py 列注释）。"""
 

@@ -18,6 +18,7 @@ import { formatClock, formatDateTime, formatDuration, secondsBetween } from "../
 import { STATUS_META, isLoopHeader } from "../workflowGroups";
 import { METRIC_TIPS } from "../metricsHelp";
 import { runStatusShortLabel } from "../statusPresentation";
+import { isDoneStatus } from "../stepProgress";
 import {
   DEFAULT_LIST_LIMIT,
   DEFAULT_LIST_STEP,
@@ -213,7 +214,7 @@ export function TaskReplay({ id }: { id: string }) {
   // 回放只需保留最近的窗口，跳到结尾时不能把全部历史一次性塞进 DOM。
   const rendered = tailWindow(visible, eventLimit);
   const doneCount = [...stepStates.values()].filter(
-    (s) => s === "approved" || s === "skipped").length;
+    (s) => isDoneStatus(s)).length;
   const progress = replaySteps.length
     ? Math.round((doneCount / replaySteps.length) * 100) : 0;
   const playbackTime = current?.ts || task?.created_at || null;

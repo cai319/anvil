@@ -58,6 +58,18 @@ def _step(conn, wid, sid, *, status="pending", role="dev"):
     conn.commit()
 
 
+def _slice(conn, wid, sid, *, step_id=None, status="pending"):
+    now = now_iso()
+    conn.execute(
+        "INSERT INTO workflow_slices (id,workflow_id,slice_id,step_id,"
+        "logical_step_id,slice_kind,title,role_slug,status,created_at,updated_at) "
+        "VALUES (?,?,?,?,?,'flat',?,'dev',?,?,?)",
+        (f"{wid}:{sid}", wid, sid, step_id or sid, step_id or sid,
+         sid, status, now, now),
+    )
+    conn.commit()
+
+
 def _child(conn, cid, parent="T1", *, status="todo", type_="delegation",
            parent_workflow_id=None):
     now = now_iso()
@@ -344,6 +356,45 @@ def test_acceptance_excludes_current_workflow_and_accepts_task_step(conn, monkey
         workflow_id="W1", exclude_workflow_id="W1")
 
     assert readiness.ready is True
+
+
+def test_acceptance_siblings_fall_back_when_slices_lag_steps(conn, monkeypatch):
+    """A stale Slice mirror must not unblock acceptance: fall back to steps."""
+    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
+    _task(conn)
+    _workflow(conn, "W1", status="running",
+              definition={"steps": [{"id": "S3", "accepts_task": True}]})
+    _step(conn, "W1", "S1", status="approved")
+    _step(conn, "W1", "S2", status="approved")
+    _step(conn, "W1", "S3", status="pending")
+    _slice(conn, "W1", "S1", status="running")
+    _slice(conn, "W1", "S2", status="approved")
+    _slice(conn, "W1", "S3", status="pending")
+
+    readiness = evaluate_task_readiness(
+        conn, "T1", ReadinessPhase.ACCEPTANCE,
+        workflow_id="W1", exclude_workflow_id="W1")
+
+    assert _codes(readiness) == []
+
+
+def test_acceptance_siblings_use_canonical_slices_without_step_rows(
+        conn, monkeypatch):
+    """Converted v5 rows keep readiness truthful after workflow_steps removal."""
+    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
+    _task(conn)
+    _workflow(conn, "W1", status="running",
+              definition={"steps": [{"id": "S3", "accepts_task": True}]})
+    _slice(conn, "W1", "S1", status="running")
+    _slice(conn, "W1", "S2", status="approved")
+    _slice(conn, "W1", "S3", status="pending")
+
+    readiness = evaluate_task_readiness(
+        conn, "T1", ReadinessPhase.ACCEPTANCE,
+        workflow_id="W1", exclude_workflow_id="W1")
+
+    assert _codes(readiness) == ["sibling_steps_incomplete"]
+    assert "S1 (running)" in readiness.blockers[0].message
 
 
 def test_acceptance_reports_incomplete_sibling_steps(conn, monkeypatch):

@@ -26,6 +26,16 @@ describe("parseSlicesResponse", () => {
     expect(parsed.slices).toEqual([]);
   });
 
+  it("keeps the server-computed progress summary", () => {
+    const parsed = parseSlicesResponse({
+      workflow_id: "W1", task_id: "T1",
+      done_count: 2, total_count: 3, aggregate_status: "approved",
+    });
+    expect(parsed.done_count).toBe(2);
+    expect(parsed.total_count).toBe(3);
+    expect(parsed.aggregate_status).toBe("approved");
+  });
+
   it("drops non-object slice entries instead of crashing the view", () => {
     const parsed = parseSlicesResponse({
       workflow_id: "W1",

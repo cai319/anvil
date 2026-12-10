@@ -3,6 +3,7 @@
  *
  * 与 React 解耦，既能在 `useMemo` 里复用稳定引用，也能被 vitest 直接覆盖。
  */
+import { isDoneStatus } from "../../stepProgress";
 import type { TaskTab } from "../../taskTab";
 
 export interface TabBadge {
@@ -54,10 +55,10 @@ export function taskTabBadges(
     badges.chat = { text: String(input.timelineLength) };
   }
   if (input.workflow) {
-    const approved = input.workflow.steps
-      .filter((step) => step.status === "approved").length;
+    const done = input.workflow.steps
+      .filter((step) => isDoneStatus(step.status)).length;
     badges.workflow = {
-      text: `${approved}/${input.workflow.steps.length}`,
+      text: `${done}/${input.workflow.steps.length}`,
     };
   }
   if (input.deliverables) {

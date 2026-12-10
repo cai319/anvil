@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 
 from .constants import _add_column, _has_column, _set_setting, _setting
 from .v18x_split_plan import ensure_split_plan_expand
+
+logger = logging.getLogger("anvil.db.v18x_expand")
 
 
 _EXECUTION_SCHEMA = (
@@ -609,6 +612,12 @@ def sync_flat_slice(conn: sqlite3.Connection, workflow_id: str,
              workflow_id, slice_id),
         )
     except sqlite3.OperationalError:
+        # Never fail the hot lifecycle write, but make the lag observable:
+        # readers of workflow_slices would otherwise show a stale status.
+        logger.warning(
+            "sync_flat_slice skipped workflow=%s slice=%s: canonical Slice "
+            "table unavailable or schema not initialized",
+            workflow_id, slice_id, exc_info=True)
         return
 
 

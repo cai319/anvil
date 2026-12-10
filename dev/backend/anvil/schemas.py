@@ -532,6 +532,10 @@ class WorkflowSlicesOut(BaseModel):
     loops: list[WorkflowLoopOut] = Field(default_factory=list)
     cycles: list[WorkflowCycleOut] = Field(default_factory=list)
     slices: list[WorkflowSliceOut] = Field(default_factory=list)
+    # Canonical progress computed once by the read model.
+    done_count: int = 0
+    total_count: int = 0
+    aggregate_status: str = "pending"
 
 
 class WorkflowOut(BaseModel):

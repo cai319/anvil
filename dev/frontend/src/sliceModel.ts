@@ -6,6 +6,8 @@
  * 独立验证，不依赖 React。
  */
 
+import { aggregateStatus, countDone } from "./stepProgress";
+
 export const LOOP_TERM = "循环";
 export const CYCLE_TERM = "迭代";
 export const SLICE_TERM = "块";
@@ -59,10 +61,11 @@ interface SlicesResponse {
   loops: LoopView[];
   cycles: CycleView[];
   slices: SliceView[];
+  done_count?: number;
+  total_count?: number;
+  aggregate_status?: string;
 }
 
-const DONE_STATUSES = new Set(["approved", "skipped"]);
-const PRIORITY = ["failed", "rejected", "running", "submitted"] as const;
 const KINDS = new Set<SliceKind>(["plain", "loop_body", "loop_header"]);
 
 function text(value: unknown): string {
@@ -77,9 +80,7 @@ function isSliceRecord(value: unknown): value is Record<string, unknown> & { ste
   return isRecord(value) && typeof value.step_id === "string";
 }
 
-export function isSliceDone(status: unknown): boolean {
-  return DONE_STATUSES.has(text(status));
-}
+export { isDoneStatus as isSliceDone, aggregateStatus as aggregateSliceStatus } from "./stepProgress";
 
 export function sliceCycleKey(slice: Pick<SliceView, "step_id" | "cycle_key">): string {
   return text(slice.cycle_key) || slice.step_id;
@@ -93,20 +94,6 @@ export function sliceKindOf(slice: Pick<SliceView, "loop_id" | "slice_kind">): S
   const kind = text(slice.slice_kind);
   if (KINDS.has(kind as SliceKind)) return kind as SliceKind;
   return text(slice.loop_id) ? "loop_body" : "plain";
-}
-
-/** cycle/loop 状态聚合：失败/驳回/进行中/待审核优先于“全部完成”。 */
-export function aggregateSliceStatus(statuses: unknown[]): string {
-  const values = statuses.map((s) => text(s) || "pending");
-  for (const wanted of PRIORITY) {
-    if (values.includes(wanted)) return wanted;
-  }
-  if (values.length > 0 && values.every((s) => DONE_STATUSES.has(s))) return "approved";
-  return "pending";
-}
-
-function countDone(slices: SliceView[]): number {
-  return slices.filter((s) => isSliceDone(s.status)).length;
 }
 
 function countPendingDecisions(slices: SliceView[]): number {
@@ -131,7 +118,7 @@ export function groupSlicesByCycle(slices: SliceView[]): CycleView[] {
       cycle_key: key,
       title: items.map((s) => text(s.title)).find(Boolean) ?? null,
       loop_id: items.map((s) => text(s.loop_id)).find(Boolean) ?? null,
-      status: aggregateSliceStatus(items.map((s) => s.status)),
+      status: aggregateStatus(items.map((s) => s.status)),
       slice_count: items.length,
       done_count: countDone(items),
       pending_decision_count: countPendingDecisions(items),
@@ -165,7 +152,7 @@ export function groupSlicesByLoop(slices: SliceView[]): LoopView[] {
     }
     return {
       loop_id: loopId,
-      status: aggregateSliceStatus(items.map((s) => s.status)),
+      status: aggregateStatus(items.map((s) => s.status)),
       cycles,
       body,
       concurrency: "serial",
@@ -188,6 +175,9 @@ export function parseSlicesResponse(payload: unknown): SlicesResponse {
     loops: (Array.isArray(data.loops) ? data.loops.filter(isRecord) : []) as unknown as LoopView[],
     cycles: (Array.isArray(data.cycles) ? data.cycles.filter(isRecord) : []) as unknown as CycleView[],
     slices,
+    done_count: typeof data.done_count === "number" ? data.done_count : undefined,
+    total_count: typeof data.total_count === "number" ? data.total_count : undefined,
+    aggregate_status: text(data.aggregate_status) || undefined,
   };
 }
 

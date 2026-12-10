@@ -16,6 +16,7 @@ import type {
   ExecutionSlice,
   ExecutionSlicesResponse,
 } from "./api/workflows";
+import { isDoneStatus } from "./stepProgress";
 
 export const EXEC_CYCLE_TERM = "迭代";
 export const EXEC_SLICE_TERM = "块";
@@ -42,7 +43,6 @@ export const EXEC_STATUS_META: Record<string, StatusMeta> = {
 };
 
 const ACTIVE_STATUSES = new Set(["running", "submitted", "rejected", "failed"]);
-const DONE_STATUSES = new Set(["approved", "done", "skipped"]);
 
 export function executionStatusMeta(status: unknown): StatusMeta {
   const key = text(status);
@@ -293,9 +293,10 @@ function toSliceView(slice: ExecutionSlice): ExecutionSliceView {
 function toCycleView(cycle: ExecutionCycle,
                      slices: ExecutionSliceView[]): ExecutionCycleView {
   const raw = cycle as unknown as Record<string, unknown>;
-  const doneCount = slices.length > 0
-    ? slices.filter((slice) => DONE_STATUSES.has(slice.status)).length
-    : count(cycle.done_count);
+  const serverDone = countOrNull(cycle.done_count);
+  const serverSliceCount = countOrNull(cycle.slice_count);
+  const doneCount = serverDone
+    ?? slices.filter((slice) => isDoneStatus(slice.status)).length;
   return {
     cycleId: text(cycle.cycle_id),
     cycleKey: textOrNull(cycle.cycle_key),
@@ -303,7 +304,7 @@ function toCycleView(cycle: ExecutionCycle,
     title: textOrNull(cycle.title),
     state: text(cycle.state) || "published",
     status: text(cycle.status) || "pending",
-    sliceCount: slices.length || count(cycle.slice_count),
+    sliceCount: serverSliceCount ?? slices.length,
     doneCount,
     entrySliceId: textOrNull(cycle.entry_slice_id),
     entryLogicalStepId: textOrNull(cycle.entry_logical_step_id),
@@ -355,7 +356,7 @@ function computePhase(totalCycles: number, totalSlices: number,
                       slices: ExecutionSliceView[]): ExecutionPhase {
   if (totalCycles === 0 && totalSlices === 0) return "empty";
   if (slices.some((slice) => ACTIVE_STATUSES.has(slice.status))) return "running";
-  if (slices.length > 0 && slices.every((slice) => DONE_STATUSES.has(slice.status))) {
+  if (slices.length > 0 && slices.every((slice) => isDoneStatus(slice.status))) {
     return "done";
   }
   return "published";

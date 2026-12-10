@@ -9,6 +9,7 @@ import time
 from contextlib import contextmanager
 
 from .. import config
+from ..status_vocab import STEP_DONE_STATUSES as STEP_DONE
 from ..util import ConflictError, jloads, now_iso
 from ..workflow_payload import normalize_weight, normalize_workflow_payload
 from . import leases, ledger, workflow_state
@@ -16,9 +17,6 @@ from .mention_intent import MentionContext
 
 # 保持原有 logger 名称，拆分不改变日志通道。
 logger = logging.getLogger("anvil.services.workflow")
-
-
-STEP_DONE = ("approved", "skipped")
 
 
 def definition_accepts_task_ids(definition: dict | None) -> set[str]:

@@ -3,6 +3,7 @@ import type { WorkflowStepStatus } from "./generated/statusVocabulary";
 import {
   TONE_BG, TONE_COLOR, workflowSliceState, workflowStepTone, type StatusTone,
 } from "./roleStatus";
+import { isDoneStatus } from "./stepProgress";
 
 function stepMeta(label: string, status: WorkflowStepStatus) {
   const tone = workflowStepTone(status);
@@ -94,10 +95,6 @@ export function displayStepMeta(
     return WAITING_WAKE_META;
   }
   return STATUS_META[step.status];
-}
-
-function isDoneStatus(status: WorkflowStepStatus): boolean {
-  return status === "approved" || status === "skipped";
 }
 
 /** loop header 是聚合节点，不是 slice/步骤；展示与计数时应排除。 */

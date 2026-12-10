@@ -160,6 +160,9 @@ def test_converted_v5_status_follows_canonical_slice_rows(converted):
         body = slices_service.read_model(conn, "W1")
     finally:
         conn.close()
+    assert body["done_count"] == 2
+    assert body["total_count"] == len(body["slices"])
+    assert body["aggregate_status"] == "pending"
     cycles = {cycle["cycle_key"]: cycle for cycle in body["cycles"]}
     assert cycles["C1"]["status"] == "approved"
     assert cycles["C1"]["done_count"] == 2

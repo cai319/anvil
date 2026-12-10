@@ -110,6 +110,8 @@ def test_flat_slices_have_null_cycle_and_no_synthesized_cycle(tmp_path):
         assert cycles["cycles"] == []
         assert cycles["loops"] == []
         payload = execution_read_model.list_slices(conn, wf["id"])
+        assert payload["summary"] == {
+            "done_count": 0, "total_count": 1, "aggregate_status": "pending"}
         assert len(payload["slices"]) == 1
         flat = payload["slices"][0]
         assert flat["slice_id"] == "S1"

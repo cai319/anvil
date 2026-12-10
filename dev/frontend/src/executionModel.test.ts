@@ -117,6 +117,14 @@ describe("empty / published / running states", () => {
     ]);
     expect(view.phase).toBe("done");
   });
+
+  it("does not treat the legacy done token as a slice status", () => {
+    const view = board([cycle()], [
+      slice({ status: "approved" }),
+      slice({ slice_id: "sl_verify", status: "done" }),
+    ]);
+    expect(view.phase).not.toBe("done");
+  });
 });
 
 describe("canonical cycle/slice grouping", () => {

@@ -1,5 +1,6 @@
 import type { RoleRuntimeStatus, Task, Workflow, WorkflowStep } from "./api/client";
 import type { RunStatus, TaskRoleState, WorkflowStepStatus } from "./generated/statusVocabulary";
+import { isDoneStatus } from "./stepProgress";
 
 /** 五色语义：橙=处理中，黄=等人工，红=需关注，绿=空闲/成功，灰=未开始/未参与/已结束。 */
 export type StatusTone = "orange" | "yellow" | "red" | "green" | "gray";
@@ -70,7 +71,7 @@ function workflowRoleSignal(
     needsHuman: steps.some((s) => s.status === "failed"
       && s.failure_reason === "rework_exhausted"),
     allDone: steps.length > 0
-      && steps.every((s) => s.status === "approved" || s.status === "skipped"),
+      && steps.every((s) => isDoneStatus(s.status)),
   };
 }
 
@@ -336,8 +337,7 @@ export function workflowSliceState(steps: WorkflowStep[]): {
   if (steps.some((s) => s.status === "submitted")) {
     return { key: "submitted", label: "待审核", tone: "yellow" };
   }
-  if (steps.length > 0
-      && steps.every((s) => s.status === "approved" || s.status === "skipped")) {
+  if (steps.length > 0 && steps.every((s) => isDoneStatus(s.status))) {
     return { key: "done", label: "完成", tone: "green" };
   }
   return { key: "pending", label: "待办", tone: "gray" };

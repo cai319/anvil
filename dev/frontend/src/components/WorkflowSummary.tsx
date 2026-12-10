@@ -15,6 +15,7 @@ import { formatDuration } from "../time";
 import { Icon } from "./Icon";
 import { WEIGHT_META } from "./WorkflowWeightDialog";
 import { delegationMetricItems } from "../delegationObservability";
+import { isDoneStatus } from "../stepProgress";
 
 export function WorkflowSummary({ workflow, taskStatus, metrics, diff, view }: {
   workflow: Workflow;
@@ -26,8 +27,8 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff, view }: {
   // loop header 是聚合节点，不计入块进度。
   const blocks = workflow.steps.filter((s) => s.slice_kind !== "loop_header");
   const total = blocks.length;
-  const approved = blocks.filter((s) => s.status === "approved").length;
-  const percent = total ? Math.round((approved / total) * 100) : 0;
+  const done = blocks.filter((s) => isDoneStatus(s.status)).length;
+  const percent = total ? Math.round((done / total) * 100) : 0;
   const stateLabel = workflowStatusLabel(workflow.status, taskStatus);
   const loopConcurrency = view ? loopConcurrencyEntries(view) : [];
   const parallelLoops = loopConcurrency.filter((entry) => entry.parallel);
@@ -73,7 +74,7 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff, view }: {
         )}
         <div className="wf-summary-progress">
           <span className="wf-summary-bar"><i style={{ width: `${percent}%` }} /></span>
-          <span className="wf-summary-count"><strong>{approved}</strong> / {total} 步完成</span>
+          <span className="wf-summary-count"><strong>{done}</strong> / {total} 步完成</span>
         </div>
         <div className="wf-summary-pills">
           {counts.map(({ status, count }) => (
