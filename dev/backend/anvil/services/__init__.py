@@ -11,7 +11,8 @@ from __future__ import annotations
 import importlib
 
 _MODULES = frozenset({
-    "actions", "agent_inbox", "artifact_gate", "artifact_sync", "board",
+    "actions", "agent_inbox", "artifact_gate", "artifact_sync",
+    "blocker_escalation", "board",
     "check_ledger", "child_handoff", "child_tasks", "clarification", "compat",
     "context_assembler", "context_engine", "context_explain",
     "context_manifest", "context_packet", "context_router", "daemon",

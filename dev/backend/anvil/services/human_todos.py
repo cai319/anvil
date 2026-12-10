@@ -62,6 +62,10 @@ VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
     ("l1_gate", "rsi_candidate", "approve"),
     ("l1_gate", "runtime_proposal", "transition"),
     ("l2_request", "mention", "reply"),
+    # #307: one escalation per blocker. The blocker is the object; L2 appears
+    # in the human inbox, L3 stays on the governance surface.
+    ("l2_request", "blocker", "escalate"),
+    ("l3_ops", "blocker", "escalate"),
     ("l4_notice", "mention", "acknowledge_notice"),
     ("l4_notice", "task", "acknowledge_notice"),
     ("l3_ops", "run", "repair"),
@@ -291,6 +295,7 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
     stamp = now or now_iso()
     refs = [dict(item) for item in (evidence_refs or [])]
     fields = {
+        "kind": validated.value,
         "blocking": _default_blocking(validated, blocking),
         "title": str(title or ""),
         "context_json": jdumps(context),
@@ -331,14 +336,15 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
         if effective_due is None:
             effective_due = _sla_due_at(validated, action, context, stamp)
         conn.execute(
-            "UPDATE human_todos SET state=?, blocking=?, title=?, context=?, "
-            "expected_action=?, evidence_refs_json=?, provenance=?, task_id=?, "
-            "due_at=?, resolved_at=NULL, resolved_by=NULL, superseded_by=NULL, "
-            "updated_at=? WHERE id=?",
-            (HumanTodoState.OPEN.value, int(fields["blocking"]),
-             fields["title"], fields["context_json"], fields["expected_action"],
-             fields["evidence_refs_json"], fields["provenance"], kept_task_id,
-             effective_due, stamp, existing["id"]))
+            "UPDATE human_todos SET state=?, kind=?, blocking=?, title=?, "
+            "context=?, expected_action=?, evidence_refs_json=?, provenance=?, "
+            "task_id=?, due_at=?, resolved_at=NULL, resolved_by=NULL, "
+            "superseded_by=NULL, updated_at=? WHERE id=?",
+            (HumanTodoState.OPEN.value, validated.value,
+             int(fields["blocking"]), fields["title"], fields["context_json"],
+             fields["expected_action"], fields["evidence_refs_json"],
+             fields["provenance"], kept_task_id, effective_due, stamp,
+             existing["id"]))
         reopened = _by_id(conn, existing["id"])
         _audit(conn, "human_todo.updated", reopened, now=stamp,
                extra={"reopened": True, "previous_state": state.value})
@@ -354,6 +360,7 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
 def _refresh_open(conn: sqlite3.Connection, existing: sqlite3.Row,
                   fields: dict, stamp: str) -> HumanTodo:
     current = {
+        "kind": str(existing["kind"]),
         "blocking": bool(existing["blocking"]),
         "title": str(existing["title"] or ""),
         "context": str(existing["context"] or "null"),
@@ -1481,6 +1488,11 @@ def _terminal_reason(conn: sqlite3.Connection, object_type: str, object_id: str,
             return "task_terminal"
     elif object_type in ("clarification", "task"):
         if _task_is_terminal(conn, str(object_id)):
+            return "task_terminal"
+    elif object_type == "blocker":
+        # #307: a blocker escalation dies with its task. The composite
+        # object_id is not a task id, so use the todo's task_id column.
+        if task_id and _task_is_terminal(conn, str(task_id)):
             return "task_terminal"
     elif object_type in ("lesson", "proposal", "rsi_candidate",
                          "runtime_proposal", "action_card", "sandbox_job"):
