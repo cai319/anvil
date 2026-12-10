@@ -120,8 +120,34 @@ class ClaudeCodeCanaryAdapter:
             + tail).strip()
 
 
-def _has_successful_command_event(output: str) -> bool:
-    """Codex JSONL 中是否出现写入了 canary 标记的成功命令事件。"""
+def _host_system() -> str:
+    """宿主 OS 名；独立成函数便于测试注入 Windows 语义。"""
+    return platform.system()
+
+
+def _is_windows_system(system: str | None = None) -> bool:
+    os_name = _host_system() if system is None else system
+    return str(os_name or "").strip().lower() == "windows"
+
+
+def marker_command(nonce: str, *, system: str | None = None) -> str:
+    """写 nonce 标记的 shell 命令（prompt 与测试共用唯一来源）。
+
+    Codex CLI 的 shell 工具在 Windows 上是 PowerShell，没有 ``printf``；
+    必须改用 ``Set-Content`` 才能真正写出文件。其它平台保持 POSIX 形式。
+    默认按宿主 OS 选择——运行时金丝雀在 Windows 上经原生进程后端启动，
+    Codex 的 shell 工具随之为 PowerShell。
+    """
+    marker = f"{MARKER_PREFIX}{nonce}"
+    if _is_windows_system(system):
+        return (f"Set-Content -LiteralPath {marker} -Value {nonce} "
+                f"-NoNewline -Encoding ascii")
+    return f"printf %s {nonce} > {marker}"
+
+
+def _command_execution_items(output: str) -> list[dict]:
+    """解析 Codex JSONL 中已完成的 command_execution 事件。"""
+    items: list[dict] = []
     for line in (output or "").splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -133,16 +159,42 @@ def _has_successful_command_event(output: str) -> bool:
         if not isinstance(event, dict) or event.get("type") != "item.completed":
             continue
         item = event.get("item")
-        if not isinstance(item, dict) or item.get("type") != "command_execution":
+        if isinstance(item, dict) and item.get("type") == "command_execution":
+            items.append(item)
+    return items
+
+
+def _command_text(item: dict) -> str:
+    command = item.get("command")
+    if isinstance(command, (list, tuple)):
+        command = " ".join(str(part) for part in command)
+    return str(command or "")
+
+
+def _is_successful_command_item(item: dict) -> bool:
+    return item.get("status") == "completed" and item.get("exit_code") == 0
+
+
+def _has_successful_command_event(output: str) -> bool:
+    """Codex JSONL 中是否出现写入了 canary 标记的成功命令事件。"""
+    return any(
+        _is_successful_command_item(item) and MARKER_PREFIX in _command_text(item)
+        for item in _command_execution_items(output))
+
+
+def _failed_canary_command_item(output: str) -> dict | None:
+    """命令确实执行、但未成功完成的 canary command 事件（诊断用）。
+
+    与"没调用 shell 工具"区分开：事件存在说明模型调用了工具，只是命令
+    （非零退出或状态未完成）没有写出标记文件。
+    """
+    for item in _command_execution_items(output):
+        if MARKER_PREFIX not in _command_text(item):
             continue
-        if item.get("status") != "completed" or item.get("exit_code") != 0:
+        if _is_successful_command_item(item):
             continue
-        command = item.get("command")
-        if isinstance(command, (list, tuple)):
-            command = " ".join(str(part) for part in command)
-        if MARKER_PREFIX in str(command or ""):
-            return True
-    return False
+        return item
+    return None
 
 
 class CodexCanaryAdapter:
@@ -155,9 +207,11 @@ class CodexCanaryAdapter:
 
     def command(self, executable: str, *, nonce: str,
                 definition: dict | None = None) -> list[str]:
+        shell_label = ("PowerShell command" if _is_windows_system()
+                       else "shell command")
         prompt = (
-            "Use the shell tool to run exactly this shell command once: "
-            f"`printf %s {nonce} > {MARKER_PREFIX}{nonce}`. "
+            f"Use the shell tool to run exactly this {shell_label} once: "
+            f"`{marker_command(nonce)}`. "
             "Do not create the file by any other means and do not use apply_patch "
             "or other tools. After it succeeds, reply DONE."
         )
@@ -186,6 +240,21 @@ class CodexCanaryAdapter:
             return True, "shell command executed inside the sandbox"
         tail = _tail(output)
         if not marker_ok:
+            # 先看工具是否其实被调用：命令事件存在但失败，说明是命令执行失败，
+            # 而不是模型没调用 shell 工具的静默降级。
+            failed = _failed_canary_command_item(output)
+            if failed is not None:
+                status = failed.get("status") or "incomplete"
+                return False, (
+                    "the shell tool ran the canary command but it failed "
+                    f"(status={status}, exit_code={failed.get('exit_code')}); "
+                    f"the marker was not written. {tail}").strip()
+            if command_ok:
+                # 事件自报成功却没有标记文件：副作用与证据矛盾，仍判失败。
+                return False, (
+                    "a successful command_execution event was reported but the "
+                    f"marker {MARKER_PREFIX}{nonce} is missing; treat the runtime "
+                    f"as unavailable. {tail}").strip()
             if returncode not in (None, 0):
                 return False, (
                     f"runtime exited {returncode}; the shell tool did not produce "
