@@ -100,6 +100,52 @@ EXPECTED_FINDING_STATUSES = (
     "withdrawn",
 )
 
+# S5 (#315): inbox kinds are part of the shared vocabulary. The labels and
+# buckets are the UI contract, pinned here independently of status_vocab.
+EXPECTED_INBOX_KINDS = (
+    "review",
+    "delegation",
+    "delegation_request",
+    "mention",
+    "notification",
+    "draft",
+    "lesson",
+    "proposal",
+    "gate",
+    "decision",
+    "action",
+    "finding",
+    "rsi_candidate",
+    "runtime_proposal",
+    "poc_job",
+    "slice_decision",
+    "governance_block",
+    "blocker",
+    "clarification",
+)
+
+EXPECTED_INBOX_KIND_META = {
+    "review": ("评审", "decide"),
+    "delegation": ("验收", "decide"),
+    "delegation_request": ("待委派", "follow"),
+    "mention": ("@我", "respond"),
+    "notification": ("通知", "notice"),
+    "draft": ("草案", "decide"),
+    "lesson": ("经验", "decide"),
+    "proposal": ("提案", "decide"),
+    "gate": ("审核门", "decide"),
+    "decision": ("决策", "decide"),
+    "slice_decision": ("待决策", "decide"),
+    "clarification": ("简报", "decide"),
+    "action": ("操作", "decide"),
+    "finding": ("问题板", "decide"),
+    "governance_block": ("阻塞", "follow"),
+    "blocker": ("阻塞升级", "follow"),
+    "rsi_candidate": ("角色演化", "follow"),
+    "runtime_proposal": ("运行时", "follow"),
+    "poc_job": ("PoC", "decide"),
+}
+
 
 def test_backend_vocabulary_pins_the_contract():
     assert status_vocab.TASK_STATUSES == EXPECTED_TASK_STATUSES
@@ -113,8 +159,23 @@ def test_backend_vocabulary_pins_the_contract():
     assert status_vocab.DISPATCH_STATUSES == EXPECTED_DISPATCH_STATUSES
     assert status_vocab.FINDING_STATUSES == EXPECTED_FINDING_STATUSES
     assert status_vocab.MENTION_STATES == EXPECTED_MENTION_STATES
+    assert status_vocab.INBOX_KINDS == EXPECTED_INBOX_KINDS
     assert tuple(s.value for s in status_vocab.MentionState) == (
         EXPECTED_MENTION_STATES)
+    assert tuple(k.value for k in status_vocab.InboxKind) == (
+        EXPECTED_INBOX_KINDS)
+
+
+def test_inbox_kind_metadata_pins_label_and_bucket():
+    """S5: the per-kind label/bucket table lives in the backend vocabulary."""
+    actual = {
+        kind.value: (meta.label, meta.bucket.value)
+        for kind, meta in status_vocab.INBOX_KIND_META.items()
+    }
+    assert actual == EXPECTED_INBOX_KIND_META
+    assert set(status_vocab.INBOX_KIND_META) == set(status_vocab.InboxKind)
+    assert set(status_vocab.INBOX_BUCKETS) == {
+        "decide", "respond", "follow", "notice"}
 
 
 def test_findings_service_uses_the_single_source():
@@ -194,5 +255,14 @@ def test_generated_frontend_vocabulary_is_checked_in_and_current():
         + EXPECTED_DISPATCH_STATUSES
         + EXPECTED_FINDING_STATUSES
         + EXPECTED_MENTION_STATES
+        + EXPECTED_INBOX_KINDS
     ):
         assert f'"{value}"' in generated, value
+
+
+def test_generated_frontend_inbox_kind_metadata_is_checked_in_and_current():
+    generated = FRONTEND_PATH.read_text(encoding="utf-8")
+    for kind, (label, bucket) in EXPECTED_INBOX_KIND_META.items():
+        assert f'"label": "{label}"' in generated, kind
+        assert f'"bucket": "{bucket}"' in generated, kind
+        assert generated.count(f'"{kind}": {{') == 1, kind
