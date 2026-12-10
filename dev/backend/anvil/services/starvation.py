@@ -101,6 +101,12 @@ def _decode(row) -> dict:
     ref = record.get("failure_log_tail_ref")
     if isinstance(ref, str):
         record["failure_log_tail_ref"] = jloads(ref, None)
+    # #306: structured claim-denial facts (same object as the HTTP 409).
+    facts = record.get("gate_facts_json")
+    if isinstance(facts, str):
+        record["gate_facts"] = jloads(facts, None)
+    elif "gate_facts" not in record:
+        record["gate_facts"] = None
     return record
 
 
@@ -153,6 +159,7 @@ def _legacy_record(conn: sqlite3.Connection, task_id: str) -> dict | None:
         "alert_state": "alerted" if alerted_at else "pending",
         "alerted_at": alerted_at,
         "last_alert_reason_hash": rh if alerted_at else None,
+        "gate_facts": None,
     }
 
 
@@ -232,8 +239,14 @@ def _upsert_legacy_gate(conn: sqlite3.Connection, task_id: str, reason: str,
 
 def observe_gate(conn: sqlite3.Connection, task_id: str, reason: str,
                  now: str | None = None, *,
-                 blocker_fingerprint: str | None = None) -> dict | None:
-    """Record that a governance gate denied the claim/wake (run never started)."""
+                 blocker_fingerprint: str | None = None,
+                 facts: dict | None = None) -> dict | None:
+    """Record that a governance gate denied the claim/wake (run never started).
+
+    ``facts`` is the structured claim-denial object (#306). It is stored verbatim
+    so the visible alert and the HTTP 409 explain the same pool/count/limit/
+    occupants, without either side parsing the prose ``reason``.
+    """
     stamp = now or now_iso()
     reason = _normalize_reason(reason)
     if not _task_is_blockable(conn, task_id):
@@ -249,21 +262,25 @@ def observe_gate(conn: sqlite3.Connection, task_id: str, reason: str,
         existing, kind="gate", reason=reason, stamp=stamp)
     gate_blocked_at = (existing or {}).get("gate_blocked_at") or first_seen
     kind = "both" if (existing or {}).get("last_run_failed_at") else "gate"
+    facts_json = (jdumps(facts) if facts is not None
+                  else (existing or {}).get("gate_facts_json"))
     if existing is None:
         conn.execute(
             "INSERT INTO task_blockage "
             "(task_id, blocker_fingerprint, kind, reason, reason_hash, "
-            " reason_history_json, first_seen_at, last_seen_at, gate_blocked_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?)",
+            " reason_history_json, first_seen_at, last_seen_at, gate_blocked_at, "
+            " gate_facts_json) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
             (task_id, fingerprint, kind, reason, rh, jdumps(history),
-             first_seen, stamp, gate_blocked_at))
+             first_seen, stamp, gate_blocked_at, facts_json))
     else:
         conn.execute(
             "UPDATE task_blockage SET kind=?, reason=?, reason_hash=?, "
             "reason_history_json=?, first_seen_at=?, last_seen_at=?, "
-            "gate_blocked_at=? WHERE task_id=? AND blocker_fingerprint=?",
+            "gate_blocked_at=?, gate_facts_json=? "
+            "WHERE task_id=? AND blocker_fingerprint=?",
             (kind, reason, rh, jdumps(history), first_seen, stamp,
-             gate_blocked_at, task_id, fingerprint))
+             gate_blocked_at, facts_json, task_id, fingerprint))
     _upsert_legacy_gate(conn, task_id, reason, first_seen, stamp)
     return get(conn, task_id, blocker_fingerprint=fingerprint)
 
@@ -426,6 +443,27 @@ def alert_recipients(conn: sqlite3.Connection, child: dict) -> list[str]:
     return out
 
 
+def render_claim_denial(facts: dict | None) -> str:
+    """Human-readable sentence built from structured claim-denial facts.
+
+    Shared with the HTTP adapter (it returns the same ``facts`` object); any
+    surface that needs prose must use this function rather than parsing the
+    reason string.
+    """
+    if not facts:
+        return ""
+    occupants = facts.get("occupants") or {}
+    message = str(facts.get("message") or "").strip()
+    summary = (
+        f"[work_class={facts.get('work_class') or '-'} "
+        f"pool={facts.get('pool_name') or facts.get('pool') or '-'} "
+        f"current={facts.get('current')} limit={facts.get('limit')} "
+        f"occupants(roles)={','.join(occupants.get('roles') or []) or '-'} "
+        f"occupants(runtimes)={','.join(occupants.get('runtimes') or []) or '-'}]"
+    )
+    return f"{message} {summary}".strip() if message else summary
+
+
 def _emit_mention(conn: sqlite3.Connection, child: dict, target: str,
                   message: str) -> None:
     """在父任务时间线写一条 system mention，进入目标角色的拉取式 inbox。"""
@@ -468,6 +506,10 @@ def maybe_alert(conn: sqlite3.Connection, task_id: str,
         return False
 
     reason = rec.get("reason") or "blocked by governance"
+    # #306: the alert renders the structured claim denial stored from the gate.
+    # Both surfaces (HTTP 409 and this alert) read the same facts object.
+    facts = rec.get("gate_facts")
+    denial_text = render_claim_denial(facts) or reason
     failure_class = rec.get("last_failure_class")
     log_tail_ref = rec.get("failure_log_tail_ref")
     step = child.get("parent_step_id")
@@ -477,7 +519,7 @@ def maybe_alert(conn: sqlite3.Connection, task_id: str,
     message = (
         f"[委派被治理阻塞] 子任务 {task_id}《{child.get('title') or ''}》"
         f"已阻塞约 {int(elapsed)} 秒，父步骤 {step} 正在等待。"
-        f"原因：{reason}{suffix}。请检查并发/预算/冻结闸门，必要时调整任务优先级。")
+        f"原因：{denial_text}{suffix}。请检查并发/预算/冻结闸门，必要时调整任务优先级。")
     for role in recipients:
         _emit_mention(conn, child, role, message)
     ledger.emit_audit(
@@ -490,6 +532,7 @@ def maybe_alert(conn: sqlite3.Connection, task_id: str,
             "alerted_roles": recipients,
             "failure_class": failure_class,
             "failure_log_tail_ref": log_tail_ref,
+            "claim_denial": facts,
         }))
     stamp_iso = stamp.isoformat()
     fingerprint = rec.get("blocker_fingerprint") or DEFAULT_FINGERPRINT

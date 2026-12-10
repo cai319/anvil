@@ -15,6 +15,34 @@ from . import ledger
 # 四层闸门的默认值（design §5.6）。仅当 settings 中显式写入时覆盖。
 DEFAULT_MAX_PARALLEL_SYSTEM = 6
 DEFAULT_MAX_PARALLEL_RUNTIME = 4
+# 认领工作类别（#306）。默认 execution；closeout/verification 使用保留额度。
+WORK_CLASS_EXECUTION = "execution"
+WORK_CLASS_CLOSEOUT = "closeout"
+WORK_CLASS_VERIFICATION = "verification"
+WORK_CLASSES = (
+    WORK_CLASS_EXECUTION, WORK_CLASS_CLOSEOUT, WORK_CLASS_VERIFICATION)
+# 非 execution 工作可用的保留槽位：execution 保持原有 limit 不变，
+# closeout/verification 可在角色/运行时级额外使用 `reserve` 个槽位，避免短收尾
+# 被长执行切片饿死。保留数可设为 0（关掉保留）；系统级上限不扩展，对所有
+# 工作类别一视同仁。这样 execution 的默认行为完全不变。
+DEFAULT_CLOSEOUT_RESERVE_ROLE = 1
+DEFAULT_CLOSEOUT_RESERVE_RUNTIME = 1
+# 可以占用保留槽位的工作类别。
+RESERVED_WORK_CLASSES = frozenset({WORK_CLASS_CLOSEOUT, WORK_CLASS_VERIFICATION})
+
+
+class ClaimDenied(ConflictError):
+    """治理闸门拒绝认领，附带结构化事实（HTTP / 告警共用同一份）。
+
+    ``facts`` 至少包含 ``work_class`` / ``pool`` / ``pool_name`` / ``current`` /
+    ``limit`` / ``occupants`` / ``message``。HTTP 适配器直接把它作为 409 的
+    detail 返回；饥饿告警直接读取同一份 facts，不解析人类可读文案。
+    """
+
+    def __init__(self, message: str, facts: dict):
+        super().__init__(message)
+        self.facts = dict(facts or {})
+        self.facts.setdefault("message", message)
 
 
 def get_setting(conn: sqlite3.Connection, key: str, default=None):
@@ -50,6 +78,10 @@ def get_limits(conn: sqlite3.Connection) -> dict:
     return {
         "max_parallel_system": as_int("max_parallel_system", DEFAULT_MAX_PARALLEL_SYSTEM),
         "max_parallel_runtime": as_int("max_parallel_runtime", DEFAULT_MAX_PARALLEL_RUNTIME),
+        "closeout_reserve_role": as_int(
+            "closeout_reserve_role", DEFAULT_CLOSEOUT_RESERVE_ROLE),
+        "closeout_reserve_runtime": as_int(
+            "closeout_reserve_runtime", DEFAULT_CLOSEOUT_RESERVE_RUNTIME),
         "daily_token_budget": daily_budget,
     }
 
@@ -129,6 +161,135 @@ def _role_active_count(conn: sqlite3.Connection, role: str) -> int:
         (role, *run_status.CONCURRENCY_RUN_STATUSES),
     ).fetchone()
     return int(row["n"])
+
+
+def _active_role_rows(conn: sqlite3.Connection):
+    """角色额度统计口径（projecting/running）；created 只是排队项。"""
+    return conn.execute(
+        "SELECT role_slug FROM runs WHERE status IN "
+        f"({run_status.sql_placeholders(run_status.CONCURRENCY_RUN_STATUSES)})",
+        run_status.CONCURRENCY_RUN_STATUSES,
+    ).fetchall()
+
+
+def _pool_occupants(conn: sqlite3.Connection, pool: str, *,
+                    role: str | None = None, runtime_id: str | None = None,
+                    role_definitions: dict[str, dict] | None = None) -> dict:
+    """当前占用该额度池的角色/运行时（供结构化拒绝事实展示）。
+
+    口径与计数保持一致：角色池只看 projecting/running（created 不占角色额度），
+    运行时/系统池看 EXECUTING（含 created）。
+    """
+    if pool == "role":
+        rows = _active_role_rows(conn)
+    else:
+        rows = _active_run_rows(conn)
+    definitions = (role_definitions if role_definitions is not None
+                   else _load_role_definitions(conn))
+    roles: set[str] = set()
+    runtimes: set[str] = set()
+    for r in rows:
+        rrole = r["role_slug"]
+        rrt = _runtime_from_definition(definitions.get(rrole)) if rrole else None
+        if pool == "role" and rrole != role:
+            continue
+        if pool == "runtime" and rrt != runtime_id:
+            continue
+        if rrole:
+            roles.add(str(rrole))
+        if rrt:
+            runtimes.add(str(rrt))
+    return {"roles": sorted(roles), "runtimes": sorted(runtimes)}
+
+
+def _delegation_closeout_signal(conn: sqlite3.Connection, task: dict) -> bool:
+    """委派子任务是否已失去仍在等待它的父执行（可安全推断为 closeout）。
+
+    只在有明确信号时返回 True：父 workflow 已结束，父步骤已 approved/skipped，
+    或父任务已 done/closed。普通执行中的委派（父 step 仍 running）保持
+    execution，绝不靠猜测把工作归到非 execution 类别。
+    """
+    if str(task.get("type") or "").strip().lower() != "delegation":
+        return False
+    try:
+        wf_id = task.get("parent_workflow_id")
+        if wf_id:
+            row = conn.execute(
+                "SELECT status FROM workflows WHERE id=?", (wf_id,)).fetchone()
+            if row is not None and str(row["status"] or "") != "running":
+                return True
+            step_id = task.get("parent_step_id")
+            if step_id:
+                row = conn.execute(
+                    "SELECT status FROM workflow_steps WHERE workflow_id=? "
+                    "AND step_id=?", (wf_id, step_id)).fetchone()
+                if row is not None and str(row["status"] or "") in (
+                        "approved", "skipped"):
+                    return True
+        parent_id = task.get("parent_id")
+        if parent_id:
+            row = conn.execute(
+                "SELECT status FROM tasks WHERE id=?", (parent_id,)).fetchone()
+            if row is not None and str(row["status"] or "") in ("done", "closed"):
+                return True
+    except sqlite3.OperationalError:
+        return False
+    return False
+
+
+def resolve_work_class(conn: sqlite3.Connection, task: dict,
+                       work_class: str | None = None) -> str:
+    """解析认领工作类别：显式值优先，否则安全推断，最终默认 execution。"""
+    if work_class is not None:
+        value = str(work_class).strip().lower()
+        if value not in WORK_CLASSES:
+            raise ClaimDenied(
+                f"unknown work class {work_class!r}; expected one of "
+                f"{', '.join(WORK_CLASSES)}",
+                {"work_class": value, "pool": "invalid", "pool_name": "invalid",
+                 "current": None, "limit": None,
+                 "occupants": {"roles": [], "runtimes": []},
+                 "message": f"unknown work class {work_class!r}"})
+        return value
+    if _delegation_closeout_signal(conn, task):
+        return WORK_CLASS_CLOSEOUT
+    return WORK_CLASS_EXECUTION
+
+
+def _reserved_cap(limit: int | None, reserve: int | None, *,
+                  work_class: str) -> int | None:
+    """角色/运行时额度：execution 用 limit，非 execution 额外加 reserved slots。
+
+    execution 的判定与 #306 之前逐字一致；closeout/verification 在 role/runtime
+    级各多出 ``reserve`` 个槽位（limit<=0 时不扩展，避免“停用”角色被绕过）。
+    系统级不调用本函数，因此保留槽位不豁免系统上限。
+    """
+    if limit is None:
+        return None
+    base = int(limit)
+    if work_class in RESERVED_WORK_CLASSES and base > 0:
+        return base + max(0, int(reserve or 0))
+    return base
+
+
+def _denial_facts(*, work_class: str, pool: str, pool_name: str,
+                  current: int | None, limit: int | None,
+                  occupants: dict | None = None,
+                  detail: str | None = None) -> dict:
+    message = detail or (
+        f"{pool_name} concurrency limit {limit} reached "
+        f"(work class {work_class}, current {current}, "
+        f"occupants roles={','.join((occupants or {}).get('roles') or []) or '-'} "
+        f"runtimes={','.join((occupants or {}).get('runtimes') or []) or '-'})")
+    return {
+        "work_class": work_class,
+        "pool": pool,
+        "pool_name": pool_name,
+        "current": current,
+        "limit": limit,
+        "occupants": occupants or {"roles": [], "runtimes": []},
+        "message": message,
+    }
 
 
 def daily_tokens_used(conn: sqlite3.Connection) -> int:
@@ -281,6 +442,10 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
             ")"
         ).fetchall():
             task_dict = dict(t)
+            # #306: the scheduler and the manual claim share the same claim
+            # decision, including the work class. Delegation closeout work is
+            # inferred from an explicit signal (parent execution already gone).
+            work_class = resolve_work_class(conn, task_dict)
             roles = _assigned_roles(conn, t["id"])
             # 计划先行落板的子任务（有 parent_id）自动按依赖执行；顶层任务仍由人工「派发」触发，
             # 否则新建任务会绕过 Cindy 规划直接开跑。
@@ -291,12 +456,14 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                     continue
                 woke = False
                 blocked: list[str] = []
+                blocked_facts: list[dict] = []
                 for role in roles:
                     denial = _claim_denial(
-                        conn, task_dict, role,
+                        conn, task_dict, role, work_class=work_class,
                         role_definitions=role_definitions)
                     if denial is not None:
                         blocked.append(f"{role}: {denial}")
+                        blocked_facts.append({"role": role, **denial.facts})
                         continue
                     # #303: the scheduler and the manual claim share this one
                     # decision surface. While the flag is off the decision is
@@ -313,15 +480,22 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                 if not woke:
                     reason = ("; ".join(blocked)
                               or "assigned roles blocked by governance gates")
+                    payload: dict = {"reason": reason, "work_class": work_class}
+                    if blocked_facts:
+                        # Structured claim-denial facts: the alert and the HTTP
+                        # error render this same object, never parse the prose.
+                        payload["claim_denials"] = blocked_facts
                     ledger.emit_audit(
                         conn, role_slug=None,
                         task_id=t["id"],
                         action="starvation",
-                        payload=jdumps({"reason": reason}),
+                        payload=jdumps(payload),
                         now=now)
                     # 被治理闸门卡住：blockage 模块记录首次阻塞/原因历史（#304）。
                     # 可见告警仍沿用旧口径：只有委派子任务会 @ PM/父步骤角色。
-                    starvation_service.observe_gate(conn, t["id"], reason, now)
+                    starvation_service.observe_gate(
+                        conn, t["id"], reason, now,
+                        facts=(blocked_facts[0] if blocked_facts else None))
                     if str(t["type"] or "") == "delegation":
                         starvation_service.alert(conn, t["id"], now)
                     starved += 1
@@ -331,7 +505,8 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
             if plans_only and not config.AUTO_DISPATCH:
                 continue  # 后台调度器不自动认领无主任务（避免绕过人工派发）
             role = _pick_eligible_agent(
-                conn, task_dict, role_definitions=role_definitions)
+                conn, task_dict, work_class=work_class,
+                role_definitions=role_definitions)
             if role:
                 decision = _dispatch_decision(task_dict, role)
                 if not decision.allows_dispatch() and config.DISPATCH_CIRCUIT_BREAKER:
@@ -487,24 +662,38 @@ def _cleaner_check(conn: sqlite3.Connection) -> int:
 
 
 def _claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
-                   *, role_definitions: dict[str, dict] | None = None) -> bool:
+                   *, work_class: str | None = None,
+                   role_definitions: dict[str, dict] | None = None) -> bool:
     return _claim_denial(
-        conn, task, role, role_definitions=role_definitions) is None
+        conn, task, role, work_class=work_class,
+        role_definitions=role_definitions) is None
 
 
 def _claim_denial(conn: sqlite3.Connection, task: dict, role: str,
-                  *, role_definitions: dict[str, dict] | None = None) -> str | None:
-    """返回治理闸门的拒绝原因（None = 允许），供饥饿告警展示具体原因。"""
+                  *, work_class: str | None = None,
+                  role_definitions: dict[str, dict] | None = None
+                  ) -> ClaimDenied | None:
+    """返回治理闸门的结构化拒绝（None = 允许），供饥饿告警展示同一份事实。"""
     try:
         check_claim_allowed(
-            conn, task, role, role_definitions=role_definitions)
+            conn, task, role, work_class=work_class,
+            role_definitions=role_definitions)
         return None
+    except ClaimDenied as exc:
+        return exc
     except ConflictError as exc:
-        return str(exc)
+        return ClaimDenied(str(exc), {
+            "work_class": work_class or WORK_CLASS_EXECUTION,
+            "pool": "governance", "pool_name": "governance",
+            "current": None, "limit": None,
+            "occupants": {"roles": [], "runtimes": []},
+            "message": str(exc),
+        })
 
 
 def _pick_eligible_agent(conn: sqlite3.Connection, task: dict,
-                         *, role_definitions: dict[str, dict] | None = None) -> str | None:
+                         *, work_class: str | None = None,
+                         role_definitions: dict[str, dict] | None = None) -> str | None:
     """匹配 eligible agent：频道成员（write/admin）∩ 四层闸门；不满足就换下一个。"""
     if task.get("archived_at"):
         return None
@@ -519,7 +708,8 @@ def _pick_eligible_agent(conn: sqlite3.Connection, task: dict,
         rows = conn.execute("SELECT slug FROM roles WHERE enabled=1 ORDER BY slug").fetchall()
     for r in rows:
         if _claim_allowed(
-                conn, task, r["slug"], role_definitions=role_definitions):
+                conn, task, r["slug"], work_class=work_class,
+                role_definitions=role_definitions):
             return r["slug"]
     return None
 
@@ -567,10 +757,18 @@ def set_freeze(conn: sqlite3.Connection, frozen: bool) -> dict:
 
 
 def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
-                        *, role_definitions: dict[str, dict] | None = None) -> None:
-    """认领前的治理闸门：全场冻结 / 每日 Token 预算达限 / 并发达限 → ConflictError(409)。"""
+                        *, work_class: str | None = None,
+                        role_definitions: dict[str, dict] | None = None) -> None:
+    """认领前的治理闸门：全场冻结 / 每日 Token 预算达限 / 并发达限 → ClaimDenied(409)。
+
+    ``work_class`` 缺省按 execution；closeout/verification 可使用保留槽位，
+    但系统级上限对所有工作类别一视同仁。
+    """
+    resolved = resolve_work_class(conn, task, work_class)
     if is_frozen(conn):
-        raise ConflictError("global freeze active")
+        raise ClaimDenied("global freeze active", _denial_facts(
+            work_class=resolved, pool="freeze", pool_name="freeze",
+            current=None, limit=None, detail="global freeze active"))
 
     limits = get_limits(conn)
     if role_definitions is None:
@@ -579,29 +777,68 @@ def check_claim_allowed(conn: sqlite3.Connection, task: dict, role: str,
     # 每日 Token 闸门（软闸门：未设阈值 = 不限）
     budget = limits["daily_token_budget"]
     if budget is not None and daily_tokens_used(conn) >= budget:
-        raise ConflictError(f"daily token budget {budget} exhausted")
+        message = f"daily token budget {budget} exhausted"
+        raise ClaimDenied(message, _denial_facts(
+            work_class=resolved, pool="budget", pool_name="daily_token_budget",
+            current=daily_tokens_used(conn), limit=budget, detail=message))
 
-    # 并发闸门：角色级 max_parallel（按活跃 run 计数；空闲 claim 不占额度）
+    # 并发闸门：角色级 max_parallel（按活跃 run 计数；空闲 claim 不占额度）。
+    # execution 让出保留槽位；closeout/verification 可用完整上限。
     max_parallel = _role_max_parallel(
         conn, role, role_definitions=role_definitions)
     if max_parallel is not None:
+        cap = _reserved_cap(
+            max_parallel, limits["closeout_reserve_role"],
+            work_class=resolved)
         active = _role_active_count(conn, role)
-        if active >= max_parallel:
-            raise ConflictError(f"role {role} concurrency limit {max_parallel} reached")
+        if active >= cap:
+            occupants = _pool_occupants(
+                conn, "role", role=role, role_definitions=role_definitions)
+            reserved_note = (
+                f", reserved for {', '.join(sorted(RESERVED_WORK_CLASSES))}"
+                if resolved == WORK_CLASS_EXECUTION else "")
+            message = (
+                f"role {role} concurrency limit {cap} reached "
+                f"(work class {resolved}, current {active}{reserved_note})")
+            raise ClaimDenied(message, _denial_facts(
+                work_class=resolved, pool="role", pool_name=f"role:{role}",
+                current=active, limit=cap, occupants=occupants,
+                detail=message))
 
     # 并发闸门：运行时级（避免同一订阅被打爆）
     runtime_id = runtime_of_role(
         conn, role, role_definitions=role_definitions)
-    if (runtime_id and _active_count(
+    runtime_cap = _reserved_cap(
+        limits["max_parallel_runtime"], limits["closeout_reserve_runtime"],
+        work_class=resolved)
+    if runtime_id is not None:
+        active = _active_count(
             conn, runtime_id, role_definitions=role_definitions)
-            >= limits["max_parallel_runtime"]):
-        raise ConflictError(
-            f"runtime {runtime_id} concurrency limit {limits['max_parallel_runtime']} reached"
-        )
+        if active >= runtime_cap:
+            occupants = _pool_occupants(
+                conn, "runtime", runtime_id=runtime_id,
+                role_definitions=role_definitions)
+            message = (
+                f"runtime {runtime_id} concurrency limit {runtime_cap} reached "
+                f"(work class {resolved}, current {active})")
+            raise ClaimDenied(message, _denial_facts(
+                work_class=resolved, pool="runtime",
+                pool_name=f"runtime:{runtime_id}", current=active,
+                limit=runtime_cap, occupants=occupants, detail=message))
 
-    # 并发闸门：系统级
-    if _active_count(conn) >= limits["max_parallel_system"]:
-        raise ConflictError(f"system concurrency limit {limits['max_parallel_system']} reached")
+    # 并发闸门：系统级（对所有工作类别一致，保留槽位不豁免系统上限）
+    system_cap = limits["max_parallel_system"]
+    system_active = _active_count(conn)
+    if system_active >= system_cap:
+        occupants = _pool_occupants(
+            conn, "system", role_definitions=role_definitions)
+        message = (
+            f"system concurrency limit {system_cap} reached "
+            f"(work class {resolved}, current {system_active})")
+        raise ClaimDenied(message, _denial_facts(
+            work_class=resolved, pool="system", pool_name="system",
+            current=system_active, limit=system_cap, occupants=occupants,
+            detail=message))
 
 
 def budget_status(conn: sqlite3.Connection, role: str | None = None) -> dict:

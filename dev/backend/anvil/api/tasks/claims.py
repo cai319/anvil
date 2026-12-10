@@ -9,6 +9,7 @@ from ..access import enforce_task_permission
 from ...schemas import (
     ClaimIn, ReviewIn, SubagentRecordOut, SubmitIn, TaskChildrenOut, TaskOut,
 )
+from ...services.governance import ClaimDenied
 from ...services.tasks import ConflictError
 from .. import access, events
 from ._core import _assert_session_task, router
@@ -45,9 +46,15 @@ def claim_task(tid: str, body: ClaimIn, conn=Depends(get_db), auth: Auth = Depen
     # claim 是可竞争操作：只校验运行级 token 绑定；已被他人认领时由 claim 返回 409。
     access.assert_task_bound(conn, auth, tid)
     try:
-        result = services.tasks.claim(conn, tid, auth.role or "qa-role", body.paths)
+        result = services.tasks.claim(
+            conn, tid, auth.role or "qa-role", body.paths,
+            work_class=body.work_class)
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
+    except ClaimDenied as exc:
+        # Structured facts (work class / pool / count / limit / occupants):
+        # the starvation alert renders this exact object, not the prose.
+        raise HTTPException(status_code=409, detail=exc.facts)
     except ConflictError as exc:
         # #305: an enforced dispatch denial carries machine-readable facts; the
         # readable message stays on ``detail["message"]``.

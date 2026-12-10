@@ -114,6 +114,41 @@ def test_blocked_delegation_alert_after_threshold_is_visible(env):
     assert not [i for i in items if i["kind"] == "governance_block"]
 
 
+def test_alert_renders_the_structured_claim_denial(env):
+    """#306: the visible alert renders the same facts object the HTTP 409 uses."""
+    conn, _ = env
+    _tick(conn)
+
+    record = starvation_service.get(conn, "D1")
+    facts = record["gate_facts"]
+    assert facts["work_class"] == "execution"
+    assert facts["pool"] == "role"
+    assert facts["pool_name"] == "role:designer"
+    assert facts["current"] == 0
+    assert facts["limit"] == 0
+
+    old = (datetime.now(timezone.utc) - timedelta(seconds=180)).isoformat()
+    conn.execute("UPDATE task_starvation SET first_seen_at=? WHERE task_id='D1'", (old,))
+    conn.execute("UPDATE task_blockage SET first_seen_at=? WHERE task_id='D1'", (old,))
+    conn.commit()
+    _tick(conn)
+
+    messages = [
+        jloads(r["payload_json"], {}).get("message") or ""
+        for r in conn.execute(
+            "SELECT payload_json FROM activities WHERE task_id='P1' "
+            "AND kind='mention'").fetchall()
+    ]
+    assert messages
+    assert all("work_class=execution" in m for m in messages)
+    assert all("pool=role:designer" in m for m in messages)
+
+    audit = conn.execute(
+        "SELECT payload_json FROM audit WHERE task_id='D1' "
+        "AND action='delegation.starved' ORDER BY id DESC LIMIT 1").fetchone()
+    assert jloads(audit["payload_json"], {})["claim_denial"] == facts
+
+
 def test_starvation_clears_when_delegation_leaves_todo(env):
     conn, _ = env
     _tick(conn)

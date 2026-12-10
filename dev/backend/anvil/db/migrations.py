@@ -1078,6 +1078,19 @@ def _migrate_task_blockage_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_blockage_gate_facts_v1(conn: sqlite3.Connection) -> None:
+    """#306: structured claim-denial facts on the blockage record (additive).
+
+    The gate alert and the HTTP 409 render the same facts object; storing it on
+    the record means the alert never has to parse the human-readable reason.
+    """
+    if _setting(conn, "schema.blockage_gate_facts_v1"):
+        return
+    _add_column(conn, "task_blockage", "gate_facts_json TEXT")
+    _set_setting(conn, "schema.blockage_gate_facts_v1", "1")
+    conn.commit()
+
+
 def _migrate_delegation_scope_v1(conn: sqlite3.Connection) -> None:
     """委派工单绑定创建时的 workflow/execution，避免旧 execution 的委派卡住新执行。"""
     if _setting(conn, "schema.delegation_scope_v1"):
