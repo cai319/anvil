@@ -14,6 +14,13 @@ from ..api_models import ContractRouter
 router = ContractRouter()
 
 
+def _actor(auth: Auth) -> str:
+    """Audit actor for human-triggered state changes (test bypass is human)."""
+    if auth.test_bypass or auth.role in (None, "", "human"):
+        return "human"
+    return str(auth.role)
+
+
 @router.post("/control/tick")
 def control_tick(request: Request, conn=Depends(get_db),
                  auth: Auth = Depends(require_human)):
@@ -79,6 +86,31 @@ def get_dispatch_decision(task_id: str, role: str, now: str | None = None,
     decision = services.dispatch_policy.evaluate(
         conn, task, role, now=now, audit=False)
     return decision.as_dict()
+
+
+@router.get("/control/runtime-circuits")
+def list_runtime_circuits(now: str | None = None, conn=Depends(get_db),
+                          auth: Auth = Depends(require_human)):
+    """#308: runtime-scoped provider circuits (scope key, window, escalation)."""
+    return services.dispatch_policy.runtime_circuits(conn, now=now)
+
+
+@router.post("/control/runtime-circuits/{runtime_id}/resume")
+def resume_runtime_circuit(runtime_id: str, body: dict | None = None,
+                           conn=Depends(get_db),
+                           auth: Auth = Depends(require_human)):
+    """#308: manual resume clears only this runtime's quota circuit.
+
+    Persists an audited reset marker through ``dispatch_policy.clear`` and
+    resolves the incident's escalation card. Task/role circuits and other
+    runtimes are untouched.
+    """
+    reason = body.get("reason") if isinstance(body, dict) else None
+    try:
+        return services.runtime_quota.resume_runtime(
+            conn, runtime_id, actor=_actor(auth), reason=reason)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="runtime not found")
 
 
 @router.get("/tokens")

@@ -48,6 +48,47 @@ class DispatchDecisionOut(ApiModel):
     override_applied: bool = False
 
 
+class RuntimeCircuitOut(ApiModel):
+    """#308: one runtime-scoped provider circuit (open or closed)."""
+
+    scope: str | None = None
+    scope_key: str | None = None
+    state: str = "closed"
+    reason: str | None = None
+    failure_class: str | None = None
+    opened_at: str | None = None
+    open_until: str | None = None
+    run_id: str | None = None
+    log_tail_ref: dict | None = None
+    incident_started_at: str | None = None
+    incident_state: str | None = None
+    escalation_todo_id: str | None = None
+    last_escalation_todo_id: str | None = None
+    escalation_object_id: str | None = None
+
+
+class RuntimeCircuitsOut(ApiModel):
+    circuits: list[RuntimeCircuitOut] = Field(default_factory=list)
+    observed_at: str | None = None
+    enforced: bool = False
+    cooldown_seconds: float | None = None
+
+
+class RuntimeCircuitResumeOut(ApiModel):
+    """#308: manual runtime resume result (audited reset marker)."""
+
+    scope: str | None = None
+    scope_key: str | None = None
+    cleared_at: str | None = None
+    cleared_by: str | None = None
+    reason: str | None = None
+    runtime_id: str | None = None
+    state: str = "closed"
+    resumed: bool = False
+    incident_cleared: bool = False
+    resolved_escalation_todo_id: str | None = None
+
+
 class TokenSummaryOut(TokenUsageOut):
     scope: str | None = None
     reset_at: str | None = None

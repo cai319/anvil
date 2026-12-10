@@ -410,6 +410,9 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
         runtime_history_cache: dict[str, list] = {}
         # #305: manual-clear markers are also shared across candidates.
         circuit_resets = dispatch_policy.load_circuit_resets(conn)
+        # #308: runtime quota incidents are shared by every candidate on the
+        # same runtime (observability only; never decides enforcement).
+        runtime_incidents = dispatch_policy.load_runtime_incidents(conn)
 
         def _enforced_skip_audit(task_id: str, role: str | None,
                                  decision, surface: str) -> None:
@@ -433,6 +436,10 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
             return dispatch_policy.evaluate(
                 conn, task_row, role, now=now, runtime_id=runtime_id,
                 runtime_history=runtime_history,
+                # An absent incident is passed as ``{}`` (known-empty) so the
+                # evaluator does not fall back to a per-candidate DB query.
+                runtime_incident=(runtime_incidents.get(runtime_id, {})
+                                  if runtime_id else {}),
                 circuit_resets=circuit_resets, audit_allow=False)
         for t in conn.execute(
             "SELECT * FROM tasks WHERE status='todo' AND archived_at IS NULL "

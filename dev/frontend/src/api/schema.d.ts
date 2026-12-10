@@ -4968,6 +4968,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/control/runtime-circuits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Runtime Circuits
+         * @description #308: runtime-scoped provider circuits (scope key, window, escalation).
+         */
+        get: operations["list_runtime_circuits_api_v1_control_runtime_circuits_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/control/runtime-circuits/{runtime_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Runtime Circuit
+         * @description #308: manual resume clears only this runtime's quota circuit.
+         *
+         *     Persists an audited reset marker through ``dispatch_policy.clear`` and
+         *     resolves the incident's escalation card. Task/role circuits and other
+         *     runtimes are untouched.
+         */
+        post: operations["resume_runtime_circuit_api_v1_control_runtime_circuits__runtime_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tokens": {
         parameters: {
             query?: never;
@@ -12221,6 +12265,100 @@ export interface components {
             mcp_servers?: {
                 [key: string]: unknown;
             }[];
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RuntimeCircuitOut
+         * @description #308: one runtime-scoped provider circuit (open or closed).
+         */
+        RuntimeCircuitOut: {
+            /** Scope */
+            scope?: string | null;
+            /** Scope Key */
+            scope_key?: string | null;
+            /**
+             * State
+             * @default closed
+             */
+            state: string;
+            /** Reason */
+            reason?: string | null;
+            /** Failure Class */
+            failure_class?: string | null;
+            /** Opened At */
+            opened_at?: string | null;
+            /** Open Until */
+            open_until?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Log Tail Ref */
+            log_tail_ref?: {
+                [key: string]: unknown;
+            } | null;
+            /** Incident Started At */
+            incident_started_at?: string | null;
+            /** Incident State */
+            incident_state?: string | null;
+            /** Escalation Todo Id */
+            escalation_todo_id?: string | null;
+            /** Last Escalation Todo Id */
+            last_escalation_todo_id?: string | null;
+            /** Escalation Object Id */
+            escalation_object_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RuntimeCircuitResumeOut
+         * @description #308: manual runtime resume result (audited reset marker).
+         */
+        RuntimeCircuitResumeOut: {
+            /** Scope */
+            scope?: string | null;
+            /** Scope Key */
+            scope_key?: string | null;
+            /** Cleared At */
+            cleared_at?: string | null;
+            /** Cleared By */
+            cleared_by?: string | null;
+            /** Reason */
+            reason?: string | null;
+            /** Runtime Id */
+            runtime_id?: string | null;
+            /**
+             * State
+             * @default closed
+             */
+            state: string;
+            /**
+             * Resumed
+             * @default false
+             */
+            resumed: boolean;
+            /**
+             * Incident Cleared
+             * @default false
+             */
+            incident_cleared: boolean;
+            /** Resolved Escalation Todo Id */
+            resolved_escalation_todo_id?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** RuntimeCircuitsOut */
+        RuntimeCircuitsOut: {
+            /** Circuits */
+            circuits?: components["schemas"]["RuntimeCircuitOut"][];
+            /** Observed At */
+            observed_at?: string | null;
+            /**
+             * Enforced
+             * @default false
+             */
+            enforced: boolean;
+            /** Cooldown Seconds */
+            cooldown_seconds?: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -26549,6 +26687,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DispatchDecisionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_runtime_circuits_api_v1_control_runtime_circuits_get: {
+        parameters: {
+            query?: {
+                now?: string | null;
+            };
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeCircuitsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_runtime_circuit_api_v1_control_runtime_circuits__runtime_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                runtime_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeCircuitResumeOut"];
                 };
             };
             /** @description Validation Error */
