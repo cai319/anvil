@@ -1228,10 +1228,9 @@ async def test_todo_inbox_adapter_maps_sla_overdue_notice_to_notification(
     try:
         human_todos_service.upsert(
             conn, "task", "T-SLA", "acknowledge_notice", "l4_notice",
-            blocking=False,
+            source="sla_overdue", blocking=False,
             title="SLA 提醒：1 项人工待办已超时",
-            context={"source": "sla_overdue", "date": "2026-12-10",
-                     "todo_ids": ["todo-1"]},
+            context={"date": "2026-12-10", "todo_ids": ["todo-1"]},
             expected_action="已阅该提醒",
             provenance="hitl_metrics:sla",
             task_id="T-SLA")
