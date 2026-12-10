@@ -412,6 +412,21 @@ DISPATCH_RETURN_MAX_ATTEMPTS = int(
     _env("ANVIL_DISPATCH_RETURN_MAX_ATTEMPTS", "5"))
 DISPATCH_RETURN_WAIT_SECONDS = float(
     _env("ANVIL_DISPATCH_RETURN_WAIT_SECONDS", "900"))
+# #303 派遣决策接缝（影子优先）。关闭时只审计/展示决策，不改变派遣与认领行为；
+# 打开后才按决策拒绝新的派遣/认领。
+DISPATCH_CIRCUIT_BREAKER = _env(
+    "ANVIL_DISPATCH_CIRCUIT_BREAKER", "0").strip().lower() in (
+        "1", "true", "yes", "on")
+# 连续瞬态失败的退避曲线（秒）：2m / 5m / 10m / 30m；达到阈值后按曲线打开熔断。
+DISPATCH_TRANSIENT_BACKOFF_SECONDS = tuple(
+    float(x) for x in _env(
+        "ANVIL_DISPATCH_TRANSIENT_BACKOFF_SECONDS",
+        "120,300,600,1800").split(",") if x.strip())
+DISPATCH_TRANSIENT_CIRCUIT_THRESHOLD = int(
+    _env("ANVIL_DISPATCH_TRANSIENT_CIRCUIT_THRESHOLD", "3"))
+# 配额/限流后的 runtime 冷却窗：窗内同 runtime 的任务都暂停派遣。
+DISPATCH_QUOTA_COOLDOWN_SECONDS = float(
+    _env("ANVIL_DISPATCH_QUOTA_COOLDOWN_SECONDS", "1800"))
 # 父 step 等待委派负责人干活时，看门狗最多静默多久（秒）；超时后恢复 nudge，
 # 由父 step 明确上报/等待人工处理，避免无限期静默。
 DELEGATION_WAIT_SECONDS = float(

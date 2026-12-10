@@ -132,7 +132,9 @@ from anvil import api_models
 # response models change.
 # Re-captured after merging #301: additive RunOut.failure_log_tail_ref plus the
 # #302 routes above; no route renamed and no response model removed.
-OPENAPI_SHA256 = "9e74807ad4904f657b6989016b8b13bb892bfbec65ff0e4794d3dbc5fba64d14"
+# Re-captured for #303: additive GET /control/dispatch-decision with
+# DispatchDecisionOut; no existing route, field or behavior removed.
+OPENAPI_SHA256 = "138f549edbf4b17d7b15d6bd455222cff990b4081be6319d118558bd1a16d963"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -236,7 +238,8 @@ def test_response_registry_is_unchanged():
     # Recaptured for H11: GET /hitl/metrics returns HitlMetricsOut (+1).
     # Recaptured for the HITL review fixes: the four HumanTodo routes (+4).
     # Recaptured for the deliverable contract: completeness/entries/archive (+3).
-    assert len(api_models.RESPONSE_MODELS) == 305
+    # Recaptured for #303: GET /control/dispatch-decision (+1).
+    assert len(api_models.RESPONSE_MODELS) == 306
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

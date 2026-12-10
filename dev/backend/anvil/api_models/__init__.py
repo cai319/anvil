@@ -122,6 +122,7 @@ _EXPORTS: dict[str, str] = {
     "FreezeOut": ".governance",
     "HitlMetricsOut": ".governance",
     "BudgetOut": ".governance",
+    "DispatchDecisionOut": ".governance",
     "TokenSummaryOut": ".governance",
     "TokenResetOut": ".governance",
     "WorkItemOut": ".governance",

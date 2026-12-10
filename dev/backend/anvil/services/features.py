@@ -180,6 +180,20 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="collaboration",
     ),
     FeatureFlag(
+        key="dispatch_circuit_breaker",
+        attr="DISPATCH_CIRCUIT_BREAKER",
+        title="派遣失败熔断（影子）",
+        summary="按失败历史给出允许/退避/熔断/配额暂停决策；默认只审计不改调度。",
+        description=(
+            "开启（默认关闭=影子）：调度 tick 与人工认领共用同一个派遣决策面，"
+            "根据 (task, role) 的连续瞬态失败、runtime 级配额/限流证据给出 allow / "
+            "backoff / circuit_open / paused_by_quota。关闭时决策只写审计并在治理"
+            "状态接口暴露，不改变任何派遣或认领行为；开启后才按决策阻止新的唤醒。"
+            "成功 run、配额冷却结束或人工 resume 会清除对应熔断。"
+        ),
+        category="collaboration",
+    ),
+    FeatureFlag(
         key="role_rsi",
         attr="ROLE_RSI_ENABLED",
         title="角色 RSI（总开关）",

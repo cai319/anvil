@@ -1,7 +1,7 @@
 """治理端点（M2）：租约回收 tick / 全场冻结 / Token 用量与预算 / 审计。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from .. import services
 from ..services import tokens as tokens_service
@@ -61,6 +61,24 @@ def update_budget(body: dict, conn=Depends(get_db), auth: Auth = Depends(require
         "max_parallel_system", "max_parallel_runtime", "daily_token_budget"
     ) if k in body}
     return services.governance.update_limits(conn, **kwargs)
+
+
+@router.get("/control/dispatch-decision")
+def get_dispatch_decision(task_id: str, role: str, now: str | None = None,
+                          conn=Depends(get_db),
+                          auth: Auth = Depends(require_human)):
+    """#303: current dispatch decision + circuit state for a (task, role).
+
+    Read-only: it evaluates the same seam the scheduler and manual claim use
+    and never changes dispatch state. ``now`` may be supplied to inspect a
+    decision at a specific instant.
+    """
+    task = services.tasks.get(conn, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    decision = services.dispatch_policy.evaluate(
+        conn, task, role, now=now, audit=False)
+    return decision.as_dict()
 
 
 @router.get("/tokens")
