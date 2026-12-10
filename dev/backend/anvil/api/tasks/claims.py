@@ -49,6 +49,11 @@ def claim_task(tid: str, body: ClaimIn, conn=Depends(get_db), auth: Auth = Depen
     except LookupError:
         raise HTTPException(status_code=404, detail="task not found")
     except ConflictError as exc:
+        # #305: an enforced dispatch denial carries machine-readable facts; the
+        # readable message stays on ``detail["message"]``.
+        structured = getattr(exc, "as_dict", None)
+        if callable(structured):
+            raise HTTPException(status_code=409, detail=structured())
         raise HTTPException(status_code=409, detail=str(exc))
     events.publish("task", {"id": tid, "status": result["status"]})
     return result

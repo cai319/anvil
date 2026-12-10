@@ -764,6 +764,17 @@ CREATE TABLE IF NOT EXISTS settings (
     updated_at TEXT NOT NULL
 );
 
+-- #305 派遣熔断的手工清除/恢复标记。按 scope + scope_key 记录清除时间；
+-- 早于 cleared_at 的失败不再计入连续失败，新的失败从清除后重新累计。
+CREATE TABLE IF NOT EXISTS dispatch_circuit_resets (
+    scope      TEXT NOT NULL,           -- task_role | runtime
+    scope_key  TEXT NOT NULL,           -- '<task_id>::<role>' 或 runtime id
+    cleared_at TEXT NOT NULL,
+    cleared_by TEXT,
+    reason     TEXT,
+    PRIMARY KEY (scope, scope_key)
+);
+
 -- 目标拆解 draft（编排者产出任务树，人类审阅后落板）
 CREATE TABLE IF NOT EXISTS board_drafts (
     id           TEXT PRIMARY KEY,

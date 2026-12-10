@@ -6,9 +6,12 @@ import json
 import pytest
 
 pytest.importorskip("anvil.main")
+from anvil import config  # noqa: E402
 from anvil.db import open_conn  # noqa: E402
 from anvil.util import now_iso  # noqa: E402
-from tests.conftest import API, human_headers, role_payload  # noqa: E402
+from tests.conftest import (  # noqa: E402
+    API, auth_headers, human_headers, role_payload,
+)
 
 
 def _seed(app, *, failures=(), task_id="T-DISP", role="qa-role"):
@@ -68,3 +71,26 @@ async def test_dispatch_decision_unknown_task_is_404(client):
         params={"task_id": "T-MISSING", "role": "qa-role"},
         headers=human_headers())
     assert r.status_code == 404
+
+
+async def test_enforced_claim_returns_structured_dispatch_denial(
+        client, app, monkeypatch):
+    """#305: manual claim surfaces the circuit facts, not just prose."""
+    _seed(app, failures=("agent_exit_1", "agent_exit_1", "agent_exit_1"))
+    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
+
+    r = await client.post(
+        f"{API}/tasks/T-DISP/claim", json={},
+        headers=auth_headers("qa-role"))
+
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert isinstance(detail, dict)
+    assert detail["error"] == "dispatch_paused"
+    assert detail["outcome"] == "circuit_open"
+    assert detail["scope"] == "task_role"
+    assert detail["consecutive_failures"] == 3
+    assert detail["backoff_until"] is not None
+    assert detail["reason"]
+    assert detail["evidence"]["threshold"] == 3
+    assert "dispatch paused (circuit_open)" in detail["message"]

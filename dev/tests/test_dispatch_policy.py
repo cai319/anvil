@@ -225,16 +225,22 @@ def env(tmp_path, monkeypatch):
     conn.close()
 
 
-def _seed_failed_runs(conn, task_id: str, role: str, count: int = 3) -> list[str]:
+def _seed_failed_runs(conn, task_id: str, role: str, count: int = 3, *,
+                      failure_class: str = "agent_exit_1",
+                      recovery_exhausted: int = 0,
+                      ended_at: str | None = None,
+                      tag: str = "") -> list[str]:
     ids = []
     real_now = datetime.now(timezone.utc)
     for i in range(count):
-        run_id = f"{task_id}-R{i}"
-        stamp = (real_now - timedelta(minutes=i + 1)).isoformat()
+        run_id = f"{task_id}-R{tag}{i}"
+        stamp = ended_at or (real_now - timedelta(minutes=i + 1)).isoformat()
         conn.execute(
             "INSERT INTO runs (id, role_slug, task_id, status, failure_class, "
-            "started_at, ended_at) VALUES (?,?,?,'failed','agent_exit_1',?,?)",
-            (run_id, role, task_id, stamp, stamp))
+            "recovery_exhausted, started_at, ended_at) "
+            "VALUES (?,?,?,'failed',?,?,?,?)",
+            (run_id, role, task_id, failure_class, recovery_exhausted,
+             stamp, stamp))
         ids.append(run_id)
     conn.commit()
     return ids
@@ -317,3 +323,159 @@ def test_shadow_tick_still_wakes_and_audits(env):
         (task["id"],)).fetchone()
     assert row is not None
     assert '"outcome": "circuit_open"' in row["payload_json"]
+
+
+# ---------------------------------------------------------------------------
+# #305 enforcement: structured claim denial, tick wiring, reset seam
+# ---------------------------------------------------------------------------
+
+def _created_runs(conn, task_id: str) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) AS n FROM runs WHERE task_id=? AND status='created'",
+        (task_id,)).fetchone()["n"]
+
+
+def test_enforced_backoff_claim_denial_is_structured(env, monkeypatch):
+    conn = env
+    task = tasks_service.create(conn, title="t", assignee="qa")
+    _seed_failed_runs(conn, task["id"], "qa", count=1)
+    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
+
+    with pytest.raises(policy.DispatchBlockedError) as exc:
+        tasks_service.claim(conn, task["id"], "qa")
+
+    detail = exc.value.as_dict()
+    assert detail["error"] == "dispatch_paused"
+    assert detail["outcome"] == policy.OUTCOME_BACKOFF
+    assert detail["scope"] == policy.SCOPE_TASK_ROLE
+    assert detail["consecutive_failures"] == 1
+    assert detail["backoff_until"] is not None
+    assert detail["reason"]
+    assert detail["evidence"]["consecutive_transient_failures"] == 1
+    assert "dispatch paused (backoff)" in detail["message"]
+    # The claim transaction rolled back but the enforcement decision is audited.
+    row = conn.execute(
+        "SELECT payload_json FROM audit WHERE task_id=? "
+        "AND action='dispatch.enforced' ORDER BY id DESC LIMIT 1",
+        (task["id"],)).fetchone()
+    assert row is not None
+    assert '"surface": "claim"' in row["payload_json"]
+    assert '"outcome": "backoff"' in row["payload_json"]
+
+
+def test_enforced_circuit_claim_denial_carries_threshold_evidence(env, monkeypatch):
+    conn = env
+    task = tasks_service.create(conn, title="t", assignee="qa")
+    _seed_failed_runs(conn, task["id"], "qa", count=3)
+    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
+
+    with pytest.raises(policy.DispatchBlockedError) as exc:
+        tasks_service.claim(conn, task["id"], "qa")
+    detail = exc.value.as_dict()
+    assert detail["outcome"] == policy.OUTCOME_CIRCUIT_OPEN
+    assert detail["scope"] == policy.SCOPE_TASK_ROLE
+    assert detail["consecutive_failures"] == 3
+    assert detail["evidence"]["threshold"] == 3
+    assert set(detail["evidence"]["run_ids"]) == {
+        f"{task['id']}-R{i}" for i in (0, 1, 2)}
+
+
+def test_enforced_tick_skips_wake_and_audits_the_decision(env, monkeypatch):
+    conn = env
+    task = tasks_service.create(conn, title="tick", assignee="qa")
+    _seed_failed_runs(conn, task["id"], "qa", count=3)
+    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
+
+    result = governance.tick(conn, dispatch=True)
+
+    assert result["woken"] == 0
+    assert _created_runs(conn, task["id"]) == 0
+    row = conn.execute(
+        "SELECT payload_json FROM audit WHERE task_id=? "
+        "AND action='dispatch.enforced' ORDER BY id DESC LIMIT 1",
+        (task["id"],)).fetchone()
+    assert row is not None
+    assert '"surface": "scheduler"' in row["payload_json"]
+    assert '"outcome": "circuit_open"' in row["payload_json"]
+
+
+def test_recovery_exhausted_blocks_the_next_tick(env, monkeypatch):
+    conn = env
+    task = tasks_service.create(conn, title="tick", assignee="qa")
+    _seed_failed_runs(
+        conn, task["id"], "qa", count=3,
+        failure_class="transient_exit", recovery_exhausted=1)
+
+    # Shadow still wakes (behaviour unchanged) ...
+    assert governance.tick(conn, dispatch=True)["woken"] == 1
+    conn.execute("DELETE FROM runs WHERE task_id=? AND status='created'",
+                 (task["id"],))
+    conn.commit()
+
+    # ... enforcement must not create a fresh run on the next tick.
+    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
+    result = governance.tick(conn, dispatch=True)
+    assert result["woken"] == 0
+    assert _created_runs(conn, task["id"]) == 0
+    decision = policy.evaluate(conn, task, "qa", audit=False)
+    assert decision.outcome == policy.OUTCOME_CIRCUIT_OPEN
+    assert decision.evidence["consecutive_transient_failures"] == 3
+
+
+def test_manual_clear_resets_the_task_role_circuit(env, monkeypatch):
+    conn = env
+    task = tasks_service.create(conn, title="tick", assignee="qa")
+    _seed_failed_runs(conn, task["id"], "qa", count=3)
+    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
+    assert governance.tick(conn, dispatch=True)["woken"] == 0
+
+    result = policy.clear(
+        conn, task["id"], "qa", actor="human", reason="provider recovered")
+    assert result["scope"] == policy.SCOPE_TASK_ROLE
+    assert result["scope_key"] == f"{task['id']}::qa"
+
+    decision = policy.evaluate(conn, task, "qa", audit=False)
+    assert decision.outcome == policy.OUTCOME_ALLOW
+    assert governance.tick(conn, dispatch=True)["woken"] == 1
+    assert _created_runs(conn, task["id"]) == 1
+
+    audit_row = conn.execute(
+        "SELECT payload_json FROM audit WHERE task_id=? "
+        "AND action='dispatch.circuit_cleared' ORDER BY id DESC LIMIT 1",
+        (task["id"],)).fetchone()
+    assert audit_row is not None
+    assert '"cleared_by": "human"' in audit_row["payload_json"]
+
+
+def test_manual_clear_only_drops_failures_before_it(env):
+    conn = env
+    task = tasks_service.create(conn, title="t", assignee="qa")
+    _seed_failed_runs(conn, task["id"], "qa", count=3)
+    policy.clear(conn, task["id"], "qa", actor="human")
+    assert policy.evaluate(conn, task, "qa", audit=False).outcome == (
+        policy.OUTCOME_ALLOW)
+
+    after_clear = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
+    _seed_failed_runs(
+        conn, task["id"], "qa", count=1, ended_at=after_clear, tag="new")
+    decision = policy.evaluate(conn, task, "qa", audit=False)
+    assert decision.outcome == policy.OUTCOME_BACKOFF
+    assert decision.evidence["consecutive_transient_failures"] == 1
+
+
+def test_successful_run_resets_the_enforced_circuit(env, monkeypatch):
+    conn = env
+    task = tasks_service.create(conn, title="tick", assignee="qa")
+    _seed_failed_runs(conn, task["id"], "qa", count=3)
+    stamp = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()
+    conn.execute(
+        "INSERT INTO runs (id, role_slug, task_id, status, started_at, ended_at) "
+        "VALUES (?,?,?,'completed',?,?)",
+        (f"{task['id']}-OK", "qa", task["id"], stamp, stamp))
+    conn.commit()
+    monkeypatch.setattr(config, "DISPATCH_CIRCUIT_BREAKER", True)
+
+    decision = policy.evaluate(conn, task, "qa", audit=False)
+    assert decision.outcome == policy.OUTCOME_ALLOW
+    assert governance.tick(conn, dispatch=True)["woken"] == 1
+    assert _created_runs(conn, task["id"]) == 1

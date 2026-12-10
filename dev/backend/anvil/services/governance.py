@@ -247,6 +247,17 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
         # #303: runtime history is shared by every candidate on the same
         # runtime; load it at most once per runtime per tick.
         runtime_history_cache: dict[str, list] = {}
+        # #305: manual-clear markers are also shared across candidates.
+        circuit_resets = dispatch_policy.load_circuit_resets(conn)
+
+        def _enforced_skip_audit(task_id: str, role: str | None,
+                                 decision, surface: str) -> None:
+            """Record why enforcement skipped a wake (not only claim denials)."""
+            ledger.emit_audit(
+                conn, role_slug=role, task_id=task_id,
+                action="dispatch.enforced",
+                payload=jdumps({"surface": surface, **decision.as_dict()}),
+                now=now)
 
         def _dispatch_decision(task_row: dict, role: str):
             runtime_id = runtime_of_role(
@@ -260,7 +271,8 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                 runtime_history = runtime_history_cache[runtime_id]
             return dispatch_policy.evaluate(
                 conn, task_row, role, now=now, runtime_id=runtime_id,
-                runtime_history=runtime_history, audit_allow=False)
+                runtime_history=runtime_history,
+                circuit_resets=circuit_resets, audit_allow=False)
         for t in conn.execute(
             "SELECT * FROM tasks WHERE status='todo' AND archived_at IS NULL "
             "AND NOT EXISTS ("
@@ -293,6 +305,7 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                     if not decision.allows_dispatch() and config.DISPATCH_CIRCUIT_BREAKER:
                         blocked.append(
                             f"{role}: {decision.outcome}: {decision.reason}")
+                        _enforced_skip_audit(t["id"], role, decision, "scheduler")
                         continue
                     if _wake(conn, role, t["id"]):
                         woken += 1
@@ -322,6 +335,7 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
             if role:
                 decision = _dispatch_decision(task_dict, role)
                 if not decision.allows_dispatch() and config.DISPATCH_CIRCUIT_BREAKER:
+                    _enforced_skip_audit(t["id"], role, decision, "scheduler")
                     ledger.emit_audit(
                         conn, role_slug=None,
                         task_id=t["id"],
