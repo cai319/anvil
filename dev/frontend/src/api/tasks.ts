@@ -220,6 +220,11 @@ export const tasksApi = {
     req("POST", `/tasks/${id}/delegation/accept`, {}).then((r) => json<Task>(r)),
   rejectDelegation: (id: string, feedback: string): Promise<Task> =>
     req("POST", `/tasks/${id}/delegation/reject`, { feedback }).then((r) => json<Task>(r)),
+  withdrawDelegation: (id: string, reason?: string): Promise<Task> =>
+    req("POST", `/tasks/${id}/delegation/withdraw`, { reason }).then((r) => json<Task>(r)),
+  acceptCoveredDelegation: (id: string, reason?: string): Promise<Task> =>
+    req("POST", `/tasks/${id}/delegation/accept-covered`, { reason })
+      .then((r) => json<Task>(r)),
   listTaskRuns: (taskId: string): Promise<Run[]> =>
     authFetch(`${BASE}/runs?task_id=${encodeURIComponent(taskId)}`).then((r) => json<Run[]>(r)),
   getTaskStatusSummaries: (taskIds: string[]): Promise<TaskRoleStatusSummary[]> =>

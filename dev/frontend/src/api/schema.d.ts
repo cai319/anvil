@@ -1489,6 +1489,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{tid}/delegation/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw Delegation
+         * @description 发布者在负责人提交前撤回未开始的委派；子任务 closed，父步骤门释放。
+         */
+        post: operations["withdraw_delegation_api_v1_tasks__tid__delegation_withdraw_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{tid}/delegation/accept-covered": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Covered Delegation
+         * @description 发布者把尚未提交的委派按「已被覆盖」验收；子任务 done，父步骤继续。
+         */
+        post: operations["accept_covered_delegation_api_v1_tasks__tid__delegation_accept_covered_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{tid}/note": {
         parameters: {
             query?: never;
@@ -8218,6 +8258,14 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * DelegationCloseoutIn
+         * @description 发布者收口委派（withdraw / accept-covered）的可选原因，写入审计。
+         */
+        DelegationCloseoutIn: {
+            /** Reason */
+            reason?: string | null;
+        };
+        /**
          * DelegationOut
          * @description 委派工单：声明前端/CLI 使用的稳定字段；其余 task 列透传。
          */
@@ -11825,6 +11873,10 @@ export interface components {
             failure_class?: string | null;
             /** Failure Message */
             failure_message?: string | null;
+            /** Failure Log Tail Ref */
+            failure_log_tail_ref?: {
+                [key: string]: unknown;
+            } | null;
             /** Suspend Kind */
             suspend_kind?: string | null;
             /**
@@ -11914,6 +11966,10 @@ export interface components {
             failure_class?: string | null;
             /** Failure Message */
             failure_message?: string | null;
+            /** Failure Log Tail Ref */
+            failure_log_tail_ref?: {
+                [key: string]: unknown;
+            } | null;
             /** Suspend Kind */
             suspend_kind?: string | null;
             /**
@@ -18587,6 +18643,82 @@ export interface operations {
                 "application/json": {
                     [key: string]: unknown;
                 };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    withdraw_delegation_api_v1_tasks__tid__delegation_withdraw_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DelegationCloseoutIn"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    accept_covered_delegation_api_v1_tasks__tid__delegation_accept_covered_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Anvil-Session"?: string | null;
+                "X-Anvil-Role"?: string | null;
+            };
+            path: {
+                tid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DelegationCloseoutIn"] | null;
             };
         };
         responses: {

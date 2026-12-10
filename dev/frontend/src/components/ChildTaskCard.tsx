@@ -154,6 +154,31 @@ export function ChildTaskCard({ c, onChanged }: { c: TaskChild; onChanged: () =>
     void run(() => api.rejectDelegation(c.task_id, feedback));
   };
 
+  const withdraw = async () => {
+    const reason = await promptDialog({
+      title: "撤回委派",
+      message: "负责人提交前由发布者撤回：子任务关闭，父 step 立即释放并继续；"
+        + "与「取消」（仅人工）不同，撤回不保留可执行状态。",
+      input: { label: "撤回原因（可选）", multiline: true },
+      confirmLabel: "撤回委派",
+      danger: true,
+    });
+    if (reason === null) return;
+    void run(() => api.withdrawDelegation(c.task_id, reason || undefined));
+  };
+
+  const acceptCovered = async () => {
+    const reason = await promptDialog({
+      title: "视为已覆盖",
+      message: "把这份委派按「产出已由他处覆盖」验收：子任务直接完成，父 step 继续推进，"
+        + "负责人无需再提交。",
+      input: { label: "覆盖依据（可选）", multiline: true },
+      confirmLabel: "视为已覆盖",
+    });
+    if (reason === null) return;
+    void run(() => api.acceptCoveredDelegation(c.task_id, reason || undefined));
+  };
+
   const cancel = async () => {
     const ok = await confirmDialog({
       title: "取消委派？",
@@ -169,6 +194,8 @@ export function ChildTaskCard({ c, onChanged }: { c: TaskChild; onChanged: () =>
   // 只有绑定父 step 的委派工单才有验收/打回语义。
   const canAccept = isDelegation && Boolean(c.parent_step_id) && c.status === "in_review";
   const canCancel = isDelegation && (c.status === "todo" || c.status === "in_progress");
+  // 发布者收口：负责人提交前，撤回或按「已覆盖」验收（与人工硬取消并列）。
+  const canCloseout = isDelegation && Boolean(c.parent_step_id) && canCancel;
   const requester = c.created_by?.startsWith("agent:")
     ? c.created_by.slice("agent:".length)
     : (c.created_by || "—");
@@ -235,6 +262,12 @@ export function ChildTaskCard({ c, onChanged }: { c: TaskChild; onChanged: () =>
         )}
         {canAccept && (
           <button className="small" disabled={busy} onClick={reject}>打回</button>
+        )}
+        {canCloseout && (
+          <button className="small" disabled={busy} onClick={acceptCovered}>视为已覆盖</button>
+        )}
+        {canCloseout && (
+          <button className="small" disabled={busy} onClick={withdraw}>撤回</button>
         )}
         {canCancel && (
           <button className="small danger" disabled={busy} onClick={cancel}>取消</button>

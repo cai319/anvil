@@ -74,3 +74,39 @@ describe("mentionTask request shape", () => {
     });
   });
 });
+
+describe("delegation closeout request shape", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse());
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("posts withdraw with an optional reason", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.withdrawDelegation("D-1", "输出已被覆盖");
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/D-1/delegation/withdraw");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ reason: "输出已被覆盖" });
+  });
+
+  it("posts accept-covered without a reason", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.acceptCoveredDelegation("D-2");
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/D-2/delegation/accept-covered");
+    expect(JSON.parse(String(init.body))).toEqual({});
+  });
+});

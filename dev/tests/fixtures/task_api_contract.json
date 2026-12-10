@@ -781,6 +781,36 @@
       "include_in_schema": true
     },
     {
+      "path": "/{tid}/delegation/withdraw",
+      "methods": [
+        "POST"
+      ],
+      "name": "withdraw_delegation",
+      "endpoint": "withdraw_delegation",
+      "status_code": null,
+      "response_model": "TaskOut",
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "include_in_schema": true
+    },
+    {
+      "path": "/{tid}/delegation/accept-covered",
+      "methods": [
+        "POST"
+      ],
+      "name": "accept_covered_delegation",
+      "endpoint": "accept_covered_delegation",
+      "status_code": null,
+      "response_model": "TaskOut",
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "include_in_schema": true
+    },
+    {
       "path": "/{tid}/note",
       "methods": [
         "POST"
@@ -1104,7 +1134,7 @@
       "include_in_schema": true
     }
   ],
-  "openapi_path_count": 97,
-  "openapi_schema_count": 61,
-  "openapi_task_contract_sha256": "bca61f364aa703412d3a46dff41105bc3b4549dead32a28fb71cf25868f06697"
+  "openapi_path_count": 99,
+  "openapi_schema_count": 62,
+  "openapi_task_contract_sha256": "9cee026a3739f9bbf79cd328a74c7d8b98b1eae5c00753cf6f49a1c57aa644bc"
 }

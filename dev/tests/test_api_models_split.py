@@ -130,7 +130,9 @@ from anvil import api_models
 # Re-captured for #302: additive POST /tasks/{tid}/delegation/withdraw and
 # /delegation/accept-covered plus DelegationCloseoutIn; no existing routes or
 # response models change.
-OPENAPI_SHA256 = "500bfd839349b1c94c7f15d7be8a1a2dec2f11a024b52776c312181ad088e68b"
+# Re-captured after merging #301: additive RunOut.failure_log_tail_ref plus the
+# #302 routes above; no route renamed and no response model removed.
+OPENAPI_SHA256 = "9e74807ad4904f657b6989016b8b13bb892bfbec65ff0e4794d3dbc5fba64d14"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
