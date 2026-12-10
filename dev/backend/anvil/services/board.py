@@ -319,9 +319,9 @@ def _materialize_draft_todo(conn: sqlite3.Connection, *, draft_id: str, goal: st
     task_id = fields["task_id"] if fields else source_task
     context = dict(fields["context"]) if fields else {
         "draft_kind": kind or "tasks"}
-    context["source"] = "board_draft"
     human_todos.upsert(
         conn, "board_draft", draft_id, "approve", "l1_gate",
+        source="board_draft",
         blocking=True, title=title, task_id=task_id,
         expected_action="批准或驳回该草案",
         context=context,

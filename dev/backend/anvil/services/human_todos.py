@@ -57,6 +57,7 @@ class HumanTodo:
     object_id: str
     action: str
     kind: HumanTodoKind
+    source: str
     state: HumanTodoState
     blocking: bool
     title: str = ""
@@ -83,6 +84,7 @@ class HumanTodo:
             "object_id": self.object_id,
             "action": self.action,
             "kind": self.kind.value,
+            "source": self.source,
             "state": self.state.value,
             "blocking": self.blocking,
             "title": self.title,
@@ -144,6 +146,7 @@ def _row_to_todo(row: sqlite3.Row) -> HumanTodo:
         object_id=str(row["object_id"]),
         action=str(row["action"]),
         kind=HumanTodoKind(str(row["kind"])),
+        source=str(row["source"] or ""),
         state=HumanTodoState(str(row["state"])),
         blocking=bool(row["blocking"]),
         title=str(row["title"] or ""),
@@ -248,7 +251,7 @@ def _default_blocking(kind: HumanTodoKind, blocking: bool | None) -> bool:
 
 
 def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
-           action: str, kind: str | HumanTodoKind, *,
+           action: str, kind: str | HumanTodoKind, *, source: str,
            blocking: bool | None = None,
            title: str = "",
            context: Any = None,
@@ -264,8 +267,20 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
     Idempotent by key. Open rows have their fields refreshed. Resolved rows stay
     closed unless ``reopen=True``; expired/superseded rows are terminal and can
     never be reopened. The caller owns the transaction.
+
+    ``source`` is the canonical catalogue id and is required: it must declare
+    ``(kind, object_type, action)`` or the write is rejected (spec #311).
     """
     validated = validate_combination(kind, object_type, action)
+    from . import human_todo_sources
+
+    human_todo_sources.validate(
+        source,
+        human_todo_sources.TodoShape(
+            validated.value, str(object_type), str(action)))
+    definition = (human_todo_sources.get(source)
+                  if isinstance(source, str) else source)
+    source = definition.id
     object_type = str(object_type)
     object_id = str(object_id)
     action = str(action)
@@ -273,6 +288,7 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
     refs = [dict(item) for item in (evidence_refs or [])]
     fields = {
         "kind": validated.value,
+        "source": source,
         "blocking": _default_blocking(validated, blocking),
         "title": str(title or ""),
         "context_json": jdumps(context),
@@ -291,11 +307,12 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
             effective_due = _sla_due_at(validated, action, context, stamp)
         conn.execute(
             "INSERT INTO human_todos (id, object_type, object_id, action, kind, "
-            "state, blocking, title, context, expected_action, evidence_refs_json, "
-            "provenance, task_id, created_at, updated_at, due_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "source, state, blocking, title, context, expected_action, "
+            "evidence_refs_json, provenance, task_id, created_at, updated_at, "
+            "due_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (todo_id, object_type, object_id, action, validated.value,
-             HumanTodoState.OPEN.value, int(fields["blocking"]),
+             source, HumanTodoState.OPEN.value, int(fields["blocking"]),
              fields["title"], fields["context_json"], fields["expected_action"],
              fields["evidence_refs_json"], fields["provenance"], task_id,
              stamp, stamp, effective_due))
@@ -313,11 +330,11 @@ def upsert(conn: sqlite3.Connection, object_type: str, object_id: str,
         if effective_due is None:
             effective_due = _sla_due_at(validated, action, context, stamp)
         conn.execute(
-            "UPDATE human_todos SET state=?, kind=?, blocking=?, title=?, "
-            "context=?, expected_action=?, evidence_refs_json=?, provenance=?, "
-            "task_id=?, due_at=?, resolved_at=NULL, resolved_by=NULL, "
-            "superseded_by=NULL, updated_at=? WHERE id=?",
-            (HumanTodoState.OPEN.value, validated.value,
+            "UPDATE human_todos SET state=?, kind=?, source=?, blocking=?, "
+            "title=?, context=?, expected_action=?, evidence_refs_json=?, "
+            "provenance=?, task_id=?, due_at=?, resolved_at=NULL, "
+            "resolved_by=NULL, superseded_by=NULL, updated_at=? WHERE id=?",
+            (HumanTodoState.OPEN.value, validated.value, source,
              int(fields["blocking"]), fields["title"], fields["context_json"],
              fields["expected_action"], fields["evidence_refs_json"],
              fields["provenance"], kept_task_id, effective_due, stamp,
@@ -338,6 +355,7 @@ def _refresh_open(conn: sqlite3.Connection, existing: sqlite3.Row,
                   fields: dict, stamp: str) -> HumanTodo:
     current = {
         "kind": str(existing["kind"]),
+        "source": str(existing["source"] or ""),
         "blocking": bool(existing["blocking"]),
         "title": str(existing["title"] or ""),
         "context": str(existing["context"] or "null"),
@@ -835,7 +853,7 @@ def _derive_todos(conn: sqlite3.Connection) -> list[dict]:
             "task_id": task_id,
             "source": source,
             "expected_action": expected_action,
-            "context": dict(context or {}, source=source),
+            "context": dict(context or {}),
             "evidence_refs": list(evidence_refs or []),
             "provenance": provenance or f"human_todo_sync:{source}",
             "due_at": None,
@@ -1337,8 +1355,7 @@ def _derive_mentions(conn: sqlite3.Connection) -> list[dict]:
             "task_id": row["task_id"], "source": "mention_reply",
             "expected_action": "回复该角色", "evidence_refs": [],
             "provenance": "human_todo_sync:mention_reply", "due_at": None,
-            "context": {"source": "mention_reply",
-                        "activity_id": str(row["aid"]),
+            "context": {"activity_id": str(row["aid"]),
                         "sender": sender,
                         "message": shown,
                         "event": payload.get("event")},
@@ -1366,8 +1383,7 @@ def _derive_mentions(conn: sqlite3.Connection) -> list[dict]:
             "task_id": row["task_id"], "source": "notice",
             "expected_action": "已阅该通知", "evidence_refs": [],
             "provenance": "human_todo_sync:notice", "due_at": None,
-            "context": {"source": "notice",
-                        "activity_id": str(row["aid"]),
+            "context": {"activity_id": str(row["aid"]),
                         "sender": sender,
                         "message": shown,
                         "event": payload.get("event")},
@@ -1559,6 +1575,7 @@ def _upsert_args(item: dict) -> dict:
         "object_id": item["object_id"],
         "action": item["action"],
         "kind": item["kind"],
+        "source": item["source"],
         "blocking": item.get("blocking"),
         "title": item.get("title", ""),
         "context": item.get("context"),

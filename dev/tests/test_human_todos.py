@@ -16,6 +16,7 @@ import pytest
 
 from anvil import config, db
 from anvil.db import connect
+from anvil.services import human_todo_sources
 from anvil.services import human_todos as ht
 from anvil.services.human_todos import HumanTodoKind, HumanTodoState
 
@@ -33,6 +34,15 @@ def conn():
         connection.close()
 
 
+def _source_for(kind: str, object_type: str, action: str) -> str:
+    """First catalogue source declaring the shape (tests are not source-specific)."""
+    for definition in human_todo_sources.sources():
+        if any(shape.key == (kind, object_type, action)
+               for shape in definition.shapes):
+            return definition.id
+    return "task_review"
+
+
 def _upsert(conn, **overrides) -> ht.HumanTodo:
     data = {
         "object_type": "task",
@@ -47,6 +57,8 @@ def _upsert(conn, **overrides) -> ht.HumanTodo:
         "provenance": "tests",
     }
     data.update(overrides)
+    data.setdefault("source", _source_for(
+        data["kind"], data["object_type"], data["action"]))
     return ht.upsert(conn, **data)
 
 
@@ -972,7 +984,8 @@ def test_sync_merges_delegation_review_with_parent_context(conn, monkeypatch):
     todo = todos[0]
     assert (todo.object_type, todo.object_id, todo.action) == (
         "task", "D1", "review")
-    assert todo.context["source"] == "delegation"
+    assert todo.source == "delegation"
+    assert "source" not in todo.context
     assert todo.context["parent_step_id"] == "S3"
     assert todo.title.startswith("委派待验收")
 

@@ -194,6 +194,82 @@ def _migrate_human_todos_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+# S2 (#313): provenance prefixes written before ``human_todos.source`` existed.
+# The suffix after the colon is state (step|task|l2|...) or empty, not a source
+# id. Context ``source`` wins; this table only covers rows whose context lacks
+# it. Values must stay canonical (the catalogue ids).
+_HUMAN_TODO_PROVENANCE_ALIASES = {
+    "rework_closure": "rework_escalation",
+    "reconcile": "reconcile_self_heal",
+    "hitl_metrics": "sla_overdue",
+    "closeout": "closeout_repair",
+}
+
+
+def _human_todo_source_from_provenance(provenance: object,
+                                       known: frozenset[str]) -> str | None:
+    text = str(provenance or "")
+    if not text:
+        return None
+    if text.startswith("human_todo_sync:"):
+        candidate = text.split(":", 1)[1]
+        return candidate if candidate in known else None
+    head = text.split(":", 1)[0]
+    alias = _HUMAN_TODO_PROVENANCE_ALIASES.get(head)
+    if alias in known:
+        return alias
+    if head in known:
+        return head
+    return text if text in known else None
+
+
+def _migrate_human_todos_source_v1(conn: sqlite3.Connection) -> None:
+    """S2 (#313): additive ``human_todos.source`` column and backfill.
+
+    ``context["source"]`` wins; rows written by a producer without it fall back
+    to their provenance prefix, then to the declared shape (catalogue order
+    breaks ties). Idempotent and additive only — ``SCHEMA_VERSION`` stays 5.
+    """
+    if _setting(conn, "schema.human_todos_source_v1"):
+        return
+    _add_column(conn, "human_todos", "source TEXT")
+    # Lazy import: the catalogue is the single source of canonical ids, and it
+    # has no db dependency, so the db layer never keeps a second copy.
+    from ..services.human_todo_sources import sources as catalogue_sources
+
+    known = frozenset(definition.id for definition in catalogue_sources())
+    shape_sources: dict[tuple[str, str, str], str] = {}
+    for definition in catalogue_sources():
+        for shape in definition.shapes:
+            shape_sources.setdefault(shape.key, definition.id)
+    try:
+        rows = conn.execute(
+            "SELECT id, kind, object_type, action, context, provenance "
+            "FROM human_todos WHERE source IS NULL OR source=''").fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    for row in rows:
+        try:
+            context = json.loads(row["context"] or "null")
+        except (TypeError, ValueError):
+            context = None
+        source = None
+        if isinstance(context, dict) and context.get("source") in known:
+            source = str(context["source"])
+        if source is None:
+            source = _human_todo_source_from_provenance(
+                row["provenance"], known)
+        if source is None:
+            source = shape_sources.get(
+                (str(row["kind"]), str(row["object_type"]),
+                 str(row["action"])))
+        if source is not None:
+            conn.execute("UPDATE human_todos SET source=? WHERE id=?",
+                         (source, row["id"]))
+    _set_setting(conn, "schema.human_todos_source_v1", "1")
+    conn.commit()
+
+
 def _migrate_mention_deliveries_v1(conn: sqlite3.Connection) -> None:
     """v1.84: additive ``mention_deliveries`` outbox table and indexes.
 

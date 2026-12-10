@@ -403,18 +403,20 @@ def _mention_todo_fields(action: str, sender: str | None, message: str,
     if action == "acknowledge_notice":
         return {
             "kind": "l4_notice",
+            "source": "notice",
             "blocking": False,
             "title": f"{who}：{message[:80]}",
-            "context": {"source": "notice", "activity_id": str(mention_id),
+            "context": {"activity_id": str(mention_id),
                         "sender": sender, "message": message,
                         "reply_required": False, "notification": True},
             "expected_action": "已阅该通知",
         }
     return {
         "kind": "l2_request",
+        "source": "mention_reply",
         "blocking": True,
         "title": f"{who} 请求回复：{message[:80]}",
-        "context": {"source": "mention_reply", "activity_id": str(mention_id),
+        "context": {"activity_id": str(mention_id),
                     "sender": sender, "message": message,
                     "reply_required": True},
         "expected_action": "回复该角色",
@@ -438,7 +440,7 @@ def _refresh_mention_todos(conn: sqlite3.Connection, row: sqlite3.Row,
             str(todo["action"]), row["role_slug"], message, int(row["id"]))
         human_todos.upsert(
             conn, "mention", str(row["id"]), str(todo["action"]),
-            str(todo["kind"]), blocking=fields["blocking"],
+            str(todo["kind"]), source=fields["source"], blocking=fields["blocking"],
             title=fields["title"], context=fields["context"],
             expected_action=fields["expected_action"],
             task_id=row["task_id"],

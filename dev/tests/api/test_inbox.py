@@ -1198,9 +1198,9 @@ async def test_todo_inbox_adapter_shows_rework_escalation_as_l1(
             (now_iso(),))
         human_todos_service.upsert(
             conn, "task", "T-ESC", "rework_escalation", "l1_gate",
-            blocking=True, title="返工升级：T-ESC", task_id="T-ESC",
-            context={"source": "rework_escalation",
-                     "recommended_action": "continue_rework"},
+            source="rework_escalation", blocking=True,
+            title="返工升级：T-ESC", task_id="T-ESC",
+            context={"recommended_action": "continue_rework"},
             expected_action="选择继续返工、调整范围或终止")
         conn.commit()
     finally:
@@ -1224,7 +1224,7 @@ async def test_todo_inbox_adapter_excludes_l3_ops(client, seeded, app,
     try:
         human_todos_service.upsert(
             conn, "run", "RUN-OPS", "repair", "l3_ops",
-            title="修复孤儿 run")
+            source="reconcile_self_heal", title="修复孤儿 run")
         conn.commit()
     finally:
         conn.close()

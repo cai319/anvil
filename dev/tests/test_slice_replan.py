@@ -236,11 +236,10 @@ def test_replan_resolves_rework_escalation_for_reset_steps(replan_env):
     for sid in ("P1.auth.scope", "P1.auth.decide"):
         todos.append(human_todos_service.upsert(
             conn, "workflow_step", f"{wid}:{sid}", "rework_escalation",
-            "l1_gate", task_id="T10",
-            context={"source": "rework_escalation"}))
+            "l1_gate", source="rework_escalation", task_id="T10"))
     todos.append(human_todos_service.upsert(
-        conn, "task", "T10", "rework_escalation", "l1_gate", task_id="T10",
-        context={"source": "rework_escalation"}))
+        conn, "task", "T10", "rework_escalation", "l1_gate",
+        source="rework_escalation", task_id="T10"))
     conn.commit()
 
     wf_service.replan_slice(
