@@ -1355,6 +1355,12 @@ class RoleRuntimeStatusOut(BaseModel):
     contexts: list[RoleTaskContextOut] = Field(default_factory=list)
 
 
+class DelegationCloseoutIn(BaseModel):
+    """发布者收口委派（withdraw / accept-covered）的可选原因，写入审计。"""
+
+    reason: str | None = None
+
+
 class DelegationRequestIn(BaseModel):
     """结构化委派请求：不创建 tasks 行，只唤醒父 step 角色。"""
     parent_step_id: str

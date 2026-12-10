@@ -622,6 +622,127 @@ async def test_old_execution_delegation_does_not_block_task_submit(client, app):
     assert submitted.status_code == 200, submitted.text
 
 
+def _audit_row(app, task_id: str, action: str) -> dict:
+    conn = sqlite3.connect(app.state.db_path)
+    try:
+        row = conn.execute(
+            "SELECT role_slug, payload_json FROM audit WHERE task_id=? AND action=? "
+            "ORDER BY id DESC LIMIT 1", (task_id, action)).fetchone()
+    finally:
+        conn.close()
+    assert row is not None, f"missing audit {action}"
+    import json
+    return {"actor": row[0], "payload": json.loads(row[1])}
+
+
+async def test_publisher_withdraws_todo_delegation(client, app):
+    await _seed(client)
+    wid = await _workflow(client, app)
+    child = (await _delegation(client, app)).json()
+
+    withdrawn = await client.post(
+        f"{API}/tasks/{child['id']}/delegation/withdraw",
+        headers=_agent_headers(app, "pm", "tok-delegator-pm"),
+        json={"reason": "输出已由其他委派覆盖"})
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert withdrawn.json()["status"] == "closed"
+
+    rows = [r for r in _wake_requests(app, "T-WF") if r[4] == "delegation.withdrawn"]
+    assert len(rows) == 1
+    assert rows[0][1] == "pm" and rows[0][2] == wid and rows[0][3] == "S1"
+    assert "输出已由其他委派覆盖" in rows[0][6]
+
+    audit = _audit_row(app, child["id"], "delegation.withdraw")
+    assert audit["actor"] == "pm"
+    assert audit["payload"]["reason"] == "输出已由其他委派覆盖"
+    assert audit["payload"]["outcome"] == "withdrawn"
+    assert audit["payload"]["parent_wake"]["status"] == "enqueued"
+
+
+async def test_publisher_accepts_covered_in_progress_delegation(client, app):
+    await _seed(client)
+    wid = await _workflow(client, app)
+    child = (await _delegation(client, app)).json()
+    _set_task_status(app, child["id"], "in_progress")
+
+    covered = await client.post(
+        f"{API}/tasks/{child['id']}/delegation/accept-covered",
+        headers=_agent_headers(app, "pm", "tok-delegator-pm"),
+        json={"reason": "姊妹产物已验证"})
+    assert covered.status_code == 200, covered.text
+    assert covered.json()["status"] == "done"
+
+    rows = [r for r in _wake_requests(app, "T-WF") if r[4] == "delegation.covered"]
+    assert len(rows) == 1
+    assert rows[0][1] == "pm" and rows[0][2] == wid and rows[0][3] == "S1"
+    assert "姊妹产物已验证" in rows[0][6]
+
+    audit = _audit_row(app, child["id"], "delegation.accept_covered")
+    assert audit["payload"]["outcome"] == "covered"
+    assert audit["payload"]["status"] == "done"
+    assert audit["payload"]["parent_wake"]["reason"] == "delegation.covered"
+
+
+async def test_human_can_close_out_delegation(client, app):
+    await _seed(client)
+    await _workflow(client, app)
+    child = (await _delegation(client, app)).json()
+
+    withdrawn = await client.post(
+        f"{API}/tasks/{child['id']}/delegation/withdraw",
+        headers=human_headers())
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert withdrawn.json()["status"] == "closed"
+    audit = _audit_row(app, child["id"], "delegation.withdraw")
+    assert audit["actor"] == "human"
+
+
+async def test_owner_cannot_close_out_delegation(client, app):
+    await _seed(client)
+    await _workflow(client, app)
+    child = (await _delegation(client, app)).json()
+
+    for action in ("withdraw", "accept-covered"):
+        denied = await client.post(
+            f"{API}/tasks/{child['id']}/delegation/{action}",
+            headers=_agent_headers(app, "developer", "tok-owner-dev"))
+        assert denied.status_code == 403, denied.text
+        assert "publisher" in denied.text
+
+
+async def test_closeout_rejected_after_owner_submission(client, app):
+    await _seed(client)
+    await _workflow(client, app)
+    child = (await _delegation(client, app)).json()
+    _set_task_status(app, child["id"], "in_review")
+
+    for action in ("withdraw", "accept-covered"):
+        rejected = await client.post(
+            f"{API}/tasks/{child['id']}/delegation/{action}",
+            headers=_agent_headers(app, "pm", "tok-delegator-pm"))
+        assert rejected.status_code == 409, rejected.text
+        assert "in_review" in rejected.text
+        assert "accept/reject" in rejected.text
+
+
+async def test_closeout_retry_wakes_parent_once(client, app):
+    await _seed(client)
+    await _workflow(client, app)
+    child = (await _delegation(client, app)).json()
+
+    for _ in range(2):
+        withdrawn = await client.post(
+            f"{API}/tasks/{child['id']}/delegation/withdraw",
+            headers=_agent_headers(app, "pm", "tok-delegator-pm"),
+            json={"reason": "retry"})
+        assert withdrawn.status_code == 200, withdrawn.text
+        assert withdrawn.json()["status"] == "closed"
+
+    rows = [r for r in _wake_requests(app, "T-WF")
+            if r[4] == "delegation.withdrawn"]
+    assert len(rows) == 1
+
+
 async def test_delete_role_closes_open_delegations(client, app):
     """删除被委派角色：open 委派按人工取消关闭，并唤醒父 step。"""
     from anvil.db import open_conn

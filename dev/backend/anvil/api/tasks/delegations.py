@@ -7,7 +7,8 @@ from ... import services
 from ...deps import Auth, get_auth, get_db
 from ...public_contract import strip_deprecated_cycle_fields
 from ...schemas import (
-    DelegationOut, DelegationRequestIn, DelegationRequestOut, TaskOut,
+    DelegationCloseoutIn, DelegationOut, DelegationRequestIn,
+    DelegationRequestOut, TaskOut,
 )
 from ...services import delegation_requests
 from ...services.tasks import ConflictError
@@ -97,8 +98,8 @@ def _delegation_actor(conn, task: dict, auth: Auth) -> str:
         return auth.role
     raise HTTPException(
         status_code=403,
-        detail="only the delegator (publisher) or a human can accept/reject "
-               "this delegation",
+        detail="only the delegator (publisher) or a human can close out, "
+               "accept or reject this delegation",
     )
 
 
@@ -126,6 +127,44 @@ def reject_delegation(tid: str, body: dict, conn=Depends(get_db),
     try:
         result = services.tasks.reject_delegation(
             conn, tid, actor, str(body.get("feedback") or ""))
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    events.publish("task", {"id": tid, "status": result["status"]})
+    return result
+
+
+@router.post("/{tid}/delegation/withdraw", response_model=TaskOut)
+def withdraw_delegation(
+    tid: str, body: DelegationCloseoutIn | None = None,
+    conn=Depends(get_db), auth: Auth = Depends(get_auth),
+):
+    """发布者在负责人提交前撤回未开始的委派；子任务 closed，父步骤门释放。"""
+    task = services.tasks.get(conn, tid)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    actor = _delegation_actor(conn, task, auth)
+    try:
+        result = services.tasks.withdraw_delegation(
+            conn, tid, actor, reason=body.reason if body else None)
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    events.publish("task", {"id": tid, "status": result["status"]})
+    return result
+
+
+@router.post("/{tid}/delegation/accept-covered", response_model=TaskOut)
+def accept_covered_delegation(
+    tid: str, body: DelegationCloseoutIn | None = None,
+    conn=Depends(get_db), auth: Auth = Depends(get_auth),
+):
+    """发布者把尚未提交的委派按「已被覆盖」验收；子任务 done，父步骤继续。"""
+    task = services.tasks.get(conn, tid)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    actor = _delegation_actor(conn, task, auth)
+    try:
+        result = services.tasks.accept_covered_delegation(
+            conn, tid, actor, reason=body.reason if body else None)
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     events.publish("task", {"id": tid, "status": result["status"]})
