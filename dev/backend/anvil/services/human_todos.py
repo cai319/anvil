@@ -37,43 +37,17 @@ class HumanTodoState(str, Enum):
 
 
 # ``(kind, object_type, action)`` is the controlled vocabulary from spec §14.
-# Producers declare the kind; an unknown or mismatched combination is rejected.
-VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
-    ("l1_gate", "workflow_step", "review"),
-    ("l1_gate", "workflow_step", "approve_acceptance"),
-    ("l1_gate", "workflow_step", "rework_escalation"),
-    ("l1_gate", "decision_request", "answer"),
-    ("l1_gate", "finding", "confirm"),
-    ("l1_gate", "finding", "mark_false_positive"),
-    ("l1_gate", "finding", "request_changes"),
-    ("l1_gate", "finding_board", "confirm_board"),
-    ("l1_gate", "board_draft", "approve"),
-    ("l1_gate", "task", "review"),
-    ("l1_gate", "task", "rework_escalation"),
-    ("l1_gate", "clarification", "confirm_brief"),
-    ("l1_gate", "clarification", "skip_brief"),
-    # Human governance approvals (not task-scoped; blocking means the source
-    # process cannot proceed).
-    ("l1_gate", "lesson", "approve"),
-    ("l1_gate", "proposal", "approve"),
-    ("l1_gate", "action_card", "approve"),
-    ("l1_gate", "sandbox_job", "approve"),
-    # Governance follow-ups: human decisions that do not block a task.
-    ("l1_gate", "rsi_candidate", "approve"),
-    ("l1_gate", "runtime_proposal", "transition"),
-    ("l2_request", "mention", "reply"),
-    # #307: one escalation per blocker. The blocker is the object; L2 appears
-    # in the human inbox, L3 stays on the governance surface.
-    ("l2_request", "blocker", "escalate"),
-    ("l3_ops", "blocker", "escalate"),
-    ("l4_notice", "mention", "acknowledge_notice"),
-    ("l4_notice", "task", "acknowledge_notice"),
-    ("l3_ops", "run", "repair"),
-    ("l3_ops", "workflow", "repair"),
-    ("l3_ops", "task", "repair"),
-    # v1.84 mention delivery outbox: retry budget exhausted.
-    ("l3_ops", "mention_delivery", "repair"),
-})
+# It is derived from the source catalogue's shape union (spec #311), so a
+# source is described in exactly one place.
+def _catalogue_vocabulary() -> frozenset[tuple[str, str, str]]:
+    # Lazy: the catalogue may import derive/project bodies from this module in
+    # later slices, so avoid a module-level cycle.
+    from .human_todo_sources import VOCABULARY as catalogue_vocabulary
+
+    return catalogue_vocabulary
+
+
+VOCABULARY: frozenset[tuple[str, str, str]] = _catalogue_vocabulary()
 
 
 @dataclass(frozen=True)
@@ -141,11 +115,14 @@ def _normalize_kind(kind: str | HumanTodoKind) -> HumanTodoKind:
 def validate_combination(kind: str | HumanTodoKind, object_type: str,
                          action: str) -> HumanTodoKind:
     """Return the validated kind or raise a clear vocabulary error."""
+    from .human_todo_sources import VOCABULARY as catalogue_vocabulary
+
     normalized = _normalize_kind(kind)
     combo = (normalized.value, str(object_type), str(action))
-    if combo not in VOCABULARY:
+    if combo not in catalogue_vocabulary:
         allowed = sorted(
-            f"{ot}:{act}" for k, ot, act in VOCABULARY if k == normalized.value)
+            f"{ot}:{act}" for k, ot, act in catalogue_vocabulary
+            if k == normalized.value)
         raise ValueError(
             f"human todo vocabulary violation: ({normalized.value!r}, "
             f"{object_type!r}, {action!r}) is not a declared combination; "
