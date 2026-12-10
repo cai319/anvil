@@ -568,6 +568,11 @@ class WorkflowOut(BaseModel):
     template_version: int | None = None
     definition: WorkflowDefinitionOut = Field(default_factory=WorkflowDefinitionOut)
     steps: list[WorkflowStepOut] = Field(default_factory=list)
+    # Canonical progress computed once from executable steps (loop headers are
+    # aggregates, not work units).
+    done_count: int = 0
+    total_count: int = 0
+    aggregate_status: str = "pending"
     dispatch: dict[str, Any] | None = None
     pending_revision: PendingRevisionOut | None = None
 

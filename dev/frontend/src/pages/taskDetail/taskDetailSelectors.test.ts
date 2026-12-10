@@ -63,6 +63,17 @@ describe("taskTabBadges", () => {
     }).workflow).toEqual({ text: "2/3" });
   });
 
+  it("prefers server-computed workflow counts", () => {
+    expect(taskTabBadges({
+      timelineLength: 0,
+      workflow: {
+        steps: [{ status: "running" }],
+        done_count: 4, total_count: 4,
+      },
+      deliverables: null, findingSummary: null, childrenCount: 0, assigneeCount: 0,
+    }).workflow).toEqual({ text: "4/4" });
+  });
+
   it("shows deliverable, finding (alert), subtask and runtime counts", () => {
     const badges = taskTabBadges({
       timelineLength: 0, workflow: null,

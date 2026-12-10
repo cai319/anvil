@@ -118,7 +118,8 @@ from anvil import api_models
 # adapter adds no routes or response models.
 # Re-captured for the Slice execution summary: WorkflowSlicesOut gains
 # done_count/total_count/aggregate_status (additive response fields).
-OPENAPI_SHA256 = "a94b11f026b22d8163afb3b1190c16e25763c1d4ee8463ca07942c4bc6c821c2"
+# Re-captured again for WorkflowOut's additive progress fields.
+OPENAPI_SHA256 = "4ab2db0d4556b354395e11c50a609bf76ec8a327218433a6d464a93eb90dbc2e"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

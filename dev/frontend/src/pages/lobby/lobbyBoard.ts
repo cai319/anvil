@@ -149,11 +149,14 @@ export function columnMeta(tasks: readonly LobbyTaskLike[], now: number): Column
 export function workflowProgress(
   summary?: TaskRoleStatusSummary | null,
 ): { done: number; total: number } | null {
-  const steps = summary?.workflow?.steps ?? [];
-  if (steps.length === 0) return null;
+  const workflow = summary?.workflow;
+  const steps = workflow?.steps ?? [];
+  const total = workflow?.total_count ?? steps.length;
+  if (total === 0) return null;
   return {
-    done: steps.filter((s) => isDoneStatus(s.status)).length,
-    total: steps.length,
+    done: workflow?.done_count
+      ?? steps.filter((s) => isDoneStatus(s.status)).length,
+    total,
   };
 }
 

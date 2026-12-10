@@ -471,7 +471,7 @@ def task_status_summary(task_ids: str = Query(default=""), conn=Depends(get_db),
         wf_placeholders = ",".join("?" for _ in workflow_ids)
         for row in conn.execute(
                 f"SELECT workflow_id, step_id, role_slug, status, "
-                f"cycle_key, "
+                f"cycle_key, slice_kind, "
                 f"recovery_count, next_retry_at FROM workflow_steps "
                 f"WHERE workflow_id IN ({wf_placeholders}) ORDER BY rowid",
                 workflow_ids,
@@ -479,7 +479,7 @@ def task_status_summary(task_ids: str = Query(default=""), conn=Depends(get_db),
             steps_by_workflow[row["workflow_id"]].append({
                 key: row[key] for key in (
                     "step_id", "role_slug", "status", "cycle_key",
-                    "recovery_count", "next_retry_at")
+                    "slice_kind", "recovery_count", "next_retry_at")
             })
     run_rows = conn.execute(
         f"""SELECT task_id, role_slug, status, started_at FROM (
@@ -502,10 +502,16 @@ def task_status_summary(task_ids: str = Query(default=""), conn=Depends(get_db),
         wf = workflow_by_task.get(tid)
         wf_summary = None
         if wf is not None:
+            from ...services import slice_state
+            steps = steps_by_workflow.get(wf["id"], [])
             wf_summary = {
                 "id": wf["id"],
                 "status": wf["status"],
-                "steps": steps_by_workflow.get(wf["id"], []),
+                "steps": steps,
+                **slice_state.progress([
+                    step["status"] for step in steps
+                    if str(step.get("slice_kind") or "") != "loop_header"
+                ]),
             }
         out.append({
             "task_id": tid,

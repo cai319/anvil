@@ -31,6 +31,9 @@ export interface WorkflowSlices {
   loops: WorkflowLoop[];
   cycles: WorkflowCycle[];
   slices: WorkflowSlice[];
+  done_count?: number;
+  total_count?: number;
+  aggregate_status?: string;
 }
 
 /** Cycle Split Plan 提交体（POST /workflows/{wid}/cycle-split-plans）。 */
@@ -132,10 +135,17 @@ export interface ExecutionLoopSummary {
   cycle_count: number;
 }
 
+export interface ExecutionSummary {
+  done_count: number;
+  total_count: number;
+  aggregate_status: string;
+}
+
 export interface ExecutionCyclesResponse {
   workflow_id: string;
   cycles: ExecutionCycle[];
   loops: ExecutionLoopSummary[];
+  summary?: ExecutionSummary;
   total: number;
   limit: number | null;
   offset: number;
@@ -170,6 +180,7 @@ export interface ExecutionSlice {
 export interface ExecutionSlicesResponse {
   workflow_id: string;
   slices: ExecutionSlice[];
+  summary?: ExecutionSummary;
   total: number;
   limit: number | null;
   offset: number;

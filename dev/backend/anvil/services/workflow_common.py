@@ -203,6 +203,11 @@ def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
     if accepts_ids:
         for step in d["steps"]:
             step["accepts_task"] = str(step.get("step_id")) in accepts_ids
+    from . import slice_state
+    d.update(slice_state.progress([
+        step.get("status") for step in d["steps"]
+        if str(step.get("slice_kind") or "") != "loop_header"
+    ]))
     return normalize_workflow_payload(d)
 
 

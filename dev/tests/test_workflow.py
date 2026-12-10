@@ -1754,3 +1754,24 @@ def test_step_approval_resets_rework_counter(conn):
     steps = _steps_by_id(conn, wf["id"])
     assert steps["D1"]["status"] == "approved"
     assert steps["D1"]["rework_count"] == 0
+
+
+def test_workflow_payload_exposes_canonical_progress(conn):
+    wf = wf_service.create_workflow(conn, "T1", {"steps": [
+        {"id": "S1", "title": "a", "role": "dev"},
+        {"id": "S2", "title": "b", "role": "dev"},
+        {"id": "S3", "title": "c", "role": "dev"},
+    ]})
+    conn.execute(
+        "UPDATE workflow_steps SET status='approved' "
+        "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
+    conn.execute(
+        "UPDATE workflow_steps SET status='skipped' "
+        "WHERE workflow_id=? AND step_id='S2'", (wf["id"],))
+    conn.commit()
+
+    payload = wf_service.get_workflow(conn, wf["id"])
+
+    assert payload["done_count"] == 2
+    assert payload["total_count"] == 3
+    assert payload["aggregate_status"] == "pending"

@@ -6,7 +6,11 @@ import type { RunStatus } from "../generated/statusVocabulary";
 
 export interface TaskRoleStatusSummary {
   task_id: string;
-  workflow: Pick<Workflow, "id" | "status" | "steps"> | null;
+  workflow: Pick<Workflow, "id" | "status" | "steps"> & {
+    done_count?: number;
+    total_count?: number;
+    aggregate_status?: string;
+  } | null;
   run_statuses: Record<string, { status: RunStatus; started_at: string | null }>;
 }
 

@@ -273,6 +273,9 @@ async def test_task_status_summary_includes_workflow_and_terminal_run(client, se
     item = r.json()[0]
     assert item["task_id"] == "T-SUM"
     assert item["workflow"]["steps"]
+    assert item["workflow"]["total_count"] == len(item["workflow"]["steps"])
+    assert item["workflow"]["done_count"] == 0
+    assert item["workflow"]["aggregate_status"] == "pending"
     assert item["run_statuses"]["pm"]["status"] == "failed"
 
 

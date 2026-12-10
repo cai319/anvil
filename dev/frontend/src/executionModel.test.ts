@@ -125,6 +125,19 @@ describe("empty / published / running states", () => {
     ]);
     expect(view.phase).not.toBe("done");
   });
+
+  it("uses the server summary for phase and totals", () => {
+    const view = buildExecutionBoard(null, {
+      workflow_id: "W1",
+      slices: [],
+      summary: { done_count: 2, total_count: 2, aggregate_status: "approved" },
+      total: 0,
+      limit: null,
+      offset: 0,
+    });
+    expect(view.phase).toBe("done");
+    expect(view.totalSlices).toBe(2);
+  });
 });
 
 describe("canonical cycle/slice grouping", () => {

@@ -15,6 +15,7 @@ import type {
   ExecutionCyclesResponse,
   ExecutionSlice,
   ExecutionSlicesResponse,
+  ExecutionSummary,
 } from "./api/workflows";
 import { isDoneStatus } from "./stepProgress";
 
@@ -321,6 +322,15 @@ function toCycleView(cycle: ExecutionCycle,
   };
 }
 
+function executionSummary(data: Record<string, unknown>): ExecutionSummary | undefined {
+  if (!isRecord(data.summary)) return undefined;
+  return {
+    done_count: count(data.summary.done_count),
+    total_count: count(data.summary.total_count),
+    aggregate_status: text(data.summary.aggregate_status) || "pending",
+  };
+}
+
 /** 宽容解析 cycles 响应；缺字段不影响渲染。 */
 export function parseExecutionCycles(payload: unknown): ExecutionCyclesResponse {
   const data = isRecord(payload) ? payload : {};
@@ -332,6 +342,7 @@ export function parseExecutionCycles(payload: unknown): ExecutionCyclesResponse 
     workflow_id: text(data.workflow_id),
     cycles,
     loops,
+    summary: executionSummary(data),
     total: count(data.total) || cycles.length,
     limit: countOrNull(data.limit),
     offset: count(data.offset),
@@ -346,6 +357,7 @@ export function parseExecutionSlices(payload: unknown): ExecutionSlicesResponse 
   return {
     workflow_id: text(data.workflow_id),
     slices,
+    summary: executionSummary(data),
     total: count(data.total) || slices.length,
     limit: countOrNull(data.limit),
     offset: count(data.offset),
@@ -359,6 +371,13 @@ function computePhase(totalCycles: number, totalSlices: number,
   if (slices.length > 0 && slices.every((slice) => isDoneStatus(slice.status))) {
     return "done";
   }
+  return "published";
+}
+
+function computePhaseFromSummary(summary: ExecutionSummary): ExecutionPhase {
+  if (summary.total_count === 0) return "empty";
+  if (summary.done_count >= summary.total_count) return "done";
+  if (ACTIVE_STATUSES.has(summary.aggregate_status)) return "running";
   return "published";
 }
 
@@ -403,7 +422,11 @@ export function buildExecutionBoard(
     cycleCount: count(loop.cycle_count),
   }));
 
-  const phase = computePhase(cycles.length, slices.length, slices);
+  const summary = slicesResponse?.summary ?? cyclesResponse?.summary;
+  const totalSlices = summary?.total_count ?? slices.length;
+  const phase = summary
+    ? computePhaseFromSummary(summary)
+    : computePhase(cycles.length, totalSlices, slices);
   return {
     workflowId: text(cyclesResponse?.workflow_id)
       || text(slicesResponse?.workflow_id),
@@ -412,7 +435,7 @@ export function buildExecutionBoard(
     unmatched,
     loops,
     totalCycles: cycles.length,
-    totalSlices: slices.length,
+    totalSlices,
     phase,
     phaseLabel: EXECUTION_PHASE_META[phase].label,
   };

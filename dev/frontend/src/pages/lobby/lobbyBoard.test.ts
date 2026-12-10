@@ -156,6 +156,17 @@ describe("workflowProgress", () => {
     expect(workflowProgress(summary([{ status: "whatever" }, { status: "approved" }])))
       .toEqual({ done: 1, total: 2 });
   });
+
+  it("prefers server-computed counts", () => {
+    const base = summary([{ status: "running" }]);
+    const withCounts: TaskRoleStatusSummary = {
+      ...base,
+      workflow: base.workflow
+        ? { ...base.workflow, done_count: 3, total_count: 3 }
+        : null,
+    };
+    expect(workflowProgress(withCounts)).toEqual({ done: 3, total: 3 });
+  });
 });
 
 describe("cardSignal", () => {
