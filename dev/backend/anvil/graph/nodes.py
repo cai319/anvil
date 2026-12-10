@@ -29,6 +29,7 @@ from ..db import open_conn
 from ..platform import factory
 from ..services import (
     context_manifest as context_manifest_service,
+    failure_taxonomy,
     knowledge as knowledge_service,
     ledger,
     memory as memory_service,
@@ -1258,11 +1259,23 @@ def process_exit_node(state: dict, config) -> dict:
         # §7.4：退出但未 submit 永不 completed；非零→failed，否则 abandoned。
         # 失败分类（P0-4）：优先用泵入的分类（如 platform_timeout），否则按退出码归因。
         if exit_code not in (None, 0):
-            failure_class = payload_failure or f"agent_exit_{exit_code}"
+            # 失败分类（#301）：显式分类优先；否则用运行时输出/日志尾部证据
+            # 归一化 quota/rate-limit，未知证据仍按 agent_exit_<code>。
+            explicit = str(payload_failure) if payload_failure else None
+            # 只对没有平台分类、或仅有 agent_exit_* 兜底分类的 run 读日志取证。
+            log_tail = None
+            if explicit is None or explicit.startswith("agent_exit_"):
+                log_tail = runs_service.read_log_tail_text(run.get("log_path"))
+            failure_class = failure_taxonomy.classify_failure(
+                exit_code, explicit=explicit, log_tail=log_tail,
+                structured_evidence=payload.get("failure_evidence"))
+            log_tail_ref = failure_taxonomy.build_log_tail_reference(
+                run_id, run.get("log_path"))
             terminal_set = runs_service.set_status(
                 conn, run_id, "failed", ended_at=now_iso(),
                 failure_class=failure_class,
                 failure_message=payload.get("failure_message"),
+                failure_log_tail_ref=log_tail_ref,
                 from_statuses=run_status.EXECUTING_RUN_STATUSES)
         else:
             terminal_set = runs_service.set_status(

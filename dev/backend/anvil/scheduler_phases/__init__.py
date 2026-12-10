@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 
 from .. import config
+from ..services.failure_taxonomy import PROVIDER_LIMIT_FAILURE_CLASSES
 from ..util import seconds_since
 
 logger = logging.getLogger("anvil.scheduler")
@@ -27,6 +28,8 @@ class RecoveryHelpersMixin:
         "human_rejected", "cancelled", "canceled", "out_of_scope",
         "permission_denied", "spec_error", "contract_violation",
         "governance_denied", "abandoned_by_user",
+        # #301: provider quota/rate-limit cannot recover in this window.
+        *PROVIDER_LIMIT_FAILURE_CLASSES,
     }
 
     @staticmethod

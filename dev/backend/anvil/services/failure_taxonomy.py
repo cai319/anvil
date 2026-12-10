@@ -1,0 +1,129 @@
+"""Canonical run failure taxonomy (#301).
+
+Normalizes termination evidence into canonical failure classes so dispatch and
+recovery can tell a provider quota/rate-limit apart from an ordinary crash.
+
+Quota/TPD evidence maps to ``quota_exhausted``; a bare 429/rate-limit signal
+maps to ``rate_limited``. Anything else keeps the existing
+``agent_exit_<code>`` (or an explicitly supplied class). This module is purely
+additive: every previously emitted failure-class value remains valid.
+
+The accepted evidence is *untrusted runtime output*: it is only pattern
+matched, never executed or interpreted.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+FAILURE_QUOTA_EXHAUSTED = "quota_exhausted"
+FAILURE_RATE_LIMITED = "rate_limited"
+
+#: Provider limit failures that automatic recovery must not retry.
+PROVIDER_LIMIT_FAILURE_CLASSES = frozenset({
+    FAILURE_QUOTA_EXHAUSTED,
+    FAILURE_RATE_LIMITED,
+})
+
+# Cap how much evidence we scan; run logs can be large.
+MAX_EVIDENCE_CHARS = 200_000
+
+# Daily/token quota exhaustion. Mapped to ``quota_exhausted`` even when the
+# message does not carry an explicit 429.
+_QUOTA_PATTERNS = (
+    re.compile(r"\bTPD\b"),
+    re.compile(r"\btokens?\s+per\s+day\b", re.IGNORECASE),
+    re.compile(r"\bdaily\s+(?:token|usage)\s+(?:quota|limit|budget)\b",
+               re.IGNORECASE),
+    re.compile(r"\b(?:token|usage|daily)\s+quota\s+"
+               r"(?:exhausted|exceeded|reached|hit)\b", re.IGNORECASE),
+    re.compile(r"\bquota\s+(?:exhausted|exceeded)\b", re.IGNORECASE),
+    re.compile(r"\binsufficient_quota\b", re.IGNORECASE),
+)
+
+# Rate limiting without quota evidence.
+_RATE_LIMIT_PATTERNS = (
+    re.compile(r"(?<![0-9A-Za-z])429(?![0-9A-Za-z])"),
+    re.compile(r"\brate[_\s-]?limit(?:ed|ing)?(?![A-Za-z])", re.IGNORECASE),
+    re.compile(r"\btoo\s+many\s+requests\b", re.IGNORECASE),
+    re.compile(r"\bresource[_\s-]?exhausted\b", re.IGNORECASE),
+)
+
+
+def _evidence_text(log_tail: str | None,
+                   structured_evidence: Any = None) -> str:
+    """Combine log tail and structured runtime output into one scannable string.
+
+    Malformed/unknown structured evidence is ignored rather than raising; that
+    keeps unknown failures on their existing ``agent_exit_<code>`` class.
+    """
+    parts: list[str] = []
+    if log_tail:
+        parts.append(str(log_tail))
+    if isinstance(structured_evidence, str):
+        parts.append(structured_evidence)
+    elif isinstance(structured_evidence, (dict, list, tuple)):
+        try:
+            parts.append(json.dumps(structured_evidence, ensure_ascii=False))
+        except (TypeError, ValueError):
+            pass
+    elif structured_evidence is not None:
+        parts.append(str(structured_evidence))
+    return "\n".join(parts)[-MAX_EVIDENCE_CHARS:]
+
+
+def classify_failure(exit_code: int | None, *,
+                     explicit: str | None = None,
+                     log_tail: str | None = None,
+                     structured_evidence: Any = None) -> str:
+    """Return the canonical failure class for one terminated run.
+
+    Platform-assigned classes (``platform_timeout``, ``runtime_env_error``,
+    ``human_rejected``, ...) always win and are not re-interpreted from log
+    text. ``agent_exit_*`` values are generic fallbacks (for example the
+    resident-process ``agent_exit_process`` placeholder) and may be refined by
+    evidence. Without evidence the historical ``agent_exit_<code>`` behavior is
+    preserved.
+    """
+    explicit = str(explicit) if explicit else ""
+    if explicit and not explicit.startswith("agent_exit_"):
+        return explicit
+    evidence = _evidence_text(log_tail, structured_evidence)
+    if any(pattern.search(evidence) for pattern in _QUOTA_PATTERNS):
+        return FAILURE_QUOTA_EXHAUSTED
+    if any(pattern.search(evidence) for pattern in _RATE_LIMIT_PATTERNS):
+        return FAILURE_RATE_LIMITED
+    if explicit:
+        return explicit
+    if exit_code is None:
+        return "agent_exit_process"
+    return f"agent_exit_{exit_code}"
+
+
+def build_log_tail_reference(run_id: str, log_path: str | None, *,
+                             limit: int = MAX_EVIDENCE_CHARS) -> dict | None:
+    """Describe where the last ``limit`` bytes of a run log live.
+
+    The reference is a pointer (path + byte offset), not the log content. It is
+    persisted on the run when classification fails so humans/escalations can
+    locate the evidence without loading the whole file.
+    """
+    if not run_id or not log_path:
+        return None
+    path = Path(log_path)
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    offset = max(0, size - max(0, int(limit)))
+    return {
+        "kind": "run_log",
+        "run_id": run_id,
+        "log_path": str(path),
+        "offset": offset,
+        "bytes": size - offset,
+        "total_bytes": size,
+        "url": f"/runs/{run_id}/log",
+    }
