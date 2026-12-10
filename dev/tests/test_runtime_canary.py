@@ -292,6 +292,84 @@ def test_codex_command_uses_yaml_canary_args():
     assert "{{" not in args[-1]
 
 
+def test_codex_marker_command_uses_powershell_on_windows():
+    """#309：Windows 上 Codex 的 shell 工具是 PowerShell，没有 printf。"""
+    cmd = canary.marker_command("abc123", system="Windows")
+    assert "Set-Content" in cmd
+    assert "-LiteralPath anvil-canary-abc123" in cmd
+    assert "-Value abc123" in cmd
+    assert "-NoNewline" in cmd
+    assert "-Encoding ascii" in cmd
+    assert "printf" not in cmd
+
+
+def test_codex_marker_command_keeps_printf_on_posix():
+    for system in ("Darwin", "Linux"):
+        cmd = canary.marker_command("abc123", system=system)
+        assert cmd == "printf %s abc123 > anvil-canary-abc123"
+        assert "Set-Content" not in cmd
+
+
+def test_codex_command_prompt_uses_powershell_on_windows(monkeypatch):
+    monkeypatch.setattr(canary, "_host_system", lambda: "Windows")
+    args = canary.CodexCanaryAdapter().command("/bin/codex", nonce="abc123")
+    prompt = args[-1]
+    assert "PowerShell command" in prompt
+    assert canary.marker_command("abc123", system="Windows") in prompt
+    assert "printf" not in prompt
+    assert "anvil-canary-abc123" in prompt
+    assert "shell tool" in prompt
+
+
+def test_codex_command_prompt_keeps_printf_on_posix(monkeypatch):
+    monkeypatch.setattr(canary, "_host_system", lambda: "Darwin")
+    args = canary.CodexCanaryAdapter().command("/bin/codex", nonce="abc123")
+    assert "printf %s abc123 > anvil-canary-abc123" in args[-1]
+    assert "Set-Content" not in args[-1]
+
+
+def test_codex_verify_accepts_powershell_command_event(tmp_path):
+    adapter = canary.CodexCanaryAdapter()
+    nonce = "abc123"
+    (tmp_path / f"{canary.MARKER_PREFIX}{nonce}").write_text(
+        nonce, encoding="utf-8")
+    event = json.dumps({
+        "type": "item.completed",
+        "item": {
+            "id": "item_0", "type": "command_execution",
+            "command": canary.marker_command(nonce, system="Windows"),
+            "exit_code": 0, "status": "completed",
+        },
+    })
+    ok, detail = adapter.verify(tmp_path, nonce, event, 0)
+    assert ok is True, detail
+
+
+def test_codex_verify_distinguishes_failed_command_from_missing_tool(tmp_path):
+    """#309：诊断要区分"工具未调用"和"命令执行失败"。"""
+    adapter = canary.CodexCanaryAdapter()
+    nonce = "abc123"
+
+    # 没有任何 command_execution 事件：shell 工具没被调用。
+    ok, detail = adapter.verify(tmp_path, nonce, "", 0)
+    assert ok is False
+    assert "did not run" in detail
+
+    # 有 canary 命令事件但非零退出：命令执行失败，而不是工具未调用。
+    failed_event = json.dumps({
+        "type": "item.completed",
+        "item": {
+            "id": "item_0", "type": "command_execution",
+            "command": canary.marker_command(nonce, system="Windows"),
+            "exit_code": 1, "status": "completed",
+        },
+    })
+    ok, detail = adapter.verify(tmp_path, nonce, failed_event, 0)
+    assert ok is False
+    assert "ran the canary command but it failed" in detail
+    assert "did not run" not in detail
+
+
 def test_codex_verify_requires_marker_and_command_event(tmp_path):
     adapter = canary.CodexCanaryAdapter()
     nonce = "abc123"
