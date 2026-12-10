@@ -237,6 +237,46 @@ def instantiate_cycle_slices(conn: sqlite3.Connection, plan_id: str) -> list[dic
     return created
 
 
+def reconcile_slice_lifecycle(conn: sqlite3.Connection,
+                              workflow_id: str) -> list[str]:
+    """Mirror step lifecycle fields into stale canonical Slice rows.
+
+    ``workflow_steps`` remains the scheduler write surface; Slice rows are its
+    read model. A direct/legacy write can leave a Slice stale (most often in
+    unit fixtures), so readers repair lifecycle fields before trusting them.
+    Only lifecycle columns are copied: Slice-only metadata such as role
+    binding, dependencies and cycle identity is left untouched.
+
+    This lives next to the other canonical ``workflow_slices`` writers so the
+    state-writer map stays single-owner.
+    """
+    rows = conn.execute(
+        "SELECT s.slice_id, w.status AS step_status, w.run_id AS step_run_id, "
+        "       w.lease_id AS step_lease_id, "
+        "       w.fence_token AS step_fence_token, "
+        "       w.updated_at AS step_updated_at "
+        "FROM workflow_slices s "
+        "JOIN workflow_steps w ON w.workflow_id=s.workflow_id "
+        "     AND w.step_id=s.slice_id "
+        "WHERE s.workflow_id=? "
+        "  AND COALESCE(s.slice_kind,'')!='loop_header' "
+        "  AND (COALESCE(s.status,'pending') <> COALESCE(w.status,'pending') "
+        "    OR COALESCE(s.run_id,'') <> COALESCE(w.run_id,'') "
+        "    OR COALESCE(s.lease_id,'') <> COALESCE(w.lease_id,'') "
+        "    OR COALESCE(s.fence_token,0) <> COALESCE(w.fence_token,0))",
+        (workflow_id,)).fetchall()
+    repaired: list[str] = []
+    for row in rows:
+        conn.execute(
+            "UPDATE workflow_slices SET status=?, run_id=?, lease_id=?, "
+            "fence_token=?, updated_at=? WHERE workflow_id=? AND slice_id=?",
+            (row["step_status"] or "pending", row["step_run_id"],
+             row["step_lease_id"], int(row["step_fence_token"] or 0),
+             row["step_updated_at"], workflow_id, row["slice_id"]))
+        repaired.append(str(row["slice_id"]))
+    return repaired
+
+
 def discard_cycle_slices(conn: sqlite3.Connection, cycle_ids: list[str]) -> int:
     """Remove instantiated Slices for Cycles being replaced by a new plan.
 

@@ -14621,6 +14621,21 @@ export interface components {
             definition?: components["schemas"]["WorkflowDefinitionOut"];
             /** Steps */
             steps?: components["schemas"]["WorkflowStepOut"][];
+            /**
+             * Done Count
+             * @default 0
+             */
+            done_count: number;
+            /**
+             * Total Count
+             * @default 0
+             */
+            total_count: number;
+            /**
+             * Aggregate Status
+             * @default pending
+             */
+            aggregate_status: string;
             /** Dispatch */
             dispatch?: {
                 [key: string]: unknown;
@@ -14690,6 +14705,21 @@ export interface components {
             cycles?: components["schemas"]["WorkflowCycleOut"][];
             /** Slices */
             slices?: components["schemas"]["WorkflowSliceOut"][];
+            /**
+             * Done Count
+             * @default 0
+             */
+            done_count: number;
+            /**
+             * Total Count
+             * @default 0
+             */
+            total_count: number;
+            /**
+             * Aggregate Status
+             * @default pending
+             */
+            aggregate_status: string;
         };
         /** WorkflowStepOut */
         WorkflowStepOut: {

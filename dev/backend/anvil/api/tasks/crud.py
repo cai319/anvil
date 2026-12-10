@@ -498,20 +498,28 @@ def task_status_summary(task_ids: str = Query(default=""), conn=Depends(get_db),
             "started_at": row["started_at"],
         }
     out = []
+    from ...services import slice_state
+    progress_by_workflow = slice_state.summaries(conn, workflow_ids)
     for tid in ids:
         wf = workflow_by_task.get(tid)
         wf_summary = None
         if wf is not None:
-            from ...services import slice_state
             steps = steps_by_workflow.get(wf["id"], [])
+            step_statuses = [
+                step["status"] for step in steps
+                if str(step.get("slice_kind") or "") != "loop_header"
+            ]
+            progress = progress_by_workflow.get(wf["id"]) or {
+                "done_count": 0, "total_count": 0,
+                "aggregate_status": "pending",
+            }
+            if progress["total_count"] == 0 and step_statuses:
+                progress = slice_state.progress(step_statuses)
             wf_summary = {
                 "id": wf["id"],
                 "status": wf["status"],
                 "steps": steps,
-                **slice_state.progress([
-                    step["status"] for step in steps
-                    if str(step.get("slice_kind") or "") != "loop_header"
-                ]),
+                **progress,
             }
         out.append({
             "task_id": tid,

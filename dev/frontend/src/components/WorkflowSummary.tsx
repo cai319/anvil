@@ -24,10 +24,12 @@ export function WorkflowSummary({ workflow, taskStatus, metrics, diff, view }: {
   diff: WorkflowGraphResponse | null;
   view?: WorkflowView | null;
 }) {
-  // loop header 是聚合节点，不计入块进度。
+  // loop header 是聚合节点，不计入块进度。进度数字以服务端 canonical
+  // Slice 读模型为准；本地步骤只在旧负载缺少计数字段时兜底。
   const blocks = workflow.steps.filter((s) => s.slice_kind !== "loop_header");
-  const total = blocks.length;
-  const done = blocks.filter((s) => isDoneStatus(s.status)).length;
+  const total = workflow.total_count ?? blocks.length;
+  const done = workflow.done_count
+    ?? blocks.filter((s) => isDoneStatus(s.status)).length;
   const percent = total ? Math.round((done / total) * 100) : 0;
   const stateLabel = workflowStatusLabel(workflow.status, taskStatus);
   const loopConcurrency = view ? loopConcurrencyEntries(view) : [];

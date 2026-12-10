@@ -20,6 +20,7 @@ from anvil.services import leases as leases_service
 from anvil.services import reviews
 from anvil.services import tasks as tasks_service
 from anvil.services import workflow as wf_service
+from anvil.services import workflow_state
 from anvil.util import ConflictError, now_iso
 
 from tests.conftest import advance_workflow as _advance, find_step as _step
@@ -1762,12 +1763,12 @@ def test_workflow_payload_exposes_canonical_progress(conn):
         {"id": "S2", "title": "b", "role": "dev"},
         {"id": "S3", "title": "c", "role": "dev"},
     ]})
-    conn.execute(
-        "UPDATE workflow_steps SET status='approved' "
-        "WHERE workflow_id=? AND step_id='S1'", (wf["id"],))
-    conn.execute(
-        "UPDATE workflow_steps SET status='skipped' "
-        "WHERE workflow_id=? AND step_id='S2'", (wf["id"],))
+    # Lifecycle writes go through the single writer, which mirrors the
+    # canonical Slice row; progress is read from those rows.
+    assert workflow_state.transition_step(
+        conn, wf["id"], "S1", "approved", from_statuses=("pending",))
+    assert workflow_state.transition_step(
+        conn, wf["id"], "S2", "skipped", from_statuses=("pending",))
     conn.commit()
 
     payload = wf_service.get_workflow(conn, wf["id"])

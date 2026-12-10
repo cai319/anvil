@@ -3,9 +3,11 @@
 The read model in ``slices``/``execution_read_model`` and the readiness sibling
 check all consume this module instead of re-deriving "done" and aggregate
 status. Slices are read from the canonical ``workflow_slices`` table; the
-``readiness_statuses`` helper falls back to ``None`` when a workflow has no
-Slice rows yet (legacy unit fixtures / pre-v5 rows), letting the caller use the
-legacy step table during the expand phase.
+``readiness_statuses`` helper returns ``None`` only when a workflow has no
+Slice rows at all (legacy unit fixtures / pre-v5 rows), so the caller can use
+the step table for that first migration read. When Slice rows exist they are
+the only read source: a lifecycle mismatch is repaired from the authoritative
+``workflow_steps`` write surface, not worked around by reading the step table.
 """
 from __future__ import annotations
 
@@ -51,6 +53,51 @@ def summary(conn: sqlite3.Connection, workflow_id: str) -> dict:
     return progress([row["status"] for row in rows])
 
 
+def summaries(conn: sqlite3.Connection,
+              workflow_ids: list[str] | tuple[str, ...]) -> dict[str, dict]:
+    """Batched :func:`summary`: one grouped query for many workflows."""
+    ids = [str(wid) for wid in workflow_ids if wid]
+    if not ids:
+        return {}
+    statuses: dict[str, list[str]] = {wid: [] for wid in ids}
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        marks = ",".join("?" for _ in chunk)
+        for row in conn.execute(
+                "SELECT workflow_id, status FROM workflow_slices "
+                f"WHERE workflow_id IN ({marks}) "
+                "AND COALESCE(slice_kind,'')!='loop_header'", chunk).fetchall():
+            statuses.setdefault(str(row["workflow_id"]), []).append(
+                row["status"])
+    return {wid: progress(values) for wid, values in statuses.items()}
+
+
+def progress_for(conn: sqlite3.Connection, workflow_id: str,
+                 step_statuses) -> dict:
+    """Canonical progress, with a step fallback only when no Slice rows exist.
+
+    Production workflows always expand Slice rows at creation. The fallback
+    exists for legacy fixtures/pre-v5 rows so a read never reports a bogus
+    ``0/0``; it does not compare or prefer one source once Slices exist.
+    """
+    result = summary(conn, workflow_id)
+    if result["total_count"] == 0 and step_statuses:
+        result = progress(step_statuses)
+    return result
+
+
+def reconcile_lifecycle(conn: sqlite3.Connection,
+                        workflow_id: str) -> list[str]:
+    """Repair stale Slice lifecycle rows from the step write surface.
+
+    The write belongs to ``loop_slices`` (the canonical ``workflow_slices``
+    writer in the state-writer map); this module owns the read-time decision
+    to run it.
+    """
+    from .loop_slices import reconcile_slice_lifecycle
+    return reconcile_slice_lifecycle(conn, workflow_id)
+
+
 def readiness_statuses(conn: sqlite3.Connection,
                        workflow_id: str) -> list[dict] | None:
     """Sibling-step view from canonical Slices, or ``None`` when absent.
@@ -66,26 +113,16 @@ def readiness_statuses(conn: sqlite3.Connection,
         (workflow_id,)).fetchall()
     if not rows:
         return None
-    # Transitional consistency guard: the legacy table is still written by
-    # tests/old code paths, and sync_flat_slice may lag. If a matching step row
-    # disagrees, do not let the gate trust a stale Slice read model.
-    step_status = {
-        str(row["step_id"]): str(row["status"] or "pending")
-        for row in conn.execute(
-            "SELECT step_id, status FROM workflow_steps WHERE workflow_id=?",
-            (workflow_id,)).fetchall()
-    }
-    mismatched = [
-        str(row["slice_id"]) for row in rows
-        if str(row["slice_id"]) in step_status
-        and step_status[str(row["slice_id"])] != str(row["status"] or "pending")
-    ]
-    if mismatched:
+    repaired = reconcile_lifecycle(conn, workflow_id)
+    if repaired:
         logger.warning(
-            "workflow_slices lag workflow_steps for workflow=%s slices=%s; "
-            "readiness falls back to the step table",
-            workflow_id, mismatched[:5])
-        return None
+            "repaired canonical Slice lifecycle from workflow_steps for "
+            "workflow=%s slices=%s", workflow_id, repaired[:5])
+        rows = conn.execute(
+            "SELECT slice_id, step_id, logical_step_id, status "
+            "FROM workflow_slices WHERE workflow_id=? "
+            "AND COALESCE(slice_kind,'')!='loop_header' ORDER BY rowid",
+            (workflow_id,)).fetchall()
     return [{
         "step_id": str(row["logical_step_id"] or row["step_id"]
                        or row["slice_id"]),

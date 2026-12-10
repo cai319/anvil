@@ -588,13 +588,16 @@ def sync_flat_slice(conn: sqlite3.Connection, workflow_id: str,
 
     v1.8x #242: the legacy ``workflow_steps`` table remains the scheduler's
     write surface for compatibility, but reads come from ``workflow_slices``.
-    Every lifecycle write therefore mirrors status/run/lease/fence for *both*
-    flat and loop Slices; the function name is kept for the existing call
-    sites (``workflow_state`` is the single writer).
+    Every lifecycle write therefore mirrors status/run/lease/fence for every
+    work-unit Slice (flat, loop, decision, split-plan and external); the
+    function name is kept for the existing call sites (``workflow_state`` is
+    the single writer).
 
-    This runs on the hot step-update path, so it deliberately does **not**
-    re-apply the execution schema; ``db.connect`` initializes it. A raw
-    connection without init simply has nothing to mirror into.
+    The schema is normally initialized by ``db.connect``. If a raw connection
+    or an older database lacks it, the table is created and the mirror retried.
+    A missing Slice row (legacy fixture / pre-v5 workflow) rebuilds the shadow
+    rows from the authoritative step snapshot and retries. The hot business
+    write still never fails on mirror problems; the lag is logged instead.
     """
     row = conn.execute(
         "SELECT status, run_id, lease_id, fence_token, updated_at "
@@ -602,23 +605,36 @@ def sync_flat_slice(conn: sqlite3.Connection, workflow_id: str,
         (workflow_id, slice_id)).fetchone()
     if row is None:
         return
+    values = (row["status"], row["run_id"], row["lease_id"],
+              int(row["fence_token"] or 0), row["updated_at"],
+              workflow_id, slice_id)
+    sql = (
+        "UPDATE workflow_slices SET status=?, run_id=?, lease_id=?, "
+        "fence_token=?, updated_at=? WHERE workflow_id=? AND slice_id=?"
+        " AND COALESCE(slice_kind,'')!='loop_header'")
     try:
-        conn.execute(
-            "UPDATE workflow_slices SET status=?, run_id=?, lease_id=?, "
-            "fence_token=?, updated_at=? WHERE workflow_id=? AND slice_id=?"
-            " AND slice_kind IN ('flat','loop_slice')",
-            (row["status"], row["run_id"], row["lease_id"],
-             int(row["fence_token"] or 0), row["updated_at"],
-             workflow_id, slice_id),
-        )
+        cur = conn.execute(sql, values)
     except sqlite3.OperationalError:
-        # Never fail the hot lifecycle write, but make the lag observable:
-        # readers of workflow_slices would otherwise show a stale status.
-        logger.warning(
-            "sync_flat_slice skipped workflow=%s slice=%s: canonical Slice "
-            "table unavailable or schema not initialized",
-            workflow_id, slice_id, exc_info=True)
+        try:
+            ensure_execution_expand(conn)
+            cur = conn.execute(sql, values)
+        except sqlite3.Error:
+            logger.error(
+                "sync_flat_slice could not initialize or reach the canonical "
+                "Slice table for workflow=%s slice=%s",
+                workflow_id, slice_id, exc_info=True)
+            return
+    if cur.rowcount:
         return
+    # No canonical row yet: rebuild this workflow's shadow rows from the step
+    # snapshot, then mirror the lifecycle again.
+    try:
+        shadow_execution_expand(conn, workflow_id)
+        conn.execute(sql, values)
+    except sqlite3.Error:
+        logger.error(
+            "sync_flat_slice could not rebuild the canonical Slice row for "
+            "workflow=%s slice=%s", workflow_id, slice_id, exc_info=True)
 
 
 def reconcile_execution_expand(conn: sqlite3.Connection, workflow_id: str) -> dict:
