@@ -30,8 +30,10 @@ behaviour. Callers gate enforcement on ``config.DISPATCH_CIRCUIT_BREAKER``;
 this module never mutates run/task state.
 
 Manual override (clearing a circuit and resuming) is *representable* here
-through the ``override`` argument, but the actual resume/clear action is
-deferred to #308.
+through the ``override`` argument. #305 adds the explicit, persistent reset
+seam :func:`clear` (backed by ``dispatch_circuit_resets``): failures that ended
+at or before ``cleared_at`` no longer count, while failures after the clear
+accumulate from scratch. The full runtime quota resume surface is still #308.
 """
 from __future__ import annotations
 
@@ -42,7 +44,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
 
 from .. import config
-from ..util import jloads, now_iso, now_utc, parse_utc
+from ..util import ConflictError, jloads, now_iso, now_utc, parse_utc
 from .failure_taxonomy import (
     FAILURE_QUOTA_EXHAUSTED,
     PROVIDER_LIMIT_FAILURE_CLASSES,
@@ -112,6 +114,30 @@ class DispatchDecision:
             "enforced": self.enforced,
             "override_applied": self.override_applied,
         }
+
+
+class DispatchBlockedError(ConflictError):
+    """Enforced non-allow dispatch decision (manual claim → HTTP 409).
+
+    The readable message is kept for humans, while :meth:`as_dict` exposes the
+    machine-readable facts (outcome/scope/backoff/consecutive failures/reason/
+    evidence) so the HTTP adapter never has to parse prose.
+    """
+
+    def __init__(self, decision: DispatchDecision):
+        self.decision = decision
+        super().__init__(f"dispatch paused ({decision.outcome}): {decision.reason}")
+
+    def as_dict(self) -> dict:
+        payload = self.decision.as_dict()
+        consecutive = (self.decision.evidence or {}).get(
+            "consecutive_transient_failures")
+        payload.update({
+            "error": "dispatch_paused",
+            "message": str(self),
+            "consecutive_failures": int(consecutive or 0),
+        })
+        return payload
 
 
 # ---------------------------------------------------------------------------
@@ -382,6 +408,129 @@ def _load_runtime_history(conn: sqlite3.Connection | None, runtime_id: str,
     return [_row(r) for r in rows]
 
 
+def _reset_at(resets: Any, scope: str, scope_key: str) -> datetime | None:
+    if not isinstance(resets, Mapping):
+        return None
+    scoped = resets.get(scope)
+    if not isinstance(scoped, Mapping):
+        return None
+    return parse_utc(scoped.get(scope_key))
+
+
+def _after_reset(history: Sequence[dict],
+                 cleared_at: datetime | None) -> list[dict]:
+    """Drop failures that ended at or before an explicit manual clear."""
+    if cleared_at is None:
+        return list(history)
+    return [
+        row for row in history
+        if (parse_utc(_ended_at(row)) or _EPOCH) > cleared_at
+    ]
+
+
+def _task_scope_key(task_id: str, role: str) -> str:
+    return f"{task_id}::{role}"
+
+
+def _load_resets(conn: sqlite3.Connection | None, task_id: str,
+                 role: str, runtime_id: str | None) -> dict:
+    """Load reset markers for one pair. Missing table/DB is tolerated."""
+    if conn is None:
+        return {}
+    keys = [SCOPE_TASK_ROLE, SCOPE_RUNTIME]
+    try:
+        rows = conn.execute(
+            "SELECT scope, scope_key, cleared_at FROM dispatch_circuit_resets "
+            "WHERE scope IN (?,?)", tuple(keys)).fetchall()
+    except sqlite3.Error:
+        return {}
+    task_key = _task_scope_key(task_id, role) if task_id and role else ""
+    out: dict[str, dict] = {SCOPE_TASK_ROLE: {}, SCOPE_RUNTIME: {}}
+    for row in rows:
+        scope, scope_key = row["scope"], row["scope_key"]
+        if scope == SCOPE_TASK_ROLE and scope_key != task_key:
+            continue
+        if scope == SCOPE_RUNTIME and scope_key != (runtime_id or ""):
+            continue
+        out[scope][scope_key] = row["cleared_at"]
+    return out
+
+
+def load_circuit_resets(conn: sqlite3.Connection) -> dict:
+    """Load every reset marker once (the scheduler evaluates many candidates)."""
+    try:
+        rows = conn.execute(
+            "SELECT scope, scope_key, cleared_at FROM dispatch_circuit_resets"
+        ).fetchall()
+    except sqlite3.Error:
+        return {}
+    out: dict[str, dict] = {SCOPE_TASK_ROLE: {}, SCOPE_RUNTIME: {}}
+    for row in rows:
+        out.setdefault(row["scope"], {})[row["scope_key"]] = row["cleared_at"]
+    return out
+
+
+def clear(conn: sqlite3.Connection, task_id: str | None = None,
+          role: str | None = None, *, runtime_id: str | None = None,
+          scope: str | None = None, actor: str | None = None,
+          reason: str | None = None, now: Any = None) -> dict:
+    """Explicitly clear a transient/runtime circuit (#305).
+
+    ``scope='task_role'`` (the default when ``task_id``/``role`` are given)
+    clears the per-``(task, role)`` transient circuit. ``scope='runtime'``
+    clears the runtime-scoped marker; #308 owns the quota resume surface, but
+    this seam is available. The reset is persisted so it survives a restart and
+    is audited (``dispatch.circuit_cleared``). Only failures that ended after
+    ``cleared_at`` count towards a new streak.
+    """
+    if scope is None:
+        scope = (SCOPE_RUNTIME if runtime_id and not (task_id and role)
+                 else SCOPE_TASK_ROLE)
+    scope = str(scope).strip().lower()
+    if scope == SCOPE_TASK_ROLE:
+        if not task_id or not role:
+            raise ValueError("task_role clear requires task_id and role")
+        scope_key = _task_scope_key(str(task_id), str(role))
+    elif scope == SCOPE_RUNTIME:
+        if not runtime_id:
+            raise ValueError("runtime clear requires runtime_id")
+        scope_key = str(runtime_id)
+    else:
+        raise ValueError(f"unknown dispatch circuit scope: {scope!r}")
+
+    stamp = _iso(parse_utc(now) or now_utc())
+    conn.execute(
+        "INSERT INTO dispatch_circuit_resets "
+        "(scope, scope_key, cleared_at, cleared_by, reason) VALUES (?,?,?,?,?) "
+        "ON CONFLICT(scope, scope_key) DO UPDATE SET "
+        "cleared_at=excluded.cleared_at, cleared_by=excluded.cleared_by, "
+        "reason=excluded.reason",
+        (scope, scope_key, stamp, actor, reason))
+    try:
+        from . import ledger
+        ledger.emit_audit(
+            conn, role_slug=actor, task_id=task_id,
+            action="dispatch.circuit_cleared",
+            payload=json.dumps({
+                "scope": scope,
+                "scope_key": scope_key,
+                "cleared_at": stamp,
+                "cleared_by": actor,
+                "reason": reason,
+            }, ensure_ascii=False),
+            now=stamp)
+    except Exception:  # noqa: BLE001 —— reset must not fail because audit did
+        pass
+    conn.commit()
+    return {
+        "scope": scope,
+        "scope_key": scope_key,
+        "cleared_at": stamp,
+        "cleared_by": actor,
+        "reason": reason,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Public surface
 # ---------------------------------------------------------------------------
@@ -391,7 +540,8 @@ def evaluate(conn: sqlite3.Connection | None = None, task: Any = None,
              runtime_id: str | None = None,
              run_history: Sequence[Any] | None = None,
              runtime_history: Sequence[Any] | None = None,
-             circuit_state: Any = None, override: Any = None,
+             circuit_state: Any = None, circuit_resets: Any = None,
+             override: Any = None,
              audit: bool = True, audit_allow: bool = True) -> DispatchDecision:
     """Return the dispatch decision for ``(task, role)``.
 
@@ -419,6 +569,17 @@ def evaluate(conn: sqlite3.Connection | None = None, task: Any = None,
                     else _load_runtime_history(conn, runtime_id, observed)
                     if conn is not None and runtime_id else [])
     runtime_rows = _ordered(runtime_rows)
+
+    # #305: an explicit manual clear drops failures that ended at/before the
+    # clear; failures after it start a fresh streak. The scheduler passes the
+    # whole marker map once to avoid a per-candidate settings query.
+    resets = (circuit_resets if circuit_resets is not None
+              else _load_resets(conn, task_id, role, runtime_id))
+    history = _after_reset(
+        history, _reset_at(resets, SCOPE_TASK_ROLE,
+                           _task_scope_key(task_id, role)))
+    runtime_rows = _after_reset(
+        runtime_rows, _reset_at(resets, SCOPE_RUNTIME, runtime_id or ""))
 
     counted = _consecutive_failures(history)
     task_circuit = _task_role_circuit(counted, observed, task_id, role)
@@ -578,6 +739,7 @@ def load_runtime_history(conn: sqlite3.Connection, runtime_id: str, *,
 
 
 __all__ = [
+    "DispatchBlockedError",
     "DispatchDecision",
     "OUTCOME_ALLOW",
     "OUTCOME_BACKOFF",
@@ -586,6 +748,8 @@ __all__ = [
     "OUTCOMES",
     "SCOPE_RUNTIME",
     "SCOPE_TASK_ROLE",
+    "clear",
     "evaluate",
+    "load_circuit_resets",
     "load_runtime_history",
 ]

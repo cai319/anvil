@@ -191,6 +191,7 @@ def _team_all_submitted(conn: sqlite3.Connection, tid: str, assignees: list[str]
 
 def claim(conn: sqlite3.Connection, tid: str, role: str, paths: list[str] | None = None) -> dict:
     """认领任务。单负责人任务保持排他；多角色任务允许每个参与角色并行认领。"""
+    from .. import dispatch_policy
     from .. import roles as roles_service
     if roles_service.is_onboarding(conn, role):
         raise ConflictError("onboarding assistant cannot claim tasks")
@@ -204,11 +205,11 @@ def claim(conn: sqlite3.Connection, tid: str, role: str, paths: list[str] | None
         # #303: manual claim and the scheduler tick share one dispatch decision
         # surface. Shadow mode (flag off) only audits; it must not change the
         # existing claim result or error text.
-        from .. import dispatch_policy
         decision = dispatch_policy.evaluate(conn, t, role)
         if not decision.allows_dispatch() and config.DISPATCH_CIRCUIT_BREAKER:
-            raise ConflictError(
-                f"dispatch paused ({decision.outcome}): {decision.reason}")
+            # #305: structured denial (outcome/scope/backoff_until/
+            # consecutive_failures/reason/evidence) plus a readable message.
+            raise dispatch_policy.DispatchBlockedError(decision)
         lease = (datetime.now(timezone.utc) + timedelta(seconds=LEASE_SECONDS)).isoformat()
         now = now_iso()
         if t["assignees"]:
@@ -268,6 +269,14 @@ def claim(conn: sqlite3.Connection, tid: str, role: str, paths: list[str] | None
                 (tid, role, "working", run["id"] if run else None, now, lease, now),
             )
         _audit(conn, role, tid, "claim", {"paths": paths, "team": bool(t["assignees"])})
+    except dispatch_policy.DispatchBlockedError as exc:
+        # The claim transaction rolled back; persist the enforcement decision
+        # separately so operators can see why the claim was denied.
+        conn.rollback()
+        _audit(conn, role, tid, "dispatch.enforced",
+               {"surface": "claim", **exc.as_dict()})
+        conn.commit()
+        raise
     except BaseException:
         conn.rollback()
         raise
