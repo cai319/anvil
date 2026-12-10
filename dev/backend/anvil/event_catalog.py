@@ -324,6 +324,13 @@ _add("gate.packet_created", "execution",
 _add(("execution.started", "execution.finished", "execution.terminated"),
      "execution", description="Workflow execution generation lifecycle.",
      payload={"execution_no": "integer", "reason": "string"})
+_add("closeout.recovery", "admin",
+     description="Task closeout dispatched an agent/platform recovery.",
+     payload={"code": "string", "roles": "array", "steps": "array",
+              "refs": "array"},
+     required_payload=("code",),
+     required_coordinates=("task_id",),
+     optional_coordinates=("workflow_id",))
 _add("decision.recorded", "execution",
      description="Human/agent decision recorded on a Slice gate.",
      payload=_DECISION_PAYLOAD)

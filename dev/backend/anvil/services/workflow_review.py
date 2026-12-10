@@ -12,6 +12,10 @@ from . import (
     slice_decisions, workflow_state,
 )
 from .mention_intent import MentionContext, payload_with_intent
+from .task_closeout import (
+    CloseoutAction, apply_closeout, decide_closeout,
+    task_requires_final_review,
+)
 from .task_readiness import ReadinessPhase, evaluate_task_readiness
 from .workflow_common import (
     STEP_DONE, _assert_current_run, _assert_delegations_done, _mention,
@@ -200,10 +204,15 @@ def _decide_step_locked(conn: sqlite3.Connection, wid: str, step_id: str,
                     conn, wf["task_id"], ReadinessPhase.ACCEPTANCE,
                     workflow_id=wid, exclude_workflow_id=wid)
                 if not readiness.ready:
+                    from . import task_closeout as closeout_service
+                    outcome = closeout_service.classify_readiness(
+                        conn, wf["task_id"], ReadinessPhase.ACCEPTANCE,
+                        readiness)
+                    closeout_service.apply_closeout(
+                        conn, outcome, actor="human")
                     raise ConflictError(
                         "acceptance_blocked: "
-                        + "; ".join(
-                            blocker.message for blocker in readiness.blockers))
+                        + closeout_service.blocker_summary(outcome))
                 acceptance_result = {
                     "ready": readiness.ready,
                     "blockers": [
@@ -1113,126 +1122,24 @@ def gates(conn: sqlite3.Connection) -> list[dict]:
         conn, kinds=("task", "plan_slices"))
 
 
-def task_requires_final_review(conn: sqlite3.Connection, task_id: str) -> bool:
-    """唯一判决点：任务是否还需要任务级最终评审。
-
-    仅当最新 workflow 已批准一个 ``accepts_task`` 步骤时返回 False（验收即完成）；
-    开关关闭时恒为 True，保持旧行为。
-    """
-    if not getattr(config, "ACCEPTANCE_STEP_ENABLED", False):
-        return True
-    latest = conn.execute(
-        "SELECT id FROM workflows WHERE task_id=? "
-        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
-    if latest is None:
-        return True
-    wf = get_workflow(conn, latest["id"])
-    if wf is None:
-        return True
-    for step in wf.get("steps") or []:
-        if step.get("accepts_task") and step.get("status") == "approved":
-            return False
-    return True
-
-
 def _complete_accepted_task(conn: sqlite3.Connection, task_id: str, *,
                             actor: str | None = None) -> bool:
-    """验收步骤已批准：就绪则通过共享 side effects 把任务直接置为 done。"""
-    from . import tasks as tasks_service
-    readiness = evaluate_task_readiness(
-        conn, task_id, ReadinessPhase.FINAL_REVIEW)
-    if not readiness.ready:
+    """Compatibility wrapper: direct-done path via the closeout decision."""
+    outcome = decide_closeout(conn, task_id, direct_done=True)
+    if outcome.action is not CloseoutAction.DONE:
         return False
-    now = now_iso()
-    moved = tasks_service.transition_task(
-        conn, task_id, "done", from_statuses=("in_progress", "todo"),
-        fields={"lease_expires_at": None, "review_rejected_at": None}, now=now)
-    if not moved:
-        return False
-    conn.execute(
-        "UPDATE task_role_claims SET status='approved', updated_at=? "
-        "WHERE task_id=? AND status IN ('pending','working','claimed','submitted')",
-        (now, task_id))
-    conn.commit()
-    tasks_service.complete_task_side_effects(
-        conn, task_id, actor=actor, rsi_source="acceptance")
-    return True
-
-
-def _completed_after(value, since) -> bool:
-    """``value`` is a valid timestamp strictly later than ``since``."""
-    completed = parse_utc(value)
-    rejected = parse_utc(since)
-    return completed is not None and rejected is not None and completed > rejected
-
-
-def _rework_completed_after_rejection(
-        conn: sqlite3.Connection, task_id: str, rejected_at) -> bool:
-    """返工是否在驳回之后再次完成（workflow done 或问题板 completed）。
-
-    只看最新 workflow 的完成时间和问题板的 completed_at。两者都早于驳回时间
-    表示返工尚未发生，不能用旧的完成状态把任务立刻弹回评审。
-    """
-    latest = conn.execute(
-        "SELECT status, COALESCE(finished_at, updated_at) AS completed_at "
-        "FROM workflows WHERE task_id=? "
-        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
-    if (latest is not None and latest["status"] == "done"
-            and _completed_after(latest["completed_at"], rejected_at)):
-        return True
-    board = conn.execute(
-        "SELECT status, completed_at FROM task_finding_boards WHERE task_id=?",
-        (task_id,)).fetchone()
-    return (board is not None and board["status"] == "completed"
-            and _completed_after(board["completed_at"], rejected_at))
+    return apply_closeout(conn, outcome, actor=actor)
 
 
 def finalize_task_review_if_ready(conn: sqlite3.Connection, task_id: str,
                                   *, actor: str | None = None) -> bool:
-    """任务收口：有已批准验收步骤则直接 done，否则推进到最终人工评审。
+    """任务收口：一次决策，然后执行 done / review / 恢复 / 等待。
 
-    幂等：任务已 in_review/done 或最新 workflow 尚未 done 时不做任何事。
-    “是否需要任务级评审”只由 ``task_requires_final_review`` 决定，其它状态逻辑
-    不重复该分支。
-    最终评审驳回后，只有返工在驳回之后再次完成（最新 workflow done 或问题板
-    completed）才清除 ``review_rejected_at``，允许任务重新进入评审。
+    决策表在 ``task_closeout.decide_closeout``；``task_readiness`` 仍是唯一的
+    只读 oracle。幂等：任务已 in_review/done 或条件未满足时不做状态迁移。
     """
-    if not task_requires_final_review(conn, task_id):
-        return _complete_accepted_task(conn, task_id, actor=actor)
-    if not evaluate_task_readiness(
-            conn, task_id, ReadinessPhase.ENTER_REVIEW).ready:
-        return False
-    task = conn.execute(
-        "SELECT title, issue_board_enabled, review_rejected_at FROM tasks WHERE id=?",
-        (task_id,)).fetchone()
-    if task is not None and task["review_rejected_at"]:
-        if not _rework_completed_after_rejection(
-                conn, task_id, task["review_rejected_at"]):
-            return False
-    now = now_iso()
-    from . import tasks as tasks_service
-    moved = tasks_service.transition_task(
-        conn, task_id, "in_review",
-        from_statuses=("in_progress", "todo"),
-        # 返工完成后随状态迁移一起清除驳回标记（单写者：不绕过 transition）。
-        fields={"lease_expires_at": None, "review_rejected_at": None}, now=now)
-    if not moved:
-        # 并发/重复收口：状态已变化，不再重复 @human。
-        return False
-    conn.commit()
-    from . import roles as roles_service
-    sender = roles_service.notification_sender(conn, task_id)
-    title = (task["title"] if task else "") or "当前任务"
-    board_note = ("问题板（安全发现清单）已就绪。"
-                  if task and task["issue_board_enabled"] else "")
-    _mention(conn, task_id, "human",
-             f"任务「{title}」工作流全部步骤完成。{board_note}"
-             "请打开任务会话核对最终产出与交付件清单，然后做最终评审：通过或驳回；"
-             "驳回时请写明具体原因。",
-             sender=sender,
-             context=MentionContext.FINAL_REVIEW)
-    conn.commit()
-    return True
+    outcome = decide_closeout(conn, task_id)
+    return apply_closeout(conn, outcome, actor=actor)
 
 
 def _finalize_if_done(conn: sqlite3.Connection, wid: str,
@@ -1277,34 +1184,8 @@ def _finalize_if_done(conn: sqlite3.Connection, wid: str,
             conn.rollback()
             raise
         try:
-            if not finalize_task_review_if_ready(
-                    conn, wf["task_id"], actor=actor):
-                readiness = evaluate_task_readiness(
-                    conn, wf["task_id"], ReadinessPhase.ENTER_REVIEW)
-                blockers = readiness.blockers
-                if (blockers
-                        and blockers[0].code == "issue_board_not_completed"):
-                    # 只有问题板未完成才给 reviewer 创建 findings run；其它原因
-                    # （task 已 in_review/done、子任务未完成等）不能误派活。
-                    # 用首个 blocker 判断以保留旧谓词的优先级：更高优先级的
-                    # 阻塞（如 pending_child）存在时，即便问题板也未完成也不派活。
-                    from . import findings as findings_service
-                    from . import runs as runs_service
-                    from . import tasks as tasks_service
-                    reviewers = findings_service.reviewer_roles(conn, wf["task_id"])
-                    for role in reviewers:
-                        tasks_service.mention(
-                            conn, wf["task_id"], "system", role,
-                            "工作流已完成，但问题板尚未完成；请补齐 findings 并执行 "
-                            "`anvil finding complete --task ... --summary ...`。")
-                        runs_service.create_run(
-                            conn, role, wf["task_id"],
-                            prompt=("[anvil:findings] 工作流已完成，但问题板尚未完成。"
-                                    "请补齐/复核 findings，冲突或遗漏要与其他角色确认；"
-                                    "完成后执行 `anvil finding complete --task "
-                                    "$ANVIL_TASK_ID --summary \"...\"`。"))
-                    conn.commit()
-        except Exception:  # noqa: BLE001 —— 收口已完成，findings 派发失败不回滚 done
+            finalize_task_review_if_ready(conn, wf["task_id"], actor=actor)
+        except Exception:  # noqa: BLE001 —— 收口已完成，恢复派发失败不回滚 done
             try:
                 conn.rollback()
             except sqlite3.Error:

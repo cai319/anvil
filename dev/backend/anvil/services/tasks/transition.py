@@ -636,11 +636,13 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
     if t["status"] != "in_review":
         raise ConflictError(f"task {tid} is {t['status']}, expected in_review")
     if approve:
-        from ..task_readiness import ReadinessPhase, evaluate_task_readiness
-        readiness = evaluate_task_readiness(
-            conn, tid, ReadinessPhase.FINAL_REVIEW)
-        if not readiness.ready:
-            raise ConflictError(readiness.blockers[0].message)
+        from ..task_closeout import (
+            CloseoutAction, apply_closeout, blocker_summary, decide_closeout,
+        )
+        outcome = decide_closeout(conn, tid)
+        if outcome.action is not CloseoutAction.READY_FOR_HUMAN:
+            apply_closeout(conn, outcome, actor=role)
+            raise ConflictError(blocker_summary(outcome))
     # H9: a reject records the rework contract, not just free text. Defaults
     # come from the task's own assignees and acceptance criteria.
     default_targets = list(dict.fromkeys(

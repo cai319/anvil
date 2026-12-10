@@ -123,6 +123,42 @@
       }
     },
     {
+      "name": "closeout.recovery",
+      "surface": "admin",
+      "description": "Task closeout dispatched an agent/platform recovery.",
+      "required_coordinates": [
+        "task_id"
+      ],
+      "optional_coordinates": [
+        "workflow_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array"
+          },
+          "steps": {
+            "type": "array"
+          },
+          "refs": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
       "name": "context_slot.reaped",
       "surface": "context",
       "description": "A TTL-expired context slot binding was reclaimed.",

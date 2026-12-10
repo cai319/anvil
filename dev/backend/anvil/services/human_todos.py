@@ -67,6 +67,7 @@ VOCABULARY: frozenset[tuple[str, str, str]] = frozenset({
     ("l4_notice", "task", "acknowledge_notice"),
     ("l3_ops", "run", "repair"),
     ("l3_ops", "workflow", "repair"),
+    ("l3_ops", "task", "repair"),
     # v1.84 mention delivery outbox: retry budget exhausted.
     ("l3_ops", "mention_delivery", "repair"),
 })
