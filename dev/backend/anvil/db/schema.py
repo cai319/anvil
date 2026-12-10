@@ -83,6 +83,7 @@ from .migrations import (
     _migrate_subagent_hint_v1,
     _migrate_subagents_v1,
     _migrate_subagents_v2,
+    _migrate_task_blockage_v1,
     _migrate_task_deliverables_v1,
     _migrate_task_knowledge_version_v1,
     _migrate_task_rework_v1,
@@ -454,6 +455,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_wake_requests_v1(conn)
     _migrate_wake_requests_v2(conn)
     _migrate_task_starvation_v1(conn)
+    # #304: additive blockage record with reason timeline; legacy rows copied.
+    _migrate_task_blockage_v1(conn)
     _migrate_dispatch_notify_v1(conn)
     _migrate_context_return_v1(conn)
     _migrate_context_return_v2(conn)
