@@ -346,6 +346,19 @@ def set_status(conn: sqlite3.Connection, run_id: str, status: str, ended_at: str
             activity_role=(activity_role if activity_role is not None
                            else prev["role_slug"]),
         )
+    if status == "failed" and prev and prev["task_id"]:
+        # #304: a started run that failed is a distinct blockage fact. The
+        # blockage module owns the record; it ignores tasks that already left
+        # ``todo`` (those are not a blockage).
+        from . import starvation as starvation_service
+        try:
+            starvation_service.observe_run_failure(
+                conn, prev["task_id"], failure_class,
+                failure_log_tail_ref=failure_log_tail_ref,
+                now=ended_at or now_iso())
+        except sqlite3.OperationalError:
+            # Pre-migration database: the additive table is created on startup.
+            pass
     if commit:
         conn.commit()
     return True

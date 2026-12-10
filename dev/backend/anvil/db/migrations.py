@@ -981,6 +981,103 @@ def _migrate_task_starvation_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+#: Default blocker fingerprint when a task carries no parent step.
+BLOCKAGE_DEFAULT_FINGERPRINT = "task"
+
+
+def blockage_fingerprint_for_task(conn: sqlite3.Connection, task_id: str) -> str:
+    """Stable ``(task, fingerprint)`` key for the blockage record.
+
+    The parent step is the natural blocker identity for a delegation/dispatch
+    child: a gate denial (run never started) and a run failure (run started and
+    failed) for the same child must land on one record. Tasks without a parent
+    step fall back to a task-level fingerprint.
+    """
+    try:
+        row = conn.execute(
+            "SELECT parent_workflow_id, parent_step_id FROM tasks WHERE id=?",
+            (task_id,)).fetchone()
+    except sqlite3.OperationalError:
+        return BLOCKAGE_DEFAULT_FINGERPRINT
+    if row is None:
+        return BLOCKAGE_DEFAULT_FINGERPRINT
+    step_id = str(row["parent_step_id"] or "").strip()
+    if not step_id:
+        return BLOCKAGE_DEFAULT_FINGERPRINT
+    wf_id = str(row["parent_workflow_id"] or "").strip() or "-"
+    return f"step:{wf_id}:{step_id}"
+
+
+def _blockage_reason_hash(reason: str) -> str:
+    return hashlib.sha256(" ".join(str(reason or "").split()).encode("utf-8")).hexdigest()
+
+
+def _migrate_task_blockage_v1(conn: sqlite3.Connection) -> None:
+    """#304: additive blockage record keyed by ``(task_id, fingerprint)``.
+
+    Keeps the legacy ``task_starvation`` table untouched and copies its rows into
+    the new table. Old rows therefore stay readable (both in place and through
+    the copy) and continue to drive the legacy alert path during the transition.
+    """
+    if _setting(conn, "schema.task_blockage_v1"):
+        return
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS task_blockage (
+            task_id                  TEXT NOT NULL,
+            blocker_fingerprint      TEXT NOT NULL DEFAULT 'task',
+            kind                     TEXT NOT NULL DEFAULT 'gate',
+            reason                   TEXT NOT NULL DEFAULT '',
+            reason_hash              TEXT NOT NULL DEFAULT '',
+            reason_history_json      TEXT NOT NULL DEFAULT '[]',
+            first_seen_at            TEXT NOT NULL,
+            last_seen_at             TEXT NOT NULL,
+            gate_blocked_at          TEXT,
+            last_run_failed_at       TEXT,
+            last_failure_class       TEXT,
+            failure_log_tail_ref     TEXT,
+            alert_state              TEXT NOT NULL DEFAULT 'pending',
+            alerted_at               TEXT,
+            last_alert_reason_hash   TEXT,
+            PRIMARY KEY (task_id, blocker_fingerprint)
+        )
+        """)
+    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_task_blockage_task "
+            "ON task_blockage(task_id)")
+        legacy_rows = conn.execute("SELECT * FROM task_starvation").fetchall()
+    except sqlite3.OperationalError:
+        legacy_rows = []
+    for row in legacy_rows:
+        try:
+            task_id = row["task_id"]
+        except (IndexError, KeyError):
+            continue
+        reason = str(row["reason"] or "")
+        reason_hash = _blockage_reason_hash(reason)
+        first_seen = row["first_seen_at"]
+        alerted_at = row["alerted_at"]
+        fingerprint = blockage_fingerprint_for_task(conn, task_id)
+        history = json.dumps(
+            [{"at": first_seen, "kind": "gate", "reason": reason,
+              "hash": reason_hash}],
+            ensure_ascii=False, sort_keys=True)
+        conn.execute(
+            "INSERT OR IGNORE INTO task_blockage "
+            "(task_id, blocker_fingerprint, kind, reason, reason_hash, "
+            " reason_history_json, first_seen_at, last_seen_at, gate_blocked_at, "
+            " last_run_failed_at, last_failure_class, failure_log_tail_ref, "
+            " alert_state, alerted_at, last_alert_reason_hash) "
+            "VALUES (?,?,'gate',?,?,?,?,?,?,NULL,NULL,NULL,?,?,?)",
+            (task_id, fingerprint, reason, reason_hash, history,
+             first_seen, row["last_seen_at"], first_seen,
+             "alerted" if alerted_at else "pending", alerted_at,
+             reason_hash if alerted_at else None))
+    _set_setting(conn, "schema.task_blockage_v1", "1")
+    conn.commit()
+
+
 def _migrate_delegation_scope_v1(conn: sqlite3.Connection) -> None:
     """委派工单绑定创建时的 workflow/execution，避免旧 execution 的委派卡住新执行。"""
     if _setting(conn, "schema.delegation_scope_v1"):

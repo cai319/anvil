@@ -46,6 +46,7 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "decision_requests",
     "knowledge_completion_jobs",
     "task_starvation",
+    "task_blockage",
     "sandbox_instances",
     "sandbox_jobs",
     "context_manifests",
@@ -244,6 +245,14 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "fact": "first-blocked/alert markers",
         "guard": "insert-or-ignore keyed by task",
         "tests": ("tests/test_delegation_starvation.py",),
+    },
+    "task_blockage": {
+        "writer": "anvil.services.starvation",
+        "fact": "per-(task, blocker fingerprint) reason timeline, last run "
+                "failure class/log-tail reference, first/last seen and alert state",
+        "guard": "upsert keyed by (task_id, blocker_fingerprint); reason-hash "
+                 "dedupes alerts; cleared when the task leaves todo",
+        "tests": ("tests/test_blockage_record.py",),
     },
     "sandbox_instances": {
         "writer": "anvil.services.sandbox",

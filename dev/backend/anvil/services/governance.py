@@ -280,10 +280,11 @@ def tick(conn: sqlite3.Connection, force: bool = False, dispatch: bool = True,
                         action="starvation",
                         payload=jdumps({"reason": reason}),
                         now=now)
-                    # 委派被治理闸门卡住：记录首次阻塞时刻；超阈值升级为可见告警。
+                    # 被治理闸门卡住：blockage 模块记录首次阻塞/原因历史（#304）。
+                    # 可见告警仍沿用旧口径：只有委派子任务会 @ PM/父步骤角色。
+                    starvation_service.observe_gate(conn, t["id"], reason, now)
                     if str(t["type"] or "") == "delegation":
-                        starvation_service.record(conn, t["id"], reason, now)
-                        starvation_service.maybe_alert(conn, t["id"], now)
+                        starvation_service.alert(conn, t["id"], now)
                     starved += 1
                 else:
                     starvation_service.clear(conn, t["id"])
