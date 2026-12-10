@@ -18,7 +18,7 @@ from typing import Any, Iterable, Sequence
 
 from .. import config
 from ..util import jdumps, jloads, new_id, now_iso
-from . import ledger
+from . import child_handoff, ledger
 
 # --- kinds / states ---------------------------------------------------------
 
@@ -823,12 +823,18 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
     # enriched so the merged card still shows the parent step and artifact.
     for row in conn.execute(
             "SELECT t.id, t.title, t.type, t.parent_id, t.parent_step_id, "
-            "       t.artifact_step_id, t.blocking_step_id, t.assignee "
+            "       t.parent_workflow_id, t.artifact_step_id, t.blocking_step_id, "
+            "       t.assignee, t.created_by, t.status "
             "FROM tasks t WHERE t.status='in_review' "
             "ORDER BY t.updated_at").fetchall():
         if str(row["id"]) in board_task_ids:
             continue
         if str(row["type"] or "") == "delegation":
+            handoff = child_handoff.route(conn, dict(row))
+            # Agent-published delegations are accepted by the publisher in its
+            # own slice context; the human only sees the parent slice gate.
+            if not handoff.is_human:
+                continue
             assignee = str(row["assignee"] or "负责人")
             add(object_type="task", object_id=row["id"], action="review",
                 kind="l1_gate", title=f"委派待验收：{row['title']}",
@@ -841,6 +847,8 @@ def _derive_shadow(conn: sqlite3.Connection) -> list[dict]:
                     "blocking_step_id": row["blocking_step_id"],
                     "assignee": row["assignee"],
                     "role_slug": row["assignee"],
+                    "handoff_audience": handoff.audience,
+                    "handoff_reason": handoff.reason,
                     "detail": f"{assignee} 已提交 · 等你通过或打回",
                 })
             continue

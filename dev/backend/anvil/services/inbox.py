@@ -471,7 +471,8 @@ def _delegations(conn: sqlite3.Connection) -> list[dict]:
     """委派待验收：子任务 in_review、父任务仍活跃。"""
     out = []
     rows = conn.execute(
-        """SELECT t.id, t.title, t.updated_at, t.parent_id, t.parent_step_id,
+        """SELECT t.id, t.title, t.updated_at, t.type, t.status,
+                  t.parent_id, t.parent_step_id, t.parent_workflow_id,
                   t.created_by, t.assignee, t.artifact_step_id,
                   t.blocking_step_id, t.reason, ws.title AS step_title
              FROM tasks t
@@ -482,7 +483,10 @@ def _delegations(conn: sqlite3.Connection) -> list[dict]:
               AND p.status NOT IN ('done','closed')
             ORDER BY t.updated_at"""
     ).fetchall()
+    from . import child_handoff
     for r in rows:
+        if not child_handoff.route(conn, dict(r)).is_human:
+            continue
         step = r["step_title"] or r["parent_step_id"] or "-"
         owner = r["assignee"] or "负责人"
         out.append({

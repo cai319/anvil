@@ -115,6 +115,12 @@ def submit_task(tid: str, body: SubmitIn, request: Request, conn=Depends(get_db)
 @router.post("/{tid}/review", response_model=TaskOut)
 def review_task(tid: str, body: ReviewIn, request: Request, conn=Depends(get_db),
                 auth: Auth = Depends(require_human)):
+    task = services.tasks.get(conn, tid)
+    if task is not None and str(task.get("type") or "") == "delegation":
+        raise HTTPException(
+            status_code=409,
+            detail="delegation tasks are accepted with delegation-accept/"
+                   "delegation-reject by their publisher")
     enforce_task_permission(conn, tid, "task.final_review")
     try:
         result = services.tasks.review(

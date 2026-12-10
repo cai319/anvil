@@ -106,12 +106,25 @@ class WakePhases:
             conn.commit()
             return
         # 该 slice 有 pending 决策：不唤醒、不重启；human 答复后由 mention 端点驱动。
+        # 结果 note 仍要留在 run 上，答复后随 resume 一起送到发布者，不能丢。
         if slice_decisions.pending_for_slice(
                 conn, req["workflow_id"], req["step_id"]):
-            wake_service.mark(conn, req_id, "skipped", "pending decision")
+            self._persist_note_for_step(conn, wf, req["step_id"], req, marker)
+            wake_service.mark(conn, req_id, "done",
+                              "queued during pending decision")
             conn.commit()
             return
         if step["status"] == "pending":
+            retry = conn.execute(
+                "SELECT next_retry_at FROM workflow_steps "
+                "WHERE workflow_id=? AND step_id=?",
+                (req["workflow_id"], req["step_id"])).fetchone()
+            if retry is not None and retry["next_retry_at"]:
+                if str(retry["next_retry_at"]) > now_iso():
+                    # advance would skip on backoff and the wake would be lost.
+                    wake_service.requeue(conn, req_id, "step retry backoff")
+                    conn.commit()
+                    return
             # 新 run 由 advance 创建，续跑头会带上 child task 等待状态。
             wake_service.mark(conn, req_id, "done", "step pending; advance")
             conn.commit()
@@ -156,11 +169,16 @@ class WakePhases:
             return
         # 旧 workflow 的 role+slice_key 等待（#10 迁移前保留最小兼容）。
         # 新 slice 级决策优先，且等待只作用于当前 slice / 本次 execution。
+        # 不唤醒（HITL 优先），但把结果 note 留在 run 上，human 回复后一起送达。
         if tasks_service.waiting_for_human(
                 conn, wf["task_id"], req["role_slug"], req.get("slice_key"),
                 step_id=req.get("step_id"),
                 since=run["started_at"] if run is not None else None):
-            wake_service.mark(conn, req_id, "skipped", "waiting for human")
+            if run is not None:
+                dispatch_service.append_wake_note(
+                    conn, run["id"], req["note"], once_marker=marker)
+            wake_service.mark(conn, req_id, "done",
+                              "queued while waiting for human")
             conn.commit()
             return
         dispatch_service.append_wake_note(
@@ -172,6 +190,23 @@ class WakePhases:
             return
         wake_service.mark(conn, req_id, "done", f"delivered to run {run['id']}")
         conn.commit()
+
+    def _persist_note_for_step(self, conn, wf: dict, step_id: str,
+                               req: dict, marker: str) -> None:
+        """Keep a result note on the step run without resuming a HITL wait."""
+        run = None
+        step = next((s for s in wf["steps"] if s["step_id"] == step_id), None)
+        if step is not None and step.get("run_id"):
+            run = conn.execute(
+                "SELECT id FROM runs WHERE id=?", (step["run_id"],)).fetchone()
+        if run is None:
+            run = conn.execute(
+                "SELECT id FROM runs WHERE workflow_id=? AND step_id=? "
+                "ORDER BY started_at DESC LIMIT 1",
+                (req["workflow_id"], step_id)).fetchone()
+        if run is not None:
+            dispatch_service.append_wake_note(
+                conn, run["id"], req["note"], once_marker=marker)
 
     def _deliver_task_wake(self, conn, req: dict, marker: str) -> None:
         """唤醒 child task 的责任角色（如委派被打回后返工）。"""
@@ -212,7 +247,10 @@ class WakePhases:
                     conn, req["task_id"], role,
                     run.get("cycle_key"),
                     step_id=run.get("step_id"), since=run.get("started_at")):
-                wake_service.mark(conn, req_id, "skipped", "waiting for human")
+                dispatch_service.append_wake_note(
+                    conn, run["id"], req["note"], once_marker=marker)
+                wake_service.mark(conn, req_id, "done",
+                                  "queued while waiting for human")
                 conn.commit()
                 return
             knowledge_completion.link_run(

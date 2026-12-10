@@ -79,18 +79,26 @@ def consume_delegation_request(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _delegation_actor(task: dict, auth: Auth) -> str:
-    """只有派发者本人或 human 能验收委派；负责人不能验收自己的产出。"""
+def _delegation_actor(conn, task: dict, auth: Auth) -> str:
+    """只有发布者或 human 能验收委派；负责人不能验收自己的产出。
+
+    发布者以父 step 当前角色为准（角色重绑后跟新角色），原始 created_by
+    仍作为兼容回退，避免“唤醒新角色、只允许旧角色验收”的死锁。
+    """
     if auth.role == "human" or auth.test_bypass:
         return "human"
+    from ...services import child_handoff
+    handoff = child_handoff.route(conn, task)
     created = str(task.get("created_by") or "")
-    delegator = created[len("agent:"):] if created.startswith("agent:") else ""
+    original = created[len("agent:"):] if created.startswith("agent:") else ""
     owner = str(task.get("assignee") or "")
-    if auth.role and auth.role == delegator and auth.role != owner:
+    allowed = {role for role in (handoff.publisher, original) if role}
+    if auth.role and auth.role in allowed and auth.role != owner:
         return auth.role
     raise HTTPException(
         status_code=403,
-        detail="only the delegator or a human can accept/reject this delegation",
+        detail="only the delegator (publisher) or a human can accept/reject "
+               "this delegation",
     )
 
 
@@ -99,7 +107,7 @@ def accept_delegation(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_a
     task = services.tasks.get(conn, tid)
     if task is None:
         raise HTTPException(status_code=404, detail="task not found")
-    actor = _delegation_actor(task, auth)
+    actor = _delegation_actor(conn, task, auth)
     try:
         result = services.tasks.accept_delegation(conn, tid, actor)
     except ConflictError as exc:
@@ -114,7 +122,7 @@ def reject_delegation(tid: str, body: dict, conn=Depends(get_db),
     task = services.tasks.get(conn, tid)
     if task is None:
         raise HTTPException(status_code=404, detail="task not found")
-    actor = _delegation_actor(task, auth)
+    actor = _delegation_actor(conn, task, auth)
     try:
         result = services.tasks.reject_delegation(
             conn, tid, actor, str(body.get("feedback") or ""))

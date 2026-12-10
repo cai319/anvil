@@ -129,6 +129,31 @@ def test_dispatch_done_does_not_return_when_original_submitted(env):
     assert tasks_service.get(conn, target_id)["dispatch_status"] == "no_return"
 
 
+def test_dispatch_no_return_wakes_publisher_step(env):
+    """No resumable context: the result still wakes the publisher's live step."""
+    conn = env
+    source = tasks_service.create(conn, title="来源任务", assignee="qa")
+    _running_step(conn, source["id"], "A.scope", "R-original", "A")
+    result = dispatch.create_dispatch(
+        conn, source_task_id=source["id"], target_role="dev",
+        message="独立问题", requester="qa", source_slice_key="A",
+        source_step_id="A.scope")
+    target_id = result["task"]["id"]
+    conn.execute("UPDATE runs SET status='submitted' WHERE id='R-original'")
+    conn.execute("UPDATE tasks SET status='in_review' WHERE id=?", (target_id,))
+    conn.commit()
+
+    tasks_service.review(conn, target_id, True, "human")
+
+    wake = conn.execute(
+        "SELECT reason, task_id, step_id, status FROM wake_requests "
+        "WHERE task_id=? AND reason='dispatch.result'",
+        (source["id"],)).fetchone()
+    assert wake is not None
+    assert wake["step_id"] == "A.scope"
+    assert wake["status"] == "pending"
+
+
 def test_context_return_resumes_original_slice_once(env):
     conn = env
     task = tasks_service.create(conn, title="B 片继续工作", assignee="qa")

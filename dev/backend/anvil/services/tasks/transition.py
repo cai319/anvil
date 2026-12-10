@@ -546,7 +546,7 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
             raise ConflictError(
                 f"task {tid} state changed; refresh before submitting")
         _complete_runs(conn, tid)
-        if not _notify_delegator(conn, t, role):
+        if not _notify_delegator(conn, t, role, summary=summary):
             from .. import roles as roles_service
             names = []
             for slug in t["assignees"]:
@@ -578,7 +578,7 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
         "lease_expires_at=NULL, updated_at=? WHERE task_id=? AND status IN ('pending','working')",
         (summary, now, now, tid),
     )
-    _notify_delegator(conn, t, role)
+    _notify_delegator(conn, t, role, summary=summary)
     _audit(conn, role, tid, "submit", {"summary": summary, "branch": branch,
                                        "changed_paths": changed,
                                        "reported_paths": changed_paths,
@@ -758,15 +758,10 @@ def _notify_task_rework(conn: sqlite3.Connection, task: dict, reviewer: str | No
 
 def _wake_parent_after_delegation(conn: sqlite3.Connection, task: dict,
                                   actor: str | None) -> None:
-    parent = _parent_step_target(conn, task)
-    if parent is None:
+    if not task.get("parent_step_id"):
         return
-    wake_service.enqueue(
-        conn, task_id=parent["task_id"], role_slug=parent["role_slug"],
-        workflow_id=parent["workflow_id"], step_id=parent["step_id"],
-        reason="delegation.accepted",
-        note=(f"[委派已解除] 子任务 {task['id']} 已验收通过；父步骤 "
-              f"{parent['step_id']} 的委派门已释放，继续推进并提交。"))
+    from .. import child_handoff
+    child_handoff.notify(conn, task, "accepted", actor=actor)
     conn.commit()
 
 def _require_delegation(t: dict) -> None:
@@ -782,19 +777,8 @@ def accept_delegation(conn: sqlite3.Connection, tid: str, actor: str | None) -> 
         raise LookupError(tid)
     _require_delegation(t)
     review(conn, tid, True, actor, notify_parent=False)
-    created = str(t.get("created_by") or "")
-    delegator = created[len("agent:"):] if created.startswith("agent:") else ""
-    if delegator and actor != delegator:
-        mention(conn, tid, actor or "system", delegator,
-                "委派已验收，请继续父 step")
-    parent = _parent_step_target(conn, t)
-    if parent is not None:
-        wake_service.enqueue(
-            conn, task_id=parent["task_id"], role_slug=parent["role_slug"],
-            workflow_id=parent["workflow_id"], step_id=parent["step_id"],
-            reason="delegation.accepted",
-            note=(f"[委派已解除] 子任务 {tid} 已验收通过；父步骤 "
-                  f"{parent['step_id']} 的委派门已释放，继续推进并提交。"))
+    from .. import child_handoff
+    child_handoff.notify(conn, t, "accepted", actor=actor)
     _audit(conn, actor, tid, "delegation.accept", {
         "delegator": t.get("created_by"), "owner": t.get("assignee"),
     })
@@ -850,16 +834,8 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     _release_or_defer_claims(conn, tid, role, bool(t["assignees"]), now)
     # 委派子任务被人工终止 = 视为已解除：唤醒父 step 继续，避免门禁永久卡死。
     if t.get("parent_step_id") and t.get("parent_id"):
-        parent = _parent_step_target(conn, t)
-        if parent is not None:
-            mention(conn, t["parent_id"], role or "system", parent["role_slug"],
-                    f"委派 {tid} 已取消，视为解除；父步骤可继续")
-            wake_service.enqueue(
-                conn, task_id=parent["task_id"], role_slug=parent["role_slug"],
-                workflow_id=parent["workflow_id"], step_id=parent["step_id"],
-                reason="delegation.cancelled",
-                note=(f"[委派已取消] 子任务 {tid} 被人工终止，视为已解除；"
-                      f"父步骤 {parent['step_id']} 不再被阻塞，继续推进并提交。"))
+        from .. import child_handoff
+        child_handoff.notify(conn, t, "cancelled", actor=role or "system")
     # 父任务终止：派遣子任务随父任务终止；先关闭子任务，再由下面按 source 标记 cancelled。
     child_ids = [r["id"] for r in conn.execute(
         "SELECT id FROM tasks WHERE parent_id=? "
@@ -1342,57 +1318,15 @@ def _assert_submittable(conn: sqlite3.Connection, t: dict) -> None:
         raise ConflictError("child tasks not all done")
 
 def _parent_step_target(conn: sqlite3.Connection, t: dict) -> dict | None:
-    """委派子任务对应的父 step 目标（task/workflow/step/role）。
+    """Compatibility wrapper over the handoff module's parent resolver."""
+    from .. import child_handoff
+    return child_handoff.parent_target(conn, t)
 
-    parent_workflow_id 优先；历史数据没有该字段时回退到父任务当前 running workflow。
-    """
-    parent_id = t.get("parent_id")
-    step_id = t.get("parent_step_id")
-    if not parent_id or not step_id:
-        return None
-    wf_id = t.get("parent_workflow_id")
-    if wf_id:
-        row = conn.execute(
-            "SELECT role_slug FROM workflow_steps WHERE workflow_id=? AND step_id=?",
-            (wf_id, step_id)).fetchone()
-    else:
-        row = conn.execute(
-            "SELECT ws.role_slug, ws.workflow_id FROM workflow_steps ws "
-            "JOIN workflows w ON w.id=ws.workflow_id "
-            "WHERE w.task_id=? AND ws.step_id=? AND w.status='running' "
-            "ORDER BY w.created_at DESC, w.rowid DESC LIMIT 1",
-            (parent_id, step_id)).fetchone()
-        if row is not None:
-            wf_id = row["workflow_id"]
-    if row is None or not row["role_slug"]:
-        return None
-    return {"task_id": parent_id, "workflow_id": wf_id, "step_id": step_id,
-            "role_slug": row["role_slug"]}
-
-def _notify_delegator(conn: sqlite3.Connection, t: dict, actor: str | None) -> bool:
-    """委派提交后通知派发者验收；同角色自委派时通知 human。"""
+def _notify_delegator(conn: sqlite3.Connection, t: dict, actor: str | None,
+                      *, summary: str | None = None) -> bool:
+    """委派提交后把结果交给发布者；同角色自委派等遗留数据才回到 human。"""
     if not t.get("parent_step_id"):
         return False
-    created = str(t.get("created_by") or "")
-    if not created.startswith("agent:"):
-        return False
-    delegator = created[len("agent:"):]
-    target = "human" if delegator == (actor or "") else delegator
-    mention(conn, t["id"], actor or "system", target, "委派已提交，请验收",
-            context=(MentionContext.DELEGATION_SUBMITTED
-                     if target == "human" else None))
-    if target != "human":
-        # 父任务时间线也留一条，派发者切回父任务时能在会话里看到。
-        mention(conn, t["parent_id"], actor or "system", target,
-                f"委派 {t['id']}《{t.get('title') or ''}》已提交，请验收")
-        parent = _parent_step_target(conn, t)
-        if parent is not None:
-            wake_service.enqueue(
-                conn, task_id=parent["task_id"], role_slug=delegator,
-                workflow_id=parent["workflow_id"], step_id=parent["step_id"],
-                reason="delegation.submitted",
-                note=(f"[委派待验收] 子任务 {t['id']}《{t.get('title') or ''}》"
-                      f"已提交，父步骤 {parent['step_id']} 暂停等待验收。"
-                      "先 `anvil task show` 查看产出，再执行 delegation-accept 或 "
-                      "delegation-reject；处理完继续父步骤。"))
+    from .. import child_handoff
+    child_handoff.notify(conn, t, "submitted", actor=actor, summary=summary)
     return True

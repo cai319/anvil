@@ -289,26 +289,9 @@ def append_wake_note(conn: sqlite3.Connection, run_id: str | None, note: str,
 
 
 def _result_summary(conn: sqlite3.Connection, task_id: str, limit: int = 1500) -> str:
-    row = conn.execute(
-        "SELECT summary FROM task_role_claims WHERE task_id=? AND summary IS NOT NULL "
-        "AND summary<>'' ORDER BY submitted_at DESC LIMIT 1", (task_id,)).fetchone()
-    text = str(row["summary"] or "") if row else ""
-    if not text:
-        row = conn.execute(
-            "SELECT payload_json FROM audit WHERE task_id=? AND action='submit' "
-            "ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
-        if row:
-            try:
-                import json
-                payload = json.loads(row["payload_json"] or "{}")
-                text = str(payload.get("summary") or "")
-            except (TypeError, ValueError):
-                text = ""
-    if not text:
-        row = conn.execute("SELECT title, description FROM tasks WHERE id=?",
-                           (task_id,)).fetchone()
-        text = (str(row["title"] or "") if row else "") or "任务已完成"
-    return text[:limit]
+    from . import child_handoff
+    return (child_handoff.result_summary(conn, task_id, limit=limit)
+            or "任务已完成")
 
 
 def _notify_dispatch_completed(conn: sqlite3.Connection, d: dict,
@@ -435,9 +418,47 @@ def on_task_done(conn: sqlite3.Connection, target_task_id: str) -> dict | None:
     if ok:
         append_wake_note(conn, d["return_run_id"],
                          _return_note(conn, d, target_task_id))
+    elif ok is False:
+        _wake_publisher_after_no_return(conn, d, target_task_id, summary)
     _notify_dispatch_completed(conn, d, target_task_id, summary, status, reason)
     conn.commit()
     return {**d, "status": status, "result_summary": summary}
+
+
+def _wake_publisher_after_no_return(conn: sqlite3.Connection, d: dict,
+                                    target_task_id: str, summary: str) -> None:
+    """No resumable context: hand the result to the publisher as a step wake.
+
+    The old path only wrote a ``woken`` mention, so a one-shot or released
+    context left the result unread. If the source step is still runnable, a
+    normal step wake creates or resumes the publisher run. If the publisher is
+    unavailable, record L3 ops instead of a human business todo.
+    """
+    from . import child_handoff
+    from . import wake as wake_service
+    child = tasks_service.get(conn, target_task_id)
+    if child is None:
+        return
+    handoff = child_handoff.route(conn, child)
+    if handoff.is_human:
+        return
+    if not handoff.is_publisher or not handoff.publisher:
+        child_handoff.ops_alert(conn, child, "dispatch_no_return", summary)
+        return
+    workflow_id = handoff.workflow_id
+    step_id = handoff.step_id
+    if not (handoff.task_id and workflow_id and step_id):
+        return
+    step = conn.execute(
+        "SELECT status FROM workflow_steps WHERE workflow_id=? AND step_id=?",
+        (workflow_id, step_id)).fetchone()
+    if step is None or str(step["status"]) != "running":
+        return
+    wake_service.enqueue(
+        conn, task_id=handoff.task_id, role_slug=handoff.publisher,
+        workflow_id=workflow_id, step_id=step_id,
+        reason="dispatch.result",
+        note=_return_note(conn, d, target_task_id))
 
 
 def _task_title(conn: sqlite3.Connection, task_id: str) -> str:

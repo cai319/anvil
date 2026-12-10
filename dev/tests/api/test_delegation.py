@@ -321,6 +321,25 @@ async def test_delegator_rejects_with_feedback(client, app):
     assert mention is not None and "缺少命令输出" in mention[0]
 
 
+async def test_generic_review_cannot_accept_delegation(client, app):
+    """Delegations must be accepted by their publisher, not human final review."""
+    await _seed(client)
+    await _workflow(client, app)
+    child = (await _delegation(client, app)).json()
+    _set_task_status(app, child["id"], "in_review")
+
+    reviewed = await client.post(
+        f"{API}/tasks/{child['id']}/review", json={"approve": True},
+        headers=human_headers())
+    assert reviewed.status_code == 409
+    assert "delegation-accept" in reviewed.json()["detail"]
+
+    accepted = await client.post(
+        f"{API}/tasks/{child['id']}/delegation/accept", headers=human_headers())
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["status"] == "done"
+
+
 async def test_human_can_accept_delegation(client, app):
     await _seed(client)
     await _workflow(client, app)

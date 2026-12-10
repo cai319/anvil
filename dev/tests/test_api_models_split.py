@@ -120,10 +120,12 @@ from anvil import api_models
 # signal catalogue is a backend refactor with no route or model changes.
 # Re-captured for v1.83.7: version-pinned `info.version` only; canonical Slice
 # progress and mirror reconciliation add no routes or models.
+# Re-captured for v1.83.8: version-pinned `info.version` only; child-result
+# handoff routing adds no routes or models.
 # Re-captured for the Slice execution summary: WorkflowSlicesOut gains
 # done_count/total_count/aggregate_status (additive response fields).
 # Re-captured again for WorkflowOut's additive progress fields.
-OPENAPI_SHA256 = "263d9c1869bf0fbf7e28d1aa9229f7d9818882939f69d5b9abb4cebe2d6d72b7"
+OPENAPI_SHA256 = "addee478a13bbbb054cbe3b018ae2295cceb7544c1921e9b66bbc77c5b766e6a"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

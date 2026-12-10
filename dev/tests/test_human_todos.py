@@ -976,6 +976,26 @@ def test_sync_merges_delegation_review_with_parent_context(conn, monkeypatch):
     assert todo.title.startswith("委派待验收")
 
 
+def test_sync_skips_agent_published_delegation_review(conn, monkeypatch):
+    """Agent-published delegation results go to the publisher, not the human."""
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-PARENT")
+    conn.execute(
+        "INSERT INTO roles (slug,display_name,home_path,definition_json,"
+        "created_at,updated_at,enabled) VALUES "
+        "('pm','PM','/tmp/pm','{}',?,?,1)", (OLD, OLD))
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, type, parent_id, "
+        "parent_step_id, assignee, created_by, created_at, updated_at) "
+        "VALUES ('D-AGENT','修复登录页','in_review','delegation','T-PARENT',"
+        "'S3','dev','agent:pm',?,?)", (OLD, OLD))
+    conn.commit()
+
+    ht.sync(conn)
+
+    assert ht.list_open(conn) == []
+
+
 def test_sync_excludes_agent_and_ops_sources(conn, monkeypatch):
     _sync_enabled(monkeypatch)
     _shadow_task(conn, "T-PARENT")

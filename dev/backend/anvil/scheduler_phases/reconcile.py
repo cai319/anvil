@@ -98,7 +98,13 @@ class ReconcilePhases:
         ``HUMAN_TODO_SHADOW`` additionally compares the derived set with the
         legacy collectors so drift is visible in logs before flipping flags.
         """
-        from ..services import human_todos
+        from ..services import child_handoff, human_todos
+
+        # Repair submitted delegation handoffs that never reached a publisher
+        # (e.g. rows written while the old code routed them to the human inbox).
+        ensured = child_handoff.reconcile(conn)
+        if ensured:
+            logger.info("child handoff wakes ensured=%s", ensured)
 
         if config.HUMAN_TODO_SHADOW:
             shadow = human_todos.reconcile_shadow(conn)

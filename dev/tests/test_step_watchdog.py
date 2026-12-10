@@ -307,6 +307,59 @@ def test_flush_wake_request_resumes_suspended_step(env):
     assert row["status"] == "done"
 
 
+def test_flush_wake_persists_note_while_waiting_human(env):
+    """HITL wait must not resume the run, but the child result note is kept."""
+    from anvil.services import tasks as tasks_service
+    from anvil.services import wake as wake_service
+
+    conn, sched, orch, wid = env
+    tasks_service.mention(
+        conn, "T1", "dev", "human", "请确认", step_id="S1", run_id="R1",
+        need_reply=True, park=True)
+    conn.commit()
+    req_id = wake_service.enqueue(
+        conn, task_id="T1", role_slug="dev", workflow_id=wid, step_id="S1",
+        reason="delegation.submitted", note="[委派待验收] C1 已提交")
+    conn.commit()
+
+    sched._flush_wake_requests(conn)
+
+    assert orch.pumped == []
+    row = conn.execute(
+        "SELECT status, detail FROM wake_requests WHERE id=?", (req_id,)).fetchone()
+    assert row["status"] == "done"
+    assert "waiting for human" in row["detail"]
+    note = conn.execute(
+        "SELECT wake_note FROM runs WHERE id='R1'").fetchone()["wake_note"]
+    assert "C1" in note
+
+
+def test_flush_wake_requeues_step_in_retry_backoff(env):
+    """A wake must not be consumed when advance would skip on next_retry_at."""
+    from anvil.services import wake as wake_service
+
+    conn, sched, orch, wid = env
+    future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    conn.execute(
+        "UPDATE workflow_steps SET status='pending', run_id=NULL, "
+        "next_retry_at=? WHERE workflow_id=? AND step_id='S1'",
+        (future, wid))
+    conn.commit()
+    req_id = wake_service.enqueue(
+        conn, task_id="T1", role_slug="dev", workflow_id=wid, step_id="S1",
+        reason="delegation.submitted", note="[委派待验收] C1 已提交")
+    conn.commit()
+
+    sched._flush_wake_requests(conn)
+
+    assert orch.pumped == []
+    row = conn.execute(
+        "SELECT status, attempts FROM wake_requests WHERE id=?",
+        (req_id,)).fetchone()
+    assert row["status"] == "pending"
+    assert row["attempts"] == 1
+
+
 def test_flush_wake_request_skips_finished_step(env):
     from anvil.services import wake as wake_service
 

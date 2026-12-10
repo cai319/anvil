@@ -474,7 +474,8 @@ def _continuation_header(conn: sqlite3.Connection, run: dict) -> str:
             elif wait["state"] == "delegation_review":
                 lines.append(
                     f"待验收的委派：{items}。先 `anvil task delegation-accept` "
-                    "或 `delegation-reject` 处理，再提交本步骤。")
+                    "或 `delegation-reject` 处理；验收后把子任务结果摘要合入本 "
+                    "step 的提交说明，再提交本步骤。")
             elif wait["state"] == "dispatch":
                 lines.append("派遣回切已就绪，按回切消息处理后再提交本步骤。")
     except Exception:  # noqa: BLE001 —— 续跑头增强失败不影响主提示词

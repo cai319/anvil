@@ -536,8 +536,8 @@ async def test_inbox_lesson_resolves_source_task_title(client, seeded):
     assert item["actor_kind"] == "agent"
 
 
-async def test_inbox_delegation_review_item(client, app, seeded):
-    """委派 in_review 出现在收件箱；human 验收后消失。"""
+async def test_inbox_hides_agent_published_delegation_review(client, app, seeded):
+    """发布者是 agent 的委派结果只回发布者，不占人类收件箱。"""
     from anvil.db import open_conn
 
     conn = open_conn(app.state.db_path)
@@ -556,12 +556,41 @@ async def test_inbox_delegation_review_item(client, app, seeded):
         conn.close()
 
     body = await _inbox(client)
-    item = next(i for i in body["items"] if i["kind"] == "delegation")
-    assert item["task_id"] == "C-DEL"
-    assert "父步骤" in item["detail"]
+    assert not [i for i in body["items"] if i["kind"] == "delegation"]
 
     accepted = await client.post(
         "/api/v1/tasks/C-DEL/delegation/accept", headers=human_headers())
+    assert accepted.status_code == 200, accepted.text
+    assert not [i for i in (await _inbox(client))["items"]
+                if i["kind"] == "delegation"]
+
+
+async def test_inbox_shows_human_published_legacy_delegation(client, app, seeded):
+    """遗留/人类发布的委派仍需要 human；验收后消失。"""
+    from anvil.db import open_conn
+
+    conn = open_conn(app.state.db_path)
+    try:
+        now = now_iso()
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+            "VALUES ('T-DPARENT2','父任务','in_progress',?,?)", (now, now))
+        conn.execute(
+            "INSERT INTO tasks (id,title,status,type,parent_id,parent_step_id,"
+            "assignee,created_by,created_at,updated_at) "
+            "VALUES ('C-DEL2','构造 PoC','in_review','delegation','T-DPARENT2','S1',"
+            "'developer','human',?,?)", (now, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+    body = await _inbox(client)
+    item = next(i for i in body["items"] if i["kind"] == "delegation")
+    assert item["task_id"] == "C-DEL2"
+    assert "父步骤" in item["detail"]
+
+    accepted = await client.post(
+        "/api/v1/tasks/C-DEL2/delegation/accept", headers=human_headers())
     assert accepted.status_code == 200, accepted.text
     assert not [i for i in (await _inbox(client))["items"]
                 if i["kind"] == "delegation"]
