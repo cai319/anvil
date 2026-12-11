@@ -162,6 +162,14 @@ export const INBOX_KIND_META = {
 } as const;
 export type InboxBucket = (typeof INBOX_KIND_META)[InboxKind]["bucket"];
 
+export function inboxKindLabel(kind: InboxKind): string {
+  return INBOX_KIND_META[kind].label;
+}
+
+export function bucketOf(kind: InboxKind): InboxBucket {
+  return INBOX_KIND_META[kind].bucket;
+}
+
 export const STATUS_VOCABULARY = {
   task: TASK_STATUSES,
   run: RUN_STATUSES,
