@@ -1055,9 +1055,12 @@ def _seed_overdue_todo(env):
 
     conn = open_conn(env["db_path"])
     try:
+        # A swept source row must still be derived on the tick: keep the task
+        # in final review so ``task_review`` materializes it rather than
+        # resolving the seeded todo as predicate-cleared (S7 ownership).
         conn.execute(
             "INSERT INTO tasks (id, title, status, created_at, updated_at) "
-            "VALUES ('T-SLA','t','todo','2020-01-01T00:00:00+00:00',"
+            "VALUES ('T-SLA','t','in_review','2020-01-01T00:00:00+00:00',"
             "'2020-01-01T00:00:00+00:00')")
         ht.upsert(
             conn, object_type="task", object_id="T-SLA", action="review",
