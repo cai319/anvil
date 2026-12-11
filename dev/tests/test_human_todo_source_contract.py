@@ -162,14 +162,23 @@ def test_actionable_shapes_declare_an_inbox_kind():
         assert {shape.inbox_kind for shape in actionable} == {kind}
 
 
-def test_pending_port_covers_every_unported_source():
-    all_ids = {definition.id for definition in sources.sources()}
-
-    assert sources.PENDING_PORT <= all_ids
-    assert sources.PENDING_PORT == all_ids
+def test_pending_port_is_empty_and_every_source_body_is_registered():
+    """S3 completes the port: no source may rely on the S1 exemption."""
+    assert sources.PENDING_PORT == frozenset()
     for definition in sources.sources():
-        if definition.derive is None or definition.project is None:
-            assert definition.id in sources.PENDING_PORT
+        actionable = [shape for shape in definition.shapes
+                      if shape.kind in _ACTIONABLE_KINDS]
+        if definition.ownership == sources.SWEPT:
+            assert definition.derive is not None, (
+                f"swept source {definition.id} must declare derive")
+        for shape in actionable:
+            assert shape.inbox_kind, f"{definition.id} {shape.key} needs inbox_kind"
+            assert definition.project is not None, (
+                f"actionable source {definition.id} must declare project")
+        if not actionable:
+            # Producer-owned L3 sources live on the governance surface only.
+            assert definition.project is None, (
+                f"L3-only source {definition.id} must stay project-less")
 
 
 def test_validate_accepts_a_declared_shape_and_returns_the_declaration():

@@ -5,19 +5,24 @@ the inbox adapter and the vocabulary all read it; a source is never described
 independently in three backend files again (spec #311).
 
 Vocabulary note: kinds are plain strings here so this module stays
-dependency-free. The values match ``human_todos.HumanTodoKind`` exactly; the
-contract test pins the union against the pre-change vocabulary.
+dependency-free at import time. Every service/db dependency (including
+``human_todos`` itself) is imported lazily inside a source body, which keeps
+``human_todos -> human_todo_sources`` a one-way import edge.
 """
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 # Ownership: the todo is materialized by ``human_todos.sync`` (swept) or
 # written by the source's own business action (producer).
 SWEPT = "swept"
 PRODUCER = "producer"
 OWNERSHIPS: frozenset[str] = frozenset({SWEPT, PRODUCER})
+
+#: Display names for pseudo senders (workflow engine / system notices).
+SYSTEM_SENDERS = {"workflow": "工作流引擎", "system": "系统"}
 
 
 @dataclass(frozen=True)
@@ -46,6 +51,7 @@ class TodoDraft:
     context: Any = None
     evidence_refs: tuple[dict, ...] = ()
     due_at: str | None = None
+    expected_action: str = ""
 
 
 @dataclass(frozen=True)
@@ -77,35 +83,1063 @@ class SourceDef:
     successor: Any = None
 
 
-# --- catalogue --------------------------------------------------------------
+# ===========================================================================
+# Shared plumbing (lazy imports only)
+# ===========================================================================
+
+
+def _kind_value(todo) -> str:
+    kind = getattr(todo, "kind", "")
+    return str(getattr(kind, "value", kind) or "")
+
+
+def resolve_source(todo) -> str:
+    """The canonical source id for a todo.
+
+    The ``source`` column is authoritative for current rows; legacy rows that
+    predate S2 keep their value in ``context["source"]`` (and, older still,
+    after the ``human_todo_sync:`` provenance prefix).
+    """
+    column = str(getattr(todo, "source", "") or "")
+    if column:
+        return column
+    context = todo.context if isinstance(todo.context, dict) else {}
+    source = context.get("source")
+    if source:
+        return str(source)
+    provenance = str(getattr(todo, "provenance", "") or "")
+    return provenance.split(":", 1)[1] if ":" in provenance else ""
+
+
+def _context(todo) -> dict:
+    return todo.context if isinstance(todo.context, dict) else {}
+
+
+def _actor(context: dict) -> str | None:
+    return context.get("role_slug") or context.get("sender")
+
+
+def _generic_detail(context: dict, todo) -> str:
+    return (context.get("detail") or context.get("question")
+            or context.get("message") or getattr(todo, "expected_action", "")
+            or "")
+
+
+def _history(context: dict) -> list[dict]:
+    """Small folded history (last rejections/events), newest last."""
+    recent = context.get("recent_rejections")
+    if isinstance(recent, list) and recent:
+        return [
+            {"at": item.get("at"), "actor": item.get("actor"),
+             "text": str(item.get("feedback") or "")[:240]}
+            for item in recent[-3:] if isinstance(item, dict)
+        ][-3:]
+    history = context.get("history")
+    if isinstance(history, list):
+        return [item for item in history[-3:] if isinstance(item, dict)]
+    return []
+
+
+def _recommended_default(context: dict) -> str | None:
+    recommendation = context.get("recommendation")
+    if isinstance(recommendation, dict):
+        for key in ("recommended_default", "action", "recommended_action"):
+            if recommendation.get(key):
+                return str(recommendation[key])
+    for key in ("recommended_default", "recommended_action"):
+        if context.get(key):
+            return str(context[key])
+    return None
+
+
+def _context_evidence(todo, context: dict) -> list[dict]:
+    refs = [dict(item) for item in getattr(todo, "evidence_refs", ())
+            if isinstance(item, dict)]
+    if refs:
+        return refs[:20]
+    from_context = context.get("evidence_refs") or context.get("evidence")
+    if isinstance(from_context, list):
+        refs = [item for item in from_context if isinstance(item, dict)]
+    return refs[:20]
+
+
+def _finding_evidence(conn: sqlite3.Connection, finding_id: str) -> list[dict]:
+    from ..util import jloads
+
+    try:
+        row = conn.execute(
+            "SELECT evidence_json FROM task_findings WHERE id=?",
+            (str(finding_id),)).fetchone()
+    except sqlite3.OperationalError:
+        return []
+    if row is None:
+        return []
+    return [entry for entry in jloads(row["evidence_json"] or "[]", [])
+            if isinstance(entry, dict)]
+
+
+def _mention_payload(conn: sqlite3.Connection, activity_id: str) -> dict:
+    from ..util import jloads
+
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM activities WHERE id=?",
+            (str(activity_id),)).fetchone()
+    except sqlite3.OperationalError:
+        return {}
+    if row is None:
+        return {}
+    payload = jloads(row["payload_json"] or "{}", {})
+    return payload if isinstance(payload, dict) else {}
+
+
+def _mention_evidence(conn: sqlite3.Connection, activity_id: str) -> list[dict]:
+    payload = _mention_payload(conn, activity_id)
+    refs = payload.get("evidence")
+    return [entry for entry in (refs or []) if isinstance(entry, dict)]
+
+
+def _packet_evidence(conn: sqlite3.Connection, object_id: str) -> list[dict]:
+    """Evidence recorded on the latest gate packet of a workflow step."""
+    from ..util import jloads
+
+    workflow_id, _, step_id = str(object_id).partition(":")
+    if not workflow_id or not step_id:
+        return []
+    try:
+        row = conn.execute(
+            "SELECT evidence_json FROM gate_packets WHERE workflow_id=? "
+            "AND step_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (workflow_id, step_id)).fetchone()
+    except sqlite3.OperationalError:
+        return []
+    if row is None:
+        return []
+    return [entry for entry in jloads(row["evidence_json"] or "[]", [])
+            if isinstance(entry, dict)]
+
+
+def _workflow_step_evidence(conn: sqlite3.Connection, todo,
+                            context: dict) -> list[dict]:
+    refs = _context_evidence(todo, context)
+    if not refs and getattr(todo, "object_type", "") == "workflow_step":
+        refs = _packet_evidence(conn, getattr(todo, "object_id", ""))
+    return refs[:20]
+
+
+def _finding_evidence_for(conn: sqlite3.Connection, todo,
+                          context: dict) -> list[dict]:
+    refs = _context_evidence(todo, context)
+    if not refs:
+        refs = _finding_evidence(conn, getattr(todo, "object_id", ""))
+    return refs[:20]
+
+
+def _waiting_seconds(stamp) -> int:
+    from ..util import seconds_since
+
+    if not stamp:
+        return 0
+    elapsed = seconds_since(stamp)
+    return max(0, int(elapsed)) if elapsed is not None else 0
+
+
+def _draft(*, kind: str, object_type: str, action: str, object_id: Any,
+           title: str = "", task_id: str | None = None,
+           context: dict | None = None, evidence_refs: Iterable[dict] = (),
+           expected_action: str = "",
+           due_at: str | None = None) -> TodoDraft:
+    return TodoDraft(
+        shape=TodoShape(kind, object_type, action),
+        object_id=str(object_id),
+        title=title,
+        task_id=task_id,
+        context=dict(context or {}),
+        evidence_refs=tuple(evidence_refs),
+        due_at=due_at,
+        expected_action=expected_action,
+    )
+
+
+def _base_projection(conn: sqlite3.Connection, todo, *, item_id: str,
+                     inbox_kind: str, evidence: Iterable[dict] | None = None,
+                     detail: str | None = None,
+                     meta_extra: dict | None = None) -> InboxProjection:
+    context = _context(todo)
+    refs = (list(evidence) if evidence is not None
+            else _context_evidence(todo, context))
+    return InboxProjection(
+        item_id=item_id,
+        inbox_kind=inbox_kind,
+        title=str(getattr(todo, "title", "") or ""),
+        detail=(detail if detail is not None
+                else _generic_detail(context, todo)),
+        evidence=tuple(refs),
+        recommended_default=_recommended_default(context),
+        history=tuple(_history(context)),
+        actor=_actor(context),
+        meta_extra=dict(meta_extra or {}),
+    )
+
+
+# ===========================================================================
+# derive bodies (swept sources)
+# ===========================================================================
+
+
+def _derive_slice_decisions(conn: sqlite3.Connection) -> list[TodoDraft]:
+    from . import slice_decisions
+
+    out: list[TodoDraft] = []
+    for decision in slice_decisions.list_pending(conn):
+        questions = decision.get("questions") or []
+        first = questions[0].get("text") if questions else ""
+        detail = first or (f"{decision.get('role_slug') or '角色'} 已在该块发起"
+                           "人工决策，等待你答复")
+        out.append(_draft(
+            object_type="decision_request", object_id=decision["id"],
+            action="answer", kind="l1_gate",
+            title=f"待决策：{decision.get('slice_title') or decision['slice_id']}",
+            task_id=decision.get("task_id"),
+            expected_action="答复该 slice 决策",
+            context={"decision_id": decision["id"],
+                     "workflow_id": decision.get("workflow_id"),
+                     "slice_id": decision.get("slice_id"),
+                     "cycle_key": decision.get("cycle_key"),
+                     "loop_item_id": decision.get("loop_item_id"),
+                     "group": (decision.get("loop_item_id")
+                               or decision.get("cycle_key")
+                               or decision["slice_id"]),
+                     "role_slug": decision.get("role_slug"),
+                     "question_count": len(questions),
+                     "state": decision.get("state"),
+                     "detail": detail}))
+    return out
+
+
+def _decision_packet_drafts(conn: sqlite3.Connection,
+                            *, accepts: bool) -> list[TodoDraft]:
+    from . import human_wait
+
+    out: list[TodoDraft] = []
+    for packet in human_wait.pending_decision_packets(conn):
+        if bool(packet.get("accepts_task")) != accepts:
+            continue
+        action = "approve_acceptance" if accepts else "review"
+        recommendation = packet.get("recommendation") or {}
+        if accepts:
+            title = (f"最终验收（通过即结项）："
+                     f"{packet.get('title') or packet['step_id']}")
+            detail = (
+                "通过即结项：批准后任务直接完成，不再进行任务级最终评审。 "
+                + (packet.get("question")
+                   or f"{packet.get('role_slug')} 的最终验收等待人工确认"))
+        else:
+            title = f"待决策：{packet.get('title') or packet['step_id']}"
+            detail = (packet.get("question")
+                      or f"{packet.get('role_slug')} 的决策等待人工确认")
+        if recommendation.get("decision"):
+            detail += f" · AI 建议：{recommendation['decision']}"
+            if recommendation.get("feedback"):
+                detail += f"（{str(recommendation['feedback'])[:60]}）"
+        out.append(_draft(
+            object_type="workflow_step",
+            object_id=f"{packet['workflow_id']}:{packet['step_id']}",
+            action=action, kind="l1_gate",
+            title=title,
+            task_id=packet.get("task_id"),
+            expected_action="通过或驳回该决策",
+            context={"workflow_id": packet.get("workflow_id"),
+                     "step_id": packet.get("step_id"),
+                     "packet_id": packet.get("id"),
+                     "role_slug": packet.get("role_slug"),
+                     "question": packet.get("question") or "",
+                     "accepts_task": accepts,
+                     "authority": packet.get("authority") or "human",
+                     "deadline_at": packet.get("deadline_at"),
+                     "recommendation": recommendation,
+                     "evidence_count": len(packet.get("evidence") or []),
+                     "waiting_seconds": _waiting_seconds(
+                         packet.get("created_at")),
+                     "detail": detail}))
+    return out
+
+
+def _derive_decisions(conn: sqlite3.Connection) -> list[TodoDraft]:
+    return _decision_packet_drafts(conn, accepts=False)
+
+
+def _derive_acceptances(conn: sqlite3.Connection) -> list[TodoDraft]:
+    return _decision_packet_drafts(conn, accepts=True)
+
+
+def _derive_gates(conn: sqlite3.Connection) -> list[TodoDraft]:
+    from . import human_wait
+    from . import reviews as review_service
+
+    out: list[TodoDraft] = []
+    for step in human_wait.submitted_gate_steps(conn, kinds=("task", "plan_slices")):
+        packet = review_service.latest_packet(
+            conn, step["workflow_id"], step["step_id"])
+        question = (packet or {}).get("question") or ""
+        summary = step.get("summary") or ""
+        detail = question or (
+            f"{step.get('role_slug')} 已提交 · {step.get('task_title') or ''}"
+            + (f" · {summary[:40]}" if summary else ""))
+        out.append(_draft(
+            object_type="workflow_step",
+            object_id=f"{step['workflow_id']}:{step['step_id']}",
+            action="review", kind="l1_gate",
+            title=f"步骤审核：{step['title']}",
+            task_id=step.get("task_id"),
+            expected_action="审核该步骤",
+            context={"workflow_id": step.get("workflow_id"),
+                     "step_id": step.get("step_id"),
+                     "role_slug": step.get("role_slug"),
+                     "summary": summary,
+                     "packet_id": (packet or {}).get("id"),
+                     "authority": (packet or {}).get("authority") or "human",
+                     "question": question,
+                     "evidence_count": len((packet or {}).get("evidence") or []),
+                     "waiting_seconds": _waiting_seconds(
+                         (packet or {}).get("created_at")),
+                     "detail": detail}))
+    return out
+
+
+def _submitted_boards(conn: sqlite3.Connection) -> list:
+    from . import human_wait
+
+    return human_wait.completed_boards_with_submitted_findings(
+        conn, task_statuses=("in_review", "in_progress"))
+
+
+def _derive_findings(conn: sqlite3.Connection) -> list[TodoDraft]:
+    from . import findings as findings_service
+
+    board_task_ids = {str(board["task_id"])
+                      for board in _submitted_boards(conn)}
+    # A per-finding todo needs the board to be confirmable. With no board row
+    # (unit fixtures / legacy tasks) the finding itself is the signal; with a
+    # board, it must be completed and free of role rework.
+    try:
+        board_state = {
+            str(row["task_id"]): str(row["status"])
+            for row in conn.execute(
+                "SELECT task_id, status FROM task_finding_boards").fetchall()}
+        rework_tasks = {
+            str(row["task_id"]) for row in conn.execute(
+                "SELECT DISTINCT task_id FROM task_findings "
+                "WHERE status='changes_requested'").fetchall()}
+    except sqlite3.OperationalError:
+        board_state, rework_tasks = {}, set()
+    submitted_tasks = [str(row["task_id"]) for row in conn.execute(
+        "SELECT DISTINCT f.task_id FROM task_findings f "
+        "JOIN tasks t ON t.id=f.task_id "
+        "WHERE f.status='submitted' AND t.status NOT IN ('done','closed') "
+        "AND t.archived_at IS NULL").fetchall()]
+    eligible_tasks = [
+        task_id for task_id in submitted_tasks
+        if task_id not in board_state
+        or (board_state[task_id] == "completed"
+            and task_id not in rework_tasks)]
+    gating_by_task = findings_service.gating_pending_batch(
+        conn, eligible_tasks, statuses=("submitted",))
+    out: list[TodoDraft] = []
+    for task_id, findings in gating_by_task.items():
+        for finding in findings:
+            out.append(_draft(
+                object_type="finding", object_id=finding["id"],
+                action="confirm", kind="l1_gate",
+                title=f"确认 finding：{finding.get('title') or finding['id']}",
+                task_id=task_id,
+                expected_action="确认或标记误报",
+                context={"finding_id": finding["id"],
+                         "severity": finding.get("severity"),
+                         "risk_type": finding.get("risk_type"),
+                         "detail": f"{finding.get('severity') or ''} · "
+                                   f"{finding.get('risk_type') or ''}"}))
+    return out
+
+
+def _derive_finding_boards(conn: sqlite3.Connection) -> list[TodoDraft]:
+    boards = _submitted_boards(conn)
+    board_task_ids = {str(board["task_id"]) for board in boards}
+    reviewers_by_task: dict[str, list[str]] = {}
+    if board_task_ids:
+        marks = ",".join("?" for _ in board_task_ids)
+        for row in conn.execute(
+                f"SELECT task_id, role_slug FROM task_reviewers "
+                f"WHERE task_id IN ({marks}) ORDER BY added_at",
+                tuple(board_task_ids)).fetchall():
+            reviewers_by_task.setdefault(str(row["task_id"]), []).append(
+                str(row["role_slug"]))
+    out: list[TodoDraft] = []
+    for board in boards:
+        task_id = str(board["task_id"])
+        reviewers = reviewers_by_task.get(task_id, [])
+        pending = int(board.get("pending") or 0)
+        detail = f"{pending} 条 finding 待确认" + (
+            f" · reviewer: {', '.join(reviewers)}" if reviewers else "")
+        out.append(_draft(
+            object_type="finding_board", object_id=task_id,
+            action="confirm_board", kind="l1_gate",
+            title=f"问题板待确认 — {board['title']}",
+            task_id=task_id,
+            expected_action="确认问题板",
+            context={"pending": pending,
+                     "confirmed": int(board.get("confirmed") or 0),
+                     "false_positive": int(board.get("false_positive") or 0),
+                     # Legacy inbox field names survive the adapter.
+                     "finding_pending": pending,
+                     "finding_confirmed": int(board.get("confirmed") or 0),
+                     "finding_false_positive": int(
+                         board.get("false_positive") or 0),
+                     "finding_summary": board.get("summary") or "",
+                     "reviewers": reviewers, "detail": detail}))
+    return out
+
+
+def _derive_board_drafts(conn: sqlite3.Connection) -> list[TodoDraft]:
+    from . import human_todos
+
+    # Mirrors inbox._drafts active-task filter. Only the newest pending draft
+    # per ``(source task, kind)`` is actionable; an older pending draft is
+    # superseded by the newer one (spec §6).
+    draft_rows = conn.execute(
+        "SELECT d.id, d.goal, d.source_task, d.kind FROM board_drafts d "
+        "LEFT JOIN tasks t ON t.id=d.source_task "
+        "WHERE d.status='pending' AND (d.source_task IS NULL OR "
+        "(t.id IS NOT NULL AND t.status NOT IN ('done','closed') "
+        "AND t.archived_at IS NULL)) ORDER BY d.created_at, d.rowid").fetchall()
+    newest_drafts: dict[tuple[str, str], sqlite3.Row] = {}
+    for row in draft_rows:
+        group = (str(row["source_task"] or ""), str(row["kind"] or "tasks"))
+        newest_drafts[group] = row
+    out: list[TodoDraft] = []
+    for row in newest_drafts.values():
+        fields = human_todos.draft_todo_fields(conn, str(row["id"]))
+        if fields is None:
+            continue
+        out.append(_draft(
+            object_type="board_draft", object_id=row["id"], action="approve",
+            kind="l1_gate", title=fields["title"],
+            task_id=fields["task_id"],
+            expected_action="批准或驳回该草案",
+            context=fields["context"]))
+    return out
+
+
+def _review_candidate_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT t.id, t.title, t.type, t.parent_id, t.parent_step_id, "
+        "       t.parent_workflow_id, t.artifact_step_id, t.blocking_step_id, "
+        "       t.assignee, t.created_by, t.status, ws.title AS step_title "
+        "FROM tasks t "
+        "LEFT JOIN workflow_steps ws ON ws.workflow_id=t.parent_workflow_id "
+        "     AND ws.step_id=t.parent_step_id "
+        "WHERE t.status='in_review' "
+        "ORDER BY t.updated_at").fetchall()
+
+
+def _derive_delegations(conn: sqlite3.Connection) -> list[TodoDraft]:
+    from . import child_handoff
+
+    board_task_ids = {str(board["task_id"])
+                      for board in _submitted_boards(conn)}
+    out: list[TodoDraft] = []
+    for row in _review_candidate_rows(conn):
+        if str(row["id"]) in board_task_ids:
+            continue
+        if str(row["type"] or "") != "delegation":
+            continue
+        handoff = child_handoff.route(conn, dict(row))
+        # Agent-published delegations are accepted by the publisher in its
+        # own slice context; the human only sees the parent slice gate.
+        if not handoff.is_human:
+            continue
+        assignee = str(row["assignee"] or "负责人")
+        step = row["step_title"] or row["parent_step_id"] or "-"
+        out.append(_draft(
+            object_type="task", object_id=row["id"], action="review",
+            kind="l1_gate", title=f"委派待验收：{row['title']}",
+            task_id=row["id"],
+            expected_action="通过或打回委派",
+            context={
+                "parent_id": row["parent_id"],
+                "parent_step_id": row["parent_step_id"],
+                "step_title": row["step_title"],
+                "artifact_step_id": row["artifact_step_id"],
+                "blocking_step_id": row["blocking_step_id"],
+                "assignee": row["assignee"],
+                "role_slug": row["assignee"],
+                "handoff_audience": handoff.audience,
+                "handoff_reason": handoff.reason,
+                "detail": f"父步骤 {step} · {assignee} 已提交 · 等你通过或打回",
+            }))
+    return out
+
+
+def _derive_task_reviews(conn: sqlite3.Connection) -> list[TodoDraft]:
+    board_task_ids = {str(board["task_id"])
+                      for board in _submitted_boards(conn)}
+    out: list[TodoDraft] = []
+    for row in _review_candidate_rows(conn):
+        if str(row["id"]) in board_task_ids:
+            continue
+        if str(row["type"] or "") == "delegation":
+            continue
+        out.append(_draft(
+            object_type="task", object_id=row["id"], action="review",
+            kind="l1_gate", title=f"最终评审：{row['title']}",
+            task_id=row["id"],
+            expected_action="通过或驳回任务"))
+    return out
+
+
+def _derive_clarifications(conn: sqlite3.Connection) -> list[TodoDraft]:
+    out: list[TodoDraft] = []
+    for row in conn.execute(
+            "SELECT id, title FROM tasks WHERE clarification_status IN "
+            "('in_progress','stale') AND status NOT IN ('done','closed') "
+            "AND archived_at IS NULL ORDER BY updated_at").fetchall():
+        out.append(_draft(
+            object_type="clarification", object_id=row["id"],
+            action="confirm_brief", kind="l1_gate",
+            title=f"简报确认：{row['title']}", task_id=row["id"],
+            expected_action="确认或跳过简报", context={}))
+    return out
+
+
+def _derive_lessons(conn: sqlite3.Connection) -> list[TodoDraft]:
+    from . import memory as memory_service
+
+    try:
+        lesson_rows = conn.execute(
+            "SELECT * FROM lessons WHERE status='pending' "
+            "ORDER BY created_at").fetchall()
+    except sqlite3.OperationalError:
+        lesson_rows = []
+    out: list[TodoDraft] = []
+    for row in lesson_rows:
+        lesson = memory_service.lesson_view(row, conn)
+        out.append(_draft(
+            object_type="lesson", object_id=lesson["id"], action="approve",
+            kind="l1_gate", title=lesson["title"] or "待审批共享经验",
+            expected_action="批准或驳回该经验",
+            context={"lesson_id": lesson["id"],
+                     "tldr": lesson["tldr"],
+                     "tags": lesson["tags"],
+                     "repo": lesson["repo"],
+                     "source_role": lesson["source_role"],
+                     "source_task": lesson["source_task"],
+                     "lesson": lesson,
+                     "role_slug": lesson.get("source_role"),
+                     "detail": lesson.get("tldr") or "知识库升格提案"}))
+    return out
+
+
+def _derive_proposals(conn: sqlite3.Connection) -> list[TodoDraft]:
+    try:
+        proposal_rows = conn.execute(
+            "SELECT id, role_slug, field, rationale, created_at FROM proposals "
+            "WHERE status='pending' AND COALESCE(kind,'')!='strategy' "
+            "ORDER BY created_at").fetchall()
+    except sqlite3.OperationalError:
+        proposal_rows = []
+    out: list[TodoDraft] = []
+    for row in proposal_rows:
+        detail = f"by {row['role_slug']} · 字段 {row['field']}"
+        if row["rationale"]:
+            detail += f" · 依据：{str(row['rationale'])[:40]}"
+        out.append(_draft(
+            object_type="proposal", object_id=row["id"], action="approve",
+            kind="l1_gate", title=f"角色自改提案 — {row['field']}",
+            expected_action="批准或驳回该提案",
+            context={"role_slug": row["role_slug"], "field": row["field"],
+                     "rationale": row["rationale"], "detail": detail}))
+    return out
+
+
+def _derive_actions(conn: sqlite3.Connection) -> list[TodoDraft]:
+    from . import actions as actions_service
+
+    try:
+        cards = actions_service.pending_for_inbox(conn)
+    except sqlite3.OperationalError:
+        cards = []
+    out: list[TodoDraft] = []
+    for card in cards:
+        detail = f"by {card['role_slug']} · 任务 {card['task_id']}"
+        if card.get("reason"):
+            detail += f" · {str(card['reason'])[:50]}"
+        out.append(_draft(
+            object_type="action_card", object_id=card["id"], action="approve",
+            kind="l1_gate", title=f"操作申请：{card['label']}",
+            task_id=card.get("task_id"), expected_action="执行或拒绝该操作",
+            context={"role_slug": card.get("role_slug"),
+                     "reason": card.get("reason"), "detail": detail}))
+    return out
+
+
+def _derive_poc_jobs(conn: sqlite3.Connection) -> list[TodoDraft]:
+    try:
+        poc_rows = conn.execute(
+            "SELECT j.id, j.task_id, j.finding_id, j.profile, "
+            "       json_extract(j.spec_json, '$.network') AS network, "
+            "       j.created_by, j.created_at, t.title "
+            "FROM sandbox_jobs j LEFT JOIN tasks t ON t.id=j.task_id "
+            "WHERE j.status='waiting_approval' ORDER BY j.created_at"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        poc_rows = []
+    out: list[TodoDraft] = []
+    for row in poc_rows:
+        label = row["title"] or row["finding_id"] or row["id"]
+        out.append(_draft(
+            object_type="sandbox_job", object_id=row["id"], action="approve",
+            kind="l1_gate", title=f"PoC 作业待批准 — {label}",
+            task_id=row["task_id"], expected_action="批准或拒绝该 PoC 作业",
+            context={"job_id": row["id"], "finding_id": row["finding_id"],
+                     "profile": row["profile"], "network": row["network"],
+                     "created_by": row["created_by"],
+                     "role_slug": row["created_by"],
+                     "detail": (f"profile {row['profile']} · "
+                                f"network {row['network']} · "
+                                f"by {row['created_by']}")}))
+    return out
+
+
+def _derive_rsi_candidates(conn: sqlite3.Connection) -> list[TodoDraft]:
+    # Governance follow-ups: human decisions that do not block a task. Only
+    # human-actionable states are materialized; automated evaluation/queue
+    # stages stay out of the inbox.
+    try:
+        rsi_rows = conn.execute(
+            "SELECT id, role_slug, status, tier, created_at FROM proposals "
+            "WHERE kind='strategy' AND tier='human_approval' "
+            "AND status IN ('draft','pending') ORDER BY created_at"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        rsi_rows = []
+    out: list[TodoDraft] = []
+    for row in rsi_rows:
+        out.append(_draft(
+            object_type="rsi_candidate", object_id=row["id"], action="approve",
+            kind="l1_gate", title=f"角色演化候选 — {row['role_slug']}",
+            expected_action="批准或驳回角色演化",
+            context={"candidate_id": row["id"], "role": row["role_slug"],
+                     "status": row["status"], "tier": row["tier"],
+                     "role_slug": row["role_slug"],
+                     "detail": f"状态 {row['status']} · 层级 {row['tier']}"}))
+    return out
+
+
+def _derive_runtime_proposals(conn: sqlite3.Connection) -> list[TodoDraft]:
+    from ..util import jloads
+
+    try:
+        runtime_rows = conn.execute(
+            "SELECT id, component_type, component_key, title, severity, status, "
+            "       origin, origin_role, summary, proposed_change_md, "
+            "       evidence_count, runtime_id, created_at "
+            "FROM runtime_proposals WHERE status IN ('draft','open','triaged') "
+            "ORDER BY created_at").fetchall()
+    except sqlite3.OperationalError:
+        runtime_rows = []
+    evidence_by_id: dict[str, dict] = {}
+    for row in runtime_rows:
+        event = conn.execute(
+            "SELECT payload_json FROM events "
+            "WHERE event_type='runtime_proposal.evidence' AND correlation_id=? "
+            "ORDER BY id DESC LIMIT 1", (str(row["id"]),)).fetchone()
+        if event is not None:
+            payload = jloads(event["payload_json"], {}) or {}
+            evidence_by_id[str(row["id"])] = payload.get("evidence") or {}
+    out: list[TodoDraft] = []
+    for row in runtime_rows:
+        evidence = evidence_by_id.get(str(row["id"])) or {}
+        audit = evidence.get("audit_row") or {}
+        event_row = evidence.get("event_row") or {}
+        related_task_id = (evidence.get("task_id") or audit.get("task_id")
+                           or event_row.get("task_id"))
+        related_task_title = (
+            evidence.get("task_title") or (audit.get("payload") or {}).get("title")
+            or (evidence.get("task") or {}).get("title"))
+        related_task_deleted = False
+        if related_task_id:
+            task = conn.execute(
+                "SELECT title FROM tasks WHERE id=?",
+                (str(related_task_id),)).fetchone()
+            if task is not None:
+                related_task_title = task["title"]
+            else:
+                related_task_deleted = True
+        out.append(_draft(
+            object_type="runtime_proposal", object_id=row["id"],
+            action="transition", kind="l1_gate",
+            title=f"运行时提案 — {row['title']}",
+            expected_action="分流、接受或驳回该提案",
+            context={"proposal_id": row["id"],
+                     "component_type": row["component_type"],
+                     "component_key": row["component_key"],
+                     "severity": row["severity"], "status": row["status"],
+                     "origin": row["origin"], "origin_role": row["origin_role"],
+                     "runtime_id": row["runtime_id"], "summary": row["summary"],
+                     "proposed_change_md": row["proposed_change_md"],
+                     "evidence_count": row["evidence_count"],
+                     "related_task_id": (str(related_task_id)
+                                         if related_task_id else None),
+                     "related_task_title": (str(related_task_title)
+                                            if related_task_title else None),
+                     "related_task_deleted": related_task_deleted,
+                     "role_slug": row["origin_role"],
+                     "detail": (f"{row['component_type']} · "
+                                f"{row['component_key']} · "
+                                f"{row['severity']} · {row['status']}")}))
+    return out
+
+
+def _acknowledged_item_ids(conn: sqlite3.Connection) -> set[str]:
+    try:
+        return {str(row["item_id"]) for row in conn.execute(
+            "SELECT item_id FROM inbox_acknowledgements")}
+    except sqlite3.OperationalError:
+        return set()
+
+
+def _mention_drafts(conn: sqlite3.Connection) -> tuple[list[TodoDraft],
+                                                      list[TodoDraft]]:
+    """Live reply-required human mentions (L2) and notices (L4).
+
+    Keeps the inbox's latest-per-(task, sender) selection and lifecycle
+    suppression in one derivation; there is no second read path. Shared by
+    the ``mention_reply`` and ``notice`` descriptors.
+    """
+    from ..util import jloads
+    from . import mention_intent, mention_lifecycle, slice_criteria
+
+    def display(row, payload) -> tuple[str, str, str]:
+        sender = str(row["role_slug"] or "human")
+        who = SYSTEM_SENDERS.get(sender, sender)
+        raw = str(payload.get("message") or "")
+        shown = slice_criteria.strip_block(raw) or "（已记录本 slice 准则）"
+        return sender, f"{who}：{shown}", shown
+
+    rows = conn.execute(
+        "SELECT a.id AS aid, a.task_id, a.role_slug, a.payload_json, "
+        "       a.created_at, t.title, t.status AS task_status, "
+        "       t.clarification_status, d.state AS delivery_state "
+        "FROM activities a JOIN tasks t ON t.id=a.task_id "
+        "LEFT JOIN mention_deliveries d "
+        "       ON d.activity_id=a.id AND d.role_slug='human' "
+        "WHERE a.kind='mention' "
+        "  AND (d.id IS NOT NULL "
+        "       OR json_extract(a.payload_json, '$.target')='human') "
+        "ORDER BY a.id").fetchall()
+
+    latest_reply: dict[tuple[str, str], sqlite3.Row] = {}
+    latest_notice: dict[tuple[str, str], sqlite3.Row] = {}
+    for row in rows:
+        payload = jloads(row["payload_json"], {})
+        if payload.get("decision_id"):
+            continue
+        message = str(payload.get("message") or "")
+        key = (str(row["task_id"]), str(row["role_slug"] or ""))
+        resolved = mention_intent.resolve(
+            payload, message, clarification_status=row["clarification_status"])
+        if resolved.reply_required:
+            latest_reply[key] = row
+        else:
+            latest_notice[key] = row
+
+    acked = _acknowledged_item_ids(conn)
+    replies: list[TodoDraft] = []
+    notices: list[TodoDraft] = []
+
+    for row in latest_reply.values():
+        if row["task_status"] == "in_review" or row["task_status"] in ("done", "closed"):
+            continue
+        lifecycle = mention_lifecycle.resolve_mention_lifecycle(
+            conn, int(row["aid"]), task_scoped=True)
+        if lifecycle.responded or lifecycle.state is mention_lifecycle.MentionState.SUPPRESSED:
+            continue
+        payload = jloads(row["payload_json"], {})
+        sender, title, shown = display(row, payload)
+        replies.append(_draft(
+            object_type="mention", object_id=str(row["aid"]),
+            action="reply", kind="l2_request",
+            title=title,
+            task_id=row["task_id"],
+            expected_action="回复该角色",
+            context={"activity_id": str(row["aid"]),
+                     "sender": sender,
+                     "message": shown,
+                     "event": payload.get("event")}))
+
+    for row in latest_notice.values():
+        if row["task_status"] == "in_review" or row["task_status"] in ("done", "closed"):
+            continue
+        item_id = f"notification:{row['task_id']}:{row['aid']}"
+        if item_id in acked:
+            continue
+        lifecycle = mention_lifecycle.resolve_mention_lifecycle(
+            conn, int(row["aid"]), task_scoped=True)
+        if lifecycle.responded or lifecycle.reason in (
+                mention_lifecycle.WITHDRAWN, mention_lifecycle.TERMINAL,
+                mention_lifecycle.ARCHIVED, mention_lifecycle.BRIEF_CONFIRMED):
+            continue
+        payload = jloads(row["payload_json"], {})
+        sender, title, shown = display(row, payload)
+        notices.append(_draft(
+            object_type="mention", object_id=str(row["aid"]),
+            action="acknowledge_notice", kind="l4_notice",
+            title=title,
+            task_id=row["task_id"],
+            expected_action="已阅该通知",
+            context={"activity_id": str(row["aid"]),
+                     "sender": sender,
+                     "message": shown,
+                     "event": payload.get("event")}))
+    return replies, notices
+
+
+def _derive_mention_replies(conn: sqlite3.Connection) -> list[TodoDraft]:
+    return _mention_drafts(conn)[0]
+
+
+def _derive_notices(conn: sqlite3.Connection) -> list[TodoDraft]:
+    return _mention_drafts(conn)[1]
+
+
+# ===========================================================================
+# project bodies
+# ===========================================================================
+
+
+def _project_plain(conn: sqlite3.Connection, todo, *, item_id: str,
+                   inbox_kind: str) -> InboxProjection:
+    return _base_projection(conn, todo, item_id=item_id,
+                            inbox_kind=inbox_kind)
+
+
+def _project_slice_decision(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"slice_decision:{todo.object_id}",
+        inbox_kind="slice_decision")
+
+
+def _project_decision(conn, todo) -> InboxProjection:
+    context = _context(todo)
+    return _base_projection(
+        conn, todo, item_id=f"decision:{todo.object_id}", inbox_kind="decision",
+        evidence=_workflow_step_evidence(conn, todo, context))
+
+
+def _project_acceptance(conn, todo) -> InboxProjection:
+    context = _context(todo)
+    return _base_projection(
+        conn, todo, item_id=f"decision:{todo.object_id}", inbox_kind="decision",
+        evidence=_workflow_step_evidence(conn, todo, context))
+
+
+def _project_gate(conn, todo) -> InboxProjection:
+    context = _context(todo)
+    return _base_projection(
+        conn, todo, item_id=f"gate:{todo.object_id}", inbox_kind="gate",
+        evidence=_workflow_step_evidence(conn, todo, context))
+
+
+def _project_finding(conn, todo) -> InboxProjection:
+    context = _context(todo)
+    return _base_projection(
+        conn, todo, item_id=f"finding_item:{todo.object_id}",
+        inbox_kind="finding",
+        evidence=_finding_evidence_for(conn, todo, context))
+
+
+def _project_finding_board(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"finding:{todo.object_id}", inbox_kind="finding")
+
+
+def _project_board_draft(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"draft:{todo.object_id}", inbox_kind="draft")
+
+
+def _project_delegation(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"delegation:{todo.object_id}",
+        inbox_kind="delegation")
+
+
+def _project_task_review(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"review:{todo.object_id}", inbox_kind="review")
+
+
+def _project_clarification(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"clarification:{todo.object_id}",
+        inbox_kind="clarification")
+
+
+def _project_lesson(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"lesson:{todo.object_id}", inbox_kind="lesson")
+
+
+def _project_proposal(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"proposal:{todo.object_id}", inbox_kind="proposal")
+
+
+def _project_action(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"action:{todo.object_id}", inbox_kind="action")
+
+
+def _project_rsi_candidate(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"rsi_candidate:{todo.object_id}",
+        inbox_kind="rsi_candidate")
+
+
+def _project_runtime_proposal(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"runtime_proposal:{todo.object_id}",
+        inbox_kind="runtime_proposal")
+
+
+def _project_poc_job(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"poc_job:{todo.object_id}", inbox_kind="poc_job")
+
+
+def _project_mention(conn, todo, *, notice: bool) -> InboxProjection:
+    from . import mention_intent
+
+    context = _context(todo)
+    payload = _mention_payload(conn, todo.object_id)
+    message = str(payload.get("message") or "")
+    clarification_status = None
+    if todo.task_id:
+        row = conn.execute(
+            "SELECT clarification_status FROM tasks WHERE id=?",
+            (todo.task_id,)).fetchone()
+        if row is not None:
+            clarification_status = row["clarification_status"]
+    resolved = mention_intent.resolve(
+        payload, message, clarification_status=clarification_status)
+    meta: dict = {}
+    meta.setdefault("reply_required", resolved.reply_required)
+    if "park_run" in payload:
+        meta.setdefault("park_run", payload["park_run"])
+    if resolved.invalid_question:
+        meta.setdefault("invalid_question", resolved.invalid_question)
+    sender = _actor(context)
+    is_system = sender in SYSTEM_SENDERS
+    if notice:
+        detail = ("系统通知，仅告知" if is_system
+                  else "仅通知，无需回复")
+    else:
+        needs_brief = (
+            clarification_status == "in_progress"
+            and "简报卡" in message
+            and ("确认" in message or "跳过" in message))
+        detail = (
+            "系统通知，请处理" if is_system
+            else "请在任务简报卡确认或跳过" if needs_brief
+            else "需要你回复后 agent 才继续")
+    evidence = _context_evidence(todo, context) or _mention_evidence(
+        conn, todo.object_id)
+    if notice:
+        item_id = f"notification:{todo.task_id}:{todo.object_id}"
+        inbox_kind = "notification"
+    else:
+        item_id = f"mention:{todo.task_id}:{todo.object_id}"
+        inbox_kind = "mention"
+    return _base_projection(
+        conn, todo, item_id=item_id, inbox_kind=inbox_kind,
+        evidence=evidence, detail=detail, meta_extra=meta)
+
+
+def _project_mention_reply(conn, todo) -> InboxProjection:
+    return _project_mention(conn, todo, notice=False)
+
+
+def _project_notice(conn, todo) -> InboxProjection:
+    return _project_mention(conn, todo, notice=True)
+
+
+def _project_blocker_escalation(conn, todo) -> InboxProjection:
+    return _project_plain(
+        conn, todo, item_id=f"blocker:{todo.object_id}", inbox_kind="blocker")
+
+
+def _project_rework_escalation(conn, todo) -> InboxProjection:
+    context = _context(todo)
+    return _base_projection(
+        conn, todo, item_id=f"gate:{todo.object_id}", inbox_kind="gate",
+        evidence=_workflow_step_evidence(conn, todo, context))
+
+
+def _project_sla_overdue(conn, todo) -> InboxProjection:
+    # Legacy fallback id: the pre-extraction adapter had no explicit branch
+    # for this producer source, so the id is ``<kind>:<todo id>``.
+    kind = _kind_value(todo)
+    return _project_plain(
+        conn, todo, item_id=f"{kind}:{todo.id}", inbox_kind="notification")
+
+
+def _fallback_projection(conn, todo) -> InboxProjection:
+    """Defensive shape for NULL/unknown legacy sources.
+
+    Reproduces the pre-S3 generic adapter: the inbox kind is the HumanTodo
+    kind and the item id falls back to ``<kind>:<todo id>``. No registered
+    source relies on this path.
+    """
+    kind = _kind_value(todo)
+    return _project_plain(
+        conn, todo, item_id=f"{kind}:{todo.id}", inbox_kind=kind)
+
+
+# ===========================================================================
+# catalogue
+# ===========================================================================
 
 # Entries are declared in a stable order (swept sources first, then producers);
-# ``derive_all`` will iterate this order so materialization is deterministic.
+# ``derive_all`` iterates this order so materialization is deterministic.
 SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
     SourceDef(
         id="slice_decision",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "decision_request", "answer",
                           True, "slice_decision"),),
-    ),
+        derive=_derive_slice_decisions,
+        project=_project_slice_decision),
     SourceDef(
         id="decision",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "workflow_step", "review",
                           True, "decision"),),
-    ),
+        derive=_derive_decisions,
+        project=_project_decision),
     SourceDef(
         id="acceptance",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "workflow_step", "approve_acceptance",
                           True, "decision"),),
-    ),
+        derive=_derive_acceptances,
+        project=_project_acceptance),
     SourceDef(
         id="gate",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "workflow_step", "review",
                           True, "gate"),),
-    ),
+        derive=_derive_gates,
+        project=_project_gate),
     SourceDef(
         id="finding",
         ownership=SWEPT,
@@ -116,29 +1150,34 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
             TodoShape("l1_gate", "finding", "request_changes",
                       True, "finding"),
         ),
-    ),
+        derive=_derive_findings,
+        project=_project_finding),
     SourceDef(
         id="finding_board",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "finding_board", "confirm_board",
                           True, "finding"),),
-    ),
+        derive=_derive_finding_boards,
+        project=_project_finding_board),
     SourceDef(
         id="board_draft",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "board_draft", "approve",
                           True, "draft"),),
-    ),
+        derive=_derive_board_drafts,
+        project=_project_board_draft),
     SourceDef(
         id="delegation",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "task", "review", True, "delegation"),),
-    ),
+        derive=_derive_delegations,
+        project=_project_delegation),
     SourceDef(
         id="task_review",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "task", "review", True, "review"),),
-    ),
+        derive=_derive_task_reviews,
+        project=_project_task_review),
     SourceDef(
         id="clarification",
         ownership=SWEPT,
@@ -148,54 +1187,63 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
             TodoShape("l1_gate", "clarification", "skip_brief",
                       True, "clarification"),
         ),
-    ),
+        derive=_derive_clarifications,
+        project=_project_clarification),
     SourceDef(
         id="lesson",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "lesson", "approve", True, "lesson"),),
-    ),
+        derive=_derive_lessons,
+        project=_project_lesson),
     SourceDef(
         id="proposal",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "proposal", "approve",
                           True, "proposal"),),
-    ),
+        derive=_derive_proposals,
+        project=_project_proposal),
     SourceDef(
         id="action",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "action_card", "approve",
                           True, "action"),),
-    ),
+        derive=_derive_actions,
+        project=_project_action),
     SourceDef(
         id="poc_job",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "sandbox_job", "approve",
                           True, "poc_job"),),
-    ),
+        derive=_derive_poc_jobs,
+        project=_project_poc_job),
     SourceDef(
         id="rsi_candidate",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "rsi_candidate", "approve",
                           False, "rsi_candidate"),),
-    ),
+        derive=_derive_rsi_candidates,
+        project=_project_rsi_candidate),
     SourceDef(
         id="runtime_proposal",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "runtime_proposal", "transition",
                           False, "runtime_proposal"),),
-    ),
+        derive=_derive_runtime_proposals,
+        project=_project_runtime_proposal),
     SourceDef(
         id="mention_reply",
         ownership=SWEPT,
         shapes=(TodoShape("l2_request", "mention", "reply",
                           True, "mention"),),
-    ),
+        derive=_derive_mention_replies,
+        project=_project_mention_reply),
     SourceDef(
         id="notice",
         ownership=SWEPT,
         shapes=(TodoShape("l4_notice", "mention", "acknowledge_notice",
                           False, "notification"),),
-    ),
+        derive=_derive_notices,
+        project=_project_notice),
     SourceDef(
         id="blocker_escalation",
         ownership=PRODUCER,
@@ -203,7 +1251,7 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
             TodoShape("l2_request", "blocker", "escalate", True, "blocker"),
             TodoShape("l3_ops", "blocker", "escalate", False, None),
         ),
-    ),
+        project=_project_blocker_escalation),
     SourceDef(
         id="rework_escalation",
         ownership=PRODUCER,
@@ -212,18 +1260,16 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
                       True, "gate"),
             TodoShape("l1_gate", "task", "rework_escalation", True, "gate"),
         ),
-    ),
+        project=_project_rework_escalation),
     SourceDef(
         id="mention_delivery",
         ownership=PRODUCER,
         shapes=(TodoShape("l3_ops", "mention_delivery", "repair",
-                          False, None),),
-    ),
+                          False, None),)),
     SourceDef(
         id="child_handoff",
         ownership=PRODUCER,
-        shapes=(TodoShape("l3_ops", "task", "repair", False, None),),
-    ),
+        shapes=(TodoShape("l3_ops", "task", "repair", False, None),)),
     SourceDef(
         id="reconcile_self_heal",
         ownership=PRODUCER,
@@ -231,19 +1277,17 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
             TodoShape("l3_ops", "run", "repair", False, None),
             TodoShape("l3_ops", "workflow", "repair", False, None),
             TodoShape("l3_ops", "task", "repair", False, None),
-        ),
-    ),
+        )),
     SourceDef(
         id="closeout_repair",
         ownership=PRODUCER,
-        shapes=(TodoShape("l3_ops", "task", "repair", False, None),),
-    ),
+        shapes=(TodoShape("l3_ops", "task", "repair", False, None),)),
     SourceDef(
         id="sla_overdue",
         ownership=PRODUCER,
         shapes=(TodoShape("l4_notice", "task", "acknowledge_notice",
                           False, "notification"),),
-    ),
+        project=_project_sla_overdue),
 )
 
 _BY_ID: dict[str, SourceDef] = {entry.id: entry for entry in SOURCE_CATALOGUE}
@@ -255,11 +1299,9 @@ VOCABULARY: frozenset[tuple[str, str, str]] = frozenset(
     for entry in SOURCE_CATALOGUE
     for shape in entry.shapes)
 
-# S1 migration ledger: sources whose ``derive`` / ``project`` bodies are not
-# ported yet. The tests pin the set; S3 must empty it. New sources may not
-# enter this set.
-PENDING_PORT: frozenset[str] = frozenset(
-    entry.id for entry in SOURCE_CATALOGUE)
+# S1 migration ledger, now empty: S3 ported every body. New sources may not
+# rely on a missing-body exemption, so only an explicit pending entry could.
+PENDING_PORT: frozenset[str] = frozenset()
 
 _ACTIONABLE_KINDS: frozenset[str] = frozenset({"l1_gate", "l2_request",
                                                "l4_notice"})
@@ -269,8 +1311,9 @@ def _check_invariants(entries: tuple[SourceDef, ...] = SOURCE_CATALOGUE,
                       pending: frozenset[str] = PENDING_PORT) -> None:
     """Fail import when a source is under-described.
 
-    Pending sources are exempt from the missing-body clauses (S1); every other
-    rule still applies so a malformed shape can never reach the catalogue.
+    Pending sources are exempt from the missing-body clauses (kept for the
+    migration audit); every other rule always applies so a malformed shape can
+    never reach the catalogue.
     """
     seen_ids: set[str] = set()
     for entry in entries:
@@ -320,6 +1363,28 @@ def sources() -> tuple[SourceDef, ...]:
 def get(source_id: str) -> SourceDef | None:
     """The definition for ``source_id``, or ``None`` when unregistered."""
     return _BY_ID.get(str(source_id))
+
+
+def derive_all(conn: sqlite3.Connection) -> Iterable[tuple[SourceDef, TodoDraft]]:
+    """Yield ``(definition, draft)`` for every swept predicate, in order."""
+    for entry in SOURCE_CATALOGUE:
+        if entry.derive is None:
+            continue
+        for draft in entry.derive(conn):
+            yield entry, draft
+
+
+def project(conn: sqlite3.Connection, todo) -> InboxProjection:
+    """Project one HumanTodo through its registered source.
+
+    Selection is by the persisted source (column, then legacy context /
+    provenance). Unknown or project-less sources use a defensive generic
+    fallback so a stale legacy row can never crash the inbox.
+    """
+    definition = get(resolve_source(todo))
+    if definition is None or definition.project is None:
+        return _fallback_projection(conn, todo)
+    return definition.project(conn, todo)
 
 
 def validate(source: str | SourceDef, shape: TodoShape) -> TodoShape:
