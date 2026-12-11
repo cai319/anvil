@@ -354,10 +354,6 @@ INTERRUPT_POLICY_MENTION_ENFORCE = (
 INTERRUPT_POLICY_SLICE_DECISION_ENFORCE = (
     _env("ANVIL_INTERRUPT_POLICY_SLICE_DECISION_ENFORCE", "0") == "1")
 
-# v1.83 HITL 治理：HumanTodo 是收件箱的唯一事实源；物化在启动与每轮 reconcile
-# 中无条件执行。shadow 仅作派生结果与已物化 todo 的一致性诊断，默认关闭。
-HUMAN_TODO_SHADOW = _env("ANVIL_HUMAN_TODO_SHADOW", "0") == "1"
-
 # v1.84 mention delivery outbox：调度器按退避唤醒未被请求内消费的投递。
 # 最多尝试次数与每次失败后的等待秒数（逗号分隔，缺省 30s/2m/10m）。
 MENTION_DELIVERY_MAX_ATTEMPTS = int(

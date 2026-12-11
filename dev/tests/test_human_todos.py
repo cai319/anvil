@@ -1,9 +1,9 @@
-"""H3: HumanTodo model, state machine and shadow derivation.
+"""H3: HumanTodo model, state machine and sync reconciliation.
 
 Tests drive the module through its public interface (``upsert`` / ``resolve`` /
-``ack`` / ``supersede`` / ``expire`` / ``list_open`` / ``reconcile_shadow``).
-They assert observable lifecycle behaviour, audit rows and the shadow report --
-never SQL internals beyond the additive schema contract.
+``ack`` / ``supersede`` / ``expire`` / ``list_open`` / ``sync``). They assert
+observable lifecycle behaviour and audit rows -- never SQL internals beyond the
+additive schema contract.
 """
 from __future__ import annotations
 
@@ -438,88 +438,6 @@ def _seed_all_shadow_sources(conn, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Shadow derivation
-# ---------------------------------------------------------------------------
-
-def test_shadow_is_disabled_and_empty_by_default(conn, monkeypatch):
-    monkeypatch.setattr(config, "HUMAN_TODO_SHADOW", False)
-    _shadow_task(conn, "T1")
-    _shadow_workflow(conn, "W1", "T1")
-    _shadow_step(conn, "W1", "S1", status="submitted", gate=1)
-    conn.commit()
-
-    report = ht.reconcile_shadow(conn)
-
-    assert report["enabled"] is False
-    assert report["shadow"] is True
-    assert report["persisted"] is False
-    assert report["derived_count"] == 0
-    assert report["differences"]["missing_in_todos"]["count"] == 0
-    assert conn.execute("SELECT COUNT(*) AS n FROM human_todos").fetchone()["n"] == 0
-
-
-def test_shadow_derives_every_source_without_persisting(conn, monkeypatch):
-    _seed_all_shadow_sources(conn, monkeypatch)
-    monkeypatch.setattr(config, "HUMAN_TODO_SHADOW", True)
-
-    report = ht.reconcile_shadow(conn)
-
-    assert report["enabled"] is True
-    assert report["persisted"] is False
-    sources = report["counts"]["derived_by_source"]
-    for source in ("slice_decision", "decision", "acceptance", "gate",
-                   "finding", "finding_board", "board_draft", "task_review",
-                   "clarification", "mention_reply", "notice"):
-        assert sources.get(source, 0) >= 1, f"missing shadow source {source}"
-    assert report["counts"]["derived_by_kind"]["l1_gate"] >= 1
-    assert report["counts"]["derived_by_kind"]["l2_request"] >= 1
-    assert report["counts"]["derived_by_kind"]["l4_notice"] >= 1
-    # Shadow mode never materializes todos.
-    assert conn.execute("SELECT COUNT(*) AS n FROM human_todos").fetchone()["n"] == 0
-
-
-def test_shadow_matches_persisted_inbox_after_sync(conn, monkeypatch):
-    monkeypatch.setattr(config, "HUMAN_TODO_SHADOW", True)
-    _shadow_task(conn, "T-GATE")
-    _shadow_workflow(conn, "W-GATE", "T-GATE")
-    _shadow_step(conn, "W-GATE", "STEP-G", status="submitted", gate=1)
-    _shadow_task(conn, "T-SLICE")
-    _shadow_workflow(conn, "W-SLICE", "T-SLICE")
-    _shadow_decision_request(conn, "D-SLICE", "T-SLICE", "W-SLICE", "STEP-S")
-    conn.commit()
-    ht.sync(conn)
-
-    report = ht.reconcile_shadow(conn)
-
-    # Both sources exist on both sides: no drift for this minimal seed.
-    assert report["derived_count"] == 2
-    assert report["inbox_count"] == 2
-    assert report["match_count"] == 2
-    assert report["differences"]["missing_in_todos"]["count"] == 0
-    assert report["differences"]["missing_in_inbox"]["count"] == 0
-    # Shape is stable and serializable.
-    assert set(report) >= {
-        "enabled", "shadow", "persisted", "derived_count", "inbox_count",
-        "match_count", "counts", "differences"}
-    assert isinstance(report["differences"]["missing_in_todos"]["samples"], list)
-
-
-def test_shadow_reports_unsynced_derived_samples(conn, monkeypatch):
-    monkeypatch.setattr(config, "HUMAN_TODO_SHADOW", True)
-    # Derived but not yet materialized: the diagnostic reports it as missing.
-    _shadow_task(conn, "T-BOARD")
-    _shadow_board(conn, "T-BOARD")
-    _shadow_finding(conn, "F-1", "T-BOARD")
-    conn.commit()
-
-    report = ht.reconcile_shadow(conn)
-
-    assert report["differences"]["missing_in_inbox"]["count"] >= 1
-    samples = report["differences"]["missing_in_inbox"]["samples"]
-    assert any("finding::F-1::confirm" in sample for sample in samples)
-
-
-# ---------------------------------------------------------------------------
 # H4 sync: authoritative predicates -> materialized Todos
 # ---------------------------------------------------------------------------
 
@@ -581,8 +499,9 @@ def test_sync_keeps_producer_owned_rework_escalation_until_terminal(
     assert ht.get(conn, task_todo.id).state is HumanTodoState.EXPIRED
 
 
-def test_sync_resolves_rework_escalation_when_state_clears(conn, monkeypatch):
-    """H9: a continued/approved decision point clears its escalation todo."""
+def test_sync_leaves_producer_owned_rework_escalation_to_its_producer(
+        conn, monkeypatch):
+    """H9/S7: sync never resolves an escalation; the producer closes it."""
     _sync_enabled(monkeypatch)
     _shadow_task(conn, "T-ESC2")
     _shadow_workflow(conn, "W-ESC2", "T-ESC2")
@@ -599,14 +518,44 @@ def test_sync_resolves_rework_escalation_when_state_clears(conn, monkeypatch):
     ht.sync(conn)
     assert ht.get(conn, todo.id).state is HumanTodoState.OPEN
 
+    # The step clears without a business action: sync must not close the
+    # producer-owned decision record.
     conn.execute(
         "UPDATE workflow_steps SET status='pending', failure_reason=NULL "
         "WHERE workflow_id='W-ESC2' AND step_id='STEP-ESC2'")
     conn.commit()
     report = ht.sync(conn)
 
-    assert report["resolved"] >= 1
+    assert report["resolved"] == 0
+    assert ht.get(conn, todo.id).state is HumanTodoState.OPEN
+
+    # The producer's own close path resolves it.
+    from anvil.services import rework_closure
+
+    rework_closure.resolve_step_escalation(
+        conn, "W-ESC2", "STEP-ESC2", by="human", note="continued")
+    conn.commit()
     assert ht.get(conn, todo.id).state is HumanTodoState.RESOLVED
+
+
+def test_sync_expires_swept_todo_when_source_object_is_deleted(
+        conn, monkeypatch):
+    """S7: the descriptor ``terminal`` override covers a deleted source row."""
+    _sync_enabled(monkeypatch)
+    _shadow_task(conn, "T-DEL")
+    _shadow_finding(conn, "F-DEL", "T-DEL")
+    conn.commit()
+
+    ht.sync(conn)
+    todo = ht.get(conn, ("finding", "F-DEL", "confirm"))
+    assert todo.state is HumanTodoState.OPEN
+
+    conn.execute("DELETE FROM task_findings WHERE id='F-DEL'")
+    conn.commit()
+    report = ht.sync(conn)
+
+    assert report["expired"] >= 1
+    assert ht.get(conn, todo.id).state is HumanTodoState.EXPIRED
 
 
 def test_sync_materializes_derived_todos_and_is_idempotent(conn, monkeypatch):
@@ -1032,69 +981,6 @@ def test_sync_excludes_agent_and_ops_sources(conn, monkeypatch):
     ht.sync(conn)
 
     assert ht.list_open(conn) == []
-
-
-def test_shadow_parity_covers_governance_and_classifies_l3(conn, monkeypatch):
-    monkeypatch.setattr(config, "HUMAN_TODO_SHADOW", True)
-    _shadow_task(conn, "T-PARENT")
-    conn.execute(
-        "INSERT INTO tasks (id, title, status, type, parent_id, "
-        "parent_step_id, assignee, created_at, updated_at) "
-        "VALUES ('D1','修复登录页','in_review','delegation','T-PARENT',"
-        "'S3','dev',?,?)", (OLD, OLD))
-    conn.execute(
-        "INSERT INTO lessons (id, content, title, tldr, fields_json, "
-        "tags_json, source_task, source_role, repo, status, lifecycle, "
-        "hit_count, created_at, approved_at) "
-        "VALUES ('L1','经验正文','共享经验','tldr','{}','[]',NULL,'dev',"
-        "'shared','pending','active',0,?,NULL)", (OLD,))
-    conn.execute(
-        "INSERT INTO proposals (id, role_slug, field, proposed_json, "
-        "rationale, status, created_at) "
-        "VALUES ('P1','dev','style','{}','r','pending',?)", (OLD,))
-    conn.execute(
-        "INSERT INTO proposals (id, role_slug, field, proposed_json, "
-        "rationale, status, created_at, kind, tier) "
-        "VALUES ('RS1','dev','x','{}','r','draft',?,'strategy',"
-        "'human_approval')", (OLD,))
-    conn.execute(
-        "INSERT INTO action_cards (id, role_slug, task_id, kind, "
-        "payload_json, reason, status, created_at) "
-        "VALUES ('C1','dev','T-PARENT','task.cancel','{}','r','pending',?)",
-        (OLD,))
-    conn.execute(
-        "INSERT INTO sandbox_jobs (id, kind, task_id, created_by, spec_json, "
-        "spec_hash, status, created_at, updated_at) "
-        "VALUES ('J1','poc','T-PARENT','dev','{}','h','waiting_approval',?,?)",
-        (OLD, OLD))
-    conn.execute(
-        "INSERT INTO runtime_proposals (id, dedupe_sig, component_type, "
-        "component_key, title, status, summary, proposed_change_md, "
-        "created_at, updated_at) "
-        "VALUES ('RTP1','sig-1','skill','skill:x','提案','open','s','p',?,?)",
-        (OLD, OLD))
-    conn.execute(
-        "INSERT INTO delegation_requests (id, task_id, workflow_id, "
-        "parent_step_id, assignee, requested_by, status, created_at, "
-        "updated_at) VALUES ('RQ1','T-PARENT',NULL,'S3','dev','dev',"
-        "'pending',?,?)", (OLD, OLD))
-    conn.execute(
-        "INSERT INTO task_starvation (task_id, reason, first_seen_at, "
-        "last_seen_at, alerted_at) VALUES ('D1','concurrency',?,?,?)",
-        (OLD, OLD, OLD))
-    conn.commit()
-    ht.sync(conn)
-
-    report = ht.reconcile_shadow(conn)
-
-    assert report["differences"]["missing_in_todos"]["count"] == 0
-    assert report["differences"]["missing_in_inbox"]["count"] == 0
-    assert report["derived_count"] == 7
-    assert report["inbox_count"] == 7
-    # L3 sources never enter the human inbox after the cutover, so the adapter
-    # has nothing to classify as excluded; they live in the governance view.
-    assert report["counts"]["l3_excluded"] == 0
-    assert report["counts"]["unmapped"] == 0
 
 
 # ---------------------------------------------------------------------------

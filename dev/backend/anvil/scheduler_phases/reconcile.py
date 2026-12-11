@@ -94,8 +94,9 @@ class ReconcilePhases:
         """Materialize HumanTodos from the authoritative predicates.
 
         The inbox reads the table only; this phase and app startup are the
-        writers. ``HUMAN_TODO_SHADOW`` optionally re-derives and compares the
-        persisted set to itself, surfacing drift when a source was missed.
+        writers. The source catalogue decides ownership, so this phase only
+        materializes swept sources and closes production rows through their
+        own business actions.
         """
         from ..services import child_handoff, human_todos
 
@@ -113,25 +114,6 @@ class ReconcilePhases:
                 "expired=%s superseded=%s",
                 report["derived"], report["created"], report["updated"],
                 report["resolved"], report["expired"], report["superseded"])
-
-        if config.HUMAN_TODO_SHADOW:
-            shadow = human_todos.reconcile_shadow(conn)
-            differences = shadow["differences"]
-            counts = shadow["counts"]
-            if (differences["missing_in_todos"]["count"]
-                    or differences["missing_in_inbox"]["count"]
-                    or counts["unmapped"]):
-                logger.warning(
-                    "human todo shadow drift derived=%s inbox=%s match=%s "
-                    "missing_in_todos=%s missing_in_inbox=%s l3_excluded=%s "
-                    "unmapped=%s samples=%s/%s",
-                    shadow["derived_count"], shadow["inbox_count"],
-                    shadow["match_count"],
-                    differences["missing_in_todos"]["count"],
-                    differences["missing_in_inbox"]["count"],
-                    counts["l3_excluded"], counts["unmapped"],
-                    differences["missing_in_todos"]["samples"][:5],
-                    differences["missing_in_inbox"]["samples"][:5])
 
     def _hitl_sla(self, conn) -> None:
         """H11: compute overdue todos and emit one reminder per todo per day.

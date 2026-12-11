@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Iterable, Sequence
 
-from .. import config
 from ..util import jdumps, jloads, new_id, now_iso
 from . import ledger
 
@@ -551,168 +550,6 @@ def list_open(conn: sqlite3.Connection, *, kinds: Sequence[str | HumanTodoKind] 
                       task_id=task_id, overdue=overdue, now=now)
 
 
-# ---------------------------------------------------------------------------
-# Shadow derivation (read-only; never persists)
-# ---------------------------------------------------------------------------
-
-
-def reconcile_shadow(conn: sqlite3.Connection) -> dict:
-    """Compare predicate-derived todos with the persisted inbox adapter.
-
-    Gated by ``HUMAN_TODO_SHADOW`` (default off). The report never writes a
-    todo: differences are reported with counts and sample keys only. Run it
-    after ``sync``; a non-empty difference means a source was missed.
-    """
-    enabled = bool(getattr(config, "HUMAN_TODO_SHADOW", False))
-    if not enabled:
-        return {
-            "enabled": False,
-            "shadow": True,
-            "persisted": False,
-            "derived_count": 0,
-            "inbox_count": 0,
-            "match_count": 0,
-            "counts": {
-                "derived_by_kind": {},
-                "derived_by_source": {},
-                "inbox_supported": 0,
-                "l3_excluded": 0,
-                "producer_owned": 0,
-                "unmapped": 0,
-            },
-            "differences": {
-                "missing_in_todos": {"count": 0, "samples": []},
-                "missing_in_inbox": {"count": 0, "samples": []},
-            },
-        }
-
-    derived = _derive_todos(conn)
-    derived_keys = {(item["object_type"], item["object_id"], item["action"])
-                    for item in derived}
-
-    from . import inbox as inbox_service  # lazy: shadow must not affect startup
-
-    # Producer-owned rows (rework escalation, L3 ops, SLA reminders) are closed
-    # by their business action, not by sync's predicate pass; exclude them from
-    # the parity comparison instead of reporting them as permanent drift.
-    producer_keys = {
-        (todo.object_type, todo.object_id, todo.action)
-        for todo in list_open(conn) if not _sync_owned(todo)}
-
-    inbox_keys: set[tuple[str, str, str]] = set()
-    inbox_items = inbox_service.collect(conn).get("items", [])
-    l3_excluded = 0
-    producer_owned = 0
-    unmapped = 0
-    for item in inbox_items:
-        key = _inbox_key(item)
-        if key is not None and key in producer_keys:
-            producer_owned += 1
-        elif key is not None:
-            inbox_keys.add(key)
-        elif item.get("kind") in SHADOW_L3_SOURCES:
-            l3_excluded += 1
-        else:
-            unmapped += 1
-
-    missing_in_todos = sorted(inbox_keys - derived_keys)
-    missing_in_inbox = sorted(derived_keys - inbox_keys)
-
-    by_kind: dict[str, int] = {}
-    by_source: dict[str, int] = {}
-    for item in derived:
-        by_kind[item["kind"]] = by_kind.get(item["kind"], 0) + 1
-        by_source[item["source"]] = by_source.get(item["source"], 0) + 1
-
-    return {
-        "enabled": True,
-        "shadow": True,
-        "persisted": False,
-        "derived_count": len(derived_keys),
-        "inbox_count": len(inbox_keys),
-        "match_count": len(derived_keys & inbox_keys),
-        "counts": {
-            "derived_by_kind": by_kind,
-            "derived_by_source": by_source,
-            "inbox_supported": len(inbox_keys),
-            "l3_excluded": l3_excluded,
-            "producer_owned": producer_owned,
-            "unmapped": unmapped,
-        },
-        "differences": {
-            "missing_in_todos": {
-                "count": len(missing_in_todos),
-                "samples": [_key_text(key) for key in missing_in_todos[:20]],
-            },
-            "missing_in_inbox": {
-                "count": len(missing_in_inbox),
-                "samples": [_key_text(key) for key in missing_in_inbox[:20]],
-            },
-        },
-    }
-
-
-def _key_text(key: tuple[str, str, str]) -> str:
-    return _canonical_key(*key)
-
-
-# Legacy collectors that are intentionally not human todos (HITL L3):
-# the parent step role consumes delegation requests, and task starvation is
-# owned by ops/self-heal. Shadow parity reports them separately from drift.
-SHADOW_L3_SOURCES = frozenset({"delegation_request", "governance_block"})
-
-
-def _inbox_key(item: dict) -> tuple[str, str, str] | None:
-    """Map an inbox item onto the HumanTodo key it represents.
-
-    The adapter emits the key explicitly; the legacy kind mapping below only
-    serves pre-cutover item shapes in tests. Sources outside the human todo
-    model are counted under ``l3_excluded`` by ``reconcile_shadow``.
-    """
-    object_type = item.get("object_type")
-    object_id = item.get("object_id")
-    action = item.get("action")
-    if object_type and object_id and action:
-        return (str(object_type), str(object_id), str(action))
-    kind = item.get("kind")
-    meta = item.get("meta") or {}
-    item_id = str(item.get("id") or "")
-    if kind == "review" and item.get("task_id"):
-        return ("task", str(item["task_id"]), "review")
-    if kind == "delegation" and item.get("task_id"):
-        return ("task", str(item["task_id"]), "review")
-    if kind == "lesson" and meta.get("lesson_id"):
-        return ("lesson", str(meta["lesson_id"]), "approve")
-    if kind == "proposal" and item_id.startswith("proposal:"):
-        return ("proposal", item_id.split(":", 1)[1], "approve")
-    if kind == "action" and item_id.startswith("action:"):
-        return ("action_card", item_id.split(":", 1)[1], "approve")
-    if kind == "rsi_candidate" and meta.get("candidate_id"):
-        return ("rsi_candidate", str(meta["candidate_id"]), "approve")
-    if kind == "runtime_proposal" and meta.get("proposal_id"):
-        return ("runtime_proposal", str(meta["proposal_id"]), "transition")
-    if kind == "poc_job" and meta.get("job_id"):
-        return ("sandbox_job", str(meta["job_id"]), "approve")
-    if kind == "gate" and meta.get("workflow_id") and meta.get("step_id"):
-        return ("workflow_step",
-                f"{meta['workflow_id']}:{meta['step_id']}", "review")
-    if kind == "decision" and meta.get("workflow_id") and meta.get("step_id"):
-        action = ("approve_acceptance" if meta.get("accepts_task") else "review")
-        return ("workflow_step",
-                f"{meta['workflow_id']}:{meta['step_id']}", action)
-    if kind == "slice_decision" and meta.get("decision_id"):
-        return ("decision_request", str(meta["decision_id"]), "answer")
-    if kind == "draft" and item_id.startswith("draft:"):
-        return ("board_draft", item_id.split(":", 1)[1], "approve")
-    if kind == "finding" and item.get("task_id"):
-        return ("finding_board", str(item["task_id"]), "confirm_board")
-    if kind == "mention" and meta.get("activity_id"):
-        return ("mention", str(meta["activity_id"]), "reply")
-    if kind == "notification" and meta.get("activity_id"):
-        return ("mention", str(meta["activity_id"]), "acknowledge_notice")
-    return None
-
-
 def draft_todo_fields(conn: sqlite3.Connection, draft_id: str) -> dict | None:
     """The draft card's title/context, shared by the producer and sync.
 
@@ -826,39 +663,6 @@ def draft_todo_fields(conn: sqlite3.Connection, draft_id: str) -> dict | None:
     return {"title": title, "context": context, "task_id": row["source_task"]}
 
 
-def _derive_todos(conn: sqlite3.Connection) -> list[dict]:
-    """Fold the catalogue's per-source derives into the sync item shape."""
-    from . import human_todo_sources
-
-    out: list[dict] = []
-    for definition, draft in human_todo_sources.derive_all(conn):
-        declared = human_todo_sources.validate(definition, draft.shape)
-        out.append({
-            "object_type": declared.object_type,
-            "object_id": str(draft.object_id),
-            "action": declared.action,
-            "kind": declared.kind,
-            "blocking": declared.blocking,
-            "title": draft.title,
-            "task_id": draft.task_id,
-            "source": definition.id,
-            "expected_action": draft.expected_action,
-            "context": dict(draft.context or {}),
-            "evidence_refs": [dict(item) for item in draft.evidence_refs],
-            "provenance": f"human_todo_sync:{definition.id}",
-            "due_at": draft.due_at,
-        })
-
-    # De-duplicate by key, keeping the first (source order is deterministic).
-    unique: dict[tuple[str, str, str], dict] = {}
-    for item in out:
-        unique.setdefault(
-            (item["object_type"], item["object_id"], item["action"]), item)
-    return sorted(unique.values(),
-                  key=lambda i: (i["source"], i["object_type"],
-                                 i["object_id"], i["action"]))
-
-
 # ---------------------------------------------------------------------------
 # H4: central sync adapter (predicates -> materialized todos)
 # ---------------------------------------------------------------------------
@@ -887,8 +691,14 @@ def _workflow_is_terminal(conn: sqlite3.Connection, workflow_id: str) -> bool:
 
 
 def _terminal_reason(conn: sqlite3.Connection, object_type: str, object_id: str,
-                     task_id: str | None) -> str | None:
+                     task_id: str | None, *, source: str | None = None
+                     ) -> str | None:
     """Why the object graph behind a todo is terminal, if it is.
+
+    The generic pass owns the task/workflow graph (a terminal or archived task,
+    a terminal workflow, and the task behind a workflow step). A source then
+    appends its own reason through the catalogue descriptor, so source-specific
+    terminal semantics never live in this module (spec #311 / S7).
 
     Terminal objects expire their todos; a merely completed business action
     resolves them. Missing rows are treated as terminal so deleted objects do
@@ -896,7 +706,9 @@ def _terminal_reason(conn: sqlite3.Connection, object_type: str, object_id: str,
     """
     if task_id and _task_is_terminal(conn, task_id):
         return "task_terminal"
-
+    if object_type in ("clarification", "task") and _task_is_terminal(
+            conn, str(object_id)):
+        return "task_terminal"
     if object_type == "workflow_step":
         workflow_id = str(object_id).split(":", 1)[0]
         if _workflow_is_terminal(conn, workflow_id):
@@ -906,127 +718,13 @@ def _terminal_reason(conn: sqlite3.Connection, object_type: str, object_id: str,
         if row is not None and row["task_id"] and _task_is_terminal(
                 conn, row["task_id"]):
             return "task_terminal"
-    elif object_type == "decision_request":
-        row = conn.execute(
-            "SELECT task_id, workflow_id FROM decision_requests WHERE id=?",
-            (str(object_id),)).fetchone()
-        if row is None:
-            return "object_missing"
-        if row["workflow_id"] and _workflow_is_terminal(conn, row["workflow_id"]):
-            return "workflow_terminal"
-        if row["task_id"] and _task_is_terminal(conn, row["task_id"]):
-            return "task_terminal"
-    elif object_type == "board_draft":
-        row = conn.execute(
-            "SELECT source_task FROM board_drafts WHERE id=?",
-            (str(object_id),)).fetchone()
-        if row is None:
-            return "object_missing"
-        if row["source_task"] and _task_is_terminal(conn, row["source_task"]):
-            return "task_terminal"
-    elif object_type == "mention":
-        row = conn.execute(
-            "SELECT task_id FROM activities WHERE id=?",
-            (str(object_id),)).fetchone()
-        if row is None:
-            return "object_missing"
-        if row["task_id"] and _task_is_terminal(conn, row["task_id"]):
-            return "task_terminal"
-    elif object_type in ("finding", "finding_board"):
-        row = conn.execute(
-            "SELECT task_id FROM task_findings WHERE id=?",
-            (str(object_id),)).fetchone() if object_type == "finding" else None
-        if row is not None and row["task_id"] and _task_is_terminal(
-                conn, row["task_id"]):
-            return "task_terminal"
-    elif object_type in ("clarification", "task"):
-        if _task_is_terminal(conn, str(object_id)):
-            return "task_terminal"
-    elif object_type == "blocker":
-        # #307: a blocker escalation dies with its task. The composite
-        # object_id is not a task id, so use the todo's task_id column.
-        if task_id and _task_is_terminal(conn, str(task_id)):
-            return "task_terminal"
-    elif object_type in ("lesson", "proposal", "rsi_candidate",
-                         "runtime_proposal", "action_card", "sandbox_job"):
-        table = {
-            "lesson": "lessons",
-            "proposal": "proposals",
-            "rsi_candidate": "proposals",
-            "runtime_proposal": "runtime_proposals",
-            "action_card": "action_cards",
-            "sandbox_job": "sandbox_jobs",
-        }[object_type]
-        row = conn.execute(
-            f"SELECT 1 FROM {table} WHERE id=?", (str(object_id),)).fetchone()
-        if row is None:
-            return "object_missing"
+    if source:
+        from . import human_todo_sources
+
+        definition = human_todo_sources.get(source)
+        if definition is not None and definition.terminal is not None:
+            return definition.terminal(conn, object_type, object_id, task_id)
     return None
-
-
-def _supersede_successor(conn: sqlite3.Connection,
-                         todo: HumanTodo) -> tuple[str, str, str] | None:
-    """Successor key when a newer object/decision replaced this todo's object."""
-    if todo.object_type == "board_draft":
-        row = conn.execute(
-            "SELECT source_task, kind, status FROM board_drafts WHERE id=?",
-            (todo.object_id,)).fetchone()
-        if row is None or str(row["status"]) != "pending":
-            return None
-        newest = conn.execute(
-            "SELECT d.id FROM board_drafts d "
-            "WHERE d.status='pending' AND d.id<>? "
-            "AND COALESCE(d.source_task,'')=COALESCE(?, '') "
-            "AND COALESCE(d.kind,'tasks')=COALESCE(?, 'tasks') "
-            "ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1",
-            (todo.object_id, row["source_task"] or "",
-             row["kind"] or "tasks")).fetchone()
-        if newest is not None:
-            return ("board_draft", str(newest["id"]), "approve")
-    elif todo.object_type == "decision_request":
-        row = conn.execute(
-            "SELECT state, superseded_by FROM decision_requests WHERE id=?",
-            (todo.object_id,)).fetchone()
-        if (row is not None and str(row["state"]) == "superseded"
-                and row["superseded_by"]):
-            return ("decision_request", str(row["superseded_by"]), "answer")
-    return None
-
-
-def _rework_escalation_still_holds(conn: sqlite3.Connection,
-                                   todo: HumanTodo) -> bool:
-    """Whether the escalated decision point is still waiting for a human.
-
-    Mirrors the producer's state without refreshing the rich context the
-    producer wrote (recent rejections, diff, recommendation).
-    """
-    if todo.object_type == "workflow_step":
-        workflow_id, _, step_id = str(todo.object_id).partition(":")
-        if not workflow_id or not step_id:
-            return False
-        row = conn.execute(
-            "SELECT status, failure_reason FROM workflow_steps "
-            "WHERE workflow_id=? AND step_id=?",
-            (workflow_id, step_id)).fetchone()
-        return (row is not None and str(row["status"]) == "failed"
-                and str(row["failure_reason"] or "") == "rework_escalated")
-    if todo.object_type == "task":
-        row = conn.execute(
-            "SELECT review_escalated_at FROM tasks WHERE id=?",
-            (str(todo.object_id),)).fetchone()
-        return row is not None and bool(row["review_escalated_at"])
-    return False
-
-
-def _sync_owned(todo: HumanTodo) -> bool:
-    """Whether ``sync`` owns closing this row.
-
-    Todos materialized from the authoritative predicates carry a
-    ``human_todo_sync:`` provenance; producer-owned todos (rework escalation,
-    L3 ops repair, SLA reminders) are resolved by their business action and
-    must not be closed as "predicate cleared" by the generic pass.
-    """
-    return str(todo.provenance or "").startswith("human_todo_sync:")
 
 
 def _upsert_args(item: dict) -> dict:
@@ -1050,30 +748,60 @@ def _upsert_args(item: dict) -> dict:
 def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
     """Reconcile materialized todos against the authoritative predicates.
 
-    Idempotent by key:
+    Ownership comes from the source catalogue: swept sources are materialized
+    here, producer-owned sources are left to their own business action. Per key:
 
     * derived predicates with no row are created;
     * open rows are refreshed in place;
     * resolved rows are reopened only while the predicate still holds (L4
       notices stay acknowledged -- a new notice is a new activity key);
-    * open rows whose predicate no longer holds are superseded when a newer
-      object/decision exists, expired when the object graph is terminal, and
-      resolved otherwise.
+    * open rows whose predicate no longer holds expire when the object graph is
+      terminal (the generic graph check first, then the source descriptor's
+      ``terminal`` override);
+    * remaining swept rows supersede when the descriptor declares a
+      ``successor`` and resolve otherwise;
+    * producer-owned rows are never resolved or superseded here.
 
     The caller owns the transaction. Returns counts so operators and tests can
     see what the pass did.
     """
+    from . import human_todo_sources
+
     stamp = now or now_iso()
-    derived = _derive_todos(conn)
-    derived_by_key = {}
-    for item in derived:
+    # Fold the catalogue derives into the sync item shape. De-duplicate by key,
+    # keeping the first (catalogue order is deterministic).
+    pending: dict[tuple[str, str, str], dict] = {}
+    for definition, draft in human_todo_sources.derive_all(conn):
+        declared = human_todo_sources.validate(definition, draft.shape)
+        key = (declared.object_type, str(draft.object_id), declared.action)
+        if key in pending:
+            continue
+        pending[key] = {
+            "object_type": declared.object_type,
+            "object_id": str(draft.object_id),
+            "action": declared.action,
+            "kind": declared.kind,
+            "blocking": declared.blocking,
+            "title": draft.title,
+            "task_id": draft.task_id,
+            "source": definition.id,
+            "expected_action": draft.expected_action,
+            "context": dict(draft.context or {}),
+            "evidence_refs": [dict(item) for item in draft.evidence_refs],
+            "provenance": f"human_todo_sync:{definition.id}",
+            "due_at": draft.due_at,
+        }
+
+    derived_by_key: dict[tuple[str, str, str], dict] = {}
+    for key, item in pending.items():
         # Belt-and-braces: even if a predicate query misses an archived filter,
         # a terminal object graph must never (re)open a todo.
-        if _terminal_reason(conn, item["object_type"], item["object_id"],
-                            item.get("task_id")) is not None:
+        if _terminal_reason(
+                conn, item["object_type"], item["object_id"],
+                item.get("task_id"), source=item["source"]) is not None:
             continue
-        derived_by_key[
-            (item["object_type"], item["object_id"], item["action"])] = item
+        derived_by_key[key] = item
+
     report = {
         "enabled": True,
         "persisted": True,
@@ -1094,31 +822,27 @@ def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
         todo = _row_to_todo(row)
         if todo.key in derived_by_key:
             continue
+        source_id = human_todo_sources.resolve_source(todo)
         reason = _terminal_reason(
-            conn, todo.object_type, todo.object_id, todo.task_id)
+            conn, todo.object_type, todo.object_id, todo.task_id,
+            source=source_id)
         if reason is not None:
             expire(conn, todo.id, by="system", note=f"terminal:{reason}",
                    now=stamp)
             report["expired"] += 1
             continue
-        if todo.action == "rework_escalation":
-            # H9: the producer owns this decision record, so it is not in the
-            # generic derived set. It stays open while the escalated state
-            # still holds and resolves once a business action clears it.
-            if _rework_escalation_still_holds(conn, todo):
-                report["unchanged"] += 1
-            else:
-                resolve(conn, todo.id, by="system",
-                        note="escalation_cleared", now=stamp)
-                report["resolved"] += 1
-            continue
-        if not _sync_owned(todo):
-            # Producer-owned rows (L3 ops repairs, SLA reminders) only close
-            # through their own action; the generic pass never resolves them.
+        definition = human_todo_sources.get(source_id)
+        if definition is None or definition.ownership != human_todo_sources.SWEPT:
+            # Producer-owned (and legacy unmapped) rows close through their own
+            # action; the generic pass must not resolve them.
             report["unchanged"] += 1
             continue
-        successor = _supersede_successor(conn, todo)
-        if successor is not None and successor != todo.key:
+        successor = None
+        if callable(definition.successor):
+            successor = definition.successor(conn, todo)
+        elif definition.successor is not None:
+            successor = definition.successor
+        if successor is not None and tuple(successor) != todo.key:
             supersede(conn, todo.id, by_key=successor, now=stamp)
             report["superseded"] += 1
             continue
