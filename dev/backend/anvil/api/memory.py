@@ -787,6 +787,21 @@ def lesson_consolidation_dry_run(repo: str | None = None, limit: int = 0,
     return lesson_consolidation.dry_run_report(conn, limit=cap, scope=repo)
 
 
+@router.post("/lessons/consolidation/apply")
+def lesson_consolidation_apply(repo: str | None = None, limit: int = 0,
+                               conn=Depends(get_db),
+                               auth: Auth = Depends(require_human)):
+    """Explicit human-only backlog pass: run consolidation in enforce mode.
+
+    One bounded, repo-rotating slice per call (``LESSON_CONSOLIDATION_POOL_LIMIT``
+    or ``limit``). Dry-run first; this is the one-off backlog migration a human
+    runs before the hourly job takes over.
+    """
+    cap = limit if limit and limit > 0 else None
+    return lesson_consolidation.consolidate_pool(
+        conn, mode="enforce", limit=cap, scope=repo)
+
+
 @router.get("/lessons/{lid}")
 def get_lesson(lid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     lesson = services.memory.get_lesson(conn, lid)
