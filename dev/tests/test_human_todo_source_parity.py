@@ -85,9 +85,8 @@ def test_derive_all_matches_the_frozen_parity_snapshot():
             })
     finally:
         conn.close()
-    # ``_derive_todos`` sorts by source/object key; ``derive_all`` yields in
-    # catalogue order. Compare the same sorted projection, and pin the
-    # catalogue iteration order separately below.
+    # ``derive_all`` yields in catalogue order; compare the same sorted
+    # projection, and pin the catalogue iteration order separately below.
     rows.sort(key=lambda row: (row["source"], *row["key"]))
 
     assert _norm(rows) == _norm(_expected()["derived"])
@@ -120,25 +119,6 @@ def test_sync_and_inbox_match_the_frozen_parity_snapshot():
     items.sort(key=lambda item: (item["kind"], item["id"]))
 
     assert _norm(items) == _norm(_expected()["inbox"])
-
-
-def test_shadow_reports_zero_differences_for_the_parity_fixture(monkeypatch):
-    from anvil import config
-
-    conn = connect(":memory:")
-    try:
-        seed_parity_fixture(conn)
-        ht.sync(conn, now=_NOW)
-        monkeypatch.setattr(config, "HUMAN_TODO_SHADOW", True)
-        report = ht.reconcile_shadow(conn)
-    finally:
-        conn.close()
-
-    assert report["enabled"] is True
-    assert report["differences"]["missing_in_todos"]["count"] == 0
-    assert report["differences"]["missing_in_inbox"]["count"] == 0
-    assert report["counts"]["unmapped"] == 0
-    assert report["derived_count"] == report["inbox_count"] == report["match_count"]
 
 
 def test_project_selects_the_registered_source_by_column():

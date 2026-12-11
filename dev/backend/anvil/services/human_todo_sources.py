@@ -1106,6 +1106,105 @@ def _fallback_projection(conn, todo) -> InboxProjection:
 
 
 # ===========================================================================
+# terminal / successor overrides
+# ===========================================================================
+
+
+def _terminal_row(table: str, *, task_column: str | None = None):
+    """Source terminal: the object row is gone and/or its task is terminal.
+
+    The generic task/workflow graph terminal check stays in ``human_todos``;
+    this covers the source's own object table (and, when the table carries a
+    task link, the task behind it). ``task_column=None`` means the source only
+    dies with its own row (spec #311 / S7).
+    """
+
+    def terminal(conn: sqlite3.Connection, object_type: str, object_id: str,
+                 task_id: str | None) -> str | None:
+        select = (f"SELECT {task_column} AS related_id"
+                  if task_column else "SELECT 1")
+        try:
+            row = conn.execute(
+                f"{select} FROM {table} WHERE id=?", (str(object_id),)
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if row is None:
+            return "object_missing"
+        if task_column:
+            from . import human_todos
+
+            related = row["related_id"]
+            if related and human_todos._task_is_terminal(conn, str(related)):
+                return "task_terminal"
+        return None
+
+    return terminal
+
+
+def _terminal_slice_decision(conn: sqlite3.Connection, object_type: str,
+                             object_id: str,
+                             task_id: str | None) -> str | None:
+    """A slice decision also dies with its workflow (or that workflow's task)."""
+    from . import human_todos
+
+    try:
+        row = conn.execute(
+            "SELECT task_id, workflow_id FROM decision_requests WHERE id=?",
+            (str(object_id),)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if row is None:
+        return "object_missing"
+    if row["workflow_id"] and human_todos._workflow_is_terminal(
+            conn, str(row["workflow_id"])):
+        return "workflow_terminal"
+    if row["task_id"] and human_todos._task_is_terminal(
+            conn, str(row["task_id"])):
+        return "task_terminal"
+    return None
+
+
+def _successor_board_draft(conn: sqlite3.Connection,
+                           todo) -> tuple[str, str, str] | None:
+    """A newer pending draft of the same (source task, kind) replaced this one."""
+    try:
+        row = conn.execute(
+            "SELECT source_task, kind, status FROM board_drafts WHERE id=?",
+            (str(todo.object_id),)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if row is None or str(row["status"]) != "pending":
+        return None
+    newest = conn.execute(
+        "SELECT d.id FROM board_drafts d "
+        "WHERE d.status='pending' AND d.id<>? "
+        "AND COALESCE(d.source_task,'')=COALESCE(?, '') "
+        "AND COALESCE(d.kind,'tasks')=COALESCE(?, 'tasks') "
+        "ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1",
+        (str(todo.object_id), row["source_task"] or "",
+         row["kind"] or "tasks")).fetchone()
+    if newest is not None:
+        return ("board_draft", str(newest["id"]), "approve")
+    return None
+
+
+def _successor_slice_decision(conn: sqlite3.Connection,
+                              todo) -> tuple[str, str, str] | None:
+    """A superseded decision request points at the decision that replaced it."""
+    try:
+        row = conn.execute(
+            "SELECT state, superseded_by FROM decision_requests WHERE id=?",
+            (str(todo.object_id),)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if (row is not None and str(row["state"]) == "superseded"
+            and row["superseded_by"]):
+        return ("decision_request", str(row["superseded_by"]), "answer")
+    return None
+
+
+# ===========================================================================
 # catalogue
 # ===========================================================================
 
@@ -1118,7 +1217,9 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
         shapes=(TodoShape("l1_gate", "decision_request", "answer",
                           True, "slice_decision"),),
         derive=_derive_slice_decisions,
-        project=_project_slice_decision),
+        project=_project_slice_decision,
+        terminal=_terminal_slice_decision,
+        successor=_successor_slice_decision),
     SourceDef(
         id="decision",
         ownership=SWEPT,
@@ -1151,7 +1252,8 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
                       True, "finding"),
         ),
         derive=_derive_findings,
-        project=_project_finding),
+        project=_project_finding,
+        terminal=_terminal_row("task_findings", task_column="task_id")),
     SourceDef(
         id="finding_board",
         ownership=SWEPT,
@@ -1165,7 +1267,9 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
         shapes=(TodoShape("l1_gate", "board_draft", "approve",
                           True, "draft"),),
         derive=_derive_board_drafts,
-        project=_project_board_draft),
+        project=_project_board_draft,
+        terminal=_terminal_row("board_drafts", task_column="source_task"),
+        successor=_successor_board_draft),
     SourceDef(
         id="delegation",
         ownership=SWEPT,
@@ -1194,56 +1298,64 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "lesson", "approve", True, "lesson"),),
         derive=_derive_lessons,
-        project=_project_lesson),
+        project=_project_lesson,
+        terminal=_terminal_row("lessons")),
     SourceDef(
         id="proposal",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "proposal", "approve",
                           True, "proposal"),),
         derive=_derive_proposals,
-        project=_project_proposal),
+        project=_project_proposal,
+        terminal=_terminal_row("proposals")),
     SourceDef(
         id="action",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "action_card", "approve",
                           True, "action"),),
         derive=_derive_actions,
-        project=_project_action),
+        project=_project_action,
+        terminal=_terminal_row("action_cards")),
     SourceDef(
         id="poc_job",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "sandbox_job", "approve",
                           True, "poc_job"),),
         derive=_derive_poc_jobs,
-        project=_project_poc_job),
+        project=_project_poc_job,
+        terminal=_terminal_row("sandbox_jobs")),
     SourceDef(
         id="rsi_candidate",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "rsi_candidate", "approve",
                           False, "rsi_candidate"),),
         derive=_derive_rsi_candidates,
-        project=_project_rsi_candidate),
+        project=_project_rsi_candidate,
+        terminal=_terminal_row("proposals")),
     SourceDef(
         id="runtime_proposal",
         ownership=SWEPT,
         shapes=(TodoShape("l1_gate", "runtime_proposal", "transition",
                           False, "runtime_proposal"),),
         derive=_derive_runtime_proposals,
-        project=_project_runtime_proposal),
+        project=_project_runtime_proposal,
+        terminal=_terminal_row("runtime_proposals")),
     SourceDef(
         id="mention_reply",
         ownership=SWEPT,
         shapes=(TodoShape("l2_request", "mention", "reply",
                           True, "mention"),),
         derive=_derive_mention_replies,
-        project=_project_mention_reply),
+        project=_project_mention_reply,
+        terminal=_terminal_row("activities", task_column="task_id")),
     SourceDef(
         id="notice",
         ownership=SWEPT,
         shapes=(TodoShape("l4_notice", "mention", "acknowledge_notice",
                           False, "notification"),),
         derive=_derive_notices,
-        project=_project_notice),
+        project=_project_notice,
+        terminal=_terminal_row("activities", task_column="task_id")),
     SourceDef(
         id="blocker_escalation",
         ownership=PRODUCER,
