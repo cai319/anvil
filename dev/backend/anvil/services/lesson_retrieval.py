@@ -20,14 +20,13 @@ Design constraints from the spec:
 """
 from __future__ import annotations
 
-import hashlib
 import math
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
-from .. import config
+from .. import config, lesson_identity
 from ..util import jdumps, jloads, now_iso
 
 MODES = ("legacy", "shadow", "relevance")
@@ -148,12 +147,9 @@ def _quote_stripped_counterexample(value) -> str:
 
 
 def _lesson_fingerprint(lesson: dict) -> str:
-    fields = lesson.get("fields") or {}
-    material = "\n".join([
-        normalize_text(fields.get("lesson")),
-        normalize_text(lesson.get("content")),
-    ])
-    return hashlib.sha1(material.encode("utf-8")).hexdigest()
+    # One identity definition across retrieval and the write path (#321).
+    return lesson_identity.fingerprint(
+        lesson.get("content"), lesson.get("fields") or {})
 
 
 def _normalized_title(lesson: dict) -> str:
