@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 
 from .. import config, lesson_identity
 from ..util import now_iso
-from . import ledger
+from . import knowledge_card, ledger
 from .lesson_retrieval import lesson_similarity, normalize_text
 
 ACTIONS = ("duplicate", "update", "supersede", "new", "needs_review")
@@ -381,28 +381,130 @@ def _load_pool(conn: sqlite3.Connection, *, scope: str | None = None,
     return [memory_service.lesson_view(row, conn) for row in rows]
 
 
+def _payload(decision: ConsolidationDecision | None, candidate: dict, *,
+             outcome: str | None = None,
+             warning: str | None = None) -> dict:
+    return {
+        "decision": decision.action if decision else None,
+        "planned_action": decision.action if decision else None,
+        "score": decision.score if decision else 0.0,
+        "candidate_ids": list(decision.candidate_ids) if decision else [],
+        "supersede_ids": list(decision.supersede_ids) if decision else [],
+        "merged_fields": decision.merged_fields if decision else {},
+        "lesson_id": _lesson_id(candidate),
+        "repo": _repo(candidate),
+        "reason": decision.reason if decision else "",
+        "mode": decision.mode if decision else _mode(),
+        "outcome": outcome,
+        "warning": warning,
+    }
+
+
+def _emit(conn: sqlite3.Connection, decision: ConsolidationDecision | None,
+          candidate: dict, *, outcome: str | None = None,
+          warning: str | None = None) -> None:
+    ledger.emit_audit(
+        conn, role_slug=None, task_id=None,
+        action=CONSOLIDATION_AUDIT_ACTION,
+        payload=_payload(decision, candidate, outcome=outcome, warning=warning),
+        now=now_iso())
+
+
 def _record(conn: sqlite3.Connection, decision: ConsolidationDecision,
             candidate: dict, *, commit: bool) -> None:
     """Append one audit row in shadow mode; never touches ``lessons``."""
     if decision.mode != "shadow":
         return
-    payload = {
-        "decision": decision.action,
-        "planned_action": decision.action,
-        "score": decision.score,
-        "candidate_ids": list(decision.candidate_ids),
-        "supersede_ids": list(decision.supersede_ids),
-        "merged_fields": decision.merged_fields,
-        "lesson_id": _lesson_id(candidate),
-        "repo": _repo(candidate),
-        "reason": decision.reason,
-        "mode": decision.mode,
-    }
-    ledger.emit_audit(
-        conn, role_slug=None, task_id=None,
-        action=CONSOLIDATION_AUDIT_ACTION, payload=payload, now=now_iso())
+    _emit(conn, decision, candidate)
     if commit:
         conn.commit()
+
+
+def record_decision(conn: sqlite3.Connection, decision: ConsolidationDecision,
+                    candidate: dict, *, outcome: str | None = None,
+                    warning: str | None = None, commit: bool = False) -> None:
+    """Append the applied decision/outcome to the audit ledger (any mode).
+
+    The caller owns the transaction unless ``commit`` is set. This is the L3
+    intake hook: ``plan_one`` stays read-only in enforce mode, so the writer
+    records the decision it actually applied here.
+    """
+    _emit(conn, decision, candidate, outcome=outcome, warning=warning)
+    if commit:
+        conn.commit()
+
+
+def record_failure(conn: sqlite3.Connection, candidate: dict, error,
+                   *, commit: bool = False) -> None:
+    """Fail-open audit: consolidation raised but the submission was preserved."""
+    _emit(conn, None, candidate, outcome="failed_open", warning=str(error))
+    if commit:
+        conn.commit()
+
+
+def mode() -> str:
+    """Resolved consolidation mode (``shadow`` | ``enforce``)."""
+    return _mode()
+
+
+def quality_gate(lesson) -> tuple[bool, tuple[str, ...]]:
+    """Reuse ``knowledge_card`` for the auto-approve quality gate.
+
+    A card passes when it has no submission errors (complete insight card:
+    title/tldr/body plus the required fields) and no quality blocking items
+    (which additionally covers field length limits). Evidence is part of the
+    required quality fields, so an empty evidence value blocks auto-approval.
+    """
+    title = str((lesson or {}).get("title") or "")
+    tldr = str((lesson or {}).get("tldr") or "")
+    content = str((lesson or {}).get("content") or "")
+    fields = (lesson or {}).get("fields") or {}
+    errors = knowledge_card.submission_errors(
+        "insight", title, tldr, content, fields)
+    blocking = knowledge_card.evaluate_quality(
+        "", title, tldr, content, fields).get("blocking") or []
+    reasons = tuple(dict.fromkeys([*errors, *blocking]))
+    return (not reasons, reasons)
+
+
+def reevaluate_pending(conn: sqlite3.Connection, lesson: dict, *,
+                       mode: str | None = None) -> ConsolidationDecision | None:
+    """Re-run intake after a pending card was completed by the fill writer.
+
+    Enforce mode only. A card that is now complete and still decides ``new`` is
+    auto-approved (when ``LESSON_CONSOLIDATION_AUTO_APPROVE`` is on); every
+    other outcome is audited and left pending for #324/#325.
+    """
+    resolved = _mode(mode)
+    if resolved != "enforce":
+        return None
+    lid = _lesson_id(lesson)
+    if not lid or str((lesson or {}).get("status") or "") != "pending":
+        return None
+    pool = _load_pool(conn, scope=None)
+    decision = _decide(lesson, pool, resolved)
+    ready, _reasons = quality_gate(lesson)
+    if decision.action == "new" and ready and config.LESSON_CONSOLIDATION_AUTO_APPROVE:
+        from . import memory as memory_service  # lazy: import graph stays flat
+        try:
+            memory_service._approve_lesson_tx(
+                conn, lid, by="system", note="lesson_auto_approved")
+        except Exception as exc:  # fail-open: keep the pending card
+            conn.rollback()
+            record_decision(conn, decision, lesson,
+                            outcome="pending_auto_approve_failed",
+                            warning=str(exc), commit=True)
+            return decision
+        conn.commit()
+        memory_service._invalidate_repo_catalog()
+        memory_service._rebuild_lesson_file_safe(
+            conn, str(lesson.get("repo") or "shared"))
+        record_decision(conn, decision, lesson, outcome="auto_approved",
+                        commit=True)
+        return decision
+    outcome = "needs_completion" if not ready else "pending"
+    record_decision(conn, decision, lesson, outcome=outcome, commit=True)
+    return decision
 
 
 def plan_one(conn: sqlite3.Connection, candidate: dict, *,
@@ -445,6 +547,11 @@ __all__ = [
     "CONSOLIDATION_AUDIT_ACTION",
     "ConsolidationDecision",
     "MODES",
+    "mode",
     "plan_one",
     "plan_pool",
+    "quality_gate",
+    "record_decision",
+    "record_failure",
+    "reevaluate_pending",
 ]
