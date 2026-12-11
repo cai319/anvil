@@ -60,6 +60,14 @@ SLOW_PHASES = frozenset({
     "reconcile.reconcile",
 })
 
+# 低频但自带节奏的 phase：phase key -> config 属性名（秒）。
+# 与 SLOW_PHASES 的 15s 节奏分开，例如经验整合 pool job 默认每小时一次；
+# 不在集合内的 phase 仍每 tick 运行。
+PHASE_INTERVALS = {
+    "maintenance.consolidate_lessons":
+        "LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS",
+}
+
 
 class Scheduler(
     RecoveryHelpersMixin,
@@ -118,14 +126,24 @@ class Scheduler(
         """标记某个低频 phase 需要立即运行一次（绕过 cadence）。"""
         self._dirty_phases.add(key)
 
+    def _phase_interval(self, key: str) -> float:
+        """phase 的运行间隔（秒）；热 phase 返回 0（每 tick 运行）。"""
+        attr = PHASE_INTERVALS.get(key)
+        if attr is not None:
+            return float(getattr(config, attr, 0.0) or 0.0)
+        if key in SLOW_PHASES:
+            return self.slow_phase_interval
+        return 0.0
+
     def _phase_due(self, key: str, now: float) -> bool:
         """热 phase 每 tick 运行；低频 phase 按 cadence 或 dirty 标记运行。"""
-        if key not in SLOW_PHASES:
+        if key not in SLOW_PHASES and key not in PHASE_INTERVALS:
             return True
         if key in self._dirty_phases:
             return True
+        interval = self._phase_interval(key)
         last = self._phase_last_run.get(key)
-        return last is None or (now - last) >= self.slow_phase_interval
+        return last is None or (now - last) >= interval
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -213,6 +231,8 @@ class Scheduler(
                  lambda: self._reconcile_knowledge_completion(conn)),
                 ("backfill_knowledge_harvest",
                  lambda: self._backfill_knowledge_harvest(conn)),
+                ("consolidate_lessons",
+                 lambda: self._consolidate_lessons(conn)),
             )),
             ("evolution", (
                 ("rsi_dispatch_reflections", lambda: self._rsi_dispatch(conn)),

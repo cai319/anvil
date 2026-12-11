@@ -141,7 +141,9 @@ from anvil import api_models
 # RuntimeCircuitResumeOut; no existing route, field or behavior removed.
 # Re-captured for v1.84.0: version-pinned `info.version` only; no model or
 # route changes in the release bump.
-OPENAPI_SHA256 = "b0079af81a85a71aae05fd76bd301a915da80f048400d9d056020578d3bebf12"
+# Re-captured for #326: additive read-only GET /lessons/consolidation/dry-run;
+# no existing route or model changes.
+OPENAPI_SHA256 = "ad101ef824de7fd1a6ff05ec3aa3304210d6193782ee4a9e538374c5f6933d63"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

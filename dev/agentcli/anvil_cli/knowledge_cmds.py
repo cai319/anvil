@@ -336,9 +336,11 @@ def lesson_cmd(
         None, "--content-file", help="fill 时更新正文（从文件读取）"),
     field: list[str] = typer.Option(
         None, "--field", help="结构化字段 key=value，可重复，如 --field use_when=..."),
+    limit: int = typer.Option(
+        0, "--limit", help="dry-run：最多扫描条数（0=配置默认）"),
     json_out: bool = typer.Option(False, "--json"),
 ):
-    """anvil lesson propose <text> ... | anvil lesson fill <id> ..."""
+    """anvil lesson propose <text> ... | anvil lesson fill <id> ... | anvil lesson dry-run"""
     fields: dict[str, str] = {}
     for raw in field or []:
         if "=" not in raw:
@@ -379,7 +381,16 @@ def lesson_cmd(
         _emit(_call(
             "POST", f"/api/v1/lessons/{quote(text, safe='')}/fill",
             payload), json_out)
+    elif action == "dry-run":
+        params: dict = {}
+        if repo:
+            params["repo"] = repo
+        if limit and limit > 0:
+            params["limit"] = limit
+        _emit(_call("GET", "/api/v1/lessons/consolidation/dry-run",
+                    params=params or None), json_out)
     else:
         _usage_error(
             f"unknown lesson action: {action}",
-            "支持 propose/fill；例如 `anvil lesson fill <id> --field use_when=\"...\"`。")
+            "支持 propose/fill/dry-run；例如 `anvil lesson fill <id> --field "
+            "use_when=\"...\"`，或 `anvil lesson dry-run --json`。")

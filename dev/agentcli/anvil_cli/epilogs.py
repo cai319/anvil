@@ -274,6 +274,8 @@ LESSON_EPILOG = """\b
       --field use_when="..." --field expected_effect="..." --field evidence="..." \\
       --field observation="..." --field lesson="..." --field applicability="..." \\
       --field counterexamples="..."
+  anvil lesson dry-run [--repo <name>] [--limit N] --json
+      只读预览存量经验的合并/替换/自动批准（零写入）；审阅后再启用 enforce。
 
 规则: 共享经验进入 human 审批队列；任务结论留在 task snapshot，不要写这里。
 归属优先级：--repo 显式值（含 shared）> 来源任务 repo > shared。

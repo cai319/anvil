@@ -862,6 +862,7 @@ def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
         "reap_revision_drafts",
         "reconcile_knowledge_completion",
         "backfill_knowledge_harvest",
+        "consolidate_lessons",
         "rsi_dispatch_reflections",
         "rsi_reap_runs",
         "rsi_soak_check",
@@ -1098,3 +1099,63 @@ def test_scheduler_hitl_sla_flag_on_emits_one_reminder(tmp_path, monkeypatch):
     Scheduler(env["db_path"], env["orch"]).tick_once()
 
     assert _sla_audits(env) == ["hitl.sla_overdue"]
+
+
+# ---- L6：pool 整合 phase 的独立 cadence ------------------------------------
+
+def _seed_pending_lesson(env, lid="L-POOL", repo="repo-a"):
+    conn = open_conn(env["db_path"])
+    try:
+        conn.execute(
+            "INSERT INTO lessons (id, content, title, tldr, fields_json, "
+            "tags_json, source_task, source_role, repo, status, lifecycle, "
+            "created_at, approved_at, fingerprint, dedup_key) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (lid, "池内待审经验。", "标题", "摘要", "{}", "[]", None, None,
+             repo, "pending", "active", now_iso(), None, "fp-" + lid, None))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _consolidation_audits(env):
+    conn = open_conn(env["db_path"])
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM audit WHERE action='lesson.consolidation'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_consolidation_pool_phase_is_not_in_the_15s_slow_phase_set():
+    from anvil.scheduler import PHASE_INTERVALS, SLOW_PHASES
+
+    key = "maintenance.consolidate_lessons"
+    assert key not in SLOW_PHASES
+    assert key in PHASE_INTERVALS
+
+
+def test_consolidation_pool_phase_runs_on_its_own_hourly_cadence(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "LESSON_CONSOLIDATION_MODE", "shadow")
+    monkeypatch.setattr(config, "LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS",
+                        3600)
+    env = make_env(tmp_path, monkeypatch)
+    _seed_pending_lesson(env)
+
+    sched = Scheduler(env["db_path"], env["orch"])
+    now = 10000.0
+    sched._monotonic = lambda: now
+
+    sched.tick_once()  # first sighting runs immediately
+    first = _consolidation_audits(env)
+    assert first >= 1
+
+    now += 10.0
+    sched.tick_once()  # gated: well before the hourly interval
+    assert _consolidation_audits(env) == first
+
+    now += 3600.0
+    sched.tick_once()  # cadence elapsed
+    assert _consolidation_audits(env) > first
