@@ -28,6 +28,7 @@ _ALLOWED = frozenset({
     "services/child_handoff.py",       # child_handoff
     "services/hitl_metrics.py",        # sla_overdue
     "services/human_todo_sources.py",  # the catalogue itself
+    "services/lesson_consolidation.py",  # lesson_consolidation
     "services/memory.py",              # lesson, proposal
     "services/mentions.py",            # mention_delivery
     "services/proposals.py",           # rsi_candidate

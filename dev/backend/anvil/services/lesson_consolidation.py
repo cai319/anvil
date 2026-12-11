@@ -418,6 +418,62 @@ def plan_one(conn: sqlite3.Connection, candidate: dict, *,
     return decision
 
 
+REVIEW_ACTION = "review"
+REVIEW_SOURCE = "lesson_consolidation"
+REVIEW_OBJECT_TYPE = "lesson_consolidation"
+
+
+def record_review_todo(conn: sqlite3.Connection, *, cluster_id: str,
+                       reason: str, score: float,
+                       candidate_ids=(), supersede_ids=(),
+                       merged_fields: dict | None = None,
+                       title: str | None = None,
+                       now: str | None = None):
+    """Upsert the one exception card for a consolidation cluster.
+
+    Idempotent by the ``(lesson_consolidation, cluster_id, review)`` key: a
+    repeated call refreshes the open card instead of stacking a second one.
+    This is the producer seam #325/#326 call after ``plan_one`` /
+    ``plan_pool`` returns ``needs_review``. The caller owns the transaction.
+    """
+    from . import human_todos  # lazy: keeps the import graph flat
+
+    cluster = str(cluster_id)
+    candidates = tuple(str(item) for item in (candidate_ids or ()))
+    supersedes = tuple(str(item) for item in (supersede_ids or ()))
+    context = {
+        "cluster_id": cluster,
+        "reason": str(reason or ""),
+        "score": float(score) if score is not None else 0.0,
+        "candidate_ids": list(candidates),
+        "supersede_ids": list(supersedes),
+        "merged_fields": dict(merged_fields or {}),
+    }
+    return human_todos.upsert(
+        conn, REVIEW_OBJECT_TYPE, cluster, REVIEW_ACTION, "l1_gate",
+        source=REVIEW_SOURCE, blocking=True,
+        title=str(title or "") or f"经验整合例外 — {cluster}",
+        context=context,
+        expected_action="确认合并/替换或驳回该例外",
+        provenance=f"{REVIEW_SOURCE}:{cluster}",
+        now=now)
+
+
+def resolve_review_todo(conn: sqlite3.Connection, cluster_id: str, *,
+                        by: str = "human", note: str | None = None,
+                        now: str | None = None) -> bool:
+    """Close the cluster's exception card through the catalogue close seam.
+
+    Returns ``True`` when an open card was resolved and ``False`` when it was
+    already closed (or never existed). The caller owns the transaction.
+    """
+    from . import human_todo_sources
+
+    return human_todo_sources.close(
+        conn, REVIEW_SOURCE, object_id=str(cluster_id),
+        action=REVIEW_ACTION, by=by, note=note, now=now)
+
+
 def plan_pool(conn: sqlite3.Connection, scope: str | None = None, *,
               mode: str | None = None,
               limit: int | None = None) -> list[ConsolidationDecision]:
@@ -445,6 +501,11 @@ __all__ = [
     "CONSOLIDATION_AUDIT_ACTION",
     "ConsolidationDecision",
     "MODES",
+    "REVIEW_ACTION",
+    "REVIEW_OBJECT_TYPE",
+    "REVIEW_SOURCE",
     "plan_one",
     "plan_pool",
+    "record_review_todo",
+    "resolve_review_todo",
 ]
