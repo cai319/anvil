@@ -2715,3 +2715,57 @@ def _migrate_lesson_identity_v1(conn: sqlite3.Connection) -> None:
         "fields_json; legacy dedup_key left NULL", computed, malformed_fields)
     _set_setting(conn, "schema.lesson_identity_v1", "1")
     conn.commit()
+
+
+def _migrate_lesson_tokens_v1(conn: sqlite3.Connection) -> None:
+    """Build the sparse lesson candidate token index (v1.84.1).
+
+    Additive and idempotent; ``SCHEMA_VERSION`` stays 5. Every lesson is
+    tokenized (including archived/superseded rows, so a restore keeps its
+    index), and the ``(repo, fingerprint)`` lookup backs exact duplicate
+    detection without promoting legacy NULL ``dedup_key`` values.
+    """
+    if _setting(conn, "schema.lesson_tokens_v1"):
+        return
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS lesson_tokens ("
+        "lesson_id TEXT NOT NULL, token TEXT NOT NULL, "
+        "PRIMARY KEY (lesson_id, token), "
+        "FOREIGN KEY (lesson_id) REFERENCES lessons(id) ON DELETE CASCADE)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lesson_tokens_token "
+        "ON lesson_tokens(token)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lessons_repo_fingerprint "
+        "ON lessons(repo, fingerprint)")
+    conn.execute("DELETE FROM lesson_tokens")
+    rows = conn.execute(
+        "SELECT id, title, tldr, content, fields_json, tags_json FROM lessons"
+    ).fetchall()
+    for row in rows:
+        try:
+            fields = json.loads(row["fields_json"] or "{}")
+        except (TypeError, ValueError):
+            fields = {}
+        try:
+            tags = json.loads(row["tags_json"] or "[]")
+        except (TypeError, ValueError):
+            tags = []
+        if not isinstance(tags, list):
+            tags = []
+        lesson = {
+            "title": row["title"] or "",
+            "tldr": row["tldr"] or "",
+            "content": row["content"] or "",
+            "fields": lesson_identity.canonical_fields(fields),
+            "tags": tags,
+        }
+        tokens = sorted(lesson_identity.lesson_token_set(lesson))
+        if tokens:
+            conn.executemany(
+                "INSERT OR IGNORE INTO lesson_tokens (lesson_id, token) "
+                "VALUES (?,?)",
+                [(row["id"], token) for token in tokens])
+    logger.info("lesson token index: %d lesson(s) tokenized", len(rows))
+    _set_setting(conn, "schema.lesson_tokens_v1", "1")
+    conn.commit()

@@ -4,7 +4,7 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
-## 升级到 v1.8x（当前 v1.84.0，离线 v4→v5 转换）
+## 升级到 v1.8x（当前 v1.84.1，离线 v4→v5 转换）
 
 > **本版不允许在线迁移。** v1.8x 只打开 `schema.version=5`；检测到 v4/更早数据库时
 > 后端启动与 `anvil upgrade --migrate` 都会失败关闭。v5 库不能被 1.7x 打开。
@@ -23,7 +23,7 @@
    指向新的 v5 数据目录/库，再启动后端。
 5. 自检：
    ```bash
-   anvil --version                 # 预期 anvil 1.84.0
+   anvil --version                 # 预期 anvil 1.84.1
    anvil upgrade --check           # current_version=5, conversion: up-to-date
    curl -s -H "X-Anvil-Session: <token>" http://127.0.0.1:7317/api/v1/system/meta
    anvil upgrade --doctor
@@ -516,7 +516,20 @@ sqlite3 data/backups/anvil-pre-upgrade-YYYYMMDDTHHMMSSZ.db "PRAGMA integrity_che
 相似/重复的共享经验由整合服务自动归类：精确重复不再新增行，近似卡自动合并或替换，
 只有歧义与跨仓建议进入 `lesson_consolidation` 例外队列（human 只看例外）。
 
-上线顺序（发布口径 v1.84.0）：
+候选比较不再线性扫描“最新 200 张”：每条经验写入时先按 `(repo, fingerprint)` 做精确
+命中（legacy `dedup_key` 为 NULL 也不会漏），再用 `lesson_tokens` 稀疏索引取 token
+重叠最高的同 repo / 跨 repo 候选，最后交给同一个 `lesson_similarity` 打分。
+`LESSON_CONSOLIDATION_POOL_LIMIT` 只约束每轮 pool job 扫描多少张卡，不再限制比较集
+大小；索引缺失的行会退化为有界扫描，不会静默漏掉。
+
+例外队列是闭环的：Inbox 例外卡提供「确认合并 / 保留分开」，也可以用
+`anvil lesson review --cluster <id> --verdict merge|keep-separate` 或
+`POST /api/v1/lessons/consolidation/review`。`merge` 把提交与相似卡 N:1 合并到最强
+canonical、退休其余卡并在达标时批准 canonical；`keep-separate` 只清除
+`consolidation_state`，让提交回到普通审批流。两者都会关闭例外 todo 并写
+`outcome=review_merge|review_keep_separate` 的整合审计。
+
+上线顺序（发布口径 v1.84.1）：
 
 1. **保持 shadow（默认）观察**。`ANVIL_LESSON_CONSOLIDATION_MODE=shadow` 时只写
    append-only 审计（`action=lesson.consolidation`），不修改 `lessons` 任何行。
@@ -543,8 +556,10 @@ sqlite3 data/backups/anvil-pre-upgrade-YYYYMMDDTHHMMSSZ.db "PRAGMA integrity_che
 | `ANVIL_LESSON_CONSOLIDATION_AUTO_APPROVE` | `1` | 质量门通过且无歧义的新卡自动批准 |
 | `ANVIL_LESSON_CONSOLIDATION_AUTO_MERGE_SCORE` | `0.85` | ≥ 0.85 自动合并/替换 |
 | `ANVIL_LESSON_CONSOLIDATION_AMBIGUOUS_SCORE` | `0.60` | 0.60–0.85 进例外队列；< 0.60 视为新卡 |
-| `ANVIL_LESSON_CONSOLIDATION_POOL_LIMIT` | `200` | 每次扫描的最大卡片数 |
+| `ANVIL_LESSON_CONSOLIDATION_POOL_LIMIT` | `200` | 每轮 pool job 扫描的卡片数（不是比较集上限） |
 | `ANVIL_LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS` | `3600` | 周期 job 间隔 |
+| `ANVIL_LESSON_CONSOLIDATION_CANDIDATE_LIMIT` | `100` | 同 repo 候选 top-K |
+| `ANVIL_LESSON_CONSOLIDATION_CROSS_REPO_LIMIT` | `20` | 跨 repo 链接建议 top-M |
 
 约束与回滚：
 

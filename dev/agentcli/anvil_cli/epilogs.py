@@ -280,6 +280,8 @@ LESSON_EPILOG = """\b
       与 dry-run 相同：默认只读预览。
   anvil lesson consolidate --apply [--repo <name>] [--limit N] --json
       显式执行一次存量整合（enforce，human-only）；先 dry-run 核对，再分批执行。
+  anvil lesson review --cluster <repo:L1,L2> --verdict merge --json
+      人类例外裁决：merge 合并该簇并关闭例外卡；keep-separate 保留提交、关闭例外卡。
 
 规则: 共享经验进入 human 审批队列；任务结论留在 task snapshot，不要写这里。
 归属优先级：--repo 显式值（含 shared）> 来源任务 repo > shared。

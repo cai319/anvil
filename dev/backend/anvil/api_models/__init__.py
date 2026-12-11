@@ -97,6 +97,7 @@ _EXPORTS: dict[str, str] = {
     "LessonConsolidationRepoOut": ".memory",
     "LessonConsolidationDryRunOut": ".memory",
     "LessonConsolidationApplyOut": ".memory",
+    "LessonConsolidationReviewOut": ".memory",
     "LessonUndoSupersedeOut": ".memory",
     "KnowledgeQualitySummaryOut": ".knowledge",
     "KnowledgeLibraryStatsOut": ".knowledge",

@@ -50,3 +50,16 @@ def test_lesson_consolidate_apply_posts_to_the_backlog_endpoint(monkeypatch):
         "body": None,
         "params": {"repo": "repo-a", "limit": 10},
     }]
+
+
+def test_lesson_review_posts_the_human_verdict(monkeypatch):
+    calls = _invoke(monkeypatch, [
+        "lesson", "review", "--cluster", "repo-a:L1,L2",
+        "--verdict", "keep-separate", "--json"])
+
+    assert calls == [{
+        "method": "POST",
+        "path": "/api/v1/lessons/consolidation/review",
+        "body": {"cluster_id": "repo-a:L1,L2", "verdict": "keep_separate"},
+        "params": None,
+    }]

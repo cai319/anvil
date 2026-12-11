@@ -16,8 +16,8 @@ from ..services import wake as wake_service
 from . import access
 from ..public_contract import strip_deprecated_cycle_fields
 from ..schemas import (
-    InstructionIn, LessonApproveIn, LessonIn, MemoryAppendIn, NoteWriteIn,
-    ProposalIn,
+    InstructionIn, LessonApproveIn, LessonConsolidationReviewIn, LessonIn,
+    MemoryAppendIn, NoteWriteIn, ProposalIn,
 )
 from ..services import lesson_consolidation, lesson_retrieval
 from ..util import ConflictError, jdumps, jloads, now_iso
@@ -802,6 +802,24 @@ def lesson_consolidation_apply(repo: str | None = None, limit: int = 0,
         conn, mode="enforce", limit=cap, scope=repo)
 
 
+@router.post("/lessons/consolidation/review")
+def lesson_consolidation_review(
+        body: LessonConsolidationReviewIn, conn=Depends(get_db),
+        auth: Auth = Depends(require_human)):
+    """Human verdict for one consolidation exception: merge or keep separate."""
+    try:
+        return lesson_consolidation.resolve_cluster(
+            conn, body.cluster_id, body.verdict, by="human", note=body.note)
+    except LookupError as exc:
+        raise HTTPException(
+            status_code=404, detail="review cluster not found") from exc
+    except ConflictError as exc:
+        conn.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.get("/lessons/{lid}")
 def get_lesson(lid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     lesson = services.memory.get_lesson(conn, lid)
@@ -817,8 +835,9 @@ def similar_lessons(lid: str, limit: int = 3, conn=Depends(get_db),
                     auth: Auth = Depends(require_human)):
     """Approved active cards similar to this one for the approval UI.
 
-    Same scorer as runtime retrieval; own repo plus ``shared`` only. Suggestions
-    never merge or mutate: the human still chooses new / replace / keep.
+    Uses the symmetric lesson-to-lesson scorer (the same one consolidation
+    uses); own repo plus ``shared`` only. Suggestions never merge or mutate:
+    the human still chooses new / replace / keep.
     """
     lesson = services.memory.get_lesson(conn, lid)
     if lesson is None:

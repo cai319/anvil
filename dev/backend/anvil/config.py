@@ -501,16 +501,28 @@ LESSON_RETRIEVAL_EVENT_RETENTION_DAYS = int(
 # shadow|enforce 字符串模式，布尔转换会把模式误写成 True/False。
 LESSON_CONSOLIDATION_MODE = _env(
     "ANVIL_LESSON_CONSOLIDATION_MODE", "shadow").strip().lower()
+# 工具页「功能开关」的动态布尔镜像：默认跟随上面的环境变量模式；开关切换时
+# features 会同步回 LESSON_CONSOLIDATION_MODE，避免两个来源分叉。
+LESSON_CONSOLIDATION_ENFORCE = (
+    _env("ANVIL_LESSON_CONSOLIDATION_ENFORCE",
+         "1" if LESSON_CONSOLIDATION_MODE == "enforce" else "0") == "1")
 # 相似度 >= auto_merge 才能自动合并/替换；[ambiguous, auto_merge) 进人工例外队列。
 LESSON_CONSOLIDATION_AUTO_MERGE_SCORE = float(
     _env("ANVIL_LESSON_CONSOLIDATION_AUTO_MERGE_SCORE", "0.85"))
 LESSON_CONSOLIDATION_AMBIGUOUS_SCORE = float(
     _env("ANVIL_LESSON_CONSOLIDATION_AMBIGUOUS_SCORE", "0.60"))
-# 每次池扫描的有界上限；留作按 repo 轮转的预算。
+# 每次池扫描的有界上限；留作按 repo 轮转的预算（这是“处理哪些卡”的切片，
+# 不再是“拿来比较的候选上限”）。
 LESSON_CONSOLIDATION_POOL_LIMIT = int(
     _env("ANVIL_LESSON_CONSOLIDATION_POOL_LIMIT", "200"))
 LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS = int(
     _env("ANVIL_LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS", "3600"))
+# 候选生成上限：同 repo 取 token 重叠 top-K，其他 repo 取 top-M 用于 link
+# suggestion；精确指纹命中永远包含。两者只约束比较集，不影响相似度算法。
+LESSON_CONSOLIDATION_CANDIDATE_LIMIT = int(
+    _env("ANVIL_LESSON_CONSOLIDATION_CANDIDATE_LIMIT", "100"))
+LESSON_CONSOLIDATION_CROSS_REPO_LIMIT = int(
+    _env("ANVIL_LESSON_CONSOLIDATION_CROSS_REPO_LIMIT", "20"))
 # #323 L3: enforce 模式下，质量门通过且判定为 new 的卡自动批准；默认开启。
 LESSON_CONSOLIDATION_AUTO_APPROVE = _env(
     "ANVIL_LESSON_CONSOLIDATION_AUTO_APPROVE", "1") == "1"

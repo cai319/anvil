@@ -58,6 +58,7 @@ from .migrations import (
     _migrate_legacy_note_scopes,
     _migrate_lesson_consolidation_v1,
     _migrate_lesson_identity_v1,
+    _migrate_lesson_tokens_v1,
     _migrate_lessons_lifecycle_v1,
     _migrate_lessons_projection_v1,
     _migrate_lessons_retrieval_v1,
@@ -521,6 +522,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_draft_brief_version_v1(conn)
     # v1.84 #321: lesson exact identity (fingerprint + repo-scoped dedup_key).
     _migrate_lesson_identity_v1(conn)
+    # v1.84.1 follow-up: sparse candidate token index (additive).
+    _migrate_lesson_tokens_v1(conn)
     # v1.84 #324: durable needs_review marker so ambiguous submissions do not
     # also produce the generic swept lesson card.
     _migrate_lesson_consolidation_v1(conn)

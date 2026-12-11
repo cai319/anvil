@@ -27,11 +27,11 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from .. import config, lesson_identity
-from ..lesson_identity import _has_value, _text
+from ..lesson_identity import has_value as _has_value, text as _text
 from ..util import (ConflictError, jdumps, jloads, now_iso, parse_utc,
                     seconds_since)
 from . import knowledge_card, ledger
-from .lesson_retrieval import lesson_similarity, normalize_text
+from .lesson_retrieval import lesson_similarity
 
 ACTIONS = ("duplicate", "update", "supersede", "new", "needs_review")
 MODES = ("shadow", "enforce")
@@ -96,6 +96,10 @@ def _canonical_fields(lesson) -> dict:
 
 
 def _fingerprint(lesson) -> str:
+    """Stored identity when a candidate view carries it, else compute once."""
+    stored = (lesson or {}).get("_fingerprint")
+    if stored:
+        return str(stored)
     return lesson_identity.fingerprint(
         (lesson or {}).get("content"), (lesson or {}).get("fields") or {})
 
@@ -124,8 +128,10 @@ def _tag_union(left, right) -> list[str]:
         text = str(tag).strip()
         if not text:
             continue
-        seen.setdefault(normalize_text(text), text)
-    return sorted(seen.values(), key=lambda item: (normalize_text(item), item))
+        seen.setdefault(lesson_identity.normalize_text(text), text)
+    return sorted(
+        seen.values(),
+        key=lambda item: (lesson_identity.normalize_text(item), item))
 
 
 def _union_texts(values) -> list[str]:
@@ -139,7 +145,7 @@ def _union_texts(values) -> list[str]:
                 continue
             for part in text.replace("；", ";").split(";"):
                 part = part.strip()
-                key = normalize_text(part)
+                key = lesson_identity.normalize_text(part)
                 if part and key not in seen:
                     seen.add(key)
                     out.append(part)
@@ -168,7 +174,8 @@ def _merge_field_value(key: str, base, extra) -> tuple[object, str]:
         return (merged, extra_label)
     base_text = _text(base)
     extra_text = _text(extra)
-    if len(normalize_text(extra_text)) > len(normalize_text(base_text)):
+    if (len(lesson_identity.normalize_text(extra_text))
+            > len(lesson_identity.normalize_text(base_text))):
         return (extra if _has_value(extra) else base, extra_label)
     return (base, base_label)
 
@@ -353,11 +360,122 @@ def _decide(candidate: dict, pool: list[dict], mode: str) -> ConsolidationDecisi
     )
 
 
-def _load_pool(conn: sqlite3.Connection, *, scope: str | None = None,
-               limit: int | None = None) -> list[dict]:
-    """Pending + active lessons as public lesson views (bounded)."""
+def _candidate_view(row) -> dict:
+    """Lesson view plus the stored exact identity for comparison.
+
+    ``lesson_view`` deliberately hides storage identity from API callers. The
+    consolidator still needs it, so it attaches the stored fingerprint under a
+    private key instead of recomputing it per comparison. The connection-less
+    projection skips source-repo/completion lookups, which consolidation never
+    reads; that keeps the sparse candidate loads O(candidates), not O(queries).
+    """
     from . import memory as memory_service  # lazy: keeps import graph flat
 
+    lesson = memory_service.lesson_view(row)
+    stored = str(row["fingerprint"] or "") if row is not None else ""
+    lesson["_fingerprint"] = stored or _fingerprint(lesson)
+    return lesson
+
+
+def _candidate_ids(conn: sqlite3.Connection, candidate: dict, *,
+                   excluded=None) -> list[str]:
+    """Sparse candidate ids for one lesson: exact key + token overlap.
+
+    ``LESSON_CONSOLIDATION_CANDIDATE_LIMIT`` bounds same-repo candidates and
+    ``LESSON_CONSOLIDATION_CROSS_REPO_LIMIT`` bounds cross-repo link
+    suggestions. An exact fingerprint match is always included. Rows whose
+    tokens are missing from the index (legacy/partial backfill) are also
+    included, so a stale index degrades to a bounded scan instead of silently
+    missing a duplicate.
+    """
+    repo = _repo(candidate)
+    cand_id = _lesson_id(candidate)
+    excluded = {str(item) for item in (excluded or ())}
+    same_limit = max(0, int(config.LESSON_CONSOLIDATION_CANDIDATE_LIMIT))
+    cross_limit = max(0, int(config.LESSON_CONSOLIDATION_CROSS_REPO_LIMIT))
+    token_set = sorted(lesson_identity.lesson_token_set(candidate))
+    ids: list[str] = []
+    seen: set[str] = set()
+
+    def add(value) -> None:
+        lid = str(value or "")
+        if not lid or lid == cand_id or lid in excluded or lid in seen:
+            return
+        seen.add(lid)
+        ids.append(lid)
+
+    fingerprint = _fingerprint(candidate)
+    for row in conn.execute(
+            "SELECT id FROM lessons WHERE repo=? AND fingerprint=? "
+            "AND status IN ('pending','approved') AND lifecycle='active'",
+            (repo, fingerprint)).fetchall():
+        add(row["id"])
+
+    if token_set and (same_limit or cross_limit):
+        payload = jdumps(token_set)
+        base = ("SELECT lt.lesson_id AS id, COUNT(*) AS hits "
+                "FROM lesson_tokens lt JOIN lessons l ON l.id=lt.lesson_id "
+                "WHERE lt.token IN (SELECT value FROM json_each(?)) "
+                "AND l.status IN ('pending','approved') "
+                "AND l.lifecycle='active' ")
+        same_sql = base + ("AND l.repo=? GROUP BY lt.lesson_id "
+                           "ORDER BY hits DESC, lt.lesson_id ASC LIMIT ?")
+        cross_sql = base + ("AND l.repo<>? GROUP BY lt.lesson_id "
+                            "ORDER BY hits DESC, lt.lesson_id ASC LIMIT ?")
+        if same_limit:
+            for row in conn.execute(same_sql, (payload, repo, same_limit)):
+                add(row["id"])
+        if cross_limit:
+            for row in conn.execute(cross_sql, (payload, repo, cross_limit)):
+                add(row["id"])
+
+    missing = ("SELECT l.id FROM lessons l WHERE l.repo%s "
+               "AND l.status IN ('pending','approved') "
+               "AND l.lifecycle='active' "
+               "AND NOT EXISTS (SELECT 1 FROM lesson_tokens lt "
+               "WHERE lt.lesson_id=l.id) "
+               "ORDER BY COALESCE(l.approved_at, l.created_at) DESC, l.id ASC "
+               "LIMIT ?")
+    if same_limit:
+        for row in conn.execute(missing % "=?", (repo, same_limit)):
+            add(row["id"])
+    if cross_limit:
+        for row in conn.execute(missing % "<>?", (repo, cross_limit)):
+            add(row["id"])
+    return ids
+
+
+def _find_candidates(conn: sqlite3.Connection, candidate: dict, *,
+                     excluded=None, overrides: dict | None = None) -> list[dict]:
+    """Load the sparse comparison set for one candidate.
+
+    ``overrides`` lets the dry-run simulation present a card it would have
+    auto-approved as approved to later candidates without writing the row.
+    """
+    ids = _candidate_ids(conn, candidate, excluded=excluded)
+    if not ids:
+        return []
+    placeholders = ",".join("?" for _ in ids)
+    rows = {
+        str(row["id"]): row
+        for row in conn.execute(
+            f"SELECT * FROM lessons WHERE id IN ({placeholders})", ids)
+    }
+    out: list[dict] = []
+    for lid in ids:
+        row = rows.get(lid)
+        if row is None:
+            continue
+        view = _candidate_view(row)
+        if overrides and lid in overrides:
+            view.update(overrides[lid])
+        out.append(view)
+    return out
+
+
+def _load_pool(conn: sqlite3.Connection, *, scope: str | None = None,
+               limit: int | None = None) -> list[dict]:
+    """Pending + active lessons as candidate views (bounded scan)."""
     cap = int(config.LESSON_CONSOLIDATION_POOL_LIMIT
               if limit is None else limit)
     sql = ("SELECT * FROM lessons WHERE status IN ('pending','approved') "
@@ -369,7 +487,7 @@ def _load_pool(conn: sqlite3.Connection, *, scope: str | None = None,
     sql += " ORDER BY COALESCE(approved_at, created_at) DESC, id ASC LIMIT ?"
     params.append(max(0, cap))
     rows = conn.execute(sql, params).fetchall()
-    return [memory_service.lesson_view(row, conn) for row in rows]
+    return [_candidate_view(row) for row in rows]
 
 
 def _payload(decision: ConsolidationDecision | None, candidate: dict, *,
@@ -445,6 +563,23 @@ def mode() -> str:
     return _resolve_mode()
 
 
+def consolidation_stats(conn: sqlite3.Connection) -> dict:
+    """Read-only counters for the tooling feature-flag tile."""
+    auto_approved = conn.execute(
+        "SELECT COUNT(*) FROM audit WHERE action=? "
+        "AND json_extract(payload_json,'$.outcome')='auto_approved'",
+        (CONSOLIDATION_AUDIT_ACTION,)).fetchone()[0]
+    pending_reviews = conn.execute(
+        "SELECT COUNT(*) FROM lessons WHERE status='pending' "
+        "AND lifecycle='active' AND consolidation_state='needs_review'"
+    ).fetchone()[0]
+    return {
+        "mode": mode(),
+        "auto_approved": int(auto_approved),
+        "pending_reviews": int(pending_reviews),
+    }
+
+
 def quality_gate(lesson) -> tuple[bool, tuple[str, ...]]:
     """Reuse ``knowledge_card`` for the auto-approve quality gate.
 
@@ -481,7 +616,7 @@ def reevaluate_pending(conn: sqlite3.Connection, lesson: dict, *,
     if not lid or str((lesson or {}).get("status") or "") != "pending":
         return None
     from . import memory as memory_service  # lazy: import graph stays flat
-    pool = _load_pool(conn, scope=None)
+    pool = _find_candidates(conn, lesson)
     decision = _decide(lesson, pool, resolved)
     ready, _reasons = quality_gate(lesson)
     if decision.action == "new" and ready and config.LESSON_CONSOLIDATION_AUTO_APPROVE:
@@ -529,7 +664,7 @@ def plan_one(conn: sqlite3.Connection, candidate: dict, *,
     Reads only. Shadow mode appends one audit row per decision.
     """
     resolved = _resolve_mode(mode)
-    pool = _load_pool(conn, scope=None)
+    pool = _find_candidates(conn, candidate)
     decision = _decide(candidate, pool, resolved)
     _record_shadow(conn, decision, candidate, commit=True)
     return decision
@@ -544,6 +679,9 @@ def record_review_todo(conn: sqlite3.Connection, *, cluster_id: str,
                        reason: str, score: float,
                        candidate_ids=(), supersede_ids=(),
                        merged_fields: dict | None = None,
+                       submission_id: str | None = None,
+                       submission_title: str | None = None,
+                       repo: str | None = None,
                        title: str | None = None,
                        reopen: bool = False,
                        now: str | None = None):
@@ -552,7 +690,9 @@ def record_review_todo(conn: sqlite3.Connection, *, cluster_id: str,
     Idempotent by the ``(lesson_consolidation, cluster_id, review)`` key: a
     repeated call refreshes the open card instead of stacking a second one.
     This is the producer seam #325/#326 call after ``plan_one`` /
-    ``plan_pool`` returns ``needs_review``. The caller owns the transaction.
+    ``plan_pool`` returns ``needs_review``. ``submission_id`` identifies the
+    card that triggered the exception so the human resolver can merge or
+    release it. The caller owns the transaction.
     """
     from . import human_todos  # lazy: keeps the import graph flat
 
@@ -561,16 +701,22 @@ def record_review_todo(conn: sqlite3.Connection, *, cluster_id: str,
     supersedes = tuple(str(item) for item in (supersede_ids or ()))
     context = {
         "cluster_id": cluster,
+        "submission_id": str(submission_id or ""),
+        "submission_title": str(submission_title or ""),
+        "repo": str(repo or ""),
         "reason": str(reason or ""),
         "score": float(score) if score is not None else 0.0,
         "candidate_ids": list(candidates),
         "supersede_ids": list(supersedes),
         "merged_fields": dict(merged_fields or {}),
     }
+    subject = str(submission_title or "").strip()
+    default_title = (f"经验整合例外：{subject}" if subject
+                     else f"经验整合例外 — {cluster}")
     return human_todos.upsert(
         conn, REVIEW_OBJECT_TYPE, cluster, REVIEW_ACTION, "l1_gate",
         source=REVIEW_SOURCE, blocking=True,
-        title=str(title or "") or f"经验整合例外 — {cluster}",
+        title=str(title or "").strip() or default_title,
         context=context,
         expected_action="确认合并/替换或驳回该例外",
         provenance=f"{REVIEW_SOURCE}:{cluster}",
@@ -591,6 +737,217 @@ def resolve_review_todo(conn: sqlite3.Connection, cluster_id: str, *,
     return human_todo_sources.close(
         conn, REVIEW_SOURCE, object_id=str(cluster_id),
         action=REVIEW_ACTION, by=by, note=note, now=now)
+
+
+REVIEW_VERDICTS = ("merge", "keep_separate")
+
+
+def _normalize_review_verdict(value: str) -> str:
+    verdict = str(value or "").strip().lower().replace("-", "_")
+    if verdict in ("keep_separate", "sep", "keep", "separate", "dismiss"):
+        return "keep_separate"
+    if verdict in ("merge", "accept_merge", "combine"):
+        return "merge"
+    raise ValueError(f"unknown review verdict: {value!r}")
+
+
+def _legacy_submission_id(conn: sqlite3.Connection, context: dict) -> str | None:
+    """Best-effort submission id for cards written before it was in the context.
+
+    Only the unambiguous case (exactly one pending ``needs_review`` row, scoped
+    to the card's repo when known) is inferred; ambiguity leaves it None.
+    """
+    repo = str(context.get("repo") or "")
+    sql = ("SELECT id FROM lessons WHERE status='pending' "
+           "AND lifecycle='active' AND consolidation_state='needs_review'")
+    params: list = []
+    if repo:
+        sql += " AND repo=?"
+        params.append(repo)
+    rows = conn.execute(sql, params).fetchall()
+    return str(rows[0]["id"]) if len(rows) == 1 else None
+
+
+def _review_entries(conn: sqlite3.Connection, submission_id: str | None,
+                    candidate_ids) -> list[dict]:
+    """Active pending/approved cards participating in one exception cluster."""
+    ids: list[str] = []
+    for value in [submission_id, *(candidate_ids or ())]:
+        lid = str(value or "")
+        if lid and lid not in ids:
+            ids.append(lid)
+    entries: list[dict] = []
+    for lid in ids:
+        row = _lesson_row(conn, lid)
+        if row is None:
+            continue
+        if str(row["lifecycle"] or "active") != "active":
+            continue
+        if str(row["status"] or "") not in ("pending", "approved"):
+            continue
+        entries.append(_candidate_view(row))
+    return entries
+
+
+def _emit_review_audit(conn: sqlite3.Connection, *, cluster_id: str,
+                       verdict: str, context: dict,
+                       submission_id: str | None, canonical_id: str | None,
+                       merged: dict, retired, by: str,
+                       note: str | None) -> None:
+    ledger.emit_audit(
+        conn, role_slug=None, task_id=None,
+        action=CONSOLIDATION_AUDIT_ACTION,
+        payload={
+            "decision": "review",
+            "planned_action": "review",
+            "verdict": verdict,
+            "score": float(context.get("score") or 0.0),
+            "candidate_ids": [
+                str(item) for item in (context.get("candidate_ids") or [])],
+            "supersede_ids": [
+                str(item) for item in (context.get("supersede_ids") or [])],
+            "merged_fields": dict(merged or {}),
+            "merged_from": [str(item) for item in (retired or ())],
+            "lesson_id": str(submission_id or ""),
+            "canonical_id": canonical_id,
+            "cluster_id": str(cluster_id),
+            "repo": str(context.get("repo") or ""),
+            "reason": str(note or f"human review: {verdict}"),
+            "mode": "enforce",
+            "outcome": f"review_{verdict}",
+            "warning": None,
+            "by": str(by),
+        },
+        now=now_iso())
+
+
+def resolve_cluster(conn: sqlite3.Connection, cluster_id: str, verdict: str, *,
+                    by: str = "human", note: str | None = None,
+                    commit: bool = True) -> dict:
+    """Resolve one human consolidation exception.
+
+    ``merge`` folds the submission plus its similar cards into the strongest
+    canonical (N:1), retires the others through the lifecycle writer, approves
+    the canonical when it is complete, and clears the ``needs_review`` marker.
+    ``keep_separate`` only clears the marker so the submission returns to the
+    normal approval flow. Both close the exception todo and write a labeled
+    audit row. Resolving an already-closed cluster is a no-op.
+    """
+    from . import human_todos
+    from . import memory as memory_service  # lazy: import graph stays flat
+
+    resolved_verdict = _normalize_review_verdict(verdict)
+    cluster = str(cluster_id)
+    todo = human_todos.get(conn, (REVIEW_OBJECT_TYPE, cluster, REVIEW_ACTION))
+    if todo is None:
+        raise LookupError(cluster)
+    state = str(getattr(todo.state, "value", todo.state))
+    if state != "open":
+        return {
+            "cluster_id": cluster, "resolved": False,
+            "verdict": resolved_verdict, "state": state,
+            "submission_id": None, "canonical_id": None,
+            "merged_from": [], "repos": [],
+        }
+
+    context = todo.context if isinstance(todo.context, dict) else {}
+    submission_id = str(context.get("submission_id") or "") or None
+    if submission_id is None:
+        submission_id = _legacy_submission_id(conn, context)
+    candidate_ids = [
+        str(item) for item in (context.get("candidate_ids") or [])]
+    repos: set[str] = set()
+    merged: dict = {}
+    retired: list[str] = []
+    canonical_id: str | None = None
+
+    if resolved_verdict == "keep_separate":
+        if submission_id:
+            memory_service.set_lesson_consolidation_state(
+                conn, submission_id, None)
+            row = _lesson_row(conn, submission_id)
+            if row is not None:
+                repos.add(_row_repo(row))
+        resolved = resolve_review_todo(
+            conn, cluster, by=by, note=note or "kept separate")
+        _emit_review_audit(
+            conn, cluster_id=cluster, verdict=resolved_verdict,
+            context=context, submission_id=submission_id,
+            canonical_id=None, merged={}, retired=[], by=by, note=note)
+        if commit:
+            conn.commit()
+            if repos:
+                _rebuild_repos(conn, repos)
+        return {
+            "cluster_id": cluster, "resolved": resolved,
+            "verdict": resolved_verdict, "state": "resolved",
+            "submission_id": submission_id, "canonical_id": None,
+            "merged_from": [], "repos": sorted(repos),
+        }
+
+    entries = _review_entries(conn, submission_id, candidate_ids)
+    if not entries:
+        raise ConflictError("no active lesson to merge for this cluster")
+    canonical = entries[0]
+    for item in entries[1:]:
+        canonical = _stronger(canonical, item)
+    canonical_id = _lesson_id(canonical)
+    merged: dict = {}
+    base = canonical
+    for item in entries:
+        if _lesson_id(item) == canonical_id:
+            continue
+        merged = _merged_fields(base, item)
+        base = {**base, **merged}
+    if not canonical_id:
+        raise ConflictError("merge cluster has no persisted canonical lesson")
+    canonical_row = _lesson_row(conn, canonical_id)
+    if canonical_row is None:
+        raise ConflictError("canonical lesson not found")
+    repos.add(_row_repo(canonical_row))
+    if len(entries) > 1:
+        # Release every folded card's exact key before the merged body (which
+        # may equal one of them) is written onto the canonical.
+        for item in entries:
+            old_id = _lesson_id(item)
+            if old_id and old_id != canonical_id:
+                memory_service.clear_lesson_dedup_key(conn, old_id)
+        _write_merged_fields(conn, canonical_id, merged)
+    for item in entries:
+        old_id = _lesson_id(item)
+        if not old_id or old_id == canonical_id:
+            continue
+        if _retire_merged_candidate(conn, old_id, canonical_id):
+            retired.append(old_id)
+            old_row = _lesson_row(conn, old_id)
+            if old_row is not None:
+                repos.add(_row_repo(old_row))
+    if submission_id:
+        memory_service.set_lesson_consolidation_state(
+            conn, submission_id, None)
+    refreshed = _lesson_row(conn, canonical_id)
+    if refreshed is not None and str(refreshed["status"] or "") == "pending":
+        ready, _reasons = quality_gate(_candidate_view(refreshed))
+        if ready:
+            memory_service.approve_lesson_tx(
+                conn, canonical_id, by=by,
+                note="lesson_consolidation_review_merge")
+    resolved = resolve_review_todo(
+        conn, cluster, by=by, note=note or "merged")
+    _emit_review_audit(
+        conn, cluster_id=cluster, verdict=resolved_verdict,
+        context=context, submission_id=submission_id,
+        canonical_id=canonical_id, merged=merged, retired=retired,
+        by=by, note=note)
+    if commit:
+        conn.commit()
+        _rebuild_repos(conn, repos)
+    return {
+        "cluster_id": cluster, "resolved": resolved,
+        "verdict": resolved_verdict, "state": "resolved",
+        "submission_id": submission_id, "canonical_id": canonical_id,
+        "merged_from": retired, "repos": sorted(repos),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -632,7 +989,8 @@ def _cluster_key(decision: ConsolidationDecision, candidate: dict) -> str:
     ids = sorted(str(item) for item in (decision.candidate_ids or ()) if item)
     if ids:
         return f"{repo}:" + ",".join(ids)
-    fingerprint = str((candidate or {}).get("fingerprint")
+    fingerprint = str((candidate or {}).get("_fingerprint")
+                      or (candidate or {}).get("fingerprint")
                       or _fingerprint(candidate))
     return f"{repo}:{fingerprint}"
 
@@ -900,20 +1258,21 @@ def _apply_needs_review(conn: sqlite3.Connection,
         from . import memory as memory_service  # lazy: import graph stays flat
         memory_service.set_lesson_consolidation_state(
             conn, submission_id, "needs_review")
+    common = dict(
+        cluster_id=cluster, reason=decision.reason, score=decision.score,
+        candidate_ids=decision.candidate_ids,
+        supersede_ids=decision.supersede_ids,
+        merged_fields=decision.merged_fields,
+        submission_id=submission_id,
+        submission_title=str(candidate.get("title") or ""),
+        repo=_repo(candidate),
+    )
     try:
-        todo = record_review_todo(
-            conn, cluster_id=cluster, reason=decision.reason,
-            score=decision.score, candidate_ids=decision.candidate_ids,
-            supersede_ids=decision.supersede_ids,
-            merged_fields=decision.merged_fields, reopen=True)
+        todo = record_review_todo(conn, **common, reopen=True)
     except ValueError:
         # A terminal (expired/superseded) todo cannot reopen; refresh the open
         # card if any and otherwise leave the terminal row untouched.
-        todo = record_review_todo(
-            conn, cluster_id=cluster, reason=decision.reason,
-            score=decision.score, candidate_ids=decision.candidate_ids,
-            supersede_ids=decision.supersede_ids,
-            merged_fields=decision.merged_fields, reopen=False)
+        todo = record_review_todo(conn, **common, reopen=False)
     return {
         "applied": True,
         "outcome": "needs_review",
@@ -1123,12 +1482,12 @@ def plan_pool(conn: sqlite3.Connection, scope: str | None = None, *,
     decision. This is the hourly pool seam; it deliberately stops at plans.
     """
     resolved = _resolve_mode(mode)
-    pool = _load_pool(conn, scope=scope, limit=limit)
-    if not pool:
+    lessons = _load_pool(conn, scope=scope, limit=limit)
+    if not lessons:
         return []
     decisions: list[ConsolidationDecision] = []
-    for lesson in pool:
-        decision = _decide(lesson, pool, resolved)
+    for lesson in lessons:
+        decision = _decide(lesson, _find_candidates(conn, lesson), resolved)
         _record_shadow(conn, decision, lesson, commit=False)
         decisions.append(decision)
     if decisions and resolved == "shadow":
@@ -1246,19 +1605,6 @@ def _pool_candidates_order(lesson: dict) -> tuple:
     )
 
 
-def _comparison_pool(conn: sqlite3.Connection, candidates: list[dict],
-                     scope: str | None) -> list[dict]:
-    """Bounded comparison pool, widened to include every bounded candidate."""
-    pool = _load_pool(conn, scope=scope, limit=None)
-    known = {_lesson_id(item) for item in pool}
-    for lesson in candidates:
-        lid = _lesson_id(lesson)
-        if lid and lid not in known:
-            pool.append(lesson)
-            known.add(lid)
-    return pool
-
-
 def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
                      limit: int | None = None,
                      scope: str | None = None) -> dict:
@@ -1276,7 +1622,6 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
     cap = _pool_limit(limit)
     candidates, next_cursor = _candidate_lessons(conn, limit=cap, scope=scope)
     candidates.sort(key=_pool_candidates_order)
-    pool = _comparison_pool(conn, candidates, scope)
     summary = {
         "mode": resolved,
         "scanned": 0,
@@ -1300,7 +1645,8 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
             continue  # retired by an earlier decision in this pass
         candidate = _view(conn, row)
         try:
-            decision = _decide(candidate, pool, resolved)
+            decision = _decide(
+                candidate, _find_candidates(conn, candidate), resolved)
         except Exception as exc:  # noqa: BLE001 -- fail-open per candidate
             record_failure(conn, candidate, exc, commit=False)
             summary["errors"] += 1
@@ -1315,7 +1661,6 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
             summary["audited"] += 1
             continue
 
-        retired: set[str] = set()
         if decision.action in _APPLY_HANDLERS:
             try:
                 applied = apply_decision(conn, decision, candidate=candidate,
@@ -1329,9 +1674,6 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
                 continue
             conn.commit()
             summary["applied"] += 1 if applied.get("applied") else 0
-            retired = {str(item) for item in (applied.get("merged_from") or ())}
-            retired.update(
-                str(item) for item in (applied.get("superseded_ids") or ()))
             affected.update(
                 str(item or "shared") for item in (applied.get("repos") or ()))
         elif decision.action == "new":
@@ -1358,9 +1700,6 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
                     refreshed = _lesson_row(conn, lid)
                     if refreshed is not None:
                         candidate = _view(conn, refreshed)
-                        pool = [
-                            candidate if _lesson_id(item) == lid else item
-                            for item in pool]
             record_decision(
                 conn, decision, candidate,
                 outcome=("auto_approved" if approved
@@ -1373,10 +1712,6 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
             record_decision(conn, decision, candidate, outcome="noop",
                             commit=True)
             summary["audited"] += 1
-
-        if retired:
-            pool = [item for item in pool
-                    if _lesson_id(item) not in retired]
 
     if summary["scanned"] or summary["errors"]:
         conn.commit()  # shadow audits / a trailing fail-open row
@@ -1403,19 +1738,28 @@ def dry_run_report(conn: sqlite3.Connection, *, limit: int | None = None,
     cap = _pool_limit(limit)
     candidates, _cursor = _candidate_lessons(conn, limit=cap, scope=scope)
     candidates.sort(key=_pool_candidates_order)
-    pool = _comparison_pool(conn, candidates, scope)
     auto_flag = bool(config.LESSON_CONSOLIDATION_AUTO_APPROVE)
     repos: dict[str, list] = {}
     totals: dict[str, int] = {}
+    scanned = 0
+    excluded: set[str] = set()
+    overrides: dict[str, dict] = {}
 
     for candidate in candidates:
-        decision = _decide(candidate, pool, "enforce")
+        candidate_id = _lesson_id(candidate)
+        if candidate_id and candidate_id in excluded:
+            continue  # enforce would skip a card retired earlier in the pass
+        decision = _decide(
+            candidate,
+            _find_candidates(conn, candidate, excluded=excluded,
+                             overrides=overrides),
+            "enforce")
+        scanned += 1
         ready, _reasons = quality_gate(candidate)
         auto_approve = bool(
             decision.action == "new"
             and str(candidate.get("status") or "") == "pending"
             and ready and auto_flag)
-        candidate_id = _lesson_id(candidate)
         retire_ids: list[str] = []
         if decision.action == "duplicate":
             _canonical, retire_ids = _duplicate_targets(
@@ -1443,21 +1787,17 @@ def dry_run_report(conn: sqlite3.Connection, *, limit: int | None = None,
         totals[decision.action] = totals.get(decision.action, 0) + 1
         if auto_approve:
             totals["auto_approve"] = totals.get("auto_approve", 0) + 1
-            approved = dict(candidate)
-            approved["status"] = "approved"
-            pool = [approved if _lesson_id(item) == _lesson_id(candidate)
-                    else item for item in pool]
-        retired = {str(item) for item in retire_ids if item}
-        if retired:
-            pool = [item for item in pool
-                    if _lesson_id(item) not in retired]
+            if candidate_id:
+                overrides[candidate_id] = {"status": "approved"}
+        excluded.update(
+            str(item) for item in retire_ids if item)
 
     return {
         "dry_run": True,
         "mode": _resolve_mode(),
         "planned_mode": "enforce",
         "limit": cap,
-        "scanned": len(candidates),
+        "scanned": scanned,
         "writes": 0,
         "repos": [{"repo": repo, "clusters": repos[repo]}
                   for repo in sorted(repos)],
@@ -1472,11 +1812,13 @@ __all__ = [
     "MODES",
     "POOL_CURSOR_KEY",
     "consolidate_pool",
+    "consolidation_stats",
     "dry_run_report",
     "MERGED_CANDIDATE_REASON",
     "REVIEW_ACTION",
     "REVIEW_OBJECT_TYPE",
     "REVIEW_SOURCE",
+    "REVIEW_VERDICTS",
     "apply_decision",
     "mode",
     "plan_one",
@@ -1486,6 +1828,7 @@ __all__ = [
     "record_failure",
     "record_review_todo",
     "reevaluate_pending",
+    "resolve_cluster",
     "resolve_review_todo",
     "undo_supersede",
 ]

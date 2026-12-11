@@ -122,6 +122,9 @@ def test_inbox_projection_shows_the_cluster_payload(conn):
     assert item["detail"]
     assert item["meta"]["cluster"] == {
         "cluster_id": CLUSTER,
+        "submission_id": "",
+        "submission_title": "",
+        "repo": "",
         "reason": DECISION["reason"],
         "score": pytest.approx(DECISION["score"]),
         "candidate_ids": list(DECISION["candidate_ids"]),
