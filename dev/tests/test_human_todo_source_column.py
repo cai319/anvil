@@ -165,6 +165,30 @@ def test_legacy_rows_are_backfilled_once_and_idempotently():
         legacy.close()
 
 
+def test_ambiguous_shape_without_provenance_stays_null():
+    """S1 (#314 review): a shape shared by several sources is not a guess.
+
+    ``(l3_ops, task, repair)`` is declared by child_handoff, reconcile_self_heal
+    and closeout_repair. A provenance-less legacy row must stay NULL rather than
+    silently picking the first catalogue entry; only unique shapes may backfill.
+    """
+    legacy = sqlite3.connect(":memory:")
+    legacy.row_factory = sqlite3.Row
+    try:
+        legacy.executescript(_LEGACY_HUMAN_TODOS)
+        _insert_legacy(legacy, "ambiguous", context="null",
+                       object_type="task", kind="l3_ops", action="repair")
+        _insert_legacy(legacy, "unambiguous", context="null",
+                       object_type="run", kind="l3_ops", action="repair")
+
+        db_schema.init_schema(legacy)
+        sources_by_id = _sources_by_id(legacy)
+        assert sources_by_id["ambiguous"] is None
+        assert sources_by_id["unambiguous"] == "reconcile_self_heal"
+    finally:
+        legacy.close()
+
+
 # ---------------------------------------------------------------------------
 # upsert(source=...) validation and read model
 # ---------------------------------------------------------------------------
@@ -252,3 +276,36 @@ def test_inbox_falls_back_to_legacy_context_for_unmigrated_rows(conn):
                 if item["todo_id"] == todo.id)
     assert item["kind"] == "gate"
     assert item["id"] == f"gate:{todo.object_id}"
+
+
+def test_sync_runs_only_the_generic_terminal_check_for_a_null_source(conn):
+    """S2 (#314 review): sync reads the column, not the legacy context.
+
+    A NULL-source row still expires when the generic task graph is terminal.
+    It must *not* pick up a source-specific ``terminal`` from a legacy
+    ``context["source"]``: only the catalogue-owned column selects one, so an
+    unknown legacy row whose source object vanished stays for its producer.
+    """
+    from anvil.services.human_todos import HumanTodoState
+    from anvil.util import now_iso
+
+    conn.execute(
+        "INSERT INTO tasks (id,title,status,created_at,updated_at) "
+        "VALUES ('T-DONE','done','done',?,?)", (now_iso(), now_iso()))
+    terminal = _upsert(conn, object_type="task", object_id="T-DONE",
+                       action="review", source="task_review")
+    legacy = _upsert(conn, object_type="finding", object_id="F-GONE",
+                     action="confirm", source="finding")
+    conn.execute(
+        "UPDATE human_todos SET source=NULL, context=? WHERE id=?",
+        (json.dumps({"source": "finding"}), legacy.id))
+    conn.execute(
+        "UPDATE human_todos SET source=NULL WHERE id=?", (terminal.id,))
+    conn.commit()
+
+    ht.sync(conn)
+
+    assert ht.get(conn, terminal.id).state is HumanTodoState.EXPIRED
+    # ``finding`` declares a source-specific terminal check for a deleted row;
+    # with no source column that check must not run.
+    assert ht.get(conn, legacy.id).state is HumanTodoState.OPEN

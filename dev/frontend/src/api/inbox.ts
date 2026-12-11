@@ -1,4 +1,5 @@
 import { BASE, authFetch, json, req } from "./http";
+import type { InboxKind } from "../generated/statusVocabulary";
 import type { RevisionImpact } from "./errors";
 import type { DecisionAuthority, PacketRecommendation } from "./workflows";
 import type { Lesson } from "./lessons";
@@ -116,7 +117,7 @@ export interface InboxDraftMeta {
 
 export interface InboxItem {
   id: string;
-  kind: "review" | "delegation" | "delegation_request" | "mention" | "notification" | "draft" | "lesson" | "proposal" | "gate" | "decision" | "action" | "finding" | "rsi_candidate" | "runtime_proposal" | "poc_job" | "slice_decision" | "governance_block" | "blocker" | "clarification";
+  kind: InboxKind;
   title: string;
   detail: string;
   task_id: string | null;

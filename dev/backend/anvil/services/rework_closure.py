@@ -20,7 +20,7 @@ from typing import Any, Iterable
 
 from .. import config
 from ..util import ConflictError, jloads
-from . import human_todos
+from . import human_todo_sources, human_todos
 
 ESCALATION_ACTION = "rework_escalation"
 MAX_RECENT_REJECTIONS = 5
@@ -351,7 +351,12 @@ def _resolve(conn: sqlite3.Connection, object_type: str, object_id: str, *,
         return None
     if todo.state is not human_todos.HumanTodoState.OPEN:
         return todo
-    return human_todos.resolve(conn, todo.id, by=by, note=note, now=now)
+    # Close through the catalogue seam so a source's close side effect can
+    # never be skipped by a business action.
+    human_todo_sources.close(
+        conn, "rework_escalation", object_id=object_id,
+        action=ESCALATION_ACTION, by=by, note=note, now=now)
+    return human_todos.get(conn, todo.id)
 
 
 def _expire(conn: sqlite3.Connection, object_type: str, object_id: str, *,

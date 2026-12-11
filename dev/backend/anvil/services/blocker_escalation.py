@@ -35,7 +35,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from ..util import jdumps, now_iso
-from . import human_todos, ledger
+from . import human_todo_sources, human_todos, ledger
 from . import starvation
 
 #: Escalation level values.
@@ -619,16 +619,18 @@ def resolve_for_task(conn: sqlite3.Connection, task_id: str, *,
     """Resolve every open blocker escalation for a task (blocker cleared)."""
     try:
         rows = conn.execute(
-            "SELECT id FROM human_todos WHERE object_type=? AND action=? "
+            "SELECT object_id FROM human_todos WHERE object_type=? AND action=? "
             "AND state='open' AND task_id=?",
             (OBJECT_TYPE, ACTION, str(task_id))).fetchall()
     except sqlite3.OperationalError:
         return 0
     resolved = 0
     for row in rows:
-        human_todos.resolve(conn, str(row["id"]), by=by,
-                            note=note or "blocker_cleared", now=now)
-        resolved += 1
+        # Business actions close through the catalogue seam, never by row id.
+        if human_todo_sources.close(
+                conn, "blocker_escalation", object_id=str(row["object_id"]),
+                action=ACTION, by=by, note=note or "blocker_cleared", now=now):
+            resolved += 1
     return resolved
 
 

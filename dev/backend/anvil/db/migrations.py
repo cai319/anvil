@@ -25,6 +25,11 @@ from .queries import (
     backfill_slice_cycle_keys,
 )
 from ..lesson_files import rebuild_all_lesson_files
+from ..source_ids import (
+    PROVENANCE_ALIASES,
+    SOURCE_IDS,
+    UNIQUE_SHAPE_SOURCES,
+)
 
 
 def _migrate_channel_knowledge_v1(conn: sqlite3.Connection) -> None:
@@ -195,17 +200,9 @@ def _migrate_human_todos_v1(conn: sqlite3.Connection) -> None:
 
 
 # S2 (#313): provenance prefixes written before ``human_todos.source`` existed.
-# The suffix after the colon is state (step|task|l2|...) or empty, not a source
-# id. Context ``source`` wins; this table only covers rows whose context lacks
-# it. Values must stay canonical (the catalogue ids).
-_HUMAN_TODO_PROVENANCE_ALIASES = {
-    "rework_closure": "rework_escalation",
-    "reconcile": "reconcile_self_heal",
-    "hitl_metrics": "sla_overdue",
-    "closeout": "closeout_repair",
-}
-
-
+# The alias map lives in layer-0 ``anvil.source_ids`` because the db layer must
+# not import services (the catalogue keeps the ids authoritative). The suffix
+# after the colon is state (step|task|l2|...) or empty, not a source id.
 def _human_todo_source_from_provenance(provenance: object,
                                        known: frozenset[str]) -> str | None:
     text = str(provenance or "")
@@ -215,7 +212,7 @@ def _human_todo_source_from_provenance(provenance: object,
         candidate = text.split(":", 1)[1]
         return candidate if candidate in known else None
     head = text.split(":", 1)[0]
-    alias = _HUMAN_TODO_PROVENANCE_ALIASES.get(head)
+    alias = PROVENANCE_ALIASES.get(head)
     if alias in known:
         return alias
     if head in known:
@@ -227,21 +224,17 @@ def _migrate_human_todos_source_v1(conn: sqlite3.Connection) -> None:
     """S2 (#313): additive ``human_todos.source`` column and backfill.
 
     ``context["source"]`` wins; rows written by a producer without it fall back
-    to their provenance prefix, then to the declared shape (catalogue order
-    breaks ties). Idempotent and additive only — ``SCHEMA_VERSION`` stays 5.
+    to their provenance prefix, then to the declared shape when exactly one
+    source declares it (a shared shape stays NULL). Idempotent and additive
+    only — ``SCHEMA_VERSION`` stays 5.
     """
     if _setting(conn, "schema.human_todos_source_v1"):
         return
     _add_column(conn, "human_todos", "source TEXT")
-    # Lazy import: the catalogue is the single source of canonical ids, and it
-    # has no db dependency, so the db layer never keeps a second copy.
-    from ..services.human_todo_sources import sources as catalogue_sources
-
-    known = frozenset(definition.id for definition in catalogue_sources())
-    shape_sources: dict[tuple[str, str, str], str] = {}
-    for definition in catalogue_sources():
-        for shape in definition.shapes:
-            shape_sources.setdefault(shape.key, definition.id)
+    # The db layer may not import services, so the migration reads the
+    # layer-0 snapshot (``anvil.source_ids``); the catalogue stays authoritative
+    # and a contract test fails if the snapshot drifts.
+    known = SOURCE_IDS
     try:
         rows = conn.execute(
             "SELECT id, kind, object_type, action, context, provenance "
@@ -260,7 +253,9 @@ def _migrate_human_todos_source_v1(conn: sqlite3.Connection) -> None:
             source = _human_todo_source_from_provenance(
                 row["provenance"], known)
         if source is None:
-            source = shape_sources.get(
+            # A shape shared by several sources is ambiguous: leave NULL
+            # instead of guessing the first catalogue entry.
+            source = UNIQUE_SHAPE_SOURCES.get(
                 (str(row["kind"]), str(row["object_type"]),
                  str(row["action"])))
         if source is not None:

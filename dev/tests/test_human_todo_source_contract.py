@@ -208,9 +208,8 @@ def test_actionable_shapes_declare_an_inbox_kind():
         assert {shape.inbox_kind for shape in actionable} == {kind}
 
 
-def test_pending_port_is_empty_and_every_source_body_is_registered():
+def test_every_source_body_is_registered():
     """S3 completes the port: no source may rely on the S1 exemption."""
-    assert sources.PENDING_PORT == frozenset()
     for definition in sources.sources():
         actionable = [shape for shape in definition.shapes
                       if shape.kind in _ACTIONABLE_KINDS]
@@ -283,6 +282,32 @@ def test_dataclasses_pin_the_ticket_signatures():
 def test_source_definitions_are_frozen():
     with pytest.raises(Exception):
         sources.get("gate").id = "other"
+
+
+def test_layer_zero_source_ids_match_the_catalogue():
+    """S1 (#314 review): the db layer's snapshot must not drift from the catalogue.
+
+    ``anvil.source_ids`` is a layer-0 mirror used by migrations (which may not
+    import services). The catalogue stays authoritative; this test keeps the
+    mirror honest.
+    """
+    from anvil import source_ids
+
+    assert source_ids.SOURCE_IDS == frozenset(
+        definition.id for definition in sources.sources())
+
+    expected_unique: dict[tuple[str, str, str], str] = {}
+    for definition in sources.sources():
+        for shape in definition.shapes:
+            if shape.key in expected_unique:
+                expected_unique[shape.key] = None  # type: ignore[assignment]
+            else:
+                expected_unique[shape.key] = definition.id
+    expected_unique = {
+        key: source_id for key, source_id in expected_unique.items()
+        if source_id is not None}
+    assert source_ids.UNIQUE_SHAPE_SOURCES == expected_unique
+    assert set(source_ids.PROVENANCE_ALIASES.values()) <= source_ids.SOURCE_IDS
 
 
 def test_human_todos_reads_the_catalogue_vocabulary():
@@ -398,7 +423,7 @@ def test_per_source_legacy_item_id_prefixes_match_the_frozen_snapshot():
         ht.sync(conn)
         seen: dict[str, set[str]] = {}
         for todo in ht.list_open(conn):
-            source_id = sources.resolve_source(todo)
+            source_id = todo.source
             projection = sources.project(conn, todo)
             seen.setdefault(source_id, set()).add(
                 projection.item_id.split(":", 1)[0])
@@ -431,16 +456,23 @@ def test_every_source_is_fixture_covered_or_explicitly_l3_only():
 
 
 def test_sources_declaring_close_resolve_on_close():
-    """Activates once #317 adds close hooks; vacuous until a source declares one.
+    """Per-source harness; the descriptor ``close`` callback is exercised
+    synthetically today.
 
     The public close surface is ``human_todo_sources.close(conn, source_id,
-    *, object_id, action, by, note)`` (spec #311). The harness only depends on
-    a descriptor setting ``close``; when none do, it skips.
+    *, object_id, action, by, note)`` (spec #311). No production source needs a
+    close *side effect* yet, so the callback itself is covered by the synthetic
+    ``SourceDef`` in ``test_human_todo_close_contract.py`` and the real paths
+    are covered by the business-action tests. This harness activates per source
+    as soon as a descriptor declares ``close``; no no-op hooks are registered
+    just to satisfy it.
     """
     declared = [definition for definition in sources.sources()
                 if definition.close is not None]
     if not declared:
-        pytest.skip("no source declares close yet (#317)")
+        pytest.skip(
+            "no production source needs a close side effect; callback seam "
+            "covered synthetically in test_human_todo_close_contract.py")
 
     close = getattr(sources, "close", None)
     assert close is not None, (

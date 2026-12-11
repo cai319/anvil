@@ -1,9 +1,10 @@
-"""S3 (#314): per-source derive/project parity against the pre-extraction code.
+"""S3 (#314): per-source derive/project parity snapshot.
 
-The fixture under ``fixtures/human_todo_s3_parity.json`` was frozen from the
-implementation *before* the extraction, so a difference here means the fold or
-a projection changed observable behaviour. Timestamps are normalized; the SLA
-notice todo id is random by design.
+The fixture under ``fixtures/human_todo_s3_parity.json`` was captured as part
+of the S3 extraction commit (``2c71928f``); it is a frozen snapshot of the
+pre-extraction behaviour, not a file that predates that commit. A difference
+here means the fold or a projection changed observable behaviour. Timestamps
+are normalized; the SLA notice todo id is random by design.
 """
 from __future__ import annotations
 

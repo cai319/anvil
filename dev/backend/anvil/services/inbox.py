@@ -67,11 +67,6 @@ def _record_acknowledgement(conn: sqlite3.Connection, item_id: str,
         (item_id, actor or "human", now_iso()))
 
 
-def _item_id(conn: sqlite3.Connection, todo) -> str:
-    """Legacy inbox id for a todo, as projected by its source descriptor."""
-    return human_todo_sources.project(conn, todo).item_id
-
-
 def _todo_item(conn: sqlite3.Connection, todo) -> dict:
     """Map a HumanTodo onto the additive InboxItemOut shape.
 
@@ -151,7 +146,7 @@ def _todo_for_ack(conn: sqlite3.Connection, item_id: str, todo_id: str):
         if todo is not None:
             return todo
         for candidate in human_todos.list_open(conn):
-            if _item_id(conn, candidate) == item_id:
+            if human_todo_sources.project(conn, candidate).item_id == item_id:
                 return candidate
     return None
 
@@ -193,7 +188,7 @@ def acknowledge(conn: sqlite3.Connection, item_id: str, actor: str, *,
         from . import human_todos
 
         human_todos.ack(conn, todo.id, by=actor or "human")
-        legacy_id = _item_id(conn, todo)
+        legacy_id = human_todo_sources.project(conn, todo).item_id
         _ack_human_delivery(conn, item_id=legacy_id, todo=todo, actor=actor)
         if legacy_id.startswith("notification:"):
             # Keep pre-cutover notice acks readable by the next sync.

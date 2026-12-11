@@ -1,12 +1,14 @@
 import type { InboxItem } from "./api/inbox";
 import {
   INBOX_KIND_META,
+  bucketOf,
+  inboxKindLabel,
   type InboxBucket,
 } from "./generated/statusVocabulary";
 import { completionLabel } from "./knowledgeCard";
 import { parseTime } from "./time";
 
-export { INBOX_KIND_META };
+export { INBOX_KIND_META, bucketOf, inboxKindLabel };
 export type { InboxBucket };
 
 /** 收件箱的筛选桶：全部 / 待决策 / 待回复 / 待跟进 / 通知。 */
@@ -26,14 +28,6 @@ export const INBOX_BUCKETS: InboxBucketDef[] = [
 ];
 
 /** 精确类型只作为行首胶囊；导航按上面的 4 桶。 */
-export function inboxKindLabel(kind: InboxItem["kind"]): string {
-  return INBOX_KIND_META[kind].label;
-}
-
-export function bucketOf(kind: InboxItem["kind"]): InboxBucket {
-  return INBOX_KIND_META[kind].bucket;
-}
-
 export function bucketCounts(items: InboxItem[]): Record<InboxBucketKey, number> {
   const counts: Record<InboxBucketKey, number> = {
     all: items.length,
