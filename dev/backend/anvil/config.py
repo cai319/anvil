@@ -495,6 +495,19 @@ LESSON_RETRIEVAL_MIN_SCORE = float(
 # 召回事件保留天数；写入时顺带清理更早事件，避免表无限增长。
 LESSON_RETRIEVAL_EVENT_RETENTION_DAYS = int(
     _env("ANVIL_LESSON_RETRIEVAL_EVENT_RETENTION_DAYS", "30"))
+# 共享经验整合（#322 L2）：shadow 只做决策与审计，enforce 才会由后续薄 apply 写库。
+LESSON_CONSOLIDATION_MODE = _env(
+    "ANVIL_LESSON_CONSOLIDATION_MODE", "shadow").strip().lower()
+# 相似度 >= auto_merge 才能自动合并/替换；[ambiguous, auto_merge) 进人工例外队列。
+LESSON_CONSOLIDATION_AUTO_MERGE_SCORE = float(
+    _env("ANVIL_LESSON_CONSOLIDATION_AUTO_MERGE_SCORE", "0.85"))
+LESSON_CONSOLIDATION_AMBIGUOUS_SCORE = float(
+    _env("ANVIL_LESSON_CONSOLIDATION_AMBIGUOUS_SCORE", "0.60"))
+# 每次池扫描的有界上限；留作按 repo 轮转的预算。
+LESSON_CONSOLIDATION_POOL_LIMIT = int(
+    _env("ANVIL_LESSON_CONSOLIDATION_POOL_LIMIT", "200"))
+LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS = int(
+    _env("ANVIL_LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS", "3600"))
 # Phase 1：主题知识库自动识别/创建；<50% 时在 task workspace 内建任务级知识库。
 KNOWLEDGE_REPO_CREATE_MODE = _env("ANVIL_KNOWLEDGE_REPO_CREATE_MODE", "auto")  # auto|suggest|off
 KNOWLEDGE_REPO_CREATE_THRESHOLD = float(
