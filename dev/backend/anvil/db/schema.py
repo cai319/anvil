@@ -56,6 +56,7 @@ from .migrations import (
     _migrate_knowledge_quality_v1,
     _migrate_knowledge_repos_v1,
     _migrate_legacy_note_scopes,
+    _migrate_lesson_identity_v1,
     _migrate_lessons_lifecycle_v1,
     _migrate_lessons_projection_v1,
     _migrate_lessons_retrieval_v1,
@@ -517,6 +518,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_brief_pin_v1(conn)
     # v1.81 #281: nullable draft brief version for approval compare (additive).
     _migrate_draft_brief_version_v1(conn)
+    # v1.84 #321: lesson exact identity (fingerprint + repo-scoped dedup_key).
+    _migrate_lesson_identity_v1(conn)
     # v1.8x #208 expand: additive execution shadow tables; old reads stay authoritative.
     ensure_execution_expand(conn)
     # v1.8x #209: one-time idempotent backfill; ambiguous rows are quarantined.

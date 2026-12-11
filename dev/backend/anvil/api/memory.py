@@ -760,6 +760,8 @@ def propose_lesson(body: LessonIn, conn=Depends(get_db),
         )
     except services.knowledge_card.IncompleteKnowledgeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/lessons/pending")
@@ -950,11 +952,14 @@ def update_lesson(lid: str, body: dict, conn=Depends(get_db),
             raise HTTPException(
                 status_code=422,
                 detail="知识格式不合法：" + "；".join(errors))
-    lesson = services.memory.update_lesson(
-        conn, lid, content=body.get("content"), tags=body.get("tags"),
-        repo=body.get("repo"), title=body.get("title"), tldr=body.get("tldr"),
-        fields=body.get("fields"),
-    )
+    try:
+        lesson = services.memory.update_lesson(
+            conn, lid, content=body.get("content"), tags=body.get("tags"),
+            repo=body.get("repo"), title=body.get("title"), tldr=body.get("tldr"),
+            fields=body.get("fields"),
+        )
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if lesson is None:
         raise HTTPException(status_code=404, detail="lesson not found")
     return lesson

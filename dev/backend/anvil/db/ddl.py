@@ -438,8 +438,12 @@ CREATE TABLE IF NOT EXISTS lessons (
     superseded_by TEXT,                           -- 替代它的新 lesson id
     archived_at TEXT,
     created_at  TEXT NOT NULL,
-    approved_at TEXT
+    approved_at TEXT,
+    fingerprint TEXT,                             -- #321 exact identity: content + canonical fields
+    dedup_key   TEXT                              -- repo + ":" + fingerprint; legacy rows stay NULL
 );
+-- #321 partial unique index is created by _migrate_lesson_identity_v1 (a
+-- fresh DB runs the same migration, so both paths converge on one index).
 
 -- 共享经验相关性检索事件（#269）：区分“被召回”与“最终注入”。
 CREATE TABLE IF NOT EXISTS lesson_retrieval_events (

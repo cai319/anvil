@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -24,12 +25,15 @@ from .queries import (
     _cycle_column,
     backfill_slice_cycle_keys,
 )
+from .. import lesson_identity
 from ..lesson_files import rebuild_all_lesson_files
 from ..source_ids import (
     PROVENANCE_ALIASES,
     SOURCE_IDS,
     UNIQUE_SHAPE_SOURCES,
 )
+
+logger = logging.getLogger("anvil.db")
 
 
 def _migrate_channel_knowledge_v1(conn: sqlite3.Connection) -> None:
@@ -2654,4 +2658,45 @@ def _migrate_inbox_cursor_cycle_v1(conn: sqlite3.Connection) -> None:
         "ON role_inbox_cursors(role_slug, task_id, cycle_key)",
     ):
         conn.execute(stmt)
+    conn.commit()
+
+
+def _migrate_lesson_identity_v1(conn: sqlite3.Connection) -> None:
+    """#321 (L1): add ``lessons.fingerprint`` / ``dedup_key`` + partial unique index.
+
+    Additive and idempotent; ``SCHEMA_VERSION`` deliberately stays 5. Historical
+    rows get a fingerprint backfill so consolidation can compare them, but their
+    ``dedup_key`` is left NULL: a partial unique index never treats NULL as a
+    conflict, so pre-existing duplicates cannot fail the upgrade. The report is
+    logged and recorded under ``schema.lesson_identity_v1.backfill``.
+    """
+    if _setting(conn, "schema.lesson_identity_v1"):
+        return
+    _add_column(conn, "lessons", "fingerprint TEXT")
+    _add_column(conn, "lessons", "dedup_key TEXT")
+
+    computed = 0
+    malformed_fields = 0
+    rows = conn.execute(
+        "SELECT id, content, fields_json FROM lessons WHERE fingerprint IS NULL"
+    ).fetchall()
+    for row in rows:
+        try:
+            fields = json.loads(row["fields_json"] or "{}")
+        except (TypeError, ValueError):
+            fields = {}
+            malformed_fields += 1
+        fp = lesson_identity.fingerprint(row["content"], fields)
+        conn.execute(
+            "UPDATE lessons SET fingerprint=? WHERE id=?", (fp, row["id"]))
+        computed += 1
+
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_lessons_repo_dedup_key "
+        "ON lessons(repo, dedup_key) WHERE dedup_key IS NOT NULL")
+    _set_setting(conn, "schema.lesson_identity_v1.backfill", str(computed))
+    logger.info(
+        "lesson identity backfill: %d fingerprint(s) computed, %d malformed "
+        "fields_json; legacy dedup_key left NULL", computed, malformed_fields)
+    _set_setting(conn, "schema.lesson_identity_v1", "1")
     conn.commit()

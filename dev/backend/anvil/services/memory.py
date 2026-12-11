@@ -18,7 +18,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .. import config, lesson_files
+from .. import config, lesson_files, lesson_identity
 from ..util import (ConflictError, jdumps, jloads, new_id, now_iso,
                     read_text_file)
 from . import ledger
@@ -980,12 +980,12 @@ def _derive_lesson_tldr(content: str) -> str:
 
 
 def _canonical_lesson_fields(fields: dict | None) -> dict:
-    """lesson 统一用 insight 的 counterexamples；exclusions 是同一语义的别名。"""
-    out = knowledge_card.normalize_fields(fields)
-    if not out.get("counterexamples") and out.get("exclusions"):
-        out["counterexamples"] = out["exclusions"]
-    out.pop("exclusions", None)
-    return out
+    """lesson 统一用 insight 的 counterexamples；exclusions 是同一语义的别名。
+
+    规范化定义在 :mod:`anvil.lesson_identity`（核心层），迁移与写入共用同一份，
+    避免身份指纹与存储字段漂移。
+    """
+    return lesson_identity.canonical_fields(fields)
 
 
 def lesson_view(row, conn: sqlite3.Connection | None = None) -> dict:
@@ -1124,13 +1124,20 @@ def create_lesson(conn: sqlite3.Connection, content: str, tags: list[str],
     # 共享经验按 insight 知识卡提交；缺字段即格式不合法（必须条款）。
     knowledge_card.assert_submittable(
         "insight", title, tldr, text, normalized_fields)
-    conn.execute(
-        "INSERT INTO lessons (id, content, title, tldr, fields_json, tags_json, "
-        "source_task, source_role, repo, status, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (lid, text, title, tldr, jdumps(normalized_fields), jdumps(tags),
-         source_task, source_role, repo, "pending", now_iso()),
-    )
+    fingerprint, dedup_key = lesson_identity.identity(
+        repo, text, normalized_fields)
+    try:
+        conn.execute(
+            "INSERT INTO lessons (id, content, title, tldr, fields_json, tags_json, "
+            "source_task, source_role, repo, status, created_at, fingerprint, dedup_key) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (lid, text, title, tldr, jdumps(normalized_fields), jdumps(tags),
+             source_task, source_role, repo, "pending", now_iso(),
+             fingerprint, dedup_key),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise ConflictError(
+            "an identical lesson already exists in this repo") from exc
     conn.commit()
     _invalidate_repo_catalog()
     return get_lesson(conn, lid)  # type: ignore[return-value]
@@ -1218,12 +1225,27 @@ def update_lesson(conn: sqlite3.Connection, lid: str, *, content: str | None = N
     if tldr is not None:
         updates["tldr"] = str(tldr).strip() or _derive_lesson_tldr(
             content if content is not None else lesson.get("content") or "")
-    if fields is not None:
-        updates["fields_json"] = jdumps(_canonical_lesson_fields(fields))
+    new_fields = (_canonical_lesson_fields(fields) if fields is not None else None)
+    if new_fields is not None:
+        updates["fields_json"] = jdumps(new_fields)
     if updates:
+        # Identity always reflects the post-update state; a title-only edit
+        # therefore keeps the same exact key.
+        final_repo = str(updates.get("repo", old_repo) or "shared")
+        final_content = updates.get("content", lesson.get("content") or "")
+        final_fields = (new_fields if new_fields is not None
+                        else lesson.get("fields") or {})
+        fingerprint, dedup_key = lesson_identity.identity(
+            final_repo, final_content, final_fields)
+        updates["fingerprint"] = fingerprint
+        updates["dedup_key"] = dedup_key
         cols = ", ".join(f"{k}=?" for k in updates)
-        conn.execute(f"UPDATE lessons SET {cols} WHERE id=?",
-                     (*updates.values(), lid))
+        try:
+            conn.execute(f"UPDATE lessons SET {cols} WHERE id=?",
+                         (*updates.values(), lid))
+        except sqlite3.IntegrityError as exc:
+            raise ConflictError(
+                "an identical lesson already exists in this repo") from exc
         conn.commit()
         _invalidate_repo_catalog()
         _auto_restore_completed_lesson(conn, lid)
