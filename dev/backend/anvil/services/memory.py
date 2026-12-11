@@ -25,7 +25,8 @@ from . import ledger
 from . import knowledge as knowledge_service
 from . import wake_context
 from . import (knowledge_binding, knowledge_card, knowledge_completion,
-               knowledge_repos, repo_catalog, repo_knowledge)
+               knowledge_repos, lesson_consolidation, repo_catalog,
+               repo_knowledge)
 
 logger = logging.getLogger(__name__)
 
@@ -1114,38 +1115,225 @@ def _resolve_lesson_repo(conn: sqlite3.Connection, repo: str | None,
     return "shared"
 
 
+def _insert_lesson_row(
+    conn: sqlite3.Connection, *, lid: str, text: str, title: str, tldr: str,
+    normalized_fields: dict, tags: list[str], source_task: str | None,
+    source_role: str | None, repo: str,
+) -> None:
+    """Insert one pending lesson row; the caller owns the transaction."""
+    fingerprint, dedup_key = lesson_identity.identity(
+        repo, text, normalized_fields)
+    conn.execute(
+        "INSERT INTO lessons (id, content, title, tldr, fields_json, tags_json, "
+        "source_task, source_role, repo, status, created_at, fingerprint, dedup_key) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (lid, text, title, tldr, jdumps(normalized_fields), jdumps(tags),
+         source_task, source_role, repo, "pending", now_iso(),
+         fingerprint, dedup_key),
+    )
+
+
+def _lesson_candidate(*, text: str, title: str, tldr: str,
+                      normalized_fields: dict, tags: list[str],
+                      source_task: str | None, source_role: str | None,
+                      repo: str) -> dict:
+    """Unpersisted lesson view used as the consolidation candidate."""
+    return {
+        "content": text,
+        "title": title,
+        "tldr": tldr,
+        "fields": dict(normalized_fields),
+        "tags": list(tags or []),
+        "source_task": source_task,
+        "source_role": source_role,
+        "repo": repo,
+        "status": "pending",
+        "lifecycle": "active",
+        "fingerprint": lesson_identity.fingerprint(text, normalized_fields),
+    }
+
+
+def _existing_lesson(conn: sqlite3.Connection, ids) -> dict | None:
+    for lid in ids:
+        row = conn.execute(
+            "SELECT * FROM lessons WHERE id=?", (str(lid),)).fetchone()
+        if row is not None:
+            return _lesson_row(row, conn)
+    return None
+
+
+def _lesson_by_dedup_key(conn: sqlite3.Connection, repo: str,
+                         fingerprint: str) -> dict | None:
+    key = lesson_identity.dedup_key(repo, fingerprint)
+    row = conn.execute(
+        "SELECT * FROM lessons WHERE repo=? AND dedup_key=? LIMIT 1",
+        (repo, key)).fetchone()
+    return _lesson_row(row, conn) if row is not None else None
+
+
+def _safe_record_shadow(conn: sqlite3.Connection, lesson: dict) -> None:
+    """Audit the shadow decision; a planning failure must not lose the card."""
+    try:
+        lesson_consolidation.plan_one(conn, lesson, mode="shadow")
+    except Exception as exc:  # noqa: BLE001 -- fail-open
+        try:
+            lesson_consolidation.record_failure(conn, lesson, exc, commit=True)
+        except Exception:  # noqa: BLE001 -- audit is best effort
+            conn.rollback()
+
+
+def _safe_record_decision(conn: sqlite3.Connection, decision, candidate: dict,
+                          *, outcome: str, warning: str | None = None) -> None:
+    if decision is None:
+        try:
+            lesson_consolidation.record_failure(conn, candidate, warning or "",
+                                                commit=True)
+        except Exception:  # noqa: BLE001
+            conn.rollback()
+        return
+    try:
+        lesson_consolidation.record_decision(
+            conn, decision, candidate, outcome=outcome, warning=warning,
+            commit=True)
+    except Exception:  # noqa: BLE001
+        conn.rollback()
+
+
+def _reevaluate_pending_safe(conn: sqlite3.Connection, lesson: dict) -> None:
+    try:
+        lesson_consolidation.reevaluate_pending(conn, lesson)
+    except Exception:  # noqa: BLE001 -- fail-open: keep the pending card
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _create_lesson_enforced(
+    conn: sqlite3.Connection, *, repo: str, text: str, title: str, tldr: str,
+    normalized_fields: dict, tags: list[str], source_task: str | None,
+    source_role: str | None,
+) -> dict:
+    """L3 enforce intake: plan, then apply the non-destructive parts.
+
+    ``update``/``supersede`` merges (#325) and the ``needs_review`` exception
+    todo (#324) are deliberately not applied here; the pending card and the
+    audit row are the hand-off.
+    """
+    candidate = _lesson_candidate(
+        text=text, title=title, tldr=tldr, normalized_fields=normalized_fields,
+        tags=tags, source_task=source_task, source_role=source_role, repo=repo)
+    decision = None
+    warning = None
+    try:
+        decision = lesson_consolidation.plan_one(
+            conn, candidate, mode="enforce")
+    except Exception as exc:  # noqa: BLE001 -- fail-open
+        warning = str(exc)
+
+    if decision is not None and decision.action == "duplicate":
+        existing = _existing_lesson(conn, decision.candidate_ids)
+        if existing is not None:
+            _safe_record_decision(
+                conn, decision, candidate, outcome="deduped")
+            return {**existing, "deduped": True}
+
+    ready, _reasons = lesson_consolidation.quality_gate(candidate)
+    auto = (decision is not None and decision.action == "new" and ready
+            and config.LESSON_CONSOLIDATION_AUTO_APPROVE)
+
+    lid = new_id()
+    try:
+        _insert_lesson_row(
+            conn, lid=lid, text=text, title=title, tldr=tldr,
+            normalized_fields=normalized_fields, tags=tags,
+            source_task=source_task, source_role=source_role, repo=repo)
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        # A concurrent identical submission won the race; return it unchanged.
+        existing = _lesson_by_dedup_key(conn, repo, candidate["fingerprint"])
+        if existing is not None:
+            _safe_record_decision(
+                conn, decision, candidate, outcome="deduped")
+            return {**existing, "deduped": True}
+        raise ConflictError(
+            "an identical lesson already exists in this repo") from exc
+
+    if auto:
+        try:
+            _approve_lesson_tx(conn, lid, by="system",
+                               note="lesson_auto_approved")
+        except Exception as exc:  # noqa: BLE001 -- fail-open to pending
+            # Approval shares the insert transaction; drop any partial write and
+            # restore the pending submission so nothing is lost.
+            conn.rollback()
+            if conn.execute("SELECT 1 FROM lessons WHERE id=?",
+                            (lid,)).fetchone() is None:
+                _insert_lesson_row(
+                    conn, lid=lid, text=text, title=title, tldr=tldr,
+                    normalized_fields=normalized_fields, tags=tags,
+                    source_task=source_task, source_role=source_role, repo=repo)
+            outcome, warning = "pending_auto_approve_failed", str(exc)
+        else:
+            outcome = "auto_approved"
+        conn.commit()
+        _invalidate_repo_catalog()
+        if outcome == "auto_approved":
+            _rebuild_lesson_file_safe(conn, repo)
+    else:
+        outcome = "needs_completion" if not ready else "pending"
+        conn.commit()
+        _invalidate_repo_catalog()
+
+    lesson = get_lesson(conn, lid)
+    _safe_record_decision(conn, decision, candidate, outcome=outcome,
+                          warning=warning)
+    return lesson  # type: ignore[return-value]
+
+
 def create_lesson(conn: sqlite3.Connection, content: str, tags: list[str],
                   repo: str | None = None, source_task: str | None = None,
                   source_role: str | None = None,
                   title: str | None = None, tldr: str | None = None,
                   fields: dict | None = None) -> dict:
-    lid = new_id()
+    """Single lesson intake seam, routed through the consolidation decision.
+
+    Shadow (default) keeps the pre-#323 behaviour: the must-clauses are
+    enforced and an exact duplicate still conflicts; the decision is audit-only.
+    Enforce applies the safe parts (duplicate dedupe + auto-approve) and leaves
+    merges/exceptions pending for later tickets.
+    """
     repo = _resolve_lesson_repo(conn, repo, source_task)
     text = str(content or "")
     # 标题必须由提交者概括（≤80 字）；不从正文首行自动生成，避免长标题/标题党。
     title = str(title or "").strip()
     tldr = str(tldr or "").strip() or _derive_lesson_tldr(text)
     normalized_fields = _canonical_lesson_fields(fields)
-    # 共享经验按 insight 知识卡提交；缺字段即格式不合法（必须条款）。
-    knowledge_card.assert_submittable(
-        "insight", title, tldr, text, normalized_fields)
-    fingerprint, dedup_key = lesson_identity.identity(
-        repo, text, normalized_fields)
-    try:
-        conn.execute(
-            "INSERT INTO lessons (id, content, title, tldr, fields_json, tags_json, "
-            "source_task, source_role, repo, status, created_at, fingerprint, dedup_key) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (lid, text, title, tldr, jdumps(normalized_fields), jdumps(tags),
-             source_task, source_role, repo, "pending", now_iso(),
-             fingerprint, dedup_key),
-        )
-    except sqlite3.IntegrityError as exc:
-        raise ConflictError(
-            "an identical lesson already exists in this repo") from exc
-    conn.commit()
-    _invalidate_repo_catalog()
-    return get_lesson(conn, lid)  # type: ignore[return-value]
+
+    if lesson_consolidation.mode() != "enforce":
+        # 共享经验按 insight 知识卡提交；缺字段即格式不合法（必须条款）。
+        knowledge_card.assert_submittable(
+            "insight", title, tldr, text, normalized_fields)
+        lid = new_id()
+        try:
+            _insert_lesson_row(
+                conn, lid=lid, text=text, title=title, tldr=tldr,
+                normalized_fields=normalized_fields, tags=tags,
+                source_task=source_task, source_role=source_role, repo=repo)
+        except sqlite3.IntegrityError as exc:
+            raise ConflictError(
+                "an identical lesson already exists in this repo") from exc
+        conn.commit()
+        _invalidate_repo_catalog()
+        lesson = get_lesson(conn, lid)
+        if lesson is not None:
+            _safe_record_shadow(conn, lesson)
+        return lesson  # type: ignore[return-value]
+
+    return _create_lesson_enforced(
+        conn, repo=repo, text=text, title=title, tldr=tldr,
+        normalized_fields=normalized_fields, tags=tags,
+        source_task=source_task, source_role=source_role)
 
 
 def get_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
@@ -1255,11 +1443,20 @@ def update_lesson(conn: sqlite3.Connection, lid: str, *, content: str | None = N
         _invalidate_repo_catalog()
         _auto_restore_completed_lesson(conn, lid)
     updated = get_lesson(conn, lid)
-    if updated is not None and str(updated.get("status") or "") == "approved":
-        new_repo = str(updated.get("repo") or "shared")
-        _rebuild_lesson_file_safe(conn, old_repo)
-        if new_repo != old_repo:
-            _rebuild_lesson_file_safe(conn, new_repo)
+    if updated is not None:
+        status = str(updated.get("status") or "")
+        if status == "approved":
+            new_repo = str(updated.get("repo") or "shared")
+            _rebuild_lesson_file_safe(conn, old_repo)
+            if new_repo != old_repo:
+                _rebuild_lesson_file_safe(conn, new_repo)
+        elif status == "pending":
+            # #323: a fill may have completed an incomplete intake card; in
+            # enforce mode re-run the decision so a clean `new` can auto-approve.
+            _reevaluate_pending_safe(conn, updated)
+            refreshed = get_lesson(conn, lid)
+            if refreshed is not None:
+                updated = refreshed
     return updated
 
 
@@ -1347,15 +1544,16 @@ def restore_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
     return get_lesson(conn, lid)
 
 
-def approve_lesson(conn: sqlite3.Connection, lid: str,
-                   replaces_lesson_id: str | None = None) -> dict | None:
-    """Approve a pending lesson, optionally superseding an active card.
+def _approve_lesson_tx(conn: sqlite3.Connection, lid: str,
+                       replaces_lesson_id: str | None = None, *,
+                       by: str = "human",
+                       note: str = "lesson_approved") -> dict | None:
+    """Non-committing approval of one pending lesson.
 
-    When ``replaces_lesson_id`` is provided the new card becomes active and the
-    old card becomes ``superseded`` / ``superseded_by`` in the same transaction.
-    The old card must be approved, active, in the same repo, and not itself;
-    anything else is a 409-style conflict. The old card keeps its body and
-    approval history — replacement never deletes or rewrites it.
+    The caller owns the transaction: the public :func:`approve_lesson` commits
+    and rebuilds the file projection, while consolidation auto-approval commits
+    the insert and approval together. The CAS, replacement and todo-close
+    semantics are identical for both callers.
     """
     row = conn.execute("SELECT * FROM lessons WHERE id=?", (lid,)).fetchone()
     if row is None:
@@ -1363,10 +1561,9 @@ def approve_lesson(conn: sqlite3.Connection, lid: str,
     lesson = _lesson_row(row, conn)
     if lesson["status"] == "approved":
         from . import human_todo_sources
-        if human_todo_sources.close(
-                conn, "lesson", object_id=lid, action="approve",
-                by="human", note="lesson_already_approved"):
-            conn.commit()
+        human_todo_sources.close(
+            conn, "lesson", object_id=lid, action="approve", by=by,
+            note="lesson_already_approved")
         return lesson
     # 入库也必须完整：旧待审数据缺字段时先补全，不能直接批准。
     knowledge_card.assert_submittable(
@@ -1393,7 +1590,6 @@ def approve_lesson(conn: sqlite3.Connection, lid: str,
         conn, lid, where_status="pending", status="approved", lifecycle="active",
         lifecycle_reason=None, superseded_by=None, approved_at=approved_at)
     if not changed:
-        conn.rollback()
         current = get_lesson(conn, lid)
         if current is not None and current.get("status") == "approved":
             return current
@@ -1404,17 +1600,38 @@ def approve_lesson(conn: sqlite3.Connection, lid: str,
             lifecycle="superseded", lifecycle_reason="superseded",
             superseded_by=lid, archived_at=None)
         if not superseded:
-            conn.rollback()
             raise ConflictError("replacement target is no longer active")
-    # 单事务提交：新卡 active 与旧卡 superseded 同时生效，检索不会看到两版并存。
     from . import human_todo_sources
     human_todo_sources.close(conn, "lesson", object_id=lid, action="approve",
-                             by="human", note="lesson_approved")
+                             by=by, note=note)
+    return get_lesson(conn, lid)
+
+
+def approve_lesson(conn: sqlite3.Connection, lid: str,
+                   replaces_lesson_id: str | None = None) -> dict | None:
+    """Approve a pending lesson, optionally superseding an active card.
+
+    When ``replaces_lesson_id`` is provided the new card becomes active and the
+    old card becomes ``superseded`` / ``superseded_by`` in the same transaction.
+    The old card must be approved, active, in the same repo, and not itself;
+    anything else is a 409-style conflict. The old card keeps its body and
+    approval history — replacement never deletes or rewrites it.
+    """
+    row = conn.execute(
+        "SELECT repo FROM lessons WHERE id=?", (lid,)).fetchone()
+    if row is None:
+        return None
+    # 单事务提交：新卡 active 与旧卡 superseded 同时生效，检索不会看到两版并存。
+    try:
+        lesson = _approve_lesson_tx(conn, lid, replaces_lesson_id)
+    except Exception:
+        conn.rollback()
+        raise
     conn.commit()
     _invalidate_repo_catalog()
     # 文件是 DB 的导出：提交后再重建；重建失败不回滚批准。新旧卡同 repo。
-    _rebuild_lesson_file_safe(conn, repo)
-    return get_lesson(conn, lid)
+    _rebuild_lesson_file_safe(conn, str(row["repo"] or "shared"))
+    return lesson
 
 
 def reject_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
