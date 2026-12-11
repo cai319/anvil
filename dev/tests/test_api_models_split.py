@@ -143,7 +143,9 @@ from anvil import api_models
 # route changes in the release bump.
 # Re-captured for #326: additive read-only GET /lessons/consolidation/dry-run;
 # no existing route or model changes.
-OPENAPI_SHA256 = "ad101ef824de7fd1a6ff05ec3aa3304210d6193782ee4a9e538374c5f6933d63"
+# Re-captured for #327: additive POST /lessons/consolidation/apply; no existing
+# route or model changes.
+OPENAPI_SHA256 = "80d53a04230dc8d116c5dabbf1be322e40c18a472ad44aa64962c3bb44fc00bb"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
