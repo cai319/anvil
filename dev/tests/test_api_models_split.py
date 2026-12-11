@@ -139,7 +139,9 @@ from anvil import api_models
 # Re-captured for #308: additive GET /control/runtime-circuits and
 # POST /control/runtime-circuits/{runtime_id}/resume with RuntimeCircuitsOut and
 # RuntimeCircuitResumeOut; no existing route, field or behavior removed.
-OPENAPI_SHA256 = "6acaf63322b53cdbe7f22c04f162dcec56e141db62079f15853031dc36200659"
+# Re-captured for v1.84.0: version-pinned `info.version` only; no model or
+# route changes in the release bump.
+OPENAPI_SHA256 = "b0079af81a85a71aae05fd76bd301a915da80f048400d9d056020578d3bebf12"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
