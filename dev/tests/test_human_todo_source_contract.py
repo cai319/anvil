@@ -7,12 +7,17 @@ to be a deliberate, reviewed change.
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
-from anvil import status_vocab
 from anvil.db import connect
 from anvil.services import human_todo_sources as sources
 from anvil.services import human_todos as ht
+from anvil.services.human_todos import HumanTodoState
+from anvil.status_vocab import InboxKind
+from human_todo_source_fixtures import seed_parity_fixture
 
 # ---------------------------------------------------------------------------
 # Pinned contract: every pre-change (kind, object_type, action) combination.
@@ -104,11 +109,14 @@ EXPECTED_INBOX_KINDS: dict[str, str] = {
 }
 
 _ACTIONABLE_KINDS = frozenset({"l1_gate", "l2_request", "l4_notice"})
+_INBOX_KIND_VALUES = frozenset(kind.value for kind in InboxKind)
 
-# Sources that intentionally live only on the governance surface (L3) and
-# therefore never project into the inbox. The guard test below fails when a
-# registered source is neither fixtured nor listed here, so a new L3-only
-# source cannot slip in unannounced.
+_FIXTURE = Path(__file__).parent / "fixtures" / "human_todo_s3_parity.json"
+
+# Sources that only ever write the governance surface (L3). They have no
+# derive (business actions upsert their rows) and no project (they never reach
+# the inbox). Listing them is the explicit opt-out from the fixture-coverage
+# guard below, so a new source cannot silently skip both.
 L3_ONLY_SOURCES: frozenset[str] = frozenset({
     "mention_delivery",
     "child_handoff",
@@ -116,62 +124,29 @@ L3_ONLY_SOURCES: frozenset[str] = frozenset({
     "closeout_repair",
 })
 
-_ALL_SOURCES = sources.sources()
-_ALL_SOURCE_IDS = [definition.id for definition in _ALL_SOURCES]
+
+def _per_source_snapshot() -> dict:
+    return json.loads(_FIXTURE.read_text(encoding="utf-8"))["per_source"]
 
 
-def _actionable_shapes(definition: sources.SourceDef) -> list[sources.TodoShape]:
-    return [shape for shape in definition.shapes
-            if shape.kind in _ACTIONABLE_KINDS]
-
-
-_SWEPT_SOURCES = [definition for definition in _ALL_SOURCES
-                  if definition.ownership == sources.SWEPT]
-_ACTIONABLE_SHAPE_CASES = [
-    pytest.param(definition, shape,
-                 id=f"{definition.id}-{shape.kind}-{shape.object_type}-"
-                    f"{shape.action}")
-    for definition in _ALL_SOURCES
-    for shape in _actionable_shapes(definition)
-]
-
-
-@pytest.fixture
-def conn():
-    connection = connect(":memory:")
-    try:
-        yield connection
-    finally:
-        connection.close()
+def _ids(definition) -> str:
+    return definition.id
 
 
 @pytest.fixture
 def parity_conn():
-    """The frozen S3 fixture, re-seeded per test.
+    """The S3 parity fixture.
 
-    Function scope is deliberate: the autouse feature-flag reset restores
-    ``ACCEPTANCE_STEP_ENABLED`` to its environment default after every test, so
-    the fixture must run after that reset to keep the acceptance source live.
+    Function-scoped because ``conftest`` resets feature flags (including
+    ``ACCEPTANCE_STEP_ENABLED``) before every test and the seed turns them on.
     """
-    from tests.test_human_todo_source_parity import _seed_parity_fixture
-
-    connection = connect(":memory:")
+    conn = connect(":memory:")
+    seed_parity_fixture(conn)
     try:
-        _seed_parity_fixture(connection)
-        yield connection
+        yield conn
     finally:
-        connection.close()
+        conn.close()
 
-
-def _shape_fixture(definition: sources.SourceDef,
-                   shape: sources.TodoShape, conn) -> ht.HumanTodo:
-    """An open todo carrying ``shape`` so the source's projection can run."""
-    return ht.upsert(
-        conn, shape.object_type, f"fixture-{definition.id}-{shape.action}",
-        shape.action, shape.kind, source=definition.id,
-        title=f"{definition.id} fixture",
-        expected_action="处理 fixture",
-        context={"detail": f"{definition.id} fixture detail"})
 
 
 def test_catalogue_registers_every_source_once_with_legal_ownership():
@@ -208,18 +183,11 @@ def test_vocabulary_is_identical_to_the_pre_change_set():
     assert sources.VOCABULARY == EXPECTED_VOCABULARY
 
 
-@pytest.mark.parametrize("definition", _ALL_SOURCES, ids=_ALL_SOURCE_IDS)
-def test_each_source_declares_no_duplicate_shape(definition):
-    keys = [shape.key for shape in definition.shapes]
-    assert len(keys) == len(set(keys)), (
-        f"{definition.id} declares a duplicate shape")
-
-
-def test_source_and_shape_pairs_are_unique_across_the_catalogue():
-    pairs = [(definition.id, shape.key)
-             for definition in _ALL_SOURCES
-             for shape in definition.shapes]
-    assert len(pairs) == len(set(pairs))
+def test_each_source_declares_no_duplicate_shape():
+    for definition in sources.sources():
+        keys = [shape.key for shape in definition.shapes]
+        assert len(keys) == len(set(keys)), (
+            f"{definition.id} declares a duplicate shape")
 
 
 def test_actionable_shapes_declare_an_inbox_kind():
@@ -331,91 +299,169 @@ def test_human_todos_reads_the_catalogue_vocabulary():
 
 
 # ---------------------------------------------------------------------------
-# Per-source invariants (#316)
+# Per-source invariants: every source is described consistently.
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("definition", _ALL_SOURCES, ids=_ALL_SOURCE_IDS)
-def test_ownership_determines_whether_the_source_derives(definition):
-    """swept => derive non-null; producer => derive null."""
-    if definition.ownership == sources.SWEPT:
-        assert definition.derive is not None, (
-            f"swept source {definition.id} must declare derive")
-    else:
-        assert definition.ownership == sources.PRODUCER
+@pytest.mark.parametrize("definition", sources.sources(), ids=_ids)
+def test_derive_matches_ownership_and_only_emits_declared_shapes(
+        definition, parity_conn):
+    """swept => derive; producer => no derive; drafts stay inside the source."""
+    if definition.ownership == sources.PRODUCER:
         assert definition.derive is None, (
-            f"producer source {definition.id} must not declare derive")
+            f"producer-owned source {definition.id} must not be swept")
+        return
 
-
-@pytest.mark.parametrize("definition", _SWEPT_SOURCES,
-                         ids=[d.id for d in _SWEPT_SOURCES])
-def test_derive_only_yields_shapes_the_source_declares(definition, parity_conn):
-    declared = {shape.key for shape in definition.shapes}
+    assert definition.ownership == sources.SWEPT
+    assert definition.derive is not None, (
+        f"swept source {definition.id} must declare derive")
+    allowed = {shape.key for shape in definition.shapes}
     drafts = list(definition.derive(parity_conn))
-    assert drafts, f"parity fixture produced no draft for {definition.id}"
+    assert drafts, (
+        f"swept source {definition.id} produced no draft on the fixture; "
+        "extend the fixture so every swept source is exercised")
     for draft in drafts:
-        assert draft.shape.key in declared, (
-            f"{definition.id} derived undeclared shape {draft.shape.key}")
+        assert draft.shape.key in allowed, (
+            f"{definition.id} derived {draft.shape.key}, which it does not "
+            "declare")
+        declared = sources.validate(definition, draft.shape)
+        assert declared.key == draft.shape.key
 
 
-@pytest.mark.parametrize("definition,shape", _ACTIONABLE_SHAPE_CASES)
-def test_actionable_shape_projects_into_a_generated_inbox_kind(
-        definition, shape, conn):
-    inbox_kinds = frozenset(status_vocab.INBOX_KINDS)
-    assert shape.inbox_kind in inbox_kinds, (
-        f"{definition.id} {shape.key} declares inbox_kind "
-        f"{shape.inbox_kind!r}, which is not in the generated InboxKind set")
-    assert definition.project is not None, (
-        f"actionable source {definition.id} must declare project")
-
-    projection = definition.project(
-        conn, _shape_fixture(definition, shape, conn))
-
-    assert projection.inbox_kind == shape.inbox_kind
-    assert projection.inbox_kind in inbox_kinds
-    assert projection.item_id, f"{definition.id} projected an empty item_id"
-    assert projection.title, f"{definition.id} projected an empty title"
-    assert projection.detail, f"{definition.id} projected an empty detail"
-
-
-@pytest.mark.parametrize("definition", _ALL_SOURCES, ids=_ALL_SOURCE_IDS)
-def test_inbox_reachable_source_must_declare_project(definition):
-    """Nothing may reach the inbox through a projection-less source.
-
-    L1/L2/L4 shapes are read into the inbox; L3 shapes never are. A project
-    body is therefore required exactly when the source declares an actionable
-    shape, and a project body is meaningless without one.
-    """
-    if _actionable_shapes(definition):
-        assert definition.project is not None, (
-            f"source {definition.id} has actionable shapes but no project")
-    else:
+@pytest.mark.parametrize("definition", sources.sources(), ids=_ids)
+def test_actionable_shapes_project_a_complete_inbox_item(definition):
+    """Every L1/L2/L4 shape projects; an inbox-bound source needs a projector."""
+    actionable = [shape for shape in definition.shapes
+                  if shape.kind in _ACTIONABLE_KINDS]
+    if not actionable:
         assert definition.project is None, (
-            f"source {definition.id} has no actionable shape but declares "
-            "project")
+            f"L3-only source {definition.id} must stay project-less")
+        return
+
+    assert definition.project is not None, (
+        f"source {definition.id} can reach the inbox but declares no project")
+    for shape in actionable:
+        assert shape.inbox_kind, (
+            f"{definition.id} {shape.key} is actionable without inbox_kind")
+        assert shape.inbox_kind in _INBOX_KIND_VALUES, (
+            f"{definition.id} {shape.key} projects inbox_kind "
+            f"{shape.inbox_kind!r}, which is not in the generated InboxKind set")
+
+    conn = connect(":memory:")
+    try:
+        for shape in actionable:
+            todo = ht.upsert(
+                conn, shape.object_type, f"contract:{definition.id}",
+                shape.action, shape.kind, source=definition.id,
+                title=f"contract title {definition.id}",
+                expected_action="contract action")
+            projection = sources.project(conn, todo)
+            assert projection.item_id, (
+                f"{definition.id} {shape.key} projects an empty item_id")
+            assert projection.title, (
+                f"{definition.id} {shape.key} projects an empty title")
+            assert projection.detail, (
+                f"{definition.id} {shape.key} projects an empty detail")
+            assert projection.inbox_kind == shape.inbox_kind
+    finally:
+        conn.close()
 
 
-@pytest.mark.parametrize("definition", _ALL_SOURCES, ids=_ALL_SOURCE_IDS)
-def test_every_source_is_fixtured_or_explicitly_l3_only(definition):
-    """A new source must be covered by a fixture or marked L3-only.
+def test_per_source_derive_keys_match_the_frozen_snapshot(parity_conn):
+    expected = _per_source_snapshot()
+    actual: dict[str, set[tuple[str, str, str]]] = {
+        definition.id: set() for definition in sources.sources()}
+    for definition, draft in sources.derive_all(parity_conn):
+        declared = sources.validate(definition, draft.shape)
+        actual[definition.id].add(
+            (declared.object_type, str(draft.object_id), declared.action))
 
-    Actionable sources are exercised through ``_ACTIONABLE_SHAPE_CASES`` and the
-    frozen parity fixture; L3-only producers have no inbox surface and must be
-    listed in ``L3_ONLY_SOURCES`` so they cannot be forgotten silently.
+    for source_id, entry in expected.items():
+        frozen = [tuple(key) for key in entry["derive_keys"]]
+        assert sorted(actual[source_id]) == sorted(frozen), (
+            f"derived keys for {source_id} drifted from the frozen S3 snapshot")
+
+    # The snapshot must describe every source that derives or projects, and
+    # nothing else.
+    covered = {definition.id for definition in sources.sources()
+               if definition.derive is not None
+               or definition.project is not None}
+    assert set(expected) == covered
+
+
+def test_per_source_legacy_item_id_prefixes_match_the_frozen_snapshot():
+    """The legacy inbox id prefix is part of the frozen S3 contract."""
+    expected = _per_source_snapshot()
+    conn = connect(":memory:")
+    try:
+        seed_parity_fixture(conn)
+        ht.sync(conn)
+        seen: dict[str, set[str]] = {}
+        for todo in ht.list_open(conn):
+            source_id = sources.resolve_source(todo)
+            projection = sources.project(conn, todo)
+            seen.setdefault(source_id, set()).add(
+                projection.item_id.split(":", 1)[0])
+    finally:
+        conn.close()
+
+    for source_id, entry in expected.items():
+        assert sorted(seen.get(source_id, set())) == entry["item_id_prefixes"], (
+            f"legacy item-id prefixes for {source_id} drifted from the frozen "
+            "S3 snapshot")
+
+
+def test_every_source_is_fixture_covered_or_explicitly_l3_only():
+    """No source may be registered without a fixture or a deliberate L3 opt-out."""
+    covered = set(_per_source_snapshot())
+    assert covered.isdisjoint(L3_ONLY_SOURCES), (
+        "a source cannot be both fixture-covered and L3-only")
+
+    registered = {definition.id for definition in sources.sources()}
+    assert registered == covered | L3_ONLY_SOURCES, (
+        "register a fixture for the missing source(s) or mark them L3-only")
+
+    for definition in sources.sources():
+        if definition.id not in L3_ONLY_SOURCES:
+            continue
+        assert definition.derive is None and definition.project is None, (
+            f"L3-only source {definition.id} must not derive or project")
+        assert all(shape.kind == "l3_ops" for shape in definition.shapes), (
+            f"L3-only source {definition.id} declares an inbox shape")
+
+
+def test_sources_declaring_close_resolve_on_close():
+    """Activates once #317 adds close hooks; vacuous until a source declares one.
+
+    The public close surface is ``human_todo_sources.close(conn, source_id,
+    *, object_id, action, by, note)`` (spec #311). The harness only depends on
+    a descriptor setting ``close``; when none do, it skips.
     """
-    if _actionable_shapes(definition):
-        assert definition.id not in L3_ONLY_SOURCES, (
-            f"{definition.id} is actionable and must not be marked L3-only")
-    else:
-        assert definition.id in L3_ONLY_SOURCES, (
-            f"source {definition.id} is neither actionable nor listed in "
-            "L3_ONLY_SOURCES")
-        assert definition.project is None
-        assert definition.derive is None
+    declared = [definition for definition in sources.sources()
+                if definition.close is not None]
+    if not declared:
+        pytest.skip("no source declares close yet (#317)")
 
+    close = getattr(sources, "close", None)
+    assert close is not None, (
+        "a descriptor declares close but human_todo_sources.close() is missing")
 
-def test_l3_only_sources_and_actionable_sources_partition_the_catalogue():
-    actionable = {definition.id for definition in _ALL_SOURCES
-                  if _actionable_shapes(definition)}
-    assert actionable | L3_ONLY_SOURCES == set(_ALL_SOURCE_IDS)
-    assert actionable.isdisjoint(L3_ONLY_SOURCES)
+    for definition in declared:
+        shape = next(
+            (candidate for candidate in definition.shapes
+             if candidate.kind in _ACTIONABLE_KINDS),
+            definition.shapes[0])
+        object_id = f"close:{definition.id}"
+        conn = connect(":memory:")
+        try:
+            todo = ht.upsert(
+                conn, shape.object_type, object_id, shape.action, shape.kind,
+                source=definition.id, title=f"close {definition.id}",
+                expected_action="close me")
+            assert ht.get(conn, todo.id).state is HumanTodoState.OPEN
+            close(conn, definition.id, object_id=object_id,
+                  action=shape.action, by="human", note="contract")
+            assert ht.get(conn, todo.id).state is HumanTodoState.RESOLVED, (
+                f"source {definition.id} did not resolve its todo on close")
+        finally:
+            conn.close()

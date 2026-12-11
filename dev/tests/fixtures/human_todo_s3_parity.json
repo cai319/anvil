@@ -1482,113 +1482,253 @@
   ],
   "per_source": {
     "acceptance": {
-      "derive_keys": [["workflow_step", "W-ACC:STEP-A", "approve_acceptance"]],
-      "item_id_prefixes": ["decision"]
+      "derive_keys": [
+        [
+          "workflow_step",
+          "W-ACC:STEP-A",
+          "approve_acceptance"
+        ]
+      ],
+      "item_id_prefixes": [
+        "decision"
+      ]
     },
     "action": {
-      "derive_keys": [["action_card", "C1", "approve"]],
-      "item_id_prefixes": ["action"]
+      "derive_keys": [
+        [
+          "action_card",
+          "C1",
+          "approve"
+        ]
+      ],
+      "item_id_prefixes": [
+        "action"
+      ]
     },
     "blocker_escalation": {
       "derive_keys": [],
-      "item_id_prefixes": ["blocker"]
+      "item_id_prefixes": [
+        "blocker"
+      ]
     },
     "board_draft": {
-      "derive_keys": [["board_draft", "DRAFT-1", "approve"]],
-      "item_id_prefixes": ["draft"]
-    },
-    "child_handoff": {
-      "derive_keys": [],
-      "item_id_prefixes": []
+      "derive_keys": [
+        [
+          "board_draft",
+          "DRAFT-1",
+          "approve"
+        ]
+      ],
+      "item_id_prefixes": [
+        "draft"
+      ]
     },
     "clarification": {
       "derive_keys": [
-        ["clarification", "T-BRIEF", "confirm_brief"],
-        ["clarification", "T-CLAR", "confirm_brief"]
+        [
+          "clarification",
+          "T-BRIEF",
+          "confirm_brief"
+        ],
+        [
+          "clarification",
+          "T-CLAR",
+          "confirm_brief"
+        ]
       ],
-      "item_id_prefixes": ["clarification"]
-    },
-    "closeout_repair": {
-      "derive_keys": [],
-      "item_id_prefixes": []
+      "item_id_prefixes": [
+        "clarification"
+      ]
     },
     "decision": {
-      "derive_keys": [["workflow_step", "W-DEC:STEP-D", "review"]],
-      "item_id_prefixes": ["decision"]
+      "derive_keys": [
+        [
+          "workflow_step",
+          "W-DEC:STEP-D",
+          "review"
+        ]
+      ],
+      "item_id_prefixes": [
+        "decision"
+      ]
     },
     "delegation": {
-      "derive_keys": [["task", "D1", "review"]],
-      "item_id_prefixes": ["delegation"]
+      "derive_keys": [
+        [
+          "task",
+          "D1",
+          "review"
+        ]
+      ],
+      "item_id_prefixes": [
+        "delegation"
+      ]
     },
     "finding": {
       "derive_keys": [
-        ["finding", "F-1", "confirm"],
-        ["finding", "F-HIGH", "confirm"]
+        [
+          "finding",
+          "F-1",
+          "confirm"
+        ],
+        [
+          "finding",
+          "F-HIGH",
+          "confirm"
+        ]
       ],
-      "item_id_prefixes": ["finding_item"]
+      "item_id_prefixes": [
+        "finding_item"
+      ]
     },
     "finding_board": {
-      "derive_keys": [["finding_board", "T-BOARD", "confirm_board"]],
-      "item_id_prefixes": ["finding"]
+      "derive_keys": [
+        [
+          "finding_board",
+          "T-BOARD",
+          "confirm_board"
+        ]
+      ],
+      "item_id_prefixes": [
+        "finding"
+      ]
     },
     "gate": {
-      "derive_keys": [["workflow_step", "W-GATE:STEP-G", "review"]],
-      "item_id_prefixes": ["gate"]
+      "derive_keys": [
+        [
+          "workflow_step",
+          "W-GATE:STEP-G",
+          "review"
+        ]
+      ],
+      "item_id_prefixes": [
+        "gate"
+      ]
     },
     "lesson": {
-      "derive_keys": [["lesson", "L1", "approve"]],
-      "item_id_prefixes": ["lesson"]
-    },
-    "mention_delivery": {
-      "derive_keys": [],
-      "item_id_prefixes": []
+      "derive_keys": [
+        [
+          "lesson",
+          "L1",
+          "approve"
+        ]
+      ],
+      "item_id_prefixes": [
+        "lesson"
+      ]
     },
     "mention_reply": {
       "derive_keys": [
-        ["mention", "3", "reply"],
-        ["mention", "4", "reply"]
+        [
+          "mention",
+          "3",
+          "reply"
+        ],
+        [
+          "mention",
+          "4",
+          "reply"
+        ]
       ],
-      "item_id_prefixes": ["mention"]
+      "item_id_prefixes": [
+        "mention"
+      ]
     },
     "notice": {
-      "derive_keys": [["mention", "2", "acknowledge_notice"]],
-      "item_id_prefixes": ["notification"]
+      "derive_keys": [
+        [
+          "mention",
+          "2",
+          "acknowledge_notice"
+        ]
+      ],
+      "item_id_prefixes": [
+        "notification"
+      ]
     },
     "poc_job": {
-      "derive_keys": [["sandbox_job", "J1", "approve"]],
-      "item_id_prefixes": ["poc_job"]
+      "derive_keys": [
+        [
+          "sandbox_job",
+          "J1",
+          "approve"
+        ]
+      ],
+      "item_id_prefixes": [
+        "poc_job"
+      ]
     },
     "proposal": {
-      "derive_keys": [["proposal", "P1", "approve"]],
-      "item_id_prefixes": ["proposal"]
-    },
-    "reconcile_self_heal": {
-      "derive_keys": [],
-      "item_id_prefixes": []
+      "derive_keys": [
+        [
+          "proposal",
+          "P1",
+          "approve"
+        ]
+      ],
+      "item_id_prefixes": [
+        "proposal"
+      ]
     },
     "rework_escalation": {
       "derive_keys": [],
-      "item_id_prefixes": ["gate"]
+      "item_id_prefixes": [
+        "gate"
+      ]
     },
     "rsi_candidate": {
-      "derive_keys": [["rsi_candidate", "RS1", "approve"]],
-      "item_id_prefixes": ["rsi_candidate"]
+      "derive_keys": [
+        [
+          "rsi_candidate",
+          "RS1",
+          "approve"
+        ]
+      ],
+      "item_id_prefixes": [
+        "rsi_candidate"
+      ]
     },
     "runtime_proposal": {
-      "derive_keys": [["runtime_proposal", "RTP1", "transition"]],
-      "item_id_prefixes": ["runtime_proposal"]
+      "derive_keys": [
+        [
+          "runtime_proposal",
+          "RTP1",
+          "transition"
+        ]
+      ],
+      "item_id_prefixes": [
+        "runtime_proposal"
+      ]
     },
     "sla_overdue": {
       "derive_keys": [],
-      "item_id_prefixes": ["l4_notice"]
+      "item_id_prefixes": [
+        "l4_notice"
+      ]
     },
     "slice_decision": {
-      "derive_keys": [["decision_request", "D-SLICE", "answer"]],
-      "item_id_prefixes": ["slice_decision"]
+      "derive_keys": [
+        [
+          "decision_request",
+          "D-SLICE",
+          "answer"
+        ]
+      ],
+      "item_id_prefixes": [
+        "slice_decision"
+      ]
     },
     "task_review": {
-      "derive_keys": [["task", "T-REVIEW", "review"]],
-      "item_id_prefixes": ["review"]
+      "derive_keys": [
+        [
+          "task",
+          "T-REVIEW",
+          "review"
+        ]
+      ],
+      "item_id_prefixes": [
+        "review"
+      ]
     }
   }
 }
