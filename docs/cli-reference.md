@@ -737,6 +737,9 @@ anvil lesson propose "..." [--tags a,b] [--repo shared] \
   [--field use_when="何时适用"] [--field evidence="任务/run/证据"]
 anvil lesson fill <lesson-id> [--title "..."] [--tldr "..."] \
   [--field use_when="..."] [--field observation="..."]
+anvil lesson dry-run [--repo <name>] [--limit N] --json
+anvil lesson consolidate [--repo <name>] [--limit N] --json          # 只读预览
+anvil lesson consolidate --apply [--repo <name>] [--limit N] --json  # human-only enforce
 
 anvil reminder add --in 30m --prompt "检查构建结果"   # 或 --cron / --when
 anvil reminder add --when <task-id> --prompt "任务完成后复盘"
@@ -785,6 +788,9 @@ anvil action list
 - `lesson fill <id>` 只允许该经验的收割角色（`source_role`）或 human 调用；
   按来源任务上下文补全字段，同时把过长标题/正文/字段改写为概括内容
   （title ≤80、tldr ≤200、正文 ≤4000、单字段 ≤2000 字）；提交时同样执行必须条款。
+- `lesson dry-run` / `lesson consolidate`（不带 `--apply`）只读预览存量经验的
+  合并/替换/自动批准（零写入）；`lesson consolidate --apply` 是 human-only 的
+  一次性存量整合，强制 enforce 模式，有界切片、按 repo 轮转。先 dry-run 核对再执行。
 
 ## 10.1 离线 v4 → v5 迁移：`anvil migrate-1.8x`
 
