@@ -389,3 +389,55 @@ def test_project_falls_back_for_unknown_sources_without_crashing():
     assert projection.item_id == "l1_gate:legacy-1"
     assert projection.inbox_kind == "l1_gate"
     assert projection.title == "legacy"
+
+
+# ---------------------------------------------------------------------------
+# Per-source frozen parity (#316)
+# ---------------------------------------------------------------------------
+
+
+def _per_source_expected() -> dict:
+    return _expected()["per_source"]
+
+
+def test_per_source_fixture_covers_every_registered_source():
+    assert set(_per_source_expected()) == {
+        definition.id for definition in sources.sources()}
+
+
+def test_per_source_derive_keys_match_the_frozen_snapshot():
+    conn = connect(":memory:")
+    try:
+        _seed_parity_fixture(conn)
+        actual: dict[str, list[list[str]]] = {
+            definition.id: [] for definition in sources.sources()}
+        for definition, draft in sources.derive_all(conn):
+            actual[definition.id].append(
+                [draft.shape.object_type, str(draft.object_id),
+                 draft.shape.action])
+    finally:
+        conn.close()
+
+    expected = _per_source_expected()
+    for source_id, keys in actual.items():
+        assert sorted(keys) == expected[source_id]["derive_keys"], source_id
+
+
+def test_per_source_inbox_id_prefixes_match_the_frozen_snapshot():
+    conn = connect(":memory:")
+    try:
+        _seed_parity_fixture(conn)
+        ht.sync(conn, now=_NOW)
+        actual: dict[str, set[str]] = {
+            definition.id: set() for definition in sources.sources()}
+        for todo in ht.list_open(conn):
+            source_id = sources.resolve_source(todo)
+            item_id = sources.project(conn, todo).item_id
+            actual[source_id].add(item_id.split(":", 1)[0])
+    finally:
+        conn.close()
+
+    expected = _per_source_expected()
+    for source_id, prefixes in actual.items():
+        assert sorted(prefixes) == expected[source_id]["item_id_prefixes"], (
+            source_id)
