@@ -202,6 +202,55 @@ class LessonOut(ApiModel):
     approved_at: str | None = None
 
 
+class LessonConsolidationClusterOut(ApiModel):
+    """One planned consolidation cluster in the dry-run report (#326/#327)."""
+
+    cluster_id: str = ""
+    candidate_id: str | None = None
+    action: str
+    score: float = 0.0
+    candidate_ids: list[str] = Field(default_factory=list)
+    supersede_ids: list[str] = Field(default_factory=list)
+    retire_ids: list[str] = Field(default_factory=list)
+    merged_fields: dict = Field(default_factory=dict)
+    auto_approve: bool = False
+    reason: str = ""
+
+
+class LessonConsolidationRepoOut(ApiModel):
+    repo: str
+    clusters: list[LessonConsolidationClusterOut] = Field(default_factory=list)
+
+
+class LessonConsolidationDryRunOut(ApiModel):
+    dry_run: bool = True
+    mode: str
+    planned_mode: str = "enforce"
+    limit: int = 0
+    scanned: int = 0
+    writes: int = 0
+    repos: list[LessonConsolidationRepoOut] = Field(default_factory=list)
+    totals: dict = Field(default_factory=dict)
+
+
+class LessonConsolidationApplyOut(ApiModel):
+    mode: str
+    scanned: int = 0
+    applied: int = 0
+    audited: int = 0
+    errors: int = 0
+    actions: dict = Field(default_factory=dict)
+    repos: list[str] = Field(default_factory=list)
+    cursor: dict = Field(default_factory=dict)
+
+
+class LessonUndoSupersedeOut(ApiModel):
+    canonical_id: str
+    restored_ids: list[str] = Field(default_factory=list)
+    canonical_rolled_back: bool = False
+    repos: list[str] = Field(default_factory=list)
+
+
 class LessonHealthRepoOut(ApiModel):
     repo: str
     active: int = 0

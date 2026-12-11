@@ -13,7 +13,8 @@ Design constraints from the spec:
 - ranking uses task title/description/brief/slice/tags; tags are a boost, not a
   gate; the task's own repo beats ``shared`` at a similar score; approval time
   only breaks ties and ``hit_count`` never ranks;
-- dedupe by normalized title + lesson fingerprint;
+- dedupe by normalized title + retrieval identity (normalized ``fields.lesson``
+  + content); the storage ``fingerprint`` is a separate, wider identity;
 - select 0-4 cards under the 1500-char block budget, skipping cards that do not
   fit and never truncating counterexamples;
 - ``legacy`` / ``shadow`` / ``relevance`` rollout modes with retrieval events.
@@ -27,7 +28,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
-from .. import config
+from .. import config, lesson_identity
 from ..util import jdumps, jloads, now_iso
 
 MODES = ("legacy", "shadow", "relevance")
@@ -148,6 +149,21 @@ def _quote_stripped_counterexample(value) -> str:
 
 
 def _lesson_fingerprint(lesson: dict) -> str:
+    # Storage identity (#321): content + canonical fields. Used here only to
+    # detect exact identity in ``lesson_similarity``; retrieval dedupe keeps its
+    # own, narrower key (below) so #322's similarity seam does not change what
+    # the retrieval layer considers a duplicate.
+    return lesson_identity.fingerprint(
+        lesson.get("content"), lesson.get("fields") or {})
+
+
+def _retrieval_dedupe_key(lesson: dict) -> str:
+    """Retrieval's historical dedupe identity: normalized lesson + content.
+
+    Deliberately narrower than the storage fingerprint (#322 only asked to reuse
+    tokenization/field weights). Broader fields must not silently merge two
+    retrieval cards that previously displayed separately.
+    """
     fields = lesson.get("fields") or {}
     material = "\n".join([
         normalize_text(fields.get("lesson")),
@@ -224,6 +240,67 @@ def query_text_for_lesson(lesson: dict) -> str:
     ]
     parts.extend(_text(tag) for tag in (lesson.get("tags") or []))
     return " ".join(str(part) for part in parts if part).strip()
+
+
+def lesson_document_tokens(lesson: dict) -> dict[str, set[str]]:
+    """Per-field token sets for lesson↔lesson similarity (#322)."""
+    fields = lesson.get("fields") or {}
+    tag_tokens: set[str] = set()
+    for tag in lesson.get("tags") or []:
+        tag_tokens.update(tokens(tag))
+    return {
+        "title": tokens(lesson.get("title")),
+        "tldr": tokens(lesson.get("tldr")),
+        "use_when": tokens(
+            fields.get("use_when") or fields.get("applicability")),
+        "applicability": tokens(fields.get("applicability")),
+        "lesson": tokens(fields.get("lesson")),
+        "observation": tokens(fields.get("observation")),
+        "content": tokens(lesson.get("content")),
+        "tags": tag_tokens,
+    }
+
+
+def _jaccard(left: set[str], right: set[str]) -> float:
+    union = left | right
+    if not union:
+        return 0.0
+    return len(left & right) / len(union)
+
+
+def lesson_similarity(left: dict, right: dict) -> float:
+    """Normalized 0..1 hybrid similarity between two lessons (#322).
+
+    The score is the mean of an overall token Jaccard and a field-weighted
+    Jaccard that reuses :data:`FIELD_WEIGHTS`, so a shared "lesson" or
+    "use_when" counts more than shared body text. Exact identity (same
+    normalized content + canonical fields, regardless of title/tags) is 1.0.
+    The seam is deliberately replaceable by FTS/embedding later.
+    """
+    left_fp = _lesson_fingerprint(left)
+    right_fp = _lesson_fingerprint(right)
+    if left_fp and left_fp == right_fp:
+        return 1.0
+    left_doc = lesson_document_tokens(left)
+    right_doc = lesson_document_tokens(right)
+    left_tokens: set[str] = set().union(*left_doc.values())
+    right_tokens: set[str] = set().union(*right_doc.values())
+    union = left_tokens | right_tokens
+    if not union:
+        return 0.0
+    overall = len(left_tokens & right_tokens) / len(union)
+    weighted = 0.0
+    total_weight = 0.0
+    for key, weight in FIELD_WEIGHTS:
+        field_left = left_doc.get(key, set())
+        field_right = right_doc.get(key, set())
+        if not (field_left or field_right):
+            continue
+        weighted += weight * _jaccard(field_left, field_right)
+        total_weight += weight
+    field_score = weighted / total_weight if total_weight else 0.0
+    hybrid = (overall + field_score) / 2.0
+    return round(max(0.0, min(1.0, hybrid)), 6)
 
 
 def _rank_candidates(conn: sqlite3.Connection, *, query_tokens: set[str],
@@ -346,7 +423,7 @@ def _dedupe(cards: list[dict]) -> list[dict]:
     best: dict[tuple[str, str], dict] = {}
     for card in cards:
         lesson = card["lesson"]
-        key = (_normalized_title(lesson), _lesson_fingerprint(lesson))
+        key = (_normalized_title(lesson), _retrieval_dedupe_key(lesson))
         current = best.get(key)
         if current is None or (
                 card["score"], _approved_ts(lesson)) > (
@@ -537,6 +614,8 @@ __all__ = [
     "build_query_text",
     "extract_quoted_phrases",
     "fit_cards",
+    "lesson_document_tokens",
+    "lesson_similarity",
     "normalize_text",
     "render_card",
     "render_lines",

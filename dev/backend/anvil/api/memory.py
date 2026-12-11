@@ -19,7 +19,7 @@ from ..schemas import (
     InstructionIn, LessonApproveIn, LessonIn, MemoryAppendIn, NoteWriteIn,
     ProposalIn,
 )
-from ..services import lesson_retrieval
+from ..services import lesson_consolidation, lesson_retrieval
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import events
 
@@ -760,6 +760,8 @@ def propose_lesson(body: LessonIn, conn=Depends(get_db),
         )
     except services.knowledge_card.IncompleteKnowledgeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/lessons/pending")
@@ -774,6 +776,30 @@ def list_pending_lessons(conn=Depends(get_db), auth: Auth = Depends(get_auth)):
 def lesson_health(conn=Depends(get_db), auth: Auth = Depends(require_human)):
     """Per-repo lesson lifecycle health; the soft cap is a notice, never a blocker."""
     return services.memory.lesson_health(conn)
+
+
+@router.get("/lessons/consolidation/dry-run")
+def lesson_consolidation_dry_run(repo: str | None = None, limit: int = 0,
+                                 conn=Depends(get_db),
+                                 auth: Auth = Depends(require_human)):
+    """Read-only pool consolidation plan grouped per repo (zero writes)."""
+    cap = limit if limit and limit > 0 else None
+    return lesson_consolidation.dry_run_report(conn, limit=cap, scope=repo)
+
+
+@router.post("/lessons/consolidation/apply")
+def lesson_consolidation_apply(repo: str | None = None, limit: int = 0,
+                               conn=Depends(get_db),
+                               auth: Auth = Depends(require_human)):
+    """Explicit human-only backlog pass: run consolidation in enforce mode.
+
+    One bounded, repo-rotating slice per call (``LESSON_CONSOLIDATION_POOL_LIMIT``
+    or ``limit``). Dry-run first; this is the one-off backlog migration a human
+    runs before the hourly job takes over.
+    """
+    cap = limit if limit and limit > 0 else None
+    return lesson_consolidation.consolidate_pool(
+        conn, mode="enforce", limit=cap, scope=repo)
 
 
 @router.get("/lessons/{lid}")
@@ -950,11 +976,14 @@ def update_lesson(lid: str, body: dict, conn=Depends(get_db),
             raise HTTPException(
                 status_code=422,
                 detail="知识格式不合法：" + "；".join(errors))
-    lesson = services.memory.update_lesson(
-        conn, lid, content=body.get("content"), tags=body.get("tags"),
-        repo=body.get("repo"), title=body.get("title"), tldr=body.get("tldr"),
-        fields=body.get("fields"),
-    )
+    try:
+        lesson = services.memory.update_lesson(
+            conn, lid, content=body.get("content"), tags=body.get("tags"),
+            repo=body.get("repo"), title=body.get("title"), tldr=body.get("tldr"),
+            fields=body.get("fields"),
+        )
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if lesson is None:
         raise HTTPException(status_code=404, detail="lesson not found")
     return lesson
@@ -1013,6 +1042,21 @@ def restore_lesson(lid: str, conn=Depends(get_db),
     events.publish("proposal", {"id": lid, "kind": "lesson",
                                 "status": "restored"})
     return lesson
+
+
+@router.post("/lessons/{lid}/undo-supersede")
+def undo_supersede(lid: str, conn=Depends(get_db),
+                   auth: Auth = Depends(require_human)):
+    """撤销一次经验整合 supersede：旧卡恢复 active，canonical 标记回滚。"""
+    try:
+        result = lesson_consolidation.undo_supersede(conn, lid, by="human")
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="lesson not found") from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    events.publish("proposal", {"id": lid, "kind": "lesson",
+                                "status": "rolled_back"})
+    return result
 
 
 @router.delete("/lessons/{lid}", status_code=204)

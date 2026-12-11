@@ -336,9 +336,14 @@ def lesson_cmd(
         None, "--content-file", help="fill 时更新正文（从文件读取）"),
     field: list[str] = typer.Option(
         None, "--field", help="结构化字段 key=value，可重复，如 --field use_when=..."),
+    limit: int = typer.Option(
+        0, "--limit", help="dry-run/consolidate：最多扫描条数（0=配置默认）"),
+    apply: bool = typer.Option(
+        False, "--apply",
+        help="consolidate：执行存量整合（enforce）；默认只读 dry-run 预览"),
     json_out: bool = typer.Option(False, "--json"),
 ):
-    """anvil lesson propose <text> ... | anvil lesson fill <id> ..."""
+    """anvil lesson propose|fill|dry-run|consolidate"""
     fields: dict[str, str] = {}
     for raw in field or []:
         if "=" not in raw:
@@ -379,7 +384,22 @@ def lesson_cmd(
         _emit(_call(
             "POST", f"/api/v1/lessons/{quote(text, safe='')}/fill",
             payload), json_out)
+    elif action in ("dry-run", "consolidate"):
+        params: dict = {}
+        if repo:
+            params["repo"] = repo
+        if limit and limit > 0:
+            params["limit"] = limit
+        if action == "consolidate" and apply:
+            # Explicit one-off backlog migration: enforce mode, human-only.
+            _emit(_call("POST", "/api/v1/lessons/consolidation/apply",
+                        params=params or None), json_out)
+        else:
+            _emit(_call("GET", "/api/v1/lessons/consolidation/dry-run",
+                        params=params or None), json_out)
     else:
         _usage_error(
             f"unknown lesson action: {action}",
-            "支持 propose/fill；例如 `anvil lesson fill <id> --field use_when=\"...\"`。")
+            "支持 propose/fill/dry-run/consolidate；例如 `anvil lesson "
+            "consolidate --apply --repo <name>`，或 `anvil lesson "
+            "dry-run --json`。")

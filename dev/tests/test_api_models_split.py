@@ -139,7 +139,15 @@ from anvil import api_models
 # Re-captured for #308: additive GET /control/runtime-circuits and
 # POST /control/runtime-circuits/{runtime_id}/resume with RuntimeCircuitsOut and
 # RuntimeCircuitResumeOut; no existing route, field or behavior removed.
-OPENAPI_SHA256 = "6acaf63322b53cdbe7f22c04f162dcec56e141db62079f15853031dc36200659"
+# Re-captured for v1.84.0: version-pinned `info.version` only; no model or
+# route changes in the release bump.
+# Re-captured for #326: additive read-only GET /lessons/consolidation/dry-run;
+# no existing route or model changes.
+# Re-captured for #327: additive POST /lessons/consolidation/apply; no existing
+# route or model changes.
+# Re-captured for the code-review fixes: typed dry-run/apply/undo-supersede
+# response models (schemas only; no route changes).
+OPENAPI_SHA256 = "59acc174f548b37e8ba34cdd162e46c3cee467431b0e89e4ca3c32da28a47417"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -245,7 +253,9 @@ def test_response_registry_is_unchanged():
     # Recaptured for the deliverable contract: completeness/entries/archive (+3).
     # Recaptured for #303: GET /control/dispatch-decision (+1).
     # Recaptured for #308: runtime circuit status + manual resume (+2).
-    assert len(api_models.RESPONSE_MODELS) == 308
+    # Recaptured for #326/#327: consolidation dry-run, apply and undo-supersede
+    # responses are now typed (+3).
+    assert len(api_models.RESPONSE_MODELS) == 311
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

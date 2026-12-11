@@ -267,14 +267,16 @@ def _draft(*, kind: str, object_type: str, action: str, object_id: Any,
 def _base_projection(conn: sqlite3.Connection, todo, *, item_id: str,
                      inbox_kind: str, evidence: Iterable[dict] | None = None,
                      detail: str | None = None,
-                     meta_extra: dict | None = None) -> InboxProjection:
+                     meta_extra: dict | None = None,
+                     title: str | None = None) -> InboxProjection:
     context = _context(todo)
     refs = (list(evidence) if evidence is not None
             else _context_evidence(todo, context))
     return InboxProjection(
         item_id=item_id,
         inbox_kind=inbox_kind,
-        title=str(getattr(todo, "title", "") or ""),
+        title=(title if title is not None
+               else str(getattr(todo, "title", "") or "")),
         detail=(detail if detail is not None
                 else _generic_detail(context, todo)),
         evidence=tuple(refs),
@@ -618,8 +620,15 @@ def _derive_lessons(conn: sqlite3.Connection) -> list[TodoDraft]:
     from . import memory as memory_service
 
     try:
+        # Only genuine pending submissions become the generic approval card.
+        # Consolidation-managed rows are excluded so an ambiguous submission
+        # shows up exactly once, as its ``lesson_consolidation`` exception card;
+        # a merged submission (status stays pending, lifecycle superseded) is
+        # likewise ineligible.
         lesson_rows = conn.execute(
             "SELECT * FROM lessons WHERE status='pending' "
+            "AND lifecycle='active' "
+            "AND COALESCE(consolidation_state,'')='' "
             "ORDER BY created_at").fetchall()
     except sqlite3.OperationalError:
         lesson_rows = []
@@ -970,6 +979,55 @@ _project_delegation = _simple_project("delegation")
 _project_task_review = _simple_project("review")
 _project_clarification = _simple_project("clarification")
 _project_lesson = _simple_project("lesson")
+
+
+def _project_lesson_consolidation(conn, todo) -> InboxProjection:
+    """One exception card per ambiguous consolidation cluster (L5, #324).
+
+    The title/detail/meta all come from the decision payload written by
+    ``lesson_consolidation.record_review_todo``; the frontend reuses the
+    existing ``lesson`` inbox card, so no new inbox kind is introduced.
+    """
+    context = _context(todo)
+    cluster_id = str(context.get("cluster_id") or todo.object_id)
+    score = context.get("score")
+    candidate_ids = [str(item) for item in (context.get("candidate_ids") or [])]
+    supersede_ids = [str(item) for item in (context.get("supersede_ids") or [])]
+    raw_fields = context.get("merged_fields")
+    merged_fields = dict(raw_fields) if isinstance(raw_fields, dict) else {}
+    reason = str(context.get("reason") or "")
+
+    parts: list[str] = []
+    if reason:
+        parts.append(reason)
+    if isinstance(score, (int, float)):
+        parts.append(f"相似度 {float(score):.3f}")
+    if candidate_ids:
+        parts.append(f"候选经验 {len(candidate_ids)} 条")
+    if supersede_ids:
+        parts.append("拟替换 " + ", ".join(supersede_ids))
+    if merged_fields:
+        parts.append("拟合并字段 " + ", ".join(sorted(merged_fields)))
+    detail = " · ".join(parts) or _generic_detail(context, todo) or (
+        "相似经验需要人工确认合并或替换")
+
+    meta = {
+        "cluster": {
+            "cluster_id": cluster_id,
+            "reason": reason,
+            "score": score,
+            "candidate_ids": candidate_ids,
+            "supersede_ids": supersede_ids,
+            "merged_fields": merged_fields,
+        },
+    }
+    return _base_projection(
+        conn, todo, item_id=f"lesson_consolidation:{todo.object_id}",
+        inbox_kind="lesson", detail=detail, meta_extra=meta,
+        title=str(getattr(todo, "title", "") or "") or (
+            f"经验整合例外 — {cluster_id}"))
+
+
 _project_proposal = _simple_project("proposal")
 _project_action = _simple_project("action")
 _project_rsi_candidate = _simple_project("rsi_candidate")
@@ -1316,6 +1374,12 @@ SOURCE_CATALOGUE: tuple[SourceDef, ...] = (
         derive=_derive_notices,
         project=_project_notice,
         terminal=_terminal_row("activities", task_column="task_id")),
+    SourceDef(
+        id="lesson_consolidation",
+        ownership=PRODUCER,
+        shapes=(TodoShape("l1_gate", "lesson_consolidation", "review",
+                          True, "lesson"),),
+        project=_project_lesson_consolidation),
     SourceDef(
         id="blocker_escalation",
         ownership=PRODUCER,

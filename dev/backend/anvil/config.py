@@ -495,6 +495,28 @@ LESSON_RETRIEVAL_MIN_SCORE = float(
 # 召回事件保留天数；写入时顺带清理更早事件，避免表无限增长。
 LESSON_RETRIEVAL_EVENT_RETENTION_DAYS = int(
     _env("ANVIL_LESSON_RETRIEVAL_EVENT_RETENTION_DAYS", "30"))
+# 共享经验整合（#322 L2）：shadow 只做决策与审计，enforce 才会由薄 apply 写库。
+# 回滚方式：环境变量 ANVIL_LESSON_CONSOLIDATION_MODE=shadow + 重启。
+# 不登记到 services.features.FLAGS：该表只接受布尔开关，而这里是
+# shadow|enforce 字符串模式，布尔转换会把模式误写成 True/False。
+LESSON_CONSOLIDATION_MODE = _env(
+    "ANVIL_LESSON_CONSOLIDATION_MODE", "shadow").strip().lower()
+# 相似度 >= auto_merge 才能自动合并/替换；[ambiguous, auto_merge) 进人工例外队列。
+LESSON_CONSOLIDATION_AUTO_MERGE_SCORE = float(
+    _env("ANVIL_LESSON_CONSOLIDATION_AUTO_MERGE_SCORE", "0.85"))
+LESSON_CONSOLIDATION_AMBIGUOUS_SCORE = float(
+    _env("ANVIL_LESSON_CONSOLIDATION_AMBIGUOUS_SCORE", "0.60"))
+# 每次池扫描的有界上限；留作按 repo 轮转的预算。
+LESSON_CONSOLIDATION_POOL_LIMIT = int(
+    _env("ANVIL_LESSON_CONSOLIDATION_POOL_LIMIT", "200"))
+LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS = int(
+    _env("ANVIL_LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS", "3600"))
+# #323 L3: enforce 模式下，质量门通过且判定为 new 的卡自动批准；默认开启。
+LESSON_CONSOLIDATION_AUTO_APPROVE = _env(
+    "ANVIL_LESSON_CONSOLIDATION_AUTO_APPROVE", "1") == "1"
+# #325: supersede 只能在可撤销窗口内回滚（默认 7 天）；超窗的历史替换拒绝撤销。
+LESSON_CONSOLIDATION_REVERT_WINDOW_SECONDS = int(
+    _env("ANVIL_LESSON_CONSOLIDATION_REVERT_WINDOW_SECONDS", "604800"))
 # Phase 1：主题知识库自动识别/创建；<50% 时在 task workspace 内建任务级知识库。
 KNOWLEDGE_REPO_CREATE_MODE = _env("ANVIL_KNOWLEDGE_REPO_CREATE_MODE", "auto")  # auto|suggest|off
 KNOWLEDGE_REPO_CREATE_THRESHOLD = float(

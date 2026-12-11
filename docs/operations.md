@@ -511,6 +511,50 @@ sqlite3 data/backups/anvil-pre-upgrade-YYYYMMDDTHHMMSSZ.db "PRAGMA integrity_che
 - 任务快照（`notes/knowledge/<task>/`）只对同一任务可见；普通 `notes/` 是 role scope，
   可跨任务复用。其它任务的快照不会进入本任务的 CIC/检索/投影。
 
+### 共享经验整合（lesson consolidation）
+
+相似/重复的共享经验由整合服务自动归类：精确重复不再新增行，近似卡自动合并或替换，
+只有歧义与跨仓建议进入 `lesson_consolidation` 例外队列（human 只看例外）。
+
+上线顺序（发布口径 v1.84.0）：
+
+1. **保持 shadow（默认）观察**。`ANVIL_LESSON_CONSOLIDATION_MODE=shadow` 时只写
+   append-only 审计（`action=lesson.consolidation`），不修改 `lessons` 任何行。
+2. **只读 dry-run 核对存量**：
+   ```bash
+   anvil lesson dry-run --repo <name> --limit 200 --json   # 零写入，按 repo 分组
+   ```
+3. **一次性存量整合（显式 human-only，enforce）**：
+   ```bash
+   anvil lesson consolidate --apply --repo <name> --limit 200 --json
+   ```
+   每次只处理一个有界切片（默认 `LESSON_CONSOLIDATION_POOL_LIMIT=200`，按
+   `(repo,id)` 轮转）；存量较大时重复执行直到 `scanned` 收敛。先跑 dry-run 核对差异。
+4. **转周期 job**：`scheduler_phases/maintenance.py` 每小时调用
+   `consolidate_pool`（`LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS=3600`），
+   同样受 pool limit 约束、按 repo 轮转。确认稳定后将
+   `ANVIL_LESSON_CONSOLIDATION_MODE=enforce` 作为长期默认。
+
+阈值与开关：
+
+| 配置 | 默认 | 含义 |
+| --- | --- | --- |
+| `ANVIL_LESSON_CONSOLIDATION_MODE` | `shadow` | `shadow` 只审计；`enforce` 执行合并/替换/自动批准 |
+| `ANVIL_LESSON_CONSOLIDATION_AUTO_APPROVE` | `1` | 质量门通过且无歧义的新卡自动批准 |
+| `ANVIL_LESSON_CONSOLIDATION_AUTO_MERGE_SCORE` | `0.85` | ≥ 0.85 自动合并/替换 |
+| `ANVIL_LESSON_CONSOLIDATION_AMBIGUOUS_SCORE` | `0.60` | 0.60–0.85 进例外队列；< 0.60 视为新卡 |
+| `ANVIL_LESSON_CONSOLIDATION_POOL_LIMIT` | `200` | 每次扫描的最大卡片数 |
+| `ANVIL_LESSON_CONSOLIDATION_POOL_INTERVAL_SECONDS` | `3600` | 周期 job 间隔 |
+
+约束与回滚：
+
+- 自动 supersede 仅限同 repo；跨 repo 只写 `needs_review` 链接建议。旧行永不物理删除。
+- 质量不完整的卡进入补全流程，补全并重新评估前不会自动批准。
+- 撤销一次 supersede：`POST /api/v1/lessons/{canonical_id}/undo-supersede`（human）。
+  旧卡恢复 `active` 且正文/字段不改写，canonical 标记
+  `lifecycle_reason=consolidation_rolled_back`。
+- 整合异常 fail-open：提交仍创建 pending 卡，审计记 `outcome=failed_open`。
+
 ### 重置
 
 - **不要直接删除 `anvil.db` 而保留 `agents/`**：状态与文件会不一致；
