@@ -994,8 +994,13 @@ def lesson_view(row, conn: sqlite3.Connection | None = None) -> dict:
 
     ``source_repo`` is resolved from ``source_task`` when a connection is
     available so the approval UI can offer "keep in the original repo".
+    ``fingerprint`` / ``dedup_key`` are storage identity, not display data;
+    they stay out of this public projection (and out of the HITL lesson
+    context snapshots).
     """
     d = dict(row)
+    d.pop("fingerprint", None)
+    d.pop("dedup_key", None)
     d["tags"] = jloads(d.pop("tags_json", "[]"), [])
     d["fields"] = _canonical_lesson_fields(
         jloads(d.pop("fields_json", "{}"), {}))

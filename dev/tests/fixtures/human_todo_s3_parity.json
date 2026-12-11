@@ -1617,6 +1617,10 @@
         "lesson"
       ]
     },
+    "lesson_consolidation": {
+      "derive_keys": [],
+      "item_id_prefixes": []
+    },
     "mention_reply": {
       "derive_keys": [
         [
