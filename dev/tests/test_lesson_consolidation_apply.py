@@ -29,7 +29,7 @@ from anvil import config, db, lesson_identity
 from anvil.services import human_todos as ht
 from anvil.services import lesson_consolidation, memory
 from anvil.services.human_todos import HumanTodoState
-from anvil.util import now_iso
+from anvil.util import ConflictError, now_iso
 from tests.lesson_fixtures import lesson_fields
 
 FIELDS = lesson_fields()
@@ -155,6 +155,29 @@ def test_update_merges_into_the_canonical_and_retires_the_submission(conn,
     assert text.count("- ") == 1
 
 
+def test_merged_submission_cannot_be_approved_back_to_life(conn, monkeypatch):
+    _insert(conn, "L-1", content=CONTENT, title="旧标题", tldr="旧摘要",
+            repo="repo-a", approved_at="2025-01-01T00:00:00+00:00")
+    _insert(conn, "L-2", content=NEW_CONTENT, title="新标题", tldr="新摘要",
+            repo="repo-a", status="pending")
+    monkeypatch.setattr(
+        lesson_consolidation, "lesson_similarity", lambda _a, _b: 0.90)
+
+    candidate = _candidate(lid="L-2")
+    decision = lesson_consolidation.plan_one(conn, candidate, mode="enforce")
+    lesson_consolidation.apply_decision(
+        conn, decision, candidate=candidate, commit=True)
+    assert _row(conn, "L-2")["lifecycle"] == "superseded"
+
+    with pytest.raises(ConflictError):
+        memory.approve_lesson(conn, "L-2")
+
+    retired = _row(conn, "L-2")
+    assert retired["status"] == "pending"
+    assert retired["lifecycle"] == "superseded"
+    assert retired["superseded_by"] == "L-1"
+
+
 def test_update_approves_a_pending_canonical_once_it_is_complete(conn,
                                                                 monkeypatch):
     _insert(conn, "L-1", content=CONTENT, repo="repo-a", status="pending",
@@ -224,6 +247,28 @@ def test_supersede_links_every_old_card_to_the_canonical_in_one_go(conn):
     assert text.count("- ") == 1
 
 
+def test_supersede_releases_the_old_dedup_key_for_resubmission(conn,
+                                                               monkeypatch):
+    _insert(conn, "L-NEW", content=NEW_CONTENT, repo="repo-a")
+    _insert(conn, "L-OLD1", content=CONTENT, repo="repo-a")
+    lesson_consolidation.apply_decision(
+        conn, _supersede_decision(olds=("L-OLD1",)),
+        candidate=_candidate(lid="L-NEW"), commit=True)
+    assert _row(conn, "L-OLD1")["dedup_key"] is None
+
+    # Re-submitting the superseded body must create a fresh row instead of
+    # colliding with the retired card's unique key or silently returning it.
+    monkeypatch.setattr(
+        lesson_consolidation, "lesson_similarity", lambda _a, _b: 0.0)
+    created = memory.create_lesson(
+        conn, CONTENT, [], repo="repo-a", title="重新提交",
+        tldr="同样的结论再次提交", fields=FIELDS)
+
+    assert created.get("deduped") is not True
+    assert created["id"] != "L-OLD1"
+    assert _row(conn, "L-OLD1")["lifecycle"] == "superseded"
+
+
 def test_supersede_never_touches_a_cross_repo_card(conn):
     _insert(conn, "L-NEW", content=NEW_CONTENT, repo="repo-a")
     _insert(conn, "L-FAR", content=CONTENT, repo="repo-b")
@@ -283,6 +328,21 @@ def test_undo_supersede_is_idempotent_for_already_rolled_back_merges(conn):
     assert first["restored_ids"] == ["L-OLD1"]
     assert second["restored_ids"] == []
     assert _row(conn, "L-OLD1")["lifecycle"] == "active"
+
+
+def test_undo_supersede_rejects_a_supersede_outside_the_revert_window(conn):
+    _insert(conn, "L-NEW", content=NEW_CONTENT, repo="repo-a")
+    _insert(conn, "L-OLD1", content=CONTENT, repo="repo-a")
+    lesson_consolidation.apply_decision(
+        conn, _supersede_decision(olds=("L-OLD1",)),
+        candidate=_candidate(lid="L-NEW"), commit=True)
+
+    with pytest.raises(ConflictError):
+        lesson_consolidation.undo_supersede(
+            conn, "L-NEW", now="2030-01-01T00:00:00+00:00")
+
+    assert _row(conn, "L-OLD1")["lifecycle"] == "superseded"
+    assert _row(conn, "L-NEW")["lifecycle"] == "active"
 
 
 # -- needs_review ----------------------------------------------------------

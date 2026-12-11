@@ -26,7 +26,7 @@ import json
 import pytest
 
 from anvil import config, db, lesson_identity
-from anvil.services import lesson_consolidation, memory
+from anvil.services import human_todos, lesson_consolidation, memory
 from anvil.util import now_iso
 from tests.lesson_fixtures import lesson_fields
 
@@ -162,6 +162,33 @@ def test_ambiguous_match_creates_exactly_one_exception_card(conn, monkeypatch):
         "SELECT COUNT(*) FROM human_todos "
         "WHERE source='lesson_consolidation'").fetchone()[0]
     assert cards == 1
+
+
+def test_ambiguous_submission_produces_only_the_exception_card(conn,
+                                                               monkeypatch):
+    _pin_similarity(monkeypatch, 0.70)
+    _insert(conn, "L-OLD", content=CONTENT, repo="repo-a",
+            approved_at="2025-01-01T00:00:00+00:00")
+
+    created = memory.create_lesson(
+        conn, NEAR, [], repo="repo-a", title="歧义提交", tldr="需要人工确认",
+        fields=FIELDS)
+    assert created["status"] == "pending"
+    assert _row(conn, created["id"])["consolidation_state"] == "needs_review"
+
+    # The scheduled sync materializes the swept generic lesson source. The
+    # consolidation-managed submission must not add a second card on top of its
+    # exception card.
+    human_todos.sync(conn)
+    generic = conn.execute(
+        "SELECT COUNT(*) FROM human_todos WHERE source='lesson' AND state=?",
+        (human_todos.HumanTodoState.OPEN.value,)).fetchone()[0]
+    exceptions = conn.execute(
+        "SELECT COUNT(*) FROM human_todos "
+        "WHERE source='lesson_consolidation' AND state=?",
+        (human_todos.HumanTodoState.OPEN.value,)).fetchone()[0]
+    assert generic == 0
+    assert exceptions == 1
 
 
 # -- 4. quality-complete new -----------------------------------------------

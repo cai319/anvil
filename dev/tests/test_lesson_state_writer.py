@@ -33,8 +33,17 @@ def _pending(conn) -> str:
 def test_lessons_has_one_canonical_runtime_writer():
     entry = state_writers.entry("lessons")
     assert entry["modules"] == ("anvil.services.memory",)
-    assert entry["writer"] == "anvil.services.memory._transition_lesson"
+    assert entry["writer"] == "anvil.services.memory"
     assert "recall_count" in entry["state_columns"]
+    # #321/#324: identity and the consolidation exception marker are persistent
+    # columns with the same single writer; consolidation must use the memory
+    # seams rather than UPDATE the columns itself.
+    for column in ("fingerprint", "dedup_key", "consolidation_state"):
+        assert column in entry["state_columns"]
+        assert column in entry["columns"]
+    for seam in ("set_lesson_identity", "clear_lesson_dedup_key",
+                 "set_lesson_consolidation_state"):
+        assert callable(getattr(memory, seam, None))
 
 
 def test_transition_helper_rejects_a_stale_where_clause(conn):

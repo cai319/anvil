@@ -34,7 +34,7 @@ DISTINCT = "发布前演练数据库迁移脚本的回滚步骤，确认可以�
 
 def _insert(conn, lid, *, content, title="标题", tldr="摘要", repo="repo-a",
             status="approved", lifecycle="active", fields=None, tags=None,
-            created_at=None, approved_at=None) -> None:
+            created_at=None, approved_at=None, dedup=True) -> None:
     fields = dict(FIELDS) if fields is None else fields
     fp = lesson_identity.fingerprint(content, fields)
     conn.execute(
@@ -46,7 +46,7 @@ def _insert(conn, lid, *, content, title="标题", tldr="摘要", repo="repo-a",
          json.dumps(fields, ensure_ascii=False),
          json.dumps(tags or [], ensure_ascii=False), None, None, repo, status,
          lifecycle, created_at or now_iso(), approved_at, fp,
-         f"{repo}:{fp}"),
+         f"{repo}:{fp}" if dedup else None),
     )
     conn.commit()
 
@@ -218,6 +218,50 @@ def test_enforce_pool_routes_ambiguous_matches_to_one_exception_queue(
     assert todos >= 1
 
 
+def test_enforce_pool_retires_a_legacy_exact_duplicate_into_the_canonical(
+        conn, monkeypatch):
+    monkeypatch.setattr(config, "LESSON_CONSOLIDATION_MODE", "enforce")
+    # Legacy rows: same exact identity but NULL dedup_key, so the unique index
+    # never fired and both stayed active.
+    _insert(conn, "L-1", content=CONTENT, approved_at="2025-01-01T00:00:00",
+            dedup=False)
+    _insert(conn, "L-2", content=CONTENT, approved_at="2025-02-01T00:00:00",
+            dedup=False)
+
+    result = lesson_consolidation.consolidate_pool(conn)
+
+    rows = {row["id"]: row for row in conn.execute(
+        "SELECT id, status, lifecycle, superseded_by, dedup_key FROM lessons")}
+    active = [lid for lid, row in rows.items() if row["lifecycle"] == "active"]
+    retired = [lid for lid, row in rows.items() if row["lifecycle"] == "superseded"]
+    assert active == ["L-2"]  # newer card is the canonical
+    assert retired == ["L-1"]
+    assert rows["L-1"]["superseded_by"] == "L-2"
+    assert rows["L-1"]["dedup_key"] is None
+    assert result["applied"] == 1
+    payload = [row for row in _audit(conn)
+               if row["lesson_id"] == "L-1" and row["decision"] == "duplicate"]
+    assert payload and payload[-1]["outcome"] == "deduped"
+    assert payload[-1]["merged_from"] == ["L-1"]
+
+
+def test_dry_run_proposes_the_legacy_duplicate_retirement(conn):
+    _insert(conn, "L-1", content=CONTENT, approved_at="2025-01-01T00:00:00",
+            dedup=False)
+    _insert(conn, "L-2", content=CONTENT, approved_at="2025-02-01T00:00:00",
+            dedup=False)
+    before = _lessons(conn)
+
+    report = lesson_consolidation.dry_run_report(conn)
+
+    assert _lessons(conn) == before
+    assert report["writes"] == 0
+    clusters = report["repos"][0]["clusters"]
+    duplicate = next(row for row in clusters if row["action"] == "duplicate")
+    assert duplicate["retire_ids"] == ["L-1"]
+    assert duplicate["merged_fields"] == {}
+
+
 def test_enforce_pool_never_supersedes_across_repos(conn, monkeypatch):
     monkeypatch.setattr(config, "LESSON_CONSOLIDATION_MODE", "enforce")
     _same_repo_score(monkeypatch, repo="repo-a")
@@ -261,6 +305,13 @@ def test_dry_run_report_groups_clusters_per_repo_without_writing(
     assert set(repos) == {"repo-a", "repo-b"}
     repo_a_actions = {row["action"] for row in repos["repo-a"]["clusters"]}
     assert repo_a_actions & {"update", "supersede"}
+    # #326: each cluster carries the merge proposal and supersede/retire ids.
+    for row in repos["repo-a"]["clusters"]:
+        assert "merged_fields" in row
+        assert "supersede_ids" in row
+        assert "retire_ids" in row
+        if row["action"] in ("update", "supersede"):
+            assert row["merged_fields"]
     repo_b = repos["repo-b"]["clusters"]
     assert len(repo_b) == 1
     assert repo_b[0]["action"] == "new"

@@ -620,8 +620,15 @@ def _derive_lessons(conn: sqlite3.Connection) -> list[TodoDraft]:
     from . import memory as memory_service
 
     try:
+        # Only genuine pending submissions become the generic approval card.
+        # Consolidation-managed rows are excluded so an ambiguous submission
+        # shows up exactly once, as its ``lesson_consolidation`` exception card;
+        # a merged submission (status stays pending, lifecycle superseded) is
+        # likewise ineligible.
         lesson_rows = conn.execute(
             "SELECT * FROM lessons WHERE status='pending' "
+            "AND lifecycle='active' "
+            "AND COALESCE(consolidation_state,'')='' "
             "ORDER BY created_at").fetchall()
     except sqlite3.OperationalError:
         lesson_rows = []

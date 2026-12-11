@@ -229,6 +229,30 @@ def test_duplicate_cards_are_deduped_by_title_and_fingerprint(conn, monkeypatch)
     assert text.count("DEDUPEMARKER") == 1
 
 
+def test_retrieval_dedupe_keeps_the_narrow_lesson_plus_content_identity(
+        conn, monkeypatch):
+    """#322 must not widen retrieval's dedupe key to every canonical field.
+
+    The two cards share title, content and ``fields.lesson`` but differ in
+    another canonical field; retrieval historically deduped them, and the
+    similarity seam must preserve that behaviour.
+    """
+    monkeypatch.setattr(config, "LESSON_RETRIEVAL_MODE", "relevance")
+    task = _create_task(conn)
+    lesson_text = "DEDUPENARROW 先验证算法白名单"
+    _insert_lesson(
+        conn, "NARROW-A", title="JWT 算法白名单校验",
+        content="DEDUPENARROW",
+        fields={**FIELDS, "lesson": lesson_text, "use_when": "场景 A"})
+    _insert_lesson(
+        conn, "NARROW-B", title="JWT 算法白名单校验",
+        content="DEDUPENARROW",
+        fields={**FIELDS, "lesson": lesson_text, "use_when": "场景 B"})
+
+    text = _packet_text(conn, task["id"])
+    assert text.count("DEDUPENARROW") == 1
+
+
 def test_verbatim_counterexample_phrase_in_task_excludes_card(conn, monkeypatch):
     monkeypatch.setattr(config, "LESSON_RETRIEVAL_MODE", "relevance")
     task = _create_task(conn, description="本次要迁移 legacy schema")

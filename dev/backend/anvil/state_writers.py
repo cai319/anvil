@@ -294,23 +294,30 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "tests": ("tests/test_schema_version.py",),
     },
     "lessons": {
-        "writer": "anvil.services.memory._transition_lesson",
+        "writer": "anvil.services.memory",
         "modules": ("anvil.services.memory",),
         "columns": ("status", "lifecycle", "lifecycle_reason", "superseded_by",
-                    "archived_at", "recall_count", "last_recall_at"),
+                    "archived_at", "recall_count", "last_recall_at",
+                    "fingerprint", "dedup_key", "consolidation_state"),
         "state_columns": ("status", "lifecycle", "lifecycle_reason",
                           "superseded_by", "archived_at", "recall_count",
-                          "last_recall_at"),
-        "fact": "lesson approval outcome + active/archived/superseded lifecycle "
-                "and relevance recall counters",
+                          "last_recall_at", "fingerprint", "dedup_key",
+                          "consolidation_state"),
+        "fact": "lesson approval outcome + active/archived/superseded lifecycle, "
+                "exact identity (fingerprint/dedup_key), the consolidation "
+                "needs_review marker and relevance recall counters",
         "guard": "CAS via _transition_lesson: UPDATE ... WHERE id=? AND "
                  "status=? AND lifecycle=?; only pending->approved, "
-                 "active->archived|superseded, archived->active; recall counters "
-                 "increment only for relevance candidates (never legacy-only "
-                 "injection)",
+                 "active->archived|superseded, archived->active; identity "
+                 "columns are written only via set_lesson_identity/"
+                 "clear_lesson_dedup_key; consolidation_state only via "
+                 "set_lesson_consolidation_state (consolidation calls these "
+                 "seams, never the columns); recall counters increment only for "
+                 "relevance candidates (never legacy-only injection)",
         "tests": (
             "tests/test_lesson_state_writer.py",
             "tests/test_lesson_retrieval.py",
+            "tests/test_lesson_consolidation_apply.py",
         ),
     },
     "activities": {
