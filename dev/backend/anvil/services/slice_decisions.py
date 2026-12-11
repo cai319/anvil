@@ -302,6 +302,12 @@ def answer(conn: sqlite3.Connection, decision_id: str, *,
         (jdumps(payload), answered_by, now, decision_id))
     if cur.rowcount != 1:
         raise InvalidQuestions(f"decision {decision_id} is no longer pending")
+    # Close the inbox card in the same transaction instead of waiting for the
+    # next sync tick (S6 close contract).
+    from . import human_todo_sources
+    human_todo_sources.close(
+        conn, "slice_decision", object_id=decision_id, action="answer",
+        by=answered_by, note="decision_answered")
     conn.commit()
     return get(conn, decision_id)  # type: ignore[return-value]
 

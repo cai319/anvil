@@ -113,9 +113,9 @@ def transition_candidate(conn: sqlite3.Connection, candidate_id: str,
         raise ConflictError("candidate status changed; refresh")
     if current.get("kind") == "strategy" and status in (
             "rejected", "inconclusive", "superseded", "rolled_back"):
-        from . import human_todos
-        human_todos.resolve_key(
-            conn, "rsi_candidate", candidate_id, "approve",
+        from . import human_todo_sources
+        human_todo_sources.close(
+            conn, "rsi_candidate", object_id=candidate_id, action="approve",
             by=decided_by or "system", note=f"candidate_{status}")
     conn.commit()
     return get_candidate(conn, candidate_id)  # type: ignore[return-value]

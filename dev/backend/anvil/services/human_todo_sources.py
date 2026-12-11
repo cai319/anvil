@@ -1405,3 +1405,49 @@ def validate(source: str | SourceDef, shape: TodoShape) -> TodoShape:
     raise ValueError(
         f"human todo shape {key} is not declared by source "
         f"{definition.id!r}; declared shapes: {allowed}")
+
+
+def close(conn: sqlite3.Connection, source_id: str | SourceDef, *,
+          object_id: Any, action: str, by: str = "human",
+          note: str | None = None) -> bool:
+    """Close the human todo a business action just completed.
+
+    The catalogue is the single close seam: validate the source and its
+    declared ``(kind, object_type, action)`` shape, resolve the keyed todo
+    idempotently, then run the descriptor's optional ``close`` side effect.
+    An absent or already-closed todo is a no-op, not an error. The caller owns
+    the transaction; this helper never commits.
+    """
+    definition = get(source_id) if isinstance(source_id, str) else source_id
+    if definition is None:
+        raise ValueError(f"unknown human todo source {source_id!r}")
+    action = str(action)
+    object_id = str(object_id)
+    candidates = [shape for shape in definition.shapes
+                  if shape.action == action]
+    if not candidates:
+        allowed = sorted({shape.action for shape in definition.shapes})
+        raise ValueError(
+            f"source {definition.id!r} does not declare action {action!r}; "
+            f"declared actions: {allowed}")
+    from . import human_todos
+
+    todo = None
+    for shape in candidates:
+        candidate = human_todos.get(
+            conn, (shape.object_type, object_id, action))
+        if candidate is None:
+            continue
+        # Validate the persisted row too, so a legacy or mismatched kind can
+        # never be closed through the wrong source.
+        validate(definition, TodoShape(
+            _kind_value(candidate), candidate.object_type, candidate.action))
+        todo = candidate
+        break
+    if todo is None or todo.state is not human_todos.HumanTodoState.OPEN:
+        return False
+    resolved = human_todos.resolve(
+        conn, todo.id, by=str(by or "human"), note=note)
+    if definition.close is not None:
+        definition.close(conn, resolved, by=str(by or "human"), note=note)
+    return True
