@@ -40,6 +40,11 @@ def _invalidate_repo_catalog() -> None:
         pass
 
 
+def invalidate_repo_catalog() -> None:
+    """Public seam for the non-fatal repo-catalog cache invalidation."""
+    _invalidate_repo_catalog()
+
+
 # ---- MEMORY.md / notes ----------------------------------------------------
 
 
@@ -994,13 +999,15 @@ def lesson_view(row, conn: sqlite3.Connection | None = None) -> dict:
 
     ``source_repo`` is resolved from ``source_task`` when a connection is
     available so the approval UI can offer "keep in the original repo".
-    ``fingerprint`` / ``dedup_key`` are storage identity, not display data;
-    they stay out of this public projection (and out of the HITL lesson
-    context snapshots).
+    ``fingerprint`` / ``dedup_key`` are storage identity and
+    ``consolidation_state`` is an internal exception marker, not display data;
+    they stay out of this public projection (and out of the HITL lesson context
+    snapshots).
     """
     d = dict(row)
     d.pop("fingerprint", None)
     d.pop("dedup_key", None)
+    d.pop("consolidation_state", None)
     d["tags"] = jloads(d.pop("tags_json", "[]"), [])
     d["fields"] = _canonical_lesson_fields(
         jloads(d.pop("fields_json", "{}"), {}))
@@ -1100,6 +1107,11 @@ def _transition_lesson(
     return conn.execute(sql, params).rowcount > 0
 
 
+def transition_lesson(conn: sqlite3.Connection, lid: str, **kwargs) -> bool:
+    """Public seam for the CAS lesson lifecycle writer (non-committing)."""
+    return _transition_lesson(conn, lid, **kwargs)
+
+
 def _resolve_lesson_repo(conn: sqlite3.Connection, repo: str | None,
                          source_task: str | None) -> str:
     """归属优先级：显式 repo（含 shared）> 来源任务 repo > shared。"""
@@ -1115,13 +1127,51 @@ def _resolve_lesson_repo(conn: sqlite3.Connection, repo: str | None,
     return "shared"
 
 
+def _lesson_identity_values(repo: str, text: str,
+                            fields: dict | None) -> tuple[str, str]:
+    """The one place that computes ``(fingerprint, dedup_key)`` for a lesson."""
+    return lesson_identity.identity(repo, text, fields)
+
+
+def set_lesson_identity(conn: sqlite3.Connection, lid: str, *,
+                        repo: str, content: str,
+                        fields: dict | None = None) -> tuple[str, str]:
+    """Canonical writer for ``lessons.fingerprint`` / ``dedup_key``.
+
+    Consolidation calls this instead of touching the identity columns directly;
+    the caller owns the transaction.
+    """
+    fingerprint, dedup_key = _lesson_identity_values(repo, content, fields)
+    conn.execute(
+        "UPDATE lessons SET fingerprint=?, dedup_key=? WHERE id=?",
+        (fingerprint, dedup_key, str(lid)))
+    return fingerprint, dedup_key
+
+
+def clear_lesson_dedup_key(conn: sqlite3.Connection, lid: str) -> None:
+    """Release a lesson's repo-scoped exact key (non-committing)."""
+    conn.execute("UPDATE lessons SET dedup_key=NULL WHERE id=?", (str(lid),))
+
+
+def set_lesson_consolidation_state(conn: sqlite3.Connection, lid: str,
+                                   state: str | None) -> None:
+    """Mark a submission as consolidation-managed (non-committing).
+
+    Used for ``needs_review`` submissions so the swept generic ``lesson`` card
+    can exclude them while the submission stays pending + active.
+    """
+    conn.execute(
+        "UPDATE lessons SET consolidation_state=? WHERE id=?",
+        (None if state is None else str(state), str(lid)))
+
+
 def _insert_lesson_row(
     conn: sqlite3.Connection, *, lid: str, text: str, title: str, tldr: str,
     normalized_fields: dict, tags: list[str], source_task: str | None,
     source_role: str | None, repo: str,
 ) -> None:
     """Insert one pending lesson row; the caller owns the transaction."""
-    fingerprint, dedup_key = lesson_identity.identity(
+    fingerprint, dedup_key = _lesson_identity_values(
         repo, text, normalized_fields)
     conn.execute(
         "INSERT INTO lessons (id, content, title, tldr, fields_json, tags_json, "
@@ -1131,6 +1181,24 @@ def _insert_lesson_row(
          source_task, source_role, repo, "pending", now_iso(),
          fingerprint, dedup_key),
     )
+
+
+def _restore_lesson_submission(
+    conn: sqlite3.Connection, *, lid: str, text: str, title: str, tldr: str,
+    normalized_fields: dict, tags: list[str], source_task: str | None,
+    source_role: str | None, repo: str,
+) -> None:
+    """Re-insert the pending submission after a rolled-back apply/approval.
+
+    The insert and the failed writer share one transaction; a rollback may have
+    removed the just-inserted row, so restore it exactly once.
+    """
+    if conn.execute("SELECT 1 FROM lessons WHERE id=?", (lid,)).fetchone():
+        return
+    _insert_lesson_row(
+        conn, lid=lid, text=text, title=title, tldr=tldr,
+        normalized_fields=normalized_fields, tags=tags,
+        source_task=source_task, source_role=source_role, repo=repo)
 
 
 def _lesson_candidate(*, text: str, title: str, tldr: str,
@@ -1149,7 +1217,8 @@ def _lesson_candidate(*, text: str, title: str, tldr: str,
         "repo": repo,
         "status": "pending",
         "lifecycle": "active",
-        "fingerprint": lesson_identity.fingerprint(text, normalized_fields),
+        "fingerprint": _lesson_identity_values(
+            repo, text, normalized_fields)[0],
     }
 
 
@@ -1269,12 +1338,10 @@ def _create_lesson_enforced(
             # Approval shares the insert transaction; drop any partial write and
             # restore the pending submission so nothing is lost.
             conn.rollback()
-            if conn.execute("SELECT 1 FROM lessons WHERE id=?",
-                            (lid,)).fetchone() is None:
-                _insert_lesson_row(
-                    conn, lid=lid, text=text, title=title, tldr=tldr,
-                    normalized_fields=normalized_fields, tags=tags,
-                    source_task=source_task, source_role=source_role, repo=repo)
+            _restore_lesson_submission(
+                conn, lid=lid, text=text, title=title, tldr=tldr,
+                normalized_fields=normalized_fields, tags=tags,
+                source_task=source_task, source_role=source_role, repo=repo)
             outcome, warning = "pending_auto_approve_failed", str(exc)
         else:
             outcome = "auto_approved"
@@ -1293,13 +1360,10 @@ def _create_lesson_enforced(
                     by="system", outcome=outcome)
             except Exception as exc:  # noqa: BLE001 -- fail-open to pending
                 conn.rollback()
-                if conn.execute("SELECT 1 FROM lessons WHERE id=?",
-                                (lid,)).fetchone() is None:
-                    _insert_lesson_row(
-                        conn, lid=lid, text=text, title=title, tldr=tldr,
-                        normalized_fields=normalized_fields, tags=tags,
-                        source_task=source_task, source_role=source_role,
-                        repo=repo)
+                _restore_lesson_submission(
+                    conn, lid=lid, text=text, title=title, tldr=tldr,
+                    normalized_fields=normalized_fields, tags=tags,
+                    source_task=source_task, source_role=source_role, repo=repo)
                 outcome, warning = "apply_failed", str(exc)
                 conn.commit()
                 _invalidate_repo_catalog()
@@ -1459,7 +1523,7 @@ def update_lesson(conn: sqlite3.Connection, lid: str, *, content: str | None = N
         final_content = updates.get("content", lesson.get("content") or "")
         final_fields = (new_fields if new_fields is not None
                         else lesson.get("fields") or {})
-        fingerprint, dedup_key = lesson_identity.identity(
+        fingerprint, dedup_key = _lesson_identity_values(
             final_repo, final_content, final_fields)
         updates["fingerprint"] = fingerprint
         updates["dedup_key"] = dedup_key
@@ -1589,6 +1653,13 @@ def _approve_lesson_tx(conn: sqlite3.Connection, lid: str,
     row = conn.execute("SELECT * FROM lessons WHERE id=?", (lid,)).fetchone()
     if row is None:
         return None
+    # A merged/retired submission keeps status='pending' (the contract preserves
+    # the old row and points superseded_by at the canonical), so it must never be
+    # approvable: otherwise approval would resurrect it and clear superseded_by.
+    if (str(row["lifecycle"] or "active") != "active"
+            or str(row["superseded_by"] or "").strip()):
+        raise ConflictError(
+            "retired or superseded lessons cannot be approved")
     lesson = _lesson_row(row, conn)
     if lesson["status"] == "approved":
         from . import human_todo_sources
@@ -1636,6 +1707,20 @@ def _approve_lesson_tx(conn: sqlite3.Connection, lid: str,
     human_todo_sources.close(conn, "lesson", object_id=lid, action="approve",
                              by=by, note=note)
     return get_lesson(conn, lid)
+
+
+def approve_lesson_tx(conn: sqlite3.Connection, lid: str,
+                      replaces_lesson_id: str | None = None, *,
+                      by: str = "human",
+                      note: str = "lesson_approved") -> dict | None:
+    """Public seam for the non-committing approval writer.
+
+    Consolidation auto-approval commits the insert and approval together, so it
+    must call this (the caller owns the transaction) rather than the committing
+    :func:`approve_lesson`.
+    """
+    return _approve_lesson_tx(
+        conn, lid, replaces_lesson_id, by=by, note=note)
 
 
 def approve_lesson(conn: sqlite3.Connection, lid: str,
@@ -1764,6 +1849,11 @@ _lesson_line = lesson_files.lesson_line
 _atomic_write_text = lesson_files.atomic_write_text
 rebuild_lesson_file = lesson_files.rebuild_lesson_file
 _rebuild_lesson_file_safe = lesson_files.rebuild_lesson_file_safe
+
+
+def rebuild_lesson_file_safe(conn: sqlite3.Connection, repo: str) -> None:
+    """Public seam for the non-fatal ``lessons.md`` projection rebuild."""
+    return lesson_files.rebuild_lesson_file_safe(conn, repo)
 _lesson_repos_with_files = lesson_files.lesson_repos_with_files
 rebuild_all_lesson_files = lesson_files.rebuild_all_lesson_files
 

@@ -1,22 +1,25 @@
-"""Lesson consolidation core (#322, L2): similarity seam + decisions.
+"""Lesson consolidation (#322/#324/#325/#326/#327): plan, apply and roll back.
 
-This layer is deliberately read-only with respect to ``lessons``. It answers
-"what should happen to this candidate?" by comparing it with the pending +
-active pool and returning a frozen :class:`ConsolidationDecision`. In ``shadow``
-mode every decision is also appended to the audit ledger so the rollout can be
-reviewed before any writer is wired in.
+The deep module answers "what should happen to this candidate?" by comparing it
+with the pending + active pool and returning a frozen
+:class:`ConsolidationDecision`. ``plan_one`` / ``plan_pool`` stay read-only with
+respect to ``lessons``; ``apply_decision`` is the thin writer over the existing
+``memory`` providers. The pool job (``consolidate_pool``) plans and applies a
+bounded, repo-rotating slice; ``dry_run_report`` reviews the same plan with zero
+writes; ``undo_supersede`` reverses a consolidation replacement inside its
+configured revert window.
 
 The decision vocabulary is:
 
-``duplicate``     exact identity already exists in the same repo (no new row)
+``duplicate``     exact identity already exists in the same repo (no new row;
+                  pool passes retire the legacy duplicate into the canonical)
 ``update``        merge the candidate into an existing canonical card
 ``supersede``     the candidate is the stronger/newer card; replace the old one
 ``needs_review``  ambiguous similarity or a cross-repo link suggestion
 ``new``           no similar lesson above the ambiguous threshold
 
-``supersede`` is only planned inside one repo; cross-repo matches are reported
-as link suggestions and never auto-supersede. Applying decisions (memory
-writers, exception cards, ``superseded_by``) belongs to later tickets.
+``supersede`` is only applied inside one repo; cross-repo matches are reported
+as link suggestions and never auto-supersede.
 """
 from __future__ import annotations
 
@@ -24,21 +27,27 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from .. import config, lesson_identity
-from ..util import ConflictError, jdumps, jloads, now_iso
+from ..lesson_identity import _has_value, _text
+from ..util import (ConflictError, jdumps, jloads, now_iso, parse_utc,
+                    seconds_since)
 from . import knowledge_card, ledger
 from .lesson_retrieval import lesson_similarity, normalize_text
 
 ACTIONS = ("duplicate", "update", "supersede", "new", "needs_review")
 MODES = ("shadow", "enforce")
 CONSOLIDATION_AUDIT_ACTION = "lesson.consolidation"
+# An unpersisted draft has no timestamp yet; it sorts as the newest card.
+_UNPERSISTED_STAMP = "￿"
 
 
 @dataclass(frozen=True)
 class ConsolidationDecision:
     """Pure, explainable plan for one lesson candidate.
 
-    ``merged_fields`` is deterministic proposal data (title/tldr/content/tags/
-    fields plus per-key provenance); it is never written by this module.
+    Planning never mutates ``lessons``. ``merged_fields`` is deterministic
+    proposal data (title/tldr/content/tags/fields plus per-key provenance) that
+    :func:`apply_decision` writes onto the canonical card when the action is
+    applied in enforce mode.
     """
 
     action: str
@@ -50,7 +59,7 @@ class ConsolidationDecision:
     mode: str = "shadow"
 
 
-def _mode(value: str | None = None) -> str:
+def _resolve_mode(value: str | None = None) -> str:
     mode = str(
         value if value is not None else config.LESSON_CONSOLIDATION_MODE
     ).strip().lower()
@@ -74,34 +83,12 @@ def _label(lesson) -> str:
 def _stamp(lesson) -> str:
     value = ((lesson or {}).get("approved_at")
              or (lesson or {}).get("created_at"))
-    # An unpersisted draft has no timestamp yet; it sorts as the newest card.
-    return str(value) if value else "\uffff"
+    return str(value) if value else _UNPERSISTED_STAMP
 
 
 def _live(lesson) -> bool:
     return (str((lesson or {}).get("status") or "") == "approved"
             and str((lesson or {}).get("lifecycle") or "active") == "active")
-
-
-def _has_value(value) -> bool:
-    if value is None:
-        return False
-    if isinstance(value, str):
-        return bool(value.strip())
-    if isinstance(value, (list, tuple, dict, set)):
-        return bool(value)
-    return True
-
-
-def _text(value) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, (list, tuple)):
-        return " ".join(_text(item) for item in value if _text(item))
-    if isinstance(value, dict):
-        return " ".join(
-            f"{key} {_text(val)}" for key, val in value.items() if _text(val))
-    return str(value).strip()
 
 
 def _canonical_fields(lesson) -> dict:
@@ -400,7 +387,7 @@ def _payload(decision: ConsolidationDecision | None, candidate: dict, *,
         "lesson_id": _lesson_id(candidate),
         "repo": _repo(candidate),
         "reason": decision.reason if decision else "",
-        "mode": decision.mode if decision else _mode(),
+        "mode": decision.mode if decision else _resolve_mode(),
         "outcome": outcome,
         "warning": warning,
     }
@@ -417,7 +404,7 @@ def _emit(conn: sqlite3.Connection, decision: ConsolidationDecision | None,
         now=now_iso())
 
 
-def _record(conn: sqlite3.Connection, decision: ConsolidationDecision,
+def _record_shadow(conn: sqlite3.Connection, decision: ConsolidationDecision,
             candidate: dict, *, commit: bool) -> None:
     """Append one audit row in shadow mode; never touches ``lessons``."""
     if decision.mode != "shadow":
@@ -455,7 +442,7 @@ def record_failure(conn: sqlite3.Connection, candidate: dict, error,
 
 def mode() -> str:
     """Resolved consolidation mode (``shadow`` | ``enforce``)."""
-    return _mode()
+    return _resolve_mode()
 
 
 def quality_gate(lesson) -> tuple[bool, tuple[str, ...]]:
@@ -484,10 +471,10 @@ def reevaluate_pending(conn: sqlite3.Connection, lesson: dict, *,
 
     Enforce mode only. A card that is now complete and still decides ``new`` is
     auto-approved (when ``LESSON_CONSOLIDATION_AUTO_APPROVE`` is on);
-    ``update``/``supersede``/``needs_review`` are applied through
+    ``duplicate``/``update``/``supersede``/``needs_review`` are applied through
     :func:`apply_decision`; any other outcome is audited and left pending.
     """
-    resolved = _mode(mode)
+    resolved = _resolve_mode(mode)
     if resolved != "enforce":
         return None
     lid = _lesson_id(lesson)
@@ -499,7 +486,7 @@ def reevaluate_pending(conn: sqlite3.Connection, lesson: dict, *,
     ready, _reasons = quality_gate(lesson)
     if decision.action == "new" and ready and config.LESSON_CONSOLIDATION_AUTO_APPROVE:
         try:
-            memory_service._approve_lesson_tx(
+            memory_service.approve_lesson_tx(
                 conn, lid, by="system", note="lesson_auto_approved")
         except Exception as exc:  # fail-open: keep the pending card
             conn.rollback()
@@ -508,13 +495,13 @@ def reevaluate_pending(conn: sqlite3.Connection, lesson: dict, *,
                             warning=str(exc), commit=True)
             return decision
         conn.commit()
-        memory_service._invalidate_repo_catalog()
-        memory_service._rebuild_lesson_file_safe(
+        memory_service.invalidate_repo_catalog()
+        memory_service.rebuild_lesson_file_safe(
             conn, str(lesson.get("repo") or "shared"))
         record_decision(conn, decision, lesson, outcome="auto_approved",
                         commit=True)
         return decision
-    if decision.action in ("update", "supersede", "needs_review"):
+    if decision.action in _APPLY_HANDLERS:
         try:
             applied = apply_decision(conn, decision, candidate=lesson,
                                      by="system")
@@ -524,11 +511,11 @@ def reevaluate_pending(conn: sqlite3.Connection, lesson: dict, *,
                             warning=str(exc), commit=True)
             return decision
         conn.commit()
-        memory_service._invalidate_repo_catalog()
+        memory_service.invalidate_repo_catalog()
         for affected in sorted(
                 {str(item or "shared")
                  for item in (applied.get("repos") or ())}):
-            memory_service._rebuild_lesson_file_safe(conn, affected)
+            memory_service.rebuild_lesson_file_safe(conn, affected)
         return decision
     outcome = "needs_completion" if not ready else "pending"
     record_decision(conn, decision, lesson, outcome=outcome, commit=True)
@@ -541,10 +528,10 @@ def plan_one(conn: sqlite3.Connection, candidate: dict, *,
 
     Reads only. Shadow mode appends one audit row per decision.
     """
-    resolved = _mode(mode)
+    resolved = _resolve_mode(mode)
     pool = _load_pool(conn, scope=None)
     decision = _decide(candidate, pool, resolved)
-    _record(conn, decision, candidate, commit=True)
+    _record_shadow(conn, decision, candidate, commit=True)
     return decision
 
 
@@ -611,7 +598,7 @@ def resolve_review_todo(conn: sqlite3.Connection, cluster_id: str, *,
 #
 # ``plan_one`` / ``plan_pool`` stay read-only. ``apply_decision`` is the only
 # member of this module that mutates ``lessons``; every status/lifecycle change
-# still goes through ``memory._transition_lesson`` (the single lifecycle
+# still goes through ``memory.transition_lesson`` (the single lifecycle
 # writer). Content/field updates are storage writes, not lifecycle writes.
 # ---------------------------------------------------------------------------
 
@@ -655,7 +642,7 @@ def _write_merged_fields(conn: sqlite3.Connection, lid: str,
     """Write the deterministic merge proposal onto the canonical row.
 
     Only content/identity columns are touched; status/lifecycle stay owned by
-    ``memory._transition_lesson``. The fingerprint is recomputed so the exact
+    ``memory.transition_lesson``. The fingerprint is recomputed so the exact
     identity follows the merged body.
     """
     row = _lesson_row(conn, lid)
@@ -672,12 +659,15 @@ def _write_merged_fields(conn: sqlite3.Connection, lid: str,
     if tags is None:
         tags = jloads(row["tags_json"], [])
     fields = lesson_identity.canonical_fields(merged.get("fields") or {})
-    fingerprint, dedup_key = lesson_identity.identity(repo, content, fields)
     conn.execute(
         "UPDATE lessons SET content=?, title=?, tldr=?, fields_json=?, "
-        "tags_json=?, fingerprint=?, dedup_key=? WHERE id=?",
-        (content, title, tldr, jdumps(fields), jdumps(list(tags)),
-         fingerprint, dedup_key, lid))
+        "tags_json=? WHERE id=?",
+        (content, title, tldr, jdumps(fields), jdumps(list(tags)), lid))
+    from . import memory as memory_service  # lazy: import graph stays flat
+    # Identity columns have one declared writer (memory); consolidation routes
+    # through it rather than UPDATE-ing fingerprint/dedup_key itself.
+    memory_service.set_lesson_identity(
+        conn, lid, repo=repo, content=content, fields=fields)
     return _lesson_row(conn, lid)
 
 
@@ -700,16 +690,86 @@ def _retire_merged_candidate(conn: sqlite3.Connection, candidate_id,
     lifecycle = str(row["lifecycle"] or "active")
     if lifecycle != "active" or status not in ("pending", "approved"):
         return False
-    conn.execute("UPDATE lessons SET dedup_key=NULL WHERE id=?",
-                 (str(candidate_id),))
     from . import memory as memory_service  # lazy: import graph stays flat
-    changed = memory_service._transition_lesson(
+    memory_service.clear_lesson_dedup_key(conn, str(candidate_id))
+    changed = memory_service.transition_lesson(
         conn, str(candidate_id), where_status=status, where_lifecycle="active",
         lifecycle="superseded", lifecycle_reason=reason,
         superseded_by=canonical_id, archived_at=None)
     if not changed:
         raise ConflictError("lesson lifecycle changed; retry consolidation")
     return True
+
+
+def _duplicate_targets(conn: sqlite3.Connection,
+                       decision: ConsolidationDecision,
+                       candidate: dict) -> tuple[str | None, list[str]]:
+    """Pick the canonical and the rows to retire for an exact duplicate.
+
+    Pure read: the candidate plus every still-active exact match are ranked with
+    the same ``_stronger`` rule used elsewhere; every other id is retired into
+    the canonical. Shared by the apply writer and the dry-run report.
+    """
+    candidate_id = _lesson_id(candidate)
+    entries: list[dict] = []
+    seen: set[str] = set()
+    if candidate_id:
+        row = _lesson_row(conn, candidate_id)
+        if row is not None:
+            entries.append(_view(conn, row))
+            seen.add(candidate_id)
+    for lid in decision.candidate_ids or ():
+        lid = str(lid)
+        if not lid or lid in seen:
+            continue
+        row = _lesson_row(conn, lid)
+        if row is None:
+            continue
+        if str(row["lifecycle"] or "active") != "active":
+            continue
+        if str(row["status"] or "") not in ("pending", "approved"):
+            continue
+        entries.append(_view(conn, row))
+        seen.add(lid)
+    if not entries:
+        return None, []
+    canonical = entries[0]
+    for item in entries[1:]:
+        canonical = _stronger(canonical, item)
+    canonical_id = _lesson_id(canonical)
+    retired = [
+        _lesson_id(item) for item in entries
+        if _lesson_id(item) and _lesson_id(item) != canonical_id]
+    return canonical_id, retired
+
+
+def _apply_duplicate(conn: sqlite3.Connection,
+                     decision: ConsolidationDecision,
+                     candidate: dict, *, by: str) -> dict:
+    """Retire legacy exact duplicates into one canonical card.
+
+    Legacy rows carry a NULL ``dedup_key``, so the unique index never fired and
+    the pool can still see several identical active cards. The strongest card
+    becomes canonical; the others become ``superseded`` with
+    ``superseded_by=canonical`` (never deleted, identity key released).
+    """
+    canonical_id, retire = _duplicate_targets(conn, decision, candidate)
+    if canonical_id is None:
+        return {"applied": False, "outcome": "noop",
+                "warning": "duplicate decision without a persisted card",
+                "repos": []}
+    retired: list[str] = []
+    for lid in retire:
+        if _retire_merged_candidate(conn, lid, canonical_id, reason="superseded"):
+            retired.append(lid)
+    row = _lesson_row(conn, canonical_id)
+    return {
+        "applied": bool(retired),
+        "outcome": "deduped" if retired else "noop",
+        "canonical_id": canonical_id,
+        "merged_from": retired,
+        "repos": [_row_repo(row)] if row is not None else [],
+    }
 
 
 def _apply_update(conn: sqlite3.Connection, decision: ConsolidationDecision,
@@ -726,19 +786,18 @@ def _apply_update(conn: sqlite3.Connection, decision: ConsolidationDecision,
                 "canonical_id": canonical_id,
                 "warning": f"canonical {canonical_id} not found"}
     candidate_id = _lesson_id(candidate)
+    from . import memory as memory_service  # lazy: import graph stays flat
     # Free the submitted card's exact-identity key before the merged body (which
     # may equal the submission) is written onto the canonical.
     if candidate_id and str(candidate_id) != canonical_id:
-        conn.execute("UPDATE lessons SET dedup_key=NULL WHERE id=?",
-                     (str(candidate_id),))
+        memory_service.clear_lesson_dedup_key(conn, str(candidate_id))
     _write_merged_fields(conn, canonical_id, decision.merged_fields or {})
     row = _lesson_row(conn, canonical_id)
     approved = False
     if row is not None and str(row["status"] or "") == "pending":
         ready, _reasons = quality_gate(_view(conn, row))
         if ready and config.LESSON_CONSOLIDATION_AUTO_APPROVE:
-            from . import memory as memory_service
-            memory_service._approve_lesson_tx(
+            memory_service.approve_lesson_tx(
                 conn, canonical_id, by=by,
                 note="lesson_consolidation_merge")
             approved = True
@@ -779,7 +838,7 @@ def _apply_supersede(conn: sqlite3.Connection, decision: ConsolidationDecision,
         ready, _reasons = quality_gate(_view(conn, row))
         if ready and config.LESSON_CONSOLIDATION_AUTO_APPROVE:
             from . import memory as memory_service
-            memory_service._approve_lesson_tx(
+            memory_service.approve_lesson_tx(
                 conn, canonical_id, by=by,
                 note="lesson_consolidation_supersede")
             row = _lesson_row(conn, canonical_id)
@@ -790,6 +849,7 @@ def _apply_supersede(conn: sqlite3.Connection, decision: ConsolidationDecision,
                 "warning": "canonical must be approved + active to supersede"}
     canonical_repo = _row_repo(row)
     superseded: list[str] = []
+    from . import memory as memory_service  # lazy: import graph stays flat
     for old_id in decision.supersede_ids:
         old_id = str(old_id)
         if old_id == canonical_id:
@@ -802,8 +862,11 @@ def _apply_supersede(conn: sqlite3.Connection, decision: ConsolidationDecision,
         if (str(old_row["status"] or "") != "approved"
                 or str(old_row["lifecycle"] or "active") != "active"):
             continue
-        from . import memory as memory_service
-        changed = memory_service._transition_lesson(
+        # The partial unique index is not lifecycle-scoped; release the old key
+        # so re-submitting the superseded content does not collide with (or
+        # silently resolve to) the retired row.
+        memory_service.clear_lesson_dedup_key(conn, old_id)
+        changed = memory_service.transition_lesson(
             conn, old_id, where_status="approved", where_lifecycle="active",
             lifecycle="superseded", lifecycle_reason="superseded",
             superseded_by=canonical_id, archived_at=None)
@@ -824,8 +887,19 @@ def _apply_supersede(conn: sqlite3.Connection, decision: ConsolidationDecision,
 def _apply_needs_review(conn: sqlite3.Connection,
                         decision: ConsolidationDecision,
                         candidate: dict, *, by: str) -> dict:
-    """Write exactly one exception card for the cluster (reopen if resolved)."""
+    """Write exactly one exception card for the cluster (reopen if resolved).
+
+    A persisted submission is also marked ``needs_review`` so the swept generic
+    ``lesson`` source excludes it: the human sees only this exception card, not
+    a second generic approval card for the same submission.
+    """
     cluster = _cluster_key(decision, candidate)
+    submission_id = _lesson_id(candidate)
+    if (submission_id
+            and str(candidate.get("status") or "") == "pending"):
+        from . import memory as memory_service  # lazy: import graph stays flat
+        memory_service.set_lesson_consolidation_state(
+            conn, submission_id, "needs_review")
     try:
         todo = record_review_todo(
             conn, cluster_id=cluster, reason=decision.reason,
@@ -860,9 +934,19 @@ def _lesson_id_from_ids(ids) -> str | None:
 def _rebuild_repos(conn: sqlite3.Connection, repos) -> None:
     """Rebuild projections after a commit; failures never roll back the DB."""
     from . import memory as memory_service  # lazy: import graph stays flat
-    memory_service._invalidate_repo_catalog()
+    memory_service.invalidate_repo_catalog()
     for repo in sorted({str(item or "shared") for item in (repos or ())}):
-        memory_service._rebuild_lesson_file_safe(conn, repo)
+        memory_service.rebuild_lesson_file_safe(conn, repo)
+
+
+# action -> apply handler. ``new`` has no writer here (intake/pool auto-approve
+# it directly), so it deliberately falls through to the no-op result.
+_APPLY_HANDLERS = {
+    "duplicate": _apply_duplicate,
+    "update": _apply_update,
+    "supersede": _apply_supersede,
+    "needs_review": _apply_needs_review,
+}
 
 
 def apply_decision(conn: sqlite3.Connection, decision: ConsolidationDecision,
@@ -870,10 +954,11 @@ def apply_decision(conn: sqlite3.Connection, decision: ConsolidationDecision,
                    commit: bool = False, outcome: str | None = None) -> dict:
     """Apply one decision through the existing memory writers.
 
+    ``duplicate`` retires legacy exact duplicates into the canonical;
     ``update`` merges the deterministic proposal into the canonical card and
     retires the submitted duplicate; ``supersede`` approves the canonical and
     supersedes 1..N same-repo cards; ``needs_review`` writes/reopens the one
-    exception card per cluster; ``duplicate``/``new`` are intake no-ops.
+    exception card per cluster; ``new`` has no apply writer.
 
     The caller owns the transaction unless ``commit`` is set. When it is, the
     projection rebuild runs after commit and its failure is non-fatal. In
@@ -888,14 +973,11 @@ def apply_decision(conn: sqlite3.Connection, decision: ConsolidationDecision,
             conn.commit()
         return {"applied": False, "outcome": "shadow", "repos": []}
 
-    if decision.action == "update":
-        result = _apply_update(conn, decision, candidate, by=by)
-    elif decision.action == "supersede":
-        result = _apply_supersede(conn, decision, candidate, by=by)
-    elif decision.action == "needs_review":
-        result = _apply_needs_review(conn, decision, candidate, by=by)
+    handler = _APPLY_HANDLERS.get(decision.action)
+    if handler is not None:
+        result = handler(conn, decision, candidate, by=by)
     else:
-        # duplicate/new are handled by the intake seam before apply is called.
+        # ``new`` is handled by the intake seam before apply is called.
         result = {"applied": False, "outcome": outcome or "noop", "repos": []}
 
     record_decision(
@@ -909,17 +991,18 @@ def apply_decision(conn: sqlite3.Connection, decision: ConsolidationDecision,
     return result
 
 
-def _latest_supersede_merged_from(conn: sqlite3.Connection,
-                                  canonical_id: str) -> list[str] | None:
-    """Read the cards folded into the canonical from the newest audit row.
+def _latest_supersede_audit(conn: sqlite3.Connection,
+                            canonical_id: str) -> tuple[list[str], str] | None:
+    """Read the newest consolidation supersede audit for ``canonical_id``.
 
-    Returns ``None`` when no consolidation supersede was ever audited for this
-    canonical (so a human replacement is never mistaken for a consolidation
-    merge), and the possibly-empty ``merged_from`` list otherwise.
+    Returns ``(merged_from, created_at)`` or ``None`` when no consolidation
+    supersede was ever audited for this canonical (so a human replacement is
+    never mistaken for a consolidation merge).
     """
     rows = conn.execute(
-        "SELECT payload_json FROM audit WHERE action=? ORDER BY rowid DESC "
-        "LIMIT 200", (CONSOLIDATION_AUDIT_ACTION,)).fetchall()
+        "SELECT payload_json, created_at FROM audit WHERE action=? "
+        "ORDER BY rowid DESC LIMIT 200",
+        (CONSOLIDATION_AUDIT_ACTION,)).fetchall()
     for row in rows:
         payload = jloads(row["payload_json"], {})
         if str(payload.get("decision") or "") != "supersede":
@@ -928,7 +1011,8 @@ def _latest_supersede_merged_from(conn: sqlite3.Connection,
         if candidates and str(candidates[0]) != canonical_id:
             continue
         merged_from = payload.get("merged_from") or payload.get("supersede_ids")
-        return [str(item) for item in (merged_from or [])]
+        return ([str(item) for item in (merged_from or [])],
+                str(row["created_at"] or ""))
     return None
 
 
@@ -938,10 +1022,12 @@ def undo_supersede(conn: sqlite3.Connection, canonical_id: str, *,
 
     The old cards are restored to ``active`` (``superseded_by`` cleared, bodies
     untouched) and the canonical is retired with
-    ``lifecycle_reason='consolidation_rolled_back'``. The ``merged_from`` list is
-    read from the append-only consolidation audit; a card with no consolidation
-    supersede audit raises a conflict, so a human replacement is never undone by
-    mistake. Repeated calls are safe: already-active cards are skipped.
+    ``lifecycle_reason='consolidation_rolled_back'``. The ``merged_from`` list and
+    timestamp are read from the append-only consolidation audit; a card with no
+    consolidation supersede audit raises a conflict, so a human replacement is
+    never undone by mistake, and a supersede older than
+    ``LESSON_CONSOLIDATION_REVERT_WINDOW_SECONDS`` is rejected. Repeated calls
+    are safe: already-active cards are skipped.
     """
     canonical_id = str(canonical_id)
     row = _lesson_row(conn, canonical_id)
@@ -949,10 +1035,19 @@ def undo_supersede(conn: sqlite3.Connection, canonical_id: str, *,
         raise LookupError(canonical_id)
     from . import memory as memory_service  # lazy: import graph stays flat
 
-    merged = _latest_supersede_merged_from(conn, canonical_id)
-    if merged is None:
+    found = _latest_supersede_audit(conn, canonical_id)
+    if found is None:
         raise ConflictError(
             "no consolidation supersede to roll back for this lesson")
+    merged, superseded_at = found
+    window = int(config.LESSON_CONSOLIDATION_REVERT_WINDOW_SECONDS)
+    age = seconds_since(superseded_at, now=parse_utc(now))
+    if age is None:
+        raise ConflictError(
+            "cannot verify the consolidation supersede timestamp")
+    if window > 0 and age > window:
+        raise ConflictError(
+            "consolidation supersede is outside the revert window")
     restored: list[str] = []
     repos = {_row_repo(row)}
     for old_id in merged:
@@ -962,17 +1057,27 @@ def undo_supersede(conn: sqlite3.Connection, canonical_id: str, *,
         if (str(old_row["status"] or "") != "approved"
                 or str(old_row["lifecycle"] or "active") != "superseded"):
             continue
-        changed = memory_service._transition_lesson(
+        changed = memory_service.transition_lesson(
             conn, old_id, where_status="approved", where_lifecycle="superseded",
             lifecycle="active", lifecycle_reason=None, superseded_by=None,
             archived_at=None)
         if changed:
             restored.append(old_id)
             repos.add(_row_repo(old_row))
+            # The supersede released the old identity key; restore it so the
+            # unique index protects the active card again. An exact clash with
+            # the canonical (near-duplicate hand-built decision) leaves it NULL.
+            try:
+                memory_service.set_lesson_identity(
+                    conn, old_id, repo=_row_repo(old_row),
+                    content=str(old_row["content"] or ""),
+                    fields=jloads(old_row["fields_json"], {}))
+            except sqlite3.IntegrityError:
+                memory_service.clear_lesson_dedup_key(conn, old_id)
     canonical_rolled = False
     if (str(row["status"] or "") == "approved"
             and str(row["lifecycle"] or "active") == "active"):
-        canonical_rolled = memory_service._transition_lesson(
+        canonical_rolled = memory_service.transition_lesson(
             conn, canonical_id, where_status="approved",
             where_lifecycle="active", lifecycle="superseded",
             lifecycle_reason="consolidation_rolled_back", superseded_by=None,
@@ -1017,14 +1122,14 @@ def plan_pool(conn: sqlite3.Connection, scope: str | None = None, *,
     ``scope`` is an optional repo name. Reads only; shadow mode audits each
     decision. This is the hourly pool seam; it deliberately stops at plans.
     """
-    resolved = _mode(mode)
+    resolved = _resolve_mode(mode)
     pool = _load_pool(conn, scope=scope, limit=limit)
     if not pool:
         return []
     decisions: list[ConsolidationDecision] = []
     for lesson in pool:
         decision = _decide(lesson, pool, resolved)
-        _record(conn, decision, lesson, commit=False)
+        _record_shadow(conn, decision, lesson, commit=False)
         decisions.append(decision)
     if decisions and resolved == "shadow":
         conn.commit()
@@ -1159,14 +1264,15 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
                      scope: str | None = None) -> dict:
     """Run one bounded, repo-rotating consolidation pass.
 
-    Shadow mode only audits. Enforce mode applies ``update`` / ``supersede`` /
-    ``needs_review`` through :func:`apply_decision` and auto-approves a complete
+    Shadow mode only audits. Enforce mode applies ``duplicate`` / ``update`` /
+    ``supersede`` / ``needs_review`` through :func:`apply_decision` (a legacy
+    exact duplicate is retired into its canonical) and auto-approves a complete
     unambiguous ``new`` pending card (mirroring intake). Every candidate is
     fail-open: one bad card never aborts the pass. The caller owns the outer
     transaction; the cursor and audit rows are committed here so a later phase
     failure cannot rescan the same slice.
     """
-    resolved = _mode(mode)
+    resolved = _resolve_mode(mode)
     cap = _pool_limit(limit)
     candidates, next_cursor = _candidate_lessons(conn, limit=cap, scope=scope)
     candidates.sort(key=_pool_candidates_order)
@@ -1205,12 +1311,12 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
             summary["actions"].get(decision.action, 0) + 1)
 
         if resolved == "shadow":
-            _record(conn, decision, candidate, commit=False)
+            _record_shadow(conn, decision, candidate, commit=False)
             summary["audited"] += 1
             continue
 
         retired: set[str] = set()
-        if decision.action in ("update", "supersede", "needs_review"):
+        if decision.action in _APPLY_HANDLERS:
             try:
                 applied = apply_decision(conn, decision, candidate=candidate,
                                          by="system")
@@ -1236,7 +1342,7 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
                 if ready:
                     from . import memory as memory_service  # lazy
                     try:
-                        memory_service._approve_lesson_tx(
+                        memory_service.approve_lesson_tx(
                             conn, lid, by="system",
                             note="lesson_pool_auto_approved")
                     except Exception as exc:  # noqa: BLE001 -- fail-open
@@ -1261,8 +1367,10 @@ def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
                          else "pending" if status == "pending" else "noop"),
                 commit=True)
             summary["audited"] += 1
-        else:  # duplicate: intake already deduped; record the no-op decision
-            record_decision(conn, decision, candidate, outcome="deduped",
+        else:
+            # Only ``new`` reaches here and it is handled above; keep a safe
+            # audit row if a future action has no apply writer.
+            record_decision(conn, decision, candidate, outcome="noop",
                             commit=True)
             summary["audited"] += 1
 
@@ -1286,9 +1394,11 @@ def dry_run_report(conn: sqlite3.Connection, *, limit: int | None = None,
     """Plan the current pool without writing anything.
 
     Decisions are planned in ``enforce`` mode (the mode being reviewed) and
-    grouped per repo into clusters. The report is machine-readable and lists
-    the planned merge/supersede/auto-approve actions, scores and ids. It does
-    not write lessons, audit rows or the rotation cursor.
+    grouped per repo into clusters. Each cluster carries the planned
+    ``merged_fields`` proposal, ``supersede_ids`` and the ``retire_ids`` the
+    pass would supersede (including legacy exact duplicates), plus scores and
+    the auto-approve flag. It does not write lessons, audit rows or the
+    rotation cursor.
     """
     cap = _pool_limit(limit)
     candidates, _cursor = _candidate_lessons(conn, limit=cap, scope=scope)
@@ -1305,14 +1415,28 @@ def dry_run_report(conn: sqlite3.Connection, *, limit: int | None = None,
             decision.action == "new"
             and str(candidate.get("status") or "") == "pending"
             and ready and auto_flag)
+        candidate_id = _lesson_id(candidate)
+        retire_ids: list[str] = []
+        if decision.action == "duplicate":
+            _canonical, retire_ids = _duplicate_targets(
+                conn, decision, candidate)
+        elif decision.action == "update":
+            canonical_id = (_lesson_id_from_ids(decision.candidate_ids)
+                            or candidate_id)
+            if candidate_id and candidate_id != canonical_id:
+                retire_ids = [candidate_id]
+        elif decision.action == "supersede":
+            retire_ids = [str(item) for item in decision.supersede_ids]
         repo = _repo(candidate) or "shared"
         repos.setdefault(repo, []).append({
             "cluster_id": _cluster_key(decision, candidate),
-            "candidate_id": _lesson_id(candidate),
+            "candidate_id": candidate_id,
             "action": decision.action,
             "score": round(float(decision.score), 6),
             "candidate_ids": list(decision.candidate_ids),
             "supersede_ids": list(decision.supersede_ids),
+            "retire_ids": retire_ids,
+            "merged_fields": dict(decision.merged_fields or {}),
             "auto_approve": auto_approve,
             "reason": decision.reason,
         })
@@ -1323,19 +1447,14 @@ def dry_run_report(conn: sqlite3.Connection, *, limit: int | None = None,
             approved["status"] = "approved"
             pool = [approved if _lesson_id(item) == _lesson_id(candidate)
                     else item for item in pool]
-        retired: set[str] = set()
-        if decision.action == "update":
-            retired = {_lesson_id(candidate)}
-        elif decision.action == "supersede":
-            retired = {str(item) for item in decision.supersede_ids}
-        retired.discard(None)
+        retired = {str(item) for item in retire_ids if item}
         if retired:
             pool = [item for item in pool
                     if _lesson_id(item) not in retired]
 
     return {
         "dry_run": True,
-        "mode": _mode(),
+        "mode": _resolve_mode(),
         "planned_mode": "enforce",
         "limit": cap,
         "scanned": len(candidates),

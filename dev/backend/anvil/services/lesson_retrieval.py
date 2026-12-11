@@ -13,13 +13,15 @@ Design constraints from the spec:
 - ranking uses task title/description/brief/slice/tags; tags are a boost, not a
   gate; the task's own repo beats ``shared`` at a similar score; approval time
   only breaks ties and ``hit_count`` never ranks;
-- dedupe by normalized title + lesson fingerprint;
+- dedupe by normalized title + retrieval identity (normalized ``fields.lesson``
+  + content); the storage ``fingerprint`` is a separate, wider identity;
 - select 0-4 cards under the 1500-char block budget, skipping cards that do not
   fit and never truncating counterexamples;
 - ``legacy`` / ``shadow`` / ``relevance`` rollout modes with retrieval events.
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import sqlite3
@@ -147,9 +149,27 @@ def _quote_stripped_counterexample(value) -> str:
 
 
 def _lesson_fingerprint(lesson: dict) -> str:
-    # One identity definition across retrieval and the write path (#321).
+    # Storage identity (#321): content + canonical fields. Used here only to
+    # detect exact identity in ``lesson_similarity``; retrieval dedupe keeps its
+    # own, narrower key (below) so #322's similarity seam does not change what
+    # the retrieval layer considers a duplicate.
     return lesson_identity.fingerprint(
         lesson.get("content"), lesson.get("fields") or {})
+
+
+def _retrieval_dedupe_key(lesson: dict) -> str:
+    """Retrieval's historical dedupe identity: normalized lesson + content.
+
+    Deliberately narrower than the storage fingerprint (#322 only asked to reuse
+    tokenization/field weights). Broader fields must not silently merge two
+    retrieval cards that previously displayed separately.
+    """
+    fields = lesson.get("fields") or {}
+    material = "\n".join([
+        normalize_text(fields.get("lesson")),
+        normalize_text(lesson.get("content")),
+    ])
+    return hashlib.sha1(material.encode("utf-8")).hexdigest()
 
 
 def _normalized_title(lesson: dict) -> str:
@@ -403,7 +423,7 @@ def _dedupe(cards: list[dict]) -> list[dict]:
     best: dict[tuple[str, str], dict] = {}
     for card in cards:
         lesson = card["lesson"]
-        key = (_normalized_title(lesson), _lesson_fingerprint(lesson))
+        key = (_normalized_title(lesson), _retrieval_dedupe_key(lesson))
         current = best.get(key)
         if current is None or (
                 card["score"], _approved_ts(lesson)) > (

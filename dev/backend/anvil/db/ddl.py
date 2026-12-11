@@ -440,7 +440,8 @@ CREATE TABLE IF NOT EXISTS lessons (
     created_at  TEXT NOT NULL,
     approved_at TEXT,
     fingerprint TEXT,                             -- #321 exact identity: content + canonical fields
-    dedup_key   TEXT                              -- repo + ":" + fingerprint; legacy rows stay NULL
+    dedup_key   TEXT,                             -- repo + ":" + fingerprint; legacy rows stay NULL
+    consolidation_state TEXT                      -- #324 needs_review submission marker (no generic card)
 );
 -- #321 partial unique index is created by _migrate_lesson_identity_v1 (a
 -- fresh DB runs the same migration, so both paths converge on one index).

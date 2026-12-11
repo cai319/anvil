@@ -2661,6 +2661,21 @@ def _migrate_inbox_cursor_cycle_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_lesson_consolidation_v1(conn: sqlite3.Connection) -> None:
+    """#324 (L5): additive ``lessons.consolidation_state`` marker.
+
+    A ``needs_review`` submission stays pending + active so it is preserved and
+    still resolvable, but it must not also produce the generic swept ``lesson``
+    approval card. The durable marker lets ``_derive_lessons`` exclude exactly
+    those rows. Additive and idempotent; ``SCHEMA_VERSION`` stays 5.
+    """
+    if _setting(conn, "schema.lesson_consolidation_v1"):
+        return
+    _add_column(conn, "lessons", "consolidation_state TEXT")
+    _set_setting(conn, "schema.lesson_consolidation_v1", "1")
+    conn.commit()
+
+
 def _migrate_lesson_identity_v1(conn: sqlite3.Connection) -> None:
     """#321 (L1): add ``lessons.fingerprint`` / ``dedup_key`` + partial unique index.
 

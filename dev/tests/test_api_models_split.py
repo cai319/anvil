@@ -145,7 +145,9 @@ from anvil import api_models
 # no existing route or model changes.
 # Re-captured for #327: additive POST /lessons/consolidation/apply; no existing
 # route or model changes.
-OPENAPI_SHA256 = "80d53a04230dc8d116c5dabbf1be322e40c18a472ad44aa64962c3bb44fc00bb"
+# Re-captured for the code-review fixes: typed dry-run/apply/undo-supersede
+# response models (schemas only; no route changes).
+OPENAPI_SHA256 = "59acc174f548b37e8ba34cdd162e46c3cee467431b0e89e4ca3c32da28a47417"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -251,7 +253,9 @@ def test_response_registry_is_unchanged():
     # Recaptured for the deliverable contract: completeness/entries/archive (+3).
     # Recaptured for #303: GET /control/dispatch-decision (+1).
     # Recaptured for #308: runtime circuit status + manual resume (+2).
-    assert len(api_models.RESPONSE_MODELS) == 308
+    # Recaptured for #326/#327: consolidation dry-run, apply and undo-supersede
+    # responses are now typed (+3).
+    assert len(api_models.RESPONSE_MODELS) == 311
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):
