@@ -778,6 +778,15 @@ def lesson_health(conn=Depends(get_db), auth: Auth = Depends(require_human)):
     return services.memory.lesson_health(conn)
 
 
+@router.get("/lessons/consolidation/dry-run")
+def lesson_consolidation_dry_run(repo: str | None = None, limit: int = 0,
+                                 conn=Depends(get_db),
+                                 auth: Auth = Depends(require_human)):
+    """Read-only pool consolidation plan grouped per repo (zero writes)."""
+    cap = limit if limit and limit > 0 else None
+    return lesson_consolidation.dry_run_report(conn, limit=cap, scope=repo)
+
+
 @router.get("/lessons/{lid}")
 def get_lesson(lid: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     lesson = services.memory.get_lesson(conn, lid)

@@ -1031,11 +1031,329 @@ def plan_pool(conn: sqlite3.Connection, scope: str | None = None, *,
     return decisions
 
 
+# ---------------------------------------------------------------------------
+# Pool job (L6 #326): bounded, repo-rotating hourly pass + dry-run report.
+#
+# ``consolidate_pool`` is the scheduler seam. It scans at most
+# ``LESSON_CONSOLIDATION_POOL_LIMIT`` eligible lessons per run, rotating through
+# repos via a tiny settings cursor, and then:
+#   * shadow  -> append one audit row per decision, never touch ``lessons``;
+#   * enforce -> apply update/supersede/needs_review through ``apply_decision``
+#                (the same writer intake uses) and auto-approve complete
+#                unambiguous ``new`` pending cards.
+# ``dry_run_report`` is the read-only review seam: same planning order, zero
+# writes (no lessons, no audit, no cursor).
+# ---------------------------------------------------------------------------
+
+POOL_CURSOR_KEY = "lesson_consolidation.pool_cursor"
+_ELIGIBLE_WHERE = "status IN ('pending','approved') AND lifecycle='active'"
+
+
+def _pool_limit(limit: int | None) -> int:
+    return max(0, int(config.LESSON_CONSOLIDATION_POOL_LIMIT
+                      if limit is None else limit))
+
+
+def _load_cursor(conn: sqlite3.Connection) -> dict:
+    row = conn.execute(
+        "SELECT value FROM settings WHERE key=?", (POOL_CURSOR_KEY,)).fetchone()
+    if row is None:
+        return {}
+    try:
+        value = jloads(row["value"], {})
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(value, dict):
+        return {}
+    return {
+        "repo": str(value.get("repo") or ""),
+        "after_id": str(value.get("after_id") or ""),
+    }
+
+
+def _save_cursor(conn: sqlite3.Connection, cursor: dict) -> None:
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+        "updated_at=excluded.updated_at",
+        (POOL_CURSOR_KEY, jdumps(cursor), now_iso()))
+
+
+def _candidate_lessons(conn: sqlite3.Connection, *, limit: int,
+                       scope: str | None = None) -> tuple[list[dict], dict]:
+    """Return the next bounded slice of eligible lessons, plus the cursor.
+
+    Eligible rows are ordered by ``(repo, id)`` and the scan starts strictly
+    after the persisted cursor, wrapping to the beginning when it reaches the
+    tail. Reading only -- the caller decides whether to persist the cursor.
+    """
+    cap = max(0, int(limit))
+    cursor = _load_cursor(conn)
+    if cap <= 0:
+        return [], cursor
+
+    base = f"SELECT * FROM lessons WHERE {_ELIGIBLE_WHERE}"
+    params: list = []
+    if scope:
+        base += " AND repo=?"
+        params.append(str(scope))
+
+    rows: list = []
+    after_repo = cursor.get("repo") or ""
+    after_id = cursor.get("after_id") or ""
+    if after_repo and after_id:
+        rows = list(conn.execute(
+            base + " AND (repo > ? OR (repo = ? AND id > ?)) "
+                   "ORDER BY repo ASC, id ASC LIMIT ?",
+            [*params, after_repo, after_repo, after_id, cap]).fetchall())
+        if len(rows) < cap:
+            seen = {str(row["id"]) for row in rows}
+            for row in conn.execute(
+                    base + " ORDER BY repo ASC, id ASC LIMIT ?",
+                    [*params, cap - len(rows)]).fetchall():
+                if str(row["id"]) not in seen:
+                    rows.append(row)
+                    seen.add(str(row["id"]))
+    else:
+        rows = list(conn.execute(
+            base + " ORDER BY repo ASC, id ASC LIMIT ?",
+            [*params, cap]).fetchall())
+
+    from . import memory as memory_service  # lazy: import graph stays flat
+
+    lessons = [memory_service.lesson_view(row, conn) for row in rows]
+    next_cursor = cursor
+    if rows:
+        last = rows[-1]
+        next_cursor = {
+            "repo": str(last["repo"] or ""),
+            "after_id": str(last["id"] or ""),
+        }
+    return lessons, next_cursor
+
+
+def _pool_candidates_order(lesson: dict) -> tuple:
+    """Process pending submissions before existing approved cards."""
+    return (
+        0 if str(lesson.get("status") or "") == "pending" else 1,
+        str(lesson.get("repo") or ""),
+        str(lesson.get("id") or ""),
+    )
+
+
+def _comparison_pool(conn: sqlite3.Connection, candidates: list[dict],
+                     scope: str | None) -> list[dict]:
+    """Bounded comparison pool, widened to include every bounded candidate."""
+    pool = _load_pool(conn, scope=scope, limit=None)
+    known = {_lesson_id(item) for item in pool}
+    for lesson in candidates:
+        lid = _lesson_id(lesson)
+        if lid and lid not in known:
+            pool.append(lesson)
+            known.add(lid)
+    return pool
+
+
+def consolidate_pool(conn: sqlite3.Connection, *, mode: str | None = None,
+                     limit: int | None = None,
+                     scope: str | None = None) -> dict:
+    """Run one bounded, repo-rotating consolidation pass.
+
+    Shadow mode only audits. Enforce mode applies ``update`` / ``supersede`` /
+    ``needs_review`` through :func:`apply_decision` and auto-approves a complete
+    unambiguous ``new`` pending card (mirroring intake). Every candidate is
+    fail-open: one bad card never aborts the pass. The caller owns the outer
+    transaction; the cursor and audit rows are committed here so a later phase
+    failure cannot rescan the same slice.
+    """
+    resolved = _mode(mode)
+    cap = _pool_limit(limit)
+    candidates, next_cursor = _candidate_lessons(conn, limit=cap, scope=scope)
+    candidates.sort(key=_pool_candidates_order)
+    pool = _comparison_pool(conn, candidates, scope)
+    summary = {
+        "mode": resolved,
+        "scanned": 0,
+        "applied": 0,
+        "audited": 0,
+        "errors": 0,
+        "actions": {},
+        "repos": [],
+        "cursor": next_cursor,
+    }
+    affected: set[str] = set()
+
+    for candidate in candidates:
+        lid = _lesson_id(candidate)
+        row = _lesson_row(conn, lid) if lid else None
+        if row is None:
+            continue
+        status = str(row["status"] or "")
+        lifecycle = str(row["lifecycle"] or "active")
+        if lifecycle != "active" or status not in ("pending", "approved"):
+            continue  # retired by an earlier decision in this pass
+        candidate = _view(conn, row)
+        try:
+            decision = _decide(candidate, pool, resolved)
+        except Exception as exc:  # noqa: BLE001 -- fail-open per candidate
+            record_failure(conn, candidate, exc, commit=False)
+            summary["errors"] += 1
+            continue
+
+        summary["scanned"] += 1
+        summary["actions"][decision.action] = (
+            summary["actions"].get(decision.action, 0) + 1)
+
+        if resolved == "shadow":
+            _record(conn, decision, candidate, commit=False)
+            summary["audited"] += 1
+            continue
+
+        retired: set[str] = set()
+        if decision.action in ("update", "supersede", "needs_review"):
+            try:
+                applied = apply_decision(conn, decision, candidate=candidate,
+                                         by="system")
+            except Exception as exc:  # noqa: BLE001 -- fail-open
+                conn.rollback()
+                record_decision(conn, decision, candidate,
+                                outcome="apply_failed", warning=str(exc),
+                                commit=True)
+                summary["errors"] += 1
+                continue
+            conn.commit()
+            summary["applied"] += 1 if applied.get("applied") else 0
+            retired = {str(item) for item in (applied.get("merged_from") or ())}
+            retired.update(
+                str(item) for item in (applied.get("superseded_ids") or ()))
+            affected.update(
+                str(item or "shared") for item in (applied.get("repos") or ()))
+        elif decision.action == "new":
+            approved = False
+            if (status == "pending"
+                    and config.LESSON_CONSOLIDATION_AUTO_APPROVE):
+                ready, _reasons = quality_gate(candidate)
+                if ready:
+                    from . import memory as memory_service  # lazy
+                    try:
+                        memory_service._approve_lesson_tx(
+                            conn, lid, by="system",
+                            note="lesson_pool_auto_approved")
+                    except Exception as exc:  # noqa: BLE001 -- fail-open
+                        conn.rollback()
+                        record_decision(conn, decision, candidate,
+                                        outcome="pending_auto_approve_failed",
+                                        warning=str(exc), commit=True)
+                        summary["errors"] += 1
+                        continue
+                    conn.commit()
+                    approved = True
+                    affected.add(_repo(candidate))
+                    refreshed = _lesson_row(conn, lid)
+                    if refreshed is not None:
+                        candidate = _view(conn, refreshed)
+                        pool = [
+                            candidate if _lesson_id(item) == lid else item
+                            for item in pool]
+            record_decision(
+                conn, decision, candidate,
+                outcome=("auto_approved" if approved
+                         else "pending" if status == "pending" else "noop"),
+                commit=True)
+            summary["audited"] += 1
+        else:  # duplicate: intake already deduped; record the no-op decision
+            record_decision(conn, decision, candidate, outcome="deduped",
+                            commit=True)
+            summary["audited"] += 1
+
+        if retired:
+            pool = [item for item in pool
+                    if _lesson_id(item) not in retired]
+
+    if summary["scanned"] or summary["errors"]:
+        conn.commit()  # shadow audits / a trailing fail-open row
+    if scope is None:
+        _save_cursor(conn, next_cursor)
+        conn.commit()
+    if affected:
+        _rebuild_repos(conn, affected)
+    summary["repos"] = sorted(affected)
+    return summary
+
+
+def dry_run_report(conn: sqlite3.Connection, *, limit: int | None = None,
+                   scope: str | None = None) -> dict:
+    """Plan the current pool without writing anything.
+
+    Decisions are planned in ``enforce`` mode (the mode being reviewed) and
+    grouped per repo into clusters. The report is machine-readable and lists
+    the planned merge/supersede/auto-approve actions, scores and ids. It does
+    not write lessons, audit rows or the rotation cursor.
+    """
+    cap = _pool_limit(limit)
+    candidates, _cursor = _candidate_lessons(conn, limit=cap, scope=scope)
+    candidates.sort(key=_pool_candidates_order)
+    pool = _comparison_pool(conn, candidates, scope)
+    auto_flag = bool(config.LESSON_CONSOLIDATION_AUTO_APPROVE)
+    repos: dict[str, list] = {}
+    totals: dict[str, int] = {}
+
+    for candidate in candidates:
+        decision = _decide(candidate, pool, "enforce")
+        ready, _reasons = quality_gate(candidate)
+        auto_approve = bool(
+            decision.action == "new"
+            and str(candidate.get("status") or "") == "pending"
+            and ready and auto_flag)
+        repo = _repo(candidate) or "shared"
+        repos.setdefault(repo, []).append({
+            "cluster_id": _cluster_key(decision, candidate),
+            "candidate_id": _lesson_id(candidate),
+            "action": decision.action,
+            "score": round(float(decision.score), 6),
+            "candidate_ids": list(decision.candidate_ids),
+            "supersede_ids": list(decision.supersede_ids),
+            "auto_approve": auto_approve,
+            "reason": decision.reason,
+        })
+        totals[decision.action] = totals.get(decision.action, 0) + 1
+        if auto_approve:
+            totals["auto_approve"] = totals.get("auto_approve", 0) + 1
+            approved = dict(candidate)
+            approved["status"] = "approved"
+            pool = [approved if _lesson_id(item) == _lesson_id(candidate)
+                    else item for item in pool]
+        retired: set[str] = set()
+        if decision.action == "update":
+            retired = {_lesson_id(candidate)}
+        elif decision.action == "supersede":
+            retired = {str(item) for item in decision.supersede_ids}
+        retired.discard(None)
+        if retired:
+            pool = [item for item in pool
+                    if _lesson_id(item) not in retired]
+
+    return {
+        "dry_run": True,
+        "mode": _mode(),
+        "planned_mode": "enforce",
+        "limit": cap,
+        "scanned": len(candidates),
+        "writes": 0,
+        "repos": [{"repo": repo, "clusters": repos[repo]}
+                  for repo in sorted(repos)],
+        "totals": totals,
+    }
+
+
 __all__ = [
     "ACTIONS",
     "CONSOLIDATION_AUDIT_ACTION",
     "ConsolidationDecision",
     "MODES",
+    "POOL_CURSOR_KEY",
+    "consolidate_pool",
+    "dry_run_report",
     "MERGED_CANDIDATE_REASON",
     "REVIEW_ACTION",
     "REVIEW_OBJECT_TYPE",

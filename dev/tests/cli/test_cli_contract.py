@@ -55,6 +55,8 @@ CONTRACT = {
                         "counterexamples=x"],
                        "POST", f"{API}/lessons/pending"),
     "lesson fill": (["lesson", "fill", "L-1"], "POST", f"{API}/lessons/L-1/fill"),
+    "lesson dry-run": (["lesson", "dry-run", "--repo", "repo-a", "--limit", "5"],
+                       "GET", f"{API}/lessons/consolidation/dry-run"),
     "role list": (["role", "list"], "GET", f"{API}/roles"),
     "self show": (["self", "show"], "GET", f"{API}/me"),
     "self reset-context": (["self", "reset-context", "--task", "T-0001"],
