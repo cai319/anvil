@@ -19,7 +19,7 @@ from ..schemas import (
     InstructionIn, LessonApproveIn, LessonIn, MemoryAppendIn, NoteWriteIn,
     ProposalIn,
 )
-from ..services import lesson_retrieval
+from ..services import lesson_consolidation, lesson_retrieval
 from ..util import ConflictError, jdumps, jloads, now_iso
 from . import events
 
@@ -1018,6 +1018,21 @@ def restore_lesson(lid: str, conn=Depends(get_db),
     events.publish("proposal", {"id": lid, "kind": "lesson",
                                 "status": "restored"})
     return lesson
+
+
+@router.post("/lessons/{lid}/undo-supersede")
+def undo_supersede(lid: str, conn=Depends(get_db),
+                   auth: Auth = Depends(require_human)):
+    """撤销一次经验整合 supersede：旧卡恢复 active，canonical 标记回滚。"""
+    try:
+        result = lesson_consolidation.undo_supersede(conn, lid, by="human")
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="lesson not found") from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    events.publish("proposal", {"id": lid, "kind": "lesson",
+                                "status": "rolled_back"})
+    return result
 
 
 @router.delete("/lessons/{lid}", status_code=204)

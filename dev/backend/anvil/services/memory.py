@@ -1214,11 +1214,13 @@ def _create_lesson_enforced(
     normalized_fields: dict, tags: list[str], source_task: str | None,
     source_role: str | None,
 ) -> dict:
-    """L3 enforce intake: plan, then apply the non-destructive parts.
+    """L3/L4 enforce intake: plan, then apply through the consolidation writer.
 
-    ``update``/``supersede`` merges (#325) and the ``needs_review`` exception
-    todo (#324) are deliberately not applied here; the pending card and the
-    audit row are the hand-off.
+    ``duplicate`` returns the existing card, a complete unambiguous ``new`` card
+    is auto-approved, and ``update``/``supersede``/``needs_review`` are applied
+    by ``lesson_consolidation.apply_decision`` in the same transaction as the
+    insert (#325). A consolidation failure is fail-open: the submission is kept
+    as a pending card and the failure is audited.
     """
     candidate = _lesson_candidate(
         text=text, title=title, tldr=tldr, normalized_fields=normalized_fields,
@@ -1282,8 +1284,37 @@ def _create_lesson_enforced(
             _rebuild_lesson_file_safe(conn, repo)
     else:
         outcome = "needs_completion" if not ready else "pending"
-        conn.commit()
-        _invalidate_repo_catalog()
+        if decision is not None:
+            # #325: apply update/supersede/needs_review in the insert transaction
+            # (create + merge/supersede + audit commit atomically).
+            try:
+                applied = lesson_consolidation.apply_decision(
+                    conn, decision, candidate={**candidate, "id": lid},
+                    by="system", outcome=outcome)
+            except Exception as exc:  # noqa: BLE001 -- fail-open to pending
+                conn.rollback()
+                if conn.execute("SELECT 1 FROM lessons WHERE id=?",
+                                (lid,)).fetchone() is None:
+                    _insert_lesson_row(
+                        conn, lid=lid, text=text, title=title, tldr=tldr,
+                        normalized_fields=normalized_fields, tags=tags,
+                        source_task=source_task, source_role=source_role,
+                        repo=repo)
+                outcome, warning = "apply_failed", str(exc)
+                conn.commit()
+                _invalidate_repo_catalog()
+            else:
+                conn.commit()
+                _invalidate_repo_catalog()
+                for affected in sorted(
+                        {str(item or "shared")
+                         for item in (applied.get("repos") or ())}):
+                    _rebuild_lesson_file_safe(conn, affected)
+                # Apply already wrote the audit (decision + merged_from).
+                return get_lesson(conn, lid)  # type: ignore[return-value]
+        else:
+            conn.commit()
+            _invalidate_repo_catalog()
 
     lesson = get_lesson(conn, lid)
     _safe_record_decision(conn, decision, candidate, outcome=outcome,
