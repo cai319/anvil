@@ -264,12 +264,22 @@ def test_slice_decision_answer_closes_todo_in_same_transaction(conn):
 # Acceptance guard: business services no longer call resolve_key directly
 # ---------------------------------------------------------------------------
 
-def test_business_services_do_not_call_resolve_key():
+def test_business_services_close_only_through_the_catalogue():
+    """S6/H3: business actions close via ``human_todo_sources.close``.
+
+    Blocker and rework lifecycle helpers used to resolve by row id directly;
+    both now go through the catalogue seam too, so a source's close side effect
+    can never be skipped.
+    """
     services = Path(ht.__file__).parent
     offenders = []
     for module in ("memory", "actions", "sandbox", "proposals", "rsi",
                    "runtime_proposals"):
         text = (services / f"{module}.py").read_text(encoding="utf-8")
         if "resolve_key" in text:
+            offenders.append(module)
+    for module in ("blocker_escalation", "rework_closure"):
+        text = (services / f"{module}.py").read_text(encoding="utf-8")
+        if ".resolve(" in text or "resolve_key" in text:
             offenders.append(module)
     assert offenders == []

@@ -1,9 +1,9 @@
 """S4 (#316): close contract for every source that declares a close hook.
 
-S6 (#317) adds the hooks and ``human_todo_sources.close``. This harness is
-inert while no descriptor declares ``close`` and activates per source as soon
-as one does, so the contract can land before the service edits without
-conflicting with them.
+``human_todo_sources.close`` is exercised synthetically in
+``test_human_todo_close_contract.py`` (the descriptor callback path) while no
+production source needs a close side effect. This harness activates per source
+as soon as one declares ``close``; business actions cover the real paths today.
 """
 from __future__ import annotations
 

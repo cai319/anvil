@@ -87,6 +87,14 @@ def render_frontend_ts() -> str:
         'export type InboxBucket = '
         '(typeof INBOX_KIND_META)[InboxKind]["bucket"];')
     lines.append("")
+    lines.append("export function inboxKindLabel(kind: InboxKind): string {")
+    lines.append("  return INBOX_KIND_META[kind].label;")
+    lines.append("}")
+    lines.append("")
+    lines.append("export function bucketOf(kind: InboxKind): InboxBucket {")
+    lines.append("  return INBOX_KIND_META[kind].bucket;")
+    lines.append("}")
+    lines.append("")
     lines.append("export const STATUS_VOCABULARY = {")
     for array_name, _, _, key in _VOCABULARIES:
         lines.append(f"  {key}: {array_name},")

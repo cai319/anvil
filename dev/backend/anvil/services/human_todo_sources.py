@@ -29,6 +29,8 @@ SYSTEM_SENDERS = {"workflow": "工作流引擎", "system": "系统"}
 class TodoShape:
     """One ``(kind, object_type, action)`` a source is allowed to produce."""
 
+    # Deliberately a plain ``str`` (not ``HumanTodoKind``): this module stays
+    # importable without services/human_todos, which imports it back.
     kind: str
     object_type: str
     action: str
@@ -80,7 +82,7 @@ class SourceDef:
     project: Callable[..., Any] | None = None
     close: Callable[..., Any] | None = None
     terminal: Callable[..., Any] | None = None
-    successor: Any = None
+    successor: Callable[..., Any] | None = None
 
 
 # ===========================================================================
@@ -93,12 +95,13 @@ def _kind_value(todo) -> str:
     return str(getattr(kind, "value", kind) or "")
 
 
-def resolve_source(todo) -> str:
-    """The canonical source id for a todo.
+def _resolve_source(todo) -> str:
+    """The canonical source id for a todo (projection-only legacy fallback).
 
-    The ``source`` column is authoritative for current rows; legacy rows that
-    predate S2 keep their value in ``context["source"]`` (and, older still,
-    after the ``human_todo_sync:`` provenance prefix).
+    ``project`` still reads legacy rows, so the column wins, then
+    ``context["source"]`` and finally the ``human_todo_sync:`` provenance
+    prefix. ``sync`` deliberately does not use this: ownership and terminal
+    semantics come from the persisted ``source`` column alone (spec #311).
     """
     column = str(getattr(todo, "source", "") or "")
     if column:
@@ -923,20 +926,18 @@ def _project_plain(conn: sqlite3.Connection, todo, *, item_id: str,
                             inbox_kind=inbox_kind)
 
 
-def _project_slice_decision(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"slice_decision:{todo.object_id}",
-        inbox_kind="slice_decision")
+def _simple_project(prefix: str, inbox_kind: str | None = None):
+    """A projector for ``<prefix>:<object_id>`` with the usual inbox kind."""
+    kind = inbox_kind or prefix
+
+    def project(conn, todo) -> InboxProjection:
+        return _project_plain(
+            conn, todo, item_id=f"{prefix}:{todo.object_id}", inbox_kind=kind)
+
+    return project
 
 
-def _project_decision(conn, todo) -> InboxProjection:
-    context = _context(todo)
-    return _base_projection(
-        conn, todo, item_id=f"decision:{todo.object_id}", inbox_kind="decision",
-        evidence=_workflow_step_evidence(conn, todo, context))
-
-
-def _project_acceptance(conn, todo) -> InboxProjection:
+def _project_decision_packet(conn, todo) -> InboxProjection:
     context = _context(todo)
     return _base_projection(
         conn, todo, item_id=f"decision:{todo.object_id}", inbox_kind="decision",
@@ -958,63 +959,22 @@ def _project_finding(conn, todo) -> InboxProjection:
         evidence=_finding_evidence_for(conn, todo, context))
 
 
-def _project_finding_board(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"finding:{todo.object_id}", inbox_kind="finding")
+# ``decision`` and ``acceptance`` project the same workflow-step packet.
+_project_decision = _project_decision_packet
+_project_acceptance = _project_decision_packet
 
-
-def _project_board_draft(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"draft:{todo.object_id}", inbox_kind="draft")
-
-
-def _project_delegation(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"delegation:{todo.object_id}",
-        inbox_kind="delegation")
-
-
-def _project_task_review(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"review:{todo.object_id}", inbox_kind="review")
-
-
-def _project_clarification(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"clarification:{todo.object_id}",
-        inbox_kind="clarification")
-
-
-def _project_lesson(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"lesson:{todo.object_id}", inbox_kind="lesson")
-
-
-def _project_proposal(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"proposal:{todo.object_id}", inbox_kind="proposal")
-
-
-def _project_action(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"action:{todo.object_id}", inbox_kind="action")
-
-
-def _project_rsi_candidate(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"rsi_candidate:{todo.object_id}",
-        inbox_kind="rsi_candidate")
-
-
-def _project_runtime_proposal(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"runtime_proposal:{todo.object_id}",
-        inbox_kind="runtime_proposal")
-
-
-def _project_poc_job(conn, todo) -> InboxProjection:
-    return _project_plain(
-        conn, todo, item_id=f"poc_job:{todo.object_id}", inbox_kind="poc_job")
+_project_slice_decision = _simple_project("slice_decision")
+_project_finding_board = _simple_project("finding")
+_project_board_draft = _simple_project("draft")
+_project_delegation = _simple_project("delegation")
+_project_task_review = _simple_project("review")
+_project_clarification = _simple_project("clarification")
+_project_lesson = _simple_project("lesson")
+_project_proposal = _simple_project("proposal")
+_project_action = _simple_project("action")
+_project_rsi_candidate = _simple_project("rsi_candidate")
+_project_runtime_proposal = _simple_project("runtime_proposal")
+_project_poc_job = _simple_project("poc_job")
 
 
 def _project_mention(conn, todo, *, notice: bool) -> InboxProjection:
@@ -1411,21 +1371,15 @@ VOCABULARY: frozenset[tuple[str, str, str]] = frozenset(
     for entry in SOURCE_CATALOGUE
     for shape in entry.shapes)
 
-# S1 migration ledger, now empty: S3 ported every body. New sources may not
-# rely on a missing-body exemption, so only an explicit pending entry could.
-PENDING_PORT: frozenset[str] = frozenset()
-
 _ACTIONABLE_KINDS: frozenset[str] = frozenset({"l1_gate", "l2_request",
                                                "l4_notice"})
 
 
-def _check_invariants(entries: tuple[SourceDef, ...] = SOURCE_CATALOGUE,
-                      pending: frozenset[str] = PENDING_PORT) -> None:
+def _check_invariants(entries: tuple[SourceDef, ...] = SOURCE_CATALOGUE) -> None:
     """Fail import when a source is under-described.
 
-    Pending sources are exempt from the missing-body clauses (kept for the
-    migration audit); every other rule always applies so a malformed shape can
-    never reach the catalogue.
+    Every rule always applies so a malformed shape can never reach the
+    catalogue.
     """
     seen_ids: set[str] = set()
     for entry in entries:
@@ -1450,7 +1404,7 @@ def _check_invariants(entries: tuple[SourceDef, ...] = SOURCE_CATALOGUE,
                     raise ValueError(
                         f"source {entry.id!r} shape {shape.key} is actionable "
                         "and must declare inbox_kind")
-                if entry.project is None and entry.id not in pending:
+                if entry.project is None:
                     raise ValueError(
                         f"source {entry.id!r} shape {shape.key} is actionable "
                         "and must declare project")
@@ -1458,8 +1412,7 @@ def _check_invariants(entries: tuple[SourceDef, ...] = SOURCE_CATALOGUE,
                 raise ValueError(
                     f"source {entry.id!r} shape {shape.key} is L3 and must "
                     "not declare inbox_kind")
-        if (entry.ownership == SWEPT and entry.derive is None
-                and entry.id not in pending):
+        if entry.ownership == SWEPT and entry.derive is None:
             raise ValueError(
                 f"swept source {entry.id!r} must declare derive")
 
@@ -1493,7 +1446,7 @@ def project(conn: sqlite3.Connection, todo) -> InboxProjection:
     provenance). Unknown or project-less sources use a defensive generic
     fallback so a stale legacy row can never crash the inbox.
     """
-    definition = get(resolve_source(todo))
+    definition = get(_resolve_source(todo))
     if definition is None or definition.project is None:
         return _fallback_projection(conn, todo)
     return definition.project(conn, todo)
@@ -1521,7 +1474,7 @@ def validate(source: str | SourceDef, shape: TodoShape) -> TodoShape:
 
 def close(conn: sqlite3.Connection, source_id: str | SourceDef, *,
           object_id: Any, action: str, by: str = "human",
-          note: str | None = None) -> bool:
+          note: str | None = None, now: str | None = None) -> bool:
     """Close the human todo a business action just completed.
 
     The catalogue is the single close seam: validate the source and its
@@ -1559,7 +1512,7 @@ def close(conn: sqlite3.Connection, source_id: str | SourceDef, *,
     if todo is None or todo.state is not human_todos.HumanTodoState.OPEN:
         return False
     resolved = human_todos.resolve(
-        conn, todo.id, by=str(by or "human"), note=note)
+        conn, todo.id, by=str(by or "human"), note=note, now=now)
     if definition.close is not None:
         definition.close(conn, resolved, by=str(by or "human"), note=note)
     return True

@@ -822,10 +822,13 @@ def sync(conn: sqlite3.Connection, *, now: str | None = None) -> dict:
         todo = _row_to_todo(row)
         if todo.key in derived_by_key:
             continue
-        source_id = human_todo_sources.resolve_source(todo)
+        # Ownership and source-specific terminal semantics come from the
+        # persisted column only. A legacy NULL row gets the generic graph check
+        # and otherwise waits for its producer.
+        source_id = todo.source
         reason = _terminal_reason(
             conn, todo.object_type, todo.object_id, todo.task_id,
-            source=source_id)
+            source=source_id or None)
         if reason is not None:
             expire(conn, todo.id, by="system", note=f"terminal:{reason}",
                    now=stamp)
