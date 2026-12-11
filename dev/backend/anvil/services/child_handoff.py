@@ -294,11 +294,11 @@ def _ops_alert(conn: sqlite3.Connection, handoff: ChildHandoff, child: dict,
     try:
         human_todos.upsert(
             conn, object_type="task", object_id=child_id, action="repair",
-            kind="l3_ops", blocking=False,
+            kind="l3_ops", source="child_handoff", blocking=False,
             title=f"委派发布者不可用：{title or child_id}",
             task_id=handoff.task_id,
             expected_action="修复发布者角色，或人工关闭该委派",
-            context={"source": "child_handoff", "event": event,
+            context={"event": event,
                      "reason": handoff.reason, "child_id": child_id,
                      "publisher": handoff.publisher,
                      "parent_step_id": handoff.step_id,

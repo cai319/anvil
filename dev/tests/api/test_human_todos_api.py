@@ -17,6 +17,14 @@ async def _seed_todo(app, *, object_type: str, object_id: str, action: str,
                      kind: str, title: str = "t", **kwargs) -> str:
     conn = open_conn(app.state.db_path)
     try:
+        if "source" not in kwargs:
+            from anvil.services import human_todo_sources
+            kwargs["source"] = next(
+                (definition.id
+                 for definition in human_todo_sources.sources()
+                 if any(shape.key == (kind, object_type, action)
+                        for shape in definition.shapes)),
+                "task_review")
         todo = human_todos_service.upsert(
             conn, object_type, object_id, action, kind, title=title, **kwargs)
         conn.commit()

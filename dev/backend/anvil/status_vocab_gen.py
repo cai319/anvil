@@ -13,6 +13,8 @@ from .status_vocab import (
     CLAIM_STATUSES,
     DISPATCH_STATUSES,
     FINDING_STATUSES,
+    INBOX_KIND_META,
+    INBOX_KINDS,
     MENTION_STATES,
     ROLE_RUNTIME_STATUSES,
     RUN_STATUSES,
@@ -54,6 +56,7 @@ _VOCABULARIES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     ("DISPATCH_STATUSES", "DispatchStatus", DISPATCH_STATUSES, "dispatch"),
     ("FINDING_STATUSES", "FindingStatus", FINDING_STATUSES, "finding"),
     ("MENTION_STATES", "MentionState", MENTION_STATES, "mentionState"),
+    ("INBOX_KINDS", "InboxKind", INBOX_KINDS, "inboxKind"),
 )
 
 
@@ -72,6 +75,26 @@ def render_frontend_ts() -> str:
         lines.append("] as const;")
         lines.append(f"export type {type_name} = (typeof {array_name})[number];")
         lines.append("")
+    lines.append("export const INBOX_KIND_META = {")
+    for kind, meta in INBOX_KIND_META.items():
+        label = json.dumps(meta.label, ensure_ascii=False)
+        bucket = json.dumps(meta.bucket.value)
+        lines.append(
+            f"  {json.dumps(kind.value)}: {{ "
+            f'"label": {label}, "bucket": {bucket} }},')
+    lines.append("} as const;")
+    lines.append(
+        'export type InboxBucket = '
+        '(typeof INBOX_KIND_META)[InboxKind]["bucket"];')
+    lines.append("")
+    lines.append("export function inboxKindLabel(kind: InboxKind): string {")
+    lines.append("  return INBOX_KIND_META[kind].label;")
+    lines.append("}")
+    lines.append("")
+    lines.append("export function bucketOf(kind: InboxKind): InboxBucket {")
+    lines.append("  return INBOX_KIND_META[kind].bucket;")
+    lines.append("}")
+    lines.append("")
     lines.append("export const STATUS_VOCABULARY = {")
     for array_name, _, _, key in _VOCABULARIES:
         lines.append(f"  {key}: {array_name},")

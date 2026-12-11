@@ -20,7 +20,7 @@ from typing import Any, Iterable
 
 from .. import config
 from ..util import ConflictError, jloads
-from . import human_todos
+from . import human_todo_sources, human_todos
 
 ESCALATION_ACTION = "rework_escalation"
 MAX_RECENT_REJECTIONS = 5
@@ -222,7 +222,6 @@ def record_step_escalation(conn: sqlite3.Connection, wf: dict, step: dict, *,
     recommendation = _recommendation_payload(
         rejections, replanned=bool(replan.get("count")))
     context = {
-        "source": "rework_escalation",
         "workflow_id": wid,
         "step_id": sid,
         "task_id": wf.get("task_id"),
@@ -241,7 +240,8 @@ def record_step_escalation(conn: sqlite3.Connection, wf: dict, step: dict, *,
     reopen = (existing is not None
               and existing.state is human_todos.HumanTodoState.RESOLVED)
     return human_todos.upsert(
-        conn, key[0], key[1], key[2], "l1_gate", blocking=True,
+        conn, key[0], key[1], key[2], "l1_gate",
+        source="rework_escalation", blocking=True,
         title=f"返工升级：{step.get('title') or sid}",
         context=context,
         expected_action="选择继续返工、调整范围或终止",
@@ -302,7 +302,6 @@ def record_task_escalation(conn: sqlite3.Connection, task: dict, *,
     rejections = recent_task_rejections(conn, tid)
     recommendation = _recommendation_payload(rejections)
     context = {
-        "source": "rework_escalation",
         "object": "task",
         "task_id": tid,
         "rework_count": int(count),
@@ -321,7 +320,8 @@ def record_task_escalation(conn: sqlite3.Connection, task: dict, *,
     reopen = (existing is not None
               and existing.state is human_todos.HumanTodoState.RESOLVED)
     return human_todos.upsert(
-        conn, key[0], key[1], key[2], "l1_gate", blocking=True,
+        conn, key[0], key[1], key[2], "l1_gate",
+        source="rework_escalation", blocking=True,
         title=f"返工升级：{task.get('title') or tid}",
         context=context,
         expected_action="选择继续返工、调整范围或终止",
@@ -351,7 +351,12 @@ def _resolve(conn: sqlite3.Connection, object_type: str, object_id: str, *,
         return None
     if todo.state is not human_todos.HumanTodoState.OPEN:
         return todo
-    return human_todos.resolve(conn, todo.id, by=by, note=note, now=now)
+    # Close through the catalogue seam so a source's close side effect can
+    # never be skipped by a business action.
+    human_todo_sources.close(
+        conn, "rework_escalation", object_id=object_id,
+        action=ESCALATION_ACTION, by=by, note=note, now=now)
+    return human_todos.get(conn, todo.id)
 
 
 def _expire(conn: sqlite3.Connection, object_type: str, object_id: str, *,

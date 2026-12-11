@@ -73,14 +73,16 @@ def _payload(conn, mention_id: int) -> dict:
 
 def _todo(conn, mention_id: int, *, action: str = "reply",
           kind: str = "l2_request") -> human_todos.HumanTodo:
+    source = ("notice" if action == "acknowledge_notice"
+              else "mention_reply")
     return human_todos.upsert(
-        conn, "mention", str(mention_id), action, kind,
+        conn, "mention", str(mention_id), action, kind, source=source,
         blocking=kind == "l2_request",
         title=f"dev 请求回复：请确认",
-        context={"source": "mention_reply", "activity_id": str(mention_id),
+        context={"activity_id": str(mention_id),
                  "sender": "dev", "message": "请确认", "reply_required": True},
         expected_action="回复该角色", task_id="T-1",
-        provenance="human_todo_sync:mention_reply")
+        provenance=f"human_todo_sync:{source}")
 
 
 def _audit_actions(conn) -> list[str]:

@@ -18,16 +18,19 @@ def _seed(app) -> None:
             "INSERT OR IGNORE INTO tasks (id,title,status,created_at,updated_at) "
             "VALUES ('T-HITL','t','todo',?,?)", (stamp, stamp))
         ht.upsert(conn, object_type="task", object_id="T-HITL", action="review",
-                  kind="l1_gate", title="最终评审", task_id="T-HITL", now=stamp)
+                  kind="l1_gate", source="task_review", title="最终评审",
+                  task_id="T-HITL", now=stamp)
         ht.upsert(conn, kind="l3_ops", object_type="run", object_id="R-HITL",
-                  action="repair", title="孤儿 run 待修复", now=stamp)
+                  action="repair", source="reconcile_self_heal",
+                  title="孤儿 run 待修复", now=stamp)
         conn.execute(
             "INSERT OR IGNORE INTO activities "
             "(id, task_id, role_slug, kind, payload_json, created_at) "
             "VALUES (9001,'T-HITL','pm','mention','{}',?)", (stamp,))
         ht.upsert(conn, kind="l4_notice", object_type="mention",
                   object_id="9001", action="acknowledge_notice",
-                  title="知会", task_id="T-HITL", provenance="pm_mention",
+                  source="notice", title="知会", task_id="T-HITL",
+                  provenance="pm_mention",
                   now=stamp)
         conn.commit()
     finally:

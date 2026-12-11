@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import sqlite3
 
-from ..util import jloads, now_iso
+from ..util import now_iso
+from . import human_todo_sources
 
 # 系统伪发送者：workflow 引擎/系统通知不是真实 Agent 角色。
-SYSTEM_SENDERS = {"workflow": "工作流引擎", "system": "系统"}
+SYSTEM_SENDERS = human_todo_sources.SYSTEM_SENDERS
 
 
 def _actor_kind(actor: str | None) -> str:
@@ -66,187 +67,15 @@ def _record_acknowledgement(conn: sqlite3.Connection, item_id: str,
         (item_id, actor or "human", now_iso()))
 
 
-def _todo_source(todo) -> str:
-    context = todo.context if isinstance(todo.context, dict) else {}
-    source = context.get("source")
-    if source:
-        return str(source)
-    provenance = str(todo.provenance or "")
-    return provenance.split(":", 1)[1] if ":" in provenance else ""
-
-
-# Source -> legacy inbox ``kind`` so existing UI partitions keep working.
-_TODO_SOURCE_KINDS = {
-    "slice_decision": "slice_decision",
-    "decision": "decision",
-    "acceptance": "decision",
-    "gate": "gate",
-    "rework_escalation": "gate",
-    "finding": "finding",
-    "finding_board": "finding",
-    "board_draft": "draft",
-    "task_review": "review",
-    "delegation": "delegation",
-    "clarification": "clarification",
-    "lesson": "lesson",
-    "proposal": "proposal",
-    "action": "action",
-    "rsi_candidate": "rsi_candidate",
-    "runtime_proposal": "runtime_proposal",
-    "poc_job": "poc_job",
-    "mention_reply": "mention",
-    "notice": "notification",
-    # #307: one card per blocker, with folded contributor history/evidence.
-    "blocker_escalation": "blocker",
-}
-
-
-def _todo_item_id(todo) -> str:
-    source = _todo_source(todo)
-    object_id = str(todo.object_id)
-    if source == "task_review":
-        return f"review:{object_id}"
-    if source == "delegation":
-        return f"delegation:{object_id}"
-    if source == "lesson":
-        return f"lesson:{object_id}"
-    if source == "proposal":
-        return f"proposal:{object_id}"
-    if source == "action":
-        return f"action:{object_id}"
-    if source == "rsi_candidate":
-        return f"rsi_candidate:{object_id}"
-    if source == "runtime_proposal":
-        return f"runtime_proposal:{object_id}"
-    if source == "poc_job":
-        return f"poc_job:{object_id}"
-    if source in ("gate", "rework_escalation"):
-        return f"gate:{object_id}"
-    if source in ("decision", "acceptance"):
-        return f"decision:{object_id}"
-    if source == "slice_decision":
-        return f"slice_decision:{object_id}"
-    if source == "board_draft":
-        return f"draft:{object_id}"
-    if source == "finding_board":
-        return f"finding:{object_id}"
-    if source == "finding":
-        return f"finding_item:{object_id}"
-    if source == "clarification":
-        return f"clarification:{object_id}"
-    if source == "mention_reply":
-        return f"mention:{todo.task_id}:{object_id}"
-    if source == "notice":
-        return f"notification:{todo.task_id}:{object_id}"
-    if source == "blocker_escalation":
-        return f"blocker:{object_id}"
-    return f"{todo.kind.value}:{todo.id}"
-
-
-def _finding_evidence(conn: sqlite3.Connection, finding_id: str) -> list[dict]:
-    try:
-        row = conn.execute(
-            "SELECT evidence_json FROM task_findings WHERE id=?",
-            (str(finding_id),)).fetchone()
-    except sqlite3.OperationalError:
-        return []
-    if row is None:
-        return []
-    return [entry for entry in jloads(row["evidence_json"] or "[]", [])
-            if isinstance(entry, dict)]
-
-
-def _mention_payload(conn: sqlite3.Connection, activity_id: str) -> dict:
-    try:
-        row = conn.execute(
-            "SELECT payload_json FROM activities WHERE id=?",
-            (str(activity_id),)).fetchone()
-    except sqlite3.OperationalError:
-        return {}
-    if row is None:
-        return {}
-    payload = jloads(row["payload_json"] or "{}", {})
-    return payload if isinstance(payload, dict) else {}
-
-
-def _mention_evidence(conn: sqlite3.Connection, activity_id: str) -> list[dict]:
-    payload = _mention_payload(conn, activity_id)
-    refs = payload.get("evidence")
-    return [entry for entry in (refs or []) if isinstance(entry, dict)]
-
-
-def _packet_evidence(conn: sqlite3.Connection, object_id: str) -> list[dict]:
-    """Evidence recorded on the latest gate packet of a workflow step."""
-    workflow_id, _, step_id = str(object_id).partition(":")
-    if not workflow_id or not step_id:
-        return []
-    try:
-        row = conn.execute(
-            "SELECT evidence_json FROM gate_packets WHERE workflow_id=? "
-            "AND step_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            (workflow_id, step_id)).fetchone()
-    except sqlite3.OperationalError:
-        return []
-    if row is None:
-        return []
-    return [entry for entry in jloads(row["evidence_json"] or "[]", [])
-            if isinstance(entry, dict)]
-
-
-def _todo_evidence(conn: sqlite3.Connection, todo, context: dict) -> list[dict]:
-    """Evidence the human can inspect without leaving the card.
-
-    Prefer the todo's own refs, then the producer context, then the source
-    object (finding evidence / mention payload evidence). Read-only and
-    bounded; never fetched from an external system here.
-    """
-    refs = [dict(item) for item in todo.evidence_refs if isinstance(item, dict)]
-    if refs:
-        return refs[:20]
-    from_context = context.get("evidence_refs") or context.get("evidence")
-    if isinstance(from_context, list):
-        refs = [item for item in from_context if isinstance(item, dict)]
-    if not refs and todo.object_type == "finding":
-        refs = _finding_evidence(conn, todo.object_id)
-    if not refs and todo.object_type == "mention":
-        refs = _mention_evidence(conn, todo.object_id)
-    if not refs and todo.object_type == "workflow_step":
-        refs = _packet_evidence(conn, todo.object_id)
-    return refs[:20]
-
-
-def _todo_history(context: dict) -> list[dict]:
-    """Small folded history (last rejections/events), newest last."""
-    recent = context.get("recent_rejections")
-    if isinstance(recent, list) and recent:
-        return [
-            {"at": item.get("at"), "actor": item.get("actor"),
-             "text": str(item.get("feedback") or "")[:240]}
-            for item in recent[-3:] if isinstance(item, dict)
-        ][-3:]
-    history = context.get("history")
-    if isinstance(history, list):
-        return [item for item in history[-3:] if isinstance(item, dict)]
-    return []
-
-
-def _todo_recommended_default(context: dict) -> str | None:
-    recommendation = context.get("recommendation")
-    if isinstance(recommendation, dict):
-        for key in ("recommended_default", "action", "recommended_action"):
-            if recommendation.get(key):
-                return str(recommendation[key])
-    for key in ("recommended_default", "recommended_action"):
-        if context.get(key):
-            return str(context[key])
-    return None
-
-
 def _todo_item(conn: sqlite3.Connection, todo) -> dict:
-    """Map a HumanTodo onto the additive InboxItemOut shape."""
+    """Map a HumanTodo onto the additive InboxItemOut shape.
+
+    Source-specific ids, details, evidence, history and defaults come from the
+    catalogue projection; this adapter only adds the generic envelope.
+    """
     context = todo.context if isinstance(todo.context, dict) else {}
-    source = _todo_source(todo)
-    sender = context.get("role_slug") or context.get("sender")
+    projection = human_todo_sources.project(conn, todo)
+    sender = projection.actor
     meta = {key: value for key, value in context.items() if key != "source"}
     meta.update({
         "todo_id": todo.id,
@@ -257,49 +86,13 @@ def _todo_item(conn: sqlite3.Connection, todo) -> dict:
         "blocking": todo.blocking,
         "expected_action": todo.expected_action,
     })
-    mention_detail = None
-    if todo.object_type == "mention":
-        # Read-model display flags come from the mention payload; they are not
-        # copied into the todo context (that would fork the intent source).
-        from . import mention_intent
-
-        payload = _mention_payload(conn, todo.object_id)
-        message = str(payload.get("message") or "")
-        clarification_status = None
-        if todo.task_id:
-            row = conn.execute(
-                "SELECT clarification_status FROM tasks WHERE id=?",
-                (todo.task_id,)).fetchone()
-            if row is not None:
-                clarification_status = row["clarification_status"]
-        resolved = mention_intent.resolve(
-            payload, message, clarification_status=clarification_status)
-        meta.setdefault("reply_required", resolved.reply_required)
-        if "park_run" in payload:
-            meta.setdefault("park_run", payload["park_run"])
-        if resolved.invalid_question:
-            meta.setdefault("invalid_question", resolved.invalid_question)
-        is_system = sender in SYSTEM_SENDERS
-        if source == "notice":
-            mention_detail = ("系统通知，仅告知" if is_system
-                              else "仅通知，无需回复")
-        else:
-            needs_brief = (
-                clarification_status == "in_progress"
-                and "简报卡" in message
-                and ("确认" in message or "跳过" in message))
-            mention_detail = (
-                "系统通知，请处理" if is_system
-                else "请在任务简报卡确认或跳过" if needs_brief
-                else "需要你回复后 agent 才继续")
-    detail = mention_detail or (
-        context.get("detail") or context.get("question")
-        or context.get("message") or todo.expected_action or "")
+    for key, value in projection.meta_extra.items():
+        meta.setdefault(key, value)
     return {
-        "id": _todo_item_id(todo),
-        "kind": _TODO_SOURCE_KINDS.get(source, todo.kind.value),
-        "title": todo.title,
-        "detail": detail,
+        "id": projection.item_id,
+        "kind": projection.inbox_kind,
+        "title": projection.title,
+        "detail": projection.detail,
         "task_id": todo.task_id,
         "created_at": todo.created_at,
         "actor": sender,
@@ -314,9 +107,9 @@ def _todo_item(conn: sqlite3.Connection, todo) -> dict:
         "blocking": todo.blocking,
         "due_at": todo.due_at,
         "expected_action": todo.expected_action,
-        "evidence_refs": _todo_evidence(conn, todo, context),
-        "recommended_default": _todo_recommended_default(context),
-        "history": _todo_history(context),
+        "evidence_refs": list(projection.evidence),
+        "recommended_default": projection.recommended_default,
+        "history": list(projection.history),
     }
 
 
@@ -353,7 +146,7 @@ def _todo_for_ack(conn: sqlite3.Connection, item_id: str, todo_id: str):
         if todo is not None:
             return todo
         for candidate in human_todos.list_open(conn):
-            if _todo_item_id(candidate) == item_id:
+            if human_todo_sources.project(conn, candidate).item_id == item_id:
                 return candidate
     return None
 
@@ -395,7 +188,7 @@ def acknowledge(conn: sqlite3.Connection, item_id: str, actor: str, *,
         from . import human_todos
 
         human_todos.ack(conn, todo.id, by=actor or "human")
-        legacy_id = _todo_item_id(todo)
+        legacy_id = human_todo_sources.project(conn, todo).item_id
         _ack_human_delivery(conn, item_id=legacy_id, todo=todo, actor=actor)
         if legacy_id.startswith("notification:"):
             # Keep pre-cutover notice acks readable by the next sync.

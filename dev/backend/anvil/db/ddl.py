@@ -1124,7 +1124,8 @@ CREATE TABLE IF NOT EXISTS human_todos (
     resolved_by       TEXT,
     superseded_by     TEXT,
     created_at        TEXT NOT NULL,
-    updated_at        TEXT NOT NULL
+    updated_at        TEXT NOT NULL,
+    source            TEXT                      -- canonical human_todo_sources id
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_human_todos_key
     ON human_todos(object_type, object_id, action);

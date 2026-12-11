@@ -300,6 +300,9 @@ def _producer(row: sqlite3.Row) -> str:
     provenance = str(row["provenance"] or "")
     if provenance:
         return provenance
+    source = str(row["source"] or "") if "source" in row.keys() else ""
+    if source:
+        return source
     context = jloads(row["context"], None)
     if isinstance(context, dict) and context.get("source"):
         return str(context["source"])
@@ -408,10 +411,10 @@ def _sla_notice(conn: sqlite3.Connection, todo_ids: list[str],
         previous = existing.context if isinstance(existing.context, dict) else {}
         reopen = (existing.state is human_todos.HumanTodoState.RESOLVED
                   and str(previous.get("date") or "") != today)
-    context = {"source": "sla_overdue", "date": today,
-               "todo_ids": sorted(todo_ids)}
+    context = {"date": today, "todo_ids": sorted(todo_ids)}
     human_todos.upsert(
-        conn, key[0], key[1], key[2], "l4_notice", blocking=False,
+        conn, key[0], key[1], key[2], "l4_notice",
+        source="sla_overdue", blocking=False,
         title=f"SLA 提醒：{len(todo_ids)} 项人工待办已超时",
         context=context,
         expected_action="已阅该提醒；超时项仍需通过各自业务动作处理",

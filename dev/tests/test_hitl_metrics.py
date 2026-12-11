@@ -14,6 +14,7 @@ import pytest
 from anvil import config
 from anvil.db import connect
 from anvil.services import hitl_metrics
+from anvil.services import human_todo_sources
 from anvil.services import human_todos as ht
 
 NOW = datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc)
@@ -35,6 +36,12 @@ def _upsert(conn, *, now: datetime = NOW, **overrides) -> ht.HumanTodo:
         "now": _iso(now),
     }
     data.update(overrides)
+    if "source" not in overrides:
+        shape = (data["kind"], data["object_type"], data["action"])
+        data["source"] = next(
+            (definition.id for definition in human_todo_sources.sources()
+             if any(item.key == shape for item in definition.shapes)),
+            "task_review")
     return ht.upsert(conn, **data)
 
 

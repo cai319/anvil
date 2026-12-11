@@ -401,10 +401,9 @@ def _ops_todo(conn: sqlite3.Connection, task_id: str,
 
     human_todos.upsert(
         conn, object_type="task", object_id=task_id, action="repair",
-        kind="l3_ops", blocking=False,
+        kind="l3_ops", source="closeout_repair", blocking=False,
         title=f"任务收口状态异常：{task_id}",
-        context={"source": "closeout_repair",
-                 "detail": blocker_summary(outcome),
+        context={"detail": blocker_summary(outcome),
                  "codes": [b.code for b in outcome.blockers]},
         expected_action="平台对账/自愈",
         provenance="closeout", now=now_iso())

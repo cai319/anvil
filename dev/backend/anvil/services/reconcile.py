@@ -478,8 +478,8 @@ def _self_heal_ops(conn: sqlite3.Connection, *, object_type: str,
     is_new = existing is None or reopen
     todo = human_todos.upsert(
         conn, object_type=key[0], object_id=key[1], action="repair",
-        kind="l3_ops", blocking=False, title=title,
-        context=dict(context or {}, source="reconcile_self_heal", action=action),
+        kind="l3_ops", source="reconcile_self_heal", blocking=False, title=title,
+        context=dict(context or {}, action=action),
         expected_action="检查并修复该平台状态",
         provenance="reconcile:self_heal", task_id=task_id,
         reopen=reopen, now=now)

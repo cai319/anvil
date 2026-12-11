@@ -1,10 +1,18 @@
 import type { InboxItem } from "./api/inbox";
+import {
+  INBOX_KIND_META,
+  bucketOf,
+  inboxKindLabel,
+  type InboxBucket,
+} from "./generated/statusVocabulary";
 import { completionLabel } from "./knowledgeCard";
 import { parseTime } from "./time";
 
+export { INBOX_KIND_META, bucketOf, inboxKindLabel };
+export type { InboxBucket };
+
 /** 收件箱的筛选桶：全部 / 待决策 / 待回复 / 待跟进 / 通知。 */
-export type InboxBucketKey = "all" | "decide" | "respond" | "follow" | "notice";
-export type InboxBucket = Exclude<InboxBucketKey, "all">;
+export type InboxBucketKey = "all" | InboxBucket;
 
 export interface InboxBucketDef {
   key: InboxBucketKey;
@@ -19,42 +27,7 @@ export const INBOX_BUCKETS: InboxBucketDef[] = [
   { key: "notice", label: "通知" },
 ];
 
-interface InboxKindMeta {
-  label: string;
-  bucket: InboxBucket;
-}
-
 /** 精确类型只作为行首胶囊；导航按上面的 4 桶。 */
-export const INBOX_KIND_META = {
-  review: { label: "评审", bucket: "decide" },
-  delegation: { label: "验收", bucket: "decide" },
-  delegation_request: { label: "待委派", bucket: "follow" },
-  mention: { label: "@我", bucket: "respond" },
-  notification: { label: "通知", bucket: "notice" },
-  draft: { label: "草案", bucket: "decide" },
-  lesson: { label: "经验", bucket: "decide" },
-  proposal: { label: "提案", bucket: "decide" },
-  gate: { label: "审核门", bucket: "decide" },
-  decision: { label: "决策", bucket: "decide" },
-  slice_decision: { label: "待决策", bucket: "decide" },
-  clarification: { label: "简报", bucket: "decide" },
-  action: { label: "操作", bucket: "decide" },
-  finding: { label: "问题板", bucket: "decide" },
-  governance_block: { label: "阻塞", bucket: "follow" },
-  blocker: { label: "阻塞升级", bucket: "follow" },
-  rsi_candidate: { label: "角色演化", bucket: "follow" },
-  runtime_proposal: { label: "运行时", bucket: "follow" },
-  poc_job: { label: "PoC", bucket: "decide" },
-} satisfies Record<InboxItem["kind"], InboxKindMeta>;
-
-export function inboxKindLabel(kind: InboxItem["kind"]): string {
-  return INBOX_KIND_META[kind].label;
-}
-
-export function bucketOf(kind: InboxItem["kind"]): InboxBucket {
-  return INBOX_KIND_META[kind].bucket;
-}
-
 export function bucketCounts(items: InboxItem[]): Record<InboxBucketKey, number> {
   const counts: Record<InboxBucketKey, number> = {
     all: items.length,
