@@ -295,6 +295,10 @@ class RunOut(BaseModel):
     step_id: str | None = None
     workflow_id: str | None = None
     timeout_seconds: int | None = None
+    # #337: published snapshot the run executes (pinned at creation).
+    role_snapshot_version: int | None = None
+    role_snapshot_digest: str | None = None
+    role_snapshot_status: str | None = None
     failure_class: str | None = None
     failure_message: str | None = None
     # #301: pointer to the run log tail that produced the failure class.

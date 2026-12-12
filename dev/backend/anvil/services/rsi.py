@@ -460,11 +460,16 @@ def _read_role_text(path, limit: int = 6000) -> str:
 
 
 def build_reflection_prompt(conn: sqlite3.Connection, role: str, *,
-                            cycle_key: str) -> str:
-    """Build the RSI reflection prompt from the aggregate evidence bundle."""
+                            cycle_key: str, home=None) -> str:
+    """Build the RSI reflection prompt from the aggregate evidence bundle.
+
+    ``home`` points at the run's pinned published snapshot so the reflection
+    prompt reads Role content from the snapshot, not live files. It defaults to
+    the live role home for legacy/unpinned runs.
+    """
     from . import role_space
     evidence = build_evidence(conn, role, limit=12)
-    home = role_space.role_home(role)
+    home = Path(home) if home is not None else role_space.role_home(role)
     instruction = _read_role_text(home / "instruction.md")
     principles = _read_role_text(home / "PRINCIPLES.md", 3000)
     knowledge_index = evidence.get("knowledge_index") or []
@@ -553,16 +558,35 @@ def start_reflection(conn: sqlite3.Connection, role: str, *,
     if not role_enabled(conn, role) or not bool(
             getattr(config, "ROLE_RSI_REFLECTION", True)):
         return None
-    from . import runs as runs_service
+    from . import role_space, runs as runs_service
     key = cycle_key or "RSI-" + hashlib.sha1(
         f"{role}|{now_iso()}".encode("utf-8")).hexdigest()[:12]
-    body = build_reflection_prompt(conn, role, cycle_key=key)
+    # #337: pin the reflection run to one published snapshot at creation and
+    # build the prompt from that snapshot's content, never the live role home.
+    snapshot = None
+    body = None
+    if bool(config.ROLE_SNAPSHOT_PINNING_ENABLED):
+        try:
+            snapshot = role_space.resolve_run_snapshot(conn, role)
+        except role_space.SnapshotUnavailable:
+            snapshot = None  # create_run records the auditable failure
+        if snapshot is not None:
+            with tempfile.TemporaryDirectory(
+                    prefix=f"anvil-rsi-reflect-{role}-") as tmp:
+                home = role_space.materialize_snapshot(
+                    conn, role, snapshot["version"],
+                    snapshot["manifest_digest"], Path(tmp))
+                body = build_reflection_prompt(
+                    conn, role, cycle_key=key, home=home)
+    if body is None:
+        body = build_reflection_prompt(conn, role, cycle_key=key)
     if prompt_body.strip():
         body += "\n## 本轮触发\n" + redact(prompt_body, 1000)
     run = runs_service.create_run(
         conn, role, None, prompt=body, origin="rsi_reflect",
-        completion_policy="turn")
-    mark_reflection_started(conn, role, cycle_key=key, run_id=run["id"])
+        completion_policy="turn", snapshot=snapshot)
+    if run.get("status") != "failed":
+        mark_reflection_started(conn, role, cycle_key=key, run_id=run["id"])
     return run
 
 

@@ -198,7 +198,8 @@ def _dedupe_blocks_by_name(blocks) -> list[dict]:
 def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
                   slice_key: str | None, budget_chars: int,
                   *, memo=None, slice_id: str | None = None,
-                  run_id: str | None = None) -> tuple[str, str]:
+                  run_id: str | None = None,
+                  home=None) -> tuple[str, str]:
     """知识/时间线各打包一次，复用 CIC 的块构建逻辑。
 
     知识块与时间线块先按 name 去重，再从同一个 ``budget_chars`` 预算里分配：
@@ -213,6 +214,8 @@ def _pack_context(conn: sqlite3.Connection, role: str, task_id: str | None,
         kwargs["slice_id"] = slice_id
     if run_id:
         kwargs["run_id"] = run_id
+    if home is not None:
+        kwargs["home"] = home
     blocks = _dedupe_blocks_by_name(
         block for block in build_context_blocks(
             conn, role, task_id, **kwargs)
@@ -499,6 +502,31 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         if prompt is None:
             prompt = (run or {}).get("prompt") or ""
     prompt = prompt or ""
+    # #337: read role principles from the run's pinned published snapshot, not
+    # the live role home. A pinned run whose snapshot has drifted fails closed.
+    home = None
+    if run is not None:
+        from . import role_space
+        try:
+            home = role_space.run_home_for_row(conn, run)
+        except role_space.SnapshotUnavailable as exc:
+            from . import ledger as ledger_service
+            from . import runs as runs_service
+            from ..util import now_iso
+            from .. import run_status
+            runs_service.set_status(
+                conn, run["id"], "failed", ended_at=now_iso(),
+                failure_class="role_snapshot_unavailable",
+                failure_message=str(exc),
+                from_statuses=run_status.ACTIVE_RUN_STATUSES)
+            ledger_service.emit_audit(
+                conn, role_slug=run.get("role_slug"),
+                task_id=run.get("task_id"), action="run.snapshot_unavailable",
+                payload={"role": run.get("role_slug"), "run_id": run["id"],
+                         "version": run.get("role_snapshot_version"),
+                         "reason": str(exc)})
+            conn.commit()
+            raise
     # v1.81 #282: a pinned planner run must stop before any brief is rendered if
     # the live confirmed version/status no longer matches its pin. Legacy runs
     # with a NULL pin keep today's live-read behavior.
@@ -575,7 +603,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
     # 第一遍沿用历史分配（知识+时间线共享全部预算），保证未超预算时内容不变。
     knowledge_text, timeline_text = _pack_context(
         conn, role, task_id, slice_key, budget, memo=memo, slice_id=slice_id,
-        run_id=run_id)
+        run_id=run_id, home=home)
     sections, text = _assemble(knowledge_text, timeline_text)
     overrun = max(0, len(text) - budget)
     if overrun:
@@ -585,7 +613,7 @@ def build_wake_packet(conn: sqlite3.Connection, *, run_id: str | None,
         remaining = max(0, budget - fixed_len - reserve)
         knowledge_text, timeline_text = _pack_context(
             conn, role, task_id, slice_key, remaining, memo=memo,
-            slice_id=slice_id, run_id=run_id)
+            slice_id=slice_id, run_id=run_id, home=home)
         sections, text = _assemble(knowledge_text, timeline_text)
         overrun = max(0, len(text) - budget)
 
