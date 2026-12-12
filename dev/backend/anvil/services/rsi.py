@@ -1441,7 +1441,7 @@ def status(conn: sqlite3.Connection, role: str) -> dict:
         "WHERE p.role_slug=? AND p.kind='strategy' AND p.status='applied' "
         "AND (p.eval_id IS NULL OR e.verdict!='promote')",
         (role,)).fetchone()[0])
-    return {
+    result = {
         "role": role,
         "enabled": global_on,
         "role_enabled": role_on,
@@ -1470,6 +1470,18 @@ def status(conn: sqlite3.Connection, role: str) -> dict:
         },
         "next_due": due(conn, role),
     }
+    # REE-SHADOW-4 / REE-READ-4: read-only redacted evaluations for ``rsi show``.
+    # Only aggregate scores and per-task system policy/score/confidence; human
+    # comments and rater identity are never selected. Never feeds soak /
+    # promotion / rollback / readiness.
+    try:
+        from . import role_evaluation
+        if role_evaluation.rsi_evidence_enabled():
+            result["evaluations"] = role_evaluation.rsi_evidence_block(
+                conn, role)
+    except Exception:  # noqa: BLE001 —— 评价块不可用不应阻断状态面
+        pass
+    return result
 
 
 def record_retro(conn: sqlite3.Connection, role: str, task_id: str,

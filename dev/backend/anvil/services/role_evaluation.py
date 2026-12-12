@@ -69,6 +69,11 @@ def ui_enabled() -> bool:
     return bool(getattr(config, "ROLE_EVALUATION_UI", False))
 
 
+def rsi_evidence_enabled() -> bool:
+    """Phase 4 gate: expose the redacted aggregate to RSI evidence (ticket 11)."""
+    return bool(getattr(config, "ROLE_EVALUATION_RSI_EVIDENCE", False))
+
+
 def _loads(raw: Any, default):
     try:
         value = json.loads(raw or "")
@@ -740,6 +745,55 @@ def for_role(conn: sqlite3.Connection, role_slug: str, *,
     }
 
 
+def rsi_evidence_block(conn: sqlite3.Connection, role_slug: str, *,
+                       task_limit: int = 20) -> dict:
+    """Redacted evaluation aggregate for RSI evidence and ``rsi show``.
+
+    REE-SHADOW-4 / REE-BOUNDARY-3: roles may see aggregates and recent
+    task-level *system* policy/score/confidence, never per-task human comments,
+    rater identity, breakdown blobs or raw annotation text. The block is
+    read-only and is never consumed by soak / promotion / rollback / readiness.
+    """
+    aggregate = for_role(conn, role_slug)
+    limit = max(1, min(int(task_limit), 50))
+    rows = _rows(
+        conn,
+        "SELECT task_id, completion_status, policy_kind, policy_version, "
+        "status, system_score, system_confidence, created_at "
+        "FROM role_evaluations WHERE role_slug=? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        (role_slug, limit),
+    )
+    recent = [{
+        "task_id": row.get("task_id"),
+        "completion_status": row.get("completion_status"),
+        "policy_kind": row.get("policy_kind"),
+        "policy_version": row.get("policy_version"),
+        "status": row.get("status"),
+        "system_score": row.get("system_score"),
+        "system_confidence": row.get("system_confidence"),
+        "low_confidence": (
+            float(row.get("system_confidence") or 0.0)
+            < LOW_CONFIDENCE_THRESHOLD),
+        "created_at": row.get("created_at"),
+    } for row in rows]
+    return {
+        "policy_version": POLICY_VERSION,
+        "n": aggregate["n"],
+        "scored": aggregate["scored"],
+        "mean": aggregate["mean"],
+        "median": aggregate["median"],
+        "distribution": aggregate["distribution"],
+        "insufficient": aggregate["insufficient"],
+        "low_confidence": aggregate["low_confidence"],
+        "insufficient_sample": aggregate["insufficient_sample"],
+        "by_policy_kind": aggregate["by_policy_kind"],
+        "human_override": aggregate["human_override"],
+        "trend": aggregate["trend"],
+        "recent": recent,
+    }
+
+
 __all__ = [
     "ANNOTATION_ACCEPTED",
     "ANNOTATION_ADJUSTED",
@@ -756,5 +810,7 @@ __all__ = [
     "evaluate_task",
     "for_role",
     "for_task",
+    "rsi_evidence_block",
+    "rsi_evidence_enabled",
     "ui_enabled",
 ]

@@ -289,6 +289,22 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="evolution",
     ),
     FeatureFlag(
+        key="role_evaluation_rsi_evidence",
+        attr="ROLE_EVALUATION_RSI_EVIDENCE",
+        title="角色执行评分（RSI 证据）",
+        summary="把脱敏的执行评价聚合接入 RSI evidence 与 rsi show；默认关闭。",
+        description=(
+            "开启且 RSI 总开关开启时：rsi_episodes.build_evidence 与 rsi show / "
+            "status 增加只读 evaluations 块，包含系统分聚合（n、均值、中位数、"
+            "分布、证据不足数、按 policy_kind 分组）、人工校准汇总（采纳率、"
+            "平均偏差）以及最近任务的 policy_kind / 分数 / 置信度。逐任务人工"
+            "评论、评分人身份与原始 annotation 文本永不进入证据。评分不进入 "
+            "soak_check、promote/reject、自动回滚或任务 readiness；关闭后不再"
+            "输出该块，历史评分仍可只读读取。"
+        ),
+        category="evolution",
+    ),
+    FeatureFlag(
         key="role_rsi_auto_rollback",
         attr="ROLE_RSI_AUTO_ROLLBACK",
         title="RSI SOAKING 自动回滚",
