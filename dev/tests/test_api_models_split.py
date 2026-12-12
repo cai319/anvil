@@ -152,10 +152,12 @@ from anvil import api_models
 # Re-captured for ticket 03: additive GET /tasks/{tid}/evaluations with the
 # TaskEvaluationsOut/RoleEvaluationOut schemas; no existing route or model
 # changes.
+# Re-captured for ticket 07: additive GET /roles/{slug}/evaluations with the
+# RoleEvaluationAggregateOut schema family; no existing route or model changes.
 # Re-captured for ticket 08: additive POST /evaluations/{evaluation_id}/
 # annotations with RoleEvaluationAnnotationOut, plus human_score/delta and the
 # typed human_annotation field on RoleEvaluationOut.
-OPENAPI_SHA256 = "de69e3de7506801f708d3af46e7e60bdc398f0e59e3d70a449ff62c391c3c39a"
+OPENAPI_SHA256 = "5bad8b73d36c77bc9b816e803e22a47fee25f050d636d35022cced87713c30dd"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -265,7 +267,8 @@ def test_response_registry_is_unchanged():
     # responses are now typed (+3).
     # Recaptured for v1.84.1: POST /lessons/consolidation/review (+1).
     # Recaptured for v1.85: RSI status/backfill (+2).
-    assert len(api_models.RESPONSE_MODELS) == 314
+    # Recaptured for ticket 07: GET /roles/{slug}/evaluations (+1).
+    assert len(api_models.RESPONSE_MODELS) == 315
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

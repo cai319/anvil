@@ -145,6 +145,188 @@ async def test_feature_flag_reflects_config(client, monkeypatch):
     assert response.json()["enabled"] is True
 
 
+# ---------------------------------------------------------------------------
+# REE-READ-2 / REE-READ-4: read-only role aggregate (ticket 07)
+# ---------------------------------------------------------------------------
+
+def _role(conn, slug: str, display_name: str | None = None) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO roles (slug, display_name, home_path, "
+        "definition_json, created_at, updated_at) VALUES (?,?,?,'{}',?,?)",
+        (slug, display_name or slug, f"agents/{slug}/",
+         "2026-12-12T00:00:00+00:00", "2026-12-12T00:00:00+00:00"))
+
+
+def _evaluation(conn, eid: str, *, role: str = "pm", status: str = "scored",
+                score: float | None = 4.0, confidence: float = 0.8,
+                policy_kind: str = "executor", task_id: str = "T-EVAL",
+                created_at: str = "2026-12-12T00:00:01+00:00") -> None:
+    conn.execute(
+        "INSERT INTO role_evaluations (id, task_id, role_slug, completion_key, "
+        "completion_status, policy_kind, policy_version, status, system_score, "
+        "system_confidence, breakdown_json, evidence_json, created_at) "
+        "VALUES (?,?,?,?,?,?,'ree-v1',?,?,?,?,?,?)",
+        (eid, task_id, role, f"done:{eid}", "done", policy_kind, status, score,
+         confidence, json.dumps({"policy_kind": policy_kind}), "{}",
+         created_at))
+
+
+def _annotation(conn, aid: str, evaluation_id: str, *, kind: str,
+                score: int | None = None, comment: str | None = None,
+                created_at: str = "2026-12-12T01:00:00+00:00") -> None:
+    conn.execute(
+        "INSERT INTO role_evaluation_annotations (id, evaluation_id, rater, "
+        "kind, score, comment, supersedes_id, created_at) "
+        "VALUES (?,?,'human',?,?,?,NULL,?)",
+        (aid, evaluation_id, kind, score, comment, created_at))
+
+
+def _seed_aggregate(app, role: str = "pm") -> None:
+    conn = db.open_conn(app.state.db_path)
+    try:
+        _role(conn, role)
+        _evaluation(conn, f"AG-1-{role}", role=role, score=4.2,
+                    confidence=0.9, task_id="T-A")
+        _evaluation(conn, f"AG-2-{role}", role=role, score=3.8,
+                    confidence=0.3, task_id="T-B")
+        _evaluation(conn, f"AG-3-{role}", role=role, score=2.2,
+                    confidence=0.8, policy_kind="planner", task_id="T-C")
+        _evaluation(conn, f"AG-4-{role}", role=role, status="insufficient_evidence",
+                    score=None, confidence=0.0, task_id="T-D")
+        _evaluation(conn, f"AG-5-{role}", role=role, score=5.0,
+                    confidence=0.8, task_id="T-E")
+        # An earlier skipped annotation is superseded by the later adjusted one;
+        # the read model must take the latest annotation per rater.
+        _annotation(conn, f"AN-OLD-{role}", f"AG-2-{role}", kind="skipped",
+                    created_at="2026-12-12T01:00:00+00:00")
+        _annotation(conn, f"AN-ACC-{role}", f"AG-1-{role}", kind="accepted",
+                    created_at="2026-12-12T02:00:00+00:00")
+        _annotation(conn, f"AN-ADJ-{role}", f"AG-2-{role}", kind="adjusted",
+                    score=2, comment="too slow",
+                    created_at="2026-12-12T03:00:00+00:00")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+async def test_human_reads_role_aggregate(client):
+    _seed_aggregate(client.app)
+    response = await client.get(
+        f"{API}/roles/pm/evaluations", headers=auth_headers("human"))
+    assert response.status_code == 200, response.text
+    data = response.json()
+
+    assert data["role_slug"] == "pm"
+    assert data["n"] == 5
+    assert data["scored"] == 4
+    assert data["insufficient"] == 1
+    assert data["low_confidence"] == 1
+    assert data["insufficient_sample"] is False
+    assert data["mean"] == pytest.approx(3.8)
+    assert data["median"] == pytest.approx(4.0)
+    # Scores round to the nearest integer bucket: 4.2→4, 3.8→4, 2.2→2, 5.0→5.
+    assert data["distribution"] == {"1": 0, "2": 1, "3": 0, "4": 2, "5": 1}
+    assert len(data["trend"]) == 1
+    assert data["trend"][0]["period"] == "2026-12-12"
+    assert data["trend"][0]["n"] == 4
+    assert data["trend"][0]["mean"] == pytest.approx(3.8)
+
+    by_kind = data["by_policy_kind"]
+    assert by_kind["executor"]["n"] == 4
+    assert by_kind["executor"]["scored"] == 3
+    assert by_kind["executor"]["insufficient"] == 1
+    assert by_kind["executor"]["mean"] == pytest.approx(13.0 / 3.0, abs=1e-4)
+    assert by_kind["planner"]["n"] == 1
+    assert by_kind["planner"]["mean"] == pytest.approx(2.2)
+
+    override = data["human_override"]
+    assert override["annotated"] == 2  # latest per (evaluation, rater)
+    assert override["accepted"] == 1
+    assert override["adjusted"] == 1
+    assert override["skipped"] == 0
+    assert override["override_rate"] == pytest.approx(0.5)
+    assert override["mean_human_score"] == pytest.approx(2.0)
+    assert override["mean_delta"] == pytest.approx(2.0 - 3.8)
+
+    # REE-READ-4: the aggregate never carries per-task human comments.
+    assert "too slow" not in response.text
+
+
+async def test_role_token_reads_own_aggregate_only(client):
+    _seed_aggregate(client.app, "pm")
+    _seed_aggregate(client.app, "dev")
+
+    headers = _session(client.app, "pm", "token-pm-aggregate")
+    own = await client.get(f"{API}/roles/pm/evaluations", headers=headers)
+    assert own.status_code == 200, own.text
+    assert own.json()["role_slug"] == "pm"
+    assert own.json()["n"] == 5
+    assert "too slow" not in own.text
+
+    other = await client.get(f"{API}/roles/dev/evaluations", headers=headers)
+    assert other.status_code == 403, other.text
+
+
+async def test_role_aggregate_marks_insufficient_sample(client):
+    conn = db.open_conn(client.app.state.db_path)
+    try:
+        _role(conn, "dev")
+        _evaluation(conn, "SM-1", role="dev", score=3.0)
+        _evaluation(conn, "SM-2", role="dev", score=4.0)
+        conn.commit()
+    finally:
+        conn.close()
+
+    response = await client.get(
+        f"{API}/roles/dev/evaluations", headers=auth_headers("human"))
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["n"] == 2
+    assert data["insufficient_sample"] is True
+    assert data["mean"] == pytest.approx(3.5)
+    assert data["human_override"] is None
+
+
+async def test_role_aggregate_since_until_filters(client):
+    conn = db.open_conn(client.app.state.db_path)
+    try:
+        _role(conn, "pm")
+        _evaluation(conn, "F-1", score=2.0,
+                    created_at="2026-12-01T00:00:00+00:00")
+        _evaluation(conn, "F-2", score=4.0,
+                    created_at="2026-12-10T00:00:00+00:00")
+        _evaluation(conn, "F-3", score=5.0,
+                    created_at="2026-12-20T00:00:00+00:00")
+        conn.commit()
+    finally:
+        conn.close()
+
+    response = await client.get(
+        f"{API}/roles/pm/evaluations?since=2026-12-05&until=2026-12-15",
+        headers=auth_headers("human"))
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["n"] == 1
+    assert data["mean"] == pytest.approx(4.0)
+
+
+async def test_role_aggregate_missing_role_returns_404(client):
+    response = await client.get(
+        f"{API}/roles/nope/evaluations", headers=auth_headers("human"))
+    assert response.status_code == 404, response.text
+
+
+async def test_role_aggregate_ui_flag_is_exposed(client, monkeypatch):
+    _seed_aggregate(client.app)
+    monkeypatch.setattr(config, "ROLE_EVALUATION_UI", False)
+    response = await client.get(
+        f"{API}/roles/pm/evaluations", headers=auth_headers("human"))
+    assert response.json()["ui_enabled"] is False
+
+    monkeypatch.setattr(config, "ROLE_EVALUATION_UI", True)
+    response = await client.get(
+        f"{API}/roles/pm/evaluations", headers=auth_headers("human"))
+    assert response.json()["ui_enabled"] is True
 # ---- human calibration annotations (ticket 08) ---------------------------
 
 

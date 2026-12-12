@@ -509,6 +509,22 @@ def role_metrics(slug: str, conn=Depends(get_db),
     }
 
 
+@router.get("/roles/{slug}/evaluations")
+def role_evaluations(slug: str, since: str | None = None,
+                     until: str | None = None, conn=Depends(get_db),
+                     auth: Auth = Depends(get_auth)):
+    """只读角色执行评分聚合（REE-READ-2 / REE-READ-4）。
+
+    human 可读任意角色；角色 token 只能读自己。响应只含聚合统计，绝不返回
+    逐任务人工评论。历史数据在评分开关关闭后仍可读。
+    """
+    access.assert_role_self(conn, auth, slug)
+    if services.roles.get(conn, slug) is None:
+        raise HTTPException(status_code=404, detail="role not found")
+    from ..services import role_evaluation
+    return role_evaluation.for_role(conn, slug, since=since, until=until)
+
+
 @router.get("/roles/{slug}/runtime", response_model=RoleRuntimeStatusOut)
 def role_runtime(slug: str, conn=Depends(get_db),
                  auth: Auth = Depends(get_auth)):

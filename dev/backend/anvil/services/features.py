@@ -260,13 +260,15 @@ FLAGS: tuple[FeatureFlag, ...] = (
         key="role_evaluation_ui",
         attr="ROLE_EVALUATION_UI",
         title="角色执行评分（只读 UI）",
-        summary="任务详情在 done/closed 时展示各角色的系统执行评分、置信度与证据。",
+        summary="任务详情展示各角色系统执行评分，角色页展示聚合与趋势；不做排行榜。",
         description=(
-            "开启后：done/closed 任务详情页显示只读的「执行评分」卡片，"
-            "按角色展示系统分、置信度、policy kind、可展开的 breakdown 与证据链接；"
-            "证据不足的角色显示 insufficient_evidence，不显示 0 分。"
-            "只读，不提供人工校准入口，也不改变评审/任务状态。"
-            "关闭后：卡片和评分请求都不出现，页面行为不变；"
+            "开启后：done/closed 任务详情页显示只读的「执行评分」卡片，按角色展示"
+            "系统分、置信度、policy kind、可展开的 breakdown 与证据链接；证据不足的"
+            "角色显示 insufficient_evidence，不显示 0 分。角色页展示该角色的聚合"
+            "（n、均值、中位数、分布、样本不足/低置信数量、按 policy_kind 分组、"
+            "人工校准汇总），样本少于 5 时标注“样本不足”且不展示趋势，不做跨角色"
+            "排名或对比。只读，不提供人工校准入口，也不改变评审/任务状态。"
+            "关闭后：卡片、评分面板和评分请求都不出现，页面行为不变；"
             "已有评分记录仍可通过只读 API 读取。"
             "与 ANVIL_ROLE_EVALUATION（计算开关）相互独立：关闭计算不会删除历史评分。"
         ),

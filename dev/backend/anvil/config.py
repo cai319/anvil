@@ -557,13 +557,14 @@ ROLE_RSI_ENABLED = _env("ANVIL_ROLE_RSI", "0") == "1"
 # v1.85 ticket 03: shadow role execution evaluation (compute + persist).
 # Default off; opening it never changes task status or review behavior.
 ROLE_EVALUATION_ENABLED = _env("ANVIL_ROLE_EVALUATION", "0") == "1"
+# v1.85 ticket 06/07: read-only role execution evaluation UI (task-detail card
+# and role-page aggregate). Independent of ROLE_EVALUATION_ENABLED so historical
+# rows stay readable after the compute flag is rolled back. Default off; the
+# read APIs are always served.
+ROLE_EVALUATION_UI = _env("ANVIL_ROLE_EVALUATION_UI", "0") == "1"
 # v1.85 ticket 08: optional human calibration endpoint. Default off; the
 # read-only system evaluations remain available regardless.
 ROLE_EVALUATION_HUMAN = _env("ANVIL_ROLE_EVALUATION_HUMAN", "0") == "1"
-# v1.85 ticket 06: read-only role execution evaluation card in task detail.
-# Independent of ROLE_EVALUATION_ENABLED so historical rows stay readable after
-# the compute flag is rolled back. Default off; the read API is always served.
-ROLE_EVALUATION_UI = _env("ANVIL_ROLE_EVALUATION_UI", "0") == "1"
 ROLE_RSI_AUTONOMOUS_KNOWLEDGE = _env(
     "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "1") == "1"
 ROLE_RSI_REFLECTION = _env("ANVIL_ROLE_RSI_REFLECTION", "1") == "1"
