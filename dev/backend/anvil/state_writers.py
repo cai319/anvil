@@ -477,8 +477,9 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "state_columns": (),
         "fact": "append-only human calibration annotation; never mutates the "
                 "system evaluation",
-        "guard": "append-only insert; latest row per rater is the read model "
-                 "value; ticket 03 creates the table but writes no rows",
+        "guard": "append-only insert via annotate(); latest row per rater is "
+                 "the read model value; closed evaluations reject; never "
+                 "UPDATE the system evaluation",
         "tests": (
             "tests/test_role_evaluation.py",
             "tests/test_state_writer_map.py",

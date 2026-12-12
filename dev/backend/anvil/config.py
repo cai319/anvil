@@ -561,6 +561,9 @@ ROLE_EVALUATION_ENABLED = _env("ANVIL_ROLE_EVALUATION", "0") == "1"
 # compute/persist so Phase 1 can run headless; closing it hides the role panel
 # and leaves historical aggregates readable through the API.
 ROLE_EVALUATION_UI = _env("ANVIL_ROLE_EVALUATION_UI", "0") == "1"
+# v1.85 ticket 08: optional human calibration endpoint. Default off; the
+# read-only system evaluations remain available regardless.
+ROLE_EVALUATION_HUMAN = _env("ANVIL_ROLE_EVALUATION_HUMAN", "0") == "1"
 ROLE_RSI_AUTONOMOUS_KNOWLEDGE = _env(
     "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "1") == "1"
 ROLE_RSI_REFLECTION = _env("ANVIL_ROLE_RSI_REFLECTION", "1") == "1"

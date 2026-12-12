@@ -1119,6 +1119,21 @@
       "include_in_schema": true
     },
     {
+      "path": "/{tid}/evaluations",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_task_evaluations",
+      "endpoint": "get_task_evaluations",
+      "status_code": null,
+      "response_model": "TaskEvaluationsOut",
+      "dependencies": [
+        "anvil.deps.get_auth",
+        "anvil.deps.get_db"
+      ],
+      "include_in_schema": true
+    },
+    {
       "path": "/delegation-requests/{rid}/consume",
       "methods": [
         "POST"
@@ -1134,7 +1149,7 @@
       "include_in_schema": true
     }
   ],
-  "openapi_path_count": 99,
-  "openapi_schema_count": 62,
-  "openapi_task_contract_sha256": "3b1e5db00f2d4d879af1d96900255da1665515d092f63867e3b55327f865948c"
+  "openapi_path_count": 100,
+  "openapi_schema_count": 63,
+  "openapi_task_contract_sha256": "1c463f9392db961f22995fdb124dc11ad4c1ea9f48d433b4f41ad1301834e317"
 }
