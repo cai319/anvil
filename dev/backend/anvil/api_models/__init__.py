@@ -45,6 +45,8 @@ _EXPORTS: dict[str, str] = {
     "DeliverableEntriesOut": ".tasks",
     "DeliverableEntryOut": ".tasks",
     "TaskDeliverablesOut": ".tasks",
+    "RoleEvaluationOut": ".tasks",
+    "TaskEvaluationsOut": ".tasks",
     "TaskStatusSummaryOut": ".tasks",
     "TaskDiffOut": ".tasks",
     "TaskConfigSnapshotOut": ".tasks",

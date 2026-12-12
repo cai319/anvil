@@ -554,6 +554,9 @@ CLARIFY_ROUNDS_ANY_MENTION = PLANNING_V2 and _env(
 
 # v1.50 角色 RSI：默认全关，按角色试点后开启（见 docs/v1.50-role-rsi.md）。
 ROLE_RSI_ENABLED = _env("ANVIL_ROLE_RSI", "0") == "1"
+# v1.85 ticket 03: shadow role execution evaluation (compute + persist).
+# Default off; opening it never changes task status or review behavior.
+ROLE_EVALUATION_ENABLED = _env("ANVIL_ROLE_EVALUATION", "0") == "1"
 ROLE_RSI_AUTONOMOUS_KNOWLEDGE = _env(
     "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "1") == "1"
 ROLE_RSI_REFLECTION = _env("ANVIL_ROLE_RSI_REFLECTION", "1") == "1"

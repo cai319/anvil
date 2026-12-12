@@ -154,3 +154,29 @@ class DeliverableEntriesOut(ApiModel):
     total_bytes: int = 0
     truncated: bool = False
     entries: list[DeliverableEntryOut] = Field(default_factory=list)
+
+
+class RoleEvaluationOut(ApiModel):
+    """One role's shadow system evaluation at a task terminal event."""
+
+    evaluation_id: str
+    role_slug: str
+    completion_key: str
+    completion_status: str
+    policy_kind: str
+    policy_version: str
+    status: str
+    system_score: float | None = None
+    system_confidence: float = 0.0
+    low_confidence: bool = False
+    insufficient_evidence: bool = False
+    breakdown: dict = Field(default_factory=dict)
+    evidence: dict = Field(default_factory=dict)
+    human_annotation: dict | None = None
+
+
+class TaskEvaluationsOut(ApiModel):
+    task_id: str
+    enabled: bool = False
+    count: int = 0
+    evaluations: list[RoleEvaluationOut] = Field(default_factory=list)

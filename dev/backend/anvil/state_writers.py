@@ -70,6 +70,9 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "agent_evidence",
     "acceptance_evidence",
     "evidence_releases",
+    # v1.85 ticket 03: shadow role execution evaluation (append-only).
+    "role_evaluations",
+    "role_evaluation_annotations",
 )
 
 # table -> canonical writer(s).
@@ -448,6 +451,38 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "guard": "only when candidate = approved revision = rules = passing "
                  "engine evidence; idempotent by receipt hash; one transaction",
         "tests": ("tests/test_v18x_evidence_release.py",),
+    },
+    # ---- v1.85 ticket 03: role execution evaluation -----------------------
+    "role_evaluations": {
+        "writer": "anvil.services.role_evaluation.evaluate_task",
+        "modules": ("anvil.services.role_evaluation",),
+        "columns": ("status", "system_score", "system_confidence",
+                    "breakdown_json", "evidence_json"),
+        "state_columns": ("status",),
+        "fact": "append-only shadow system evaluation (scored | "
+                "insufficient_evidence) per (task, role, completion_key, "
+                "policy_version)",
+        "guard": "INSERT OR IGNORE under UNIQUE(task_id, role_slug, "
+                 "completion_key, policy_version); never UPDATE; reopen + "
+                 "recompletion uses a new explicit completion_key",
+        "tests": (
+            "tests/test_role_evaluation.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    "role_evaluation_annotations": {
+        "writer": "anvil.services.role_evaluation",
+        "modules": ("anvil.services.role_evaluation",),
+        "columns": ("kind", "score", "comment", "supersedes_id"),
+        "state_columns": (),
+        "fact": "append-only human calibration annotation; never mutates the "
+                "system evaluation",
+        "guard": "append-only insert; latest row per rater is the read model "
+                 "value; ticket 03 creates the table but writes no rows",
+        "tests": (
+            "tests/test_role_evaluation.py",
+            "tests/test_state_writer_map.py",
+        ),
     },
 }
 

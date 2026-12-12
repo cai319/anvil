@@ -13,6 +13,7 @@ from .ddl import (
     HUMAN_TODOS_SCHEMA,
     ISSUE_BOARD_SCHEMA,
     MENTION_DELIVERIES_SCHEMA,
+    ROLE_EVALUATIONS_SCHEMA,
     TASK_DELIVERABLES_SCHEMA,
 )
 from .fts import (
@@ -282,6 +283,20 @@ def _migrate_mention_deliveries_v1(conn: sqlite3.Connection) -> None:
         return
     conn.executescript(MENTION_DELIVERIES_SCHEMA)
     _set_setting(conn, "schema.mention_deliveries_v1", "1")
+    conn.commit()
+
+
+def _migrate_role_evaluations_v1(conn: sqlite3.Connection) -> None:
+    """v1.85 ticket 03: append-only role evaluation + annotation tables.
+
+    Idempotent, additive only, and deliberately does **not** bump
+    ``SCHEMA_VERSION``: existing v5 databases keep opening without an offline
+    conversion. No runtime write path exists in the db layer.
+    """
+    if _setting(conn, "schema.role_evaluations_v1"):
+        return
+    conn.executescript(ROLE_EVALUATIONS_SCHEMA)
+    _set_setting(conn, "schema.role_evaluations_v1", "1")
     conn.commit()
 
 
