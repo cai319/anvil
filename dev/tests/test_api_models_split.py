@@ -157,7 +157,9 @@ from anvil import api_models
 # Re-captured for ticket 08: additive POST /evaluations/{evaluation_id}/
 # annotations with RoleEvaluationAnnotationOut, plus human_score/delta and the
 # typed human_annotation field on RoleEvaluationOut.
-OPENAPI_SHA256 = "5bad8b73d36c77bc9b816e803e22a47fee25f050d636d35022cced87713c30dd"
+# Re-captured for #331: additive GET/POST /roles/{slug}/publish (draft vs
+# published pointer) plus published/draft fields on the version summary.
+OPENAPI_SHA256 = "69dcec485c00005c7261959f9eacbaa6d0a47a941929f18e4fba7debfa3cdb98"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -268,7 +270,8 @@ def test_response_registry_is_unchanged():
     # Recaptured for v1.84.1: POST /lessons/consolidation/review (+1).
     # Recaptured for v1.85: RSI status/backfill (+2).
     # Recaptured for ticket 07: GET /roles/{slug}/evaluations (+1).
-    assert len(api_models.RESPONSE_MODELS) == 315
+    # Recaptured for #331: GET/POST /roles/{slug}/publish (+2).
+    assert len(api_models.RESPONSE_MODELS) == 317
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

@@ -73,6 +73,8 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     # v1.85 ticket 03: shadow role execution evaluation (append-only).
     "role_evaluations",
     "role_evaluation_annotations",
+    # #331: CAS-protected role publish pointer (published snapshot is the fact).
+    "role_publish_pointers",
 )
 
 # table -> canonical writer(s).
@@ -482,6 +484,23 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
                  "UPDATE the system evaluation",
         "tests": (
             "tests/test_role_evaluation.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    # ---- #331: published snapshot pointer ---------------------------------
+    "role_publish_pointers": {
+        "writer": "anvil.services.role_space.publish",
+        "modules": ("anvil.services.role_space",),
+        "columns": ("version", "manifest_digest", "published_at",
+                    "published_by"),
+        "state_columns": ("version",),
+        "fact": "published/effective role snapshot pointer (version + manifest "
+                "digest); a human save only writes draft/config history",
+        "guard": "immutable manifest persisted and digest-verified before the "
+                 "pointer CAS; exactly one concurrent publish wins; a failed "
+                 "publish leaves the previous pointer usable",
+        "tests": (
+            "tests/test_role_publish.py",
             "tests/test_state_writer_map.py",
         ),
     },

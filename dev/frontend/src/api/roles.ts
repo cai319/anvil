@@ -21,6 +21,37 @@ export interface RoleVersion {
   eval?: { verdict: string; run_id: string } | null;
 }
 
+export interface RolePublishPointer {
+  version: number;
+  manifest_digest: string;
+  published_at: string;
+  published_by?: string | null;
+}
+
+export interface RoleDraft {
+  version: number;
+  source: string;
+  created_at: string;
+  content_hash?: string | null;
+}
+
+export interface RolePublishStatus {
+  role: string;
+  active_evolution: number | null;
+  published: RolePublishPointer | null;
+  draft: RoleDraft | null;
+}
+
+export interface RolePublishResult {
+  role: string;
+  version: number;
+  manifest_digest: string;
+  previous_version: number | null;
+  created: boolean;
+  published_at: string;
+  published_by?: string | null;
+}
+
 export interface RoleVersionDiff {
   role: string;
   active_version: number | null;
@@ -298,6 +329,15 @@ export const rolesApi = {
       .then((r) => json(r)),
   getRoleVersionSummary: (slug: string): Promise<Record<string, unknown>> =>
     authFetch(`${BASE}/roles/${slug}/versions/summary`).then((r) => json(r)),
+  getRolePublishStatus: (slug: string): Promise<RolePublishStatus> =>
+    authFetch(`${BASE}/roles/${slug}/publish`).then((r) => json<RolePublishStatus>(r)),
+  // Omit expectedVersion to let the server read the pointer at publish entry;
+  // pass it to make a stale/concurrent publish conflict (409).
+  publishRole: (slug: string, expectedVersion?: number | null): Promise<RolePublishResult> => {
+    const body = expectedVersion === undefined ? {} : { expected_version: expectedVersion };
+    return req("POST", `/roles/${slug}/publish`, body)
+      .then((r) => json<RolePublishResult>(r));
+  },
   getRoleVersionDiff: (slug: string, version: number): Promise<RoleVersionDiff> =>
     authFetch(`${BASE}/roles/${slug}/versions/${version}/diff`).then((r) => json(r)),
   ensureRoleBaseline: (slug: string): Promise<RoleVersion> =>
