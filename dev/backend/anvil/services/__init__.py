@@ -32,7 +32,7 @@ _MODULES = frozenset({
     "knowledge_completion", "knowledge_harvest", "knowledge_quality",
     "knowledge_repos", "knowledge_stats", "leases", "ledger", "lock_set",
     "memory", "mention_intent", "mention_lifecycle", "mention_wake", "mentions",
-    "metrics", "permissions",
+    "metrics", "operations", "permissions",
     "planning",
     "planning_eval",
     "proposals",

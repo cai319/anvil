@@ -639,6 +639,11 @@ class EvalWorker:
             return None
         conn = open_conn(self.db_path)
         try:
+            from . import operations
+            if operations.cycles_stopped(conn):
+                # #343: the operator stopped new cycles/evaluation; queued
+                # evaluations stay queued and resume when the switch reopens.
+                return None
             row = conn.execute(
                 "SELECT * FROM eval_runs WHERE status='queued' "
                 "ORDER BY created_at LIMIT 1").fetchone()

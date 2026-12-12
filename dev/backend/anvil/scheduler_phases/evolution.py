@@ -7,8 +7,9 @@ from .. import run_status
 
 class EvolutionPhases:
     def _rsi_dispatch(self, conn) -> None:
+        from ..services import operations
         from ..services import rsi as rsi_service
-        if not rsi_service.enabled():
+        if not rsi_service.enabled() or operations.cycles_stopped(conn):
             return
         # Only runs that actually occupy execution resources count toward the
         # RSI cap. Suspended runs (including 35 parked task sessions) must not
@@ -65,9 +66,10 @@ class EvolutionPhases:
         rsi_completion_path.drain_backlog(conn)
 
     def _rsi_soak(self, conn) -> None:
+        from ..services import operations
         from ..services import rsi as rsi_service
-        if not rsi_service.enabled() or not bool(
-                getattr(config, "ROLE_RSI_AUTO_ROLLBACK", False)):
+        if (not rsi_service.enabled() or operations.cycles_stopped(conn)
+                or not bool(getattr(config, "ROLE_RSI_AUTO_ROLLBACK", False))):
             return
         # Watch the published execution fact (the pointer), not whichever
         # evolution row happens to be active: auto-rollback binds its target
