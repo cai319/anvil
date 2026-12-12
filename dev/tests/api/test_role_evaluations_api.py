@@ -17,7 +17,8 @@ from tests.conftest import API, auth_headers, role_payload, runtime_payload
 pytestmark = pytest.mark.usefixtures("client")
 
 
-def _seed_task(app, tid: str = "T-EVAL", *, assignee: str = "pm") -> None:
+def _seed_task(app, tid: str = "T-EVAL", *, assignee: str = "pm",
+               policy_kind: str = "executor") -> None:
     conn = db.open_conn(app.state.db_path)
     try:
         conn.execute(
@@ -30,7 +31,7 @@ def _seed_task(app, tid: str = "T-EVAL", *, assignee: str = "pm") -> None:
              {"policy_version": "ree-v1", "dimensions": [
                  {"dimension": "own_step_acceptance", "weight": 0.35,
                   "normalized": 1.0, "contribution": 0.35}]},
-             {"workflow_id": "W1", "owned_steps": ["S1"]}, "executor"),
+             {"workflow_id": "W1", "owned_steps": ["S1"]}, policy_kind),
             ("EV-2", "dev", "insufficient_evidence", None, 0.0,
              {"insufficient_reasons": ["no_owned_steps"]},
              {"owned_steps": []}, "executor"),
@@ -85,6 +86,18 @@ async def test_human_reads_system_score_breakdown_evidence(client):
     assert by_role["cindy"]["breakdown"]["policy_kind"] == "planner"
     assert by_role["cindy"]["breakdown"]["dimensions"][0]["dimension"] == (
         "final_plan_acceptance")
+
+
+async def test_aggregation_policy_kind_is_exposed(client):
+    _seed_task(client.app, tid="T-AGG", assignee="pm",
+               policy_kind="aggregation")
+    response = await client.get(
+        f"{API}/tasks/T-AGG/evaluations", headers=auth_headers("human"))
+    assert response.status_code == 200, response.text
+    by_role = {e["role_slug"]: e for e in response.json()["evaluations"]}
+    evaluation = by_role["pm"]
+    assert evaluation["policy_kind"] == "aggregation"
+    assert evaluation["system_score"] == 4.2
 
 
 async def test_task_participating_role_can_read(client):

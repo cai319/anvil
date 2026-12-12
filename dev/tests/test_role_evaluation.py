@@ -195,31 +195,29 @@ def test_insufficient_evidence_is_not_zero_or_one(tmp_path):
         conn.close()
 
 
-def test_aggregation_is_skipped_without_a_placeholder_row(tmp_path):
-    """Aggregation is a later phase and must not be scored with another policy.
-
-    The append-only unique key stays free for the real aggregation row in
-    ticket 04. A planner on the same task is scored with the planner policy.
-    """
+def test_role_kinds_are_scored_with_their_own_policies(tmp_path):
+    """Aggregation, executor and planner never share a policy."""
     conn = db.connect(str(tmp_path / "agg.db"))
     try:
         _task(conn, "T3", status="done", assignee="agg")
         _workflow(conn, "W3", "T3", definition={"steps": [
             {"id": "RELEASE", "role": "agg", "kind": "decision",
              "accepts_task": True, "deliverables": [{"kind": "report"}]},
+            {"id": "EXEC", "role": "exec", "kind": "task"},
         ]})
         _step(conn, "W3", "RELEASE", "agg", kind="decision", run_id="RA")
+        _step(conn, "W3", "EXEC", "exec", kind="task", run_id="RX")
         _run(conn, "RA", "agg", "T3")
+        _run(conn, "RX", "exec", "T3")
         conn.execute("UPDATE tasks SET planner='cindy' WHERE id='T3'")
         conn.commit()
 
         by_role = {r["role_slug"]: r for r in role_evaluation.evaluate_task(
             conn, "T3", completion_key="done:1", terminal_status="done")}
-        assert "agg" not in by_role
+        assert set(by_role) == {"agg", "cindy", "exec"}
+        assert by_role["agg"]["policy_kind"] == "aggregation"
         assert by_role["cindy"]["policy_kind"] == "planner"
-        assert conn.execute(
-            "SELECT COUNT(*) FROM role_evaluations WHERE role_slug='agg'"
-        ).fetchone()[0] == 0
+        assert by_role["exec"]["policy_kind"] == "executor"
     finally:
         conn.close()
 

@@ -5,9 +5,10 @@ deterministic executor score per evidence-backed role, from engine facts only,
 and appends it to ``role_evaluations``. It never writes task/workflow state,
 never blocks completion, and never feeds soak / promotion / readiness.
 
-Policy dispatch: executor (weights 35/25/20/10/10) and planner
-(30/25/20/15/10, :mod:`role_evaluation_planner`). Aggregation is a later phase;
-roles resolved to that kind are skipped, not scored with the wrong policy.
+Policies are per role kind: executor (this module, weights 35/25/20/10/10),
+planner (``role_evaluation_planner``, weights 30/25/20/15/10) and
+aggregation/report (``role_evaluation_aggregation``). Unknown kinds are skipped,
+never scored with the wrong policy.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from typing import Any
 
 from .. import config
 from ..util import now_iso
+from . import role_evaluation_aggregation as aggregation
 from . import role_evaluation_planner as planner_policy
 from . import role_evaluation_scope as scope
 
@@ -383,11 +385,11 @@ def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
     need the terminal closeout to stay atomic use this and commit themselves;
     every other caller gets an independent commit after the savepoint releases.
 
-    Executor and planner roles are scored with their own policy.
-    Aggregation roles are skipped entirely (no row): the table is append-only
+    Executor, planner and aggregation roles are scored with their own policy.
+    Unknown policy kinds are skipped entirely (no row): the table is append-only
     keyed by ``(task, role, completion_key, policy_version)``, so an immutable
-    placeholder row would block ticket 04 from writing the real scored row
-    under ``ree-v1``. They remain intentionally absent until that ticket lands.
+    placeholder row would block a later policy from writing the real scored row
+    under ``ree-v1``.
     """
     if not enabled():
         return []
@@ -407,14 +409,19 @@ def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
                     result = (planner_policy.insufficient(facts)
                               if facts.get("status") != scope.STATUS_OK
                               else planner_policy.score(conn, facts))
+                elif policy_kind == scope.POLICY_AGGREGATION:
+                    result = (
+                        aggregation.aggregation_insufficient_result(facts)
+                        if facts.get("status") != scope.STATUS_OK
+                        else aggregation.aggregation_policy(facts))
                 elif policy_kind == scope.POLICY_EXECUTOR:
                     result = (_insufficient_result(facts)
                               if facts.get("status") != scope.STATUS_OK
                               else _executor_policy(conn, facts))
                 else:
-                    # Aggregation (and any unknown kind) is skipped entirely
-                    # (no placeholder row) so the append-only unique key stays
-                    # free for the real aggregation policy in ticket 04.
+                    # Unknown policy kind: skip entirely (no placeholder row)
+                    # so the append-only unique key stays free for a later
+                    # policy's real scored row.
                     continue
                 stored.append(_store(
                     conn, task_id=task_id, role_slug=role_slug,

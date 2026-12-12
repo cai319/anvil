@@ -61,6 +61,21 @@ def _record_role_evaluation(conn: sqlite3.Connection, tid: str, *,
             "role evaluation failed task=%s key=%s", tid, completion_key)
 
 
+def run_pending_role_evaluations(conn: sqlite3.Connection,
+                                 pending: list[dict] | None) -> None:
+    """Evaluate deferred terminal events after the caller's commit boundary.
+
+    Used by the multi-task reconcile repair path: the repair commits the whole
+    closeout batch first, then this runs each evaluation independently. A
+    scoring failure is isolated per event and never touches committed state.
+    """
+    for item in pending or ():
+        _record_role_evaluation(
+            conn, str(item["task_id"]),
+            completion_key=str(item["completion_key"]),
+            terminal_status=str(item.get("terminal_status") or "closed"))
+
+
 def _assert_can_terminate(t: dict) -> None:
     if t["status"] not in NON_TERMINAL_TASK_STATUSES:
         raise ConflictError(
@@ -994,7 +1009,8 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
 
 def close_after_workflow_termination(
         conn: sqlite3.Connection, tid: str, *, reason: str,
-        actor: str | None = None, workflow_id: str | None = None) -> bool:
+        actor: str | None = None, workflow_id: str | None = None,
+        pending_evaluations: list[dict] | None = None) -> bool:
     """Human-confirmed workflow termination: move ``in_progress`` to ``closed``.
 
     Only the human reconcile repair path calls this (#290); background work must
@@ -1002,6 +1018,11 @@ def close_after_workflow_termination(
     and no other workflow is running, so a submit/review transition or a
     replacement execution is never overwritten. ``closed`` stays recoverable
     through :func:`reopen` (terminated latest workflow -> ``todo``).
+
+    ``pending_evaluations`` is the caller-owned commit boundary: when given, the
+    pending terminal event is appended and the caller evaluates it only after
+    committing the closeout batch. Without it, this call commits the closeout
+    and evaluates immediately (direct callers).
     """
     t = get(conn, tid)
     if t is None or t["status"] != "in_progress":
@@ -1031,14 +1052,20 @@ def close_after_workflow_termination(
         "from_status": "in_progress",
         "to_status": "closed",
     })
-    # Explicit boundary: the closeout commits first, then the shadow evaluation
-    # runs in its own transaction. A scoring failure must never commit or roll
-    # back a partial closeout (or the surrounding reconcile repair).
+    completion_key = _completion_key(conn, tid, "workflow_termination")
+    if pending_evaluations is not None:
+        # The caller owns a larger commit boundary (multi-task repair batch):
+        # evaluate only after it has committed the closeout.
+        pending_evaluations.append({
+            "task_id": tid,
+            "completion_key": completion_key,
+            "terminal_status": "closed",
+        })
+        return True
+    # Direct callers: make the closeout boundary explicit before evaluating.
     conn.commit()
     _record_role_evaluation(
-        conn, tid,
-        completion_key=_completion_key(conn, tid, "workflow_termination"),
-        terminal_status="closed")
+        conn, tid, completion_key=completion_key, terminal_status="closed")
     return True
 
 
