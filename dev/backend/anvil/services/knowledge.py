@@ -631,6 +631,7 @@ def _rank(candidates: list[dict], task_ctx: dict, limit: int,
 
 def search_knowledge(conn: sqlite3.Connection, role_slug: str, query: str, *,
                      task_id: str | None = None,
+                     run_id: str | None = None,
                      scope: str = "auto",
                      kinds: tuple[str, ...] | None = None,
                      tags: tuple[str, ...] | None = None,
@@ -650,6 +651,11 @@ def search_knowledge(conn: sqlite3.Connection, role_slug: str, query: str, *,
 
     `include_task_snapshots` 是设计文档里的参数名，保留为
     `include_snapshots` 的别名。
+
+    `run_id` 绑定执行快照（#345）：当该 run 固定到已发布快照时，只有当时
+    索引过且内容哈希仍一致的 role 知识才可返回；发布后新增或编辑的角色
+    笔记被排除。task-scoped 内容是任务上下文，不属于角色快照，保持实时。
+    未固定（legacy/unpinned）或未传 run_id 时行为不变。
     """
     if include_task_snapshots is not None:
         include_snapshots = include_task_snapshots
@@ -713,6 +719,15 @@ def search_knowledge(conn: sqlite3.Connection, role_slug: str, query: str, *,
             "SELECT n.*, NULL AS bm25 FROM notes n "
             f"WHERE {where} ORDER BY COALESCE(n.updated_at, n.created_at) DESC LIMIT ?")
         rows = conn.execute(sql, [*params, candidate_limit]).fetchall()
+    # #345: a pinned run may only read role knowledge recorded in its snapshot.
+    # ``None`` means the run is unpinned and keeps live behavior; empty mappings
+    # (a legacy snapshot with no index) fail closed for role/shared knowledge.
+    pinned_index = None
+    role_space_service = None
+    if run_id:
+        from . import role_space as role_space_service
+        pinned_index = role_space_service.pinned_knowledge_index(
+            conn, run_id, expected_role=role_slug)
     candidates: list[dict] = []
     for row in rows:
         # Defense in depth: never return task-scoped rows from another task.
@@ -723,6 +738,17 @@ def search_knowledge(conn: sqlite3.Connection, role_slug: str, query: str, *,
         if row["kind"] == "task_snapshot" and not include_snapshots:
             continue
         content = str(row["content"] or "")
+        # Task-scoped knowledge is task context, not Role content: it stays
+        # live even in a pinned run. Role/unclassified rows must be authorized
+        # by the snapshot index with a matching hash.
+        if pinned_index is not None and row["scope"] != "task":
+            # Hash the live content (not the indexed/stored hash), so a row
+            # edited in place without a metadata refresh still mismatches.
+            current = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            if not role_space_service.pinned_card_allowed(
+                    pinned_index, role_space_service.KNOWLEDGE_SOURCE_NOTE,
+                    row["id"], current):
+                continue
         cand = dict(row)
         cand["tags"] = jloads(row["tags_json"], [])
         if not cand.get("repo_id") and cand.get("repo"):

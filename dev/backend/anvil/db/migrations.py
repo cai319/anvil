@@ -338,6 +338,34 @@ def _migrate_role_publish_rollback_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_role_snapshot_knowledge_v1(conn: sqlite3.Connection) -> None:
+    """#345: retrieval index recorded by each published snapshot.
+
+    Each row is ``(Role, snapshot version, source, card id, content hash)`` for
+    a Role note or a shared lesson visible at publish time. The published
+    manifest carries the index digest; the rows are the reproducible reference
+    a pinned run filters against. Task/channel/repo-scoped knowledge is task
+    context and is deliberately not indexed here. Additive and idempotent;
+    ``SCHEMA_VERSION`` stays 5. Legacy snapshots have no rows and pinned runs
+    fail closed for Role/shared knowledge.
+    """
+    if _setting(conn, "schema.role_snapshot_knowledge_v1"):
+        return
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS role_snapshot_knowledge ("
+        "role_slug TEXT NOT NULL, "
+        "snapshot_version INTEGER NOT NULL, "
+        "source TEXT NOT NULL, "
+        "card_id TEXT NOT NULL, "
+        "content_hash TEXT NOT NULL, "
+        "PRIMARY KEY (role_slug, snapshot_version, source, card_id))")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_role_snapshot_knowledge_version "
+        "ON role_snapshot_knowledge(role_slug, snapshot_version)")
+    _set_setting(conn, "schema.role_snapshot_knowledge_v1", "1")
+    conn.commit()
+
+
 def _migrate_eval_digest_binding_v1(conn: sqlite3.Connection) -> None:
     """#342: bind an evaluation/approval to four immutable digests.
 
