@@ -573,14 +573,39 @@ def has_published_snapshot(conn: sqlite3.Connection, slug: str) -> bool:
     return _publish_pointer(conn, slug) is not None
 
 
+def pin_workflow_map(conn: sqlite3.Connection, role_slugs) -> dict:
+    """Capture the ``role -> published snapshot`` map for a new workflow.
+
+    Every routable Role gets an explicit entry: pinned to its current CAS
+    publish pointer, or marked ``unpinned`` when it has never been published
+    (migration compatibility). The map is fixed at creation; later publishes do
+    not change it. A Role outside the map fails explicitly at run creation.
+    """
+    out: dict[str, dict] = {}
+    for slug in sorted({str(r).strip() for r in role_slugs if str(r or "").strip()}):
+        pointer = _publish_pointer(conn, slug)
+        if pointer is None:
+            out[slug] = {"version": None, "manifest_digest": None,
+                         "status": "unpinned"}
+            continue
+        out[slug] = {
+            "version": int(pointer["version"]),
+            "manifest_digest": str(pointer["manifest_digest"]),
+            "status": "pinned",
+        }
+    return out
+
+
 def resolve_run_snapshot(conn: sqlite3.Connection, slug: str, *,
-                         workflow_map: dict | None = None) -> dict:
+                         workflow_map: dict | None = None) -> dict | None:
     """Pick exactly one published snapshot for a new run (the run-creation seam).
 
     ``workflow_map`` is the #338 seam: a persisted ``role -> snapshot`` mapping
-    supplied by workflow creation. When present it is authoritative and a Role
-    outside the map fails explicitly. Until #338 lands, callers omit it and the
-    Role's CAS publish pointer is resolved once here.
+    supplied by workflow creation. When present it is authoritative: a Role
+    outside the map fails explicitly, and an explicit ``unpinned`` entry (Role
+    never published when the workflow was created) returns ``None`` so the run
+    keeps the legacy live path. The publish pointer is never re-read when a map
+    is supplied.
 
     Raises :class:`SnapshotUnavailable` when no snapshot exists, its manifest is
     unreadable, or its digest does not match. Callers must fail the run; there
@@ -591,6 +616,8 @@ def resolve_run_snapshot(conn: sqlite3.Connection, slug: str, *,
         if entry is None:
             raise SnapshotUnavailable(
                 f"role {slug} is not in the workflow snapshot map")
+        if entry.get("version") is None:
+            return None  # explicitly unpinned at workflow creation
         version = int(entry["version"])
         digest = str(entry.get("manifest_digest") or entry.get("digest") or "")
         if not digest:

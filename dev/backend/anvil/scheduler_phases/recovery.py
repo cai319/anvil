@@ -135,6 +135,10 @@ class RecoveryPhases:
             new = runs_service.create_run(
                 conn, role, task_id, prompt=run.get("prompt"),
                 slice_key=slice_key, stage=run.get("stage"),
+                # #338: a retry after restart inherits the workflow's fixed map
+                # instead of re-resolving the publish pointer.
+                workflow_id=run.get("workflow_id"),
+                step_id=run.get("step_id"),
                 origin=run.get("origin") or "recovery")
             runs_service.link_recovery_run(
                 conn, new["id"], recovered_run_id=run["id"],
