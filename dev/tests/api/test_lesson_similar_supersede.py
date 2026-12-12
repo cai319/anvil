@@ -72,7 +72,7 @@ async def _create_pending(client, title: str, *, repo: str = "repo-a",
 
 
 async def test_similar_returns_same_repo_and_shared_active_only(client, app):
-    """The read model uses the runtime scorer's repo boundary: own repo + shared."""
+    """The read model uses the symmetric lesson scorer and its repo boundary."""
     pending = await _create_pending(
         client, "JWT 算法白名单校验待审", repo="repo-a", tags=["jwt"])
     _insert_approved(app, "SAME-REPO", repo="repo-a",
@@ -92,7 +92,7 @@ async def test_similar_returns_same_repo_and_shared_active_only(client, app):
     assert "SHARED--" in ids
     assert "OTHER---" not in ids
     assert "ARCHIVED" not in ids
-    # Own repo beats shared at a similar score, using the same scorer as runtime.
+    # Own repo wins only as a tie-break at an equal score.
     assert ids.index("SAME-REPO") < ids.index("SHARED--")
 
 

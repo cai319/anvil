@@ -126,7 +126,11 @@ def timeline(conn: sqlite3.Connection, tid: str) -> list[dict]:
         "NULL AS cycle_key, NULL AS execution_no "
         # #303: shadow dispatch decisions are internal governance traces, not
         # conversation events; they stay queryable without crowding the timeline.
+        # HumanTodo lifecycle audits are inbox mechanics (sync refreshes can be
+        # frequent); the business decision/mention is already represented by its
+        # own audit/activity row, so keep the conversation free of them.
         "FROM audit WHERE task_id=? AND action!='dispatch.decision' "
+        "AND action NOT LIKE 'human_todo.%' "
         "ORDER BY created_at, id", (tid,)
     ).fetchall():
         out.append(_timeline_row("audit", r))

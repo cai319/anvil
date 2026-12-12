@@ -109,6 +109,18 @@ export interface InboxDraftMeta {
   source_task?: string | null;
   source_task_title?: string | null;
   lesson?: Lesson;
+  // lesson consolidation exception metadata
+  cluster?: {
+    cluster_id: string;
+    submission_id?: string;
+    submission_title?: string;
+    repo?: string;
+    reason?: string;
+    score?: number;
+    candidate_ids?: string[];
+    supersede_ids?: string[];
+    merged_fields?: Record<string, unknown>;
+  };
   // blocker escalation (#307)
   failure_class?: string | null;
   blocker_fingerprint?: string;

@@ -1133,18 +1133,52 @@ def _lesson_identity_values(repo: str, text: str,
     return lesson_identity.identity(repo, text, fields)
 
 
+def refresh_lesson_tokens(conn: sqlite3.Connection, lid: str) -> None:
+    """Rebuild the sparse candidate tokens for one lesson (non-committing).
+
+    The token vocabulary lives in :mod:`anvil.lesson_identity`; this is the one
+    writer of ``lesson_tokens``. Callers that change content, title, tldr,
+    fields or tags must call it before committing.
+    """
+    row = conn.execute(
+        "SELECT title, tldr, content, fields_json, tags_json FROM lessons "
+        "WHERE id=?", (str(lid),)).fetchone()
+    if row is None:
+        return
+    fields = lesson_identity.canonical_fields(jloads(row["fields_json"], {}))
+    tags = jloads(row["tags_json"], [])
+    if not isinstance(tags, list):
+        tags = []
+    lesson = {
+        "title": row["title"] or "",
+        "tldr": row["tldr"] or "",
+        "content": row["content"] or "",
+        "fields": fields,
+        "tags": tags,
+    }
+    tokens = sorted(lesson_identity.lesson_token_set(lesson))
+    conn.execute("DELETE FROM lesson_tokens WHERE lesson_id=?", (str(lid),))
+    if tokens:
+        conn.executemany(
+            "INSERT OR IGNORE INTO lesson_tokens (lesson_id, token) "
+            "VALUES (?,?)",
+            [(str(lid), token) for token in tokens])
+
+
 def set_lesson_identity(conn: sqlite3.Connection, lid: str, *,
                         repo: str, content: str,
                         fields: dict | None = None) -> tuple[str, str]:
-    """Canonical writer for ``lessons.fingerprint`` / ``dedup_key``.
+    """Canonical writer for ``lessons.fingerprint`` / ``dedup_key`` + tokens.
 
     Consolidation calls this instead of touching the identity columns directly;
-    the caller owns the transaction.
+    the caller owns the transaction. Tokens follow the same identity write so a
+    content/field change cannot leave the candidate index stale.
     """
     fingerprint, dedup_key = _lesson_identity_values(repo, content, fields)
     conn.execute(
         "UPDATE lessons SET fingerprint=?, dedup_key=? WHERE id=?",
         (fingerprint, dedup_key, str(lid)))
+    refresh_lesson_tokens(conn, lid)
     return fingerprint, dedup_key
 
 
@@ -1181,6 +1215,10 @@ def _insert_lesson_row(
          source_task, source_role, repo, "pending", now_iso(),
          fingerprint, dedup_key),
     )
+    # Re-enter through the single identity+tokens seam; the INSERT above still
+    # carries the key so the unique index rejects a concurrent exact duplicate.
+    set_lesson_identity(
+        conn, lid, repo=repo, content=text, fields=normalized_fields)
 
 
 def _restore_lesson_submission(
@@ -1518,20 +1556,21 @@ def update_lesson(conn: sqlite3.Connection, lid: str, *, content: str | None = N
         updates["fields_json"] = jdumps(new_fields)
     if updates:
         # Identity always reflects the post-update state; a title-only edit
-        # therefore keeps the same exact key.
+        # therefore keeps the same exact key. Content/fields go in the same
+        # update as the identity write so the unique index still guards it.
         final_repo = str(updates.get("repo", old_repo) or "shared")
         final_content = updates.get("content", lesson.get("content") or "")
         final_fields = (new_fields if new_fields is not None
                         else lesson.get("fields") or {})
-        fingerprint, dedup_key = _lesson_identity_values(
-            final_repo, final_content, final_fields)
-        updates["fingerprint"] = fingerprint
-        updates["dedup_key"] = dedup_key
         cols = ", ".join(f"{k}=?" for k in updates)
         try:
             conn.execute(f"UPDATE lessons SET {cols} WHERE id=?",
                          (*updates.values(), lid))
+            set_lesson_identity(
+                conn, lid, repo=final_repo, content=final_content,
+                fields=final_fields)
         except sqlite3.IntegrityError as exc:
+            conn.rollback()
             raise ConflictError(
                 "an identical lesson already exists in this repo") from exc
         conn.commit()
@@ -1767,6 +1806,9 @@ def reject_lesson(conn: sqlite3.Connection, lid: str) -> dict | None:
 def delete_lesson(conn: sqlite3.Connection, lid: str) -> bool:
     row = conn.execute("SELECT repo FROM lessons WHERE id=?", (lid,)).fetchone()
     knowledge_completion.cancel(conn, "lesson", lid)
+    # Explicit even though the token table declares ON DELETE CASCADE: some
+    # test/legacy connections do not enable foreign keys.
+    conn.execute("DELETE FROM lesson_tokens WHERE lesson_id=?", (str(lid),))
     cur = conn.execute("DELETE FROM lessons WHERE id=?", (lid,))
     conn.commit()
     _invalidate_repo_catalog()

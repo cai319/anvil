@@ -990,6 +990,9 @@ def _project_lesson_consolidation(conn, todo) -> InboxProjection:
     """
     context = _context(todo)
     cluster_id = str(context.get("cluster_id") or todo.object_id)
+    submission_id = str(context.get("submission_id") or "")
+    submission_title = str(context.get("submission_title") or "")
+    repo = str(context.get("repo") or "")
     score = context.get("score")
     candidate_ids = [str(item) for item in (context.get("candidate_ids") or [])]
     supersede_ids = [str(item) for item in (context.get("supersede_ids") or [])]
@@ -998,6 +1001,8 @@ def _project_lesson_consolidation(conn, todo) -> InboxProjection:
     reason = str(context.get("reason") or "")
 
     parts: list[str] = []
+    if submission_title:
+        parts.append(f"提交：{submission_title}")
     if reason:
         parts.append(reason)
     if isinstance(score, (int, float)):
@@ -1014,6 +1019,9 @@ def _project_lesson_consolidation(conn, todo) -> InboxProjection:
     meta = {
         "cluster": {
             "cluster_id": cluster_id,
+            "submission_id": submission_id,
+            "submission_title": submission_title,
+            "repo": repo,
             "reason": reason,
             "score": score,
             "candidate_ids": candidate_ids,
@@ -1021,6 +1029,8 @@ def _project_lesson_consolidation(conn, todo) -> InboxProjection:
             "merged_fields": merged_fields,
         },
     }
+    if repo:
+        meta["repo"] = repo
     return _base_projection(
         conn, todo, item_id=f"lesson_consolidation:{todo.object_id}",
         inbox_kind="lesson", detail=detail, meta_extra=meta,

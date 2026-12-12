@@ -42,6 +42,20 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="knowledge",
     ),
     FeatureFlag(
+        key="lesson_consolidation_enforce",
+        attr="LESSON_CONSOLIDATION_ENFORCE",
+        title="共享经验整合 enforce",
+        summary="自动合并/替换相似经验并自动批准无歧义新卡；关闭则只审计（shadow）。",
+        description=(
+            "开启后：写入与每小时池任务会把相似经验自动合并/替换，质量门通过的"
+            "无歧义新卡自动批准；0.60–0.85 的歧义卡进入 lesson_consolidation 例外队列，"
+            "由 human 在收件箱选择「确认合并」或「保留分开」。关闭后：只写 "
+            "lesson.consolidation 审计，不修改 lessons 表；新卡仍走普通审批。"
+            "开关右侧显示累计自动批准数与当前待处理例外数；切换立即生效，无需重启。"
+        ),
+        category="knowledge",
+    ),
+    FeatureFlag(
         key="knowledge_harvest_reminder",
         attr="KNOWLEDGE_HARVEST_REMINDER_ENABLED",
         title="任务完成知识收割提醒",
@@ -409,6 +423,18 @@ def _setting_key(flag: FeatureFlag) -> str:
     return f"{_SETTING_PREFIX}{flag.key}"
 
 
+_LESSON_MODE_KEY = "lesson_consolidation_enforce"
+
+
+def _sync_lesson_mode(enabled: bool | None = None) -> None:
+    """Keep the env-style mode string in step with the boolean UI flag."""
+    if _LESSON_MODE_KEY not in _BY_KEY:
+        return
+    value = (bool(getattr(config, "LESSON_CONSOLIDATION_ENFORCE"))
+             if enabled is None else enabled)
+    config.LESSON_CONSOLIDATION_MODE = "enforce" if value else "shadow"
+
+
 def _stored_values(conn: sqlite3.Connection) -> dict[str, str]:
     rows = conn.execute(
         "SELECT key, value FROM settings WHERE key LIKE ?",
@@ -416,7 +442,8 @@ def _stored_values(conn: sqlite3.Connection) -> dict[str, str]:
     return {str(row["key"])[len(_SETTING_PREFIX):]: str(row["value"]) for row in rows}
 
 
-def _flag_payload(flag: FeatureFlag, *, value: bool, overridden: bool) -> dict:
+def _flag_payload(flag: FeatureFlag, *, value: bool, overridden: bool,
+                  meta: dict | None = None) -> dict:
     return {
         "key": flag.key,
         "title": flag.title,
@@ -427,7 +454,19 @@ def _flag_payload(flag: FeatureFlag, *, value: bool, overridden: bool) -> dict:
         "value": value,
         "default": _BASE_VALUES[flag.attr],
         "overridden": overridden,
+        "meta": dict(meta or {}),
     }
+
+
+def _flag_meta(conn: sqlite3.Connection, flag: FeatureFlag) -> dict:
+    """Small read-only counters shown next to a flag in the tooling page."""
+    if flag.key == _LESSON_MODE_KEY:
+        try:
+            from . import lesson_consolidation
+            return lesson_consolidation.consolidation_stats(conn)
+        except Exception:  # noqa: BLE001 —— 计数失败不能阻断开关页
+            logger.exception("failed to read lesson consolidation stats")
+    return {}
 
 
 def list_flags(conn: sqlite3.Connection) -> list[dict]:
@@ -436,7 +475,9 @@ def list_flags(conn: sqlite3.Connection) -> list[dict]:
     for flag in FLAGS:
         overridden = flag.key in stored
         value = _bool(stored[flag.key]) if overridden else bool(getattr(config, flag.attr))
-        result.append(_flag_payload(flag, value=value, overridden=overridden))
+        result.append(_flag_payload(
+            flag, value=value, overridden=overridden,
+            meta=_flag_meta(conn, flag)))
     return result
 
 
@@ -449,6 +490,7 @@ def set_flag(conn: sqlite3.Connection, key: str, value: object, *,
     previous = bool(getattr(config, flag.attr))
     default = _BASE_VALUES[flag.attr]
     setattr(config, flag.attr, enabled)
+    _sync_lesson_mode()
     now = now_iso()
     # 切换回默认值等价于恢复默认：删除持久化覆盖，避免“值已回默认但
     # overridden 仍为 true”的隐性状态。
@@ -482,7 +524,9 @@ def set_flag(conn: sqlite3.Connection, key: str, value: object, *,
     logger.info(
         "feature toggle actor=%s key=%s previous=%s value=%s restored_default=%s",
         actor, key, previous, enabled, restored_default)
-    return _flag_payload(flag, value=enabled, overridden=not restored_default)
+    return _flag_payload(flag, value=enabled,
+                         overridden=not restored_default,
+                         meta=_flag_meta(conn, flag))
 
 
 def reset_flag(conn: sqlite3.Connection, key: str, *,
@@ -493,6 +537,7 @@ def reset_flag(conn: sqlite3.Connection, key: str, *,
     default = _BASE_VALUES[flag.attr]
     conn.execute("DELETE FROM settings WHERE key=?", (_setting_key(flag),))
     setattr(config, flag.attr, default)
+    _sync_lesson_mode()
     ledger.emit_audit(
         conn, role_slug=actor,
         task_id=None,
@@ -501,7 +546,8 @@ def reset_flag(conn: sqlite3.Connection, key: str, *,
         now=now_iso())
     conn.commit()
     logger.info("feature reset actor=%s key=%s value=%s", actor, key, default)
-    return _flag_payload(flag, value=default, overridden=False)
+    return _flag_payload(flag, value=default, overridden=False,
+                         meta=_flag_meta(conn, flag))
 
 
 def apply_overrides(conn: sqlite3.Connection) -> None:
@@ -512,9 +558,11 @@ def apply_overrides(conn: sqlite3.Connection) -> None:
             setattr(config, flag.attr, _bool(stored[flag.key]))
         else:
             setattr(config, flag.attr, _BASE_VALUES[flag.attr])
+    _sync_lesson_mode()
 
 
 def reset_runtime() -> None:
     """测试/维护用：把当前进程的开关恢复到启动默认值（不写 DB）。"""
     for flag in FLAGS:
         setattr(config, flag.attr, _BASE_VALUES[flag.attr])
+    _sync_lesson_mode()

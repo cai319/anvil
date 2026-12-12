@@ -146,6 +146,7 @@ class FeatureFlagOut(ApiModel):
     default: bool
     overridden: bool
     updated_at: str | None = None
+    meta: dict = Field(default_factory=dict)
 
 
 class FeatureFlagsOut(ApiModel):

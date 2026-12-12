@@ -1726,6 +1726,14 @@ class LessonApproveIn(BaseModel):
     replaces_lesson_id: str | None = None
 
 
+class LessonConsolidationReviewIn(BaseModel):
+    """Human verdict for one consolidation exception cluster."""
+
+    cluster_id: str
+    verdict: str
+    note: str | None = None
+
+
 class InstructionIn(BaseModel):
     content: str
 

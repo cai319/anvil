@@ -103,6 +103,9 @@ export function Inbox() {
       const byId = new Map(pendingLessons.map((lesson) => [lesson.id, lesson]));
       setItems(body.items.map((item) => {
         if (item.kind !== "lesson") return item;
+        // Consolidation exception cards carry a cluster payload, not a lesson
+        // card; do not try to resolve a lesson id from the cluster item id.
+        if (item.meta?.cluster) return item;
         const lid = item.meta?.lesson_id || item.id.split(":", 2)[1];
         const full = item.meta?.lesson || byId.get(lid);
         if (!full) return item;
@@ -408,6 +411,25 @@ export function Inbox() {
         );
       }
       case "lesson": {
+        const cluster = it.meta?.cluster;
+        if (cluster?.cluster_id) {
+          return (
+            <>
+              {cluster.submission_id && (
+                <button className="small" disabled={disabled}
+                  onClick={() => { void openLesson(it, cluster.submission_id!); }}>
+                  查看提交
+                </button>
+              )}
+              <button className="primary small" disabled={disabled}
+                onClick={() => act(it.id, () => api.reviewLessonConsolidation(
+                  cluster.cluster_id, "merge"))}>确认合并</button>
+              <button className="small" disabled={disabled}
+                onClick={() => act(it.id, () => api.reviewLessonConsolidation(
+                  cluster.cluster_id, "keep_separate"))}>保留分开</button>
+            </>
+          );
+        }
         const lessonReady = it.meta?.lesson?.ready;
         return (
           <>
