@@ -186,11 +186,19 @@ def test_promotion_validates_all_edits_before_writing(tmp_path):
 
 def _promote_eval(conn, candidate_id: str, verdict: str = "promote") -> str:
     rid = "E-PROMOTE"
+    baseline = role_space.baseline_snapshot(conn, "rsi-role")
+    if baseline is None:
+        role_space.snapshot(conn, "rsi-role", kind="evolution",
+                            source="baseline", status="active")
+        baseline = role_space.baseline_snapshot(conn, "rsi-role")
+    baseline_digest = (baseline or {}).get("content_digest") or "sha256:none"
     conn.execute(
         "INSERT INTO eval_runs (id, role_slug, candidate_id, suite_id, "
-        "suite_digest, verdict, status, created_at, finished_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?)",
-        (rid, "rsi-role", candidate_id, "s", "d", verdict, "done",
+        "baseline_digest, candidate_digest, suite_digest, eval_config_digest, "
+        "verdict, status, created_at, finished_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (rid, "rsi-role", candidate_id, "", baseline_digest,
+         "sha256:candidate", "sha256:suite", "sha256:config", verdict, "done",
          now_iso(), now_iso()))
     conn.commit()
     proposals.attach_eval(conn, candidate_id, rid)

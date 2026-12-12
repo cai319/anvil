@@ -648,6 +648,11 @@ ROLE_SNAPSHOT_PINNING_ENABLED = _env(
 # no automatic destructive sweep.
 ROLE_SNAPSHOT_GC_RETENTION_DAYS = int(
     _env("ANVIL_ROLE_SNAPSHOT_GC_RETENTION_DAYS", "30"))
+# #337 per-run materialized snapshot homes are disposable; terminal runs older
+# than this window are swept by the daily reconcile phase so storage stays
+# bounded. A pinned run home can be re-materialized from its snapshot on demand.
+ROLE_RUN_HOME_RETENTION_HOURS = int(
+    _env("ANVIL_ROLE_RUN_HOME_RETENTION_HOURS", "24"))
 MEMORY_PRINCIPLES_MAX_CHARS = int(
     _env("ANVIL_MEMORY_PRINCIPLES_MAX_CHARS", "2048"))
 

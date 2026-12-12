@@ -42,10 +42,10 @@ DRAINED_SOURCE = "rsi_completion_backlog_drained"
 _MAX_ERROR = 500
 _BACKLOG_SCAN_LIMIT = 200
 
-# Completion-path budget, milliseconds. Matches the v1.70 scheduler-tick budget
-# (50 ms) and stays well below the 100 ms read-API budget: observability must
-# not be perceptible on task delivery.
-TARGET_P95_MS = 50.0
+# Completion-path budget, milliseconds. The single source of truth is
+# ``config.ROLE_RSI_COMPLETION_P95_TARGET_MS`` (default 50 ms: matches the
+# v1.70 scheduler-tick budget and stays well below the 100 ms read-API budget,
+# so observability is not perceptible on task delivery).
 TARGET_RATIONALE = (
     "RSI observation on the task-completion path must stay invisible to task "
     "delivery: p95 <= 50 ms matches the v1.70 scheduler-tick budget and is "
@@ -56,8 +56,7 @@ TARGET_RATIONALE = (
 
 def target_p95_ms() -> float:
     """The configured completion-path p95 budget in milliseconds."""
-    return float(getattr(
-        config, "ROLE_RSI_COMPLETION_P95_TARGET_MS", TARGET_P95_MS))
+    return float(config.ROLE_RSI_COMPLETION_P95_TARGET_MS)
 
 
 def percentile(values: list[float], p: float) -> float:
@@ -157,7 +156,7 @@ def evaluate_gate(summary_dict: dict) -> bool:
     if not summary_dict.get("count"):
         return False
     return float(summary_dict.get("p95_ms") or 0.0) <= float(
-        summary_dict.get("target_p95_ms") or TARGET_P95_MS)
+        summary_dict.get("target_p95_ms") or target_p95_ms())
 
 
 # ---- best-effort, measured completion hook --------------------------------

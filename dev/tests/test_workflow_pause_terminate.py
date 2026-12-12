@@ -20,6 +20,7 @@ from anvil.util import now_iso
 def _strategy_publishing(monkeypatch):
     # Publishing is gated by #333; these tests set up a published snapshot.
     monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
+    monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", True)
 
 
 WF_ALPHA = {

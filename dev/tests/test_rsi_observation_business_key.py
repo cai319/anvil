@@ -197,3 +197,22 @@ def test_legacy_observation_is_adopted_on_upgrade(tmp_path):
         assert len(_observations(conn, "T-RSI")) == 1
     finally:
         conn.close()
+
+
+def test_task_delete_purges_observation_identity_through_rsi_service(tmp_path):
+    conn = db.connect(str(tmp_path / "delete.db"))
+    try:
+        _seed(conn)
+        rsi.observe_task_done(
+            conn, "T-RSI", source="review", completion_key="closeout:1")
+        assert conn.execute(
+            "SELECT COUNT(*) FROM rsi_observations WHERE task_id='T-RSI'"
+        ).fetchone()[0] == 1
+
+        assert tasks_service.delete(conn, "T-RSI") is True
+
+        assert conn.execute(
+            "SELECT COUNT(*) FROM rsi_observations WHERE task_id='T-RSI'"
+        ).fetchone()[0] == 0
+    finally:
+        conn.close()

@@ -15,6 +15,7 @@ def _flags(monkeypatch):
     monkeypatch.setattr(config, "ROLE_RSI_AUTO_ROLLBACK", True)
     # These tests exercise Strategy promotion, so publishing must be on.
     monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
+    monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", True)
 
 
 def _seed(conn):
@@ -44,13 +45,16 @@ def _strategy_candidate(conn):
         tier="human_approval", base_version=1)
 
 
-def _eval_run(conn, candidate_id: str, verdict: str = "promote") -> str:
+def _eval_run(conn, candidate_id: str, verdict: str = "promote", *,
+              baseline_digest: str = "sha256:baseline") -> str:
     rid = f"E-{verdict}"
     conn.execute(
         "INSERT INTO eval_runs (id, role_slug, candidate_id, suite_id, "
-        "suite_digest, verdict, status, created_at, finished_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?)",
-        (rid, "rsi-role", candidate_id, "s", "d", verdict, "done",
+        "suite_digest, baseline_digest, candidate_digest, eval_config_digest, "
+        "verdict, status, created_at, finished_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (rid, "rsi-role", candidate_id, "", "sha256:suite", baseline_digest,
+         "sha256:candidate", "sha256:config", verdict, "done",
          now_iso(), now_iso()))
     conn.commit()
     return rid
@@ -60,6 +64,9 @@ def test_promotion_requires_promote_eval_for_strategy(tmp_path):
     conn = db.connect(str(tmp_path / "gate.db"))
     try:
         _seed(conn)
+        baseline = role_space.snapshot(
+            conn, "rsi-role", kind="evolution", source="baseline",
+            status="active")
         cand = _strategy_candidate(conn)
         proposals.transition_candidate(conn, cand["id"], "pending")
         with pytest.raises(ValueError):
@@ -68,7 +75,9 @@ def test_promotion_requires_promote_eval_for_strategy(tmp_path):
         proposals.attach_eval(conn, cand["id"], rid)
         with pytest.raises(ValueError):
             rsi.promote_candidate(conn, cand["id"])
-        rid = _eval_run(conn, cand["id"], "promote")
+        rid = _eval_run(
+            conn, cand["id"], "promote",
+            baseline_digest=baseline["content_hash"])
         proposals.attach_eval(conn, cand["id"], rid)
         version = rsi.promote_candidate(conn, cand["id"])
         assert "策略 v2" in (
@@ -77,6 +86,13 @@ def test_promotion_requires_promote_eval_for_strategy(tmp_path):
         assert version["status"] == "active"
     finally:
         conn.close()
+
+
+def _task(conn, tid: str, *, status: str) -> None:
+    conn.execute(
+        "INSERT INTO tasks (id, title, status, created_at, updated_at) "
+        "VALUES (?,?,?,?,?)", (tid, tid, status, now_iso(), now_iso()))
+    conn.commit()
 
 
 def _add_task_run(conn, tid: str, status: str, version: int, rid: str) -> None:
@@ -125,6 +141,32 @@ def test_soak_check_rolls_back_to_publish_time_target(tmp_path):
         rolled = [r for r in governance.list_audit(conn, role="rsi-role")
                   if r["action"] == "role.rollback"]
         assert rolled and rolled[0]["payload"]["version"] == v1["version"]
+    finally:
+        conn.close()
+
+
+def test_soak_attributes_real_create_run_rows_to_the_published_version(tmp_path):
+    """A run created by the real seam is attributed to the snapshot it read, so
+    auto-rollback can match actual runs (not the live active evolution version)."""
+    from anvil.services import runs as runs_service
+
+    conn = db.connect(str(tmp_path / "real-soak.db"))
+    try:
+        _seed(conn)
+        v1 = role_space.publish(conn, "rsi-role", actor="human")
+        _task(conn, "T-R1", status="done")
+        run1 = runs_service.create_run(conn, "rsi-role", "T-R1")
+        assert run1["role_space_version"] == v1["version"]
+
+        v2 = _publish(conn, "准则 v2\n")
+        _task(conn, "T-R2", status="closed")
+        run2 = runs_service.create_run(conn, "rsi-role", "T-R2")
+        assert run2["role_space_version"] == v2["version"]
+
+        result = rsi.soak_check(
+            conn, "rsi-role", v2["version"], min_runs=1, noise=0.05)
+        assert result["action"] == "rolled_back"
+        assert result["to_version"] == v1["version"]
     finally:
         conn.close()
 

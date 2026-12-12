@@ -23,6 +23,9 @@ from anvil.util import now_iso
 def _strategy_publishing(monkeypatch):
     # Publishing is gated by #333; these tests set up published snapshots.
     monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
+    # The pinned read path is an explicit cutover; workflow creation pins only
+    # while the operator switch is on.
+    monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", True)
 
 # Two serial steps for the same role so a publish between them is observable.
 WF_ALPHA = {
@@ -249,6 +252,53 @@ def test_routable_role_set_is_fixed_at_creation(tmp_path):
         # Not one of the loop roles has run yet, yet each is pinned.
         for slug in ("beta", "gamma"):
             assert wf_map[slug]["status"] == "pinned"
+    finally:
+        conn.close()
+
+
+def test_task_scoped_run_inherits_the_tasks_workflow_map_without_workflow_id(
+        tmp_path):
+    """POST /runs, governance wake and closeout findings runs have no explicit
+    ``workflow_id``; they still inherit the task's running workflow map instead
+    of re-resolving the publish pointer."""
+    conn = _conn(tmp_path)
+    try:
+        _seed_role(conn, "alpha")
+        first = role_space.publish(conn, "alpha", actor="human")
+        _task(conn, "T1")
+        wf = wf_service.create_workflow(conn, "T1", WF_ALPHA)
+        second = _bump(conn, "alpha", "v2")
+        assert second["version"] != first["version"]
+
+        # No workflow_id: the task's own running workflow map is used.
+        run = runs_service.create_run(conn, "alpha", "T1")
+        assert run["role_snapshot_version"] == first["version"]
+        assert run["role_snapshot_digest"] == first["manifest_digest"]
+        assert run["role_snapshot_status"] == "pinned"
+    finally:
+        conn.close()
+
+
+def test_workflow_creation_keeps_unpinned_when_cutover_flag_is_off(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", False)
+    conn = _conn(tmp_path)
+    try:
+        _seed_role(conn, "alpha")
+        role_space.publish(conn, "alpha", actor="human")
+        _task(conn, "T1")
+        wf = wf_service.create_workflow(conn, "T1", WF_ALPHA)
+
+        wf_map = _stored_map(conn, wf["id"])
+        assert wf_map["alpha"]["status"] == "unpinned"
+        assert wf_map["alpha"]["version"] is None
+
+        run = runs_service.create_run(
+            conn, "alpha", "T1", workflow_id=wf["id"], step_id="S1",
+            origin="step")
+        assert run["status"] == "created"
+        assert run["role_snapshot_version"] is None
+        assert run["role_snapshot_status"] == "unpinned"
     finally:
         conn.close()
 

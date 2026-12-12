@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import shutil
 import sqlite3
 import zlib
@@ -16,6 +17,8 @@ from typing import Iterable
 
 from .. import config, run_status
 from ..util import jdumps, jloads, now_iso, now_utc, parse_utc
+
+logger = logging.getLogger("anvil.services.role_space")
 
 CAS_VERSION = "v1"
 CAS_DIRNAME = ".anvil/space-cas"
@@ -351,6 +354,23 @@ def _publish_pointer(conn: sqlite3.Connection, slug: str) -> dict | None:
         "SELECT * FROM role_publish_pointers WHERE role_slug=?", (slug,)
     ).fetchone()
     return dict(row) if row is not None else None
+
+
+def publish_pointer(conn: sqlite3.Connection, slug: str) -> dict | None:
+    """Public read of a Role's CAS publish pointer (``None`` before first publish).
+
+    Callers outside this module (for example the soak/rollback seam) must use
+    this accessor rather than reaching into ``_publish_pointer``.
+    """
+    return _publish_pointer(conn, slug)
+
+
+def delete_publish_pointer(conn: sqlite3.Connection, slug: str, *,
+                           commit: bool = True) -> None:
+    """Clear a Role's publish pointer before the Role row is deleted."""
+    conn.execute("DELETE FROM role_publish_pointers WHERE role_slug=?", (slug,))
+    if commit:
+        conn.commit()
 
 
 def _set_publish_pointer(conn: sqlite3.Connection, slug: str, *,
@@ -749,10 +769,16 @@ def pin_workflow_map(conn: sqlite3.Connection, role_slugs) -> dict:
     publish pointer, or marked ``unpinned`` when it has never been published
     (migration compatibility). The map is fixed at creation; later publishes do
     not change it. A Role outside the map fails explicitly at run creation.
+
+    The pinned read path is an explicit cutover: while
+    ``ROLE_SNAPSHOT_PINNING_ENABLED`` is off, new workflows get only explicit
+    ``unpinned`` entries and keep the legacy live read path. The migration still
+    seals baselines regardless of this switch.
     """
     out: dict[str, dict] = {}
+    pinning_enabled = bool(getattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", False))
     for slug in sorted({str(r).strip() for r in role_slugs if str(r or "").strip()}):
-        pointer = _publish_pointer(conn, slug)
+        pointer = _publish_pointer(conn, slug) if pinning_enabled else None
         if pointer is None:
             out[slug] = {"version": None, "manifest_digest": None,
                          "status": "unpinned"}
@@ -818,6 +844,63 @@ def seal_initial_published_snapshots(conn: sqlite3.Connection, *,
             "manifest_digest": result["manifest_digest"],
         })
     return {"sealed": sealed, "skipped": skipped, "failed": failed}
+
+
+_INITIAL_PUBLISH_KEY = "schema.role_initial_publish_v1"
+
+
+def ensure_initial_published_snapshots(conn: sqlite3.Connection, *,
+                                       actor: str = "migration") -> dict:
+    """Startup entry point for the #339 initial publish seal.
+
+    The db migration layer only owns schema shape; this services-layer seam
+    performs the one-time data seal so ``db`` never imports ``services``. App
+    startup calls it after schema init. Idempotent: a completed seal sets
+    ``schema.role_initial_publish_v1``; a partial failure leaves the marker
+    unset so the next startup retries before pinning opens.
+    """
+    if conn.execute("SELECT 1 FROM settings WHERE key=?",
+                    (_INITIAL_PUBLISH_KEY,)).fetchone() is not None:
+        return {"sealed": [], "skipped": [], "failed": [], "already_done": True}
+    result = seal_initial_published_snapshots(conn, actor=actor)
+    if result["failed"]:
+        logger.warning(
+            "initial role snapshot seal failed for %d role(s): %s",
+            len(result["failed"]),
+            ", ".join(str(item.get("role")) for item in result["failed"]))
+    else:
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (_INITIAL_PUBLISH_KEY, "1", now_iso()))
+    conn.commit()
+    result["already_done"] = False
+    return result
+
+
+def version_effective_config(conn: sqlite3.Connection, slug: str,
+                             version: int) -> dict | None:
+    """Effective runtime config bound to one immutable snapshot version.
+
+    Definition and tools come from the pinned ``role_versions`` row
+    (``definition_json`` + ``role_tools_json``), so a live profile/tools edit
+    cannot change a pinned run while it still reports the old digest. A legacy
+    snapshot without a captured tools row falls back to the live tools; every
+    published snapshot captures them at publish time.
+    """
+    row = conn.execute(
+        "SELECT definition_json, role_tools_json FROM role_versions "
+        "WHERE slug=? AND version=? AND status != 'deleted'",
+        (slug, int(version))).fetchone()
+    if row is None:
+        return None
+    from . import roles  # lazy: roles reads role_space for snapshots
+    definition = jloads(row["definition_json"], {})
+    tools = roles.tools_from_snapshot(row["role_tools_json"])
+    if tools is None:
+        tools = roles.get_tools(conn, slug)
+    return roles.effective_config(conn, slug, definition=definition, tools=tools)
 
 
 def resolve_run_snapshot(conn: sqlite3.Connection, slug: str, *,
@@ -914,6 +997,40 @@ def materialize_snapshot(conn: sqlite3.Connection, slug: str, version: int,
         data = _read_blob(cas, item)
         _write_role_file(target, item["path"], data)
     return target
+
+
+def cleanup_run_homes(conn: sqlite3.Connection, *,
+                      retention_hours: int | None = None,
+                      limit: int | None = None) -> dict:
+    """Delete disposable per-run snapshot homes for terminal runs (#337).
+
+    Homes are materialized from the snapshot and can be recreated on demand, so
+    removing them bounds ``.anvil/run-homes`` without breaking reproducibility.
+    Only terminal runs whose ``ended_at`` is older than the retention window are
+    swept; ``limit`` bounds one sweep.
+    """
+    from datetime import timedelta
+
+    hours = max(0, int(retention_hours if retention_hours is not None
+                      else config.ROLE_RUN_HOME_RETENTION_HOURS))
+    cutoff = now_utc() - timedelta(hours=hours)
+    terminal = run_status.TERMINAL_RUN_STATUSES
+    sql = (
+        "SELECT id, role_slug, ended_at FROM runs WHERE status IN ("
+        + run_status.sql_list(terminal) + ") AND ended_at IS NOT NULL "
+        "ORDER BY ended_at LIMIT ?")
+    params: list[object] = [max(1, int(limit)) if limit is not None else 500]
+    removed: list[str] = []
+    for row in conn.execute(sql, params).fetchall():
+        ended = parse_utc(row["ended_at"])
+        if ended is None or ended >= cutoff:
+            continue
+        target = run_home_path(str(row["role_slug"]), str(row["id"]))
+        if not target.is_dir():
+            continue
+        shutil.rmtree(target, ignore_errors=True)
+        removed.append(str(row["id"]))
+    return {"removed": removed, "count": len(removed)}
 
 
 def run_home_for_row(conn: sqlite3.Connection, run: dict) -> Path | None:

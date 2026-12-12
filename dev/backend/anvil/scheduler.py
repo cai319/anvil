@@ -277,6 +277,7 @@ class Scheduler(
             ("reconcile", (
                 ("mention_delivery", lambda: self._mention_delivery(conn)),
                 ("cleanup_workspaces", lambda: self._cleanup_workspaces(conn)),
+                ("cleanup_run_homes", lambda: self._cleanup_run_homes(conn)),
                 ("cleanup_sandbox", lambda: self._cleanup_sandbox(conn)),
                 ("self_heal", lambda: self._self_heal(conn)),
                 ("human_todo_sync", lambda: self._human_todo_sync(conn)),
