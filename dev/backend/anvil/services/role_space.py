@@ -15,13 +15,26 @@ from pathlib import Path
 from typing import Iterable
 
 from .. import config
-from ..util import jloads, now_iso
+from ..util import jdumps, jloads, now_iso
 
 CAS_VERSION = "v1"
 CAS_DIRNAME = ".anvil/space-cas"
 VERSIONS_DIRNAME = ".anvil/space-versions"
 MANIFEST_NAME = "manifest.json"
 MANIFEST_HASH_NAME = "manifest.sha256"
+
+# ``kind`` of an immutable published snapshot. Drafts/config revisions stay
+# ``kind=config``; only an explicit publish writes this kind and moves the
+# CAS-protected pointer.
+PUBLISHED_KIND = "published"
+
+# Distinguishes "caller omitted the expected pointer" (read it at entry) from
+# "caller expects the pointer to be empty" (first publish).
+_UNSET = object()
+
+
+class PublishConflict(Exception):
+    """A concurrent/stale publish lost the pointer compare-and-swap."""
 
 # 版本化面：只含 Strategy + Experience；不含 logs/scratch/任务快照/MEMORY.md。
 DEFAULT_VERSIONED_PATHS = (
@@ -205,7 +218,7 @@ def snapshot(conn: sqlite3.Connection, slug: str, *, kind: str,
     Returns the version row plus `created` and `manifest_hash`. A no-op content
     hash returns the latest matching version with `created=False`.
     """
-    if kind not in ("evolution", "config"):
+    if kind not in ("evolution", "config", PUBLISHED_KIND):
         raise ValueError(f"invalid kind: {kind}")
     row = _role_row(conn, slug)
     if row is None:
@@ -312,6 +325,139 @@ def snapshot_config(conn: sqlite3.Connection, slug: str, *,
     """Manual config revision: hidden from the evolution view, never active."""
     return snapshot(conn, slug, kind="config", source=source,
                     status="archived", note=note)
+
+
+def _publish_pointer(conn: sqlite3.Connection, slug: str) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM role_publish_pointers WHERE role_slug=?", (slug,)
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _set_publish_pointer(conn: sqlite3.Connection, slug: str, *,
+                         expected: int | None, version: int, digest: str,
+                         actor: str, published_at: str) -> bool:
+    """Compare-and-swap the publish pointer. False means the expected value lost."""
+    if expected is None:
+        try:
+            conn.execute(
+                "INSERT INTO role_publish_pointers "
+                "(role_slug, version, manifest_digest, published_at, published_by) "
+                "VALUES (?,?,?,?,?)",
+                (slug, int(version), digest, published_at, actor))
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            return False
+        return True
+    cur = conn.execute(
+        "UPDATE role_publish_pointers SET version=?, manifest_digest=?, "
+        "published_at=?, published_by=? WHERE role_slug=? AND version=?",
+        (int(version), digest, published_at, actor, slug, int(expected)))
+    if cur.rowcount == 1:
+        return True
+    conn.rollback()
+    return False
+
+
+def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
+            expected_version: int | None | object = _UNSET,
+            note: str | None = None) -> dict:
+    """Freeze the currently effective Role content and move the publish pointer.
+
+    The immutable manifest is persisted and its digest verified before the
+    pointer is CAS-switched, so a failed publish leaves the previous pointer
+    usable and never exposes a half-reference. ``expected_version`` defaults to
+    the pointer read at entry; pass it explicitly to reject a stale publish.
+    """
+    row = _role_row(conn, slug)
+    if row is None:
+        raise ValueError(f"role not found: {slug}")
+    current = _publish_pointer(conn, slug)
+    expected = (int(current["version"]) if current is not None else None) \
+        if expected_version is _UNSET else (
+            int(expected_version) if expected_version is not None else None)
+
+    snap = snapshot(conn, slug, kind=PUBLISHED_KIND, source="publish",
+                    status="published", note=note)
+    version = int(snap["version"])
+    digest = snap["manifest_hash"]
+    # Capture the tool/config reference on the version row (the manifest's
+    # charter digest already binds the same values).
+    tools_row = conn.execute(
+        "SELECT * FROM role_tools WHERE role_slug=?", (slug,)).fetchone()
+    if tools_row is not None:
+        conn.execute(
+            "UPDATE role_versions SET role_tools_json=? "
+            "WHERE slug=? AND version=?",
+            (jdumps(dict(tools_row)), slug, version))
+        conn.commit()
+
+    checked = verify_version(conn, slug, version)
+    if not checked.get("ok"):
+        raise ValueError(
+            f"publish verification failed: {checked.get('reason')}")
+
+    published_at = now_iso()
+    if not _set_publish_pointer(
+            conn, slug, expected=expected, version=version, digest=digest,
+            actor=actor, published_at=published_at):
+        latest = _publish_pointer(conn, slug)
+        if (latest is not None and int(latest["version"]) == version
+                and latest["manifest_digest"] == digest):
+            # Identical content already published: idempotent success, no
+            # second pointer transition and no duplicate audit record.
+            return {"role": slug, "version": version,
+                    "manifest_digest": digest,
+                    "previous_version": expected, "created": False,
+                    "published_at": latest["published_at"],
+                    "published_by": latest["published_by"]}
+        raise PublishConflict(
+            f"publish pointer changed: expected {expected}")
+
+    from . import ledger
+    ledger.emit_audit(
+        conn, role_slug=slug, task_id=None, action="role.publish",
+        payload={"role": slug, "version": version,
+                 "manifest_digest": digest,
+                 "previous_version": expected, "actor": actor},
+        now=published_at)
+    conn.commit()
+    return {"role": slug, "version": version, "manifest_digest": digest,
+            "previous_version": expected,
+            "created": bool(snap.get("created", True)),
+            "published_at": published_at, "published_by": actor}
+
+
+def publish_status(conn: sqlite3.Connection, slug: str) -> dict:
+    """What is published/effective vs what draft was saved last."""
+    if _role_row(conn, slug) is None:
+        raise ValueError(f"role not found: {slug}")
+    pointer = _publish_pointer(conn, slug)
+    published = None if pointer is None else {
+        "version": int(pointer["version"]),
+        "manifest_digest": pointer["manifest_digest"],
+        "published_at": pointer["published_at"],
+        "published_by": pointer["published_by"],
+    }
+    draft_row = conn.execute(
+        "SELECT version, source, created_at, content_hash FROM role_versions "
+        "WHERE slug=? AND kind='config' AND status != 'deleted' "
+        "ORDER BY version DESC LIMIT 1", (slug,)).fetchone()
+    draft = None if draft_row is None else {
+        "version": int(draft_row["version"]),
+        "source": draft_row["source"],
+        "created_at": draft_row["created_at"],
+        "content_hash": draft_row["content_hash"],
+    }
+    active = conn.execute(
+        "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
+        "AND status='active' ORDER BY version DESC LIMIT 1", (slug,)).fetchone()
+    return {
+        "role": slug,
+        "active_evolution": int(active["version"]) if active else None,
+        "published": published,
+        "draft": draft,
+    }
 
 
 def get_manifest(conn: sqlite3.Connection, slug: str, version: int) -> dict:
@@ -811,9 +957,28 @@ def version_summary(conn: sqlite3.Connection, slug: str) -> dict:
     active = conn.execute(
         "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
         "AND status='active' ORDER BY version DESC LIMIT 1", (slug,)).fetchone()
+    pointer = _publish_pointer(conn, slug)
+    published = None if pointer is None else {
+        "version": int(pointer["version"]),
+        "manifest_digest": pointer["manifest_digest"],
+        "published_at": pointer["published_at"],
+        "published_by": pointer["published_by"],
+    }
+    draft_row = conn.execute(
+        "SELECT version, source, created_at, content_hash FROM role_versions "
+        "WHERE slug=? AND kind='config' AND status != 'deleted' "
+        "ORDER BY version DESC LIMIT 1", (slug,)).fetchone()
+    draft = None if draft_row is None else {
+        "version": int(draft_row["version"]),
+        "source": draft_row["source"],
+        "created_at": draft_row["created_at"],
+        "content_hash": draft_row["content_hash"],
+    }
     return {
         "role": slug,
         "active_evolution": int(active["version"]) if active else None,
+        "published": published,
+        "draft": draft,
         "counts": {"kind": kinds, "status": statuses, "source": sources,
                    "deleted": deleted},
     }
@@ -873,6 +1038,12 @@ def purge_versions(conn: sqlite3.Connection, slug: str, versions: list[int], *,
             continue
         if row["status"] == "active":
             skipped.append({"version": int(version), "reason": "active"})
+            continue
+        pointer = _publish_pointer(conn, slug)
+        if pointer is not None and int(pointer["version"]) == int(version):
+            # The publish pointer is an execution fact; deleting its snapshot
+            # would leave a dangling reference for new workflows.
+            skipped.append({"version": int(version), "reason": "published"})
             continue
         if row["kind"] == "evolution" and row["source"] == "baseline":
             skipped.append({"version": int(version), "reason": "baseline"})

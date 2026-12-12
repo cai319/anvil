@@ -3,7 +3,9 @@ import {
   api,
   isOnboardingRole,
   type Role,
+  type RoleDraft,
   type RoleEvaluationAggregate,
+  type RolePublishPointer,
   type RoleVersion,
   type RsiCandidate,
   type RsiStatus,
@@ -61,6 +63,8 @@ export function useRolesWorkspace() {
   const [versionPage, setVersionPage] = useState(0);
   const [versionSummary, setVersionSummary] = useState<{
     active_evolution?: number | null;
+    published?: RolePublishPointer | null;
+    draft?: RoleDraft | null;
     counts?: {
       kind?: Record<string, number>; status?: Record<string, number>;
       deleted?: number;
@@ -392,6 +396,8 @@ export function useRolesWorkspace() {
     if (!selected) return;
     try {
       await api.updateRoleProfile(selected, profile.system_prompt, profile.responsibilities);
+      // Saving only records a draft/config revision; the publish pointer stays.
+      await refreshVersions();
     } catch (e) {
       setError(String(e));
     }
@@ -436,6 +442,9 @@ export function useRolesWorkspace() {
     (v) => (v.kind || "evolution") === "evolution" && v.status === "active");
   const latestConfig = versions.find(
     (v) => (v.kind || "evolution") === "config" && v.status !== "deleted");
+  // Published/effective snapshot vs the most recently saved draft.
+  const published = versionSummary?.published ?? null;
+  const draft = versionSummary?.draft ?? null;
   const toggleVersion = (version: number) => {
     setVersionSelected((prev) => prev.includes(version)
       ? prev.filter((x) => x !== version)
@@ -459,6 +468,23 @@ export function useRolesWorkspace() {
     setVersionPageItems(Array.isArray(items) ? items : []);
     setVersionTotal(Array.isArray(page) ? items.length : (page?.total ?? items.length));
     setVersionSelected([]);
+  };
+  const publishRole = async () => {
+    if (!selected) return;
+    try {
+      // Pass the pointer we saw: a concurrent publish becomes a 409 instead of
+      // silently overwriting a newer release.
+      const r = await api.publishRole(
+        selected, versionSummary?.published?.version ?? null);
+      setError(null);
+      setNotice(
+        `已发布 v${r.version}（manifest `
+        + `${r.manifest_digest.replace("sha256:", "").slice(0, 10)}）`);
+      await refreshVersions();
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
   };
   const refreshCandidates = async () => {
     if (!selected) return;
@@ -643,6 +669,9 @@ export function useRolesWorkspace() {
     rsiRoleEnabled,
     currentEvolution,
     latestConfig,
+    published,
+    draft,
+    publishRole,
     toggleVersion,
     refreshVersions,
     refreshCandidates,

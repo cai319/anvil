@@ -129,12 +129,41 @@ class RoleWorkingSetOut(ApiModel):
     size_bytes: int | None = None
 
 
+class RolePublishPointerOut(ApiModel):
+    version: int | None = None
+    manifest_digest: str | None = None
+    published_at: str | None = None
+    published_by: str | None = None
+
+
+class RolePublishOut(ApiModel):
+    role: str | None = None
+    version: int | None = None
+    manifest_digest: str | None = None
+    previous_version: int | None = None
+    created: bool | None = None
+    published_at: str | None = None
+    published_by: str | None = None
+
+
+class RolePublishStatusOut(ApiModel):
+    role: str | None = None
+    active_evolution: int | None = None
+    published: RolePublishPointerOut | None = None
+    draft: dict | None = None
+
+
 class RoleVersionSummaryOut(ApiModel):
     slug: str | None = None
+    role: str | None = None
     total: int | None = None
     by_kind: dict | None = None
     by_status: dict | None = None
     latest: dict | None = None
+    active_evolution: int | None = None
+    published: RolePublishPointerOut | None = None
+    draft: dict | None = None
+    counts: dict | None = None
 
 
 class RoleVersionDuplicatesOut(ApiModel):

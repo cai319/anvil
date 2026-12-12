@@ -87,6 +87,35 @@ def ensure_baseline(slug: str, conn=Depends(get_db),
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.get("/roles/{slug}/publish")
+def publish_status(slug: str, conn=Depends(get_db),
+                   auth: Auth = Depends(get_auth)):
+    access.assert_role_self(conn, auth, slug)
+    try:
+        return role_space.publish_status(conn, slug)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/roles/{slug}/publish")
+def publish_role(slug: str, body: dict | None = None,
+                 conn=Depends(get_db),
+                 auth: Auth = Depends(require_human)):
+    # Omit ``expected_version`` to let the server read the pointer at publish
+    # entry; send it to reject a stale/concurrent publish with 409.
+    kwargs: dict = {}
+    if body is not None and "expected_version" in body:
+        kwargs["expected_version"] = body["expected_version"]
+    try:
+        return role_space.publish(
+            conn, slug, actor=auth.role or "human", **kwargs)
+    except role_space.PublishConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        status = 404 if "role not found" in str(exc) else 422
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+
 @router.post("/roles/{slug}/versions/{version}/switch")
 def switch_version(slug: str, version: int, restore_charter: bool = False,
                    conn=Depends(get_db), auth: Auth = Depends(require_human)):
