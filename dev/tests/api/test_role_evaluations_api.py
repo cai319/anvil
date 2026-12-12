@@ -17,7 +17,8 @@ from tests.conftest import API, auth_headers, role_payload, runtime_payload
 pytestmark = pytest.mark.usefixtures("client")
 
 
-def _seed_task(app, tid: str = "T-EVAL", *, assignee: str = "pm") -> None:
+def _seed_task(app, tid: str = "T-EVAL", *, assignee: str = "pm",
+               policy_kind: str = "executor") -> None:
     conn = db.open_conn(app.state.db_path)
     try:
         conn.execute(
@@ -41,9 +42,9 @@ def _seed_task(app, tid: str = "T-EVAL", *, assignee: str = "pm") -> None:
                 "completion_key, completion_status, policy_kind, "
                 "policy_version, status, system_score, system_confidence, "
                 "breakdown_json, evidence_json, created_at) "
-                "VALUES (?,?,?,?,?,'executor','ree-v1',?,?,?,?,?,?)",
-                (eid, tid, role, "done:1", "done", status, score, confidence,
-                 json.dumps(breakdown), json.dumps(evidence),
+                "VALUES (?,?,?,?,?,?,'ree-v1',?,?,?,?,?,?)",
+                (eid, tid, role, "done:1", "done", policy_kind, status, score,
+                 confidence, json.dumps(breakdown), json.dumps(evidence),
                  "2026-12-12T00:00:01+00:00"))
         conn.commit()
     finally:
@@ -73,6 +74,18 @@ async def test_human_reads_system_score_breakdown_evidence(client):
     assert by_role["dev"]["status"] == "insufficient_evidence"
     assert by_role["dev"]["insufficient_evidence"] is True
     assert by_role["dev"]["system_score"] is None
+
+
+async def test_aggregation_policy_kind_is_exposed(client):
+    _seed_task(client.app, tid="T-AGG", assignee="pm",
+               policy_kind="aggregation")
+    response = await client.get(
+        f"{API}/tasks/T-AGG/evaluations", headers=auth_headers("human"))
+    assert response.status_code == 200, response.text
+    by_role = {e["role_slug"]: e for e in response.json()["evaluations"]}
+    evaluation = by_role["pm"]
+    assert evaluation["policy_kind"] == "aggregation"
+    assert evaluation["system_score"] == 4.2
 
 
 async def test_task_participating_role_can_read(client):

@@ -195,11 +195,12 @@ def test_insufficient_evidence_is_not_zero_or_one(tmp_path):
         conn.close()
 
 
-def test_non_executor_policy_is_skipped_without_a_placeholder_row(tmp_path):
-    """Ticket 03 only ships the executor policy.
+def test_aggregation_is_scored_and_planner_is_still_skipped(tmp_path):
+    """Ticket 04 scores terminal roles; ticket 05 still owes the planner.
 
-    Aggregation/planner roles are skipped entirely (no row), so the append-only
-    unique key stays free for the real scored row in tickets 04/05.
+    Aggregation roles now get a real ``policy_kind=aggregation`` row. Planner
+    roles are still skipped without a placeholder so the append-only unique key
+    stays free for ticket 05.
     """
     conn = db.connect(str(tmp_path / "agg.db"))
     try:
@@ -209,16 +210,22 @@ def test_non_executor_policy_is_skipped_without_a_placeholder_row(tmp_path):
              "accepts_task": True, "deliverables": [{"kind": "report"}]},
         ]})
         _step(conn, "W3", "RELEASE", "agg", kind="decision", run_id="RA")
+        _step(conn, "W3", "EXEC", "exec", kind="task", run_id="RX")
         _run(conn, "RA", "agg", "T3")
-        # Planner role on the same task must be skipped for the same reason.
+        _run(conn, "RX", "exec", "T3")
+        # Planner role on the same task must still be skipped.
         conn.execute("UPDATE tasks SET planner='cindy' WHERE id='T3'")
         conn.commit()
 
         rows = role_evaluation.evaluate_task(
             conn, "T3", completion_key="done:1", terminal_status="done")
-        assert rows == []
+        by_role = {row["role_slug"]: row for row in rows}
+        assert set(by_role) == {"agg", "exec"}
+        assert by_role["agg"]["policy_kind"] == "aggregation"
+        assert by_role["exec"]["policy_kind"] == "executor"
         assert conn.execute(
-            "SELECT COUNT(*) FROM role_evaluations").fetchone()[0] == 0
+            "SELECT COUNT(*) FROM role_evaluations WHERE role_slug='cindy'"
+        ).fetchone()[0] == 0
     finally:
         conn.close()
 
