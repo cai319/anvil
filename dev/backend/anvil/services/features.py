@@ -273,6 +273,20 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="evolution",
     ),
     FeatureFlag(
+        key="role_evaluation_human",
+        attr="ROLE_EVALUATION_HUMAN",
+        title="角色执行评分（人工校准）",
+        summary="done 任务详情提供可选的人工采纳/调整/跳过，不覆盖系统分与任务状态。",
+        description=(
+            "开启且「角色执行评分（只读 UI）」同时开启时：done 任务详情的执行评分卡片"
+            "提供一次可选人工校准——采纳系统分、调整为 1–5 分（可附 2000 字内评论）"
+            "或跳过。人工结果写入独立 annotation，不覆盖系统分、不创建收件箱待办、"
+            "不进入评审、不改变任务状态；跳过后不再提示；closed 任务不展示校准入口。"
+            "关闭后：只读评分卡片不受影响，annotation 端点返回 404。"
+        ),
+        category="evolution",
+    ),
+    FeatureFlag(
         key="role_rsi_auto_rollback",
         attr="ROLE_RSI_AUTO_ROLLBACK",
         title="RSI SOAKING 自动回滚",

@@ -1,9 +1,10 @@
 /**
- * 只读执行评分的展示投影（纯函数，不依赖 React）。
+ * 执行评分的展示与人工校准投影（纯函数，不依赖 React）。
  *
  * 后端给出确定性系统分、置信度、policy kind、breakdown 与证据；这里只做
- * 文案/链接投影。核心约束：证据不足时绝不把 `null` 分数渲染成 0；不做
- * 跨角色排名或人工校准入口。
+ * 文案/链接投影与校准草稿校验。核心约束：证据不足时绝不把 `null` 分数
+ * 渲染成 0；不做跨角色排名；人工校准只在 done 且两个 flag 都开启时出现，
+ * 且不改变系统分与任务状态。
  */
 import type {
   EvaluationBreakdown, RoleEvaluation,
@@ -12,13 +13,37 @@ import { taskTabHref } from "./taskTab";
 
 /** 运行时功能开关 key（services/features.py 注册）。 */
 export const ROLE_EVALUATION_UI_FLAG = "role_evaluation_ui";
+export const ROLE_EVALUATION_HUMAN_FLAG = "role_evaluation_human";
+
+type FlagList = ReadonlyArray<{ key: string; value: boolean }> | null | undefined;
+
+function flagEnabled(flags: FlagList, key: string): boolean {
+  return Boolean(flags?.some((flag) => flag.key === key && flag.value));
+}
 
 /** 默认关闭：只有显式开启且值为 true 时才展示卡片。 */
-export function roleEvaluationUiEnabled(
-  flags: ReadonlyArray<{ key: string; value: boolean }> | null | undefined,
+export function roleEvaluationUiEnabled(flags: FlagList): boolean {
+  return flagEnabled(flags, ROLE_EVALUATION_UI_FLAG);
+}
+
+/** 人工校准开关（ticket 08 端点同一 flag）；默认关闭。 */
+export function roleEvaluationHumanEnabled(flags: FlagList): boolean {
+  return flagEnabled(flags, ROLE_EVALUATION_HUMAN_FLAG);
+}
+
+/**
+ * 人工校准 UI 需要只读卡片与人工开关同时开启（REE-READ-6 / REE-SHADOW-3）。
+ * 任一关闭时不渲染任何校准入口或 badge。
+ */
+export function roleEvaluationCalibrationEnabled(flags: FlagList): boolean {
+  return roleEvaluationUiEnabled(flags) && roleEvaluationHumanEnabled(flags);
+}
+
+/** 只有 done 任务展示校准；closed 不展示入口（REE-HUMAN-1）。 */
+export function calibrationTaskEligible(
+  status: string | null | undefined,
 ): boolean {
-  return Boolean(flags?.some(
-    (flag) => flag.key === ROLE_EVALUATION_UI_FLAG && flag.value));
+  return status === "done";
 }
 
 export interface ScoreDisplay {
@@ -212,4 +237,153 @@ const INSUFFICIENT_REASON_LABELS: Record<string, string> = {
 export function insufficientReasons(evaluation: RoleEvaluation): string[] {
   return (evaluation.breakdown?.insufficient_reasons ?? []).map(
     (reason) => INSUFFICIENT_REASON_LABELS[reason] ?? reason);
+}
+
+/* ── 人工校准（REE-HUMAN / ticket 09） ───────────────────────────── */
+
+/** human 与系统共用的 1–5 分行为锚点（REE-HUMAN-2）。 */
+export interface HumanScoreAnchor {
+  score: number;
+  label: string;
+}
+
+export const HUMAN_SCORE_ANCHORS: readonly HumanScoreAnchor[] = [
+  { score: 1, label: "明显不合格" },
+  { score: 2, label: "有较大问题" },
+  { score: 3, label: "合格" },
+  { score: 4, label: "良好" },
+  { score: 5, label: "优秀" },
+];
+
+/** 评论长度上限（REE-HUMAN-6）。 */
+export const HUMAN_COMMENT_MAX = 2000;
+
+export type AnnotationKind = "accepted" | "adjusted" | "skipped";
+
+export interface AnnotationBody {
+  kind: AnnotationKind;
+  score?: number;
+  comment?: string;
+}
+
+export interface AnnotationSubmission {
+  ok: boolean;
+  error: string | null;
+  body: AnnotationBody | null;
+}
+
+/**
+ * 校验一次校准动作并生成 POST body。
+ *
+ * accepted 需要系统分（证据不足时后端拒绝采纳）；adjusted 必须选择 1–5
+ * 整数分；skipped 不需要分数。评论可选、去空白后不超过 2000 字。
+ */
+export function annotationSubmission(
+  kind: string,
+  score: number | null,
+  comment: string,
+  systemScore: number | null,
+): AnnotationSubmission {
+  const trimmed = (comment ?? "").trim();
+  if (trimmed.length > HUMAN_COMMENT_MAX) {
+    return {
+      ok: false,
+      error: `评论不能超过 ${HUMAN_COMMENT_MAX} 字`,
+      body: null,
+    };
+  }
+  if (kind === "accepted") {
+    if (systemScore == null) {
+      return {
+        ok: false,
+        error: "系统分缺失，无法采纳；请调整评分或跳过",
+        body: null,
+      };
+    }
+    return {
+      ok: true,
+      error: null,
+      body: trimmed ? { kind, comment: trimmed } : { kind },
+    };
+  }
+  if (kind === "adjusted") {
+    if (score == null || !Number.isInteger(score) || score < 1 || score > 5) {
+      return { ok: false, error: "调整评分必须选择 1–5 的整数分", body: null };
+    }
+    return {
+      ok: true,
+      error: null,
+      body: trimmed ? { kind, score, comment: trimmed } : { kind, score },
+    };
+  }
+  if (kind === "skipped") {
+    return { ok: true, error: null, body: { kind } };
+  }
+  return { ok: false, error: "未知的人工校准动作", body: null };
+}
+
+export type HumanDecisionTone = "accepted" | "adjusted" | "skipped";
+
+export interface HumanDecisionBadge {
+  kind: string;
+  label: string;
+  /** 人工分文本（跳过时为空）。 */
+  scoreText: string | null;
+  /** 与系统分的差异说明（采纳或跳过时为空）。 */
+  deltaText: string | null;
+  comment: string | null;
+  tone: HumanDecisionTone;
+}
+
+function fixed1(value: number | null | undefined): string | null {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value.toFixed(1) : null;
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+/** 已完成的人工决策投影；没有 annotation 时返回 null（仍可校准）。 */
+export function humanDecisionBadge(
+  evaluation: RoleEvaluation,
+): HumanDecisionBadge | null {
+  const annotation = evaluation.human_annotation;
+  if (!annotation) return null;
+  const kind = annotation.kind ?? "";
+  const humanScore = annotation.score ?? evaluation.human_score ?? null;
+  const scoreText = fixed1(humanScore);
+
+  if (kind === "skipped") {
+    return {
+      kind, label: "已跳过人工校准", scoreText: null, deltaText: null,
+      comment: annotation.comment ?? null, tone: "skipped",
+    };
+  }
+  if (kind === "accepted") {
+    return {
+      kind, label: "已采纳系统分",
+      scoreText: scoreText ? `${scoreText} / 5` : null,
+      deltaText: scoreText ? "与系统分一致" : null,
+      comment: annotation.comment ?? null, tone: "accepted",
+    };
+  }
+  if (kind === "adjusted") {
+    const delta = evaluation.delta
+      ?? (humanScore != null && evaluation.system_score != null
+        ? round1(humanScore - evaluation.system_score) : null);
+    return {
+      kind, label: "已调整人工评分",
+      scoreText: scoreText ? `${scoreText} / 5` : null,
+      deltaText: delta == null ? null
+        : `较系统分 ${delta > 0 ? "+" : ""}${delta.toFixed(1)}`,
+      comment: annotation.comment ?? null, tone: "adjusted",
+    };
+  }
+  // 后端未来新增 kind：保留原始值，按已记录展示，绝不丢失。
+  return {
+    kind, label: `人工记录：${kind || "未知"}`,
+    scoreText: scoreText ? `${scoreText} / 5` : null,
+    deltaText: null, comment: annotation.comment ?? null, tone: "adjusted",
+  };
 }

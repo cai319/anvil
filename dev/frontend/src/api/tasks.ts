@@ -224,14 +224,28 @@ export interface EvaluationEvidence {
   [key: string]: unknown;
 }
 
-/** 人工校准摘要（Phase 3）；本页只读，不提供入口。 */
+/** 人工校准摘要（Phase 3）：与系统分分离，done 任务可追加。 */
 export interface HumanEvaluationAnnotation {
   id?: string;
+  evaluation_id?: string;
   rater?: string;
   kind?: string;
   score?: number | null;
   comment?: string | null;
+  supersedes_id?: string | null;
   created_at?: string;
+}
+
+/** 人工校准动作与请求体（ticket 09 consumes ticket 08 endpoint）。 */
+export type EvaluationAnnotationKind = "accepted" | "adjusted" | "skipped";
+
+export interface EvaluationAnnotationInput {
+  kind: EvaluationAnnotationKind;
+  /** adjusted 必填，1–5 整数；accepted/skipped 不传。 */
+  score?: number;
+  /** 可选，≤2000 字。 */
+  comment?: string;
+  supersedes_id?: string;
 }
 
 export interface RoleEvaluation {
@@ -249,6 +263,10 @@ export interface RoleEvaluation {
   breakdown: EvaluationBreakdown;
   evidence: EvaluationEvidence;
   human_annotation?: HumanEvaluationAnnotation | null;
+  /** 最新人工分（接受/调整时存在，跳过为 null）。 */
+  human_score?: number | null;
+  /** human_score - system_score（读模型计算）。 */
+  delta?: number | null;
 }
 
 export interface TaskEvaluations {
@@ -282,6 +300,13 @@ export const tasksApi = {
   getTaskEvaluations: (id: string): Promise<TaskEvaluations> =>
     authFetch(`${BASE}/tasks/${id}/evaluations`)
       .then((r) => json<TaskEvaluations>(r)),
+  /** 可选人工校准（REE-HUMAN / ticket 08）；不覆盖系统分、不改任务状态。 */
+  createEvaluationAnnotation: (
+    evaluationId: string, body: EvaluationAnnotationInput,
+  ): Promise<HumanEvaluationAnnotation> =>
+    req("POST",
+      `/evaluations/${encodeURIComponent(evaluationId)}/annotations`, body)
+      .then((r) => json<HumanEvaluationAnnotation>(r)),
   getTaskRoleStatesBatch: (ids: string[]): Promise<{ tasks: Record<string, TaskRoleState[]> }> =>
     authFetch(`${BASE}/tasks/role-states?task_ids=${encodeURIComponent(ids.join(","))}`)
       .then((r) => json<{ tasks: Record<string, TaskRoleState[]> }>(r)),

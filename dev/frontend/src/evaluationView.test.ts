@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { RoleEvaluation } from "./api/tasks";
 import {
+  HUMAN_COMMENT_MAX,
+  HUMAN_SCORE_ANCHORS,
+  annotationSubmission,
+  calibrationTaskEligible,
   confidenceDisplay,
   dimensionRows,
   evidenceItems,
+  humanDecisionBadge,
   insufficientReasons,
   policyKindLabel,
+  roleEvaluationCalibrationEnabled,
+  roleEvaluationHumanEnabled,
   roleEvaluationUiEnabled,
   scoreDisplay,
 } from "./evaluationView";
@@ -188,5 +195,130 @@ describe("insufficientReasons", () => {
       "自有步骤没有可归因的引擎证据",
       "something_new",
     ]);
+  });
+});
+
+describe("human calibration flags", () => {
+  const ui = { key: "role_evaluation_ui", value: true };
+  const human = { key: "role_evaluation_human", value: true };
+
+  it("reads the human flag independently of the read-only flag", () => {
+    expect(roleEvaluationHumanEnabled([])).toBe(false);
+    expect(roleEvaluationHumanEnabled([human])).toBe(true);
+    expect(roleEvaluationHumanEnabled([{ key: "role_evaluation_human", value: false }]))
+      .toBe(false);
+  });
+
+  it("requires both flags before exposing any calibration UI", () => {
+    expect(roleEvaluationCalibrationEnabled([ui])).toBe(false);
+    expect(roleEvaluationCalibrationEnabled([human])).toBe(false);
+    expect(roleEvaluationCalibrationEnabled([ui, human])).toBe(true);
+  });
+
+  it("only offers calibration on done, never on closed", () => {
+    expect(calibrationTaskEligible("done")).toBe(true);
+    for (const status of ["closed", "running", "blocked", "", null, undefined])
+      expect(calibrationTaskEligible(status)).toBe(false);
+  });
+
+  it("exposes the shared 1–5 anchors", () => {
+    expect(HUMAN_SCORE_ANCHORS.map((anchor) => anchor.score))
+      .toEqual([1, 2, 3, 4, 5]);
+    expect(HUMAN_SCORE_ANCHORS[0].label).toBe("明显不合格");
+    expect(HUMAN_SCORE_ANCHORS[4].label).toBe("优秀");
+  });
+});
+
+describe("annotationSubmission", () => {
+  it("accepts the system score only when a score exists", () => {
+    expect(annotationSubmission("accepted", null, "", 4.25)).toEqual({
+      ok: true, error: null, body: { kind: "accepted" },
+    });
+    const rejected = annotationSubmission("accepted", null, "", null);
+    expect(rejected.ok).toBe(false);
+    expect(rejected.body).toBeNull();
+    expect(rejected.error).toContain("系统分缺失");
+  });
+
+  it("trims an optional comment and keeps it under the limit", () => {
+    expect(annotationSubmission("accepted", null, "  同步  ", 3.5)).toEqual({
+      ok: true, error: null, body: { kind: "accepted", comment: "同步" },
+    });
+  });
+
+  it("requires an integer 1–5 score for adjusted", () => {
+    for (const score of [null, 0, 6, 3.5, Number.NaN]) {
+      const result = annotationSubmission("adjusted", score as number | null, "", 2);
+      expect(result.ok).toBe(false);
+    }
+    expect(annotationSubmission("adjusted", 4, "", 2)).toEqual({
+      ok: true, error: null, body: { kind: "adjusted", score: 4 },
+    });
+    expect(annotationSubmission("adjusted", 4, " 有偏差 ", 2)).toEqual({
+      ok: true, error: null,
+      body: { kind: "adjusted", score: 4, comment: "有偏差" },
+    });
+  });
+
+  it("skips without writing a score or comment", () => {
+    expect(annotationSubmission("skipped", 5, "ignored", 2)).toEqual({
+      ok: true, error: null, body: { kind: "skipped" },
+    });
+  });
+
+  it("rejects overlong comments and unknown actions", () => {
+    const long = "x".repeat(HUMAN_COMMENT_MAX + 1);
+    expect(annotationSubmission("accepted", null, long, 4).ok).toBe(false);
+    expect(annotationSubmission("dismissed", null, "", 4).ok).toBe(false);
+  });
+});
+
+describe("humanDecisionBadge", () => {
+  it("is absent until a decision exists", () => {
+    expect(humanDecisionBadge(evaluation())).toBeNull();
+    expect(humanDecisionBadge(evaluation({ human_annotation: null }))).toBeNull();
+  });
+
+  it("marks an accepted system score", () => {
+    expect(humanDecisionBadge(evaluation({
+      human_score: 4.25,
+      human_annotation: { kind: "accepted", score: 4.25, comment: "同意" },
+    }))).toEqual({
+      kind: "accepted", label: "已采纳系统分", scoreText: "4.3 / 5",
+      deltaText: "与系统分一致", comment: "同意", tone: "accepted",
+    });
+  });
+
+  it("shows an adjusted score and its delta from the system score", () => {
+    expect(humanDecisionBadge(evaluation({
+      delta: -0.4,
+      human_score: 3.8,
+      human_annotation: { kind: "adjusted", score: 3.8 },
+    }))).toEqual({
+      kind: "adjusted", label: "已调整人工评分", scoreText: "3.8 / 5",
+      deltaText: "较系统分 -0.4", comment: null, tone: "adjusted",
+    });
+    // Falls back to computing the delta when the read model omits it.
+    expect(humanDecisionBadge(evaluation({
+      system_score: 3,
+      human_annotation: { kind: "adjusted", score: 4.1 },
+    }))?.deltaText).toBe("较系统分 +1.1");
+  });
+
+  it("shows skipped without a score and never re-prompts", () => {
+    expect(humanDecisionBadge(evaluation({
+      human_annotation: { kind: "skipped" },
+    }))).toEqual({
+      kind: "skipped", label: "已跳过人工校准", scoreText: null,
+      deltaText: null, comment: null, tone: "skipped",
+    });
+  });
+
+  it("keeps an unknown future kind visible", () => {
+    const badge = humanDecisionBadge(evaluation({
+      human_annotation: { kind: "flagged", score: 2 },
+    }));
+    expect(badge?.label).toContain("flagged");
+    expect(badge?.scoreText).toBe("2.0 / 5");
   });
 });
