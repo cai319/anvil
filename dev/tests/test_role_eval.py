@@ -9,10 +9,14 @@ from anvil import config, db
 from anvil.services import eval_suite, role_eval
 
 
+_PROMOTION_FAMILIES = ("success", "failure", "rework", "handoff")
+
+
 def _item(i: int, split: str, family: str) -> dict:
     return {
         "schema_version": 1, "item_id": f"R-{split}-{i}", "suite_id": "s",
         "split": split, "family": family,
+        "knowledge_should_fire": family != "negative_transfer",
         "prompt": {"task_title": f"T{i}"},
         "workspace": {"kind": "git_snapshot"},
         "verifier": {"kind": "deterministic",
@@ -25,11 +29,15 @@ def _item(i: int, split: str, family: str) -> dict:
 
 def _suite(tmp_path, monkeypatch, n: int = 8) -> None:
     monkeypatch.setattr(config, "ROLE_EVAL_DIR", tmp_path / "eval")
-    eval_suite.create_suite("s")
+    eval_suite.create_suite(
+        "s", gate="promotion", primary_metric="first_pass_acceptance",
+        guardrails={"max_cost_ratio": 1.5})
     for i in range(n):
-        eval_suite.add_item("s", _item(i, "held_in", f"a;{i}"))
+        eval_suite.add_item(
+            "s", _item(i, "held_in", _PROMOTION_FAMILIES[i % 4]))
     for i in range(n):
-        eval_suite.add_item("s", _item(100 + i, "held_out", f"b;{i}"))
+        eval_suite.add_item(
+            "s", _item(100 + i, "held_out", "negative_transfer"))
     eval_suite.freeze("s")
 
 

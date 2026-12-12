@@ -1483,9 +1483,15 @@ def status(conn: sqlite3.Connection, role: str) -> dict:
         suite_status = eval_suite.status(suite_id)
         suite_ready = bool(suite_status.get("ready"))
         suite_counts = suite_status.get("counts")
+        suite_gate = suite_status.get("gate")
+        promotion_qualified = bool(suite_status.get("qualified"))
+        shadow_only = bool(suite_status.get("shadow_only", True))
     except (ValueError, OSError):
         suite_ready = False
         suite_counts = None
+        suite_gate = None
+        promotion_qualified = False
+        shadow_only = True
     if health == "ok" and not suite_ready:
         # Evaluation is the admission gate; without a ready suite no candidate
         # can be proven, so the role's RSI loop is degraded even if reflection
@@ -1526,6 +1532,9 @@ def status(conn: sqlite3.Connection, role: str) -> dict:
             "suite_id": suite_id,
             "suite_ready": suite_ready,
             "suite_counts": suite_counts,
+            "suite_gate": suite_gate,
+            "promotion_qualified": promotion_qualified,
+            "shadow_only": shadow_only,
             "queued_evals": queued_evals,
             "blocked_candidates": blocked_candidates,
             "unverified_applied": unverified_applied,
