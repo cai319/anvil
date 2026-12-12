@@ -161,10 +161,28 @@ def _default_completion_key(conn: sqlite3.Connection, task_id: str) -> str:
     return str(row["updated_at"] if row else now_iso())
 
 
+def _business_key_label(role: str, task_id: str, completion_key: str) -> str:
+    """Canonical encoding of the business key; never a delimited join.
+
+    ``role``/``task_id``/``completion_key`` are arbitrary text, so a plain
+    ``"a|b|c"`` join could alias two different tuples. This label is fed to a
+    hash only as an index key; identity lives in ``rsi_observations``.
+    """
+    return json.dumps([role, task_id, completion_key], ensure_ascii=False,
+                      separators=(",", ":"))
+
+
 def _observe_role(conn: sqlite3.Connection, *, task_id: str, role: str,
                   trigger: str, key: str, source: str,
                   extra: dict | None = None) -> dict:
-    label = f"{role}|{task_id}|{trigger}|{key}"
+    key = str(key)
+    existing = conn.execute(
+        "SELECT event_id FROM rsi_observations "
+        "WHERE role_slug=? AND task_id=? AND completion_key=?",
+        (role, task_id, key)).fetchone()
+    if existing is not None:
+        return {"role": role, "event_id": int(existing["event_id"]),
+                "created": False}
     payload = {
         "role": role,
         "task_id": task_id,
@@ -175,9 +193,16 @@ def _observe_role(conn: sqlite3.Connection, *, task_id: str, role: str,
     }
     if extra:
         payload.update(extra)
-    return _emit_once(
+    result = _emit_once(
         conn, OBS_EVENT, task_id=task_id, role=role, trigger=trigger, key=key,
-        payload=payload, source="rsi_observation", source_id=_stable_id(label))
+        payload=payload, source="rsi_observation",
+        source_id=_stable_id(_business_key_label(role, task_id, key)))
+    conn.execute(
+        "INSERT OR IGNORE INTO rsi_observations "
+        "(role_slug, task_id, completion_key, event_id, created_at) "
+        "VALUES (?,?,?,?,?)",
+        (role, task_id, key, int(result["event_id"]), now_iso()))
+    return result
 
 
 def _seed_role(conn: sqlite3.Connection, *, task_id: str, role: str, key: str) -> dict:

@@ -102,7 +102,8 @@
     "acceptance_evidence",
     "evidence_releases",
     "role_evaluations",
-    "role_evaluation_annotations"
+    "role_evaluation_annotations",
+    "rsi_observations"
   ],
   "schema_version": 1,
   "writers": {
@@ -384,6 +385,22 @@
         "tests/test_state_writer_map.py"
       ],
       "writer": "anvil.services.role_evaluation"
+    },
+    "rsi_observations": {
+      "columns": [
+        "event_id"
+      ],
+      "fact": "observation identity (role, task, completion_key) -> the single rsi.observation event that records it",
+      "guard": "INSERT OR IGNORE under PRIMARY KEY (role_slug, task_id, completion_key); a duplicate delivery reuses the existing event id and emits no new evidence; source_id hashes remain indexes only",
+      "modules": [
+        "anvil.services.rsi"
+      ],
+      "state_columns": [],
+      "tests": [
+        "tests/test_rsi_observation_business_key.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.rsi._observe_role"
     },
     "gate_packets": {
       "fact": "HITL gate packet status/packet_id",
