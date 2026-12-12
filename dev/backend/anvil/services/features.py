@@ -246,12 +246,15 @@ FLAGS: tuple[FeatureFlag, ...] = (
         key="role_rsi_evaluation",
         attr="ROLE_RSI_EVALUATION",
         title="RSI 自动评估准入（v1.85 起强制）",
-        summary="候选先跑隐藏回放对比；只有 promote 结论才会进入人工评审。",
+        summary="候选先跑隐藏回放对比；只有冻结的晋级 suite 的 promote 才进入人工评审。",
         description=(
-            "v1.85 起评估 worker 随 RSI 总开关启动：候选创建后自动入队，"
-            "在至少 8+8 条 held-in/held-out 任务上对比 baseline 与 candidate。"
-            "只有 promote 结论的候选会进入 HumanTodo；reject 自动归档，"
-            "inconclusive 不进入人工评审。没有 suite 时一律 inconclusive。"
+            "v1.85 起评估 worker 随 RSI 总开关启动：候选创建后自动入队做隐藏回放对比。"
+            "8+8 只作为启动冒烟门，不能作为晋级证据；正式晋级需要显式标记为 promotion、"
+            "覆盖 success/failure/rework/handoff/negative_transfer 家族、"
+            "声明主指标（首次验收通过率或人工返工率）与护栏、并已冻结出 digest 的 suite。"
+            "没有合格 suite 时产品保持 shadow-only，候选不会进入生产试点。"
+            "只有合格 suite 的 promote 结论才进入 HumanTodo；reject 自动归档，"
+            "inconclusive 不进入人工评审。"
             "该开关保留用于旧配置兼容，不再是自动评估的前置条件。"
         ),
         category="evolution",

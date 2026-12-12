@@ -184,7 +184,9 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
         suite = eval_suite.load_suite(suite_id)
     except ValueError as exc:
         integrity = {
-            "suite_digest": "", "suite_id": suite_id, "runtime_id": runtime_id,
+            "suite_digest": "", "suite_id": suite_id,
+            "suite_gate": None, "promotion_qualified": False,
+            "runtime_id": runtime_id,
             "model_id": model_id, "noise_floor": round(float(noise_floor), 4),
             "judge": None, "error": str(exc)[:500],
             "baseline_working_set_hash": baseline_working_set_hash,
@@ -211,6 +213,8 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
     integrity = {
         "suite_digest": suite["digest"],
         "suite_id": suite_id,
+        "suite_gate": suite.get("gate", eval_suite.GATE_SMOKE),
+        "promotion_qualified": bool(suite.get("qualified")),
         "runtime_id": runtime_id,
         "model_id": model_id,
         "noise_floor": round(float(noise_floor), 4),
@@ -289,6 +293,10 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
             verdict, reason = "promote", "held-in/held-out paired gain"
         else:
             verdict, reason = "inconclusive", "gain within noise/minimum effect"
+    # 8+8 smoke evidence can measure a gain but must never qualify a
+    # production pilot. Only an explicitly frozen promotion suite can.
+    if verdict == "promote" and not suite.get("qualified"):
+        verdict, reason = "inconclusive", "suite_not_qualified"
 
     dimensions = []
     for name, report in splits.items():
@@ -323,6 +331,7 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
         ],
         "clusters": [],
         "integrity": integrity,
+        "production_gate": suite.get("promotion"),
         "recommended_actions": [],
     }
     run_id = _insert_run(

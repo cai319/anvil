@@ -1,9 +1,10 @@
 """Create the v1.85 RSI starter evaluation suite (idempotent).
 
 The suite is intentionally generic: 8 held-in + 8 held-out planning tasks with
-a deterministic plan.json verifier. It demonstrates the automatic admission
-pipeline; replace the items with role/target-specific replays before relying on
-the verdicts for real behavior changes.
+a deterministic plan.json verifier. It is the **startup smoke gate only**: it
+can catch an obvious shape regression, but it does not prove a better Role and
+never qualifies a candidate for a production pilot. Promotion evidence needs an
+explicitly frozen promotion suite (ticket #335/#341).
 
 Run from dev/:
 
@@ -88,10 +89,11 @@ def _item(index: int, split: str, title: str, description: str) -> dict:
 def main() -> int:
     try:
         eval_suite.create_suite(
-            SUITE_ID, name="RSI starter planning suite",
+            SUITE_ID, name="RSI starter planning suite", gate="smoke",
             description=(
-                "v1.85 starter: 8+8 deterministic planning tasks; replace with "
-                "role-specific replays."))
+                "v1.85 startup smoke gate: 8+8 deterministic planning tasks. "
+                "Not promotion evidence; a frozen promotion suite is required "
+                "for a production pilot."))
     except ValueError:
         print(f"suite {SUITE_ID!r} already exists; not modifying it")
         print(eval_suite.status(SUITE_ID))
