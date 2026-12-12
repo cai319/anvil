@@ -51,7 +51,8 @@
       "anvil.services.features",
       "anvil.services.ledger",
       "anvil.services.tokens",
-      "anvil.services.issue_tracker"
+      "anvil.services.issue_tracker",
+      "anvil.services.operations"
     ],
     "task_reviewers": [
       "anvil.services.tasks"

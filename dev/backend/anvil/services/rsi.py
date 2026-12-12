@@ -656,8 +656,9 @@ def start_reflection(conn: sqlite3.Connection, role: str, *,
                      prompt_body: str = "",
                      cycle_key: str | None = None) -> dict | None:
     """Create a one-shot no-task reflection run in its dedicated context slot."""
-    if not role_enabled(conn, role) or not bool(
-            getattr(config, "ROLE_RSI_REFLECTION", True)):
+    from . import operations
+    if (not role_enabled(conn, role) or operations.cycles_stopped(conn)
+            or not bool(getattr(config, "ROLE_RSI_REFLECTION", True))):
         return None
     from . import role_space, runs as runs_service
     key = cycle_key or "RSI-" + hashlib.sha1(

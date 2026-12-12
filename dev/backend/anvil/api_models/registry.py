@@ -94,6 +94,12 @@ from .memory import (
     RoleSessionResetOut,
     SessionResetOut,
 )
+from .operations import (
+    OperationSwitchOut,
+    OperationsStatusOut,
+    RollbackOperationOut,
+    WorkflowOperationOut,
+)
 from .reminders import ReminderOut
 from .roles import (
     RoleCatalogOut,
@@ -477,6 +483,17 @@ _register("governance", {
     "list_work_items": WorkItemsOut,
     "list_audit": list[AuditRowOut],
     "get_hitl_metrics": HitlMetricsOut,
+})
+
+_register("operations", {
+    "get_operations_status": OperationsStatusOut,
+    "stop_cycles": OperationSwitchOut,
+    "resume_cycles": OperationSwitchOut,
+    "stop_publishing": OperationSwitchOut,
+    "resume_publishing": OperationSwitchOut,
+    "pause_workflow": WorkflowOperationOut,
+    "terminate_workflow": WorkflowOperationOut,
+    "rollback_role": RollbackOperationOut,
 })
 
 _register("human_todos", {

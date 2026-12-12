@@ -161,7 +161,7 @@ from anvil import api_models
 # published pointer) plus published/draft fields on the version summary.
 # Re-captured for #337: additive run snapshot fields on RunOut (pinned version,
 # manifest digest and status); no route or request-model changes.
-OPENAPI_SHA256 = "b965118adf5fa079e603f7305a1570181d11664adeb1847b83faab75d9b7d97e"
+OPENAPI_SHA256 = "521667420d6b2ed67386d6d0bb8899d7dc0ea0cdcc8c8555c4dbaa60df0663d8"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -273,7 +273,9 @@ def test_response_registry_is_unchanged():
     # Recaptured for v1.85: RSI status/backfill (+2).
     # Recaptured for ticket 07: GET /roles/{slug}/evaluations (+1).
     # Recaptured for #331: GET/POST /roles/{slug}/publish (+2).
-    assert len(api_models.RESPONSE_MODELS) == 317
+    # Recaptured for #343: operator status/stop/resume and workflow
+    # pause/terminate plus role rollback (+8).
+    assert len(api_models.RESPONSE_MODELS) == 325
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

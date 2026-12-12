@@ -577,6 +577,7 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
         "anvil.services.ledger",
         "anvil.services.tokens",
         "anvil.services.issue_tracker",
+        "anvil.services.operations",  # #343: operator kill-switch state
     ),
 }
 

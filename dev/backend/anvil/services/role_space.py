@@ -396,6 +396,10 @@ def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
     row = _role_row(conn, slug)
     if row is None:
         raise ValueError(f"role not found: {slug}")
+    # #343: an operator "stop publishing" switch refuses new publishes without
+    # terminating or switching any in-flight workflow.
+    from . import operations
+    operations.guard_publishing(conn, role=slug, entry="role_space.publish")
     # Strategy publishing is off by default; refuse at the publish entry
     # before creating a version or moving the pointer (#333).
     from . import rsi as rsi_service
