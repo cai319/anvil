@@ -69,11 +69,14 @@ class EvolutionPhases:
         if not rsi_service.enabled() or not bool(
                 getattr(config, "ROLE_RSI_AUTO_ROLLBACK", False)):
             return
+        # Watch the published execution fact (the pointer), not whichever
+        # evolution row happens to be active: auto-rollback binds its target
+        # when that release was published (#340).
         rows = conn.execute(
-            "SELECT slug, version FROM role_versions WHERE kind='evolution' "
-            "AND status='active'").fetchall()
+            "SELECT role_slug, version FROM role_publish_pointers").fetchall()
         for row in rows:
-            rsi_service.soak_check(conn, str(row["slug"]), int(row["version"]))
+            rsi_service.soak_check(
+                conn, str(row["role_slug"]), int(row["version"]))
 
     def _runtime_detect(self, conn) -> None:
         from ..services import runtime_signals

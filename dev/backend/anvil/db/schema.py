@@ -73,6 +73,7 @@ from .migrations import (
     _migrate_schema_v172,
     _migrate_role_evaluations_v1,
     _migrate_role_publish_v1,
+    _migrate_role_publish_rollback_v1,
     _migrate_role_slice_context_v1,
     _migrate_rsi_observations_v1,
     _migrate_rsi_v150,
@@ -507,6 +508,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_role_evaluations_v1(conn)
     # #331: CAS publish pointer separating saved draft from published/effective.
     _migrate_role_publish_v1(conn)
+    # #340: bind each publish's rollback target at publish time (additive).
+    _migrate_role_publish_rollback_v1(conn)
     _migrate_clarification_v1(conn)
     _migrate_lobby_indexes_v1(conn)
     _migrate_sandbox_v160(conn)

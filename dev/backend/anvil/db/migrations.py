@@ -318,8 +318,26 @@ def _migrate_role_publish_v1(conn: sqlite3.Connection) -> None:
         "manifest_digest TEXT NOT NULL, "
         "published_at TEXT NOT NULL, "
         "published_by TEXT, "
+        "rollback_version INTEGER, "
+        "rollback_digest TEXT, "
         "FOREIGN KEY(role_slug) REFERENCES roles(slug))")
     _set_setting(conn, "schema.role_publish_v1", "1")
+    conn.commit()
+
+
+def _migrate_role_publish_rollback_v1(conn: sqlite3.Connection) -> None:
+    """#340: bind a publish's rollback target at publish time.
+
+    The pointer row records the version/digest it replaced, so an automatic
+    rollback uses the target that was true when the release was published
+    instead of re-inferring one later. Additive and idempotent;
+    ``SCHEMA_VERSION`` stays 5.
+    """
+    if _setting(conn, "schema.role_publish_rollback_v1"):
+        return
+    _add_column(conn, "role_publish_pointers", "rollback_version INTEGER")
+    _add_column(conn, "role_publish_pointers", "rollback_digest TEXT")
+    _set_setting(conn, "schema.role_publish_rollback_v1", "1")
     conn.commit()
 
 
