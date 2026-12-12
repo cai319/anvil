@@ -116,6 +116,7 @@ from .rsi import (
     RetroOut,
     RoleBaselineOut,
     RoleDedupeOut,
+    RoleGcOut,
     RolePublishOut,
     RolePublishStatusOut,
     RoleImportOut,
@@ -565,6 +566,7 @@ _register("rsi", {
     "versions_duplicates": RoleVersionDuplicatesOut,
     "dedupe_config_versions": RoleDedupeOut,
     "versions_purge": RolePurgeOut,
+    "snapshot_gc": RoleGcOut,
     "export_version": {
         "content": {"application/zip": {
             "schema": {"type": "string", "format": "binary"}}},

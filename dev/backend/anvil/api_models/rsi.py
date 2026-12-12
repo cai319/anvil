@@ -186,6 +186,18 @@ class RolePurgeOut(ApiModel):
     blocked: list | None = None
 
 
+class RoleGcOut(ApiModel):
+    role: str | None = None
+    dry_run: bool | None = None
+    retention_days: int | None = None
+    limit: int | None = None
+    deleted: list | None = None
+    skipped: list | None = None
+    counts: dict | None = None
+    truncated: bool | None = None
+    retained_unpinned: dict | None = None
+
+
 class RoleImportPreviewOut(ApiModel):
     slug: str | None = None
     display_name: str | None = None

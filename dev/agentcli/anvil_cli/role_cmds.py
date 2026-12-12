@@ -33,6 +33,25 @@ def role_list(json_out: bool = typer.Option(False, "--json")):
     _emit(_call("GET", "/api/v1/roles"), json_out)
 
 
+@role_app.command("gc")
+def role_gc(
+    slug: str = typer.Argument(..., help="角色 slug"),
+    retention_days: int = typer.Option(
+        None, "--retention-days", help="保留期（天），默认服务端配置"),
+    limit: int = typer.Option(
+        None, "--limit", help="单次最多回收的 manifest 数（有界）"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="只报告，不删除"),
+    json_out: bool = typer.Option(False, "--json"),
+):
+    """回收无引用的发布快照（human）；与 API 同一端点。"""
+    body: dict = {"dry_run": dry_run}
+    if retention_days is not None:
+        body["retention_days"] = retention_days
+    if limit is not None:
+        body["limit"] = limit
+    _emit(_call("POST", f"/api/v1/roles/{slug}/versions/gc", body), json_out)
+
+
 @role_app.command("export")
 def role_export_cmd(
     slug: str = typer.Argument(..., help="角色 slug"),

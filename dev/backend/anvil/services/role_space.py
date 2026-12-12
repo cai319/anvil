@@ -14,8 +14,8 @@ import zlib
 from pathlib import Path
 from typing import Iterable
 
-from .. import config
-from ..util import jdumps, jloads, now_iso
+from .. import config, run_status
+from ..util import jdumps, jloads, now_iso, now_utc, parse_utc
 
 CAS_VERSION = "v1"
 CAS_DIRNAME = ".anvil/space-cas"
@@ -1457,5 +1457,171 @@ def purge_versions(conn: sqlite3.Connection, slug: str, versions: list[int], *,
     conn.commit()
     return {"role": slug, "dry_run": dry_run, "deleted": deleted,
             "skipped": skipped}
+
+
+def _published_snapshot_rows(conn: sqlite3.Connection, slug: str):
+    """Immutable published manifests eligible for GC (newest version last)."""
+    return conn.execute(
+        "SELECT version, created_at FROM role_versions "
+        "WHERE slug=? AND kind=? AND status != 'deleted' "
+        "AND space_manifest_path IS NOT NULL ORDER BY version",
+        (slug, PUBLISHED_KIND)).fetchall()
+
+
+def _protected_snapshot_versions(conn: sqlite3.Connection,
+                                 slug: str) -> set[int]:
+    """Versions a run/workflow/operator still needs (#344 protection set).
+
+    Protected references are the publish pointer and its publish-time bound
+    rollback target, every in-flight workflow's fixed ``role -> snapshot``
+    entry, non-terminal runs pinned to a snapshot, and every evaluation
+    reference (``eval_runs`` and candidate/approval ``proposals``). ``unpinned``
+    diagnostic rows carry a NULL version, so they contribute no protection and
+    are never deleted here. Role-execution evaluation evidence is deliberately
+    not a decision input for this surface (REE-BOUNDARY).
+    """
+    protected: set[int] = set()
+    pointer = _publish_pointer(conn, slug)
+    if pointer is not None:
+        protected.add(int(pointer["version"]))
+        if pointer.get("rollback_version") is not None:
+            protected.add(int(pointer["rollback_version"]))
+
+    terminal = run_status.TERMINAL_RUN_STATUSES
+    terminal_sql = run_status.sql_list(terminal)
+    from .workflow_state import TERMINAL_WORKFLOW_STATUSES
+    # In-flight workflows keep the map fixed at creation; their entries are the
+    # execution fact for every later step/retry/handoff.
+    for row in conn.execute(
+            "SELECT role_snapshot_map FROM workflows WHERE status NOT IN "
+            f"({run_status.sql_list(TERMINAL_WORKFLOW_STATUSES)})").fetchall():
+        raw = row["role_snapshot_map"]
+        if not raw:
+            continue
+        try:
+            snapshot_map = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(snapshot_map, dict):
+            continue
+        entry = snapshot_map.get(slug)
+        if isinstance(entry, dict) and entry.get("version") is not None:
+            protected.add(int(entry["version"]))
+
+    # Non-terminal runs pinned to a snapshot (workflow or standalone).
+    for row in conn.execute(
+            "SELECT role_snapshot_version FROM runs WHERE role_slug=? "
+            "AND role_snapshot_version IS NOT NULL AND status NOT IN "
+            f"({terminal_sql})", (slug,)).fetchall():
+        protected.add(int(row["role_snapshot_version"]))
+
+    # Evaluations bind the baseline/candidate versions they compared.
+    for row in conn.execute(
+            "SELECT baseline_version, candidate_version FROM eval_runs "
+            "WHERE role_slug=?", (slug,)).fetchall():
+        for key in ("baseline_version", "candidate_version"):
+            if row[key] is not None:
+                protected.add(int(row[key]))
+    for row in conn.execute(
+            "SELECT base_version, applied_version FROM proposals "
+            "WHERE role_slug=?", (slug,)).fetchall():
+        for key in ("base_version", "applied_version"):
+            if row[key] is not None:
+                protected.add(int(row[key]))
+    return protected
+
+
+def _retained_snapshot_versions(rows, retention_days: int) -> set[int]:
+    """Version ids inside the retention window (never GC'd)."""
+    from datetime import timedelta
+    cutoff = now_utc() - timedelta(days=max(0, int(retention_days)))
+    retained: set[int] = set()
+    for row in rows:
+        created = parse_utc(row["created_at"])
+        if created is not None and created >= cutoff:
+            retained.add(int(row["version"]))
+    return retained
+
+
+def _unpinned_diagnostic_counts(conn: sqlite3.Connection, slug: str) -> dict:
+    """Diagnostic rows kept by GC: they carry no snapshot reference."""
+    runs = int(conn.execute(
+        "SELECT COUNT(*) FROM runs WHERE role_slug=? "
+        "AND role_snapshot_status=?", (slug, SNAPSHOT_UNPINNED)).fetchone()[0])
+    return {"runs": runs}
+
+
+def collect_garbage(conn: sqlite3.Connection, slug: str, *,
+                    retention_days: int | None = None,
+                    limit: int | None = None,
+                    dry_run: bool = False,
+                    actor: str = "human") -> dict:
+    """Reclaim unpublished-reference manifests only (#344).
+
+    The candidate set is the Role's immutable published manifests; a candidate
+    is deleted only when no publish pointer, bound rollback target, in-flight
+    workflow map, non-terminal run, evaluation reference, or retention window
+    protects it. Deletion reuses :func:`purge_versions` so the version row is
+    soft-deleted and its manifest directory removed. ``limit`` bounds how many
+    manifests one invocation may delete; the result reports counts and whether
+    work remains. A dry run never mutates storage or emits the audit record.
+
+    This is an explicit operator operation. Nothing calls it automatically:
+    destructive GC must be requested, never scheduled implicitly.
+    """
+    if _role_row(conn, slug) is None:
+        raise ValueError(f"role not found: {slug}")
+    days = max(0, int(retention_days if retention_days is not None
+                      else config.ROLE_SNAPSHOT_GC_RETENTION_DAYS))
+    bounded = None if limit is None else max(0, int(limit))
+
+    rows = _published_snapshot_rows(conn, slug)
+    versions = [int(row["version"]) for row in rows]
+    protected = _protected_snapshot_versions(conn, slug) & set(versions)
+    retained = _retained_snapshot_versions(rows, days) & set(versions)
+    candidates = [v for v in versions
+                  if v not in protected and v not in retained]
+    attempted = candidates if bounded is None else candidates[:bounded]
+    remaining = len(candidates) - len(attempted)
+
+    if dry_run:
+        deleted = list(attempted)
+        skipped: list[dict] = []
+    else:
+        purged = purge_versions(conn, slug, attempted, dry_run=False)
+        deleted = purged["deleted"]
+        skipped = purged["skipped"]
+
+    counts = {
+        "scanned": len(versions),
+        "candidates": len(candidates),
+        "attempted": len(attempted),
+        "deleted": len(deleted),
+        "protected": len(protected),
+        "retained": len(retained),
+        "remaining": remaining,
+    }
+    result = {
+        "role": slug,
+        "dry_run": dry_run,
+        "retention_days": days,
+        "limit": bounded,
+        "deleted": deleted,
+        "skipped": skipped,
+        "counts": counts,
+        "truncated": remaining > 0,
+        "retained_unpinned": _unpinned_diagnostic_counts(conn, slug),
+    }
+    if not dry_run:
+        from . import ledger
+        ledger.emit_audit(
+            conn, role_slug=slug, task_id=None, action="role.snapshot_gc",
+            payload={"role": slug, "actor": actor,
+                     "retention_days": days, "limit": bounded,
+                     "deleted": deleted, "skipped": skipped,
+                     "counts": counts,
+                     "retained_unpinned": result["retained_unpinned"]})
+        conn.commit()
+    return result
 
 
