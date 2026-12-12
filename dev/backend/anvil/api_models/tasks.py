@@ -156,6 +156,20 @@ class DeliverableEntriesOut(ApiModel):
     entries: list[DeliverableEntryOut] = Field(default_factory=list)
 
 
+class RoleEvaluationAnnotationOut(ApiModel):
+    """One append-only human calibration annotation (REE-HUMAN / PERSIST)."""
+
+    id: str
+    evaluation_id: str
+    rater: str
+    kind: str
+    # accepted copies the system score (1 decimal); adjusted is 1..5.
+    score: float | None = None
+    comment: str | None = None
+    supersedes_id: str | None = None
+    created_at: str
+
+
 class RoleEvaluationOut(ApiModel):
     """One role's shadow system evaluation at a task terminal event."""
 
@@ -172,7 +186,10 @@ class RoleEvaluationOut(ApiModel):
     insufficient_evidence: bool = False
     breakdown: dict = Field(default_factory=dict)
     evidence: dict = Field(default_factory=dict)
-    human_annotation: dict | None = None
+    # Human calibration stays separate from the system score (REE-HUMAN-7).
+    human_annotation: RoleEvaluationAnnotationOut | None = None
+    human_score: float | None = None
+    delta: float | None = None
 
 
 class TaskEvaluationsOut(ApiModel):

@@ -152,7 +152,10 @@ from anvil import api_models
 # Re-captured for ticket 03: additive GET /tasks/{tid}/evaluations with the
 # TaskEvaluationsOut/RoleEvaluationOut schemas; no existing route or model
 # changes.
-OPENAPI_SHA256 = "5b5cfee24a71577709e0617e291dd2cae29e5b45893a9ec937c2b5276cae3d76"
+# Re-captured for ticket 08: additive POST /evaluations/{evaluation_id}/
+# annotations with RoleEvaluationAnnotationOut, plus human_score/delta and the
+# typed human_annotation field on RoleEvaluationOut.
+OPENAPI_SHA256 = "de69e3de7506801f708d3af46e7e60bdc398f0e59e3d70a449ff62c391c3c39a"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

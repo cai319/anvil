@@ -803,6 +803,204 @@ def test_for_task_includes_latest_human_annotation(tmp_path):
         conn.close()
 
 
+# ---- human calibration annotations (ticket 08) ---------------------------
+
+
+def _evaluated_conn(tmp_path, name: str, *, terminal_status: str = "done",
+                    completion_key: str = "done:1"):
+    conn = db.connect(str(tmp_path / name))
+    _executor_fixture(conn)
+    row = role_evaluation.evaluate_task(
+        conn, "T1", completion_key=completion_key,
+        terminal_status=terminal_status)[0]
+    return conn, row
+
+
+def test_annotation_accepted_copies_system_score(tmp_path):
+    conn, row = _evaluated_conn(tmp_path, "accepted.db")
+    try:
+        annotation = role_evaluation.annotate(
+            conn, row["evaluation_id"], kind="accepted", score=1,
+            comment="looks right")
+        assert annotation["kind"] == "accepted"
+        # accepted copies the system score; a caller score is ignored.
+        assert annotation["score"] == 4.4
+        assert annotation["comment"] == "looks right"
+        assert annotation["rater"] == "human"
+        stored = conn.execute(
+            "SELECT system_score FROM role_evaluations WHERE id=?",
+            (row["evaluation_id"],)).fetchone()[0]
+        assert stored == 4.4
+    finally:
+        conn.close()
+
+
+def test_annotation_accepted_rejects_insufficient_evidence(tmp_path):
+    conn, row = _evaluated_conn(tmp_path, "accepted-insufficient.db")
+    try:
+        conn.execute(
+            "UPDATE role_evaluations SET system_score=NULL, "
+            "status='insufficient_evidence' WHERE id=?",
+            (row["evaluation_id"],))
+        conn.commit()
+        with pytest.raises(role_evaluation.AnnotationError, match="insufficient"):
+            role_evaluation.annotate(
+                conn, row["evaluation_id"], kind="accepted")
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluation_annotations").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("score", [1, 3, 5])
+def test_annotation_adjusted_records_human_score(tmp_path, score):
+    conn, row = _evaluated_conn(tmp_path, f"adjusted-{score}.db")
+    try:
+        annotation = role_evaluation.annotate(
+            conn, row["evaluation_id"], kind="adjusted", score=score)
+        assert annotation["kind"] == "adjusted"
+        assert annotation["score"] == score
+        rendered = role_evaluation.for_task(conn, "T1")[0]
+        assert rendered["human_score"] == score
+        assert rendered["delta"] == pytest.approx(score - 4.4, abs=0.05)
+        assert rendered["system_score"] == 4.4
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("score", [None, 0, 6, 4.5, "4"])
+def test_annotation_adjusted_requires_integer_score_1_to_5(tmp_path, score):
+    conn, row = _evaluated_conn(tmp_path, f"adjusted-bad-{score}.db")
+    try:
+        with pytest.raises(role_evaluation.AnnotationError):
+            role_evaluation.annotate(
+                conn, row["evaluation_id"], kind="adjusted", score=score)
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluation_annotations").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_annotation_skipped_writes_no_score(tmp_path):
+    conn, row = _evaluated_conn(tmp_path, "skipped.db")
+    try:
+        annotation = role_evaluation.annotate(
+            conn, row["evaluation_id"], kind="skipped", score=5,
+            comment="not my call")
+        assert annotation["kind"] == "skipped"
+        assert annotation["score"] is None
+        assert annotation["comment"] == "not my call"
+        rendered = role_evaluation.for_task(conn, "T1")[0]
+        assert rendered["human_score"] is None
+        assert rendered["delta"] is None
+    finally:
+        conn.close()
+
+
+def test_annotation_rejects_unknown_kind(tmp_path):
+    conn, row = _evaluated_conn(tmp_path, "kind.db")
+    try:
+        with pytest.raises(role_evaluation.AnnotationError):
+            role_evaluation.annotate(
+                conn, row["evaluation_id"], kind="rejected")
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluation_annotations").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_annotation_rejects_comment_over_2000_chars(tmp_path):
+    conn, row = _evaluated_conn(tmp_path, "comment.db")
+    try:
+        with pytest.raises(role_evaluation.AnnotationError):
+            role_evaluation.annotate(
+                conn, row["evaluation_id"], kind="accepted",
+                comment="x" * 2001)
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluation_annotations").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_annotation_rejects_closed_evaluation(tmp_path):
+    conn, row = _evaluated_conn(
+        tmp_path, "closed.db", terminal_status="closed",
+        completion_key="closed:1")
+    try:
+        assert row["completion_status"] == "closed"
+        with pytest.raises(role_evaluation.AnnotationError, match="closed"):
+            role_evaluation.annotate(
+                conn, row["evaluation_id"], kind="accepted")
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluation_annotations").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_annotation_unknown_evaluation_is_not_found(tmp_path):
+    conn, _row = _evaluated_conn(tmp_path, "missing-eval.db")
+    try:
+        with pytest.raises(LookupError):
+            role_evaluation.annotate(conn, "EV-NOPE", kind="accepted")
+    finally:
+        conn.close()
+
+
+def test_annotations_are_append_only_and_read_model_takes_latest(tmp_path):
+    conn, row = _evaluated_conn(tmp_path, "append.db")
+    try:
+        accepted = role_evaluation.annotate(
+            conn, row["evaluation_id"], kind="accepted")
+        latest = role_evaluation.for_task(conn, "T1")[0]
+        assert latest["human_score"] == 4.4
+        assert latest["delta"] == 0.0
+
+        adjusted = role_evaluation.annotate(
+            conn, row["evaluation_id"], kind="adjusted", score=5,
+            supersedes_id=accepted["id"])
+        latest = role_evaluation.for_task(conn, "T1")[0]
+        assert latest["human_annotation"]["id"] == adjusted["id"]
+        assert latest["human_annotation"]["supersedes_id"] == accepted["id"]
+        assert latest["human_score"] == 5
+        assert latest["delta"] == pytest.approx(0.6)
+
+        skipped = role_evaluation.annotate(
+            conn, row["evaluation_id"], kind="skipped",
+            supersedes_id=adjusted["id"])
+        latest = role_evaluation.for_task(conn, "T1")[0]
+        assert latest["human_annotation"]["id"] == skipped["id"]
+        assert latest["human_score"] is None
+        assert latest["delta"] is None
+
+        # Every annotation is retained (append-only) and the system row is
+        # untouched.
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluation_annotations").fetchone()[0] == 3
+        assert conn.execute(
+            "SELECT system_score FROM role_evaluations WHERE id=?",
+            (row["evaluation_id"],)).fetchone()[0] == 4.4
+    finally:
+        conn.close()
+
+
+def test_annotation_creates_no_human_todo_and_keeps_task_state(tmp_path):
+    conn, row = _evaluated_conn(tmp_path, "no-side-effects.db")
+    try:
+        before_todos = conn.execute(
+            "SELECT COUNT(*) FROM human_todos").fetchone()[0]
+        before_status = conn.execute(
+            "SELECT status FROM tasks WHERE id='T1'").fetchone()[0]
+        role_evaluation.annotate(conn, row["evaluation_id"], kind="adjusted",
+                                 score=3)
+        assert conn.execute(
+            "SELECT COUNT(*) FROM human_todos").fetchone()[0] == before_todos
+        assert conn.execute(
+            "SELECT status FROM tasks WHERE id='T1'").fetchone()[0] == (
+                before_status)
+    finally:
+        conn.close()
+
+
 def test_disabled_flag_stops_new_evaluations(tmp_path, monkeypatch):
     conn = db.connect(str(tmp_path / "disabled.db"))
     try:
