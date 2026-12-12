@@ -182,17 +182,19 @@ def test_strategy_promotion_applies_when_publishing_enabled(tmp_path, monkeypatc
         conn.close()
 
 
-def test_role_publish_rejected_and_audited_when_disabled(tmp_path):
-    conn = db.connect(str(tmp_path / "block-publish.db"))
+def test_role_publish_allowed_when_strategy_publishing_disabled(tmp_path):
+    """A human/administrative freeze is not a Strategy-candidate apply (#333)."""
+    conn = db.connect(str(tmp_path / "allow-publish.db"))
     try:
         _seed(conn)
-        with pytest.raises(ValueError, match="strategy publishing is disabled"):
-            role_space.publish(conn, "rsi-role", actor="human")
-        assert role_space.publish_status(conn, "rsi-role")["published"] is None
+        published = role_space.publish(conn, "rsi-role", actor="human")
+        assert published["version"] >= 1
+        status = role_space.publish_status(conn, "rsi-role")
+        assert status["published"]["version"] == published["version"]
         assert conn.execute(
             "SELECT COUNT(*) FROM role_versions WHERE kind='published'"
-        ).fetchone()[0] == 0
-        assert len(_blocked_audits(conn)) == 1
+        ).fetchone()[0] == 1
+        assert _blocked_audits(conn) == []
     finally:
         conn.close()
 

@@ -399,25 +399,14 @@ def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
     usable and never exposes a half-reference. ``expected_version`` defaults to
     the pointer read at entry; pass it explicitly to reject a stale publish.
 
-    Every human/candidate publish entry is Strategy-gated (#333).
+    This is the human/administrative freeze of existing content (#331), not a
+    Strategy-candidate apply. The ``role_rsi_strategy_publishing`` gate (#333)
+    lives on the candidate/direct-Strategy-write entries; gating this entry
+    would block the migration baseline and the draft-vs-publish workflow.
     """
-    return _publish(conn, slug, actor=actor, expected_version=expected_version,
-                    note=note, enforce_strategy_gate=True)
-
-
-def _publish(conn: sqlite3.Connection, slug: str, *, actor: str,
-             expected_version: int | None | object, note: str | None,
-             enforce_strategy_gate: bool) -> dict:
     row = _role_row(conn, slug)
     if row is None:
         raise ValueError(f"role not found: {slug}")
-    if enforce_strategy_gate:
-        # Strategy publishing is off by default; refuse at the publish entry
-        # before creating a version or moving the pointer (#333).
-        from . import rsi as rsi_service
-        rsi_service.guard_strategy_publishing(
-            conn, role=slug, entry="role_space.publish",
-            targets=["role_snapshot"])
     current = _publish_pointer(conn, slug)
     expected = (int(current["version"]) if current is not None else None) \
         if expected_version is _UNSET else (
@@ -799,8 +788,8 @@ def seal_initial_published_snapshots(conn: sqlite3.Connection, *,
     unreadable Role does not block sealing the rest.
 
     The migration seals content that is *already effective*, not a new Strategy
-    candidate, so it deliberately bypasses the #333 candidate-publishing flag;
-    the ``role.publish`` audit record still names the migration actor.
+    candidate: ``publish`` is the administrative freeze seam, so the #333
+    candidate gate does not apply here.
     """
     sealed: list[dict] = []
     skipped: list[str] = []
@@ -812,10 +801,9 @@ def seal_initial_published_snapshots(conn: sqlite3.Connection, *,
             skipped.append(slug)
             continue
         try:
-            result = _publish(
-                conn, slug, actor=actor, expected_version=_UNSET,
-                note="initial published snapshot (migration)",
-                enforce_strategy_gate=False)
+            result = publish(
+                conn, slug, actor=actor,
+                note="initial published snapshot (migration)")
         except Exception as exc:  # noqa: BLE001 — one Role must not block the rest
             failed.append({"role": slug, "error": str(exc)})
             continue
