@@ -625,6 +625,13 @@ CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "0") == "1"
 # v1.8x #291：显式验收步骤（accepts_task）。默认关闭：批准终止 decision 步骤
 # 仍按旧路径收口到任务级最终评审。
 ACCEPTANCE_STEP_ENABLED = _env("ANVIL_ACCEPTANCE_STEP", "0") == "1"
+# #337 migration switch: pinned snapshot read path. Publish an initial snapshot
+# for each Role (#331) before enabling; then every run resolves and records one
+# published snapshot at creation and fails closed if it is missing or its
+# digest does not match. Default off: unmigrated deployments keep the current
+# live-file read path.
+ROLE_SNAPSHOT_PINNING_ENABLED = _env(
+    "ANVIL_ROLE_SNAPSHOT_PINNING", "0") == "1"
 MEMORY_PRINCIPLES_MAX_CHARS = int(
     _env("ANVIL_MEMORY_PRINCIPLES_MAX_CHARS", "2048"))
 

@@ -2076,6 +2076,23 @@ def _migrate_run_completion_policy_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_run_snapshot_pin_v1(conn: sqlite3.Connection) -> None:
+    """#337: record the published snapshot each run executes.
+
+    Additive columns only; existing runs keep NULL (legacy/unpinned) and the
+    read path stays on live files until ``ROLE_SNAPSHOT_PINNING_ENABLED`` is
+    switched on after the initial per-Role publish. Idempotent and does not
+    bump ``SCHEMA_VERSION``.
+    """
+    if _setting(conn, "schema.run_snapshot_pin_v1"):
+        return
+    _add_column(conn, "runs", "role_snapshot_version INTEGER")
+    _add_column(conn, "runs", "role_snapshot_digest TEXT")
+    _add_column(conn, "runs", "role_snapshot_status TEXT")
+    _set_setting(conn, "schema.run_snapshot_pin_v1", "1")
+    conn.commit()
+
+
 def _migrate_lobby_indexes_v1(conn: sqlite3.Connection) -> None:
     """任务大厅热路径索引：每任务最新 workflow / 每角色最新 run（幂等）。"""
     conn.execute(

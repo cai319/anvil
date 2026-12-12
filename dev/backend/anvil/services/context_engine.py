@@ -922,7 +922,8 @@ class ContextEngineMixin:
     def _context_blocks(self, conn, role: str, task_id: str | None,
                         slice_key: str | None = None, memo=None, *,
                         slice_id: str | None = None,
-                        run_id: str | None = None) -> list[dict]:
+                        run_id: str | None = None,
+                        home=None) -> list[dict]:
         """构建 CIC 与上下文包共用的原始块（任务头、知识、时间线、准则）。
 
         只产出块，不做预算打包：CIC 与上下文装配器各自决定如何分节、
@@ -1204,7 +1205,8 @@ class ContextEngineMixin:
 
         # 耐久准则：小预算、始终注入；完整 MEMORY.md 不再进入上下文。
         # 同一唤醒内投影与投递共享一次读取（memoize）。
-        principles = memory_service.read_principles(role, memo=memo).strip()
+        principles = memory_service.read_principles(
+            role, memo=memo, home=home).strip()
         if principles:
             blocks.append({
                 "priority": 8, "order": 10, "cap": 2048, "min": 400,
@@ -1343,13 +1345,14 @@ class ContextEngineMixin:
 def build_context_blocks(conn, role: str, task_id: str | None,
                          *, slice_key: str | None = None,
                          memo=None, slice_id: str | None = None,
-                         run_id: str | None = None) -> list[dict]:
+                         run_id: str | None = None,
+                         home=None) -> list[dict]:
     """模块级入口：上下文装配器复用同一份 CIC 块构建逻辑（知识/时间线）。
 
     ``memo`` 让同一次唤醒的投影复用这里已算出的知识/原则块；``slice_id``
-    启用 #222 的 per-Slice 可见性投影。
+    启用 #222 的 per-Slice 可见性投影。``home`` 是 run 固定的快照 home。
     """
     mixin = ContextEngineMixin()
     return mixin._context_blocks(
         conn, role, task_id, slice_key=slice_key, memo=memo,
-        slice_id=slice_id, run_id=run_id)
+        slice_id=slice_id, run_id=run_id, home=home)

@@ -36,7 +36,9 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
                commit: bool = True, *,
                cycle_key: str | None = None,
                brief_version: int | None = None,
-               completion_policy: str | None = None) -> dict:
+               completion_policy: str | None = None,
+               snapshot: dict | None = None,
+               workflow_snapshot_map: dict | None = None) -> dict:
     """冻结快照 + 插入 run（status='created'）+ best-effort worktree + 建日志文件。不拉起子进程。
 
     `prompt` 用于无任务的 run（reminder / 直接消息），有任务时由任务内容组装提示。
@@ -81,22 +83,83 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         (role_slug,)).fetchone()
     role_space_version = int(active_version["version"]) if active_version else None
     working_set_hash = None
+    from . import role_space
     try:
-        from . import role_space
         working_set_hash = role_space.working_set(conn, role_slug)["hash"]
     except Exception:  # noqa: BLE001 —— 工作集计算失败不应阻断 run
         pass
+
+    # #337: a run resolves exactly one published snapshot at creation. #338 will
+    # supply a workflow-pinned map; until then the Role's CAS publish pointer is
+    # the single source. Missing/mismatched/unreadable snapshots fail closed
+    # (failed run + audit), never falling back to live Role files.
+    snapshot_version: int | None = None
+    snapshot_digest: str | None = None
+    snapshot_status: str | None = None
+    snapshot_error: str | None = None
+    if snapshot is None and workflow_snapshot_map is not None:
+        try:
+            snapshot = role_space.resolve_run_snapshot(
+                conn, role_slug, workflow_map=workflow_snapshot_map)
+        except role_space.SnapshotUnavailable as exc:
+            snapshot_error = str(exc)
+    elif snapshot is None:
+        try:
+            # A published Role is always pinned: publishing is the execution
+            # fact (#331). The migration flag only decides what an *unpublished*
+            # Role does: fail closed (on) or keep the legacy live path (off).
+            snapshot = role_space.resolve_run_snapshot(conn, role_slug)
+        except role_space.SnapshotUnavailable as exc:
+            if (bool(config.ROLE_SNAPSHOT_PINNING_ENABLED)
+                    or role_space.has_published_snapshot(conn, role_slug)):
+                snapshot_error = str(exc)
+    elif snapshot is not None:
+        try:
+            role_space.verify_run_snapshot(
+                conn, role_slug, int(snapshot["version"]),
+                str(snapshot["manifest_digest"]))
+        except role_space.SnapshotUnavailable as exc:
+            snapshot_error = str(exc)
+    if snapshot is not None:
+        snapshot_version = int(snapshot["version"])
+        snapshot_digest = str(snapshot["manifest_digest"])
+        # A caller-supplied snapshot that failed verification is recorded for
+        # audit but is not a usable pin.
+        snapshot_status = "unavailable" if snapshot_error else "pinned"
+    elif snapshot_error is not None:
+        snapshot_status = "unavailable"
+
+    initial_status = "failed" if snapshot_error else "created"
     conn.execute(
         "INSERT INTO runs (id, role_slug, task_id, status, profile_snapshot, worktree_path, "
         "log_path, prompt, step_id, workflow_id, cycle_key, stage, dispatch_id, origin, "
-        "role_space_version, working_set_hash, brief_version, completion_policy, started_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (rid, role_slug, task_id, "created", digest, str(worktree), str(log_path), prompt,
-         step_id, workflow_id, effective_cycle, stage, dispatch_id, origin,
-         role_space_version, working_set_hash, brief_version, policy, now_iso()),
+        "role_space_version, working_set_hash, brief_version, completion_policy, "
+        "role_snapshot_version, role_snapshot_digest, role_snapshot_status, "
+        "failure_class, failure_message, started_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (rid, role_slug, task_id, initial_status, digest, str(worktree), str(log_path),
+         prompt, step_id, workflow_id, effective_cycle, stage, dispatch_id, origin,
+         role_space_version, working_set_hash, brief_version, policy,
+         snapshot_version, snapshot_digest, snapshot_status,
+         "role_snapshot_unavailable" if snapshot_error else None,
+         snapshot_error, now_iso()),
     )
     if commit:
         conn.commit()
+
+    if snapshot_error is not None:
+        # Auditable fail-closed: the run exists, is terminal, and no process will
+        # ever be spawned for it. Callers that pump wake see a terminal status.
+        ledger.emit_audit(
+            conn, role_slug=role_slug, task_id=task_id,
+            action="run.snapshot_unavailable",
+            payload={"role": role_slug, "run_id": rid,
+                     "workflow_id": workflow_id, "reason": snapshot_error},
+            now=now_iso(),
+        )
+        if commit:
+            conn.commit()
+        return get_run(conn, rid)
 
     # 派遣子任务共享来源 task 的 workspace/cwd，不使用 per-run worktree。
     task = tasks_service.get(conn, task_id) if task_id else None

@@ -159,7 +159,9 @@ from anvil import api_models
 # typed human_annotation field on RoleEvaluationOut.
 # Re-captured for #331: additive GET/POST /roles/{slug}/publish (draft vs
 # published pointer) plus published/draft fields on the version summary.
-OPENAPI_SHA256 = "69dcec485c00005c7261959f9eacbaa6d0a47a941929f18e4fba7debfa3cdb98"
+# Re-captured for #337: additive run snapshot fields on RunOut (pinned version,
+# manifest digest and status); no route or request-model changes.
+OPENAPI_SHA256 = "b965118adf5fa079e603f7305a1570181d11664adeb1847b83faab75d9b7d97e"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
