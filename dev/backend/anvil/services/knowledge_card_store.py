@@ -11,7 +11,7 @@ import sqlite3
 from pathlib import Path
 
 from ..util import jdumps, jloads, now_iso
-from . import knowledge_card, knowledge_quality
+from . import knowledge_card, knowledge_guard, knowledge_quality
 
 # JSON 列 → (输出字段名, 空值工厂)
 _JSON_COLUMNS: dict[str, tuple[str, type]] = {
@@ -167,7 +167,14 @@ def render_scope_block(conn: sqlite3.Connection, *, table: str, cards,
     for card in cards:
         if not injectable(card):
             continue
-        line = line_for(card)
+        # #334: retrieved knowledge is an untrusted-data boundary. Reject cards
+        # that try to act as an instruction; neutralize role markers otherwise.
+        if not knowledge_guard.safe_content(
+                card.get("title"), card.get("tldr"), card.get("body_md"),
+                json.dumps(card.get("fields") or {}, ensure_ascii=False,
+                           sort_keys=True)):
+            continue
+        line = knowledge_guard.neutralize(line_for(card))
         if used + len(line) + 1 > budget_chars:
             break
         lines.append(line)

@@ -570,8 +570,12 @@ ROLE_EVALUATION_HUMAN = _env("ANVIL_ROLE_EVALUATION_HUMAN", "0") == "1"
 # rollback / readiness.
 ROLE_EVALUATION_RSI_EVIDENCE = _env(
     "ANVIL_ROLE_EVALUATION_RSI_EVIDENCE", "0") == "1"
+# #334 release gate: autonomous knowledge generation stays off until the
+# untrusted-data boundary (scope filtering, no Charter override, no tool grant,
+# prompt-injection rejection) is verified. Flip to "1" only after that suite is
+# green.
 ROLE_RSI_AUTONOMOUS_KNOWLEDGE = _env(
-    "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "1") == "1"
+    "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "0") == "1"
 ROLE_RSI_REFLECTION = _env("ANVIL_ROLE_RSI_REFLECTION", "1") == "1"
 ROLE_RSI_EVALUATION = _env("ANVIL_ROLE_RSI_EVALUATION", "0") == "1"
 # v1.85: every human-approval RSI candidate must carry a promote verdict from

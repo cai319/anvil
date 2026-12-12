@@ -934,6 +934,7 @@ class ContextEngineMixin:
         from . import knowledge as knowledge_service  # 惰性导入避免循环
         from . import agent_inbox
         from . import knowledge_binding as knowledge_binding_service
+        from . import knowledge_guard
         from . import knowledge_repos as knowledge_repos_service
         from . import memory as memory_service
         from . import repo_knowledge as repo_knowledge_service
@@ -1070,6 +1071,10 @@ class ContextEngineMixin:
 
             snap = knowledge_service.latest_task_snapshot(
                 conn, role, task_id, slice_key=slice_key)
+            if snap and not knowledge_guard.safe_content(
+                    snap.get("content"), snap.get("snippet"),
+                    snap.get("title"), snap.get("tldr")):
+                snap = None
             if snap:
                 blocks.append({
                     "priority": 20, "order": 30, "cap": 4000, "min": 600,
