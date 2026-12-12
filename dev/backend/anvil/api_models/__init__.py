@@ -231,6 +231,7 @@ _EXPORTS: dict[str, str] = {
     "RoleVersionDuplicatesOut": ".rsi",
     "RoleDedupeOut": ".rsi",
     "RolePurgeOut": ".rsi",
+    "RoleGcOut": ".rsi",
     "RoleImportPreviewOut": ".rsi",
     "RoleImportOut": ".rsi",
     "SuiteStatusOut": ".rsi",

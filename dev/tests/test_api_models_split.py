@@ -164,9 +164,10 @@ from anvil import api_models
 # Re-captured for #339: additive WorkflowOut role_snapshot_map/status,
 # RoleEvaluationOut.role_snapshot_status and aggregate excluded_unpinned; no
 # route or response-model count change.
+# Re-captured for #344: POST /roles/{slug}/versions/gc (+1 documented response).
 # Re-captured for #343: additive operator status/stop/resume, workflow
 # pause/terminate and role rollback routes (+8 models).
-OPENAPI_SHA256 = "19b6c9182fa02f66c9041a58843c0660dd592bbecc4a4635eec1a0efed34060e"
+OPENAPI_SHA256 = "deeeb25a5a61e9be6e0168b6bcc1a6872a01586a2201f428963316ef3863dfcd"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -278,9 +279,10 @@ def test_response_registry_is_unchanged():
     # Recaptured for v1.85: RSI status/backfill (+2).
     # Recaptured for ticket 07: GET /roles/{slug}/evaluations (+1).
     # Recaptured for #331: GET/POST /roles/{slug}/publish (+2).
+    # Recaptured for #344: POST /roles/{slug}/versions/gc (+1).
     # Recaptured for #343: operator status/stop/resume and workflow
     # pause/terminate plus role rollback (+8).
-    assert len(api_models.RESPONSE_MODELS) == 325
+    assert len(api_models.RESPONSE_MODELS) == 326
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):
