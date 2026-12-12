@@ -392,16 +392,15 @@ def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
     pointer is CAS-switched, so a failed publish leaves the previous pointer
     usable and never exposes a half-reference. ``expected_version`` defaults to
     the pointer read at entry; pass it explicitly to reject a stale publish.
+
+    This is the human/administrative freeze of existing content (#331), not a
+    Strategy-candidate apply. The ``role_rsi_strategy_publishing`` gate (#333)
+    lives on the candidate/direct-Strategy-write entries; gating this entry
+    would block the migration baseline and the draft-vs-publish workflow.
     """
     row = _role_row(conn, slug)
     if row is None:
         raise ValueError(f"role not found: {slug}")
-    # Strategy publishing is off by default; refuse at the publish entry
-    # before creating a version or moving the pointer (#333).
-    from . import rsi as rsi_service
-    rsi_service.guard_strategy_publishing(
-        conn, role=slug, entry="role_space.publish",
-        targets=["role_snapshot"])
     current = _publish_pointer(conn, slug)
     expected = (int(current["version"]) if current is not None else None) \
         if expected_version is _UNSET else (
