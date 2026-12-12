@@ -50,6 +50,10 @@ def enabled() -> bool:
     return bool(getattr(config, "ROLE_EVALUATION_ENABLED", False))
 
 
+def ui_enabled() -> bool:
+    return bool(getattr(config, "ROLE_EVALUATION_UI", False))
+
+
 def _loads(raw: Any, default):
     try:
         value = json.loads(raw or "")
@@ -478,6 +482,171 @@ def for_task(conn: sqlite3.Connection, task_id: str, *,
     return [latest[role] for role in sorted(latest)]
 
 
+# ---------------------------------------------------------------------------
+# Role aggregate read model (REE-READ-2 / REE-READ-4)
+# ---------------------------------------------------------------------------
+
+_DISTRIBUTION_BUCKETS = ("1", "2", "3", "4", "5")
+
+
+def _mean(values: list[float]) -> float | None:
+    if not values:
+        return None
+    return round(sum(values) / len(values), 4)
+
+
+def _median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    position = (len(ordered) - 1) / 2.0
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    if lower == upper:
+        return round(float(ordered[lower]), 4)
+    weight = position - lower
+    return round(ordered[lower] + (ordered[upper] - ordered[lower]) * weight, 4)
+
+
+def _score_bucket(score: float) -> str:
+    """Nearest integer 1–5 bucket (half-up; human anchors are integers)."""
+    bucket = int(float(score) + 0.5)
+    bucket = max(1, min(5, bucket))
+    return str(bucket)
+
+
+def _distribution(scores: list[float]) -> dict[str, int]:
+    buckets = {key: 0 for key in _DISTRIBUTION_BUCKETS}
+    for score in scores:
+        buckets[_score_bucket(score)] += 1
+    return buckets
+
+
+def _score_summary(rows: list[dict]) -> dict:
+    """Aggregate one set of evaluation rows (n includes insufficient rows)."""
+    scored = [row for row in rows if row.get("system_score") is not None]
+    scores = [float(row["system_score"]) for row in scored]
+    low_confidence = sum(
+        1 for row in scored
+        if float(row.get("system_confidence") or 0.0) < LOW_CONFIDENCE_THRESHOLD)
+    return {
+        "n": len(rows),
+        "scored": len(scored),
+        "mean": _mean(scores),
+        "median": _median(scores),
+        "distribution": _distribution(scores),
+        "insufficient": sum(
+            1 for row in rows
+            if str(row.get("status")) == scope.INSUFFICIENT_EVIDENCE),
+        "low_confidence": low_confidence,
+    }
+
+
+def _trend(rows: list[dict]) -> list[dict]:
+    """Daily mean of scored rows, ascending; last 30 periods for display."""
+    periods: dict[str, list[float]] = {}
+    for row in rows:
+        if row.get("system_score") is None:
+            continue
+        period = str(row.get("created_at") or "")[:10]
+        periods.setdefault(period, []).append(float(row["system_score"]))
+    points = [
+        {"period": period, "n": len(values), "mean": _mean(values)}
+        for period, values in sorted(periods.items())
+        if period
+    ]
+    return points[-30:]
+
+
+def _human_override(conn: sqlite3.Connection, role_slug: str,
+                    since: str | None, until: str | None) -> dict | None:
+    """Latest annotation per (evaluation, rater); never returns comments.
+
+    ``override_rate`` is the share of annotated evaluations whose latest human
+    decision is ``adjusted`` (skipped is an abstention, not an override).
+    """
+    sql = (
+        "SELECT a.evaluation_id, a.rater, a.kind, a.score, a.created_at, "
+        "e.system_score FROM role_evaluation_annotations a "
+        "JOIN role_evaluations e ON e.id = a.evaluation_id "
+        "WHERE e.role_slug=?")
+    params: list[Any] = [role_slug]
+    if since:
+        sql += " AND e.created_at >= ?"
+        params.append(since)
+    if until:
+        sql += " AND e.created_at <= ?"
+        params.append(until)
+    sql += " ORDER BY a.created_at ASC, a.rowid ASC"
+    latest: dict[tuple[str, str], dict] = {}
+    for row in _rows(conn, sql, params):
+        latest[(str(row["evaluation_id"]), str(row["rater"]))] = row
+    if not latest:
+        return None
+    annotations = list(latest.values())
+    accepted = sum(1 for row in annotations if row["kind"] == "accepted")
+    adjusted = sum(1 for row in annotations if row["kind"] == "adjusted")
+    skipped = sum(1 for row in annotations if row["kind"] == "skipped")
+    human_scores = [float(row["score"]) for row in annotations
+                    if row["kind"] == "adjusted" and row.get("score") is not None]
+    deltas = [
+        float(row["score"]) - float(row["system_score"])
+        for row in annotations
+        if row["kind"] == "adjusted" and row.get("score") is not None
+        and row.get("system_score") is not None
+    ]
+    return {
+        "annotated": len(annotations),
+        "accepted": accepted,
+        "adjusted": adjusted,
+        "skipped": skipped,
+        "override_rate": round(adjusted / len(annotations), 4),
+        "mean_human_score": _mean(human_scores),
+        "mean_delta": _mean(deltas),
+    }
+
+
+def for_role(conn: sqlite3.Connection, role_slug: str, *,
+             since: str | None = None, until: str | None = None) -> dict:
+    """Read-only aggregate for one role (REE-READ-2), never cross-role.
+
+    ``n`` counts every row in range (scored + ``insufficient_evidence``); mean,
+    median, distribution and trend use scored rows only. ``n < 5`` sets
+    ``insufficient_sample`` so the UI can suppress misleading trends. Human
+    comments are never selected into the response (REE-READ-4).
+    """
+    sql = "SELECT * FROM role_evaluations WHERE role_slug=?"
+    params: list[Any] = [role_slug]
+    if since:
+        sql += " AND created_at >= ?"
+        params.append(since)
+    if until:
+        sql += " AND created_at <= ?"
+        params.append(until)
+    sql += " ORDER BY created_at ASC, rowid ASC"
+    rows = _rows(conn, sql, params)
+
+    summary = _score_summary(rows)
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        grouped.setdefault(str(row.get("policy_kind") or ""), []).append(row)
+    return {
+        "role_slug": role_slug,
+        "enabled": enabled(),
+        "ui_enabled": ui_enabled(),
+        "since": since,
+        "until": until,
+        **summary,
+        "insufficient_sample": summary["n"] < 5,
+        "by_policy_kind": {
+            kind: _score_summary(kind_rows)
+            for kind, kind_rows in sorted(grouped.items())
+        },
+        "trend": _trend(rows),
+        "human_override": _human_override(conn, role_slug, since, until),
+    }
+
+
 __all__ = [
     "EXECUTOR_WEIGHTS",
     "LOW_CONFIDENCE_THRESHOLD",
@@ -485,5 +654,7 @@ __all__ = [
     "SCORED",
     "enabled",
     "evaluate_task",
+    "for_role",
     "for_task",
+    "ui_enabled",
 ]

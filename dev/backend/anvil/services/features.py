@@ -220,6 +220,20 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="evolution",
     ),
     FeatureFlag(
+        key="role_evaluation_ui",
+        attr="ROLE_EVALUATION_UI",
+        title="角色执行评分（只读）",
+        summary="角色页展示该角色系统执行评分的聚合分布与趋势，不展示排行榜。",
+        description=(
+            "开启后：角色页展示该角色系统执行评分的聚合（n、均值、中位数、分布、"
+            "样本不足/低置信数量、按 policy_kind 分组、人工校准汇总），样本少于 5 时"
+            "标注“样本不足”且不展示趋势；不做跨角色排名或对比。关闭后：隐藏角色页"
+            "评分面板，页面行为与未上线前一致；历史评分仍可由只读 API 读取。"
+            "该开关只控制展示，不影响评分计算、任务状态或人工校准入口。"
+        ),
+        category="evolution",
+    ),
+    FeatureFlag(
         key="role_rsi_autonomous_knowledge",
         attr="ROLE_RSI_AUTONOMOUS_KNOWLEDGE",
         title="RSI 自主知识卡",

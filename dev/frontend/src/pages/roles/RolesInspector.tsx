@@ -1,4 +1,9 @@
-import { api, type RoleVersionDiff } from "../../api/client";
+import {
+  api,
+  type RoleEvaluationAggregate,
+  type RoleEvaluationTrendPoint,
+  type RoleVersionDiff,
+} from "../../api/client";
 import { confirmDialog, promptDialog } from "../../components/dialogs";
 import { formatDateTime } from "../../time";
 import type { RolesWorkspace } from "./useRolesWorkspace";
@@ -58,6 +63,155 @@ function VersionDiffSummary({ diff }: { diff: RoleVersionDiff }) {
         </details>
       )}
     </div>
+  );
+}
+
+const POLICY_KIND_LABELS: Record<string, string> = {
+  executor: "执行",
+  planner: "规划",
+  aggregation: "汇总",
+};
+
+function EvaluationDistribution({
+  distribution,
+}: {
+  distribution: Record<string, number>;
+}) {
+  const buckets = ["1", "2", "3", "4", "5"];
+  const max = Math.max(1, ...buckets.map((bucket) => distribution[bucket] ?? 0));
+  const total = buckets.reduce((sum, bucket) => sum + (distribution[bucket] ?? 0), 0);
+  return (
+    <div className="role-eval-distribution" aria-label="评分分布">
+      {buckets.map((bucket) => {
+        const count = distribution[bucket] ?? 0;
+        return (
+          <div className="role-eval-bar-row" key={bucket}>
+            <span className="role-eval-bar-label">{bucket} 分</span>
+            <div className="role-eval-bar-track">
+              <div
+                className="role-eval-bar-fill"
+                style={{ width: `${(count / max) * 100}%` }}
+              />
+            </div>
+            <span className="role-eval-bar-count">{count}</span>
+          </div>
+        );
+      })}
+      <span className="muted">共 {total} 条已评分</span>
+    </div>
+  );
+}
+
+function EvaluationTrend({ points }: { points: RoleEvaluationTrendPoint[] }) {
+  return (
+    <div className="role-eval-trend" aria-label="评分趋势">
+      {points.map((point) => (
+        <div
+          className="role-eval-trend-col"
+          key={point.period}
+          title={`${point.period} · n=${point.n} · 均值 ${point.mean?.toFixed(2) ?? "—"}`}
+        >
+          <div className="role-eval-trend-bar-wrap">
+            <div
+              className="role-eval-trend-bar"
+              style={{ height: `${((point.mean ?? 0) / 5) * 100}%` }}
+            />
+          </div>
+          <span>{point.period.slice(5)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RoleEvaluationPanel({ data }: { data: RoleEvaluationAggregate | null }) {
+  // ROLE_EVALUATION_UI 关闭时页面行为与未上线一致：不渲染任何评分区块。
+  if (!data || !data.ui_enabled) return null;
+  const mean = data.mean == null ? "—" : data.mean.toFixed(2);
+  const median = data.median == null ? "—" : data.median.toFixed(2);
+  return (
+    <section className="role-detail-section role-eval-section">
+      <div className="role-section-head">
+        <h3>执行评分（只读）</h3>
+        <span className="muted">系统执行评价聚合 · 不做跨角色排名</span>
+      </div>
+      {data.n === 0 ? (
+        <p className="muted">暂无评分记录。</p>
+      ) : (
+        <>
+          {data.insufficient_sample && (
+            <p className="role-eval-warning">
+              样本不足（n&lt;5）：仅展示分布，不展示趋势或对比。
+            </p>
+          )}
+          <div className="role-metrics">
+            <div className="role-metric">
+              <span>样本</span>
+              <strong>{data.n}<small> / {data.scored} 已评分</small></strong>
+            </div>
+            <div className="role-metric">
+              <span>均值</span>
+              <strong>{mean}</strong>
+            </div>
+            <div className="role-metric">
+              <span>中位数</span>
+              <strong>{median}</strong>
+            </div>
+            <div className="role-metric">
+              <span>样本不足</span>
+              <strong>{data.insufficient}</strong>
+            </div>
+            <div className="role-metric">
+              <span>低置信</span>
+              <strong>{data.low_confidence}</strong>
+            </div>
+          </div>
+
+          <div className="role-eval-grid">
+            <div>
+              <h4>分布</h4>
+              <EvaluationDistribution distribution={data.distribution} />
+            </div>
+            {!data.insufficient_sample && data.trend.length > 0 && (
+              <div>
+                <h4>趋势（日均）</h4>
+                <EvaluationTrend points={data.trend} />
+              </div>
+            )}
+          </div>
+
+          {Object.keys(data.by_policy_kind).length > 0 && (
+            <div className="role-eval-kinds">
+              <h4>按评价类型</h4>
+              {Object.entries(data.by_policy_kind).map(([kind, stats]) => (
+                <div className="role-eval-kind-row" key={kind}>
+                  <span>{POLICY_KIND_LABELS[kind] ?? kind}</span>
+                  <span>n={stats.n}</span>
+                  <span>均值 {stats.mean == null ? "—" : stats.mean.toFixed(2)}</span>
+                  <span>样本不足 {stats.insufficient}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {data.human_override && (
+            <div className="role-eval-override">
+              <h4>人工校准汇总</h4>
+              <p className="muted">
+                已评价 {data.human_override.annotated} · 采纳{" "}
+                {data.human_override.accepted} · 调整{" "}
+                {data.human_override.adjusted} · 跳过{" "}
+                {data.human_override.skipped} · 调整率{" "}
+                {(data.human_override.override_rate * 100).toFixed(0)}%
+                {data.human_override.mean_delta != null
+                  ? ` · 平均调整 ${data.human_override.mean_delta.toFixed(2)}`
+                  : ""}
+              </p>
+            </div>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -124,6 +278,8 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
               </div>
             ) : <p className="muted">加载中…</p>}
           </section>
+
+          <RoleEvaluationPanel data={ws.evaluations} />
 
           <section className="role-detail-section">
             <div className="role-section-head">

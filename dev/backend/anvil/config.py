@@ -557,6 +557,10 @@ ROLE_RSI_ENABLED = _env("ANVIL_ROLE_RSI", "0") == "1"
 # v1.85 ticket 03: shadow role execution evaluation (compute + persist).
 # Default off; opening it never changes task status or review behavior.
 ROLE_EVALUATION_ENABLED = _env("ANVIL_ROLE_EVALUATION", "0") == "1"
+# v1.85 ticket 07: read-only aggregate UI (REE-SHADOW phase 2). Separate from
+# compute/persist so Phase 1 can run headless; closing it hides the role panel
+# and leaves historical aggregates readable through the API.
+ROLE_EVALUATION_UI = _env("ANVIL_ROLE_EVALUATION_UI", "0") == "1"
 ROLE_RSI_AUTONOMOUS_KNOWLEDGE = _env(
     "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "1") == "1"
 ROLE_RSI_REFLECTION = _env("ANVIL_ROLE_RSI_REFLECTION", "1") == "1"

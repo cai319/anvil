@@ -133,6 +133,45 @@ export type SubagentRecord = Required<Schemas["SubagentRecordOut"]>;
 
 export type RoleRuntimeStatus = Required<Schemas["RoleRuntimeStatusOut"]>;
 
+/** 只读执行评分聚合（REE-READ-2）：不含逐任务评论或跨角色数据。 */
+export interface RoleEvaluationScore {
+  n: number;
+  scored: number;
+  mean: number | null;
+  median: number | null;
+  distribution: Record<string, number>;
+  insufficient: number;
+  low_confidence: number;
+}
+
+export interface RoleEvaluationTrendPoint {
+  period: string;
+  n: number;
+  mean: number | null;
+}
+
+export interface RoleEvaluationHumanOverride {
+  annotated: number;
+  accepted: number;
+  adjusted: number;
+  skipped: number;
+  override_rate: number;
+  mean_human_score: number | null;
+  mean_delta: number | null;
+}
+
+export interface RoleEvaluationAggregate extends RoleEvaluationScore {
+  role_slug: string;
+  enabled: boolean;
+  ui_enabled: boolean;
+  since: string | null;
+  until: string | null;
+  insufficient_sample: boolean;
+  by_policy_kind: Record<string, RoleEvaluationScore>;
+  trend: RoleEvaluationTrendPoint[];
+  human_override: RoleEvaluationHumanOverride | null;
+}
+
 export interface RoleSuggestionBlocker {
   draft_id: string;
   status: "pending" | "approved";
@@ -326,6 +365,16 @@ export const rolesApi = {
     input_tokens: number; output_tokens: number; total_tokens: number;
     today_total_tokens: number;
   }> => authFetch(`${BASE}/roles/${slug}/metrics`).then((r) => json(r)),
+  getRoleEvaluations: (slug: string, params?: {
+    since?: string; until?: string;
+  }): Promise<RoleEvaluationAggregate> => {
+    const qs = new URLSearchParams();
+    if (params?.since) qs.set("since", params.since);
+    if (params?.until) qs.set("until", params.until);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return authFetch(`${BASE}/roles/${encodeURIComponent(slug)}/evaluations${suffix}`)
+      .then((r) => json<RoleEvaluationAggregate>(r));
+  },
   sendRoleMessage: (slug: string, message: string): Promise<Run> =>
     req("POST", `/roles/${slug}/message`, { message }).then((r) => json(r)),
 };
