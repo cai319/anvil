@@ -106,11 +106,31 @@ def test_missing_published_snapshot_fails_closed_at_creation(tmp_path, monkeypat
         conn.close()
 
 
-def test_published_role_pins_even_when_migration_flag_is_off(tmp_path, monkeypatch):
-    # Publishing is the execution fact: a published Role always pins, even
-    # before the migration switch is flipped.
-    # Publishing itself is gated by #333, so enable it for this setup.
+def test_published_role_keeps_legacy_path_when_pinning_flag_is_off(
+        tmp_path, monkeypatch):
+    # The migration seals baselines regardless, but the read-path cutover is an
+    # explicit operator switch: until it is on, a published Role's new runs
+    # stay on the legacy live path (they are marked unpinned).
+    monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", False)
     monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
+    conn = _conn(tmp_path)
+    try:
+        _seed(conn)
+        role_space.publish(conn, "rsi-role", actor="human")
+        from anvil.services import runs
+
+        run = runs.create_run(conn, "rsi-role", None, prompt="hello")
+
+        assert run["status"] == "created"
+        assert run["role_snapshot_version"] is None
+        assert run["role_snapshot_digest"] is None
+        assert run["role_snapshot_status"] == "unpinned"
+    finally:
+        conn.close()
+
+
+def test_published_role_pins_when_pinning_flag_is_on(tmp_path, monkeypatch):
+    _enable_pinning(monkeypatch)
     conn = _conn(tmp_path)
     try:
         _seed(conn)
@@ -165,6 +185,32 @@ def test_digest_mismatch_fails_closed_at_creation(tmp_path, monkeypatch):
         # by the failed run.
         assert role_space.verify_version(
             conn, "rsi-role", published["version"])["ok"] is True
+    finally:
+        conn.close()
+
+
+def test_terminal_run_homes_are_bounded_by_retention_cleanup(
+        tmp_path, monkeypatch):
+    _enable_pinning(monkeypatch)
+    conn = _conn(tmp_path)
+    try:
+        _seed(conn)
+        role_space.publish(conn, "rsi-role", actor="human")
+        from anvil.services import runs
+        run = runs.create_run(conn, "rsi-role", None, prompt="hello")
+        home = role_space.run_home_for_row(conn, run)
+        assert home.is_dir()
+        runs.set_status(
+            conn, run["id"], "completed",
+            ended_at="2000-01-01T00:00:00+00:00",
+            from_statuses=("created",))
+
+        result = role_space.cleanup_run_homes(conn, retention_hours=1)
+
+        assert run["id"] in result["removed"]
+        assert not home.exists()
+        # The snapshot is untouched: the home can be re-materialized on demand.
+        assert role_space.run_home_for_row(conn, runs.get_run(conn, run["id"]))
     finally:
         conn.close()
 
@@ -278,5 +324,74 @@ def test_run_detail_exposes_snapshot_identity(tmp_path, monkeypatch):
         from anvil.schemas import RunOut
         assert "role_snapshot_version" in RunOut.model_fields
         assert "role_snapshot_digest" in RunOut.model_fields
+    finally:
+        conn.close()
+
+
+def test_pinned_run_binds_definition_and_tools_from_snapshot(
+        tmp_path, monkeypatch):
+    """A profile/tools edit between handoffs must not change a pinned run.
+
+    The frozen effective config comes from the pinned ``role_versions`` row
+    (definition + ``role_tools_json``), not live ``roles``/``role_tools``.
+    """
+    import json
+
+    _enable_pinning(monkeypatch)
+    conn = _conn(tmp_path)
+    try:
+        _seed(conn)
+        conn.execute(
+            "UPDATE roles SET definition_json=? WHERE slug='rsi-role'",
+            (json.dumps({"runtime": {"id": "claude-code"},
+                         "system_prompt": "snapshot-prompt"}),))
+        conn.execute(
+            "UPDATE role_tools SET allowlist_json=? WHERE role_slug='rsi-role'",
+            (json.dumps(["snapshot-tool"]),))
+        conn.commit()
+        published = role_space.publish(conn, "rsi-role", actor="human")
+
+        # Between handoffs: edit the live profile and tools.
+        conn.execute(
+            "UPDATE roles SET definition_json=? WHERE slug='rsi-role'",
+            (json.dumps({"runtime": {"id": "claude-code"},
+                         "system_prompt": "live-prompt"}),))
+        conn.execute(
+            "UPDATE role_tools SET allowlist_json=? WHERE role_slug='rsi-role'",
+            (json.dumps(["live-tool"]),))
+        conn.commit()
+
+        from anvil.services import runs
+        run = runs.create_run(
+            conn, "rsi-role", None, prompt="hello",
+            workflow_snapshot_map={"rsi-role": {
+                "version": published["version"],
+                "manifest_digest": published["manifest_digest"]}})
+
+        frozen = runs.get_snapshot(conn, run["id"])
+        assert frozen["projection"]["system_prompt"] == "snapshot-prompt"
+        assert frozen["projection"]["tools"]["allowlist"] == ["snapshot-tool"]
+    finally:
+        conn.close()
+
+
+def test_pinned_run_attributes_to_the_published_snapshot_version(
+        tmp_path, monkeypatch):
+    """Performance/soak attribution must match the snapshot the run read, not
+    the live active evolution version."""
+    _enable_pinning(monkeypatch)
+    conn = _conn(tmp_path)
+    try:
+        _seed(conn)
+        role_space.snapshot(
+            conn, "rsi-role", kind="evolution", source="baseline",
+            status="active")
+        published = role_space.publish(conn, "rsi-role", actor="human")
+
+        from anvil.services import runs
+        run = runs.create_run(conn, "rsi-role", None, prompt="hello")
+
+        assert run["role_snapshot_version"] == published["version"]
+        assert run["role_space_version"] == published["version"]
     finally:
         conn.close()

@@ -53,6 +53,24 @@ class ReconcilePhases:
             logger.info("workspace cleanup removed=%s skipped=%s",
                         len(result["removed"]), len(result["skipped"]))
 
+    def _cleanup_run_homes(self, conn: sqlite3.Connection) -> None:
+        """每天清理一次已终态 run 的物化快照目录（可从快照重建）。"""
+        today = datetime.now(timezone.utc).date().isoformat()
+        row = conn.execute(
+            "SELECT value FROM settings WHERE key='run_home.cleanup_date'").fetchone()
+        if row is not None and row["value"] == today:
+            return
+        from ..services import role_space
+        result = role_space.cleanup_run_homes(conn)
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            ("run_home.cleanup_date", today, now_iso()),
+        )
+        conn.commit()
+        if result.get("count"):
+            logger.info("run home cleanup removed=%s", result["count"])
+
     def _cleanup_sandbox(self, conn: sqlite3.Connection) -> None:
         """每天清理一次过期沙箱作业/实例目录（保留 DB 元数据与 evidence）。"""
         today = datetime.now(timezone.utc).date().isoformat()

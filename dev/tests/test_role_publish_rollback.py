@@ -22,6 +22,8 @@ def _strategy_publishing(monkeypatch):
     # Publishing is gated by #333; these tests exercise the publish/rollback
     # seam and set up published snapshots.
     monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
+    # New workflows pin only after the explicit read-path cutover.
+    monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", True)
 
 
 WF_ALPHA = {

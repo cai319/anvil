@@ -184,3 +184,29 @@ def test_publish_pointer_table_exists_on_fresh_database(tmp_path):
         assert "role_publish_pointers" in tables
     finally:
         conn.close()
+
+
+def test_deleting_a_published_role_clears_publish_and_observation_rows(tmp_path):
+    """A sealed (published) Role can be deleted without a FOREIGN KEY failure,
+    and task-scoped RSI observation identity is cleared with it."""
+    conn = _conn(tmp_path)
+    try:
+        _seed(conn)
+        role_space.publish(conn, "rsi-role", actor="human")
+        conn.execute(
+            "INSERT INTO rsi_observations "
+            "(role_slug, task_id, completion_key, event_id, created_at) "
+            "VALUES ('rsi-role','T-OLD','done:1',1,'2026-01-01T00:00:00+00:00')")
+        conn.commit()
+
+        assert roles.delete(conn, "rsi-role") is True
+
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_publish_pointers "
+            "WHERE role_slug='rsi-role'").fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM rsi_observations "
+            "WHERE role_slug='rsi-role'").fetchone()[0] == 0
+        assert roles.get(conn, "rsi-role") is None
+    finally:
+        conn.close()

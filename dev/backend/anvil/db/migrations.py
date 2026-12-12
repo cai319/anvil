@@ -317,10 +317,7 @@ def _migrate_role_publish_v1(conn: sqlite3.Connection) -> None:
         "version INTEGER NOT NULL, "
         "manifest_digest TEXT NOT NULL, "
         "published_at TEXT NOT NULL, "
-        "published_by TEXT, "
-        "rollback_version INTEGER, "
-        "rollback_digest TEXT, "
-        "FOREIGN KEY(role_slug) REFERENCES roles(slug))")
+        "published_by TEXT)")
     _set_setting(conn, "schema.role_publish_v1", "1")
     conn.commit()
 
@@ -2196,31 +2193,6 @@ def _workflow_status_from_map(raw_map: str | None) -> str:
         if isinstance(entry, dict) and entry.get("status") == "pinned":
             return "pinned"
     return "unpinned"
-
-
-def _migrate_role_initial_publish_v1(conn: sqlite3.Connection) -> None:
-    """#339: seal each Role's currently effective content before pinning opens.
-
-    Runs once, before the pinned read path is enabled for new workflows; Roles
-    that already have a publish pointer are never re-sealed. Idempotent and does
-    not bump ``SCHEMA_VERSION``.
-    """
-    if _setting(conn, "schema.role_initial_publish_v1"):
-        return
-    from ..services import role_space  # lazy: avoid db -> services import cycle
-
-    result = role_space.seal_initial_published_snapshots(
-        conn, actor="migration")
-    if result["failed"]:
-        # Leave the marker unset so the seal is retried on the next startup:
-        # the pinned read path must not open while a Role is unsealed.
-        logger.warning(
-            "initial role snapshot seal failed for %d role(s): %s",
-            len(result["failed"]),
-            ", ".join(item["role"] for item in result["failed"]))
-    else:
-        _set_setting(conn, "schema.role_initial_publish_v1", "1")
-    conn.commit()
 
 
 def _migrate_unpinned_legacy_v1(conn: sqlite3.Connection) -> None:

@@ -247,7 +247,9 @@ def test_pause_and_terminate_are_scoped_to_one_workflow(tmp_path):
 # 4. rollback to a prior published snapshot
 # ---------------------------------------------------------------------------
 
-def test_rollback_operation_only_changes_new_workflow_defaults(tmp_path):
+def test_rollback_operation_only_changes_new_workflow_defaults(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", True)
     conn = db.connect(str(tmp_path / "rollback.db"))
     try:
         _seed_role(conn)

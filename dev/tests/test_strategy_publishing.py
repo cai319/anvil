@@ -65,11 +65,19 @@ def _pending_candidate(conn, role: str, edit: dict) -> dict:
 
 def _promote_eval(conn, role: str, candidate_id: str) -> None:
     rid = f"E-{candidate_id}"
+    baseline = role_space.baseline_snapshot(conn, role)
+    if baseline is None:
+        role_space.snapshot(conn, role, kind="evolution", source="baseline",
+                            status="active")
+        baseline = role_space.baseline_snapshot(conn, role)
+    baseline_digest = (baseline or {}).get("content_digest") or "sha256:none"
     conn.execute(
         "INSERT INTO eval_runs (id, role_slug, candidate_id, suite_id, "
-        "suite_digest, verdict, status, created_at, finished_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?)",
-        (rid, role, candidate_id, "s", "d", "promote", "done",
+        "baseline_digest, candidate_digest, suite_digest, eval_config_digest, "
+        "verdict, status, created_at, finished_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (rid, role, candidate_id, "", baseline_digest, "sha256:candidate",
+         "sha256:suite", "sha256:config", "promote", "done",
          now_iso(), now_iso()))
     conn.commit()
     proposals.attach_eval(conn, candidate_id, rid)

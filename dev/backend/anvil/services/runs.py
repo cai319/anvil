@@ -71,7 +71,18 @@ def _inherited_workflow_snapshot_state(
     if row is None:
         return None, False
     parent_wid = row["source_workflow_id"] or row["parent_workflow_id"]
-    return _workflow_snapshot_state(conn, parent_wid)
+    if parent_wid:
+        return _workflow_snapshot_state(conn, parent_wid)
+    # Task-scoped entry points (POST /runs, governance wake, closeout findings
+    # runs) carry no workflow id. Inherit the task's own running (or latest)
+    # workflow map instead of re-resolving the publish pointer.
+    wf = conn.execute(
+        "SELECT id FROM workflows WHERE task_id=? "
+        "ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END, "
+        "created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
+    if wf is None:
+        return None, False
+    return _workflow_snapshot_state(conn, wf["id"])
 
 
 def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = None,
@@ -100,47 +111,14 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     policy = str(completion_policy or (
         "turn" if origin == "rsi_reflect" else "submit"))
     effective_cycle = cycle_key if cycle_key is not None else slice_key
-    effective = roles_service.effective_config(conn, role_slug) or {}
-    # v1.60：在 run 创建瞬间冻结沙箱策略（限额/网络/来源），后续执行只读快照。
-    try:
-        from ..sandbox import policy as sandbox_policy
-        policy_task = tasks_service.get(conn, task_id) if task_id else None
-        effective["sandbox_policy"] = sandbox_policy.as_dict(
-            sandbox_policy.resolve_for_run(effective, policy_task))
-    except Exception:  # noqa: BLE001 —— 策略解析失败不阻断建 run；spawn 时会再解析
-        pass
-    payload = jdumps(effective)
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    conn.execute(
-        "INSERT OR IGNORE INTO config_snapshots (digest, payload_json, created_at) VALUES (?,?,?)",
-        (digest, payload, now_iso()),
-    )
-
-    rid = new_id()
-    worktree = _worktree_path(rid)
-    log_path = _log_path(role_slug, rid)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    if not log_path.exists():
-        log_path.write_text(
-            f"# run {rid}  role={role_slug}  task={task_id}  "
-            f"cycle={effective_cycle or '-'}  started={now_iso()}\n", encoding="utf-8")
-    active_version = conn.execute(
-        "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
-        "AND status='active' ORDER BY version DESC LIMIT 1",
-        (role_slug,)).fetchone()
-    role_space_version = int(active_version["version"]) if active_version else None
-    working_set_hash = None
     from . import role_space
-    try:
-        working_set_hash = role_space.working_set(conn, role_slug)["hash"]
-    except Exception:  # noqa: BLE001 —— 工作集计算失败不应阻断 run
-        pass
 
     # #338: a workflow-fixed role -> snapshot map is inherited by every run the
     # workflow creates (steps, retries/restarts, handoffs, derived child tasks).
     # The map is authoritative; this is the only place a snapshot is selected.
-    # #339: a pre-#338 workflow has no map and is explicitly unpinned, so its
-    # in-flight runs keep the legacy live path instead of hot-switching.
+    # A task-scoped run with no explicit workflow inherits its task's workflow
+    # map. #339: a pre-#338 workflow has no map and is explicitly unpinned, so
+    # its in-flight runs keep the legacy live path instead of hot-switching.
     legacy_unpinned = False
     if snapshot is None and workflow_snapshot_map is None:
         workflow_snapshot_map, legacy_unpinned = _inherited_workflow_snapshot_state(
@@ -152,22 +130,21 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     snapshot_digest: str | None = None
     snapshot_status: str | None = None
     snapshot_error: str | None = None
+    pinning_enabled = bool(getattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", False))
     if snapshot is None and workflow_snapshot_map is not None:
         try:
             snapshot = role_space.resolve_run_snapshot(
                 conn, role_slug, workflow_map=workflow_snapshot_map)
         except role_space.SnapshotUnavailable as exc:
             snapshot_error = str(exc)
-    elif snapshot is None and not legacy_unpinned:
+    elif snapshot is None and not legacy_unpinned and pinning_enabled:
         try:
-            # A published Role is always pinned: publishing is the execution
-            # fact (#331). The migration flag only decides what an *unpublished*
-            # Role does: fail closed (on) or keep the legacy live path (off).
+            # The pinned read path is an explicit cutover. While the flag is
+            # off, new runs keep the legacy live path even for a published
+            # Role; the migration still seals baselines regardless.
             snapshot = role_space.resolve_run_snapshot(conn, role_slug)
         except role_space.SnapshotUnavailable as exc:
-            if (bool(config.ROLE_SNAPSHOT_PINNING_ENABLED)
-                    or role_space.has_published_snapshot(conn, role_slug)):
-                snapshot_error = str(exc)
+            snapshot_error = str(exc)
     elif snapshot is not None:
         try:
             role_space.verify_run_snapshot(
@@ -193,6 +170,53 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         # An unpublished Role on the non-workflow path is also not attributable
         # to a published snapshot; record that explicitly as diagnostics.
         snapshot_status = role_space.SNAPSHOT_UNPINNED
+
+    # #337/#338: a pinned run freezes the definition/tools captured by its
+    # snapshot, not the live rows, so a profile/tools edit between handoffs
+    # cannot change an in-flight run that still reports the old digest.
+    if snapshot_version is not None:
+        effective = role_space.version_effective_config(
+            conn, role_slug, snapshot_version) or {}
+    else:
+        effective = roles_service.effective_config(conn, role_slug) or {}
+    # v1.60：在 run 创建瞬间冻结沙箱策略（限额/网络/来源），后续执行只读快照。
+    try:
+        from ..sandbox import policy as sandbox_policy
+        policy_task = tasks_service.get(conn, task_id) if task_id else None
+        effective["sandbox_policy"] = sandbox_policy.as_dict(
+            sandbox_policy.resolve_for_run(effective, policy_task))
+    except Exception:  # noqa: BLE001 —— 策略解析失败不阻断建 run；spawn 时会再解析
+        pass
+    payload = jdumps(effective)
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    conn.execute(
+        "INSERT OR IGNORE INTO config_snapshots (digest, payload_json, created_at) VALUES (?,?,?)",
+        (digest, payload, now_iso()),
+    )
+
+    rid = new_id()
+    worktree = _worktree_path(rid)
+    log_path = _log_path(role_slug, rid)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    if not log_path.exists():
+        log_path.write_text(
+            f"# run {rid}  role={role_slug}  task={task_id}  "
+            f"cycle={effective_cycle or '-'}  started={now_iso()}\n", encoding="utf-8")
+    # #340 #337: performance/soak attribution follows the snapshot the run
+    # actually read; only a legacy/unpinned run falls back to the live active
+    # evolution version.
+    active_version = conn.execute(
+        "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
+        "AND status='active' ORDER BY version DESC LIMIT 1",
+        (role_slug,)).fetchone()
+    role_space_version = (
+        snapshot_version if snapshot_version is not None
+        else (int(active_version["version"]) if active_version else None))
+    working_set_hash = None
+    try:
+        working_set_hash = role_space.working_set(conn, role_slug)["hash"]
+    except Exception:  # noqa: BLE001 —— 工作集计算失败不应阻断 run
+        pass
 
     initial_status = "failed" if snapshot_error else "created"
     conn.execute(

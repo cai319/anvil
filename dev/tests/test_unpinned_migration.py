@@ -117,6 +117,9 @@ def test_migration_seals_initial_snapshot_and_marks_legacy_unpinned(tmp_path):
 
     conn = db.connect(path)
     try:
+        # The startup seal is a services-layer entry point (the db layer must
+        # not import services); app startup calls it after schema init.
+        role_space.ensure_initial_published_snapshots(conn)
         # 1. Migration sealed the currently effective content as an initial
         #    published snapshot before the pinned read path opens.
         pointer = conn.execute(
@@ -180,6 +183,7 @@ def test_migration_seal_works_with_strategy_publishing_off(tmp_path, monkeypatch
 
     conn = db.connect(path)
     try:
+        role_space.ensure_initial_published_snapshots(conn)
         pointer = conn.execute(
             "SELECT version, manifest_digest FROM role_publish_pointers "
             "WHERE role_slug='alpha'").fetchone()
@@ -210,6 +214,7 @@ def test_migration_does_not_reseal_an_already_published_role(tmp_path):
 
     conn = db.connect(path)
     try:
+        role_space.ensure_initial_published_snapshots(conn)
         first = dict(conn.execute(
             "SELECT * FROM role_publish_pointers WHERE role_slug='alpha'"
         ).fetchone())
@@ -223,6 +228,7 @@ def test_migration_does_not_reseal_an_already_published_role(tmp_path):
 
     conn = db.connect(path)
     try:
+        role_space.ensure_initial_published_snapshots(conn)
         second = dict(conn.execute(
             "SELECT * FROM role_publish_pointers WHERE role_slug='alpha'"
         ).fetchone())
@@ -237,7 +243,9 @@ def test_migration_does_not_reseal_an_already_published_role(tmp_path):
         conn.close()
 
 
-def test_new_workflow_after_migration_uses_the_sealed_pinned_map(tmp_path):
+def test_new_workflow_after_migration_uses_the_sealed_pinned_map(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", True)
     path = str(tmp_path / "new.db")
     conn = db.connect(path)
     try:
@@ -248,6 +256,7 @@ def test_new_workflow_after_migration_uses_the_sealed_pinned_map(tmp_path):
 
     conn = db.connect(path)
     try:
+        role_space.ensure_initial_published_snapshots(conn)
         _task(conn, "T-NEW")
         wf = wf_service.create_workflow(conn, "T-NEW", WF_ALPHA)
         row = conn.execute(

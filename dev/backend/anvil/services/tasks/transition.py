@@ -655,7 +655,8 @@ def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
     try:
         from .. import rsi_completion_path
         rsi_completion_path.observe_task_done(
-            conn, tid, source=rsi_source, trigger="task_done", actor=actor)
+            conn, tid, source=rsi_source, trigger="task_done", actor=actor,
+            completion_key=completion_key)
     except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
         pass
     notify_downstream(conn, tid)  # 完成后 @提及下游角色，触发交接
@@ -1277,7 +1278,8 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     conn.execute("DELETE FROM action_cards WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM events WHERE task_id=?", (tid,))
     # RSI observation identity is task-scoped: no dangling business keys.
-    conn.execute("DELETE FROM rsi_observations WHERE task_id=?", (tid,))
+    from .. import rsi as rsi_service
+    rsi_service.purge_observations_for_task(conn, tid, commit=False)
     # 观测记录随任务清理（含 task_id 为空、仅 run 归属的历史行）。
     conn.execute(
         "DELETE FROM run_subagents WHERE task_id=? OR run_id IN "

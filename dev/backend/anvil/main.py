@@ -41,6 +41,7 @@ from .services import human_todos as human_todos_service
 from .services import knowledge_harvest as knowledge_harvest_service
 from .services import ledger as ledger_service
 from .services import mentions as mentions_service
+from .services import role_space as role_space_service
 from .services import roles as roles_service
 from .services import runs as runs_service
 from .services import sandbox as sandbox_service
@@ -328,6 +329,14 @@ def create_app(
         roles_service.ensure_onboarding(_init)
     # 跨平台/迁移修复：数据库里的角色 home_path 可能来自旧系统（如 macOS → Windows）。
     roles_service.repair_home_paths(_init)
+    # #339: seal each Role's currently effective content as its initial published
+    # snapshot before the pinned read path opens. This is a services-layer entry
+    # point so the db layer never imports services; a partial failure leaves the
+    # marker unset and retries on the next startup.
+    try:
+        role_space_service.ensure_initial_published_snapshots(_init)
+    except Exception:  # noqa: BLE001 —— a seal failure must not prevent startup
+        logger.exception("initial role snapshot seal failed")
     # 旧角色可能早于每日复盘功能创建；启动时为所有启用角色补齐/迁移 reminder。
     roles_service.ensure_daily_review_reminders(_init)
     # 为尚未结束的顶层任务补齐知识收割提醒（历史 done 任务不追溯，避免自动消耗 token）。

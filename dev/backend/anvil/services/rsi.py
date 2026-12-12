@@ -218,6 +218,30 @@ def _business_key_label(role: str, task_id: str, completion_key: str) -> str:
                       separators=(",", ":"))
 
 
+def purge_observations_for_task(conn: sqlite3.Connection, task_id: str, *,
+                                commit: bool = True) -> int:
+    """Drop task-scoped observation identities (task deletion cascade).
+
+    ``rsi_observations`` is owned by this module; other services must call this
+    seam instead of issuing their own DELETE.
+    """
+    cur = conn.execute(
+        "DELETE FROM rsi_observations WHERE task_id=?", (str(task_id),))
+    if commit:
+        conn.commit()
+    return cur.rowcount
+
+
+def purge_observations_for_role(conn: sqlite3.Connection, role: str, *,
+                                commit: bool = True) -> int:
+    """Drop a Role's observation identities before the Role row is deleted."""
+    cur = conn.execute(
+        "DELETE FROM rsi_observations WHERE role_slug=?", (str(role),))
+    if commit:
+        conn.commit()
+    return cur.rowcount
+
+
 def _observe_role(conn: sqlite3.Connection, *, task_id: str, role: str,
                   trigger: str, key: str, source: str,
                   extra: dict | None = None) -> dict:
@@ -477,7 +501,7 @@ def soak_check(conn: sqlite3.Connection, role: str, version: int, *,
     if not enabled() or not bool(getattr(config, "ROLE_RSI_AUTO_ROLLBACK", False)):
         return {"action": "hold", "reason": "disabled"}
     from . import role_space
-    pointer = role_space._publish_pointer(conn, role)
+    pointer = role_space.publish_pointer(conn, role)
     if pointer is None:
         return {"action": "hold", "reason": "no publish pointer"}
     watched = int(version)
@@ -944,14 +968,16 @@ def _verify_approval_digests(conn: sqlite3.Connection, candidate: dict,
                              eval_row) -> None:
     """#342: reject an approval whose baseline/candidate/suite/config drifted.
 
-    Legacy evaluations that predate digest binding (empty ``baseline_digest``)
-    remain applyable; a bound evaluation must be complete and match the Role's
-    current immutable baseline and candidate snapshot.
+    An evaluation without digest binding predates the staleness contract and
+    cannot prove what it measured, so it fails closed and requires
+    re-evaluation instead of silently applying.
     """
     from . import eval_suite, role_space
     baseline_digest = str(eval_row["baseline_digest"] or "")
     if not baseline_digest:
-        return
+        raise StaleApproval(
+            "approval was recorded without digest binding; "
+            "re-evaluate before applying")
     candidate_digest = str(eval_row["candidate_digest"] or "")
     suite_digest = str(eval_row["suite_digest"] or "")
     config_digest = str(eval_row["eval_config_digest"] or "")

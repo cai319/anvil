@@ -884,6 +884,7 @@ def test_phase_domains_preserve_order_and_budget(tmp_path, monkeypatch):
         "reap_context_slots",
         "mention_delivery",
         "cleanup_workspaces",
+        "cleanup_run_homes",
         "cleanup_sandbox",
         "self_heal",
         "human_todo_sync",

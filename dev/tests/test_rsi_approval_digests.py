@@ -277,6 +277,42 @@ def test_reevaluation_after_baseline_change_rebinds_and_applies(
         conn.close()
 
 
+def test_legacy_digest_unbound_approval_is_rejected_fail_closed(
+        tmp_path, monkeypatch):
+    """An approval that predates digest binding must not silently bypass
+    staleness checks; it requires re-evaluation."""
+    _suite(tmp_path, monkeypatch)
+    conn = db.connect(str(tmp_path / "legacy.db"))
+    try:
+        _seed(conn)
+        baseline = role_space.snapshot(
+            conn, "bind-role", kind="evolution", source="baseline",
+            status="active")
+        cand = _candidate(conn)
+        cand_ver = rsi.candidate_version_snapshot(conn, cand["id"])
+        report = _evaluate(conn, cand["id"], cand_ver["version"],
+                           baseline["version"])
+        assert report["verdict"] == "promote"
+
+        # Simulate a pre-#342 evaluation row: no digest binding was recorded.
+        conn.execute(
+            "UPDATE eval_runs SET baseline_digest='', candidate_digest='', "
+            "suite_digest='', eval_config_digest='' WHERE id=?",
+            (report["run_id"],))
+        conn.commit()
+
+        with pytest.raises(rsi.StaleApproval, match="re-evaluat"):
+            rsi.promote_candidate(conn, cand["id"], actor="human")
+
+        # Fail closed: the stale approval is not consumed and no edit applied.
+        assert proposals.get_candidate(conn, cand["id"])["status"] == "pending"
+        principles = (config.AGENTS_DIR / "bind-role"
+                      / "PRINCIPLES.md").read_text(encoding="utf-8")
+        assert "提交前必须跑验收" not in principles
+    finally:
+        conn.close()
+
+
 def test_hidden_eval_material_never_enters_role_prompt(tmp_path, monkeypatch):
     sentinel = "HIDDEN-EVAL-7f3a"
     _suite(tmp_path, monkeypatch, sentinel=sentinel)
