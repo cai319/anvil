@@ -82,6 +82,8 @@ from .migrations import (
     _migrate_run_recovery_v1,
     _migrate_run_snapshot_pin_v1,
     _migrate_workflow_snapshot_map_v1,
+    _migrate_role_initial_publish_v1,
+    _migrate_unpinned_legacy_v1,
     _migrate_runtime_canary_v162,
     _migrate_runtime_canary_v170,
     _migrate_sandbox_jobs_v160,
@@ -513,6 +515,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_role_publish_rollback_v1(conn)
     # #342: approval/evaluation digest binding (baseline/candidate/suite/config).
     _migrate_eval_digest_binding_v1(conn)
+    # #339: seal each Role's current content as its initial published snapshot
+    # before the pinned read path opens, then label unreproducible legacy rows.
+    _migrate_role_initial_publish_v1(conn)
+    _migrate_unpinned_legacy_v1(conn)
     _migrate_clarification_v1(conn)
     _migrate_lobby_indexes_v1(conn)
     _migrate_sandbox_v160(conn)

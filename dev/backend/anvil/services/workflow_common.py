@@ -196,6 +196,12 @@ def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
     d["definition"] = jloads(d.get("definition_json") or "{}", {})
     # #338: expose the fixed role -> published snapshot map as a dict.
     d["role_snapshot_map"] = jloads(d.get("role_snapshot_map"), None)
+    # #339: expose the explicit attribution state. Legacy rows migrated before
+    # the column existed, or pre-#338 rows with no map, read as `unpinned`.
+    if d.get("role_snapshot_status") is None:
+        from . import role_space
+        d["role_snapshot_status"] = role_space.workflow_snapshot_status(
+            d["role_snapshot_map"])
     d["steps"] = _steps(conn, wid)
     # Flag off makes accepts_task inert everywhere: the API must not advertise
     # an acceptance step while approval still follows the old review path.

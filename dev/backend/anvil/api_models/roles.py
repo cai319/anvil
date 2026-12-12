@@ -136,6 +136,8 @@ class RoleEvaluationAggregateOut(RoleEvaluationScoreOut):
     ui_enabled: bool = False
     since: str | None = None
     until: str | None = None
+    # #339: diagnostic/unpinned samples excluded at the query seam.
+    excluded_unpinned: int = 0
     insufficient_sample: bool = False
     by_policy_kind: dict[str, RoleEvaluationScoreOut] = Field(
         default_factory=dict)

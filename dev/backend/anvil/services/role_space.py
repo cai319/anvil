@@ -28,6 +28,12 @@ MANIFEST_HASH_NAME = "manifest.sha256"
 # CAS-protected pointer.
 PUBLISHED_KIND = "published"
 
+#: Snapshot attribution states recorded on runs, workflows and evaluations.
+#: ``unpinned`` is a diagnostic/migration state and never evidence.
+SNAPSHOT_PINNED = "pinned"
+SNAPSHOT_UNPINNED = "unpinned"
+SNAPSHOT_UNAVAILABLE = "unavailable"
+
 # Distinguishes "caller omitted the expected pointer" (read it at entry) from
 # "caller expects the pointer to be empty" (first publish).
 _UNSET = object()
@@ -392,20 +398,20 @@ def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
     pointer is CAS-switched, so a failed publish leaves the previous pointer
     usable and never exposes a half-reference. ``expected_version`` defaults to
     the pointer read at entry; pass it explicitly to reject a stale publish.
+
+    This is the human/administrative freeze of existing content (#331), not a
+    Strategy-candidate apply. The ``role_rsi_strategy_publishing`` gate (#333)
+    lives on the candidate/direct-Strategy-write entries; gating this entry
+    would block the migration baseline and the draft-vs-publish workflow.
     """
     row = _role_row(conn, slug)
     if row is None:
         raise ValueError(f"role not found: {slug}")
     # #343: an operator "stop publishing" switch refuses new publishes without
-    # terminating or switching any in-flight workflow.
+    # terminating or switching any in-flight workflow. This is independent of
+    # the #333 Strategy-candidate gate, which lives on the candidate entries.
     from . import operations
     operations.guard_publishing(conn, role=slug, entry="role_space.publish")
-    # Strategy publishing is off by default; refuse at the publish entry
-    # before creating a version or moving the pointer (#333).
-    from . import rsi as rsi_service
-    rsi_service.guard_strategy_publishing(
-        conn, role=slug, entry="role_space.publish",
-        targets=["role_snapshot"])
     current = _publish_pointer(conn, slug)
     expected = (int(current["version"]) if current is not None else None) \
         if expected_version is _UNSET else (
@@ -757,6 +763,61 @@ def pin_workflow_map(conn: sqlite3.Connection, role_slugs) -> dict:
             "status": "pinned",
         }
     return out
+
+
+def workflow_snapshot_status(snapshot_map: dict | None) -> str:
+    """Attribution state of a workflow from its fixed role map.
+
+    A workflow with no fixed map, or with no pinned entry, is ``unpinned``: its
+    runs may finish on the legacy live path but are not evidence. A workflow
+    with at least one pinned entry is ``pinned``; individual Roles that were
+    never published remain explicit ``unpinned`` entries in the map, and their
+    runs are caught by the per-run status.
+    """
+    if not snapshot_map:
+        return SNAPSHOT_UNPINNED
+    if any(str(entry.get("status") or "") == SNAPSHOT_PINNED
+           for entry in snapshot_map.values() if isinstance(entry, dict)):
+        return SNAPSHOT_PINNED
+    return SNAPSHOT_UNPINNED
+
+
+def seal_initial_published_snapshots(conn: sqlite3.Connection, *,
+                                     actor: str = "migration") -> dict:
+    """Seal each Role's currently effective content as its initial snapshot.
+
+    This is the one-time migration operation that must run *before* the pinned
+    read path opens for new workflows. Roles that already have a publish pointer
+    are left untouched: a later human edit must never be re-published silently
+    by a migration retry. Failures are reported per Role, not fatal, so one
+    unreadable Role does not block sealing the rest.
+
+    The migration seals content that is *already effective*, not a new Strategy
+    candidate: ``publish`` is the administrative freeze seam, so the #333
+    candidate gate does not apply here.
+    """
+    sealed: list[dict] = []
+    skipped: list[str] = []
+    failed: list[dict] = []
+    rows = conn.execute("SELECT slug FROM roles ORDER BY slug").fetchall()
+    for row in rows:
+        slug = str(row["slug"])
+        if _publish_pointer(conn, slug) is not None:
+            skipped.append(slug)
+            continue
+        try:
+            result = publish(
+                conn, slug, actor=actor,
+                note="initial published snapshot (migration)")
+        except Exception as exc:  # noqa: BLE001 — one Role must not block the rest
+            failed.append({"role": slug, "error": str(exc)})
+            continue
+        sealed.append({
+            "role": slug,
+            "version": int(result["version"]),
+            "manifest_digest": result["manifest_digest"],
+        })
+    return {"sealed": sealed, "skipped": skipped, "failed": failed}
 
 
 def resolve_run_snapshot(conn: sqlite3.Connection, slug: str, *,

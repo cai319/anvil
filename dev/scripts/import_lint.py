@@ -96,6 +96,10 @@ LEGACY_IMPORTS: tuple[AllowRule, ...] = (
         "anvil.workflow_payload", "anvil.services.weights", True,
         "weight normalization is delegated to services without importing the package",
     ),
+    AllowRule(
+        "anvil.db.migrations", "anvil.services.role_space", True,
+        "one-time initial publish seal (#339) reuses the role-space writer",
+    ),
 )
 
 

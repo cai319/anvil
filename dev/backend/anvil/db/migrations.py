@@ -2182,6 +2182,74 @@ def _migrate_workflow_snapshot_map_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _workflow_status_from_map(raw_map: str | None) -> str:
+    """Attribution state of an existing workflow row (#339)."""
+    if not raw_map:
+        return "unpinned"
+    try:
+        snapshot_map = json.loads(raw_map)
+    except (TypeError, ValueError):
+        return "unpinned"
+    if not isinstance(snapshot_map, dict):
+        return "unpinned"
+    for entry in snapshot_map.values():
+        if isinstance(entry, dict) and entry.get("status") == "pinned":
+            return "pinned"
+    return "unpinned"
+
+
+def _migrate_role_initial_publish_v1(conn: sqlite3.Connection) -> None:
+    """#339: seal each Role's currently effective content before pinning opens.
+
+    Runs once, before the pinned read path is enabled for new workflows; Roles
+    that already have a publish pointer are never re-sealed. Idempotent and does
+    not bump ``SCHEMA_VERSION``.
+    """
+    if _setting(conn, "schema.role_initial_publish_v1"):
+        return
+    from ..services import role_space  # lazy: avoid db -> services import cycle
+
+    result = role_space.seal_initial_published_snapshots(
+        conn, actor="migration")
+    if result["failed"]:
+        # Leave the marker unset so the seal is retried on the next startup:
+        # the pinned read path must not open while a Role is unsealed.
+        logger.warning(
+            "initial role snapshot seal failed for %d role(s): %s",
+            len(result["failed"]),
+            ", ".join(item["role"] for item in result["failed"]))
+    else:
+        _set_setting(conn, "schema.role_initial_publish_v1", "1")
+    conn.commit()
+
+
+def _migrate_unpinned_legacy_v1(conn: sqlite3.Connection) -> None:
+    """#339: mark pre-existing records that cannot be reproduced as ``unpinned``.
+
+    Legacy workflows get an explicit state, never a fabricated role map, and
+    existing runs/evaluations are labelled instead of being backfilled with
+    today's files or digests. Idempotent; no ``SCHEMA_VERSION`` bump.
+    """
+    if _setting(conn, "schema.unpinned_legacy_v1"):
+        return
+    _add_column(conn, "workflows", "role_snapshot_status TEXT")
+    _add_column(conn, "role_evaluations", "role_snapshot_status TEXT")
+    for row in conn.execute(
+            "SELECT id, role_snapshot_map FROM workflows "
+            "WHERE role_snapshot_status IS NULL").fetchall():
+        conn.execute(
+            "UPDATE workflows SET role_snapshot_status=? WHERE id=?",
+            (_workflow_status_from_map(row["role_snapshot_map"]), row["id"]))
+    conn.execute(
+        "UPDATE runs SET role_snapshot_status='unpinned' "
+        "WHERE role_snapshot_status IS NULL")
+    conn.execute(
+        "UPDATE role_evaluations SET role_snapshot_status='unpinned' "
+        "WHERE role_snapshot_status IS NULL")
+    _set_setting(conn, "schema.unpinned_legacy_v1", "1")
+    conn.commit()
+
+
 def _migrate_lobby_indexes_v1(conn: sqlite3.Connection) -> None:
     """任务大厅热路径索引：每任务最新 workflow / 每角色最新 run（幂等）。"""
     conn.execute(

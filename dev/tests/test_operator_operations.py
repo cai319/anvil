@@ -37,12 +37,6 @@ WF_BETA = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _strategy_publishing(monkeypatch):
-    # Setting up a published snapshot in these tests needs the #333 gate open.
-    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
-
-
 def _seed_role(conn, slug: str = "alpha", body: str = "v1", *,
                rsi: bool = False) -> None:
     definition: dict = {"runtime": {"id": "claude-code"}}
