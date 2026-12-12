@@ -194,6 +194,8 @@ def get_workflow(conn: sqlite3.Connection, wid: str) -> dict | None:
         return None
     d = dict(r)
     d["definition"] = jloads(d.get("definition_json") or "{}", {})
+    # #338: expose the fixed role -> published snapshot map as a dict.
+    d["role_snapshot_map"] = jloads(d.get("role_snapshot_map"), None)
     d["steps"] = _steps(conn, wid)
     # Flag off makes accepts_task inert everywhere: the API must not advertise
     # an acceptance step while approval still follows the old review path.

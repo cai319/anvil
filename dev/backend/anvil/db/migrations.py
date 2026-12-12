@@ -2150,6 +2150,20 @@ def _migrate_run_snapshot_pin_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_workflow_snapshot_map_v1(conn: sqlite3.Connection) -> None:
+    """#338: persist a workflow's fixed ``role -> published snapshot`` map.
+
+    Additive column only; legacy workflows keep NULL (no fixed map) and keep
+    resolving the publish pointer per run. Idempotent; no ``SCHEMA_VERSION``
+    bump.
+    """
+    if _setting(conn, "schema.workflow_snapshot_map_v1"):
+        return
+    _add_column(conn, "workflows", "role_snapshot_map TEXT")
+    _set_setting(conn, "schema.workflow_snapshot_map_v1", "1")
+    conn.commit()
+
+
 def _migrate_lobby_indexes_v1(conn: sqlite3.Connection) -> None:
     """任务大厅热路径索引：每任务最新 workflow / 每角色最新 run（幂等）。"""
     conn.execute(

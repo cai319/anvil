@@ -206,6 +206,7 @@ def _wake_answered_decision(conn, request: Request, decision: dict,
     if run is None and role:
         created = runs_service.create_run(
             conn, role, decision["task_id"],
+            workflow_id=decision.get("workflow_id"),
             slice_key=decision.get("cycle_key"), origin="mention")
         run = conn.execute(
             "SELECT * FROM runs WHERE id=?", (created["id"],)).fetchone()
