@@ -203,16 +203,21 @@ def test_eval_worker_consumes_queued_run(tmp_path, monkeypatch):
                 "<!-- ANVIL:CHARTER:BEGIN -->\nC\n<!-- ANVIL:CHARTER:END -->\n"
                 "<!-- ANVIL:STRATEGY:BEGIN -->\nCANDIDATE\n"
                 "<!-- ANVIL:STRATEGY:END -->\n").encode("utf-8")})
-        eval_suite.create_suite("s1")
+        eval_suite.create_suite(
+            "s1", gate="promotion", primary_metric="first_pass_acceptance",
+            guardrails={"max_cost_ratio": 1.5})
         for i in range(8):
             item = _item()
-            item.update(item_id=f"R-IN-{i}", split="held_in",
-                        family=f"repo:a;mech:{i}")
+            item.update(
+                item_id=f"R-IN-{i}", split="held_in",
+                family=("success", "failure", "rework", "handoff")[i % 4],
+                knowledge_should_fire=True)
             eval_suite.add_item("s1", item)
         for i in range(8):
             item = _item()
             item.update(item_id=f"R-OUT-{i}", split="held_out",
-                        family=f"repo:b;mech:{i}")
+                        family="negative_transfer",
+                        knowledge_should_fire=False)
             eval_suite.add_item("s1", item)
         eval_suite.freeze("s1")
         monkeypatch.setattr(runtime_service, "load_definitions", lambda: {

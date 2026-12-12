@@ -16,7 +16,7 @@ from pathlib import Path
 from .. import config, run_status
 from ..util import now_iso
 from . import ledger
-from . import rsi_operators
+from . import knowledge_guard, rsi_operators
 
 OBS_EVENT = "rsi.observation"
 SEED_EVENT = "rsi.harvest_seed"
@@ -161,10 +161,28 @@ def _default_completion_key(conn: sqlite3.Connection, task_id: str) -> str:
     return str(row["updated_at"] if row else now_iso())
 
 
+def _business_key_label(role: str, task_id: str, completion_key: str) -> str:
+    """Canonical encoding of the business key; never a delimited join.
+
+    ``role``/``task_id``/``completion_key`` are arbitrary text, so a plain
+    ``"a|b|c"`` join could alias two different tuples. This label is fed to a
+    hash only as an index key; identity lives in ``rsi_observations``.
+    """
+    return json.dumps([role, task_id, completion_key], ensure_ascii=False,
+                      separators=(",", ":"))
+
+
 def _observe_role(conn: sqlite3.Connection, *, task_id: str, role: str,
                   trigger: str, key: str, source: str,
                   extra: dict | None = None) -> dict:
-    label = f"{role}|{task_id}|{trigger}|{key}"
+    key = str(key)
+    existing = conn.execute(
+        "SELECT event_id FROM rsi_observations "
+        "WHERE role_slug=? AND task_id=? AND completion_key=?",
+        (role, task_id, key)).fetchone()
+    if existing is not None:
+        return {"role": role, "event_id": int(existing["event_id"]),
+                "created": False}
     payload = {
         "role": role,
         "task_id": task_id,
@@ -175,9 +193,16 @@ def _observe_role(conn: sqlite3.Connection, *, task_id: str, role: str,
     }
     if extra:
         payload.update(extra)
-    return _emit_once(
+    result = _emit_once(
         conn, OBS_EVENT, task_id=task_id, role=role, trigger=trigger, key=key,
-        payload=payload, source="rsi_observation", source_id=_stable_id(label))
+        payload=payload, source="rsi_observation",
+        source_id=_stable_id(_business_key_label(role, task_id, key)))
+    conn.execute(
+        "INSERT OR IGNORE INTO rsi_observations "
+        "(role_slug, task_id, completion_key, event_id, created_at) "
+        "VALUES (?,?,?,?,?)",
+        (role, task_id, key, int(result["event_id"]), now_iso()))
+    return result
 
 
 def _seed_role(conn: sqlite3.Connection, *, task_id: str, role: str, key: str) -> dict:
@@ -954,6 +979,14 @@ def _ingest_knowledge(conn: sqlite3.Connection, role: str, cycle: str,
         if rsi_operators.contains_forbidden(body):
             errors.append(f"knowledge[{idx}] contains a forbidden instruction")
             continue
+        # #334: generated knowledge crosses the same untrusted-data boundary as
+        # retrieved knowledge. Charter overrides and tool/permission grants are
+        # never written as cards.
+        if not knowledge_guard.is_safe(body):
+            errors.append(
+                f"knowledge[{idx}] contains a prompt-injection instruction: "
+                + ",".join(knowledge_guard.injection_reasons(body)))
+            continue
         digest = hashlib.sha1(body.encode("utf-8")).hexdigest()[:10]
         path = (f"notes/memory/cards/rsi-{_safe_segment(cycle)}-{idx}-{digest}.md")
         _write_card(
@@ -985,6 +1018,12 @@ def _ingest_edits(conn: sqlite3.Connection, role: str, cycle: str,
     for edit in direct:
         try:
             content = str(edit["content_md"])
+            if not knowledge_guard.is_safe(content):
+                errors.append(
+                    f"apply {edit['operator']}: contains a prompt-injection "
+                    "instruction: "
+                    + ",".join(knowledge_guard.injection_reasons(content)))
+                continue
             _write_card(
                 conn, role, edit["path"], content, cycle_id=cycle,
                 title=content.strip().splitlines()[0][:80] if content.strip() else None,
@@ -1444,9 +1483,15 @@ def status(conn: sqlite3.Connection, role: str) -> dict:
         suite_status = eval_suite.status(suite_id)
         suite_ready = bool(suite_status.get("ready"))
         suite_counts = suite_status.get("counts")
+        suite_gate = suite_status.get("gate")
+        promotion_qualified = bool(suite_status.get("qualified"))
+        shadow_only = bool(suite_status.get("shadow_only", True))
     except (ValueError, OSError):
         suite_ready = False
         suite_counts = None
+        suite_gate = None
+        promotion_qualified = False
+        shadow_only = True
     if health == "ok" and not suite_ready:
         # Evaluation is the admission gate; without a ready suite no candidate
         # can be proven, so the role's RSI loop is degraded even if reflection
@@ -1487,6 +1532,9 @@ def status(conn: sqlite3.Connection, role: str) -> dict:
             "suite_id": suite_id,
             "suite_ready": suite_ready,
             "suite_counts": suite_counts,
+            "suite_gate": suite_gate,
+            "promotion_qualified": promotion_qualified,
+            "shadow_only": shadow_only,
             "queued_evals": queued_evals,
             "blocked_candidates": blocked_candidates,
             "unverified_applied": unverified_applied,
@@ -1494,6 +1542,13 @@ def status(conn: sqlite3.Connection, role: str) -> dict:
         },
         "next_due": due(conn, role),
     }
+    # #336: completion-path RSI observability must be visible, not a taboo.
+    try:
+        from . import rsi_completion_path
+        result["completion_overhead"] = rsi_completion_path.summary(
+            conn, role=role)
+    except Exception:  # noqa: BLE001 —— 观测面不可用不应阻断状态面
+        pass
     # REE-SHADOW-4 / REE-READ-4: read-only redacted evaluations for ``rsi show``.
     # Only aggregate trends; per-task scores, human comments and rater identity
     # are never selected. Never feeds soak / promotion / rollback / readiness.

@@ -1233,6 +1233,25 @@ CREATE INDEX IF NOT EXISTS idx_role_evaluation_annotations_eval
     ON role_evaluation_annotations(evaluation_id, created_at);
 """
 
+# RSI observation business-key identity (#332 / v1.85.1). The observation stays
+# the `rsi.observation` event; this table is the unique identity
+# `(role, task, completion_key)` so retries/repeated closeout cannot inflate
+# evidence. Event source ids remain indexes only. Created idempotently by
+# ``_migrate_rsi_observations_v1`` (backfills legacy observations); no
+# SCHEMA_VERSION bump.
+RSI_OBSERVATIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS rsi_observations (
+    role_slug      TEXT NOT NULL,
+    task_id        TEXT NOT NULL,
+    completion_key TEXT NOT NULL,
+    event_id       INTEGER NOT NULL,
+    created_at     TEXT NOT NULL,
+    PRIMARY KEY (role_slug, task_id, completion_key)
+);
+CREATE INDEX IF NOT EXISTS idx_rsi_observations_event
+    ON rsi_observations(event_id);
+"""
+
 # FTS5 is M4 (memory search); create it now if the build supports it, otherwise
 # search degrades to LIKE.
 FTS_SCHEMA = (

@@ -59,6 +59,10 @@ class EvolutionPhases:
         if not rsi_service.enabled():
             return
         rsi_service.reap_reflections(conn)
+        # #336: retry completion observations that degraded to the audit
+        # backlog instead of blocking task delivery.
+        from ..services import rsi_completion_path
+        rsi_completion_path.drain_backlog(conn)
 
     def _rsi_soak(self, conn) -> None:
         from ..services import rsi as rsi_service

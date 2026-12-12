@@ -274,23 +274,36 @@ def test_candidate_version_uses_base_not_working_set(tmp_path):
         conn.close()
 
 
-def _suite_item(i: int, split: str) -> dict:
+_PROMOTION_FAMILIES = ("success", "failure", "rework", "handoff")
+
+
+def _suite_item(i: int, split: str, family: str) -> dict:
     return {
-        "item_id": f"I-{split}-{i}", "split": split, "family": f"fam-{split}",
+        "item_id": f"I-{split}-{i}", "split": split, "family": family,
+        "knowledge_should_fire": family != "negative_transfer",
         "prompt": {"task_title": f"t{i}"},
         "verifier": {"checks": [{"id": "c", "cmd": "true",
                                  "expect_exit": 0, "weight": 1}]},
     }
 
 
+def _promotion_suite(suite_id: str) -> None:
+    eval_suite.create_suite(
+        suite_id, gate="promotion", primary_metric="first_pass_acceptance",
+        guardrails={"max_cost_ratio": 1.5})
+    for i in range(8):
+        eval_suite.add_item(
+            suite_id,
+            _suite_item(i, "held_in", _PROMOTION_FAMILIES[i % 4]))
+    for i in range(8):
+        eval_suite.add_item(
+            suite_id, _suite_item(100 + i, "held_out", "negative_transfer"))
+    eval_suite.freeze(suite_id)
+
+
 def test_eval_promote_is_required_before_pending(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "ROLE_EVAL_DIR", tmp_path / "eval")
-    eval_suite.create_suite("ready")
-    for i in range(8):
-        eval_suite.add_item("ready", _suite_item(i, "held_in"))
-    for i in range(8):
-        eval_suite.add_item("ready", _suite_item(i, "held_out"))
-    eval_suite.freeze("ready")
+    _promotion_suite("ready")
     conn = db.connect(str(tmp_path / "promote-eval.db"))
     try:
         _seed(conn)
@@ -309,6 +322,67 @@ def test_eval_promote_is_required_before_pending(tmp_path, monkeypatch):
             (cand["id"],)).fetchone()
         assert row["status"] == "pending"
         assert row["eval_id"] == report["run_id"]
+    finally:
+        conn.close()
+
+
+def test_smoke_suite_gain_stays_shadow_only(tmp_path, monkeypatch):
+    """8+8 smoke can measure a gain but never qualifies a production pilot."""
+    monkeypatch.setattr(config, "ROLE_EVAL_DIR", tmp_path / "eval")
+    eval_suite.create_suite("smoke")  # default gate: startup smoke
+    for i in range(8):
+        eval_suite.add_item("smoke", _suite_item(i, "held_in", f"fam-{i}"))
+    for i in range(8):
+        eval_suite.add_item(
+            "smoke", _suite_item(100 + i, "held_out", f"fam-{100 + i}"))
+    eval_suite.freeze("smoke")
+    conn = db.connect(str(tmp_path / "shadow-eval.db"))
+    try:
+        _seed(conn)
+        cand = proposals.create_candidate(conn, "rsi-role", cycle_id="C-1",
+                                          edits=[_edit()])
+        proposals.transition_candidate(conn, cand["id"], "evaluating")
+        report = role_eval.evaluate(
+            conn, role_slug="rsi-role", suite_id="smoke",
+            candidate_version=2, baseline_version=1,
+            candidate_id=cand["id"],
+            replay_fn=lambda item, version: {
+                "score": 1.0 if version == 2 else 0.5})
+        assert report["verdict"] == "inconclusive"
+        assert report["reason"] == "suite_not_qualified"
+        assert report["integrity"]["promotion_qualified"] is False
+        row = conn.execute(
+            "SELECT status FROM proposals WHERE id=?",
+            (cand["id"],)).fetchone()
+        assert row["status"] == "inconclusive"
+    finally:
+        conn.close()
+
+
+def test_status_reports_shadow_only_until_a_qualified_suite_exists(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ROLE_EVAL_DIR", tmp_path / "eval")
+    monkeypatch.setattr(config, "ROLE_RSI_EVAL_SUITE", "smoke")
+    eval_suite.create_suite("smoke")
+    for i in range(8):
+        eval_suite.add_item("smoke", _suite_item(i, "held_in", f"fam-{i}"))
+    for i in range(8):
+        eval_suite.add_item(
+            "smoke", _suite_item(100 + i, "held_out", f"fam-{100 + i}"))
+    eval_suite.freeze("smoke")
+    conn = db.connect(str(tmp_path / "shadow-status.db"))
+    try:
+        _seed(conn)
+        shadow = rsi.status(conn, "rsi-role")["evaluation"]
+        assert shadow["suite_gate"] == "smoke"
+        assert shadow["promotion_qualified"] is False
+        assert shadow["shadow_only"] is True
+        monkeypatch.setattr(config, "ROLE_RSI_EVAL_SUITE", "promo")
+        _promotion_suite("promo")
+        qualified = rsi.status(conn, "rsi-role")["evaluation"]
+        assert qualified["suite_gate"] == "promotion"
+        assert qualified["promotion_qualified"] is True
+        assert qualified["shadow_only"] is False
     finally:
         conn.close()
 
