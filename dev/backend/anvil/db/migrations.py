@@ -300,6 +300,28 @@ def _migrate_role_evaluations_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_role_publish_v1(conn: sqlite3.Connection) -> None:
+    """#331: CAS-protected publish pointer for immutable role snapshots.
+
+    A human save only writes draft/config history; an explicit publish freezes
+    the currently effective content into an immutable ``role_versions``
+    manifest and moves this pointer with a compare-and-swap. Additive and
+    idempotent; ``SCHEMA_VERSION`` stays 5.
+    """
+    if _setting(conn, "schema.role_publish_v1"):
+        return
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS role_publish_pointers ("
+        "role_slug TEXT PRIMARY KEY, "
+        "version INTEGER NOT NULL, "
+        "manifest_digest TEXT NOT NULL, "
+        "published_at TEXT NOT NULL, "
+        "published_by TEXT, "
+        "FOREIGN KEY(role_slug) REFERENCES roles(slug))")
+    _set_setting(conn, "schema.role_publish_v1", "1")
+    conn.commit()
+
+
 def _migrate_decision_rework_v1(conn: sqlite3.Connection) -> None:
     """v1.83 H9: structured acceptance criteria on reject decisions.
 

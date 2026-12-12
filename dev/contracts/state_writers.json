@@ -102,7 +102,8 @@
     "acceptance_evidence",
     "evidence_releases",
     "role_evaluations",
-    "role_evaluation_annotations"
+    "role_evaluation_annotations",
+    "role_publish_pointers"
   ],
   "schema_version": 1,
   "writers": {
@@ -648,6 +649,27 @@
       "tests": [
         "tests/test_blockage_record.py"
       ]
+    },
+    "role_publish_pointers": {
+      "columns": [
+        "version",
+        "manifest_digest",
+        "published_at",
+        "published_by"
+      ],
+      "fact": "published/effective role snapshot pointer (version + manifest digest); a human save only writes draft/config history",
+      "guard": "immutable manifest persisted and digest-verified before the pointer CAS; exactly one concurrent publish wins; a failed publish leaves the previous pointer usable",
+      "modules": [
+        "anvil.services.role_space"
+      ],
+      "state_columns": [
+        "version"
+      ],
+      "tests": [
+        "tests/test_role_publish.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.role_space.publish"
     }
   }
 }

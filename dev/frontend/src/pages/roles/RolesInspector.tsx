@@ -279,11 +279,46 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
           <section className="role-detail-section">
             <div className="role-section-head">
               <h3>角色空间</h3>
-              <button className="small" onClick={() => ws.setTab("evolution")}>
-                前往演化
-              </button>
+              <div className="toolbar" style={{ gap: "0.4rem" }}>
+                <button
+                  className="small primary"
+                  onClick={async () => {
+                    const ok = await confirmDialog({
+                      title: "发布当前角色内容？",
+                      message: "将把当前生效的角色内容冻结为不可变快照并切换发布指针。"
+                        + "已保存的草稿不会自动发布。",
+                      confirmLabel: "发布",
+                    });
+                    if (ok) await ws.publishRole();
+                  }}
+                >发布当前内容</button>
+                <button className="small" onClick={() => ws.setTab("evolution")}>
+                  前往演化
+                </button>
+              </div>
             </div>
             <div className="role-metrics">
+              <div className="role-metric">
+                <span>已发布生效</span>
+                <strong>
+                  {ws.published ? `v${ws.published.version}` : "未发布"}
+                  {ws.published && (
+                    <small title={ws.published.manifest_digest}>
+                      {ws.published.manifest_digest.replace("sha256:", "").slice(0, 10)}
+                      {" · "}{formatDateTime(ws.published.published_at)}
+                    </small>
+                  )}
+                </strong>
+              </div>
+              <div className="role-metric">
+                <span>已保存草稿（未发布）</span>
+                <strong>
+                  {ws.draft ? `v${ws.draft.version}` : "无草稿"}
+                  {ws.draft && (
+                    <small> {ws.draft.source} · {formatDateTime(ws.draft.created_at)}</small>
+                  )}
+                </strong>
+              </div>
               <div className="role-metric">
                 <span>当前演进版本</span>
                 <strong>
@@ -311,8 +346,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
               </div>
             </div>
             <p className="muted">
-              基本信息页只做摘要。版本切换、配置恢复、导出/导入和批量清理统一在
-              “演化”页处理；配置修订默认不进入演进主视图。
+              “保存”只记录草稿/配置修订，不改变已发布生效版本；显式“发布”才会冻结当前内容并切换发布指针。版本切换、配置恢复、导出/导入和批量清理统一在“演化”页处理；配置修订默认不进入演进主视图。
             </p>
           </section>
         </div>
@@ -367,7 +401,7 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
               <div className="role-metric">
                 <span>演进版本</span>
                 <strong>
-                  {ws.versions.length}
+                  {ws.versions.filter((v) => (v.kind || "evolution") === "evolution").length}
                   <small>
                     {" "}个（配置修订 {ws.configCount} 个
                     {ws.deletedCount > 0 ? `，已清理 ${ws.deletedCount} 条重复` : ""}）
