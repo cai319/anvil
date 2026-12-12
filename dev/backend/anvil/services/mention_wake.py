@@ -236,17 +236,21 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
             prompt=("[anvil:findings]你在任务会话中被 "
                     f"{sender} @：\n{message}\n\n"
                     "请复核/更新问题板 findings；完成后执行 "
-                    "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。"))
+                    "`anvil finding complete --task $ANVIL_TASK_ID --summary \"...\"`。"),
+            # #338: a handoff within a workflow inherits its fixed map.
+            workflow_id=(wf.get("id") if wf else None))
     elif wf is not None or target == roles_service.ONBOARDING_SLUG:
         run = runs_service.create_run(
             conn, target, target_task_id,
             prompt=("[anvil:reply]你在任务会话中被 "
                     f"{sender} @：\n{source_note}{message}\n\n"
                     "请评估该反馈并回复你的判断与依据。"),
+            workflow_id=(wf.get("id") if wf else None),
             slice_key=target_slice, origin="mention")
     else:
         run = runs_service.create_run(
-            conn, target, target_task_id, slice_key=target_slice, origin="mention")
+            conn, target, target_task_id, workflow_id=(wf.get("id") if wf else None),
+            slice_key=target_slice, origin="mention")
     # 回复 run 结束后应回到步骤 run：即使 mode=reuse（同 task+slice），只要
     # 已找到 running step 的 run 也要 arm 回切，而不是只写一条 activity。
     return_run_id = step_run["id"] if step_run else decision.get("current_run_id")

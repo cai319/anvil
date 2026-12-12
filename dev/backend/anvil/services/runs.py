@@ -27,6 +27,41 @@ from . import tasks as tasks_service
 RUN_LOG_TAIL_BYTES = 200_000
 
 
+def _stored_workflow_snapshot_map(
+        conn: sqlite3.Connection, workflow_id: str | None) -> dict | None:
+    if not workflow_id:
+        return None
+    row = conn.execute(
+        "SELECT role_snapshot_map FROM workflows WHERE id=?",
+        (workflow_id,)).fetchone()
+    if row is None:
+        return None
+    return jloads(row["role_snapshot_map"], None)
+
+
+def _inherited_workflow_snapshot_map(
+        conn: sqlite3.Connection, *, workflow_id: str | None,
+        task_id: str | None) -> dict | None:
+    """#338: resolve the workflow map a new run must inherit.
+
+    A step run carries ``workflow_id``; a derived child task (dispatch or
+    delegation) has no workflow of its own but points at the parent workflow.
+    Either way the persisted map is used as-is; the publish pointer is never
+    re-read. A legacy workflow row (NULL map) falls back to the pointer.
+    """
+    if workflow_id:
+        return _stored_workflow_snapshot_map(conn, workflow_id)
+    if not task_id:
+        return None
+    row = conn.execute(
+        "SELECT source_workflow_id, parent_workflow_id FROM tasks WHERE id=?",
+        (task_id,)).fetchone()
+    if row is None:
+        return None
+    parent_wid = row["source_workflow_id"] or row["parent_workflow_id"]
+    return _stored_workflow_snapshot_map(conn, parent_wid)
+
+
 def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = None,
                prompt: str | None = None, step_id: str | None = None,
                workflow_id: str | None = None, slice_key: str | None = None,
@@ -89,10 +124,15 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     except Exception:  # noqa: BLE001 —— 工作集计算失败不应阻断 run
         pass
 
-    # #337: a run resolves exactly one published snapshot at creation. #338 will
-    # supply a workflow-pinned map; until then the Role's CAS publish pointer is
-    # the single source. Missing/mismatched/unreadable snapshots fail closed
-    # (failed run + audit), never falling back to live Role files.
+    # #338: a workflow-fixed role -> snapshot map is inherited by every run the
+    # workflow creates (steps, retries/restarts, handoffs, derived child tasks).
+    # The map is authoritative; this is the only place a snapshot is selected.
+    if snapshot is None and workflow_snapshot_map is None:
+        workflow_snapshot_map = _inherited_workflow_snapshot_map(
+            conn, workflow_id=workflow_id, task_id=task_id)
+    # #337: a run resolves exactly one published snapshot at creation. Missing/
+    # mismatched/unreadable snapshots fail closed (failed run + audit), never
+    # falling back to live Role files.
     snapshot_version: int | None = None
     snapshot_digest: str | None = None
     snapshot_status: str | None = None
@@ -128,6 +168,10 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         snapshot_status = "unavailable" if snapshot_error else "pinned"
     elif snapshot_error is not None:
         snapshot_status = "unavailable"
+    elif workflow_snapshot_map is not None:
+        # The workflow fixed this Role as unpinned at creation (never published).
+        # Keep the legacy live path; never re-read the publish pointer.
+        snapshot_status = "unpinned"
 
     initial_status = "failed" if snapshot_error else "created"
     conn.execute(

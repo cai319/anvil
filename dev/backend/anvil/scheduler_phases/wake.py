@@ -266,7 +266,11 @@ class WakePhases:
             wake_service.mark(conn, req_id, "done", f"delivered to run {run['id']}")
             conn.commit()
             return
-        created = runs_service.create_run(conn, role, req["task_id"])
+        created = runs_service.create_run(
+            conn, role, req["task_id"],
+            # #338: inherit the workflow's fixed map when the wake is scoped to
+            # a step instead of re-resolving the publish pointer.
+            workflow_id=req.get("workflow_id"), step_id=req.get("step_id"))
         knowledge_completion.link_run(
             conn, wake_request_id=req_id, run_id=created["id"], status="running")
         dispatch_service.append_wake_note(
