@@ -7,7 +7,7 @@ import pytest
 
 from anvil import config
 from anvil.db import open_conn
-from anvil.services import role_eval, role_space
+from anvil.services import eval_suite, role_eval, role_space
 
 
 @pytest.fixture(autouse=True)
@@ -176,3 +176,49 @@ async def test_rsi_status_surface(client, app):
     assert body["counts"]["started"] == 0
     assert body["cycles"] == []
     assert "next_due" in body
+
+
+def _suite_item(i: int, split: str, family: str) -> dict:
+    return {
+        "item_id": f"api-{split}-{i}", "split": split, "family": family,
+        "knowledge_should_fire": family != "negative_transfer",
+        "prompt": {"task_title": f"t{i}"},
+        "verifier": {"checks": [{"id": "c", "cmd": "true",
+                                 "expect_exit": 0, "weight": 1}]},
+    }
+
+
+async def test_suite_freeze_api_labels_smoke_and_returns_digest(client, app):
+    eval_suite.create_suite("smoke-api")
+    for i in range(8):
+        eval_suite.add_item("smoke-api", _suite_item(i, "held_in", f"fam-{i}"))
+    for i in range(8):
+        eval_suite.add_item(
+            "smoke-api", _suite_item(100 + i, "held_out", f"fam-{100 + i}"))
+    resp = await client.post(
+        f"{API}/rsi/suite/freeze", params={"suite_id": "smoke-api"},
+        headers=human_headers())
+    assert resp.status_code == 200
+    assert resp.json()["digest"].startswith("sha256:")
+    status = await client.get(f"{API}/rsi/suite/status", headers=human_headers())
+    entry = next(x for x in status.json()["suites"]
+                 if x["suite_id"] == "smoke-api")
+    assert entry["gate"] == "smoke"
+    assert entry["qualified"] is False
+    assert entry["shadow_only"] is True
+
+
+async def test_suite_freeze_api_rejects_unqualified_promotion_suite(client, app):
+    eval_suite.create_suite(
+        "promo-api", gate="promotion", primary_metric="human_rework",
+        guardrails={"max_cost_ratio": 1.5})
+    for i in range(8):
+        eval_suite.add_item("promo-api", _suite_item(i, "held_in", "success"))
+    for i in range(8):
+        eval_suite.add_item(
+            "promo-api", _suite_item(100 + i, "held_out", "negative_transfer"))
+    resp = await client.post(
+        f"{API}/rsi/suite/freeze", params={"suite_id": "promo-api"},
+        headers=human_headers())
+    assert resp.status_code == 422
+    assert "famil" in resp.json()["detail"]

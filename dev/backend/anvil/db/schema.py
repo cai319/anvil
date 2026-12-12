@@ -74,9 +74,11 @@ from .migrations import (
     _migrate_role_evaluations_v1,
     _migrate_role_publish_v1,
     _migrate_role_slice_context_v1,
+    _migrate_rsi_observations_v1,
     _migrate_rsi_v150,
     _migrate_run_completion_policy_v1,
     _migrate_run_recovery_v1,
+    _migrate_run_snapshot_pin_v1,
     _migrate_runtime_canary_v162,
     _migrate_runtime_canary_v170,
     _migrate_sandbox_jobs_v160,
@@ -463,6 +465,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_run_recovery_v1(conn)
     # v1.85: turn-end completion policy (additive; no SCHEMA_VERSION bump).
     _migrate_run_completion_policy_v1(conn)
+    # #337: per-run pinned published snapshot identity + digest (additive).
+    _migrate_run_snapshot_pin_v1(conn)
     _migrate_dispatch_child_v1(conn)
     _migrate_delegation_scope_v1(conn)
     _migrate_delegation_request_v1(conn)
@@ -494,6 +498,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # Ticket #269: relevance retrieval recall counters + event ledger.
     _migrate_lessons_retrieval_v1(conn)
     _migrate_rsi_v150(conn)
+    # v1.85.1 #332: observation business-key identity (additive; no bump).
+    _migrate_rsi_observations_v1(conn)
     # v1.85 ticket 03: append-only role execution evaluation family (additive).
     _migrate_role_evaluations_v1(conn)
     # #331: CAS publish pointer separating saved draft from published/effective.

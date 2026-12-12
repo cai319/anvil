@@ -16,7 +16,7 @@ from pathlib import Path
 from .. import config, run_status
 from ..util import jdumps, now_iso
 from . import ledger
-from . import rsi_operators
+from . import knowledge_guard, rsi_operators
 
 # Strategy content is gated by role_rsi_strategy_publishing; knowledge cards
 # (memory_card) stay available under their own controls (#333).
@@ -197,10 +197,28 @@ def _default_completion_key(conn: sqlite3.Connection, task_id: str) -> str:
     return str(row["updated_at"] if row else now_iso())
 
 
+def _business_key_label(role: str, task_id: str, completion_key: str) -> str:
+    """Canonical encoding of the business key; never a delimited join.
+
+    ``role``/``task_id``/``completion_key`` are arbitrary text, so a plain
+    ``"a|b|c"`` join could alias two different tuples. This label is fed to a
+    hash only as an index key; identity lives in ``rsi_observations``.
+    """
+    return json.dumps([role, task_id, completion_key], ensure_ascii=False,
+                      separators=(",", ":"))
+
+
 def _observe_role(conn: sqlite3.Connection, *, task_id: str, role: str,
                   trigger: str, key: str, source: str,
                   extra: dict | None = None) -> dict:
-    label = f"{role}|{task_id}|{trigger}|{key}"
+    key = str(key)
+    existing = conn.execute(
+        "SELECT event_id FROM rsi_observations "
+        "WHERE role_slug=? AND task_id=? AND completion_key=?",
+        (role, task_id, key)).fetchone()
+    if existing is not None:
+        return {"role": role, "event_id": int(existing["event_id"]),
+                "created": False}
     payload = {
         "role": role,
         "task_id": task_id,
@@ -211,9 +229,16 @@ def _observe_role(conn: sqlite3.Connection, *, task_id: str, role: str,
     }
     if extra:
         payload.update(extra)
-    return _emit_once(
+    result = _emit_once(
         conn, OBS_EVENT, task_id=task_id, role=role, trigger=trigger, key=key,
-        payload=payload, source="rsi_observation", source_id=_stable_id(label))
+        payload=payload, source="rsi_observation",
+        source_id=_stable_id(_business_key_label(role, task_id, key)))
+    conn.execute(
+        "INSERT OR IGNORE INTO rsi_observations "
+        "(role_slug, task_id, completion_key, event_id, created_at) "
+        "VALUES (?,?,?,?,?)",
+        (role, task_id, key, int(result["event_id"]), now_iso()))
+    return result
 
 
 def _seed_role(conn: sqlite3.Connection, *, task_id: str, role: str, key: str) -> dict:
@@ -496,11 +521,16 @@ def _read_role_text(path, limit: int = 6000) -> str:
 
 
 def build_reflection_prompt(conn: sqlite3.Connection, role: str, *,
-                            cycle_key: str) -> str:
-    """Build the RSI reflection prompt from the aggregate evidence bundle."""
+                            cycle_key: str, home=None) -> str:
+    """Build the RSI reflection prompt from the aggregate evidence bundle.
+
+    ``home`` points at the run's pinned published snapshot so the reflection
+    prompt reads Role content from the snapshot, not live files. It defaults to
+    the live role home for legacy/unpinned runs.
+    """
     from . import role_space
     evidence = build_evidence(conn, role, limit=12)
-    home = role_space.role_home(role)
+    home = Path(home) if home is not None else role_space.role_home(role)
     instruction = _read_role_text(home / "instruction.md")
     principles = _read_role_text(home / "PRINCIPLES.md", 3000)
     knowledge_index = evidence.get("knowledge_index") or []
@@ -589,16 +619,35 @@ def start_reflection(conn: sqlite3.Connection, role: str, *,
     if not role_enabled(conn, role) or not bool(
             getattr(config, "ROLE_RSI_REFLECTION", True)):
         return None
-    from . import runs as runs_service
+    from . import role_space, runs as runs_service
     key = cycle_key or "RSI-" + hashlib.sha1(
         f"{role}|{now_iso()}".encode("utf-8")).hexdigest()[:12]
-    body = build_reflection_prompt(conn, role, cycle_key=key)
+    # #337: pin the reflection run to one published snapshot at creation and
+    # build the prompt from that snapshot's content, never the live role home.
+    snapshot = None
+    body = None
+    if bool(config.ROLE_SNAPSHOT_PINNING_ENABLED):
+        try:
+            snapshot = role_space.resolve_run_snapshot(conn, role)
+        except role_space.SnapshotUnavailable:
+            snapshot = None  # create_run records the auditable failure
+        if snapshot is not None:
+            with tempfile.TemporaryDirectory(
+                    prefix=f"anvil-rsi-reflect-{role}-") as tmp:
+                home = role_space.materialize_snapshot(
+                    conn, role, snapshot["version"],
+                    snapshot["manifest_digest"], Path(tmp))
+                body = build_reflection_prompt(
+                    conn, role, cycle_key=key, home=home)
+    if body is None:
+        body = build_reflection_prompt(conn, role, cycle_key=key)
     if prompt_body.strip():
         body += "\n## 本轮触发\n" + redact(prompt_body, 1000)
     run = runs_service.create_run(
         conn, role, None, prompt=body, origin="rsi_reflect",
-        completion_policy="turn")
-    mark_reflection_started(conn, role, cycle_key=key, run_id=run["id"])
+        completion_policy="turn", snapshot=snapshot)
+    if run.get("status") != "failed":
+        mark_reflection_started(conn, role, cycle_key=key, run_id=run["id"])
     return run
 
 
@@ -970,6 +1019,14 @@ def _ingest_knowledge(conn: sqlite3.Connection, role: str, cycle: str,
         if rsi_operators.contains_forbidden(body):
             errors.append(f"knowledge[{idx}] contains a forbidden instruction")
             continue
+        # #334: generated knowledge crosses the same untrusted-data boundary as
+        # retrieved knowledge. Charter overrides and tool/permission grants are
+        # never written as cards.
+        if not knowledge_guard.is_safe(body):
+            errors.append(
+                f"knowledge[{idx}] contains a prompt-injection instruction: "
+                + ",".join(knowledge_guard.injection_reasons(body)))
+            continue
         digest = hashlib.sha1(body.encode("utf-8")).hexdigest()[:10]
         path = (f"notes/memory/cards/rsi-{_safe_segment(cycle)}-{idx}-{digest}.md")
         _write_card(
@@ -1001,6 +1058,12 @@ def _ingest_edits(conn: sqlite3.Connection, role: str, cycle: str,
     for edit in direct:
         try:
             content = str(edit["content_md"])
+            if not knowledge_guard.is_safe(content):
+                errors.append(
+                    f"apply {edit['operator']}: contains a prompt-injection "
+                    "instruction: "
+                    + ",".join(knowledge_guard.injection_reasons(content)))
+                continue
             _write_card(
                 conn, role, edit["path"], content, cycle_id=cycle,
                 title=content.strip().splitlines()[0][:80] if content.strip() else None,
@@ -1460,9 +1523,15 @@ def status(conn: sqlite3.Connection, role: str) -> dict:
         suite_status = eval_suite.status(suite_id)
         suite_ready = bool(suite_status.get("ready"))
         suite_counts = suite_status.get("counts")
+        suite_gate = suite_status.get("gate")
+        promotion_qualified = bool(suite_status.get("qualified"))
+        shadow_only = bool(suite_status.get("shadow_only", True))
     except (ValueError, OSError):
         suite_ready = False
         suite_counts = None
+        suite_gate = None
+        promotion_qualified = False
+        shadow_only = True
     if health == "ok" and not suite_ready:
         # Evaluation is the admission gate; without a ready suite no candidate
         # can be proven, so the role's RSI loop is degraded even if reflection
@@ -1503,6 +1572,9 @@ def status(conn: sqlite3.Connection, role: str) -> dict:
             "suite_id": suite_id,
             "suite_ready": suite_ready,
             "suite_counts": suite_counts,
+            "suite_gate": suite_gate,
+            "promotion_qualified": promotion_qualified,
+            "shadow_only": shadow_only,
             "queued_evals": queued_evals,
             "blocked_candidates": blocked_candidates,
             "unverified_applied": unverified_applied,
@@ -1510,6 +1582,13 @@ def status(conn: sqlite3.Connection, role: str) -> dict:
         },
         "next_due": due(conn, role),
     }
+    # #336: completion-path RSI observability must be visible, not a taboo.
+    try:
+        from . import rsi_completion_path
+        result["completion_overhead"] = rsi_completion_path.summary(
+            conn, role=role)
+    except Exception:  # noqa: BLE001 —— 观测面不可用不应阻断状态面
+        pass
     # REE-SHADOW-4 / REE-READ-4: read-only redacted evaluations for ``rsi show``.
     # Only aggregate trends; per-task scores, human comments and rater identity
     # are never selected. Never feeds soak / promotion / rollback / readiness.

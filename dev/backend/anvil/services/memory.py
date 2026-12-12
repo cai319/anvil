@@ -417,29 +417,34 @@ def search_memory(conn: sqlite3.Connection, role: str, q: str,
     return merged
 
 
-def principles_path(role: str) -> Path:
-    return config.AGENTS_DIR / role / "PRINCIPLES.md"
+def principles_path(role: str, home: Path | None = None) -> Path:
+    base = home if home is not None else config.AGENTS_DIR / role
+    return Path(base) / "PRINCIPLES.md"
 
 
 def read_principles(role: str, max_chars: int | None = None, *,
-                    memo=None) -> str:
+                    memo=None, home: Path | None = None) -> str:
     """读角色耐久准则；缺失时回退 MEMORY.md 的**头部** 2KB（legacy）。
 
     与旧的 read_memory_file（尾部）不同：准则文件是整理过的固定块，取全文；
     legacy MEMORY.md 取头部，避免把最近追加的任务流水账当成准则。
 
-    ``memo``（``WakeMemo``）在同一唤醒内复用首次读取结果：投影与上下文包
-    共享一次文件读取；只在默认上限时启用，显式 ``max_chars`` 保持旧语义。
+    ``home`` points at the run's materialized published snapshot so a pinned
+    run reads the snapshot's principles, not a live PRINCIPLES.md edited after
+    creation. ``memo``（``WakeMemo``）在同一唤醒内复用首次读取结果：投影与
+    上下文包共享一次文件读取；只在默认上限时启用，显式 ``max_chars`` 保持旧语义。
     """
     if memo is not None and max_chars is None:
         return memo.cached(
-            ("principles", str(role)), lambda: read_principles(role))
+            ("principles", str(role), str(home) if home is not None else ""),
+            lambda: read_principles(role, home=home))
     limit = int(max_chars or config.MEMORY_PRINCIPLES_MAX_CHARS)
-    p = principles_path(role)
+    base = home if home is not None else config.AGENTS_DIR / role
+    p = principles_path(role, home)
     try:
         text = read_text_file(p)
     except OSError:
-        legacy = config.AGENTS_DIR / role / "MEMORY.md"
+        legacy = Path(base) / "MEMORY.md"
         try:
             text = read_text_file(legacy)[:limit]
         except OSError:
@@ -814,7 +819,8 @@ def record_cycle_summary(conn: sqlite3.Connection, task_id: str | None,
 def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
                      *, task_id: str | None = None, memo=None,
                      slice_key: str | None = None, step_id: str | None = None,
-                     run_id: str | None = None) -> dict:
+                     run_id: str | None = None,
+                     home: Path | None = None) -> dict:
     """组装投影上下文：MEMORY + 可复用知识 + 共享经验。
 
     任务隔离：task-scoped 只取当前 task；其它任务的行绝不进入投影。任务快照不进
@@ -922,7 +928,7 @@ def context_for_task(conn: sqlite3.Connection, role: str, task: dict | None,
         pass
     # 投影只注入耐久准则；完整 MEMORY.md 不再进入上下文（经验卡按相关性检索）。
     # 一次调用只读一次：memory/principles 两个键复用同一文本。
-    principles = read_principles(role, memo=memo)
+    principles = read_principles(role, memo=memo, home=home)
     return {
         "memory": principles,
         "capabilities": capabilities,

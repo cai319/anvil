@@ -30,6 +30,7 @@ from typing import Iterable
 from .. import config, lesson_identity
 from ..lesson_identity import normalize_text, text as _text, tokens
 from ..util import jdumps, jloads, now_iso
+from . import knowledge_guard
 
 MODES = ("legacy", "shadow", "relevance")
 
@@ -283,7 +284,8 @@ def _rank_candidates(conn: sqlite3.Connection, *, query_tokens: set[str],
         if not lesson.get("ready"):
             continue
         item_repo = lesson.get("repo") or "shared"
-        if allowed_repos is not None and item_repo not in allowed_repos:
+        if allowed_repos is not None and not knowledge_guard.repo_allowed(
+                item_repo, allowed_repos):
             continue
         if task_text is not None:
             fields = lesson.get("fields") or {}
@@ -356,12 +358,7 @@ def similar_lessons(conn: sqlite3.Connection, lesson: dict, *,
 
 def _allowed_repos(repo: str | None,
                    repos: Iterable[str] | None) -> set[str]:
-    allowed = {"shared"}
-    if repo:
-        allowed.add(str(repo))
-    if repos is not None:
-        allowed.update(str(item) for item in repos if item)
-    return allowed
+    return knowledge_guard.allowed_repos(repo, repos)
 
 
 def retrieve(conn: sqlite3.Connection, *, task_id: str | None,
@@ -433,6 +430,14 @@ def render_card(card: dict) -> str:
     """
     lesson = card.get("lesson") or card
     fields = lesson.get("fields") or {}
+    # #334: retrieved knowledge is untrusted. A card that tries to act as an
+    # instruction (override the Charter, grant a tool/permission, forge a system
+    # turn) is rejected rather than rendered; safe cards have role markers
+    # neutralized before they enter the prompt.
+    if not knowledge_guard.safe_content(
+            lesson.get("title"), lesson.get("tldr"), lesson.get("content"),
+            *fields.values()):
+        return ""
     title = _text(lesson.get("title")) or _text(lesson.get("tldr"))
     lines = [f"- {title}"] if title else []
     use_when = _field_first(fields, "use_when", "applicability")
@@ -444,7 +449,7 @@ def render_card(card: dict) -> str:
     counter = _field_first(fields, "counterexamples")
     if counter:
         lines.append(f"  反例：{counter}")
-    return "\n".join(lines)
+    return knowledge_guard.neutralize("\n".join(lines))
 
 
 def render_lines(cards: Iterable[dict]) -> list[str]:
@@ -553,6 +558,15 @@ def resolve(conn: sqlite3.Connection, *, task_id: str | None,
         if mode in ("legacy", "shadow"):
             legacy = memory_service.shared_lessons(
                 conn, tags, limit=8, repo=repo, repos=repos)
+            # #334: legacy/shadow rendering does not go through render_card, but
+            # it still enters the prompt. Apply the same untrusted-data gate.
+            legacy = [
+                lesson for lesson in legacy
+                if knowledge_guard.safe_content(
+                    lesson.get("title"), lesson.get("tldr"),
+                    lesson.get("content"),
+                    *(lesson.get("fields") or {}).values())
+            ]
         legacy_cards = [
             {"lesson": lesson, "score": 0.0, "matched_fields": []}
             for lesson in legacy]

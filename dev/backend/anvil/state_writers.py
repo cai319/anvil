@@ -75,6 +75,8 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "role_evaluation_annotations",
     # #331: CAS-protected role publish pointer (published snapshot is the fact).
     "role_publish_pointers",
+    # v1.85.1 #332: RSI observation business-key identity (append-only).
+    "rsi_observations",
 )
 
 # table -> canonical writer(s).
@@ -501,6 +503,23 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
                  "publish leaves the previous pointer usable",
         "tests": (
             "tests/test_role_publish.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    # ---- v1.85.1 #332: RSI observation business-key identity --------------
+    "rsi_observations": {
+        "writer": "anvil.services.rsi._observe_role",
+        "modules": ("anvil.services.rsi",),
+        "columns": ("event_id",),
+        "state_columns": (),
+        "fact": "observation identity (role, task, completion_key) -> the "
+                "single rsi.observation event that records it",
+        "guard": "INSERT OR IGNORE under PRIMARY KEY (role_slug, task_id, "
+                 "completion_key); a duplicate delivery reuses the existing "
+                 "event id and emits no new evidence; source_id hashes remain "
+                 "indexes only",
+        "tests": (
+            "tests/test_rsi_observation_business_key.py",
             "tests/test_state_writer_map.py",
         ),
     },

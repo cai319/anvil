@@ -29,13 +29,14 @@ def test_rsi_flags_are_registered(tmp_path):
         flags = {f["key"]: f for f in features.list_flags(conn)}
         assert RSI_KEYS <= set(flags)
         off = {
-            "role_rsi", "role_rsi_evaluation", "role_rsi_rubric_judge",
-            "role_rsi_lock_strategy", "role_rsi_strategy_publishing",
+            "role_rsi", "role_rsi_autonomous_knowledge", "role_rsi_evaluation",
+            "role_rsi_rubric_judge", "role_rsi_lock_strategy",
+            "role_rsi_strategy_publishing",
             "role_rsi_replay_l2", "runtime_proposal_detector",
         }
         on = {
-            "role_rsi_autonomous_knowledge", "role_rsi_reflection",
-            "role_rsi_auto_rollback", "runtime_proposals",
+            "role_rsi_reflection", "role_rsi_auto_rollback",
+            "runtime_proposals",
         }
         for key in off:
             assert flags[key]["value"] is False, key

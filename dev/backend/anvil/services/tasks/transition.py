@@ -531,8 +531,8 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
         except Exception:  # noqa: BLE001 —— 回切/回流失败不阻断任务完成
             pass
         try:
-            from .. import rsi as rsi_service
-            rsi_service.observe_task_done(
+            from .. import rsi_completion_path
+            rsi_completion_path.observe_task_done(
                 conn, tid, source="dispatch_submit", trigger="task_done",
                 actor=role)
         except Exception:  # noqa: BLE001 —— RSI 观测失败不影响任务完成
@@ -653,8 +653,8 @@ def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
     except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
         pass
     try:
-        from .. import rsi as rsi_service
-        rsi_service.observe_task_done(
+        from .. import rsi_completion_path
+        rsi_completion_path.observe_task_done(
             conn, tid, source=rsi_source, trigger="task_done", actor=actor)
     except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
         pass
@@ -770,8 +770,8 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
         except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
             pass
         try:
-            from .. import rsi as rsi_service
-            rsi_service.observe_rejection(
+            from .. import rsi_completion_path
+            rsi_completion_path.observe_rejection(
                 conn, tid, reviewer=role, feedback=feedback)
         except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
             pass
@@ -1276,6 +1276,8 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     conn.execute("DELETE FROM wake_requests WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM action_cards WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM events WHERE task_id=?", (tid,))
+    # RSI observation identity is task-scoped: no dangling business keys.
+    conn.execute("DELETE FROM rsi_observations WHERE task_id=?", (tid,))
     # 观测记录随任务清理（含 task_id 为空、仅 run 归属的历史行）。
     conn.execute(
         "DELETE FROM run_subagents WHERE task_id=? OR run_id IN "

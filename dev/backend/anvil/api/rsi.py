@@ -321,8 +321,11 @@ def freeze_suite(suite_id: str, conn=Depends(get_db),
                  auth: Auth = Depends(require_human)):
     try:
         digest = eval_suite.freeze(suite_id)
-    except ValueError as exc:
+    except eval_suite.SuiteNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except eval_suite.SuiteNotQualified as exc:
+        # An unqualified promotion suite cannot be frozen into evidence.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"suite_id": suite_id, "digest": digest}
 
 

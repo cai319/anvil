@@ -36,6 +36,19 @@ _UNSET = object()
 class PublishConflict(Exception):
     """A concurrent/stale publish lost the pointer compare-and-swap."""
 
+
+class SnapshotUnavailable(Exception):
+    """A run's pinned published snapshot is missing, unreadable, or drifted.
+
+    Execution must fail closed on this; there is no fallback to live role files.
+    """
+
+
+# Per-run materialized snapshots live under the role's hidden ``.anvil`` tree so
+# the same role-home sandbox allowances still cover them, and they never appear
+# in a manifest (versioned paths are enumerated explicitly).
+RUN_HOMES_DIRNAME = ".anvil/run-homes"
+
 # 版本化面：只含 Strategy + Experience；不含 logs/scratch/任务快照/MEMORY.md。
 DEFAULT_VERSIONED_PATHS = (
     "instruction.md",
@@ -522,6 +535,159 @@ def verify_version(conn: sqlite3.Connection, slug: str, version: int) -> dict:
         ("ok" if ok else "corrupt", now_iso(), slug, version))
     conn.commit()
     return {"ok": ok, "checked": checked, "reason": reason}
+
+
+def _verify_snapshot(conn: sqlite3.Connection, slug: str, version: int,
+                     digest: str) -> None:
+    """Verify a pinned snapshot without mutating state; raise SnapshotUnavailable."""
+    try:
+        row = conn.execute(
+            "SELECT space_manifest_hash FROM role_versions "
+            "WHERE slug=? AND version=? AND status != 'deleted'",
+            (slug, int(version))).fetchone()
+    except sqlite3.OperationalError as exc:  # pragma: no cover - schema guard
+        raise SnapshotUnavailable(f"snapshot lookup failed: {slug}@{version}") from exc
+    if row is None:
+        raise SnapshotUnavailable(f"snapshot version missing: {slug}@{version}")
+    if str(row["space_manifest_hash"] or "") != str(digest):
+        raise SnapshotUnavailable(f"snapshot digest mismatch: {slug}@{version}")
+    try:
+        manifest = get_manifest(conn, slug, int(version))
+        actual = _manifest_hash(manifest)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise SnapshotUnavailable(
+            f"snapshot manifest unreadable: {slug}@{version}: {exc}") from exc
+    if actual != manifest.get("manifest_hash") or actual != str(digest):
+        raise SnapshotUnavailable(f"snapshot manifest digest mismatch: {slug}@{version}")
+    cas = cas_dir(slug)
+    try:
+        for item in manifest.get("files", []):
+            _read_blob(cas, item)
+    except (OSError, ValueError) as exc:
+        raise SnapshotUnavailable(
+            f"snapshot content unreadable: {slug}@{version}: {exc}") from exc
+
+
+def has_published_snapshot(conn: sqlite3.Connection, slug: str) -> bool:
+    """Whether this Role has a CAS publish pointer (published execution fact)."""
+    return _publish_pointer(conn, slug) is not None
+
+
+def resolve_run_snapshot(conn: sqlite3.Connection, slug: str, *,
+                         workflow_map: dict | None = None) -> dict:
+    """Pick exactly one published snapshot for a new run (the run-creation seam).
+
+    ``workflow_map`` is the #338 seam: a persisted ``role -> snapshot`` mapping
+    supplied by workflow creation. When present it is authoritative and a Role
+    outside the map fails explicitly. Until #338 lands, callers omit it and the
+    Role's CAS publish pointer is resolved once here.
+
+    Raises :class:`SnapshotUnavailable` when no snapshot exists, its manifest is
+    unreadable, or its digest does not match. Callers must fail the run; there
+    is deliberately no fallback to the active/live Role files.
+    """
+    if workflow_map is not None:
+        entry = workflow_map.get(slug)
+        if entry is None:
+            raise SnapshotUnavailable(
+                f"role {slug} is not in the workflow snapshot map")
+        version = int(entry["version"])
+        digest = str(entry.get("manifest_digest") or entry.get("digest") or "")
+        if not digest:
+            raise SnapshotUnavailable(
+                f"workflow map entry for {slug} has no manifest digest")
+    else:
+        pointer = _publish_pointer(conn, slug)
+        if pointer is None:
+            raise SnapshotUnavailable(f"role {slug} has no published snapshot")
+        version = int(pointer["version"])
+        digest = str(pointer["manifest_digest"])
+    _verify_snapshot(conn, slug, version, digest)
+    return {"version": version, "manifest_digest": digest}
+
+
+def verify_run_snapshot(conn: sqlite3.Connection, slug: str, version: int,
+                        digest: str) -> None:
+    """Re-verify a run's pinned snapshot before model invocation."""
+    _verify_snapshot(conn, slug, int(version), str(digest))
+
+
+def run_home_path(slug: str, run_id: str) -> Path:
+    return role_home(slug) / RUN_HOMES_DIRNAME / str(run_id)
+
+
+def _copy_unversioned_home(source: Path, target: Path) -> None:
+    """Copy non-versioned runtime files (skills/MCP/tool config) into a run home.
+
+    Versioned Strategy/Experience paths are deliberately excluded; they are
+    overlaid from the immutable snapshot afterwards. Logs, scratch, the hidden
+    ``.anvil`` tree and generated CLI configs are not runtime role content.
+    """
+    versioned_files = set(DEFAULT_VERSIONED_PATHS)
+    versioned_dirs = set(DEFAULT_VERSIONED_DIRS)
+    skip_root = {"logs", "scratch", ".anvil", "CLAUDE.md", "AGENTS.md", ".mcp.json"}
+    skip_prefixes = {"notes/archive", "notes/.draft"}
+
+    def _ignore(dirpath: str, names: list[str]) -> set[str]:
+        rel = Path(dirpath).relative_to(source).as_posix()
+        ignored: set[str] = set()
+        for name in names:
+            relpath = name if rel == "." else f"{rel}/{name}"
+            if (relpath in versioned_files
+                    or any(relpath == d or relpath.startswith(d + "/")
+                           for d in versioned_dirs)
+                    or any(relpath == p or relpath.startswith(p + "/")
+                           for p in skip_prefixes)):
+                ignored.add(name)
+            elif rel == "." and name in skip_root:
+                ignored.add(name)
+        return ignored
+
+    if source.is_dir():
+        shutil.copytree(source, target, ignore=_ignore, dirs_exist_ok=True)
+
+
+def materialize_snapshot(conn: sqlite3.Connection, slug: str, version: int,
+                         digest: str, target: Path) -> Path:
+    """Write a pinned snapshot's versioned files into ``target`` (verified).
+
+    Non-versioned runtime files are not copied here; use :func:`ensure_run_home`
+    for the full execution home. This variant builds an isolated prompt home.
+    """
+    _verify_snapshot(conn, slug, int(version), str(digest))
+    target = Path(target)
+    target.mkdir(parents=True, exist_ok=True)
+    manifest = get_manifest(conn, slug, int(version))
+    cas = cas_dir(slug)
+    for item in manifest.get("files", []):
+        data = _read_blob(cas, item)
+        _write_role_file(target, item["path"], data)
+    return target
+
+
+def run_home_for_row(conn: sqlite3.Connection, run: dict) -> Path | None:
+    """Materialize the snapshot pinned on a run row (``None`` when unpinned)."""
+    version = run.get("role_snapshot_version")
+    digest = run.get("role_snapshot_digest")
+    if version is None or not digest:
+        return None
+    return ensure_run_home(
+        conn, run["role_slug"], int(version), str(digest), run["id"])
+
+
+def ensure_run_home(conn: sqlite3.Connection, slug: str, version: int,
+                    digest: str, run_id: str) -> Path:
+    """Materialize the pinned snapshot into a disposable per-run home.
+
+    Re-verifies the manifest/digest first, copies non-versioned live runtime
+    files, then overlays every versioned file from the snapshot's CAS blobs.
+    Live edits to Strategy/Experience therefore never reach a pinned run.
+    """
+    target = run_home_path(slug, str(run_id))
+    target.mkdir(parents=True, exist_ok=True)
+    _copy_unversioned_home(role_home(slug), target)
+    materialize_snapshot(conn, slug, version, digest, target)
+    return target
 
 
 def list_versions(conn: sqlite3.Connection, slug: str, *, kind: str | None = None,

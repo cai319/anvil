@@ -570,8 +570,12 @@ ROLE_EVALUATION_HUMAN = _env("ANVIL_ROLE_EVALUATION_HUMAN", "0") == "1"
 # rollback / readiness.
 ROLE_EVALUATION_RSI_EVIDENCE = _env(
     "ANVIL_ROLE_EVALUATION_RSI_EVIDENCE", "0") == "1"
+# #334 release gate: autonomous knowledge generation stays off until the
+# untrusted-data boundary (scope filtering, no Charter override, no tool grant,
+# prompt-injection rejection) is verified. Flip to "1" only after that suite is
+# green.
 ROLE_RSI_AUTONOMOUS_KNOWLEDGE = _env(
-    "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "1") == "1"
+    "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "0") == "1"
 ROLE_RSI_REFLECTION = _env("ANVIL_ROLE_RSI_REFLECTION", "1") == "1"
 ROLE_RSI_EVALUATION = _env("ANVIL_ROLE_RSI_EVALUATION", "0") == "1"
 # v1.85: every human-approval RSI candidate must carry a promote verdict from
@@ -590,6 +594,9 @@ ROLE_RSI_STRATEGY_PUBLISHING = _env(
 ROLE_RSI_REPLAY_L2 = _env("ANVIL_ROLE_RSI_REPLAY_L2", "0") == "1"
 ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS = int(
     _env("ANVIL_ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS", "2"))
+# v1.85.1 #336: completion-path RSI overhead budget (p95, milliseconds).
+ROLE_RSI_COMPLETION_P95_TARGET_MS = float(
+    _env("ANVIL_ROLE_RSI_COMPLETION_P95_TARGET_MS", "50"))
 RUNTIME_PROPOSALS_ENABLED = _env("ANVIL_RUNTIME_PROPOSALS", "1") == "1"
 RUNTIME_PROPOSAL_DETECTOR = _env("ANVIL_RUNTIME_PROPOSAL_DETECTOR", "0") == "1"
 
@@ -629,6 +636,13 @@ CONTEXT_PACKET_V18X = _env("ANVIL_CONTEXT_PACKET_V18X", "0") == "1"
 # v1.8x #291：显式验收步骤（accepts_task）。默认关闭：批准终止 decision 步骤
 # 仍按旧路径收口到任务级最终评审。
 ACCEPTANCE_STEP_ENABLED = _env("ANVIL_ACCEPTANCE_STEP", "0") == "1"
+# #337 migration switch: pinned snapshot read path. Publish an initial snapshot
+# for each Role (#331) before enabling; then every run resolves and records one
+# published snapshot at creation and fails closed if it is missing or its
+# digest does not match. Default off: unmigrated deployments keep the current
+# live-file read path.
+ROLE_SNAPSHOT_PINNING_ENABLED = _env(
+    "ANVIL_ROLE_SNAPSHOT_PINNING", "0") == "1"
 MEMORY_PRINCIPLES_MAX_CHARS = int(
     _env("ANVIL_MEMORY_PRINCIPLES_MAX_CHARS", "2048"))
 
