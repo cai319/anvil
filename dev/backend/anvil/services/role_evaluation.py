@@ -27,6 +27,21 @@ POLICY_VERSION = "ree-v1"
 
 SCORED = "scored"
 
+#: Human calibration actions (REE-HUMAN-3 / REE-PERSIST-3).
+ANNOTATION_ACCEPTED = "accepted"
+ANNOTATION_ADJUSTED = "adjusted"
+ANNOTATION_SKIPPED = "skipped"
+ANNOTATION_KINDS = frozenset(
+    {ANNOTATION_ACCEPTED, ANNOTATION_ADJUSTED, ANNOTATION_SKIPPED})
+
+#: Optional human comment length cap (REE-HUMAN-6).
+ANNOTATION_COMMENT_MAX = 2000
+
+
+class AnnotationError(ValueError):
+    """A human annotation the spec rejects (422 at the API seam)."""
+
+
 #: Executor dimension weights (REE-SCORE-2); stored on every row, fixed in code.
 EXECUTOR_WEIGHTS: dict[str, float] = {
     "own_step_acceptance": 0.35,
@@ -430,13 +445,80 @@ def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
     return stored
 
 
+def annotate(conn: sqlite3.Connection, evaluation_id: str, *, kind: str,
+             score: int | None = None, comment: str | None = None,
+             rater: str = "human", supersedes_id: str | None = None,
+             commit: bool = True) -> dict:
+    """Append a human calibration annotation (REE-HUMAN-3 / REE-PERSIST-3/4).
+
+    The system evaluation row is never updated: ``accepted`` copies its score
+    into the annotation, ``adjusted`` stores the human 1–5 score, and
+    ``skipped`` stores no score. Closed evaluations reject calibration (422 at
+    the API seam). This writes only ``role_evaluation_annotations``; it never
+    creates a HumanTodo, enters review, or changes task state.
+    """
+    evaluation = conn.execute(
+        "SELECT id, completion_status, system_score FROM role_evaluations "
+        "WHERE id=?", (evaluation_id,)).fetchone()
+    if evaluation is None:
+        raise LookupError("evaluation not found")
+    if evaluation["completion_status"] == "closed":
+        raise AnnotationError(
+            "human calibration is not allowed on closed evaluations")
+    if kind not in ANNOTATION_KINDS:
+        raise AnnotationError(
+            f"kind must be one of {sorted(ANNOTATION_KINDS)}")
+    if comment is not None:
+        if not isinstance(comment, str):
+            raise AnnotationError("comment must be a string")
+        if len(comment) > ANNOTATION_COMMENT_MAX:
+            raise AnnotationError(
+                f"comment must be at most {ANNOTATION_COMMENT_MAX} characters")
+    if supersedes_id is not None and not isinstance(supersedes_id, str):
+        raise AnnotationError("supersedes_id must be a string")
+
+    if kind == ANNOTATION_ACCEPTED:
+        stored_score = evaluation["system_score"]
+    elif kind == ANNOTATION_ADJUSTED:
+        if (isinstance(score, bool) or not isinstance(score, int)
+                or not 1 <= score <= 5):
+            raise AnnotationError(
+                "adjusted annotations require an integer score between 1 and 5")
+        stored_score = score
+    else:  # skipped
+        stored_score = None
+
+    annotation_id = uuid.uuid4().hex
+    created_at = now_iso()
+    conn.execute(
+        "INSERT INTO role_evaluation_annotations "
+        "(id, evaluation_id, rater, kind, score, comment, supersedes_id, "
+        "created_at) VALUES (?,?,?,?,?,?,?,?)",
+        (annotation_id, evaluation_id, rater or "human", kind, stored_score,
+         comment, supersedes_id, created_at))
+    if commit:
+        conn.commit()
+    return {
+        "id": annotation_id,
+        "evaluation_id": evaluation_id,
+        "rater": rater or "human",
+        "kind": kind,
+        "score": stored_score,
+        "comment": comment,
+        "supersedes_id": supersedes_id,
+        "created_at": created_at,
+    }
+
+
 def _latest_annotation(conn: sqlite3.Connection,
                        evaluation_id: str) -> dict | None:
+    """Latest annotation per rater; only ``human`` can write today."""
     row = conn.execute(
-        "SELECT id, rater, kind, score, comment, supersedes_id, created_at "
-        "FROM role_evaluation_annotations WHERE evaluation_id=? "
+        "SELECT id, evaluation_id, rater, kind, score, comment, supersedes_id, "
+        "created_at FROM role_evaluation_annotations "
+        "WHERE evaluation_id=? AND rater=? "
         "ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (evaluation_id,)).fetchone()
+        (evaluation_id, "human")).fetchone()
     return dict(row) if row is not None else None
 
 
@@ -459,17 +541,31 @@ def for_task(conn: sqlite3.Connection, task_id: str, *,
         if role in latest:
             continue
         rendered = _render(dict(row))
-        rendered["human_annotation"] = _latest_annotation(
+        annotation = _latest_annotation(
             conn, str(rendered["evaluation_id"]))
+        rendered["human_annotation"] = annotation
+        human_score = annotation["score"] if annotation else None
+        rendered["human_score"] = human_score
+        system_score = rendered.get("system_score")
+        rendered["delta"] = (
+            round(human_score - system_score, 1)
+            if human_score is not None and system_score is not None else None)
         latest[role] = rendered
     return [latest[role] for role in sorted(latest)]
 
 
 __all__ = [
+    "ANNOTATION_ACCEPTED",
+    "ANNOTATION_ADJUSTED",
+    "ANNOTATION_COMMENT_MAX",
+    "ANNOTATION_KINDS",
+    "ANNOTATION_SKIPPED",
+    "AnnotationError",
     "EXECUTOR_WEIGHTS",
     "LOW_CONFIDENCE_THRESHOLD",
     "POLICY_VERSION",
     "SCORED",
+    "annotate",
     "enabled",
     "evaluate_task",
     "for_task",

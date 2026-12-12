@@ -17,13 +17,15 @@ from tests.conftest import API, auth_headers, role_payload, runtime_payload
 pytestmark = pytest.mark.usefixtures("client")
 
 
-def _seed_task(app, tid: str = "T-EVAL", *, assignee: str = "pm") -> None:
+def _seed_task(app, tid: str = "T-EVAL", *, assignee: str = "pm",
+               task_status: str = "done",
+               completion_status: str = "done") -> None:
     conn = db.open_conn(app.state.db_path)
     try:
         conn.execute(
             "INSERT INTO tasks (id, title, status, assignee, created_at, "
-            "updated_at) VALUES (?,?,'done',?,?,?)",
-            (tid, tid, assignee,
+            "updated_at) VALUES (?,?,?,?,?,?)",
+            (tid, tid, task_status, assignee,
              "2026-12-12T00:00:00+00:00", "2026-12-12T00:00:00+00:00"))
         rows = [
             ("EV-1", "pm", "scored", 4.2, 0.4,
@@ -42,7 +44,8 @@ def _seed_task(app, tid: str = "T-EVAL", *, assignee: str = "pm") -> None:
                 "policy_version, status, system_score, system_confidence, "
                 "breakdown_json, evidence_json, created_at) "
                 "VALUES (?,?,?,?,?,'executor','ree-v1',?,?,?,?,?,?)",
-                (eid, tid, role, "done:1", "done", status, score, confidence,
+                (eid, tid, role, f"{completion_status}:1", completion_status,
+                 status, score, confidence,
                  json.dumps(breakdown), json.dumps(evidence),
                  "2026-12-12T00:00:01+00:00"))
         conn.commit()
@@ -111,3 +114,118 @@ async def test_feature_flag_reflects_config(client, monkeypatch):
     response = await client.get(
         f"{API}/tasks/T-EVAL/evaluations", headers=auth_headers("human"))
     assert response.json()["enabled"] is True
+
+
+# ---- human calibration annotations (ticket 08) ---------------------------
+
+
+async def test_human_accepts_system_score(client):
+    _seed_task(client.app)
+    headers = auth_headers("human")
+    response = await client.post(
+        f"{API}/evaluations/EV-1/annotations",
+        json={"kind": "accepted", "comment": "looks right"}, headers=headers)
+    assert response.status_code == 201, response.text
+    annotation = response.json()
+    assert annotation["evaluation_id"] == "EV-1"
+    assert annotation["kind"] == "accepted"
+    assert annotation["score"] == 4.2
+    assert annotation["rater"] == "human"
+    assert annotation["comment"] == "looks right"
+
+    read = await client.get(f"{API}/tasks/T-EVAL/evaluations", headers=headers)
+    by_role = {e["role_slug"]: e for e in read.json()["evaluations"]}
+    assert by_role["pm"]["system_score"] == 4.2
+    assert by_role["pm"]["human_annotation"]["id"] == annotation["id"]
+    assert by_role["pm"]["human_score"] == 4.2
+    assert by_role["pm"]["delta"] == 0.0
+
+    # Calibration is not a HITL gate and does not move the task.
+    todos = await client.get(f"{API}/human-todos", headers=headers)
+    assert todos.json()["count"] == 0
+    task = await client.get(f"{API}/tasks/T-EVAL", headers=headers)
+    assert task.json()["status"] == "done"
+
+
+async def test_human_adjusted_then_skipped_reads_latest(client):
+    _seed_task(client.app)
+    headers = auth_headers("human")
+    adjusted = await client.post(
+        f"{API}/evaluations/EV-1/annotations",
+        json={"kind": "adjusted", "score": 3}, headers=headers)
+    assert adjusted.status_code == 201, adjusted.text
+    assert adjusted.json()["score"] == 3
+
+    read = await client.get(f"{API}/tasks/T-EVAL/evaluations", headers=headers)
+    by_role = {e["role_slug"]: e for e in read.json()["evaluations"]}
+    assert by_role["pm"]["human_score"] == 3
+    assert by_role["pm"]["delta"] == -1.2
+
+    skipped = await client.post(
+        f"{API}/evaluations/EV-1/annotations",
+        json={"kind": "skipped", "score": 5}, headers=headers)
+    assert skipped.status_code == 201, skipped.text
+    assert skipped.json()["score"] is None
+
+    read = await client.get(f"{API}/tasks/T-EVAL/evaluations", headers=headers)
+    by_role = {e["role_slug"]: e for e in read.json()["evaluations"]}
+    assert by_role["pm"]["human_annotation"]["id"] == skipped.json()["id"]
+    assert by_role["pm"]["human_score"] is None
+    assert by_role["pm"]["delta"] is None
+
+    conn = db.open_conn(client.app.state.db_path)
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluation_annotations").fetchone()[0] == 2
+        assert conn.execute(
+            "SELECT system_score FROM role_evaluations WHERE id='EV-1'"
+        ).fetchone()[0] == 4.2
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("payload", [
+    {"kind": "rejected"},
+    {"kind": "adjusted"},
+    {"kind": "adjusted", "score": 0},
+    {"kind": "adjusted", "score": 6},
+    {"kind": "adjusted", "score": 4.5},
+    {"kind": "accepted", "comment": "x" * 2001},
+    {"kind": "accepted", "comment": 123},
+])
+async def test_invalid_annotation_is_422(client, payload):
+    _seed_task(client.app)
+    response = await client.post(
+        f"{API}/evaluations/EV-1/annotations", json=payload,
+        headers=auth_headers("human"))
+    assert response.status_code == 422, response.text
+    conn = db.open_conn(client.app.state.db_path)
+    try:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluation_annotations").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+async def test_closed_evaluation_rejects_annotation(client):
+    _seed_task(client.app, task_status="closed", completion_status="closed")
+    response = await client.post(
+        f"{API}/evaluations/EV-1/annotations", json={"kind": "accepted"},
+        headers=auth_headers("human"))
+    assert response.status_code == 422, response.text
+
+
+async def test_agent_token_cannot_annotate(client):
+    _seed_task(client.app)
+    headers = _session(client.app, "pm", "token-agent-annotation")
+    response = await client.post(
+        f"{API}/evaluations/EV-1/annotations", json={"kind": "accepted"},
+        headers=headers)
+    assert response.status_code == 403, response.text
+
+
+async def test_unknown_evaluation_returns_404(client):
+    response = await client.post(
+        f"{API}/evaluations/EV-NOPE/annotations", json={"kind": "accepted"},
+        headers=auth_headers("human"))
+    assert response.status_code == 404, response.text
