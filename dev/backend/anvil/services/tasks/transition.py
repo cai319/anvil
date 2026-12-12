@@ -26,20 +26,36 @@ from .timeline import mention, notify_downstream
 logger = logging.getLogger("anvil.tasks.transition")
 
 
+def _completion_key(conn: sqlite3.Connection, tid: str, prefix: str) -> str:
+    """Stable key for one terminal event: prefix + persisted ``updated_at``.
+
+    The transition already wrote ``tasks.updated_at`` for this event, so a
+    duplicate hook invocation (or a retry in the same event) derives the same
+    key and cannot create a second row. Never reads audit.review/audit.submit.
+    """
+    row = conn.execute(
+        "SELECT updated_at FROM tasks WHERE id=?", (tid,)).fetchone()
+    stamp = (row["updated_at"] if row is not None else None) or now_iso()
+    return f"{prefix}:{tid}:{stamp}"
+
+
 def _record_role_evaluation(conn: sqlite3.Connection, tid: str, *,
                             completion_key: str,
-                            terminal_status: str) -> None:
+                            terminal_status: str,
+                            commit: bool = True) -> None:
     """Best-effort shadow evaluation at a terminal seam.
 
     Never raises: a scoring failure must not block completion or change task
     state. ``completion_key`` is explicit per terminal event; this helper never
-    falls back to an audit.review/audit.submit event.
+    falls back to an audit.review/audit.submit event. ``commit=False`` stages
+    the rows in the caller's transaction for callers that own the commit
+    boundary.
     """
     try:
         from .. import role_evaluation
         role_evaluation.evaluate_task(
             conn, tid, completion_key=completion_key,
-            terminal_status=terminal_status)
+            terminal_status=terminal_status, commit=commit)
     except Exception:  # noqa: BLE001 —— 评分失败不影响任务完成
         logger.exception(
             "role evaluation failed task=%s key=%s", tid, completion_key)
@@ -555,7 +571,8 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
         except Exception:  # noqa: BLE001 —— RSI 观测失败不影响任务完成
             pass
         _record_role_evaluation(
-            conn, tid, completion_key=f"dispatch:{tid}:{now}",
+            conn, tid,
+            completion_key=_completion_key(conn, tid, "dispatch"),
             terminal_status="done")
         return get(conn, tid)  # type: ignore[return-value]
     if t["assignees"]:
@@ -644,6 +661,7 @@ def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
                                notify_parent: bool = True,
                                rsi_source: str = "review",
                                completion_key: str | None = None,
+                               completion_prefix: str = "done",
                                terminal_status: str = "done") -> None:
     """任务完成后的共享副作用；不写 ``tasks.status``。
 
@@ -675,9 +693,9 @@ def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
             conn, tid, source=rsi_source, trigger="task_done", actor=actor)
     except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
         pass
-    # Shadow role evaluation: explicit key per terminal event, isolated.
-    key = completion_key or (
-        f"{terminal_status}:{tid}:{task.get('updated_at') or now_iso()}")
+    # Shadow role evaluation: a stable key derived from the transition's
+    # persisted updated_at, isolated from completion.
+    key = completion_key or _completion_key(conn, tid, completion_prefix)
     _record_role_evaluation(
         conn, tid, completion_key=key, terminal_status=terminal_status)
     notify_downstream(conn, tid)  # 完成后 @提及下游角色，触发交接
@@ -767,7 +785,7 @@ def review(conn: sqlite3.Connection, tid: str, approve: bool,
         conn.commit()
         complete_task_side_effects(
             conn, tid, actor=role, notify_parent=notify_parent,
-            completion_key=f"review:{tid}:{now}", terminal_status="done")
+            completion_prefix="review", terminal_status="done")
     else:
         if escalate:
             fresh = get(conn, tid) or t
@@ -970,7 +988,7 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     _audit(conn, role, tid, "cancel")
     conn.commit()
     _record_role_evaluation(
-        conn, tid, completion_key=f"cancel:{tid}:{now}",
+        conn, tid, completion_key=_completion_key(conn, tid, "cancel"),
         terminal_status="closed")
     return get(conn, tid)
 
@@ -1013,9 +1031,13 @@ def close_after_workflow_termination(
         "from_status": "in_progress",
         "to_status": "closed",
     })
+    # Explicit boundary: the closeout commits first, then the shadow evaluation
+    # runs in its own transaction. A scoring failure must never commit or roll
+    # back a partial closeout (or the surrounding reconcile repair).
+    conn.commit()
     _record_role_evaluation(
         conn, tid,
-        completion_key=f"workflow_termination:{tid}:{now}",
+        completion_key=_completion_key(conn, tid, "workflow_termination"),
         terminal_status="closed")
     return True
 

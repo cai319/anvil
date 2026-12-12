@@ -299,9 +299,35 @@ def _insufficient_result(facts: dict) -> dict:
 # Store
 # ---------------------------------------------------------------------------
 
+def _role_space_version(conn: sqlite3.Connection, facts: dict) -> int | None:
+    """Role space version for this evaluation (REE-PERSIST column).
+
+    Prefer the role's step run(s) in the final accepted workflow (most common
+    value, latest version on a tie), then the role's active evolution version.
+    """
+    run_ids = sorted({str(step["run_id"]) for step in facts.get("steps") or []
+                      if step.get("run_id")})
+    if run_ids:
+        marks = ",".join("?" * len(run_ids))
+        row = conn.execute(
+            f"SELECT role_space_version, COUNT(*) AS n FROM runs "
+            f"WHERE id IN ({marks}) AND role_space_version IS NOT NULL "
+            "GROUP BY role_space_version "
+            "ORDER BY n DESC, role_space_version DESC LIMIT 1",
+            run_ids).fetchone()
+        if row is not None:
+            return int(row["role_space_version"])
+    row = conn.execute(
+        "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
+        "AND status='active' ORDER BY version DESC LIMIT 1",
+        (str(facts.get("role_slug") or ""),)).fetchone()
+    return int(row["version"]) if row is not None else None
+
+
 def _store(conn: sqlite3.Connection, *, task_id: str, role_slug: str,
            completion_key: str, terminal_status: str,
-           policy_kind: str, result: dict) -> dict:
+           policy_kind: str, result: dict,
+           role_space_version: int | None) -> dict:
     existing = conn.execute(
         "SELECT * FROM role_evaluations WHERE task_id=? AND role_slug=? "
         "AND completion_key=? AND policy_version=?",
@@ -314,14 +340,13 @@ def _store(conn: sqlite3.Connection, *, task_id: str, role_slug: str,
         "id, task_id, role_slug, completion_key, completion_status, "
         "policy_kind, policy_version, status, system_score, system_confidence, "
         "breakdown_json, evidence_json, role_space_version, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (evaluation_id, task_id, role_slug, completion_key, terminal_status,
          policy_kind, POLICY_VERSION, result["status"], result["system_score"],
          result["system_confidence"],
          json.dumps(result["breakdown"], ensure_ascii=False, sort_keys=True),
          json.dumps(result["evidence"], ensure_ascii=False, sort_keys=True),
-         now_iso()))
-    conn.commit()
+         role_space_version, now_iso()))
     row = conn.execute(
         "SELECT * FROM role_evaluations WHERE task_id=? AND role_slug=? "
         "AND completion_key=? AND policy_version=?",
@@ -343,13 +368,19 @@ def _render(row: dict) -> dict:
 
 
 def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
-                  completion_key: str, terminal_status: str) -> list[dict]:
+                  completion_key: str, terminal_status: str,
+                  commit: bool = True) -> list[dict]:
     """Idempotently compute system evaluations for evidence-backed roles.
 
     ``completion_key`` is explicit and stable per terminal event (reopen + a
     second completion produces a different key and a new row). This function is
     best-effort: a single role's failure is logged and skipped, and callers
     additionally wrap the whole call so completion is never blocked.
+
+    ``commit=False`` stages the rows inside the caller's transaction (a
+    savepoint keeps a failed evaluation from leaking partial rows). Callers that
+    need the terminal closeout to stay atomic use this and commit themselves;
+    every other caller gets an independent commit after the savepoint releases.
 
     Ticket 03 implements the executor policy only. Aggregation and planner
     roles are skipped entirely (no row): the table is append-only keyed by
@@ -364,26 +395,38 @@ def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
         raise ValueError(f"unsupported terminal status: {terminal_status!r}")
     if not completion_key:
         raise ValueError("completion_key is required")
+    savepoint = "role_evaluation_write"
+    conn.execute(f"SAVEPOINT {savepoint}")
     stored: list[dict] = []
-    for role_slug in _candidate_roles(conn, task_id):
-        try:
-            facts = scope.episode_facts(conn, task_id, role_slug)
-            if facts.get("policy_kind") != scope.POLICY_EXECUTOR:
-                # Skip entirely (no placeholder row) so the append-only unique
-                # key stays free for the real aggregation/planner policy in
-                # tickets 04/05.
-                continue
-            result = (_insufficient_result(facts)
-                      if facts.get("status") != scope.STATUS_OK
-                      else _executor_policy(conn, facts))
-            stored.append(_store(
-                conn, task_id=task_id, role_slug=role_slug,
-                completion_key=completion_key, terminal_status=terminal_status,
-                policy_kind=scope.POLICY_EXECUTOR, result=result))
-        except Exception:  # noqa: BLE001 — one role must not block the rest
-            logger.exception(
-                "role evaluation failed task=%s role=%s key=%s",
-                task_id, role_slug, completion_key)
+    try:
+        for role_slug in _candidate_roles(conn, task_id):
+            try:
+                facts = scope.episode_facts(conn, task_id, role_slug)
+                if facts.get("policy_kind") != scope.POLICY_EXECUTOR:
+                    # Skip entirely (no placeholder row) so the append-only
+                    # unique key stays free for the real aggregation/planner
+                    # policy in tickets 04/05.
+                    continue
+                result = (_insufficient_result(facts)
+                          if facts.get("status") != scope.STATUS_OK
+                          else _executor_policy(conn, facts))
+                stored.append(_store(
+                    conn, task_id=task_id, role_slug=role_slug,
+                    completion_key=completion_key,
+                    terminal_status=terminal_status,
+                    policy_kind=scope.POLICY_EXECUTOR, result=result,
+                    role_space_version=_role_space_version(conn, facts)))
+            except Exception:  # noqa: BLE001 — one role must not block the rest
+                logger.exception(
+                    "role evaluation failed task=%s role=%s key=%s",
+                    task_id, role_slug, completion_key)
+    except BaseException:
+        conn.execute(f"ROLLBACK TO {savepoint}")
+        conn.execute(f"RELEASE {savepoint}")
+        raise
+    conn.execute(f"RELEASE {savepoint}")
+    if commit and stored:
+        conn.commit()
     return stored
 
 

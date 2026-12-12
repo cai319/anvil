@@ -378,6 +378,44 @@ def test_close_after_workflow_termination_produces_closed_evaluation(tmp_path):
         conn.close()
 
 
+def test_closeout_commits_before_evaluation_and_survives_eval_failure(
+        tmp_path, monkeypatch):
+    """The closeout boundary is explicit: evaluation cannot commit/roll back it.
+
+    The closeout is committed first; a failing evaluation leaves the task
+    closed (visible on another connection) with no evaluation rows.
+    """
+    path = tmp_path / "closeout-boundary.db"
+    conn = db.connect(str(path))
+    other = None
+    try:
+        _task(conn, "T13", status="in_progress")
+        _workflow(conn, "W13", "T13", status="terminated")
+        _step(conn, "W13", "S1", "exec", run_id="R13")
+        _run(conn, "R13", "exec", "T13")
+        conn.commit()
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("evaluation exploded")
+
+        monkeypatch.setattr(role_evaluation, "evaluate_task", boom)
+        moved = tasks_service.close_after_workflow_termination(
+            conn, "T13", reason="reconcile_stale", actor="human",
+            workflow_id="W13")
+        assert moved is True
+
+        other = db.connect(str(path))
+        assert other.execute(
+            "SELECT status FROM tasks WHERE id='T13'").fetchone()["status"] == (
+                "closed")
+        assert other.execute(
+            "SELECT COUNT(*) FROM role_evaluations").fetchone()[0] == 0
+    finally:
+        if other is not None:
+            other.close()
+        conn.close()
+
+
 def test_scoring_failure_does_not_block_completion(tmp_path, monkeypatch):
     conn = db.connect(str(tmp_path / "isolated.db"))
     try:
@@ -431,6 +469,60 @@ def test_state_family_is_registered_and_created(tmp_path):
     finally:
         conn.close()
     assert {"role_evaluations", "role_evaluation_annotations"} <= tables
+
+
+def test_role_space_version_prefers_step_run_then_active_version(tmp_path):
+    conn = db.connect(str(tmp_path / "role_version.db"))
+    try:
+        _executor_fixture(conn)
+        conn.execute(
+            "UPDATE runs SET role_space_version=7 "
+            "WHERE id IN ('R1-T1','R2-T1')")
+        conn.execute(
+            "INSERT INTO role_versions (slug, version, display_name, "
+            "definition_json, source, kind, status, created_at) "
+            "VALUES ('exec', 9, 'exec', '{}', 'bootstrap', 'evolution', "
+            "'active', ?)", (NOW,))
+        conn.commit()
+        row = role_evaluation.evaluate_task(
+            conn, "T1", completion_key="done:1", terminal_status="done")[0]
+        # Step runs in the final accepted workflow win over the active version.
+        assert row["role_space_version"] == 7
+
+        _task(conn, "T12", status="done")
+        _workflow(conn, "W12", "T12")
+        _step(conn, "W12", "S", "exec", run_id=None)
+        # Make version 5 the only active evolution version for the fallback.
+        conn.execute(
+            "UPDATE role_versions SET status='archived' "
+            "WHERE slug='exec' AND version=9")
+        conn.execute(
+            "INSERT INTO role_versions (slug, version, display_name, "
+            "definition_json, source, kind, status, created_at) "
+            "VALUES ('exec', 5, 'exec', '{}', 'bootstrap', 'evolution', "
+            "'active', ?)", (NOW,))
+        conn.commit()
+        fallback = role_evaluation.evaluate_task(
+            conn, "T12", completion_key="done:1", terminal_status="done")[0]
+        # No step run data: fall back to the active evolution version.
+        assert fallback["role_space_version"] == 5
+    finally:
+        conn.close()
+
+
+def test_complete_side_effects_twice_creates_one_row_per_role(tmp_path):
+    """The same terminal event (stable task.updated_at) cannot create two rows."""
+    conn = db.connect(str(tmp_path / "same-event.db"))
+    try:
+        _executor_fixture(conn)
+        tasks_service.complete_task_side_effects(conn, "T1")
+        tasks_service.complete_task_side_effects(conn, "T1")
+        count = conn.execute(
+            "SELECT COUNT(*) FROM role_evaluations WHERE task_id='T1'"
+        ).fetchone()[0]
+        assert count == 1
+    finally:
+        conn.close()
 
 
 def test_for_task_includes_latest_human_annotation(tmp_path):

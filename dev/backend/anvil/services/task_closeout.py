@@ -360,7 +360,7 @@ def _complete_done(conn: sqlite3.Connection, task_id: str, *,
     conn.commit()
     tasks_service.complete_task_side_effects(
         conn, task_id, actor=actor, rsi_source="acceptance",
-        completion_key=f"acceptance:{task_id}:{now}", terminal_status="done")
+        completion_prefix="acceptance", terminal_status="done")
     return True
 
 
