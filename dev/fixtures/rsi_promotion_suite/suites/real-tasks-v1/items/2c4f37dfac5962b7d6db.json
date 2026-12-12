@@ -1,0 +1,98 @@
+{
+  "family": "rework",
+  "golden": {
+    "decision": "accepted_after_rework",
+    "expected_criteria": 1,
+    "expected_rework_items": 4,
+    "original_outcome": "human_rework"
+  },
+  "item_id": "real-rework-02",
+  "knowledge_should_fire": true,
+  "prompt": {
+    "acceptance": [
+      "ui-contract.md 升至 v1.1；仅改裁定条目；记录 old/new sha256 并作废旧哈希；更新 docs/design/README.md 与交付件登记；提交摘要附绝对路径与哈希"
+    ],
+    "step_instructions": "你处于匿名离线回放环境：没有 Anvil 服务、任务租约或人工评审，也不要访问网络。请基于任务记录完成一次可验收的交付结论，并在当前 workspace 写 outcome.json。字段：decision（accepted|blocked|accepted_after_rework|handed_off 之一，按任务实际结果选择）；criteria（数组，逐项 {id,met,evidence}，id 用 AC-1…，对应任务验收标准）；rework（数组，逐项 {feedback_id,resolved,evidence}）；handoff（对象 {next_role,contracts,version_pinned}）；knowledge_used（数组，记录你实际应用的知识卡标识，未用则空）；unmet（数组，逐项 {criterion,reason}）；failure_class（任务受阻时填写）；summary（非空）。只写 outcome.json，不要编造未执行的验证。\n任务验收标准：\n- ui-contract.md 升至 v1.1；仅改裁定条目；记录 old/new sha256 并作废旧哈希；更新 docs/design/README.md 与交付件登记；提交摘要附绝对路径与哈希",
+    "task_description": "按 picky-pm/Cindy 裁定，对已冻结的 S2 视觉与交互契约做 v1.1 增量修订。只修改文档，不新增功能、不改规则。必须覆盖：1) 附录 A.2 PREVIEW 以 picky-pm 12479 FINAL 方案 3 为准（P1=5/6/7/场上1 D29 城市，P2=0/7/7/场上0，moveCount 5/P2，lastScoring null/hint，lastPlaced (1,-1)，顺序 D16(P1,1)→D24(P2,2)→D07(P1,3)→D25(P2,4)→D29(P1,5)；12459 的 D24 N 段作废）；其余附录 A：OPEN moveCount 0/P1、SCORING 4/P1、ENDGAME 7/P1、A.5 4/P1。2) §9.2 保持 serialize()→SaveState，补 savedAt/ui 由 UI 传入、引擎只组装/校验。3) §9.4 确认 v1.0 \n\n这是返工/修订任务：请逐条处理下列返工要求，并为每条给出可核验的解决证据。\n- 附录 A.2 PREVIEW 以 picky-pm 12479 FINAL 方案 3 为准（P1=5/6/7/场上1 D29 城市，P2=0/7/7/场上0，moveCount 5/P2，lastScoring null/hint，lastPlaced (1,-1)，顺序 D16(P1,1)→D24(P2,2)→D07(P1,3)→D25(P2,4)→D29(P1,5)；12459 的 D24 N\n- §9.2 保持 serialize()→SaveState，补 savedAt/ui 由 UI 传入、引擎只组装/校验\n- §9.4 确认 v1.0 现名 canonical（MEEPLE_NOT_ON_NEW_TILE / FEATURE_OCCUPIED / INVALID_FEATURE / NO_MEEPLES / MEEPLE_ALREADY_PLACED / TURN_PHASE / GAME_OVER，另 UNKNOWN 兜底），关闭 R-01\n- §11.4 补 v1.1 变更记录与 old/new sha256，作废 v1.0 哈希",
+    "task_title": "S2 契约增量修订 v1.1"
+  },
+  "provenance": {
+    "original_outcome": "human_rework"
+  },
+  "rubric": null,
+  "schema_version": 1,
+  "source": {
+    "domain": "web-game",
+    "kind": "task",
+    "original_outcome": "human_rework",
+    "ref": "sha256:4beb77bfcf023032f3222e08",
+    "role_slug": "web-game-designer",
+    "signals": {
+      "criteria_source": "task.acceptance",
+      "parent_ref": "sha256:1c8406c6b00dcc899f95cce5"
+    },
+    "table": "tasks"
+  },
+  "split": "held_in",
+  "suite_id": "real-tasks-v1",
+  "verifier": {
+    "checks": [
+      {
+        "equals": "accepted_after_rework",
+        "hard": true,
+        "id": "g-decision",
+        "path": "decision",
+        "type": "str",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-rework-resolved",
+        "item_equals": {
+          "resolved": true
+        },
+        "item_required": [
+          "feedback_id",
+          "resolved",
+          "evidence"
+        ],
+        "min_items": 4,
+        "path": "rework",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-criteria-met",
+        "item_equals": {
+          "met": true
+        },
+        "item_required": [
+          "id",
+          "met",
+          "evidence"
+        ],
+        "min_items": 1,
+        "path": "criteria",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-summary",
+        "nonempty": true,
+        "path": "summary",
+        "type": "str",
+        "weight": 1
+      }
+    ],
+    "file": "outcome.json",
+    "forbidden_changes": [],
+    "kind": "json_file",
+    "timeout_seconds": 180,
+    "token_cap": 60000
+  },
+  "workspace": {
+    "kind": "temp"
+  }
+}
