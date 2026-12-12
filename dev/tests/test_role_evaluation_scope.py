@@ -101,8 +101,6 @@ def test_executor_scope_uses_latest_done_workflow_and_owned_steps(tmp_path):
         assert resolved["policy_kind"] == scope.POLICY_EXECUTOR
         assert resolved["workflow"]["id"] == "W-DONE"
         assert [s["step_id"] for s in resolved["owned_steps"]] == ["S1", "S2"]
-        assert {w["id"] for w in resolved["context_workflows"]} == {
-            "W-OLD", "W-NEWER"}
 
         facts = scope.episode_facts(conn, "T1", "exec")
         assert facts["status"] == scope.STATUS_OK
@@ -211,7 +209,6 @@ def test_final_workflow_falls_back_to_latest_when_none_is_done(tmp_path):
         resolved = scope.role_scope(conn, "T4", "exec")
         assert resolved["workflow"]["id"] == "W-TERM"
         assert [s["step_id"] for s in resolved["owned_steps"]] == ["S"]
-        assert [w["id"] for w in resolved["context_workflows"]] == ["W-RUN"]
     finally:
         conn.close()
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from . import role_eval_common as common
 from . import role_evaluation_scope as scope
 
 POLICY_VERSION = "ree-v1"
@@ -45,35 +46,12 @@ MIN_REVISION_FACTOR = 0.40
 IMPLICIT_PLAN_ACCEPTANCE = 0.5
 
 
-def _clamp(value: float) -> float:
-    return max(0.0, min(1.0, float(value)))
-
-
 def _dimension(name: str, raw: float, normalized: float, evidence: dict) -> dict:
-    normalized = _clamp(normalized)
-    weight = PLANNER_WEIGHTS[name]
-    return {
-        "dimension": name,
-        "weight": weight,
-        "raw": round(float(raw), 4),
-        "normalized": round(normalized, 4),
-        "contribution": round(weight * normalized, 4),
-        "evidence": evidence,
-    }
+    return common.dimension(
+        name, PLANNER_WEIGHTS[name], raw, normalized, evidence)
 
 
-def _percentile(sorted_values: list[int], fraction: float) -> float | None:
-    if not sorted_values:
-        return None
-    if len(sorted_values) == 1:
-        return float(sorted_values[0])
-    position = (len(sorted_values) - 1) * fraction
-    lower = int(position)
-    upper = min(lower + 1, len(sorted_values) - 1)
-    if lower == upper:
-        return float(sorted_values[lower])
-    weight = position - lower
-    return sorted_values[lower] + (sorted_values[upper] - sorted_values[lower]) * weight
+_percentile = common.percentile
 
 
 # ---------------------------------------------------------------------------

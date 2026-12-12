@@ -5,6 +5,7 @@ import {
   type RoleVersionDiff,
 } from "../../api/client";
 import { confirmDialog, promptDialog } from "../../components/dialogs";
+import { policyKindLabel } from "../../evaluationView";
 import { formatDateTime } from "../../time";
 import type { RolesWorkspace } from "./useRolesWorkspace";
 
@@ -65,12 +66,6 @@ function VersionDiffSummary({ diff }: { diff: RoleVersionDiff }) {
     </div>
   );
 }
-
-const POLICY_KIND_LABELS: Record<string, string> = {
-  executor: "执行",
-  planner: "规划",
-  aggregation: "汇总",
-};
 
 function EvaluationDistribution({
   distribution,
@@ -185,7 +180,7 @@ function RoleEvaluationPanel({ data }: { data: RoleEvaluationAggregate | null })
               <h4>按评价类型</h4>
               {Object.entries(data.by_policy_kind).map(([kind, stats]) => (
                 <div className="role-eval-kind-row" key={kind}>
-                  <span>{POLICY_KIND_LABELS[kind] ?? kind}</span>
+                  <span>{policyKindLabel(kind)}</span>
                   <span>n={stats.n}</span>
                   <span>均值 {stats.mean == null ? "—" : stats.mean.toFixed(2)}</span>
                   <span>样本不足 {stats.insufficient}</span>

@@ -585,10 +585,12 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
                 actor=role)
         except Exception:  # noqa: BLE001 —— RSI 观测失败不影响任务完成
             pass
+        # Explicit evaluation boundary: stage the shadow rows, then commit once.
         _record_role_evaluation(
             conn, tid,
             completion_key=_completion_key(conn, tid, "dispatch"),
-            terminal_status="done")
+            terminal_status="done", commit=False)
+        conn.commit()
         return get(conn, tid)  # type: ignore[return-value]
     if t["assignees"]:
         # 团队任务：每个角色独立提交；全部参与角色提交后才进入任务级评审。
@@ -708,12 +710,17 @@ def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
             conn, tid, source=rsi_source, trigger="task_done", actor=actor)
     except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
         pass
+    notify_downstream(conn, tid)  # 完成后 @提及下游角色，触发交接
     # Shadow role evaluation: a stable key derived from the transition's
-    # persisted updated_at, isolated from completion.
+    # persisted updated_at, isolated from completion. The rows are staged in
+    # this transaction and the caller-visible commit below is the single,
+    # explicit evaluation boundary — eval never silently commits unrelated
+    # in-flight writes on its own.
     key = completion_key or _completion_key(conn, tid, completion_prefix)
     _record_role_evaluation(
-        conn, tid, completion_key=key, terminal_status=terminal_status)
-    notify_downstream(conn, tid)  # 完成后 @提及下游角色，触发交接
+        conn, tid, completion_key=key, terminal_status=terminal_status,
+        commit=False)
+    conn.commit()
 
 
 def review(conn: sqlite3.Connection, tid: str, approve: bool,
@@ -946,14 +953,25 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
         from .. import child_handoff
         child_handoff.notify(conn, t, "cancelled", actor=role or "system")
     # 父任务终止：派遣子任务随父任务终止；先关闭子任务，再由下面按 source 标记 cancelled。
+    child_evaluations: list[dict] = []
+
+    def _closed_child(cid: str) -> None:
+        child_evaluations.append({
+            "task_id": cid,
+            "completion_key": _completion_key(conn, cid, "cancel_child"),
+            "terminal_status": "closed",
+        })
+
     child_ids = [r["id"] for r in conn.execute(
         "SELECT id FROM tasks WHERE parent_id=? "
         "AND COALESCE(type,'') IN ('dispatch','dispatched') "
         "AND status NOT IN ('done','closed')", (tid,)).fetchall()]
     for cid in child_ids:
-        transition_task(
+        moved = transition_task(
             conn, cid, "closed",
             fields={"lease_expires_at": None}, now=now_iso())
+        if moved:
+            _closed_child(cid)
         _release_or_defer_claims(conn, cid, None, False, now_iso())
         for row in conn.execute(
                 "SELECT id, source_task_id FROM task_dispatches WHERE target_task_id=? "
@@ -969,10 +987,12 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
         "AND parent_step_id IS NOT NULL "
         "AND status NOT IN ('done','closed')", (tid,)).fetchall()]
     for cid in delegation_children:
-        transition_task(
+        moved = transition_task(
             conn, cid, "closed",
             from_statuses=("todo", "in_progress", "in_review"),
             fields={"lease_expires_at": None}, now=now_iso())
+        if moved:
+            _closed_child(cid)
         conn.execute(
             "UPDATE task_role_claims SET status='released', lease_expires_at=NULL, "
             "updated_at=? WHERE task_id=? AND status IN ('pending','working')",
@@ -1005,6 +1025,9 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     _record_role_evaluation(
         conn, tid, completion_key=_completion_key(conn, tid, "cancel"),
         terminal_status="closed")
+    # Every child task this cancel put into ``closed`` gets its own evaluation
+    # with a stable per-child key (REE-COMPLETE-2 closed coverage).
+    run_pending_role_evaluations(conn, child_evaluations)
     return get(conn, tid)
 
 def close_after_workflow_termination(

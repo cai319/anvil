@@ -262,6 +262,8 @@ def test_force_enable_is_run_scoped_and_restores_global_flag(tmp_path, monkeypat
 
         assert report["feature_flag"]["enabled_at_start"] is False
         assert report["feature_flag"]["forced"] is True
+        # The override is explicit and audited in the report, not silent.
+        assert report["feature_flag"]["override"] == "force-enable"
         assert report["evaluations"]["scored"] == 1
         assert config.ROLE_EVALUATION_ENABLED is False
     finally:

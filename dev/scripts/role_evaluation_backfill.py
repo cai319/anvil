@@ -49,6 +49,7 @@ if str(_DEV_ROOT / "backend") not in sys.path:
 
 from anvil import config  # noqa: E402
 from anvil.db import connect
+from anvil.services import role_eval_common as common
 from anvil.services import role_evaluation
 from anvil.services import role_evaluation_scope as scope
 from anvil.util import now_iso
@@ -156,18 +157,8 @@ def _latest_per_role(conn, task_ids: Iterable[str]) -> list[dict]:
     return list(latest.values())
 
 
-def _mean(values: Sequence[float]) -> float | None:
-    return round(sum(values) / len(values), 4) if values else None
-
-
-def _median(values: Sequence[float]) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        return round(ordered[middle], 4)
-    return round((ordered[middle - 1] + ordered[middle]) / 2, 4)
+_mean = common.mean
+_median = common.median
 
 
 def _ratio(part: int, total: int) -> float:
@@ -323,6 +314,7 @@ def build_report(conn, *, tasks: list[dict], limit: int,
         "feature_flag": {
             "enabled_at_start": bool(enabled_at_start),
             "forced": bool(forced),
+            "override": "force-enable" if forced else None,
         },
         "tasks": {
             "selected": len(tasks),
@@ -389,6 +381,11 @@ def run_backfill(conn, *, limit: int = DEFAULT_LIMIT,
             "ROLE_EVALUATION_ENABLED is off; refusing to write shadow "
             "evaluations (use --force-enable to override for this run)")
     if force_enabled and not enabled_at_start:
+        # Explicit operator override. It never persists: the process-level flag
+        # is restored in ``finally`` and the report records that it was forced.
+        logger.warning(
+            "ROLE_EVALUATION_ENABLED=0; --force-enable applied for this "
+            "backfill run only (operator override, restored afterwards)")
         config.ROLE_EVALUATION_ENABLED = True
     try:
         tasks = select_terminal_tasks(

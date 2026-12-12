@@ -21,6 +21,9 @@ router = ContractRouter()
 def create_evaluation_annotation(evaluation_id: str, body: dict,
                                  conn=Depends(get_db),
                                  auth: Auth = Depends(require_human)):
+    # REE-READ-6: ROLE_EVALUATION_UI is display-only (read-only surfaces) and
+    # deliberately does not gate this write. Only ROLE_EVALUATION_HUMAN (plus
+    # the require_human identity check) enables calibration.
     if not bool(getattr(config, "ROLE_EVALUATION_HUMAN", False)):
         raise HTTPException(
             status_code=404, detail="human calibration is disabled")
