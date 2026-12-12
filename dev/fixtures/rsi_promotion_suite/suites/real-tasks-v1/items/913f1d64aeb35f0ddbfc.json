@@ -1,0 +1,96 @@
+{
+  "family": "handoff",
+  "golden": {
+    "decision": "handed_off",
+    "expected_criteria": 1,
+    "original_outcome": "handed_off"
+  },
+  "item_id": "real-handoff-01",
+  "knowledge_should_fire": true,
+  "prompt": {
+    "acceptance": [
+      "在父任务 a050ec90 工作区对最终构建 build_id 133d4800… 与 delta 4ed19820… 做独立复验；干净副本零网络完成整局至终局并显示胜者并记录命令与结果；复跑单测≥96、功能 E2E 12、返工 E2E 6（含 T02/T08 重叠区最近锚点）与 a11y 并记录计数；简报 8 条验收逐条 PASS/FAIL 与证据路径；四态×两视口截图 settle 后同页重跑≥2 次一致并更新 index.md/manifest/sha256；NOTIC"
+    ],
+    "step_instructions": "你处于匿名离线回放环境：没有 Anvil 服务、任务租约或人工评审，也不要访问网络。请基于任务记录完成一次可验收的交付结论，并在当前 workspace 写 outcome.json。字段：decision（accepted|blocked|accepted_after_rework|handed_off 之一，按任务实际结果选择）；criteria（数组，逐项 {id,met,evidence}，id 用 AC-1…，对应任务验收标准）；rework（数组，逐项 {feedback_id,resolved,evidence}）；handoff（对象 {next_role,contracts,version_pinned}）；knowledge_used（数组，记录你实际应用的知识卡标识，未用则空）；unmet（数组，逐项 {criterion,reason}）；failure_class（任务受阻时填写）；summary（非空）。只写 outcome.json，不要编造未执行的验证。\n任务验收标准：\n- 在父任务 a050ec90 工作区对最终构建 build_id 133d4800… 与 delta 4ed19820… 做独立复验；干净副本零网络完成整局至终局并显示胜者并记录命令与结果；复跑单测≥96、功能 E2E 12、返工 E2E 6（含 T02/T08 重叠区最近锚点）与 a11y 并记录计数；简报 8 条验收逐条 PASS/FAIL 与证据路径；四态×两视口截图 settle 后同页重跑≥2 次一致并更新 index.md/manifest/sha256；NOTIC",
+    "task_description": "D2 独立复验：对 D1 返工后的最终构建做一次独立验证，并重生成测试报告与截图索引，供 S7 放行评审使用。 【输入（均已落盘在父任务工作区 <workspace>）】 1. 设计增量 final：docs/design/ui-contract-v1.2-delta.md，sha256=4ed19820…；设计负责人书面确认在 docs/design/ui-contract-v1.2-delta-confirmation.md（文档外，未改正文）。 2. 产品构建 build_id=133d4800…；源码清单 work/s5/source-manifest.json；D1 证据 work/s5/unit-rework3.log（96/96）、e2e-chromium-rework3.log（12/12）、e2e-rework3.log（6/6）、a11y-rework3.json、verification.txt（12/12）。 3. 规则/素材/规格：docs/spec/rules.md、docs/spec/deck.md、assets/tiles/（72 张）、docs/ASS\n\n这是交接/独立复验任务：产出交给下游放行评审。handoff.next_role 写下游角色或评审节点，handoff.contracts 列出交接的契约/证据引用，handoff.version_pinned 表示是否固定了被复验的版本。",
+    "task_title": "D2 独立复验：对 D1 返工后的最终构建做一次独立验证，并重生成测试报告与截图索引，供 S7 放行评审使用。"
+  },
+  "provenance": {
+    "original_outcome": "handed_off"
+  },
+  "rubric": null,
+  "schema_version": 1,
+  "source": {
+    "domain": "other",
+    "kind": "task",
+    "original_outcome": "handed_off",
+    "ref": "sha256:e4d18e303abed6ebaf4966e4",
+    "role_slug": "web-game-tester",
+    "signals": {
+      "criteria_source": "task.acceptance",
+      "parent_ref": "sha256:1c8406c6b00dcc899f95cce5"
+    },
+    "table": "tasks"
+  },
+  "split": "held_in",
+  "suite_id": "real-tasks-v1",
+  "verifier": {
+    "checks": [
+      {
+        "equals": "handed_off",
+        "hard": true,
+        "id": "g-decision",
+        "path": "decision",
+        "type": "str",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-handoff",
+        "path": "handoff",
+        "type": "dict",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-handoff-role",
+        "nonempty": true,
+        "path": "handoff.next_role",
+        "type": "str",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-handoff-contracts",
+        "min_items": 1,
+        "path": "handoff.contracts",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "equals": true,
+        "hard": true,
+        "id": "g-handoff-version",
+        "path": "handoff.version_pinned",
+        "type": "bool",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-summary",
+        "nonempty": true,
+        "path": "summary",
+        "type": "str",
+        "weight": 1
+      }
+    ],
+    "file": "outcome.json",
+    "forbidden_changes": [],
+    "kind": "json_file",
+    "timeout_seconds": 180,
+    "token_cap": 60000
+  },
+  "workspace": {
+    "kind": "temp"
+  }
+}

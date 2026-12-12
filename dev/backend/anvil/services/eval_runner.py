@@ -465,6 +465,15 @@ class ReplayRunner:
                 }.get(str(check["type"]))
                 if expected is not None and not isinstance(value, expected):
                     reason = f"type is not {check['type']}"
+            # Semantic checks let a golden assert an outcome (accepted, rework
+            # resolved, knowledge not used), not merely the artifact's shape.
+            if not reason and "equals" in check and value != check["equals"]:
+                reason = f"expected {check['equals']!r}"
+            if not reason and "one_of" in check and value not in check["one_of"]:
+                reason = f"not in {check['one_of']!r}"
+            if not reason and check.get("nonempty"):
+                if not isinstance(value, str) or not value.strip():
+                    reason = "is empty"
             if not reason and isinstance(value, list):
                 minimum = int(check.get("min_items") or 0)
                 maximum = check.get("max_items")
@@ -488,6 +497,13 @@ class ReplayRunner:
                         for key in nonempty:
                             if not isinstance(entry.get(key), list) or not entry[key]:
                                 reason = f"item {index} {key} is empty"
+                                break
+                        if reason:
+                            break
+                        for key, wanted in (check.get("item_equals") or {}).items():
+                            if entry.get(key) != wanted:
+                                reason = (
+                                    f"item {index} {key} != {wanted!r}")
                                 break
                         if reason:
                             break

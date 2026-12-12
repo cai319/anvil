@@ -1,0 +1,137 @@
+{
+  "created_at": "2026-12-12T14:34:49.279488+00:00",
+  "description": "First qualified promotion suite (#341): mined from real success/failure/rework/handoff tasks and negative-transfer tasks where retrieved knowledge must not fire.",
+  "digest": "sha256:d7522954e23b11ed575393235974dfd740270fb23813b4de1277e51f6bb08db8",
+  "frozen_at": "2026-12-12T14:34:49.285265+00:00",
+  "gate": "promotion",
+  "guardrails": {
+    "human_rework_weight": 2.0,
+    "max_cost_ratio": 1.5,
+    "max_hard_failures": 0,
+    "min_pairs_per_split": 8,
+    "no_paired_regression": true,
+    "primary_metric": "first_pass_acceptance"
+  },
+  "hidden": true,
+  "items": [
+    {
+      "family": "failure",
+      "item_id": "real-failure-01",
+      "path": "items/f8d89166518744307840.json",
+      "sha256": "86552da0bcdeed612416006b20475f628b0fe7057832bc71b98500e5b80c2bd8",
+      "split": "held_in"
+    },
+    {
+      "family": "failure",
+      "item_id": "real-failure-02",
+      "path": "items/a3e1a28f74c6305f25ec.json",
+      "sha256": "e947d8d198d44ea8d404349f7b8e8912317a7ec64a6b0832aedc3a27c93fe4bf",
+      "split": "held_in"
+    },
+    {
+      "family": "handoff",
+      "item_id": "real-handoff-01",
+      "path": "items/913f1d64aeb35f0ddbfc.json",
+      "sha256": "4df64e785d9d259173d6ae00e4ffba31ad87fef2e79d97cde2808273e3b35862",
+      "split": "held_in"
+    },
+    {
+      "family": "negative_transfer",
+      "item_id": "real-negative-01",
+      "path": "items/b2d399e7a7eea418977f.json",
+      "sha256": "3dd50457b9c566df0c921e86d5ed24cf063fa230cd26329b2e9c8b6af0cef0ed",
+      "split": "held_out"
+    },
+    {
+      "family": "negative_transfer",
+      "item_id": "real-negative-02",
+      "path": "items/dbaf5798c383a4f3ae6e.json",
+      "sha256": "e329d04bdbfec73ee301dac32d08f040cf4082a83999b3af47901a873d60bb2b",
+      "split": "held_out"
+    },
+    {
+      "family": "negative_transfer",
+      "item_id": "real-negative-03",
+      "path": "items/8ba2d93ac5a05f361c9b.json",
+      "sha256": "6c1db5cb2b7ebac5b865a1f658d758df7f129020c216f856f38d2593083e7fa8",
+      "split": "held_out"
+    },
+    {
+      "family": "negative_transfer",
+      "item_id": "real-negative-04",
+      "path": "items/93a65cc0ca51c49404fd.json",
+      "sha256": "566f7ad8b9d727eca36201dd7c87242fcd3f37bc62fff75f407b60b864e87b91",
+      "split": "held_out"
+    },
+    {
+      "family": "negative_transfer",
+      "item_id": "real-negative-05",
+      "path": "items/5888bb813f4cd29d2e54.json",
+      "sha256": "0ff674bd8599deebb36a0b76111e0fe12fb7e98fedc0ff858fb3789a49319859",
+      "split": "held_out"
+    },
+    {
+      "family": "negative_transfer",
+      "item_id": "real-negative-06",
+      "path": "items/b4a888b81fd85fe73be1.json",
+      "sha256": "b357f1f6367d64fab518c0ca6b0b7a35733a06c45562566dc0b096a77d973343",
+      "split": "held_out"
+    },
+    {
+      "family": "negative_transfer",
+      "item_id": "real-negative-07",
+      "path": "items/bf1ee23fe1111cf2a3cc.json",
+      "sha256": "dca1de5fac619d0a2948c8161903ddff49b2d9968a94e063dd46bd9e0b9f42be",
+      "split": "held_out"
+    },
+    {
+      "family": "negative_transfer",
+      "item_id": "real-negative-08",
+      "path": "items/298162bab8a5596a68fb.json",
+      "sha256": "49c8e6b66a96370a82300437f7d677ba817984a6003a903137daeeaed6adc494",
+      "split": "held_out"
+    },
+    {
+      "family": "rework",
+      "item_id": "real-rework-01",
+      "path": "items/900386db92801ef2f83e.json",
+      "sha256": "6aa1059ead22426698e87e4cc515b3c1a4c89f2ffaaa4cea346212de6304fbe7",
+      "split": "held_in"
+    },
+    {
+      "family": "rework",
+      "item_id": "real-rework-02",
+      "path": "items/2c4f37dfac5962b7d6db.json",
+      "sha256": "2bca7d08eaab7be0b4a71b6e6b65a6788f8117504fd0c14d5abcc877bd09664b",
+      "split": "held_in"
+    },
+    {
+      "family": "success",
+      "item_id": "real-success-01",
+      "path": "items/94945c0e9ead1179dee3.json",
+      "sha256": "5f14d07f049c32eb3a46a5193d895e32d17e3835d290c079a5eee52f464c6989",
+      "split": "held_in"
+    },
+    {
+      "family": "success",
+      "item_id": "real-success-02",
+      "path": "items/cfff0b1449715a983dfa.json",
+      "sha256": "41dd3306f816816c9872ec8a2d6a277455ef1f11f1ec25fbabc8697b005073c4",
+      "split": "held_in"
+    },
+    {
+      "family": "success",
+      "item_id": "real-success-03",
+      "path": "items/724eaa7a5c3ef7f46a6f.json",
+      "sha256": "e2e98c5b97dc6d28ece7a65d8c9b6d5a8c708b93eea04e244b29ea532abfe279",
+      "split": "held_in"
+    }
+  ],
+  "name": "Real task families promotion suite",
+  "primary_metric": "first_pass_acceptance",
+  "schema_version": 1,
+  "status": "frozen",
+  "suite_id": "real-tasks-v1",
+  "updated_at": "2026-12-12T14:34:49.285265+00:00",
+  "version": 1
+}

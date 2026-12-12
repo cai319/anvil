@@ -17,6 +17,8 @@ def env(tmp_path, monkeypatch):
     (agents / "dev").mkdir(parents=True)
     monkeypatch.setattr(config, "DATA_DIR", data)
     monkeypatch.setattr(config, "AGENTS_DIR", agents)
+    # Migration/durable writes publish Strategy, which is off by default.
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
     conn = connect(str(tmp_path / "t.db"))
     yield conn, agents / "dev"
     conn.close()

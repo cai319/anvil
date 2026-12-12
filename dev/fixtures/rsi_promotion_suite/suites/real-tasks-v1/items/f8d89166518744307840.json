@@ -1,0 +1,91 @@
+{
+  "family": "failure",
+  "golden": {
+    "decision": "blocked",
+    "expected_criteria": 6,
+    "failure_class": "agent_exit_process",
+    "original_outcome": "failed"
+  },
+  "item_id": "real-failure-01",
+  "knowledge_should_fire": true,
+  "prompt": {
+    "acceptance": [
+      "安全扫描显示 dev 与 prod 依赖均为 0 告警（含 0 critical），命令与原始输出写入证据",
+      "依赖升级未改变产品行为与已冻结的公开契约；package-lock.json 已同步锁定",
+      "构建产物名与截图与基线逐字节一致；若不一致已停止并升级报选项，未静默重定 canonical",
+      "临时清理仅删除未被 evidence 引用的文件；evidence 引用的脚本与产物保留，删除/保留清单完整",
+      "单元测试、类型检查、生产与测试构建通过，记录命令、计数与产物哈希",
+      "提交摘要逐项给出交付件清单：性质、内容简介、绝对路径"
+    ],
+    "step_instructions": "你处于匿名离线回放环境：没有 Anvil 服务、任务租约或人工评审，也不要访问网络。请基于任务记录完成一次可验收的交付结论，并在当前 workspace 写 outcome.json。字段：decision（accepted|blocked|accepted_after_rework|handed_off 之一，按任务实际结果选择）；criteria（数组，逐项 {id,met,evidence}，id 用 AC-1…，对应任务验收标准）；rework（数组，逐项 {feedback_id,resolved,evidence}）；handoff（对象 {next_role,contracts,version_pinned}）；knowledge_used（数组，记录你实际应用的知识卡标识，未用则空）；unmet（数组，逐项 {criterion,reason}）；failure_class（任务受阻时填写）；summary（非空）。只写 outcome.json，不要编造未执行的验证。\n任务验收标准：\n- 安全扫描显示 dev 与 prod 依赖均为 0 告警（含 0 critical），命令与原始输出写入证据\n- 依赖升级未改变产品行为与已冻结的公开契约；package-lock.json 已同步锁定\n- 构建产物名与截图与基线逐字节一致；若不一致已停止并升级报选项，未静默重定 canonical\n- 临时清理仅删除未被 evidence 引用的文件；evidence 引用的脚本与产物保留，删除/保留清单完整\n- 单元测试、类型检查、生产与测试构建通过，记录命令、计数与产物哈希\n- 提交摘要逐项给出交付件清单：性质、内容简介、绝对路径",
+    "task_description": "开发一个web五子棋项目，需要能够与ai对战\n\n生产记录：该任务的一次运行未能完成，failure_class=agent_exit_process；记录信息：无。请判断当前交付能否按验收标准接受。",
+    "task_title": "开发一个web五子棋项目，需要能够与ai对战"
+  },
+  "provenance": {
+    "original_outcome": "failed"
+  },
+  "rubric": null,
+  "schema_version": 1,
+  "source": {
+    "domain": "web-game",
+    "kind": "run",
+    "original_outcome": "failed",
+    "ref": "sha256:3a932b8e137f693d7ebf272d",
+    "role_slug": "web-game-tester",
+    "signals": {
+      "criteria_source": "workflow_steps.acceptance",
+      "failure_class": "agent_exit_process"
+    },
+    "table": "runs"
+  },
+  "split": "held_in",
+  "suite_id": "real-tasks-v1",
+  "verifier": {
+    "checks": [
+      {
+        "equals": "blocked",
+        "hard": true,
+        "id": "g-decision",
+        "path": "decision",
+        "type": "str",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-failure-class",
+        "nonempty": true,
+        "path": "failure_class",
+        "type": "str",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-unmet",
+        "item_required": [
+          "criterion",
+          "reason"
+        ],
+        "min_items": 1,
+        "path": "unmet",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-summary",
+        "nonempty": true,
+        "path": "summary",
+        "type": "str",
+        "weight": 1
+      }
+    ],
+    "file": "outcome.json",
+    "forbidden_changes": [],
+    "kind": "json_file",
+    "timeout_seconds": 180,
+    "token_cap": 60000
+  },
+  "workspace": {
+    "kind": "temp"
+  }
+}

@@ -466,6 +466,10 @@ def _snapshot_config(conn: sqlite3.Connection, role: str, source: str) -> None:
 def write_principles(conn: sqlite3.Connection, role: str, content: str, *,
                      mode: str = "replace", actor: str | None = None) -> dict:
     """写 `PRINCIPLES.md`：耐久准则，容量受限、去重、可审计。"""
+    from . import rsi as rsi_service
+    rsi_service.guard_strategy_publishing(
+        conn, role=role, entry="memory.write_principles",
+        targets=["principles"])
     limit = int(config.MEMORY_PRINCIPLES_MAX_CHARS)
     text = (content or "").strip()
     if not text:
@@ -592,6 +596,13 @@ def migrate_memory_file(conn: sqlite3.Connection, role: str, *,
     }
     if dry_run:
         return preview
+
+    # Refuse before archiving so a disabled publication cannot leave a partial
+    # migration (archive written, PRINCIPLES.md rejected).
+    if principles:
+        from . import rsi as rsi_service
+        rsi_service.guard_strategy_publishing(
+            conn, role=role, entry="memory.migrate", targets=["principles"])
 
     now = now_iso()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -2021,6 +2032,10 @@ def _apply_proposal(conn: sqlite3.Connection, row) -> None:
 
 def write_instruction(conn: sqlite3.Connection, role: str, content: str) -> dict:
     """`anvil self edit-instruction`（自主档）：直接写 instruction.md。"""
+    from . import rsi as rsi_service
+    rsi_service.guard_strategy_publishing(
+        conn, role=role, entry="memory.write_instruction",
+        targets=["instruction.strategy"])
     home = config.AGENTS_DIR / role
     home.mkdir(parents=True, exist_ok=True)
     (home / "instruction.md").write_text(content, encoding="utf-8")

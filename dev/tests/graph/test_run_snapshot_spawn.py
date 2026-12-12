@@ -25,6 +25,8 @@ def _publish(env):
 
 def test_wake_does_not_spawn_when_pinned_snapshot_is_missing(env, monkeypatch):
     monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", True)
+    # Publishing is gated by #333; these tests set up a published snapshot.
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
     published = _publish(env)
     run = seed_task_run(env, "T-SNAP")
     assert run["role_snapshot_version"] == published["version"]
@@ -43,6 +45,8 @@ def test_wake_does_not_spawn_when_pinned_snapshot_is_missing(env, monkeypatch):
 
 def test_wake_does_not_spawn_when_manifest_digest_drifted(env, monkeypatch):
     monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", True)
+    # Publishing is gated by #333; these tests set up a published snapshot.
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
     published = _publish(env)
     run = seed_task_run(env, "T-DRIFT")
 

@@ -31,6 +31,8 @@ def test_missing_suite_stays_inconclusive_and_out_of_hitl(tmp_path, monkeypatch)
     monkeypatch.setattr(config, "ROLE_RSI_ENABLED", True)
     monkeypatch.setattr(config, "ROLE_RSI_EVAL_AUTO", True)
     monkeypatch.setattr(config, "ROLE_RSI_EVAL_SUITE", "does-not-exist")
+    # Keep this test about the eval gate, not the disabled publishing gate.
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
     path = str(tmp_path / "admit.db")
     conn = db.connect(path)
     try:

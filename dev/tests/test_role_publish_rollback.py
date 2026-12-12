@@ -9,11 +9,20 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from anvil import config, db
 from anvil.services import governance, role_space, roles
 from anvil.services import runs as runs_service
 from anvil.services import workflow as wf_service
 from anvil.util import now_iso
+
+@pytest.fixture(autouse=True)
+def _strategy_publishing(monkeypatch):
+    # Publishing is gated by #333; these tests exercise the publish/rollback
+    # seam and set up published snapshots.
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
+
 
 WF_ALPHA = {
     "steps": [

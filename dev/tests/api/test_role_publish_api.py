@@ -28,6 +28,10 @@ def app(tmp_path, monkeypatch):
 
 
 async def _seed(client):
+    # Publishing is gated by #333; enable it through the real feature API so
+    # it survives app startup's default reapplication.
+    await client.put(f"{API}/features/role_rsi_strategy_publishing",
+                     json={"value": True}, headers=human_headers())
     await client.post(f"{API}/runtimes",
                       json=runtime_payload(executable_path="/bin/echo"),
                       headers=auth_headers())

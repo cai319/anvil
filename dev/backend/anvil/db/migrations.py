@@ -341,6 +341,27 @@ def _migrate_role_publish_rollback_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_eval_digest_binding_v1(conn: sqlite3.Connection) -> None:
+    """#342: bind an evaluation/approval to four immutable digests.
+
+    ``baseline_digest + candidate_digest + suite_digest + eval_config_digest``
+    are recorded on both the evaluation (``eval_runs``) and the approval
+    (``proposals``). A stale baseline digest makes the approval unusable.
+    Additive and idempotent; ``SCHEMA_VERSION`` stays 5. Legacy rows keep empty
+    digests and are treated as digest-unbound (not silently rebound).
+    """
+    if _setting(conn, "schema.eval_digest_binding_v1"):
+        return
+    for table in ("eval_runs", "proposals"):
+        _add_column(conn, table, "baseline_digest TEXT NOT NULL DEFAULT ''")
+        _add_column(conn, table, "candidate_digest TEXT NOT NULL DEFAULT ''")
+        if not _has_column(conn, table, "suite_digest"):
+            _add_column(conn, table, "suite_digest TEXT NOT NULL DEFAULT ''")
+        _add_column(conn, table, "eval_config_digest TEXT NOT NULL DEFAULT ''")
+    _set_setting(conn, "schema.eval_digest_binding_v1", "1")
+    conn.commit()
+
+
 def _migrate_rsi_observations_v1(conn: sqlite3.Connection) -> None:
     """v1.85.1 #332: business-key identity for RSI observations.
 

@@ -1,0 +1,98 @@
+{
+  "family": "rework",
+  "golden": {
+    "decision": "accepted_after_rework",
+    "expected_criteria": 1,
+    "expected_rework_items": 1,
+    "original_outcome": "human_rework"
+  },
+  "item_id": "real-rework-01",
+  "knowledge_should_fire": true,
+  "prompt": {
+    "acceptance": [
+      "逐条处理 designer 12923 的 3 项契约问题+补充项，以 12954 的确认与 32×32 例外为准，并在提交摘要逐条回应；修正 js/board.js 标记语义（不可聚焦/aria-hidden 按设计）与 css 命中区（44×44 或确认的 32×32）；更新 delta 文档为确认版并给出新哈希；同步测试断言；重跑单测≥88/E2E 12+4/a11y；重拍受影响截图并更新 manifest 与 sha256；重建 dist；请 designer 复核确"
+    ],
+    "step_instructions": "你处于匿名离线回放环境：没有 Anvil 服务、任务租约或人工评审，也不要访问网络。请基于任务记录完成一次可验收的交付结论，并在当前 workspace 写 outcome.json。字段：decision（accepted|blocked|accepted_after_rework|handed_off 之一，按任务实际结果选择）；criteria（数组，逐项 {id,met,evidence}，id 用 AC-1…，对应任务验收标准）；rework（数组，逐项 {feedback_id,resolved,evidence}）；handoff（对象 {next_role,contracts,version_pinned}）；knowledge_used（数组，记录你实际应用的知识卡标识，未用则空）；unmet（数组，逐项 {criterion,reason}）；failure_class（任务受阻时填写）；summary（非空）。只写 outcome.json，不要编造未执行的验证。\n任务验收标准：\n- 逐条处理 designer 12923 的 3 项契约问题+补充项，以 12954 的确认与 32×32 例外为准，并在提交摘要逐条回应；修正 js/board.js 标记语义（不可聚焦/aria-hidden 按设计）与 css 命中区（44×44 或确认的 32×32）；更新 delta 文档为确认版并给出新哈希；同步测试断言；重跑单测≥88/E2E 12+4/a11y；重拍受影响截图并更新 manifest 与 sha256；重建 dist；请 designer 复核确",
+    "task_description": "designer 12923+12954：4 项契约修改；S6 旧结果不作 delta 确认；S7 等待新构建\n\n这是返工/修订任务：请逐条处理下列返工要求，并为每条给出可核验的解决证据。\n- 逐条处理 designer 12923 的 3 项契约问题+补充项，以 12954 的确认与 32×32 例外为准，并在提交摘要逐条回应；修正 js/board.js 标记语义（不可聚焦/aria-hidden 按设计）与 css 命中区（44×44 或确认的 32×32）；更新 delta 文档为确认版并给出新哈希；同步测试断言；重跑单测≥88/E2E 12+4/a11y；重拍受影响截图并更新 manifest 与 sha256；重建 dist；请 designer 复核确",
+    "task_title": "designer 12923+12954：4 项契约修改；S6 旧结果不作 delta 确认；S7 等待新构建"
+  },
+  "provenance": {
+    "original_outcome": "human_rework"
+  },
+  "rubric": null,
+  "schema_version": 1,
+  "source": {
+    "domain": "other",
+    "kind": "task",
+    "original_outcome": "human_rework",
+    "ref": "sha256:dda645c58bf2633f99d3ad6f",
+    "role_slug": "web-game-developer",
+    "signals": {
+      "criteria_source": "task.acceptance",
+      "parent_ref": "sha256:1c8406c6b00dcc899f95cce5"
+    },
+    "table": "tasks"
+  },
+  "split": "held_in",
+  "suite_id": "real-tasks-v1",
+  "verifier": {
+    "checks": [
+      {
+        "equals": "accepted_after_rework",
+        "hard": true,
+        "id": "g-decision",
+        "path": "decision",
+        "type": "str",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-rework-resolved",
+        "item_equals": {
+          "resolved": true
+        },
+        "item_required": [
+          "feedback_id",
+          "resolved",
+          "evidence"
+        ],
+        "min_items": 1,
+        "path": "rework",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-criteria-met",
+        "item_equals": {
+          "met": true
+        },
+        "item_required": [
+          "id",
+          "met",
+          "evidence"
+        ],
+        "min_items": 1,
+        "path": "criteria",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-summary",
+        "nonempty": true,
+        "path": "summary",
+        "type": "str",
+        "weight": 1
+      }
+    ],
+    "file": "outcome.json",
+    "forbidden_changes": [],
+    "kind": "json_file",
+    "timeout_seconds": 180,
+    "token_cap": 60000
+  },
+  "workspace": {
+    "kind": "temp"
+  }
+}
