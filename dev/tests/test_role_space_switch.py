@@ -41,7 +41,9 @@ def _snapshot(conn, *, source="baseline", status="active", parent=None):
         parent_version=parent, note="test")
 
 
-def test_switch_restores_files_and_archives_extra_rsi_cards(tmp_path):
+def test_switch_moves_publish_pointer_without_rewriting_live_home(tmp_path):
+    """#340: applying an evolution version moves the default snapshot for new
+    workflows; it never rewrites the live role home or archives cards."""
     conn = db.connect(str(tmp_path / "switch.db"))
     try:
         _seed(conn)
@@ -66,26 +68,27 @@ def test_switch_restores_files_and_archives_extra_rsi_cards(tmp_path):
                        parent=v1["version"])
 
         result = role_space.switch(conn, "rsi-role", v1["version"])
-        assert "策略 v1" in (home / "instruction.md").read_text(encoding="utf-8")
-        assert (home / "notes/memory/cards/rsi1.md").read_text(
-            encoding="utf-8") == "RSI 卡 v1\n"
-        assert not (home / "notes/memory/cards/rsi2.md").exists()
-        archive = (home / "notes/archive" / f"switch-v{v1['version']}"
-                   / "notes/memory/cards/rsi2.md")
-        assert archive.read_text(encoding="utf-8") == "RSI 卡 v2\n"
+        assert result["version"] == v1["version"]
+        assert result["switched"] is True
+        status = role_space.publish_status(conn, "rsi-role")
+        assert status["published"]["version"] == v1["version"]
+        # Live files are untouched: execution reads the published snapshot.
+        assert "策略 v2" in (home / "instruction.md").read_text(encoding="utf-8")
+        assert (home / "notes/memory/cards/rsi2.md").read_text(
+            encoding="utf-8") == "RSI 卡 v2\n"
         assert (home / "notes/memory/cards/human1.md").exists()
         assert (home / "notes/memory/cards/human2.md").exists()
-        assert result["archived_cards"] == 1
-        active = conn.execute(
-            "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
-            "AND status='active'", ("rsi-role",)).fetchone()
-        assert active["version"] == v1["version"]
+        assert not (home / "notes/archive").exists()
         assert v2["status"] == "candidate"
+        from anvil.services import governance
+        actions = [r["action"] for r in governance.list_audit(
+            conn, role="rsi-role")]
+        assert "role.rollback" in actions
     finally:
         conn.close()
 
 
-def test_switch_preserves_human_edited_rsi_card(tmp_path):
+def test_switch_does_not_rewrite_live_human_edited_card(tmp_path):
     conn = db.connect(str(tmp_path / "partial.db"))
     try:
         _seed(conn)
@@ -98,8 +101,10 @@ def test_switch_preserves_human_edited_rsi_card(tmp_path):
         conn.commit()
         result = role_space.switch(conn, "rsi-role", v1["version"])
         assert edited.read_text(encoding="utf-8") == "人工改过的 RSI 卡\n"
-        assert result["partial_restore"] is True
-        assert result["preserved_cards"] == 1
+        assert result["partial_restore"] is False
+        assert result["restored_cards"] == 0
+        assert role_space.publish_status(
+            conn, "rsi-role")["published"]["version"] == v1["version"]
     finally:
         conn.close()
 

@@ -14,9 +14,25 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import config, run_status
-from ..util import now_iso
+from ..util import jdumps, now_iso
 from . import ledger
 from . import knowledge_guard, rsi_operators
+
+# Strategy content is gated by role_rsi_strategy_publishing; knowledge cards
+# (memory_card) stay available under their own controls (#333).
+STRATEGY_PUBLISH_TARGETS = frozenset(
+    {"instruction.strategy", "principles", "playbook"})
+STRATEGY_PUBLISH_BLOCKED_ACTION = "rsi.strategy_publish_blocked"
+
+
+class StaleApproval(ValueError):
+    """An approval/evaluation no longer matches the current baseline.
+
+    The human decision was made against ``baseline_digest``; re-pinning or
+    publishing a different baseline makes it unusable until re-evaluated.
+    """
+
+
 
 OBS_EVENT = "rsi.observation"
 SEED_EVENT = "rsi.harvest_seed"
@@ -62,6 +78,36 @@ SEVERE_TRIGGERS = {"step_failure", "rework", "review_reject"}
 
 def enabled() -> bool:
     return bool(getattr(config, "ROLE_RSI_ENABLED", False))
+
+
+def strategy_publishing_enabled() -> bool:
+    """Production Strategy publishing is off unless a human enables it."""
+    return bool(getattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", False))
+
+
+def guard_strategy_publishing(conn: sqlite3.Connection, *, role: str,
+                              entry: str, targets: list[str]) -> None:
+    """Refuse Strategy publication when the flag is off; audit the attempt.
+
+    Called by every apply/publish entry, including direct service calls, so a
+    probe cannot bypass the switch. Knowledge-card edits are not Strategy and
+    never call this guard.
+    """
+    if strategy_publishing_enabled() or not targets:
+        return
+    ledger.emit_audit(
+        conn, role_slug=role or "system",
+        task_id=None,
+        action=STRATEGY_PUBLISH_BLOCKED_ACTION,
+        payload=jdumps({
+            "entry": entry,
+            "role": role,
+            "targets": sorted(set(targets)),
+        }),
+        now=now_iso())
+    conn.commit()
+    raise ValueError(
+        "strategy publishing is disabled (role_rsi_strategy_publishing)")
 
 
 def role_enabled(conn: sqlite3.Connection, role: str) -> bool:
@@ -420,20 +466,38 @@ def preempt(conn: sqlite3.Connection, role: str, *, reason: str = "task wake") -
 def soak_check(conn: sqlite3.Connection, role: str, version: int, *,
                baseline_version: int | None = None,
                min_runs: int = 5, noise: float = 0.05) -> dict:
-    """Regression check for the SOAKING window; auto-rollback to a prior version."""
+    """Regression check for the SOAKING window.
+
+    Automatic rollback targets the snapshot bound when the watched release was
+    published, and re-checks the publish pointer first: if a later release has
+    already won, this stale check holds instead of overwriting it (#340).
+    ``baseline_version`` is retained for legacy callers only; a bound target
+    always takes precedence.
+    """
     if not enabled() or not bool(getattr(config, "ROLE_RSI_AUTO_ROLLBACK", False)):
         return {"action": "hold", "reason": "disabled"}
     from . import role_space
-    if baseline_version is None:
-        row = conn.execute(
-            "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
-            "AND version<? AND status != 'deleted' ORDER BY version DESC LIMIT 1",
-            (role, version)).fetchone()
-        if row is None:
-            return {"action": "hold", "reason": "no baseline"}
-        baseline_version = int(row["version"])
-    current = role_space.actual_performance(conn, role, version)
-    baseline = role_space.actual_performance(conn, role, baseline_version)
+    pointer = role_space._publish_pointer(conn, role)
+    if pointer is None:
+        return {"action": "hold", "reason": "no publish pointer"}
+    watched = int(version)
+    if int(pointer["version"]) != watched:
+        # A later release is the current execution fact. A stale check must
+        # never roll it back.
+        return {"action": "hold", "reason": "pointer_changed",
+                "watched_version": watched,
+                "pointer_version": int(pointer["version"])}
+    target_version = pointer.get("rollback_version")
+    if target_version is None and baseline_version is not None:
+        # Legacy explicit target (no publish-time binding available). The
+        # pointer re-check above and the CAS below still guard against a later
+        # release.
+        target_version = int(baseline_version)
+    if target_version is None:
+        return {"action": "hold", "reason": "no rollback target"}
+    target_version = int(target_version)
+    current = role_space.actual_performance(conn, role, watched)
+    baseline = role_space.actual_performance(conn, role, target_version)
     if current["runs"] < min_runs or baseline["runs"] < min_runs:
         return {"action": "hold", "reason": "insufficient_data",
                 "current": current, "baseline": baseline}
@@ -446,16 +510,28 @@ def soak_check(conn: sqlite3.Connection, role: str, version: int, *,
     if not regressed:
         return {"action": "hold", "reason": "stable",
                 "current": current, "baseline": baseline}
-    role_space.switch(conn, role, baseline_version)
+    try:
+        role_space.rollback(
+            conn, role, target_version, actor="rsi",
+            expected_version=watched, reason="soak_regression")
+    except role_space.PublishConflict:
+        # Lost a race with a later release; never overwrite it.
+        return {"action": "hold", "reason": "pointer_changed",
+                "watched_version": watched}
+    except ValueError:
+        # The bound target is missing/corrupt (for example GC'd); hold rather
+        # than crash the scheduler.
+        return {"action": "hold", "reason": "rollback_target_unavailable",
+                "to_version": target_version}
     ledger.emit(
         conn, "rsi.auto_rollback", actor_type="system", actor="rsi",
-        payload={"role": role, "from_version": version,
-                 "to_version": baseline_version,
+        payload={"role": role, "from_version": watched,
+                 "to_version": target_version,
                  "current": current, "baseline": baseline,
                  "noise": noise})
     conn.commit()
-    return {"action": "rolled_back", "from_version": version,
-            "to_version": baseline_version,
+    return {"action": "rolled_back", "from_version": watched,
+            "to_version": target_version,
             "current": current, "baseline": baseline}
 
 
@@ -863,6 +939,53 @@ def _validate_edits_before_apply(conn: sqlite3.Connection, role: str,
                 raise ValueError(f"card path is not RSI-owned: {db_path}")
 
 
+def _verify_approval_digests(conn: sqlite3.Connection, candidate: dict,
+                             eval_row) -> None:
+    """#342: reject an approval whose baseline/candidate/suite/config drifted.
+
+    Legacy evaluations that predate digest binding (empty ``baseline_digest``)
+    remain applyable; a bound evaluation must be complete and match the Role's
+    current immutable baseline and candidate snapshot.
+    """
+    from . import eval_suite, role_space
+    baseline_digest = str(eval_row["baseline_digest"] or "")
+    if not baseline_digest:
+        return
+    candidate_digest = str(eval_row["candidate_digest"] or "")
+    suite_digest = str(eval_row["suite_digest"] or "")
+    config_digest = str(eval_row["eval_config_digest"] or "")
+    if not candidate_digest or not suite_digest or not config_digest:
+        raise StaleApproval(
+            "approval is not fully digest-bound; re-evaluate before applying")
+    # The approval must not have drifted from the evaluation it cites.
+    for field in ("baseline_digest", "candidate_digest", "suite_digest",
+                  "eval_config_digest"):
+        approved = str(candidate.get(field) or "")
+        measured = str(eval_row[field] or "")
+        if approved and measured and approved != measured:
+            raise StaleApproval(
+                f"approval is stale: {field} differs from its evaluation")
+    current = role_space.baseline_snapshot(conn, candidate["role_slug"])
+    if current is None or current["content_digest"] != baseline_digest:
+        raise StaleApproval(
+            "approval is stale: baseline changed since evaluation")
+    current_candidate = role_space.version_digest(
+        conn, candidate["role_slug"], int(eval_row["candidate_version"] or 0))
+    if current_candidate and current_candidate != candidate_digest:
+        raise StaleApproval(
+            "approval is stale: candidate snapshot changed since evaluation")
+    suite_id = str(eval_row["suite_id"] or "")
+    if suite_id:
+        try:
+            current_suite = eval_suite.load_suite(suite_id)["digest"]
+        except (ValueError, OSError) as exc:
+            raise StaleApproval(
+                "approval is stale: suite is no longer verifiable") from exc
+        if current_suite != suite_digest:
+            raise StaleApproval(
+                "approval is stale: suite changed since evaluation")
+
+
 def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
                       actor: str = "human") -> dict:
     """Apply a validated candidate and create an active evolution version."""
@@ -877,6 +1000,10 @@ def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
             f"candidate is {candidate['status']}; only a pending candidate "
             "with a promote evaluation can be applied")
     edits = rsi_operators.validate_edits(candidate["edits"])
+    guard_strategy_publishing(
+        conn, role=candidate["role_slug"], entry="rsi.promote_candidate",
+        targets=[edit["target"] for edit in edits
+                 if edit["target"] in STRATEGY_PUBLISH_TARGETS])
     _validate_edits_before_apply(conn, candidate["role_slug"], edits)
     # v1.85 invariant: HITL and application require an automatic promote
     # verdict. The human decides risk/policy, not "is it better".
@@ -885,10 +1012,14 @@ def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
         raise ValueError(
             "evaluation is required before applying an RSI candidate")
     eval_row = conn.execute(
-        "SELECT verdict,status FROM eval_runs WHERE id=?", (eval_id,)).fetchone()
+        "SELECT verdict,status,baseline_version,baseline_digest,"
+        "candidate_version,candidate_digest,suite_id,suite_digest,"
+        "eval_config_digest FROM eval_runs WHERE id=?", (eval_id,)).fetchone()
     if (eval_row is None or eval_row["verdict"] != "promote"
             or eval_row["status"] != "done"):
         raise ValueError("candidate evaluation verdict is not promote")
+    # #342: a promote verdict is only valid for the digests it measured.
+    _verify_approval_digests(conn, candidate, eval_row)
     for edit in edits:
         _apply_edit(conn, candidate["role_slug"], edit,
                     cycle_id=candidate.get("cycle_id"))

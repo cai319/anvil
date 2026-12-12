@@ -11,6 +11,9 @@ from anvil.util import now_iso
 @pytest.fixture(autouse=True)
 def _rsi_enabled(monkeypatch):
     monkeypatch.setattr(config, "ROLE_RSI_ENABLED", True)
+    # Candidate tests exercise apply semantics with publishing enabled; the
+    # default-off guard has its own tests in test_strategy_publishing.py.
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
 
 
 def _seed(conn) -> None:

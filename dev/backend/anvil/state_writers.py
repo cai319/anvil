@@ -491,18 +491,21 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
     },
     # ---- #331: published snapshot pointer ---------------------------------
     "role_publish_pointers": {
-        "writer": "anvil.services.role_space.publish",
+        "writer": "anvil.services.role_space",
         "modules": ("anvil.services.role_space",),
         "columns": ("version", "manifest_digest", "published_at",
-                    "published_by"),
-        "state_columns": ("version",),
+                    "published_by", "rollback_version", "rollback_digest"),
+        "state_columns": ("version", "rollback_version", "rollback_digest"),
         "fact": "published/effective role snapshot pointer (version + manifest "
-                "digest); a human save only writes draft/config history",
+                "digest + publish-time-bound rollback target); a human save only "
+                "writes draft/config history",
         "guard": "immutable manifest persisted and digest-verified before the "
-                 "pointer CAS; exactly one concurrent publish wins; a failed "
-                 "publish leaves the previous pointer usable",
+                 "pointer CAS; exactly one concurrent publish/rollback wins; a "
+                 "failed publish/rollback leaves the previous pointer usable; a "
+                 "rollback target is bound when its release is published",
         "tests": (
             "tests/test_role_publish.py",
+            "tests/test_role_publish_rollback.py",
             "tests/test_state_writer_map.py",
         ),
     },

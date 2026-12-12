@@ -13,6 +13,12 @@ from anvil import config, db
 from anvil.services import governance, role_space, roles
 
 
+@pytest.fixture(autouse=True)
+def _strategy_publishing(monkeypatch):
+    # Publishing is gated by #333; these tests exercise the publish seam.
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
+
+
 def _seed(conn) -> None:
     roles.create(
         conn, slug="rsi-role", display_name="RSI 角色",

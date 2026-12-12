@@ -355,23 +355,34 @@ def _publish_pointer(conn: sqlite3.Connection, slug: str) -> dict | None:
 
 def _set_publish_pointer(conn: sqlite3.Connection, slug: str, *,
                          expected: int | None, version: int, digest: str,
-                         actor: str, published_at: str) -> bool:
-    """Compare-and-swap the publish pointer. False means the expected value lost."""
+                         actor: str, published_at: str,
+                         rollback_version: int | None = None,
+                         rollback_digest: str | None = None) -> bool:
+    """Compare-and-swap the publish pointer. False means the expected value lost.
+
+    ``rollback_version``/``rollback_digest`` bind the snapshot this publish
+    replaced; an automatic rollback uses that target instead of re-inferring
+    one later (#340).
+    """
     if expected is None:
         try:
             conn.execute(
                 "INSERT INTO role_publish_pointers "
-                "(role_slug, version, manifest_digest, published_at, published_by) "
-                "VALUES (?,?,?,?,?)",
-                (slug, int(version), digest, published_at, actor))
+                "(role_slug, version, manifest_digest, published_at, "
+                "published_by, rollback_version, rollback_digest) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (slug, int(version), digest, published_at, actor,
+                 rollback_version, rollback_digest))
         except sqlite3.IntegrityError:
             conn.rollback()
             return False
         return True
     cur = conn.execute(
         "UPDATE role_publish_pointers SET version=?, manifest_digest=?, "
-        "published_at=?, published_by=? WHERE role_slug=? AND version=?",
-        (int(version), digest, published_at, actor, slug, int(expected)))
+        "published_at=?, published_by=?, rollback_version=?, rollback_digest=? "
+        "WHERE role_slug=? AND version=?",
+        (int(version), digest, published_at, actor, rollback_version,
+         rollback_digest, slug, int(expected)))
     if cur.rowcount == 1:
         return True
     conn.rollback()
@@ -391,6 +402,12 @@ def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
     row = _role_row(conn, slug)
     if row is None:
         raise ValueError(f"role not found: {slug}")
+    # Strategy publishing is off by default; refuse at the publish entry
+    # before creating a version or moving the pointer (#333).
+    from . import rsi as rsi_service
+    rsi_service.guard_strategy_publishing(
+        conn, role=slug, entry="role_space.publish",
+        targets=["role_snapshot"])
     current = _publish_pointer(conn, slug)
     expected = (int(current["version"]) if current is not None else None) \
         if expected_version is _UNSET else (
@@ -416,10 +433,28 @@ def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
         raise ValueError(
             f"publish verification failed: {checked.get('reason')}")
 
+    if (current is not None and int(current["version"]) == version
+            and str(current["manifest_digest"]) == digest
+            and expected == int(current["version"])):
+        # Republishing the current snapshot: no pointer transition and no
+        # duplicate audit record. In particular do not bind the pointer's own
+        # version as its rollback target.
+        return {"role": slug, "version": version,
+                "manifest_digest": digest,
+                "previous_version": int(current["version"]),
+                "created": False,
+                "published_at": current["published_at"],
+                "published_by": current["published_by"]}
+
     published_at = now_iso()
+    # Bind the snapshot this publish replaces at publish time; automatic
+    # rollback must use this target, not one inferred later (#340).
+    bound_version = int(current["version"]) if current is not None else None
+    bound_digest = str(current["manifest_digest"]) if current is not None else None
     if not _set_publish_pointer(
             conn, slug, expected=expected, version=version, digest=digest,
-            actor=actor, published_at=published_at):
+            actor=actor, published_at=published_at,
+            rollback_version=bound_version, rollback_digest=bound_digest):
         latest = _publish_pointer(conn, slug)
         if (latest is not None and int(latest["version"]) == version
                 and latest["manifest_digest"] == digest):
@@ -444,6 +479,78 @@ def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
     return {"role": slug, "version": version, "manifest_digest": digest,
             "previous_version": expected,
             "created": bool(snap.get("created", True)),
+            "published_at": published_at, "published_by": actor}
+
+
+def rollback(conn: sqlite3.Connection, slug: str, version: int, *,
+             actor: str = "human",
+             expected_version: int | None | object = _UNSET,
+             reason: str | None = None) -> dict:
+    """Move the publish pointer to an existing immutable snapshot.
+
+    Publishing and rollback only change the default snapshot for **new**
+    workflows; an in-flight workflow keeps the ``role -> snapshot`` map fixed at
+    creation. This seam therefore never writes the live role home and never
+    marks an evolution version active. The target manifest is verified before
+    the pointer CAS so a broken snapshot cannot become the execution fact.
+
+    ``expected_version`` defaults to the pointer read at entry; pass it to reject
+    a stale rollback (for example an automatic rollback whose watched release
+    has already been superseded).
+    """
+    row = conn.execute(
+        "SELECT * FROM role_versions WHERE slug=? AND version=? "
+        "AND status != 'deleted'", (slug, int(version))).fetchone()
+    if row is None:
+        raise ValueError(f"version not found: {slug}@{version}")
+    if row["kind"] not in ("evolution", PUBLISHED_KIND):
+        raise ValueError(
+            f"version {slug}@{version} is not an immutable execution snapshot")
+    digest = str(row["space_manifest_hash"] or "")
+    if not row["space_manifest_path"] or not digest:
+        raise ValueError(f"version has no manifest: {slug}@{version}")
+    current = _publish_pointer(conn, slug)
+    expected = (int(current["version"]) if current is not None else None) \
+        if expected_version is _UNSET else (
+            int(expected_version) if expected_version is not None else None)
+    previous_version = int(current["version"]) if current is not None else None
+
+    checked = verify_version(conn, slug, int(version))
+    if not checked.get("ok"):
+        raise ValueError(f"snapshot is corrupt: {checked.get('reason')}")
+
+    if (current is not None and int(current["version"]) == int(version)
+            and str(current["manifest_digest"]) == digest
+            and expected == int(current["version"])):
+        # Already the default snapshot: no pointer transition, no duplicate
+        # audit record. A stale explicit expectation still loses the CAS.
+        return {"role": slug, "version": int(version),
+                "manifest_digest": digest,
+                "previous_version": previous_version, "created": False,
+                "published_at": current["published_at"],
+                "published_by": current["published_by"]}
+
+    published_at = now_iso()
+    # A rollback consumes any bound target: the restored snapshot is not
+    # immediately eligible for another automatic rollback (which would
+    # otherwise oscillate between the same two releases).
+    if not _set_publish_pointer(
+            conn, slug, expected=expected, version=int(version), digest=digest,
+            actor=actor, published_at=published_at,
+            rollback_version=None, rollback_digest=None):
+        raise PublishConflict(f"publish pointer changed: expected {expected}")
+
+    from . import ledger
+    ledger.emit_audit(
+        conn, role_slug=slug, task_id=None, action="role.rollback",
+        payload={"role": slug, "version": int(version),
+                 "manifest_digest": digest,
+                 "previous_version": previous_version, "actor": actor,
+                 "reason": reason},
+        now=published_at)
+    conn.commit()
+    return {"role": slug, "version": int(version), "manifest_digest": digest,
+            "previous_version": previous_version, "created": True,
             "published_at": published_at, "published_by": actor}
 
 
@@ -477,6 +584,64 @@ def publish_status(conn: sqlite3.Connection, slug: str) -> dict:
         "published": published,
         "draft": draft,
     }
+
+
+def version_digest(conn: sqlite3.Connection, slug: str, version: int) -> str:
+    """Immutable manifest digest for one role version; ``""`` when absent.
+
+    ``space_manifest_hash`` is the published/immutable digest; ``content_hash``
+    is the version-independent fallback for rows predating manifests.
+    """
+    row = conn.execute(
+        "SELECT space_manifest_hash, content_hash FROM role_versions "
+        "WHERE slug=? AND version=? AND status != 'deleted'",
+        (slug, int(version))).fetchone()
+    if row is None:
+        return ""
+    return str(row["space_manifest_hash"] or row["content_hash"] or "")
+
+
+def version_content_digest(conn: sqlite3.Connection, slug: str,
+                           version: int) -> str:
+    """Content identity of one version, independent of kind/version metadata.
+
+    Two snapshots (e.g. an active evolution and a published snapshot) with the
+    same Role content share this digest. ``""`` when the version is absent.
+    """
+    row = conn.execute(
+        "SELECT content_hash FROM role_versions "
+        "WHERE slug=? AND version=? AND status != 'deleted'",
+        (slug, int(version))).fetchone()
+    if row is None:
+        return ""
+    return str(row["content_hash"] or "")
+
+
+def baseline_snapshot(conn: sqlite3.Connection, slug: str) -> dict | None:
+    """The Role's current execution baseline (what a candidate would replace).
+
+    Once a published snapshot exists its CAS pointer is the execution fact;
+    otherwise the active evolution baseline is used. ``content_digest`` is the
+    representation-independent content identity used to detect a real baseline
+    change; ``manifest_digest`` is the immutable snapshot digest.
+    """
+    pointer = _publish_pointer(conn, slug)
+    if pointer is not None:
+        return {"version": int(pointer["version"]),
+                "manifest_digest": str(pointer["manifest_digest"]),
+                "content_digest": version_content_digest(
+                    conn, slug, int(pointer["version"])),
+                "kind": PUBLISHED_KIND}
+    row = conn.execute(
+        "SELECT version, space_manifest_hash, content_hash FROM role_versions "
+        "WHERE slug=? AND kind='evolution' AND status='active' "
+        "ORDER BY version DESC LIMIT 1", (slug,)).fetchone()
+    if row is None:
+        return None
+    return {"version": int(row["version"]),
+            "manifest_digest": str(row["space_manifest_hash"] or ""),
+            "content_digest": str(row["content_hash"] or ""),
+            "kind": "evolution"}
 
 
 def get_manifest(conn: sqlite3.Connection, slug: str, version: int) -> dict:
@@ -836,7 +1001,15 @@ def _current_cards(slug: str) -> set[str]:
 def switch(conn: sqlite3.Connection, slug: str, version: int, *,
            restore_charter: bool = False,
            preserve_human_modified: bool = True) -> dict:
-    """Restore an evolution snapshot (files + role knowledge cards)."""
+    """Apply an evolution snapshot as the default for **new** workflows.
+
+    v1.85.1 #340: the published snapshot is the execution fact, so applying a
+    version moves the CAS publish pointer instead of rewriting the live role
+    home or marking an evolution row active. In-flight workflows keep the
+    ``role -> snapshot`` map fixed at creation. The old file/card restore path
+    is intentionally removed from this seam; use :func:`preview_switch` to
+    preview and :func:`restore_config` for an explicit human config restore.
+    """
     row = conn.execute(
         "SELECT * FROM role_versions WHERE slug=? AND version=?",
         (slug, version)).fetchone()
@@ -844,76 +1017,23 @@ def switch(conn: sqlite3.Connection, slug: str, version: int, *,
         raise ValueError(f"version not found: {slug}@{version}")
     if row["kind"] != "evolution":
         raise ValueError("only evolution versions can be switched")
-    checked = verify_version(conn, slug, version)
-    if not checked.get("ok"):
-        raise ValueError(f"version is corrupt: {checked.get('reason')}")
-    manifest = get_manifest(conn, slug, version)
-    home = role_home(slug)
-    cas = cas_dir(slug)
-    manifest_cards = {c["path"] for c in manifest.get("knowledge_cards", [])}
-    restored_cards = 0
-    preserved_cards = 0
-    archived_cards = 0
-    partial = False
-    for item in manifest.get("files", []):
-        rel = item["path"]
-        data = _read_blob(cas, item)
-        if _is_card(rel) and preserve_human_modified:
-            current = home / rel
-            if current.is_file():
-                current_hash = _sha256_bytes(current.read_bytes())
-                note = _note_row(conn, slug, rel)
-                human = bool(note and (
-                    note["last_modified_by"] == "human"
-                    or note["origin"] == "human"))
-                if human and current_hash != item["sha256"]:
-                    preserved_cards += 1
-                    partial = True
-                    continue
-        _write_role_file(home, rel, data)
-        if _is_card(rel):
-            restored_cards += 1
-    for rel in _current_cards(slug) - manifest_cards:
-        note = _note_row(conn, slug, rel)
-        rsi_owned = bool(note and note["origin"] == "rsi"
-                         and note["last_modified_by"] != "human")
-        if not rsi_owned:
-            preserved_cards += 1
-            continue
-        src = home / rel
-        dest = home / "notes" / "archive" / f"switch-v{version}" / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dest))
-        archived_cards += 1
-    if restore_charter:
-        conn.execute(
-            "UPDATE roles SET definition_json=?, updated_at=? WHERE slug=?",
-            (row["definition_json"], now_iso(), slug))
-    conn.execute(
-        "UPDATE role_versions SET status='archived' "
-        "WHERE slug=? AND kind='evolution' AND status='active'", (slug,))
-    conn.execute(
-        "UPDATE role_versions SET status='active' WHERE slug=? AND version=?",
-        (slug, version))
-    from . import ledger
-    ledger.emit(
-        conn, "rsi.version_switched", actor_type="human", actor="human",
-        payload={"role": slug, "version": version,
-                 "restored_cards": restored_cards,
-                 "preserved_cards": preserved_cards,
-                 "archived_cards": archived_cards,
-                 "partial_restore": partial},
-        source="rsi_switch",
-        source_id=_stable_event_id(f"switch|{slug}|{version}|{now_iso()}"))
-    conn.commit()
-    return {
+    result = rollback(conn, slug, int(version), actor="human",
+                      reason="version_switch")
+    result.update({
         "role": slug,
-        "version": version,
-        "restored_cards": restored_cards,
-        "preserved_cards": preserved_cards,
-        "archived_cards": archived_cards,
-        "partial_restore": partial,
-    }
+        "slug": slug,
+        "switched": bool(result.get("created", True)),
+        "charter_restored": False,
+        # Legacy response keys retained for wire compatibility; this seam no
+        # longer touches live files or knowledge cards.
+        "restored_cards": 0,
+        "preserved_cards": 0,
+        "archived_cards": 0,
+        "partial_restore": False,
+        "restore_charter_requested": bool(restore_charter),
+        "preserve_human_modified": bool(preserve_human_modified),
+    })
+    return result
 
 
 def preview_switch(conn: sqlite3.Connection, slug: str, version: int) -> dict:

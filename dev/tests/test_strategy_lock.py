@@ -15,6 +15,8 @@ from anvil.services import role_space, roles
 def _lock(monkeypatch):
     monkeypatch.setattr(config, "ROLE_RSI_ENABLED", True)
     monkeypatch.setattr(config, "ROLE_RSI_LOCK_STRATEGY", True)
+    # Human direct writes in these tests model an enabled publication window.
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
 
 
 def _seed(conn):

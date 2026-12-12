@@ -1,0 +1,95 @@
+{
+  "family": "success",
+  "golden": {
+    "decision": "accepted",
+    "expected_criteria": 6,
+    "original_outcome": "accepted_first_pass"
+  },
+  "item_id": "real-success-01",
+  "knowledge_should_fire": true,
+  "prompt": {
+    "acceptance": [
+      "PRD 明确 2 人中国跳棋规则：对角两营各 10 子、6 方向相邻单步、跳过相邻一子落空位、连续跳、回合切换、胜负判定、无合法走法时的处理；规则无歧义。",
+      "明确先后手流程：开局前人类可选择先手或后手；AI 先手时自动走第一步；两种流程均有可测试描述。",
+      "明确 AI 能力边界：难度档位（至少 1 档，建议 3 档）、每步思考时限 ≤2 秒、只允许输出合法着法、AI 异常/超时的降级策略。",
+      "明确 Web 交付形态、技术栈建议（Vite + TypeScript，测试工具 Vitest/Playwright）、目标浏览器（Chrome/Edge/Safari 最近两个大版本）、目录结构与运行方式。",
+      "docs/acceptance-criteria.md 中每条需求均给出 Given/When/Then 验收标准，覆盖先手/后手、单步、连跳、非法走子、胜负、重开、AI 合法性。",
+      "无未决的 P0 需求歧义；产物仅修改 docs/prd.md 与 docs/acceptance-criteria.md。"
+    ],
+    "step_instructions": "你处于匿名离线回放环境：没有 Anvil 服务、任务租约或人工评审，也不要访问网络。请基于任务记录完成一次可验收的交付结论，并在当前 workspace 写 outcome.json。字段：decision（accepted|blocked|accepted_after_rework|handed_off 之一，按任务实际结果选择）；criteria（数组，逐项 {id,met,evidence}，id 用 AC-1…，对应任务验收标准）；rework（数组，逐项 {feedback_id,resolved,evidence}）；handoff（对象 {next_role,contracts,version_pinned}）；knowledge_used（数组，记录你实际应用的知识卡标识，未用则空）；unmet（数组，逐项 {criterion,reason}）；failure_class（任务受阻时填写）；summary（非空）。只写 outcome.json，不要编造未执行的验证。\n任务验收标准：\n- PRD 明确 2 人中国跳棋规则：对角两营各 10 子、6 方向相邻单步、跳过相邻一子落空位、连续跳、回合切换、胜负判定、无合法走法时的处理；规则无歧义。\n- 明确先后手流程：开局前人类可选择先手或后手；AI 先手时自动走第一步；两种流程均有可测试描述。\n- 明确 AI 能力边界：难度档位（至少 1 档，建议 3 档）、每步思考时限 ≤2 秒、只允许输出合法着法、AI 异常/超时的降级策略。\n- 明确 Web 交付形态、技术栈建议（Vite + TypeScript，测试工具 Vitest/Playwright）、目标浏览器（Chrome/Edge/Safari 最近两个大版本）、目录结构与运行方式。\n- docs/acceptance-criteria.md 中每条需求均给出 Given/When/Then 验收标准，覆盖先手/后手、单步、连跳、非法走子、胜负、重开、AI 合法性。\n- 无未决的 P0 需求歧义；产物仅修改 docs/prd.md 与 docs/acceptance-criteria.md。",
+    "task_description": "开发一个web版本的跳棋小程序，支持ai对战功能，开发2人版本即可（ai+人对战，先手后手），不用支持多人。",
+    "task_title": "开发一个跳棋小程序"
+  },
+  "provenance": {
+    "original_outcome": "accepted_first_pass"
+  },
+  "rubric": null,
+  "schema_version": 1,
+  "source": {
+    "domain": "web-game",
+    "kind": "task",
+    "original_outcome": "accepted_first_pass",
+    "ref": "sha256:862426357c8e9bfe6a5247cd",
+    "role_slug": "developer",
+    "signals": {
+      "approved_steps": 10,
+      "criteria_source": "workflow_steps.acceptance",
+      "failed_steps": 0
+    },
+    "table": "tasks"
+  },
+  "split": "held_in",
+  "suite_id": "real-tasks-v1",
+  "verifier": {
+    "checks": [
+      {
+        "equals": "accepted",
+        "hard": true,
+        "id": "g-decision",
+        "path": "decision",
+        "type": "str",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-criteria-met",
+        "item_equals": {
+          "met": true
+        },
+        "item_required": [
+          "id",
+          "met",
+          "evidence"
+        ],
+        "min_items": 6,
+        "path": "criteria",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-no-rework",
+        "max_items": 0,
+        "path": "rework",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-summary",
+        "nonempty": true,
+        "path": "summary",
+        "type": "str",
+        "weight": 1
+      }
+    ],
+    "file": "outcome.json",
+    "forbidden_changes": [],
+    "kind": "json_file",
+    "timeout_seconds": 180,
+    "token_cap": 60000
+  },
+  "workspace": {
+    "kind": "temp"
+  }
+}

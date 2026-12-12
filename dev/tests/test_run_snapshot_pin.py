@@ -33,6 +33,8 @@ def _conn(tmp_path, name: str = "pin.db"):
 
 def _enable_pinning(monkeypatch):
     monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", True)
+    # Publishing is gated by #333; these tests set up a published snapshot.
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
 
 
 def test_run_creation_records_published_snapshot_and_digest(tmp_path, monkeypatch):
@@ -104,9 +106,11 @@ def test_missing_published_snapshot_fails_closed_at_creation(tmp_path, monkeypat
         conn.close()
 
 
-def test_published_role_pins_even_when_migration_flag_is_off(tmp_path):
+def test_published_role_pins_even_when_migration_flag_is_off(tmp_path, monkeypatch):
     # Publishing is the execution fact: a published Role always pins, even
     # before the migration switch is flipped.
+    # Publishing itself is gated by #333, so enable it for this setup.
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", True)
     conn = _conn(tmp_path)
     try:
         _seed(conn)

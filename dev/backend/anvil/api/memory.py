@@ -218,18 +218,21 @@ def append_memory(body: MemoryAppendIn, conn=Depends(get_db), auth: Auth = Depen
         practice_run_id=body.practice_run_id or auth.run_id,
         force=(not is_real_agent) or (body.force and not is_real_agent),
     )
-    return services.memory.append_memory(
-        conn, role, body.content,
-        practice_task_id=body.practice_task_id or auth.task_id,
-        practice_run_id=body.practice_run_id or auth.run_id,
-        outcome=body.outcome,
-        source_knowledge=body.source_knowledge,
-        status=status,
-        durable=body.durable,
-        kind=body.kind,
-        tags=body.tags,
-        repo=body.repo,
-    )
+    try:
+        return services.memory.append_memory(
+            conn, role, body.content,
+            practice_task_id=body.practice_task_id or auth.task_id,
+            practice_run_id=body.practice_run_id or auth.run_id,
+            outcome=body.outcome,
+            source_knowledge=body.source_knowledge,
+            status=status,
+            durable=body.durable,
+            kind=body.kind,
+            tags=body.tags,
+            repo=body.repo,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/me/memory/principles")
@@ -250,8 +253,11 @@ def put_principles(body: dict, conn=Depends(get_db), auth: Auth = Depends(get_au
                 detail="role_rsi_lock_strategy: replace is human-only; "
                        "append a principle or use an RSI candidate")
         return _route_principle_candidate(conn, role, content.strip())
-    return services.memory.write_principles(
-        conn, role, content, mode=mode, actor=role)
+    try:
+        return services.memory.write_principles(
+            conn, role, content, mode=mode, actor=role)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/me/memory/compact")
@@ -682,7 +688,10 @@ def write_instruction(body: InstructionIn, conn=Depends(get_db), auth: Auth = De
             status_code=422,
             detail="Strategy changes must go through the RSI candidate workflow "
                    "(anvil rsi retro / reflection), not direct instruction writes")
-    return services.memory.write_instruction(conn, role, body.content)
+    try:
+        return services.memory.write_instruction(conn, role, body.content)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/proposals")

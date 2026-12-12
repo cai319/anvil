@@ -318,8 +318,47 @@ def _migrate_role_publish_v1(conn: sqlite3.Connection) -> None:
         "manifest_digest TEXT NOT NULL, "
         "published_at TEXT NOT NULL, "
         "published_by TEXT, "
+        "rollback_version INTEGER, "
+        "rollback_digest TEXT, "
         "FOREIGN KEY(role_slug) REFERENCES roles(slug))")
     _set_setting(conn, "schema.role_publish_v1", "1")
+    conn.commit()
+
+
+def _migrate_role_publish_rollback_v1(conn: sqlite3.Connection) -> None:
+    """#340: bind a publish's rollback target at publish time.
+
+    The pointer row records the version/digest it replaced, so an automatic
+    rollback uses the target that was true when the release was published
+    instead of re-inferring one later. Additive and idempotent;
+    ``SCHEMA_VERSION`` stays 5.
+    """
+    if _setting(conn, "schema.role_publish_rollback_v1"):
+        return
+    _add_column(conn, "role_publish_pointers", "rollback_version INTEGER")
+    _add_column(conn, "role_publish_pointers", "rollback_digest TEXT")
+    _set_setting(conn, "schema.role_publish_rollback_v1", "1")
+    conn.commit()
+
+
+def _migrate_eval_digest_binding_v1(conn: sqlite3.Connection) -> None:
+    """#342: bind an evaluation/approval to four immutable digests.
+
+    ``baseline_digest + candidate_digest + suite_digest + eval_config_digest``
+    are recorded on both the evaluation (``eval_runs``) and the approval
+    (``proposals``). A stale baseline digest makes the approval unusable.
+    Additive and idempotent; ``SCHEMA_VERSION`` stays 5. Legacy rows keep empty
+    digests and are treated as digest-unbound (not silently rebound).
+    """
+    if _setting(conn, "schema.eval_digest_binding_v1"):
+        return
+    for table in ("eval_runs", "proposals"):
+        _add_column(conn, table, "baseline_digest TEXT NOT NULL DEFAULT ''")
+        _add_column(conn, table, "candidate_digest TEXT NOT NULL DEFAULT ''")
+        if not _has_column(conn, table, "suite_digest"):
+            _add_column(conn, table, "suite_digest TEXT NOT NULL DEFAULT ''")
+        _add_column(conn, table, "eval_config_digest TEXT NOT NULL DEFAULT ''")
+    _set_setting(conn, "schema.eval_digest_binding_v1", "1")
     conn.commit()
 
 

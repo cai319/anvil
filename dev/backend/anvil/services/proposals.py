@@ -22,7 +22,8 @@ def _eval_summary(conn: sqlite3.Connection, eval_id: str | None) -> dict | None:
         return None
     row = conn.execute(
         "SELECT verdict,status,held_in_json,held_out_json,cost_json,"
-        "diagnosis_json FROM eval_runs WHERE id=?", (eval_id,)).fetchone()
+        "diagnosis_json,baseline_digest,candidate_digest,suite_digest,"
+        "eval_config_digest FROM eval_runs WHERE id=?", (eval_id,)).fetchone()
     if row is None:
         return None
     diagnosis = jloads(row["diagnosis_json"], {})
@@ -34,6 +35,10 @@ def _eval_summary(conn: sqlite3.Connection, eval_id: str | None) -> dict | None:
         "held_out": jloads(row["held_out_json"], {}),
         "cost": jloads(row["cost_json"], {}),
         "reason": diagnosis.get("reason") if isinstance(diagnosis, dict) else None,
+        "baseline_digest": row["baseline_digest"] or "",
+        "candidate_digest": row["candidate_digest"] or "",
+        "suite_digest": row["suite_digest"] or "",
+        "eval_config_digest": row["eval_config_digest"] or "",
     }
 
 
@@ -109,9 +114,22 @@ def create_candidate(conn: sqlite3.Connection, role_slug: str, *,
 
 
 def attach_eval(conn: sqlite3.Connection, candidate_id: str, run_id: str) -> None:
+    """Attach an evaluation and freeze its four digests on the approval row.
+
+    The approval (candidate) records the same ``baseline_digest +
+    candidate_digest + suite_digest + eval_config_digest`` as the evaluation it
+    was decided on, so a later baseline change leaves an auditable stale record.
+    """
+    row = conn.execute(
+        "SELECT baseline_digest,candidate_digest,suite_digest,eval_config_digest "
+        "FROM eval_runs WHERE id=?", (run_id,)).fetchone()
+    digests = tuple((row[k] or "") for k in (
+        "baseline_digest", "candidate_digest", "suite_digest",
+        "eval_config_digest")) if row is not None else ("", "", "", "")
     conn.execute(
-        "UPDATE proposals SET eval_id=?, updated_at=? WHERE id=?",
-        (run_id, now_iso(), candidate_id))
+        "UPDATE proposals SET eval_id=?, baseline_digest=?, candidate_digest=?, "
+        "suite_digest=?, eval_config_digest=?, updated_at=? WHERE id=?",
+        (run_id, *digests, now_iso(), candidate_id))
     conn.commit()
 
 

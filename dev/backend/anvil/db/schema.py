@@ -46,6 +46,7 @@ from .migrations import (
     _migrate_delegation_scope_v1,
     _migrate_dispatch_child_v1,
     _migrate_dispatch_notify_v1,
+    _migrate_eval_digest_binding_v1,
     _migrate_finding_evidence_v1,
     _migrate_finding_external_submit_v1,
     _migrate_human_todos_v1,
@@ -73,6 +74,7 @@ from .migrations import (
     _migrate_schema_v172,
     _migrate_role_evaluations_v1,
     _migrate_role_publish_v1,
+    _migrate_role_publish_rollback_v1,
     _migrate_role_slice_context_v1,
     _migrate_rsi_observations_v1,
     _migrate_rsi_v150,
@@ -509,6 +511,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_role_evaluations_v1(conn)
     # #331: CAS publish pointer separating saved draft from published/effective.
     _migrate_role_publish_v1(conn)
+    # #340: bind each publish's rollback target at publish time (additive).
+    _migrate_role_publish_rollback_v1(conn)
+    # #342: approval/evaluation digest binding (baseline/candidate/suite/config).
+    _migrate_eval_digest_binding_v1(conn)
     # #339: seal each Role's current content as its initial published snapshot
     # before the pinned read path opens, then label unreproducible legacy rows.
     _migrate_role_initial_publish_v1(conn)

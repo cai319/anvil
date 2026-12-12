@@ -16,6 +16,7 @@ RSI_KEYS = {
     "role_rsi_auto_rollback",
     "role_rsi_rubric_judge",
     "role_rsi_lock_strategy",
+    "role_rsi_strategy_publishing",
     "role_rsi_replay_l2",
     "runtime_proposals",
     "runtime_proposal_detector",
@@ -30,6 +31,7 @@ def test_rsi_flags_are_registered(tmp_path):
         off = {
             "role_rsi", "role_rsi_autonomous_knowledge", "role_rsi_evaluation",
             "role_rsi_rubric_judge", "role_rsi_lock_strategy",
+            "role_rsi_strategy_publishing",
             "role_rsi_replay_l2", "runtime_proposal_detector",
         }
         on = {

@@ -1,0 +1,33 @@
+{
+  "counts": {
+    "held_in": 8,
+    "held_out": 8
+  },
+  "families": {
+    "failure": 2,
+    "handoff": 1,
+    "negative_transfer": 8,
+    "rework": 2,
+    "success": 3
+  },
+  "qualified": true,
+  "redaction": [
+    "absolute paths -> <workspace>",
+    "emails -> <email>",
+    "IPv4 -> <ip>",
+    "UUIDs -> <id>",
+    "long hex -> prefix…"
+  ],
+  "schema_version": 1,
+  "selection": {
+    "failure": "failed workflow steps and failed runs with real failure classes",
+    "handoff": "child re-verification/handoff task",
+    "negative_transfer": "cross-domain real task + active knowledge card pairs",
+    "rework": "child tasks whose title/description names a revision or rework",
+    "success": "done/closed tasks with >=3 approved workflow steps"
+  },
+  "shadow_only": false,
+  "source": "production-sqlite (read-only copy)",
+  "suite_digest": "sha256:d7522954e23b11ed575393235974dfd740270fb23813b4de1277e51f6bb08db8",
+  "suite_id": "real-tasks-v1"
+}

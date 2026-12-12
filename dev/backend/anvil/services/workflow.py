@@ -42,6 +42,7 @@ from .workflow_definition import (  # noqa: F401
     reject_legacy_top_level_loop, enforce_brief_coverage,
     expand_brief_refs, enforce_brief_verification,
     terminate_running_workflows, _terminate_running_workflow,
+    pause_workflow, terminate_workflow,
     _clear_restarted_slice_contexts, create_workflow, _create_workflow_locked
 )
 
@@ -77,7 +78,7 @@ __all__ = [
     'validate_accepts_task_definition',
     'reject_legacy_top_level_loop', 'enforce_brief_coverage',
     'expand_brief_refs', 'enforce_brief_verification',
-    'terminate_running_workflows',
+    'terminate_running_workflows', 'pause_workflow', 'terminate_workflow',
     'create_workflow', 'RevisionConflict', 'preview_revision', 'apply_revision',
     'explain_dispatch', 'step_prompt', 'advance', 'resume_runs_for_task',
     'renew_step_lease_for_run', 'submit_step', 'retry_step', 'check_step_run_restart',
