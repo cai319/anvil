@@ -643,6 +643,11 @@ ACCEPTANCE_STEP_ENABLED = _env("ANVIL_ACCEPTANCE_STEP", "0") == "1"
 # live-file read path.
 ROLE_SNAPSHOT_PINNING_ENABLED = _env(
     "ANVIL_ROLE_SNAPSHOT_PINNING", "0") == "1"
+# #344: published snapshots younger than this retention window are never
+# collected, even with no live reference. Explicit operator GC only; there is
+# no automatic destructive sweep.
+ROLE_SNAPSHOT_GC_RETENTION_DAYS = int(
+    _env("ANVIL_ROLE_SNAPSHOT_GC_RETENTION_DAYS", "30"))
 MEMORY_PRINCIPLES_MAX_CHARS = int(
     _env("ANVIL_MEMORY_PRINCIPLES_MAX_CHARS", "2048"))
 

@@ -202,6 +202,12 @@ class PurgeIn(BaseModel):
     dry_run: bool = True
 
 
+class GcIn(BaseModel):
+    retention_days: int | None = None
+    limit: int | None = None
+    dry_run: bool = False
+
+
 @router.get("/roles/{slug}/working-set")
 def get_working_set(slug: str, conn=Depends(get_db),
                     auth: Auth = Depends(get_auth)):
@@ -237,6 +243,21 @@ def versions_purge(slug: str, body: PurgeIn, conn=Depends(get_db),
                    auth: Auth = Depends(require_human)):
     return role_space.purge_versions(
         conn, slug, body.versions, dry_run=body.dry_run)
+
+
+@router.post("/roles/{slug}/versions/gc")
+def snapshot_gc(slug: str, body: GcIn | None = None, conn=Depends(get_db),
+                auth: Auth = Depends(require_human)):
+    """Reclaim unreferenced published snapshots (human, explicit only)."""
+    body = body or GcIn()
+    try:
+        return role_space.collect_garbage(
+            conn, slug, retention_days=body.retention_days,
+            limit=body.limit, dry_run=body.dry_run,
+            actor=auth.role or "human")
+    except ValueError as exc:
+        status = 404 if "role not found" in str(exc) else 422
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
 
 
 @router.get("/roles/{slug}/versions/{version}/export")
