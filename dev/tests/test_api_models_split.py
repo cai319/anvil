@@ -167,7 +167,8 @@ from anvil import api_models
 # Re-captured for #344: POST /roles/{slug}/versions/gc (+1 documented response).
 # Re-captured for #343: additive operator status/stop/resume, workflow
 # pause/terminate and role rollback routes (+8 models).
-OPENAPI_SHA256 = "deeeb25a5a61e9be6e0168b6bcc1a6872a01586a2201f428963316ef3863dfcd"
+# Re-captured for #345 / v1.85.1: retrieval-pinning schema and version surfaces.
+OPENAPI_SHA256 = "d83f68df1b78e0f6286143dd2d3f51fd8127be5ab4d7d3c45cb8e8d627ef623a"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
