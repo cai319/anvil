@@ -13,6 +13,7 @@ import pytest
 
 from anvil import config, db, state_writers
 from anvil.services import (
+    reconcile,
     role_evaluation,
     rsi,
     task_closeout,
@@ -415,6 +416,47 @@ def test_closeout_commits_before_evaluation_and_survives_eval_failure(
         assert other.execute(
             "SELECT status FROM tasks WHERE id='T13'").fetchone()["status"] == (
                 "closed")
+        assert other.execute(
+            "SELECT COUNT(*) FROM role_evaluations").fetchone()[0] == 0
+    finally:
+        if other is not None:
+            other.close()
+        conn.close()
+
+
+def test_repair_eval_failure_does_not_partially_commit_multi_task_batch(
+        tmp_path, monkeypatch):
+    """A multi-task reconcile closeout batch commits atomically; eval is post-commit."""
+    path = tmp_path / "repair-batch.db"
+    conn = db.connect(str(path))
+    other = None
+    try:
+        for tid, wid, rid in (("T1", "W1", "R1"), ("T2", "W2", "R2")):
+            _task(conn, tid, status="in_progress")
+            _workflow(conn, wid, tid, status="running")
+            _step(conn, wid, "S", "exec", run_id=rid)
+            _run(conn, rid, "exec", tid)
+        conn.commit()
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("evaluation exploded")
+
+        monkeypatch.setattr(role_evaluation, "evaluate_task", boom)
+        snapshot = {"stale_workflows": [
+            {"workflow_id": "W1", "task_id": "T1"},
+            {"workflow_id": "W2", "task_id": "T2"},
+        ]}
+        result = reconcile.repair(
+            conn, "stale_workflows", actor="human",
+            confirm_workflow_ids={"W1", "W2"}, snapshot=snapshot)
+
+        assert result["changed"] == 2
+        other = db.connect(str(path))
+        statuses = {
+            row["id"]: row["status"] for row in other.execute(
+                "SELECT id, status FROM tasks WHERE id IN ('T1','T2')"
+            ).fetchall()}
+        assert statuses == {"T1": "closed", "T2": "closed"}
         assert other.execute(
             "SELECT COUNT(*) FROM role_evaluations").fetchone()[0] == 0
     finally:
