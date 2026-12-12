@@ -27,39 +27,51 @@ from . import tasks as tasks_service
 RUN_LOG_TAIL_BYTES = 200_000
 
 
-def _stored_workflow_snapshot_map(
-        conn: sqlite3.Connection, workflow_id: str | None) -> dict | None:
+def _workflow_snapshot_state(
+        conn: sqlite3.Connection, workflow_id: str | None
+        ) -> tuple[dict | None, bool]:
+    """Return ``(fixed map, legacy_unpinned)`` for a workflow.
+
+    A workflow created after #338 always has a fixed map; that map is used
+    as-is and the publish pointer is never re-read. A pre-#338 legacy workflow
+    has no map and is explicitly ``unpinned``: its in-flight runs keep the
+    legacy live read path instead of hot-switching to a snapshot published
+    between two handoffs.
+    """
     if not workflow_id:
-        return None
+        return None, False
     row = conn.execute(
         "SELECT role_snapshot_map FROM workflows WHERE id=?",
         (workflow_id,)).fetchone()
     if row is None:
-        return None
-    return jloads(row["role_snapshot_map"], None)
+        return None, True
+    snapshot_map = jloads(row["role_snapshot_map"], None)
+    if snapshot_map is None:
+        return None, True
+    return snapshot_map, False
 
 
-def _inherited_workflow_snapshot_map(
+def _inherited_workflow_snapshot_state(
         conn: sqlite3.Connection, *, workflow_id: str | None,
-        task_id: str | None) -> dict | None:
-    """#338: resolve the workflow map a new run must inherit.
+        task_id: str | None) -> tuple[dict | None, bool]:
+    """#338/#339: resolve the workflow map a new run must inherit.
 
     A step run carries ``workflow_id``; a derived child task (dispatch or
     delegation) has no workflow of its own but points at the parent workflow.
-    Either way the persisted map is used as-is; the publish pointer is never
-    re-read. A legacy workflow row (NULL map) falls back to the pointer.
+    Either way the persisted map is authoritative; the publish pointer is never
+    re-read, and a legacy map-less workflow stays on the legacy path.
     """
     if workflow_id:
-        return _stored_workflow_snapshot_map(conn, workflow_id)
+        return _workflow_snapshot_state(conn, workflow_id)
     if not task_id:
-        return None
+        return None, False
     row = conn.execute(
         "SELECT source_workflow_id, parent_workflow_id FROM tasks WHERE id=?",
         (task_id,)).fetchone()
     if row is None:
-        return None
+        return None, False
     parent_wid = row["source_workflow_id"] or row["parent_workflow_id"]
-    return _stored_workflow_snapshot_map(conn, parent_wid)
+    return _workflow_snapshot_state(conn, parent_wid)
 
 
 def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = None,
@@ -127,8 +139,11 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     # #338: a workflow-fixed role -> snapshot map is inherited by every run the
     # workflow creates (steps, retries/restarts, handoffs, derived child tasks).
     # The map is authoritative; this is the only place a snapshot is selected.
+    # #339: a pre-#338 workflow has no map and is explicitly unpinned, so its
+    # in-flight runs keep the legacy live path instead of hot-switching.
+    legacy_unpinned = False
     if snapshot is None and workflow_snapshot_map is None:
-        workflow_snapshot_map = _inherited_workflow_snapshot_map(
+        workflow_snapshot_map, legacy_unpinned = _inherited_workflow_snapshot_state(
             conn, workflow_id=workflow_id, task_id=task_id)
     # #337: a run resolves exactly one published snapshot at creation. Missing/
     # mismatched/unreadable snapshots fail closed (failed run + audit), never
@@ -143,7 +158,7 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
                 conn, role_slug, workflow_map=workflow_snapshot_map)
         except role_space.SnapshotUnavailable as exc:
             snapshot_error = str(exc)
-    elif snapshot is None:
+    elif snapshot is None and not legacy_unpinned:
         try:
             # A published Role is always pinned: publishing is the execution
             # fact (#331). The migration flag only decides what an *unpublished*
@@ -165,13 +180,19 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
         snapshot_digest = str(snapshot["manifest_digest"])
         # A caller-supplied snapshot that failed verification is recorded for
         # audit but is not a usable pin.
-        snapshot_status = "unavailable" if snapshot_error else "pinned"
+        snapshot_status = role_space.SNAPSHOT_UNAVAILABLE if snapshot_error \
+            else role_space.SNAPSHOT_PINNED
     elif snapshot_error is not None:
-        snapshot_status = "unavailable"
-    elif workflow_snapshot_map is not None:
-        # The workflow fixed this Role as unpinned at creation (never published).
-        # Keep the legacy live path; never re-read the publish pointer.
-        snapshot_status = "unpinned"
+        snapshot_status = role_space.SNAPSHOT_UNAVAILABLE
+    elif (workflow_snapshot_map is not None or legacy_unpinned):
+        # The workflow fixed this Role as unpinned at creation (never published),
+        # or this is a pre-#338 workflow with no fixed map. Keep the legacy live
+        # path; never re-read the publish pointer.
+        snapshot_status = role_space.SNAPSHOT_UNPINNED
+    else:
+        # An unpublished Role on the non-workflow path is also not attributable
+        # to a published snapshot; record that explicitly as diagnostics.
+        snapshot_status = role_space.SNAPSHOT_UNPINNED
 
     initial_status = "failed" if snapshot_error else "created"
     conn.execute(

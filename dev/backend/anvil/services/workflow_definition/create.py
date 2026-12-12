@@ -313,6 +313,7 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
                       | set(definition_roles(definition)))
     routable_roles |= {role for (_sid, role, *_rest) in plan if role}
     snapshot_map = role_space.pin_workflow_map(conn, routable_roles)
+    snapshot_status = role_space.workflow_snapshot_status(snapshot_map)
 
     wid = new_id()
     now = now_iso()
@@ -344,12 +345,13 @@ def _create_workflow_locked(conn: sqlite3.Connection, task_id: str, definition: 
         "INSERT INTO workflows (id, task_id, definition_json, status, created_by, "
         "created_at, approved_at, updated_at, template_id, template_version, "
         "previous_workflow_id, execution_no, weight, weight_source, weight_reason, "
-        "definition_hash, definition_schema_version, role_snapshot_map) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "definition_hash, definition_schema_version, role_snapshot_map, "
+        "role_snapshot_status) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (wid, task_id, jdumps(definition), "running", created_by, now, now, now,
          template_id, template_version, previous_workflow_id, execution_no,
          weight, weight_source, weight_reason, wf_hash, definition_version,
-         jdumps(snapshot_map)),
+         jdumps(snapshot_map), snapshot_status),
     )
     ledger.emit(
         conn, "execution.started", task_id=task_id, workflow_id=wid,
