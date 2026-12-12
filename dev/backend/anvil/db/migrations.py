@@ -14,6 +14,7 @@ from .ddl import (
     ISSUE_BOARD_SCHEMA,
     MENTION_DELIVERIES_SCHEMA,
     ROLE_EVALUATIONS_SCHEMA,
+    RSI_OBSERVATIONS_SCHEMA,
     TASK_DELIVERABLES_SCHEMA,
 )
 from .fts import (
@@ -319,6 +320,41 @@ def _migrate_role_publish_v1(conn: sqlite3.Connection) -> None:
         "published_by TEXT, "
         "FOREIGN KEY(role_slug) REFERENCES roles(slug))")
     _set_setting(conn, "schema.role_publish_v1", "1")
+    conn.commit()
+
+
+def _migrate_rsi_observations_v1(conn: sqlite3.Connection) -> None:
+    """v1.85.1 #332: business-key identity for RSI observations.
+
+    The identity is ``(role, task, completion_key)``; the ``rsi.observation``
+    event remains the evidence and its ``source_id`` hash remains an index.
+    Existing observation events are adopted (earliest event wins) so a
+    post-upgrade retry of an already-recorded completion does not duplicate
+    evidence. Idempotent, additive only; ``SCHEMA_VERSION`` stays 5.
+    """
+    if _setting(conn, "schema.rsi_observations_v1"):
+        return
+    conn.executescript(RSI_OBSERVATIONS_SCHEMA)
+    rows = conn.execute(
+        "SELECT id, ts, task_id, actor, payload_json FROM events "
+        "WHERE event_type='rsi.observation' ORDER BY id").fetchall()
+    for row in rows:
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        role = payload.get("role") or row["actor"]
+        task_id = payload.get("task_id") or row["task_id"]
+        completion_key = payload.get("completion_key")
+        if not role or not task_id or completion_key in (None, ""):
+            continue
+        conn.execute(
+            "INSERT OR IGNORE INTO rsi_observations "
+            "(role_slug, task_id, completion_key, event_id, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (str(role), str(task_id), str(completion_key), int(row["id"]),
+             row["ts"]))
+    _set_setting(conn, "schema.rsi_observations_v1", "1")
     conn.commit()
 
 

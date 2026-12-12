@@ -1276,6 +1276,8 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
     conn.execute("DELETE FROM wake_requests WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM action_cards WHERE task_id=?", (tid,))
     conn.execute("DELETE FROM events WHERE task_id=?", (tid,))
+    # RSI observation identity is task-scoped: no dangling business keys.
+    conn.execute("DELETE FROM rsi_observations WHERE task_id=?", (tid,))
     # 观测记录随任务清理（含 task_id 为空、仅 run 归属的历史行）。
     conn.execute(
         "DELETE FROM run_subagents WHERE task_id=? OR run_id IN "
