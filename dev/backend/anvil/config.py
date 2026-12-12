@@ -565,6 +565,11 @@ ROLE_EVALUATION_UI = _env("ANVIL_ROLE_EVALUATION_UI", "0") == "1"
 # v1.85 ticket 08: optional human calibration endpoint. Default off; the
 # read-only system evaluations remain available regardless.
 ROLE_EVALUATION_HUMAN = _env("ANVIL_ROLE_EVALUATION_HUMAN", "0") == "1"
+# v1.85 ticket 11 (Phase 4): expose a redacted evaluation aggregate to RSI
+# evidence and ``rsi show``. Default off; never enters soak / promotion /
+# rollback / readiness.
+ROLE_EVALUATION_RSI_EVIDENCE = _env(
+    "ANVIL_ROLE_EVALUATION_RSI_EVIDENCE", "0") == "1"
 ROLE_RSI_AUTONOMOUS_KNOWLEDGE = _env(
     "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "1") == "1"
 ROLE_RSI_REFLECTION = _env("ANVIL_ROLE_RSI_REFLECTION", "1") == "1"

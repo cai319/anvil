@@ -321,7 +321,7 @@ def build_evidence(conn: sqlite3.Connection, role: str, *,
     if row is not None:
         base_version = int(row["version"])
 
-    return {
+    result = {
         "role_slug": role,
         "window": {
             "from": observations[-1]["ts"] if observations else None,
@@ -342,3 +342,15 @@ def build_evidence(conn: sqlite3.Connection, role: str, *,
         "negative_results": negative,
         "focus": focus if isinstance(focus, dict) else {},
     }
+    # REE-SHADOW-4: Phase 4 adds a redacted evaluation aggregate when enabled.
+    # Only aggregate system scores and recent task-level policy/score/confidence
+    # cross this seam; human comments, rater identity and raw annotation text
+    # stay in role_evaluation. A failure here never blocks reflection.
+    try:
+        from . import role_evaluation
+        if role_evaluation.rsi_evidence_enabled():
+            result["evaluations"] = role_evaluation.rsi_evidence_block(
+                conn, role)
+    except Exception:  # noqa: BLE001 —— 评价块不可用不应阻断反思
+        pass
+    return result
