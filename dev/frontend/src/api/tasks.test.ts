@@ -75,6 +75,35 @@ describe("mentionTask request shape", () => {
   });
 });
 
+describe("task evaluations read request shape", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn(async () => okResponse({
+      task_id: "T-EVAL", enabled: false, count: 0, evaluations: [],
+    }));
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("window", { fetch: fetchMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reads the read-only evaluations endpoint without a body", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    const data = await tasksApi.getTaskEvaluations("T-EVAL");
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit | undefined];
+    expect(url).toBe("/api/v1/tasks/T-EVAL/evaluations");
+    expect(init?.method ?? "GET").toBe("GET");
+    expect(data.evaluations).toEqual([]);
+  });
+});
+
 describe("delegation closeout request shape", () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 

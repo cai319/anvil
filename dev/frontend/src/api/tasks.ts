@@ -171,6 +171,94 @@ export interface ClarificationState {
 
 export type TaskRoleState = Schemas["TaskRoleStateOut"];
 
+/** 系统执行评分的一个维度（REE-SCORE breakdown）。 */
+export interface EvaluationDimension {
+  dimension: string;
+  weight: number;
+  raw: number;
+  normalized: number;
+  contribution: number;
+  evidence?: Record<string, unknown>;
+}
+
+export interface EvaluationBreakdown {
+  policy_kind?: string;
+  policy_version?: string;
+  weights?: Record<string, number>;
+  dimensions?: EvaluationDimension[];
+  insufficient_reasons?: string[];
+}
+
+export interface EvaluationStepEvidence {
+  step_id?: string | null;
+  status?: string | null;
+  kind?: string | null;
+  rework_count?: number | null;
+  tokens?: number | null;
+  reviews?: {
+    total?: number | null;
+    approved?: number | null;
+    rejected?: number | null;
+  };
+  [key: string]: unknown;
+}
+
+export interface EvaluationEvidence {
+  policy_version?: string;
+  workflow_id?: string | null;
+  owned_steps?: string[];
+  step_evidence?: EvaluationStepEvidence[];
+  /** Executor/aggregation review tallies. */
+  reviews?: { total?: number; approved?: number; rejected?: number };
+  /** Planner-only evidence. */
+  planner_evidence?: {
+    source?: string | null;
+    draft_id?: string | null;
+    draft_kind?: string | null;
+    revision_count?: number | null;
+  } | null;
+  plan_steps?: string[];
+  downstream_steps?: Array<Record<string, unknown>>;
+  tokens?: number | null;
+  task_context?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** 人工校准摘要（Phase 3）；本页只读，不提供入口。 */
+export interface HumanEvaluationAnnotation {
+  id?: string;
+  rater?: string;
+  kind?: string;
+  score?: number | null;
+  comment?: string | null;
+  created_at?: string;
+}
+
+export interface RoleEvaluation {
+  evaluation_id: string;
+  role_slug: string;
+  completion_key: string;
+  completion_status: string;
+  policy_kind: string;
+  policy_version: string;
+  status: string;
+  system_score: number | null;
+  system_confidence: number;
+  low_confidence: boolean;
+  insufficient_evidence: boolean;
+  breakdown: EvaluationBreakdown;
+  evidence: EvaluationEvidence;
+  human_annotation?: HumanEvaluationAnnotation | null;
+}
+
+export interface TaskEvaluations {
+  task_id: string;
+  /** 当前进程的计算开关；UI 卡片另受 ROLE_EVALUATION_UI 控制。 */
+  enabled: boolean;
+  count: number;
+  evaluations: RoleEvaluation[];
+}
+
 export const tasksApi = {
   // tasks
   listTasks: (params?: {
@@ -190,6 +278,10 @@ export const tasksApi = {
   getTaskRoleStates: (id: string): Promise<{ task_id: string; roles: TaskRoleState[] }> =>
     authFetch(`${BASE}/tasks/${id}/role-states`)
       .then((r) => json<{ task_id: string; roles: TaskRoleState[] }>(r)),
+  /** 只读系统执行评分（REE-READ-1）；closed 任务也可读。 */
+  getTaskEvaluations: (id: string): Promise<TaskEvaluations> =>
+    authFetch(`${BASE}/tasks/${id}/evaluations`)
+      .then((r) => json<TaskEvaluations>(r)),
   getTaskRoleStatesBatch: (ids: string[]): Promise<{ tasks: Record<string, TaskRoleState[]> }> =>
     authFetch(`${BASE}/tasks/role-states?task_ids=${encodeURIComponent(ids.join(","))}`)
       .then((r) => json<{ tasks: Record<string, TaskRoleState[]> }>(r)),

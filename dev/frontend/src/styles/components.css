@@ -4426,3 +4426,173 @@ button.danger { color: var(--red-on-paper); border-color: var(--red-on-paper); }
 .deliverable-entries code {
   word-break: break-all;
 }
+
+/* ── 只读执行评分卡（v1.85 ticket 06） ─────────────────────
+ * done/closed 任务详情展示；只读系统分与证据，无人工校准入口。
+ * 证据不足的角色只显示状态，不会出现 0 分。
+ */
+.eval-card {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0 10px;
+  padding: 14px 16px;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+}
+.eval-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.eval-card-title { min-width: 0; }
+.eval-kicker {
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  font-weight: 800;
+  color: var(--faint);
+}
+.eval-card-title h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 4px;
+  font-size: var(--fs-h3);
+}
+.eval-card-title p {
+  max-width: 780px;
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+.eval-count {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  white-space: nowrap;
+  padding: 3px 9px;
+  border: 1.5px solid var(--border);
+  border-radius: 99px;
+}
+.eval-error, .eval-loading { margin: 0; }
+.eval-empty {
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+}
+.eval-empty p { margin: 0 0 2px; font-weight: 600; }
+.eval-empty span { font-size: var(--fs-meta); }
+
+.eval-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.eval-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.eval-row.is-insufficient { border-style: dashed; }
+.eval-role { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.eval-role-text {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.eval-role-name { font-weight: 700; }
+.eval-role-slug { font-size: var(--fs-meta); font-family: var(--font-mono); }
+.eval-metrics { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.eval-score {
+  font-size: var(--fs-h2);
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-strong);
+}
+.eval-score.is-insufficient { font-size: var(--fs-h3); color: var(--amber); }
+.eval-score-suffix {
+  margin-left: 3px;
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  color: var(--muted);
+}
+.eval-confidence {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+}
+.eval-confidence.is-low { color: var(--amber); border-color: var(--amber); }
+.eval-policy { font-size: var(--fs-meta); }
+.eval-insufficient-reason {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.eval-breakdown { border-top: 1px solid var(--border); padding-top: 8px; }
+.eval-breakdown summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+  font-size: var(--fs-meta);
+  color: var(--muted);
+}
+.eval-breakdown[open] summary svg { transform: rotate(90deg); }
+.eval-breakdown-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+.eval-dim-table { width: 100%; border-collapse: collapse; font-size: var(--fs-meta); }
+.eval-dim-table th, .eval-dim-table td {
+  padding: 4px 8px;
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+.eval-dim-table th:first-child, .eval-dim-table td:first-child { text-align: left; }
+.eval-dim-table th { font-weight: 700; color: var(--muted); }
+.eval-evidence { display: flex; flex-direction: column; gap: 5px; }
+.eval-section-label {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-weight: 800;
+  color: var(--faint);
+}
+.eval-evidence-items { display: flex; flex-wrap: wrap; gap: 5px; }
+.eval-evidence-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  text-decoration: none;
+}
+.eval-evidence-chip.is-step { border-color: var(--accent-strong); }
+a.eval-evidence-chip:hover {
+  border-color: var(--accent-strong);
+  color: var(--accent-strong);
+  text-decoration: none;
+}
