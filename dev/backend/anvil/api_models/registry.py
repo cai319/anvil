@@ -98,6 +98,7 @@ from .reminders import ReminderOut
 from .roles import (
     RoleCatalogOut,
     RoleEffectiveConfigOut,
+    RoleEvaluationAggregateOut,
     RoleGenerateOut,
     RoleHomeFileOut,
     RoleHomeHistoryOut,
@@ -247,6 +248,7 @@ _register("roles", {
     "rollback_role": RoleOut,
     "message_role": RunOut,
     "role_metrics": RoleMetricsOut,
+    "role_evaluations": RoleEvaluationAggregateOut,
     "role_tools": RoleToolsOut,
     "update_role_tools": RoleToolsOut,
     "effective_config": RoleEffectiveConfigOut,
