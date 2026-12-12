@@ -385,6 +385,12 @@ def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
     row = _role_row(conn, slug)
     if row is None:
         raise ValueError(f"role not found: {slug}")
+    # Strategy publishing is off by default; refuse at the publish entry
+    # before creating a version or moving the pointer (#333).
+    from . import rsi as rsi_service
+    rsi_service.guard_strategy_publishing(
+        conn, role=slug, entry="role_space.publish",
+        targets=["role_snapshot"])
     current = _publish_pointer(conn, slug)
     expected = (int(current["version"]) if current is not None else None) \
         if expected_version is _UNSET else (

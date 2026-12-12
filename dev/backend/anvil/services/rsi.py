@@ -14,9 +14,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import config, run_status
-from ..util import now_iso
+from ..util import jdumps, now_iso
 from . import ledger
 from . import knowledge_guard, rsi_operators
+
+# Strategy content is gated by role_rsi_strategy_publishing; knowledge cards
+# (memory_card) stay available under their own controls (#333).
+STRATEGY_PUBLISH_TARGETS = frozenset(
+    {"instruction.strategy", "principles", "playbook"})
+STRATEGY_PUBLISH_BLOCKED_ACTION = "rsi.strategy_publish_blocked"
 
 OBS_EVENT = "rsi.observation"
 SEED_EVENT = "rsi.harvest_seed"
@@ -62,6 +68,36 @@ SEVERE_TRIGGERS = {"step_failure", "rework", "review_reject"}
 
 def enabled() -> bool:
     return bool(getattr(config, "ROLE_RSI_ENABLED", False))
+
+
+def strategy_publishing_enabled() -> bool:
+    """Production Strategy publishing is off unless a human enables it."""
+    return bool(getattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", False))
+
+
+def guard_strategy_publishing(conn: sqlite3.Connection, *, role: str,
+                              entry: str, targets: list[str]) -> None:
+    """Refuse Strategy publication when the flag is off; audit the attempt.
+
+    Called by every apply/publish entry, including direct service calls, so a
+    probe cannot bypass the switch. Knowledge-card edits are not Strategy and
+    never call this guard.
+    """
+    if strategy_publishing_enabled() or not targets:
+        return
+    ledger.emit_audit(
+        conn, role_slug=role or "system",
+        task_id=None,
+        action=STRATEGY_PUBLISH_BLOCKED_ACTION,
+        payload=jdumps({
+            "entry": entry,
+            "role": role,
+            "targets": sorted(set(targets)),
+        }),
+        now=now_iso())
+    conn.commit()
+    raise ValueError(
+        "strategy publishing is disabled (role_rsi_strategy_publishing)")
 
 
 def role_enabled(conn: sqlite3.Connection, role: str) -> bool:
@@ -877,6 +913,10 @@ def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
             f"candidate is {candidate['status']}; only a pending candidate "
             "with a promote evaluation can be applied")
     edits = rsi_operators.validate_edits(candidate["edits"])
+    guard_strategy_publishing(
+        conn, role=candidate["role_slug"], entry="rsi.promote_candidate",
+        targets=[edit["target"] for edit in edits
+                 if edit["target"] in STRATEGY_PUBLISH_TARGETS])
     _validate_edits_before_apply(conn, candidate["role_slug"], edits)
     # v1.85 invariant: HITL and application require an automatic promote
     # verdict. The human decides risk/policy, not "is it better".
