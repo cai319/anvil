@@ -473,6 +473,64 @@ def publish_status(conn: sqlite3.Connection, slug: str) -> dict:
     }
 
 
+def version_digest(conn: sqlite3.Connection, slug: str, version: int) -> str:
+    """Immutable manifest digest for one role version; ``""`` when absent.
+
+    ``space_manifest_hash`` is the published/immutable digest; ``content_hash``
+    is the version-independent fallback for rows predating manifests.
+    """
+    row = conn.execute(
+        "SELECT space_manifest_hash, content_hash FROM role_versions "
+        "WHERE slug=? AND version=? AND status != 'deleted'",
+        (slug, int(version))).fetchone()
+    if row is None:
+        return ""
+    return str(row["space_manifest_hash"] or row["content_hash"] or "")
+
+
+def version_content_digest(conn: sqlite3.Connection, slug: str,
+                           version: int) -> str:
+    """Content identity of one version, independent of kind/version metadata.
+
+    Two snapshots (e.g. an active evolution and a published snapshot) with the
+    same Role content share this digest. ``""`` when the version is absent.
+    """
+    row = conn.execute(
+        "SELECT content_hash FROM role_versions "
+        "WHERE slug=? AND version=? AND status != 'deleted'",
+        (slug, int(version))).fetchone()
+    if row is None:
+        return ""
+    return str(row["content_hash"] or "")
+
+
+def baseline_snapshot(conn: sqlite3.Connection, slug: str) -> dict | None:
+    """The Role's current execution baseline (what a candidate would replace).
+
+    Once a published snapshot exists its CAS pointer is the execution fact;
+    otherwise the active evolution baseline is used. ``content_digest`` is the
+    representation-independent content identity used to detect a real baseline
+    change; ``manifest_digest`` is the immutable snapshot digest.
+    """
+    pointer = _publish_pointer(conn, slug)
+    if pointer is not None:
+        return {"version": int(pointer["version"]),
+                "manifest_digest": str(pointer["manifest_digest"]),
+                "content_digest": version_content_digest(
+                    conn, slug, int(pointer["version"])),
+                "kind": PUBLISHED_KIND}
+    row = conn.execute(
+        "SELECT version, space_manifest_hash, content_hash FROM role_versions "
+        "WHERE slug=? AND kind='evolution' AND status='active' "
+        "ORDER BY version DESC LIMIT 1", (slug,)).fetchone()
+    if row is None:
+        return None
+    return {"version": int(row["version"]),
+            "manifest_digest": str(row["space_manifest_hash"] or ""),
+            "content_digest": str(row["content_hash"] or ""),
+            "kind": "evolution"}
+
+
 def get_manifest(conn: sqlite3.Connection, slug: str, version: int) -> dict:
     row = conn.execute(
         "SELECT space_manifest_path FROM role_versions WHERE slug=? AND version=?",

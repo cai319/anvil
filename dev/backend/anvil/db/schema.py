@@ -46,6 +46,7 @@ from .migrations import (
     _migrate_delegation_scope_v1,
     _migrate_dispatch_child_v1,
     _migrate_dispatch_notify_v1,
+    _migrate_eval_digest_binding_v1,
     _migrate_finding_evidence_v1,
     _migrate_finding_external_submit_v1,
     _migrate_human_todos_v1,
@@ -504,6 +505,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_role_evaluations_v1(conn)
     # #331: CAS publish pointer separating saved draft from published/effective.
     _migrate_role_publish_v1(conn)
+    # #342: approval/evaluation digest binding (baseline/candidate/suite/config).
+    _migrate_eval_digest_binding_v1(conn)
     _migrate_clarification_v1(conn)
     _migrate_lobby_indexes_v1(conn)
     _migrate_sandbox_v160(conn)

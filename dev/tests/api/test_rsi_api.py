@@ -7,7 +7,7 @@ import pytest
 
 from anvil import config
 from anvil.db import open_conn
-from anvil.services import eval_suite, role_eval, role_space
+from anvil.services import eval_suite, proposals, role_eval, role_space, rsi
 
 
 @pytest.fixture(autouse=True)
@@ -222,3 +222,82 @@ async def test_suite_freeze_api_rejects_unqualified_promotion_suite(client, app)
         headers=human_headers())
     assert resp.status_code == 422
     assert "famil" in resp.json()["detail"]
+
+
+async def test_approve_rejects_stale_baseline_with_409(client, app):
+    """#342: the human approval endpoint rejects an approval bound to an old
+    baseline; re-evaluating against the new baseline makes it applyable."""
+    await _seed(client, app)
+    conn = open_conn(app.state.db_path)
+    try:
+        baseline = role_space.snapshot(
+            conn, "qa-role", kind="evolution", source="baseline",
+            status="active")
+        cand = proposals.create_candidate(
+            conn, "qa-role", cycle_id="C-1",
+            edits=[{
+                "operator": "append_principle", "tier": "human_approval",
+                "target": "principles", "content_md": "提交前必须跑验收。",
+                "portrait_refs": ["responsibilities[0]"],
+                "diagnosis_ref": "verification_discipline",
+                "predicted_effect": {"dimension": "verification_discipline"}}],
+            tier="human_approval", base_version=baseline["version"])
+        cand_ver = rsi.candidate_version_snapshot(conn, cand["id"])
+    finally:
+        conn.close()
+
+    families = ("success", "failure", "rework", "handoff")
+    eval_suite.create_suite(
+        "api-bind", gate="promotion",
+        primary_metric="first_pass_acceptance",
+        guardrails={"max_cost_ratio": 1.5})
+    for i in range(8):
+        eval_suite.add_item(
+            "api-bind", _suite_item(i, "held_in", families[i % 4]))
+    for i in range(8):
+        eval_suite.add_item(
+            "api-bind", _suite_item(100 + i, "held_out", "negative_transfer"))
+    eval_suite.freeze("api-bind")
+
+    def _replay(item: dict, version: int) -> dict:
+        gain = 0.10 if version == cand_ver["version"] else 0.0
+        return {"score": 0.5 + gain, "tokens": 100}
+
+    conn = open_conn(app.state.db_path)
+    try:
+        report = role_eval.evaluate(
+            conn, role_slug="qa-role", suite_id="api-bind",
+            candidate_version=cand_ver["version"],
+            baseline_version=baseline["version"],
+            candidate_id=cand["id"], replay_fn=_replay,
+            noise_floor=0.02, minimum_effect=0.05)
+        assert report["verdict"] == "promote"
+        home = config.AGENTS_DIR / "qa-role"
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "PRINCIPLES.md").write_text("准则 B\n", encoding="utf-8")
+        role_space.publish(conn, "qa-role", actor="human")
+        new_baseline = role_space.baseline_snapshot(conn, "qa-role")
+    finally:
+        conn.close()
+
+    stale = await client.post(
+        f"{API}/rsi/candidates/{cand['id']}/approve",
+        headers=human_headers())
+    assert stale.status_code == 409
+
+    conn = open_conn(app.state.db_path)
+    try:
+        fresh = role_eval.evaluate(
+            conn, role_slug="qa-role", suite_id="api-bind",
+            candidate_version=cand_ver["version"],
+            baseline_version=new_baseline["version"],
+            candidate_id=cand["id"], replay_fn=_replay,
+            noise_floor=0.02, minimum_effect=0.05)
+        assert fresh["verdict"] == "promote"
+    finally:
+        conn.close()
+
+    ok = await client.post(
+        f"{API}/rsi/candidates/{cand['id']}/approve",
+        headers=human_headers())
+    assert ok.status_code == 200

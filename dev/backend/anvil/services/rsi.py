@@ -18,6 +18,15 @@ from ..util import now_iso
 from . import ledger
 from . import knowledge_guard, rsi_operators
 
+
+class StaleApproval(ValueError):
+    """An approval/evaluation no longer matches the current baseline.
+
+    The human decision was made against ``baseline_digest``; re-pinning or
+    publishing a different baseline makes it unusable until re-evaluated.
+    """
+
+
 OBS_EVENT = "rsi.observation"
 SEED_EVENT = "rsi.harvest_seed"
 REFLECTION_EVENT = "rsi.reflection_started"
@@ -863,6 +872,53 @@ def _validate_edits_before_apply(conn: sqlite3.Connection, role: str,
                 raise ValueError(f"card path is not RSI-owned: {db_path}")
 
 
+def _verify_approval_digests(conn: sqlite3.Connection, candidate: dict,
+                             eval_row) -> None:
+    """#342: reject an approval whose baseline/candidate/suite/config drifted.
+
+    Legacy evaluations that predate digest binding (empty ``baseline_digest``)
+    remain applyable; a bound evaluation must be complete and match the Role's
+    current immutable baseline and candidate snapshot.
+    """
+    from . import eval_suite, role_space
+    baseline_digest = str(eval_row["baseline_digest"] or "")
+    if not baseline_digest:
+        return
+    candidate_digest = str(eval_row["candidate_digest"] or "")
+    suite_digest = str(eval_row["suite_digest"] or "")
+    config_digest = str(eval_row["eval_config_digest"] or "")
+    if not candidate_digest or not suite_digest or not config_digest:
+        raise StaleApproval(
+            "approval is not fully digest-bound; re-evaluate before applying")
+    # The approval must not have drifted from the evaluation it cites.
+    for field in ("baseline_digest", "candidate_digest", "suite_digest",
+                  "eval_config_digest"):
+        approved = str(candidate.get(field) or "")
+        measured = str(eval_row[field] or "")
+        if approved and measured and approved != measured:
+            raise StaleApproval(
+                f"approval is stale: {field} differs from its evaluation")
+    current = role_space.baseline_snapshot(conn, candidate["role_slug"])
+    if current is None or current["content_digest"] != baseline_digest:
+        raise StaleApproval(
+            "approval is stale: baseline changed since evaluation")
+    current_candidate = role_space.version_digest(
+        conn, candidate["role_slug"], int(eval_row["candidate_version"] or 0))
+    if current_candidate and current_candidate != candidate_digest:
+        raise StaleApproval(
+            "approval is stale: candidate snapshot changed since evaluation")
+    suite_id = str(eval_row["suite_id"] or "")
+    if suite_id:
+        try:
+            current_suite = eval_suite.load_suite(suite_id)["digest"]
+        except (ValueError, OSError) as exc:
+            raise StaleApproval(
+                "approval is stale: suite is no longer verifiable") from exc
+        if current_suite != suite_digest:
+            raise StaleApproval(
+                "approval is stale: suite changed since evaluation")
+
+
 def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
                       actor: str = "human") -> dict:
     """Apply a validated candidate and create an active evolution version."""
@@ -885,10 +941,14 @@ def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
         raise ValueError(
             "evaluation is required before applying an RSI candidate")
     eval_row = conn.execute(
-        "SELECT verdict,status FROM eval_runs WHERE id=?", (eval_id,)).fetchone()
+        "SELECT verdict,status,baseline_version,baseline_digest,"
+        "candidate_version,candidate_digest,suite_id,suite_digest,"
+        "eval_config_digest FROM eval_runs WHERE id=?", (eval_id,)).fetchone()
     if (eval_row is None or eval_row["verdict"] != "promote"
             or eval_row["status"] != "done"):
         raise ValueError("candidate evaluation verdict is not promote")
+    # #342: a promote verdict is only valid for the digests it measured.
+    _verify_approval_digests(conn, candidate, eval_row)
     for edit in edits:
         _apply_edit(conn, candidate["role_slug"], edit,
                     cycle_id=candidate.get("cycle_id"))
