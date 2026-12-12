@@ -20,6 +20,7 @@ Everything here is deterministic; no LLM judge and no writes.
 """
 from __future__ import annotations
 
+from . import role_eval_common as common
 from . import role_evaluation_scope as scope
 
 AGGREGATION_WEIGHTS: dict[str, float] = {
@@ -31,6 +32,8 @@ AGGREGATION_WEIGHTS: dict[str, float] = {
 
 POLICY_VERSION = "ree-v1"
 NEUTRAL_REVIEW = 0.6
+#: No dependent steps means there is no downstream-rework signal, not a zero.
+NEUTRAL_DOWNSTREAM_REWORK = 0.6
 _SCORED_STATUSES = frozenset({"approved", "skipped"})
 
 #: Verdict statuses that count as a satisfied acceptance criterion.
@@ -38,16 +41,8 @@ _SATISFIED_VERDICTS = frozenset({"met", "n.a."})
 
 
 def _dimension(name: str, raw: float, normalized: float, evidence: dict) -> dict:
-    normalized = max(0.0, min(1.0, float(normalized)))
-    weight = AGGREGATION_WEIGHTS[name]
-    return {
-        "dimension": name,
-        "weight": weight,
-        "raw": round(float(raw), 4),
-        "normalized": round(normalized, 4),
-        "contribution": round(weight * normalized, 4),
-        "evidence": evidence,
-    }
+    return common.dimension(
+        name, AGGREGATION_WEIGHTS[name], raw, normalized, evidence)
 
 
 def _step_coverage(step: dict) -> tuple[float, dict]:
@@ -100,14 +95,27 @@ def _step_traceability(step: dict) -> tuple[float, dict]:
     }
 
 
-def _downstream_rework(steps: list[dict]) -> tuple[float, dict]:
-    """Rework of the aggregation step; each rework halves the dimension."""
-    total = sum(int(step.get("rework_count") or 0) for step in steps)
-    raw = max(0.0, 1.0 - 0.5 * total)
+def _downstream_rework(downstream_steps: list[dict]) -> tuple[float, dict]:
+    """Share of dependent steps that ran without rework (REE-SCORE-4).
+
+    ``downstream_steps`` are the steps that transitively depend on the role's
+    aggregation step, never the aggregation step's own rework. A terminal
+    aggregation step typically has no dependents, which is a neutral signal
+    rather than a penalty.
+    """
+    if not downstream_steps:
+        return NEUTRAL_DOWNSTREAM_REWORK, {
+            "downstream_steps": 0, "reworked": 0, "neutral": True,
+            "per_step": {}}
+    reworked = sum(
+        1 for step in downstream_steps if int(step.get("rework_count") or 0) > 0)
+    raw = 1.0 - reworked / len(downstream_steps)
     return raw, {
-        "total_rework": total,
+        "downstream_steps": len(downstream_steps),
+        "reworked": reworked,
+        "neutral": False,
         "per_step": {str(step.get("step_id")): int(
-            step.get("rework_count") or 0) for step in steps},
+            step.get("rework_count") or 0) for step in downstream_steps},
     }
 
 
@@ -121,7 +129,7 @@ def _review_quality(reviews: dict) -> tuple[float, dict]:
 
 
 def _mean(values: list[float]) -> float:
-    return sum(values) / len(values) if values else 0.0
+    return common.mean(values) or 0.0
 
 
 def _review_coverage(steps: list[dict]) -> float:
@@ -143,7 +151,8 @@ def aggregation_policy(facts: dict) -> dict:
     traceabilities = [_step_traceability(step) for step in steps]
     coverage_raw = _mean([value for value, _ in coverages])
     traceability_raw = _mean([value for value, _ in traceabilities])
-    rework_raw, rework_evidence = _downstream_rework(steps)
+    rework_raw, rework_evidence = _downstream_rework(
+        list(facts.get("downstream_steps") or []))
     review_raw, review_evidence = _review_quality(reviews)
 
     dimensions = [

@@ -21,11 +21,11 @@ Rules encoded here:
 """
 from __future__ import annotations
 
-import json
 import sqlite3
 from typing import Any
 
 from . import failure_attribution
+from . import role_eval_common as common
 from .workflow_common import definition_accepts_task_ids
 
 POLICY_EXECUTOR = "executor"
@@ -43,16 +43,8 @@ _ATTRIBUTABLE_STATUSES = frozenset({"approved", "skipped", "submitted", "rejecte
 _PLAN_DRAFT_KINDS = ("workflow", "workflow_revision")
 
 
-def _loads(raw: Any, default):
-    try:
-        value = json.loads(raw or "")
-    except (TypeError, ValueError):
-        return default
-    return value if isinstance(value, type(default)) else default
-
-
-def _rows(conn: sqlite3.Connection, sql: str, params=()) -> list[dict]:
-    return [dict(row) for row in conn.execute(sql, params).fetchall()]
+_loads = common.loads
+_rows = common.rows
 
 
 def _task(conn: sqlite3.Connection, task_id: str) -> dict | None:
@@ -75,17 +67,6 @@ def _final_workflow(conn: sqlite3.Connection, task_id: str) -> dict | None:
             "termination_reason, definition_hash FROM workflows WHERE task_id=? "
             "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
     return dict(row) if row is not None else None
-
-
-def _context_workflows(conn: sqlite3.Connection, task_id: str,
-                       workflow_id: str | None) -> list[dict]:
-    rows = _rows(
-        conn,
-        "SELECT id, status, execution_no, created_at, terminated_at, "
-        "termination_reason FROM workflows WHERE task_id=? "
-        "ORDER BY created_at DESC, rowid DESC",
-        (task_id,))
-    return [row for row in rows if str(row["id"]) != str(workflow_id)]
 
 
 def _workflow_steps(conn: sqlite3.Connection, workflow_id: str,
@@ -225,8 +206,38 @@ def _executed_steps(workflow_steps: list[dict]) -> list[dict]:
     } for step in workflow_steps]
 
 
+def _downstream_steps(workflow_steps: list[dict],
+                      owned_step_ids: set[str]) -> list[dict]:
+    """Steps transitively depending on an owned step, excluding owned steps.
+
+    Used by the aggregation policy's downstream-rework dimension. A terminal
+    aggregation step normally has no dependents, which the policy treats as a
+    neutral (no-signal) dimension.
+    """
+    if not owned_step_ids:
+        return []
+    dependents = _dependents(workflow_steps)
+    downstream: set[str] = set()
+    stack = list(owned_step_ids)
+    while stack:
+        current = stack.pop()
+        for nxt in dependents.get(current, ()):
+            if nxt in owned_step_ids or nxt in downstream:
+                continue
+            downstream.add(nxt)
+            stack.append(nxt)
+    return [{
+        "step_id": step.get("step_id"),
+        "role": step.get("role_slug"),
+        "kind": step.get("kind"),
+        "status": step.get("status"),
+        "rework_count": int(step.get("rework_count") or 0),
+    } for step in workflow_steps
+        if str(step.get("step_id")) in downstream]
+
+
 def planner_evidence(conn: sqlite3.Connection, task_id: str,
-                     workflow: dict | None, plan_steps: list[dict],
+                     workflow: dict | None,
                      workflow_steps: list[dict] | None = None) -> dict | None:
     """Final approved draft/plan artifact for the planner; never a fake step."""
     row = conn.execute(
@@ -252,7 +263,6 @@ def planner_evidence(conn: sqlite3.Connection, task_id: str,
                 "revision_count": int(revision_count or 0),
                 "draft_history": history,
                 "plan_steps": approved_plan,
-                "executed_plan_steps": plan_steps,
                 "workflow_steps": _executed_steps(workflow_steps or []),
                 "workflow_id": (workflow or {}).get("id"),
             }
@@ -272,7 +282,6 @@ def planner_evidence(conn: sqlite3.Connection, task_id: str,
         "revision_count": int(revision_count or 0),
         "draft_history": history,
         "plan_steps": workflow_plan,
-        "executed_plan_steps": plan_steps,
         "workflow_steps": _executed_steps(workflow_steps or []),
         "workflow_id": workflow.get("id"),
     }
@@ -289,27 +298,17 @@ def role_scope(conn: sqlite3.Connection, task_id: str,
         return {
             "task_id": task_id, "role_slug": role_slug,
             "policy_kind": POLICY_EXECUTOR, "workflow": None,
-            "owned_steps": [], "planner_evidence": None,
-            "context_workflows": [],
+            "owned_steps": [], "workflow_steps": [], "planner_evidence": None,
         }
     workflow = _final_workflow(conn, task_id)
     all_steps: list[dict] = []
     owned: list[dict] = []
-    plan_steps: list[dict] = []
     if workflow is not None:
         all_steps = _workflow_steps(conn, str(workflow["id"]))
         owned = [step for step in all_steps
                  if str(step.get("role_slug")) == role_slug]
-        plan_steps = [{
-            "step_id": step["step_id"],
-            "title": step.get("title"),
-            "role": step.get("role_slug"),
-            "status": step.get("status"),
-            "rework_count": int(step.get("rework_count") or 0),
-            "submitted_at": step.get("submitted_at"),
-        } for step in all_steps if step.get("kind") == "plan_slices"]
     policy = _policy_kind(conn, task, role_slug, owned, all_steps, workflow)
-    evidence = (planner_evidence(conn, task_id, workflow, plan_steps, all_steps)
+    evidence = (planner_evidence(conn, task_id, workflow, all_steps)
                 if policy == POLICY_PLANNER else None)
     return {
         "task_id": task_id,
@@ -317,9 +316,8 @@ def role_scope(conn: sqlite3.Connection, task_id: str,
         "policy_kind": policy,
         "workflow": workflow,
         "owned_steps": owned,
+        "workflow_steps": all_steps,
         "planner_evidence": evidence,
-        "context_workflows": _context_workflows(
-            conn, task_id, (workflow or {}).get("id")),
     }
 
 
@@ -484,7 +482,9 @@ def episode_facts(conn: sqlite3.Connection, task_id: str,
         ))
 
     failures = {"role": 0, "infrastructure": 0, "harness": 0, "unknown": 0,
-                "excluded": 0, "denominator": 0, "role_failure_rate": 0.0}
+                "excluded": 0, "excluded_steps": [], "denominator": 0,
+                "role_failure_rate": 0.0}
+    excluded_ids: set[str] = set()
     for fact in step_facts:
         failure = fact.get("failure")
         if not failure:
@@ -494,7 +494,13 @@ def episode_facts(conn: sqlite3.Connection, task_id: str,
             failures[attribution] += 1
         if attribution != failure_attribution.ROLE:
             failures["excluded"] += 1
-    failures["denominator"] = max(0, len(step_facts) - failures["excluded"])
+            excluded_ids.add(str(fact["step_id"]))
+    failures["excluded_steps"] = sorted(excluded_ids)
+    # REE-FACTS-3: infrastructure/harness/unknown steps are not the role's
+    # failure and must not widen any acceptance denominator. Score only the
+    # remaining eligible steps and report the exclusions separately.
+    eligible = [f for f in step_facts if str(f["step_id"]) not in excluded_ids]
+    failures["denominator"] = len(eligible)
     if failures["denominator"]:
         failures["role_failure_rate"] = round(
             failures["role"] / failures["denominator"], 4)
@@ -508,19 +514,21 @@ def episode_facts(conn: sqlite3.Connection, task_id: str,
     tokens = sum(tokens_by_run.get(run_id, 0) for run_id in attributed_runs)
 
     totals = {
-        "owned": len(step_facts),
-        "approved": sum(1 for f in step_facts if f["status"] == "approved"),
-        "skipped": sum(1 for f in step_facts if f["status"] == "skipped"),
-        "submitted": sum(1 for f in step_facts if f["status"] == "submitted"),
-        "rejected": sum(1 for f in step_facts if f["status"] == "rejected"),
-        "failed": sum(1 for f in step_facts if f["status"] == "failed"),
-        "pending": sum(1 for f in step_facts if f["status"] == "pending"),
-        "running": sum(1 for f in step_facts if f["status"] == "running"),
+        "owned": len(eligible),
+        "owned_total": len(step_facts),
+        "excluded": len(excluded_ids),
+        "approved": sum(1 for f in eligible if f["status"] == "approved"),
+        "skipped": sum(1 for f in eligible if f["status"] == "skipped"),
+        "submitted": sum(1 for f in eligible if f["status"] == "submitted"),
+        "rejected": sum(1 for f in eligible if f["status"] == "rejected"),
+        "failed": sum(1 for f in eligible if f["status"] == "failed"),
+        "pending": sum(1 for f in eligible if f["status"] == "pending"),
+        "running": sum(1 for f in eligible if f["status"] == "running"),
         "first_pass": sum(
-            1 for f in step_facts
+            1 for f in eligible
             if f["status"] == "approved" and f["rework_count"] == 0),
         "rework_steps": sum(
-            1 for f in step_facts if f["rework_count"] > 0),
+            1 for f in eligible if f["rework_count"] > 0),
     }
 
     reasons: list[str] = []
@@ -551,6 +559,9 @@ def episode_facts(conn: sqlite3.Connection, task_id: str,
         "failures": failures,
         "tokens": tokens,
         "planner_evidence": resolved["planner_evidence"],
+        "downstream_steps": _downstream_steps(
+            resolved["workflow_steps"],
+            {str(step["step_id"]) for step in owned}),
         "task_context": {
             "status": (task or {}).get("status"),
             "planner": (task or {}).get("planner"),

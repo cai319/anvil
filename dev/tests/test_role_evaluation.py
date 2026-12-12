@@ -922,6 +922,18 @@ def test_annotation_rejects_comment_over_2000_chars(tmp_path):
         conn.close()
 
 
+def test_annotation_rejects_non_string_comment(tmp_path):
+    conn, row = _evaluated_conn(tmp_path, "comment-type.db")
+    try:
+        with pytest.raises(role_evaluation.AnnotationError, match="string"):
+            role_evaluation.annotate(
+                conn, row["evaluation_id"], kind="accepted", comment=123)
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluation_annotations").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
 def test_annotation_rejects_closed_evaluation(tmp_path):
     conn, row = _evaluated_conn(
         tmp_path, "closed.db", terminal_status="closed",
@@ -1017,3 +1029,241 @@ def test_disabled_flag_stops_new_evaluations(tmp_path, monkeypatch):
 def test_feature_flag_is_off_by_default(monkeypatch):
     monkeypatch.setattr(config, "ROLE_EVALUATION_ENABLED", False)
     assert role_evaluation.enabled() is False
+
+
+# ---- review-fix coverage ---------------------------------------------------
+
+
+def test_infrastructure_failure_is_excluded_from_acceptance_denominator(tmp_path):
+    """REE-FACTS-3: infra/harness steps never widen acceptance/first-pass."""
+    conn = db.connect(str(tmp_path / "infra-excluded.db"))
+    try:
+        _task(conn, "T-FACTS", status="done")
+        _workflow(conn, "W-FACTS", "T-FACTS")
+        _step(conn, "W-FACTS", "OK", "exec", status="approved", run_id="R-OK")
+        _step(conn, "W-FACTS", "INFRA", "exec", status="failed",
+              run_id="R-INFRA", failure_reason="lease_expired")
+        _run(conn, "R-OK", "exec", "T-FACTS")
+        _run(conn, "R-INFRA", "exec", "T-FACTS", status="failed",
+             failure_class="lease_expired")
+        conn.commit()
+
+        row = role_evaluation.evaluate_task(
+            conn, "T-FACTS", completion_key="done:1",
+            terminal_status="done")[0]
+        dims = {d["dimension"]: d for d in row["breakdown"]["dimensions"]}
+        # One eligible owned step, approved: the infra-failed step is excluded
+        # from both the acceptance and first-pass denominators.
+        assert dims["own_step_acceptance"]["normalized"] == pytest.approx(1.0)
+        assert dims["own_step_acceptance"]["evidence"] == {
+            "approved": 1, "owned": 1}
+        assert dims["first_pass"]["normalized"] == pytest.approx(1.0)
+        assert dims["first_pass"]["evidence"] == {
+            "first_pass": 1, "approved": 1}
+        # Exclusions are reported separately, never counted as role failure.
+        assert row["evidence"]["failures"]["infrastructure"] == 1
+        assert row["evidence"]["failures"]["role"] == 0
+        assert row["evidence"]["failures"]["excluded_steps"] == ["INFRA"]
+        assert row["evidence"]["failures"]["denominator"] == 1
+    finally:
+        conn.close()
+
+
+def test_for_task_projection_hides_human_annotation_from_roles(tmp_path):
+    conn = db.connect(str(tmp_path / "projection.db"))
+    try:
+        _executor_fixture(conn)
+        row = role_evaluation.evaluate_task(
+            conn, "T1", completion_key="done:1", terminal_status="done")[0]
+        role_evaluation.annotate(
+            conn, row["evaluation_id"], kind="adjusted", score=2,
+            comment="secret comment")
+        role_evaluation.annotate(
+            conn, row["evaluation_id"], kind="skipped", comment="second")
+        # Re-annotate to ensure the latest one carries a comment.
+        role_evaluation.annotate(
+            conn, row["evaluation_id"], kind="adjusted", score=5,
+            comment="secret comment")
+
+        human = role_evaluation.for_task(conn, "T1", include_human=True)[0]
+        assert human["human_annotation"]["comment"] == "secret comment"
+        assert human["human_score"] == 5
+
+        projected = role_evaluation.for_task(
+            conn, "T1", include_human=False)[0]
+        assert projected["system_score"] == 4.4
+        assert projected["human_annotation"] is None
+        assert projected["human_score"] is None
+        assert projected["delta"] is None
+    finally:
+        conn.close()
+
+
+def test_annotation_supersedes_must_reference_same_evaluation(tmp_path):
+    conn = db.connect(str(tmp_path / "supersedes.db"))
+    try:
+        _executor_fixture(conn)
+        first = role_evaluation.evaluate_task(
+            conn, "T1", completion_key="done:1", terminal_status="done")[0]
+        second = role_evaluation.evaluate_task(
+            conn, "T1", completion_key="done:2", terminal_status="done")[0]
+        prior = role_evaluation.annotate(
+            conn, first["evaluation_id"], kind="accepted")
+
+        with pytest.raises(role_evaluation.AnnotationError, match="same"):
+            role_evaluation.annotate(
+                conn, second["evaluation_id"], kind="adjusted", score=3,
+                supersedes_id=prior["id"])
+        with pytest.raises(role_evaluation.AnnotationError, match="existing"):
+            role_evaluation.annotate(
+                conn, second["evaluation_id"], kind="adjusted", score=3,
+                supersedes_id="AN-NOPE")
+    finally:
+        conn.close()
+
+
+def test_evaluation_staging_does_not_commit_unrelated_writes(tmp_path):
+    """``commit=False`` leaves the rows staged in the caller's transaction."""
+    conn = db.connect(str(tmp_path / "staging.db"))
+    try:
+        _executor_fixture(conn)
+        conn.commit()
+        role_evaluation.evaluate_task(
+            conn, "T1", completion_key="done:1", terminal_status="done",
+            commit=False)
+        assert conn.in_transaction is True
+        # Not committed: rolling back discards the staged evaluation.
+        conn.rollback()
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluations").fetchone()[0] == 0
+        # The caller owns the boundary and can commit it explicitly.
+        role_evaluation.evaluate_task(
+            conn, "T1", completion_key="done:1", terminal_status="done",
+            commit=False)
+        conn.commit()
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluations").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_cancel_evaluates_dispatch_and_delegation_children(tmp_path):
+    conn = db.connect(str(tmp_path / "cancel-children.db"))
+    try:
+        _task(conn, "P", status="in_progress")
+        now = NOW
+        conn.execute(
+            "INSERT INTO tasks (id, title, type, status, assignee, parent_id, "
+            "parent_step_id, created_at, updated_at) "
+            "VALUES ('D-FLOW','D-FLOW','dispatch','in_progress','exec','P',"
+            "NULL,?,?)", (now, now))
+        conn.execute(
+            "INSERT INTO tasks (id, title, type, status, assignee, parent_id, "
+            "parent_step_id, created_at, updated_at) "
+            "VALUES ('G-DELEG','G-DELEG','feature','in_progress','exec','P',"
+            "'S1',?,?)", (now, now))
+        conn.commit()
+
+        tasks_service.cancel(conn, "P", role="human")
+
+        for cid in ("D-FLOW", "G-DELEG"):
+            assert conn.execute(
+                "SELECT status FROM tasks WHERE id=?", (cid,)
+            ).fetchone()["status"] == "closed"
+            rows = role_evaluation.for_task(conn, cid)
+            assert len(rows) == 1, cid
+            assert rows[0]["completion_status"] == "closed"
+            assert rows[0]["completion_key"].startswith("cancel_child:")
+    finally:
+        conn.close()
+
+
+def test_workflow_driven_child_close_is_evaluated(tmp_path):
+    conn = db.connect(str(tmp_path / "delegation-close.db"))
+    try:
+        from anvil.services.workflow_common import close_step_delegations
+        _task(conn, "P2", status="in_progress")
+        _workflow(conn, "W2", "P2", status="running")
+        _step(conn, "W2", "S1", "exec", status="failed", run_id="R-F")
+        now = NOW
+        conn.execute(
+            "INSERT INTO tasks (id, title, type, status, assignee, parent_id, "
+            "parent_step_id, created_at, updated_at) "
+            "VALUES ('CHILD','CHILD','feature','in_progress','exec','P2',"
+            "'S1',?,?)", (now, now))
+        conn.commit()
+
+        closed = close_step_delegations(conn, "W2", "S1", reason="step_failed")
+        assert closed == ["CHILD"]
+        conn.commit()
+        assert conn.execute(
+            "SELECT status FROM tasks WHERE id='CHILD'").fetchone()["status"] == (
+                "closed")
+        rows = role_evaluation.for_task(conn, "CHILD")
+        assert len(rows) == 1
+        assert rows[0]["completion_status"] == "closed"
+        assert rows[0]["completion_key"].startswith("delegation_close:")
+    finally:
+        conn.close()
+
+
+def test_reopen_then_recomplete_produces_a_new_evaluation_row(tmp_path):
+    conn = db.connect(str(tmp_path / "reopen.db"))
+    try:
+        _task(conn, "R1", status="in_progress")
+        _workflow(conn, "WR", "R1", status="done")
+        _step(conn, "WR", "S1", "exec", status="approved", run_id="RR")
+        _run(conn, "RR", "exec", "R1")
+        conn.commit()
+
+        tasks_service.cancel(conn, "R1", role="human")
+        assert role_evaluation.for_task(conn, "R1")[0]["completion_status"] == (
+            "closed")
+
+        tasks_service.reopen(conn, "R1")
+        assert conn.execute(
+            "SELECT status FROM tasks WHERE id='R1'").fetchone()["status"] == (
+                "in_review")
+        result = tasks_service.review(
+            conn, "R1", True, role="human", notify_rework=False,
+            notify_parent=False)
+        assert result["status"] == "done"
+
+        rows = conn.execute(
+            "SELECT completion_key, completion_status FROM role_evaluations "
+            "WHERE task_id='R1' ORDER BY created_at, rowid").fetchall()
+        assert len(rows) == 2
+        assert {row["completion_status"] for row in rows} == {"closed", "done"}
+        assert rows[0]["completion_key"] != rows[1]["completion_key"]
+        latest = role_evaluation.for_task(conn, "R1")[0]
+        assert latest["completion_status"] == "done"
+    finally:
+        conn.close()
+
+
+def test_workflow_finalize_done_path_produces_evaluation(tmp_path, monkeypatch):
+    """The workflow finalize seam (``_finalize_if_done``) reaches done + eval."""
+    monkeypatch.setattr(config, "ACCEPTANCE_STEP_ENABLED", True)
+    from anvil.services.workflow_review import _finalize_if_done
+    conn = db.connect(str(tmp_path / "finalize.db"))
+    try:
+        _task(conn, "F1", status="in_progress")
+        _workflow(conn, "WF", "F1", status="running", definition={"steps": [
+            {"id": "DONE", "role": "exec", "kind": "decision",
+             "accepts_task": True}]})
+        _step(conn, "WF", "DONE", "exec", status="approved", kind="decision",
+              run_id="RF")
+        _run(conn, "RF", "exec", "F1")
+        conn.commit()
+
+        _finalize_if_done(conn, "WF")
+
+        assert conn.execute(
+            "SELECT status FROM tasks WHERE id='F1'").fetchone()["status"] == (
+                "done")
+        rows = role_evaluation.for_task(conn, "F1")
+        assert len(rows) == 1
+        assert rows[0]["completion_status"] == "done"
+        assert rows[0]["completion_key"].startswith("acceptance:")
+    finally:
+        conn.close()

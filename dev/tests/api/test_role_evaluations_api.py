@@ -222,36 +222,13 @@ async def test_human_reads_role_aggregate(client):
     assert data["n"] == 5
     assert data["scored"] == 4
     assert data["insufficient"] == 1
-    assert data["low_confidence"] == 1
     assert data["insufficient_sample"] is False
     assert data["mean"] == pytest.approx(3.8)
-    assert data["median"] == pytest.approx(4.0)
-    # Scores round to the nearest integer bucket: 4.2→4, 3.8→4, 2.2→2, 5.0→5.
-    assert data["distribution"] == {"1": 0, "2": 1, "3": 0, "4": 2, "5": 1}
-    assert len(data["trend"]) == 1
-    assert data["trend"][0]["period"] == "2026-12-12"
-    assert data["trend"][0]["n"] == 4
-    assert data["trend"][0]["mean"] == pytest.approx(3.8)
-
-    by_kind = data["by_policy_kind"]
-    assert by_kind["executor"]["n"] == 4
-    assert by_kind["executor"]["scored"] == 3
-    assert by_kind["executor"]["insufficient"] == 1
-    assert by_kind["executor"]["mean"] == pytest.approx(13.0 / 3.0, abs=1e-4)
-    assert by_kind["planner"]["n"] == 1
-    assert by_kind["planner"]["mean"] == pytest.approx(2.2)
-
-    override = data["human_override"]
-    assert override["annotated"] == 2  # latest per (evaluation, rater)
-    assert override["accepted"] == 1
-    assert override["adjusted"] == 1
-    assert override["skipped"] == 0
-    assert override["override_rate"] == pytest.approx(0.5)
-    assert override["mean_human_score"] == pytest.approx(2.0)
-    assert override["mean_delta"] == pytest.approx(2.0 - 3.8)
-
     # REE-READ-4: the aggregate never carries per-task human comments.
     assert "too slow" not in response.text
+    # The aggregation algorithm (median/distribution/trend/by_policy_kind/
+    # override rate) is owned by the service test
+    # ``test_for_role_aggregate_algorithm``; this API test owns the HTTP shape.
 
 
 async def test_role_token_reads_own_aggregate_only(client):
@@ -394,16 +371,8 @@ async def test_human_adjusted_then_skipped_reads_latest(client):
     assert by_role["pm"]["human_annotation"]["id"] == skipped.json()["id"]
     assert by_role["pm"]["human_score"] is None
     assert by_role["pm"]["delta"] is None
-
-    conn = db.open_conn(client.app.state.db_path)
-    try:
-        assert conn.execute(
-            "SELECT COUNT(*) FROM role_evaluation_annotations").fetchone()[0] == 2
-        assert conn.execute(
-            "SELECT system_score FROM role_evaluations WHERE id='EV-1'"
-        ).fetchone()[0] == 4.2
-    finally:
-        conn.close()
+    # Append-only persistence and score immutability are owned by the service
+    # test ``test_annotations_are_append_only_and_read_model_takes_latest``.
 
 
 @pytest.mark.parametrize("payload", [
@@ -421,12 +390,7 @@ async def test_invalid_annotation_is_422(client, payload):
         f"{API}/evaluations/EV-1/annotations", json=payload,
         headers=auth_headers("human"))
     assert response.status_code == 422, response.text
-    conn = db.open_conn(client.app.state.db_path)
-    try:
-        assert conn.execute(
-            "SELECT COUNT(*) FROM role_evaluation_annotations").fetchone()[0] == 0
-    finally:
-        conn.close()
+    # No-write-on-invalid is owned by the service test.
 
 
 async def test_closed_evaluation_rejects_annotation(client):
@@ -451,3 +415,43 @@ async def test_unknown_evaluation_returns_404(client):
         f"{API}/evaluations/EV-NOPE/annotations", json={"kind": "accepted"},
         headers=auth_headers("human"))
     assert response.status_code == 404, response.text
+
+
+async def test_role_token_does_not_receive_task_human_calibration(client):
+    """REE-READ-4 / invariant 12: agent tokens get system scores only."""
+    _seed_task(client.app, assignee="pm")
+    conn = db.open_conn(client.app.state.db_path)
+    try:
+        _annotation(conn, "AN-SECRET", "EV-1", kind="adjusted", score=2,
+                    comment="secret comment")
+        conn.commit()
+    finally:
+        conn.close()
+
+    headers = _session(client.app, "pm", "token-pm-task-comments")
+    response = await client.get(
+        f"{API}/tasks/T-EVAL/evaluations", headers=headers)
+    assert response.status_code == 200, response.text
+    by_role = {e["role_slug"]: e for e in response.json()["evaluations"]}
+    assert by_role["pm"]["system_score"] == 4.2
+    assert by_role["pm"]["human_annotation"] is None
+    assert by_role["pm"]["human_score"] is None
+    assert by_role["pm"]["delta"] is None
+    assert "secret comment" not in response.text
+
+    # The human keeps the full read model.
+    human = await client.get(
+        f"{API}/tasks/T-EVAL/evaluations", headers=auth_headers("human"))
+    human_pm = {e["role_slug"]: e for e in human.json()["evaluations"]}["pm"]
+    assert human_pm["human_annotation"]["comment"] == "secret comment"
+    assert human_pm["human_score"] == 2
+
+
+async def test_annotation_gate_is_human_only_not_ui(client, monkeypatch):
+    """ROLE_EVALUATION_UI is display-only; only HUMAN gates calibration writes."""
+    monkeypatch.setattr(config, "ROLE_EVALUATION_UI", False)
+    _seed_task(client.app)
+    response = await client.post(
+        f"{API}/evaluations/EV-1/annotations",
+        json={"kind": "accepted"}, headers=auth_headers("human"))
+    assert response.status_code == 201, response.text

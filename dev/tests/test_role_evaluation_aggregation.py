@@ -142,7 +142,10 @@ def test_good_aggregation_scores_on_its_own_contract(tmp_path):
         assert row["policy_kind"] == "aggregation"
         assert row["policy_version"] == "ree-v1"
         assert row["status"] == "scored"
-        assert row["system_score"] == 5.0
+        # Terminal aggregation step has no dependents: downstream rework is a
+        # neutral 0.6, so a perfect contract scores 4.7 rather than 5.0.
+        # S = .4 + .3 + .2*.6 + .1 = .92 -> 1 + 4*.92 = 4.68 -> 4.7
+        assert row["system_score"] == 4.7
         # Owned=1: min(1, 1/4) * (0.6 + 0.4*1) = 0.25
         assert row["system_confidence"] == pytest.approx(0.25)
 
@@ -163,7 +166,9 @@ def test_good_aggregation_scores_on_its_own_contract(tmp_path):
                     "evidence"} <= set(dim)
         assert dims["contract_coverage"]["normalized"] == pytest.approx(1.0)
         assert dims["evidence_traceability"]["normalized"] == pytest.approx(1.0)
-        assert dims["downstream_rework"]["normalized"] == pytest.approx(1.0)
+        assert dims["downstream_rework"]["normalized"] == pytest.approx(0.6)
+        assert dims["downstream_rework"]["evidence"]["neutral"] is True
+        assert dims["downstream_rework"]["evidence"]["downstream_steps"] == 0
         assert dims["review_quality"]["normalized"] == pytest.approx(1.0)
         # Task status is context only; it is not a weighted dimension.
         assert "task_status" not in dims
@@ -189,12 +194,12 @@ def test_poor_aggregation_scores_low_even_on_a_successful_task(tmp_path):
         row = _row(conn, "T-BAD")
         assert row["policy_kind"] == "aggregation"
         assert row["status"] == "scored"
-        # S = .4*0 + .3*0 + .2*.5 + .1*.6 = .16 -> 1 + 4*.16 = 1.64 -> 1.6
-        assert row["system_score"] == 1.6
+        # S = .4*0 + .3*0 + .2*.6 + .1*.6 = .18 -> 1 + 4*.18 = 1.72 -> 1.7
+        assert row["system_score"] == 1.7
         dims = {d["dimension"]: d for d in row["breakdown"]["dimensions"]}
         assert dims["contract_coverage"]["normalized"] == pytest.approx(0.0)
         assert dims["evidence_traceability"]["normalized"] == pytest.approx(0.0)
-        assert dims["downstream_rework"]["normalized"] == pytest.approx(0.5)
+        assert dims["downstream_rework"]["normalized"] == pytest.approx(0.6)
         assert dims["review_quality"]["normalized"] == pytest.approx(0.6)
         assert "task_deliverables" not in row["evidence"]
     finally:
@@ -221,8 +226,37 @@ def test_good_aggregation_is_not_penalized_by_a_poor_task(tmp_path):
         row = _row(conn, "T-CLOSED")
         assert row["completion_status"] == "closed"
         assert row["policy_kind"] == "aggregation"
-        assert row["system_score"] == 5.0
+        assert row["system_score"] == 4.7
         assert row["evidence"]["task_context"]["status"] == "closed"
+    finally:
+        conn.close()
+
+
+def test_aggregation_downstream_rework_uses_dependent_steps(tmp_path):
+    """The 20% dimension reads rework of dependent steps, not the own step."""
+    conn = db.connect(str(tmp_path / "downstream.db"))
+    try:
+        _aggregation_step(
+            conn, tid="T-DOWN", wid="W-DOWN",
+            acceptance=[{"kind": "test", "criterion": "report covers slices"}],
+            deliverables=[{"kind": "report", "ref": "out/report.md"}])
+        # A downstream step depends on the aggregation step and needed rework.
+        _step(conn, "W-DOWN", "AFTER", "dev", status="approved", rework=1,
+              kind="task", run_id="R-AFTER")
+        _run(conn, "R-AFTER", "dev", "T-DOWN")
+        conn.execute(
+            "UPDATE workflow_steps SET depends_on_json='[\"REPORT\"]' "
+            "WHERE workflow_id='W-DOWN' AND step_id='AFTER'")
+        conn.commit()
+
+        _evaluate(conn, "T-DOWN")
+        row = _row(conn, "T-DOWN")
+        dims = {d["dimension"]: d for d in row["breakdown"]["dimensions"]}
+        downstream = dims["downstream_rework"]
+        assert downstream["normalized"] == pytest.approx(0.0)
+        assert downstream["evidence"]["downstream_steps"] == 1
+        assert downstream["evidence"]["reworked"] == 1
+        assert downstream["evidence"]["neutral"] is False
     finally:
         conn.close()
 
@@ -247,6 +281,79 @@ def test_aggregation_coverage_uses_acceptance_verdicts(tmp_path):
         evidence = dims["contract_coverage"]["evidence"]["steps"]["REPORT"]
         assert evidence["met"] == 1
         assert evidence["declared"] == 2
+    finally:
+        conn.close()
+
+
+def test_for_role_aggregate_algorithm(tmp_path):
+    """Service ownership of the role aggregate read model (REE-READ-2/4)."""
+    conn = db.connect(str(tmp_path / "role-aggregate.db"))
+    try:
+        def _eval(eid, *, task_id, score, confidence, policy_kind="executor",
+                  status="scored"):
+            conn.execute(
+                "INSERT INTO role_evaluations (id, task_id, role_slug, "
+                "completion_key, completion_status, policy_kind, policy_version, "
+                "status, system_score, system_confidence, breakdown_json, "
+                "evidence_json, created_at) VALUES "
+                "(?,?,'pm',?,'done',?,'ree-v1',?,?,?, '{}','{}',?)",
+                (eid, task_id, f"done:{eid}", policy_kind, status, score,
+                 confidence, NOW))
+
+        def _annotation(aid, evaluation_id, kind, score, created_at,
+                        comment=None):
+            conn.execute(
+                "INSERT INTO role_evaluation_annotations (id, evaluation_id, "
+                "rater, kind, score, comment, supersedes_id, created_at) "
+                "VALUES (?,?,'human',?,?,?,NULL,?)",
+                (aid, evaluation_id, kind, score, comment, created_at))
+
+        _eval("AG-1", task_id="T-A", score=4.2, confidence=0.9)
+        _eval("AG-2", task_id="T-B", score=3.8, confidence=0.3)
+        _eval("AG-3", task_id="T-C", score=2.2, confidence=0.8,
+              policy_kind="planner")
+        _eval("AG-4", task_id="T-D", score=None, confidence=0.0,
+              status="insufficient_evidence")
+        _eval("AG-5", task_id="T-E", score=5.0, confidence=0.8)
+        _annotation("AN-OLD", "AG-2", "skipped", None,
+                    "2026-12-12T01:00:00+00:00")
+        _annotation("AN-ACC", "AG-1", "accepted", 4.2,
+                    "2026-12-12T02:00:00+00:00")
+        _annotation("AN-ADJ", "AG-2", "adjusted", 2,
+                    "2026-12-12T03:00:00+00:00", comment="too slow")
+        conn.commit()
+
+        data = role_evaluation.for_role(conn, "pm")
+        assert data["n"] == 5
+        assert data["scored"] == 4
+        assert data["insufficient"] == 1
+        assert data["low_confidence"] == 1
+        assert data["insufficient_sample"] is False
+        assert data["mean"] == pytest.approx(3.8)
+        assert data["median"] == pytest.approx(4.0)
+        # Nearest integer bucket: 4.2→4, 3.8→4, 2.2→2, 5.0→5.
+        assert data["distribution"] == {"1": 0, "2": 1, "3": 0, "4": 2, "5": 1}
+        assert len(data["trend"]) == 1
+        assert data["trend"][0]["period"] == "2026-12-12"
+        assert data["trend"][0]["n"] == 4
+        assert data["trend"][0]["mean"] == pytest.approx(3.8)
+        by_kind = data["by_policy_kind"]
+        assert by_kind["executor"]["n"] == 4
+        assert by_kind["executor"]["scored"] == 3
+        assert by_kind["executor"]["insufficient"] == 1
+        assert by_kind["executor"]["mean"] == pytest.approx(
+            13.0 / 3.0, abs=1e-4)
+        assert by_kind["planner"]["mean"] == pytest.approx(2.2)
+        override = data["human_override"]
+        assert override["annotated"] == 2  # latest per (evaluation, rater)
+        assert override["accepted"] == 1
+        assert override["adjusted"] == 1
+        assert override["skipped"] == 0
+        assert override["override_rate"] == pytest.approx(0.5)
+        assert override["mean_human_score"] == pytest.approx(2.0)
+        assert override["mean_delta"] == pytest.approx(2.0 - 3.8)
+        # Comments never enter the aggregate response.
+        assert "too slow" not in json.dumps(data, ensure_ascii=False)
     finally:
         conn.close()
 

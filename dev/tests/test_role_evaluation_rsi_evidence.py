@@ -152,20 +152,14 @@ def test_build_evidence_adds_redacted_aggregate_when_flag_on(
         assert override["override_rate"] == pytest.approx(0.5)
         assert override["mean_delta"] == pytest.approx(-1.0)
 
-        # Recent task-level system policy/score/confidence is visible.
-        recent = {row["task_id"]: row for row in block["recent"]}
-        assert set(recent) == {"T-1", "T-2", "T-3", "T-4"}
-        assert recent["T-1"]["policy_kind"] == "executor"
-        assert recent["T-1"]["system_score"] == pytest.approx(4.0)
-        assert recent["T-1"]["system_confidence"] == pytest.approx(0.8)
-        assert recent["T-3"]["policy_kind"] == "planner"
-        assert recent["T-4"]["status"] == "insufficient_evidence"
-        assert recent["T-4"]["system_score"] is None
-
-        # REE-BOUNDARY-3: no per-task comments, rater identity, or raw text.
+        # REE-BOUNDARY-3: aggregate trends only — no per-task rows/scores and
+        # no per-task comments, task ids, rater identity, or raw text.
+        assert "recent" not in block
         text = json.dumps(evidence, ensure_ascii=False)
         assert "too slow" not in text
-        forbidden = {"comment", "rater", "human_annotation", "supersedes_id"}
+        assert "T-1" not in text
+        forbidden = {"comment", "rater", "human_annotation", "supersedes_id",
+                     "recent", "task_id"}
         leaked = _all_keys(block) & forbidden
         assert leaked == set(), leaked
     finally:
@@ -198,9 +192,12 @@ def test_rsi_status_adds_redacted_evaluations_when_flag_on(
         assert block["mean"] == pytest.approx(3.0)
         assert block["by_policy_kind"]["planner"]["mean"] == pytest.approx(2.0)
         assert block["human_override"]["override_rate"] == pytest.approx(0.5)
+        assert "recent" not in block
         text = json.dumps(status, ensure_ascii=False)
         assert "too slow" not in text
-        assert not ({"comment", "rater", "human_annotation"} & _all_keys(block))
+        assert "T-1" not in text
+        assert not ({"comment", "rater", "human_annotation", "recent", "task_id"}
+                    & _all_keys(block))
     finally:
         conn.close()
 
@@ -224,6 +221,33 @@ async def test_rsi_show_api_surfaces_evaluations_when_flag_on(
 
 
 # ---- boundary / allowlist --------------------------------------------------
+
+
+def test_read_model_consumers_are_allowlisted():
+    """REE-BOUNDARY-2: only UI read models and RSI evidence may read the family."""
+    backend = (
+        __import__("pathlib").Path(__file__).resolve().parents[1]
+        / "backend" / "anvil")
+    approved = role_evaluation.READ_MODEL_CONSUMERS
+    reads = (
+        "role_evaluation.for_task(",
+        "role_evaluation.for_role(",
+        "role_evaluation.rsi_evidence_block(",
+    )
+    offenders: set[str] = set()
+    for path in backend.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if not any(token in text for token in reads):
+            continue
+        module = "anvil." + str(path.relative_to(backend)).replace(
+            "/", ".")[:-3]
+        if module == "anvil.services.role_evaluation":
+            continue  # the service owns the read models
+        if module not in approved:
+            offenders.add(module)
+    assert offenders == set(), sorted(offenders)
+    # The allowlist must not silently grow to decision surfaces.
+    assert "anvil.services.task_readiness" not in approved
 
 
 def test_decision_surfaces_do_not_read_role_evaluations():

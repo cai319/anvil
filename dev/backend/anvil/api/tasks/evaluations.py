@@ -18,7 +18,10 @@ def get_task_evaluations(tid: str, conn=Depends(get_db),
     if services.tasks.get(conn, tid) is None:
         raise HTTPException(status_code=404, detail="task not found")
     from ...services import role_evaluation
-    evaluations = role_evaluation.for_task(conn, tid)
+    # REE-READ-4 / invariant 12: only the human gets per-task human calibration
+    # (comment, rater, human score). Agent tokens see system scores only.
+    evaluations = role_evaluation.for_task(
+        conn, tid, include_human=not access.is_agent(auth))
     return {
         "task_id": tid,
         "enabled": role_evaluation.enabled(),

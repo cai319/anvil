@@ -1224,7 +1224,7 @@ CREATE TABLE IF NOT EXISTS role_evaluation_annotations (
     evaluation_id  TEXT NOT NULL,
     rater          TEXT NOT NULL,              -- human (auth.role)
     kind           TEXT NOT NULL,              -- accepted | adjusted | skipped
-    score          INTEGER,                    -- 1..5; NULL for skipped
+    score          REAL,                       -- adjusted 1..5 / copied system score; NULL for skipped
     comment        TEXT,
     supersedes_id  TEXT,
     created_at     TEXT NOT NULL

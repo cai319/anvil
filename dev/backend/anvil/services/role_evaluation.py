@@ -20,6 +20,7 @@ from typing import Any
 
 from .. import config
 from ..util import now_iso
+from . import role_eval_common as common
 from . import role_evaluation_aggregation as aggregation
 from . import role_evaluation_planner as planner_policy
 from . import role_evaluation_scope as scope
@@ -60,6 +61,15 @@ LOW_CONFIDENCE_THRESHOLD = 0.4
 
 _EXCLUDED_ROLES = frozenset({"", "human", "system", "workflow"})
 
+#: REE-BOUNDARY-2 consumer allowlist: only these modules may call the read
+#: models. Decision surfaces (soak/promotion/readiness) are deliberately absent.
+READ_MODEL_CONSUMERS = frozenset({
+    "anvil.api.tasks.evaluations",
+    "anvil.api.roles",
+    "anvil.services.rsi",
+    "anvil.services.rsi_episodes",
+})
+
 
 def enabled() -> bool:
     return bool(getattr(config, "ROLE_EVALUATION_ENABLED", False))
@@ -74,16 +84,8 @@ def rsi_evidence_enabled() -> bool:
     return bool(getattr(config, "ROLE_EVALUATION_RSI_EVIDENCE", False))
 
 
-def _loads(raw: Any, default):
-    try:
-        value = json.loads(raw or "")
-    except (TypeError, ValueError):
-        return default
-    return value if isinstance(value, type(default)) else default
-
-
-def _rows(conn: sqlite3.Connection, sql: str, params=()) -> list[dict]:
-    return [dict(row) for row in conn.execute(sql, params).fetchall()]
+_loads = common.loads
+_rows = common.rows
 
 
 # ---------------------------------------------------------------------------
@@ -137,18 +139,7 @@ def _candidate_roles(conn: sqlite3.Connection, task_id: str) -> list[str]:
 # Executor policy
 # ---------------------------------------------------------------------------
 
-def _percentile(sorted_values: list[int], fraction: float) -> float | None:
-    if not sorted_values:
-        return None
-    if len(sorted_values) == 1:
-        return float(sorted_values[0])
-    position = (len(sorted_values) - 1) * fraction
-    lower = int(position)
-    upper = min(lower + 1, len(sorted_values) - 1)
-    if lower == upper:
-        return float(sorted_values[lower])
-    weight = position - lower
-    return sorted_values[lower] + (sorted_values[upper] - sorted_values[lower]) * weight
+_percentile = common.percentile
 
 
 def _role_approved_token_samples(conn: sqlite3.Connection,
@@ -194,17 +185,7 @@ def _cost_normalized(conn: sqlite3.Connection, role_slug: str,
     }
 
 
-def _dimension(name: str, weight: float, raw: float, normalized: float,
-               evidence: dict) -> dict:
-    normalized = max(0.0, min(1.0, float(normalized)))
-    return {
-        "dimension": name,
-        "weight": weight,
-        "raw": round(float(raw), 4),
-        "normalized": round(normalized, 4),
-        "contribution": round(weight * normalized, 4),
-        "evidence": evidence,
-    }
+_dimension = common.dimension
 
 
 def _executor_policy(conn: sqlite3.Connection, facts: dict) -> dict:
@@ -322,6 +303,21 @@ def _insufficient_result(facts: dict) -> dict:
     }
 
 
+#: Policy-kind dispatch (REE-SCORE): one adapter table instead of an if/elif
+#: ladder. Unknown kinds are absent and therefore skipped, never mis-scored.
+_POLICY_SCORERS = {
+    scope.POLICY_PLANNER: lambda conn, facts: planner_policy.score(conn, facts),
+    scope.POLICY_AGGREGATION: lambda conn, facts: aggregation.aggregation_policy(
+        facts),
+    scope.POLICY_EXECUTOR: lambda conn, facts: _executor_policy(conn, facts),
+}
+_POLICY_INSUFFICIENT = {
+    scope.POLICY_PLANNER: planner_policy.insufficient,
+    scope.POLICY_AGGREGATION: aggregation.aggregation_insufficient_result,
+    scope.POLICY_EXECUTOR: _insufficient_result,
+}
+
+
 # ---------------------------------------------------------------------------
 # Store
 # ---------------------------------------------------------------------------
@@ -422,6 +418,13 @@ def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
     if not completion_key:
         raise ValueError("completion_key is required")
     savepoint = "role_evaluation_write"
+    # In SQLite, releasing the outermost savepoint commits. Open an explicit
+    # transaction first so ``commit=False`` genuinely stages the rows for the
+    # caller instead of leaking an implicit commit (and flushing unrelated
+    # in-flight writes).
+    owns_transaction = not conn.in_transaction
+    if owns_transaction:
+        conn.execute("BEGIN")
     conn.execute(f"SAVEPOINT {savepoint}")
     stored: list[dict] = []
     try:
@@ -429,24 +432,16 @@ def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
             try:
                 facts = scope.episode_facts(conn, task_id, role_slug)
                 policy_kind = facts.get("policy_kind")
-                if policy_kind == scope.POLICY_PLANNER:
-                    result = (planner_policy.insufficient(facts)
-                              if facts.get("status") != scope.STATUS_OK
-                              else planner_policy.score(conn, facts))
-                elif policy_kind == scope.POLICY_AGGREGATION:
-                    result = (
-                        aggregation.aggregation_insufficient_result(facts)
-                        if facts.get("status") != scope.STATUS_OK
-                        else aggregation.aggregation_policy(facts))
-                elif policy_kind == scope.POLICY_EXECUTOR:
-                    result = (_insufficient_result(facts)
-                              if facts.get("status") != scope.STATUS_OK
-                              else _executor_policy(conn, facts))
-                else:
+                score_fn = _POLICY_SCORERS.get(policy_kind)
+                insufficient_fn = _POLICY_INSUFFICIENT.get(policy_kind)
+                if score_fn is None or insufficient_fn is None:
                     # Unknown policy kind: skip entirely (no placeholder row)
                     # so the append-only unique key stays free for a later
                     # policy's real scored row.
                     continue
+                result = (score_fn(conn, facts)
+                          if facts.get("status") == scope.STATUS_OK
+                          else insufficient_fn(facts))
                 stored.append(_store(
                     conn, task_id=task_id, role_slug=role_slug,
                     completion_key=completion_key,
@@ -460,9 +455,12 @@ def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
     except BaseException:
         conn.execute(f"ROLLBACK TO {savepoint}")
         conn.execute(f"RELEASE {savepoint}")
+        if owns_transaction:
+            conn.rollback()
         raise
     conn.execute(f"RELEASE {savepoint}")
-    if commit and stored:
+    # Never commit a caller-owned transaction that produced no evaluation rows.
+    if commit and (stored or owns_transaction):
         conn.commit()
     return stored
 
@@ -496,8 +494,19 @@ def annotate(conn: sqlite3.Connection, evaluation_id: str, *, kind: str,
         if len(comment) > ANNOTATION_COMMENT_MAX:
             raise AnnotationError(
                 f"comment must be at most {ANNOTATION_COMMENT_MAX} characters")
-    if supersedes_id is not None and not isinstance(supersedes_id, str):
-        raise AnnotationError("supersedes_id must be a string")
+    if supersedes_id is not None:
+        if not isinstance(supersedes_id, str):
+            raise AnnotationError("supersedes_id must be a string")
+        prior = conn.execute(
+            "SELECT evaluation_id FROM role_evaluation_annotations WHERE id=?",
+            (supersedes_id,)).fetchone()
+        if prior is None:
+            raise AnnotationError(
+                "supersedes_id does not reference an existing annotation")
+        if str(prior["evaluation_id"]) != str(evaluation_id):
+            raise AnnotationError(
+                "supersedes_id must reference an annotation of the same "
+                "evaluation")
 
     if kind == ANNOTATION_ACCEPTED:
         if evaluation["system_score"] is None:
@@ -549,11 +558,15 @@ def _latest_annotation(conn: sqlite3.Connection,
 
 
 def for_task(conn: sqlite3.Connection, task_id: str, *,
-             include_closed: bool = True) -> list[dict]:
+             include_closed: bool = True,
+             include_human: bool = True) -> list[dict]:
     """Read model: latest evaluation per role + latest human annotation.
 
     Reads historical rows even when the feature flag is off (shadow rollback
-    keeps past records readable).
+    keeps past records readable). ``include_human=False`` projects out every
+    per-task human calibration field: role tokens may see system scores but not
+    comments, rater identity or human scores (REE-READ-4 / invariant 12). The
+    human caller keeps the full read model.
     """
     rows = _rows(
         conn,
@@ -567,8 +580,8 @@ def for_task(conn: sqlite3.Connection, task_id: str, *,
         if role in latest:
             continue
         rendered = _render(dict(row))
-        annotation = _latest_annotation(
-            conn, str(rendered["evaluation_id"]))
+        annotation = (_latest_annotation(conn, str(rendered["evaluation_id"]))
+                      if include_human else None)
         rendered["human_annotation"] = annotation
         human_score = annotation["score"] if annotation else None
         rendered["human_score"] = human_score
@@ -587,23 +600,8 @@ def for_task(conn: sqlite3.Connection, task_id: str, *,
 _DISTRIBUTION_BUCKETS = ("1", "2", "3", "4", "5")
 
 
-def _mean(values: list[float]) -> float | None:
-    if not values:
-        return None
-    return round(sum(values) / len(values), 4)
-
-
-def _median(values: list[float]) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    position = (len(ordered) - 1) / 2.0
-    lower = int(position)
-    upper = min(lower + 1, len(ordered) - 1)
-    if lower == upper:
-        return round(float(ordered[lower]), 4)
-    weight = position - lower
-    return round(ordered[lower] + (ordered[upper] - ordered[lower]) * weight, 4)
+_mean = common.mean
+_median = common.median
 
 
 def _score_bucket(score: float) -> str:
@@ -745,38 +743,16 @@ def for_role(conn: sqlite3.Connection, role_slug: str, *,
     }
 
 
-def rsi_evidence_block(conn: sqlite3.Connection, role_slug: str, *,
-                       task_limit: int = 20) -> dict:
+def rsi_evidence_block(conn: sqlite3.Connection, role_slug: str) -> dict:
     """Redacted evaluation aggregate for RSI evidence and ``rsi show``.
 
-    REE-SHADOW-4 / REE-BOUNDARY-3: roles may see aggregates and recent
-    task-level *system* policy/score/confidence, never per-task human comments,
-    rater identity, breakdown blobs or raw annotation text. The block is
-    read-only and is never consumed by soak / promotion / rollback / readiness.
+    REE-SHADOW-4 / REE-BOUNDARY-3: roles see aggregate trends only. Per-task
+    rows (task ids, per-task scores/confidence) and every human calibration
+    field stay out of the block, so a role prompt cannot reconstruct per-task
+    feedback. The block is read-only and is never consumed by soak / promotion /
+    rollback / readiness.
     """
     aggregate = for_role(conn, role_slug)
-    limit = max(1, min(int(task_limit), 50))
-    rows = _rows(
-        conn,
-        "SELECT task_id, completion_status, policy_kind, policy_version, "
-        "status, system_score, system_confidence, created_at "
-        "FROM role_evaluations WHERE role_slug=? "
-        "ORDER BY created_at DESC, rowid DESC LIMIT ?",
-        (role_slug, limit),
-    )
-    recent = [{
-        "task_id": row.get("task_id"),
-        "completion_status": row.get("completion_status"),
-        "policy_kind": row.get("policy_kind"),
-        "policy_version": row.get("policy_version"),
-        "status": row.get("status"),
-        "system_score": row.get("system_score"),
-        "system_confidence": row.get("system_confidence"),
-        "low_confidence": (
-            float(row.get("system_confidence") or 0.0)
-            < LOW_CONFIDENCE_THRESHOLD),
-        "created_at": row.get("created_at"),
-    } for row in rows]
     return {
         "policy_version": POLICY_VERSION,
         "n": aggregate["n"],
@@ -790,7 +766,6 @@ def rsi_evidence_block(conn: sqlite3.Connection, role_slug: str, *,
         "by_policy_kind": aggregate["by_policy_kind"],
         "human_override": aggregate["human_override"],
         "trend": aggregate["trend"],
-        "recent": recent,
     }
 
 
@@ -804,6 +779,7 @@ __all__ = [
     "EXECUTOR_WEIGHTS",
     "LOW_CONFIDENCE_THRESHOLD",
     "POLICY_VERSION",
+    "READ_MODEL_CONSUMERS",
     "SCORED",
     "annotate",
     "enabled",

@@ -343,9 +343,9 @@ def build_evidence(conn: sqlite3.Connection, role: str, *,
         "focus": focus if isinstance(focus, dict) else {},
     }
     # REE-SHADOW-4: Phase 4 adds a redacted evaluation aggregate when enabled.
-    # Only aggregate system scores and recent task-level policy/score/confidence
-    # cross this seam; human comments, rater identity and raw annotation text
-    # stay in role_evaluation. A failure here never blocks reflection.
+    # Only aggregate trends cross this seam; per-task scores and human
+    # comments/rater identity/raw annotation text stay in role_evaluation.
+    # A failure here never blocks reflection.
     try:
         from . import role_evaluation
         if role_evaluation.rsi_evidence_enabled():

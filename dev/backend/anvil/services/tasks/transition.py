@@ -20,60 +20,12 @@ from .. import wake as wake_service
 from ._common import (LEASE_SECONDS, NON_TERMINAL_TASK_STATUSES,
                       TERMINAL_TASK_STATUSES, _audit, _collect_changed_paths,
                       _denied, _ignore_patterns, _in_scope)
+from . import role_eval_hooks
+from .role_eval_hooks import run_pending as run_pending_role_evaluations
 from .query import _role_claim, get
 from .timeline import mention, notify_downstream
 
 logger = logging.getLogger("anvil.tasks.transition")
-
-
-def _completion_key(conn: sqlite3.Connection, tid: str, prefix: str) -> str:
-    """Stable key for one terminal event: prefix + persisted ``updated_at``.
-
-    The transition already wrote ``tasks.updated_at`` for this event, so a
-    duplicate hook invocation (or a retry in the same event) derives the same
-    key and cannot create a second row. Never reads audit.review/audit.submit.
-    """
-    row = conn.execute(
-        "SELECT updated_at FROM tasks WHERE id=?", (tid,)).fetchone()
-    stamp = (row["updated_at"] if row is not None else None) or now_iso()
-    return f"{prefix}:{tid}:{stamp}"
-
-
-def _record_role_evaluation(conn: sqlite3.Connection, tid: str, *,
-                            completion_key: str,
-                            terminal_status: str,
-                            commit: bool = True) -> None:
-    """Best-effort shadow evaluation at a terminal seam.
-
-    Never raises: a scoring failure must not block completion or change task
-    state. ``completion_key`` is explicit per terminal event; this helper never
-    falls back to an audit.review/audit.submit event. ``commit=False`` stages
-    the rows in the caller's transaction for callers that own the commit
-    boundary.
-    """
-    try:
-        from .. import role_evaluation
-        role_evaluation.evaluate_task(
-            conn, tid, completion_key=completion_key,
-            terminal_status=terminal_status, commit=commit)
-    except Exception:  # noqa: BLE001 —— 评分失败不影响任务完成
-        logger.exception(
-            "role evaluation failed task=%s key=%s", tid, completion_key)
-
-
-def run_pending_role_evaluations(conn: sqlite3.Connection,
-                                 pending: list[dict] | None) -> None:
-    """Evaluate deferred terminal events after the caller's commit boundary.
-
-    Used by the multi-task reconcile repair path: the repair commits the whole
-    closeout batch first, then this runs each evaluation independently. A
-    scoring failure is isolated per event and never touches committed state.
-    """
-    for item in pending or ():
-        _record_role_evaluation(
-            conn, str(item["task_id"]),
-            completion_key=str(item["completion_key"]),
-            terminal_status=str(item.get("terminal_status") or "closed"))
 
 
 def _assert_can_terminate(t: dict) -> None:
@@ -585,10 +537,8 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
                 actor=role)
         except Exception:  # noqa: BLE001 —— RSI 观测失败不影响任务完成
             pass
-        _record_role_evaluation(
-            conn, tid,
-            completion_key=_completion_key(conn, tid, "dispatch"),
-            terminal_status="done")
+        # Explicit evaluation boundary: stage the rows, then commit once.
+        role_eval_hooks.done_hook(conn, tid, completion_prefix="dispatch")
         return get(conn, tid)  # type: ignore[return-value]
     if t["assignees"]:
         # 团队任务：每个角色独立提交；全部参与角色提交后才进入任务级评审。
@@ -708,12 +658,11 @@ def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
             conn, tid, source=rsi_source, trigger="task_done", actor=actor)
     except Exception:  # noqa: BLE001 —— RSI 观测失败不影响评审
         pass
-    # Shadow role evaluation: a stable key derived from the transition's
-    # persisted updated_at, isolated from completion.
-    key = completion_key or _completion_key(conn, tid, completion_prefix)
-    _record_role_evaluation(
-        conn, tid, completion_key=key, terminal_status=terminal_status)
     notify_downstream(conn, tid)  # 完成后 @提及下游角色，触发交接
+    # Shadow role evaluation at the explicit end-of-seam commit boundary.
+    role_eval_hooks.done_hook(
+        conn, tid, completion_key=completion_key,
+        completion_prefix=completion_prefix, terminal_status=terminal_status)
 
 
 def review(conn: sqlite3.Connection, tid: str, approve: bool,
@@ -945,40 +894,9 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     if t.get("parent_step_id") and t.get("parent_id"):
         from .. import child_handoff
         child_handoff.notify(conn, t, "cancelled", actor=role or "system")
-    # 父任务终止：派遣子任务随父任务终止；先关闭子任务，再由下面按 source 标记 cancelled。
-    child_ids = [r["id"] for r in conn.execute(
-        "SELECT id FROM tasks WHERE parent_id=? "
-        "AND COALESCE(type,'') IN ('dispatch','dispatched') "
-        "AND status NOT IN ('done','closed')", (tid,)).fetchall()]
-    for cid in child_ids:
-        transition_task(
-            conn, cid, "closed",
-            fields={"lease_expires_at": None}, now=now_iso())
-        _release_or_defer_claims(conn, cid, None, False, now_iso())
-        for row in conn.execute(
-                "SELECT id, source_task_id FROM task_dispatches WHERE target_task_id=? "
-                "AND status IN ('open','return_ready','returning')", (cid,)).fetchall():
-            if row["source_task_id"] != tid:
-                conn.execute(
-                    "UPDATE task_dispatches SET status='cancelled', updated_at=? WHERE id=?",
-                    (now_iso(), row["id"]))
-    # 父任务终止：delegation 子任务同样关闭，避免子任务继续等待/阻塞后续流程。
-    delegation_children = [r["id"] for r in conn.execute(
-        "SELECT id FROM tasks WHERE parent_id=? "
-        "AND COALESCE(type,'') NOT IN ('dispatch','dispatched') "
-        "AND parent_step_id IS NOT NULL "
-        "AND status NOT IN ('done','closed')", (tid,)).fetchall()]
-    for cid in delegation_children:
-        transition_task(
-            conn, cid, "closed",
-            from_statuses=("todo", "in_progress", "in_review"),
-            fields={"lease_expires_at": None}, now=now_iso())
-        conn.execute(
-            "UPDATE task_role_claims SET status='released', lease_expires_at=NULL, "
-            "updated_at=? WHERE task_id=? AND status IN ('pending','working')",
-            (now_iso(), cid))
-        from .. import runs as runs_service  # 惰性导入避免循环
-        runs_service.abandon_active_runs_for_task(conn, cid, commit=False)
+    # 父任务终止：派遣/委派子任务随父任务终止，并各自落一条 closed 评价。
+    child_evaluations = role_eval_hooks.close_dispatch_children(conn, tid)
+    child_evaluations += role_eval_hooks.close_delegation_children(conn, tid)
     # closed 是失败/终止，不是成功完成：派遣任务不再自动回切。
     now = now_iso()
     target_dispatch = conn.execute(
@@ -1001,10 +919,9 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     rework_closure.expire_task_escalation(
         conn, tid, by=role, note="task_closed", now=now)
     _audit(conn, role, tid, "cancel")
-    conn.commit()
-    _record_role_evaluation(
-        conn, tid, completion_key=_completion_key(conn, tid, "cancel"),
-        terminal_status="closed")
+    role_eval_hooks.closed_hook(conn, tid, completion_prefix="cancel")
+    # Every child this cancel closed gets its own evaluation (REE-COMPLETE-2).
+    run_pending_role_evaluations(conn, child_evaluations)
     return get(conn, tid)
 
 def close_after_workflow_termination(
@@ -1052,20 +969,9 @@ def close_after_workflow_termination(
         "from_status": "in_progress",
         "to_status": "closed",
     })
-    completion_key = _completion_key(conn, tid, "workflow_termination")
-    if pending_evaluations is not None:
-        # The caller owns a larger commit boundary (multi-task repair batch):
-        # evaluate only after it has committed the closeout.
-        pending_evaluations.append({
-            "task_id": tid,
-            "completion_key": completion_key,
-            "terminal_status": "closed",
-        })
-        return True
-    # Direct callers: make the closeout boundary explicit before evaluating.
-    conn.commit()
-    _record_role_evaluation(
-        conn, tid, completion_key=completion_key, terminal_status="closed")
+    role_eval_hooks.closed_hook(
+        conn, tid, completion_prefix="workflow_termination",
+        pending=pending_evaluations)
     return True
 
 
@@ -1402,11 +1308,8 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
         "WHERE source_task=? AND status='pending'", (now, tid))
     conn.execute("DELETE FROM audit WHERE task_id=?", (tid,))
     # Role evaluations are append-only while the task exists; physical task
-    # deletion is the only cleanup path (annotations first, then evaluations).
-    conn.execute(
-        "DELETE FROM role_evaluation_annotations WHERE evaluation_id IN "
-        "(SELECT id FROM role_evaluations WHERE task_id=?)", (tid,))
-    conn.execute("DELETE FROM role_evaluations WHERE task_id=?", (tid,))
+    # deletion is the only cleanup path.
+    role_eval_hooks.delete_for_task(conn, tid)
     conn.execute("DELETE FROM tasks WHERE id=?", (tid,))
     # 留一条删除审计（task_id 仍可读，便于知道这个 id 曾经存在）；
     # events 不再回指已删除的任务，避免 id 复用后串入新任务的时间线。

@@ -1471,9 +1471,8 @@ def status(conn: sqlite3.Connection, role: str) -> dict:
         "next_due": due(conn, role),
     }
     # REE-SHADOW-4 / REE-READ-4: read-only redacted evaluations for ``rsi show``.
-    # Only aggregate scores and per-task system policy/score/confidence; human
-    # comments and rater identity are never selected. Never feeds soak /
-    # promotion / rollback / readiness.
+    # Only aggregate trends; per-task scores, human comments and rater identity
+    # are never selected. Never feeds soak / promotion / rollback / readiness.
     try:
         from . import role_evaluation
         if role_evaluation.rsi_evidence_enabled():
