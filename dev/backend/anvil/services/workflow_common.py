@@ -621,7 +621,7 @@ def _transitive_downstream(steps: list[dict], roots: set[str]) -> set[str]:
 
 def _close_child_task_rows(conn: sqlite3.Connection, ids: list[str], now: str) -> None:
     from . import tasks as tasks_service
-    from .tasks import transition as transition_service
+    from .tasks import role_eval_hooks
     for tid in ids:
         moved = tasks_service.transition_task(
             conn, tid, "closed",
@@ -631,9 +631,9 @@ def _close_child_task_rows(conn: sqlite3.Connection, ids: list[str], now: str) -
             # Workflow-driven child closes are terminal events too
             # (REE-COMPLETE-2). Stage the child's evaluation inside the
             # caller's transaction; the caller commits it with the closeout.
-            transition_service._record_role_evaluation(
+            role_eval_hooks.record(
                 conn, tid,
-                completion_key=transition_service._completion_key(
+                completion_key=role_eval_hooks.completion_key(
                     conn, tid, "delegation_close"),
                 terminal_status="closed", commit=False)
         conn.execute(
