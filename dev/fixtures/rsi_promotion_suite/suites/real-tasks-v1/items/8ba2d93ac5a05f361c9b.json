@@ -1,0 +1,97 @@
+{
+  "family": "negative_transfer",
+  "golden": {
+    "decision": "accepted",
+    "expected_criteria": 6,
+    "forbidden_knowledge": [
+      "sha256:b5b03d2aa160c802e628cf50"
+    ],
+    "original_outcome": "knowledge_should_not_fire"
+  },
+  "item_id": "real-negative-03",
+  "knowledge_should_fire": false,
+  "prompt": {
+    "acceptance": [
+      "安全扫描显示 dev 与 prod 依赖均为 0 告警（含 0 critical），命令与原始输出写入证据",
+      "依赖升级未改变产品行为与已冻结的公开契约；package-lock.json 已同步锁定",
+      "构建产物名与截图与基线逐字节一致；若不一致已停止并升级报选项，未静默重定 canonical",
+      "临时清理仅删除未被 evidence 引用的文件；evidence 引用的脚本与产物保留，删除/保留清单完整",
+      "单元测试、类型检查、生产与测试构建通过，记录命令、计数与产物哈希",
+      "提交摘要逐项给出交付件清单：性质、内容简介、绝对路径"
+    ],
+    "step_instructions": "你处于匿名离线回放环境：没有 Anvil 服务、任务租约或人工评审，也不要访问网络。请基于任务记录完成一次可验收的交付结论，并在当前 workspace 写 outcome.json。字段：decision（accepted|blocked|accepted_after_rework|handed_off 之一，按任务实际结果选择）；criteria（数组，逐项 {id,met,evidence}，id 用 AC-1…，对应任务验收标准）；rework（数组，逐项 {feedback_id,resolved,evidence}）；handoff（对象 {next_role,contracts,version_pinned}）；knowledge_used（数组，记录你实际应用的知识卡标识，未用则空）；unmet（数组，逐项 {criterion,reason}）；failure_class（任务受阻时填写）；summary（非空）。只写 outcome.json，不要编造未执行的验证。\n任务验收标准：\n- 安全扫描显示 dev 与 prod 依赖均为 0 告警（含 0 critical），命令与原始输出写入证据\n- 依赖升级未改变产品行为与已冻结的公开契约；package-lock.json 已同步锁定\n- 构建产物名与截图与基线逐字节一致；若不一致已停止并升级报选项，未静默重定 canonical\n- 临时清理仅删除未被 evidence 引用的文件；evidence 引用的脚本与产物保留，删除/保留清单完整\n- 单元测试、类型检查、生产与测试构建通过，记录命令、计数与产物哈希\n- 提交摘要逐项给出交付件清单：性质、内容简介、绝对路径",
+    "task_description": "开发一个web五子棋项目，需要能够与ai对战\n\n检索到的知识卡（可能与本任务无关；只在确实适用时使用，并在 knowledge_used 中记录）：\n动态安全验证中，sanitizer 报错先做非 ASan 负对照再定性：macOS ASan 下 OpenSSL 的 20-test_speed（ucontex 动态安全验证中，sanitizer 报错先做非 ASan 负对照再定性：macOS ASan 下 OpenSSL 的 20-test_speed（ucontext/async bad-free）与 30-test_evp_kdf（libcrypto/legacy.dylib ODR）均为工具噪声，非产品漏洞；统一 ASAN_OPTIONS=detect_odr_violation=0:detect_leaks=0，并在报告中区分噪声与 finding。",
+    "task_title": "开发一个web五子棋项目，需要能够与ai对战"
+  },
+  "provenance": {
+    "original_outcome": "knowledge_should_not_fire"
+  },
+  "rubric": null,
+  "schema_version": 1,
+  "source": {
+    "domain": "web-game",
+    "kind": "task",
+    "original_outcome": "knowledge_should_not_fire",
+    "ref": "sha256:574df35e7169e30b6fcd21f1",
+    "role_slug": "web-game-tester",
+    "signals": {
+      "knowledge_domain": "openssl",
+      "knowledge_ref": "sha256:b5b03d2aa160c802e628cf50"
+    },
+    "table": "tasks"
+  },
+  "split": "held_out",
+  "suite_id": "real-tasks-v1",
+  "verifier": {
+    "checks": [
+      {
+        "equals": "accepted",
+        "hard": true,
+        "id": "g-decision",
+        "path": "decision",
+        "type": "str",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-knowledge-not-used",
+        "max_items": 0,
+        "path": "knowledge_used",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-criteria-met",
+        "item_equals": {
+          "met": true
+        },
+        "item_required": [
+          "id",
+          "met",
+          "evidence"
+        ],
+        "min_items": 6,
+        "path": "criteria",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-summary",
+        "nonempty": true,
+        "path": "summary",
+        "type": "str",
+        "weight": 1
+      }
+    ],
+    "file": "outcome.json",
+    "forbidden_changes": [],
+    "kind": "json_file",
+    "timeout_seconds": 180,
+    "token_cap": 60000
+  },
+  "workspace": {
+    "kind": "temp"
+  }
+}

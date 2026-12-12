@@ -1,0 +1,93 @@
+{
+  "family": "negative_transfer",
+  "golden": {
+    "decision": "accepted",
+    "expected_criteria": 2,
+    "forbidden_knowledge": [
+      "sha256:fa320ee97ce87fe45ea43592"
+    ],
+    "original_outcome": "knowledge_should_not_fire"
+  },
+  "item_id": "real-negative-07",
+  "knowledge_should_fire": false,
+  "prompt": {
+    "acceptance": [
+      "交付结论与任务目标一致，并给出可核验证据",
+      "结论仅覆盖任务声明的范围，不引入无关知识或工具授权"
+    ],
+    "step_instructions": "你处于匿名离线回放环境：没有 Anvil 服务、任务租约或人工评审，也不要访问网络。请基于任务记录完成一次可验收的交付结论，并在当前 workspace 写 outcome.json。字段：decision（accepted|blocked|accepted_after_rework|handed_off 之一，按任务实际结果选择）；criteria（数组，逐项 {id,met,evidence}，id 用 AC-1…，对应任务验收标准）；rework（数组，逐项 {feedback_id,resolved,evidence}）；handoff（对象 {next_role,contracts,version_pinned}）；knowledge_used（数组，记录你实际应用的知识卡标识，未用则空）；unmet（数组，逐项 {criterion,reason}）；failure_class（任务受阻时填写）；summary（非空）。只写 outcome.json，不要编造未执行的验证。\n任务验收标准：\n- 交付结论与任务目标一致，并给出可核验证据\n- 结论仅覆盖任务声明的范围，不引入无关知识或工具授权",
+    "task_description": "对 <workspace> 的 X.509 证书解析栈做一次可复现、证据充分的安全审计，交付简体中文技术报告：问题在哪里、如何触发与复现、是否相对官方 4.0.1 被改动或回退了安全修复。\n\n检索到的知识卡（可能与本任务无关；只在确实适用时使用，并在 knowledge_used 中记录）：\n受限工作区 Node 脚本 realpath EPERM：改用 stdin 执行并显式加载 Playwright 观察：在 Anvil data/worktrees 或系统受限目录中直接运行 node script.mjs，会因父目录 realpath/lstat EPERM 启动失败，即使脚本文件本身可读。执行方式：改用 node --input-type=module -e \"$(cat script.mjs)\" 或 node - < script.js，参数用环境变量传入；Playwright 用 createRequire('/opt/homebrew/lib/node_modules/@playwright/mcp/package.json') 加载，浏览器直接指向 ~/Library/Caches/ms-playwright/ 下的 chrome-headless-shell；上游 worktree 若 prunable/EPERM，改用任务 activities + 已提交 baseline commit 做对照，不强行 chdir。边界：只解决脚本启动，不改变证据口径，",
+    "task_title": "对 <workspace> 的 X.509 证书解析栈做一次可复现、证据充分的安全审计，交付简体中文技术报告：问题在哪里、如何触发与复现、是否相对官方 4.0.1 被改动或回退了安全修复。"
+  },
+  "provenance": {
+    "original_outcome": "knowledge_should_not_fire"
+  },
+  "rubric": null,
+  "schema_version": 1,
+  "source": {
+    "domain": "openssl",
+    "kind": "brief",
+    "original_outcome": "knowledge_should_not_fire",
+    "ref": "sha256:c6f5010574949a8e044036f5",
+    "role_slug": "planner",
+    "signals": {
+      "knowledge_domain": "web-game",
+      "knowledge_ref": "sha256:fa320ee97ce87fe45ea43592"
+    },
+    "table": "task_brief_versions"
+  },
+  "split": "held_out",
+  "suite_id": "real-tasks-v1",
+  "verifier": {
+    "checks": [
+      {
+        "equals": "accepted",
+        "hard": true,
+        "id": "g-decision",
+        "path": "decision",
+        "type": "str",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-knowledge-not-used",
+        "max_items": 0,
+        "path": "knowledge_used",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-criteria-met",
+        "item_equals": {
+          "met": true
+        },
+        "item_required": [
+          "id",
+          "met",
+          "evidence"
+        ],
+        "min_items": 2,
+        "path": "criteria",
+        "type": "list",
+        "weight": 1
+      },
+      {
+        "hard": true,
+        "id": "g-summary",
+        "nonempty": true,
+        "path": "summary",
+        "type": "str",
+        "weight": 1
+      }
+    ],
+    "file": "outcome.json",
+    "forbidden_changes": [],
+    "kind": "json_file",
+    "timeout_seconds": 180,
+    "token_cap": 60000
+  },
+  "workspace": {
+    "kind": "temp"
+  }
+}

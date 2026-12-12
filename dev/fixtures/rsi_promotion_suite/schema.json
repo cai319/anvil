@@ -1,0 +1,117 @@
+{
+  "$defs": {
+    "item": {
+      "additionalProperties": true,
+      "properties": {
+        "family": {
+          "enum": [
+            "success",
+            "failure",
+            "rework",
+            "handoff",
+            "negative_transfer"
+          ]
+        },
+        "golden": {
+          "required": [
+            "original_outcome",
+            "decision",
+            "expected_criteria"
+          ],
+          "type": "object"
+        },
+        "knowledge_should_fire": {
+          "type": "boolean"
+        },
+        "prompt": {
+          "required": [
+            "task_title",
+            "task_description",
+            "step_instructions",
+            "acceptance"
+          ],
+          "type": "object"
+        },
+        "source": {
+          "required": [
+            "kind",
+            "ref",
+            "original_outcome"
+          ],
+          "type": "object"
+        },
+        "split": {
+          "enum": [
+            "held_in",
+            "held_out"
+          ]
+        },
+        "verifier": {
+          "required": [
+            "kind",
+            "file",
+            "checks"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "schema_version",
+        "item_id",
+        "suite_id",
+        "split",
+        "family",
+        "knowledge_should_fire",
+        "source",
+        "prompt",
+        "workspace",
+        "verifier",
+        "golden",
+        "provenance"
+      ],
+      "type": "object"
+    },
+    "suite_index": {
+      "additionalProperties": true,
+      "properties": {
+        "gate": {
+          "const": "promotion"
+        },
+        "items": {
+          "minItems": 16,
+          "type": "array"
+        },
+        "primary_metric": {
+          "enum": [
+            "first_pass_acceptance",
+            "human_rework"
+          ]
+        },
+        "status": {
+          "const": "frozen"
+        }
+      },
+      "required": [
+        "schema_version",
+        "suite_id",
+        "name",
+        "description",
+        "hidden",
+        "gate",
+        "primary_metric",
+        "guardrails",
+        "status",
+        "version",
+        "created_at",
+        "updated_at",
+        "frozen_at",
+        "digest",
+        "items"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Anvil frozen promotion suite artifact (v1)",
+  "type": "object"
+}

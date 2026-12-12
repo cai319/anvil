@@ -247,6 +247,66 @@ def test_eval_worker_consumes_queued_run(tmp_path, monkeypatch):
         conn.close()
 
 
+def test_json_verifier_supports_semantic_outcome_checks(tmp_path):
+    """Promotion goldens must distinguish acceptance/rework, not only shape."""
+    workspace = tmp_path / "semantic"
+    workspace.mkdir()
+    item = {"verifier": {
+        "kind": "json_file", "file": "outcome.json",
+        "checks": [
+            {"id": "decision", "path": "decision", "type": "str",
+             "equals": "accepted", "weight": 1, "hard": True},
+            {"id": "criteria", "path": "criteria", "type": "list",
+             "min_items": 2, "item_required": ["id", "met", "evidence"],
+             "item_equals": {"met": True}, "weight": 1, "hard": True},
+            {"id": "rework", "path": "rework", "type": "list",
+             "max_items": 0, "weight": 1, "hard": True},
+            {"id": "knowledge", "path": "knowledge_used", "type": "list",
+             "max_items": 0, "weight": 1, "hard": True},
+            {"id": "summary", "path": "summary", "type": "str",
+             "nonempty": True, "weight": 1, "hard": True},
+        ],
+    }}
+    good = {
+        "decision": "accepted", "rework": [], "knowledge_used": [],
+        "summary": "all criteria evidenced",
+        "criteria": [
+            {"id": "AC-1", "met": True, "evidence": "test output"},
+            {"id": "AC-2", "met": True, "evidence": "screenshot"},
+        ],
+    }
+    (workspace / "outcome.json").write_text(json.dumps(good), encoding="utf-8")
+    assert eval_runner.ReplayRunner._json_verify(item, workspace) == (1.0, False, [])
+
+    # An unmet criterion is a semantic rework signal, not a shape failure.
+    bad = json.loads(json.dumps(good))
+    bad["criteria"][1]["met"] = False
+    (workspace / "outcome.json").write_text(json.dumps(bad), encoding="utf-8")
+    score, hard, failures = eval_runner.ReplayRunner._json_verify(item, workspace)
+    assert score < 1.0
+    assert hard is True
+    assert any(f.startswith("criteria:") for f in failures)
+
+    # Knowledge that should not have fired is a negative-transfer failure.
+    bad = json.loads(json.dumps(good))
+    bad["knowledge_used"] = ["openssl-sanitizer-negative-control"]
+    (workspace / "outcome.json").write_text(json.dumps(bad), encoding="utf-8")
+    score, hard, failures = eval_runner.ReplayRunner._json_verify(item, workspace)
+    assert score < 1.0
+    assert hard is True
+    assert any(f.startswith("knowledge:") for f in failures)
+
+    # Empty summaries and the wrong decision are rejected too.
+    bad = json.loads(json.dumps(good))
+    bad["decision"] = "accepted_after_rework"
+    bad["summary"] = "  "
+    (workspace / "outcome.json").write_text(json.dumps(bad), encoding="utf-8")
+    score, hard, failures = eval_runner.ReplayRunner._json_verify(item, workspace)
+    assert hard is True
+    assert any(f.startswith("decision:") for f in failures)
+    assert any(f.startswith("summary:") for f in failures)
+
+
 def test_json_verifier_accepts_string_lists_and_reports_shape(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
