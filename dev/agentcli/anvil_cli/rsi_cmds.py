@@ -15,8 +15,8 @@ from .common import (
     DEFAULT_TASK,
 )
 
-@app.command("rsi", help="角色 RSI：观测、触发状态、复盘与回放评估。",
-             short_help="RSI：show/trigger/retro/eval")
+@app.command("rsi", help="角色 RSI：状态、观测、触发、复盘、回放评估与回填。",
+             short_help="RSI：show/trigger/retro/eval/backfill")
 def rsi_cmd(
     action: str = typer.Argument("show"),
     role: str = typer.Option(None, "--role", help="角色 slug（默认 ANVIL_AGENT_SLUG）"),
@@ -29,11 +29,13 @@ def rsi_cmd(
     limit: int = typer.Option(50, "--limit", help="观测条数上限"),
     json_out: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
-    """anvil rsi <show|observations|trigger|retro|candidates|eval>"""
+    """anvil rsi <show|observations|trigger|retro|candidates|eval|backfill>"""
     slug = (role or AGENT_SLUG or "").strip()
     if not slug:
         _usage_error("rsi 需要角色 slug", "传 --role，或由运行时注入 ANVIL_AGENT_SLUG。")
-    if action in ("show", "observations"):
+    if action == "show":
+        _emit(_call("GET", f"/api/v1/rsi/roles/{slug}/status"), json_out)
+    elif action == "observations":
         _emit(_call("GET", f"/api/v1/rsi/roles/{slug}/observations",
                     params={"limit": limit}), json_out)
     elif action == "trigger":
@@ -49,6 +51,9 @@ def rsi_cmd(
             _usage_error(f"无法读取 --file: {exc}", "检查文件路径与读权限。")
         _emit(_call("POST", f"/api/v1/rsi/roles/{slug}/retro",
                     {"task_id": tid, "content": content}), json_out)
+    elif action == "backfill":
+        _emit(_call("POST", f"/api/v1/rsi/roles/{slug}/backfill",
+                    params={"limit": limit}), json_out)
     elif action == "candidates":
         _emit(_call("GET", "/api/v1/rsi/candidates",
                     params={"role": slug}), json_out)
@@ -64,4 +69,4 @@ def rsi_cmd(
               json_out)
     else:
         _usage_error(f"unknown rsi action: {action}",
-                     "可用动作: show/observations/trigger/retro/candidates/eval。")
+                     "可用动作: show/observations/trigger/retro/candidates/eval/backfill。")

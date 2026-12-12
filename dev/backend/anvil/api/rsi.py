@@ -143,6 +143,28 @@ def trigger(slug: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
     return rsi_service.due(conn, slug)
 
 
+@router.post("/rsi/roles/{slug}/backfill")
+def rsi_backfill(slug: str, limit: int = 20, conn=Depends(get_db),
+                 auth: Auth = Depends(require_human)):
+    """Replay valid reflection artifacts from previously failed runs."""
+    if roles_service.get(conn, slug) is None:
+        raise HTTPException(status_code=404, detail="role not found")
+    return {"items": rsi_service.backfill_reflections(
+        conn, role=slug, limit=limit)}
+
+
+@router.get("/rsi/roles/{slug}/status")
+def rsi_status(slug: str, conn=Depends(get_db), auth: Auth = Depends(get_auth)):
+    """RSI health: last reflection cycles, outcomes, errors, next due."""
+    access.assert_role_self(conn, auth, slug)
+    if roles_service.get(conn, slug) is None:
+        raise HTTPException(status_code=404, detail="role not found")
+    try:
+        return rsi_service.status(conn, slug)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 class PurgeIn(BaseModel):
     versions: list[int] = Field(default_factory=list)
     dry_run: bool = True
@@ -312,7 +334,7 @@ def enqueue_evaluation(slug: str, body: EvalIn, conn=Depends(get_db),
             version = rsi_service.candidate_version_snapshot(
                 conn, body.candidate_id)
             candidate_version = int(version["version"])
-            if candidate["status"] in ("draft", "queued"):
+            if candidate["status"] in ("draft", "queued", "inconclusive"):
                 proposals_service.transition_candidate(
                     conn, body.candidate_id, "evaluating",
                     decided_by=auth.role or "human",

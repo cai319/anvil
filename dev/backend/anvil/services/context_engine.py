@@ -832,9 +832,14 @@ class ContextEngineMixin:
                     (run_id,),
                 ).fetchone()
                 from . import runs as runs_service
-                if reminder_row is not None:
-                    # 知识管理/定时提醒是一次性工作：本轮结束即完成，不再作为
-                    # suspended 活跃会话等待下一条消息。CAS 防止覆盖并发 failed。
+                run_row = conn.execute(
+                    "SELECT completion_policy, origin FROM runs WHERE id=?",
+                    (run_id,),
+                ).fetchone()
+                if runs_service.completes_on_turn_end(
+                        run_row, is_reminder=reminder_row is not None):
+                    # 一次性工作（reminder / RSI 反思 / 评估）在本轮结束即完成，
+                    # 不再作为 suspended 活跃会话等待下一条消息。CAS 防止覆盖并发 failed。
                     runs_service.set_status(
                         conn, run_id, "completed", ended_at=now_iso(),
                         from_statuses=("running",))

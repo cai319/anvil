@@ -558,6 +558,12 @@ ROLE_RSI_AUTONOMOUS_KNOWLEDGE = _env(
     "ANVIL_ROLE_RSI_AUTONOMOUS_KNOWLEDGE", "1") == "1"
 ROLE_RSI_REFLECTION = _env("ANVIL_ROLE_RSI_REFLECTION", "1") == "1"
 ROLE_RSI_EVALUATION = _env("ANVIL_ROLE_RSI_EVALUATION", "0") == "1"
+# v1.85: every human-approval RSI candidate must carry a promote verdict from
+# the automatic evaluator. Auto-enqueue is on by default; the suite is the
+# hidden replay set used for the comparison.
+ROLE_RSI_EVAL_AUTO = _env("ANVIL_ROLE_RSI_EVAL_AUTO", "1") == "1"
+ROLE_RSI_EVAL_SUITE = (
+    _env("ANVIL_ROLE_RSI_EVAL_SUITE", "default").strip() or "default")
 ROLE_RSI_AUTO_ROLLBACK = _env("ANVIL_ROLE_RSI_AUTO_ROLLBACK", "1") == "1"
 ROLE_RSI_RUBRIC_JUDGE = _env("ANVIL_ROLE_RSI_RUBRIC_JUDGE", "0") == "1"
 ROLE_RSI_LOCK_STRATEGY = _env("ANVIL_ROLE_RSI_LOCK_STRATEGY", "0") == "1"

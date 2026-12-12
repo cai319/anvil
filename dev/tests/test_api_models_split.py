@@ -149,7 +149,7 @@ from anvil import api_models
 # route or model changes.
 # Re-captured for the code-review fixes: typed dry-run/apply/undo-supersede
 # response models (schemas only; no route changes).
-OPENAPI_SHA256 = "032c658c23db7935b334099b35a1a4f33f6a5c8cad4aea9bb426a83345246377"
+OPENAPI_SHA256 = "bfd474100383c74fda791686fc2d278edd7d456b597d76d0efdd38c5832294ac"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -258,7 +258,8 @@ def test_response_registry_is_unchanged():
     # Recaptured for #326/#327: consolidation dry-run, apply and undo-supersede
     # responses are now typed (+3).
     # Recaptured for v1.84.1: POST /lessons/consolidation/review (+1).
-    assert len(api_models.RESPONSE_MODELS) == 312
+    # Recaptured for v1.85: RSI status/backfill (+2).
+    assert len(api_models.RESPONSE_MODELS) == 314
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

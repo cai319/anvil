@@ -45,6 +45,68 @@ export interface RoleVersionDiff {
   manifest_hash: string;
 }
 
+export interface RsiStatusCycle {
+  cycle_id: string;
+  started_at?: string | null;
+  run_id?: string | null;
+  run_status?: string | null;
+  failure_class?: string | null;
+  preempted_at?: string | null;
+  ingested_at?: string | null;
+  outcome?: string | null;
+  knowledge_cards: number;
+  candidates: number;
+  recovered_from_status?: string | null;
+  errors: string[];
+}
+
+export interface RsiStatus {
+  role: string;
+  enabled: boolean;
+  role_enabled: boolean;
+  health: "ok" | "degraded" | "idle" | "disabled" | "role_disabled" | string;
+  counts: {
+    started: number;
+    ingested: number;
+    run_failed: number;
+    no_change: number;
+    knowledge_cards: number;
+    candidates: number;
+    pending: number;
+  };
+  latest_ingest?: Record<string, unknown> | null;
+  last_error?: {
+    at?: string | null;
+    outcome?: string | null;
+    run_id?: string | null;
+    cycle_id?: string | null;
+    errors: string[];
+  } | null;
+  active_reflection?: { id: string; status: string; started_at?: string | null } | null;
+  last_deferred?: { ts?: string; payload?: Record<string, unknown> } | null;
+  cycles: RsiStatusCycle[];
+  observations: { count: number; latest_at?: string | null; triggers: string[] };
+  performance?: {
+    tasks?: number;
+    runs?: number;
+    success_rate?: number;
+    review_reject_rate?: number;
+    rework_rate?: number;
+    first_pass_yield?: number;
+    tokens?: number;
+  };
+  evaluation?: {
+    suite_id?: string;
+    suite_ready?: boolean;
+    suite_counts?: { held_in?: number; held_out?: number } | null;
+    queued_evals?: number;
+    blocked_candidates?: number;
+    unverified_applied?: number;
+    hitl_requires_promote?: boolean;
+  };
+  next_due: { due: boolean; reason: string; observations: number };
+}
+
 export interface RsiCandidate {
   id: string;
   role_slug: string;
@@ -53,6 +115,15 @@ export interface RsiCandidate {
   cycle_id?: string | null;
   base_version?: number | null;
   eval_id?: string | null;
+  eval?: {
+    id: string;
+    verdict: string;
+    status: string;
+    held_in?: Record<string, unknown>;
+    held_out?: Record<string, unknown>;
+    cost?: Record<string, unknown>;
+    reason?: string | null;
+  } | null;
   edits?: Array<Record<string, unknown>>;
   created_at: string;
   updated_at?: string | null;
@@ -207,6 +278,8 @@ export const rolesApi = {
     kept: number[]; duplicate_groups: number; candidates: number;
   }> => req("POST", `/roles/${slug}/versions/dedupe-config?dry_run=${dryRun ? "true" : "false"}`, {})
     .then((r) => json(r)),
+  getRsiStatus: (slug: string): Promise<RsiStatus> =>
+    authFetch(`${BASE}/rsi/roles/${slug}/status`).then((r) => json<RsiStatus>(r)),
   listRsiCandidates: (slug: string, status?: string): Promise<{ items: RsiCandidate[] }> => {
     const qs = new URLSearchParams({ role: slug });
     if (status) qs.set("status", status);

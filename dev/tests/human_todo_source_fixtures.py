@@ -165,9 +165,17 @@ def seed_parity_fixture(conn):
         (_OLD, _OLD))
     conn.execute(
         "INSERT INTO proposals (id, role_slug, field, proposed_json, "
-        "rationale, status, created_at, kind, tier) "
-        "VALUES ('RS1','dev','x','{}','r','draft',?,'strategy','human_approval')",
-        (_OLD,))
+        "rationale, status, created_at, kind, tier, eval_id) "
+        "VALUES ('RS1','dev','x','{}','r','pending',?,'strategy',"
+        "'human_approval','E-RS1')", (_OLD,))
+    conn.execute(
+        "INSERT INTO eval_runs (id, role_slug, candidate_id, suite_id, "
+        "suite_digest, verdict, status, held_in_json, held_out_json, "
+        "cost_json, diagnosis_json, created_at, finished_at) "
+        "VALUES ('E-RS1','dev','RS1','s','d','promote','done',"
+        "'{\"delta\": 0.12}','{\"delta\": 0.08}','{}',"
+        "'{\"reason\": \"held-in/held-out paired gain\"}',?,?)",
+        (_OLD, _OLD))
     conn.execute(
         "INSERT INTO runtime_proposals (id, dedupe_sig, component_type, "
         "component_key, title, status, summary, proposed_change_md, "

@@ -1,6 +1,7 @@
 """L2 replay runner: shadow home, version materialization, verifier isolation."""
 from __future__ import annotations
 
+import json
 import stat
 
 from anvil import config, db
@@ -96,6 +97,46 @@ def test_replay_runner_materializes_version_and_hides_anvil(tmp_path, monkeypatc
         # The fake agent's cwd was a disposable workspace; env had no secrets.
         # It wrote agent_env.txt, which was discarded with the workspace.
         assert not (tmp_path / "done.txt").exists()
+    finally:
+        conn.close()
+
+
+def test_replay_runner_uses_eval_args_and_counts_tokens(tmp_path, monkeypatch):
+    """Runtime-declared eval args must precede `--` and JSON usage is counted."""
+    conn = db.connect(str(tmp_path / "tokens.db"))
+    try:
+        script = tmp_path / "json-agent.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            "case \" $* \" in *\" --output-format json \"*) ;; *) exit 8;; esac\n"
+            "echo ok > done.txt\n"
+            "echo '{\"type\":\"result\",\"usage\":"
+            "{\"input_tokens\":10,\"output_tokens\":5}}'\n",
+            encoding="utf-8")
+        script.chmod(script.stat().st_mode | stat.S_IXUSR)
+        runtime_service.register(
+            conn, id="json-rt", display_name="JSON",
+            executable_path=str(script), status="ready")
+        roles.create(conn, slug="qa", display_name="QA",
+                     definition={"runtime": {"id": "json-rt"}})
+        (config.AGENTS_DIR / "qa" / "instruction.md").write_text(
+            "base", encoding="utf-8")
+        version = role_space.snapshot(
+            conn, "qa", kind="evolution", source="baseline", status="active")
+        monkeypatch.setattr(runtime_service, "load_definitions", lambda: {
+            "json-rt": {
+                "id": "json-rt",
+                "invocation": {"args": ["--prompt", "{{ prompt }}"],
+                               "cwd": "{{ workspace_path }}"},
+                "eval": {"args": ["--output-format", "json"]},
+                "projection": {"instruction": {
+                    "target": "{{ workspace_path }}/CLAUDE.md"}},
+            }})
+        result = eval_runner.ReplayRunner(
+            conn, "qa", runtime_id="json-rt")(_item(), version["version"])
+        assert result["score"] == 1.0
+        assert result["exit_code"] == 0
+        assert result["tokens"] == 15
     finally:
         conn.close()
 
@@ -199,3 +240,39 @@ def test_eval_worker_consumes_queued_run(tmp_path, monkeypatch):
         assert row["finished_at"]
     finally:
         conn.close()
+
+
+def test_json_verifier_accepts_string_lists_and_reports_shape(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "plan.json").write_text(json.dumps({
+        "steps": [
+            {"id": "S1", "title": "a", "role": "pm", "acceptance": ["x"]},
+            {"id": "S2", "title": "b", "role": "dev", "acceptance": ["y"]},
+            {"id": "S3", "title": "c", "role": "qa", "acceptance": ["z"]},
+        ],
+        "risks": ["scope"],
+        "verification": ["run tests"],
+    }), encoding="utf-8")
+    item = {"verifier": {
+        "kind": "json_file", "file": "plan.json",
+        "checks": [
+            {"id": "steps", "path": "steps", "type": "list",
+             "min_items": 3, "max_items": 5,
+             "item_required": ["id", "title", "role", "acceptance"],
+             "item_nonempty_list": ["acceptance"], "weight": 1},
+            {"id": "risks", "path": "risks", "type": "list",
+             "min_items": 1, "weight": 1},
+            {"id": "verification", "path": "verification", "type": "list",
+             "min_items": 1, "weight": 1},
+        ],
+    }}
+    score, hard, failures = eval_runner.ReplayRunner._json_verify(item, workspace)
+    assert (score, hard, failures) == (1.0, False, [])
+
+    (workspace / "plan.json").write_text(json.dumps({
+        "steps": [], "risks": ["x"], "verification": ["y"],
+    }), encoding="utf-8")
+    score, hard, failures = eval_runner.ReplayRunner._json_verify(item, workspace)
+    assert score < 1.0
+    assert any(f.startswith("steps:") for f in failures)

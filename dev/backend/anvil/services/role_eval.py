@@ -133,6 +133,42 @@ def enqueue(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
     return get_run(conn, run_id)  # type: ignore[return-value]
 
 
+def auto_enqueue(conn: sqlite3.Connection, *, candidate_id: str,
+                 role_slug: str, candidate_version: int,
+                 baseline_version: int | None, suite_id: str | None = None,
+                 request: dict | None = None) -> dict:
+    """Queue the automatic evaluation for a newly created RSI candidate.
+
+    A candidate with no suite or no worker still gets an ``inconclusive`` row
+    when the worker runs; it must never reach HITL without a ``promote``.
+    """
+    existing = conn.execute(
+        "SELECT id FROM eval_runs WHERE candidate_id=? AND status IN "
+        "('queued','running') ORDER BY created_at DESC LIMIT 1",
+        (candidate_id,)).fetchone()
+    if existing is not None:
+        return get_run(conn, existing["id"])  # type: ignore[return-value]
+    suite = suite_id or getattr(config, "ROLE_RSI_EVAL_SUITE", "default")
+    baseline = int(baseline_version or 0)
+    if baseline <= 0:
+        row = conn.execute(
+            "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
+            "AND status='active' ORDER BY version DESC LIMIT 1",
+            (role_slug,)).fetchone()
+        baseline = int(row["version"]) if row else 0
+    run = enqueue(
+        conn, role_slug=role_slug, suite_id=suite,
+        candidate_version=int(candidate_version),
+        baseline_version=baseline, candidate_id=candidate_id,
+        request=request or {})
+    try:
+        from . import proposals
+        proposals.attach_eval(conn, candidate_id, run["id"])
+    except Exception:  # noqa: BLE001 —— 外部 candidate_id 不必是 proposal
+        pass
+    return run
+
+
 def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
              candidate_version: int, baseline_version: int,
              replay_fn, candidate_id: str | None = None,
@@ -144,7 +180,34 @@ def evaluate(conn: sqlite3.Connection, *, role_slug: str, suite_id: str,
              run_id: str | None = None,
              request_json: dict | None = None) -> dict:
     """Run paired replay and return verdict + diagnosis; write one eval_runs row."""
-    suite = eval_suite.load_suite(suite_id)
+    try:
+        suite = eval_suite.load_suite(suite_id)
+    except ValueError as exc:
+        integrity = {
+            "suite_digest": "", "suite_id": suite_id, "runtime_id": runtime_id,
+            "model_id": model_id, "noise_floor": round(float(noise_floor), 4),
+            "judge": None, "error": str(exc)[:500],
+            "baseline_working_set_hash": baseline_working_set_hash,
+            "candidate_working_set_hash": candidate_working_set_hash,
+        }
+        diagnosis = {
+            "verdict": "inconclusive", "reason": "suite_not_found",
+            "splits": {}, "dimensions": [], "regressions": [],
+            "integrity": integrity, "recommended_actions": [],
+        }
+        run_id = _insert_run(
+            conn, role_slug=role_slug, candidate_id=candidate_id,
+            baseline_version=baseline_version, candidate_version=candidate_version,
+            suite_id=suite_id, suite_digest="", held_in={}, held_out={},
+            diagnosis=diagnosis, integrity=integrity, cost={},
+            verdict="inconclusive",
+            baseline_working_set_hash=baseline_working_set_hash,
+            candidate_working_set_hash=candidate_working_set_hash,
+            run_id=run_id, request_json=request_json)
+        _attach_eval(conn, candidate_id, run_id, "inconclusive")
+        return {"run_id": run_id, "verdict": "inconclusive",
+                "reason": "suite_not_found", "splits": {}, "dimensions": [],
+                "diagnosis": diagnosis, "integrity": integrity, "cost": {}}
     integrity = {
         "suite_digest": suite["digest"],
         "suite_id": suite_id,
@@ -295,11 +358,15 @@ def _attach_eval(conn: sqlite3.Connection, candidate_id: str | None,
         if candidate is not None and verdict:
             if verdict == "reject":
                 target = "rejected"
-            else:
-                # promote and inconclusive both go to human review; the eval
-                # report carries the verdict, and inconclusive never auto-applies.
+            elif verdict == "promote":
+                # Only a measured improvement may enter the human review queue.
                 target = "pending"
-            if candidate["status"] == "evaluating":
+            else:
+                # No proof: stay out of HITL. The candidate is archived with
+                # its inconclusive report and can be re-evaluated later.
+                target = "inconclusive"
+            if candidate["status"] in (
+                    "draft", "queued", "evaluating", "inconclusive"):
                 proposals.transition_candidate(
                     conn, candidate_id, target, decided_by="rsi_evaluator",
                     decision_note=f"eval {run_id}: {verdict}")

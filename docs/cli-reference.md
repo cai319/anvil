@@ -597,24 +597,32 @@ anvil workspace knowledge review <ws-id>
 ## 9.1 角色 RSI：`anvil rsi`
 
 ```bash
-anvil rsi show --role <slug> [--json]
+anvil rsi show --role <slug> [--json]          # 运行状态：最近周期/outcome/错误/next due
 anvil rsi observations --role <slug> [--limit 50] [--json]
 anvil rsi trigger --role <slug> [--json]
 anvil rsi retro --task <task-id> --file retro.md [--role <slug>] [--json]
 anvil rsi candidates --role <slug> [--json]
 anvil rsi eval --suite <suite-id> --candidate <candidate-id> [--baseline <n>] [--json]
 anvil rsi eval --suite <suite-id> --version <candidate-version> [--baseline <n>] [--json]
+anvil rsi backfill --role <slug> [--limit 20] [--json]   # human：重放已 run_failed 但日志里有产物的周期
 ```
 
 规则：
 
 - 默认角色取 `ANVIL_AGENT_SLUG`；Agent 只能读自己的 RSI 数据，human 可指定角色。
+- `show` 是健康面（只读）：区分“没触发 / 被抢占 / run_failed / 模型 no_action”。
+  `observations` 仍返回原始观测列表。
+- 反思 run 使用 `completion_policy=turn`：本轮结束即 completed；被任务抢占后，
+  只要日志里有合法 JSON，`reap` 仍会入库，不再以 run.status 判决产物。
 - `retro` 写一条复盘回执，供下一次反思证据包使用；不直接改角色策略。
+- `backfill` 需要 human token；用于一次性重放 v1.85 之前被 `run_failed` 标记但
+  日志里仍有合法输出的历史周期。幂等，不删除原审计事件。
 - `eval` 需要 human token；入队后由评估 worker 单并发执行，返回 `run_id`，
   通过 `GET /rsi/evaluations/{id}` 查询 verdict/diagnosis。
 - RSI 总开关 `role_rsi` 关闭时，除只读查询外不产生观察/反思/候选。
-- 隐藏回放评估需要已冻结 suite；默认关闭 `role_rsi_evaluation`，数据不足只返回
-  `inconclusive`。
+- v1.85 起候选创建后自动入队隐藏回放评估：需要已冻结的 8+8 suite；没有 suite
+  或数据不足一律 `inconclusive`。只有 `promote` 候选会进入 HumanTodo；`reject`
+  自动归档，`inconclusive` 不进入人工评审。人工只批风险/策略，不再判断“效果是否更好”。
 
 ## 9.2 运行时改进提案：`anvil runtime`
 

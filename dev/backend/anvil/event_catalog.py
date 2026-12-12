@@ -441,6 +441,12 @@ _add(("rsi.auto_rollback", "rsi.candidate_applied",
       "rsi.version_switched"), "admin",
      description="RSI candidate/version governance.",
      payload=_ADMIN_PAYLOAD)
+_add(("rsi.observation", "rsi.harvest_seed", "rsi.reflection_started",
+      "rsi.preempted", "rsi.reflection_ingested", "rsi.reflection_output",
+      "rsi.deferred", "rsi.retrospective"), "admin",
+     description="Role RSI observation/reflection lifecycle.",
+     payload={"role": "string", "trigger": "string", "cycle_key": "string",
+              "run_id": "string", "outcome": "string"})
 _add("runtime_proposal.evidence", "admin",
      description="Runtime proposal evidence recorded.",
      payload=_ADMIN_PAYLOAD)

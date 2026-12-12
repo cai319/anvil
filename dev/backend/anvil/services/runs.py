@@ -35,7 +35,8 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
                origin: str | None = None,
                commit: bool = True, *,
                cycle_key: str | None = None,
-               brief_version: int | None = None) -> dict:
+               brief_version: int | None = None,
+               completion_policy: str | None = None) -> dict:
     """冻结快照 + 插入 run（status='created'）+ best-effort worktree + 建日志文件。不拉起子进程。
 
     `prompt` 用于无任务的 run（reminder / 直接消息），有任务时由任务内容组装提示。
@@ -43,7 +44,12 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     `slice_key`（按 cycle_key 语义落库）。v1.71 起只写 cycle_key；legacy 列只读。
     `brief_version` 仅规划 run 使用：钉住规划所依据的已确认简报版本；其余调用
     一律写 NULL（见 v1.81 #282）。
+    `completion_policy` 是 run 的结束契约：``submit``（默认，任务 run 必须由
+    提交/评审关闭）或 ``turn``（一次性 job，本轮 turn 结束即 completed）。
+    未显式给出时，``origin='rsi_reflect'`` 自动落到 ``turn``。
     """
+    policy = str(completion_policy or (
+        "turn" if origin == "rsi_reflect" else "submit"))
     effective_cycle = cycle_key if cycle_key is not None else slice_key
     effective = roles_service.effective_config(conn, role_slug) or {}
     # v1.60：在 run 创建瞬间冻结沙箱策略（限额/网络/来源），后续执行只读快照。
@@ -83,11 +89,11 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     conn.execute(
         "INSERT INTO runs (id, role_slug, task_id, status, profile_snapshot, worktree_path, "
         "log_path, prompt, step_id, workflow_id, cycle_key, stage, dispatch_id, origin, "
-        "role_space_version, working_set_hash, brief_version, started_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "role_space_version, working_set_hash, brief_version, completion_policy, started_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (rid, role_slug, task_id, "created", digest, str(worktree), str(log_path), prompt,
          step_id, workflow_id, effective_cycle, stage, dispatch_id, origin,
-         role_space_version, working_set_hash, brief_version, now_iso()),
+         role_space_version, working_set_hash, brief_version, policy, now_iso()),
     )
     if commit:
         conn.commit()
@@ -154,6 +160,24 @@ def get_run(conn: sqlite3.Connection, rid: str) -> dict | None:
 
 def is_terminal_status(status: str | None) -> bool:
     return str(status or "") in run_status.TERMINAL_RUN_STATUSES
+
+
+def completes_on_turn_end(run_row, *, is_reminder: bool = False) -> bool:
+    """Whether a run's contract says "close at this turn boundary".
+
+    ``is_reminder`` keeps backward compatibility for reminder runs created
+    before ``completion_policy`` existed. New one-shot jobs pass
+    ``completion_policy='turn'`` at creation instead of relying on a side table.
+    """
+    if is_reminder:
+        return True
+    if run_row is None:
+        return False
+    try:
+        policy = str(run_row["completion_policy"] or "submit")
+    except (KeyError, IndexError, TypeError):
+        policy = "submit"
+    return policy == "turn"
 
 
 def is_dispatchable_status(status: str | None) -> bool:

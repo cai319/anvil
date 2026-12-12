@@ -2022,6 +2022,23 @@ def _migrate_rsi_v150(conn: sqlite3.Connection) -> None:
     _add_column(conn, "notes", "last_modified_by TEXT")
 
 
+def _migrate_run_completion_policy_v1(conn: sqlite3.Connection) -> None:
+    """v1.85: explicit turn-end completion policy for one-shot runs.
+
+    ``submit`` is the historical task-run contract. ``turn`` closes the run at
+    the first turn boundary (reminder/RSI reflection/eval jobs); it is the
+    interface fact that replaces the old ``reminder_wakes`` side-table special
+    case. Existing reflection runs are backfilled so a restart can finish them.
+    """
+    if _setting(conn, "schema.run_completion_policy_v1"):
+        return
+    _add_column(conn, "runs", "completion_policy TEXT NOT NULL DEFAULT 'submit'")
+    conn.execute(
+        "UPDATE runs SET completion_policy='turn' WHERE origin='rsi_reflect'")
+    _set_setting(conn, "schema.run_completion_policy_v1", "1")
+    conn.commit()
+
+
 def _migrate_lobby_indexes_v1(conn: sqlite3.Connection) -> None:
     """任务大厅热路径索引：每任务最新 workflow / 每角色最新 run（幂等）。"""
     conn.execute(

@@ -161,6 +161,28 @@ def _ensure_notes_fts(conn: sqlite3.Connection) -> bool:
     return True
 
 
+def _rebuild_notes_fts_once(conn: sqlite3.Connection) -> None:
+    """Rebuild notes_fts from the notes table once (v1.85 repair).
+
+    Legacy rows (including role-scoped personal lessons) could be missing from
+    the FTS index while still present in ``notes``. Retrieval only falls back to
+    LIKE when the FTS query returns zero rows, so a partially indexed corpus can
+    hide cards whenever another row matches. The rebuild is idempotent.
+    """
+    if _setting(conn, "schema.notes_fts_rebuild_v1"):
+        return
+    try:
+        conn.execute("DELETE FROM notes_fts")
+        conn.execute(
+            "INSERT INTO notes_fts(rowid, note_id, role_slug, kind, tags, content) "
+            "SELECT rowid, id, role_slug, kind, tags_json, content FROM notes")
+        _set_setting(conn, "schema.notes_fts_rebuild_v1", "1")
+    except sqlite3.OperationalError:
+        # FTS5 unavailable: keep the LIKE fallback, do not block startup.
+        pass
+    conn.commit()
+
+
 def _rebuild_memory_fts_once(conn: sqlite3.Connection) -> None:
     """旧版 memory_fts 同时索引 notes；重建为仅 memories，避免跨任务泄漏。"""
     if _setting(conn, "schema.memory_fts_memories_only_v1"):

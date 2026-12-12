@@ -10,9 +10,13 @@ class EvolutionPhases:
         from ..services import rsi as rsi_service
         if not rsi_service.enabled():
             return
+        # Only runs that actually occupy execution resources count toward the
+        # RSI cap. Suspended runs (including 35 parked task sessions) must not
+        # block reflection dispatch; `CONCURRENCY_RUN_STATUSES` is the same
+        # semantic used by the rest of the scheduler.
         active_count = conn.execute(
             "SELECT COUNT(*) FROM runs WHERE status IN "
-            f"({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)})").fetchone()[0]
+            f"({run_status.sql_list(run_status.CONCURRENCY_RUN_STATUSES)})").fetchone()[0]
         if int(active_count) >= int(
                 getattr(config, "ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS", 2)):
             return
@@ -24,14 +28,14 @@ class EvolutionPhases:
                 continue
             active = conn.execute(
                 "SELECT 1 FROM runs WHERE role_slug=? AND origin='rsi_reflect' "
-                f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)}) "
+                f"AND status IN ({run_status.sql_list(run_status.CONCURRENCY_RUN_STATUSES)}) "
                 "LIMIT 1", (role,)).fetchone()
             if active is not None:
                 continue
             busy = conn.execute(
                 "SELECT 1 FROM runs WHERE role_slug=? "
                 "AND COALESCE(origin,'') != 'rsi_reflect' "
-                f"AND status IN ({run_status.sql_list(run_status.ACTIVE_RUN_STATUSES)}) "
+                f"AND status IN ({run_status.sql_list(run_status.CONCURRENCY_RUN_STATUSES)}) "
                 "LIMIT 1", (role,)).fetchone()
             if busy is not None:
                 rsi_service.record_deferred(conn, role, reason="role_busy")

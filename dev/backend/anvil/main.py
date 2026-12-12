@@ -407,9 +407,12 @@ def create_app(
             if cfg_scheduler_enabled else None
         )
     if eval_worker is _UNSET:
+        # v1.85: automatic evaluation is part of RSI admission, not an
+        # optional manual feature. The worker runs whenever RSI is enabled;
+        # candidates without a promote verdict never reach HITL.
         eval_worker = (
             eval_runner_service.EvalWorker(path)
-            if config.ROLE_RSI_ENABLED and config.ROLE_RSI_EVALUATION else None
+            if config.ROLE_RSI_ENABLED else None
         )
     if sandbox_job_worker is _UNSET:
         sandbox_job_worker = (

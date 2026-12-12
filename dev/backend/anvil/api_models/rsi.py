@@ -74,6 +74,42 @@ class RolePerformanceOut(ApiModel):
     metrics: dict | None = None
 
 
+class RsiCycleOut(ApiModel):
+    cycle_id: str | None = None
+    started_at: str | None = None
+    run_id: str | None = None
+    run_status: str | None = None
+    failure_class: str | None = None
+    preempted_at: str | None = None
+    ingested_at: str | None = None
+    outcome: str | None = None
+    knowledge_cards: int | None = None
+    candidates: int | None = None
+    recovered_from_status: str | None = None
+    errors: list | None = None
+
+
+class RsiStatusOut(ApiModel):
+    role: str
+    enabled: bool | None = None
+    role_enabled: bool | None = None
+    health: str | None = None
+    counts: dict = Field(default_factory=dict)
+    latest_ingest: dict | None = None
+    last_error: dict | None = None
+    active_reflection: dict | None = None
+    last_deferred: dict | None = None
+    cycles: list[RsiCycleOut] = Field(default_factory=list)
+    observations: dict = Field(default_factory=dict)
+    performance: dict = Field(default_factory=dict)
+    evaluation: dict = Field(default_factory=dict)
+    next_due: dict = Field(default_factory=dict)
+
+
+class RsiBackfillOut(ApiModel):
+    items: list[dict] = Field(default_factory=list)
+
+
 class RsiObservationsOut(ApiModel):
     items: list[dict] = Field(default_factory=list)
     count: int = 0

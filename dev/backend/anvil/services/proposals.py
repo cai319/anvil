@@ -8,26 +8,48 @@ from . import rsi_operators
 
 ACTIVE_STATUSES = ("draft", "queued", "evaluating", "pending", "applied")
 TRANSITIONS = {
-    "draft": {"pending", "queued", "evaluating", "rejected"},
-    "queued": {"evaluating", "pending", "rejected"},
+    "draft": {"pending", "queued", "evaluating", "rejected", "inconclusive"},
+    "queued": {"evaluating", "pending", "rejected", "inconclusive"},
     "evaluating": {"pending", "rejected", "inconclusive", "superseded"},
+    "inconclusive": {"evaluating", "pending", "rejected"},
     "pending": {"applied", "rejected", "rolled_back"},
     "applied": {"rolled_back"},
 }
 
 
-def _row(row) -> dict:
+def _eval_summary(conn: sqlite3.Connection, eval_id: str | None) -> dict | None:
+    if not eval_id:
+        return None
+    row = conn.execute(
+        "SELECT verdict,status,held_in_json,held_out_json,cost_json,"
+        "diagnosis_json FROM eval_runs WHERE id=?", (eval_id,)).fetchone()
+    if row is None:
+        return None
+    diagnosis = jloads(row["diagnosis_json"], {})
+    return {
+        "id": eval_id,
+        "verdict": row["verdict"],
+        "status": row["status"],
+        "held_in": jloads(row["held_in_json"], {}),
+        "held_out": jloads(row["held_out_json"], {}),
+        "cost": jloads(row["cost_json"], {}),
+        "reason": diagnosis.get("reason") if isinstance(diagnosis, dict) else None,
+    }
+
+
+def _row(row, conn: sqlite3.Connection | None = None) -> dict:
     d = dict(row)
     for key in ("proposed_json", "evidence_json", "manifest_json",
                 "predictions_json", "diagnosis_json"):
         d[key.removesuffix("_json")] = jloads(d.pop(key, None), [] if key == "evidence_json" else {})
     d["edits"] = (d.get("proposed") or {}).get("edits", [])
+    d["eval"] = _eval_summary(conn, d.get("eval_id")) if conn is not None else None
     return d
 
 
 def get_candidate(conn: sqlite3.Connection, candidate_id: str) -> dict | None:
     row = conn.execute("SELECT * FROM proposals WHERE id=?", (candidate_id,)).fetchone()
-    return _row(row) if row else None
+    return _row(row, conn) if row else None
 
 
 def list_candidates(conn: sqlite3.Connection, *, role: str | None = None,
@@ -43,7 +65,7 @@ def list_candidates(conn: sqlite3.Connection, *, role: str | None = None,
     rows = conn.execute(
         "SELECT * FROM proposals WHERE " + " AND ".join(clauses) +
         " ORDER BY created_at DESC", params).fetchall()
-    return [_row(r) for r in rows]
+    return [_row(r, conn) for r in rows]
 
 
 def create_candidate(conn: sqlite3.Connection, role_slug: str, *,

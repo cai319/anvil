@@ -1122,6 +1122,334 @@
       }
     },
     {
+      "name": "rsi.deferred",
+      "surface": "admin",
+      "description": "Role RSI observation/reflection lifecycle.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "rsi.harvest_seed",
+      "surface": "admin",
+      "description": "Role RSI observation/reflection lifecycle.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "rsi.observation",
+      "surface": "admin",
+      "description": "Role RSI observation/reflection lifecycle.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "rsi.preempted",
+      "surface": "admin",
+      "description": "Role RSI observation/reflection lifecycle.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "rsi.reflection_ingested",
+      "surface": "admin",
+      "description": "Role RSI observation/reflection lifecycle.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "rsi.reflection_output",
+      "surface": "admin",
+      "description": "Role RSI observation/reflection lifecycle.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "rsi.reflection_started",
+      "surface": "admin",
+      "description": "Role RSI observation/reflection lifecycle.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "rsi.retrospective",
+      "surface": "admin",
+      "description": "Role RSI observation/reflection lifecycle.",
+      "required_coordinates": [],
+      "optional_coordinates": [
+        "task_id",
+        "workflow_id",
+        "slice_id",
+        "cycle_id",
+        "loop_item_id",
+        "run_id",
+        "attempt_id"
+      ],
+      "forbidden_coordinates": [],
+      "forbidden_payload": [
+        "slice_key"
+      ],
+      "payload_schema": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          },
+          "cycle_key": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": true
+      }
+    },
+    {
       "name": "rsi.version_switched",
       "surface": "admin",
       "description": "RSI candidate/version governance.",

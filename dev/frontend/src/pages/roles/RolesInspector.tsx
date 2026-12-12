@@ -254,6 +254,119 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
 
           <section className="role-detail-section">
             <div className="role-section-head">
+              <h3>RSI 运行状态</h3>
+              {ws.rsiStatus && (
+                <span className={`badge ${
+                  ws.rsiStatus.health === "ok" ? "badge-info"
+                    : ws.rsiStatus.health === "degraded" ? "badge-note" : "badge"
+                }`}>
+                  {ws.rsiStatus.health === "ok" ? "正常"
+                    : ws.rsiStatus.health === "degraded" ? "降级"
+                    : ws.rsiStatus.health === "idle" ? "未触发"
+                    : ws.rsiStatus.health === "disabled" ? "全局关闭"
+                    : ws.rsiStatus.health === "role_disabled" ? "角色未启用"
+                    : ws.rsiStatus.health}
+                </span>
+              )}
+            </div>
+            {!ws.rsiStatus ? (
+              <p className="muted">加载中…</p>
+            ) : (
+              <>
+                <div className="role-metrics">
+                  <div className="role-metric">
+                    <span>反思启动</span>
+                    <strong>{ws.rsiStatus.counts.started}</strong>
+                  </div>
+                  <div className="role-metric">
+                    <span>已入库</span>
+                    <strong>{ws.rsiStatus.counts.ingested}</strong>
+                  </div>
+                  <div className="role-metric">
+                    <span>run_failed</span>
+                    <strong>{ws.rsiStatus.counts.run_failed}</strong>
+                  </div>
+                  <div className="role-metric">
+                    <span>卡片 / 候选</span>
+                    <strong>
+                      {ws.rsiStatus.counts.knowledge_cards}
+                      <small> / {ws.rsiStatus.counts.candidates}</small>
+                    </strong>
+                  </div>
+                </div>
+                {ws.rsiStatus.performance && (
+                  <p className="muted">
+                    版本绩效：成功 {Math.round((ws.rsiStatus.performance.success_rate ?? 0) * 100)}%
+                    {" · "}驳回 {Math.round((ws.rsiStatus.performance.review_reject_rate ?? 0) * 100)}%
+                    {" · "}返工 {Math.round((ws.rsiStatus.performance.rework_rate ?? 0) * 100)}%
+                    {" · "}一次通过 {Math.round((ws.rsiStatus.performance.first_pass_yield ?? 0) * 100)}%
+                    （{ws.rsiStatus.performance.tasks ?? 0} 任务 / {ws.rsiStatus.performance.runs ?? 0} runs）
+                  </p>
+                )}
+                {ws.rsiStatus.evaluation && (
+                  <p className="muted">
+                    评估 suite：{ws.rsiStatus.evaluation.suite_id || "—"}
+                    {ws.rsiStatus.evaluation.suite_ready
+                      ? "（已就绪）"
+                      : "（未就绪，候选不会进入人工评审）"}
+                    {ws.rsiStatus.evaluation.suite_counts
+                      ? ` · ${ws.rsiStatus.evaluation.suite_counts.held_in ?? 0}+${ws.rsiStatus.evaluation.suite_counts.held_out ?? 0}`
+                      : ""}
+                    {" · "}队列 {ws.rsiStatus.evaluation.queued_evals ?? 0}
+                    {" · "}待评估/未通过候选 {ws.rsiStatus.evaluation.blocked_candidates ?? 0}
+                  </p>
+                )}
+                {(ws.rsiStatus.evaluation?.unverified_applied ?? 0) > 0 && (
+                  <p className="muted" style={{ color: "#b45309" }}>
+                    存在 {ws.rsiStatus.evaluation?.unverified_applied} 个
+                    “已应用但没有 promote 评估”的历史候选（v1.85 前遗留）。
+                  </p>
+                )}
+                {ws.rsiStatus.last_error && (
+                  <p className="muted" style={{ color: "#b45309" }}>
+                    最近失败：{ws.rsiStatus.last_error.outcome || "unknown"}
+                    {ws.rsiStatus.last_error.errors.length > 0
+                      ? ` · ${ws.rsiStatus.last_error.errors.join("；")}`
+                      : ""}
+                  </p>
+                )}
+                <p className="muted">
+                  观测 {ws.rsiStatus.observations.count} 条 · 下次触发：
+                  {ws.rsiStatus.next_due.due
+                    ? "可触发"
+                    : ws.rsiStatus.next_due.reason}
+                  {ws.rsiStatus.last_deferred && (
+                    <span> · 最近延后：{String(
+                      (ws.rsiStatus.last_deferred.payload as Record<string, unknown> | undefined)?.reason || "—")}</span>
+                  )}
+                </p>
+                {ws.rsiStatus.cycles.length > 0 && (
+                  <ul className="role-version-list">
+                    {ws.rsiStatus.cycles.slice(0, 3).map((c) => (
+                      <li key={`${c.cycle_id}-${c.started_at || ""}`}
+                          style={{ alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                        <span className="badge badge-info">
+                          {c.outcome || c.run_status || "pending"}
+                        </span>
+                        <span className="mono" style={{ fontSize: "0.78rem" }}>
+                          {c.cycle_id || "—"}
+                        </span>
+                        <span className="muted">卡片 {c.knowledge_cards}</span>
+                        <span className="muted">候选 {c.candidates}</span>
+                        {c.preempted_at && <span className="muted">被抢占</span>}
+                        <span className="muted mono">
+                          {formatDateTime(c.started_at || "")}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            )}
+          </section>
+
+          <section className="role-detail-section">
+            <div className="role-section-head">
               <h3>演化候选</h3>
               <span className="muted">
                 {ws.candidates.filter((c) => ["draft", "queued", "evaluating", "pending"].includes(c.status)).length} 个待处理
@@ -280,8 +393,25 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                     <span className="muted">编辑 {(c.edits || []).length}</span>
                     {c.base_version != null && <span className="muted">base v{c.base_version}</span>}
                     {c.eval_id && <span className="muted mono">eval {c.eval_id.slice(0, 10)}</span>}
+                    {c.eval && (
+                      <span className="badge badge-info">
+                        评估 {c.eval.verdict}
+                        {typeof c.eval.held_in?.delta === "number"
+                          ? ` · held-in Δ${c.eval.held_in.delta}`
+                          : ""}
+                        {typeof c.eval.held_out?.delta === "number"
+                          ? ` · held-out Δ${c.eval.held_out.delta}`
+                          : ""}
+                      </span>
+                    )}
                     <span className="muted mono">{formatDateTime(c.created_at)}</span>
-                    {["draft", "queued"].includes(c.status) && (
+                    {["queued", "evaluating"].includes(c.status) && (
+                      <span className="muted">自动评估中，未通过前不会进入人工评审</span>
+                    )}
+                    {c.status === "inconclusive" && (
+                      <span className="muted">评估未通过，不会进入人工评审</span>
+                    )}
+                    {["draft", "inconclusive"].includes(c.status) && (
                       <button
                         className="small"
                         disabled={ws.evalBusy === c.id || !ws.evalSuite.trim()}
@@ -299,16 +429,17 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                             ws.setEvalBusy(null);
                           }
                         }}
-                      >{ws.evalBusy === c.id ? "入队中…" : "评估"}</button>
+                      >{ws.evalBusy === c.id ? "入队中…"
+                        : (c.status === "inconclusive" ? "重新评估" : "评估")}</button>
                     )}
-                    {["draft", "pending"].includes(c.status) && (
+                    {c.status === "pending" && c.eval?.verdict === "promote" && (
                       <button
                         className="primary small"
                         onClick={async () => {
                           const ok = await confirmDialog({
                             title: "批准并应用候选？",
-                            message: `将应用 ${c.id} 的编辑并生成新的 active 演进版本；`
-                              + "开启评估时必须有 promote 结论。",
+                            message: `自动评估已通过（${c.eval_id?.slice(0, 10)}）。`
+                              + `将应用 ${c.id} 的编辑并生成新的 active 演进版本。`,
                             confirmLabel: "批准应用",
                           });
                           if (!ok) return;

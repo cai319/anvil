@@ -398,9 +398,22 @@ def _is_card(rel: str) -> bool:
 
 
 def _note_row(conn: sqlite3.Connection, slug: str, rel: str):
-    return conn.execute(
+    """Look up a home-relative path, tolerating the legacy DB-relative form.
+
+    ``memory.write_note`` stores paths relative to ``notes/`` (e.g.
+    ``memory/cards/x.md``), while role-space manifests use home-relative paths
+    (``notes/memory/cards/x.md``). Without the fallback, RSI cards written
+    through the shared intake disappear from the working set and lose their
+    human-modified marker on switch.
+    """
+    row = conn.execute(
         "SELECT origin, last_modified_by FROM notes WHERE role_slug=? AND path=?",
         (slug, rel)).fetchone()
+    if row is None and str(rel).startswith("notes/"):
+        row = conn.execute(
+            "SELECT origin, last_modified_by FROM notes WHERE role_slug=? AND path=?",
+            (slug, str(rel)[len("notes/"):])).fetchone()
+    return row
 
 
 def _write_role_file(home: Path, rel: str, data: bytes) -> None:
@@ -715,43 +728,9 @@ def working_set(conn: sqlite3.Connection, slug: str) -> dict:
 
 
 def actual_performance(conn: sqlite3.Connection, slug: str, version: int) -> dict:
-    runs = conn.execute(
-        "SELECT id, task_id FROM runs WHERE role_slug=? AND role_space_version=?",
-        (slug, version)).fetchall()
-    run_ids = [str(r["id"]) for r in runs]
-    task_ids = sorted({str(r["task_id"]) for r in runs if r["task_id"]})
-    success = 0
-    if task_ids:
-        marks = ",".join("?" * len(task_ids))
-        rows = conn.execute(
-            f"SELECT status FROM tasks WHERE id IN ({marks})", task_ids).fetchall()
-        success = sum(1 for r in rows if r["status"] == "done")
-    rework = 0
-    if task_ids:
-        marks = ",".join("?" * len(task_ids))
-        row = conn.execute(
-            f"SELECT COUNT(*) FROM workflow_steps s "
-            f"JOIN workflows w ON w.id=s.workflow_id "
-            f"WHERE s.role_slug=? AND w.task_id IN ({marks}) "
-            f"AND s.rework_count > 0", (slug, *task_ids)).fetchone()
-        rework = int(row[0] if row else 0)
-    tokens = 0
-    if run_ids:
-        marks = ",".join("?" * len(run_ids))
-        row = conn.execute(
-            f"SELECT COALESCE(SUM(input_tokens+output_tokens+cache_read_tokens"
-            f"+cache_creation_tokens),0) FROM token_usage WHERE run_id IN ({marks})",
-            run_ids).fetchone()
-        tokens = int(row[0] if row else 0)
-    return {
-        "version": version,
-        "runs": len(runs),
-        "tasks": len(task_ids),
-        "success_rate": round(success / len(task_ids), 4) if task_ids else 0.0,
-        "rework_steps": rework,
-        "rework_rate": round(rework / len(task_ids), 4) if task_ids else 0.0,
-        "tokens": tokens,
-    }
+    """Backward-compatible seam over the shared performance ledger."""
+    from . import role_performance
+    return role_performance.performance(conn, slug, version=version)
 
 
 def list_versions_page(conn: sqlite3.Connection, slug: str, *,

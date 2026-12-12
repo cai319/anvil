@@ -551,6 +551,15 @@ def _prompt_for_run(conn: sqlite3.Connection, run: dict, task: dict | None) -> s
     """
     prompt = run.get("prompt") or ""
     kind = _run_prompt_kind(conn, run, task)
+    if kind == "rsi_reflect":
+        # RSI 反思是一次性 no-task 工作：不能再拼通用任务协议（会要求
+        # claim/submit，和反思 schema 冲突）。提示词本身已含硬规则与 schema，
+        # 这里只补上稳定的 RSI 协议块。
+        body = (prompt[len("[anvil:rsi-reflect]"):].strip()
+                if prompt.startswith("[anvil:rsi-reflect]") else prompt)
+        return _with_wake_note(
+            run, "\n\n".join(p for p in (
+                body, _protocols_for_run(conn, run, task, kind)) if p))
     if kind == "findings":
         body = prompt[len("[anvil:findings]"):].strip()
         head = "\n".join(p for p in ((task or {}).get("title"),
@@ -1278,8 +1287,13 @@ def process_exit_node(state: dict, config) -> dict:
                 failure_log_tail_ref=log_tail_ref,
                 from_statuses=run_status.EXECUTING_RUN_STATUSES)
         else:
+            # one-shot job（completion_policy='turn'）在进程正常退出时就是完成；
+            # 任务 run 仍遵守「未 submit 永不 completed」的旧契约。
+            terminal = ("completed" if str(
+                run.get("completion_policy") or "submit") == "turn"
+                else "abandoned")
             terminal_set = runs_service.set_status(
-                conn, run_id, "abandoned", ended_at=now_iso(),
+                conn, run_id, terminal, ended_at=now_iso(),
                 from_statuses=run_status.EXECUTING_RUN_STATUSES)
         # CAS 失败说明 run 已被并发写者（提交/评审/人工释放）接管；
         # 不要清理不属于本次退出终态的角色状态。

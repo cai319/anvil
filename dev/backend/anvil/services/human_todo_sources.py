@@ -726,24 +726,40 @@ def _derive_rsi_candidates(conn: sqlite3.Connection) -> list[TodoDraft]:
     # Governance follow-ups: human decisions that do not block a task. Only
     # human-actionable states are materialized; automated evaluation/queue
     # stages stay out of the inbox.
+    from ..util import jloads
     try:
         rsi_rows = conn.execute(
-            "SELECT id, role_slug, status, tier, created_at FROM proposals "
-            "WHERE kind='strategy' AND tier='human_approval' "
-            "AND status IN ('draft','pending') ORDER BY created_at"
+            "SELECT p.id, p.role_slug, p.status, p.tier, p.created_at, "
+            "       e.id AS eval_id, e.verdict, e.held_in_json, "
+            "       e.held_out_json, e.cost_json, e.diagnosis_json "
+            "FROM proposals p JOIN eval_runs e ON e.id=p.eval_id "
+            "WHERE p.kind='strategy' AND p.status='pending' "
+            "AND e.verdict='promote' AND e.status='done' ORDER BY p.created_at"
         ).fetchall()
     except sqlite3.OperationalError:
         rsi_rows = []
     out: list[TodoDraft] = []
     for row in rsi_rows:
+        held_in = jloads(row["held_in_json"], {})
+        held_out = jloads(row["held_out_json"], {})
+        diagnosis = jloads(row["diagnosis_json"], {})
         out.append(_draft(
             object_type="rsi_candidate", object_id=row["id"], action="approve",
-            kind="l1_gate", title=f"角色演化候选 — {row['role_slug']}",
+            kind="l1_gate",
+            title=f"角色演化候选 — {row['role_slug']}（评估通过）",
             expected_action="批准或驳回角色演化",
-            context={"candidate_id": row["id"], "role": row["role_slug"],
-                     "status": row["status"], "tier": row["tier"],
-                     "role_slug": row["role_slug"],
-                     "detail": f"状态 {row['status']} · 层级 {row['tier']}"}))
+            context={
+                "candidate_id": row["id"], "role": row["role_slug"],
+                "status": row["status"], "tier": row["tier"],
+                "role_slug": row["role_slug"],
+                "eval_id": row["eval_id"], "eval_verdict": row["verdict"],
+                "held_in": held_in, "held_out": held_out,
+                "cost": jloads(row["cost_json"], {}),
+                "eval_reason": (diagnosis or {}).get("reason"),
+                "detail": (
+                    f"评估通过 · held-in Δ{held_in.get('delta', 0)} · "
+                    f"held-out Δ{held_out.get('delta', 0)}"),
+            }))
     return out
 
 

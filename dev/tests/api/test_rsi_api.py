@@ -162,3 +162,17 @@ async def test_enqueue_evaluation_creates_queued_run(client, app):
               "candidate_id": "P-x"},
         headers=human_headers())
     assert bad.status_code == 422
+
+
+async def test_rsi_status_surface(client, app):
+    await _seed(client, app)
+    resp = await client.get(f"{API}/rsi/roles/qa-role/status",
+                            headers=auth_headers("qa-role"))
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["role"] == "qa-role"
+    assert body["role_enabled"] is True
+    assert body["health"] in {"idle", "ok", "degraded"}
+    assert body["counts"]["started"] == 0
+    assert body["cycles"] == []
+    assert "next_due" in body

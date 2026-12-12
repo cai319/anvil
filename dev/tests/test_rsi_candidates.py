@@ -117,6 +117,103 @@ def test_transition_uses_cas(tmp_path):
         conn.close()
 
 
+def test_principle_edit_seeds_from_legacy_memory(tmp_path):
+    conn = db.connect(str(tmp_path / "legacy.db"))
+    try:
+        _seed(conn)
+        home = config.AGENTS_DIR / "rsi-role"
+        (home / "PRINCIPLES.md").unlink()
+        (home / "MEMORY.md").write_text("旧准则一\n旧准则二\n", encoding="utf-8")
+        edit = _edit(operator="append_principle", target="principles",
+                     path=None, content_md="新准则")
+        rsi._apply_edit(conn, "rsi-role", rsi.rsi_operators.validate_edits([edit])[0],
+                        cycle_id="C-1")
+        text = (home / "PRINCIPLES.md").read_text(encoding="utf-8")
+        assert "旧准则一" in text
+        assert "旧准则二" in text
+        assert "新准则" in text
+    finally:
+        conn.close()
+
+
+def test_same_edit_across_cycles_dedupes_candidate(tmp_path):
+    conn = db.connect(str(tmp_path / "dedupe.db"))
+    try:
+        _seed(conn)
+        edit = _edit(operator="append_principle", target="principles",
+                     path=None, content_md="提交前必须跑验收。")
+        applied, first, errors = rsi._ingest_edits(
+            conn, "rsi-role", "C-1", "R-1", [edit])
+        assert first == 1
+        assert errors == []
+        applied, second, errors = rsi._ingest_edits(
+            conn, "rsi-role", "C-2", "R-2", [edit])
+        assert second == 0
+        assert any("duplicate" in error for error in errors)
+        assert conn.execute(
+            "SELECT COUNT(*) FROM proposals WHERE kind='strategy'").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_promotion_validates_all_edits_before_writing(tmp_path):
+    conn = db.connect(str(tmp_path / "atomic.db"))
+    try:
+        _seed(conn)
+        base = role_space.snapshot(
+            conn, "rsi-role", kind="evolution", source="baseline",
+            status="active")
+        home = config.AGENTS_DIR / "rsi-role"
+        (home / "PRINCIPLES.md").write_text("旧" * 1900, encoding="utf-8")
+        edits = [
+            _edit(),
+            _edit(operator="append_principle", target="principles",
+                  path=None, content_md="新" * 200),
+        ]
+        cand = proposals.create_candidate(
+            conn, "rsi-role", cycle_id="C-1", edits=edits,
+            tier="human_approval", base_version=base["version"])
+        proposals.transition_candidate(conn, cand["id"], "pending")
+        with pytest.raises(ValueError):
+            rsi.promote_candidate(conn, cand["id"], actor="human")
+        assert not (home / "notes/memory/cards/rsi-new.md").exists()
+    finally:
+        conn.close()
+
+
+def _promote_eval(conn, candidate_id: str, verdict: str = "promote") -> str:
+    rid = "E-PROMOTE"
+    conn.execute(
+        "INSERT INTO eval_runs (id, role_slug, candidate_id, suite_id, "
+        "suite_digest, verdict, status, created_at, finished_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (rid, "rsi-role", candidate_id, "s", "d", verdict, "done",
+         now_iso(), now_iso()))
+    conn.commit()
+    proposals.attach_eval(conn, candidate_id, rid)
+    return rid
+
+
+def test_promotion_refuses_candidate_without_promote_eval(tmp_path):
+    conn = db.connect(str(tmp_path / "no-eval.db"))
+    try:
+        _seed(conn)
+        base = role_space.snapshot(
+            conn, "rsi-role", kind="evolution", source="baseline",
+            status="active")
+        cand = proposals.create_candidate(
+            conn, "rsi-role", cycle_id="C-1", edits=[_edit()],
+            tier="human_approval", base_version=base["version"])
+        proposals.transition_candidate(conn, cand["id"], "pending")
+        with pytest.raises(ValueError, match="evaluation is required"):
+            rsi.promote_candidate(conn, cand["id"], actor="human")
+        _promote_eval(conn, cand["id"], verdict="inconclusive")
+        with pytest.raises(ValueError, match="not promote"):
+            rsi.promote_candidate(conn, cand["id"], actor="human")
+    finally:
+        conn.close()
+
+
 def test_promote_candidate_applies_card_and_creates_active_version(tmp_path):
     conn = db.connect(str(tmp_path / "promote.db"))
     try:
@@ -128,11 +225,14 @@ def test_promote_candidate_applies_card_and_creates_active_version(tmp_path):
             conn, "rsi-role", cycle_id="C-1", edits=[_edit()],
             tier="autonomous", base_version=base["version"])
         proposals.transition_candidate(conn, cand["id"], "pending")
+        _promote_eval(conn, cand["id"])
         version = rsi.promote_candidate(conn, cand["id"], actor="human")
         assert version["kind"] == "evolution"
         assert version["status"] == "active"
         card = config.AGENTS_DIR / "rsi-role" / "notes/memory/cards/rsi-new.md"
-        assert card.read_text(encoding="utf-8") == "先跑验收再提交"
+        body = card.read_text(encoding="utf-8")
+        assert body.rstrip().endswith("先跑验收再提交")
+        assert "<!-- anvil:" in body
         row = conn.execute(
             "SELECT status, applied_version FROM proposals WHERE id=?",
             (cand["id"],)).fetchone()
@@ -174,7 +274,46 @@ def test_candidate_version_uses_base_not_working_set(tmp_path):
         conn.close()
 
 
-def test_eval_attaches_and_moves_candidate_to_pending(tmp_path, monkeypatch):
+def _suite_item(i: int, split: str) -> dict:
+    return {
+        "item_id": f"I-{split}-{i}", "split": split, "family": f"fam-{split}",
+        "prompt": {"task_title": f"t{i}"},
+        "verifier": {"checks": [{"id": "c", "cmd": "true",
+                                 "expect_exit": 0, "weight": 1}]},
+    }
+
+
+def test_eval_promote_is_required_before_pending(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ROLE_EVAL_DIR", tmp_path / "eval")
+    eval_suite.create_suite("ready")
+    for i in range(8):
+        eval_suite.add_item("ready", _suite_item(i, "held_in"))
+    for i in range(8):
+        eval_suite.add_item("ready", _suite_item(i, "held_out"))
+    eval_suite.freeze("ready")
+    conn = db.connect(str(tmp_path / "promote-eval.db"))
+    try:
+        _seed(conn)
+        cand = proposals.create_candidate(conn, "rsi-role", cycle_id="C-1",
+                                          edits=[_edit()])
+        proposals.transition_candidate(conn, cand["id"], "evaluating")
+        report = role_eval.evaluate(
+            conn, role_slug="rsi-role", suite_id="ready",
+            candidate_version=2, baseline_version=1,
+            candidate_id=cand["id"],
+            replay_fn=lambda item, version: {
+                "score": 1.0 if version == 2 else 0.5})
+        assert report["verdict"] == "promote"
+        row = conn.execute(
+            "SELECT status, eval_id FROM proposals WHERE id=?",
+            (cand["id"],)).fetchone()
+        assert row["status"] == "pending"
+        assert row["eval_id"] == report["run_id"]
+    finally:
+        conn.close()
+
+
+def test_eval_inconclusive_stays_out_of_hitl(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "ROLE_EVAL_DIR", tmp_path / "eval")
     eval_suite.create_suite("empty")
     conn = db.connect(str(tmp_path / "eval-cand.db"))
@@ -192,7 +331,8 @@ def test_eval_attaches_and_moves_candidate_to_pending(tmp_path, monkeypatch):
         row = conn.execute(
             "SELECT status, eval_id FROM proposals WHERE id=?",
             (cand["id"],)).fetchone()
-        assert row["status"] == "pending"
+        # No measured improvement: the candidate stays out of HITL.
+        assert row["status"] == "inconclusive"
         assert row["eval_id"] == report["run_id"]
     finally:
         conn.close()

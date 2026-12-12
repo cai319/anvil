@@ -245,13 +245,14 @@ FLAGS: tuple[FeatureFlag, ...] = (
     FeatureFlag(
         key="role_rsi_evaluation",
         attr="ROLE_RSI_EVALUATION",
-        title="RSI 隐藏回放评估",
-        summary="像一次离线考试：用真实历史任务对比候选与当前角色。",
+        title="RSI 自动评估准入（v1.85 起强制）",
+        summary="候选先跑隐藏回放对比；只有 promote 结论才会进入人工评审。",
         description=(
-            "开启后：候选和当前版本在同一批真实任务上各跑一遍，比较通过率和成本；"
-            "需要至少 8+8 条带确定性验收的任务，数据不足只会返回 inconclusive。"
-            "默认关闭：回放耗 token、耗时间，且角色看不到评测集。"
-            "当前真正控制回放执行的是本开关。"
+            "v1.85 起评估 worker 随 RSI 总开关启动：候选创建后自动入队，"
+            "在至少 8+8 条 held-in/held-out 任务上对比 baseline 与 candidate。"
+            "只有 promote 结论的候选会进入 HumanTodo；reject 自动归档，"
+            "inconclusive 不进入人工评审。没有 suite 时一律 inconclusive。"
+            "该开关保留用于旧配置兼容，不再是自动评估的前置条件。"
         ),
         category="evolution",
     ),

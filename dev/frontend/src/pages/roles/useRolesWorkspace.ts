@@ -5,6 +5,7 @@ import {
   type Role,
   type RoleVersion,
   type RsiCandidate,
+  type RsiStatus,
   type Runtime,
 } from "../../api/client";
 import { queries } from "../../queries";
@@ -71,6 +72,7 @@ export function useRolesWorkspace() {
   const [copiedSlug, setCopiedSlug] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const [candidates, setCandidates] = useState<RsiCandidate[]>([]);
+  const [rsiStatus, setRsiStatus] = useState<RsiStatus | null>(null);
   const [evalSuite, setEvalSuite] = useState("default");
   const [evalBusy, setEvalBusy] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -150,6 +152,7 @@ export function useRolesWorkspace() {
     setVersionSummary(null);
     setCopiedSlug(false);
     setCandidates([]);
+    setRsiStatus(null);
     setMetrics(null);
     setHomeFiles([]);
     setHomeFile(null);
@@ -179,6 +182,9 @@ export function useRolesWorkspace() {
       .catch(() => {});
     api.listRsiCandidates(selected)
       .then((r) => { if (!cancelled) setCandidates(Array.isArray(r?.items) ? r.items : []); })
+      .catch(() => {});
+    api.getRsiStatus(selected)
+      .then((s) => { if (!cancelled) setRsiStatus(s); })
       .catch(() => {});
     setVersionSelected([]);
     setVersionPage(0);
@@ -578,6 +584,7 @@ export function useRolesWorkspace() {
     workingSet,
     copiedSlug,
     candidates,
+    rsiStatus,
     evalSuite,
     setEvalSuite,
     evalBusy,

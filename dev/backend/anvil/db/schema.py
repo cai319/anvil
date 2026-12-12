@@ -8,6 +8,7 @@ from .ddl import FTS_SCHEMA, SCHEMA
 from .fts import (
     _ensure_notes_fts,
     _rebuild_memory_fts_once,
+    _rebuild_notes_fts_once,
 )
 from .v18x_expand import backfill_execution_expand, ensure_execution_expand
 from .v18x_context import ensure_context_expand
@@ -72,6 +73,7 @@ from .migrations import (
     _migrate_schema_v172,
     _migrate_role_slice_context_v1,
     _migrate_rsi_v150,
+    _migrate_run_completion_policy_v1,
     _migrate_run_recovery_v1,
     _migrate_runtime_canary_v162,
     _migrate_runtime_canary_v170,
@@ -428,6 +430,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             pass
     conn.commit()
     _ensure_notes_fts(conn)
+    _rebuild_notes_fts_once(conn)
     _migrate_notes_metadata(conn)
     _migrate_legacy_note_scopes(conn)
     _ensure_notes_path_unique(conn)
@@ -456,6 +459,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_context_packet_v1(conn)
     _migrate_context_stage_v1(conn)
     _migrate_run_recovery_v1(conn)
+    # v1.85: turn-end completion policy (additive; no SCHEMA_VERSION bump).
+    _migrate_run_completion_policy_v1(conn)
     _migrate_dispatch_child_v1(conn)
     _migrate_delegation_scope_v1(conn)
     _migrate_delegation_request_v1(conn)
