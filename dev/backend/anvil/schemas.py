@@ -573,6 +573,10 @@ class WorkflowOut(BaseModel):
     template_id: str | None = None
     template_version: int | None = None
     definition: WorkflowDefinitionOut = Field(default_factory=WorkflowDefinitionOut)
+    # #338/#339: creation-time role -> published snapshot map and its explicit
+    # attribution state (`pinned` / `unpinned`).
+    role_snapshot_map: dict[str, Any] | None = None
+    role_snapshot_status: str | None = None
     steps: list[WorkflowStepOut] = Field(default_factory=list)
     # Canonical progress computed once from executable steps (loop headers are
     # aggregates, not work units).

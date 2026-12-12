@@ -729,8 +729,10 @@ def test_role_space_version_prefers_step_run_then_active_version(tmp_path):
     try:
         _executor_fixture(conn)
         conn.execute(
-            "UPDATE runs SET role_space_version=7 "
+            "UPDATE runs SET role_space_version=7, role_snapshot_status='pinned' "
             "WHERE id IN ('R1-T1','R2-T1')")
+        conn.execute(
+            "UPDATE workflows SET role_snapshot_status='pinned' WHERE id='W1'")
         conn.execute(
             "INSERT INTO role_versions (slug, version, display_name, "
             "definition_json, source, kind, status, created_at) "
@@ -744,6 +746,8 @@ def test_role_space_version_prefers_step_run_then_active_version(tmp_path):
 
         _task(conn, "T12", status="done")
         _workflow(conn, "W12", "T12")
+        conn.execute(
+            "UPDATE workflows SET role_snapshot_status='pinned' WHERE id='W12'")
         _step(conn, "W12", "S", "exec", run_id=None)
         # Make version 5 the only active evolution version for the fallback.
         conn.execute(

@@ -18,7 +18,9 @@ def _rate(numerator: int, denominator: int) -> float:
 
 def _runs(conn: sqlite3.Connection, role: str, *, version: int | None,
           since: str | None, until: str | None) -> list[dict]:
-    clauses = ["role_slug=?"]
+    # #339: unpinned/migration runs cannot be attributed to a Role version and
+    # are excluded from performance, promotion and rollback evidence.
+    clauses = ["role_slug=?", "COALESCE(role_snapshot_status, '') != 'unpinned'"]
     params: list[object] = [role]
     if version is not None:
         clauses.append("role_space_version=?")
@@ -71,7 +73,9 @@ def performance(conn: sqlite3.Connection, role: str, *,
         rows = conn.execute(
             f"SELECT s.status, s.rework_count FROM workflow_steps s "
             f"JOIN workflows w ON w.id=s.workflow_id "
-            f"WHERE s.role_slug=? AND w.task_id IN ({marks})",
+            f"WHERE s.role_slug=? AND w.task_id IN ({marks}) "
+            # #339: legacy/unpinned workflows are not promotion evidence.
+            f"AND COALESCE(w.role_snapshot_status, '') != 'unpinned'",
             (role, *task_ids),
         ).fetchall()
         step_total = len(rows)

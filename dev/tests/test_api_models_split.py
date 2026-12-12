@@ -161,7 +161,10 @@ from anvil import api_models
 # published pointer) plus published/draft fields on the version summary.
 # Re-captured for #337: additive run snapshot fields on RunOut (pinned version,
 # manifest digest and status); no route or request-model changes.
-OPENAPI_SHA256 = "b965118adf5fa079e603f7305a1570181d11664adeb1847b83faab75d9b7d97e"
+# Re-captured for #339: additive WorkflowOut role_snapshot_map/status,
+# RoleEvaluationOut.role_snapshot_status and aggregate excluded_unpinned; no
+# route or response-model count change.
+OPENAPI_SHA256 = "a2605dee513b01a975ade84fab6f419b3711dc6cd2840cd66abedf8b28ec9a32"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

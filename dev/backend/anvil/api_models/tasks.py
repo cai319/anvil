@@ -186,6 +186,9 @@ class RoleEvaluationOut(ApiModel):
     insufficient_evidence: bool = False
     breakdown: dict = Field(default_factory=dict)
     evidence: dict = Field(default_factory=dict)
+    # #339: `pinned` / `unpinned` attribution; unpinned rows are diagnostic
+    # only and excluded from aggregates.
+    role_snapshot_status: str | None = None
     # Human calibration stays separate from the system score (REE-HUMAN-7).
     human_annotation: RoleEvaluationAnnotationOut | None = None
     human_score: float | None = None

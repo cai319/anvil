@@ -24,6 +24,7 @@ from . import role_eval_common as common
 from . import role_evaluation_aggregation as aggregation
 from . import role_evaluation_planner as planner_policy
 from . import role_evaluation_scope as scope
+from . import role_space
 
 logger = logging.getLogger("anvil.role_evaluation")
 
@@ -347,10 +348,62 @@ def _role_space_version(conn: sqlite3.Connection, facts: dict) -> int | None:
     return int(row["version"]) if row is not None else None
 
 
+def _evaluation_snapshot_status(conn: sqlite3.Connection, facts: dict) -> str:
+    """Whether this evaluation can be attributed to a published snapshot.
+
+    An evaluation is evidence only when the final workflow was pinned and every
+    run it scores was itself pinned. Legacy workflows (no fixed map), explicit
+    unpinned role entries, and pre-#337 runs are marked ``unpinned`` so the
+    read models can exclude them without deleting the diagnostic row.
+    """
+    workflow_id = facts.get("workflow_id")
+    workflow_pinned = False
+    if workflow_id:
+        row = conn.execute(
+            "SELECT role_snapshot_map, role_snapshot_status FROM workflows "
+            "WHERE id=?", (str(workflow_id),)).fetchone()
+        if row is None:
+            return role_space.SNAPSHOT_UNPINNED
+        status = row["role_snapshot_status"]
+        if status is None:
+            snapshot_map = common.loads(row["role_snapshot_map"], None)
+            status = role_space.workflow_snapshot_status(snapshot_map)
+        if status != role_space.SNAPSHOT_PINNED:
+            return role_space.SNAPSHOT_UNPINNED
+        workflow_pinned = True
+
+    run_ids = sorted({str(step["run_id"]) for step in facts.get("steps") or []
+                      if step.get("run_id")})
+    if not run_ids and facts.get("policy_kind") == scope.POLICY_PLANNER:
+        row = conn.execute(
+            "SELECT id FROM runs WHERE task_id=? AND role_slug=? "
+            "AND stage='planning' "
+            "ORDER BY COALESCE(started_at, '') DESC, rowid DESC LIMIT 1",
+            (str(facts.get("task_id") or ""),
+             str(facts.get("role_slug") or ""))).fetchone()
+        if row is not None:
+            run_ids = [str(row["id"])]
+    if run_ids:
+        marks = ",".join("?" * len(run_ids))
+        statuses = {
+            str(row["id"]): str(row["role_snapshot_status"] or "")
+            for row in conn.execute(
+                f"SELECT id, role_snapshot_status FROM runs WHERE id IN "
+                f"({marks})", run_ids).fetchall()}
+        if (len(statuses) == len(run_ids)
+                and all(status == role_space.SNAPSHOT_PINNED
+                        for status in statuses.values())):
+            return role_space.SNAPSHOT_PINNED
+        return role_space.SNAPSHOT_UNPINNED
+    return (role_space.SNAPSHOT_PINNED if workflow_pinned
+            else role_space.SNAPSHOT_UNPINNED)
+
+
 def _store(conn: sqlite3.Connection, *, task_id: str, role_slug: str,
            completion_key: str, terminal_status: str,
            policy_kind: str, result: dict,
-           role_space_version: int | None) -> dict:
+           role_space_version: int | None,
+           role_snapshot_status: str) -> dict:
     existing = conn.execute(
         "SELECT * FROM role_evaluations WHERE task_id=? AND role_slug=? "
         "AND completion_key=? AND policy_version=?",
@@ -362,14 +415,15 @@ def _store(conn: sqlite3.Connection, *, task_id: str, role_slug: str,
         "INSERT OR IGNORE INTO role_evaluations ("
         "id, task_id, role_slug, completion_key, completion_status, "
         "policy_kind, policy_version, status, system_score, system_confidence, "
-        "breakdown_json, evidence_json, role_space_version, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "breakdown_json, evidence_json, role_space_version, "
+        "role_snapshot_status, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (evaluation_id, task_id, role_slug, completion_key, terminal_status,
          policy_kind, POLICY_VERSION, result["status"], result["system_score"],
          result["system_confidence"],
          json.dumps(result["breakdown"], ensure_ascii=False, sort_keys=True),
          json.dumps(result["evidence"], ensure_ascii=False, sort_keys=True),
-         role_space_version, now_iso()))
+         role_space_version, role_snapshot_status, now_iso()))
     row = conn.execute(
         "SELECT * FROM role_evaluations WHERE task_id=? AND role_slug=? "
         "AND completion_key=? AND policy_version=?",
@@ -442,12 +496,19 @@ def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
                 result = (score_fn(conn, facts)
                           if facts.get("status") == scope.STATUS_OK
                           else insufficient_fn(facts))
+                # #339: an unpinned evaluation keeps its diagnostic row but
+                # gets no version attribution, so it can never feed evidence.
+                snapshot_status = _evaluation_snapshot_status(conn, facts)
+                role_space_version = (
+                    _role_space_version(conn, facts)
+                    if snapshot_status == role_space.SNAPSHOT_PINNED else None)
                 stored.append(_store(
                     conn, task_id=task_id, role_slug=role_slug,
                     completion_key=completion_key,
                     terminal_status=terminal_status,
                     policy_kind=policy_kind, result=result,
-                    role_space_version=_role_space_version(conn, facts)))
+                    role_space_version=role_space_version,
+                    role_snapshot_status=snapshot_status))
             except Exception:  # noqa: BLE001 — one role must not block the rest
                 logger.exception(
                     "role evaluation failed task=%s role=%s key=%s",
@@ -665,7 +726,9 @@ def _human_override(conn: sqlite3.Connection, role_slug: str,
         "SELECT a.evaluation_id, a.rater, a.kind, a.score, a.created_at, "
         "e.system_score FROM role_evaluation_annotations a "
         "JOIN role_evaluations e ON e.id = a.evaluation_id "
-        "WHERE e.role_slug=?")
+        "WHERE e.role_slug=? "
+        "AND (e.role_snapshot_status IS NULL "
+        "OR e.role_snapshot_status != 'unpinned')")
     params: list[Any] = [role_slug]
     if since:
         sql += " AND e.created_at >= ?"
@@ -720,7 +783,13 @@ def for_role(conn: sqlite3.Connection, role_slug: str, *,
         sql += " AND created_at <= ?"
         params.append(until)
     sql += " ORDER BY created_at ASC, rowid ASC"
-    rows = _rows(conn, sql, params)
+    all_rows = _rows(conn, sql, params)
+    # #339: exclude unpinned/migration samples at the query seam; the rows stay
+    # available for per-task diagnosis.
+    rows = [row for row in all_rows
+            if str(row.get("role_snapshot_status") or "")
+            != role_space.SNAPSHOT_UNPINNED]
+    excluded_unpinned = len(all_rows) - len(rows)
 
     summary = _score_summary(rows)
     grouped: dict[str, list[dict]] = {}
@@ -733,6 +802,7 @@ def for_role(conn: sqlite3.Connection, role_slug: str, *,
         "since": since,
         "until": until,
         **summary,
+        "excluded_unpinned": excluded_unpinned,
         "insufficient_sample": summary["n"] < 5,
         "by_policy_kind": {
             kind: _score_summary(kind_rows)
@@ -762,6 +832,7 @@ def rsi_evidence_block(conn: sqlite3.Connection, role_slug: str) -> dict:
         "distribution": aggregate["distribution"],
         "insufficient": aggregate["insufficient"],
         "low_confidence": aggregate["low_confidence"],
+        "excluded_unpinned": aggregate["excluded_unpinned"],
         "insufficient_sample": aggregate["insufficient_sample"],
         "by_policy_kind": aggregate["by_policy_kind"],
         "human_override": aggregate["human_override"],
