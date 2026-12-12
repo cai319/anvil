@@ -466,20 +466,38 @@ def preempt(conn: sqlite3.Connection, role: str, *, reason: str = "task wake") -
 def soak_check(conn: sqlite3.Connection, role: str, version: int, *,
                baseline_version: int | None = None,
                min_runs: int = 5, noise: float = 0.05) -> dict:
-    """Regression check for the SOAKING window; auto-rollback to a prior version."""
+    """Regression check for the SOAKING window.
+
+    Automatic rollback targets the snapshot bound when the watched release was
+    published, and re-checks the publish pointer first: if a later release has
+    already won, this stale check holds instead of overwriting it (#340).
+    ``baseline_version`` is retained for legacy callers only; a bound target
+    always takes precedence.
+    """
     if not enabled() or not bool(getattr(config, "ROLE_RSI_AUTO_ROLLBACK", False)):
         return {"action": "hold", "reason": "disabled"}
     from . import role_space
-    if baseline_version is None:
-        row = conn.execute(
-            "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
-            "AND version<? AND status != 'deleted' ORDER BY version DESC LIMIT 1",
-            (role, version)).fetchone()
-        if row is None:
-            return {"action": "hold", "reason": "no baseline"}
-        baseline_version = int(row["version"])
-    current = role_space.actual_performance(conn, role, version)
-    baseline = role_space.actual_performance(conn, role, baseline_version)
+    pointer = role_space._publish_pointer(conn, role)
+    if pointer is None:
+        return {"action": "hold", "reason": "no publish pointer"}
+    watched = int(version)
+    if int(pointer["version"]) != watched:
+        # A later release is the current execution fact. A stale check must
+        # never roll it back.
+        return {"action": "hold", "reason": "pointer_changed",
+                "watched_version": watched,
+                "pointer_version": int(pointer["version"])}
+    target_version = pointer.get("rollback_version")
+    if target_version is None and baseline_version is not None:
+        # Legacy explicit target (no publish-time binding available). The
+        # pointer re-check above and the CAS below still guard against a later
+        # release.
+        target_version = int(baseline_version)
+    if target_version is None:
+        return {"action": "hold", "reason": "no rollback target"}
+    target_version = int(target_version)
+    current = role_space.actual_performance(conn, role, watched)
+    baseline = role_space.actual_performance(conn, role, target_version)
     if current["runs"] < min_runs or baseline["runs"] < min_runs:
         return {"action": "hold", "reason": "insufficient_data",
                 "current": current, "baseline": baseline}
@@ -492,16 +510,28 @@ def soak_check(conn: sqlite3.Connection, role: str, version: int, *,
     if not regressed:
         return {"action": "hold", "reason": "stable",
                 "current": current, "baseline": baseline}
-    role_space.switch(conn, role, baseline_version)
+    try:
+        role_space.rollback(
+            conn, role, target_version, actor="rsi",
+            expected_version=watched, reason="soak_regression")
+    except role_space.PublishConflict:
+        # Lost a race with a later release; never overwrite it.
+        return {"action": "hold", "reason": "pointer_changed",
+                "watched_version": watched}
+    except ValueError:
+        # The bound target is missing/corrupt (for example GC'd); hold rather
+        # than crash the scheduler.
+        return {"action": "hold", "reason": "rollback_target_unavailable",
+                "to_version": target_version}
     ledger.emit(
         conn, "rsi.auto_rollback", actor_type="system", actor="rsi",
-        payload={"role": role, "from_version": version,
-                 "to_version": baseline_version,
+        payload={"role": role, "from_version": watched,
+                 "to_version": target_version,
                  "current": current, "baseline": baseline,
                  "noise": noise})
     conn.commit()
-    return {"action": "rolled_back", "from_version": version,
-            "to_version": baseline_version,
+    return {"action": "rolled_back", "from_version": watched,
+            "to_version": target_version,
             "current": current, "baseline": baseline}
 
 

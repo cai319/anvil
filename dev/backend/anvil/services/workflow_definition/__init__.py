@@ -85,5 +85,6 @@ from .slice_plan import (  # noqa: F401
 )
 from .create import (  # noqa: F401
     terminate_running_workflows, _terminate_running_workflow,
+    pause_workflow, terminate_workflow,
     _clear_restarted_slice_contexts, create_workflow, _create_workflow_locked,
 )

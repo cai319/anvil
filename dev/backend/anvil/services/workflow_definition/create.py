@@ -50,6 +50,68 @@ def terminate_running_workflows(conn: sqlite3.Connection, task_id: str,
         return len(rows)
 
 
+def pause_workflow(conn: sqlite3.Connection, workflow_id: str, *,
+                   reason: str, actor: str = "human") -> dict:
+    """Pause one workflow by suspending its executing runs.
+
+    The workflow stays ``running`` and its persisted ``role -> snapshot`` map is
+    never touched: pausing contains a critically bad release without silently
+    switching in-flight versions (#340). A paused run is not auto-recoverable;
+    a human must restart or terminate the workflow explicitly.
+    """
+    row = conn.execute(
+        "SELECT task_id, status FROM workflows WHERE id=?",
+        (workflow_id,)).fetchone()
+    if row is None:
+        raise LookupError(f"workflow not found: {workflow_id}")
+    from ... import run_status
+    from .. import runs as runs_service
+    paused: list[str] = []
+    with workflow_lifecycle_lock(
+            conn, row["task_id"], required=True, wait_seconds=2.0):
+        for run_row in conn.execute(
+                "SELECT id FROM runs WHERE workflow_id=? AND status IN ("
+                + run_status.sql_placeholders(
+                    run_status.EXECUTING_RUN_STATUSES) + ")",
+                (workflow_id, *run_status.EXECUTING_RUN_STATUSES)).fetchall():
+            if runs_service.set_status(
+                    conn, run_row["id"], "suspended", commit=False,
+                    suspend_kind=runs_service.SUSPEND_WORKFLOW_PAUSED,
+                    from_statuses=run_status.EXECUTING_RUN_STATUSES):
+                paused.append(run_row["id"])
+        ledger.emit_audit(
+            conn, role_slug=None, task_id=row["task_id"],
+            action="workflow.pause",
+            payload={"workflow_id": workflow_id, "task_id": row["task_id"],
+                     "paused_runs": paused, "reason": reason, "actor": actor})
+        conn.commit()
+    return {"workflow_id": workflow_id, "task_id": row["task_id"],
+            "paused_runs": paused, "status": row["status"]}
+
+
+def terminate_workflow(conn: sqlite3.Connection, workflow_id: str, *,
+                       reason: str, actor: str = "human") -> dict:
+    """Terminate one running workflow; its version map stays fixed (#340)."""
+    row = conn.execute(
+        "SELECT task_id, status FROM workflows WHERE id=?",
+        (workflow_id,)).fetchone()
+    if row is None:
+        raise LookupError(f"workflow not found: {workflow_id}")
+    with workflow_lifecycle_lock(
+            conn, row["task_id"], required=True, wait_seconds=2.0):
+        terminated = _terminate_running_workflow(
+            conn, workflow_id, reason, now_iso())
+        ledger.emit_audit(
+            conn, role_slug=None, task_id=row["task_id"],
+            action="workflow.terminate",
+            payload={"workflow_id": workflow_id, "task_id": row["task_id"],
+                     "terminated": bool(terminated), "reason": reason,
+                     "actor": actor})
+        conn.commit()
+    return {"workflow_id": workflow_id, "task_id": row["task_id"],
+            "terminated": bool(terminated)}
+
+
 def _terminate_running_workflow(conn: sqlite3.Connection, wid: str, reason: str,
                                 now: str) -> bool:
     """终止一次执行但保留其 workflow/step/run 历史。终态 workflow 不可再终止。

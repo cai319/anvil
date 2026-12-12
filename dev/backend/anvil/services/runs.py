@@ -921,6 +921,9 @@ SUSPEND_WAITING_HUMAN = "waiting_human"
 SUSPEND_ENVIRONMENT = "environment"
 SUSPEND_SYSTEM_RESTART = "system_restart"
 SUSPEND_IDLE = "idle"
+# #340: an operator paused this workflow's execution; it must not be resumed
+# automatically by the watchdog.
+SUSPEND_WORKFLOW_PAUSED = "workflow_paused"
 
 
 def _slice_has_pending_decision(conn: sqlite3.Connection, run: dict) -> bool:
@@ -986,7 +989,8 @@ def suspended_auto_recoverable(conn: sqlite3.Connection, run: dict) -> bool:
     """
     if _slice_has_pending_decision(conn, run):
         return False
-    if suspend_kind_for(conn, run) == SUSPEND_WAITING_HUMAN:
+    if suspend_kind_for(conn, run) in (
+            SUSPEND_WAITING_HUMAN, SUSPEND_WORKFLOW_PAUSED):
         return False
     if _legacy_waiting_for_human(conn, run):
         return False
