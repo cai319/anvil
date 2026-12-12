@@ -1,0 +1,433 @@
+"""Shadow role execution evaluation (REE-COMPLETE / REE-SCORE / REE-PERSIST).
+
+At a task terminal event (``done`` / ``closed``) this module computes one
+deterministic executor score per evidence-backed role, from engine facts only,
+and appends it to ``role_evaluations``. It never writes task/workflow state,
+never blocks completion, and never feeds soak / promotion / readiness.
+
+Ticket 03 scope: executor policy only (weights 35/25/20/10/10). Aggregation and
+planner policies are later phases; roles resolved to those kinds are skipped,
+not scored with the wrong policy.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import uuid
+from typing import Any
+
+from .. import config
+from ..util import now_iso
+from . import role_evaluation_scope as scope
+
+logger = logging.getLogger("anvil.role_evaluation")
+
+POLICY_VERSION = "ree-v1"
+
+SCORED = "scored"
+
+#: Executor dimension weights (REE-SCORE-2); stored on every row, fixed in code.
+EXECUTOR_WEIGHTS: dict[str, float] = {
+    "own_step_acceptance": 0.35,
+    "first_pass": 0.25,
+    "process_stability": 0.20,
+    "review_quality": 0.10,
+    "cost": 0.10,
+}
+
+NEUTRAL_REVIEW = 0.6
+NEUTRAL_COST = 0.6
+LOW_CONFIDENCE_THRESHOLD = 0.4
+
+_EXCLUDED_ROLES = frozenset({"", "human", "system", "workflow"})
+
+
+def enabled() -> bool:
+    return bool(getattr(config, "ROLE_EVALUATION_ENABLED", False))
+
+
+def _loads(raw: Any, default):
+    try:
+        value = json.loads(raw or "")
+    except (TypeError, ValueError):
+        return default
+    return value if isinstance(value, type(default)) else default
+
+
+def _rows(conn: sqlite3.Connection, sql: str, params=()) -> list[dict]:
+    return [dict(row) for row in conn.execute(sql, params).fetchall()]
+
+
+# ---------------------------------------------------------------------------
+# Candidate roles
+# ---------------------------------------------------------------------------
+
+def _final_workflow_id(conn: sqlite3.Connection, task_id: str) -> str | None:
+    row = conn.execute(
+        "SELECT id FROM workflows WHERE task_id=? AND status='done' "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
+    if row is None:
+        row = conn.execute(
+            "SELECT id FROM workflows WHERE task_id=? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (task_id,)).fetchone()
+    return str(row["id"]) if row is not None else None
+
+
+def _candidate_roles(conn: sqlite3.Connection, task_id: str) -> list[str]:
+    """Roles with a reason to be evaluated at this task's terminal event.
+
+    Evidence-backed executor roles own steps in the final accepted workflow.
+    Task-level participants (assignee / assignees / planner) are included so a
+    missing step is reported as ``insufficient_evidence`` rather than silently
+    dropped.
+    """
+    task = conn.execute(
+        "SELECT id, assignee, planner FROM tasks WHERE id=?", (task_id,)
+    ).fetchone()
+    if task is None:
+        return []
+    roles: set[str] = set()
+    for value in (task["assignee"], task["planner"]):
+        if value:
+            roles.add(str(value))
+    roles.update(
+        str(row["role_slug"]) for row in conn.execute(
+            "SELECT role_slug FROM task_assignees WHERE task_id=?",
+            (task_id,)).fetchall() if row["role_slug"])
+    workflow_id = _final_workflow_id(conn, task_id)
+    if workflow_id:
+        roles.update(
+            str(row["role_slug"]) for row in conn.execute(
+                "SELECT DISTINCT role_slug FROM workflow_steps "
+                "WHERE workflow_id=?", (workflow_id,)).fetchall()
+            if row["role_slug"])
+    return sorted(role for role in roles if role not in _EXCLUDED_ROLES)
+
+
+# ---------------------------------------------------------------------------
+# Executor policy
+# ---------------------------------------------------------------------------
+
+def _percentile(sorted_values: list[int], fraction: float) -> float | None:
+    if not sorted_values:
+        return None
+    if len(sorted_values) == 1:
+        return float(sorted_values[0])
+    position = (len(sorted_values) - 1) * fraction
+    lower = int(position)
+    upper = min(lower + 1, len(sorted_values) - 1)
+    if lower == upper:
+        return float(sorted_values[lower])
+    weight = position - lower
+    return sorted_values[lower] + (sorted_values[upper] - sorted_values[lower]) * weight
+
+
+def _role_approved_token_samples(conn: sqlite3.Connection,
+                                 role_slug: str) -> list[int]:
+    """Tokens per approved step run for a role (role-wide cost baseline)."""
+    rows = conn.execute(
+        "SELECT COALESCE(SUM(tu.input_tokens + tu.output_tokens + "
+        "tu.cache_read_tokens + tu.cache_creation_tokens), 0) AS tokens "
+        "FROM workflow_steps ws JOIN token_usage tu ON tu.run_id = ws.run_id "
+        "WHERE ws.role_slug=? AND ws.status='approved' AND ws.run_id IS NOT NULL "
+        "GROUP BY ws.run_id", (role_slug,)).fetchall()
+    return sorted(int(row["tokens"] or 0) for row in rows
+                  if int(row["tokens"] or 0) > 0)
+
+
+def _cost_normalized(conn: sqlite3.Connection, role_slug: str,
+                     steps: list[dict]) -> tuple[float, dict]:
+    approved = [step for step in steps
+                if step.get("status") == "approved" and int(step.get("tokens") or 0) > 0]
+    if not approved:
+        return NEUTRAL_COST, {"samples": 0, "tiers": []}
+    samples = _role_approved_token_samples(conn, role_slug)
+    if not samples:
+        return NEUTRAL_COST, {"samples": 0, "tiers": []}
+    p50 = _percentile(samples, 0.50)
+    p75 = _percentile(samples, 0.75)
+    p90 = _percentile(samples, 0.90)
+    tiers: list[float] = []
+    for step in approved:
+        tokens = int(step.get("tokens") or 0)
+        if tokens <= (p50 or 0):
+            tier = 1.0
+        elif tokens <= (p75 or 0):
+            tier = 0.8
+        elif tokens <= (p90 or 0):
+            tier = 0.5
+        else:
+            tier = 0.3
+        tiers.append(tier)
+    return round(sum(tiers) / len(tiers), 4), {
+        "samples": len(samples), "tiers": tiers,
+        "p50": p50, "p75": p75, "p90": p90,
+    }
+
+
+def _dimension(name: str, weight: float, raw: float, normalized: float,
+               evidence: dict) -> dict:
+    normalized = max(0.0, min(1.0, float(normalized)))
+    return {
+        "dimension": name,
+        "weight": weight,
+        "raw": round(float(raw), 4),
+        "normalized": round(normalized, 4),
+        "contribution": round(weight * normalized, 4),
+        "evidence": evidence,
+    }
+
+
+def _executor_policy(conn: sqlite3.Connection, facts: dict) -> dict:
+    totals = facts["totals"]
+    failures = facts["failures"]
+    reviews = facts["reviews"]
+    steps = facts["steps"]
+
+    owned = int(totals.get("owned") or 0)
+    approved = int(totals.get("approved") or 0)
+    first_pass = int(totals.get("first_pass") or 0)
+    rework_steps = int(totals.get("rework_steps") or 0)
+
+    acceptance_raw = approved / owned if owned else 0.0
+    first_pass_raw = first_pass / approved if approved else 0.0
+    stability_raw = max(
+        0.0,
+        1.0 - 0.5 * float(failures.get("role_failure_rate") or 0.0)
+        - 0.15 * rework_steps)
+    review_total = int(reviews.get("total") or 0)
+    review_rejected = int(reviews.get("rejected") or 0)
+    review_raw = (1.0 - review_rejected / review_total
+                  if review_total else NEUTRAL_REVIEW)
+    cost_raw, cost_evidence = _cost_normalized(
+        conn, str(facts["role_slug"]), steps)
+
+    dimensions = [
+        _dimension(
+            "own_step_acceptance", EXECUTOR_WEIGHTS["own_step_acceptance"],
+            acceptance_raw, acceptance_raw,
+            {"approved": approved, "owned": owned}),
+        _dimension(
+            "first_pass", EXECUTOR_WEIGHTS["first_pass"],
+            first_pass_raw, first_pass_raw,
+            {"first_pass": first_pass, "approved": approved}),
+        _dimension(
+            "process_stability", EXECUTOR_WEIGHTS["process_stability"],
+            stability_raw, stability_raw,
+            {"role_failure_rate": failures.get("role_failure_rate"),
+             "rework_steps": rework_steps,
+             "denominator": failures.get("denominator")}),
+        _dimension(
+            "review_quality", EXECUTOR_WEIGHTS["review_quality"],
+            review_raw, review_raw,
+            {"total": review_total, "rejected": review_rejected}),
+        _dimension(
+            "cost", EXECUTOR_WEIGHTS["cost"],
+            cost_raw, cost_raw, cost_evidence),
+    ]
+    raw_score = sum(d["contribution"] for d in dimensions)
+    system_score = round(max(1.0, min(5.0, 1.0 + 4.0 * raw_score)), 1)
+
+    reviewed_steps = sum(
+        1 for step in steps if int((step.get("reviews") or {}).get("total") or 0))
+    review_coverage = reviewed_steps / owned if owned else 0.0
+    confidence = (min(1.0, owned / 4.0)
+                  * (0.6 + 0.4 * review_coverage)) if owned else 0.0
+
+    breakdown = {
+        "policy_kind": scope.POLICY_EXECUTOR,
+        "policy_version": POLICY_VERSION,
+        "weights": dict(EXECUTOR_WEIGHTS),
+        "dimensions": dimensions,
+        "insufficient_reasons": [],
+    }
+    evidence = {
+        "policy_version": POLICY_VERSION,
+        "workflow_id": facts.get("workflow_id"),
+        "owned_steps": list(facts.get("owned_steps") or []),
+        "step_evidence": [{
+            "step_id": step.get("step_id"),
+            "status": step.get("status"),
+            "rework_count": step.get("rework_count"),
+            "tokens": step.get("tokens"),
+            "reviews": {
+                "total": (step.get("reviews") or {}).get("total"),
+                "approved": (step.get("reviews") or {}).get("approved"),
+                "rejected": (step.get("reviews") or {}).get("rejected"),
+            },
+            "failure": step.get("failure"),
+        } for step in steps],
+        "reviews": dict(reviews),
+        "failures": dict(failures),
+        "tokens": facts.get("tokens"),
+        "task_context": dict(facts.get("task_context") or {}),
+    }
+    return {
+        "status": SCORED,
+        "system_score": system_score,
+        "system_confidence": round(confidence, 4),
+        "breakdown": breakdown,
+        "evidence": evidence,
+    }
+
+
+def _insufficient_result(facts: dict) -> dict:
+    return {
+        "status": scope.INSUFFICIENT_EVIDENCE,
+        "system_score": None,
+        "system_confidence": 0.0,
+        "breakdown": {
+            "policy_kind": facts.get("policy_kind"),
+            "policy_version": POLICY_VERSION,
+            "weights": dict(EXECUTOR_WEIGHTS),
+            "dimensions": [],
+            "insufficient_reasons": list(
+                facts.get("insufficient_reasons") or []),
+        },
+        "evidence": {
+            "policy_version": POLICY_VERSION,
+            "workflow_id": facts.get("workflow_id"),
+            "owned_steps": list(facts.get("owned_steps") or []),
+            "task_context": dict(facts.get("task_context") or {}),
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Store
+# ---------------------------------------------------------------------------
+
+def _store(conn: sqlite3.Connection, *, task_id: str, role_slug: str,
+           completion_key: str, terminal_status: str,
+           policy_kind: str, result: dict) -> dict:
+    existing = conn.execute(
+        "SELECT * FROM role_evaluations WHERE task_id=? AND role_slug=? "
+        "AND completion_key=? AND policy_version=?",
+        (task_id, role_slug, completion_key, POLICY_VERSION)).fetchone()
+    if existing is not None:
+        return _render(dict(existing))
+    evaluation_id = uuid.uuid4().hex
+    conn.execute(
+        "INSERT OR IGNORE INTO role_evaluations ("
+        "id, task_id, role_slug, completion_key, completion_status, "
+        "policy_kind, policy_version, status, system_score, system_confidence, "
+        "breakdown_json, evidence_json, role_space_version, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)",
+        (evaluation_id, task_id, role_slug, completion_key, terminal_status,
+         policy_kind, POLICY_VERSION, result["status"], result["system_score"],
+         result["system_confidence"],
+         json.dumps(result["breakdown"], ensure_ascii=False, sort_keys=True),
+         json.dumps(result["evidence"], ensure_ascii=False, sort_keys=True),
+         now_iso()))
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM role_evaluations WHERE task_id=? AND role_slug=? "
+        "AND completion_key=? AND policy_version=?",
+        (task_id, role_slug, completion_key, POLICY_VERSION)).fetchone()
+    if row is None:  # pragma: no cover - INSERT OR IGNORE always resolves a row
+        raise RuntimeError("role evaluation insert did not persist")
+    return _render(dict(row))
+
+
+def _render(row: dict) -> dict:
+    row["evaluation_id"] = row.pop("id")
+    row["breakdown"] = _loads(row.pop("breakdown_json", "{}"), {})
+    row["evidence"] = _loads(row.pop("evidence_json", "{}"), {})
+    row["insufficient_evidence"] = (
+        str(row.get("status")) == scope.INSUFFICIENT_EVIDENCE)
+    row["low_confidence"] = (
+        float(row.get("system_confidence") or 0.0) < LOW_CONFIDENCE_THRESHOLD)
+    return row
+
+
+def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
+                  completion_key: str, terminal_status: str) -> list[dict]:
+    """Idempotently compute system evaluations for evidence-backed roles.
+
+    ``completion_key`` is explicit and stable per terminal event (reopen + a
+    second completion produces a different key and a new row). This function is
+    best-effort: a single role's failure is logged and skipped, and callers
+    additionally wrap the whole call so completion is never blocked.
+
+    Ticket 03 implements the executor policy only. Aggregation and planner
+    roles are skipped entirely (no row): the table is append-only keyed by
+    ``(task, role, completion_key, policy_version)``, so an immutable
+    placeholder row would block tickets 04/05 from writing the real scored row
+    under ``ree-v1``. They remain intentionally absent until their policy
+    tickets land.
+    """
+    if not enabled():
+        return []
+    if terminal_status not in ("done", "closed"):
+        raise ValueError(f"unsupported terminal status: {terminal_status!r}")
+    if not completion_key:
+        raise ValueError("completion_key is required")
+    stored: list[dict] = []
+    for role_slug in _candidate_roles(conn, task_id):
+        try:
+            facts = scope.episode_facts(conn, task_id, role_slug)
+            if facts.get("policy_kind") != scope.POLICY_EXECUTOR:
+                # Skip entirely (no placeholder row) so the append-only unique
+                # key stays free for the real aggregation/planner policy in
+                # tickets 04/05.
+                continue
+            result = (_insufficient_result(facts)
+                      if facts.get("status") != scope.STATUS_OK
+                      else _executor_policy(conn, facts))
+            stored.append(_store(
+                conn, task_id=task_id, role_slug=role_slug,
+                completion_key=completion_key, terminal_status=terminal_status,
+                policy_kind=scope.POLICY_EXECUTOR, result=result))
+        except Exception:  # noqa: BLE001 — one role must not block the rest
+            logger.exception(
+                "role evaluation failed task=%s role=%s key=%s",
+                task_id, role_slug, completion_key)
+    return stored
+
+
+def _latest_annotation(conn: sqlite3.Connection,
+                       evaluation_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT id, rater, kind, score, comment, supersedes_id, created_at "
+        "FROM role_evaluation_annotations WHERE evaluation_id=? "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (evaluation_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def for_task(conn: sqlite3.Connection, task_id: str, *,
+             include_closed: bool = True) -> list[dict]:
+    """Read model: latest evaluation per role + latest human annotation.
+
+    Reads historical rows even when the feature flag is off (shadow rollback
+    keeps past records readable).
+    """
+    rows = _rows(
+        conn,
+        "SELECT * FROM role_evaluations WHERE task_id=? "
+        "ORDER BY created_at DESC, rowid DESC", (task_id,))
+    latest: dict[str, dict] = {}
+    for row in rows:
+        if not include_closed and row.get("completion_status") == "closed":
+            continue
+        role = str(row.get("role_slug") or "")
+        if role in latest:
+            continue
+        rendered = _render(dict(row))
+        rendered["human_annotation"] = _latest_annotation(
+            conn, str(rendered["evaluation_id"]))
+        latest[role] = rendered
+    return [latest[role] for role in sorted(latest)]
+
+
+__all__ = [
+    "EXECUTOR_WEIGHTS",
+    "LOW_CONFIDENCE_THRESHOLD",
+    "POLICY_VERSION",
+    "SCORED",
+    "enabled",
+    "evaluate_task",
+    "for_task",
+]

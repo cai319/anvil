@@ -100,7 +100,9 @@
     "candidate_versions",
     "agent_evidence",
     "acceptance_evidence",
-    "evidence_releases"
+    "evidence_releases",
+    "role_evaluations",
+    "role_evaluation_annotations"
   ],
   "schema_version": 1,
   "writers": {
@@ -341,6 +343,47 @@
         "tests/test_v18x_evidence_release.py"
       ],
       "writer": "anvil.services.evidence_release.release_candidate"
+    },
+    "role_evaluations": {
+      "columns": [
+        "status",
+        "system_score",
+        "system_confidence",
+        "breakdown_json",
+        "evidence_json"
+      ],
+      "fact": "append-only shadow system evaluation (scored | insufficient_evidence) per (task, role, completion_key, policy_version)",
+      "guard": "INSERT OR IGNORE under UNIQUE(task_id, role_slug, completion_key, policy_version); never UPDATE; reopen + recompletion uses a new explicit completion_key",
+      "modules": [
+        "anvil.services.role_evaluation"
+      ],
+      "state_columns": [
+        "status"
+      ],
+      "tests": [
+        "tests/test_role_evaluation.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.role_evaluation.evaluate_task"
+    },
+    "role_evaluation_annotations": {
+      "columns": [
+        "kind",
+        "score",
+        "comment",
+        "supersedes_id"
+      ],
+      "fact": "append-only human calibration annotation; never mutates the system evaluation",
+      "guard": "append-only insert; latest row per rater is the read model value; ticket 03 creates the table but writes no rows",
+      "modules": [
+        "anvil.services.role_evaluation"
+      ],
+      "state_columns": [],
+      "tests": [
+        "tests/test_role_evaluation.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.role_evaluation"
     },
     "gate_packets": {
       "fact": "HITL gate packet status/packet_id",

@@ -1193,6 +1193,46 @@ CREATE INDEX IF NOT EXISTS idx_task_deliverables_finding
     ON task_deliverables(task_id, finding_id, created_at);
 """
 
+# Role execution evaluation (REE-PERSIST): append-only system evaluations plus
+# append-only human calibration annotations. Created idempotently by
+# ``_migrate_role_evaluations_v1``; no SCHEMA_VERSION bump.
+ROLE_EVALUATIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS role_evaluations (
+    id                 TEXT PRIMARY KEY,
+    task_id            TEXT NOT NULL,
+    role_slug          TEXT NOT NULL,
+    completion_key     TEXT NOT NULL,
+    completion_status  TEXT NOT NULL,          -- done | closed
+    policy_kind        TEXT NOT NULL,          -- executor | aggregation | planner
+    policy_version     TEXT NOT NULL,          -- ree-v1
+    status             TEXT NOT NULL,          -- scored | insufficient_evidence
+    system_score       REAL,                   -- NULL when insufficient
+    system_confidence  REAL NOT NULL DEFAULT 0,
+    breakdown_json     TEXT NOT NULL DEFAULT '{}',
+    evidence_json      TEXT NOT NULL DEFAULT '{}',
+    role_space_version INTEGER,
+    created_at         TEXT NOT NULL,
+    UNIQUE(task_id, role_slug, completion_key, policy_version)
+);
+CREATE INDEX IF NOT EXISTS idx_role_evaluations_role
+    ON role_evaluations(role_slug, created_at);
+CREATE INDEX IF NOT EXISTS idx_role_evaluations_task
+    ON role_evaluations(task_id, created_at);
+
+CREATE TABLE IF NOT EXISTS role_evaluation_annotations (
+    id             TEXT PRIMARY KEY,
+    evaluation_id  TEXT NOT NULL,
+    rater          TEXT NOT NULL,              -- human (auth.role)
+    kind           TEXT NOT NULL,              -- accepted | adjusted | skipped
+    score          INTEGER,                    -- 1..5; NULL for skipped
+    comment        TEXT,
+    supersedes_id  TEXT,
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_role_evaluation_annotations_eval
+    ON role_evaluation_annotations(evaluation_id, created_at);
+"""
+
 # FTS5 is M4 (memory search); create it now if the build supports it, otherwise
 # search degrades to LIKE.
 FTS_SCHEMA = (

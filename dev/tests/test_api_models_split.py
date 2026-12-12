@@ -149,7 +149,10 @@ from anvil import api_models
 # route or model changes.
 # Re-captured for the code-review fixes: typed dry-run/apply/undo-supersede
 # response models (schemas only; no route changes).
-OPENAPI_SHA256 = "bfd474100383c74fda791686fc2d278edd7d456b597d76d0efdd38c5832294ac"
+# Re-captured for ticket 03: additive GET /tasks/{tid}/evaluations with the
+# TaskEvaluationsOut/RoleEvaluationOut schemas; no existing route or model
+# changes.
+OPENAPI_SHA256 = "5b5cfee24a71577709e0617e291dd2cae29e5b45893a9ec937c2b5276cae3d76"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

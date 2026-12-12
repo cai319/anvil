@@ -1,0 +1,27 @@
+"""Read-only role execution evaluation for a task (REE-READ, ticket 03)."""
+from __future__ import annotations
+
+from fastapi import Depends, HTTPException
+
+from ... import services
+from ...api_models import TaskEvaluationsOut
+from ...deps import Auth, get_auth, get_db
+from .. import access
+from ._core import router
+
+
+@router.get("/{tid}/evaluations", response_model=TaskEvaluationsOut)
+def get_task_evaluations(tid: str, conn=Depends(get_db),
+                         auth: Auth = Depends(get_auth)):
+    """System execution evaluations per role; human or task role self."""
+    access.assert_task_read(conn, auth, tid)
+    if services.tasks.get(conn, tid) is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    from ...services import role_evaluation
+    evaluations = role_evaluation.for_task(conn, tid)
+    return {
+        "task_id": tid,
+        "enabled": role_evaluation.enabled(),
+        "count": len(evaluations),
+        "evaluations": evaluations,
+    }
