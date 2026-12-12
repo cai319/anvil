@@ -257,6 +257,22 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="evolution",
     ),
     FeatureFlag(
+        key="role_evaluation_ui",
+        attr="ROLE_EVALUATION_UI",
+        title="角色执行评分（只读 UI）",
+        summary="任务详情在 done/closed 时展示各角色的系统执行评分、置信度与证据。",
+        description=(
+            "开启后：done/closed 任务详情页显示只读的「执行评分」卡片，"
+            "按角色展示系统分、置信度、policy kind、可展开的 breakdown 与证据链接；"
+            "证据不足的角色显示 insufficient_evidence，不显示 0 分。"
+            "只读，不提供人工校准入口，也不改变评审/任务状态。"
+            "关闭后：卡片和评分请求都不出现，页面行为不变；"
+            "已有评分记录仍可通过只读 API 读取。"
+            "与 ANVIL_ROLE_EVALUATION（计算开关）相互独立：关闭计算不会删除历史评分。"
+        ),
+        category="evolution",
+    ),
+    FeatureFlag(
         key="role_rsi_auto_rollback",
         attr="ROLE_RSI_AUTO_ROLLBACK",
         title="RSI SOAKING 自动回滚",

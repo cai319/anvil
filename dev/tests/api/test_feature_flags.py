@@ -45,6 +45,19 @@ async def test_feature_flags_default_toggle_and_reset(client):
     assert missing.status_code == 404
 
 
+def test_role_evaluation_ui_flag_defaults_off(tmp_path):
+    """Phase 2 read-only UI ships dark unless explicitly enabled."""
+    conn = connect(str(tmp_path / "flags.db"))
+    try:
+        flags = {flag["key"]: flag for flag in features.list_flags(conn)}
+        flag = flags["role_evaluation_ui"]
+        assert flag["default"] is False
+        assert flag["value"] is False
+        assert flag["category"] == "evolution"
+    finally:
+        conn.close()
+
+
 async def test_enabling_acceptance_step_installs_builtin_template(client, app):
     changed = await client.put(
         f"{API}/features/acceptance_step",

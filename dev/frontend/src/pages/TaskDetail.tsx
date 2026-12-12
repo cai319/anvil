@@ -8,6 +8,7 @@ import { GateReviewDrawer } from "../components/GateReviewDrawer";
 import { TaskDetailHeader } from "./taskDetail/TaskDetailHeader";
 import { TaskChatPanel } from "./taskDetail/TaskChatPanel";
 import { TaskDeliverablesPanel } from "./taskDetail/TaskDeliverablesPanel";
+import { TaskEvaluationCard } from "./taskDetail/TaskEvaluationCard";
 import { TaskWorkflowPanel } from "./taskDetail/TaskWorkflowPanel";
 import { useTaskDetailData } from "./taskDetail/useTaskDetailData";
 import { isTerminalTaskStatus } from "./taskDetail/taskRefreshPlan";
@@ -42,6 +43,10 @@ export function TaskDetail({ id }: { id: string }) {
       )}
       <TaskDetailHeader model={model.headerModel} />
       {revisionNotice && <p className="error task-inline-error">{revisionNotice}</p>}
+
+      {isTerminalTaskStatus(task.status) && (
+        <TaskEvaluationCard taskId={id} roles={model.roles} />
+      )}
 
       <div className={`task-tab-body ${tab === "chat" ? "is-chat" : ""} ${tab === "workflow" ? "is-workflow" : ""} ${tab === "findings" ? "is-findings" : ""} ${tab === "deliverables" ? "is-deliverables" : ""}`}>
       {tab === "findings" && task.issue_board_enabled && (
