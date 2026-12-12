@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from fastapi import Depends, HTTPException
 
+from .. import config
 from ..api_models import ContractRouter, RoleEvaluationAnnotationOut
 from ..deps import Auth, get_db, require_human
 from ..services import role_evaluation
@@ -20,6 +21,9 @@ router = ContractRouter()
 def create_evaluation_annotation(evaluation_id: str, body: dict,
                                  conn=Depends(get_db),
                                  auth: Auth = Depends(require_human)):
+    if not bool(getattr(config, "ROLE_EVALUATION_HUMAN", False)):
+        raise HTTPException(
+            status_code=404, detail="human calibration is disabled")
     try:
         return role_evaluation.annotate(
             conn, evaluation_id,

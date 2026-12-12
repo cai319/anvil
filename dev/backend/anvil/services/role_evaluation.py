@@ -491,6 +491,10 @@ def annotate(conn: sqlite3.Connection, evaluation_id: str, *, kind: str,
         raise AnnotationError("supersedes_id must be a string")
 
     if kind == ANNOTATION_ACCEPTED:
+        if evaluation["system_score"] is None:
+            raise AnnotationError(
+                "accepted annotations require a scored evaluation; "
+                "use adjusted or skipped for insufficient_evidence")
         stored_score = evaluation["system_score"]
     elif kind == ANNOTATION_ADJUSTED:
         if (isinstance(score, bool) or not isinstance(score, int)

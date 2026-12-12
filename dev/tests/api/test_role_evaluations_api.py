@@ -17,6 +17,11 @@ from tests.conftest import API, auth_headers, role_payload, runtime_payload
 pytestmark = pytest.mark.usefixtures("client")
 
 
+@pytest.fixture(autouse=True)
+def _enable_human_calibration(monkeypatch):
+    monkeypatch.setattr(config, "ROLE_EVALUATION_HUMAN", True)
+
+
 def _seed_task(app, tid: str = "T-EVAL", *, assignee: str = "pm",
                task_status: str = "done", completion_status: str = "done",
                policy_kind: str = "executor") -> None:
@@ -141,6 +146,15 @@ async def test_feature_flag_reflects_config(client, monkeypatch):
 
 
 # ---- human calibration annotations (ticket 08) ---------------------------
+
+
+async def test_human_calibration_flag_off_returns_404(client, monkeypatch):
+    monkeypatch.setattr(config, "ROLE_EVALUATION_HUMAN", False)
+    _seed_task(client.app)
+    response = await client.post(
+        f"{API}/evaluations/EV-1/annotations",
+        json={"kind": "accepted"}, headers=auth_headers("human"))
+    assert response.status_code == 404, response.text
 
 
 async def test_human_accepts_system_score(client):

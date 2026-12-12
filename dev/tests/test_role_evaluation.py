@@ -835,6 +835,23 @@ def test_annotation_accepted_copies_system_score(tmp_path):
         conn.close()
 
 
+def test_annotation_accepted_rejects_insufficient_evidence(tmp_path):
+    conn, row = _evaluated_conn(tmp_path, "accepted-insufficient.db")
+    try:
+        conn.execute(
+            "UPDATE role_evaluations SET system_score=NULL, "
+            "status='insufficient_evidence' WHERE id=?",
+            (row["evaluation_id"],))
+        conn.commit()
+        with pytest.raises(role_evaluation.AnnotationError, match="insufficient"):
+            role_evaluation.annotate(
+                conn, row["evaluation_id"], kind="accepted")
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluation_annotations").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
 @pytest.mark.parametrize("score", [1, 3, 5])
 def test_annotation_adjusted_records_human_score(tmp_path, score):
     conn, row = _evaluated_conn(tmp_path, f"adjusted-{score}.db")
