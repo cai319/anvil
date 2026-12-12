@@ -5,9 +5,10 @@ deterministic executor score per evidence-backed role, from engine facts only,
 and appends it to ``role_evaluations``. It never writes task/workflow state,
 never blocks completion, and never feeds soak / promotion / readiness.
 
-Ticket 03 scope: executor policy only (weights 35/25/20/10/10). Aggregation and
-planner policies are later phases; roles resolved to those kinds are skipped,
-not scored with the wrong policy.
+Policies are per role kind: executor (this module, weights 35/25/20/10/10),
+planner (``role_evaluation_planner``, weights 30/25/20/15/10) and
+aggregation/report (``role_evaluation_aggregation``). Unknown kinds are skipped,
+never scored with the wrong policy.
 """
 from __future__ import annotations
 
@@ -19,6 +20,8 @@ from typing import Any
 
 from .. import config
 from ..util import now_iso
+from . import role_evaluation_aggregation as aggregation
+from . import role_evaluation_planner as planner_policy
 from . import role_evaluation_scope as scope
 
 logger = logging.getLogger("anvil.role_evaluation")
@@ -397,12 +400,11 @@ def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
     need the terminal closeout to stay atomic use this and commit themselves;
     every other caller gets an independent commit after the savepoint releases.
 
-    Ticket 03 implements the executor policy only. Aggregation and planner
-    roles are skipped entirely (no row): the table is append-only keyed by
-    ``(task, role, completion_key, policy_version)``, so an immutable
-    placeholder row would block tickets 04/05 from writing the real scored row
-    under ``ree-v1``. They remain intentionally absent until their policy
-    tickets land.
+    Executor, planner and aggregation roles are scored with their own policy.
+    Unknown policy kinds are skipped entirely (no row): the table is append-only
+    keyed by ``(task, role, completion_key, policy_version)``, so an immutable
+    placeholder row would block a later policy from writing the real scored row
+    under ``ree-v1``.
     """
     if not enabled():
         return []
@@ -417,19 +419,30 @@ def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
         for role_slug in _candidate_roles(conn, task_id):
             try:
                 facts = scope.episode_facts(conn, task_id, role_slug)
-                if facts.get("policy_kind") != scope.POLICY_EXECUTOR:
-                    # Skip entirely (no placeholder row) so the append-only
-                    # unique key stays free for the real aggregation/planner
-                    # policy in tickets 04/05.
+                policy_kind = facts.get("policy_kind")
+                if policy_kind == scope.POLICY_PLANNER:
+                    result = (planner_policy.insufficient(facts)
+                              if facts.get("status") != scope.STATUS_OK
+                              else planner_policy.score(conn, facts))
+                elif policy_kind == scope.POLICY_AGGREGATION:
+                    result = (
+                        aggregation.aggregation_insufficient_result(facts)
+                        if facts.get("status") != scope.STATUS_OK
+                        else aggregation.aggregation_policy(facts))
+                elif policy_kind == scope.POLICY_EXECUTOR:
+                    result = (_insufficient_result(facts)
+                              if facts.get("status") != scope.STATUS_OK
+                              else _executor_policy(conn, facts))
+                else:
+                    # Unknown policy kind: skip entirely (no placeholder row)
+                    # so the append-only unique key stays free for a later
+                    # policy's real scored row.
                     continue
-                result = (_insufficient_result(facts)
-                          if facts.get("status") != scope.STATUS_OK
-                          else _executor_policy(conn, facts))
                 stored.append(_store(
                     conn, task_id=task_id, role_slug=role_slug,
                     completion_key=completion_key,
                     terminal_status=terminal_status,
-                    policy_kind=scope.POLICY_EXECUTOR, result=result,
+                    policy_kind=policy_kind, result=result,
                     role_space_version=_role_space_version(conn, facts)))
             except Exception:  # noqa: BLE001 — one role must not block the rest
                 logger.exception(

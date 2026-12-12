@@ -179,12 +179,18 @@ def _plan_steps_from_tree(tree: Any, *, limit: int = 200) -> list[dict]:
                     acceptance = step.get("acceptance")
                     if not isinstance(acceptance, list):
                         acceptance = _loads(acceptance, [])
+                    depends_on = step.get("depends_on")
+                    if depends_on is None:
+                        depends_on = step.get("blocked_by")
+                    if not isinstance(depends_on, list):
+                        depends_on = _loads(depends_on, [])
                     out.append({
                         "step_id": str(sid),
                         "title": str(step.get("title") or sid),
                         "role": str(step.get("role") or step.get("role_slug") or ""),
                         "kind": str(step.get("kind") or "task"),
                         "acceptance": acceptance,
+                        "depends_on": [str(dep) for dep in depends_on if dep],
                     })
                 walk(step)
 
@@ -192,8 +198,36 @@ def _plan_steps_from_tree(tree: Any, *, limit: int = 200) -> list[dict]:
     return out
 
 
+def _draft_history(conn: sqlite3.Connection, task_id: str) -> dict:
+    """Plan-draft revision history by status (approved / rejected / ...)."""
+    marks = ",".join("?" * len(_PLAN_DRAFT_KINDS))
+    history = {"total": 0, "approved": 0, "rejected": 0, "pending": 0,
+               "superseded": 0}
+    for row in conn.execute(
+            "SELECT status, COUNT(*) AS n FROM board_drafts WHERE source_task=? "
+            f"AND kind IN ({marks}) GROUP BY status",
+            (task_id, *_PLAN_DRAFT_KINDS)).fetchall():
+        count = int(row["n"] or 0)
+        history["total"] += count
+        status = str(row["status"] or "")
+        if status in history:
+            history[status] += count
+    return history
+
+
+def _executed_steps(workflow_steps: list[dict]) -> list[dict]:
+    return [{
+        "step_id": step.get("step_id"),
+        "role": step.get("role_slug"),
+        "kind": step.get("kind"),
+        "status": step.get("status"),
+        "rework_count": int(step.get("rework_count") or 0),
+    } for step in workflow_steps]
+
+
 def planner_evidence(conn: sqlite3.Connection, task_id: str,
-                     workflow: dict | None, plan_steps: list[dict]) -> dict | None:
+                     workflow: dict | None, plan_steps: list[dict],
+                     workflow_steps: list[dict] | None = None) -> dict | None:
     """Final approved draft/plan artifact for the planner; never a fake step."""
     row = conn.execute(
         "SELECT id, kind, goal, tree_json, status, created_by, created_at, "
@@ -201,29 +235,34 @@ def planner_evidence(conn: sqlite3.Connection, task_id: str,
         "AND kind IN (" + ",".join("?" * len(_PLAN_DRAFT_KINDS)) + ") "
         "ORDER BY COALESCE(decided_at, '') DESC, created_at DESC, rowid DESC "
         "LIMIT 1", (task_id, *_PLAN_DRAFT_KINDS)).fetchone()
-    revision_count = conn.execute(
-        "SELECT COUNT(*) AS n FROM board_drafts WHERE source_task=? AND kind IN ("
-        + ",".join("?" * len(_PLAN_DRAFT_KINDS)) + ")",
-        (task_id, *_PLAN_DRAFT_KINDS)).fetchone()["n"]
+    history = _draft_history(conn, task_id)
+    revision_count = history["total"]
 
     if row is not None:
         draft = dict(row)
         tree = _loads(draft.get("tree_json"), {})
-        return {
-            "source": "draft",
-            "draft_id": draft["id"],
-            "draft_kind": draft["kind"],
-            "goal": draft.get("goal"),
-            "decided_at": draft.get("decided_at"),
-            "revision_count": int(revision_count or 0),
-            "plan_steps": _plan_steps_from_tree(tree),
-            "executed_plan_steps": plan_steps,
-            "workflow_id": (workflow or {}).get("id"),
-        }
+        approved_plan = _plan_steps_from_tree(tree)
+        if approved_plan:
+            return {
+                "source": "draft",
+                "draft_id": draft["id"],
+                "draft_kind": draft["kind"],
+                "goal": draft.get("goal"),
+                "decided_at": draft.get("decided_at"),
+                "revision_count": int(revision_count or 0),
+                "draft_history": history,
+                "plan_steps": approved_plan,
+                "executed_plan_steps": plan_steps,
+                "workflow_steps": _executed_steps(workflow_steps or []),
+                "workflow_id": (workflow or {}).get("id"),
+            }
 
     if workflow is None:
         return None
     definition = _loads(workflow.get("definition_json"), {})
+    workflow_plan = _plan_steps_from_tree(definition)
+    if not workflow_plan:
+        return None
     return {
         "source": "workflow",
         "draft_id": None,
@@ -231,8 +270,10 @@ def planner_evidence(conn: sqlite3.Connection, task_id: str,
         "goal": None,
         "decided_at": None,
         "revision_count": int(revision_count or 0),
-        "plan_steps": _plan_steps_from_tree(definition),
+        "draft_history": history,
+        "plan_steps": workflow_plan,
         "executed_plan_steps": plan_steps,
+        "workflow_steps": _executed_steps(workflow_steps or []),
         "workflow_id": workflow.get("id"),
     }
 
@@ -268,7 +309,7 @@ def role_scope(conn: sqlite3.Connection, task_id: str,
             "submitted_at": step.get("submitted_at"),
         } for step in all_steps if step.get("kind") == "plan_slices"]
     policy = _policy_kind(conn, task, role_slug, owned, all_steps, workflow)
-    evidence = (planner_evidence(conn, task_id, workflow, plan_steps)
+    evidence = (planner_evidence(conn, task_id, workflow, plan_steps, all_steps)
                 if policy == POLICY_PLANNER else None)
     return {
         "task_id": task_id,

@@ -195,30 +195,283 @@ def test_insufficient_evidence_is_not_zero_or_one(tmp_path):
         conn.close()
 
 
-def test_non_executor_policy_is_skipped_without_a_placeholder_row(tmp_path):
-    """Ticket 03 only ships the executor policy.
-
-    Aggregation/planner roles are skipped entirely (no row), so the append-only
-    unique key stays free for the real scored row in tickets 04/05.
-    """
+def test_role_kinds_are_scored_with_their_own_policies(tmp_path):
+    """Aggregation, executor and planner never share a policy."""
     conn = db.connect(str(tmp_path / "agg.db"))
     try:
         _task(conn, "T3", status="done", assignee="agg")
         _workflow(conn, "W3", "T3", definition={"steps": [
             {"id": "RELEASE", "role": "agg", "kind": "decision",
              "accepts_task": True, "deliverables": [{"kind": "report"}]},
+            {"id": "EXEC", "role": "exec", "kind": "task"},
         ]})
         _step(conn, "W3", "RELEASE", "agg", kind="decision", run_id="RA")
+        _step(conn, "W3", "EXEC", "exec", kind="task", run_id="RX")
         _run(conn, "RA", "agg", "T3")
-        # Planner role on the same task must be skipped for the same reason.
+        _run(conn, "RX", "exec", "T3")
         conn.execute("UPDATE tasks SET planner='cindy' WHERE id='T3'")
         conn.commit()
 
+        by_role = {r["role_slug"]: r for r in role_evaluation.evaluate_task(
+            conn, "T3", completion_key="done:1", terminal_status="done")}
+        assert set(by_role) == {"agg", "cindy", "exec"}
+        assert by_role["agg"]["policy_kind"] == "aggregation"
+        assert by_role["cindy"]["policy_kind"] == "planner"
+        assert by_role["exec"]["policy_kind"] == "executor"
+    finally:
+        conn.close()
+
+
+# ---- planner policy -------------------------------------------------------
+
+
+def _draft(conn, did: str, tid: str, *, status: str = "approved",
+           kind: str = "workflow", tree: dict | None = None,
+           decided_at: str | None = "2026-12-12T00:00:03+00:00") -> None:
+    conn.execute(
+        "INSERT INTO board_drafts (id, goal, tree_json, status, created_by, "
+        "created_at, decided_at, kind, source_task) VALUES (?,?,?,?,?,?,?,?,?)",
+        (did, "plan", _json(tree or {}), status, "agent:cindy",
+         "2026-12-12T00:00:01+00:00", decided_at, kind, tid))
+
+
+def _planner_fixture(conn, tid: str = "TP", *, task_status: str = "done",
+                     wid: str = "WP") -> None:
+    _task(conn, tid, status=task_status, assignee="exec", planner="cindy")
+    _draft(conn, f"D-PREV-{tid}", tid, status="rejected", kind="workflow")
+    _draft(conn, f"D-REV-{tid}", tid, status="rejected",
+           kind="workflow_revision")
+    _draft(conn, f"D-OK-{tid}", tid, tree={"steps": [
+        {"id": "A", "title": "A", "role": "exec", "acceptance": ["a"],
+         "depends_on": []},
+        {"id": "B", "title": "B", "role": "exec", "acceptance": ["b"],
+         "depends_on": ["A"]},
+    ]})
+    _workflow(conn, wid, tid)
+    _step(conn, wid, "A", "exec", rework=0, run_id=f"RA-{tid}")
+    _step(conn, wid, "B", "exec", rework=0, run_id=f"RB-{tid}")
+    _run(conn, f"RA-{tid}", "exec", tid)
+    _run(conn, f"RB-{tid}", "exec", tid)
+    _tokens(conn, f"RA-{tid}", "exec", tid, 10)
+    _tokens(conn, f"RB-{tid}", "exec", tid, 10)
+    _run(conn, f"RC-{tid}", "cindy", tid)
+    _tokens(conn, f"RC-{tid}", "cindy", tid, 100)
+    conn.commit()
+
+
+def test_planner_is_scored_with_the_planner_policy_not_executor(tmp_path):
+    conn = db.connect(str(tmp_path / "planner.db"))
+    try:
+        _planner_fixture(conn)
+
         rows = role_evaluation.evaluate_task(
-            conn, "T3", completion_key="done:1", terminal_status="done")
-        assert rows == []
-        assert conn.execute(
-            "SELECT COUNT(*) FROM role_evaluations").fetchone()[0] == 0
+            conn, "TP", completion_key="done:1", terminal_status="done")
+
+        by_role = {row["role_slug"]: row for row in rows}
+        row = by_role["cindy"]
+        assert row["role_slug"] == "cindy"
+        assert row["policy_kind"] == "planner"
+        # The executor on the same task keeps the executor policy.
+        assert by_role["exec"]["policy_kind"] == "executor"
+        assert row["status"] == "scored"
+        assert row["breakdown"]["policy_kind"] == "planner"
+        dims = {d["dimension"]: d for d in row["breakdown"]["dimensions"]}
+        assert set(dims) == {
+            "final_plan_acceptance", "decomposition_dependency_validity",
+            "acceptance_coverage", "downstream_first_pass", "planning_cost"}
+        assert dims["final_plan_acceptance"]["weight"] == pytest.approx(0.30)
+        assert dims["decomposition_dependency_validity"]["weight"] == (
+            pytest.approx(0.25))
+        assert dims["acceptance_coverage"]["weight"] == pytest.approx(0.20)
+        assert dims["downstream_first_pass"]["weight"] == pytest.approx(0.15)
+        assert dims["planning_cost"]["weight"] == pytest.approx(0.10)
+        for dimension in dims.values():
+            assert {"dimension", "raw", "normalized", "weight", "contribution",
+                    "evidence"} <= set(dimension)
+        # Planner is not scored as an executor.
+        assert "own_step_acceptance" not in dims
+        assert row["evidence"]["planner_evidence"]["draft_id"] == "D-OK-TP"
+        # Two rejected revisions before the final approved draft: -15%/revision.
+        assert dims["final_plan_acceptance"]["raw"] == pytest.approx(1.0)
+        assert dims["final_plan_acceptance"]["normalized"] == pytest.approx(0.7)
+        assert dims["final_plan_acceptance"]["evidence"]["revision_count"] == 3
+        assert dims["final_plan_acceptance"]["evidence"]["draft_history"][
+            "rejected"] == 2
+        assert dims["decomposition_dependency_validity"][
+            "normalized"] == pytest.approx(1.0)
+        assert dims["acceptance_coverage"]["normalized"] == pytest.approx(1.0)
+        assert dims["downstream_first_pass"]["normalized"] == pytest.approx(1.0)
+        assert dims["downstream_first_pass"]["evidence"]["step_ids"] == [
+            "A", "B"]
+        assert dims["planning_cost"]["normalized"] == pytest.approx(1.0)
+        assert row["system_score"] == pytest.approx(4.6)
+        assert row["system_confidence"] == pytest.approx(0.5)
+    finally:
+        conn.close()
+
+
+def test_planner_owning_steps_is_still_scored_as_planner(tmp_path):
+    conn = db.connect(str(tmp_path / "planner-owns.db"))
+    try:
+        _planner_fixture(conn, "TP-OWN", wid="WP-OWN")
+        # The planner also executes the plan-production step; that must not
+        # switch the role to the executor policy.
+        _step(conn, "WP-OWN", "PLAN", "cindy", kind="plan_slices",
+              run_id="RCP")
+        _run(conn, "RCP", "cindy", "TP-OWN")
+        _tokens(conn, "RCP", "cindy", "TP-OWN", 25)
+        conn.commit()
+
+        row = {r["role_slug"]: r for r in role_evaluation.evaluate_task(
+            conn, "TP-OWN", completion_key="done:1",
+            terminal_status="done")}["cindy"]
+
+        assert row["policy_kind"] == "planner"
+        dims = {d["dimension"]: d for d in row["breakdown"]["dimensions"]}
+        assert "own_step_acceptance" not in dims
+        # The planner's own step is production, not a downstream execution.
+        assert dims["downstream_first_pass"]["evidence"]["step_ids"] == [
+            "A", "B"]
+    finally:
+        conn.close()
+
+
+def test_planner_detects_dependency_cycles(tmp_path):
+    conn = db.connect(str(tmp_path / "planner-cycle.db"))
+    try:
+        _task(conn, "TP-CYCLE", status="done", assignee="exec",
+              planner="cindy")
+        _draft(conn, "D-CYCLE", "TP-CYCLE", tree={"steps": [
+            {"id": "A", "title": "A", "role": "exec",
+             "depends_on": ["B"], "acceptance": ["a"]},
+            {"id": "B", "title": "B", "role": "exec",
+             "depends_on": ["A"], "acceptance": ["b"]},
+        ]})
+        _workflow(conn, "WP-CYCLE", "TP-CYCLE")
+        _step(conn, "WP-CYCLE", "A", "exec", run_id="RCA")
+        _step(conn, "WP-CYCLE", "B", "exec", run_id="RCB")
+        _run(conn, "RCA", "exec", "TP-CYCLE")
+        _run(conn, "RCB", "exec", "TP-CYCLE")
+        conn.commit()
+
+        row = {r["role_slug"]: r for r in role_evaluation.evaluate_task(
+            conn, "TP-CYCLE", completion_key="done:1",
+            terminal_status="done")}["cindy"]
+        dim = {d["dimension"]: d for d in row["breakdown"]["dimensions"]}[
+            "decomposition_dependency_validity"]
+        assert dim["evidence"]["cycle_detected"] is True
+        assert dim["normalized"] == pytest.approx(0.5)
+    finally:
+        conn.close()
+
+
+def test_planner_downstream_first_pass_counts_rework(tmp_path):
+    conn = db.connect(str(tmp_path / "planner-rework.db"))
+    try:
+        _planner_fixture(conn, "TP-REWORK", wid="WP-REWORK")
+        conn.execute("UPDATE workflow_steps SET rework_count=1 "
+                     "WHERE workflow_id='WP-REWORK' AND step_id='B'")
+        conn.commit()
+
+        row = {r["role_slug"]: r for r in role_evaluation.evaluate_task(
+            conn, "TP-REWORK", completion_key="done:1",
+            terminal_status="done")}["cindy"]
+        dim = {d["dimension"]: d for d in row["breakdown"]["dimensions"]}[
+            "downstream_first_pass"]
+        assert dim["evidence"]["approved"] == 2
+        assert dim["evidence"]["first_pass"] == 1
+        assert dim["normalized"] == pytest.approx(0.5)
+    finally:
+        conn.close()
+
+
+def test_planner_task_status_is_context_only(tmp_path):
+    conn = db.connect(str(tmp_path / "planner-context.db"))
+    try:
+        _planner_fixture(conn, "TP-DONE", task_status="done", wid="WP-DONE")
+        _planner_fixture(conn, "TP-CLOSED", task_status="closed",
+                         wid="WP-CLOSED")
+
+        done = {r["role_slug"]: r for r in role_evaluation.evaluate_task(
+            conn, "TP-DONE", completion_key="done:1",
+            terminal_status="done")}["cindy"]
+        closed = {r["role_slug"]: r for r in role_evaluation.evaluate_task(
+            conn, "TP-CLOSED", completion_key="closed:1",
+            terminal_status="closed")}["cindy"]
+
+        assert done["system_score"] == closed["system_score"]
+        assert done["evidence"]["task_context"]["status"] == "done"
+        assert closed["evidence"]["task_context"]["status"] == "closed"
+        dims = {d["dimension"] for d in done["breakdown"]["dimensions"]}
+        assert "task_status" not in dims
+    finally:
+        conn.close()
+
+
+def test_done_task_success_does_not_substitute_for_plan_quality(tmp_path):
+    conn = db.connect(str(tmp_path / "planner-quality.db"))
+    try:
+        _planner_fixture(conn, "TP-GOOD", wid="WP-GOOD")
+        # Same done task outcome, but the plan has no acceptance criteria and a
+        # dependency on a step that does not exist.
+        _task(conn, "TP-BAD", status="done", assignee="exec", planner="cindy")
+        _draft(conn, "D-BAD", "TP-BAD", tree={"steps": [
+            {"id": "A", "title": "A", "role": "exec"},
+            {"id": "B", "title": "B", "role": "exec", "depends_on": ["Z"]},
+        ]})
+        _workflow(conn, "WP-BAD", "TP-BAD")
+        _step(conn, "WP-BAD", "A", "exec", run_id="RBA")
+        _step(conn, "WP-BAD", "B", "exec", run_id="RBB")
+        _run(conn, "RBA", "exec", "TP-BAD")
+        _run(conn, "RBB", "exec", "TP-BAD")
+        conn.commit()
+
+        good = {r["role_slug"]: r for r in role_evaluation.evaluate_task(
+            conn, "TP-GOOD", completion_key="done:1",
+            terminal_status="done")}["cindy"]
+        bad = {r["role_slug"]: r for r in role_evaluation.evaluate_task(
+            conn, "TP-BAD", completion_key="done:1",
+            terminal_status="done")}["cindy"]
+
+        bad_dims = {d["dimension"]: d for d in bad["breakdown"]["dimensions"]}
+        assert bad_dims["decomposition_dependency_validity"][
+            "normalized"] == pytest.approx(0.5)
+        assert bad_dims["decomposition_dependency_validity"][
+            "evidence"]["valid_dependencies"] == 0
+        assert bad_dims["acceptance_coverage"]["normalized"] == pytest.approx(0)
+        assert bad["system_score"] < good["system_score"]
+        assert bad["evidence"]["task_context"]["status"] == "done"
+    finally:
+        conn.close()
+
+
+def test_planner_without_plan_evidence_is_insufficient_not_skipped(tmp_path):
+    conn = db.connect(str(tmp_path / "planner-insufficient.db"))
+    try:
+        _task(conn, "TP-NONE", status="done", assignee="exec", planner="cindy")
+        _workflow(conn, "WP-NONE", "TP-NONE")
+        _step(conn, "WP-NONE", "A", "exec", run_id="RNA")
+        _run(conn, "RNA", "exec", "TP-NONE")
+        conn.commit()
+
+        by_role = {r["role_slug"]: r for r in role_evaluation.evaluate_task(
+            conn, "TP-NONE", completion_key="done:1",
+            terminal_status="done")}
+
+        planner = by_role["cindy"]
+        assert planner["policy_kind"] == "planner"
+        assert planner["status"] == "insufficient_evidence"
+        assert planner["insufficient_evidence"] is True
+        assert planner["system_score"] is None
+        assert planner["breakdown"]["insufficient_reasons"] == [
+            "no_planner_evidence"]
+        assert planner["breakdown"]["weights"] == {
+            "final_plan_acceptance": pytest.approx(0.30),
+            "decomposition_dependency_validity": pytest.approx(0.25),
+            "acceptance_coverage": pytest.approx(0.20),
+            "downstream_first_pass": pytest.approx(0.15),
+            "planning_cost": pytest.approx(0.10),
+        }
     finally:
         conn.close()
 
