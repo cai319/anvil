@@ -45,7 +45,7 @@ export function TaskDetail({ id }: { id: string }) {
       {revisionNotice && <p className="error task-inline-error">{revisionNotice}</p>}
 
       {isTerminalTaskStatus(task.status) && (
-        <TaskEvaluationCard taskId={id} roles={model.roles} />
+        <TaskEvaluationCard taskId={id} roles={model.roles} status={task.status} />
       )}
 
       <div className={`task-tab-body ${tab === "chat" ? "is-chat" : ""} ${tab === "workflow" ? "is-workflow" : ""} ${tab === "findings" ? "is-findings" : ""} ${tab === "deliverables" ? "is-deliverables" : ""}`}>

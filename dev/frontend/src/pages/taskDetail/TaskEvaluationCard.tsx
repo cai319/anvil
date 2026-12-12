@@ -5,9 +5,12 @@ import {
 import { Icon } from "../../components/Icon";
 import { RoleAvatar } from "../../components/RoleAvatar";
 import {
-  confidenceDisplay, dimensionRows, evidenceItems, insufficientReasons,
-  policyKindLabel, roleEvaluationUiEnabled, scoreDisplay,
-  type DimensionRow, type EvidenceItem,
+  HUMAN_COMMENT_MAX, HUMAN_SCORE_ANCHORS, annotationSubmission,
+  calibrationTaskEligible, confidenceDisplay, dimensionRows, evidenceItems,
+  humanDecisionBadge, insufficientReasons, policyKindLabel,
+  roleEvaluationCalibrationEnabled, roleEvaluationUiEnabled, scoreDisplay,
+  type AnnotationKind, type DimensionRow, type EvidenceItem,
+  type HumanDecisionBadge as HumanDecisionBadgeModel,
 } from "../../evaluationView";
 
 const DIMENSION_COLUMNS = [
@@ -64,19 +67,142 @@ function EvidenceList({ items }: { items: EvidenceItem[] }) {
   );
 }
 
+/** 已完成的人工校准只显示为 passive badge；系统分保持原样（REE-HUMAN-7）。 */
+function HumanDecisionLine({ badge }: { badge: HumanDecisionBadgeModel }) {
+  return (
+    <div className={`eval-human-badge is-${badge.tone}`}>
+      <Icon name={badge.tone === "skipped" ? "x" : "check"} size={12} />
+      <span className="eval-human-label">{badge.label}</span>
+      {badge.scoreText && <span className="eval-human-score">{badge.scoreText}</span>}
+      {badge.deltaText && <span className="muted">{badge.deltaText}</span>}
+      {badge.comment && (
+        <span className="eval-human-comment" title={badge.comment}>
+          “{badge.comment}”
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 一次性可选校准面板。提交 accepted/adjusted/skipped 后父级重新加载，
+ * 下一次访问只显示 badge；不写 HumanTodo、不进入评审、不改任务状态。
+ */
+function HumanCalibrationPanel({
+  evaluation, onChanged,
+}: {
+  evaluation: RoleEvaluation;
+  onChanged: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(true);
+  const [score, setScore] = useState<number | null>(null);
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // 证据不足时后端拒绝 accepted；只允许调整或跳过。
+  const canAccept = !scoreDisplay(evaluation).insufficient;
+
+  const submit = async (kind: AnnotationKind) => {
+    const check = annotationSubmission(
+      kind, kind === "adjusted" ? score : null, comment,
+      evaluation.system_score);
+    if (!check.ok || !check.body) {
+      setError(check.error);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api.createEvaluationAnnotation(evaluation.evaluation_id, check.body);
+      // Keep the panel busy until the read model reflects the decision, so a
+      // double click cannot append duplicate annotations.
+      await onChanged();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <button className="small eval-calibrate-open" onClick={() => setOpen(true)}>
+        补充人工校准
+      </button>
+    );
+  }
+
+  return (
+    <div className="eval-calibrate">
+      <div className="eval-calibrate-head">
+        <span className="eval-section-label">人工校准（可选）</span>
+        <button className="small" disabled={busy} onClick={() => setOpen(false)}>
+          稍后
+        </button>
+      </div>
+      <p className="muted eval-calibrate-hint">
+        {canAccept
+          ? "采纳系统分、调整为 1–5 分或跳过。人工结果与系统分分离，不改变任务状态，也不进入评审。"
+          : "该角色系统分缺失（证据不足），不能采纳；可调整为 1–5 分或跳过，不会写入 0 分。"}
+      </p>
+      <div className="eval-anchor-row" role="group" aria-label="人工评分 1 到 5">
+        {HUMAN_SCORE_ANCHORS.map((anchor) => (
+          <button key={anchor.score} type="button"
+            className={`eval-anchor${score === anchor.score ? " is-selected" : ""}`}
+            aria-pressed={score === anchor.score}
+            disabled={busy}
+            onClick={() => setScore(anchor.score)}>
+            <strong>{anchor.score}</strong>
+            <span>{anchor.label}</span>
+          </button>
+        ))}
+      </div>
+      <textarea className="eval-comment" rows={2}
+        value={comment}
+        maxLength={HUMAN_COMMENT_MAX}
+        disabled={busy}
+        placeholder="可选评论，最多 2000 字"
+        onChange={(event) => setComment(event.target.value)} />
+      <div className="eval-calibrate-actions">
+        {canAccept && (
+          <button className="small" disabled={busy}
+            onClick={() => void submit("accepted")}>
+            <Icon name="check" size={12} /> 采纳系统分
+          </button>
+        )}
+        <button className="small" disabled={busy || score == null}
+          onClick={() => void submit("adjusted")}>
+          提交调整
+        </button>
+        <button className="small" disabled={busy}
+          onClick={() => void submit("skipped")}>
+          跳过
+        </button>
+        <span className="muted eval-comment-count">
+          {comment.length}/{HUMAN_COMMENT_MAX}
+        </span>
+      </div>
+      {error && <p className="error eval-calibrate-error">{error}</p>}
+    </div>
+  );
+}
+
 /** The row lives in its own component so the card body stays readable. */
 function EvaluationRow({
-  taskId, evaluation, role,
+  taskId, evaluation, role, calibrationEnabled, onChanged,
 }: {
   taskId: string;
   evaluation: RoleEvaluation;
   role: Role | undefined;
+  calibrationEnabled: boolean;
+  onChanged: () => Promise<void>;
 }) {
   const score = scoreDisplay(evaluation);
   const confidence = confidenceDisplay(evaluation);
   const dimensions = dimensionRows(evaluation.breakdown);
   const reasons = insufficientReasons(evaluation);
   const evidence = evidenceItems(evaluation, taskId);
+  const humanDecision = humanDecisionBadge(evaluation);
   const hasDetails = dimensions.length > 0
     || evidence.length > 0 || reasons.length > 0;
 
@@ -119,6 +245,10 @@ function EvaluationRow({
         </p>
       )}
 
+      {calibrationEnabled && humanDecision && (
+        <HumanDecisionLine badge={humanDecision} />
+      )}
+
       {hasDetails && (
         <details className="eval-breakdown">
           <summary>
@@ -131,23 +261,31 @@ function EvaluationRow({
           </div>
         </details>
       )}
+
+      {calibrationEnabled && !humanDecision && (
+        <HumanCalibrationPanel evaluation={evaluation} onChanged={onChanged} />
+      )}
     </li>
   );
 }
 
 /**
- * 只读「执行评分」卡片（REE-READ-5 / REE-SHADOW-2）。
+ * 「执行评分」卡片（REE-READ-5）。
  *
- * 仅在运行时开关 ROLE_EVALUATION_UI 开启时渲染；关闭时不请求评分、不改变
- * 页面。卡片只展示系统分与证据，没有人工校准入口，也不做角色排名。
+ * 卡片本身只在 ROLE_EVALUATION_UI 开启时渲染；人工校准还需
+ * ROLE_EVALUATION_HUMAN 开启且任务为 done（closed 不提供入口）。关闭时
+ * 不请求隐藏的 UI、不改变页面。只展示系统分与证据，不做角色排名。
  */
 export function TaskEvaluationCard({
-  taskId, roles,
+  taskId, roles, status,
 }: {
   taskId: string;
   roles: Role[];
+  status: string;
 }) {
-  const [uiEnabled, setUiEnabled] = useState<boolean | null>(null);
+  const [flags, setFlags] = useState<
+    ReadonlyArray<{ key: string; value: boolean }> | null
+  >(null);
   const [data, setData] = useState<TaskEvaluations | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -156,11 +294,11 @@ export function TaskEvaluationCard({
     let cancelled = false;
     api.listFeatureFlags()
       .then((result) => {
-        if (!cancelled) setUiEnabled(roleEvaluationUiEnabled(result.flags));
+        if (!cancelled) setFlags(result.flags);
       })
       .catch(() => {
         // Flag lookup failed: stay off rather than exposing an unrequested UI.
-        if (!cancelled) setUiEnabled(false);
+        if (!cancelled) setFlags([]);
       });
     return () => { cancelled = true; };
   }, []);
@@ -177,13 +315,18 @@ export function TaskEvaluationCard({
     }
   }, [taskId]);
 
+  const uiEnabled = roleEvaluationUiEnabled(flags);
+  // 人工校准同时要求 UI 与 HUMAN 开关、且任务为 done（closed 无入口）。
+  const calibrationEnabled = calibrationTaskEligible(status)
+    && roleEvaluationCalibrationEnabled(flags);
+
   useEffect(() => {
-    if (uiEnabled !== true) return;
+    if (!uiEnabled) return;
     void load();
   }, [uiEnabled, load]);
 
-  // Loading the flag or the flag being off renders nothing (page unchanged).
-  if (uiEnabled !== true) return null;
+  // Loading the flags or the read-only UI flag being off renders nothing.
+  if (!uiEnabled) return null;
 
   const evaluations = data?.evaluations ?? [];
   const roleBySlug = new Map(roles.map((role) => [role.slug, role]));
@@ -197,7 +340,9 @@ export function TaskEvaluationCard({
           <span className="eval-kicker">ROLE EVALUATION</span>
           <h2><Icon name="anvil" size={17} /> 执行评分</h2>
           <p className="muted">
-            系统按确定性策略为各角色自己的执行环节评分；只读展示，不提供人工校准，也不影响任务状态与评审。
+            {calibrationEnabled
+              ? "系统按确定性策略为各角色自己的执行环节评分；可补充一次可选人工校准，人工结果与系统分分离，不改变任务状态与评审。"
+              : "系统按确定性策略为各角色自己的执行环节评分；只读展示，不提供人工校准，也不影响任务状态与评审。"}
           </p>
         </div>
         {data && evaluations.length > 0 && (
@@ -229,6 +374,8 @@ export function TaskEvaluationCard({
               taskId={taskId}
               evaluation={evaluation}
               role={roleBySlug.get(evaluation.role_slug)}
+              calibrationEnabled={calibrationEnabled}
+              onChanged={load}
             />
           ))}
         </ul>

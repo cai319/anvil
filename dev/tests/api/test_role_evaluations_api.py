@@ -18,7 +18,9 @@ pytestmark = pytest.mark.usefixtures("client")
 
 
 @pytest.fixture(autouse=True)
-def _enable_human_calibration(monkeypatch):
+def _enable_human_calibration(client, monkeypatch):
+    # Depend on `client`: app startup applies feature defaults to config, so
+    # the override must land after the app (and its feature flags) exist.
     monkeypatch.setattr(config, "ROLE_EVALUATION_HUMAN", True)
 
 

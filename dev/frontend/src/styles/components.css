@@ -4596,3 +4596,87 @@ a.eval-evidence-chip:hover {
   color: var(--accent-strong);
   text-decoration: none;
 }
+
+/* ── 可选人工校准（v1.85 ticket 09） ───────────────────────
+ * 只在 done 且 ROLE_EVALUATION_UI + ROLE_EVALUATION_HUMAN 开启时出现。
+ * 决定后只保留 passive badge，不再重复提示。
+ */
+.eval-human-badge {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-meta);
+  background: var(--bg-soft);
+}
+.eval-human-badge.is-accepted { border-color: var(--accent-strong); }
+.eval-human-badge.is-adjusted { border-color: var(--amber); }
+.eval-human-badge.is-skipped { border-style: dashed; color: var(--muted); }
+.eval-human-label { font-weight: 700; }
+.eval-human-score {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+.eval-human-comment {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.eval-calibrate {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+}
+.eval-calibrate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.eval-calibrate-hint { margin: 0; font-size: var(--fs-meta); line-height: 1.5; }
+.eval-anchor-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.eval-anchor {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  min-width: 74px;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+.eval-anchor strong { font-size: var(--fs-sm); color: inherit; }
+.eval-anchor:hover:not(:disabled) { border-color: var(--accent-strong); }
+.eval-anchor.is-selected {
+  border-color: var(--accent-strong);
+  color: var(--accent-strong);
+}
+.eval-anchor:disabled { opacity: 0.55; cursor: default; }
+.eval-comment {
+  width: 100%;
+  min-height: 46px;
+  resize: vertical;
+  font-size: var(--fs-sm);
+}
+.eval-calibrate-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.eval-comment-count { font-size: 10px; margin-left: auto; }
+.eval-calibrate-error { margin: 0; font-size: var(--fs-meta); }
+.eval-calibrate-open { align-self: flex-start; }

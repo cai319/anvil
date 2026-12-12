@@ -58,6 +58,19 @@ def test_role_evaluation_ui_flag_defaults_off(tmp_path):
         conn.close()
 
 
+def test_role_evaluation_human_flag_defaults_off(tmp_path):
+    """Phase 3 calibration ships dark; the read-only UI is independent."""
+    conn = connect(str(tmp_path / "flags.db"))
+    try:
+        flags = {flag["key"]: flag for flag in features.list_flags(conn)}
+        flag = flags["role_evaluation_human"]
+        assert flag["default"] is False
+        assert flag["value"] is False
+        assert flag["category"] == "evolution"
+    finally:
+        conn.close()
+
+
 async def test_enabling_acceptance_step_installs_builtin_template(client, app):
     changed = await client.put(
         f"{API}/features/acceptance_step",
