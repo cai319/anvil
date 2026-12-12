@@ -46,6 +46,9 @@ def approve_candidate(candidate_id: str, conn=Depends(get_db),
             conn, candidate_id, actor=auth.role or "human")
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except rsi_service.StaleApproval as exc:
+        # The baseline/candidate moved after the evaluation; re-evaluate first.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"candidate_id": candidate_id, "version": version}
