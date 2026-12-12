@@ -583,6 +583,10 @@ ROLE_RSI_EVAL_SUITE = (
 ROLE_RSI_AUTO_ROLLBACK = _env("ANVIL_ROLE_RSI_AUTO_ROLLBACK", "1") == "1"
 ROLE_RSI_RUBRIC_JUDGE = _env("ANVIL_ROLE_RSI_RUBRIC_JUDGE", "0") == "1"
 ROLE_RSI_LOCK_STRATEGY = _env("ANVIL_ROLE_RSI_LOCK_STRATEGY", "0") == "1"
+# Strategy publishing ships off: candidate code stays, but apply/publish
+# entries refuse Strategy edits until a human explicitly enables it (#333).
+ROLE_RSI_STRATEGY_PUBLISHING = _env(
+    "ANVIL_ROLE_RSI_STRATEGY_PUBLISHING", "0") == "1"
 ROLE_RSI_REPLAY_L2 = _env("ANVIL_ROLE_RSI_REPLAY_L2", "0") == "1"
 ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS = int(
     _env("ANVIL_ROLE_RSI_MAX_GLOBAL_ACTIVE_RUNS", "2"))

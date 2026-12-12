@@ -340,6 +340,20 @@ FLAGS: tuple[FeatureFlag, ...] = (
         category="evolution",
     ),
     FeatureFlag(
+        key="role_rsi_strategy_publishing",
+        attr="ROLE_RSI_STRATEGY_PUBLISHING",
+        title="Strategy 发布",
+        summary="允许把 Strategy 候选/直写发布到生产；默认关闭。",
+        description=(
+            "关闭（默认）：Strategy 候选（principles、instruction.strategy、"
+            "playbook 编辑）与直接写 instruction/principles 在应用或发布入口被拒绝，"
+            "并写审计，角色内容不变；知识卡演进仍照常可用。"
+            "开启后：通过评估的 Strategy 候选与人工直写可以发布到角色内容。"
+            "该开关只控制 Strategy，不影响知识卡。"
+        ),
+        category="evolution",
+    ),
+    FeatureFlag(
         key="role_rsi_replay_l2",
         attr="ROLE_RSI_REPLAY_L2",
         title="RSI 任务回放 L2",
