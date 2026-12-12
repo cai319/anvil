@@ -1470,6 +1470,13 @@ def status(conn: sqlite3.Connection, role: str) -> dict:
         },
         "next_due": due(conn, role),
     }
+    # #336: completion-path RSI observability must be visible, not a taboo.
+    try:
+        from . import rsi_completion_path
+        result["completion_overhead"] = rsi_completion_path.summary(
+            conn, role=role)
+    except Exception:  # noqa: BLE001 —— 观测面不可用不应阻断状态面
+        pass
     # REE-SHADOW-4 / REE-READ-4: read-only redacted evaluations for ``rsi show``.
     # Only aggregate trends; per-task scores, human comments and rater identity
     # are never selected. Never feeds soak / promotion / rollback / readiness.
