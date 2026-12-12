@@ -164,6 +164,41 @@ def test_migration_seals_initial_snapshot_and_marks_legacy_unpinned(tmp_path):
         conn.close()
 
 
+def test_migration_seal_works_with_strategy_publishing_off(tmp_path, monkeypatch):
+    """#333/#339: sealing already-effective content is administrative, not a
+    Strategy candidate apply, so the default-off publishing flag must not
+    block the migration baseline (and must not audit a blocked attempt)."""
+    monkeypatch.setattr(config, "ROLE_RSI_STRATEGY_PUBLISHING", False)
+    assert config.ROLE_RSI_STRATEGY_PUBLISHING is False
+    path = str(tmp_path / "seal-off.db")
+    conn = db.connect(path)
+    try:
+        _seed_role(conn, "alpha", "v1")
+        _simulate_pre_339(conn)
+    finally:
+        conn.close()
+
+    conn = db.connect(path)
+    try:
+        pointer = conn.execute(
+            "SELECT version, manifest_digest FROM role_publish_pointers "
+            "WHERE role_slug='alpha'").fetchone()
+        assert pointer is not None, "seal must work with Strategy publishing off"
+        published = conn.execute(
+            "SELECT COUNT(*) AS n FROM role_versions "
+            "WHERE slug='alpha' AND kind='published'").fetchone()["n"]
+        assert published == 1
+        marker = conn.execute(
+            "SELECT value FROM settings WHERE key=?", (SEAL_KEY,)).fetchone()
+        assert marker is not None and marker["value"] == "1"
+        blocked = conn.execute(
+            "SELECT COUNT(*) AS n FROM audit "
+            "WHERE action='rsi.strategy_publish_blocked'").fetchone()["n"]
+        assert blocked == 0
+    finally:
+        conn.close()
+
+
 def test_migration_does_not_reseal_an_already_published_role(tmp_path):
     path = str(tmp_path / "reseal.db")
     conn = db.connect(path)
