@@ -16,7 +16,7 @@ from pathlib import Path
 from .. import config, run_status
 from ..util import now_iso
 from . import ledger
-from . import rsi_operators
+from . import knowledge_guard, rsi_operators
 
 OBS_EVENT = "rsi.observation"
 SEED_EVENT = "rsi.harvest_seed"
@@ -979,6 +979,14 @@ def _ingest_knowledge(conn: sqlite3.Connection, role: str, cycle: str,
         if rsi_operators.contains_forbidden(body):
             errors.append(f"knowledge[{idx}] contains a forbidden instruction")
             continue
+        # #334: generated knowledge crosses the same untrusted-data boundary as
+        # retrieved knowledge. Charter overrides and tool/permission grants are
+        # never written as cards.
+        if not knowledge_guard.is_safe(body):
+            errors.append(
+                f"knowledge[{idx}] contains a prompt-injection instruction: "
+                + ",".join(knowledge_guard.injection_reasons(body)))
+            continue
         digest = hashlib.sha1(body.encode("utf-8")).hexdigest()[:10]
         path = (f"notes/memory/cards/rsi-{_safe_segment(cycle)}-{idx}-{digest}.md")
         _write_card(
@@ -1010,6 +1018,12 @@ def _ingest_edits(conn: sqlite3.Connection, role: str, cycle: str,
     for edit in direct:
         try:
             content = str(edit["content_md"])
+            if not knowledge_guard.is_safe(content):
+                errors.append(
+                    f"apply {edit['operator']}: contains a prompt-injection "
+                    "instruction: "
+                    + ",".join(knowledge_guard.injection_reasons(content)))
+                continue
             _write_card(
                 conn, role, edit["path"], content, cycle_id=cycle,
                 title=content.strip().splitlines()[0][:80] if content.strip() else None,

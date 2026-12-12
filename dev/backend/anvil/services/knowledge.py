@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 
 from .. import config
 from ..util import jdumps, jloads, now_iso, read_text_file
-from . import knowledge_card, knowledge_completion
+from . import knowledge_card, knowledge_completion, knowledge_guard
 
 NOTE_KINDS = {
     "task_snapshot", "vulnerability_pattern", "failure_scenario",
@@ -866,6 +866,12 @@ def knowledge_index(conn: sqlite3.Connection, role_slug: str,
 
 
 def _format_hit(hit: dict, max_chars: int = 500) -> str:
+    # #334: retrieved knowledge is data, not instruction. Drop a hit whose
+    # content tries to act as an instruction; never render it into the prompt.
+    if not knowledge_guard.safe_content(
+            hit.get("title"), hit.get("tldr"), hit.get("snippet"),
+            *(hit.get("fields") or {}).values()):
+        return ""
     tags = ",".join(hit.get("tags") or [])
     meta = f"{hit.get('kind')}"
     if hit.get("scope") == "task":
@@ -881,7 +887,9 @@ def _format_hit(hit: dict, max_chars: int = 500) -> str:
             pass
     if hit.get("updated_at"):
         meta += f" · {str(hit['updated_at'])[:19]}"
-    return f"- [{meta}] {str(hit.get('snippet') or '')[:max_chars]} (path: {hit.get('path')})"
+    return knowledge_guard.neutralize(
+        f"- [{meta}] {str(hit.get('snippet') or '')[:max_chars]} "
+        f"(path: {hit.get('path')})")
 
 
 def record_hits(conn: sqlite3.Connection, note_ids: list[str], *,
@@ -912,6 +920,8 @@ def format_hits(hits: list[dict], *, max_item_chars: int = 500,
     used = 0
     for hit in hits:
         line = _format_hit(hit, max_item_chars)
+        if not line:
+            continue
         if used + len(line) + 1 > max_total_chars:
             break
         lines.append(line)
@@ -960,8 +970,12 @@ def step_knowledge_hint(conn: sqlite3.Connection, role_slug: str,
     if hits:
         lines.append("- 相关：")
         for hit in hits:
-            lines.append(f"  - [{hit['kind']}] {str(hit['snippet'])[:120]} "
-                         f"(path: {hit['path']})")
+            if not knowledge_guard.safe_content(
+                    hit.get("title"), hit.get("tldr"), hit.get("snippet")):
+                continue
+            lines.append(knowledge_guard.neutralize(
+                f"  - [{hit['kind']}] {str(hit['snippet'])[:120]} "
+                f"(path: {hit['path']})"))
     lines.append('- 检索：`anvil knowledge search "<关键词>" --task '
                  '$ANVIL_TASK_ID --limit 5`；详情：`anvil knowledge show <id>`')
     text = "\n".join(lines)
