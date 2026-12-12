@@ -643,6 +643,12 @@ ACCEPTANCE_STEP_ENABLED = _env("ANVIL_ACCEPTANCE_STEP", "0") == "1"
 # live-file read path.
 ROLE_SNAPSHOT_PINNING_ENABLED = _env(
     "ANVIL_ROLE_SNAPSHOT_PINNING", "0") == "1"
+# #345: a published snapshot stores a bounded retrieval index of the Role's
+# notes and the shared lessons visible to it. The cap keeps snapshot storage
+# bounded on very large knowledge bases; rows are ordered deterministically and
+# the manifest records whether the index was truncated.
+ROLE_SNAPSHOT_KNOWLEDGE_MAX_ROWS = int(
+    _env("ANVIL_ROLE_SNAPSHOT_KNOWLEDGE_MAX_ROWS", "5000"))
 # #344: published snapshots younger than this retention window are never
 # collected, even with no live reference. Explicit operator GC only; there is
 # no automatic destructive sweep.

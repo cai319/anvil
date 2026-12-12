@@ -259,20 +259,46 @@ def lesson_similarity(left: dict, right: dict) -> float:
     return round(max(0.0, min(1.0, hybrid)), 6)
 
 
+def pinned_lesson_allowed(pinned_index, lesson: dict) -> bool:
+    """Whether a lesson is in a pinned snapshot's index with a matching hash.
+
+    ``pinned_index`` is :func:`role_space.pinned_knowledge_index`; ``None`` (an
+    unpinned run) allows everything. The current canonical identity is compared
+    to the published one, so an edited card is excluded rather than injected.
+    """
+    if pinned_index is None:
+        return True
+    from . import role_space as role_space_service
+
+    current = role_space_service.lesson_content_digest(
+        None, lesson.get("content"), lesson.get("fields") or {})
+    return role_space_service.pinned_card_allowed(
+        pinned_index, role_space_service.KNOWLEDGE_SOURCE_LESSON,
+        lesson.get("id"), current)
+
+
 def _rank_candidates(conn: sqlite3.Connection, *, query_tokens: set[str],
                      task_repo: str | None, task_tags: set[str],
                      allowed_repos: set[str] | None,
                      exclude_id: str | None = None,
                      task_text: str | None = None,
-                     min_score: float | None = None) -> list[dict]:
+                     min_score: float | None = None,
+                     run_id: str | None = None) -> list[dict]:
     """Shared candidate collection + ranking for runtime and similar reads.
 
     Hard filters: approved + active + ready, optional repo boundary, optional
     exclusion of the card being compared, and -- for runtime retrieval --
     verbatim counterexample-phrase exclusion against the task text.
+
+    ``run_id`` binds a pinned run to its published snapshot (#345): only lessons
+    present in that snapshot's retrieval index with a matching content hash may
+    be ranked. A lesson inserted or edited after publish is excluded.
     """
     from . import memory as memory_service  # lazy: avoids import cycle
+    from . import role_space as role_space_service
 
+    pinned_index = (role_space_service.pinned_knowledge_index(conn, run_id)
+                    if run_id else None)
     rows = conn.execute(
         "SELECT * FROM lessons WHERE status='approved' AND lifecycle='active'"
     ).fetchall()
@@ -282,6 +308,8 @@ def _rank_candidates(conn: sqlite3.Connection, *, query_tokens: set[str],
         if exclude_id and lesson.get("id") == exclude_id:
             continue
         if not lesson.get("ready"):
+            continue
+        if not pinned_lesson_allowed(pinned_index, lesson):
             continue
         item_repo = lesson.get("repo") or "shared"
         if allowed_repos is not None and not knowledge_guard.repo_allowed(
@@ -368,12 +396,14 @@ def retrieve(conn: sqlite3.Connection, *, task_id: str | None,
              slice_key: str | None = None,
              step_id: str | None = None,
              query: str | None = None,
-             min_score: float | None = None) -> list[dict]:
+             min_score: float | None = None,
+             run_id: str | None = None) -> list[dict]:
     """Rank approved-active-ready lessons for the task context.
 
     Returns cards ``{"lesson", "score", "matched_fields"}`` above the relevance
     threshold, deduped and ordered by relevance. Budget/limit fitting happens in
     :func:`fit_cards` so recall can be recorded independently of injection.
+    ``run_id`` restricts a pinned run to its published snapshot's index (#345).
     """
     query = (build_query_text(conn, task_id, slice_key=slice_key,
                               step_id=step_id)
@@ -386,7 +416,8 @@ def retrieve(conn: sqlite3.Connection, *, task_id: str | None,
     allowed = _allowed_repos(repo, repos)
     return _rank_candidates(
         conn, query_tokens=query_tokens, task_repo=repo, task_tags=task_tags,
-        allowed_repos=allowed, task_text=task_text, min_score=min_score)
+        allowed_repos=allowed, task_text=task_text, min_score=min_score,
+        run_id=run_id)
 
 
 def _lex(value: str) -> int:
@@ -551,9 +582,15 @@ def resolve(conn: sqlite3.Connection, *, task_id: str | None,
                  if budget is None else budget)
     query = build_query_text(conn, task_id, slice_key=slice_key,
                              step_id=step_id)
-    key = wake_context.lessons_key(mode, task_id, query, repo, repos, limit)
+    key = wake_context.lessons_key(
+        mode, task_id, query, repo, repos, limit, run_id=run_id)
 
     def load() -> dict:
+        # #345: a pinned run may only inject lessons from its published
+        # snapshot. ``None`` keeps live behavior for an unpinned/legacy run.
+        from . import role_space as role_space_service
+        pinned_index = (role_space_service.pinned_knowledge_index(conn, run_id)
+                        if run_id else None)
         legacy = []
         if mode in ("legacy", "shadow"):
             legacy = memory_service.shared_lessons(
@@ -566,6 +603,7 @@ def resolve(conn: sqlite3.Connection, *, task_id: str | None,
                     lesson.get("title"), lesson.get("tldr"),
                     lesson.get("content"),
                     *(lesson.get("fields") or {}).values())
+                and pinned_lesson_allowed(pinned_index, lesson)
             ]
         legacy_cards = [
             {"lesson": lesson, "score": 0.0, "matched_fields": []}
@@ -578,7 +616,7 @@ def resolve(conn: sqlite3.Connection, *, task_id: str | None,
             }
         candidates = retrieve(
             conn, task_id=task_id, repo=repo, repos=repos, tags=tags,
-            slice_key=slice_key, step_id=step_id, query=query)
+            slice_key=slice_key, step_id=step_id, query=query, run_id=run_id)
         if mode == "shadow":
             # Shadow injects the legacy result but records only the relevance
             # candidates it computed; legacy-only cards are not recalls.

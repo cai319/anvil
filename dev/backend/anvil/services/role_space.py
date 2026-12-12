@@ -15,7 +15,7 @@ import zlib
 from pathlib import Path
 from typing import Iterable
 
-from .. import config, run_status
+from .. import config, lesson_identity, run_status
 from ..util import jdumps, jloads, now_iso, now_utc, parse_utc
 
 logger = logging.getLogger("anvil.services.role_space")
@@ -205,18 +205,185 @@ def _read_blob(cas: Path, item: dict) -> bytes:
     return data
 
 
-def _content_hash(files: list[dict], cards: list[dict], charter: str) -> str:
+def _content_hash(files: list[dict], cards: list[dict], charter: str,
+                  retrieval_digest: str | None = None) -> str:
     payload = {
         "files": sorted((f["path"], f["sha256"]) for f in files),
         "cards": sorted((c["id"], c["sha256"]) for c in cards),
         "charter_digest": charter,
     }
+    # #345: the retrieval index is part of the publish content identity, so a
+    # knowledge change that leaves Role files untouched still yields a new
+    # snapshot instead of deduplicating to the old one.
+    if retrieval_digest is not None:
+        payload["retrieval_digest"] = retrieval_digest
     return "sha256:" + _sha256_text(_canonical(payload))
 
 
 def _manifest_hash(manifest: dict) -> str:
     body = {k: v for k, v in manifest.items() if k != "manifest_hash"}
     return "sha256:" + _sha256_text(_canonical(body))
+
+
+# ---- #345 retrieval index --------------------------------------------------
+
+#: Sources recorded in the snapshot retrieval index. Task-, channel- and
+#: repo-scoped knowledge is task context, not Role content, and is not indexed.
+KNOWLEDGE_SOURCE_NOTE = "note"
+KNOWLEDGE_SOURCE_LESSON = "lesson"
+KNOWLEDGE_SOURCES = (KNOWLEDGE_SOURCE_NOTE, KNOWLEDGE_SOURCE_LESSON)
+
+
+def note_content_digest(content_hash: str | None, content: str | None) -> str:
+    """Canonical note identity: the stored hash, or sha256(content) if absent."""
+    stored = str(content_hash or "").strip()
+    return stored or _sha256_text(str(content or ""))
+
+
+def lesson_content_digest(fingerprint_value: str | None, content: str | None,
+                         fields: dict | None) -> str:
+    """Canonical lesson identity: stored fingerprint, else the canonical hash."""
+    stored = str(fingerprint_value or "").strip()
+    return stored or lesson_identity.fingerprint(content, fields)
+
+
+def _retrieval_config() -> dict:
+    """Retrieval configuration actually used when a pinned run reads knowledge."""
+    return {
+        "notes_scope": "role",
+        "notes_kinds": "all",
+        "lessons_status": "approved",
+        "lessons_lifecycle": "active",
+        "lesson_mode": str(config.LESSON_RETRIEVAL_MODE),
+        "lesson_min_score": float(config.LESSON_RETRIEVAL_MIN_SCORE),
+        "lesson_limit": int(config.LESSON_RETRIEVAL_LIMIT),
+        "lesson_budget_chars": int(config.LESSON_RETRIEVAL_BUDGET_CHARS),
+        "knowledge_min_score": float(config.KNOWLEDGE_MIN_SCORE),
+        "max_rows": int(config.ROLE_SNAPSHOT_KNOWLEDGE_MAX_ROWS),
+    }
+
+
+def _collect_retrieval_rows(
+        conn: sqlite3.Connection, slug: str) -> tuple[list[tuple], bool]:
+    """Collect ``(source, card_id, content_hash)`` and whether it was truncated.
+
+    Role content is the Role's active, non-task-scoped notes plus every
+    approved+active shared lesson. Task-scoped notes (and channel/repo/task
+    knowledge, which live in other tables) are task context and stay live.
+    Rows are sorted deterministically before the size cap is applied.
+    """
+    rows: list[tuple] = []
+    for row in conn.execute(
+            "SELECT id, content_hash, content FROM notes "
+            "WHERE role_slug=? AND status='active' AND scope<>'task' "
+            "ORDER BY id", (slug,)).fetchall():
+        rows.append((KNOWLEDGE_SOURCE_NOTE, str(row["id"]),
+                     note_content_digest(row["content_hash"], row["content"])))
+    for row in conn.execute(
+            "SELECT id, fingerprint, content, fields_json FROM lessons "
+            "WHERE status='approved' AND lifecycle='active' "
+            "ORDER BY id").fetchall():
+        rows.append((KNOWLEDGE_SOURCE_LESSON, str(row["id"]),
+                     lesson_content_digest(
+                         row["fingerprint"], row["content"],
+                         jloads(row["fields_json"], {}))))
+    rows.sort(key=lambda item: (item[0], item[1]))
+    cap = max(0, int(config.ROLE_SNAPSHOT_KNOWLEDGE_MAX_ROWS))
+    truncated = len(rows) > cap
+    return (rows[:cap] if truncated else rows), truncated
+
+
+def _retrieval_index_digest(rows: Iterable[tuple],
+                            retrieval_config: dict) -> str:
+    """Digest over the recorded retrieval config plus the sorted index rows.
+
+    Verification re-hashes the *recorded* config, not the process's current
+    config, so a later configuration change does not invalidate old snapshots.
+    """
+    ordered = sorted(rows, key=lambda item: (item[0], item[1]))
+    return "sha256:" + _sha256_text(_canonical({
+        "config": retrieval_config,
+        "rows": [[source, card_id, content_hash]
+                 for source, card_id, content_hash in ordered],
+    }))
+
+
+def _retrieval_block(rows: list[tuple], *, truncated: bool) -> dict:
+    """Manifest ``retrieval`` block: config, counts and the index digest."""
+    counts = {"notes": 0, "lessons": 0}
+    for source, _card_id, _hash in rows:
+        if source == KNOWLEDGE_SOURCE_NOTE:
+            counts["notes"] += 1
+        elif source == KNOWLEDGE_SOURCE_LESSON:
+            counts["lessons"] += 1
+    retrieval_config = _retrieval_config()
+    return {
+        "schema_version": 1,
+        "index_digest": _retrieval_index_digest(rows, retrieval_config),
+        "counts": {**counts, "total": len(rows), "truncated": bool(truncated)},
+        "config": retrieval_config,
+    }
+
+
+def _write_snapshot_knowledge(conn: sqlite3.Connection, slug: str,
+                              version: int, rows: list[tuple]) -> None:
+    conn.execute(
+        "DELETE FROM role_snapshot_knowledge WHERE role_slug=? AND "
+        "snapshot_version=?", (slug, int(version)))
+    if rows:
+        conn.executemany(
+            "INSERT INTO role_snapshot_knowledge "
+            "(role_slug, snapshot_version, source, card_id, content_hash) "
+            "VALUES (?,?,?,?,?)",
+            [(slug, int(version), source, card_id, content_hash)
+             for source, card_id, content_hash in rows])
+
+
+def pinned_knowledge_index(
+        conn: sqlite3.Connection, run_id: str | None, *,
+        expected_role: str | None = None) -> dict[str, dict[str, str]] | None:
+    """The knowledge index a run's pinned snapshot authorizes, or ``None``.
+
+    ``None`` means the run is not pinned (legacy/unpinned) and retrieval keeps
+    live behavior. For a pinned run the result is ``{source: {card_id: hash}}``;
+    membership plus a matching current hash is the only way a Role/shared card
+    may enter that run's prompt. A legacy pinned snapshot with no index rows
+    yields empty mappings, so retrieval fails closed to no Role/shared
+    knowledge rather than reading live drift.
+    """
+    if not run_id:
+        return None
+    row = conn.execute(
+        "SELECT role_slug, role_snapshot_version, role_snapshot_status "
+        "FROM runs WHERE id=?", (str(run_id),)).fetchone()
+    if row is None:
+        return None
+    if str(row["role_snapshot_status"] or "") != SNAPSHOT_PINNED:
+        return None
+    version = row["role_snapshot_version"]
+    if version is None:
+        return None
+    if expected_role is not None and str(row["role_slug"]) != str(expected_role):
+        # Asking for another Role's cards under this run cannot be authorized.
+        return {source: {} for source in KNOWLEDGE_SOURCES}
+    index: dict[str, dict[str, str]] = {source: {} for source in KNOWLEDGE_SOURCES}
+    for entry in conn.execute(
+            "SELECT source, card_id, content_hash FROM role_snapshot_knowledge "
+            "WHERE role_slug=? AND snapshot_version=?",
+            (str(row["role_slug"]), int(version))).fetchall():
+        source = str(entry["source"])
+        index.setdefault(source, {})[str(entry["card_id"])] = str(
+            entry["content_hash"])
+    return index
+
+
+def pinned_card_allowed(index: dict[str, dict[str, str]] | None, source: str,
+                        card_id: str | None, current_hash: str | None) -> bool:
+    """Whether a card is present in the snapshot index with a matching hash."""
+    if index is None:
+        return True  # not pinned: legacy live behavior
+    expected = index.get(source, {}).get(str(card_id or ""))
+    return bool(expected) and bool(current_hash) and expected == current_hash
 
 
 def _row_dict(row) -> dict:
@@ -278,13 +445,30 @@ def snapshot(conn: sqlite3.Connection, slug: str, *, kind: str,
         conn, slug, definition=definition,
         instruction=(home / "instruction.md").read_text(encoding="utf-8")
         if (home / "instruction.md").is_file() else "")
-    content = _content_hash(file_items, card_items, charter)
+    # #345: a published snapshot is the execution fact for retrieval knowledge
+    # too. Draft/config revisions do not carry a retrieval index.
+    retrieval = None
+    retrieval_rows: list[tuple] = []
+    if kind == PUBLISHED_KIND:
+        retrieval_rows, retrieval_truncated = _collect_retrieval_rows(conn, slug)
+        retrieval = _retrieval_block(
+            retrieval_rows, truncated=retrieval_truncated)
+    content = _content_hash(
+        file_items, card_items, charter,
+        retrieval_digest=(retrieval["index_digest"]
+                          if retrieval is not None else None))
 
     existing = None if force else conn.execute(
         "SELECT * FROM role_versions WHERE slug=? AND kind=? AND content_hash=? "
         "AND status != 'deleted' ORDER BY version DESC LIMIT 1",
         (slug, kind, content)).fetchone()
     if existing is not None:
+        if retrieval is not None:
+            # The identity matched, so the rows are identical; rewriting keeps
+            # a dedupe hit from reviving a snapshot whose index rows were lost.
+            _write_snapshot_knowledge(
+                conn, slug, int(existing["version"]), retrieval_rows)
+            conn.commit()
         d = _row_dict(existing)
         d["created"] = False
         d["manifest_hash"] = d.get("space_manifest_hash")
@@ -313,6 +497,8 @@ def snapshot(conn: sqlite3.Connection, slug: str, *, kind: str,
         "files": file_items,
         "knowledge_cards": card_items,
     }
+    if retrieval is not None:
+        manifest["retrieval"] = retrieval
     manifest["manifest_hash"] = _manifest_hash(manifest)
     vdir = version_dir(slug, version)
     vdir.mkdir(parents=True, exist_ok=True)
@@ -332,6 +518,10 @@ def snapshot(conn: sqlite3.Connection, slug: str, *, kind: str,
          source, created_at, kind, status, parent_version, manifest_path,
          manifest["manifest_hash"], charter, eval_run_id, note, content,
          created_at, 1, "unverified"))
+    if retrieval is not None:
+        # Same transaction as the version row and manifest: a published
+        # snapshot never points at a missing retrieval index.
+        _write_snapshot_knowledge(conn, slug, version, retrieval_rows)
     conn.commit()
     created = conn.execute(
         "SELECT * FROM role_versions WHERE slug=? AND version=?",
@@ -629,8 +819,11 @@ def version_content_digest(conn: sqlite3.Connection, slug: str,
                            version: int) -> str:
     """Content identity of one version, independent of kind/version metadata.
 
-    Two snapshots (e.g. an active evolution and a published snapshot) with the
-    same Role content share this digest. ``""`` when the version is absent.
+    Two snapshots of the same kind with the same content share this digest.
+    The knowledge retrieval index digest is part of a published snapshot's
+    identity (#345), so a knowledge change also changes this digest while Role
+    files stay untouched; evolution/config snapshots cover files/cards only.
+    ``""`` when the version is absent.
     """
     row = conn.execute(
         "SELECT content_hash FROM role_versions "
@@ -715,6 +908,13 @@ def verify_version(conn: sqlite3.Connection, slug: str, version: int) -> dict:
         for item in manifest.get("files", []):
             _read_blob(cas, item)
             checked += 1
+        retrieval = manifest.get("retrieval")
+        if isinstance(retrieval, dict):
+            recorded = _retrieval_index_digest(
+                _snapshot_knowledge_rows(conn, slug, int(version)),
+                retrieval.get("config") or {})
+            if recorded != str(retrieval.get("index_digest") or ""):
+                raise ValueError("retrieval index hash mismatch")
         ok = True
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         reason = str(exc)
@@ -755,6 +955,26 @@ def _verify_snapshot(conn: sqlite3.Connection, slug: str, version: int,
     except (OSError, ValueError) as exc:
         raise SnapshotUnavailable(
             f"snapshot content unreadable: {slug}@{version}: {exc}") from exc
+    # #345: the retrieval index is part of the immutable fact. If the recorded
+    # rows no longer re-hash to the manifest digest, the snapshot is unavailable
+    # (fail closed) rather than silently authorizing drifted knowledge.
+    retrieval = manifest.get("retrieval")
+    if isinstance(retrieval, dict):
+        recorded = _retrieval_index_digest(
+            _snapshot_knowledge_rows(conn, slug, int(version)),
+            retrieval.get("config") or {})
+        if recorded != str(retrieval.get("index_digest") or ""):
+            raise SnapshotUnavailable(
+                f"snapshot retrieval index mismatch: {slug}@{version}")
+
+
+def _snapshot_knowledge_rows(conn: sqlite3.Connection, slug: str,
+                             version: int) -> list[tuple]:
+    return [(str(r["source"]), str(r["card_id"]), str(r["content_hash"]))
+            for r in conn.execute(
+                "SELECT source, card_id, content_hash FROM "
+                "role_snapshot_knowledge WHERE role_slug=? AND snapshot_version=?",
+                (slug, int(version))).fetchall()]
 
 
 def has_published_snapshot(conn: sqlite3.Connection, slug: str) -> bool:
@@ -1567,6 +1787,10 @@ def purge_versions(conn: sqlite3.Connection, slug: str, versions: list[int], *,
         conn.execute(
             "UPDATE role_versions SET status='deleted', deleted_at=? "
             "WHERE slug=? AND version=?", (now_iso(), slug, int(version)))
+        # #345: the retrieval index belongs to the manifest; drop it with it.
+        conn.execute(
+            "DELETE FROM role_snapshot_knowledge WHERE role_slug=? AND "
+            "snapshot_version=?", (slug, int(version)))
         vdir = version_dir(slug, int(version))
         if vdir.is_dir():
             shutil.rmtree(vdir, ignore_errors=True)

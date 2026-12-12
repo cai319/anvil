@@ -76,6 +76,7 @@ from .migrations import (
     _migrate_role_publish_v1,
     _migrate_role_publish_rollback_v1,
     _migrate_role_slice_context_v1,
+    _migrate_role_snapshot_knowledge_v1,
     _migrate_rsi_observations_v1,
     _migrate_rsi_v150,
     _migrate_run_completion_policy_v1,
@@ -512,6 +513,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_role_publish_v1(conn)
     # #340: bind each publish's rollback target at publish time (additive).
     _migrate_role_publish_rollback_v1(conn)
+    # #345: retrieval index recorded by each published snapshot (additive).
+    _migrate_role_snapshot_knowledge_v1(conn)
     # #342: approval/evaluation digest binding (baseline/candidate/suite/config).
     _migrate_eval_digest_binding_v1(conn)
     # #339: label unreproducible legacy rows. The initial publish seal itself

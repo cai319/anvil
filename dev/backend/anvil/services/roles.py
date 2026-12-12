@@ -95,6 +95,8 @@ def rollback_created(conn: sqlite3.Connection, slugs: list[str]) -> None:
         role_space_service.delete_publish_pointer(conn, slug, commit=False)
         rsi_service.purge_observations_for_role(conn, slug, commit=False)
         conn.execute("DELETE FROM role_tools WHERE role_slug=?", (slug,))
+        conn.execute("DELETE FROM role_snapshot_knowledge WHERE role_slug=?",
+                     (slug,))
         conn.execute("DELETE FROM role_versions WHERE slug=?", (slug,))
         conn.execute("DELETE FROM reminders WHERE role_slug=?", (slug,))
         conn.execute("DELETE FROM roles WHERE slug=?", (slug,))

@@ -1087,9 +1087,10 @@ class ContextEngineMixin:
             query = " ".join([str(task["title"] or ""), *tags,
                               str(task["repo"] or "")]).strip()
             hits = wake_context.search(
-                conn, memo, role, query, task_id=task_id, scope="auto",
-                limit=5, snippet_chars=600, repo_scope="bound_or_shared",
-                repos=repos, min_score=config.KNOWLEDGE_MIN_SCORE,
+                conn, memo, role, query, task_id=task_id, run_id=run_id,
+                scope="auto", limit=5, snippet_chars=600,
+                repo_scope="bound_or_shared", repos=repos,
+                min_score=config.KNOWLEDGE_MIN_SCORE,
                 allow_empty=False) if query else []
             if hits:
                 wake_context.add_note_hits(
@@ -1147,9 +1148,10 @@ class ContextEngineMixin:
         else:
             # 无任务（reminder/直聊）：只取 role-scoped 的最近知识，不碰 task scope。
             hits = wake_context.search(
-                conn, memo, role, "", task_id=None, scope="role",
-                limit=5, snippet_chars=300, repo_scope="bound_or_shared",
-                repos=repos, min_score=0.0, allow_empty=True)
+                conn, memo, role, "", task_id=None, run_id=run_id,
+                scope="role", limit=5, snippet_chars=300,
+                repo_scope="bound_or_shared", repos=repos,
+                min_score=0.0, allow_empty=True)
             if hits:
                 wake_context.add_note_hits(
                     memo, conn, [hit["id"] for hit in hits])
