@@ -36,6 +36,11 @@ BRIEF_CHANGED = "brief_changed"
 BRIEF_EDITED_AFTER_PLANNING = "brief_edited_after_planning"
 CLARIFICATION_STALE = "clarification_stale"
 BRIEF_MISSING = "brief_missing"
+# #353 migration/backfill: one-time startup import of pre-ledger clarification
+# history, plus durable diagnostic/audit event types.
+LEDGER_BACKFILL_MARKER = "schema.clarification_ledger_backfill_v1"
+LEDGER_BACKFILL_SOURCE = "clarification_backfill"
+ROUND_MISMATCH_EVENT = "clarification.round_mismatch"
 
 
 class BriefExpiredError(RuntimeError):
@@ -1136,12 +1141,65 @@ def question_round_count(conn: sqlite3.Connection, task: dict) -> int:
     return count_question_rounds(conn, task)
 
 
+def _audit_round_mismatch_once(conn: sqlite3.Connection, task_id: str,
+                               ledger_rounds: int, derived_rounds: int) -> int:
+    """Record a ledger-vs-derived mismatch once per task; the ledger wins.
+
+    The event is durable evidence for migration debugging. It is emitted at
+    most once per task so a read path that keeps recomputing the projection
+    cannot spam the timeline.
+    """
+    existing = conn.execute(
+        "SELECT 1 FROM events WHERE event_type=? AND task_id=? LIMIT 1",
+        (ROUND_MISMATCH_EVENT, task_id)).fetchone()
+    if existing is not None:
+        return 0
+    ledger.emit(
+        conn, ROUND_MISMATCH_EVENT, task_id=task_id,
+        actor_type="system", actor="system",
+        payload={"ledger_rounds": int(ledger_rounds),
+                 "derived_rounds": int(derived_rounds),
+                 "authoritative": "ledger"})
+    return 1
+
+
+def _project_round_from_ledger(conn: sqlite3.Connection,
+                               task: dict) -> int | None:
+    """Make ``tasks.clarification_round`` a projection of the ledger (#353).
+
+    Tasks without ledger records keep the derived fallback untouched. When the
+    ledger is authoritative and its count differs from the old derived count,
+    an audit event is written and the ledger value is stored.
+    """
+    if _rounds_any_mention():
+        return None
+    recorded = clarification_ledger.recorded_round_count(conn, task["id"])
+    if recorded <= 0:
+        return None
+    derived = count_question_rounds(conn, task)
+    if derived != recorded:
+        _audit_round_mismatch_once(conn, task["id"], recorded, derived)
+    if int(task.get("clarification_round") or 0) != recorded:
+        tasks_service.update_task_fields(
+            conn, task["id"],
+            fields={"clarification_round": recorded},
+            touch_updated_at=False)
+    return recorded
+
+
 def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
     """把 tasks.clarification_round 校准为权威轮次（兼容旧数据/升级）。"""
     current = int(task.get("clarification_round") or 0)
     if str(task.get("clarification_status") or "none") != "in_progress":
         return current
+    recorded = clarification_ledger.recorded_round_count(conn, task["id"])
     actual = question_round_count(conn, task)
+    audited = 0
+    if recorded > 0 and not _rounds_any_mention():
+        derived = count_question_rounds(conn, task)
+        if derived != recorded:
+            audited = _audit_round_mismatch_once(
+                conn, task["id"], recorded, derived)
     if actual != current:
         tasks_service.update_task_fields(
             conn, task["id"],
@@ -1149,7 +1207,168 @@ def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
             extra_where="clarification_status='in_progress'",
             touch_updated_at=False)
         conn.commit()
+    elif audited:
+        conn.commit()
     return actual
+
+
+# ---- #353 历史回填 ---------------------------------------------------------
+
+
+def _answers_exist_for(conn: sqlite3.Connection,
+                       activity_id: int) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM clarification_answers WHERE source_activity_id=? LIMIT 1",
+        (int(activity_id),)).fetchone() is not None
+
+
+def _emit_backfill_diagnostic(conn: sqlite3.Connection, task_id: str,
+                              activity_id: int, diagnostic: str | None) -> int:
+    """Record a malformed historical block without creating a round.
+
+    ``(source, source_id)`` is unique in ``events``, so reruns do not duplicate
+    the diagnostic. This is deliberately not a ``clarification_rounds`` row:
+    the block did not identify a round (ADR-0004).
+    """
+    existing = conn.execute(
+        "SELECT 1 FROM events WHERE source=? AND source_id=? LIMIT 1",
+        (LEDGER_BACKFILL_SOURCE, int(activity_id))).fetchone()
+    if existing is not None:
+        return 0
+    ledger.emit(
+        conn, "clarification.backfill_diagnostic", task_id=task_id,
+        actor_type="system", actor="system",
+        source=LEDGER_BACKFILL_SOURCE, source_id=int(activity_id),
+        payload={"source_activity_id": int(activity_id),
+                 "diagnostic": diagnostic or "invalid anvil-questions block"})
+    return 1
+
+
+def _answer_cutoff(conn: sqlite3.Connection, task_id: str,
+                   since: str) -> str | None:
+    """First confirm/skip timestamp after ``since``; answers stop there."""
+    row = conn.execute(
+        "SELECT ts FROM events WHERE task_id=? AND event_type IN "
+        "('clarification.confirmed','clarification.skipped') AND ts>=? "
+        "ORDER BY ts LIMIT 1", (task_id, since)).fetchone()
+    return str(row["ts"]) if row is not None else None
+
+
+def _malformed_diagnostic(message: str) -> str:
+    block = mention_intent.parse_question_block(message, strict=False)
+    return block.diagnostic or "anvil-questions block is invalid"
+
+
+def backfill_ledger(conn: sqlite3.Connection) -> dict:
+    """Backfill pre-ledger clarification history into the clarification ledger.
+
+    Idempotent and safe to rerun: rounds dedupe by ``(task, run)`` / source
+    activity, questions are only written with a new round, answers skip a
+    source message that already has rows (including human corrections), and a
+    malformed block only writes a diagnostic event. A same-run duplicate keeps
+    the earliest valid batch. The caller owns the final commit boundary — this
+    function commits once at the end so a startup run is atomic.
+    """
+    stats = {"rounds": 0, "questions": 0, "answers": 0, "unlinked": 0,
+             "diagnostics": 0, "projected": 0}
+    if _rounds_any_mention():
+        # Rollback switch restores the legacy "any mention counts" semantics;
+        # the ledger is not authoritative in that mode.
+        return stats
+    task_rows = conn.execute(
+        "SELECT DISTINCT task_id FROM activities "
+        "WHERE kind='mention' AND task_id IS NOT NULL").fetchall()
+    for task_row in task_rows:
+        tid = str(task_row["task_id"])
+        task = tasks_service.get(conn, tid)
+        if task is None:
+            continue
+        planner = str(task.get("planner") or "cindy")
+        started = conn.execute(
+            "SELECT ts FROM events WHERE task_id=? "
+            "AND event_type='clarification.started' ORDER BY ts DESC LIMIT 1",
+            (tid,)).fetchone()
+        since = str(started["ts"]) if started is not None else ""
+        cutoff = _answer_cutoff(conn, tid, since)
+        round_seen = clarification_ledger.recorded_round_count(conn, tid) > 0
+        rows = conn.execute(
+            "SELECT id, role_slug, run_id, payload_json, created_at "
+            "FROM activities WHERE task_id=? AND kind='mention' "
+            "AND created_at>=? ORDER BY created_at, id", (tid, since)).fetchall()
+        for row in rows:
+            payload = jloads(row["payload_json"], {})
+            if not isinstance(payload, dict):
+                continue
+            message = str(payload.get("message") or "")
+            target = payload.get("target")
+            role = str(row["role_slug"] or "")
+            activity_id = int(row["id"])
+            if target == "human" and role and (
+                    role == planner or roles_service.is_onboarding(conn, role)):
+                block = mention_intent.parse_question_block(
+                    message, strict=False)
+                if block.questions_present:
+                    created = clarification_ledger.record_round(
+                        conn, tid, questions=list(block.questions),
+                        run_id=row["run_id"], source_activity_id=activity_id,
+                        format_valid=bool(block.questions),
+                        diagnostic=block.diagnostic,
+                        created_at=row["created_at"])
+                    if created["created"]:
+                        stats["rounds"] += 1
+                        stats["questions"] += int(created["question_count"])
+                    round_seen = True
+                    continue
+                if _has_malformed_question_block(message):
+                    stats["diagnostics"] += _emit_backfill_diagnostic(
+                        conn, tid, activity_id, _malformed_diagnostic(message))
+                continue
+            # A historical answer is a human reply to the planner after a round
+            # was asked and before confirmation/skip. Messages already recorded
+            # by the live write path (source activity present) are left alone.
+            if role != "human" or not round_seen or target != planner:
+                continue
+            if cutoff is not None and str(row["created_at"]) >= cutoff:
+                continue
+            if _answers_exist_for(conn, activity_id):
+                continue
+            recorded = clarification_ledger.record_answers(
+                conn, tid,
+                source_activity_id=activity_id,
+                created_at=row["created_at"],
+                **clarification_ledger.legacy_answer_payload(conn, tid, message))
+            stats["answers"] += int(recorded.get("recorded") or 0)
+            stats["unlinked"] += int(recorded.get("unlinked") or 0)
+        if _project_round_from_ledger(conn, task) is not None:
+            stats["projected"] += 1
+    conn.commit()
+    return stats
+
+
+def backfill_ledger_once(conn: sqlite3.Connection) -> dict:
+    """Startup entry point: run :func:`backfill_ledger` once per database.
+
+    The settings marker keeps startup cheap; rerunning the underlying backfill
+    directly is still idempotent. Rollback mode does not set the marker so the
+    backfill runs if the operator later turns the legacy semantics off.
+    """
+    zeros = {"rounds": 0, "questions": 0, "answers": 0, "unlinked": 0,
+             "diagnostics": 0, "projected": 0}
+    if _rounds_any_mention():
+        return zeros
+    marker = conn.execute(
+        "SELECT value FROM settings WHERE key=?",
+        (LEDGER_BACKFILL_MARKER,)).fetchone()
+    if marker is not None:
+        return zeros
+    stats = backfill_ledger(conn)
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+        "updated_at=excluded.updated_at",
+        (LEDGER_BACKFILL_MARKER, "1", now_iso()))
+    conn.commit()
+    return stats
 
 
 def record_human_answers(conn: sqlite3.Connection, task_id: str, *,
