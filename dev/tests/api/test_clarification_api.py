@@ -1013,3 +1013,54 @@ async def test_clarification_ledger_read_is_task_scoped(client, seeded, app):
     assert (await client.get(
         f"{API}/tasks/{tid_a}/clarification/ledger",
         headers=bound)).status_code == 200
+
+
+async def test_brief_draft_deltas_exposed_in_ledger_api(client, seeded):
+    """#350：草稿保存的字段变化通过读接口暴露，并归属当前轮次。"""
+    tid = await _create_task(client, "T-DELTA")
+    await _dispatch(client, tid)
+
+    # v1 还没有问题轮次：差异保持未归属。
+    first = await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": {
+            "goal": "实现登录",
+            "assumptions": ["已有用户表"],
+            "risks": ["会话固定"],
+        }})
+    assert first.status_code == 200, first.text
+
+    await _post_cindy_questions(client, tid, _LEDGER_MARKER)  # 第 1 轮
+
+    second = await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": {
+            "goal": "实现登录",
+            "assumptions": ["已有用户表", "支持 SSO"],
+        }})
+    assert second.status_code == 200, second.text
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    summary = state["ledger"]
+    assert summary["brief_changes"] == 5
+    assert summary["assumption_changes"] == 2
+    assert summary["risk_changes"] == 2
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    [round_] = ledger["rounds"]
+    changes = {c["field"]: c for c in round_["brief_changes"]}
+    assert set(changes) == {"assumptions", "risks"}
+    assert changes["assumptions"]["change_type"] == "changed"
+    assert changes["assumptions"]["old_value"] == ["已有用户表"]
+    assert changes["assumptions"]["new_value"] == ["已有用户表", "支持 SSO"]
+    assert changes["risks"]["change_type"] == "removed"
+    assert changes["risks"]["new_value"] == []
+
+    # v1 的差异没有当前轮次，保持未归属。
+    unattached = {c["field"]: c for c in ledger["unattached_brief_changes"]}
+    assert set(unattached) == {"goal", "assumptions", "risks"}
+    assert unattached["goal"]["change_type"] == "added"
+    assert unattached["goal"]["new_value"] == "实现登录"
