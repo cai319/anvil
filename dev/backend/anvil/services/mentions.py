@@ -125,7 +125,7 @@ def _normalize_targets(mentions) -> list[str]:
 
 def _ensure_delivery(conn: sqlite3.Connection, activity_id: int, task_id: str | None,
                      role_slug: str, state: str, *, now: str | None = None,
-                     reply_required: bool = False,
+                     request_required: bool = False,
                      source_address: str | None = None,
                      target_address: str | None = None,
                      reply_scope: str | None = None) -> str:
@@ -151,7 +151,7 @@ def _ensure_delivery(conn: sqlite3.Connection, activity_id: int, task_id: str | 
             " target_context_address, reply_scope) "
             "VALUES (?,?,?,?,?,0,?,?,?,?,?,?)",
             (delivery_id, int(activity_id), task_id, role_slug, state,
-             stamp, stamp, 1 if reply_required else 0, source_address,
+             stamp, stamp, 1 if request_required else 0, source_address,
              target_address, reply_scope))
         return delivery_id
     delivery_id = str(existing["id"])
@@ -162,7 +162,7 @@ def _ensure_delivery(conn: sqlite3.Connection, activity_id: int, task_id: str | 
             "source_context_address=COALESCE(source_context_address, ?), "
             "target_context_address=COALESCE(target_context_address, ?), "
             "reply_scope=COALESCE(reply_scope, ?) WHERE id=?",
-            (state, stamp, 1 if reply_required else 0, source_address,
+            (state, stamp, 1 if request_required else 0, source_address,
              target_address, reply_scope, delivery_id))
     return delivery_id
 
@@ -170,7 +170,7 @@ def _ensure_delivery(conn: sqlite3.Connection, activity_id: int, task_id: str | 
 def record_delivery_for_activity(conn: sqlite3.Connection, activity_id: int,
                                  task_id: str | None, target: str, *,
                                  state: str | None = None,
-                                 reply_required: bool = False,
+                                 request_required: bool = False,
                                  source_address: str | None = None,
                                  target_address: str | None = None,
                                  reply_scope: str | None = None) -> str | None:
@@ -186,7 +186,7 @@ def record_delivery_for_activity(conn: sqlite3.Connection, activity_id: int,
     chosen = state or (PENDING if target == HUMAN else WOKEN)
     return _ensure_delivery(
         conn, int(activity_id), task_id, str(target), chosen,
-        reply_required=reply_required, source_address=source_address,
+        request_required=request_required, source_address=source_address,
         target_address=target_address, reply_scope=reply_scope)
 
 
@@ -241,7 +241,7 @@ def send(conn: sqlite3.Connection, *, task_id: str, sender: str, body: str,
     for target in recipients:
         _ensure_delivery(
             conn, activity_id, task_id, target, PENDING,
-            reply_required=request_required,
+            request_required=request_required,
             source_address=jdumps(source_address) if source_address else None,
             target_address=jdumps(target_address) if target_address else None,
             reply_scope=reply_scope)

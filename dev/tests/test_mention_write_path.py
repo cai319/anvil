@@ -38,6 +38,9 @@ PERSISTABLE_PAYLOAD_KEYS = {
     "target", "message", "event", "clarify", "decision_id", "reply_to",
     "reply_required", "park_run", "invalid_question",
     "recipients", "thread_id",
+    # v1.86.1 reply routing envelope (one request per recipient).
+    "source_context_address", "target_context_address", "target_role_slug",
+    "reply_scope", "request_id",
 }
 NON_PERSISTED_INTENT_KEYS = {"context", "intent", "need_reply", "notify", "park"}
 

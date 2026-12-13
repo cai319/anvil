@@ -7,6 +7,7 @@ routes and pumps; delivery state/backoff stays in :mod:`anvil.services.mentions`
 """
 from __future__ import annotations
 
+import logging
 import sqlite3
 
 from .. import config
@@ -16,6 +17,8 @@ from . import dispatch as dispatch_service
 from . import findings as findings_service
 from . import roles as roles_service
 from . import runs as runs_service
+
+logger = logging.getLogger("anvil.services.mention_wake")
 
 
 def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
@@ -32,6 +35,10 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
     delivery ``woken``) and ``False`` when nothing was woken (blocked target,
     review in progress, missing orchestrator) so the outbox can retry.
     """
+    request_note = (
+        f"\n\n请求编号：{request_id}；回复时使用 "
+        f"`anvil task mention --request-id {request_id}`"
+        if request_id else "")
     findings_mode = (
         bool(task.get("issue_board_enabled"))
         and target in findings_service.reviewer_roles(conn, task["id"])
@@ -196,7 +203,8 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                     f"{request_note}")
                 conn.commit()
             except Exception:  # noqa: BLE001
-                pass
+                logger.exception(
+                    "wake note append failed run=%s role=%s", active["id"], target)
             if orchestrator:
                 try:
                     orchestrator.pump(db_path, active["id"], "wake", {})
@@ -237,10 +245,6 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
            f"`anvil task mention --request-id {request_id}`）"
            if request_id else "")
         + f"\n路由：{mode}（{', '.join(decision.get('reasons') or [])}）\n\n")
-    request_note = (
-        f"\n\n请求编号：{request_id}；回复时使用 "
-        f"`anvil task mention --request-id {request_id}`"
-        if request_id else "")
     if findings_mode:
         run = runs_service.create_run(
             conn, target, target_task_id,

@@ -338,9 +338,9 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
     if activity is not None:
         mentions_service.record_delivery_for_activity(
             conn, int(activity["id"]), tid, target,
-            reply_required=bool(payload.get("reply_required")
-                                or payload.get("decision_id")
-                                or need_reply),
+            request_required=bool(payload.get("reply_required")
+                                  or payload.get("decision_id")
+                                  or need_reply),
             source_address=jdumps(source_address),
             target_address=jdumps(target_address),
             reply_scope=scope)
