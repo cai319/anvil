@@ -125,14 +125,6 @@ export interface ClarificationLedger {
   truncated?: boolean;
 }
 
-/** 确认按钮是否应因「范围影响」未勾选而禁用。 */
-export function confirmBlockedByScopeAck(
-  required: boolean,
-  acknowledged: boolean,
-): boolean {
-  return required && !acknowledged;
-}
-
 // 维度覆盖（#352）使用紧凑标签；未知值原样返回。
 const DIMENSION_LABELS: Record<string, string> = {
   goal: "目标",

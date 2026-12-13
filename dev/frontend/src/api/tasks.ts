@@ -171,12 +171,8 @@ export interface ClarificationState {
   can_confirm: boolean;
   can_skip: boolean;
   can_edit: boolean;
-  /** #348 澄清记录轻量汇总；始终由服务端返回，UI 由 flag 控制是否展示。 */
+  /** #348 澄清记录轻量汇总；只用于 strict 覆盖警告等确认前投影。 */
   ledger?: ClarificationLedgerSummary | null;
-  /** #351 假设/风险变化时确认前需要显式接受范围影响（flag 关闭时恒为 false）。 */
-  scope_ack_required?: boolean;
-  scope_acknowledged_at?: string | null;
-  scope_acknowledged_by?: string | null;
 }
 
 export type TaskRoleState = Schemas["TaskRoleStateOut"];
@@ -432,7 +428,6 @@ export const tasksApi = {
     weight?: WorkflowWeight;
     plan_shape?: ClarificationPlanShape;
     acknowledge_open_questions?: boolean;
-    acknowledge_scope_impact?: boolean;
     reason?: string;
   }): Promise<{ clarification: ClarificationState; run: Run }> =>
     req("POST", `/tasks/${taskId}/clarification/confirm`, body).then((r) => json(r)),

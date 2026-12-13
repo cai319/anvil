@@ -2033,6 +2033,25 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+.ibc-brief-list {
+  margin: 0;
+  padding-left: 16px;
+}
+.ibc-brief-list li {
+  margin: 1px 0;
+}
+.ibc-brief-changed {
+  color: var(--text);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.ibc-brief-changed-tag {
+  margin-left: 6px;
+  color: var(--amber);
+  font-size: 0.85em;
+  font-weight: 600;
+}
 .ibc-open {
   margin: 6px 0;
   padding-left: 18px;

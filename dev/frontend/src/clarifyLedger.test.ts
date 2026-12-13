@@ -3,15 +3,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import {
-  confirmBlockedByScopeAck,
   coverageWarningLabel,
   resolveQuestionIds,
   visibleCoverageWarnings,
 } from "./clarifyLedger";
-import {
-  CoverageWarningNotice,
-  ScopeImpactAck,
-} from "./components/ClarificationScopeControls";
+import { CoverageWarningNotice } from "./components/ClarificationScopeControls";
 
 describe("coverageWarningLabel", () => {
   it("maps the fixed vocabulary and falls back to the raw value", () => {
@@ -28,14 +24,6 @@ describe("visibleCoverageWarnings", () => {
       .toEqual(["risks"]);
     expect(visibleCoverageWarnings({} as never)).toEqual([]);
     expect(visibleCoverageWarnings(null)).toEqual([]);
-  });
-});
-
-describe("confirmBlockedByScopeAck", () => {
-  it("blocks only when required and not acknowledged", () => {
-    expect(confirmBlockedByScopeAck(true, false)).toBe(true);
-    expect(confirmBlockedByScopeAck(true, true)).toBe(false);
-    expect(confirmBlockedByScopeAck(false, false)).toBe(false);
   });
 });
 
@@ -63,28 +51,5 @@ describe("ClarificationScopeControls", () => {
     const html = renderToStaticMarkup(createElement(
       CoverageWarningNotice, { warnings: [] }));
     expect(html).toBe("");
-  });
-
-  it("renders the scope acknowledgment only when required", () => {
-    const required = renderToStaticMarkup(createElement(ScopeImpactAck, {
-      required: true, checked: false, onChange: () => undefined,
-    }));
-    expect(required).toContain("checkline");
-    expect(required).toContain("type=\"checkbox\"");
-    expect(required).toContain("假设/风险变化");
-
-    const hidden = renderToStaticMarkup(createElement(ScopeImpactAck, {
-      required: false, checked: false, onChange: () => undefined,
-    }));
-    expect(hidden).toBe("");
-  });
-
-  it("marks the acknowledgment checked and disabled when requested", () => {
-    const html = renderToStaticMarkup(createElement(ScopeImpactAck, {
-      required: true, checked: true, disabled: true,
-      onChange: () => undefined,
-    }));
-    expect(html).toContain("checked");
-    expect(html).toContain("disabled");
   });
 });

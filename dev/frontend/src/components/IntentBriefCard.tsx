@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   api,
   type ClarificationPlanShape,
@@ -10,13 +10,11 @@ import { confirmDialog } from "./dialogs";
 import { Icon } from "./Icon";
 import { draftQuestionGate, splitOpenQuestions } from "../clarifyBrief";
 import {
-  confirmBlockedByScopeAck,
   visibleCoverageWarnings,
+  type ClarificationBriefDelta,
+  type ClarificationLedger,
 } from "../clarifyLedger";
-import {
-  CoverageWarningNotice,
-  ScopeImpactAck,
-} from "./ClarificationScopeControls";
+import { CoverageWarningNotice } from "./ClarificationScopeControls";
 
 const STATUS_LABEL: Record<string, string> = {
   none: "待澄清",
@@ -58,22 +56,71 @@ function listText(values?: string[]): string {
   return (values ?? []).filter(Boolean).join("；");
 }
 
+/** 从简报字段 diff 里取出本轮真正新增/变化的条目，用于简报内高亮。 */
+function changedBriefItems(
+  deltas: ClarificationBriefDelta[],
+  field: "assumptions" | "risks",
+): Set<string> {
+  const changed = new Set<string>();
+  for (const delta of deltas) {
+    if (delta.field !== field) continue;
+    const previous = Array.isArray(delta.old_value)
+      ? delta.old_value.map(String) : [];
+    const next = Array.isArray(delta.new_value)
+      ? delta.new_value.map(String) : [];
+    for (const item of next) {
+      if (!previous.includes(item)) changed.add(item);
+    }
+  }
+  return changed;
+}
+
+function BriefList({
+  items, changed,
+}: {
+  items?: string[] | null;
+  changed: Set<string>;
+}) {
+  const values = (items ?? []).filter(Boolean);
+  if (values.length === 0) return <>—</>;
+  return (
+    <ul className="ibc-brief-list">
+      {values.map((item, index) => {
+        const isChanged = changed.has(item);
+        return (
+          <li
+            key={`${item}-${index}`}
+            className={isChanged ? "ibc-brief-changed" : undefined}
+          >
+            {isChanged ? <strong>{item}</strong> : item}
+            {isChanged && <span className="ibc-brief-changed-tag">刚更新</span>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function BriefSummary({
-  brief, weight, planShape,
+  brief, weight, planShape, highlightAssumptions, highlightRisks,
 }: {
   brief: IntentBrief | null;
   weight: WorkflowWeight;
   planShape: ClarificationPlanShape;
+  highlightAssumptions: Set<string>;
+  highlightRisks: Set<string>;
 }) {
   if (!brief) {
     return <p className="muted">尚无简报草稿；Cindy 会在澄清轮次中逐步补齐。</p>;
   }
-  const rows: [string, string][] = [
+  const rows: [string, ReactNode][] = [
     ["目标", brief.goal || "—"],
     ["真实意图", brief.true_intent || "—"],
     ["非目标", listText(brief.non_goals) || "—"],
     ["约束", listText(brief.constraints) || "—"],
     ["验收标准", listText(brief.acceptance) || "—"],
+    ["假设", <BriefList items={brief.assumptions} changed={highlightAssumptions} />],
+    ["风险", <BriefList items={brief.risks} changed={highlightRisks} />],
   ];
   return (
     <dl className="ibc-summary">
@@ -117,8 +164,6 @@ export function IntentBriefCard({
   const [weight, setWeight] = useState<WorkflowWeight>("standard");
   const [planShape, setPlanShape] = useState<ClarificationPlanShape>("auto");
   const [ackOpen, setAckOpen] = useState(false);
-  // #351：假设/风险变化时的范围影响勾选（flag 开启且确有变化才显示）。
-  const [ackScope, setAckScope] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -131,12 +176,28 @@ export function IntentBriefCard({
   const weightTouched = useRef(false);
   const shapeTouched = useRef(false);
   const lastScope = useRef("");
+  // 简报展开时才取字段 diff；只用来高亮 assumptions/risks，不展示问答记录。
+  const [briefDeltas, setBriefDeltas] = useState<ClarificationBriefDelta[]>([]);
+
+  useEffect(() => {
+    if (!state || !expanded) return;
+    let cancelled = false;
+    api.getClarificationLedger(state.task_id)
+      .then((ledger: ClarificationLedger) => {
+        if (cancelled) return;
+        setBriefDeltas([
+          ...(ledger.unattached_brief_changes ?? []),
+          ...ledger.rounds.flatMap((round) => round.brief_changes ?? []),
+        ]);
+      })
+      .catch(() => { if (!cancelled) setBriefDeltas([]); });
+    return () => { cancelled = true; };
+  }, [expanded, state?.task_id, state?.brief_version]);
 
   useEffect(() => {
     if (!state) return;
     setDraftText(JSON.stringify(state.brief ?? {}, null, 2));
     setAckOpen(false);
-    setAckScope(false);
     setEditing(false);
     setError(null);
     setWorkspacePreview(null);
@@ -190,8 +251,6 @@ export function IntentBriefCard({
     ? draftGate.acceptable.length > 0
     : acceptableQuestions.length > 0;
   // 服务端按假设/风险字段 diff 计算；客户端 flag+ledger 作为兜底（旧后端/开关读取失败）。
-  const needsScopeAck = Boolean(state.scope_ack_required);
-  const scopeAckBlocked = confirmBlockedByScopeAck(needsScopeAck, ackScope);
 
   const parseDraft = (): IntentBrief | null => {
     try {
@@ -262,7 +321,6 @@ export function IntentBriefCard({
       weight,
       plan_shape: planShape,
       acknowledge_open_questions: ackOpen,
-      acknowledge_scope_impact: ackScope,
     }));
   };
 
@@ -308,13 +366,11 @@ export function IntentBriefCard({
           {state.status === "stale" && (
             <span className="ibc-warn">{state.stale_reason || "任务定义已变更"}</span>
           )}
-          {active && (hasBlocking || (needsAck && !ackOpen) || scopeAckBlocked) && (
+          {active && (hasBlocking || (needsAck && !ackOpen)) && (
             <span className="ibc-warn-dot"
               title={hasBlocking
                 ? "存在阻塞性开放问题，解决后才能确认"
-                : scopeAckBlocked
-                  ? "假设/风险有变化，请先勾选接受范围影响"
-                  : "有开放问题需展开简报接受"} />
+                : "有开放问题需展开简报接受"} />
           )}
           {thinking && (
             <span className="ibc-thinking" title={thinkingLabel}
@@ -402,17 +458,14 @@ export function IntentBriefCard({
                 || (!state.ready && !editing)
                 || draftInvalid
                 || hasBlocking
-                || (needsAck && !ackOpen)
-                || scopeAckBlocked} onClick={confirm}
+                || (needsAck && !ackOpen)} onClick={confirm}
                 title={draftInvalid
                   ? "简报 JSON 无法解析，请修正后再点击「确认规划」"
                   : hasBlocking
                     ? "存在阻塞性开放问题，请先解决后再点击「确认规划」"
-                    : scopeAckBlocked
-                      ? "假设/风险有变化，请先勾选已查看并接受范围影响"
-                      : needsAck && !ackOpen
-                        ? "请展开简报并接受开放问题后再点击「确认规划」"
-                        : undefined}>
+                    : needsAck && !ackOpen
+                      ? "请展开简报并接受开放问题后再点击「确认规划」"
+                      : undefined}>
                 确认规划
               </button>
               <button className="small danger ibc-control" disabled={busy} onClick={skip}
@@ -457,14 +510,15 @@ export function IntentBriefCard({
           warnings={visibleCoverageWarnings(state.ledger)} />
       )}
 
-      {active && (
-        <ScopeImpactAck required={needsScopeAck} checked={ackScope}
-          disabled={busy} onChange={setAckScope} />
-      )}
-
       {expanded && (
         <div className="ibc-body">
-          <BriefSummary brief={state.brief} weight={weight} planShape={planShape} />
+          <BriefSummary
+            brief={state.brief}
+            weight={weight}
+            planShape={planShape}
+            highlightAssumptions={changedBriefItems(briefDeltas, "assumptions")}
+            highlightRisks={changedBriefItems(briefDeltas, "risks")}
+          />
 
           {blockingQuestions.length > 0 && (
             <div className="ibc-blocking" role="alert">
