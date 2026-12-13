@@ -164,11 +164,13 @@ def _normalize_question(raw: Any) -> dict | None:
     recommend = _text(raw.get("recommend"))
     raw_id = raw.get("id")
     why = _text(raw.get("why")) or None
-    # #354：保留可选维度供指标统计；未知维度由 ledger 归入 other。
+    # #352/#354：保留可选维度供覆盖度与指标统计；未知维度由 ledger 归入 other。
     dimension = _text(raw.get("dimension")) or None
     return {
         "id": None if raw_id is None else str(raw_id),
         "text": text,
+        # #352：维度由 Cindy 在问题块里声明，读侧据此计算覆盖度。
+        "dimension": dimension or None,
         "options": options,
         "recommend": recommend if recommend in seen else None,
         "why": why,

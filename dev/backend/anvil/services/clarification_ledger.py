@@ -30,6 +30,12 @@ _LEGACY_ANSWER_LINE_RE = re.compile(
 _LEGACY_SUPPLEMENT_RE = re.compile(r"^补充[：:]\s*(?P<text>.*)$")
 _LEGACY_HEADER_RE = re.compile(r"^回答\s+.+\s+的问题[：:]\s*$")
 
+#: ``other`` 表示没有可归因的方面，不计入覆盖度（#352）。
+NON_COVERING_DIMENSION = "other"
+#: strict 任务必须覆盖的维度；缺失只警告，不阻塞确认（#352）。
+STRICT_COVERAGE_DIMENSIONS = ("constraints", "risks", "acceptance")
+
+
 _ROUND_COLUMNS = (
     "id, task_id, round_no, run_id, source_activity_id, format_valid, "
     "diagnostic, created_at")
@@ -249,7 +255,7 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
             "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (new_id(), round_id, task_id, question_id, ordinal,
              str(question.get("text") or ""),
-             question.get("dimension"),
+             _dimension_key(question.get("dimension")),
              jdumps(question.get("options") or []),
              question.get("recommend"),
              question.get("why"),
@@ -516,6 +522,23 @@ def _summary_counts(conn: sqlite3.Connection, task_id: str) -> dict:
     }
 
 
+def _covered_dimensions(conn: sqlite3.Connection, task_id: str) -> list[str]:
+    """Answered questions' dimensions, minus ``other`` and unanswered ones.
+
+    只统计同一轮内已关联（``unlinked=0``）的回答；未回答的题不贡献覆盖，
+    旧数据缺维度时按 ``other`` 处理。
+    """
+    rows = conn.execute(
+        "SELECT DISTINCT q.dimension AS dimension "
+        "FROM clarification_questions q "
+        "JOIN clarification_answers a ON a.round_id=q.round_id "
+        "AND a.question_id=q.question_id "
+        "WHERE q.task_id=? AND a.unlinked=0", (task_id,)).fetchall()
+    covered = {_dimension_key(row["dimension"]) for row in rows}
+    covered.discard(NON_COVERING_DIMENSION)
+    return [dim for dim in CLARIFICATION_DIMENSIONS if dim in covered]
+
+
 def _round_totals(conn: sqlite3.Connection, task_id: str) -> tuple[int, int]:
     """(highest round_no, recorded round rows); both 0 when there are none."""
     row = conn.execute(
@@ -637,10 +660,21 @@ def metrics(conn: sqlite3.Connection, task_id: str) -> dict:
         recorded_rounds=recorded_rounds)
 
 
-def summary(conn: sqlite3.Connection, task_id: str) -> dict:
-    """Lightweight read model embedded in clarification state."""
+def summary(conn: sqlite3.Connection, task_id: str, *,
+            strict: bool = False) -> dict:
+    """Lightweight read model embedded in clarification state.
+
+    ``covered_dimensions`` exposes the answered-dimension set for every task.
+    ``coverage_warnings`` is non-empty only for strict tasks and lists each
+    required dimension (constraints/risks/acceptance) with no answer covering
+    it; it is informational and never blocks confirmation.
+    """
     rounds, recorded_rounds = _round_totals(conn, task_id)
     counts = _summary_counts(conn, task_id)
+    covered = _covered_dimensions(conn, task_id)
+    warnings = [] if not strict else [
+        dim for dim in STRICT_COVERAGE_DIMENSIONS if dim not in covered
+    ]
     has_records = recorded_rounds > 0
     result = {
         "rounds": rounds,
@@ -653,6 +687,8 @@ def summary(conn: sqlite3.Connection, task_id: str) -> dict:
         "recommended_questions": counts["recommended_questions"],
         "recommendations_answered": counts["recommendations_answered"],
         "recommendations_accepted": counts["recommendations_accepted"],
+        "covered_dimensions": covered,
+        "coverage_warnings": warnings,
         "recommendations_declined": counts["recommendations_declined"],
         "brief_changes": counts["brief_changes"],
         "assumption_changes": counts["assumption_changes"],
@@ -707,7 +743,7 @@ def _brief_delta_row(row: sqlite3.Row) -> dict:
 
 
 def read(conn: sqlite3.Connection, task_id: str, *,
-         max_rounds: int | None = None) -> dict:
+         max_rounds: int | None = None, strict: bool = False) -> dict:
     """Rounds + questions + answers for one task, capped defensively."""
     rows = conn.execute(
         f"SELECT {_ROUND_COLUMNS} FROM clarification_rounds "
@@ -775,7 +811,7 @@ def read(conn: sqlite3.Connection, task_id: str, *,
             "unlinked_answers": unlinked.get(row["id"], []),
             "brief_changes": brief_by_round.get(row["id"], []),
         })
-    summary_data = summary(conn, task_id)
+    summary_data = summary(conn, task_id, strict=strict)
     return {
         "task_id": task_id,
         "summary": {

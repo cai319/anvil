@@ -78,6 +78,8 @@ class ClarificationLedgerSummaryOut(ApiModel):
     recommended_questions: int = 0
     recommendations_answered: int = 0
     recommendations_accepted: int = 0
+    covered_dimensions: list[str] = Field(default_factory=list)
+    coverage_warnings: list[str] = Field(default_factory=list)
     recommendations_declined: int = 0
     metrics: ClarificationMetricsOut | None = None
 

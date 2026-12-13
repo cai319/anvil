@@ -108,6 +108,10 @@ export interface ClarificationLedgerSummary {
   recommended_questions?: number;
   recommendations_answered?: number;
   recommendations_accepted?: number;
+  /** 已回答问题覆盖的维度（固定词表，不含 other）。 */
+  covered_dimensions?: string[];
+  /** strict 任务缺失的必覆盖维度；非 strict 任务为空，仅提示不阻塞。 */
+  coverage_warnings?: string[];
   recommendations_declined?: number;
   /** 简报字段变化计数（#350），assumptions/risks 单独统计。 */
   brief_changes?: number;
@@ -186,6 +190,25 @@ export function acceptanceLabel(
   return accepted ? "已采纳推荐" : "未采纳推荐";
 }
 
+// 维度覆盖（#352）与简报字段（#350）各自使用独立标签：维度警告沿用紧凑
+// 的「验收」，简报字段展示保持既有「验收标准」文案。
+const DIMENSION_LABELS: Record<string, string> = {
+  goal: "目标",
+  true_intent: "真实意图",
+  non_goals: "非目标",
+  constraints: "约束",
+  acceptance: "验收",
+  assumptions: "假设",
+  risks: "风险",
+  delivery_basis: "交付依据",
+  other: "其他",
+};
+
+/** 固定维度词表的中文标签；未知值原样返回。 */
+export function coverageWarningLabel(dimension: string): string {
+  return DIMENSION_LABELS[dimension] ?? dimension;
+}
+
 const BRIEF_FIELD_LABELS: Record<string, string> = {
   goal: "目标",
   true_intent: "真实意图",
@@ -227,21 +250,9 @@ export function briefValueText(value: unknown): string {
   return String(value);
 }
 
-const DIMENSION_LABELS: Record<string, string> = {
-  goal: "目标",
-  true_intent: "真实意图",
-  non_goals: "非目标",
-  constraints: "约束",
-  acceptance: "验收",
-  assumptions: "假设",
-  risks: "风险",
-  delivery_basis: "交付依据",
-  other: "其他",
-};
-
 /** 澄清维度中文名；未知维度回退为原始键。 */
 export function dimensionLabel(dimension: string): string {
-  return DIMENSION_LABELS[dimension] ?? dimension;
+  return coverageWarningLabel(dimension);
 }
 
 /** 推荐采纳率：0–1 转百分比；没有做出选择时显示「—」。 */
@@ -249,4 +260,3 @@ export function formatAcceptanceRate(rate: number | null | undefined): string {
   if (rate === null || rate === undefined) return "—";
   return `${Math.round(rate * 100)}%`;
 }
-

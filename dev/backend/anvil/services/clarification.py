@@ -79,6 +79,17 @@ def _require_task(conn: sqlite3.Connection, task_id: str) -> dict:
     return task
 
 
+def _is_strict_weight(weight: object) -> bool:
+    """任务的有效 weight 是否为 strict（复用既有 weight 语义）。"""
+    return weights.normalize(weight) == "strict"
+
+
+def _task_effective_weight(task: dict) -> object:
+    brief = task.get("intent_brief")
+    brief = brief if isinstance(brief, dict) else {}
+    return brief.get("weight") or task.get("workflow_weight")
+
+
 def _flag_on() -> bool:
     return bool(getattr(config, "CINDY_CLARIFICATION_ENABLED", True))
 
@@ -526,7 +537,8 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
     round_no = (sync_question_rounds(conn, task) if status == "in_progress"
                 else int(task.get("clarification_round") or 0))
     open_questions = split_open_questions(raw_brief)
-    ledger_summary = clarification_ledger.summary(conn, task_id)
+    ledger_summary = clarification_ledger.summary(
+        conn, task_id, strict=_is_strict_weight(weight))
     ledger_summary["max_rounds"] = MAX_ROUNDS
     return {
         "task_id": task_id,
@@ -1163,8 +1175,10 @@ def count_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
 
 def read_ledger(conn: sqlite3.Connection, task_id: str) -> dict:
     """Read the task's recorded rounds and questions (Clarification Ledger)."""
-    _require_task(conn, task_id)
-    return clarification_ledger.read(conn, task_id, max_rounds=MAX_ROUNDS)
+    task = _require_task(conn, task_id)
+    return clarification_ledger.read(
+        conn, task_id, max_rounds=MAX_ROUNDS,
+        strict=_is_strict_weight(_task_effective_weight(task)))
 
 
 def question_round_count(conn: sqlite3.Connection, task: dict) -> int:
