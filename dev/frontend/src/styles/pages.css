@@ -2052,6 +2052,22 @@ dl { grid-template-columns: minmax(120px, 180px) minmax(0, 1fr); }
   font-size: 0.85em;
   font-weight: 600;
 }
+.ibc-ledger-coverage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 8px 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--amber);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+  color: var(--text);
+  font-size: var(--fs-hint);
+}
+.ibc-ledger-coverage-warning {
+  color: var(--amber);
+  font-weight: 600;
+}
 .ibc-open {
   margin: 6px 0;
   padding-left: 18px;

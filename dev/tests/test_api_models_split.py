@@ -179,7 +179,8 @@ from anvil import api_models
 # assumption/risk changes, per-round brief_changes and unattached brief deltas
 # are now documented response fields (additive).
 # Re-captured for v1.85.2 version surfaces.
-OPENAPI_SHA256 = "9ec98f57df340a7d90d938ccf99193e11c6478c4b8d569cf2cae577f3111480d"
+# Re-captured for v1.85.3 version surfaces.
+OPENAPI_SHA256 = "0b7fb1e8a7ea95224d90f33971c5b6108def94fe7793c9e2f1dbc44ef5e7a91d"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

@@ -35,13 +35,6 @@ export interface RoleDraft {
   content_hash?: string | null;
 }
 
-export interface RolePublishStatus {
-  role: string;
-  active_evolution: number | null;
-  published: RolePublishPointer | null;
-  draft: RoleDraft | null;
-}
-
 export interface RolePublishResult {
   role: string;
   version: number;
@@ -329,8 +322,6 @@ export const rolesApi = {
       .then((r) => json(r)),
   getRoleVersionSummary: (slug: string): Promise<Record<string, unknown>> =>
     authFetch(`${BASE}/roles/${slug}/versions/summary`).then((r) => json(r)),
-  getRolePublishStatus: (slug: string): Promise<RolePublishStatus> =>
-    authFetch(`${BASE}/roles/${slug}/publish`).then((r) => json<RolePublishStatus>(r)),
   // Omit expectedVersion to let the server read the pointer at publish entry;
   // pass it to make a stale/concurrent publish conflict (409).
   publishRole: (slug: string, expectedVersion?: number | null): Promise<RolePublishResult> => {

@@ -91,6 +91,23 @@ describe("mentionTask request shape", () => {
       free_text: "补充：多租户",
     });
   });
+
+  it("keeps structured answers when multiple recipients are addressed", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.mentionTask("T-5", ["cindy", "qa"], "回答并会签", undefined, {
+      answers: [{ question_id: "scope", option: "B" }],
+      free_text: "补充：先拆范围",
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      mentions: ["cindy", "qa"],
+      message: "回答并会签",
+      answers: [{ question_id: "scope", option: "B" }],
+      free_text: "补充：先拆范围",
+    });
+  });
 });
 
 describe("task evaluations read request shape", () => {

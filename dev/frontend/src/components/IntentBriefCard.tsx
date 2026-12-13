@@ -12,7 +12,7 @@ import { draftQuestionGate, splitOpenQuestions } from "../clarifyBrief";
 import {
   visibleCoverageWarnings,
   type ClarificationBriefDelta,
-  type ClarificationLedger,
+  type ClarificationLedgerDeltas,
 } from "../clarifyLedger";
 import { CoverageWarningNotice } from "./ClarificationScopeControls";
 
@@ -183,7 +183,7 @@ export function IntentBriefCard({
     if (!state || !expanded) return;
     let cancelled = false;
     api.getClarificationLedger(state.task_id)
-      .then((ledger: ClarificationLedger) => {
+      .then((ledger: ClarificationLedgerDeltas) => {
         if (cancelled) return;
         setBriefDeltas([
           ...(ledger.unattached_brief_changes ?? []),
@@ -250,7 +250,6 @@ export function IntentBriefCard({
   const needsAck = draftGate?.valid
     ? draftGate.acceptable.length > 0
     : acceptableQuestions.length > 0;
-  // 服务端按假设/风险字段 diff 计算；客户端 flag+ledger 作为兜底（旧后端/开关读取失败）。
 
   const parseDraft = (): IntentBrief | null => {
     try {

@@ -4,7 +4,7 @@ import type { Workflow, WorkflowWeight } from "./workflows";
 import type { Run, TimelineEvent } from "./runs";
 import type { RunStatus } from "../generated/statusVocabulary";
 import type {
-  ClarificationLedger,
+  ClarificationLedgerDeltas,
   ClarificationLedgerSummary,
 } from "../clarifyLedger";
 
@@ -395,10 +395,10 @@ export const tasksApi = {
   }> => req("POST", `/tasks/${id}/dispatch`).then((r) => json(r)),
   getClarification: (taskId: string): Promise<ClarificationState> =>
     authFetch(`${BASE}/tasks/${taskId}/clarification`).then((r) => json<ClarificationState>(r)),
-  /** #348 澄清记录（轮次 + 题目）；权限同任务时间线。 */
-  getClarificationLedger: (taskId: string): Promise<ClarificationLedger> =>
+  /** 只取简报字段 diff，用于简报内高亮；完整记录仍由后端保留。 */
+  getClarificationLedger: (taskId: string): Promise<ClarificationLedgerDeltas> =>
     authFetch(`${BASE}/tasks/${taskId}/clarification/ledger`)
-      .then((r) => json<ClarificationLedger>(r)),
+      .then((r) => json<ClarificationLedgerDeltas>(r)),
   startClarification: (taskId: string, reason?: string): Promise<{
     clarification: ClarificationState; run: Run;
   }> => req("POST", `/tasks/${taskId}/clarification/start`, { reason }).then((r) => json(r)),
@@ -472,13 +472,13 @@ export const tasksApi = {
                   free_text?: string;
                 }): Promise<Task> => {
     const targets = Array.isArray(target) ? target : [target];
+    const extras = {
+      ...(extra?.answers ? { answers: extra.answers } : {}),
+      ...(extra?.free_text ? { free_text: extra.free_text } : {}),
+    };
     const body = targets.length > 1
-      ? { mentions: targets, message }
-      : {
-          target: targets[0], message,
-          ...(extra?.answers ? { answers: extra.answers } : {}),
-          ...(extra?.free_text ? { free_text: extra.free_text } : {}),
-        };
+      ? { mentions: targets, message, ...extras }
+      : { target: targets[0], message, ...extras };
     return req("POST", `/tasks/${id}/mention`, body, role)
       .then((r) => json<Task>(r));
   },

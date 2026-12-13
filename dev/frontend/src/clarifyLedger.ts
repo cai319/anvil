@@ -5,33 +5,6 @@
  * 假设/风险范围确认），不再展示整份问答记录。
  */
 
-export interface ClarificationLedgerOption {
-  key: string;
-  text: string;
-}
-
-export interface ClarificationLedgerAnswer {
-  question_id?: string | null;
-  chosen_option?: string | null;
-  free_text?: string | null;
-  accepted_recommendation?: boolean | null;
-  unlinked?: boolean;
-  source_activity_id?: number | null;
-  created_at?: string | null;
-}
-
-export interface ClarificationLedgerQuestion {
-  question_id: string;
-  ordinal: number;
-  text: string;
-  dimension?: string | null;
-  options: ClarificationLedgerOption[];
-  recommended?: string | null;
-  why?: string | null;
-  /** 已关联回答；未回答时为 null/undefined（绝不默认接受推荐）。 */
-  answer?: ClarificationLedgerAnswer | null;
-}
-
 export interface ClarificationBriefDelta {
   field: string;
   change_type: "added" | "removed" | "changed";
@@ -42,87 +15,22 @@ export interface ClarificationBriefDelta {
   created_at?: string | null;
 }
 
-export interface ClarificationLedgerRound {
-  round: number;
-  run_id?: string | null;
-  source_activity_id?: number | null;
-  format_valid: boolean;
-  diagnostic?: string | null;
-  created_at?: string | null;
-  questions: ClarificationLedgerQuestion[];
-  /** 无法逐题归因的补充/自由文本回答（unlinked）。 */
-  unlinked_answers?: ClarificationLedgerAnswer[];
-  /** 本轮的简报字段变化（#350）。 */
+/** 前端只消费确认前需要的汇总：strict 覆盖警告。 */
+export interface ClarificationLedgerSummary {
+  /** strict 任务缺失的必覆盖维度；非 strict 任务为空，仅提示不阻塞。 */
+  coverage_warnings?: string[];
+}
+
+/** 简报卡展开时只取字段 diff，用于高亮 assumptions/risks。 */
+export interface ClarificationLedgerRoundDeltas {
   brief_changes?: ClarificationBriefDelta[];
 }
 
-/** 推荐采纳指标：只统计做出选择的题，不做总分。 */
-export interface ClarificationRecommendedMetrics {
-  questions: number;
-  answered: number;
-  accepted: number;
-  declined: number;
-  /** 0–1；没有做出选择的题时为 null。 */
-  acceptance_rate: number | null;
-}
-
-/** 每轮变化的「不同简报字段」；同一字段多次变化只算一次。 */
-export interface ClarificationBriefRoundChanges {
-  round: number;
-  fields: string[];
-  count: number;
-}
-
-/** 任务级澄清指标（#354）：可解释计数，无总分/排行榜。 */
-export interface ClarificationMetrics {
+export interface ClarificationLedgerDeltas {
   task_id?: string;
-  rounds: number;
-  recorded_rounds?: number;
-  questions_by_dimension: Record<string, number>;
-  answered: number;
-  unanswered: number;
-  unlinked: number;
-  recommended: ClarificationRecommendedMetrics;
-  brief_changes_by_round: ClarificationBriefRoundChanges[];
-  unattached_brief_fields?: string[];
-  assumptions_at_confirmation: number | null;
-  risks_at_confirmation: number | null;
-}
-
-export interface ClarificationLedgerSummary {
-  rounds: number;
-  recorded_rounds?: number;
-  questions: number;
-  has_records: boolean;
-  max_rounds?: number | null;
-  answered?: number;
-  unanswered?: number;
-  unlinked?: number;
-  recommended_questions?: number;
-  recommendations_answered?: number;
-  recommendations_accepted?: number;
-  /** 已回答问题覆盖的维度（固定词表，不含 other）。 */
-  covered_dimensions?: string[];
-  /** strict 任务缺失的必覆盖维度；非 strict 任务为空，仅提示不阻塞。 */
-  coverage_warnings?: string[];
-  recommendations_declined?: number;
-  /** 简报字段变化计数（#350），assumptions/risks 单独统计。 */
-  brief_changes?: number;
-  assumption_changes?: number;
-  risk_changes?: number;
-  /** 任务级指标（#354）。 */
-  metrics?: ClarificationMetrics | null;
-}
-
-export interface ClarificationLedger {
-  task_id: string;
-  summary: ClarificationLedgerSummary;
-  /** 与 summary.metrics 相同；读接口顶层另给一份便于消费。 */
-  metrics?: ClarificationMetrics | null;
-  rounds: ClarificationLedgerRound[];
+  rounds: ClarificationLedgerRoundDeltas[];
   /** 没有当前轮次可归属的简报变化；只保留版本 diff。 */
   unattached_brief_changes?: ClarificationBriefDelta[];
-  truncated?: boolean;
 }
 
 // 维度覆盖（#352）使用紧凑标签；未知值原样返回。
