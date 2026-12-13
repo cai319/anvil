@@ -637,6 +637,14 @@ def save_draft(conn: sqlite3.Connection, task_id: str, brief: dict, *,
     if changed != 1:
         raise ConflictError("clarification state changed; retry")
     _record_version(conn, task_id, version, "draft", normalized, actor, reason)
+    # #350：服务端字段级 diff，挂到当前轮次（无轮次则保持未归属）。
+    previous = task.get("intent_brief")
+    clarification_ledger.record_brief_delta(
+        conn, task_id,
+        from_version=int(task.get("intent_brief_version") or 0),
+        to_version=version,
+        old_brief=previous if isinstance(previous, dict) else None,
+        new_brief=normalized)
     ledger.emit(
         conn, "clarification.brief_drafted", task_id=task_id,
         actor_type="role" if actor != "human" else "human", actor=actor,

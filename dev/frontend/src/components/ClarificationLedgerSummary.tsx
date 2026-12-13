@@ -1,13 +1,48 @@
 import type {
+  ClarificationBriefDelta,
   ClarificationLedger,
   FlagList,
 } from "../clarifyLedger";
 import {
   acceptanceLabel,
+  briefChangeTypeLabel,
+  briefFieldLabel,
+  briefValueText,
   chosenLabel,
   clarifyLedgerUiEnabled,
+  isSensitiveBriefField,
   recommendedLabel,
 } from "../clarifyLedger";
+
+/** 一轮（或未归属）的简报字段变化；assumptions/risks 单独高亮。 */
+function BriefChangeList({ changes }: { changes: ClarificationBriefDelta[] }) {
+  if (changes.length === 0) return null;
+  return (
+    <ul className="ibc-ledger-brief-changes">
+      {changes.map((change, index) => {
+        const sensitive = isSensitiveBriefField(change.field);
+        return (
+          <li
+            key={`${change.field}-${change.to_version}-${index}`}
+            className={
+              "ibc-ledger-brief-delta"
+              + (sensitive ? " ibc-ledger-brief-sensitive" : "")
+            }
+          >
+            <span className="ibc-ledger-brief-field">
+              {briefFieldLabel(change.field)}
+              {sensitive ? "（需核对）" : ""}
+            </span>
+            <span className="muted"> · {briefChangeTypeLabel(change)}：</span>
+            <span>{briefValueText(change.old_value)}</span>
+            <span className="muted"> → </span>
+            <span>{briefValueText(change.new_value)}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 /**
  * 任务详情里的澄清摘要（#348 / #349）：轮数、回答计数与每题选择/推荐。
@@ -22,8 +57,11 @@ export function ClarificationLedgerPanel({
   flags: FlagList;
   ledger: ClarificationLedger | null;
 }) {
+  const briefChanges = ledger?.summary?.brief_changes ?? 0;
+  const unattachedBrief = ledger?.unattached_brief_changes ?? [];
   if (!clarifyLedgerUiEnabled(flags) || !ledger
-      || !ledger.summary?.has_records) {
+      || (!ledger.summary?.has_records
+          && briefChanges === 0 && unattachedBrief.length === 0)) {
     return null;
   }
   const summary = ledger.summary;
@@ -33,6 +71,8 @@ export function ClarificationLedgerPanel({
   const recommendedQuestions = summary.recommended_questions ?? 0;
   const recommendedAnswered = summary.recommendations_answered ?? 0;
   const recommendedAccepted = summary.recommendations_accepted ?? 0;
+  const assumptionChanges = summary.assumption_changes ?? 0;
+  const riskChanges = summary.risk_changes ?? 0;
   return (
     <section className="ibc-ledger" aria-label="澄清记录">
       <header className="ibc-ledger-head">
@@ -50,6 +90,14 @@ export function ClarificationLedgerPanel({
       {unlinked > 0 && (
         <div className="muted ibc-ledger-unlinked">
           未关联回答：{unlinked}
+        </div>
+      )}
+      {briefChanges > 0 && (
+        <div className="muted ibc-ledger-brief-summary">
+          简报变化：{briefChanges}
+          {(assumptionChanges > 0 || riskChanges > 0)
+            ? ` · 假设 ${assumptionChanges} · 风险 ${riskChanges}`
+            : ""}
         </div>
       )}
       <ol className="ibc-ledger-rounds">
@@ -101,9 +149,16 @@ export function ClarificationLedgerPanel({
                 ))}
               </div>
             )}
+            <BriefChangeList changes={round.brief_changes ?? []} />
           </li>
         ))}
       </ol>
+      {unattachedBrief.length > 0 && (
+        <div className="ibc-ledger-unattached-brief">
+          <div className="muted">未归属当前轮的简报变化</div>
+          <BriefChangeList changes={unattachedBrief} />
+        </div>
+      )}
     </section>
   );
 }

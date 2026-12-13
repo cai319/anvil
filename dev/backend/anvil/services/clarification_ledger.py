@@ -21,6 +21,7 @@ from ..util import jdumps, jloads, new_id, now_iso
 # 防御上限：v1 全量返回，超出截断并标注。
 MAX_LEDGER_ROUNDS = 50
 MAX_LEDGER_QUESTIONS = 200
+MAX_LEDGER_BRIEF_DELTAS = 1000
 
 # #353 历史回填：升级前的 ClarifyQuestions 只发纯文本，回传格式固定为
 # ``Q<n> <题干> → <选项 key>. <选项文本>``；``补充：`` 是轮级自由文本。
@@ -38,6 +39,114 @@ _QUESTION_COLUMNS = (
 _ANSWER_COLUMNS = (
     "id, task_id, round_id, question_id, chosen_option, free_text, "
     "source_activity_id, accepted_recommendation, unlinked, created_at")
+_BRIEF_DELTA_COLUMNS = (
+    "id, task_id, round_id, from_version, to_version, field, change_type, "
+    "old_value_json, new_value_json, created_at")
+
+# 简报字段变化（#350）覆盖的字段：文本字段按值比较，列表字段忽略纯顺序变化。
+_LIST_BRIEF_FIELDS = (
+    "non_goals", "constraints", "acceptance", "assumptions",
+    "open_questions", "risks")
+_TEXT_BRIEF_FIELDS = (
+    "goal", "true_intent", "weight_rationale", "plan_shape_rationale",
+    "weight", "plan_shape")
+BRIEF_DELTA_FIELDS = _TEXT_BRIEF_FIELDS + _LIST_BRIEF_FIELDS
+
+
+def _collapse_whitespace(value: object) -> str:
+    return " ".join(str(value).split())
+
+
+def _canonical_scalar(value: object) -> str | None:
+    if value is None:
+        return None
+    text = _collapse_whitespace(value)
+    return text or None
+
+
+def _canonical_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    items: list[str] = []
+    for item in value:
+        if item is None:
+            continue
+        text = _collapse_whitespace(item)
+        if text:
+            items.append(text)
+    return items
+
+
+def _is_empty(value: object) -> bool:
+    return value is None or value == "" or value == []
+
+
+def _change_type(old: object, new: object) -> str:
+    if _is_empty(old) and not _is_empty(new):
+        return "added"
+    if _is_empty(new) and not _is_empty(old):
+        return "removed"
+    return "changed"
+
+
+def brief_field_deltas(old_brief: dict | None,
+                       new_brief: dict | None) -> list[dict]:
+    """服务端字段级 diff：空白归一化、列表忽略纯顺序变化。
+
+    返回 ``[{field, change_type, old_value, new_value}]``。文本字段按归一化后
+    的值比较；列表字段按排序后的多重集合比较，只有真实条目增删/改才记录。
+    """
+    old_brief = old_brief if isinstance(old_brief, dict) else {}
+    new_brief = new_brief if isinstance(new_brief, dict) else {}
+    deltas: list[dict] = []
+    for field in BRIEF_DELTA_FIELDS:
+        if field in _LIST_BRIEF_FIELDS:
+            old = _canonical_list(old_brief.get(field))
+            new = _canonical_list(new_brief.get(field))
+            if sorted(old) == sorted(new):
+                continue
+        else:
+            old = _canonical_scalar(old_brief.get(field))
+            new = _canonical_scalar(new_brief.get(field))
+            if old == new:
+                continue
+        deltas.append({
+            "field": field,
+            "change_type": _change_type(old, new),
+            "old_value": old,
+            "new_value": new,
+        })
+    return deltas
+
+
+def record_brief_delta(conn: sqlite3.Connection, task_id: str, *,
+                       from_version: int, to_version: int,
+                       old_brief: dict | None,
+                       new_brief: dict | None) -> dict:
+    """记录一次草稿保存的字段变化；挂到当前轮次，幂等，不提交事务。
+
+    当前轮次是任务已有记录中的最新一轮；没有轮次时 ``round_id`` 为 NULL，
+    只保留版本 diff，绝不发明轮次。
+    """
+    deltas = brief_field_deltas(old_brief, new_brief)
+    round_row = _latest_round(conn, task_id)
+    round_id = round_row["id"] if round_row is not None else None
+    if not deltas:
+        return {"round_id": round_id, "recorded": 0, "changes": []}
+    created_at = now_iso()
+    inserted = 0
+    for delta in deltas:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO clarification_brief_deltas "
+            "(id, task_id, round_id, from_version, to_version, field, "
+            " change_type, old_value_json, new_value_json, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (new_id(), task_id, round_id, int(from_version), int(to_version),
+             delta["field"], delta["change_type"],
+             jdumps(delta["old_value"]), jdumps(delta["new_value"]),
+             created_at))
+        inserted += max(int(cur.rowcount or 0), 0)
+    return {"round_id": round_id, "recorded": inserted, "changes": deltas}
 
 
 def _existing_round(conn: sqlite3.Connection, task_id: str, *,
@@ -366,8 +475,15 @@ def _summary_counts(conn: sqlite3.Connection, task_id: str) -> dict:
         " JOIN clarification_questions q ON q.round_id=a.round_id "
         " AND q.question_id=a.question_id "
         " WHERE a.task_id=? AND a.unlinked=0 "
-        " AND a.accepted_recommendation=1) AS recommendations_accepted",
-        (task_id, task_id, task_id, task_id, task_id, task_id)).fetchone()
+        " AND a.accepted_recommendation=1) AS recommendations_accepted, "
+        "(SELECT COUNT(*) FROM clarification_brief_deltas "
+        " WHERE task_id=?) AS brief_changes, "
+        "(SELECT COUNT(*) FROM clarification_brief_deltas "
+        " WHERE task_id=? AND field='assumptions') AS assumption_changes, "
+        "(SELECT COUNT(*) FROM clarification_brief_deltas "
+        " WHERE task_id=? AND field='risks') AS risk_changes",
+        (task_id, task_id, task_id, task_id, task_id, task_id,
+         task_id, task_id, task_id)).fetchone()
     questions = int(row["q"] or 0)
     answered = min(int(row["answered"] or 0), questions)
     return {
@@ -378,6 +494,9 @@ def _summary_counts(conn: sqlite3.Connection, task_id: str) -> dict:
         "recommended_questions": int(row["recommended_questions"] or 0),
         "recommendations_answered": int(row["recommendations_answered"] or 0),
         "recommendations_accepted": int(row["recommendations_accepted"] or 0),
+        "brief_changes": int(row["brief_changes"] or 0),
+        "assumption_changes": int(row["assumption_changes"] or 0),
+        "risk_changes": int(row["risk_changes"] or 0),
     }
 
 
@@ -399,6 +518,9 @@ def summary(conn: sqlite3.Connection, task_id: str) -> dict:
         "recommended_questions": counts["recommended_questions"],
         "recommendations_answered": counts["recommendations_answered"],
         "recommendations_accepted": counts["recommendations_accepted"],
+        "brief_changes": counts["brief_changes"],
+        "assumption_changes": counts["assumption_changes"],
+        "risk_changes": counts["risk_changes"],
     }
 
 
@@ -429,6 +551,18 @@ def _question_row(row: sqlite3.Row, answer: dict | None = None) -> dict:
         "recommended": row["recommended"],
         "why": row["why"],
         "answer": answer,
+    }
+
+
+def _brief_delta_row(row: sqlite3.Row) -> dict:
+    return {
+        "field": row["field"],
+        "change_type": row["change_type"],
+        "old_value": jloads(row["old_value_json"], None),
+        "new_value": jloads(row["new_value_json"], None),
+        "from_version": int(row["from_version"]),
+        "to_version": int(row["to_version"]),
+        "created_at": row["created_at"],
     }
 
 
@@ -469,6 +603,20 @@ def read(conn: sqlite3.Connection, task_id: str, *,
                 unlinked.setdefault(arow["round_id"], []).append(answer)
             else:
                 latest[(arow["round_id"], arow["question_id"])] = answer
+    # 简报字段变化按轮归组；没有当前轮次的差异保持未归属。
+    brief_by_round: dict[str, list[dict]] = {rid: [] for rid in round_ids}
+    unattached_brief: list[dict] = []
+    drows = conn.execute(
+        f"SELECT {_BRIEF_DELTA_COLUMNS} FROM clarification_brief_deltas "
+        "WHERE task_id=? ORDER BY to_version, field, id LIMIT ?",
+        (task_id, MAX_LEDGER_BRIEF_DELTAS + 1)).fetchall()
+    truncated = truncated or len(drows) > MAX_LEDGER_BRIEF_DELTAS
+    for drow in drows[:MAX_LEDGER_BRIEF_DELTAS]:
+        rid = drow["round_id"]
+        if rid is None:
+            unattached_brief.append(_brief_delta_row(drow))
+        elif rid in brief_by_round:
+            brief_by_round[rid].append(_brief_delta_row(drow))
     rounds = []
     for row in rows:
         questions = [
@@ -485,6 +633,7 @@ def read(conn: sqlite3.Connection, task_id: str, *,
             "created_at": row["created_at"],
             "questions": questions,
             "unlinked_answers": unlinked.get(row["id"], []),
+            "brief_changes": brief_by_round.get(row["id"], []),
         })
     return {
         "task_id": task_id,
@@ -493,5 +642,6 @@ def read(conn: sqlite3.Connection, task_id: str, *,
             "max_rounds": max_rounds,
         },
         "rounds": rounds,
+        "unattached_brief_changes": unattached_brief,
         "truncated": truncated,
     }

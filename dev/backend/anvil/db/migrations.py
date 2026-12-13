@@ -2371,6 +2371,37 @@ def _migrate_clarification_ledger_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_clarification_brief_deltas_v1(conn: sqlite3.Connection) -> None:
+    """简报字段变化（#350）：每次草稿保存的服务端字段级 diff。
+
+    差异挂到当前澄清轮次（``round_id``）；没有当前轮次时保持未归属（NULL），
+    不发明轮次。幂等键 ``(task_id, from_version, to_version, field)``：同一
+    版本对重复写入不新增行。``change_type`` 取值 ``added`` / ``removed`` /
+    ``changed``；值以 JSON 文本保存，列表前后值可还原。
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS clarification_brief_deltas (
+            id             TEXT PRIMARY KEY,
+            task_id        TEXT NOT NULL,
+            round_id       TEXT,
+            from_version   INTEGER NOT NULL,
+            to_version     INTEGER NOT NULL,
+            field          TEXT NOT NULL,
+            change_type    TEXT NOT NULL,
+            old_value_json TEXT,
+            new_value_json TEXT,
+            created_at     TEXT NOT NULL,
+            UNIQUE (task_id, from_version, to_version, field)
+        )""")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_brief_deltas_task "
+        "ON clarification_brief_deltas(task_id, to_version)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_brief_deltas_round "
+        "ON clarification_brief_deltas(round_id)")
+    conn.commit()
+
+
 def _migrate_sandbox_v160(conn: sqlite3.Connection) -> None:
     """v1.60 执行沙箱 M0：实例表与 run/角色槽实例引用（幂等）。
 

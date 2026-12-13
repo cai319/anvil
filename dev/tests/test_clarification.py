@@ -1279,3 +1279,109 @@ def test_backfill_recreates_ledger_tables_on_old_db(tmp_path):
         assert row["clarification_round"] == 1
     finally:
         conn.close()
+
+
+# ---- #350 简报字段变化：服务端 diff、归一化、归属与无轮次 -------------------
+
+
+def test_brief_draft_delta_records_changes_on_current_round(conn):
+    """保存草稿时服务端字段级 diff，挂到当前轮；旧版本差异不伪造轮次。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    # v1 还没有问题轮次：差异保持未归属，不能凭空造一轮。
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现登录",
+        "assumptions": ["已有用户表"],
+        "risks": ["会话固定"],
+    })
+    _ask(conn)  # 第 1 轮
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现登录",
+        "assumptions": ["已有用户表", "支持 SSO"],
+        "risks": [],
+    })
+
+    ledger = _ledger(conn)
+    [round_] = ledger["rounds"]
+    changes = {c["field"]: c for c in round_["brief_changes"]}
+    assert set(changes) == {"assumptions", "risks"}
+    assert changes["assumptions"]["change_type"] == "changed"
+    assert changes["assumptions"]["from_version"] == 1
+    assert changes["assumptions"]["to_version"] == 2
+    assert changes["assumptions"]["old_value"] == ["已有用户表"]
+    assert changes["assumptions"]["new_value"] == ["已有用户表", "支持 SSO"]
+    assert changes["risks"]["change_type"] == "removed"
+    assert changes["risks"]["old_value"] == ["会话固定"]
+    assert changes["risks"]["new_value"] == []
+
+    # v1 的差异没有当前轮次，保持未归属。
+    assert {c["field"] for c in ledger["unattached_brief_changes"]} == {
+        "goal", "assumptions", "risks"}
+
+    summary = ledger["summary"]
+    assert summary["brief_changes"] == 5
+    assert summary["assumption_changes"] == 2
+    assert summary["risk_changes"] == 2
+    # 澄清状态里的轻量汇总同样可见。
+    assert clarification.get_state(conn, "T1")["ledger"]["brief_changes"] == 5
+
+
+def test_brief_delta_ignores_whitespace_and_order_only_changes(conn):
+    """空白归一化与列表纯顺序变化不算内容变化。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现 登录",
+        "assumptions": ["已有用户表", "支持 SSO"],
+        "constraints": ["A", "B"],
+    })
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现    登录",
+        "assumptions": ["支持 SSO", "已有用户表"],
+        "constraints": ["A", "B"],
+    })
+
+    ledger = _ledger(conn)
+    to_v2 = [c for r in ledger["rounds"] for c in r["brief_changes"]
+             if c["to_version"] == 2]
+    assert to_v2 == []
+    assert ledger["summary"]["brief_changes"] == 3  # 只有 v1 的三处新增
+
+
+def test_brief_delta_without_current_round_stays_unattached(conn):
+    """没有当前轮次时只保留版本 diff，不发明轮次。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现登录",
+        "risks": ["会话固定"],
+    })
+
+    ledger = _ledger(conn)
+    assert ledger["rounds"] == []
+    by_field = {c["field"]: c for c in ledger["unattached_brief_changes"]}
+    assert set(by_field) == {"goal", "risks"}
+    assert by_field["goal"]["change_type"] == "added"
+    assert by_field["goal"]["old_value"] is None
+    assert by_field["goal"]["new_value"] == "实现登录"
+    assert by_field["risks"]["change_type"] == "added"
+    assert ledger["summary"]["brief_changes"] == 2
+    assert ledger["summary"]["risk_changes"] == 1
+
+
+def test_brief_delta_text_change_records_changed_type(conn):
+    """文本字段真实内容变化记为 changed，保留前后值。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    clarification.save_draft(conn, "T1", {"true_intent": "让用户能登录"})
+    clarification.save_draft(conn, "T1", {"true_intent": "让用户安全登录"})
+
+    ledger = _ledger(conn)
+    [round_] = ledger["rounds"]
+    change = [c for c in round_["brief_changes"]
+              if c["field"] == "true_intent" and c["to_version"] == 2][0]
+    assert change["change_type"] == "changed"
+    assert change["old_value"] == "让用户能登录"
+    assert change["new_value"] == "让用户安全登录"

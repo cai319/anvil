@@ -5,8 +5,12 @@ import { describe, expect, it } from "vitest";
 import {
   CLARIFY_LEDGER_UI_FLAG,
   acceptanceLabel,
+  briefChangeTypeLabel,
+  briefFieldLabel,
+  briefValueText,
   chosenLabel,
   clarifyLedgerUiEnabled,
+  isSensitiveBriefField,
   recommendedLabel,
   type ClarificationLedger,
 } from "./clarifyLedger";
@@ -217,5 +221,109 @@ describe("ClarificationLedgerPanel", () => {
     expect(html).toContain("未关联回答：1");
     expect(html).toContain("未关联补充：");
     expect(html).toContain("直接说：用 PostgreSQL");
+  });
+});
+
+const WITH_BRIEF_CHANGES: ClarificationLedger = {
+  ...LEDGER,
+  summary: {
+    ...LEDGER.summary,
+    brief_changes: 3,
+    assumption_changes: 1,
+    risk_changes: 1,
+  },
+  rounds: [
+    {
+      ...LEDGER.rounds[0],
+      brief_changes: [
+        {
+          field: "assumptions",
+          change_type: "changed",
+          old_value: ["已有用户表"],
+          new_value: ["已有用户表", "支持 SSO"],
+          from_version: 1,
+          to_version: 2,
+        },
+        {
+          field: "risks",
+          change_type: "removed",
+          old_value: ["会话固定"],
+          new_value: [],
+          from_version: 1,
+          to_version: 2,
+        },
+      ],
+    },
+  ],
+  unattached_brief_changes: [
+    {
+      field: "goal",
+      change_type: "added",
+      old_value: null,
+      new_value: "实现登录",
+      from_version: 0,
+      to_version: 1,
+    },
+  ],
+};
+
+describe("brief delta labels", () => {
+  it("labels known fields and falls back to the raw field name", () => {
+    expect(briefFieldLabel("assumptions")).toBe("假设");
+    expect(briefFieldLabel("risks")).toBe("风险");
+    expect(briefFieldLabel("mystery")).toBe("mystery");
+  });
+
+  it("flags assumptions and risks for special visibility", () => {
+    expect(isSensitiveBriefField("assumptions")).toBe(true);
+    expect(isSensitiveBriefField("risks")).toBe(true);
+    expect(isSensitiveBriefField("goal")).toBe(false);
+  });
+
+  it("labels change types and renders old/new values", () => {
+    const change = WITH_BRIEF_CHANGES.rounds[0].brief_changes![0];
+    expect(briefChangeTypeLabel(change)).toBe("修改");
+    expect(briefChangeTypeLabel({
+      ...change, change_type: "added",
+    })).toBe("新增");
+    expect(briefChangeTypeLabel({
+      ...change, change_type: "removed",
+    })).toBe("删除");
+    expect(briefValueText(["已有用户表", "支持 SSO"]))
+      .toBe("已有用户表；支持 SSO");
+    expect(briefValueText([])).toBe("（空）");
+    expect(briefValueText(null)).toBe("（空）");
+  });
+});
+
+describe("ClarificationLedgerPanel brief changes", () => {
+  it("shows changed fields with assumptions and risks highlighted", () => {
+    const html = render(
+      [{ key: CLARIFY_LEDGER_UI_FLAG, value: true }], WITH_BRIEF_CHANGES);
+    expect(html).toContain("简报变化：3");
+    expect(html).toContain("假设");
+    expect(html).toContain("风险");
+    expect(html).toContain("修改");
+    expect(html).toContain("删除");
+    expect(html).toContain("已有用户表；支持 SSO");
+    expect(html).toContain("会话固定");
+    // assumptions/risks 有单独的高亮标记。
+    expect(html).toContain("ibc-ledger-brief-sensitive");
+  });
+
+  it("shows brief changes that have no current round as unattached", () => {
+    const html = render(
+      [{ key: CLARIFY_LEDGER_UI_FLAG, value: true }], WITH_BRIEF_CHANGES);
+    expect(html).toContain("未归属当前轮的简报变化");
+    expect(html).toContain("目标");
+    expect(html).toContain("新增");
+    expect(html).toContain("实现登录");
+  });
+
+  it("does not show a brief-change summary when nothing changed", () => {
+    const html = render(
+      [{ key: CLARIFY_LEDGER_UI_FLAG, value: true }], LEDGER);
+    expect(html).not.toContain("简报变化：");
+    expect(html).not.toContain("未归属当前轮的简报变化");
   });
 });
