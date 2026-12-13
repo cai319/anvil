@@ -157,11 +157,13 @@ def close_delegation_children(conn: sqlite3.Connection,
 
 
 def delete_for_task(conn: sqlite3.Connection, tid: str) -> None:
-    """Physical task deletion is the only cleanup path (annotations first)."""
-    conn.execute(
-        "DELETE FROM role_evaluation_annotations WHERE evaluation_id IN "
-        "(SELECT id FROM role_evaluations WHERE task_id=?)", (tid,))
-    conn.execute("DELETE FROM role_evaluations WHERE task_id=?", (tid,))
+    """Physical task deletion is the only cleanup path (annotations first).
+
+    Delegates to the owning module so ``role_evaluation`` stays the sole
+    physical writer of ``role_evaluations`` / ``role_evaluation_annotations``.
+    """
+    from .. import role_evaluation
+    role_evaluation.delete_for_task(conn, tid)
 
 
 __all__ = [

@@ -840,6 +840,21 @@ def rsi_evidence_block(conn: sqlite3.Connection, role_slug: str) -> dict:
     }
 
 
+def delete_for_task(conn: sqlite3.Connection, task_id: str) -> None:
+    """Physically delete a task's shadow evaluations (task-deletion cascade).
+
+    Evaluations and annotations are append-only while the task exists; hard
+    task deletion is the only cleanup path. This is the owning-module seam so
+    callers never issue their own DELETE against these tables. The caller owns
+    the transaction; this never commits.
+    """
+    tid = str(task_id)
+    conn.execute(
+        "DELETE FROM role_evaluation_annotations WHERE evaluation_id IN "
+        "(SELECT id FROM role_evaluations WHERE task_id=?)", (tid,))
+    conn.execute("DELETE FROM role_evaluations WHERE task_id=?", (tid,))
+
+
 __all__ = [
     "ANNOTATION_ACCEPTED",
     "ANNOTATION_ADJUSTED",
@@ -853,6 +868,7 @@ __all__ = [
     "READ_MODEL_CONSUMERS",
     "SCORED",
     "annotate",
+    "delete_for_task",
     "enabled",
     "evaluate_task",
     "for_role",
