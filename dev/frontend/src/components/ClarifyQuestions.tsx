@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../api/client";
 import { stripInternalMarkers } from "../internalMarkers";
+import { resolveQuestionIds } from "../clarifyLedger";
 
 interface ClarifyQuestionOption {
   key: string;
@@ -140,13 +141,16 @@ export function ClarifyQuestions({
     try {
       const lines: string[] = [];
       const answers: Array<{ question_id: string; option: string }> = [];
+      // 题号生成与后端 `_question_identity` 一致（缺失回退 q<ordinal>，重复加后缀），
+      // 否则前端回传的题号可能在后端被标成 unlinked。
+      const questionIds = resolveQuestionIds(questions);
       questions.forEach((question, index) => {
         const key = selected[index];
         if (!key) return;
         const option = question.options.find((item) => item.key === key);
         lines.push(`Q${index + 1} ${question.text} → ${key}. ${option?.text || ""}`);
         // #349：按稳定题号回传结构化回答；未点选的题不发，保持未回答。
-        answers.push({ question_id: question.id || `q${index + 1}`, option: key });
+        answers.push({ question_id: questionIds[index], option: key });
       });
       const text = freeText.trim();
       const parts = [

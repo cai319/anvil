@@ -12,7 +12,6 @@ import {
   chosenLabel,
   clarifyLedgerUiEnabled,
   coverageWarningLabel,
-  dimensionLabel,
   formatAcceptanceRate,
   isSensitiveBriefField,
   recommendedLabel,
@@ -25,7 +24,7 @@ import {
 function MetricsBlock({ metrics }: { metrics: ClarificationMetrics }) {
   const dimensions = Object.entries(metrics.questions_by_dimension ?? {})
     .filter(([, count]) => count > 0)
-    .map(([dimension, count]) => `${dimensionLabel(dimension)} ${count}`);
+    .map(([dimension, count]) => `${coverageWarningLabel(dimension)} ${count}`);
   const recommended = metrics.recommended;
   const decided = (recommended?.accepted ?? 0) + (recommended?.declined ?? 0);
   const briefRounds = (metrics.brief_changes_by_round ?? [])
@@ -121,6 +120,30 @@ function BriefChangeList({ changes }: { changes: ClarificationBriefDelta[] }) {
 }
 
 /**
+ * #352：strict 任务的未覆盖维度提示。
+ *
+ * 与摘要面板解耦：即使 `clarify_ledger_ui` 关闭，确认卡也展示该警告。它只
+ * 提示、不阻塞确认；非 strict 任务的 `warnings` 为空，不渲染。
+ */
+export function CoverageWarningNotice({ warnings }: { warnings: string[] }) {
+  if (warnings.length === 0) return null;
+  return (
+    <div
+      className="muted ibc-ledger-coverage ibc-coverage-warning"
+      role="status"
+      aria-label="未覆盖维度"
+    >
+      <span>以下方面未被已回答的问题覆盖（不阻塞确认）：</span>
+      {warnings.map((dimension) => (
+        <span key={dimension} className="ibc-ledger-coverage-warning">
+          未覆盖：{coverageWarningLabel(dimension)}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
  * 任务详情里的澄清摘要（#348 / #349）：轮数、回答计数与每题选择/推荐。
  *
  * 只在 `clarify_ledger_ui` 开启时渲染；没有记录时保持现状（不显示空块）。
@@ -160,20 +183,7 @@ export function ClarificationLedgerPanel({
           {answered} / 未回答 {unanswered}
         </span>
       </header>
-      {coverageWarnings.length > 0 && (
-        <div
-          className="muted ibc-ledger-coverage"
-          role="status"
-          aria-label="未覆盖维度"
-        >
-          <span>以下方面未被已回答的问题覆盖（不阻塞确认）：</span>
-          {coverageWarnings.map((dimension) => (
-            <span key={dimension} className="ibc-ledger-coverage-warning">
-              未覆盖：{coverageWarningLabel(dimension)}
-            </span>
-          ))}
-        </div>
-      )}
+      <CoverageWarningNotice warnings={coverageWarnings} />
       {(metrics) && <MetricsBlock metrics={metrics} />}
       {recommendedQuestions > 0 && (
         <div className="muted ibc-ledger-acceptance">

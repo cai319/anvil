@@ -1,6 +1,8 @@
 """Task, planning and clarification response models."""
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import Field
 
 from .base import ApiModel
@@ -66,6 +68,16 @@ class ClarificationMetricsOut(ApiModel):
     risks_at_confirmation: int | None = None
 
 
+class ClarificationBriefDeltaOut(ApiModel):
+    field: str
+    change_type: str
+    old_value: Any = None
+    new_value: Any = None
+    from_version: int = 0
+    to_version: int = 0
+    created_at: str | None = None
+
+
 class ClarificationLedgerSummaryOut(ApiModel):
     rounds: int = 0
     recorded_rounds: int = 0
@@ -81,6 +93,9 @@ class ClarificationLedgerSummaryOut(ApiModel):
     covered_dimensions: list[str] = Field(default_factory=list)
     coverage_warnings: list[str] = Field(default_factory=list)
     recommendations_declined: int = 0
+    brief_changes: int = 0
+    assumption_changes: int = 0
+    risk_changes: int = 0
     metrics: ClarificationMetricsOut | None = None
 
 
@@ -115,6 +130,8 @@ class ClarificationRoundOut(ApiModel):
     questions: list[ClarificationQuestionOut] = Field(default_factory=list)
     unlinked_answers: list[ClarificationAnswerOut] = Field(
         default_factory=list)
+    brief_changes: list[ClarificationBriefDeltaOut] = Field(
+        default_factory=list)
 
 
 class ClarificationLedgerOut(ApiModel):
@@ -122,6 +139,8 @@ class ClarificationLedgerOut(ApiModel):
     summary: ClarificationLedgerSummaryOut
     metrics: ClarificationMetricsOut | None = None
     rounds: list[ClarificationRoundOut] = Field(default_factory=list)
+    unattached_brief_changes: list[ClarificationBriefDeltaOut] = Field(
+        default_factory=list)
     truncated: bool = False
 
 

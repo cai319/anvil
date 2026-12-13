@@ -12,15 +12,17 @@ import {
   clarifyLedgerUiEnabled,
   confirmBlockedByScopeAck,
   coverageWarningLabel,
-  dimensionLabel,
   formatAcceptanceRate,
   isSensitiveBriefField,
+  resolveQuestionIds,
   scopeAckRequired,
+  visibleCoverageWarnings,
   recommendedLabel,
   type ClarificationLedger,
 } from "./clarifyLedger";
 import {
   ClarificationLedgerPanel,
+  CoverageWarningNotice,
   ScopeImpactAck,
 } from "./components/ClarificationLedgerSummary";
 
@@ -274,6 +276,28 @@ describe("ClarificationLedgerPanel coverage warnings", () => {
   });
 });
 
+describe("CoverageWarningNotice", () => {
+  function renderNotice(warnings: string[]): string {
+    return renderToStaticMarkup(
+      createElement(CoverageWarningNotice, { warnings }));
+  }
+
+  it("shows strict warnings without the ledger UI switch", () => {
+    const warnings = visibleCoverageWarnings(STRICT_WARNING.summary);
+    const html = renderNotice(warnings);
+    expect(html).toContain("未覆盖：约束");
+    expect(html).toContain("未覆盖：风险");
+    expect(html).toContain("不阻塞确认");
+    // 纯提示：没有会阻塞确认的交互。
+    expect(html).not.toContain("button");
+  });
+
+  it("renders nothing when no dimension is uncovered", () => {
+    expect(visibleCoverageWarnings(LEDGER.summary)).toEqual([]);
+    expect(renderNotice([])).toBe("");
+  });
+});
+
 const WITH_BRIEF_CHANGES: ClarificationLedger = {
   ...LEDGER,
   summary: {
@@ -415,9 +439,17 @@ const WITH_METRICS: ClarificationLedger = {
 
 describe("clarification metric labels", () => {
   it("labels known dimensions and falls back to the raw key", () => {
-    expect(dimensionLabel("constraints")).toBe("约束");
-    expect(dimensionLabel("delivery_basis")).toBe("交付依据");
-    expect(dimensionLabel("mystery")).toBe("mystery");
+    expect(coverageWarningLabel("constraints")).toBe("约束");
+    expect(coverageWarningLabel("delivery_basis")).toBe("交付依据");
+    expect(coverageWarningLabel("mystery")).toBe("mystery");
+  });
+
+  it("aligns structured-answer question ids with the backend fallback", () => {
+    expect(resolveQuestionIds([{ id: "scope" }, { id: null }, {}]))
+      .toEqual(["scope", "q2", "q3"]);
+    // 重复题号与后端 `_question_identity` 一样追加数字后缀。
+    expect(resolveQuestionIds([{ id: "dup" }, { id: "dup" }, { id: "dup" }]))
+      .toEqual(["dup", "dup-2", "dup-3"]);
   });
 
   it("formats the acceptance rate as a percentage", () => {

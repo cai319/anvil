@@ -751,6 +751,15 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
     if changed != 1:
         raise ConflictError("clarification state changed; retry")
     _record_version(conn, task_id, version, "confirmed", normalized, actor, reason)
+    # #350：确认时 human 仍可能直接改简报；与前版本做同样字段级 diff，
+    # 挂在当前轮次，避免确认时改动被静默吞掉。
+    previous = task.get("intent_brief")
+    clarification_ledger.record_brief_delta(
+        conn, task_id,
+        from_version=int(task.get("intent_brief_version") or 0),
+        to_version=version,
+        old_brief=previous if isinstance(previous, dict) else None,
+        new_brief=normalized)
     ledger.emit(
         conn, "clarification.confirmed", task_id=task_id,
         actor_type="human", actor=actor,
@@ -1097,22 +1106,24 @@ def enforce_plan_shape(conn: sqlite3.Connection, task_id: str, tree: dict) -> No
 
 
 def _question_block_questions(message: str) -> list[Any] | None:
-    """解析消息里的结构化问题块；无块或 questions 为空时返回 None。
+    """解析消息里的结构化问题块；无块或没有可渲染题时返回 None。
 
     使用 ``mention_intent`` 的共享 lenient parser，保证轮次统计与收件箱/UI
-    对「块是否存在」的理解一致：非空 raw questions 列表即使没有任何题能渲染，
-    也返回空列表（不是 None）。
+    对「块是否合法」的理解一致：一个 questions 列表若没有任何题能渲染
+    （例如缺选项），就不是合法问题批次，不计轮。
     """
     block = mention_intent.parse_question_block(message, strict=False)
-    return block.questions if block.questions_present else None
+    if block.status is not mention_intent.QuestionBlockStatus.RENDERABLE:
+        return None
+    return block.questions
 
 
 def _has_malformed_question_block(message: str) -> bool:
-    """消息带 anvil-questions 块，但块不是合法 JSON / 没有非空 questions。"""
+    """消息带 anvil-questions 块，但块无效或没有任何可渲染的问题。"""
     if QUESTION_BLOCK_RE.search(message or "") is None:
         return False
     block = mention_intent.parse_question_block(message, strict=False)
-    return not block.questions_present
+    return block.status is mention_intent.QuestionBlockStatus.INVALID
 
 
 def _rounds_any_mention() -> bool:
@@ -1359,12 +1370,12 @@ def backfill_ledger(conn: sqlite3.Connection) -> dict:
                     role == planner or roles_service.is_onboarding(conn, role)):
                 block = mention_intent.parse_question_block(
                     message, strict=False)
-                if block.questions_present:
+                if block.questions:
                     created = clarification_ledger.record_round(
                         conn, tid, questions=list(block.questions),
                         run_id=row["run_id"], source_activity_id=activity_id,
-                        format_valid=bool(block.questions),
-                        diagnostic=block.diagnostic,
+                        format_valid=True,
+                        diagnostic=None,
                         created_at=row["created_at"])
                     if created["created"]:
                         stats["rounds"] += 1
@@ -1461,10 +1472,16 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
     task = _require_task(conn, task_id)
     current = int(task.get("clarification_round") or 0)
     status = str(task.get("clarification_status") or "none")
+    # 只有任务 planner / onboarding 角色的问题批次才是权威轮次；其它角色的
+    # 合法问题块（例如旁支讨论）不能建轮或抬高 must_conclude，与
+    # count_question_rounds / 回填口径保持一致。
+    planner = str(task.get("planner") or "")
+    if not (actor == planner or roles_service.is_onboarding(conn, actor)):
+        return current
     if (status == "in_progress" and message is not None
             and not _rounds_any_mention()):
         block = mention_intent.parse_question_block(message, strict=False)
-        if block.questions_present:
+        if block.questions:
             # 记录轮次与题目；派生值包含本轮，作为轮号提示以兼容升级前的
             # 旧数据（无回填时也不至于把轮号重置为 1）。
             clarification_ledger.record_round(
@@ -1473,8 +1490,8 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
                 run_id=run_id,
                 source_activity_id=source_activity_id,
                 round_no=count_question_rounds(conn, task),
-                format_valid=bool(block.questions),
-                diagnostic=block.diagnostic)
+                format_valid=True,
+                diagnostic=None)
     round_no = sync_question_rounds(conn, task)
     if round_no > current:
         ledger.emit(

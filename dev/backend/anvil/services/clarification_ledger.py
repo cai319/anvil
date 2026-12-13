@@ -70,7 +70,16 @@ def _dimension_key(value: object) -> str:
 
 
 def _collapse_whitespace(value: object) -> str:
+    """Collapse runs of whitespace; the single normalizer for text compares."""
     return " ".join(str(value).split())
+
+
+def _option_key_set(options: object) -> set[str]:
+    """Stored option keys; tolerates legacy/malformed ``options_json`` values."""
+    if not isinstance(options, list):
+        return set()
+    return {str(opt.get("key")) for opt in options
+            if isinstance(opt, dict) and opt.get("key") is not None}
 
 
 def _canonical_scalar(value: object) -> str | None:
@@ -269,26 +278,63 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
 
 
 def _latest_round(conn: sqlite3.Connection, task_id: str) -> sqlite3.Row | None:
+    """Most recent round in the current clarification cycle.
+
+    A restart emits a new ``clarification.started`` event; rounds recorded
+    before it belong to the previous cycle and must not receive answers or
+    brief deltas from the new cycle. With no start event, all rounds are
+    eligible (legacy/unit-test callers).
+    """
+    since = _cycle_started_at(conn, task_id)
+    if since is None:
+        return conn.execute(
+            f"SELECT {_ROUND_COLUMNS} FROM clarification_rounds "
+            "WHERE task_id=? ORDER BY round_no DESC, id DESC LIMIT 1",
+            (task_id,)).fetchone()
     return conn.execute(
         f"SELECT {_ROUND_COLUMNS} FROM clarification_rounds "
-        "WHERE task_id=? ORDER BY round_no DESC, id DESC LIMIT 1",
+        "WHERE task_id=? AND created_at>=? "
+        "ORDER BY round_no DESC, id DESC LIMIT 1",
+        (task_id, since)).fetchone()
+
+
+def _cycle_started_at(conn: sqlite3.Connection,
+                      task_id: str) -> str | None:
+    """Timestamp of the latest ``clarification.started`` for this task."""
+    row = conn.execute(
+        "SELECT ts FROM events WHERE task_id=? "
+        "AND event_type='clarification.started' ORDER BY ts DESC LIMIT 1",
         (task_id,)).fetchone()
+    return str(row["ts"]) if row is not None else None
 
 
-def _question_meta(conn: sqlite3.Connection, round_id: str) -> dict[str, dict]:
-    rows = conn.execute(
-        "SELECT question_id, recommended, options_json "
-        "FROM clarification_questions WHERE round_id=?", (round_id,)).fetchall()
-    meta: dict[str, dict] = {}
-    for row in rows:
-        options = jloads(row["options_json"], [])
-        keys = {str(opt.get("key")) for opt in options
-                if isinstance(opt, dict) and opt.get("key") is not None}
-        meta[str(row["question_id"])] = {
+def _question_index(conn: sqlite3.Connection,
+                    task_id: str) -> dict[str, dict]:
+    """Question metadata across the current clarification cycle.
+
+    An answer may target a question from an earlier round in the same cycle;
+    the lookup therefore spans every current-cycle round, not just the latest.
+    A duplicate ``question_id`` resolves to the most recent round.
+    """
+    since = _cycle_started_at(conn, task_id)
+    sql = (
+        "SELECT q.question_id, q.round_id, q.recommended, q.options_json, "
+        "r.round_no FROM clarification_questions q "
+        "JOIN clarification_rounds r ON r.id=q.round_id "
+        "WHERE q.task_id=?")
+    params: list[object] = [task_id]
+    if since is not None:
+        sql += " AND r.created_at>=?"
+        params.append(since)
+    sql += " ORDER BY r.round_no, q.ordinal"
+    index: dict[str, dict] = {}
+    for row in conn.execute(sql, params).fetchall():
+        index[str(row["question_id"])] = {
+            "round_id": row["round_id"],
             "recommended": row["recommended"],
-            "options": keys,
+            "options": _option_key_set(jloads(row["options_json"], [])),
         }
-    return meta
+    return index
 
 
 def _normalize_choice(raw: object, options: set[str]) -> str | None:
@@ -299,18 +345,6 @@ def _normalize_choice(raw: object, options: set[str]) -> str | None:
     if options and choice not in options:
         return None
     return choice
-
-
-def _squash(text: object) -> str:
-    return " ".join(str(text or "").split())
-
-
-def _option_keys(row: sqlite3.Row) -> set[str]:
-    options = jloads(row["options_json"], [])
-    if not isinstance(options, list):
-        return set()
-    return {str(opt.get("key")) for opt in options
-            if isinstance(opt, dict) and opt.get("key") is not None}
 
 
 def legacy_answer_payload(conn: sqlite3.Connection, task_id: str,
@@ -347,8 +381,10 @@ def legacy_answer_payload(conn: sqlite3.Connection, task_id: str,
             row = by_ordinal.get(int(match.group("ordinal")))
             option = match.group("option")
             if (row is not None
-                    and _squash(row["text"]) == _squash(match.group("text"))
-                    and option in _option_keys(row)):
+                    and _collapse_whitespace(row["text"])
+                    == _collapse_whitespace(match.group("text"))
+                    and option in _option_key_set(
+                        jloads(row["options_json"], []))):
                 answers.append({
                     "question_id": str(row["question_id"]),
                     "option": option})
@@ -376,12 +412,15 @@ def record_answers(conn: sqlite3.Connection, task_id: str, *,
                    message: str | None = None,
                    source_activity_id: int | None = None,
                    created_at: str | None = None) -> dict:
-    """Record a human answer batch against the latest round; idempotent.
+    """Record a human answer batch against the current clarification cycle.
 
     ``answers`` entries carry ``question_id`` + optional ``option`` (chosen key)
-    and optional ``text``. An entry whose ``question_id`` is missing from the
-    latest round is stored as ``unlinked`` — never guessed onto another
-    question. A round-level ``free_text`` supplement is also ``unlinked``.
+    and optional ``text``. A ``question_id`` is resolved across every round of
+    the current cycle, so an answer to an earlier round links to that round's
+    question instead of being forced onto the latest round. Only an id that is
+    unknown within the cycle is stored as ``unlinked`` — never guessed onto
+    another question. A round-level ``free_text`` supplement is also
+    ``unlinked`` and attaches to the latest current-cycle round.
 
     With no structured answers (legacy plain-text reply), ``message`` is stored
     as one unlinked answer so old answers remain readable but unattributed.
@@ -390,21 +429,21 @@ def record_answers(conn: sqlite3.Connection, task_id: str, *,
     delivery of the same source message does not add rows.
     """
     round_row = _latest_round(conn, task_id)
-    # 没有题目批次时，任何回复都不是「对某题的回答」：不记录，避免产生
-    # 无法归属、也不会出现在读接口明细里的孤儿 unlinked 行。
+    # 没有当前周期的题目批次时，任何回复都不属于本周期：不记录，避免把
+    # 上一周期的题当成当前轮的题，或产生读侧看不到的孤儿 unlinked 行。
     if round_row is None:
         return {"task_id": task_id, "round": 0, "recorded": 0, "unlinked": 0}
     structured = answers or []
-    round_id = round_row["id"]
-    meta = _question_meta(conn, round_id) if round_id else {}
+    latest_round_id = round_row["id"]
+    index = _question_index(conn, task_id)
     stamp = created_at or now_iso()
 
-    rows: list[tuple[str, str | None, str | None, str | None,
+    rows: list[tuple[str, str, str | None, str | None, str | None,
                      int | None, int]] = []
 
     def _add_unlinked(key: str, *, option: str | None = None,
                       text: str | None = None) -> None:
-        rows.append((key, None, option, text, None, 1))
+        rows.append((latest_round_id, key, None, option, text, None, 1))
 
     if structured:
         for ordinal, entry in enumerate(structured, start=1):
@@ -413,7 +452,7 @@ def record_answers(conn: sqlite3.Connection, task_id: str, *,
                 continue
             question_id = str(entry.get("question_id") or "").strip()
             text = str(entry.get("text") or "").strip() or None
-            info = meta.get(question_id) if question_id else None
+            info = index.get(question_id) if question_id else None
             if info is None:
                 # 未知/缺失题号：保留原答案但标 unlinked，不猜对应题。
                 option = str(entry.get("option") or "").strip() or None
@@ -424,8 +463,8 @@ def record_answers(conn: sqlite3.Connection, task_id: str, *,
             accepted = (
                 None if recommended is None or chosen is None
                 else (1 if chosen == recommended else 0))
-            rows.append((f"q:{question_id}", question_id, chosen, text,
-                         accepted, 0))
+            rows.append((info["round_id"], f"q:{question_id}", question_id,
+                         chosen, text, accepted, 0))
         if free_text is not None and str(free_text).strip():
             _add_unlinked("u:free", text=str(free_text).strip())
     else:
@@ -436,7 +475,7 @@ def record_answers(conn: sqlite3.Connection, task_id: str, *,
             _add_unlinked("u:message", text=plain)
 
     inserted = 0
-    for key, question_id, chosen, text, accepted, unlinked in rows:
+    for round_id, key, question_id, chosen, text, accepted, unlinked in rows:
         cur = conn.execute(
             "INSERT OR IGNORE INTO clarification_answers "
             "(id, task_id, round_id, question_id, answer_key, chosen_option, "
@@ -450,7 +489,7 @@ def record_answers(conn: sqlite3.Connection, task_id: str, *,
         "task_id": task_id,
         "round": int(round_row["round_no"]) if round_row is not None else 0,
         "recorded": inserted,
-        "unlinked": sum(1 for row in rows if row[5]),
+        "unlinked": sum(1 for row in rows if row[6]),
     }
 
 
@@ -469,34 +508,42 @@ def _summary_counts(conn: sqlite3.Connection, task_id: str) -> dict:
 
     ``answered`` counts distinct questions that have a linked answer in their
     own round; unlinked rows never count as answers to a question, so an
-    unselected question stays unanswered.
+    unselected question stays unanswered. Recommendation counts use the latest
+    answer per question, so re-answering the same question cannot double-count
+    recommended/answered/accepted/declined or distort the acceptance rate.
     """
     row = conn.execute(
+        "WITH latest AS ("
+        "  SELECT a.round_id AS round_id, a.question_id AS question_id, "
+        "         a.accepted_recommendation AS accepted "
+        "  FROM clarification_answers a "
+        "  JOIN (SELECT round_id, question_id, MAX(rowid) AS max_rowid "
+        "        FROM clarification_answers "
+        "        WHERE task_id=? AND unlinked=0 "
+        "        GROUP BY round_id, question_id) m "
+        "    ON m.max_rowid = a.rowid) "
         "SELECT "
         "(SELECT COUNT(*) FROM clarification_questions WHERE task_id=?) AS q, "
         "(SELECT COUNT(DISTINCT q.id) FROM clarification_questions q "
-        " JOIN clarification_answers a ON a.unlinked=0 "
-        " AND a.round_id=q.round_id AND a.question_id=q.question_id "
+        " JOIN latest l ON l.round_id=q.round_id "
+        " AND l.question_id=q.question_id "
         " WHERE q.task_id=?) AS answered, "
         "(SELECT COUNT(*) FROM clarification_answers "
         " WHERE task_id=? AND unlinked=1) AS unlinked, "
         "(SELECT COUNT(*) FROM clarification_questions "
         " WHERE task_id=? AND recommended IS NOT NULL) AS recommended_questions, "
-        "(SELECT COUNT(*) FROM clarification_answers a "
-        " JOIN clarification_questions q ON q.round_id=a.round_id "
-        " AND q.question_id=a.question_id "
-        " WHERE a.task_id=? AND a.unlinked=0 "
-        " AND q.recommended IS NOT NULL) AS recommendations_answered, "
-        "(SELECT COUNT(*) FROM clarification_answers a "
-        " JOIN clarification_questions q ON q.round_id=a.round_id "
-        " AND q.question_id=a.question_id "
-        " WHERE a.task_id=? AND a.unlinked=0 "
-        " AND a.accepted_recommendation=1) AS recommendations_accepted, "
-        "(SELECT COUNT(*) FROM clarification_answers a "
-        " JOIN clarification_questions q ON q.round_id=a.round_id "
-        " AND q.question_id=a.question_id "
-        " WHERE a.task_id=? AND a.unlinked=0 "
-        " AND a.accepted_recommendation=0) AS recommendations_declined, "
+        "(SELECT COUNT(*) FROM latest l "
+        " JOIN clarification_questions q ON q.round_id=l.round_id "
+        " AND q.question_id=l.question_id "
+        " WHERE q.task_id=? AND q.recommended IS NOT NULL) AS recommendations_answered, "
+        "(SELECT COUNT(*) FROM latest l "
+        " JOIN clarification_questions q ON q.round_id=l.round_id "
+        " AND q.question_id=l.question_id "
+        " WHERE q.task_id=? AND l.accepted=1) AS recommendations_accepted, "
+        "(SELECT COUNT(*) FROM latest l "
+        " JOIN clarification_questions q ON q.round_id=l.round_id "
+        " AND q.question_id=l.question_id "
+        " WHERE q.task_id=? AND l.accepted=0) AS recommendations_declined, "
         "(SELECT COUNT(*) FROM clarification_brief_deltas "
         " WHERE task_id=?) AS brief_changes, "
         "(SELECT COUNT(*) FROM clarification_brief_deltas "
@@ -504,7 +551,7 @@ def _summary_counts(conn: sqlite3.Connection, task_id: str) -> dict:
         "(SELECT COUNT(*) FROM clarification_brief_deltas "
         " WHERE task_id=? AND field='risks') AS risk_changes",
         (task_id, task_id, task_id, task_id, task_id, task_id,
-         task_id, task_id, task_id, task_id)).fetchone()
+         task_id, task_id, task_id, task_id, task_id)).fetchone()
     questions = int(row["q"] or 0)
     answered = min(int(row["answered"] or 0), questions)
     return {
@@ -744,13 +791,19 @@ def _brief_delta_row(row: sqlite3.Row) -> dict:
 
 def read(conn: sqlite3.Connection, task_id: str, *,
          max_rounds: int | None = None, strict: bool = False) -> dict:
-    """Rounds + questions + answers for one task, capped defensively."""
+    """Rounds + questions + answers for one task, capped defensively.
+
+    ``max_rounds`` optionally lowers the defensive round cap; it can never
+    raise it above :data:`MAX_LEDGER_ROUNDS`.
+    """
+    cap = MAX_LEDGER_ROUNDS if max_rounds is None else min(
+        max(int(max_rounds), 0), MAX_LEDGER_ROUNDS)
     rows = conn.execute(
         f"SELECT {_ROUND_COLUMNS} FROM clarification_rounds "
         "WHERE task_id=? ORDER BY round_no, id LIMIT ?",
-        (task_id, MAX_LEDGER_ROUNDS + 1)).fetchall()
-    truncated = len(rows) > MAX_LEDGER_ROUNDS
-    rows = rows[:MAX_LEDGER_ROUNDS]
+        (task_id, cap + 1)).fetchall()
+    truncated = len(rows) > cap
+    rows = rows[:cap]
     round_ids = [row["id"] for row in rows]
     qrows_by_round: dict[str, list[sqlite3.Row]] = {
         rid: [] for rid in round_ids}

@@ -105,7 +105,11 @@
     "role_evaluations",
     "role_evaluation_annotations",
     "role_publish_pointers",
-    "rsi_observations"
+    "rsi_observations",
+    "clarification_rounds",
+    "clarification_questions",
+    "clarification_answers",
+    "clarification_brief_deltas"
   ],
   "schema_version": 1,
   "writers": {
@@ -173,6 +177,96 @@
         "tests/test_v18x_evidence_release.py"
       ],
       "writer": "anvil.services.evidence_release.register_candidate"
+    },
+    "clarification_answers": {
+      "columns": [
+        "round_id",
+        "question_id",
+        "answer_key",
+        "chosen_option",
+        "free_text",
+        "accepted_recommendation",
+        "unlinked"
+      ],
+      "fact": "human answer batch: chosen option/free text, recommendation acceptance, and explicit unlinked marker",
+      "guard": "INSERT OR IGNORE under UNIQUE(source_activity_id, answer_key); questions resolved across the current clarification cycle; unknown ids stay unlinked (never guessed); unselected questions create no answer row",
+      "modules": [
+        "anvil.services.clarification_ledger"
+      ],
+      "state_columns": [],
+      "tests": [
+        "tests/test_clarification.py",
+        "tests/api/test_clarification_api.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.clarification_ledger.record_answers"
+    },
+    "clarification_brief_deltas": {
+      "columns": [
+        "round_id",
+        "from_version",
+        "to_version",
+        "field",
+        "change_type",
+        "old_value_json",
+        "new_value_json"
+      ],
+      "fact": "server-computed brief field delta between two versions (draft save and confirm-time edit)",
+      "guard": "INSERT OR IGNORE under UNIQUE(task_id, from_version, to_version, field); attaches to the latest round of the current clarification cycle or stays unattached (NULL)",
+      "modules": [
+        "anvil.services.clarification_ledger"
+      ],
+      "state_columns": [],
+      "tests": [
+        "tests/test_clarification.py",
+        "tests/api/test_clarification_api.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.clarification_ledger.record_brief_delta"
+    },
+    "clarification_questions": {
+      "columns": [
+        "question_id",
+        "ordinal",
+        "text",
+        "dimension",
+        "options_json",
+        "recommended",
+        "why"
+      ],
+      "fact": "question snapshot (text, dimension, options, recommended, why) captured when the round is recorded",
+      "guard": "written only with a new round; UNIQUE(round_id, question_id) and UNIQUE(round_id, ordinal); generated ids q<ordinal> with a numeric suffix on collision",
+      "modules": [
+        "anvil.services.clarification_ledger"
+      ],
+      "state_columns": [],
+      "tests": [
+        "tests/test_clarification.py",
+        "tests/api/test_clarification_api.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.clarification_ledger.record_round"
+    },
+    "clarification_rounds": {
+      "columns": [
+        "round_no",
+        "run_id",
+        "source_activity_id",
+        "format_valid",
+        "diagnostic"
+      ],
+      "fact": "one authoritative round per valid planner question batch (task + run/source activity identity)",
+      "guard": "INSERT OR IGNORE under UNIQUE(task_id, run_id) / UNIQUE(source_activity_id) / UNIQUE(task_id, round_no); a malformed or non-renderable block never creates a round",
+      "modules": [
+        "anvil.services.clarification_ledger"
+      ],
+      "state_columns": [],
+      "tests": [
+        "tests/test_clarification.py",
+        "tests/api/test_clarification_api.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.clarification_ledger.record_round"
     },
     "context_manifests": {
       "fact": "per-run context block manifest incl. budget/overrun_chars",
@@ -347,63 +441,6 @@
       ],
       "writer": "anvil.services.evidence_release.release_candidate"
     },
-    "role_evaluations": {
-      "columns": [
-        "status",
-        "system_score",
-        "system_confidence",
-        "breakdown_json",
-        "evidence_json"
-      ],
-      "fact": "append-only shadow system evaluation (scored | insufficient_evidence) per (task, role, completion_key, policy_version)",
-      "guard": "INSERT OR IGNORE under UNIQUE(task_id, role_slug, completion_key, policy_version); never UPDATE; reopen + recompletion uses a new explicit completion_key",
-      "modules": [
-        "anvil.services.role_evaluation"
-      ],
-      "state_columns": [
-        "status"
-      ],
-      "tests": [
-        "tests/test_role_evaluation.py",
-        "tests/test_state_writer_map.py"
-      ],
-      "writer": "anvil.services.role_evaluation.evaluate_task"
-    },
-    "role_evaluation_annotations": {
-      "columns": [
-        "kind",
-        "score",
-        "comment",
-        "supersedes_id"
-      ],
-      "fact": "append-only human calibration annotation; never mutates the system evaluation",
-      "guard": "append-only insert via annotate(); latest row per rater is the read model value; closed evaluations reject; never UPDATE the system evaluation",
-      "modules": [
-        "anvil.services.role_evaluation"
-      ],
-      "state_columns": [],
-      "tests": [
-        "tests/test_role_evaluation.py",
-        "tests/test_state_writer_map.py"
-      ],
-      "writer": "anvil.services.role_evaluation"
-    },
-    "rsi_observations": {
-      "columns": [
-        "event_id"
-      ],
-      "fact": "observation identity (role, task, completion_key) -> the single rsi.observation event that records it",
-      "guard": "INSERT OR IGNORE under PRIMARY KEY (role_slug, task_id, completion_key); a duplicate delivery reuses the existing event id and emits no new evidence; source_id hashes remain indexes only",
-      "modules": [
-        "anvil.services.rsi"
-      ],
-      "state_columns": [],
-      "tests": [
-        "tests/test_rsi_observation_business_key.py",
-        "tests/test_state_writer_map.py"
-      ],
-      "writer": "anvil.services.rsi._observe_role"
-    },
     "gate_packets": {
       "fact": "HITL gate packet status/packet_id",
       "guard": "step-scoped UPDATE",
@@ -467,6 +504,73 @@
       ],
       "writer": "anvil.services.memory"
     },
+    "role_evaluation_annotations": {
+      "columns": [
+        "kind",
+        "score",
+        "comment",
+        "supersedes_id"
+      ],
+      "fact": "append-only human calibration annotation; never mutates the system evaluation",
+      "guard": "append-only insert via annotate(); latest row per rater is the read model value; closed evaluations reject; never UPDATE the system evaluation",
+      "modules": [
+        "anvil.services.role_evaluation"
+      ],
+      "state_columns": [],
+      "tests": [
+        "tests/test_role_evaluation.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.role_evaluation"
+    },
+    "role_evaluations": {
+      "columns": [
+        "status",
+        "system_score",
+        "system_confidence",
+        "breakdown_json",
+        "evidence_json"
+      ],
+      "fact": "append-only shadow system evaluation (scored | insufficient_evidence) per (task, role, completion_key, policy_version)",
+      "guard": "INSERT OR IGNORE under UNIQUE(task_id, role_slug, completion_key, policy_version); never UPDATE; reopen + recompletion uses a new explicit completion_key",
+      "modules": [
+        "anvil.services.role_evaluation"
+      ],
+      "state_columns": [
+        "status"
+      ],
+      "tests": [
+        "tests/test_role_evaluation.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.role_evaluation.evaluate_task"
+    },
+    "role_publish_pointers": {
+      "columns": [
+        "version",
+        "manifest_digest",
+        "published_at",
+        "published_by",
+        "rollback_version",
+        "rollback_digest"
+      ],
+      "fact": "published/effective role snapshot pointer (version + manifest digest + publish-time-bound rollback target); a human save only writes draft/config history",
+      "guard": "immutable manifest persisted and digest-verified before the pointer CAS; exactly one concurrent publish/rollback wins; a failed publish/rollback leaves the previous pointer usable; a rollback target is bound when its release is published",
+      "modules": [
+        "anvil.services.role_space"
+      ],
+      "state_columns": [
+        "version",
+        "rollback_version",
+        "rollback_digest"
+      ],
+      "tests": [
+        "tests/test_role_publish.py",
+        "tests/test_role_publish_rollback.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.role_space"
+    },
     "role_sessions": {
       "fact": "role session liveness (alive/dead) and current run binding",
       "guard": "role-scoped UPDATE; dead sessions cleared by daemon",
@@ -484,6 +588,22 @@
         "tests/test_daemon.py"
       ],
       "writer": "anvil.services.context_engine"
+    },
+    "rsi_observations": {
+      "columns": [
+        "event_id"
+      ],
+      "fact": "observation identity (role, task, completion_key) -> the single rsi.observation event that records it",
+      "guard": "INSERT OR IGNORE under PRIMARY KEY (role_slug, task_id, completion_key); a duplicate delivery reuses the existing event id and emits no new evidence; source_id hashes remain indexes only",
+      "modules": [
+        "anvil.services.rsi"
+      ],
+      "state_columns": [],
+      "tests": [
+        "tests/test_rsi_observation_business_key.py",
+        "tests/test_state_writer_map.py"
+      ],
+      "writer": "anvil.services.rsi._observe_role"
     },
     "run_subagents": {
       "fact": "subagent status/interrupt fields",
@@ -537,6 +657,14 @@
         "tests/test_schema_version.py"
       ],
       "writer": "anvil.db"
+    },
+    "task_blockage": {
+      "fact": "per-(task, blocker fingerprint) reason timeline, last run failure class/log-tail reference, first/last seen and alert state",
+      "guard": "upsert keyed by (task_id, blocker_fingerprint); reason-hash dedupes alerts; cleared when the task leaves todo",
+      "tests": [
+        "tests/test_blockage_record.py"
+      ],
+      "writer": "anvil.services.starvation"
     },
     "task_dispatches": {
       "fact": "dispatch lifecycle (created/dispatched/returned/...)",
@@ -659,40 +787,6 @@
         "tests/test_v18x_working_set.py"
       ],
       "writer": "anvil.services.working_set.bind_working_set"
-    },
-    "task_blockage": {
-      "writer": "anvil.services.starvation",
-      "fact": "per-(task, blocker fingerprint) reason timeline, last run failure class/log-tail reference, first/last seen and alert state",
-      "guard": "upsert keyed by (task_id, blocker_fingerprint); reason-hash dedupes alerts; cleared when the task leaves todo",
-      "tests": [
-        "tests/test_blockage_record.py"
-      ]
-    },
-    "role_publish_pointers": {
-      "columns": [
-        "version",
-        "manifest_digest",
-        "published_at",
-        "published_by",
-        "rollback_version",
-        "rollback_digest"
-      ],
-      "fact": "published/effective role snapshot pointer (version + manifest digest + publish-time-bound rollback target); a human save only writes draft/config history",
-      "guard": "immutable manifest persisted and digest-verified before the pointer CAS; exactly one concurrent publish/rollback wins; a failed publish/rollback leaves the previous pointer usable; a rollback target is bound when its release is published",
-      "modules": [
-        "anvil.services.role_space"
-      ],
-      "state_columns": [
-        "version",
-        "rollback_version",
-        "rollback_digest"
-      ],
-      "tests": [
-        "tests/test_role_publish.py",
-        "tests/test_role_publish_rollback.py",
-        "tests/test_state_writer_map.py"
-      ],
-      "writer": "anvil.services.role_space"
     }
   }
 }

@@ -13,10 +13,12 @@ import {
   clarifyLedgerUiEnabled,
   confirmBlockedByScopeAck,
   scopeAckRequired,
+  visibleCoverageWarnings,
   type ClarificationLedger,
 } from "../clarifyLedger";
 import {
   ClarificationLedgerPanel,
+  CoverageWarningNotice,
   ScopeImpactAck,
 } from "./ClarificationLedgerSummary";
 
@@ -484,6 +486,12 @@ export function IntentBriefCard({
       </div>
 
       <ClarificationLedgerPanel flags={ledgerFlags} ledger={ledger} />
+
+      {/* #352：strict 未覆盖警告不随摘要开关回退；面板开启时由面板展示。 */}
+      {active && !ledgerEnabled && (
+        <CoverageWarningNotice
+          warnings={visibleCoverageWarnings(state.ledger)} />
+      )}
 
       {active && (
         <ScopeImpactAck required={needsScopeAck} checked={ackScope}

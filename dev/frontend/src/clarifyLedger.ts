@@ -209,6 +209,16 @@ export function coverageWarningLabel(dimension: string): string {
   return DIMENSION_LABELS[dimension] ?? dimension;
 }
 
+/**
+ * strict 任务的未覆盖维度警告独立于 `clarify_ledger_ui`：确认面始终能看到
+ * 「哪些方面没问」，开关只控制摘要面板本身。非 strict 任务后端返回空数组。
+ */
+export function visibleCoverageWarnings(
+  summary: ClarificationLedgerSummary | null | undefined,
+): string[] {
+  return summary?.coverage_warnings ?? [];
+}
+
 const BRIEF_FIELD_LABELS: Record<string, string> = {
   goal: "目标",
   true_intent: "真实意图",
@@ -250,9 +260,25 @@ export function briefValueText(value: unknown): string {
   return String(value);
 }
 
-/** 澄清维度中文名；未知维度回退为原始键。 */
-export function dimensionLabel(dimension: string): string {
-  return coverageWarningLabel(dimension);
+/**
+ * 每题发送结构化回答时的稳定题号；与后端 `_question_identity` 一致：
+ * 缺失题号回退为 `q<ordinal>`，重复题号追加 `-2`、`-3` 后缀。
+ */
+export function resolveQuestionIds(
+  questions: ReadonlyArray<{ id?: string | null }>,
+): string[] {
+  const used = new Set<string>();
+  return questions.map((question, index) => {
+    const base = String(question.id ?? "").trim() || `q${index + 1}`;
+    let candidate = base;
+    let suffix = 2;
+    while (used.has(candidate)) {
+      candidate = `${base}-${suffix}`;
+      suffix += 1;
+    }
+    used.add(candidate);
+    return candidate;
+  });
 }
 
 /** 推荐采纳率：0–1 转百分比；没有做出选择时显示「—」。 */

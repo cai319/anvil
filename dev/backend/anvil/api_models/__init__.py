@@ -44,6 +44,7 @@ _EXPORTS: dict[str, str] = {
     "ClarificationMetricsOut": ".tasks",
     "ClarificationRecommendedMetricsOut": ".tasks",
     "ClarificationBriefRoundChangesOut": ".tasks",
+    "ClarificationBriefDeltaOut": ".tasks",
     "ClarificationRoundOut": ".tasks",
     "ClarificationQuestionOut": ".tasks",
     "ClarificationAnswerOut": ".tasks",
