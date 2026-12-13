@@ -178,7 +178,8 @@ from anvil import api_models
 # Re-captured for the clarification-ledger review fixes: summary brief/
 # assumption/risk changes, per-round brief_changes and unattached brief deltas
 # are now documented response fields (additive).
-OPENAPI_SHA256 = "7e4c81cca55b94ef47d8b74a12f7f1d5be0041c81692623250d2c9359e3624da"
+# Re-captured for v1.85.2 version surfaces.
+OPENAPI_SHA256 = "9ec98f57df340a7d90d938ccf99193e11c6478c4b8d569cf2cae577f3111480d"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
