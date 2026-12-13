@@ -200,7 +200,6 @@ export function cardSignal(
   }
   if (
     task.status === "todo"
-    && assigneeCount(task) > 0
     && (task.planning_active
       || task.clarification_status === "in_progress"
       || task.clarification_status === "stale")
@@ -249,13 +248,7 @@ export function cardPrimaryAction(task: LobbyTaskLike): CardAction {
   }
   if (task.status === "todo") {
     const count = assigneeCount(task);
-    if (count === 0) {
-      return {
-        kind: "start",
-        label: "启动（Cindy 分析）",
-        hint: "先由 Cindy 分析并建议参与角色",
-      };
-    }
+    // 规划/澄清状态优先于“未指派”：Cindy 已经在分析时不能再显示启动按钮。
     if (task.clarification_status === "stale") {
       return {
         kind: "confirm-brief",
@@ -265,10 +258,27 @@ export function cardPrimaryAction(task: LobbyTaskLike): CardAction {
       };
     }
     if (task.clarification_status === "in_progress") {
-      return { kind: "waiting", label: "等待澄清", hint: "Cindy 正在澄清需求" };
+      return {
+        kind: "waiting",
+        label: count === 0 ? "Cindy 正在分析…" : "等待澄清",
+        hint: count === 0
+          ? "Cindy 正在分析任务并建议参与角色，无需重复启动"
+          : "Cindy 正在澄清需求，无需重复启动",
+      };
     }
     if (task.planning_active) {
-      return { kind: "waiting", label: "规划中", hint: "Cindy 正在规划工作流" };
+      return {
+        kind: "waiting",
+        label: "Cindy 正在规划…",
+        hint: "Cindy 正在规划工作流，无需重复启动",
+      };
+    }
+    if (count === 0) {
+      return {
+        kind: "start",
+        label: "启动 Cindy 分析",
+        hint: "Cindy 先分析任务并建议参与角色；你批准角色后才开始执行",
+      };
     }
     return { kind: "start", label: "启动", hint: startHint(task, count) };
   }
