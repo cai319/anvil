@@ -39,6 +39,16 @@ export interface ClarificationLedgerQuestion {
   answer?: ClarificationLedgerAnswer | null;
 }
 
+export interface ClarificationBriefDelta {
+  field: string;
+  change_type: "added" | "removed" | "changed";
+  old_value?: unknown;
+  new_value?: unknown;
+  from_version: number;
+  to_version: number;
+  created_at?: string | null;
+}
+
 export interface ClarificationLedgerRound {
   round: number;
   run_id?: string | null;
@@ -49,6 +59,8 @@ export interface ClarificationLedgerRound {
   questions: ClarificationLedgerQuestion[];
   /** 无法逐题归因的补充/自由文本回答（unlinked）。 */
   unlinked_answers?: ClarificationLedgerAnswer[];
+  /** 本轮的简报字段变化（#350）。 */
+  brief_changes?: ClarificationBriefDelta[];
 }
 
 export interface ClarificationLedgerSummary {
@@ -67,12 +79,18 @@ export interface ClarificationLedgerSummary {
   covered_dimensions?: string[];
   /** strict 任务缺失的必覆盖维度；非 strict 任务为空，仅提示不阻塞。 */
   coverage_warnings?: string[];
+  /** 简报字段变化计数（#350），assumptions/risks 单独统计。 */
+  brief_changes?: number;
+  assumption_changes?: number;
+  risk_changes?: number;
 }
 
 export interface ClarificationLedger {
   task_id: string;
   summary: ClarificationLedgerSummary;
   rounds: ClarificationLedgerRound[];
+  /** 没有当前轮次可归属的简报变化；只保留版本 diff。 */
+  unattached_brief_changes?: ClarificationBriefDelta[];
   truncated?: boolean;
 }
 
@@ -80,6 +98,27 @@ export interface ClarificationLedger {
 export function clarifyLedgerUiEnabled(flags: FlagList): boolean {
   return Boolean(flags?.some(
     (flag) => flag.key === CLARIFY_LEDGER_UI_FLAG && flag.value));
+}
+
+/**
+ * #351：澄清期间 assumptions/risks 有字段变化时，确认前需要显式确认范围影响。
+ * flag 关闭时永远不需要，确认流程与 #351 之前一致；与开放问题勾选相互独立。
+ */
+export function scopeAckRequired(
+  flags: FlagList,
+  summary: ClarificationLedgerSummary | null | undefined,
+): boolean {
+  if (!clarifyLedgerUiEnabled(flags)) return false;
+  return ((summary?.assumption_changes ?? 0)
+    + (summary?.risk_changes ?? 0)) > 0;
+}
+
+/** 确认按钮是否应因「范围影响」未勾选而禁用。 */
+export function confirmBlockedByScopeAck(
+  required: boolean,
+  acknowledged: boolean,
+): boolean {
+  return required && !acknowledged;
 }
 
 /** 「推荐：A. 甲」；没有推荐项时返回空串。 */
@@ -113,6 +152,8 @@ export function acceptanceLabel(
   return accepted ? "已采纳推荐" : "未采纳推荐";
 }
 
+// 维度覆盖（#352）与简报字段（#350）各自使用独立标签：维度警告沿用紧凑
+// 的「验收」，简报字段展示保持既有「验收标准」文案。
 const DIMENSION_LABELS: Record<string, string> = {
   goal: "目标",
   true_intent: "真实意图",
@@ -128,4 +169,45 @@ const DIMENSION_LABELS: Record<string, string> = {
 /** 固定维度词表的中文标签；未知值原样返回。 */
 export function coverageWarningLabel(dimension: string): string {
   return DIMENSION_LABELS[dimension] ?? dimension;
+}
+
+const BRIEF_FIELD_LABELS: Record<string, string> = {
+  goal: "目标",
+  true_intent: "真实意图",
+  non_goals: "非目标",
+  constraints: "约束",
+  acceptance: "验收标准",
+  assumptions: "假设",
+  open_questions: "开放问题",
+  risks: "风险",
+  weight: "强度",
+  plan_shape: "形态",
+  weight_rationale: "强度理由",
+  plan_shape_rationale: "形态理由",
+};
+
+/** 简报字段中文名；未知字段回退为原始字段名。 */
+export function briefFieldLabel(field: string): string {
+  return BRIEF_FIELD_LABELS[field] ?? field;
+}
+
+/** assumptions/risks 需要单独可见（确认前核对影响）。 */
+export function isSensitiveBriefField(field: string): boolean {
+  return field === "assumptions" || field === "risks";
+}
+
+/** 字段变化类型：新增/删除/修改。 */
+export function briefChangeTypeLabel(change: ClarificationBriefDelta): string {
+  if (change.change_type === "added") return "新增";
+  if (change.change_type === "removed") return "删除";
+  return "修改";
+}
+
+/** 前后值展示：列表用「；」连接，空值显示「（空）」。 */
+export function briefValueText(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "（空）";
+  if (Array.isArray(value)) {
+    return value.length ? value.map((item) => String(item)).join("；") : "（空）";
+  }
+  return String(value);
 }

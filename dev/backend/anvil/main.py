@@ -315,6 +315,12 @@ def create_app(
     ledger_service.backfill_once(_init)
     # v1.84: materialise mention deliveries for legacy activities (idempotent).
     mentions_service.backfill(_init)
+    # #353: import pre-ledger clarification history into the clarification
+    # ledger (rounds/questions/answers), then project the authoritative round
+    # onto tasks. Idempotent and marker-gated; fail closed like other startup
+    # migrations so missing tables are never silently degraded.
+    from .services import clarification as clarification_service
+    clarification_service.backfill_ledger_once(_init)
     # 历史删除遗留的孤儿 workflow/run：启动时清理，避免调度器继续推进已删除任务。
     _cleanup_orphans(_init)
     # HumanTodo is the inbox source of truth: materialize after orphan cleanup,

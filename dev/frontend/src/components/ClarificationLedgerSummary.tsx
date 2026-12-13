@@ -1,14 +1,73 @@
 import type {
+  ClarificationBriefDelta,
   ClarificationLedger,
   FlagList,
 } from "../clarifyLedger";
 import {
   acceptanceLabel,
+  briefChangeTypeLabel,
+  briefFieldLabel,
+  briefValueText,
   chosenLabel,
   clarifyLedgerUiEnabled,
   coverageWarningLabel,
+  isSensitiveBriefField,
   recommendedLabel,
 } from "../clarifyLedger";
+
+/**
+ * #351：假设/风险在澄清期间变化时的显式范围影响确认。
+ *
+ * 只在需要确认时渲染；勾选状态由简报卡持有，未勾选时确认按钮禁用。
+ * 不替代开放问题/阻塞问题门，只是额外要求 human 看过影响。
+ */
+export function ScopeImpactAck({
+  required, checked, disabled, onChange,
+}: {
+  required: boolean;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  if (!required) return null;
+  return (
+    <label className="checkline ibc-ack ibc-scope-ack">
+      <input type="checkbox" checked={checked} disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)} />
+      我已查看并接受假设/风险变化对范围的影响
+    </label>
+  );
+}
+
+/** 一轮（或未归属）的简报字段变化；assumptions/risks 单独高亮。 */
+function BriefChangeList({ changes }: { changes: ClarificationBriefDelta[] }) {
+  if (changes.length === 0) return null;
+  return (
+    <ul className="ibc-ledger-brief-changes">
+      {changes.map((change, index) => {
+        const sensitive = isSensitiveBriefField(change.field);
+        return (
+          <li
+            key={`${change.field}-${change.to_version}-${index}`}
+            className={
+              "ibc-ledger-brief-delta"
+              + (sensitive ? " ibc-ledger-brief-sensitive" : "")
+            }
+          >
+            <span className="ibc-ledger-brief-field">
+              {briefFieldLabel(change.field)}
+              {sensitive ? "（需核对）" : ""}
+            </span>
+            <span className="muted"> · {briefChangeTypeLabel(change)}：</span>
+            <span>{briefValueText(change.old_value)}</span>
+            <span className="muted"> → </span>
+            <span>{briefValueText(change.new_value)}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 /**
  * 任务详情里的澄清摘要（#348 / #349）：轮数、回答计数与每题选择/推荐。
@@ -23,8 +82,11 @@ export function ClarificationLedgerPanel({
   flags: FlagList;
   ledger: ClarificationLedger | null;
 }) {
+  const briefChanges = ledger?.summary?.brief_changes ?? 0;
+  const unattachedBrief = ledger?.unattached_brief_changes ?? [];
   if (!clarifyLedgerUiEnabled(flags) || !ledger
-      || !ledger.summary?.has_records) {
+      || (!ledger.summary?.has_records
+          && briefChanges === 0 && unattachedBrief.length === 0)) {
     return null;
   }
   const summary = ledger.summary;
@@ -35,6 +97,8 @@ export function ClarificationLedgerPanel({
   const recommendedAnswered = summary.recommendations_answered ?? 0;
   const recommendedAccepted = summary.recommendations_accepted ?? 0;
   const coverageWarnings = summary.coverage_warnings ?? [];
+  const assumptionChanges = summary.assumption_changes ?? 0;
+  const riskChanges = summary.risk_changes ?? 0;
   return (
     <section className="ibc-ledger" aria-label="澄清记录">
       <header className="ibc-ledger-head">
@@ -66,6 +130,14 @@ export function ClarificationLedgerPanel({
       {unlinked > 0 && (
         <div className="muted ibc-ledger-unlinked">
           未关联回答：{unlinked}
+        </div>
+      )}
+      {briefChanges > 0 && (
+        <div className="muted ibc-ledger-brief-summary">
+          简报变化：{briefChanges}
+          {(assumptionChanges > 0 || riskChanges > 0)
+            ? ` · 假设 ${assumptionChanges} · 风险 ${riskChanges}`
+            : ""}
         </div>
       )}
       <ol className="ibc-ledger-rounds">
@@ -117,9 +189,16 @@ export function ClarificationLedgerPanel({
                 ))}
               </div>
             )}
+            <BriefChangeList changes={round.brief_changes ?? []} />
           </li>
         ))}
       </ol>
+      {unattachedBrief.length > 0 && (
+        <div className="ibc-ledger-unattached-brief">
+          <div className="muted">未归属当前轮的简报变化</div>
+          <BriefChangeList changes={unattachedBrief} />
+        </div>
+      )}
     </section>
   );
 }
