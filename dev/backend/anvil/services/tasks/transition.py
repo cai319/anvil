@@ -21,6 +21,7 @@ from ._common import (LEASE_SECONDS, NON_TERMINAL_TASK_STATUSES,
                       TERMINAL_TASK_STATUSES, _audit, _collect_changed_paths,
                       _denied, _ignore_patterns, _in_scope)
 from . import role_eval_hooks
+# Re-exported for services.tasks consumers; termination paths no longer use it.
 from .role_eval_hooks import run_pending as run_pending_role_evaluations
 from .query import _role_claim, get
 from .timeline import mention, notify_downstream
@@ -908,9 +909,10 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     if t.get("parent_step_id") and t.get("parent_id"):
         from .. import child_handoff
         child_handoff.notify(conn, t, "cancelled", actor=role or "system")
-    # 父任务终止：派遣/委派子任务随父任务终止，并各自落一条 closed 评价。
-    child_evaluations = role_eval_hooks.close_dispatch_children(conn, tid)
-    child_evaluations += role_eval_hooks.close_delegation_children(conn, tid)
+    # 父任务终止：派遣/委派子任务随父任务终止。终止不是完成，父任务与子任务
+    # 都不产生角色执行评分（人类终止的任务没有可比较的正常终态）。
+    role_eval_hooks.close_dispatch_children(conn, tid)
+    role_eval_hooks.close_delegation_children(conn, tid)
     # closed 是失败/终止，不是成功完成：派遣任务不再自动回切。
     now = now_iso()
     target_dispatch = conn.execute(
@@ -933,9 +935,9 @@ def cancel(conn: sqlite3.Connection, tid: str, role: str | None = None) -> dict:
     rework_closure.expire_task_escalation(
         conn, tid, by=role, note="task_closed", now=now)
     _audit(conn, role, tid, "cancel")
-    role_eval_hooks.closed_hook(conn, tid, completion_prefix="cancel")
-    # Every child this cancel closed gets its own evaluation (REE-COMPLETE-2).
-    run_pending_role_evaluations(conn, child_evaluations)
+    # Human/operator termination is not a completion: no shadow evaluation is
+    # recorded (and terminated tasks are excluded from the read models below).
+    conn.commit()
     return get(conn, tid)
 
 def close_after_workflow_termination(
@@ -983,9 +985,10 @@ def close_after_workflow_termination(
         "from_status": "in_progress",
         "to_status": "closed",
     })
-    role_eval_hooks.closed_hook(
-        conn, tid, completion_prefix="workflow_termination",
-        pending=pending_evaluations)
+    # Human-confirmed workflow termination is not a completion; it must not
+    # produce a role evaluation (see the task evaluation read-model gate). The
+    # closeout is still committed here: the evaluator used to own that commit.
+    conn.commit()
     return True
 
 

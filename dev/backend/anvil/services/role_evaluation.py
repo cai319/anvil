@@ -76,6 +76,28 @@ def enabled() -> bool:
     return bool(getattr(config, "ROLE_EVALUATION_ENABLED", False))
 
 
+#: Audit actions that mark a task as terminated rather than completed.
+TERMINATION_ACTIONS = ("cancel", "close_after_termination")
+
+
+def task_terminated(conn: sqlite3.Connection, task_id: str) -> bool:
+    """A human/operator-terminated task has no meaningful execution score.
+
+    Termination is the *latest* lifecycle decision: a task that was cancelled
+    and later reopened is no longer terminated, even though the historical
+    ``cancel`` audit row remains.
+    """
+    task = conn.execute(
+        "SELECT status FROM tasks WHERE id=?", (str(task_id),)).fetchone()
+    if task is None or str(task["status"]) != "closed":
+        return False
+    row = conn.execute(
+        "SELECT action FROM audit WHERE task_id=? AND action IN "
+        "('cancel','close_after_termination','reopen') "
+        "ORDER BY id DESC LIMIT 1", (str(task_id),)).fetchone()
+    return row is not None and str(row["action"]) in TERMINATION_ACTIONS
+
+
 def ui_enabled() -> bool:
     return bool(getattr(config, "ROLE_EVALUATION_UI", False))
 
@@ -467,6 +489,9 @@ def evaluate_task(conn: sqlite3.Connection, task_id: str, *,
     """
     if not enabled():
         return []
+    if task_terminated(conn, task_id):
+        # A human/operator termination is not a completion; never score it.
+        return []
     if terminal_status not in ("done", "closed"):
         raise ValueError(f"unsupported terminal status: {terminal_status!r}")
     if not completion_key:
@@ -627,8 +652,11 @@ def for_task(conn: sqlite3.Connection, task_id: str, *,
     keeps past records readable). ``include_human=False`` projects out every
     per-task human calibration field: role tokens may see system scores but not
     comments, rater identity or human scores (REE-READ-4 / invariant 12). The
-    human caller keeps the full read model.
+    human caller keeps the full read model. A terminated task reads as empty:
+    termination is not a completion and any historical rows are not evidence.
     """
+    if task_terminated(conn, task_id):
+        return []
     rows = _rows(
         conn,
         "SELECT * FROM role_evaluations WHERE task_id=? "
@@ -784,6 +812,10 @@ def for_role(conn: sqlite3.Connection, role_slug: str, *,
         params.append(until)
     sql += " ORDER BY created_at ASC, rowid ASC"
     all_rows = _rows(conn, sql, params)
+    # A terminated task is not a completion: its rows are not evidence. Reopened
+    # tasks are no longer terminated (the helper checks the latest decision).
+    all_rows = [row for row in all_rows
+                if not task_terminated(conn, str(row.get("task_id") or ""))]
     # #339: exclude unpinned/migration samples at the query seam; the rows stay
     # available for per-task diagnosis.
     rows = [row for row in all_rows

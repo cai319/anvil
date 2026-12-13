@@ -325,61 +325,66 @@ export function TaskEvaluationCard({
     void load();
   }, [uiEnabled, load]);
 
-  // Loading the flags or the read-only UI flag being off renders nothing.
+  // Loading the flags, the read-only UI flag being off, or a terminated task
+  // renders nothing. Termination is not a completion, so there is no score to
+  // show (the backend reports eligible=false and returns no rows).
   if (!uiEnabled) return null;
+  if (data && data.eligible === false) return null;
+  // Do not reserve vertical space while the first read is in flight.
+  if (!data && !error) return null;
 
   const evaluations = data?.evaluations ?? [];
   const roleBySlug = new Map(roles.map((role) => [role.slug, role]));
   const insufficient = evaluations.filter(
     (evaluation) => scoreDisplay(evaluation).insufficient).length;
+  const summaryMeta = evaluations.length > 0
+    ? `${evaluations.length} 个角色${insufficient > 0 ? ` · ${insufficient} 个证据不足` : ""}`
+    : "暂无评分";
 
   return (
-    <section className="eval-card" aria-label="执行评分">
-      <header className="eval-card-head">
-        <div className="eval-card-title">
-          <span className="eval-kicker">ROLE EVALUATION</span>
-          <h2><Icon name="anvil" size={17} /> 执行评分</h2>
-          <p className="muted">
-            {calibrationEnabled
-              ? "系统按确定性策略为各角色自己的执行环节评分；可补充一次可选人工校准，人工结果与系统分分离，不改变任务状态与评审。"
-              : "系统按确定性策略为各角色自己的执行环节评分；只读展示，不提供人工校准，也不影响任务状态与评审。"}
-          </p>
-        </div>
-        {data && evaluations.length > 0 && (
-          <span className="eval-count">
-            {evaluations.length} 个角色
-            {insufficient > 0 ? ` · ${insufficient} 个证据不足` : ""}
-          </span>
+    <details className="eval-card" aria-label="执行评分">
+      <summary className="eval-summary">
+        <span className="eval-summary-title">
+          <Icon name="anvil" size={16} /> 执行评分
+        </span>
+        <span className="eval-summary-meta">{summaryMeta}</span>
+        <span className="eval-summary-hint">查看</span>
+      </summary>
+      <div className="eval-body">
+        <p className="eval-intro muted">
+          {calibrationEnabled
+            ? "系统按确定性策略为各角色自己的执行环节评分；可补充一次可选人工校准，人工结果与系统分分离，不改变任务状态与评审。"
+            : "系统按确定性策略为各角色自己的执行环节评分；只读展示，不提供人工校准，也不影响任务状态与评审。"}
+        </p>
+
+        {error && <p className="error eval-error">{error} <button className="small" onClick={() => void load()}>重试</button></p>}
+        {loading && !data && <p className="muted eval-loading">评分加载中…</p>}
+        {!loading && !error && data && evaluations.length === 0 && (
+          <div className="eval-empty">
+            <p>暂无系统评分。</p>
+            <span className="muted">
+              {data.enabled
+                ? "本任务终态事件还没有产生可评分的角色证据。"
+                : "评分计算未开启；已有历史评分仍可读取。"}
+            </span>
+          </div>
         )}
-      </header>
 
-      {error && <p className="error eval-error">{error} <button className="small" onClick={() => void load()}>重试</button></p>}
-      {loading && !data && <p className="muted eval-loading">评分加载中…</p>}
-      {!loading && !error && data && evaluations.length === 0 && (
-        <div className="eval-empty">
-          <p>暂无系统评分。</p>
-          <span className="muted">
-            {data.enabled
-              ? "本任务终态事件还没有产生可评分的角色证据。"
-              : "评分计算未开启；已有历史评分仍可读取。"}
-          </span>
-        </div>
-      )}
-
-      {evaluations.length > 0 && (
-        <ul className="eval-list">
-          {evaluations.map((evaluation) => (
-            <EvaluationRow
-              key={evaluation.evaluation_id}
-              taskId={taskId}
-              evaluation={evaluation}
-              role={roleBySlug.get(evaluation.role_slug)}
-              calibrationEnabled={calibrationEnabled}
-              onChanged={load}
-            />
-          ))}
-        </ul>
-      )}
-    </section>
+        {evaluations.length > 0 && (
+          <ul className="eval-list">
+            {evaluations.map((evaluation) => (
+              <EvaluationRow
+                key={evaluation.evaluation_id}
+                taskId={taskId}
+                evaluation={evaluation}
+                role={roleBySlug.get(evaluation.role_slug)}
+                calibrationEnabled={calibrationEnabled}
+                onChanged={load}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
+    </details>
   );
 }

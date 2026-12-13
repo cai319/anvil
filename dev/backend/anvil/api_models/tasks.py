@@ -310,5 +310,8 @@ class RoleEvaluationOut(ApiModel):
 class TaskEvaluationsOut(ApiModel):
     task_id: str
     enabled: bool = False
+    #: False for a human/operator-terminated task: termination is not a
+    #: completion, so the UI must not show an execution score.
+    eligible: bool = True
     count: int = 0
     evaluations: list[RoleEvaluationOut] = Field(default_factory=list)

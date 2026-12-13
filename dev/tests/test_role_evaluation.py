@@ -591,7 +591,7 @@ def test_dispatch_submit_produces_evaluation(tmp_path):
         conn.close()
 
 
-def test_cancel_produces_closed_evaluation(tmp_path):
+def test_cancel_does_not_produce_evaluation(tmp_path):
     conn = db.connect(str(tmp_path / "cancel.db"))
     try:
         _task(conn, "T8", status="in_progress")
@@ -602,15 +602,13 @@ def test_cancel_produces_closed_evaluation(tmp_path):
 
         result = tasks_service.cancel(conn, "T8", role="human")
         assert result["status"] == "closed"
-        rows = role_evaluation.for_task(conn, "T8")
-        assert len(rows) == 1
-        assert rows[0]["completion_status"] == "closed"
-        assert rows[0]["completion_key"].startswith("cancel:")
+        # Termination is not a completion: no role execution score.
+        assert role_evaluation.for_task(conn, "T8") == []
     finally:
         conn.close()
 
 
-def test_close_after_workflow_termination_produces_closed_evaluation(tmp_path):
+def test_close_after_workflow_termination_does_not_evaluate(tmp_path):
     conn = db.connect(str(tmp_path / "closed.db"))
     try:
         _task(conn, "T9", status="in_progress")
@@ -623,21 +621,14 @@ def test_close_after_workflow_termination_produces_closed_evaluation(tmp_path):
             conn, "T9", reason="reconcile_stale", actor="human",
             workflow_id="W9")
         assert moved is True
-        rows = role_evaluation.for_task(conn, "T9")
-        assert len(rows) == 1
-        assert rows[0]["completion_status"] == "closed"
-        assert rows[0]["completion_key"].startswith("workflow_termination:")
+        assert role_evaluation.for_task(conn, "T9") == []
     finally:
         conn.close()
 
 
-def test_closeout_commits_before_evaluation_and_survives_eval_failure(
+def test_termination_closeout_is_visible_and_never_evaluated(
         tmp_path, monkeypatch):
-    """The closeout boundary is explicit: evaluation cannot commit/roll back it.
-
-    The closeout is committed first; a failing evaluation leaves the task
-    closed (visible on another connection) with no evaluation rows.
-    """
+    """The closeout commits; termination never calls the evaluator."""
     path = tmp_path / "closeout-boundary.db"
     conn = db.connect(str(path))
     other = None
@@ -649,7 +640,7 @@ def test_closeout_commits_before_evaluation_and_survives_eval_failure(
         conn.commit()
 
         def boom(*args, **kwargs):
-            raise RuntimeError("evaluation exploded")
+            raise AssertionError("termination must not evaluate")
 
         monkeypatch.setattr(role_evaluation, "evaluate_task", boom)
         moved = tasks_service.close_after_workflow_termination(
@@ -1189,7 +1180,7 @@ def test_evaluation_staging_does_not_commit_unrelated_writes(tmp_path):
         conn.close()
 
 
-def test_cancel_evaluates_dispatch_and_delegation_children(tmp_path):
+def test_cancel_does_not_evaluate_dispatch_or_delegation_children(tmp_path):
     conn = db.connect(str(tmp_path / "cancel-children.db"))
     try:
         _task(conn, "P", status="in_progress")
@@ -1212,10 +1203,8 @@ def test_cancel_evaluates_dispatch_and_delegation_children(tmp_path):
             assert conn.execute(
                 "SELECT status FROM tasks WHERE id=?", (cid,)
             ).fetchone()["status"] == "closed"
-            rows = role_evaluation.for_task(conn, cid)
-            assert len(rows) == 1, cid
-            assert rows[0]["completion_status"] == "closed"
-            assert rows[0]["completion_key"].startswith("cancel_child:")
+            # Terminated children are not scored either.
+            assert role_evaluation.for_task(conn, cid) == [], cid
     finally:
         conn.close()
 
@@ -1259,8 +1248,7 @@ def test_reopen_then_recomplete_produces_a_new_evaluation_row(tmp_path):
         conn.commit()
 
         tasks_service.cancel(conn, "R1", role="human")
-        assert role_evaluation.for_task(conn, "R1")[0]["completion_status"] == (
-            "closed")
+        assert role_evaluation.for_task(conn, "R1") == []
 
         tasks_service.reopen(conn, "R1")
         assert conn.execute(
@@ -1274,9 +1262,8 @@ def test_reopen_then_recomplete_produces_a_new_evaluation_row(tmp_path):
         rows = conn.execute(
             "SELECT completion_key, completion_status FROM role_evaluations "
             "WHERE task_id='R1' ORDER BY created_at, rowid").fetchall()
-        assert len(rows) == 2
-        assert {row["completion_status"] for row in rows} == {"closed", "done"}
-        assert rows[0]["completion_key"] != rows[1]["completion_key"]
+        assert len(rows) == 1
+        assert rows[0]["completion_status"] == "done"
         latest = role_evaluation.for_task(conn, "R1")[0]
         assert latest["completion_status"] == "done"
     finally:
