@@ -54,7 +54,8 @@ def _workflow_snapshot_state(
 
 def _inherited_workflow_snapshot_state(
         conn: sqlite3.Connection, *, workflow_id: str | None,
-        task_id: str | None) -> tuple[dict | None, bool]:
+        task_id: str | None, role_slug: str | None = None
+        ) -> tuple[dict | None, bool]:
     """#338/#339: resolve the workflow map a new run must inherit.
 
     A step run carries ``workflow_id``; a derived child task (dispatch or
@@ -83,7 +84,16 @@ def _inherited_workflow_snapshot_state(
         "created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
     if wf is None:
         return None, False
-    return _workflow_snapshot_state(conn, wf["id"])
+    snapshot_map, legacy = _workflow_snapshot_state(conn, wf["id"])
+    if (snapshot_map is not None and role_slug
+            and role_slug not in snapshot_map):
+        # A task-scoped run of a role that is not part of this workflow (the
+        # planner/router Cindy, a governance wake, a closeout findings run) is
+        # not bound by the workflow map. Falling through to the normal pointer
+        # path keeps such runs working; workflow-bound runs (workflow_id or a
+        # derived child task) still fail closed when their role is missing.
+        return None, False
+    return snapshot_map, legacy
 
 
 def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = None,
@@ -123,7 +133,8 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     legacy_unpinned = False
     if snapshot is None and workflow_snapshot_map is None:
         workflow_snapshot_map, legacy_unpinned = _inherited_workflow_snapshot_state(
-            conn, workflow_id=workflow_id, task_id=task_id)
+            conn, workflow_id=workflow_id, task_id=task_id,
+            role_slug=role_slug)
     # #337: a run resolves exactly one published snapshot at creation. Missing/
     # mismatched/unreadable snapshots fail closed (failed run + audit), never
     # falling back to live Role files.

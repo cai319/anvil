@@ -279,6 +279,31 @@ def test_task_scoped_run_inherits_the_tasks_workflow_map_without_workflow_id(
         conn.close()
 
 
+def test_task_scoped_planner_run_outside_workflow_uses_publish_pointer(
+        tmp_path):
+    """A task-scoped run of a role outside the workflow map (Cindy) must not
+    inherit a map that cannot name it. It resolves its own publish pointer;
+    only workflow-bound runs still fail closed when their role is missing."""
+    conn = _conn(tmp_path)
+    try:
+        _seed_role(conn, "alpha")
+        role_space.publish(conn, "alpha", actor="human")
+        _seed_role(conn, "cindy")
+        cindy = role_space.publish(conn, "cindy", actor="human")
+        _task(conn, "T1")
+        wf_service.create_workflow(conn, "T1", WF_ALPHA)  # alpha only
+
+        run = runs_service.create_run(conn, "cindy", "T1")
+
+        assert run["status"] != "failed"
+        assert run["failure_class"] is None
+        assert run["role_snapshot_status"] == "pinned"
+        assert run["role_snapshot_version"] == cindy["version"]
+        assert run["role_snapshot_digest"] == cindy["manifest_digest"]
+    finally:
+        conn.close()
+
+
 def test_workflow_creation_keeps_unpinned_when_cutover_flag_is_off(
         tmp_path, monkeypatch):
     monkeypatch.setattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", False)
