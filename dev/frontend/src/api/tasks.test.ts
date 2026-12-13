@@ -73,6 +73,24 @@ describe("mentionTask request shape", () => {
       message: "请处理",
     });
   });
+
+  it("sends structured answers and free text for clarify replies", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.mentionTask("T-4", "cindy", "回答 cindy 的问题", undefined, {
+      answers: [{ question_id: "scope", option: "A" }],
+      free_text: "补充：多租户",
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/tasks/T-4/mention");
+    expect(JSON.parse(String(init.body))).toEqual({
+      target: "cindy",
+      message: "回答 cindy 的问题",
+      answers: [{ question_id: "scope", option: "A" }],
+      free_text: "补充：多租户",
+    });
+  });
 });
 
 describe("task evaluations read request shape", () => {

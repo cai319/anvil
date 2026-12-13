@@ -43,6 +43,7 @@ _EXPORTS: dict[str, str] = {
     "ClarificationLedgerOut": ".tasks",
     "ClarificationRoundOut": ".tasks",
     "ClarificationQuestionOut": ".tasks",
+    "ClarificationAnswerOut": ".tasks",
     "PlannerRunOut": ".tasks",
     "DeliverableOut": ".tasks",
     "DeliverableCompletenessOut": ".tasks",

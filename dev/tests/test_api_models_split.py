@@ -169,7 +169,9 @@ from anvil import api_models
 # pause/terminate and role rollback routes (+8 models).
 # Re-captured for #345 / v1.85.1: retrieval-pinning schema and version surfaces.
 # Re-captured for #348: clarification ledger read API (+1 route/model).
-OPENAPI_SHA256 = "de72c8f75d41eccf1741d7f86ce6026e1e6100e764efcb364fbb968f432bbf95"
+# Re-captured for #349: clarification answers (chosen option, recommendation
+# acceptance, unlinked count) added to the ledger read model.
+OPENAPI_SHA256 = "fc857277b4168d3fd7c59a1a1fea20437413523d8406c26790526d4ffa70e691"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

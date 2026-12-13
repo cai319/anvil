@@ -151,7 +151,10 @@ export function IntentBriefCard({
       .then((result) => { if (!cancelled) setLedger(result); })
       .catch(() => { if (!cancelled) setLedger(null); });
     return () => { cancelled = true; };
-  }, [ledgerEnabled, state?.task_id, state?.status, state?.round]);
+  }, [ledgerEnabled, state?.task_id, state?.status, state?.round,
+      // 回答不消耗轮次：waiting_for_human 从 true 翻回 false 时重取一次，
+      // 让摘要里的已答/未答计数在提交后即时更新。
+      state?.waiting_for_human, state?.brief_version]);
 
   useEffect(() => {
     if (!state) return;

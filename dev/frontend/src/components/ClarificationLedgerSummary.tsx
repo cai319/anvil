@@ -2,13 +2,19 @@ import type {
   ClarificationLedger,
   FlagList,
 } from "../clarifyLedger";
-import { clarifyLedgerUiEnabled, recommendedLabel } from "../clarifyLedger";
+import {
+  acceptanceLabel,
+  chosenLabel,
+  clarifyLedgerUiEnabled,
+  recommendedLabel,
+} from "../clarifyLedger";
 
 /**
- * 任务详情里的澄清摘要（#348）：轮数 + 每轮题目/选项/推荐。
+ * 任务详情里的澄清摘要（#348 / #349）：轮数、回答计数与每题选择/推荐。
  *
  * 只在 `clarify_ledger_ui` 开启时渲染；没有记录时保持现状（不显示空块）。
- * 后续 ticket 在这里扩展明细、回答与简报变化，不改变读模型入口。
+ * 未回答的题明确显示「未回答」，不把未选中的选项当成默认接受推荐；
+ * 无法关联的自由文本单独列出（unlinked）。
  */
 export function ClarificationLedgerPanel({
   flags, ledger,
@@ -20,14 +26,32 @@ export function ClarificationLedgerPanel({
       || !ledger.summary?.has_records) {
     return null;
   }
+  const summary = ledger.summary;
+  const answered = summary.answered ?? 0;
+  const unanswered = summary.unanswered ?? 0;
+  const unlinked = summary.unlinked ?? 0;
+  const recommendedQuestions = summary.recommended_questions ?? 0;
+  const recommendedAnswered = summary.recommendations_answered ?? 0;
+  const recommendedAccepted = summary.recommendations_accepted ?? 0;
   return (
     <section className="ibc-ledger" aria-label="澄清记录">
       <header className="ibc-ledger-head">
         <strong>澄清记录</strong>
         <span className="muted">
-          共 {ledger.summary.rounds} 轮 · {ledger.summary.questions} 个问题
+          共 {summary.rounds} 轮 · {summary.questions} 个问题 · 已回答{" "}
+          {answered} / 未回答 {unanswered}
         </span>
       </header>
+      {recommendedQuestions > 0 && (
+        <div className="muted ibc-ledger-acceptance">
+          推荐采纳：{recommendedAccepted}/{recommendedAnswered}
+        </div>
+      )}
+      {unlinked > 0 && (
+        <div className="muted ibc-ledger-unlinked">
+          未关联回答：{unlinked}
+        </div>
+      )}
       <ol className="ibc-ledger-rounds">
         {ledger.rounds.map((round) => (
           <li key={round.round} className="ibc-ledger-round">
@@ -35,6 +59,8 @@ export function ClarificationLedgerPanel({
             <ol className="ibc-ledger-questions">
               {round.questions.map((question) => {
                 const recommendation = recommendedLabel(question);
+                const chosen = chosenLabel(question);
+                const acceptance = acceptanceLabel(question);
                 return (
                   <li key={question.question_id} className="ibc-ledger-question">
                     <div className="ibc-ledger-question-text">{question.text}</div>
@@ -53,10 +79,28 @@ export function ClarificationLedgerPanel({
                         {question.why ? `（${question.why}）` : ""}
                       </div>
                     )}
+                    {chosen ? (
+                      <div className="ibc-ledger-chosen">
+                        已选：{chosen}
+                        {acceptance ? ` · ${acceptance}` : ""}
+                      </div>
+                    ) : (
+                      <div className="muted ibc-ledger-unanswered">未回答</div>
+                    )}
                   </li>
                 );
               })}
             </ol>
+            {(round.unlinked_answers ?? []).length > 0 && (
+              <div className="muted ibc-ledger-unlinked-list">
+                未关联补充：
+                {(round.unlinked_answers ?? []).map((answer, index) => (
+                  <span key={index} className="ibc-ledger-unlinked-answer">
+                    {answer.free_text || answer.chosen_option || "（空）"}
+                  </span>
+                ))}
+              </div>
+            )}
           </li>
         ))}
       </ol>

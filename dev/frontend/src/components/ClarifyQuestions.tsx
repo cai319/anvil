@@ -139,11 +139,14 @@ export function ClarifyQuestions({
     setError(null);
     try {
       const lines: string[] = [];
+      const answers: Array<{ question_id: string; option: string }> = [];
       questions.forEach((question, index) => {
         const key = selected[index];
         if (!key) return;
         const option = question.options.find((item) => item.key === key);
         lines.push(`Q${index + 1} ${question.text} → ${key}. ${option?.text || ""}`);
+        // #349：按稳定题号回传结构化回答；未点选的题不发，保持未回答。
+        answers.push({ question_id: question.id || `q${index + 1}`, option: key });
       });
       const text = freeText.trim();
       const parts = [
@@ -151,7 +154,10 @@ export function ClarifyQuestions({
         text ? `补充：${text}` : "",
       ].filter(Boolean);
       if (!parts.length) return;
-      await api.mentionTask(taskId, target, parts.join("\n"));
+      await api.mentionTask(taskId, target, parts.join("\n"), undefined, {
+        answers: answers.length ? answers : undefined,
+        free_text: text || undefined,
+      });
       setSent(true);
       onAnswered();
     } catch (e) {

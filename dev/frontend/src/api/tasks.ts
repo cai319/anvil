@@ -461,11 +461,24 @@ export const tasksApi = {
    * request instead of looping per recipient on the client.
    */
   mentionTask: (id: string, target: string | string[], message: string,
-                role?: string): Promise<Task> => {
+                role?: string, extra?: {
+                  /** #349：逐题结构化回答；未知题号由后端标 unlinked。 */
+                  answers?: Array<{
+                    question_id?: string;
+                    option?: string;
+                    text?: string;
+                  }>;
+                  /** 本轮补充说明，不摊派到某一题（记录为 unlinked）。 */
+                  free_text?: string;
+                }): Promise<Task> => {
     const targets = Array.isArray(target) ? target : [target];
     const body = targets.length > 1
       ? { mentions: targets, message }
-      : { target: targets[0], message };
+      : {
+          target: targets[0], message,
+          ...(extra?.answers ? { answers: extra.answers } : {}),
+          ...(extra?.free_text ? { free_text: extra.free_text } : {}),
+        };
     return req("POST", `/tasks/${id}/mention`, body, role)
       .then((r) => json<Task>(r));
   },

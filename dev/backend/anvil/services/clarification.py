@@ -1144,6 +1144,30 @@ def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
     return actual
 
 
+def record_human_answers(conn: sqlite3.Connection, task_id: str, *,
+                         target: str | None = None,
+                         answers: list[dict] | None = None,
+                         free_text: str | None = None,
+                         message: str | None = None,
+                         source_activity_id: int | None = None) -> dict | None:
+    """记录 human 的澄清回答（#349）；澄清不在进行中时不动。
+
+    只记录回复给任务 planner 的 mention（澄清问题由 planner 发出）；@ 其他
+    角色的旁支消息不算回答。结构化回答按题关联并计算是否采纳推荐；纯文本/
+    未知题号标 ``unlinked``，绝不猜对应题。未选中的题保持未回答。
+    写入失败时由调用方事务回滚。
+    """
+    task = _require_task(conn, task_id)
+    if str(task.get("clarification_status") or "none") != "in_progress":
+        return None
+    planner = str(task.get("planner") or "")
+    if target is not None and planner and target != planner:
+        return None
+    return clarification_ledger.record_answers(
+        conn, task_id, answers=answers, free_text=free_text,
+        message=message, source_activity_id=source_activity_id)
+
+
 def record_question_round(conn: sqlite3.Connection, task_id: str, *,
                           actor: str, message: str | None = None,
                           run_id: str | None = None,
