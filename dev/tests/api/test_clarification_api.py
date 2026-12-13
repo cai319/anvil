@@ -795,3 +795,131 @@ async def test_edited_brief_failed_planner_is_not_auto_recovered(
     assert old["recovery_exhausted"] == 1
     assert not old["recovered_by"]
     assert recovered_of_old == 0
+
+
+# ---- #348 Clarification Ledger：写入 → 读接口 → 权限 ------------------------
+
+_LEDGER_MARKER = (
+    '```anvil-questions\n{"questions":[{"id":"scope","text":"范围？",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+    '"recommend":"A","why":"先定边界"}]}\n```')
+_MALFORMED = "```anvil-questions\n{不是合法 JSON}\n```"
+
+
+async def _post_cindy_questions(client, tid: str, message: str, *, headers=None):
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention",
+        headers=headers or auth_headers("cindy"),
+        json={"target": "human", "message": f"请回答\n{message}"})
+    assert r.status_code == 200, r.text
+    return r
+
+
+async def test_clarification_ledger_visible_end_to_end(client, seeded):
+    tid = await _create_task(client, "T-LEDGER")
+    await _dispatch(client, tid)
+    await _post_cindy_questions(client, tid, _LEDGER_MARKER)
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["round"] == 1
+    assert state["ledger"]["rounds"] == 1
+    assert state["ledger"]["questions"] == 1
+    assert state["ledger"]["has_records"] is True
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["task_id"] == tid
+    assert ledger["summary"]["rounds"] == 1
+    assert ledger["truncated"] is False
+    [round_] = ledger["rounds"]
+    assert round_["round"] == 1
+    [question] = round_["questions"]
+    assert question["question_id"] == "scope"
+    assert question["text"] == "范围？"
+    assert question["recommended"] == "A"
+    assert question["options"] == [
+        {"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}]
+
+
+async def test_malformed_question_block_creates_no_ledger_round(client, seeded):
+    tid = await _create_task(client, "T-LEDGER-BAD")
+    await _dispatch(client, tid)
+    await _post_cindy_questions(client, tid, _MALFORMED)
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["round"] == 0
+    assert state["ledger"]["has_records"] is False
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["rounds"] == []
+
+
+async def test_duplicate_delivery_in_same_run_is_idempotent(client, seeded, app):
+    tid = await _create_task(client, "T-LEDGER-DUP")
+    await _dispatch(client, tid)
+    from anvil.db import open_conn
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO runs (id, role_slug, task_id, status, origin, started_at) "
+            "VALUES (?,?,?,?,?,?)",
+            ("run-dup", "cindy", tid, "running", "clarify", now_iso()))
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, run_id, task_id, "
+            "created_at, expires_at) VALUES (?,?,?,?,?,?)",
+            ("tok-dup", "cindy", "run-dup", tid, now_iso(), None))
+        conn.commit()
+    finally:
+        conn.close()
+
+    headers = {"X-Anvil-Session": "tok-dup"}
+    await _post_cindy_questions(client, tid, _LEDGER_MARKER, headers=headers)
+    await _post_cindy_questions(client, tid, _LEDGER_MARKER, headers=headers)
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["summary"]["rounds"] == 1
+    assert len(ledger["rounds"]) == 1
+
+
+async def test_clarification_ledger_read_is_task_scoped(client, seeded, app):
+    tid_a = await _create_task(client, "T-LEDGER-A")
+    await _dispatch(client, tid_a)
+    tid_b = await _create_task(client, "T-LEDGER-B2")
+    await _dispatch(client, tid_b)
+    await _post_cindy_questions(client, tid_a, _LEDGER_MARKER)
+
+    # 绑定到任务 A 的真实角色 token 不能读取任务 B。
+    bound = _agent_session(app, "cindy", tid_a)
+    forbidden = await client.get(
+        f"{API}/tasks/{tid_b}/clarification/ledger", headers=bound)
+    assert forbidden.status_code == 403, forbidden.text
+
+    # 未绑定任务、也不是参与者的角色 token 不能读取任务 A。
+    from anvil.db import open_conn
+    conn = open_conn(app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO sessions (token, role_slug, task_id, created_at, "
+            "expires_at) VALUES (?,?,?,?,?)",
+            ("tok-outsider", "tester", None, now_iso(), None))
+        conn.commit()
+    finally:
+        conn.close()
+    outsider = {"X-Anvil-Session": "tok-outsider"}
+    denied = await client.get(
+        f"{API}/tasks/{tid_a}/clarification/ledger", headers=outsider)
+    assert denied.status_code == 403, denied.text
+
+    # human 与任务参与者可读。
+    assert (await client.get(
+        f"{API}/tasks/{tid_a}/clarification/ledger",
+        headers=human_headers())).status_code == 200
+    assert (await client.get(
+        f"{API}/tasks/{tid_a}/clarification/ledger",
+        headers=bound)).status_code == 200

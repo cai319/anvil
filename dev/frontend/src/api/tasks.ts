@@ -3,6 +3,10 @@ import type { Schemas } from "./http";
 import type { Workflow, WorkflowWeight } from "./workflows";
 import type { Run, TimelineEvent } from "./runs";
 import type { RunStatus } from "../generated/statusVocabulary";
+import type {
+  ClarificationLedger,
+  ClarificationLedgerSummary,
+} from "../clarifyLedger";
 
 export interface TaskRoleStatusSummary {
   task_id: string;
@@ -167,6 +171,8 @@ export interface ClarificationState {
   can_confirm: boolean;
   can_skip: boolean;
   can_edit: boolean;
+  /** #348 澄清记录轻量汇总；始终由服务端返回，UI 由 flag 控制是否展示。 */
+  ledger?: ClarificationLedgerSummary | null;
 }
 
 export type TaskRoleState = Schemas["TaskRoleStateOut"];
@@ -389,6 +395,10 @@ export const tasksApi = {
   }> => req("POST", `/tasks/${id}/dispatch`).then((r) => json(r)),
   getClarification: (taskId: string): Promise<ClarificationState> =>
     authFetch(`${BASE}/tasks/${taskId}/clarification`).then((r) => json<ClarificationState>(r)),
+  /** #348 澄清记录（轮次 + 题目）；权限同任务时间线。 */
+  getClarificationLedger: (taskId: string): Promise<ClarificationLedger> =>
+    authFetch(`${BASE}/tasks/${taskId}/clarification/ledger`)
+      .then((r) => json<ClarificationLedger>(r)),
   startClarification: (taskId: string, reason?: string): Promise<{
     clarification: ClarificationState; run: Run;
   }> => req("POST", `/tasks/${taskId}/clarification/start`, { reason }).then((r) => json(r)),

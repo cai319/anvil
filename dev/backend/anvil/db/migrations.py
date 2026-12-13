@@ -2293,6 +2293,59 @@ def _migrate_clarification_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_clarification_ledger_v1(conn: sqlite3.Connection) -> None:
+    """#348 澄清记录：轮次与问题持久化（幂等建表，不升 SCHEMA_VERSION）。
+
+    v1 只建 rounds/questions 两张表；回答（answers）与简报变化（brief deltas）
+    由后续 ticket 追加新表，引用这里的 ``round_id`` / ``question_id``，不改本表。
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS clarification_rounds (
+            id                 TEXT PRIMARY KEY,
+            task_id            TEXT NOT NULL,
+            round_no           INTEGER NOT NULL,
+            run_id             TEXT,
+            source_activity_id INTEGER,
+            format_valid       INTEGER NOT NULL DEFAULT 1,
+            diagnostic         TEXT,
+            created_at         TEXT NOT NULL,
+            UNIQUE (task_id, round_no)
+        )""")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_clarification_rounds_task_run "
+        "ON clarification_rounds(task_id, run_id) WHERE run_id IS NOT NULL")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_clarification_rounds_source "
+        "ON clarification_rounds(source_activity_id) "
+        "WHERE source_activity_id IS NOT NULL")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_rounds_task "
+        "ON clarification_rounds(task_id, round_no)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS clarification_questions (
+            id           TEXT PRIMARY KEY,
+            round_id     TEXT NOT NULL,
+            task_id      TEXT NOT NULL,
+            question_id  TEXT NOT NULL,
+            ordinal      INTEGER NOT NULL,
+            text         TEXT NOT NULL,
+            dimension    TEXT,
+            options_json TEXT NOT NULL DEFAULT '[]',
+            recommended  TEXT,
+            why          TEXT,
+            created_at   TEXT NOT NULL,
+            UNIQUE (round_id, question_id),
+            UNIQUE (round_id, ordinal)
+        )""")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_questions_task "
+        "ON clarification_questions(task_id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_questions_round "
+        "ON clarification_questions(round_id, ordinal)")
+    conn.commit()
+
+
 def _migrate_sandbox_v160(conn: sqlite3.Connection) -> None:
     """v1.60 执行沙箱 M0：实例表与 run/角色槽实例引用（幂等）。
 

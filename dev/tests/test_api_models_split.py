@@ -168,7 +168,8 @@ from anvil import api_models
 # Re-captured for #343: additive operator status/stop/resume, workflow
 # pause/terminate and role rollback routes (+8 models).
 # Re-captured for #345 / v1.85.1: retrieval-pinning schema and version surfaces.
-OPENAPI_SHA256 = "d83f68df1b78e0f6286143dd2d3f51fd8127be5ab4d7d3c45cb8e8d627ef623a"
+# Re-captured for #348: clarification ledger read API (+1 route/model).
+OPENAPI_SHA256 = "de72c8f75d41eccf1741d7f86ce6026e1e6100e764efcb364fbb968f432bbf95"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
@@ -283,7 +284,8 @@ def test_response_registry_is_unchanged():
     # Recaptured for #344: POST /roles/{slug}/versions/gc (+1).
     # Recaptured for #343: operator status/stop/resume and workflow
     # pause/terminate plus role rollback (+8).
-    assert len(api_models.RESPONSE_MODELS) == 326
+    # Recaptured for #348: GET /tasks/{tid}/clarification/ledger (+1).
+    assert len(api_models.RESPONSE_MODELS) == 327
 
 
 def test_generated_openapi_json_is_identical_to_pre_split(app):

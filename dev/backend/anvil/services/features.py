@@ -474,6 +474,18 @@ FLAGS: tuple[FeatureFlag, ...] = (
         ),
         category="security",
     ),
+    FeatureFlag(
+        key="clarify_ledger_ui",
+        attr="CLARIFY_LEDGER_UI",
+        title="澄清记录摘要",
+        summary="任务详情展示每轮问题、选项与推荐；记录写入始终开启。",
+        description=(
+            "开启后：任务详情的简报卡展示澄清记录摘要（轮数、每题文本/选项/推荐）。"
+            "关闭后：不展示摘要，但服务端仍照常记录问题批次与轮次，确认流程不变。"
+            "默认关闭，验证后再开启。"
+        ),
+        category="planning",
+    ),
 )
 
 _BY_KEY = {flag.key: flag for flag in FLAGS}

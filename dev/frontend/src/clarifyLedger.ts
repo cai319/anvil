@@ -1,0 +1,69 @@
+/**
+ * 澄清记录（Clarification Ledger）读模型与开关投影（#348）。
+ *
+ * 只做纯函数：开关判定与展示文案；不依赖 React，便于 node 环境测试。
+ * 后端写入始终开启，`clarify_ledger_ui` 只控制任务详情里的摘要展示。
+ */
+
+export const CLARIFY_LEDGER_UI_FLAG = "clarify_ledger_ui";
+
+export type FlagList =
+  | ReadonlyArray<{ key: string; value: boolean }>
+  | null
+  | undefined;
+
+export interface ClarificationLedgerOption {
+  key: string;
+  text: string;
+}
+
+export interface ClarificationLedgerQuestion {
+  question_id: string;
+  ordinal: number;
+  text: string;
+  dimension?: string | null;
+  options: ClarificationLedgerOption[];
+  recommended?: string | null;
+  why?: string | null;
+}
+
+export interface ClarificationLedgerRound {
+  round: number;
+  run_id?: string | null;
+  source_activity_id?: number | null;
+  format_valid: boolean;
+  diagnostic?: string | null;
+  created_at?: string | null;
+  questions: ClarificationLedgerQuestion[];
+}
+
+export interface ClarificationLedgerSummary {
+  rounds: number;
+  recorded_rounds?: number;
+  questions: number;
+  has_records: boolean;
+  max_rounds?: number | null;
+}
+
+export interface ClarificationLedger {
+  task_id: string;
+  summary: ClarificationLedgerSummary;
+  rounds: ClarificationLedgerRound[];
+  truncated?: boolean;
+}
+
+/** 默认关闭：只有显式开启且值为 true 时才展示摘要。 */
+export function clarifyLedgerUiEnabled(flags: FlagList): boolean {
+  return Boolean(flags?.some(
+    (flag) => flag.key === CLARIFY_LEDGER_UI_FLAG && flag.value));
+}
+
+/** 「推荐：A. 甲」；没有推荐项时返回空串。 */
+export function recommendedLabel(
+  question: ClarificationLedgerQuestion,
+): string {
+  const key = question.recommended;
+  if (!key) return "";
+  const option = (question.options ?? []).find((item) => item.key === key);
+  return option ? `${key}. ${option.text}` : key;
+}

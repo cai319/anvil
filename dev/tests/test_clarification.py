@@ -752,3 +752,134 @@ def test_open_question_marker_prefers_blocking_when_both_appear():
     assert clarification.open_question_marker("[已接受][阻塞] 冲突") == "blocking"
     assert clarification.open_question_marker("  [已接受] 旧格式") == "accepted"
     assert clarification.open_question_marker("legacy") == "legacy"
+
+
+# ---- #348 Clarification Ledger：问题批次与轮次 ------------------------------
+
+_LEDGER_MARKER = (
+    "```anvil-questions\n"
+    '{"questions":[{"id":"scope","text":"范围？",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+    '"recommend":"A","why":"先定边界"}]}\n'
+    "```")
+
+
+def _ledger(conn, tid: str = "T1") -> dict:
+    return clarification.read_ledger(conn, tid)
+
+
+def test_valid_question_batch_records_one_round_and_questions(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    tasks.mention(conn, "T1", "cindy", "human", _LEDGER_MARKER, run_id="run-1")
+
+    ledger = _ledger(conn)
+    assert ledger["summary"]["rounds"] == 1
+    assert ledger["summary"]["has_records"] is True
+    assert len(ledger["rounds"]) == 1
+    round_ = ledger["rounds"][0]
+    assert round_["round"] == 1
+    assert round_["run_id"] == "run-1"
+    assert round_["questions"] == [{
+        "question_id": "scope",
+        "ordinal": 1,
+        "text": "范围？",
+        "dimension": None,
+        "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}],
+        "recommended": "A",
+        "why": "先定边界",
+    }]
+    # Clarification state carries the lightweight summary.
+    assert clarification.get_state(conn, "T1")["ledger"]["rounds"] == 1
+
+
+def test_duplicate_batch_delivery_is_idempotent(conn):
+    """同一 run 的重复投递只记录一轮，不新增第二行。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    tasks.mention(conn, "T1", "cindy", "human", _LEDGER_MARKER, run_id="run-1")
+    tasks.mention(conn, "T1", "cindy", "human", _LEDGER_MARKER, run_id="run-1")
+
+    ledger = _ledger(conn)
+    assert len(ledger["rounds"]) == 1
+    assert ledger["summary"]["rounds"] == 1
+    assert ledger["summary"]["questions"] == 1
+    assert clarification.get_state(conn, "T1")["round"] == 1
+
+
+def test_malformed_question_block_records_no_round_but_keeps_diagnostic(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    malformed = "```anvil-questions\n{不是合法 JSON}\n```"
+    tasks.mention(conn, "T1", "cindy", "human", malformed, run_id="run-bad")
+
+    ledger = _ledger(conn)
+    assert ledger["summary"]["has_records"] is False
+    assert ledger["rounds"] == []
+    assert clarification.get_state(conn, "T1")["round"] == 0
+    bodies = [str((a["payload"] or {}).get("body") or "")
+              for a in tasks.list_activities(conn, "T1")
+              if a["kind"] == "comment" and not a["role_slug"]]
+    assert any("问题块" in body and "未计入澄清轮次" in body
+               for body in bodies)
+
+
+def test_ledger_failure_rolls_back_mention(conn, monkeypatch):
+    """ledger 写入失败时 mention 事务整体回滚，不出现静默漂移。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("ledger write failed")
+
+    from anvil.services import clarification_ledger
+    monkeypatch.setattr(clarification_ledger, "record_round", _boom)
+    with pytest.raises(RuntimeError):
+        tasks.mention(
+            conn, "T1", "cindy", "human", _LEDGER_MARKER, run_id="run-x")
+    conn.rollback()
+    count = conn.execute(
+        "SELECT COUNT(*) AS n FROM activities WHERE task_id='T1' "
+        "AND kind='mention'").fetchone()["n"]
+    assert count == 0
+
+
+def test_recorded_round_count_is_authoritative_for_must_conclude(conn, tmp_path):
+    """有记录时轮次以 ledger 为准，不再看聊天里的派生轮次。"""
+    from anvil.services import clarification_ledger
+    _task(conn)
+    clarification.start(conn, "T1")
+    questions = [{"text": "范围？"}]
+    for i in range(1, 10):
+        clarification_ledger.record_round(
+            conn, "T1", questions=questions, run_id=f"seed-{i}")
+    conn.commit()
+    state = clarification.get_state(conn, "T1")
+    assert state["round"] == 9
+    run = clarification.start_clarify_run(
+        conn, str(tmp_path / "c.db"), None, "T1", "cindy")
+    assert "must_conclude：false" in run["prompt"]
+    assert "已消耗的澄清轮次：9/10" in run["prompt"]
+
+    clarification_ledger.record_round(
+        conn, "T1", questions=questions, run_id="seed-10")
+    conn.commit()
+    run = clarification.start_clarify_run(
+        conn, str(tmp_path / "c.db"), None, "T1", "cindy")
+    assert "must_conclude：true" in run["prompt"]
+
+
+def test_tasks_without_records_fall_back_to_derived_count(conn):
+    """没有 ledger 记录的历史任务继续使用旧派生轮次。"""
+    from anvil.services import ledger as ledger_service
+    _task(conn)
+    clarification.start(conn, "T1")
+    for i in range(2):
+        ledger_service.emit_activity(
+            conn, kind="mention", task_id="T1", role_slug="cindy",
+            run_id=f"legacy-{i}",
+            payload={"target": "human", "message": _LEDGER_MARKER})
+    conn.commit()
+
+    assert _ledger(conn)["summary"]["has_records"] is False
+    assert clarification.get_state(conn, "T1")["round"] == 2

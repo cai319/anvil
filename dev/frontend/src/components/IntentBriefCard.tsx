@@ -9,6 +9,11 @@ import {
 import { confirmDialog } from "./dialogs";
 import { Icon } from "./Icon";
 import { draftQuestionGate, splitOpenQuestions } from "../clarifyBrief";
+import {
+  clarifyLedgerUiEnabled,
+  type ClarificationLedger,
+} from "../clarifyLedger";
+import { ClarificationLedgerPanel } from "./ClarificationLedgerSummary";
 
 const STATUS_LABEL: Record<string, string> = {
   none: "待澄清",
@@ -121,6 +126,32 @@ export function IntentBriefCard({
   const weightTouched = useRef(false);
   const shapeTouched = useRef(false);
   const lastScope = useRef("");
+  // #348：记录始终开启；这里只按 flag 决定是否展示摘要。
+  const [ledgerFlags, setLedgerFlags] = useState<
+    ReadonlyArray<{ key: string; value: boolean }> | null
+  >(null);
+  const [ledger, setLedger] = useState<ClarificationLedger | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.listFeatureFlags()
+      .then((result) => { if (!cancelled) setLedgerFlags(result.flags); })
+      .catch(() => { if (!cancelled) setLedgerFlags([]); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const ledgerEnabled = clarifyLedgerUiEnabled(ledgerFlags);
+  useEffect(() => {
+    if (!ledgerEnabled || !state) {
+      setLedger(null);
+      return;
+    }
+    let cancelled = false;
+    api.getClarificationLedger(state.task_id)
+      .then((result) => { if (!cancelled) setLedger(result); })
+      .catch(() => { if (!cancelled) setLedger(null); });
+    return () => { cancelled = true; };
+  }, [ledgerEnabled, state?.task_id, state?.status, state?.round]);
 
   useEffect(() => {
     if (!state) return;
@@ -430,6 +461,8 @@ export function IntentBriefCard({
           )}
         </div>
       </div>
+
+      <ClarificationLedgerPanel flags={ledgerFlags} ledger={ledger} />
 
       {expanded && (
         <div className="ibc-body">

@@ -505,13 +505,8 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
             "SELECT id, role_slug FROM mention_deliveries WHERE activity_id=?",
             (activity_id,)).fetchall()}
     woken: set[str] = set()
-    # 澄清 in_progress 期间，默认只有附带合法 anvil-questions 块的问题批次
-    # 消耗一轮；回滚开关 CLARIFY_ROUNDS_ANY_MENTION 打开时，任意
-    # planner/onboarding→human mention 都消耗一轮。同一回合多条按 run_id
-    # 去重。human 的追问/补充/修正不计数。
-    if target == "human" and auth.role and auth.role != "human":
-        services.clarification.record_question_round(
-            conn, tid, actor=auth.role, message=message)
+    # 澄清轮次与问题批次由 tasks.mention 在同一个事务内记录（#348），这里
+    # 不再重复调用，避免 malformed 诊断重复写入。
     # workflow/system 是系统伪发送者，不是真实角色；即使历史数据里有同名 role 行，
     # 也不允许通过 @ 唤醒它。
     pseudo_targets = {"workflow", "system"}

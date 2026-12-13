@@ -308,6 +308,13 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
     if activity is not None:
         mentions_service.record_delivery_for_activity(
             conn, int(activity["id"]), tid, target)
+        # #348: 合法问题批次与 mention 在同一个事务内写入澄清记录；写入失败
+        # 则整条 mention 回滚（Cindy 可重试），不出现「聊天有、记录没有」。
+        if target == "human" and role and role != "human":
+            from .. import clarification as clarification_service
+            clarification_service.record_question_round(
+                conn, tid, actor=role, message=message, run_id=run_id,
+                source_activity_id=int(activity["id"]))
     conn.commit()
     return get(conn, tid)
 
