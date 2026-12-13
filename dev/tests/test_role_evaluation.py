@@ -782,6 +782,44 @@ def test_complete_side_effects_twice_creates_one_row_per_role(tmp_path):
         conn.close()
 
 
+def test_terminal_event_shares_one_completion_key_with_rsi(tmp_path, monkeypatch):
+    """One terminal event yields one completion key for role evaluation and the
+    RSI observation; a duplicate hook invocation stays idempotent."""
+    monkeypatch.setattr(config, "ROLE_RSI_ENABLED", True)
+    conn = db.connect(str(tmp_path / "same-key.db"))
+    try:
+        _executor_fixture(conn)
+        conn.execute(
+            "INSERT INTO roles (slug, display_name, home_path, definition_json, "
+            "created_at, updated_at) VALUES ('exec','Exec','agents/exec',?,?,?)",
+            (_json({"rsi": {"enabled": True}}), NOW, NOW))
+        conn.commit()
+
+        tasks_service.complete_task_side_effects(conn, "T1")
+        eval_key = conn.execute(
+            "SELECT completion_key FROM role_evaluations WHERE task_id='T1' "
+            "AND role_slug='exec'").fetchone()["completion_key"]
+        obs_key = conn.execute(
+            "SELECT completion_key FROM rsi_observations WHERE task_id='T1' "
+            "AND role_slug='exec'").fetchone()["completion_key"]
+        assert eval_key == obs_key
+        observation = conn.execute(
+            "SELECT payload_json FROM events WHERE task_id='T1' "
+            "AND event_type='rsi.observation'").fetchone()
+        assert json.loads(observation["payload_json"])["completion_key"] == eval_key
+
+        # Replaying the same terminal event cannot split it into a second row.
+        tasks_service.complete_task_side_effects(conn, "T1")
+        assert conn.execute(
+            "SELECT COUNT(*) FROM role_evaluations WHERE task_id='T1'"
+        ).fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT COUNT(*) FROM rsi_observations WHERE task_id='T1'"
+        ).fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
 def test_for_task_includes_latest_human_annotation(tmp_path):
     conn = db.connect(str(tmp_path / "annotation.db"))
     try:

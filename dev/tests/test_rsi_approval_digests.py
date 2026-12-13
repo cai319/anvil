@@ -213,6 +213,75 @@ def test_baseline_change_invalidates_the_prior_approval(tmp_path, monkeypatch):
         conn.close()
 
 
+def test_noop_republish_keeps_the_baseline_content_identity(
+        tmp_path, monkeypatch):
+    """Baseline binding is by *content* identity, not the immutable manifest
+    digest: republishing identical content leaves the approval valid."""
+    _suite(tmp_path, monkeypatch)
+    conn = db.connect(str(tmp_path / "noop.db"))
+    try:
+        _seed(conn)
+        role_space.snapshot(
+            conn, "bind-role", kind="evolution", source="baseline",
+            status="active")
+        role_space.publish(conn, "bind-role", actor="human")
+        baseline = role_space.baseline_snapshot(conn, "bind-role")
+        cand = _candidate(conn)
+        cand_ver = rsi.candidate_version_snapshot(conn, cand["id"])
+        report = _evaluate(conn, cand["id"], cand_ver["version"],
+                           baseline["version"])
+        run = role_eval.get_run(conn, report["run_id"])
+        assert run["baseline_digest"] == baseline["content_digest"]
+
+        # Republish the same content: same pointer version and content digest.
+        republished = role_space.publish(conn, "bind-role", actor="human")
+        after = role_space.baseline_snapshot(conn, "bind-role")
+        assert republished["version"] == baseline["version"]
+        assert after["content_digest"] == run["baseline_digest"]
+
+        # The approval is still valid: only the content identity is compared.
+        approval = proposals.get_candidate(conn, cand["id"])
+        rsi._verify_approval_digests(conn, approval, run)
+    finally:
+        conn.close()
+
+
+def test_candidate_manifest_drift_invalidates_the_approval(
+        tmp_path, monkeypatch):
+    """The candidate is compared by immutable manifest digest, so a real
+    snapshot change invalidates the approval even though the digest scheme
+    intentionally differs from the baseline."""
+    _suite(tmp_path, monkeypatch)
+    conn = db.connect(str(tmp_path / "candidate-drift.db"))
+    try:
+        _seed(conn)
+        baseline = role_space.snapshot(
+            conn, "bind-role", kind="evolution", source="baseline",
+            status="active")
+        cand = _candidate(conn)
+        cand_ver = rsi.candidate_version_snapshot(conn, cand["id"])
+        report = _evaluate(conn, cand["id"], cand_ver["version"],
+                           baseline["version"])
+        run = role_eval.get_run(conn, report["run_id"])
+        approval = proposals.get_candidate(conn, cand["id"])
+        assert run["candidate_digest"] == cand_ver["manifest_hash"]
+
+        # Simulate the referenced candidate snapshot's manifest being changed
+        # after the decision (immutable rows are the invariant being guarded).
+        conn.execute(
+            "UPDATE role_versions SET space_manifest_hash=? "
+            "WHERE slug='bind-role' AND version=?",
+            ("sha256:drifted", cand_ver["version"]))
+        conn.commit()
+        assert role_space.version_digest(
+            conn, "bind-role", cand_ver["version"]) == "sha256:drifted"
+
+        with pytest.raises(rsi.StaleApproval, match="candidate"):
+            rsi._verify_approval_digests(conn, approval, run)
+    finally:
+        conn.close()
+
+
 def test_suite_change_invalidates_the_prior_approval(tmp_path, monkeypatch):
     _suite(tmp_path, monkeypatch)
     conn = db.connect(str(tmp_path / "suite-stale.db"))

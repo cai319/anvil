@@ -530,15 +530,20 @@ def _submit_locked(conn: sqlite3.Connection, tid: str, *, summary: str | None = 
             dispatch_service.on_task_done(conn, tid)
         except Exception:  # noqa: BLE001 —— 回切/回流失败不阻断任务完成
             pass
+        # Derive the completion key once so RSI observation and the shadow
+        # evaluation share one identity for this dispatch completion.
+        completion_key = role_eval_hooks.completion_key(conn, tid, "dispatch")
         try:
             from .. import rsi_completion_path
             rsi_completion_path.observe_task_done(
                 conn, tid, source="dispatch_submit", trigger="task_done",
-                actor=role)
+                actor=role, completion_key=completion_key)
         except Exception:  # noqa: BLE001 —— RSI 观测失败不影响任务完成
             pass
         # Explicit evaluation boundary: stage the rows, then commit once.
-        role_eval_hooks.done_hook(conn, tid, completion_prefix="dispatch")
+        role_eval_hooks.done_hook(
+            conn, tid, completion_key=completion_key,
+            completion_prefix="dispatch")
         return get(conn, tid)  # type: ignore[return-value]
     if t["assignees"]:
         # 团队任务：每个角色独立提交；全部参与角色提交后才进入任务级评审。
@@ -652,6 +657,14 @@ def complete_task_side_effects(conn: sqlite3.Connection, tid: str, *,
         experience_capture.capture_task_completion(conn, tid, actor=actor)
     except Exception:  # noqa: BLE001 —— 捕获失败不影响评审
         pass
+    # One terminal event must yield one completion key for every consumer.
+    # Derive it once here and hand the same value to RSI observation and the
+    # shadow role evaluation; otherwise RSI hashes audit.review/audit.submit
+    # event ids while role evaluation uses prefix:tid:updated_at, splitting the
+    # same event into two identities. Historical rows are left untouched.
+    if completion_key is None:
+        completion_key = role_eval_hooks.completion_key(
+            conn, tid, completion_prefix)
     try:
         from .. import rsi_completion_path
         rsi_completion_path.observe_task_done(
@@ -1311,6 +1324,11 @@ def delete(conn: sqlite3.Connection, tid: str, *, force: bool = False,
         "UPDATE board_drafts SET status='rejected', decided_at=? "
         "WHERE source_task=? AND status='pending'", (now, tid))
     conn.execute("DELETE FROM audit WHERE task_id=?", (tid,))
+    # Clarification ledger rows are append-only while the task exists; physical
+    # task deletion is the only cleanup path (answers may be tied to activities,
+    # which the cascade above already removed).
+    from .. import clarification_ledger
+    clarification_ledger.delete_for_task(conn, tid)
     # Role evaluations are append-only while the task exists; physical task
     # deletion is the only cleanup path.
     role_eval_hooks.delete_for_task(conn, tid)

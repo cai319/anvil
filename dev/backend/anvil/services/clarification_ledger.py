@@ -174,6 +174,21 @@ def record_brief_delta(conn: sqlite3.Connection, task_id: str, *,
     return {"round_id": round_id, "recorded": inserted, "changes": deltas}
 
 
+def delete_for_task(conn: sqlite3.Connection, task_id: str) -> None:
+    """Delete a task's clarification ledger rows (physical task deletion).
+
+    Clarification rows are append-only for the life of the task; hard task
+    deletion is the only cleanup path. ``clarification_answers`` can also be
+    tied to activities, which the task-deletion cascade removes separately.
+    The caller owns the transaction; this never commits.
+    """
+    tid = str(task_id)
+    conn.execute("DELETE FROM clarification_brief_deltas WHERE task_id=?", (tid,))
+    conn.execute("DELETE FROM clarification_answers WHERE task_id=?", (tid,))
+    conn.execute("DELETE FROM clarification_questions WHERE task_id=?", (tid,))
+    conn.execute("DELETE FROM clarification_rounds WHERE task_id=?", (tid,))
+
+
 def _existing_round(conn: sqlite3.Connection, task_id: str, *,
                     run_id: str | None,
                     source_activity_id: int | None) -> sqlite3.Row | None:

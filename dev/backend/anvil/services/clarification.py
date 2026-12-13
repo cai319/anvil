@@ -517,8 +517,15 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
     can_retry = (status == "in_progress" and not has_active_run
                  and can_clarify(conn, task_id))
     # 轮次是派生值：按实际 grill 问题消息校准，兼容旧版按对话次数累计的数据。
-    round_no = (sync_question_rounds(conn, task) if status == "in_progress"
-                else int(task.get("clarification_round") or 0))
+    # sync 只在本事务内 stage 校准结果；读路径（GET）需要自己提交，否则请求
+    # 结束关闭连接时投影会被回滚。调用方已持有事务时不越界提交。
+    if status == "in_progress":
+        owned_open = not conn.in_transaction
+        round_no = sync_question_rounds(conn, task)
+        if owned_open and conn.in_transaction:
+            conn.commit()
+    else:
+        round_no = int(task.get("clarification_round") or 0)
     open_questions = split_open_questions(raw_brief)
     ledger_summary = clarification_ledger.summary(
         conn, task_id, strict=_is_strict_weight(weight))
@@ -1214,27 +1221,26 @@ def _project_round_from_ledger(conn: sqlite3.Connection,
 
 
 def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
-    """把 tasks.clarification_round 校准为权威轮次（兼容旧数据/升级）。"""
+    """把 tasks.clarification_round 校准为权威轮次（兼容旧数据/升级）。
+
+    只 stage；提交边界由调用方（mention 事务 / start_clarify_run / 读路径）
+    持有。这里绝不 commit，避免部分写入先于 mention 落库。
+    """
     current = int(task.get("clarification_round") or 0)
     if str(task.get("clarification_status") or "none") != "in_progress":
         return current
     recorded = clarification_ledger.recorded_round_count(conn, task["id"])
     actual = question_round_count(conn, task)
-    audited = 0
     if recorded > 0 and not _rounds_any_mention():
         derived = count_question_rounds(conn, task)
         if derived != recorded:
-            audited = _audit_round_mismatch_once(
-                conn, task["id"], recorded, derived)
+            _audit_round_mismatch_once(conn, task["id"], recorded, derived)
     if actual != current:
         tasks_service.update_task_fields(
             conn, task["id"],
             fields={"clarification_round": actual},
             extra_where="clarification_status='in_progress'",
             touch_updated_at=False)
-        conn.commit()
-    elif audited:
-        conn.commit()
     return actual
 
 
@@ -1457,11 +1463,13 @@ def record_question_round(conn: sqlite3.Connection, task_id: str, *,
                 diagnostic=None)
     round_no = sync_question_rounds(conn, task)
     if round_no > current:
+        # Stage only: this runs inside the caller's mention transaction, which
+        # owns the commit boundary (#348). Committing here would persist the
+        # round projection before the mention is guaranteed to land.
         ledger.emit(
             conn, "clarification.question_round", task_id=task_id,
             actor_type="role", actor=actor,
             payload={"round": round_no, "max_rounds": MAX_ROUNDS})
-        conn.commit()
     if (status == "in_progress" and message is not None
             and _has_malformed_question_block(message)):
         if _rounds_any_mention():

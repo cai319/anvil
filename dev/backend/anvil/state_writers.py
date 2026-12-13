@@ -75,6 +75,9 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "role_evaluation_annotations",
     # #331: CAS-protected role publish pointer (published snapshot is the fact).
     "role_publish_pointers",
+    # #331/#345: immutable Role snapshots and their pinned retrieval index.
+    "role_versions",
+    "role_snapshot_knowledge",
     # v1.85.1 #332: RSI observation business-key identity (append-only).
     "rsi_observations",
     # v1.85.2 Clarification Ledger (#348-#354): rounds/questions/answers/deltas.
@@ -473,7 +476,8 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
                 "policy_version)",
         "guard": "INSERT OR IGNORE under UNIQUE(task_id, role_slug, "
                  "completion_key, policy_version); never UPDATE; reopen + "
-                 "recompletion uses a new explicit completion_key",
+                 "recompletion uses a new explicit completion_key; physical "
+                 "task deletion goes through role_evaluation.delete_for_task",
         "tests": (
             "tests/test_role_evaluation.py",
             "tests/test_state_writer_map.py",
@@ -511,6 +515,54 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
         "tests": (
             "tests/test_role_publish.py",
             "tests/test_role_publish_rollback.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    # ---- #331/#345: immutable Role snapshots + pinned retrieval index ------
+    "role_versions": {
+        "writer": "anvil.services.role_space",
+        "modules": (
+            "anvil.services.role_space",
+            "anvil.services.roles",
+            "anvil.services.rsi",
+        ),
+        "columns": ("status", "deleted_at", "integrity_status",
+                    "last_verified_at", "role_tools_json",
+                    "space_manifest_hash", "origin_candidate_id",
+                    "promoted_at", "promoted_by", "coalesced_count"),
+        "state_columns": ("status", "deleted_at", "integrity_status",
+                          "last_verified_at", "role_tools_json",
+                          "origin_candidate_id", "promoted_at", "promoted_by",
+                          "coalesced_count"),
+        "fact": "immutable Role snapshot lifecycle (config/evolution/candidate/"
+                "published -> archived/active/deleted) plus integrity, tool "
+                "manifest and RSI promotion stamps",
+        "guard": "one immutable row per (slug, version); snapshots are created "
+                 "by role_space.snapshot and never rewritten; role_space owns "
+                 "archive/purge status and integrity; config archiving "
+                 "(services.roles) and RSI promotion stamping (services.rsi) "
+                 "are the documented direct writers of role_tools/coalesced "
+                 "and origin_candidate/promoted columns",
+        "tests": (
+            "tests/test_role_versions_manage.py",
+            "tests/test_role_publish.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    "role_snapshot_knowledge": {
+        "writer": "anvil.services.role_space",
+        "modules": ("anvil.services.role_space",),
+        "columns": ("role_slug", "snapshot_version", "source", "card_id",
+                    "content_hash"),
+        "state_columns": (),
+        "fact": "append-only retrieval index rows pinned to a published Role "
+                "snapshot version (Role notes + shared cards visible at publish)",
+        "guard": "written and removed only with their snapshot keyed by "
+                 "(role_slug, snapshot_version); append-only, never UPDATE; a "
+                 "no-op republish rewrites the same version's identical rows; "
+                 "Role deletion cascades through services.roles",
+        "tests": (
+            "tests/test_snapshot_knowledge_pin.py",
             "tests/test_state_writer_map.py",
         ),
     },
@@ -644,6 +696,9 @@ DIRECT_WRITE_EXCEPTIONS: dict[str, tuple[str, ...]] = {
         "anvil.services.roles",  # delete on role delete
         "anvil.main",  # startup orphan cleanup
         "anvil.services.reconcile",  # human-confirmed expired-token repair
+    ),
+    "role_snapshot_knowledge": (
+        "anvil.services.roles",  # cascade delete when a Role is deleted
     ),
     "settings": (
         "anvil.scheduler_phases.reconcile",  # #191: daily cleanup markers
