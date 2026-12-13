@@ -784,7 +784,7 @@ def test_valid_question_batch_records_one_round_and_questions(conn):
         "question_id": "scope",
         "ordinal": 1,
         "text": "范围？",
-        "dimension": None,
+        "dimension": "other",
         "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}],
         "recommended": "A",
         "why": "先定边界",
@@ -1022,3 +1022,120 @@ def test_free_text_supplement_with_structured_choice(conn):
     assert ledger["summary"]["unlinked"] == 1
     [unlinked] = ledger["rounds"][0]["unlinked_answers"]
     assert unlinked["free_text"] == "另外注意多租户隔离"
+
+
+# ---- #352 维度覆盖与 strict 未覆盖警告 -------------------------------------
+
+_DIMENSION_QUESTIONS = (
+    "```anvil-questions\n"
+    '{"questions":['
+    '{"id":"goal-q","text":"目标？","dimension":"goal",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],"recommend":"A"},'
+    '{"id":"con-q","text":"约束？","dimension":"constraints",'
+    '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],"recommend":"C"},'
+    '{"id":"other-q","text":"其他？","dimension":"other",'
+    '"options":[{"key":"E","text":"戊"},{"key":"F","text":"己"}],"recommend":"E"}'
+    "]}\n```")
+
+
+def test_answered_questions_yield_dimension_coverage_without_other(conn):
+    """覆盖度只来自已回答题；``other`` 不算覆盖，未回答的题不计入。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _DIMENSION_QUESTIONS)
+    _answer(conn, answers=[
+        {"question_id": "goal-q", "option": "A"},
+        {"question_id": "con-q", "option": "C"},
+    ])
+
+    summary = _ledger(conn)["summary"]
+    assert summary["covered_dimensions"] == ["goal", "constraints"]
+
+
+def test_unanswered_question_does_not_add_coverage(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _DIMENSION_QUESTIONS)
+
+    summary = _ledger(conn)["summary"]
+    assert summary["covered_dimensions"] == []
+
+
+def test_unknown_dimension_is_recorded_as_other_and_not_covered(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    mystery = (
+        "```anvil-questions\n"
+        '{"questions":[{"id":"mystery","text":"这是什么？","dimension":"mystery",'
+        '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+        '"recommend":"A"}]}\n```')
+    _ask(conn, mystery)
+    _answer(conn, answers=[{"question_id": "mystery", "option": "A"}])
+
+    ledger = _ledger(conn)
+    assert ledger["rounds"][0]["questions"][0]["dimension"] == "other"
+    assert ledger["summary"]["covered_dimensions"] == []
+
+
+def test_strict_task_warns_for_each_uncovered_required_dimension(conn):
+    """strict 任务缺约束/风险/验收时，逐项暴露非阻塞警告。"""
+    _task(conn, workflow_weight="strict")
+    clarification.start(conn, "T1")
+    _ask(conn, _DIMENSION_QUESTIONS)
+    _answer(conn, answers=[{"question_id": "goal-q", "option": "A"}])
+
+    ledger = _ledger(conn)
+    assert ledger["summary"]["covered_dimensions"] == ["goal"]
+    assert ledger["summary"]["coverage_warnings"] == [
+        "constraints", "risks", "acceptance"]
+
+    # 澄清状态里的轻量汇总与完整记录口径一致。
+    state = clarification.get_state(conn, "T1")
+    assert state["ledger"]["coverage_warnings"] == [
+        "constraints", "risks", "acceptance"]
+
+
+def test_strict_task_with_required_coverage_has_no_warning(conn):
+    _task(conn, workflow_weight="strict")
+    clarification.start(conn, "T1")
+    questions = (
+        "```anvil-questions\n"
+        '{"questions":['
+        '{"id":"c","text":"约束？","dimension":"constraints",'
+        '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],"recommend":"A"},'
+        '{"id":"r","text":"风险？","dimension":"risks",'
+        '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],"recommend":"C"},'
+        '{"id":"a","text":"验收？","dimension":"acceptance",'
+        '"options":[{"key":"E","text":"戊"},{"key":"F","text":"己"}],"recommend":"E"}'
+        "]}\n```")
+    _ask(conn, questions)
+    _answer(conn, answers=[
+        {"question_id": "c", "option": "A"},
+        {"question_id": "r", "option": "C"},
+        {"question_id": "a", "option": "E"},
+    ])
+
+    summary = _ledger(conn)["summary"]
+    assert summary["coverage_warnings"] == []
+
+
+def test_non_strict_task_has_no_coverage_warning(conn):
+    _task(conn, workflow_weight="standard")
+    clarification.start(conn, "T1")
+    _ask(conn, _DIMENSION_QUESTIONS)
+    _answer(conn, answers=[{"question_id": "goal-q", "option": "A"}])
+
+    summary = _ledger(conn)["summary"]
+    assert summary["coverage_warnings"] == []
+
+
+def test_coverage_warning_does_not_block_confirmation(conn):
+    """警告只提示，不改变确认语义：strict 任务仍可确认。"""
+    _task(conn, workflow_weight="strict")
+    clarification.start(conn, "T1")
+    _ask(conn, _DIMENSION_QUESTIONS)
+    _answer(conn, answers=[{"question_id": "goal-q", "option": "A"}])
+    assert _ledger(conn)["summary"]["coverage_warnings"]
+
+    state = clarification.confirm(conn, "T1", brief=_brief(weight="strict"))
+    assert state["status"] == "confirmed"

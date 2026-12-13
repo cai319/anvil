@@ -1013,3 +1013,72 @@ async def test_clarification_ledger_read_is_task_scoped(client, seeded, app):
     assert (await client.get(
         f"{API}/tasks/{tid_a}/clarification/ledger",
         headers=bound)).status_code == 200
+
+
+# ---- #352 维度覆盖与 strict 未覆盖警告 -------------------------------------
+
+_DIMENSION_MARKER = (
+    '```anvil-questions\n'
+    '{"questions":['
+    '{"id":"goal-q","text":"目标？","dimension":"goal",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],"recommend":"A"},'
+    '{"id":"con-q","text":"约束？","dimension":"constraints",'
+    '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],"recommend":"C"},'
+    '{"id":"other-q","text":"其他？","dimension":"other",'
+    '"options":[{"key":"E","text":"戊"},{"key":"F","text":"己"}],"recommend":"E"}'
+    "]}\n```")
+
+
+async def test_strict_task_coverage_warnings_are_visible_and_non_blocking(
+        client, seeded):
+    tid = await _create_task(client, "T-COVER-STRICT")
+    await _dispatch(client, tid)
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(weight="strict")})).status_code == 200
+    await _post_cindy_questions(client, tid, _DIMENSION_MARKER)
+    answer = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "回答：A",
+              "answers": [{"question_id": "goal-q", "option": "A"}]})
+    assert answer.status_code == 200, answer.text
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["ledger"]["covered_dimensions"] == ["goal"]
+    assert state["ledger"]["coverage_warnings"] == [
+        "constraints", "risks", "acceptance"]
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["summary"]["covered_dimensions"] == ["goal"]
+    assert ledger["summary"]["coverage_warnings"] == [
+        "constraints", "risks", "acceptance"]
+
+    # 警告只提示：确认仍然成功。
+    confirmed = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"acknowledge_open_questions": True})
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["clarification"]["status"] == "confirmed"
+
+
+async def test_non_strict_task_has_no_coverage_warning(client, seeded):
+    tid = await _create_task(client, "T-COVER-STANDARD")
+    await _dispatch(client, tid)
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(weight="standard")})).status_code == 200
+    await _post_cindy_questions(client, tid, _DIMENSION_MARKER)
+    answer = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "回答：A",
+              "answers": [{"question_id": "goal-q", "option": "A"}]})
+    assert answer.status_code == 200, answer.text
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["summary"]["covered_dimensions"] == ["goal"]
+    assert ledger["summary"]["coverage_warnings"] == []

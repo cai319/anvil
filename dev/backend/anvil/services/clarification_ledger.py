@@ -21,6 +21,24 @@ from ..util import jdumps, jloads, new_id, now_iso
 MAX_LEDGER_ROUNDS = 50
 MAX_LEDGER_QUESTIONS = 200
 
+#: 固定维度词表（#352）。未知/缺省一律落到 ``other``。
+DIMENSIONS = (
+    "goal", "true_intent", "non_goals", "constraints", "acceptance",
+    "assumptions", "risks", "delivery_basis", "other",
+)
+#: ``other`` 表示没有可归因的方面，不计入覆盖度。
+NON_COVERING_DIMENSION = "other"
+#: strict 任务必须覆盖的维度；缺失只警告，不阻塞确认。
+STRICT_COVERAGE_DIMENSIONS = ("constraints", "risks", "acceptance")
+_DIMENSION_SET = frozenset(DIMENSIONS)
+
+
+def normalize_dimension(value: object) -> str:
+    """把问题声明的维度收敛到固定词表；未知/空值落到 ``other``。"""
+    text = str(value or "").strip().lower()
+    return text if text in _DIMENSION_SET else NON_COVERING_DIMENSION
+
+
 _ROUND_COLUMNS = (
     "id, task_id, round_no, run_id, source_activity_id, format_valid, "
     "diagnostic, created_at")
@@ -121,7 +139,7 @@ def record_round(conn: sqlite3.Connection, task_id: str, *,
             "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (new_id(), round_id, task_id, question_id, ordinal,
              str(question.get("text") or ""),
-             question.get("dimension"),
+             normalize_dimension(question.get("dimension")),
              jdumps(question.get("options") or []),
              question.get("recommend"),
              question.get("why"),
@@ -302,12 +320,40 @@ def _summary_counts(conn: sqlite3.Connection, task_id: str) -> dict:
     }
 
 
-def summary(conn: sqlite3.Connection, task_id: str) -> dict:
-    """Lightweight read model embedded in clarification state."""
+def _covered_dimensions(conn: sqlite3.Connection, task_id: str) -> list[str]:
+    """Answered questions' dimensions, minus ``other`` and unanswered ones.
+
+    只统计同一轮内已关联（``unlinked=0``）的回答；未回答的题不贡献覆盖，
+    旧数据缺维度时按 ``other`` 处理。
+    """
+    rows = conn.execute(
+        "SELECT DISTINCT q.dimension AS dimension "
+        "FROM clarification_questions q "
+        "JOIN clarification_answers a ON a.round_id=q.round_id "
+        "AND a.question_id=q.question_id "
+        "WHERE q.task_id=? AND a.unlinked=0", (task_id,)).fetchall()
+    covered = {normalize_dimension(row["dimension"]) for row in rows}
+    covered.discard(NON_COVERING_DIMENSION)
+    return [dim for dim in DIMENSIONS if dim in covered]
+
+
+def summary(conn: sqlite3.Connection, task_id: str, *,
+            strict: bool = False) -> dict:
+    """Lightweight read model embedded in clarification state.
+
+    ``covered_dimensions`` exposes the answered-dimension set for every task.
+    ``coverage_warnings`` is non-empty only for strict tasks and lists each
+    required dimension (constraints/risks/acceptance) with no answer covering
+    it; it is informational and never blocks confirmation.
+    """
     row = conn.execute(
         "SELECT MAX(round_no) AS n, COUNT(*) AS c FROM clarification_rounds "
         "WHERE task_id=?", (task_id,)).fetchone()
     counts = _summary_counts(conn, task_id)
+    covered = _covered_dimensions(conn, task_id)
+    warnings = [] if not strict else [
+        dim for dim in STRICT_COVERAGE_DIMENSIONS if dim not in covered
+    ]
     has_records = row is not None and int(row["c"] or 0) > 0
     return {
         "rounds": int(row["n"] or 0) if has_records else 0,
@@ -320,6 +366,8 @@ def summary(conn: sqlite3.Connection, task_id: str) -> dict:
         "recommended_questions": counts["recommended_questions"],
         "recommendations_answered": counts["recommendations_answered"],
         "recommendations_accepted": counts["recommendations_accepted"],
+        "covered_dimensions": covered,
+        "coverage_warnings": warnings,
     }
 
 
@@ -354,7 +402,7 @@ def _question_row(row: sqlite3.Row, answer: dict | None = None) -> dict:
 
 
 def read(conn: sqlite3.Connection, task_id: str, *,
-         max_rounds: int | None = None) -> dict:
+         max_rounds: int | None = None, strict: bool = False) -> dict:
     """Rounds + questions + answers for one task, capped defensively."""
     rows = conn.execute(
         f"SELECT {_ROUND_COLUMNS} FROM clarification_rounds "
@@ -410,7 +458,7 @@ def read(conn: sqlite3.Connection, task_id: str, *,
     return {
         "task_id": task_id,
         "summary": {
-            **summary(conn, task_id),
+            **summary(conn, task_id, strict=strict),
             "max_rounds": max_rounds,
         },
         "rounds": rounds,

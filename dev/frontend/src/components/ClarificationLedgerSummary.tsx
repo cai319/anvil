@@ -6,6 +6,7 @@ import {
   acceptanceLabel,
   chosenLabel,
   clarifyLedgerUiEnabled,
+  coverageWarningLabel,
   recommendedLabel,
 } from "../clarifyLedger";
 
@@ -33,6 +34,7 @@ export function ClarificationLedgerPanel({
   const recommendedQuestions = summary.recommended_questions ?? 0;
   const recommendedAnswered = summary.recommendations_answered ?? 0;
   const recommendedAccepted = summary.recommendations_accepted ?? 0;
+  const coverageWarnings = summary.coverage_warnings ?? [];
   return (
     <section className="ibc-ledger" aria-label="澄清记录">
       <header className="ibc-ledger-head">
@@ -42,6 +44,20 @@ export function ClarificationLedgerPanel({
           {answered} / 未回答 {unanswered}
         </span>
       </header>
+      {coverageWarnings.length > 0 && (
+        <div
+          className="muted ibc-ledger-coverage"
+          role="status"
+          aria-label="未覆盖维度"
+        >
+          <span>以下方面未被已回答的问题覆盖（不阻塞确认）：</span>
+          {coverageWarnings.map((dimension) => (
+            <span key={dimension} className="ibc-ledger-coverage-warning">
+              未覆盖：{coverageWarningLabel(dimension)}
+            </span>
+          ))}
+        </div>
+      )}
       {recommendedQuestions > 0 && (
         <div className="muted ibc-ledger-acceptance">
           推荐采纳：{recommendedAccepted}/{recommendedAnswered}

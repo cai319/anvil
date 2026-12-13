@@ -63,6 +63,10 @@ export interface ClarificationLedgerSummary {
   recommended_questions?: number;
   recommendations_answered?: number;
   recommendations_accepted?: number;
+  /** 已回答问题覆盖的维度（固定词表，不含 other）。 */
+  covered_dimensions?: string[];
+  /** strict 任务缺失的必覆盖维度；非 strict 任务为空，仅提示不阻塞。 */
+  coverage_warnings?: string[];
 }
 
 export interface ClarificationLedger {
@@ -107,4 +111,21 @@ export function acceptanceLabel(
   const accepted = question.answer?.accepted_recommendation;
   if (accepted === null || accepted === undefined) return "";
   return accepted ? "已采纳推荐" : "未采纳推荐";
+}
+
+const DIMENSION_LABELS: Record<string, string> = {
+  goal: "目标",
+  true_intent: "真实意图",
+  non_goals: "非目标",
+  constraints: "约束",
+  acceptance: "验收",
+  assumptions: "假设",
+  risks: "风险",
+  delivery_basis: "交付依据",
+  other: "其他",
+};
+
+/** 固定维度词表的中文标签；未知值原样返回。 */
+export function coverageWarningLabel(dimension: string): string {
+  return DIMENSION_LABELS[dimension] ?? dimension;
 }

@@ -7,6 +7,7 @@ import {
   acceptanceLabel,
   chosenLabel,
   clarifyLedgerUiEnabled,
+  coverageWarningLabel,
   recommendedLabel,
   type ClarificationLedger,
 } from "./clarifyLedger";
@@ -217,5 +218,47 @@ describe("ClarificationLedgerPanel", () => {
     expect(html).toContain("未关联回答：1");
     expect(html).toContain("未关联补充：");
     expect(html).toContain("直接说：用 PostgreSQL");
+  });
+});
+
+const STRICT_WARNING: ClarificationLedger = {
+  ...LEDGER,
+  summary: {
+    ...LEDGER.summary,
+    covered_dimensions: ["goal"],
+    coverage_warnings: ["constraints", "risks"],
+  },
+};
+
+describe("coverageWarningLabel", () => {
+  it("maps the fixed vocabulary to Chinese labels", () => {
+    expect(coverageWarningLabel("constraints")).toBe("约束");
+    expect(coverageWarningLabel("risks")).toBe("风险");
+    expect(coverageWarningLabel("acceptance")).toBe("验收");
+    expect(coverageWarningLabel("mystery")).toBe("mystery");
+  });
+});
+
+describe("ClarificationLedgerPanel coverage warnings", () => {
+  it("shows one non-blocking warning per missing dimension", () => {
+    const html = render(
+      [{ key: CLARIFY_LEDGER_UI_FLAG, value: true }], STRICT_WARNING);
+    expect(html).toContain("未覆盖：约束");
+    expect(html).toContain("未覆盖：风险");
+    expect(html).toContain("不阻塞确认");
+    // 不生成任何会阻止确认的交互。
+    expect(html).not.toContain("button");
+  });
+
+  it("shows no coverage warning when the summary has none", () => {
+    const html = render(
+      [{ key: CLARIFY_LEDGER_UI_FLAG, value: true }], LEDGER);
+    expect(html).not.toContain("未覆盖");
+  });
+
+  it("shows no coverage warning when the UI switch is off", () => {
+    expect(render(
+      [{ key: CLARIFY_LEDGER_UI_FLAG, value: false }], STRICT_WARNING))
+      .toBe("");
   });
 });
