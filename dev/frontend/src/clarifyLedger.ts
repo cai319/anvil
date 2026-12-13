@@ -96,6 +96,27 @@ export function clarifyLedgerUiEnabled(flags: FlagList): boolean {
     (flag) => flag.key === CLARIFY_LEDGER_UI_FLAG && flag.value));
 }
 
+/**
+ * #351：澄清期间 assumptions/risks 有字段变化时，确认前需要显式确认范围影响。
+ * flag 关闭时永远不需要，确认流程与 #351 之前一致；与开放问题勾选相互独立。
+ */
+export function scopeAckRequired(
+  flags: FlagList,
+  summary: ClarificationLedgerSummary | null | undefined,
+): boolean {
+  if (!clarifyLedgerUiEnabled(flags)) return false;
+  return ((summary?.assumption_changes ?? 0)
+    + (summary?.risk_changes ?? 0)) > 0;
+}
+
+/** 确认按钮是否应因「范围影响」未勾选而禁用。 */
+export function confirmBlockedByScopeAck(
+  required: boolean,
+  acknowledged: boolean,
+): boolean {
+  return required && !acknowledged;
+}
+
 /** 「推荐：A. 甲」；没有推荐项时返回空串。 */
 export function recommendedLabel(
   question: ClarificationLedgerQuestion,

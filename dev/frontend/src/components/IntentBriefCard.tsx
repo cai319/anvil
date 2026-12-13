@@ -11,9 +11,14 @@ import { Icon } from "./Icon";
 import { draftQuestionGate, splitOpenQuestions } from "../clarifyBrief";
 import {
   clarifyLedgerUiEnabled,
+  confirmBlockedByScopeAck,
+  scopeAckRequired,
   type ClarificationLedger,
 } from "../clarifyLedger";
-import { ClarificationLedgerPanel } from "./ClarificationLedgerSummary";
+import {
+  ClarificationLedgerPanel,
+  ScopeImpactAck,
+} from "./ClarificationLedgerSummary";
 
 const STATUS_LABEL: Record<string, string> = {
   none: "待澄清",
@@ -114,6 +119,8 @@ export function IntentBriefCard({
   const [weight, setWeight] = useState<WorkflowWeight>("standard");
   const [planShape, setPlanShape] = useState<ClarificationPlanShape>("auto");
   const [ackOpen, setAckOpen] = useState(false);
+  // #351：假设/风险变化时的范围影响勾选（flag 开启且确有变化才显示）。
+  const [ackScope, setAckScope] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -160,6 +167,7 @@ export function IntentBriefCard({
     if (!state) return;
     setDraftText(JSON.stringify(state.brief ?? {}, null, 2));
     setAckOpen(false);
+    setAckScope(false);
     setEditing(false);
     setError(null);
     setWorkspacePreview(null);
@@ -212,6 +220,10 @@ export function IntentBriefCard({
   const needsAck = draftGate?.valid
     ? draftGate.acceptable.length > 0
     : acceptableQuestions.length > 0;
+  // 服务端按假设/风险字段 diff 计算；客户端 flag+ledger 作为兜底（旧后端/开关读取失败）。
+  const needsScopeAck = Boolean(state.scope_ack_required)
+    || scopeAckRequired(ledgerFlags, state.ledger);
+  const scopeAckBlocked = confirmBlockedByScopeAck(needsScopeAck, ackScope);
 
   const parseDraft = (): IntentBrief | null => {
     try {
@@ -282,6 +294,7 @@ export function IntentBriefCard({
       weight,
       plan_shape: planShape,
       acknowledge_open_questions: ackOpen,
+      acknowledge_scope_impact: ackScope,
     }));
   };
 
@@ -327,11 +340,13 @@ export function IntentBriefCard({
           {state.status === "stale" && (
             <span className="ibc-warn">{state.stale_reason || "任务定义已变更"}</span>
           )}
-          {active && (hasBlocking || (needsAck && !ackOpen)) && (
+          {active && (hasBlocking || (needsAck && !ackOpen) || scopeAckBlocked) && (
             <span className="ibc-warn-dot"
               title={hasBlocking
                 ? "存在阻塞性开放问题，解决后才能确认"
-                : "有开放问题需展开简报接受"} />
+                : scopeAckBlocked
+                  ? "假设/风险有变化，请先勾选接受范围影响"
+                  : "有开放问题需展开简报接受"} />
           )}
           {thinking && (
             <span className="ibc-thinking" title={thinkingLabel}
@@ -419,14 +434,17 @@ export function IntentBriefCard({
                 || (!state.ready && !editing)
                 || draftInvalid
                 || hasBlocking
-                || (needsAck && !ackOpen)} onClick={confirm}
+                || (needsAck && !ackOpen)
+                || scopeAckBlocked} onClick={confirm}
                 title={draftInvalid
                   ? "简报 JSON 无法解析，请修正后再点击「确认规划」"
                   : hasBlocking
                     ? "存在阻塞性开放问题，请先解决后再点击「确认规划」"
-                    : needsAck && !ackOpen
-                      ? "请展开简报并接受开放问题后再点击「确认规划」"
-                      : undefined}>
+                    : scopeAckBlocked
+                      ? "假设/风险有变化，请先勾选已查看并接受范围影响"
+                      : needsAck && !ackOpen
+                        ? "请展开简报并接受开放问题后再点击「确认规划」"
+                        : undefined}>
                 确认规划
               </button>
               <button className="small danger ibc-control" disabled={busy} onClick={skip}
@@ -466,6 +484,11 @@ export function IntentBriefCard({
       </div>
 
       <ClarificationLedgerPanel flags={ledgerFlags} ledger={ledger} />
+
+      {active && (
+        <ScopeImpactAck required={needsScopeAck} checked={ackScope}
+          disabled={busy} onChange={setAckScope} />
+      )}
 
       {expanded && (
         <div className="ibc-body">
