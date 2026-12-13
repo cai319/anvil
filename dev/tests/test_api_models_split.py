@@ -173,7 +173,9 @@ from anvil import api_models
 # acceptance, unlinked count) added to the ledger read model.
 # Re-captured for #352: dimension coverage and strict coverage warnings added
 # to the clarification ledger summary.
-OPENAPI_SHA256 = "b3de2ddbba1e452617c6ac906a2858c08a525d0328eb4f7da4d95fd428a129a4"
+# Re-captured for #354: task-level clarification metrics added to the ledger
+# read model and clarification summary.
+OPENAPI_SHA256 = "0ae6c3ffd8f6092141be0bf4c340678c22ac839550c2780e84127bffa15db3bb"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

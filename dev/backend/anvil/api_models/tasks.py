@@ -33,6 +33,39 @@ class ClarificationBriefOut(ApiModel):
     confirmed_by: str | None = None
 
 
+class ClarificationRecommendedMetricsOut(ApiModel):
+    questions: int = 0
+    answered: int = 0
+    accepted: int = 0
+    declined: int = 0
+    acceptance_rate: float | None = None
+
+
+class ClarificationBriefRoundChangesOut(ApiModel):
+    round: int = 0
+    fields: list[str] = Field(default_factory=list)
+    count: int = 0
+
+
+class ClarificationMetricsOut(ApiModel):
+    """Explainable task-level counts; deliberately no composite score."""
+
+    task_id: str | None = None
+    rounds: int = 0
+    recorded_rounds: int = 0
+    questions_by_dimension: dict[str, int] = Field(default_factory=dict)
+    answered: int = 0
+    unanswered: int = 0
+    unlinked: int = 0
+    recommended: ClarificationRecommendedMetricsOut = Field(
+        default_factory=ClarificationRecommendedMetricsOut)
+    brief_changes_by_round: list[ClarificationBriefRoundChangesOut] = Field(
+        default_factory=list)
+    unattached_brief_fields: list[str] = Field(default_factory=list)
+    assumptions_at_confirmation: int | None = None
+    risks_at_confirmation: int | None = None
+
+
 class ClarificationLedgerSummaryOut(ApiModel):
     rounds: int = 0
     recorded_rounds: int = 0
@@ -47,6 +80,8 @@ class ClarificationLedgerSummaryOut(ApiModel):
     recommendations_accepted: int = 0
     covered_dimensions: list[str] = Field(default_factory=list)
     coverage_warnings: list[str] = Field(default_factory=list)
+    recommendations_declined: int = 0
+    metrics: ClarificationMetricsOut | None = None
 
 
 class ClarificationAnswerOut(ApiModel):
@@ -85,6 +120,7 @@ class ClarificationRoundOut(ApiModel):
 class ClarificationLedgerOut(ApiModel):
     task_id: str
     summary: ClarificationLedgerSummaryOut
+    metrics: ClarificationMetricsOut | None = None
     rounds: list[ClarificationRoundOut] = Field(default_factory=list)
     truncated: bool = False
 

@@ -1181,6 +1181,102 @@ async def test_brief_draft_deltas_exposed_in_ledger_api(client, seeded):
     assert unattached["goal"]["new_value"] == "实现登录"
 
 
+# ---- #354 任务级澄清指标：读接口暴露、无总分、任务隔离 ---------------------
+
+_DIMENSION_QUESTIONS = (
+    "```anvil-questions\n"
+    '{"questions":['
+    '{"id":"scope","text":"范围？","dimension":"constraints",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+    '"recommend":"A"},'
+    '{"id":"success","text":"验收？","dimension":"acceptance",'
+    '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
+    '"recommend":"C"}'
+    "]}\n```")
+
+
+async def test_clarification_metrics_exposed_with_known_fixture(client, seeded):
+    tid = await _create_task(client, "T-METRICS")
+    await _dispatch(client, tid)
+
+    # 先存一份完整简报：此时没有轮次，差异保持未归属。
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief()})).status_code == 200
+    await _post_cindy_questions(client, tid, _DIMENSION_QUESTIONS)
+    answered = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "回答",
+              "answers": [
+                  {"question_id": "scope", "option": "A"},    # 采纳推荐
+                  {"question_id": "success", "option": "D"},  # 未采纳推荐
+              ]})
+    assert answered.status_code == 200, answered.text
+    # 本轮只动 assumptions/risks；字段级差异挂到第 1 轮。
+    assert (await client.put(
+        f"{API}/tasks/{tid}/clarification/draft", headers=human_headers(),
+        json={"brief": _brief(
+            assumptions=["已有用户表", "支持 SSO"], risks=[])})).status_code == 200
+    confirmed = await client.post(
+        f"{API}/tasks/{tid}/clarification/confirm", headers=human_headers(),
+        json={"acknowledge_open_questions": True})
+    assert confirmed.status_code == 200, confirmed.text
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    metrics = ledger["metrics"]
+    assert metrics["rounds"] == 1
+    assert metrics["questions_by_dimension"]["constraints"] == 1
+    assert metrics["questions_by_dimension"]["acceptance"] == 1
+    assert metrics["answered"] == 2
+    assert metrics["unanswered"] == 0
+    assert metrics["recommended"] == {
+        "questions": 2,
+        "answered": 2,
+        "accepted": 1,
+        "declined": 1,
+        "acceptance_rate": 0.5,
+    }
+    assert metrics["brief_changes_by_round"] == [
+        {"round": 1, "fields": ["assumptions", "risks"], "count": 2}]
+    assert metrics["assumptions_at_confirmation"] == 2
+    assert metrics["risks_at_confirmation"] == 0
+    # 只暴露可解释计数，不引入总分/排行榜。
+    assert "score" not in metrics
+    assert "leaderboard" not in ledger
+    # 轻量汇总同样带指标，前端不必另算。
+    assert ledger["summary"]["metrics"]["rounds"] == 1
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["ledger"]["metrics"]["answered"] == 2
+
+
+async def test_clarification_metrics_are_task_scoped_for_readers(
+        client, seeded, app):
+    tid_a = await _create_task(client, "T-METRICS-A")
+    await _dispatch(client, tid_a)
+    tid_b = await _create_task(client, "T-METRICS-B")
+    await _dispatch(client, tid_b)
+    await _post_cindy_questions(client, tid_a, _DIMENSION_QUESTIONS)
+
+    ledger_a = (await client.get(
+        f"{API}/tasks/{tid_a}/clarification/ledger",
+        headers=human_headers())).json()
+    ledger_b = (await client.get(
+        f"{API}/tasks/{tid_b}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger_a["metrics"]["questions_by_dimension"]["constraints"] == 1
+    assert ledger_b["metrics"]["rounds"] == 0
+    assert ledger_b["metrics"]["questions_by_dimension"]["constraints"] == 0
+
+    # 与澄清记录相同的权限：非参与者角色既不能读记录，也拿不到指标。
+    bound = _agent_session(app, "cindy", tid_a)
+    denied = await client.get(
+        f"{API}/tasks/{tid_b}/clarification/ledger", headers=bound)
+    assert denied.status_code == 403, denied.text
+
+
 # ---- #351 确认前假设/风险范围影响：API 必须拒绝未勾选 ---------------------
 
 
