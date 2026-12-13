@@ -175,7 +175,10 @@ from anvil import api_models
 # to the clarification ledger summary.
 # Re-captured for #354: task-level clarification metrics added to the ledger
 # read model and clarification summary.
-OPENAPI_SHA256 = "0ae6c3ffd8f6092141be0bf4c340678c22ac839550c2780e84127bffa15db3bb"
+# Re-captured for the clarification-ledger review fixes: summary brief/
+# assumption/risk changes, per-round brief_changes and unattached brief deltas
+# are now documented response fields (additive).
+OPENAPI_SHA256 = "7e4c81cca55b94ef47d8b74a12f7f1d5be0041c81692623250d2c9359e3624da"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

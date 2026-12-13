@@ -152,7 +152,7 @@ async def test_mention_continues_clarification(client, seeded):
 async def test_cindy_question_batches_consume_rounds(client, seeded):
     tid = await _create_task(client)
     await _dispatch(client, tid)
-    marker = '```anvil-questions\n{"questions":[{"text":"范围？"}]}\n```'
+    marker = _LEDGER_MARKER
     r = await client.post(
         f"{API}/tasks/{tid}/mention", headers=auth_headers("cindy"),
         json={"target": "human", "message": f"请回答\n{marker}"})

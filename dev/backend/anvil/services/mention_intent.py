@@ -169,12 +169,10 @@ def _normalize_question(raw: Any) -> dict | None:
     return {
         "id": None if raw_id is None else str(raw_id),
         "text": text,
-        # #352：维度由 Cindy 在问题块里声明，读侧据此计算覆盖度。
-        "dimension": dimension or None,
+        "dimension": dimension,
         "options": options,
         "recommend": recommend if recommend in seen else None,
         "why": why,
-        "dimension": dimension,
     }
 
 

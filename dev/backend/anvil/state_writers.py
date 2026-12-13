@@ -77,6 +77,11 @@ REQUIRED_STATE_TABLES: tuple[str, ...] = (
     "role_publish_pointers",
     # v1.85.1 #332: RSI observation business-key identity (append-only).
     "rsi_observations",
+    # v1.85.2 Clarification Ledger (#348-#354): rounds/questions/answers/deltas.
+    "clarification_rounds",
+    "clarification_questions",
+    "clarification_answers",
+    "clarification_brief_deltas",
 )
 
 # table -> canonical writer(s).
@@ -523,6 +528,76 @@ STATE_TABLE_WRITERS: dict[str, dict[str, object]] = {
                  "indexes only",
         "tests": (
             "tests/test_rsi_observation_business_key.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    # ---- v1.85.2 Clarification Ledger (#348-#354) -------------------------
+    "clarification_rounds": {
+        "writer": "anvil.services.clarification_ledger.record_round",
+        "modules": ("anvil.services.clarification_ledger",),
+        "columns": ("round_no", "run_id", "source_activity_id",
+                    "format_valid", "diagnostic"),
+        "state_columns": (),
+        "fact": "one authoritative round per valid planner question batch "
+                "(task + run/source activity identity)",
+        "guard": "INSERT OR IGNORE under UNIQUE(task_id, run_id) / "
+                 "UNIQUE(source_activity_id) / UNIQUE(task_id, round_no); a "
+                 "malformed or non-renderable block never creates a round",
+        "tests": (
+            "tests/test_clarification.py",
+            "tests/api/test_clarification_api.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    "clarification_questions": {
+        "writer": "anvil.services.clarification_ledger.record_round",
+        "modules": ("anvil.services.clarification_ledger",),
+        "columns": ("question_id", "ordinal", "text", "dimension",
+                    "options_json", "recommended", "why"),
+        "state_columns": (),
+        "fact": "question snapshot (text, dimension, options, recommended, "
+                "why) captured when the round is recorded",
+        "guard": "written only with a new round; UNIQUE(round_id, question_id) "
+                 "and UNIQUE(round_id, ordinal); generated ids q<ordinal> with "
+                 "a numeric suffix on collision",
+        "tests": (
+            "tests/test_clarification.py",
+            "tests/api/test_clarification_api.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    "clarification_answers": {
+        "writer": "anvil.services.clarification_ledger.record_answers",
+        "modules": ("anvil.services.clarification_ledger",),
+        "columns": ("round_id", "question_id", "answer_key", "chosen_option",
+                    "free_text", "accepted_recommendation", "unlinked"),
+        "state_columns": (),
+        "fact": "human answer batch: chosen option/free text, recommendation "
+                "acceptance, and explicit unlinked marker",
+        "guard": "INSERT OR IGNORE under UNIQUE(source_activity_id, "
+                 "answer_key); questions resolved across the current "
+                 "clarification cycle; unknown ids stay unlinked (never "
+                 "guessed); unselected questions create no answer row",
+        "tests": (
+            "tests/test_clarification.py",
+            "tests/api/test_clarification_api.py",
+            "tests/test_state_writer_map.py",
+        ),
+    },
+    "clarification_brief_deltas": {
+        "writer": "anvil.services.clarification_ledger.record_brief_delta",
+        "modules": ("anvil.services.clarification_ledger",),
+        "columns": ("round_id", "from_version", "to_version", "field",
+                    "change_type", "old_value_json", "new_value_json"),
+        "state_columns": (),
+        "fact": "server-computed brief field delta between two versions "
+                "(draft save and confirm-time edit)",
+        "guard": "INSERT OR IGNORE under UNIQUE(task_id, from_version, "
+                 "to_version, field); attaches to the latest round of the "
+                 "current clarification cycle or stays unattached (NULL)",
+        "tests": (
+            "tests/test_clarification.py",
+            "tests/api/test_clarification_api.py",
             "tests/test_state_writer_map.py",
         ),
     },
