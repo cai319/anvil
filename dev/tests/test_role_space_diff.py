@@ -7,16 +7,6 @@ import pytest
 
 from anvil import config, db
 from anvil.services import role_space, roles
-from anvil.util import now_iso
-
-
-def _note(conn, role: str, path: str, content: str, *,
-          origin: str, modifier: str) -> None:
-    conn.execute(
-        "INSERT INTO notes (id, role_slug, path, content, created_at, kind, "
-        "scope, origin, last_modified_by) VALUES (?,?,?,?,?,?,?,?,?)",
-        (f"N-{path}", role, path, content, now_iso(), "personal_lesson",
-         "role", origin, modifier))
 
 
 def _seed(conn):
@@ -30,12 +20,14 @@ def _seed(conn):
     return home
 
 
-def test_preview_switch_reports_files_cards_and_working_set(tmp_path):
+def test_preview_switch_compares_target_to_published_snapshot(tmp_path):
     conn = db.connect(str(tmp_path / "diff.db"))
     try:
         home = _seed(conn)
         baseline = role_space.snapshot(
             conn, "qa", kind="evolution", source="baseline", status="active")
+        # The diff compares against the published snapshot, not live files.
+        published = role_space.publish(conn, "qa", actor="human")
         candidate = role_space.snapshot(
             conn, "qa", kind="evolution", source="rsi_candidate",
             status="candidate", force=True,
@@ -45,35 +37,67 @@ def test_preview_switch_reports_files_cards_and_working_set(tmp_path):
                 "instruction.md": b"v2",
                 "notes/playbooks/new.md": b"new playbook",
             })
+        # Unversioned live files must not leak into the pointer-only diff.
         (home / "notes/memory/cards/rsi-extra.md").write_text(
             "rsi extra", encoding="utf-8")
-        _note(conn, "qa", "notes/memory/cards/rsi-extra.md", "rsi extra",
-              origin="rsi", modifier="rsi")
-        (home / "notes/memory/cards/human-extra.md").write_text(
-            "human extra", encoding="utf-8")
-        _note(conn, "qa", "notes/memory/cards/human-extra.md", "human extra",
-              origin="human", modifier="human")
-        conn.commit()
 
         diff = role_space.preview_switch(conn, "qa", candidate["version"])
-        assert diff["active_version"] == baseline["version"]
+        assert diff["current"] == {
+            "version": published["version"],
+            "manifest_digest": published["manifest_digest"]}
         assert diff["target_version"] == candidate["version"]
+        assert diff["target_kind"] == "evolution"
+        assert diff["will_create_published"] is True
         files = {f["path"]: f for f in diff["files"]}
         assert files["instruction.md"]["status"] == "modified"
         assert files["PRINCIPLES.md"]["status"] == "unchanged"
+        assert files["notes/memory/cards/target.md"]["status"] == "unchanged"
         assert files["notes/playbooks/new.md"]["status"] == "added"
-        assert diff["knowledge"]["restore"] == 1
-        assert "notes/memory/cards/rsi-extra.md" in diff["knowledge"]["archive"]
-        assert "notes/memory/cards/human-extra.md" in diff["knowledge"]["preserve_human"]
-        assert diff["working_set"]["count"] == 1
+        assert "notes/memory/cards/rsi-extra.md" not in files
+        assert diff["retrieval"] == {"will_index_on_publish": True}
+        assert diff["tools_snapshot"] is False
+        assert diff["will_capture"] is True
         assert diff["charter_changed"] is False
+        assert diff["manifest_hash"] == candidate["manifest_hash"]
         # Read-only: no role files changed.
         assert (home / "instruction.md").read_text(encoding="utf-8") == "v1"
 
+        # The baseline content is already the pointer target: switching it
+        # would not create a new published snapshot, and every file is
+        # unchanged relative to the published snapshot.
         replay = role_space.preview_switch(conn, "qa", baseline["version"])
-        assert replay["active_version"] == baseline["version"]
+        assert replay["will_create_published"] is False
+        assert replay["current"]["version"] == published["version"]
         assert {f["status"] for f in replay["files"]} == {"unchanged"}
-        assert "notes/memory/cards/rsi-extra.md" in replay["knowledge"]["archive"]
+    finally:
+        conn.close()
+
+
+def test_preview_prediction_matches_switch(tmp_path):
+    conn = db.connect(str(tmp_path / "predict.db"))
+    try:
+        _seed(conn)
+        role_space.snapshot(
+            conn, "qa", kind="evolution", source="baseline", status="active")
+        role_space.publish(conn, "qa", actor="human")
+        candidate = role_space.snapshot(
+            conn, "qa", kind="evolution", source="rsi_candidate",
+            status="candidate",
+            file_overrides={"instruction.md": b"v2"})
+        before = role_space.preview_switch(conn, "qa", candidate["version"])
+        assert before["will_create_published"] is True
+
+        result = role_space.switch(conn, "qa", candidate["version"])
+        assert result["created"] is True
+        assert result["target_version"] == candidate["version"]
+        assert result["version"] != candidate["version"]
+
+        after = role_space.preview_switch(conn, "qa", candidate["version"])
+        assert after["will_create_published"] is False
+        assert after["current"] == {
+            "version": result["version"],
+            "manifest_digest": result["manifest_digest"]}
+        assert {f["status"] for f in after["files"]} == {"unchanged"}
     finally:
         conn.close()
 

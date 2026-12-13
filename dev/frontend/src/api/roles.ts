@@ -47,25 +47,24 @@ export interface RolePublishResult {
 
 export interface RoleVersionDiff {
   role: string;
-  active_version: number | null;
+  current: { version: number; manifest_digest: string } | null;
   target_version: number;
+  target_kind: string;
   target_source: string;
   target_created_at: string;
+  will_create_published: boolean;
   files: Array<{
     path: string;
     status: "added" | "modified" | "unchanged";
     target_sha256: string;
     current_sha256: string | null;
-    preserved_human: boolean;
   }>;
-  knowledge: {
-    restore: number;
-    archive: string[];
-    preserve_human: string[];
-  };
-  working_set: { count: number; hash: string };
+  retrieval:
+    | { total: number; notes: number; lessons: number; truncated: boolean }
+    | { will_index_on_publish: true };
+  tools_snapshot: boolean;
+  will_capture: boolean;
   charter_changed: boolean;
-  restore_charter_default: boolean;
   manifest_hash: string;
 }
 

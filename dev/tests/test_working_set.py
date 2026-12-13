@@ -74,11 +74,12 @@ def test_switch_does_not_touch_live_working_set(tmp_path):
         home, version = _seed(conn)
         _add_rsi_card(conn, home)
         assert role_space.working_set(conn, "rsi-role")["count"] == 1
-        role_space.switch(conn, "rsi-role", version["version"])
+        switched = role_space.switch(conn, "rsi-role", version["version"])
         assert role_space.working_set(conn, "rsi-role")["count"] == 1
         assert (home / "notes/memory/cards/delta1.md").is_file()
         assert not (home / "notes/archive").exists()
+        # v1.86: switch freezes the target into a published snapshot.
         assert role_space.publish_status(
-            conn, "rsi-role")["published"]["version"] == version["version"]
+            conn, "rsi-role")["published"]["version"] == switched["version"]
     finally:
         conn.close()

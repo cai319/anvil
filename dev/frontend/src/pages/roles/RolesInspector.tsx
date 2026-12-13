@@ -13,20 +13,28 @@ function VersionDiffSummary({ diff }: { diff: RoleVersionDiff }) {
   const added = diff.files.filter((f) => f.status === "added").length;
   const modified = diff.files.filter((f) => f.status === "modified").length;
   const unchanged = diff.files.filter((f) => f.status === "unchanged").length;
+  const currentLabel = diff.current ? `v${diff.current.version}` : "未发布";
+  const retrieval = "will_index_on_publish" in diff.retrieval
+    ? "发布时索引当前角色知识"
+    : `${diff.retrieval.notes} 条笔记 · ${diff.retrieval.lessons} 条经验`
+      + (diff.retrieval.truncated ? "（已截断）" : "");
+  const tools = diff.tools_snapshot
+    ? "已捕获"
+    : diff.will_capture ? "发布时捕获" : "沿用";
   return (
     <div className="version-diff">
       <p>
-        当前 {diff.active_version ? `v${diff.active_version}` : "无 active 版本"}
+        当前 {currentLabel}
         {" → "}目标 <strong>v{diff.target_version}</strong>
+        {diff.will_create_published ? "（将生成发布快照）" : "（已是发布内容）"}
       </p>
       <div className="version-diff-stats">
         <span>文件：新增 {added} · 修改 {modified} · 未变 {unchanged}</span>
-        <span>知识卡：恢复 {diff.knowledge.restore}</span>
-        <span>归档 {diff.knowledge.archive.length}</span>
-        <span>保留人工卡 {diff.knowledge.preserve_human.length}</span>
+        <span>知识：{retrieval}</span>
+        <span>工具快照：{tools}</span>
       </div>
       {diff.charter_changed && (
-        <p className="version-diff-warn">Charter 有差异，应用版本默认不恢复 Charter。</p>
+        <p className="version-diff-warn">Charter 有差异，将以目标版本的 Charter 发布。</p>
       )}
       <p className="muted">不会重新跑评估；确认后下一次 run 生效。</p>
       {diff.files.length > 0 && (
@@ -35,33 +43,12 @@ function VersionDiffSummary({ diff }: { diff: RoleVersionDiff }) {
             <div className="version-diff-row" key={f.path}>
               <span className={`version-diff-status ${f.status}`}>{f.status}</span>
               <code title={f.path}>{f.path}</code>
-              {f.preserved_human && <span className="muted">保留人工修改</span>}
             </div>
           ))}
           {diff.files.length > 20 && (
             <p className="muted">还有 {diff.files.length - 20} 个文件未展开。</p>
           )}
         </div>
-      )}
-      {diff.knowledge.archive.length > 0 && (
-        <details className="version-diff-details">
-          <summary>将归档 {diff.knowledge.archive.length} 张 RSI 知识卡</summary>
-          <div className="version-diff-list">
-            {diff.knowledge.archive.slice(0, 10).map((path) => (
-              <div className="version-diff-row" key={path}><code>{path}</code></div>
-            ))}
-          </div>
-        </details>
-      )}
-      {diff.knowledge.preserve_human.length > 0 && (
-        <details className="version-diff-details">
-          <summary>保留 {diff.knowledge.preserve_human.length} 张人工修改/人工卡</summary>
-          <div className="version-diff-list">
-            {diff.knowledge.preserve_human.slice(0, 10).map((path) => (
-              <div className="version-diff-row" key={path}><code>{path}</code></div>
-            ))}
-          </div>
-        </details>
       )}
     </div>
   );
@@ -840,8 +827,8 @@ export function RolesInspector({ ws }: { ws: RolesWorkspace }) {
                         className="small role-version-btn"
                         title={(v.kind || "evolution") === "evolution"
                           ? (isCurrent
-                            ? "把当前 active 快照重新写回角色空间；会归档未版本化 RSI 卡，不会重新跑评估"
-                            : "把该演进快照设为当前版本；下一次 run 生效")
+                            ? "把当前 active 快照发布为默认执行快照；不会重写角色空间，不会重新跑评估"
+                            : "把该演进快照发布为默认执行快照；下一次 run 生效")
                           : "恢复该手动配置修订；不改变当前演进版本"}
                         aria-label={(v.kind || "evolution") === "evolution"
                           ? (isCurrent ? `重新应用 v${v.version}` : `应用 v${v.version}`)

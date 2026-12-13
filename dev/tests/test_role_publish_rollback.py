@@ -69,6 +69,40 @@ def _task(conn, tid: str) -> None:
     conn.commit()
 
 
+def test_rollback_to_evolution_target_publishes_execution_facts(tmp_path):
+    """v1.86: rolling back to a bare evolution snapshot freezes it into a
+    published snapshot (retrieval + tools) before moving the pointer."""
+    conn = db.connect(str(tmp_path / "rollback-evo.db"))
+    try:
+        _seed_role(conn)
+        role_space.publish(conn, "alpha", actor="human")
+        target = role_space.snapshot(
+            conn, "alpha", kind="evolution", source="rsi_promote",
+            status="active",
+            file_overrides={"PRINCIPLES.md": "准则 rollback\n".encode("utf-8")})
+        result = role_space.rollback(conn, "alpha", target["version"],
+                                     actor="human")
+        assert result["target_version"] == target["version"]
+        assert result["version"] != target["version"]
+        assert result["created"] is True
+        row = conn.execute(
+            "SELECT kind, status, role_tools_json FROM role_versions "
+            "WHERE slug='alpha' AND version=?", (result["version"],)).fetchone()
+        assert row["kind"] == role_space.PUBLISHED_KIND
+        assert row["status"] == "published"
+        assert row["role_tools_json"] is not None
+        assert role_space.verify_version(
+            conn, "alpha", result["version"])["ok"] is True
+        assert role_space.publish_status(
+            conn, "alpha")["published"]["version"] == result["version"]
+        actions = [r for r in governance.list_audit(conn, role="alpha")
+                   if r["action"] == "role.rollback"]
+        assert actions[0]["payload"]["target_version"] == target["version"]
+        assert actions[0]["payload"]["version"] == result["version"]
+    finally:
+        conn.close()
+
+
 def test_rollback_changes_only_new_workflow_defaults(tmp_path):
     conn = db.connect(str(tmp_path / "rollback.db"))
     try:
