@@ -1,6 +1,7 @@
 import type {
   ClarificationBriefDelta,
   ClarificationLedger,
+  ClarificationMetrics,
   FlagList,
 } from "../clarifyLedger";
 import {
@@ -10,9 +11,59 @@ import {
   briefValueText,
   chosenLabel,
   clarifyLedgerUiEnabled,
+  dimensionLabel,
+  formatAcceptanceRate,
   isSensitiveBriefField,
   recommendedLabel,
 } from "../clarifyLedger";
+
+/**
+ * 任务级可解释指标（#354）：维度覆盖、推荐采纳率、每轮简报变更字段与
+ * 确认时的假设/风险数量。只展示计数，不做总分或跨任务排名。
+ */
+function MetricsBlock({ metrics }: { metrics: ClarificationMetrics }) {
+  const dimensions = Object.entries(metrics.questions_by_dimension ?? {})
+    .filter(([, count]) => count > 0)
+    .map(([dimension, count]) => `${dimensionLabel(dimension)} ${count}`);
+  const recommended = metrics.recommended;
+  const decided = (recommended?.accepted ?? 0) + (recommended?.declined ?? 0);
+  const briefRounds = (metrics.brief_changes_by_round ?? [])
+    .filter((item) => item.count > 0)
+    .map((item) => `第 ${item.round} 轮 ${item.count} 项（${
+      item.fields.map(briefFieldLabel).join("、")}）`);
+  const unattached = (metrics.unattached_brief_fields ?? [])
+    .map(briefFieldLabel);
+  const assumptions = metrics.assumptions_at_confirmation;
+  const risks = metrics.risks_at_confirmation;
+  return (
+    <div className="ibc-ledger-metrics" aria-label="澄清指标">
+      <div className="muted ibc-ledger-dimensions">
+        维度覆盖：{dimensions.length ? dimensions.join(" · ") : "无"}
+      </div>
+      <div className="muted ibc-ledger-acceptance-rate">
+        推荐采纳率：{formatAcceptanceRate(recommended?.acceptance_rate)}
+        {decided > 0
+          ? `（采纳 ${recommended.accepted ?? 0} / 已选择 ${decided}）`
+          : ""}
+      </div>
+      {briefRounds.length > 0 && (
+        <div className="muted ibc-ledger-brief-by-round">
+          每轮简报变更：{briefRounds.join("；")}
+        </div>
+      )}
+      {unattached.length > 0 && (
+        <div className="muted ibc-ledger-brief-unattached">
+          未归属轮次：{unattached.join("、")}
+        </div>
+      )}
+      {(assumptions !== null || risks !== null) && (
+        <div className="muted ibc-ledger-confirmation-counts">
+          确认时：假设 {assumptions ?? 0} · 风险 {risks ?? 0}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * #351：假设/风险在澄清期间变化时的显式范围影响确认。
@@ -89,6 +140,7 @@ export function ClarificationLedgerPanel({
     return null;
   }
   const summary = ledger.summary;
+  const metrics = ledger.metrics ?? summary.metrics ?? null;
   const answered = summary.answered ?? 0;
   const unanswered = summary.unanswered ?? 0;
   const unlinked = summary.unlinked ?? 0;
@@ -106,6 +158,7 @@ export function ClarificationLedgerPanel({
           {answered} / 未回答 {unanswered}
         </span>
       </header>
+      {(metrics) && <MetricsBlock metrics={metrics} />}
       {recommendedQuestions > 0 && (
         <div className="muted ibc-ledger-acceptance">
           推荐采纳：{recommendedAccepted}/{recommendedAnswered}
