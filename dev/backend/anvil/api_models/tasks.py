@@ -33,11 +33,47 @@ class ClarificationBriefOut(ApiModel):
     confirmed_by: str | None = None
 
 
+class ClarificationLedgerSummaryOut(ApiModel):
+    rounds: int = 0
+    recorded_rounds: int = 0
+    questions: int = 0
+    has_records: bool = False
+    max_rounds: int | None = None
+
+
+class ClarificationQuestionOut(ApiModel):
+    question_id: str
+    ordinal: int = 0
+    text: str = ""
+    dimension: str | None = None
+    options: list[dict] = Field(default_factory=list)
+    recommended: str | None = None
+    why: str | None = None
+
+
+class ClarificationRoundOut(ApiModel):
+    round: int
+    run_id: str | None = None
+    source_activity_id: int | None = None
+    format_valid: bool = True
+    diagnostic: str | None = None
+    created_at: str | None = None
+    questions: list[ClarificationQuestionOut] = Field(default_factory=list)
+
+
+class ClarificationLedgerOut(ApiModel):
+    task_id: str
+    summary: ClarificationLedgerSummaryOut
+    rounds: list[ClarificationRoundOut] = Field(default_factory=list)
+    truncated: bool = False
+
+
 class ClarificationStateOut(ApiModel):
     task_id: str
     status: str
     round: int = 0
     max_rounds: int | None = None
+    ledger: ClarificationLedgerSummaryOut | None = None
     brief: ClarificationBriefOut | None = None
     brief_version: int = 0
     ready: bool = False

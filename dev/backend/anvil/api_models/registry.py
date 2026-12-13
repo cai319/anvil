@@ -180,6 +180,7 @@ from .tasks import (
     DeliverableCompletenessOut,
     DeliverableEntriesOut,
     ClarificationBriefOut,
+    ClarificationLedgerOut,
     ClarificationStateOut,
     DeliverableOut,
     PlannerRunOut,
@@ -317,6 +318,7 @@ _register("tasks.planning", {
 })
 _register("tasks.clarification", {
     "get_clarification": ClarificationStateOut,
+    "get_clarification_ledger": ClarificationLedgerOut,
     "start_clarification": PlannerRunOut,
     "save_clarification_draft": ClarificationStateOut,
     "confirm_clarification": PlannerRunOut,

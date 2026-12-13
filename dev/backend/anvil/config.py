@@ -551,6 +551,9 @@ PLANNING_V2 = _env("ANVIL_PLANNING_V2", "1") != "0"
 # 回退旧规则——任意 planner→human mention 都计一轮。
 CLARIFY_ROUNDS_ANY_MENTION = PLANNING_V2 and _env(
     "ANVIL_CLARIFY_ROUNDS_ANY_MENTION", "0") == "1"
+# #348 澄清记录 UI 摘要（默认关闭）；服务端记录始终开启，关闭只影响展示。
+CLARIFY_LEDGER_UI = PLANNING_V2 and _env(
+    "ANVIL_CLARIFY_LEDGER_UI", "0") == "1"
 
 # v1.50 角色 RSI：默认全关，按角色试点后开启（见 docs/v1.50-role-rsi.md）。
 ROLE_RSI_ENABLED = _env("ANVIL_ROLE_RSI", "0") == "1"

@@ -20,8 +20,9 @@ from typing import Any
 
 from .. import config, run_status
 from ..util import ConflictError, jdumps, jloads, new_id, now_iso
-from . import (ledger, mention_intent, roles as roles_service,
-               task_workspace, tasks as tasks_service, weights)
+from . import (clarification_ledger, ledger, mention_intent,
+               roles as roles_service, task_workspace,
+               tasks as tasks_service, weights)
 from .mention_intent import MentionContext, payload_with_intent
 
 STATUSES = ("none", "in_progress", "confirmed", "skipped", "stale")
@@ -503,11 +504,14 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
     round_no = (sync_question_rounds(conn, task) if status == "in_progress"
                 else int(task.get("clarification_round") or 0))
     open_questions = split_open_questions(raw_brief)
+    ledger_summary = clarification_ledger.summary(conn, task_id)
+    ledger_summary["max_rounds"] = MAX_ROUNDS
     return {
         "task_id": task_id,
         "status": status,
         "round": round_no,
         "max_rounds": MAX_ROUNDS,
+        "ledger": ledger_summary,
         "brief": brief,
         "brief_version": int(task.get("intent_brief_version") or 0),
         "ready": ready,
@@ -1106,12 +1110,30 @@ def count_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
     return min(count, MAX_ROUNDS)
 
 
+def read_ledger(conn: sqlite3.Connection, task_id: str) -> dict:
+    """Read the task's recorded rounds and questions (Clarification Ledger)."""
+    _require_task(conn, task_id)
+    return clarification_ledger.read(conn, task_id, max_rounds=MAX_ROUNDS)
+
+
+def question_round_count(conn: sqlite3.Connection, task: dict) -> int:
+    """权威轮次：有 ledger 记录时读记录，否则回退旧的派生算法（#348）。"""
+    if _rounds_any_mention():
+        # 回滚开关语义是「任意 mention 计轮」，与问题批次身份无关，
+        # 此时只信任派生算法，避免 ledger 覆盖回滚行为。
+        return count_question_rounds(conn, task)
+    recorded = clarification_ledger.recorded_round_count(conn, task["id"])
+    if recorded > 0:
+        return recorded
+    return count_question_rounds(conn, task)
+
+
 def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
-    """把 tasks.clarification_round 校准为实际轮次（兼容旧数据/升级）。"""
+    """把 tasks.clarification_round 校准为权威轮次（兼容旧数据/升级）。"""
     current = int(task.get("clarification_round") or 0)
     if str(task.get("clarification_status") or "none") != "in_progress":
         return current
-    actual = count_question_rounds(conn, task)
+    actual = question_round_count(conn, task)
     if actual != current:
         tasks_service.update_task_fields(
             conn, task["id"],
@@ -1123,17 +1145,33 @@ def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:
 
 
 def record_question_round(conn: sqlite3.Connection, task_id: str, *,
-                          actor: str, message: str | None = None) -> int:
-    """mention 落库后校准轮次；实际新增轮次时才写事件。
+                          actor: str, message: str | None = None,
+                          run_id: str | None = None,
+                          source_activity_id: int | None = None) -> int:
+    """mention 落库后记录问题批次并校准轮次；实际新增轮次时才写事件。
 
-    默认只统计带合法 ``anvil-questions`` 块的问题批次；问题块格式错误时
-    本轮不新增轮次，但仍追加一条系统提醒，避免格式问题被静默忽略。
-    回滚开关 ``CLARIFY_ROUNDS_ANY_MENTION`` 打开时，任意 planner→human
-    mention 都计一轮，因此格式错误的消息仍会消耗本轮。
+    默认只记录带合法 ``anvil-questions`` 块的问题批次：同一 run 重复投递
+    幂等；块格式错误时不建轮，但仍追加一条系统提醒，避免格式问题被静默忽略。
+    回滚开关 ``CLARIFY_ROUNDS_ANY_MENTION`` 打开时恢复旧口径（任意
+    planner→human mention 计一轮），不再写 ledger。
     """
     task = _require_task(conn, task_id)
     current = int(task.get("clarification_round") or 0)
     status = str(task.get("clarification_status") or "none")
+    if (status == "in_progress" and message is not None
+            and not _rounds_any_mention()):
+        block = mention_intent.parse_question_block(message, strict=False)
+        if block.questions_present:
+            # 记录轮次与题目；派生值包含本轮，作为轮号提示以兼容升级前的
+            # 旧数据（无回填时也不至于把轮号重置为 1）。
+            clarification_ledger.record_round(
+                conn, task_id,
+                questions=list(block.questions),
+                run_id=run_id,
+                source_activity_id=source_activity_id,
+                round_no=count_question_rounds(conn, task),
+                format_valid=bool(block.questions),
+                diagnostic=block.diagnostic)
     round_no = sync_question_rounds(conn, task)
     if round_no > current:
         ledger.emit(

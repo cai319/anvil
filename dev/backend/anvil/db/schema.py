@@ -34,6 +34,7 @@ from .migrations import (
     _migrate_check_ledger_v1,
     _migrate_claim_release_v1,
     _migrate_clarification_v1,
+    _migrate_clarification_ledger_v1,
     _migrate_context_packet_v1,
     _migrate_context_packet_v2,
     _migrate_context_return_v1,
@@ -521,6 +522,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # is a services-layer startup entry point (db must not import services).
     _migrate_unpinned_legacy_v1(conn)
     _migrate_clarification_v1(conn)
+    _migrate_clarification_ledger_v1(conn)
     _migrate_lobby_indexes_v1(conn)
     _migrate_sandbox_v160(conn)
     _migrate_sandbox_jobs_v160(conn)

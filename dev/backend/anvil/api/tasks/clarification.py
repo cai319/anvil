@@ -23,6 +23,16 @@ def get_clarification(tid: str, conn=Depends(get_db), auth: Auth = Depends(get_a
         raise HTTPException(status_code=404, detail="task not found")
 
 
+@router.get("/{tid}/clarification/ledger")
+def get_clarification_ledger(tid: str, conn=Depends(get_db),
+                             auth: Auth = Depends(get_auth)):
+    """读取任务的澄清记录（轮次 + 题目）；权限与任务时间线一致。"""
+    _assert_session_task(conn, auth, tid)
+    if services.tasks.get(conn, tid) is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    return services.clarification.read_ledger(conn, tid)
+
+
 @router.post("/{tid}/clarification/start", status_code=201)
 def start_clarification(tid: str, request: Request, body: dict | None = None,
                         conn=Depends(get_db), auth: Auth = Depends(require_human)):
