@@ -10,17 +10,13 @@ import { confirmDialog } from "./dialogs";
 import { Icon } from "./Icon";
 import { draftQuestionGate, splitOpenQuestions } from "../clarifyBrief";
 import {
-  clarifyLedgerUiEnabled,
   confirmBlockedByScopeAck,
-  scopeAckRequired,
   visibleCoverageWarnings,
-  type ClarificationLedger,
 } from "../clarifyLedger";
 import {
-  ClarificationLedgerPanel,
   CoverageWarningNotice,
   ScopeImpactAck,
-} from "./ClarificationLedgerSummary";
+} from "./ClarificationScopeControls";
 
 const STATUS_LABEL: Record<string, string> = {
   none: "待澄清",
@@ -135,35 +131,6 @@ export function IntentBriefCard({
   const weightTouched = useRef(false);
   const shapeTouched = useRef(false);
   const lastScope = useRef("");
-  // #348：记录始终开启；这里只按 flag 决定是否展示摘要。
-  const [ledgerFlags, setLedgerFlags] = useState<
-    ReadonlyArray<{ key: string; value: boolean }> | null
-  >(null);
-  const [ledger, setLedger] = useState<ClarificationLedger | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    api.listFeatureFlags()
-      .then((result) => { if (!cancelled) setLedgerFlags(result.flags); })
-      .catch(() => { if (!cancelled) setLedgerFlags([]); });
-    return () => { cancelled = true; };
-  }, []);
-
-  const ledgerEnabled = clarifyLedgerUiEnabled(ledgerFlags);
-  useEffect(() => {
-    if (!ledgerEnabled || !state) {
-      setLedger(null);
-      return;
-    }
-    let cancelled = false;
-    api.getClarificationLedger(state.task_id)
-      .then((result) => { if (!cancelled) setLedger(result); })
-      .catch(() => { if (!cancelled) setLedger(null); });
-    return () => { cancelled = true; };
-  }, [ledgerEnabled, state?.task_id, state?.status, state?.round,
-      // 回答不消耗轮次：waiting_for_human 从 true 翻回 false 时重取一次，
-      // 让摘要里的已答/未答计数在提交后即时更新。
-      state?.waiting_for_human, state?.brief_version]);
 
   useEffect(() => {
     if (!state) return;
@@ -223,8 +190,7 @@ export function IntentBriefCard({
     ? draftGate.acceptable.length > 0
     : acceptableQuestions.length > 0;
   // 服务端按假设/风险字段 diff 计算；客户端 flag+ledger 作为兜底（旧后端/开关读取失败）。
-  const needsScopeAck = Boolean(state.scope_ack_required)
-    || scopeAckRequired(ledgerFlags, state.ledger);
+  const needsScopeAck = Boolean(state.scope_ack_required);
   const scopeAckBlocked = confirmBlockedByScopeAck(needsScopeAck, ackScope);
 
   const parseDraft = (): IntentBrief | null => {
@@ -485,10 +451,8 @@ export function IntentBriefCard({
         </div>
       </div>
 
-      <ClarificationLedgerPanel flags={ledgerFlags} ledger={ledger} />
-
-      {/* #352：strict 未覆盖警告不随摘要开关回退；面板开启时由面板展示。 */}
-      {active && !ledgerEnabled && (
+      {/* 澄清问答在会话里可见；简报卡只保留可操作的 strict 警告与范围确认。 */}
+      {active && (
         <CoverageWarningNotice
           warnings={visibleCoverageWarnings(state.ledger)} />
       )}

@@ -1,16 +1,9 @@
 /**
- * 澄清记录（Clarification Ledger）读模型与开关投影（#348）。
+ * 澄清记录（Clarification Ledger）读模型（#348）。
  *
- * 只做纯函数：开关判定与展示文案；不依赖 React，便于 node 环境测试。
- * 后端写入始终开启，`clarify_ledger_ui` 只控制任务详情里的摘要展示。
+ * 后端是唯一记录源；前端只保留确认前需要的可操作投影（strict 覆盖警告、
+ * 假设/风险范围确认），不再展示整份问答记录。
  */
-
-export const CLARIFY_LEDGER_UI_FLAG = "clarify_ledger_ui";
-
-export type FlagList =
-  | ReadonlyArray<{ key: string; value: boolean }>
-  | null
-  | undefined;
 
 export interface ClarificationLedgerOption {
   key: string;
@@ -132,25 +125,6 @@ export interface ClarificationLedger {
   truncated?: boolean;
 }
 
-/** 默认关闭：只有显式开启且值为 true 时才展示摘要。 */
-export function clarifyLedgerUiEnabled(flags: FlagList): boolean {
-  return Boolean(flags?.some(
-    (flag) => flag.key === CLARIFY_LEDGER_UI_FLAG && flag.value));
-}
-
-/**
- * #351：澄清期间 assumptions/risks 有字段变化时，确认前需要显式确认范围影响。
- * flag 关闭时永远不需要，确认流程与 #351 之前一致；与开放问题勾选相互独立。
- */
-export function scopeAckRequired(
-  flags: FlagList,
-  summary: ClarificationLedgerSummary | null | undefined,
-): boolean {
-  if (!clarifyLedgerUiEnabled(flags)) return false;
-  return ((summary?.assumption_changes ?? 0)
-    + (summary?.risk_changes ?? 0)) > 0;
-}
-
 /** 确认按钮是否应因「范围影响」未勾选而禁用。 */
 export function confirmBlockedByScopeAck(
   required: boolean,
@@ -159,39 +133,7 @@ export function confirmBlockedByScopeAck(
   return required && !acknowledged;
 }
 
-/** 「推荐：A. 甲」；没有推荐项时返回空串。 */
-export function recommendedLabel(
-  question: ClarificationLedgerQuestion,
-): string {
-  const key = question.recommended;
-  if (!key) return "";
-  const option = (question.options ?? []).find((item) => item.key === key);
-  return option ? `${key}. ${option.text}` : key;
-}
-
-/** 「B. 乙」：该题已关联的回答选项；未回答或 unlinked 时返回空串。 */
-export function chosenLabel(
-  question: ClarificationLedgerQuestion,
-): string {
-  const answer = question.answer;
-  if (!answer || answer.unlinked) return "";
-  const key = answer.chosen_option;
-  if (!key) return "";
-  const option = (question.options ?? []).find((item) => item.key === key);
-  return option ? `${key}. ${option.text}` : key;
-}
-
-/** 推荐采纳结果：已采纳/未采纳；无推荐或无选择时返回空串。 */
-export function acceptanceLabel(
-  question: ClarificationLedgerQuestion,
-): string {
-  const accepted = question.answer?.accepted_recommendation;
-  if (accepted === null || accepted === undefined) return "";
-  return accepted ? "已采纳推荐" : "未采纳推荐";
-}
-
-// 维度覆盖（#352）与简报字段（#350）各自使用独立标签：维度警告沿用紧凑
-// 的「验收」，简报字段展示保持既有「验收标准」文案。
+// 维度覆盖（#352）使用紧凑标签；未知值原样返回。
 const DIMENSION_LABELS: Record<string, string> = {
   goal: "目标",
   true_intent: "真实意图",
@@ -210,54 +152,13 @@ export function coverageWarningLabel(dimension: string): string {
 }
 
 /**
- * strict 任务的未覆盖维度警告独立于 `clarify_ledger_ui`：确认面始终能看到
- * 「哪些方面没问」，开关只控制摘要面板本身。非 strict 任务后端返回空数组。
+ * strict 任务的未覆盖维度警告：问答记录不在简报卡展示，因此确认前只需要
+ * 看到「哪些方面没问」。非 strict 任务后端返回空数组。
  */
 export function visibleCoverageWarnings(
   summary: ClarificationLedgerSummary | null | undefined,
 ): string[] {
   return summary?.coverage_warnings ?? [];
-}
-
-const BRIEF_FIELD_LABELS: Record<string, string> = {
-  goal: "目标",
-  true_intent: "真实意图",
-  non_goals: "非目标",
-  constraints: "约束",
-  acceptance: "验收标准",
-  assumptions: "假设",
-  open_questions: "开放问题",
-  risks: "风险",
-  weight: "强度",
-  plan_shape: "形态",
-  weight_rationale: "强度理由",
-  plan_shape_rationale: "形态理由",
-};
-
-/** 简报字段中文名；未知字段回退为原始字段名。 */
-export function briefFieldLabel(field: string): string {
-  return BRIEF_FIELD_LABELS[field] ?? field;
-}
-
-/** assumptions/risks 需要单独可见（确认前核对影响）。 */
-export function isSensitiveBriefField(field: string): boolean {
-  return field === "assumptions" || field === "risks";
-}
-
-/** 字段变化类型：新增/删除/修改。 */
-export function briefChangeTypeLabel(change: ClarificationBriefDelta): string {
-  if (change.change_type === "added") return "新增";
-  if (change.change_type === "removed") return "删除";
-  return "修改";
-}
-
-/** 前后值展示：列表用「；」连接，空值显示「（空）」。 */
-export function briefValueText(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "（空）";
-  if (Array.isArray(value)) {
-    return value.length ? value.map((item) => String(item)).join("；") : "（空）";
-  }
-  return String(value);
 }
 
 /**
@@ -281,8 +182,3 @@ export function resolveQuestionIds(
   });
 }
 
-/** 推荐采纳率：0–1 转百分比；没有做出选择时显示「—」。 */
-export function formatAcceptanceRate(rate: number | null | undefined): string {
-  if (rate === null || rate === undefined) return "—";
-  return `${Math.round(rate * 100)}%`;
-}
