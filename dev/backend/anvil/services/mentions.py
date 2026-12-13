@@ -57,7 +57,7 @@ _TRANSITIONS: dict[str, frozenset[str]] = {
 _ALLOWED_INTENT_FLAGS = frozenset({
     "slice_key", "decision_id", "reply_to", "step_id", "run_id", "clarify",
     "need_reply", "notify", "park", "decision", "context", "event",
-    "question_block",
+    "question_block", "answers", "free_text",
 })
 
 

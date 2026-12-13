@@ -259,7 +259,9 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             decision: bool = False,
             context: mention_intent.MentionContext | str | None = None,
             event: str | None = None,
-            question_block: mention_intent.QuestionBlock | None = None) -> dict:
+            question_block: mention_intent.QuestionBlock | None = None,
+            answers: list[dict] | None = None,
+            free_text: str | None = None) -> dict:
     """向目标（如 `human`）发起 @提及。
 
     ``@human`` 默认是**仅通知**（不需要回复、不进待办）。调用方用
@@ -315,6 +317,13 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
             clarification_service.record_question_round(
                 conn, tid, actor=role, message=message, run_id=run_id,
                 source_activity_id=int(activity["id"]))
+        # #349: human 的澄清回答与 mention 同一事务落库；结构化回答按题关联，
+        # 纯文本标 unlinked。澄清不在进行中时 wrapper 直接跳过。
+        elif role == "human" and target != "human":
+            from .. import clarification as clarification_service
+            clarification_service.record_human_answers(
+                conn, tid, target=target, answers=answers, free_text=free_text,
+                message=message, source_activity_id=int(activity["id"]))
     conn.commit()
     return get(conn, tid)
 

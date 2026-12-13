@@ -338,6 +338,19 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
     need_reply = bool(body.get("need_reply") or body.get("reply_required"))
     notify_only = bool(body.get("notify"))
     decision = bool(body.get("decision"))
+    # #349: 可选的逐题结构化回答；纯文本回答仍走 message。未知题号由后端
+    # 标 unlinked，不在这里猜测。
+    raw_answers = body.get("answers")
+    if raw_answers is not None:
+        if not isinstance(raw_answers, list) or not all(
+                isinstance(item, dict) for item in raw_answers):
+            raise HTTPException(
+                status_code=400,
+                detail="answers must be a list of objects")
+    answers = raw_answers
+    free_text = body.get("free_text")
+    if free_text is not None and not isinstance(free_text, str):
+        raise HTTPException(status_code=400, detail="free_text must be a string")
     if notify_only and (need_reply or decision):
         raise HTTPException(
             status_code=400,
@@ -481,6 +494,8 @@ def mention_task(tid: str, body: dict, request: Request, conn=Depends(get_db), a
         "park": park,
         "decision": decision,
         "question_block": question_block,
+        "answers": answers,
+        "free_text": free_text,
     }
     try:
         if thread_reply:

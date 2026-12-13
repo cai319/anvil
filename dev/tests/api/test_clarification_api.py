@@ -887,6 +887,96 @@ async def test_duplicate_delivery_in_same_run_is_idempotent(client, seeded, app)
     assert len(ledger["rounds"]) == 1
 
 
+async def test_structured_answer_links_choice_and_acceptance(client, seeded):
+    tid = await _create_task(client, "T-ANSWER")
+    await _dispatch(client, tid)
+    await _post_cindy_questions(client, tid, _LEDGER_MARKER)
+
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "回答：A",
+              "answers": [{"question_id": "scope", "option": "A"}]})
+    assert r.status_code == 200, r.text
+
+    state = (await client.get(
+        f"{API}/tasks/{tid}/clarification", headers=human_headers())).json()
+    assert state["ledger"]["answered"] == 1
+    assert state["ledger"]["unanswered"] == 0
+    assert state["ledger"]["recommendations_accepted"] == 1
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    [question] = ledger["rounds"][0]["questions"]
+    assert question["answer"]["chosen_option"] == "A"
+    assert question["answer"]["accepted_recommendation"] is True
+    assert question["answer"]["unlinked"] is False
+
+
+async def test_free_text_answer_is_unlinked(client, seeded):
+    tid = await _create_task(client, "T-ANSWER-TEXT")
+    await _dispatch(client, tid)
+    await _post_cindy_questions(client, tid, _LEDGER_MARKER)
+
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "我觉得直接用 PostgreSQL"})
+    assert r.status_code == 200, r.text
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["summary"]["answered"] == 0
+    assert ledger["summary"]["unanswered"] == 1
+    assert ledger["summary"]["unlinked"] == 1
+    assert ledger["rounds"][0]["questions"][0]["answer"] is None
+    [unlinked] = ledger["rounds"][0]["unlinked_answers"]
+    assert unlinked["unlinked"] is True
+    assert "PostgreSQL" in unlinked["free_text"]
+
+
+async def test_partial_answers_leave_other_question_unanswered(client, seeded):
+    tid = await _create_task(client, "T-ANSWER-PART")
+    await _dispatch(client, tid)
+    two = (
+        "```anvil-questions\n"
+        '{"questions":['
+        '{"id":"scope","text":"范围？",'
+        '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+        '"recommend":"A"},'
+        '{"id":"stack","text":"技术栈？",'
+        '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
+        '"recommend":"C"}'
+        "]}\n```")
+    await _post_cindy_questions(client, tid, two)
+
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "回答：B",
+              "answers": [{"question_id": "scope", "option": "B"}]})
+    assert r.status_code == 200, r.text
+
+    ledger = (await client.get(
+        f"{API}/tasks/{tid}/clarification/ledger",
+        headers=human_headers())).json()
+    assert ledger["summary"]["questions"] == 2
+    assert ledger["summary"]["answered"] == 1
+    assert ledger["summary"]["unanswered"] == 1
+    assert ledger["summary"]["recommendations_accepted"] == 0
+    first, second = ledger["rounds"][0]["questions"]
+    assert first["answer"]["accepted_recommendation"] is False
+    assert second["answer"] is None
+
+
+async def test_invalid_answers_payload_is_rejected(client, seeded):
+    tid = await _create_task(client, "T-ANSWER-BAD")
+    await _dispatch(client, tid)
+    r = await client.post(
+        f"{API}/tasks/{tid}/mention", headers=human_headers(),
+        json={"target": "cindy", "message": "x", "answers": "not-a-list"})
+    assert r.status_code == 400, r.text
+
+
 async def test_clarification_ledger_read_is_task_scoped(client, seeded, app):
     tid_a = await _create_task(client, "T-LEDGER-A")
     await _dispatch(client, tid_a)

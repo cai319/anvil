@@ -17,6 +17,16 @@ export interface ClarificationLedgerOption {
   text: string;
 }
 
+export interface ClarificationLedgerAnswer {
+  question_id?: string | null;
+  chosen_option?: string | null;
+  free_text?: string | null;
+  accepted_recommendation?: boolean | null;
+  unlinked?: boolean;
+  source_activity_id?: number | null;
+  created_at?: string | null;
+}
+
 export interface ClarificationLedgerQuestion {
   question_id: string;
   ordinal: number;
@@ -25,6 +35,8 @@ export interface ClarificationLedgerQuestion {
   options: ClarificationLedgerOption[];
   recommended?: string | null;
   why?: string | null;
+  /** 已关联回答；未回答时为 null/undefined（绝不默认接受推荐）。 */
+  answer?: ClarificationLedgerAnswer | null;
 }
 
 export interface ClarificationLedgerRound {
@@ -35,6 +47,8 @@ export interface ClarificationLedgerRound {
   diagnostic?: string | null;
   created_at?: string | null;
   questions: ClarificationLedgerQuestion[];
+  /** 无法逐题归因的补充/自由文本回答（unlinked）。 */
+  unlinked_answers?: ClarificationLedgerAnswer[];
 }
 
 export interface ClarificationLedgerSummary {
@@ -43,6 +57,12 @@ export interface ClarificationLedgerSummary {
   questions: number;
   has_records: boolean;
   max_rounds?: number | null;
+  answered?: number;
+  unanswered?: number;
+  unlinked?: number;
+  recommended_questions?: number;
+  recommendations_answered?: number;
+  recommendations_accepted?: number;
 }
 
 export interface ClarificationLedger {
@@ -66,4 +86,25 @@ export function recommendedLabel(
   if (!key) return "";
   const option = (question.options ?? []).find((item) => item.key === key);
   return option ? `${key}. ${option.text}` : key;
+}
+
+/** 「B. 乙」：该题已关联的回答选项；未回答或 unlinked 时返回空串。 */
+export function chosenLabel(
+  question: ClarificationLedgerQuestion,
+): string {
+  const answer = question.answer;
+  if (!answer || answer.unlinked) return "";
+  const key = answer.chosen_option;
+  if (!key) return "";
+  const option = (question.options ?? []).find((item) => item.key === key);
+  return option ? `${key}. ${option.text}` : key;
+}
+
+/** 推荐采纳结果：已采纳/未采纳；无推荐或无选择时返回空串。 */
+export function acceptanceLabel(
+  question: ClarificationLedgerQuestion,
+): string {
+  const accepted = question.answer?.accepted_recommendation;
+  if (accepted === null || accepted === undefined) return "";
+  return accepted ? "已采纳推荐" : "未采纳推荐";
 }

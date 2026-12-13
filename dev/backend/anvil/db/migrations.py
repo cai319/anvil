@@ -2294,10 +2294,12 @@ def _migrate_clarification_v1(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_clarification_ledger_v1(conn: sqlite3.Connection) -> None:
-    """#348 澄清记录：轮次与问题持久化（幂等建表，不升 SCHEMA_VERSION）。
+    """澄清记录：轮次、问题与结构化回答（幂等建表，不升 SCHEMA_VERSION）。
 
-    v1 只建 rounds/questions 两张表；回答（answers）与简报变化（brief deltas）
-    由后续 ticket 追加新表，引用这里的 ``round_id`` / ``question_id``，不改本表。
+    #348 建 rounds/questions；#349 追加 answers，引用 ``round_id`` /
+    ``question_id``，不改前两张表。回答幂等键 ``(source_activity_id,
+    answer_key)``：已关联题用 ``q:<question_id>``，无法关联的自由文本/未知题
+    用 ``u:<n>``，重复投递不新增行。``unlinked=1`` 表示无法逐题归因。
     """
     conn.execute("""
         CREATE TABLE IF NOT EXISTS clarification_rounds (
@@ -2343,6 +2345,29 @@ def _migrate_clarification_ledger_v1(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_clarification_questions_round "
         "ON clarification_questions(round_id, ordinal)")
+    # #349 结构化回答：一行对应「一题的一次选择」或一条无法关联的自由文本。
+    # ``answer_key`` 是消息内的幂等键（已关联 q:<id>，未关联 u:<ordinal>）。
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS clarification_answers (
+            id                     TEXT PRIMARY KEY,
+            task_id                TEXT NOT NULL,
+            round_id               TEXT,
+            question_id            TEXT,
+            answer_key             TEXT NOT NULL,
+            chosen_option          TEXT,
+            free_text              TEXT,
+            source_activity_id     INTEGER,
+            accepted_recommendation INTEGER,
+            unlinked               INTEGER NOT NULL DEFAULT 0,
+            created_at             TEXT NOT NULL,
+            UNIQUE (source_activity_id, answer_key)
+        )""")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_answers_task "
+        "ON clarification_answers(task_id, created_at)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_clarification_answers_round "
+        "ON clarification_answers(round_id, question_id)")
     conn.commit()
 
 

@@ -788,6 +788,8 @@ def test_valid_question_batch_records_one_round_and_questions(conn):
         "options": [{"key": "A", "text": "甲"}, {"key": "B", "text": "乙"}],
         "recommended": "A",
         "why": "先定边界",
+        # #349：读模型为每题附带已关联回答（未回答时为 None）。
+        "answer": None,
     }]
     # Clarification state carries the lightweight summary.
     assert clarification.get_state(conn, "T1")["ledger"]["rounds"] == 1
@@ -883,3 +885,140 @@ def test_tasks_without_records_fall_back_to_derived_count(conn):
 
     assert _ledger(conn)["summary"]["has_records"] is False
     assert clarification.get_state(conn, "T1")["round"] == 2
+
+
+# ---- #349 结构化回答：选择归因、未回答与 unlinked ---------------------------
+
+_LEDGER_TWO = (
+    "```anvil-questions\n"
+    '{"questions":['
+    '{"id":"scope","text":"范围？",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+    '"recommend":"A","why":"先定边界"},'
+    '{"id":"stack","text":"技术栈？",'
+    '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
+    '"recommend":"C"}'
+    "]}\n```")
+
+
+def _ask(conn, message: str = _LEDGER_MARKER, run_id: str = "run-1") -> None:
+    tasks.mention(conn, "T1", "cindy", "human", message, run_id=run_id)
+
+
+def _answer(conn, message: str = "回答", **kwargs) -> None:
+    tasks.mention(conn, "T1", "human", "cindy", message, **kwargs)
+
+
+def test_structured_answer_records_choice_and_acceptance(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    _answer(conn, answers=[{"question_id": "scope", "option": "A"}])
+
+    ledger = _ledger(conn)
+    summary = ledger["summary"]
+    assert summary["answered"] == 1
+    assert summary["unanswered"] == 0
+    assert summary["unlinked"] == 0
+    assert summary["recommended_questions"] == 1
+    assert summary["recommendations_answered"] == 1
+    assert summary["recommendations_accepted"] == 1
+    [question] = ledger["rounds"][0]["questions"]
+    assert question["answer"] == {
+        "question_id": "scope",
+        "chosen_option": "A",
+        "free_text": None,
+        "accepted_recommendation": True,
+        "unlinked": False,
+        "source_activity_id": question["answer"]["source_activity_id"],
+        "created_at": question["answer"]["created_at"],
+    }
+
+
+def test_partial_answers_leave_unselected_question_unanswered(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _LEDGER_TWO)
+    # 只回答第一题，且选择非推荐项 B。
+    _answer(conn, answers=[{"question_id": "scope", "option": "B"}])
+
+    ledger = _ledger(conn)
+    summary = ledger["summary"]
+    assert summary["questions"] == 2
+    assert summary["answered"] == 1
+    assert summary["unanswered"] == 1
+    assert summary["recommendations_answered"] == 1
+    assert summary["recommendations_accepted"] == 0
+    first, second = ledger["rounds"][0]["questions"]
+    assert first["answer"]["chosen_option"] == "B"
+    assert first["answer"]["accepted_recommendation"] is False
+    # 未选中的题绝不默认成“接受推荐”。
+    assert second["answer"] is None
+    assert second["recommended"] == "C"
+
+
+def test_free_text_only_answer_is_unlinked_not_guessed(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    _answer(conn, "我觉得用 PostgreSQL，范围先按最小可用来")
+
+    ledger = _ledger(conn)
+    summary = ledger["summary"]
+    assert summary["answered"] == 0
+    assert summary["unanswered"] == 1
+    assert summary["unlinked"] == 1
+    assert ledger["rounds"][0]["questions"][0]["answer"] is None
+    [unlinked] = ledger["rounds"][0]["unlinked_answers"]
+    assert unlinked["unlinked"] is True
+    assert "PostgreSQL" in unlinked["free_text"]
+
+
+def test_unknown_question_id_is_marked_unlinked(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    _answer(conn, answers=[
+        {"question_id": "does-not-exist", "option": "A", "text": "补充"}])
+
+    ledger = _ledger(conn)
+    assert ledger["summary"]["answered"] == 0
+    assert ledger["summary"]["unlinked"] == 1
+    assert ledger["rounds"][0]["questions"][0]["answer"] is None
+
+
+def test_duplicate_answer_delivery_is_idempotent(conn):
+    """同一来源消息重复投递只记一条回答。"""
+    from anvil.services import clarification_ledger
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    for _ in range(2):
+        result = clarification_ledger.record_answers(
+            conn, "T1",
+            answers=[{"question_id": "scope", "option": "A"}],
+            source_activity_id=999)
+    conn.commit()
+    assert result["recorded"] == 0
+    ledger = _ledger(conn)
+    assert ledger["summary"]["answered"] == 1
+    # 仍只有一行已关联回答。
+    count = conn.execute(
+        "SELECT COUNT(*) AS n FROM clarification_answers WHERE task_id='T1'"
+    ).fetchone()["n"]
+    assert count == 1
+
+
+def test_free_text_supplement_with_structured_choice(conn):
+    """有结构化选择时，补充文本单独记 unlinked，不摊派给某题。"""
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    _answer(conn, answers=[{"question_id": "scope", "option": "A"}],
+            free_text="另外注意多租户隔离")
+
+    ledger = _ledger(conn)
+    assert ledger["summary"]["answered"] == 1
+    assert ledger["summary"]["unlinked"] == 1
+    [unlinked] = ledger["rounds"][0]["unlinked_answers"]
+    assert unlinked["free_text"] == "另外注意多租户隔离"

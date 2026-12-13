@@ -39,6 +39,22 @@ class ClarificationLedgerSummaryOut(ApiModel):
     questions: int = 0
     has_records: bool = False
     max_rounds: int | None = None
+    answered: int = 0
+    unanswered: int = 0
+    unlinked: int = 0
+    recommended_questions: int = 0
+    recommendations_answered: int = 0
+    recommendations_accepted: int = 0
+
+
+class ClarificationAnswerOut(ApiModel):
+    question_id: str | None = None
+    chosen_option: str | None = None
+    free_text: str | None = None
+    accepted_recommendation: bool | None = None
+    unlinked: bool = False
+    source_activity_id: int | None = None
+    created_at: str | None = None
 
 
 class ClarificationQuestionOut(ApiModel):
@@ -49,6 +65,7 @@ class ClarificationQuestionOut(ApiModel):
     options: list[dict] = Field(default_factory=list)
     recommended: str | None = None
     why: str | None = None
+    answer: ClarificationAnswerOut | None = None
 
 
 class ClarificationRoundOut(ApiModel):
@@ -59,6 +76,8 @@ class ClarificationRoundOut(ApiModel):
     diagnostic: str | None = None
     created_at: str | None = None
     questions: list[ClarificationQuestionOut] = Field(default_factory=list)
+    unlinked_answers: list[ClarificationAnswerOut] = Field(
+        default_factory=list)
 
 
 class ClarificationLedgerOut(ApiModel):
