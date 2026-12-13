@@ -853,6 +853,51 @@ def test_ledger_failure_rolls_back_mention(conn, monkeypatch):
     assert count == 0
 
 
+def test_round_projection_rolls_back_with_the_mention(conn, monkeypatch):
+    """The mention transaction owns the commit: a later failure rolls back the
+    staged round projection and ledger rows with the mention."""
+    _task(conn)
+    clarification.start(conn, "T1")
+    original = clarification.record_question_round
+
+    def _fail_after_round(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError("failure after round projection")
+
+    monkeypatch.setattr(
+        clarification, "record_question_round", _fail_after_round)
+    with pytest.raises(RuntimeError):
+        tasks.mention(
+            conn, "T1", "cindy", "human", _LEDGER_MARKER, run_id="run-x")
+    conn.rollback()
+    mention_count = conn.execute(
+        "SELECT COUNT(*) AS n FROM activities WHERE task_id='T1' "
+        "AND kind='mention'").fetchone()["n"]
+    assert mention_count == 0
+    projection = conn.execute(
+        "SELECT clarification_round FROM tasks WHERE id='T1'").fetchone()
+    assert projection["clarification_round"] == 0
+    round_count = conn.execute(
+        "SELECT COUNT(*) AS n FROM clarification_rounds WHERE task_id='T1'"
+    ).fetchone()["n"]
+    assert round_count == 0
+
+
+def test_mention_owner_persists_the_round_projection(conn):
+    """The owning mention caller commits the staged projection exactly once."""
+    _task(conn)
+    clarification.start(conn, "T1")
+    tasks.mention(conn, "T1", "cindy", "human", _LEDGER_MARKER, run_id="run-1")
+    conn.rollback()  # the mention caller already committed
+    projection = conn.execute(
+        "SELECT clarification_round FROM tasks WHERE id='T1'").fetchone()
+    assert projection["clarification_round"] == 1
+    round_count = conn.execute(
+        "SELECT COUNT(*) AS n FROM clarification_rounds WHERE task_id='T1'"
+    ).fetchone()["n"]
+    assert round_count == 1
+
+
 def test_recorded_round_count_is_authoritative_for_must_conclude(conn, tmp_path):
     """有记录时轮次以 ledger 为准，不再看聊天里的派生轮次。"""
     from anvil.services import clarification_ledger
