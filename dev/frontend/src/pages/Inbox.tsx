@@ -8,7 +8,11 @@ import {
   type RoleSuggestionOutcome,
 } from "../api/client";
 import { queries } from "../queries";
-import { isIssueBoardConflict, parseRevisionConflict } from "../api/errors";
+import {
+  isIssueBoardConflict,
+  isTaskReviewStateConflict,
+  parseRevisionConflict,
+} from "../api/errors";
 import { loadPhase } from "../loadState";
 import { useLiveRefresh } from "../useLiveRefresh";
 import { avatarColor } from "../avatarColor";
@@ -183,6 +187,10 @@ export function Inbox() {
         // 最终评审被问题板闸门拦住：给出可操作入口，而不是抛原始 409。
         setBoardBlock(taskId);
         await refresh();
+      } else if (taskId && isTaskReviewStateConflict(e)) {
+        // 任务已被另一入口通过/收口：这是状态推进，刷新收件箱而不是报错。
+        setNotice("该任务已不在待评审状态，收件箱已刷新");
+        await refresh();
       } else {
         setError(String(e));
       }
@@ -295,7 +303,8 @@ export function Inbox() {
               onClick={() => act(it.id, () => api.reviewTask(it.task_id!, true),
                 it.task_id ?? undefined)}>通过</button>
             <button className="small danger" disabled={disabled}
-              onClick={() => act(it.id, () => api.reviewTask(it.task_id!, false))}>驳回</button>
+              onClick={() => act(it.id, () => api.reviewTask(it.task_id!, false),
+                it.task_id ?? undefined)}>驳回</button>
             <a className="small" href={taskDeliverablesHref(it.task_id!)}>查看交付件</a>
             <a className="small" href={`/tasks/${it.task_id}`}>看详情</a>
           </>

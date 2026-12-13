@@ -8,7 +8,11 @@ import {
   type WorkflowSlices, type WorkflowStep,
 } from "../../api/client";
 import { queries } from "../../queries";
-import { isNotFound, parseRevisionConflict } from "../../api/errors";
+import {
+  isNotFound,
+  isTaskReviewStateConflict,
+  parseRevisionConflict,
+} from "../../api/errors";
 import { isPageVisible, useLiveRefresh } from "../../useLiveRefresh";
 import {
   buildTaskRefreshPlan, isTerminalTaskStatus, refreshCadence,
@@ -575,6 +579,10 @@ export function useTaskDetailData(id: string) {
       if (notice) {
         // 修订 409 是页面内可恢复的状态提示；其他错误仍走整页错误。
         setRevisionNotice(notice);
+        await Promise.all([refresh(), refreshDrafts(), refreshWorkflow()]);
+      } else if (isTaskReviewStateConflict(e)) {
+        // 任务已被另一入口通过/收口：刷新页面状态，不把重复评审显示成失败。
+        setRevisionNotice("该任务已不在待评审状态，页面已刷新");
         await Promise.all([refresh(), refreshDrafts(), refreshWorkflow()]);
       } else {
         setError(String(e));

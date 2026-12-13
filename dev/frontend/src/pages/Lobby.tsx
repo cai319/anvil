@@ -19,6 +19,7 @@ import { PageHeader } from "../components/ui";
 import { globalRoleState, type StatusTone } from "../roleStatus";
 import { TASK_STATUS_META, runStatusLabel } from "../statusPresentation";
 import { isTaskCardDraggable, lobbyColumnFor } from "../awaitingHuman";
+import { isTaskReviewStateConflict } from "../api/errors";
 import {
   TASK_STATUSES,
   type RunStatus,
@@ -307,7 +308,12 @@ export function Lobby() {
       await fn();
       await refresh();
     } catch (e) {
-      setError(String(e));
+      if (isTaskReviewStateConflict(e)) {
+        // 任务已从 in_review 推进（重复评审/另一入口已通过）：刷新看板即可。
+        await refresh();
+      } else {
+        setError(String(e));
+      }
     } finally {
       setBusy(null);
     }
