@@ -256,6 +256,55 @@ def test_promote_candidate_applies_card_and_creates_active_version(tmp_path):
         conn.close()
 
 
+def test_promote_candidate_commits_once_and_rolls_back_on_failure(
+        tmp_path, monkeypatch):
+    """v1.86: edits/snapshot/status/todo close share one transaction."""
+    conn = db.connect(str(tmp_path / "promote-tx.db"))
+    try:
+        _seed(conn)
+        base = role_space.snapshot(
+            conn, "rsi-role", kind="evolution", source="baseline",
+            status="active")
+        cand = proposals.create_candidate(
+            conn, "rsi-role", cycle_id="C-1", edits=[_edit()],
+            tier="autonomous", base_version=base["version"])
+        proposals.transition_candidate(conn, cand["id"], "pending")
+        _promote_eval(conn, cand["id"])
+        versions_before = {
+            row["version"] for row in role_space.list_versions(
+                conn, "rsi-role", kind="evolution")}
+
+        original = proposals.mark_applied
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("simulated failure after snapshot")
+
+        monkeypatch.setattr(proposals, "mark_applied", boom)
+        with pytest.raises(RuntimeError, match="simulated failure"):
+            rsi.promote_candidate(conn, cand["id"], actor="human")
+
+        # The whole promotion rolled back: no new version, candidate pending.
+        assert {row["version"] for row in role_space.list_versions(
+            conn, "rsi-role", kind="evolution")} == versions_before
+        row = conn.execute(
+            "SELECT status, applied_version FROM proposals WHERE id=?",
+            (cand["id"],)).fetchone()
+        assert row["status"] == "pending"
+        assert row["applied_version"] is None
+
+        # A retry converges on the same content and completes the promotion.
+        monkeypatch.setattr(proposals, "mark_applied", original)
+        version = rsi.promote_candidate(conn, cand["id"], actor="human")
+        assert version["status"] == "active"
+        row = conn.execute(
+            "SELECT status, applied_version FROM proposals WHERE id=?",
+            (cand["id"],)).fetchone()
+        assert row["status"] == "applied"
+        assert row["applied_version"] == version["version"]
+    finally:
+        conn.close()
+
+
 def test_candidate_version_uses_base_not_working_set(tmp_path):
     conn = db.connect(str(tmp_path / "cand-version.db"))
     try:

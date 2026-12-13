@@ -823,7 +823,7 @@ def candidate_version_snapshot(conn: sqlite3.Connection, candidate_id: str, *,
 def _write_card(conn: sqlite3.Connection, role: str, path: str, content: str,
                 *, cycle_id: str | None, title: str | None = None,
                 tldr: str | None = None, fields: dict | None = None,
-                kind: str = "personal_lesson") -> None:
+                kind: str = "personal_lesson", commit: bool = True) -> None:
     """Write an RSI-owned experience card through the shared learning intake.
 
     - Paths must stay under ``notes/memory/cards/`` and must not clobber a
@@ -865,20 +865,22 @@ def _write_card(conn: sqlite3.Connection, role: str, path: str, content: str,
             "UPDATE notes SET updated_at=?, source_cycle_id=?, "
             "last_modified_by='rsi' WHERE role_slug=? AND path=?",
             (now_iso(), cycle_id, role, duplicate["path"]))
-        conn.commit()
+        if commit:
+            conn.commit()
         return
     memory.write_note(
         conn, role, db_path, content,
         kind=kind, scope="role", mode="replace", source="rsi",
         status="active", title=clean_title or None, tldr=clean_tldr or None,
-        fields=fields, updated_at=now_iso(),
+        fields=fields, updated_at=now_iso(), commit=commit,
     )
     conn.execute(
         "UPDATE notes SET origin='rsi', source_cycle_id=?, "
         "last_modified_by='rsi', content_hash=? "
         "WHERE role_slug=? AND path=?",
         (cycle_id, fp, role, db_path))
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 _STRATEGY_RE = re.compile(
@@ -887,13 +889,14 @@ _STRATEGY_RE = re.compile(
 
 
 def _apply_edit(conn: sqlite3.Connection, role: str, edit: dict,
-                *, cycle_id: str | None) -> None:
+                *, cycle_id: str | None, commit: bool = True) -> None:
     from . import role_space
     home = role_space.role_home(role)
     target = edit["target"]
     content = str(edit.get("content_md") or "").strip()
     if target == "memory_card":
-        _write_card(conn, role, edit["path"], content, cycle_id=cycle_id)
+        _write_card(conn, role, edit["path"], content, cycle_id=cycle_id,
+                    commit=commit)
     elif target == "playbook":
         role_space._write_role_file(home, edit["path"], content.encode("utf-8"))
     elif target == "principles":
@@ -1052,37 +1055,48 @@ def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
         raise ValueError("candidate evaluation verdict is not promote")
     # #342: a promote verdict is only valid for the digests it measured.
     _verify_approval_digests(conn, candidate, eval_row)
-    for edit in edits:
-        _apply_edit(conn, candidate["role_slug"], edit,
-                    cycle_id=candidate.get("cycle_id"))
-    active = next((x for x in role_space.list_versions(
-        conn, candidate["role_slug"], kind="evolution", status="active")), None)
-    parent = candidate.get("base_version") or (
-        active["version"] if active else None)
-    row = conn.execute(
-        "SELECT definition_json FROM roles WHERE slug=?",
-        (candidate["role_slug"],)).fetchone()
-    definition = json.loads(row["definition_json"] or "{}") if row else {}
-    version = role_space.snapshot(
-        conn, candidate["role_slug"], kind="evolution", source="rsi_promote",
-        status="active", parent_version=parent, charter_definition=definition,
-        eval_run_id=candidate.get("eval_id"), note=f"candidate:{candidate_id}")
-    conn.execute(
-        "UPDATE role_versions SET origin_candidate_id=?, promoted_at=?, "
-        "promoted_by=? WHERE slug=? AND version=?",
-        (candidate_id, now_iso(), actor, candidate["role_slug"],
-         version["version"]))
-    conn.commit()
-    proposals.mark_applied(conn, candidate_id, version["version"], decided_by=actor)
-    from . import human_todo_sources
-    human_todo_sources.close(
-        conn, "rsi_candidate", object_id=candidate_id, action="approve",
-        by=actor, note="rsi_promoted")
-    ledger.emit(
-        conn, "rsi.candidate_applied", actor_type="human", actor=actor,
-        payload={"role": candidate["role_slug"], "candidate_id": candidate_id,
-                 "version": version["version"]})
-    conn.commit()
+    # v1.86: apply edits, snapshot, candidate status and todo closure in one
+    # transaction. Every helper below accepts ``commit=False``; the only
+    # commit is the one at the end. Role-home file writes are validated before
+    # the first write and are content-idempotent, so a retry after a DB failure
+    # converges instead of duplicating.
+    try:
+        for edit in edits:
+            _apply_edit(conn, candidate["role_slug"], edit,
+                        cycle_id=candidate.get("cycle_id"), commit=False)
+        active = next((x for x in role_space.list_versions(
+            conn, candidate["role_slug"], kind="evolution", status="active")), None)
+        parent = candidate.get("base_version") or (
+            active["version"] if active else None)
+        row = conn.execute(
+            "SELECT definition_json FROM roles WHERE slug=?",
+            (candidate["role_slug"],)).fetchone()
+        definition = json.loads(row["definition_json"] or "{}") if row else {}
+        version = role_space.snapshot(
+            conn, candidate["role_slug"], kind="evolution", source="rsi_promote",
+            status="active", parent_version=parent, charter_definition=definition,
+            eval_run_id=candidate.get("eval_id"),
+            note=f"candidate:{candidate_id}", commit=False)
+        conn.execute(
+            "UPDATE role_versions SET origin_candidate_id=?, promoted_at=?, "
+            "promoted_by=? WHERE slug=? AND version=?",
+            (candidate_id, now_iso(), actor, candidate["role_slug"],
+             version["version"]))
+        proposals.mark_applied(
+            conn, candidate_id, version["version"], decided_by=actor,
+            commit=False)
+        from . import human_todo_sources
+        human_todo_sources.close(
+            conn, "rsi_candidate", object_id=candidate_id, action="approve",
+            by=actor, note="rsi_promoted")
+        ledger.emit(
+            conn, "rsi.candidate_applied", actor_type="human", actor=actor,
+            payload={"role": candidate["role_slug"], "candidate_id": candidate_id,
+                     "version": version["version"]})
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     return version
 
 

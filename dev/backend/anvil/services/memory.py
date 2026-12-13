@@ -184,7 +184,7 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
                source_knowledge: list | None = None,
                status: str = "active",
                title: str | None = None, tldr: str | None = None,
-               fields: dict | None = None) -> dict:
+               fields: dict | None = None, commit: bool = True) -> dict:
     """写角色笔记：文件 + notes 索引 + notes_fts（触发器同步）。
 
     - path 必须是 notes/ 下的安全相对路径；
@@ -298,7 +298,8 @@ def write_note(conn: sqlite3.Connection, role: str, path: str, content: str,
         conn.execute(
             f"INSERT INTO notes ({columns}) VALUES ({placeholders})",
             values)
-    conn.commit()
+    if commit:
+        conn.commit()
     _invalidate_repo_catalog()
     row = conn.execute(
         "SELECT id, created_at FROM notes WHERE role_slug=? AND path=?",

@@ -405,11 +405,14 @@ def snapshot(conn: sqlite3.Connection, slug: str, *, kind: str,
              charter: str | None = None,
              eval_run_id: str | None = None,
              file_overrides: dict[str, bytes] | None = None,
-             force: bool = False) -> dict:
+             force: bool = False, commit: bool = True) -> dict:
     """Create an immutable role-space snapshot and its manifest/CAS blobs.
 
     Returns the version row plus `created` and `manifest_hash`. A no-op content
     hash returns the latest matching version with `created=False`.
+    ``commit=False`` stages every DB write in the caller's transaction so a
+    larger operation (for example RSI promotion) can commit exactly once; the
+    manifest/CAS files are written regardless and are idempotent by content.
     """
     if kind not in ("evolution", "config", PUBLISHED_KIND):
         raise ValueError(f"invalid kind: {kind}")
@@ -472,7 +475,8 @@ def snapshot(conn: sqlite3.Connection, slug: str, *, kind: str,
             # a dedupe hit from reviving a snapshot whose index rows were lost.
             _write_snapshot_knowledge(
                 conn, slug, int(existing["version"]), retrieval_rows)
-            conn.commit()
+            if commit:
+                conn.commit()
         d = _row_dict(existing)
         d["created"] = False
         d["manifest_hash"] = d.get("space_manifest_hash")
@@ -526,7 +530,8 @@ def snapshot(conn: sqlite3.Connection, slug: str, *, kind: str,
         # Same transaction as the version row and manifest: a published
         # snapshot never points at a missing retrieval index.
         _write_snapshot_knowledge(conn, slug, version, retrieval_rows)
-    conn.commit()
+    if commit:
+        conn.commit()
     created = conn.execute(
         "SELECT * FROM role_versions WHERE slug=? AND version=?",
         (slug, version)).fetchone()

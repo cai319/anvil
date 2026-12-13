@@ -162,7 +162,7 @@ def transition_candidate(conn: sqlite3.Connection, candidate_id: str,
 
 
 def mark_applied(conn: sqlite3.Connection, candidate_id: str, version: int,
-                 *, decided_by: str = "human") -> dict:
+                 *, decided_by: str = "human", commit: bool = True) -> dict:
     now = now_iso()
     cur = conn.execute(
         "UPDATE proposals SET status='applied', applied_version=?, decided_at=?, "
@@ -170,5 +170,6 @@ def mark_applied(conn: sqlite3.Connection, candidate_id: str, version: int,
         (version, now, decided_by, now, candidate_id))
     if cur.rowcount == 0:
         raise ConflictError("candidate is not pending/draft")
-    conn.commit()
+    if commit:
+        conn.commit()
     return get_candidate(conn, candidate_id)  # type: ignore[return-value]
