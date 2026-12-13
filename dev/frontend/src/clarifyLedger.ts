@@ -63,6 +63,39 @@ export interface ClarificationLedgerRound {
   brief_changes?: ClarificationBriefDelta[];
 }
 
+/** 推荐采纳指标：只统计做出选择的题，不做总分。 */
+export interface ClarificationRecommendedMetrics {
+  questions: number;
+  answered: number;
+  accepted: number;
+  declined: number;
+  /** 0–1；没有做出选择的题时为 null。 */
+  acceptance_rate: number | null;
+}
+
+/** 每轮变化的「不同简报字段」；同一字段多次变化只算一次。 */
+export interface ClarificationBriefRoundChanges {
+  round: number;
+  fields: string[];
+  count: number;
+}
+
+/** 任务级澄清指标（#354）：可解释计数，无总分/排行榜。 */
+export interface ClarificationMetrics {
+  task_id?: string;
+  rounds: number;
+  recorded_rounds?: number;
+  questions_by_dimension: Record<string, number>;
+  answered: number;
+  unanswered: number;
+  unlinked: number;
+  recommended: ClarificationRecommendedMetrics;
+  brief_changes_by_round: ClarificationBriefRoundChanges[];
+  unattached_brief_fields?: string[];
+  assumptions_at_confirmation: number | null;
+  risks_at_confirmation: number | null;
+}
+
 export interface ClarificationLedgerSummary {
   rounds: number;
   recorded_rounds?: number;
@@ -75,15 +108,20 @@ export interface ClarificationLedgerSummary {
   recommended_questions?: number;
   recommendations_answered?: number;
   recommendations_accepted?: number;
+  recommendations_declined?: number;
   /** 简报字段变化计数（#350），assumptions/risks 单独统计。 */
   brief_changes?: number;
   assumption_changes?: number;
   risk_changes?: number;
+  /** 任务级指标（#354）。 */
+  metrics?: ClarificationMetrics | null;
 }
 
 export interface ClarificationLedger {
   task_id: string;
   summary: ClarificationLedgerSummary;
+  /** 与 summary.metrics 相同；读接口顶层另给一份便于消费。 */
+  metrics?: ClarificationMetrics | null;
   rounds: ClarificationLedgerRound[];
   /** 没有当前轮次可归属的简报变化；只保留版本 diff。 */
   unattached_brief_changes?: ClarificationBriefDelta[];
@@ -166,5 +204,28 @@ export function briefValueText(value: unknown): string {
     return value.length ? value.map((item) => String(item)).join("；") : "（空）";
   }
   return String(value);
+}
+
+const DIMENSION_LABELS: Record<string, string> = {
+  goal: "目标",
+  true_intent: "真实意图",
+  non_goals: "非目标",
+  constraints: "约束",
+  acceptance: "验收",
+  assumptions: "假设",
+  risks: "风险",
+  delivery_basis: "交付依据",
+  other: "其他",
+};
+
+/** 澄清维度中文名；未知维度回退为原始键。 */
+export function dimensionLabel(dimension: string): string {
+  return DIMENSION_LABELS[dimension] ?? dimension;
+}
+
+/** 推荐采纳率：0–1 转百分比；没有做出选择时显示「—」。 */
+export function formatAcceptanceRate(rate: number | null | undefined): string {
+  if (rate === null || rate === undefined) return "—";
+  return `${Math.round(rate * 100)}%`;
 }
 

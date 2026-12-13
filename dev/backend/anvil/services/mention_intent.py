@@ -164,12 +164,15 @@ def _normalize_question(raw: Any) -> dict | None:
     recommend = _text(raw.get("recommend"))
     raw_id = raw.get("id")
     why = _text(raw.get("why")) or None
+    # #354：保留可选维度供指标统计；未知维度由 ledger 归入 other。
+    dimension = _text(raw.get("dimension")) or None
     return {
         "id": None if raw_id is None else str(raw_id),
         "text": text,
         "options": options,
         "recommend": recommend if recommend in seen else None,
         "why": why,
+        "dimension": dimension,
     }
 
 

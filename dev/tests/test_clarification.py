@@ -1128,3 +1128,144 @@ def test_brief_delta_text_change_records_changed_type(conn):
     assert change["change_type"] == "changed"
     assert change["old_value"] == "让用户能登录"
     assert change["new_value"] == "让用户安全登录"
+
+
+# ---- #354 任务级澄清指标：从 ledger 派生、可解释、无总分 -------------------
+
+
+def test_clarification_metrics_empty_task_has_zero_counts(conn):
+    _task(conn)
+    metrics = clarification.read_ledger(conn, "T1")["metrics"]
+    assert metrics["rounds"] == 0
+    assert metrics["recorded_rounds"] == 0
+    assert metrics["questions_by_dimension"] == {
+        "goal": 0, "true_intent": 0, "non_goals": 0, "constraints": 0,
+        "acceptance": 0, "assumptions": 0, "risks": 0,
+        "delivery_basis": 0, "other": 0}
+    assert metrics["answered"] == 0
+    assert metrics["unanswered"] == 0
+    assert metrics["unlinked"] == 0
+    assert metrics["recommended"]["acceptance_rate"] is None
+    assert metrics["brief_changes_by_round"] == []
+    assert metrics["unattached_brief_fields"] == []
+    assert metrics["assumptions_at_confirmation"] is None
+    assert metrics["risks_at_confirmation"] is None
+    # 可解释计数，不做总分/排行榜。
+    assert "score" not in metrics
+    assert "quality_score" not in metrics
+
+
+_LEDGER_DIMENSIONS = (
+    "```anvil-questions\n"
+    '{"questions":['
+    '{"id":"scope","text":"范围？","dimension":"constraints",'
+    '"options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],'
+    '"recommend":"A"},'
+    '{"id":"success","text":"验收？","dimension":"acceptance",'
+    '"options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}],'
+    '"recommend":"C"}'
+    "]}\n```")
+
+
+def test_clarification_metrics_counts_questions_by_dimension(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _LEDGER_DIMENSIONS, run_id="run-dims")
+
+    metrics = clarification.read_ledger(conn, "T1")["metrics"]
+    assert metrics["rounds"] == 1
+    assert metrics["recorded_rounds"] == 1
+    assert metrics["questions_by_dimension"] == {
+        "goal": 0, "true_intent": 0, "non_goals": 0, "constraints": 1,
+        "acceptance": 1, "assumptions": 0, "risks": 0,
+        "delivery_basis": 0, "other": 0}
+    assert metrics["answered"] == 0
+    assert metrics["unanswered"] == 2
+    assert metrics["recommended"]["acceptance_rate"] is None
+
+
+def test_clarification_metrics_report_acceptance_rate_and_brief_changes(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _LEDGER_TWO, run_id="run-1")
+    _answer(conn, answers=[
+        {"question_id": "scope", "option": "A"},      # 采纳推荐
+        {"question_id": "stack", "option": "D"},      # 未采纳推荐
+    ])
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现登录",
+        "assumptions": ["已有用户表"],
+        "risks": ["会话固定"],
+    })
+    _ask(conn, _LEDGER_MARKER, run_id="run-2")        # 第 2 轮，留一题未答
+    clarification.save_draft(conn, "T1", {
+        "goal": "实现安全登录",
+        "assumptions": ["已有用户表", "支持 SSO"],
+        "risks": [],
+    })
+
+    metrics = clarification.read_ledger(conn, "T1")["metrics"]
+    assert metrics["rounds"] == 2
+    assert metrics["questions_by_dimension"]["other"] == 3
+    assert metrics["answered"] == 2
+    assert metrics["unanswered"] == 1
+    assert metrics["unlinked"] == 0
+    recommended = metrics["recommended"]
+    assert recommended == {
+        "questions": 3,
+        "answered": 2,
+        "accepted": 1,
+        "declined": 1,
+        "acceptance_rate": 0.5,
+    }
+    # 每轮只统计「不同的简报字段」，同一字段多次变化只算一次。
+    assert metrics["brief_changes_by_round"] == [
+        {"round": 1, "fields": ["assumptions", "goal", "risks"], "count": 3},
+        {"round": 2, "fields": ["assumptions", "goal", "risks"], "count": 3},
+    ]
+    assert metrics["unattached_brief_fields"] == []
+
+
+def test_clarification_metrics_confirmation_counts_come_from_confirmed_brief(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn)
+    clarification.save_draft(conn, "T1", _brief())
+    before = clarification.read_ledger(conn, "T1")["metrics"]
+    assert before["assumptions_at_confirmation"] is None
+    assert before["risks_at_confirmation"] is None
+
+    clarification.confirm(conn, "T1", actor="human")
+    metrics = clarification.read_ledger(conn, "T1")["metrics"]
+    assert metrics["assumptions_at_confirmation"] == 1
+    assert metrics["risks_at_confirmation"] == 1
+
+
+def test_clarification_metrics_are_task_scoped(conn):
+    _task(conn, "T1")
+    _task(conn, "T2", title="另一个任务")
+    for tid in ("T1", "T2"):
+        clarification.start(conn, tid)
+    _ask(conn, _LEDGER_DIMENSIONS, run_id="run-t1")
+    # T2 单独发一轮：指标不能跨任务混算。
+    tasks.mention(conn, "T2", "cindy", "human", _LEDGER_DIMENSIONS,
+                  run_id="run-t2")
+
+    t1 = clarification.read_ledger(conn, "T1")["metrics"]
+    t2 = clarification.read_ledger(conn, "T2")["metrics"]
+    assert t1["rounds"] == 1 and t2["rounds"] == 1
+    assert t1["questions_by_dimension"]["constraints"] == 1
+    assert t2["questions_by_dimension"]["constraints"] == 1
+    assert t1["questions_by_dimension"]["acceptance"] == 1
+    assert t2["questions_by_dimension"]["acceptance"] == 1
+
+
+def test_clarification_metrics_exposed_in_state_and_summary(conn):
+    _task(conn)
+    clarification.start(conn, "T1")
+    _ask(conn, _LEDGER_DIMENSIONS, run_id="run-dims")
+    state = clarification.get_state(conn, "T1")
+    assert state["ledger"]["metrics"]["questions_by_dimension"]["constraints"] == 1
+    ledger = clarification.read_ledger(conn, "T1")
+    assert ledger["metrics"]["rounds"] == 1
+    assert ledger["summary"]["metrics"]["rounds"] == 1

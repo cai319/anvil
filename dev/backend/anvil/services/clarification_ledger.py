@@ -44,6 +44,16 @@ _TEXT_BRIEF_FIELDS = (
     "weight", "plan_shape")
 BRIEF_DELTA_FIELDS = _TEXT_BRIEF_FIELDS + _LIST_BRIEF_FIELDS
 
+# 澄清维度固定枚举（#354）。未知/缺失维度归入 ``other``，不猜测。
+CLARIFICATION_DIMENSIONS = (
+    "goal", "true_intent", "non_goals", "constraints", "acceptance",
+    "assumptions", "risks", "delivery_basis", "other")
+
+
+def _dimension_key(value: object) -> str:
+    key = str(value).strip().lower() if value is not None else ""
+    return key if key in CLARIFICATION_DIMENSIONS else "other"
+
 
 def _collapse_whitespace(value: object) -> str:
     return " ".join(str(value).split())
@@ -397,6 +407,11 @@ def _summary_counts(conn: sqlite3.Connection, task_id: str) -> dict:
         " AND q.question_id=a.question_id "
         " WHERE a.task_id=? AND a.unlinked=0 "
         " AND a.accepted_recommendation=1) AS recommendations_accepted, "
+        "(SELECT COUNT(*) FROM clarification_answers a "
+        " JOIN clarification_questions q ON q.round_id=a.round_id "
+        " AND q.question_id=a.question_id "
+        " WHERE a.task_id=? AND a.unlinked=0 "
+        " AND a.accepted_recommendation=0) AS recommendations_declined, "
         "(SELECT COUNT(*) FROM clarification_brief_deltas "
         " WHERE task_id=?) AS brief_changes, "
         "(SELECT COUNT(*) FROM clarification_brief_deltas "
@@ -404,7 +419,7 @@ def _summary_counts(conn: sqlite3.Connection, task_id: str) -> dict:
         "(SELECT COUNT(*) FROM clarification_brief_deltas "
         " WHERE task_id=? AND field='risks') AS risk_changes",
         (task_id, task_id, task_id, task_id, task_id, task_id,
-         task_id, task_id, task_id)).fetchone()
+         task_id, task_id, task_id, task_id)).fetchone()
     questions = int(row["q"] or 0)
     answered = min(int(row["answered"] or 0), questions)
     return {
@@ -415,22 +430,142 @@ def _summary_counts(conn: sqlite3.Connection, task_id: str) -> dict:
         "recommended_questions": int(row["recommended_questions"] or 0),
         "recommendations_answered": int(row["recommendations_answered"] or 0),
         "recommendations_accepted": int(row["recommendations_accepted"] or 0),
+        "recommendations_declined": int(row["recommendations_declined"] or 0),
         "brief_changes": int(row["brief_changes"] or 0),
         "assumption_changes": int(row["assumption_changes"] or 0),
         "risk_changes": int(row["risk_changes"] or 0),
     }
 
 
-def summary(conn: sqlite3.Connection, task_id: str) -> dict:
-    """Lightweight read model embedded in clarification state."""
+def _round_totals(conn: sqlite3.Connection, task_id: str) -> tuple[int, int]:
+    """(highest round_no, recorded round rows); both 0 when there are none."""
     row = conn.execute(
         "SELECT MAX(round_no) AS n, COUNT(*) AS c FROM clarification_rounds "
         "WHERE task_id=?", (task_id,)).fetchone()
-    counts = _summary_counts(conn, task_id)
-    has_records = row is not None and int(row["c"] or 0) > 0
+    if row is None or int(row["c"] or 0) == 0:
+        return 0, 0
+    return int(row["n"] or 0), int(row["c"] or 0)
+
+
+def _dimension_counts(conn: sqlite3.Connection, task_id: str) -> dict[str, int]:
+    """Question counts per dimension; unknown/missing -> ``other``."""
+    counts = {dimension: 0 for dimension in CLARIFICATION_DIMENSIONS}
+    rows = conn.execute(
+        "SELECT dimension, COUNT(*) AS n FROM clarification_questions "
+        "WHERE task_id=? GROUP BY dimension", (task_id,)).fetchall()
+    for row in rows:
+        counts[_dimension_key(row["dimension"])] += int(row["n"] or 0)
+    return counts
+
+
+def _brief_changes_by_round(conn: sqlite3.Connection, task_id: str) -> tuple[
+        list[dict], list[str]]:
+    """Distinct brief fields changed per round, plus unattached fields.
+
+    Counts distinct field names, so changing the same field twice in one round
+    is one changed field. Deltas with no round stay unattached.
+    """
+    rows = conn.execute(
+        "SELECT d.round_id, d.field, r.round_no FROM clarification_brief_deltas d "
+        "LEFT JOIN clarification_rounds r ON r.id=d.round_id "
+        "WHERE d.task_id=?", (task_id,)).fetchall()
+    by_round: dict[int, set[str]] = {}
+    unattached: set[str] = set()
+    for row in rows:
+        field = str(row["field"])
+        round_no = row["round_no"]
+        if round_no is None:
+            unattached.add(field)
+        else:
+            by_round.setdefault(int(round_no), set()).add(field)
+    rounds = [
+        {"round": round_no, "fields": sorted(fields), "count": len(fields)}
+        for round_no, fields in sorted(by_round.items())
+    ]
+    return rounds, sorted(unattached)
+
+
+def _assumptions_risks_at_confirmation(conn: sqlite3.Connection,
+                                       task_id: str) -> tuple[
+        int | None, int | None]:
+    """Counts from the confirmed brief snapshot, never from chat text."""
+    row = conn.execute(
+        "SELECT brief_json FROM task_brief_versions WHERE task_id=? "
+        "AND kind='confirmed' ORDER BY version DESC LIMIT 1",
+        (task_id,)).fetchone()
+    if row is None:
+        # 历史任务可能只有 live 简报没有版本行：确认态下回退 live 快照。
+        row = conn.execute(
+            "SELECT intent_brief_json AS brief_json, clarification_status "
+            "FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row is None or str(row["clarification_status"] or "none") != "confirmed":
+            return None, None
+    brief = jloads(row["brief_json"], {})
+    if not isinstance(brief, dict):
+        return None, None
+
+    def _count(field: str) -> int:
+        value = brief.get(field)
+        if not isinstance(value, list):
+            return 0
+        return sum(1 for item in value if str(item).strip())
+
+    return _count("assumptions"), _count("risks")
+
+
+def _metrics(conn: sqlite3.Connection, task_id: str, *,
+             counts: dict, rounds: int, recorded_rounds: int) -> dict:
+    accepted = counts["recommendations_accepted"]
+    declined = counts["recommendations_declined"]
+    decided = accepted + declined
+    brief_rounds, unattached = _brief_changes_by_round(conn, task_id)
+    assumptions, risks = _assumptions_risks_at_confirmation(conn, task_id)
     return {
-        "rounds": int(row["n"] or 0) if has_records else 0,
-        "recorded_rounds": int(row["c"] or 0) if has_records else 0,
+        "task_id": task_id,
+        "rounds": rounds,
+        "recorded_rounds": recorded_rounds,
+        "questions_by_dimension": _dimension_counts(conn, task_id),
+        "answered": counts["answered"],
+        "unanswered": counts["unanswered"],
+        "unlinked": counts["unlinked"],
+        "recommended": {
+            "questions": counts["recommended_questions"],
+            "answered": counts["recommendations_answered"],
+            "accepted": accepted,
+            "declined": declined,
+            # 未作答/未选推荐项不算分母：采纳率只回答「做选择时采纳了多少」。
+            "acceptance_rate": (
+                round(accepted / decided, 4) if decided else None),
+        },
+        "brief_changes_by_round": brief_rounds,
+        "unattached_brief_fields": unattached,
+        "assumptions_at_confirmation": assumptions,
+        "risks_at_confirmation": risks,
+    }
+
+
+def metrics(conn: sqlite3.Connection, task_id: str) -> dict:
+    """Explainable task-level clarification metrics derived from the ledger.
+
+    Every count comes from recorded rounds/questions/answers/brief deltas or the
+    confirmed brief snapshot; nothing is re-parsed from chat text. There is no
+    composite score, leaderboard, or cross-role ranking.
+    """
+    counts = _summary_counts(conn, task_id)
+    rounds, recorded_rounds = _round_totals(conn, task_id)
+    return _metrics(
+        conn, task_id, counts=counts, rounds=rounds,
+        recorded_rounds=recorded_rounds)
+
+
+def summary(conn: sqlite3.Connection, task_id: str) -> dict:
+    """Lightweight read model embedded in clarification state."""
+    rounds, recorded_rounds = _round_totals(conn, task_id)
+    counts = _summary_counts(conn, task_id)
+    has_records = recorded_rounds > 0
+    result = {
+        "rounds": rounds,
+        "recorded_rounds": recorded_rounds,
         "questions": counts["questions"],
         "has_records": has_records,
         "answered": counts["answered"],
@@ -439,10 +574,15 @@ def summary(conn: sqlite3.Connection, task_id: str) -> dict:
         "recommended_questions": counts["recommended_questions"],
         "recommendations_answered": counts["recommendations_answered"],
         "recommendations_accepted": counts["recommendations_accepted"],
+        "recommendations_declined": counts["recommendations_declined"],
         "brief_changes": counts["brief_changes"],
         "assumption_changes": counts["assumption_changes"],
         "risk_changes": counts["risk_changes"],
     }
+    result["metrics"] = _metrics(
+        conn, task_id, counts=counts, rounds=rounds,
+        recorded_rounds=recorded_rounds)
+    return result
 
 
 def _answer_row(row: sqlite3.Row) -> dict:
@@ -556,12 +696,14 @@ def read(conn: sqlite3.Connection, task_id: str, *,
             "unlinked_answers": unlinked.get(row["id"], []),
             "brief_changes": brief_by_round.get(row["id"], []),
         })
+    summary_data = summary(conn, task_id)
     return {
         "task_id": task_id,
         "summary": {
-            **summary(conn, task_id),
+            **summary_data,
             "max_rounds": max_rounds,
         },
+        "metrics": summary_data.get("metrics"),
         "rounds": rounds,
         "unattached_brief_changes": unattached_brief,
         "truncated": truncated,

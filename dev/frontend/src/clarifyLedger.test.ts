@@ -10,6 +10,8 @@ import {
   briefValueText,
   chosenLabel,
   clarifyLedgerUiEnabled,
+  dimensionLabel,
+  formatAcceptanceRate,
   isSensitiveBriefField,
   recommendedLabel,
   type ClarificationLedger,
@@ -325,5 +327,82 @@ describe("ClarificationLedgerPanel brief changes", () => {
       [{ key: CLARIFY_LEDGER_UI_FLAG, value: true }], LEDGER);
     expect(html).not.toContain("简报变化：");
     expect(html).not.toContain("未归属当前轮的简报变化");
+  });
+});
+
+const WITH_METRICS: ClarificationLedger = {
+  ...WITH_BRIEF_CHANGES,
+  metrics: {
+    rounds: 2,
+    recorded_rounds: 2,
+    questions_by_dimension: {
+      goal: 0,
+      true_intent: 0,
+      non_goals: 0,
+      constraints: 1,
+      acceptance: 1,
+      assumptions: 0,
+      risks: 0,
+      delivery_basis: 0,
+      other: 0,
+    },
+    answered: 2,
+    unanswered: 0,
+    unlinked: 0,
+    recommended: {
+      questions: 2,
+      answered: 2,
+      accepted: 1,
+      declined: 1,
+      acceptance_rate: 0.5,
+    },
+    brief_changes_by_round: [
+      { round: 1, fields: ["assumptions", "risks"], count: 2 },
+    ],
+    unattached_brief_fields: ["goal"],
+    assumptions_at_confirmation: 2,
+    risks_at_confirmation: 0,
+  },
+};
+
+describe("clarification metric labels", () => {
+  it("labels known dimensions and falls back to the raw key", () => {
+    expect(dimensionLabel("constraints")).toBe("约束");
+    expect(dimensionLabel("delivery_basis")).toBe("交付依据");
+    expect(dimensionLabel("mystery")).toBe("mystery");
+  });
+
+  it("formats the acceptance rate as a percentage", () => {
+    expect(formatAcceptanceRate(0.5)).toBe("50%");
+    expect(formatAcceptanceRate(1)).toBe("100%");
+    expect(formatAcceptanceRate(0)).toBe("0%");
+    expect(formatAcceptanceRate(null)).toBe("—");
+    expect(formatAcceptanceRate(undefined)).toBe("—");
+  });
+});
+
+describe("ClarificationLedgerPanel metrics", () => {
+  it("shows explainable counts with no composite score", () => {
+    const html = render(
+      [{ key: CLARIFY_LEDGER_UI_FLAG, value: true }], WITH_METRICS);
+    expect(html).toContain("澄清指标");
+    expect(html).toContain("维度覆盖：约束 1 · 验收 1");
+    expect(html).toContain("推荐采纳率：50%（采纳 1 / 已选择 2）");
+    expect(html).toContain("每轮简报变更：第 1 轮 2 项（假设、风险）");
+    expect(html).toContain("未归属轮次：目标");
+    expect(html).toContain("确认时：假设 2 · 风险 0");
+    expect(html).not.toContain("总分");
+    expect(html).not.toContain("排名");
+  });
+
+  it("renders no metrics block when the switch is off", () => {
+    expect(render(
+      [{ key: CLARIFY_LEDGER_UI_FLAG, value: false }], WITH_METRICS)).toBe("");
+  });
+
+  it("renders no metrics block when the read model omits metrics", () => {
+    const html = render(
+      [{ key: CLARIFY_LEDGER_UI_FLAG, value: true }], LEDGER);
+    expect(html).not.toContain("澄清指标");
   });
 });
