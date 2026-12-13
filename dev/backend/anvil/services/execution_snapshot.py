@@ -105,11 +105,31 @@ class ExecutionSnapshotRef:
         ``version`` absent means the Role was explicitly unpinned when the
         workflow was created. A version without a manifest digest is an invalid
         entry: the resolver must fail closed instead of pinning to nothing.
+        When the entry carries a ``status`` (current shape), it must agree with
+        the version/digest pair; an ``unavailable`` entry is not executable and
+        raises instead of silently becoming a pin.
         """
         if not isinstance(entry, Mapping):
             raise InvalidSnapshotRef(
                 f"workflow map entry for {role_slug} is not an object")
         version = entry.get("version")
+        status = entry.get("status")
+        if status is not None:
+            if status not in SNAPSHOT_STATUSES:
+                raise InvalidSnapshotRef(
+                    f"workflow map entry for {role_slug} has invalid "
+                    f"status: {status}")
+            if status == SNAPSHOT_UNAVAILABLE:
+                raise InvalidSnapshotRef(
+                    f"workflow map entry for {role_slug} is unavailable")
+            if version is None and status != SNAPSHOT_UNPINNED:
+                raise InvalidSnapshotRef(
+                    f"workflow map entry for {role_slug} is pinned "
+                    "without a version")
+            if version is not None and status != SNAPSHOT_PINNED:
+                raise InvalidSnapshotRef(
+                    f"workflow map entry for {role_slug} is {status} "
+                    "but carries a version")
         if version is None:
             return cls.unpinned(role_slug)
         digest = entry.get("manifest_digest") or entry.get("digest") or ""

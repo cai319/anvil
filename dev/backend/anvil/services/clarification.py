@@ -520,9 +520,9 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
     # sync 只在本事务内 stage 校准结果；读路径（GET）需要自己提交，否则请求
     # 结束关闭连接时投影会被回滚。调用方已持有事务时不越界提交。
     if status == "in_progress":
-        owned_open = not conn.in_transaction
+        owned = owns_transaction(conn)
         round_no = sync_question_rounds(conn, task)
-        if owned_open and conn.in_transaction:
+        if owned and conn.in_transaction:
             conn.commit()
     else:
         round_no = int(task.get("clarification_round") or 0)
@@ -1218,6 +1218,16 @@ def _project_round_from_ledger(conn: sqlite3.Connection,
             fields={"clarification_round": recorded},
             touch_updated_at=False)
     return recorded
+
+
+def owns_transaction(conn: sqlite3.Connection) -> bool:
+    """Whether the caller opened no transaction (so this seam may commit).
+
+    Read paths such as ``get_state`` stage a projection through
+    ``sync_question_rounds`` and must commit it themselves; write paths call
+    the same helper inside their own transaction and must not commit it here.
+    """
+    return not conn.in_transaction
 
 
 def sync_question_rounds(conn: sqlite3.Connection, task: dict) -> int:

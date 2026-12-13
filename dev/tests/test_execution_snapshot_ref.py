@@ -57,6 +57,10 @@ def test_map_entry_accepts_the_legacy_digest_key():
 @pytest.mark.parametrize("entry", [
     "not-a-map",
     {"version": 3, "status": "pinned"},  # pinned entry with no digest
+    {"version": 3, "manifest_digest": "sha256:x", "status": "unavailable"},
+    {"version": 3, "manifest_digest": "sha256:x", "status": "unpinned"},
+    {"version": None, "status": "pinned"},
+    {"version": 3, "manifest_digest": "sha256:x", "status": "bogus"},
 ])
 def test_invalid_map_entry_is_rejected(entry):
     with pytest.raises(es.InvalidSnapshotRef):

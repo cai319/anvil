@@ -1021,6 +1021,56 @@ def _verify_approval_digests(conn: sqlite3.Connection, candidate: dict,
                 "approval is stale: suite changed since evaluation")
 
 
+def _edit_file_path(edit: dict) -> str | None:
+    """Role-home-relative file an edit writes, or ``None`` for DB-only edits."""
+    target = edit.get("target")
+    if target == "memory_card":
+        rel = str(edit.get("path") or "").strip().replace("\\", "/")
+        return rel or None
+    if target == "playbook":
+        rel = str(edit.get("path") or "").strip().replace("\\", "/")
+        return rel or None
+    if target == "principles":
+        return "PRINCIPLES.md"
+    if target == "instruction.strategy":
+        return "instruction.md"
+    return None
+
+
+def _backup_edit_files(role: str, edits: list[dict]) -> dict[str, bytes | None]:
+    """Capture the prior bytes of every role-home file a promotion will write.
+
+    ``None`` means the file did not exist, so rollback removes it. Deduped by
+    relative path; validation of escaping paths already happened before apply.
+    """
+    from . import role_space
+    home = role_space.role_home(role)
+    backups: dict[str, bytes | None] = {}
+    for edit in edits:
+        rel = _edit_file_path(edit)
+        if rel is None or rel in backups:
+            continue
+        backups[rel] = role_space._read_relative(home, rel)
+    return backups
+
+
+def _restore_edit_files(role: str, backups: dict[str, bytes | None]) -> None:
+    """Restore role-home files captured by :func:`_backup_edit_files`."""
+    from . import role_space
+    home = role_space.role_home(role)
+    for rel, data in backups.items():
+        if data is None:
+            target = (home / rel).resolve()
+            try:
+                target.relative_to(home.resolve())
+            except ValueError as exc:
+                raise ValueError(f"path escapes role home: {rel}") from exc
+            if target.is_file():
+                target.unlink()
+            continue
+        role_space._write_role_file(home, rel, data)
+
+
 def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
                       actor: str = "human") -> dict:
     """Apply a validated candidate and create an active evolution version."""
@@ -1057,9 +1107,11 @@ def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
     _verify_approval_digests(conn, candidate, eval_row)
     # v1.86: apply edits, snapshot, candidate status and todo closure in one
     # transaction. Every helper below accepts ``commit=False``; the only
-    # commit is the one at the end. Role-home file writes are validated before
-    # the first write and are content-idempotent, so a retry after a DB failure
-    # converges instead of duplicating.
+    # commit is the one at the end. Role-home edits are file writes, so capture
+    # their prior bytes too: a failed promote restores both the DB transaction
+    # and the files instead of leaving unversioned drift that a later publish
+    # could freeze while the candidate is still pending.
+    file_backups = _backup_edit_files(candidate["role_slug"], edits)
     try:
         for edit in edits:
             _apply_edit(conn, candidate["role_slug"], edit,
@@ -1096,6 +1148,12 @@ def promote_candidate(conn: sqlite3.Connection, candidate_id: str, *,
         conn.commit()
     except Exception:
         conn.rollback()
+        try:
+            _restore_edit_files(candidate["role_slug"], file_backups)
+        except Exception:  # noqa: BLE001 —— 恢复失败不掩盖原始异常
+            logger.exception(
+                "failed to restore role files after promote rollback role=%s "
+                "candidate=%s", candidate["role_slug"], candidate_id)
         raise
     return version
 

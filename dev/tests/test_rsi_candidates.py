@@ -291,11 +291,15 @@ def test_promote_candidate_commits_once_and_rolls_back_on_failure(
             (cand["id"],)).fetchone()
         assert row["status"] == "pending"
         assert row["applied_version"] is None
+        # Role-home edits roll back with the DB: no unversioned card drift.
+        card = config.AGENTS_DIR / "rsi-role" / "notes/memory/cards/rsi-new.md"
+        assert not card.exists()
 
         # A retry converges on the same content and completes the promotion.
         monkeypatch.setattr(proposals, "mark_applied", original)
         version = rsi.promote_candidate(conn, cand["id"], actor="human")
         assert version["status"] == "active"
+        assert card.exists()
         row = conn.execute(
             "SELECT status, applied_version FROM proposals WHERE id=?",
             (cand["id"],)).fetchone()

@@ -628,7 +628,7 @@
         "coalesced_count"
       ],
       "fact": "immutable Role snapshot lifecycle (config/evolution/candidate/published -> archived/active/deleted) plus integrity, tool manifest and RSI promotion stamps",
-      "guard": "one immutable row per (slug, version); snapshots are created by role_space.snapshot and never rewritten; role_space owns archive/purge status and integrity; config archiving (services.roles) and RSI promotion stamping (services.rsi) are the documented direct writers of role_tools/coalesced and origin_candidate/promoted columns",
+      "guard": "one immutable row per (slug, version); role_space.snapshot creates rows and never rewrites snapshot content; role_space owns archive/purge status and integrity; services.roles is the sanctioned direct writer for config revisions (legacy config-row INSERT when RSI is disabled, role_tools/coalesced capture) and services.rsi for origin_candidate/promoted stamps",
       "modules": [
         "anvil.services.role_space",
         "anvil.services.roles",

@@ -2405,8 +2405,11 @@ def _migrate_clarification_brief_deltas_v1(conn: sqlite3.Connection) -> None:
 def _migrate_clarification_scope_ack_v1(conn: sqlite3.Connection) -> None:
     """#351 确认前假设/风险范围影响勾选：记录是谁、何时接受（幂等）。
 
-    只新增 tasks 字段；写入发生在确认事务内，重复确认由澄清状态的 CAS 拦截，
-    已有确认时间/确认人不会被覆盖。澄清重新开始时由服务层清空。
+    DEPRECATED (v1.86.0): the scope-ack checkbox was removed; the assumption/
+    risk changes are now highlighted in the brief itself and the answers live
+    in the clarification ledger. The two columns are created only so existing
+    databases keep the same physical schema; no business code reads or writes
+    them. Do not add new readers.
     """
     for ddl in (
         "clarification_scope_ack_at TEXT",
