@@ -700,8 +700,8 @@ def start_reflection(conn: sqlite3.Connection, role: str, *,
             with tempfile.TemporaryDirectory(
                     prefix=f"anvil-rsi-reflect-{role}-") as tmp:
                 home = role_space.materialize_snapshot(
-                    conn, role, snapshot["version"],
-                    snapshot["manifest_digest"], Path(tmp))
+                    conn, role, int(snapshot.version),
+                    str(snapshot.manifest_digest), Path(tmp))
                 body = build_reflection_prompt(
                     conn, role, cycle_key=key, home=home)
     if body is None:

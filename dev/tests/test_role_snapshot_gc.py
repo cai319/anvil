@@ -155,7 +155,7 @@ def test_gc_removes_only_unreferenced_snapshot_and_keeps_references(tmp_path):
             live_run["role_snapshot_digest"])
         resolved = role_space.resolve_run_snapshot(
             conn, "alpha", workflow_map=_stored_map(conn, wf["id"]))
-        assert resolved["version"] == pub_a["version"]
+        assert resolved.version == pub_a["version"]
         later_run = runs_service.create_run(
             conn, "alpha", "T1", step_id="S2", workflow_id=wf["id"],
             origin="step")

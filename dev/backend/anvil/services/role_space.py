@@ -17,6 +17,13 @@ from typing import Iterable
 
 from .. import config, lesson_identity, run_status
 from ..util import jdumps, jloads, now_iso, now_utc, parse_utc
+from .execution_snapshot import (
+    ExecutionSnapshotRef,
+    InvalidSnapshotRef,
+    SNAPSHOT_PINNED,
+    SNAPSHOT_UNAVAILABLE,
+    SNAPSHOT_UNPINNED,
+)
 
 logger = logging.getLogger("anvil.services.role_space")
 
@@ -31,11 +38,8 @@ MANIFEST_HASH_NAME = "manifest.sha256"
 # CAS-protected pointer.
 PUBLISHED_KIND = "published"
 
-#: Snapshot attribution states recorded on runs, workflows and evaluations.
-#: ``unpinned`` is a diagnostic/migration state and never evidence.
-SNAPSHOT_PINNED = "pinned"
-SNAPSHOT_UNPINNED = "unpinned"
-SNAPSHOT_UNAVAILABLE = "unavailable"
+# Snapshot attribution states live in ``execution_snapshot`` and are re-exported
+# here so existing ``role_space.SNAPSHOT_*`` importers keep working.
 
 # Distinguishes "caller omitted the expected pointer" (read it at entry) from
 # "caller expects the pointer to be empty" (first publish).
@@ -999,15 +1003,10 @@ def pin_workflow_map(conn: sqlite3.Connection, role_slugs) -> dict:
     pinning_enabled = bool(getattr(config, "ROLE_SNAPSHOT_PINNING_ENABLED", False))
     for slug in sorted({str(r).strip() for r in role_slugs if str(r or "").strip()}):
         pointer = _publish_pointer(conn, slug) if pinning_enabled else None
-        if pointer is None:
-            out[slug] = {"version": None, "manifest_digest": None,
-                         "status": "unpinned"}
-            continue
-        out[slug] = {
-            "version": int(pointer["version"]),
-            "manifest_digest": str(pointer["manifest_digest"]),
-            "status": "pinned",
-        }
+        ref = (ExecutionSnapshotRef.unpinned(slug) if pointer is None
+               else ExecutionSnapshotRef.from_publish_pointer(slug, pointer))
+        # Persisted shape is owned by ``to_map_entry`` and stays unchanged.
+        out[slug] = ref.to_map_entry()
     return out
 
 
@@ -1123,8 +1122,9 @@ def version_effective_config(conn: sqlite3.Connection, slug: str,
     return roles.effective_config(conn, slug, definition=definition, tools=tools)
 
 
-def resolve_run_snapshot(conn: sqlite3.Connection, slug: str, *,
-                         workflow_map: dict | None = None) -> dict | None:
+def resolve_run_snapshot(
+        conn: sqlite3.Connection, slug: str, *,
+        workflow_map: dict | None = None) -> ExecutionSnapshotRef | None:
     """Pick exactly one published snapshot for a new run (the run-creation seam).
 
     ``workflow_map`` is the #338 seam: a persisted ``role -> snapshot`` mapping
@@ -1134,30 +1134,33 @@ def resolve_run_snapshot(conn: sqlite3.Connection, slug: str, *,
     keeps the legacy live path. The publish pointer is never re-read when a map
     is supplied.
 
-    Raises :class:`SnapshotUnavailable` when no snapshot exists, its manifest is
-    unreadable, or its digest does not match. Callers must fail the run; there
-    is deliberately no fallback to the active/live Role files.
+    Returns an immutable :class:`ExecutionSnapshotRef`; ``None`` is only the
+    explicit-unpinned case. Raises :class:`SnapshotUnavailable` when no snapshot
+    exists, its entry is invalid, its manifest is unreadable, or its digest does
+    not match. Callers must fail the run; there is deliberately no fallback to
+    the active/live Role files.
     """
     if workflow_map is not None:
         entry = workflow_map.get(slug)
         if entry is None:
             raise SnapshotUnavailable(
                 f"role {slug} is not in the workflow snapshot map")
-        if entry.get("version") is None:
+        try:
+            ref = ExecutionSnapshotRef.from_map_entry(slug, entry)
+        except InvalidSnapshotRef as exc:
+            raise SnapshotUnavailable(str(exc)) from exc
+        if not ref.is_pinned:
             return None  # explicitly unpinned at workflow creation
-        version = int(entry["version"])
-        digest = str(entry.get("manifest_digest") or entry.get("digest") or "")
-        if not digest:
-            raise SnapshotUnavailable(
-                f"workflow map entry for {slug} has no manifest digest")
     else:
         pointer = _publish_pointer(conn, slug)
         if pointer is None:
             raise SnapshotUnavailable(f"role {slug} has no published snapshot")
-        version = int(pointer["version"])
-        digest = str(pointer["manifest_digest"])
-    _verify_snapshot(conn, slug, version, digest)
-    return {"version": version, "manifest_digest": digest}
+        try:
+            ref = ExecutionSnapshotRef.from_publish_pointer(slug, pointer)
+        except InvalidSnapshotRef as exc:
+            raise SnapshotUnavailable(str(exc)) from exc
+    _verify_snapshot(conn, slug, int(ref.version), str(ref.manifest_digest))
+    return ref
 
 
 def verify_run_snapshot(conn: sqlite3.Connection, slug: str, version: int,
@@ -1255,12 +1258,12 @@ def cleanup_run_homes(conn: sqlite3.Connection, *,
 
 def run_home_for_row(conn: sqlite3.Connection, run: dict) -> Path | None:
     """Materialize the snapshot pinned on a run row (``None`` when unpinned)."""
-    version = run.get("role_snapshot_version")
-    digest = run.get("role_snapshot_digest")
-    if version is None or not digest:
+    ref = ExecutionSnapshotRef.from_run_row(run)
+    if not ref.is_pinned:
         return None
     return ensure_run_home(
-        conn, run["role_slug"], int(version), str(digest), run["id"])
+        conn, run["role_slug"], int(ref.version), str(ref.manifest_digest),
+        run["id"])
 
 
 def ensure_run_home(conn: sqlite3.Connection, slug: str, version: int,

@@ -22,6 +22,7 @@ from ..util import (ConflictError, decode_text_file, jdumps, jloads, new_id,
 from . import ledger
 from . import roles as roles_service
 from . import tasks as tasks_service
+from .execution_snapshot import ExecutionSnapshotRef
 
 # run 日志展示上限：只读文件末尾这么多字节，避免大日志撑爆内存/响应。
 RUN_LOG_TAIL_BYTES = 200_000
@@ -95,7 +96,7 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
                cycle_key: str | None = None,
                brief_version: int | None = None,
                completion_policy: str | None = None,
-               snapshot: dict | None = None,
+               snapshot: ExecutionSnapshotRef | None = None,
                workflow_snapshot_map: dict | None = None) -> dict:
     """冻结快照 + 插入 run（status='created'）+ best-effort worktree + 建日志文件。不拉起子进程。
 
@@ -148,13 +149,13 @@ def create_run(conn: sqlite3.Connection, role_slug: str, task_id: str | None = N
     elif snapshot is not None:
         try:
             role_space.verify_run_snapshot(
-                conn, role_slug, int(snapshot["version"]),
-                str(snapshot["manifest_digest"]))
+                conn, role_slug, int(snapshot.version),
+                str(snapshot.manifest_digest))
         except role_space.SnapshotUnavailable as exc:
             snapshot_error = str(exc)
     if snapshot is not None:
-        snapshot_version = int(snapshot["version"])
-        snapshot_digest = str(snapshot["manifest_digest"])
+        snapshot_version = int(snapshot.version)
+        snapshot_digest = str(snapshot.manifest_digest)
         # A caller-supplied snapshot that failed verification is recorded for
         # audit but is not a usable pin.
         snapshot_status = role_space.SNAPSHOT_UNAVAILABLE if snapshot_error \
