@@ -71,6 +71,28 @@ def _session(app, role: str, token: str) -> dict:
     return agent_headers(app, role, token)
 
 
+async def test_terminated_task_reads_as_not_eligible(client):
+    """Human termination is not a completion: no score is shown."""
+    _seed_task(client.app, task_status="closed", completion_status="closed")
+    conn = db.open_conn(client.app.state.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO audit (role_slug, task_id, action, payload_json, "
+            "created_at) VALUES ('human','T-EVAL','cancel','{}',?)",
+            ("2026-12-12T00:01:00+00:00",))
+        conn.commit()
+    finally:
+        conn.close()
+
+    response = await client.get(
+        f"{API}/tasks/T-EVAL/evaluations", headers=auth_headers("human"))
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["eligible"] is False
+    assert data["count"] == 0
+    assert data["evaluations"] == []
+
+
 async def test_human_reads_system_score_breakdown_evidence(client):
     _seed_task(client.app)
     response = await client.get(

@@ -123,6 +123,10 @@ SQLITE_MMAP_SIZE = int(_env("ANVIL_SQLITE_MMAP_SIZE", str(256 * 1024 * 1024)))
 RUN_TIMEOUT_SECONDS = float(_env("ANVIL_RUN_TIMEOUT", "600"))
 # 资源租约：默认与 run 超时对齐；持有者需在到期前续租。
 LEASE_TTL_SECONDS = float(_env("ANVIL_LEASE_TTL", str(RUN_TIMEOUT_SECONDS)))
+# 任务工作区单写租约：另一个角色的回合占用工作区时，本角色最多等待多久
+# 再放弃本次投递（租约本身由各角色进程在回合结束时释放）。
+WORKSPACE_LEASE_WAIT_SECONDS = float(
+    _env("ANVIL_WORKSPACE_LEASE_WAIT", "600"))
 
 # workflow 生命周期锁：task 级互斥，覆盖 advance/apply/finalize/create 等跨进程写路径。
 WORKFLOW_LOCK_TTL_SECONDS = float(

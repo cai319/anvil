@@ -477,6 +477,10 @@ class _Role:
     current_slice_id: str | None = None
     # 当前进程加载的上下文槽（task_key 或 __global__）；None = 尚未加载。
     context_key: str | None = None
+    # v1.86.1: one task workspace has one writer. The active turn holds this
+    # lease; the next role's spawn waits (bounded) until it is released.
+    workspace_lease_id: str | None = None
+    workspace_lease_task: str | None = None
     loaded_spec: _SpawnSpec | None = None
     # 正在执行计划内上下文切换（杀旧进程 → 拉新进程）；调度器/看门狗据此跳过。
     switching: bool = False
