@@ -992,6 +992,11 @@ def _verify_approval_digests(conn: sqlite3.Connection, candidate: dict,
         if approved and measured and approved != measured:
             raise StaleApproval(
                 f"approval is stale: {field} differs from its evaluation")
+    # Baseline and candidate intentionally use different identities. The
+    # baseline is compared by *content* digest so a no-op republish (same
+    # content, new snapshot row/version) keeps the approval valid; the
+    # candidate is compared by its immutable *manifest* digest so any real
+    # snapshot change invalidates the approval. See role_eval.evaluate.
     current = role_space.baseline_snapshot(conn, candidate["role_slug"])
     if current is None or current["content_digest"] != baseline_digest:
         raise StaleApproval(
