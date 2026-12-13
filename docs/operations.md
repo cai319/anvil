@@ -4,7 +4,7 @@
 
 > 本文承接 README 的运维细节：升级、打包、备份/迁移/重置、卸载与清理。
 
-## 升级到 v1.8x（当前 v1.86.0，离线 v4→v5 转换）
+## 升级到 v1.8x（当前 v1.86.1，离线 v4→v5 转换）
 
 > **本版不允许在线迁移。** v1.8x 只打开 `schema.version=5`；检测到 v4/更早数据库时
 > 后端启动与 `anvil upgrade --migrate` 都会失败关闭。v5 库不能被 1.7x 打开。
@@ -23,7 +23,7 @@
    指向新的 v5 数据目录/库，再启动后端。
 5. 自检：
    ```bash
-   anvil --version                 # 预期 anvil 1.86.0
+   anvil --version                 # 预期 anvil 1.86.1
    anvil upgrade --check           # current_version=5, conversion: up-to-date
    curl -s -H "X-Anvil-Session: <token>" http://127.0.0.1:7317/api/v1/system/meta
    anvil upgrade --doctor
@@ -529,7 +529,7 @@ canonical、退休其余卡并在达标时批准 canonical；`keep-separate` 只
 `consolidation_state`，让提交回到普通审批流。两者都会关闭例外 todo 并写
 `outcome=review_merge|review_keep_separate` 的整合审计。
 
-上线顺序（发布口径 v1.86.0）：
+上线顺序（发布口径 v1.86.1）：
 
 1. **保持 shadow（默认）观察**。`ANVIL_LESSON_CONSOLIDATION_MODE=shadow` 时只写
    append-only 审计（`action=lesson.consolidation`），不修改 `lessons` 任何行。

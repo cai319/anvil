@@ -181,7 +181,8 @@ from anvil import api_models
 # Re-captured for v1.85.2 version surfaces.
 # Re-captured for v1.85.3 version surfaces.
 # Re-captured for v1.86.0 version surfaces.
-OPENAPI_SHA256 = "20ce2f348125f09bac5c32a4ccc96d44882f5c7f95778aa8d48509780266013b"
+# Re-captured for v1.86.1: termination eligibility on task evaluations.
+OPENAPI_SHA256 = "d62e2432d98bc1724b50fd7afc2e52b0593c33c16cb6334df13383836e80b36d"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12
