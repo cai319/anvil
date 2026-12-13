@@ -228,3 +228,102 @@ async def test_pending_decision_blocks_a_request_reply_before_writing(
         assert _request(conn, request["activity_id"])["state"] == "pending"
     finally:
         conn.close()
+
+
+async def test_only_the_request_recipient_can_answer(client, app, seeded):
+    await _task(client)
+    await _ask(client, "T-REQ", {"target": "qa", "message": "请确认接口",
+                                 "need_reply": True}, sender="pm")
+    conn = open_conn(app.state.db_path)
+    try:
+        request = _request(conn, _activity(conn, "T-REQ")["id"], role_slug="qa")
+    finally:
+        conn.close()
+
+    # dev was not the recipient of pm's request; it cannot answer as qa.
+    r = await client.post(
+        f"{API}/tasks/T-REQ/mention", headers=auth_headers("dev"),
+        json={"target": "pm", "message": "冒充答复", "request_id": request["id"]})
+    assert r.status_code == 403, r.text
+
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _request(conn, request["activity_id"], role_slug="qa")[
+            "state"] == "woken"
+    finally:
+        conn.close()
+
+
+async def test_reply_must_address_the_request_author(client, app, seeded):
+    await _task(client)
+    await _ask(client, "T-REQ", {"target": "qa", "message": "请确认接口",
+                                 "need_reply": True}, sender="pm")
+    conn = open_conn(app.state.db_path)
+    try:
+        request = _request(conn, _activity(conn, "T-REQ")["id"], role_slug="qa")
+    finally:
+        conn.close()
+
+    # qa answering someone other than the author (pm) is rejected.
+    r = await client.post(
+        f"{API}/tasks/T-REQ/mention", headers=auth_headers("qa"),
+        json={"target": "dev", "message": "答复错人", "request_id": request["id"]})
+    assert r.status_code == 400, r.text
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _request(conn, request["activity_id"], role_slug="qa")[
+            "state"] == "woken"
+    finally:
+        conn.close()
+
+
+async def test_unique_legacy_reply_settles_the_only_open_request(
+        client, app, seeded):
+    await _task(client)
+    await _ask(client, "T-REQ", {"target": "human", "message": "只有一个问题",
+                                 "need_reply": True})
+    conn = open_conn(app.state.db_path)
+    try:
+        request = _request(conn, _activity(conn, "T-REQ")["id"])
+    finally:
+        conn.close()
+
+    # Legacy clients do not send request_id; a unique open request is safe.
+    r = await client.post(
+        f"{API}/tasks/T-REQ/mention", headers=human_headers(),
+        json={"target": "pm", "message": "同意"})
+    assert r.status_code == 200, r.text
+
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _request(conn, request["activity_id"])["state"] == "answered"
+    finally:
+        conn.close()
+
+
+async def test_multi_at_role_reply_keeps_the_human_request_open(
+        client, app, seeded):
+    await _task(client)
+    await _ask(client, "T-REQ", {
+        "mentions": ["human", "qa"], "message": "请会签", "need_reply": True})
+    conn = open_conn(app.state.db_path)
+    try:
+        asked = _activity(conn, "T-REQ")
+        human_request = _request(conn, asked["id"], role_slug="human")
+        qa_request = _request(conn, asked["id"], role_slug="qa")
+    finally:
+        conn.close()
+
+    r = await client.post(
+        f"{API}/tasks/T-REQ/mention", headers=auth_headers("qa"),
+        json={"target": "pm", "message": "qa 同意", "request_id":
+              qa_request["id"]})
+    assert r.status_code == 200, r.text
+
+    conn = open_conn(app.state.db_path)
+    try:
+        assert _request(conn, asked["id"], role_slug="qa")["state"] == "answered"
+        assert _request(conn, asked["id"], role_slug="human")["state"] == "pending"
+        assert human_request["id"] != qa_request["id"]
+    finally:
+        conn.close()
