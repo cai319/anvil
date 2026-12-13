@@ -51,6 +51,13 @@ def _resolve_mention_payload(payload: dict,
             conn, int(activity_id), task_scoped=True)
         enriched["mention_state"] = lifecycle.state.value
         enriched["mention_reason"] = lifecycle.reason
+        request = conn.execute(
+            "SELECT id FROM mention_deliveries WHERE activity_id=? "
+            "AND role_slug='human' AND reply_required=1 LIMIT 1",
+            (int(activity_id),)).fetchone()
+        if request is not None:
+            # The UI replies with this id so exactly this request is settled.
+            enriched["request_id"] = str(request["id"])
     return enriched
 
 
@@ -293,6 +300,27 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
         need_reply=need_reply, notify=notify, park=park, decision=decision,
         decision_id=decision_id, question_block=question_block)
     payload = mention_intent.build_payload(payload, result)
+    # v1.86.1: persist the routing envelope on the message/request. The request
+    # carries the context the sender asked from; a reply must be processed
+    # there, not wherever the replier happens to be. Human senders have no run
+    # context, so their target is the task-level address.
+    source_address: dict = {"task_id": tid}
+    if slice_key:
+        source_address["cycle_id"] = slice_key
+    if step_id:
+        source_address["slice_id"] = step_id
+    if run_id:
+        run_row = conn.execute(
+            "SELECT workflow_id FROM runs WHERE id=?", (run_id,)).fetchone()
+        if run_row is not None and run_row["workflow_id"]:
+            source_address["workflow_id"] = str(run_row["workflow_id"])
+    scope = "slice" if step_id else ("cycle" if slice_key else "task")
+    target_address = (source_address if role != "human"
+                      else {"task_id": tid})
+    payload["source_context_address"] = source_address
+    payload["target_context_address"] = target_address
+    payload["reply_scope"] = scope
+    payload["target_role_slug"] = target
     event_id = ledger.emit(
         conn, "message.mention", task_id=tid, slice_key=slice_key,
         step_id=step_id, run_id=run_id,
@@ -309,7 +337,13 @@ def mention(conn: sqlite3.Connection, tid: str, role: str, target: str,
         "ORDER BY id DESC LIMIT 1", (event_id,)).fetchone()
     if activity is not None:
         mentions_service.record_delivery_for_activity(
-            conn, int(activity["id"]), tid, target)
+            conn, int(activity["id"]), tid, target,
+            reply_required=bool(payload.get("reply_required")
+                                or payload.get("decision_id")
+                                or need_reply),
+            source_address=jdumps(source_address),
+            target_address=jdumps(target_address),
+            reply_scope=scope)
         # #348: 合法问题批次与 mention 在同一个事务内写入澄清记录；写入失败
         # 则整条 mention 回滚（Cindy 可重试），不出现「聊天有、记录没有」。
         if target == "human" and role and role != "human":

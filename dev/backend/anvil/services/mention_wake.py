@@ -24,6 +24,7 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                         source_slice_key: str | None = None,
                         source_run_id: str | None = None,
                         source_step_id: str | None = None,
+                        request_id: str | None = None,
                         explicit_mode: str | None = None) -> bool:
     """Route and wake an @-mentioned role.
 
@@ -162,7 +163,8 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                 try:
                     dispatch_service.append_wake_note(
                         conn, active["id"],
-                        f"来源任务 {task['id']} 的 {sender} @你：\n{message}\n\n"
+                        f"来源任务 {task['id']} 的 {sender} @你：\n{message}"
+                        f"{request_note}\n\n"
                         "请在本上下文处理该请求；处理完按系统回切提示返回原上下文。")
                 except Exception:  # noqa: BLE001
                     pass
@@ -190,7 +192,8 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
             try:
                 dispatch_service.append_wake_note(
                     conn, active["id"],
-                    f"来源任务 {task['id']} 的 {sender} @你：\n{message}")
+                    f"来源任务 {task['id']} 的 {sender} @你：\n{message}"
+                    f"{request_note}")
                 conn.commit()
             except Exception:  # noqa: BLE001
                 pass
@@ -214,7 +217,8 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
                 try:
                     dispatch_service.append_wake_note(
                         conn, queued["id"],
-                        f"来源任务 {task['id']} 的 {sender} @你：\n{message}")
+                        f"来源任务 {task['id']} 的 {sender} @你：\n{message}"
+                        f"{request_note}")
                     conn.commit()
                 except Exception:  # noqa: BLE001
                     pass
@@ -229,7 +233,14 @@ def wake_mentioned_role(conn: sqlite3.Connection, orchestrator, db_path: str,
     source_note = (
         f"来源任务：{task['id']}"
         + (f" / 切片 {source_slice_key}" if source_slice_key else "")
+        + (f"\n请求编号：{request_id}（回复时使用 "
+           f"`anvil task mention --request-id {request_id}`）"
+           if request_id else "")
         + f"\n路由：{mode}（{', '.join(decision.get('reasons') or [])}）\n\n")
+    request_note = (
+        f"\n\n请求编号：{request_id}；回复时使用 "
+        f"`anvil task mention --request-id {request_id}`"
+        if request_id else "")
     if findings_mode:
         run = runs_service.create_run(
             conn, target, target_task_id,

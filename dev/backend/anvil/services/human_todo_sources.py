@@ -1082,6 +1082,17 @@ def _project_mention(conn, todo, *, notice: bool) -> InboxProjection:
     resolved = mention_intent.resolve(
         payload, message, clarification_status=clarification_status)
     meta: dict = {}
+    try:
+        activity_id = int(todo.object_id)
+    except (TypeError, ValueError):
+        activity_id = None
+    if activity_id is not None:
+        request = conn.execute(
+            "SELECT id FROM mention_deliveries WHERE activity_id=? "
+            "AND role_slug='human' AND reply_required=1 LIMIT 1",
+            (activity_id,)).fetchone()
+        if request is not None:
+            meta["request_id"] = str(request["id"])
     meta.setdefault("reply_required", resolved.reply_required)
     if "park_run" in payload:
         meta.setdefault("park_run", payload["park_run"])

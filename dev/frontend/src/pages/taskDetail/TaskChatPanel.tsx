@@ -20,9 +20,10 @@ import {
 import type { TaskDetailModel } from "./useTaskDetailData";
 
 /** 直接回复某条 @human：自动路由回发送者，不用用户手写 @。 */
-function HumanReplyBox({ taskId, target, onSent }: {
+function HumanReplyBox({ taskId, target, requestId, onSent }: {
   taskId: string;
   target: string;
+  requestId?: string;
   onSent: () => void;
 }) {
   const [text, setText] = useState("");
@@ -33,7 +34,9 @@ function HumanReplyBox({ taskId, target, onSent }: {
     if (!message || busy) return;
     setBusy(true);
     setError(null);
-    void api.mentionTask(taskId, target, message)
+    void api.mentionTask(
+      taskId, target, message, undefined,
+      requestId ? { request_id: requestId } : undefined)
       .then(() => { setText(""); onSent(); })
       .catch((e) => setError(String(e)))
       .finally(() => setBusy(false));
@@ -872,6 +875,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                         taskId={id}
                         target={role}
                         targetLabel={displayRole}
+                        requestId={d.requestId}
                         title={showClarify ? "澄清问题" : "需要你选择"}
                         questions={clarifyParsed.questions}
                         answered={Boolean(d.mentionState && d.mentionState !== "live")}
@@ -896,6 +900,7 @@ export function TaskChatPanel({ model }: { model: TaskDetailModel }) {
                       && !questionCard && !SYSTEM_SENDERS[role] && role !== "human"
                       && !humanReplyAfter(ev.key, role) && (
                       <HumanReplyBox taskId={id} target={role}
+                        requestId={d.requestId}
                         onSent={() => { void refresh(); }} />
                     )}
                   </div>

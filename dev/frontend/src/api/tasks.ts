@@ -279,6 +279,8 @@ export interface TaskEvaluations {
   task_id: string;
   /** 当前进程的计算开关；UI 卡片另受 ROLE_EVALUATION_UI 控制。 */
   enabled: boolean;
+  /** 人工终止的任务为 false：终止不是完成，不展示执行评分。 */
+  eligible?: boolean;
   count: number;
   evaluations: RoleEvaluation[];
 }
@@ -470,11 +472,14 @@ export const tasksApi = {
                   }>;
                   /** 本轮补充说明，不摊派到某一题（记录为 unlinked）。 */
                   free_text?: string;
+                  /** v1.86.1：精确答复的请求 id（时间线/收件箱提供）。 */
+                  request_id?: string;
                 }): Promise<Task> => {
     const targets = Array.isArray(target) ? target : [target];
     const extras = {
       ...(extra?.answers ? { answers: extra.answers } : {}),
       ...(extra?.free_text ? { free_text: extra.free_text } : {}),
+      ...(extra?.request_id ? { request_id: extra.request_id } : {}),
     };
     const body = targets.length > 1
       ? { mentions: targets, message, ...extras }

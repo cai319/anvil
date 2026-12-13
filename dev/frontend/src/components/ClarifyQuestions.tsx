@@ -70,7 +70,7 @@ export function parseClarifyQuestions(message: string): {
 }
 
 export function ClarifyQuestions({
-  taskId, target, targetLabel, questions, answered = false,
+  taskId, target, targetLabel, requestId, questions, answered = false,
   clarifyStatus = "none", mode = "clarify", terminal = false, title,
   onAnswered,
 }: {
@@ -78,6 +78,8 @@ export function ClarifyQuestions({
   /** 问题发送者：回答会定向 @ 回去。 */
   target: string;
   targetLabel?: string;
+  /** v1.86.1：这条问题所属的 reply request id；答复精确结算这一条。 */
+  requestId?: string;
   questions: ClarifyQuestion[];
   /** 该条问题消息之后是否已经有人类回复；用于刷新/重进后仍保持锁定。 */
   answered?: boolean;
@@ -161,6 +163,7 @@ export function ClarifyQuestions({
       await api.mentionTask(taskId, target, parts.join("\n"), undefined, {
         answers: answers.length ? answers : undefined,
         free_text: text || undefined,
+        request_id: requestId,
       });
       setSent(true);
       onAnswered();

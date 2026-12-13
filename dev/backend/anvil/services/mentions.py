@@ -124,9 +124,16 @@ def _normalize_targets(mentions) -> list[str]:
 
 
 def _ensure_delivery(conn: sqlite3.Connection, activity_id: int, task_id: str | None,
-                     role_slug: str, state: str, *, now: str | None = None) -> str:
+                     role_slug: str, state: str, *, now: str | None = None,
+                     reply_required: bool = False,
+                     source_address: str | None = None,
+                     target_address: str | None = None,
+                     reply_scope: str | None = None) -> str:
     """Insert the delivery row, or move an unread row to ``state``.
 
+    One row is one *request*: a reply-required mention addressed to a recipient.
+    The row carries the request's context address so a reply can be processed in
+    the context where it was asked, not where the answer happens to be typed.
     Terminal rows are never resurrected: an answered/suppressed delivery is a
     settled fact even if the message is mentioned again.
     """
@@ -140,21 +147,33 @@ def _ensure_delivery(conn: sqlite3.Connection, activity_id: int, task_id: str | 
         conn.execute(
             "INSERT INTO mention_deliveries "
             "(id, activity_id, task_id, role_slug, state, attempts, "
-            " created_at, updated_at) VALUES (?,?,?,?,?,0,?,?)",
+            " created_at, updated_at, reply_required, source_context_address, "
+            " target_context_address, reply_scope) "
+            "VALUES (?,?,?,?,?,0,?,?,?,?,?,?)",
             (delivery_id, int(activity_id), task_id, role_slug, state,
-             stamp, stamp))
+             stamp, stamp, 1 if reply_required else 0, source_address,
+             target_address, reply_scope))
         return delivery_id
     delivery_id = str(existing["id"])
-    if existing["state"] in UNREAD_STATES and existing["state"] != state:
+    if existing["state"] in UNREAD_STATES:
         conn.execute(
-            "UPDATE mention_deliveries SET state=?, updated_at=? WHERE id=?",
-            (state, stamp, delivery_id))
+            "UPDATE mention_deliveries SET state=?, updated_at=?, "
+            "reply_required=MAX(reply_required, ?), "
+            "source_context_address=COALESCE(source_context_address, ?), "
+            "target_context_address=COALESCE(target_context_address, ?), "
+            "reply_scope=COALESCE(reply_scope, ?) WHERE id=?",
+            (state, stamp, 1 if reply_required else 0, source_address,
+             target_address, reply_scope, delivery_id))
     return delivery_id
 
 
 def record_delivery_for_activity(conn: sqlite3.Connection, activity_id: int,
                                  task_id: str | None, target: str, *,
-                                 state: str | None = None) -> str | None:
+                                 state: str | None = None,
+                                 reply_required: bool = False,
+                                 source_address: str | None = None,
+                                 target_address: str | None = None,
+                                 reply_scope: str | None = None) -> str | None:
     """Create the delivery for one mention activity (used by the legacy writer).
 
     Direct ``tasks.mention`` callers (workflow transitions, dispatch notices
@@ -165,7 +184,10 @@ def record_delivery_for_activity(conn: sqlite3.Connection, activity_id: int,
     if not target or target in PSEUDO_ROLES:
         return None
     chosen = state or (PENDING if target == HUMAN else WOKEN)
-    return _ensure_delivery(conn, int(activity_id), task_id, str(target), chosen)
+    return _ensure_delivery(
+        conn, int(activity_id), task_id, str(target), chosen,
+        reply_required=reply_required, source_address=source_address,
+        target_address=target_address, reply_scope=reply_scope)
 
 
 def send(conn: sqlite3.Connection, *, task_id: str, sender: str, body: str,
@@ -210,8 +232,19 @@ def send(conn: sqlite3.Connection, *, task_id: str, sender: str, body: str,
         payload["reply_to"] = str(reply_to)
     conn.execute("UPDATE activities SET payload_json=? WHERE id=?",
                  (jdumps(payload), activity_id))
+    request_required = bool(payload.get("reply_required")
+                            or payload.get("decision_id")
+                            or flags.get("need_reply"))
+    source_address = payload.get("source_context_address")
+    target_address = payload.get("target_context_address")
+    reply_scope = payload.get("reply_scope")
     for target in recipients:
-        _ensure_delivery(conn, activity_id, task_id, target, PENDING)
+        _ensure_delivery(
+            conn, activity_id, task_id, target, PENDING,
+            reply_required=request_required,
+            source_address=jdumps(source_address) if source_address else None,
+            target_address=jdumps(target_address) if target_address else None,
+            reply_scope=reply_scope)
     conn.commit()
     result = {
         "activity_id": activity_id,
@@ -384,6 +417,82 @@ def answer_human_deliveries(conn: sqlite3.Connection, *, task_id: str,
             continue
         changed += 1
     return changed
+
+
+# --- reply requests (v1.86.1) -------------------------------------------------
+
+#: States in which a reply request is still waiting for its recipient.
+OPEN_REQUEST_STATES = (PENDING, NOTIFIED, WOKEN, READ)
+
+
+def request_row(conn: sqlite3.Connection, request_id: str) -> sqlite3.Row | None:
+    """One reply request (a ``mention_deliveries`` row) by id."""
+    return conn.execute(
+        "SELECT * FROM mention_deliveries WHERE id=?",
+        (str(request_id),)).fetchone()
+
+
+def human_request_id(conn: sqlite3.Connection, activity_id: int) -> str | None:
+    """The human reply request of a mention (None when no reply was needed)."""
+    row = conn.execute(
+        "SELECT id FROM mention_deliveries WHERE activity_id=? "
+        "AND role_slug=? AND reply_required=1 LIMIT 1",
+        (int(activity_id), HUMAN)).fetchone()
+    return str(row["id"]) if row else None
+
+
+def open_requests(conn: sqlite3.Connection, *, task_id: str,
+                  recipient: str, author: str | None = None) -> list[dict]:
+    """Open reply requests addressed to ``recipient`` (optionally from author).
+
+    Newest first. This is the fallback for legacy replies that do not name a
+    request; callers must settle at most one and never broadcast.
+    """
+    placeholders = ",".join("?" for _ in OPEN_REQUEST_STATES)
+    clauses = [
+        "d.task_id=?",
+        "d.role_slug=?",
+        "d.reply_required=1",
+        f"d.state IN ({placeholders})",
+    ]
+    params: list = [str(task_id), str(recipient), *OPEN_REQUEST_STATES]
+    if author is not None:
+        clauses.append("a.role_slug=?")
+        params.append(str(author))
+    rows = conn.execute(
+        "SELECT d.* FROM mention_deliveries d "
+        "JOIN activities a ON a.id=d.activity_id "
+        "WHERE " + " AND ".join(clauses) + " ORDER BY d.rowid DESC", params
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def settle_request(conn: sqlite3.Connection, request_id: str, *,
+                   by: str | None = None, reply_activity_id: int | None = None,
+                   handled_in: dict | None = None) -> dict | None:
+    """Settle exactly one reply request; never a sibling request.
+
+    ``READ`` and unread states may move to answered; terminal rows are left
+    alone (idempotent None). The reply activity/handled-in address is recorded
+    so the exchange is attributable in the timeline.
+    """
+    row = request_row(conn, request_id)
+    if row is None or not int(row["reply_required"] or 0):
+        return None
+    if str(row["state"]) not in OPEN_REQUEST_STATES:
+        return None
+    try:
+        mark(conn, str(request_id), ANSWERED, by=by)
+    except ValueError:
+        return None
+    conn.execute(
+        "UPDATE mention_deliveries SET answered_by_activity_id=?, "
+        "handled_in_context_address=COALESCE(?, handled_in_context_address) "
+        "WHERE id=?",
+        (int(reply_activity_id) if reply_activity_id is not None else None,
+         jdumps(handled_in) if handled_in is not None else None,
+         str(request_id)))
+    return dict(request_row(conn, request_id))
 
 
 # --- state machine ----------------------------------------------------------
@@ -581,7 +690,8 @@ def _attempt_delivery(conn: sqlite3.Connection, row: sqlite3.Row, *,
             conn, orchestrator, db_path, task, target, message, sender, wf,
             source_slice_key=activity["cycle_key"],
             source_run_id=activity["run_id"],
-            source_step_id=activity["step_id"])
+            source_step_id=activity["step_id"],
+            request_id=str(row["id"]) if int(row["reply_required"] or 0) else None)
     except Exception as exc:  # noqa: BLE001 - one delivery must not stop the batch
         return _fail_delivery(conn, row, f"{type(exc).__name__}: {exc}", now)
     if not woke:

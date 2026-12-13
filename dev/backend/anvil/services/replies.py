@@ -284,6 +284,33 @@ def _create_run(conn: sqlite3.Connection, *, target_role: str, task_id: str,
         stage="reply", origin="mention", commit=False)
 
 
+def preflight_reply(conn: sqlite3.Connection, *, task_id: str,
+                    target_role: str, reply_scope: str,
+                    target_address: dict | None) -> dict:
+    """Validate a reply before any message is written.
+
+    The mention path must not post a reply it cannot route: a pending human
+    decision, an unauthorized target or an invalid scope is rejected here so the
+    caller can return 409/403/422 without leaving a half-conversation behind.
+    """
+    target = _canonical_address(target_address, task_id=task_id) or {
+        "task_id": task_id}
+    target.setdefault(
+        "stage", "work" if reply_scope == "slice" else "reply")
+    _validate_scope(reply_scope, target)
+    if not _authorized(conn, task_id, target_role, target):
+        raise UnauthorizedReply(
+            f"role {target_role!r} is not authorized for the target address")
+    pending = _blocking_pending_decision(
+        conn, task_id=task_id, workflow_id=target.get("workflow_id"),
+        target_slice=target.get("slice_id"))
+    if pending is not None:
+        raise ReplyBlocked(
+            f"human decision {pending['id']} is pending for this slice; wait "
+            "for the human answer before replying to the role")
+    return target
+
+
 def create_reply_run(conn: sqlite3.Connection, *,
                      task_id: str,
                      target_role: str,

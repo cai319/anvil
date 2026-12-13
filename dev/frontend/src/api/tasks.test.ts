@@ -92,6 +92,21 @@ describe("mentionTask request shape", () => {
     });
   });
 
+  it("sends the reply request id so exactly one request is settled", async () => {
+    const { tasksApi } = await import("./tasks");
+
+    await tasksApi.mentionTask("T-6", "pm", "选 A", undefined, {
+      request_id: "req-123",
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      target: "pm",
+      message: "选 A",
+      request_id: "req-123",
+    });
+  });
+
   it("keeps structured answers when multiple recipients are addressed", async () => {
     const { tasksApi } = await import("./tasks");
 

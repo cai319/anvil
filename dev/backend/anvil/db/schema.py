@@ -69,6 +69,7 @@ from .migrations import (
     _migrate_lessons_retrieval_v1,
     _migrate_lobby_indexes_v1,
     _migrate_mention_deliveries_v1,
+    _migrate_mention_requests_v1,
     _migrate_notes_metadata,
     _migrate_notes_repo_ids_v2,
     _migrate_repo_split_v1,
@@ -457,6 +458,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _migrate_human_todos_source_v1(conn)
     # v1.84: additive mention delivery outbox (no SCHEMA_VERSION bump).
     _migrate_mention_deliveries_v1(conn)
+    # v1.86.1: per-recipient reply request identity/address columns.
+    _migrate_mention_requests_v1(conn)
     _migrate_task_deliverables_v1(conn)
     _migrate_finding_external_submit_v1(conn)
     # v1.83 H2: additive finding evidence refs (no SCHEMA_VERSION bump).

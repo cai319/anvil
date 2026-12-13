@@ -147,7 +147,7 @@ export function describe(
 ): { text: string; runStatus?: string; mention?: string; recipients?: string[];
      deliveryStates?: Record<string, string>; decisionId?: string;
      clarify?: boolean; replyRequired?: boolean; parkRun?: boolean;
-     invalidQuestion?: string; mentionState?: MentionState;
+     invalidQuestion?: string; requestId?: string; mentionState?: MentionState;
      mentionReason?: string | null; threadId?: string; replyTo?: string } {
   const p = ev.payload;
   switch (ev.kind) {
@@ -210,6 +210,8 @@ export function describe(
                mentionReason: typeof p.mention_reason === "string"
                  ? p.mention_reason
                  : p.mention_reason === null ? null : undefined,
+               requestId: typeof p.request_id === "string" && p.request_id
+                 ? p.request_id : undefined,
                threadId, replyTo };
     }
     case "submit":

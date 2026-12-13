@@ -1159,7 +1159,14 @@ CREATE TABLE IF NOT EXISTS mention_deliveries (
     created_at       TEXT NOT NULL,
     updated_at       TEXT NOT NULL,
     resolved_at      TEXT,
-    resolved_by      TEXT
+    resolved_by      TEXT,
+    -- v1.86.1 reply identity: one row is one reply request.
+    reply_required   INTEGER NOT NULL DEFAULT 0,
+    source_context_address TEXT,
+    target_context_address TEXT,
+    reply_scope      TEXT,
+    answered_by_activity_id INTEGER,
+    handled_in_context_address TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_mention_deliveries_recipient
     ON mention_deliveries(activity_id, role_slug);

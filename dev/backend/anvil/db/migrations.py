@@ -287,6 +287,51 @@ def _migrate_mention_deliveries_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_mention_requests_v1(conn: sqlite3.Connection) -> None:
+    """v1.86.1: one mention_deliveries row is one reply request.
+
+    Adds the request identity/address columns and backfills existing reply-
+    required mentions. Additive only; ``SCHEMA_VERSION`` stays 5 so existing v5
+    databases keep opening without an offline conversion.
+    """
+    if _setting(conn, "schema.mention_requests_v1"):
+        return
+    for ddl in (
+        "reply_required INTEGER NOT NULL DEFAULT 0",
+        "source_context_address TEXT",
+        "target_context_address TEXT",
+        "reply_scope TEXT",
+        "answered_by_activity_id INTEGER",
+        "handled_in_context_address TEXT",
+    ):
+        _add_column(conn, "mention_deliveries", ddl)
+    # Legacy rows: a mention that required a reply (or was a formal decision)
+    # is a request. The address is the best-effort sending context that the
+    # activity row still carries; legacy replies without an address fall back
+    # to the latest-open-request rule at reply time.
+    # This migration runs before the later activities-coordinate migrations, so
+    # the backfill only uses columns present in the base table. Legacy requests
+    # get a task-level address; the reply path falls back to task scope.
+    conn.execute(
+        "UPDATE mention_deliveries SET "
+        "  reply_required = COALESCE(("
+        "    SELECT CASE WHEN json_extract(a.payload_json, '$.reply_required')=1 "
+        "      OR json_extract(a.payload_json, '$.decision_id') IS NOT NULL "
+        "      THEN 1 ELSE 0 END FROM activities a "
+        "    WHERE a.id=mention_deliveries.activity_id), 0), "
+        "  source_context_address = ("
+        "    SELECT json_object('task_id', a.task_id) FROM activities a "
+        "    WHERE a.id=mention_deliveries.activity_id), "
+        "  target_context_address = ("
+        "    SELECT json_object('task_id', a.task_id) FROM activities a "
+        "    WHERE a.id=mention_deliveries.activity_id), "
+        "  reply_scope = 'task' "
+        "WHERE EXISTS (SELECT 1 FROM activities a "
+        "  WHERE a.id=mention_deliveries.activity_id)")
+    _set_setting(conn, "schema.mention_requests_v1", "1")
+    conn.commit()
+
+
 def _migrate_role_evaluations_v1(conn: sqlite3.Connection) -> None:
     """v1.85 ticket 03: append-only role evaluation + annotation tables.
 
