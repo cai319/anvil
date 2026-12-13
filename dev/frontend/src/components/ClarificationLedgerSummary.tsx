@@ -14,6 +14,30 @@ import {
   recommendedLabel,
 } from "../clarifyLedger";
 
+/**
+ * #351：假设/风险在澄清期间变化时的显式范围影响确认。
+ *
+ * 只在需要确认时渲染；勾选状态由简报卡持有，未勾选时确认按钮禁用。
+ * 不替代开放问题/阻塞问题门，只是额外要求 human 看过影响。
+ */
+export function ScopeImpactAck({
+  required, checked, disabled, onChange,
+}: {
+  required: boolean;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  if (!required) return null;
+  return (
+    <label className="checkline ibc-ack ibc-scope-ack">
+      <input type="checkbox" checked={checked} disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)} />
+      我已查看并接受假设/风险变化对范围的影响
+    </label>
+  );
+}
+
 /** 一轮（或未归属）的简报字段变化；assumptions/risks 单独高亮。 */
 function BriefChangeList({ changes }: { changes: ClarificationBriefDelta[] }) {
   if (changes.length === 0) return null;

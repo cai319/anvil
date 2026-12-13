@@ -411,6 +411,23 @@ def _require_human(actor: str) -> None:
         raise ConflictError("only human can confirm, skip, or edit the intent brief")
 
 
+def _scope_ack_required_for_counts(counts: dict) -> bool:
+    """#351 策略单一来源：flag 开启且假设/风险有变化才要求范围影响确认。"""
+    if not bool(getattr(config, "CLARIFY_LEDGER_UI", False)):
+        return False
+    return (counts["assumption_changes"] + counts["risk_changes"]) > 0
+
+
+def scope_ack_required(conn: sqlite3.Connection, task_id: str) -> bool:
+    """#351: 澄清期间假设/风险有字段变化时，确认前必须显式接受范围影响。
+
+    只有 ``clarify_ledger_ui`` 开启时生效；关闭时确认流程与 #351 之前完全一致。
+    变化来自服务端简报字段 diff（#350），不依赖模型自报。
+    """
+    return _scope_ack_required_for_counts(
+        clarification_ledger.summary(conn, task_id))
+
+
 def _next_version(task: dict) -> int:
     return int(task.get("intent_brief_version") or 0) + 1
 
@@ -517,6 +534,10 @@ def get_state(conn: sqlite3.Connection, task_id: str) -> dict:
         "round": round_no,
         "max_rounds": MAX_ROUNDS,
         "ledger": ledger_summary,
+        # #351：仅在 UI 开关开启且假设/风险变化时要求范围影响确认。
+        "scope_ack_required": _scope_ack_required_for_counts(ledger_summary),
+        "scope_acknowledged_at": task.get("clarification_scope_ack_at"),
+        "scope_acknowledged_by": task.get("clarification_scope_ack_by"),
         "brief": brief,
         "brief_version": int(task.get("intent_brief_version") or 0),
         "ready": ready,
@@ -604,6 +625,9 @@ def start(conn: sqlite3.Connection, task_id: str, *,
             "clarification_status": "in_progress",
             "clarification_round": 0,
             "clarification_confirmed_at": None,
+            # #351 新一轮澄清需要重新接受假设/风险范围影响。
+            "clarification_scope_ack_at": None,
+            "clarification_scope_ack_by": None,
         },
         extra_where="COALESCE(clarification_status,'none')=?",
         extra_params=(status,),
@@ -658,6 +682,7 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
             brief: dict | None = None, weight: str | None = None,
             plan_shape: str | None = None,
             acknowledge_open_questions: bool = False,
+            acknowledge_scope_impact: bool = False,
             actor: str = "human", reason: str | None = None) -> dict:
     _require_human(actor)
     task = _require_task(conn, task_id)
@@ -677,6 +702,12 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
     if normalized.get("open_questions") and not acknowledge_open_questions:
         raise ValueError(
             "open questions remain; pass acknowledge_open_questions=true to confirm")
+    # #351：假设/风险在澄清期间变化时，需要显式接受范围影响；这不替代阻塞问题门。
+    needs_scope_ack = scope_ack_required(conn, task_id)
+    if needs_scope_ack and not acknowledge_scope_impact:
+        raise ValueError(
+            "澄清期间假设/风险发生变化，确认前请先勾选已查看并接受范围影响；"
+            "pass acknowledge_scope_impact=true to confirm")
     now = now_iso()
     normalized["basis_hash"] = basis_hash(task)
     normalized["confirmed_at"] = now
@@ -697,6 +728,13 @@ def confirm(conn: sqlite3.Connection, task_id: str, *,
             "workflow_weight_source": "human",
             "workflow_weight_reason": weight_reason,
         },
+        # 幂等：同一任务重复确认/重试不得改写第一次的确认时间与确认人。
+        raw_sets=[
+            ("clarification_scope_ack_at=COALESCE(clarification_scope_ack_at, ?)",
+             now),
+            ("clarification_scope_ack_by=COALESCE(clarification_scope_ack_by, ?)",
+             actor),
+        ] if needs_scope_ack and acknowledge_scope_impact else None,
         extra_where="clarification_status=?", extra_params=(status,), now=now)
     if changed != 1:
         raise ConflictError("clarification state changed; retry")

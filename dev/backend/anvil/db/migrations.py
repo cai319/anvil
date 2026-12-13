@@ -2402,6 +2402,20 @@ def _migrate_clarification_brief_deltas_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_clarification_scope_ack_v1(conn: sqlite3.Connection) -> None:
+    """#351 确认前假设/风险范围影响勾选：记录是谁、何时接受（幂等）。
+
+    只新增 tasks 字段；写入发生在确认事务内，重复确认由澄清状态的 CAS 拦截，
+    已有确认时间/确认人不会被覆盖。澄清重新开始时由服务层清空。
+    """
+    for ddl in (
+        "clarification_scope_ack_at TEXT",
+        "clarification_scope_ack_by TEXT",
+    ):
+        _add_column(conn, "tasks", ddl)
+    conn.commit()
+
+
 def _migrate_sandbox_v160(conn: sqlite3.Connection) -> None:
     """v1.60 执行沙箱 M0：实例表与 run/角色槽实例引用（幂等）。
 

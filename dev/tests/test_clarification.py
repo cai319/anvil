@@ -1385,3 +1385,139 @@ def test_brief_delta_text_change_records_changed_type(conn):
     assert change["change_type"] == "changed"
     assert change["old_value"] == "让用户能登录"
     assert change["new_value"] == "让用户安全登录"
+
+
+# ---- #351 确认前假设/风险范围影响勾选 -------------------------------------
+
+
+def test_confirm_requires_scope_ack_when_assumptions_or_risks_changed(
+        conn, monkeypatch):
+    """flag 开启且有假设/风险变化：无勾选拒绝；勾选后确认并持久化谁/何时。"""
+    monkeypatch.setattr(config, "CLARIFY_LEDGER_UI", True)
+    _task(conn)
+    clarification.start(conn, "T1")
+    clarification.save_draft(conn, "T1", _brief(), actor="cindy")
+
+    state = clarification.get_state(conn, "T1")
+    assert state["scope_ack_required"] is True
+    assert state["scope_acknowledged_at"] is None
+
+    with pytest.raises(ValueError, match="假设/风险"):
+        clarification.confirm(conn, "T1", actor="human")
+    assert clarification.get_state(conn, "T1")["status"] == "in_progress"
+    assert tasks.get(conn, "T1")["clarification_scope_ack_at"] is None
+
+    state = clarification.confirm(
+        conn, "T1", actor="human", acknowledge_scope_impact=True)
+    assert state["status"] == "confirmed"
+    task = tasks.get(conn, "T1")
+    assert task["clarification_scope_ack_by"] == "human"
+    assert task["clarification_scope_ack_at"]
+    assert state["scope_acknowledged_by"] == "human"
+
+
+def test_scope_ack_not_required_when_assumptions_and_risks_unchanged(
+        conn, monkeypatch):
+    """flag 开启但没有假设/风险变化：不勾选也能确认，且不写确认人。"""
+    monkeypatch.setattr(config, "CLARIFY_LEDGER_UI", True)
+    _task(conn)
+    clarification.start(conn, "T1")
+    clarification.save_draft(
+        conn, "T1", _brief(assumptions=[], risks=[]), actor="cindy")
+
+    state = clarification.get_state(conn, "T1")
+    assert state["scope_ack_required"] is False
+    state = clarification.confirm(conn, "T1", actor="human")
+    assert state["status"] == "confirmed"
+    task = tasks.get(conn, "T1")
+    assert task["clarification_scope_ack_at"] is None
+    assert task["clarification_scope_ack_by"] is None
+
+
+def test_scope_ack_skipped_when_ledger_ui_flag_off(conn, monkeypatch):
+    """flag 关闭：即使假设/风险变化，确认流程与 #351 之前完全一致。"""
+    monkeypatch.setattr(config, "CLARIFY_LEDGER_UI", False)
+    _task(conn)
+    clarification.start(conn, "T1")
+    clarification.save_draft(conn, "T1", _brief(), actor="cindy")
+
+    state = clarification.get_state(conn, "T1")
+    assert state["ledger"]["assumption_changes"] > 0
+    assert state["ledger"]["risk_changes"] > 0
+    assert state["scope_ack_required"] is False
+    state = clarification.confirm(conn, "T1", actor="human")
+    assert state["status"] == "confirmed"
+    assert tasks.get(conn, "T1")["clarification_scope_ack_at"] is None
+
+
+def test_scope_ack_does_not_replace_open_question_ack(conn, monkeypatch):
+    """范围影响勾选不能替代开放问题勾选；阻塞问题仍然硬拒绝。"""
+    monkeypatch.setattr(config, "CLARIFY_LEDGER_UI", True)
+    _task(conn)
+    clarification.start(conn, "T1")
+    clarification.save_draft(
+        conn, "T1",
+        _brief(open_questions=["[已接受] 旧浏览器不覆盖"]), actor="cindy")
+
+    with pytest.raises(ValueError, match="open questions remain"):
+        clarification.confirm(
+            conn, "T1", actor="human", acknowledge_scope_impact=True)
+    state = clarification.confirm(
+        conn, "T1", actor="human", acknowledge_scope_impact=True,
+        acknowledge_open_questions=True)
+    assert state["status"] == "confirmed"
+
+    tid2 = "T-BLOCK"
+    _task(conn, tid2)
+    clarification.start(conn, tid2)
+    clarification.save_draft(
+        conn, tid2,
+        _brief(open_questions=["[阻塞] 证据不足时算完成吗？"]), actor="cindy")
+    with pytest.raises(ValueError, match="阻塞性开放问题"):
+        clarification.confirm(
+            conn, tid2, actor="human", acknowledge_scope_impact=True,
+            acknowledge_open_questions=True)
+
+
+def test_scope_ack_required_for_risk_only_change(conn, monkeypatch):
+    """只有 risks 变化也要求勾选；勾选写入确认人。"""
+    monkeypatch.setattr(config, "CLARIFY_LEDGER_UI", True)
+    _task(conn)
+    clarification.start(conn, "T1")
+    clarification.save_draft(
+        conn, "T1", _brief(assumptions=[], risks=["会话固定"]), actor="cindy")
+    assert clarification.get_state(conn, "T1")["scope_ack_required"] is True
+    with pytest.raises(ValueError, match="假设/风险"):
+        clarification.confirm(conn, "T1", actor="human")
+    state = clarification.confirm(
+        conn, "T1", actor="human", acknowledge_scope_impact=True)
+    assert state["status"] == "confirmed"
+
+
+def test_scope_ack_is_idempotent_and_reset_on_restart(conn, monkeypatch):
+    """重复确认不改写首次确认时间；重新澄清会清空上一轮勾选。"""
+    monkeypatch.setattr(config, "CLARIFY_LEDGER_UI", True)
+    _task(conn)
+    clarification.start(conn, "T1")
+    clarification.save_draft(conn, "T1", _brief(), actor="cindy")
+    clarification.confirm(
+        conn, "T1", actor="human", acknowledge_scope_impact=True)
+    first = tasks.get(conn, "T1")
+    assert first["clarification_scope_ack_by"] == "human"
+
+    # 已确认后的重复投递被 CAS 拒绝，不产生第二条/覆盖确认信息。
+    with pytest.raises(ConflictError):
+        clarification.confirm(
+            conn, "T1", actor="human", acknowledge_scope_impact=True)
+    again = tasks.get(conn, "T1")
+    assert again["clarification_scope_ack_at"] == first["clarification_scope_ack_at"]
+    assert again["clarification_scope_ack_by"] == "human"
+
+    # 重新进入澄清（stale）会清空上一轮勾选，需要重新确认新的范围影响。
+    conn.execute(
+        "UPDATE tasks SET clarification_status='stale' WHERE id='T1'")
+    conn.commit()
+    clarification.start(conn, "T1")
+    task = tasks.get(conn, "T1")
+    assert task["clarification_scope_ack_at"] is None
+    assert task["clarification_scope_ack_by"] is None
