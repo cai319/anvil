@@ -127,8 +127,11 @@ async def test_version_diff_preview(client, app):
     assert resp.status_code == 200
     body = resp.json()
     assert body["target_version"] == version["version"]
-    assert body["active_version"] == version["version"]
-    assert body["knowledge"]["restore"] == 0
+    assert body["target_kind"] == "evolution"
+    assert body["current"] is None
+    assert body["retrieval"] == {"will_index_on_publish": True}
+    assert body["will_capture"] is True
+    assert {f["status"] for f in body["files"]} <= {"added"}
 
 
 async def test_enqueue_evaluation_creates_queued_run(client, app):

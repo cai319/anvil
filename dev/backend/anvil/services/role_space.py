@@ -603,6 +603,25 @@ def _set_publish_pointer(conn: sqlite3.Connection, slug: str, *,
     return False
 
 
+def _capture_role_tools(conn: sqlite3.Connection, slug: str,
+                        version: int) -> None:
+    """Bind the live ``role_tools`` row to an immutable version as its config.
+
+    A pinned run resolves its tools from ``role_versions.role_tools_json``, so a
+    later live tools edit must not change what an already-published snapshot
+    executes with.
+    """
+    tools_row = conn.execute(
+        "SELECT * FROM role_tools WHERE role_slug=?", (slug,)).fetchone()
+    if tools_row is None:
+        return
+    conn.execute(
+        "UPDATE role_versions SET role_tools_json=? "
+        "WHERE slug=? AND version=?",
+        (jdumps(dict(tools_row)), slug, int(version)))
+    conn.commit()
+
+
 def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
             expected_version: int | None | object = _UNSET,
             note: str | None = None) -> dict:
@@ -637,14 +656,7 @@ def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
     digest = snap["manifest_hash"]
     # Capture the tool/config reference on the version row (the manifest's
     # charter digest already binds the same values).
-    tools_row = conn.execute(
-        "SELECT * FROM role_tools WHERE role_slug=?", (slug,)).fetchone()
-    if tools_row is not None:
-        conn.execute(
-            "UPDATE role_versions SET role_tools_json=? "
-            "WHERE slug=? AND version=?",
-            (jdumps(dict(tools_row)), slug, version))
-        conn.commit()
+    _capture_role_tools(conn, slug, version)
 
     checked = verify_version(conn, slug, version)
     if not checked.get("ok"):
@@ -700,17 +712,144 @@ def publish(conn: sqlite3.Connection, slug: str, *, actor: str = "human",
             "published_at": published_at, "published_by": actor}
 
 
+def publish_version(conn: sqlite3.Connection, slug: str, version: int, *,
+                    actor: str = "human",
+                    expected_version: int | None | object = _UNSET,
+                    reason: str | None = None) -> dict:
+    """Turn any verified immutable version into the published execution fact.
+
+    v1.86 correctness seam: ``switch``/``rollback`` used to move the publish
+    pointer straight to an ``evolution`` snapshot. Evolution snapshots carry no
+    retrieval index (only ``kind=PUBLISHED_KIND`` gets one in :func:`snapshot`)
+    and no ``role_tools_json`` (only :func:`publish` captured it), so runs
+    pinned to them authorized zero knowledge and fell back to live tools. This
+    seam freezes the target's manifest content into a *published* snapshot (with
+    its retrieval index and captured tools), then CAS-moves the pointer and
+    binds the replaced published version as the rollback target, exactly like
+    :func:`publish`.
+
+    The response keeps :func:`publish`'s keys; ``version`` is the new published
+    snapshot and ``target_version`` is the immutable version that was applied.
+    Calling it again for the same content is idempotent.
+    """
+    row = conn.execute(
+        "SELECT * FROM role_versions WHERE slug=? AND version=? "
+        "AND status != 'deleted'", (slug, int(version))).fetchone()
+    if row is None:
+        raise ValueError(f"version not found: {slug}@{version}")
+    if row["kind"] not in ("evolution", PUBLISHED_KIND):
+        raise ValueError(
+            f"version {slug}@{version} is not an immutable execution snapshot")
+    checked = verify_version(conn, slug, int(version))
+    if not checked.get("ok"):
+        raise ValueError(f"snapshot is corrupt: {checked.get('reason')}")
+
+    manifest = get_manifest(conn, slug, int(version))
+    cas = cas_dir(slug)
+    overrides: dict[str, bytes] = {}
+    files: list[str] = []
+    for item in manifest.get("files", []):
+        rel = str(item["path"])
+        # Read and hash-verify every blob before writing the new snapshot.
+        overrides[rel] = _read_blob(cas, item)
+        files.append(rel)
+    definition = jloads(row["definition_json"], {})
+    # Bind the *target's* instruction into the charter digest, not the live
+    # home: a live edit between promote and switch must not leak into the
+    # published snapshot (and repeated switches stay content-idempotent).
+    instruction = overrides.get("instruction.md")
+    charter = charter_digest(
+        conn, slug, definition=definition,
+        instruction=(instruction.decode("utf-8")
+                     if instruction is not None else ""))
+
+    source = "switch" if reason == "version_switch" else "rollback"
+    snap = snapshot(
+        conn, slug, kind=PUBLISHED_KIND, source=source, status="published",
+        files=files, file_overrides=overrides,
+        charter_definition=definition, charter=charter,
+        parent_version=int(version),
+        note=f"published from {row['kind']} v{int(version)}")
+    published_version = int(snap["version"])
+    digest = str(snap["manifest_hash"])
+    # Capture tools for a fresh snapshot, or to repair a legacy published row
+    # that never captured them. Never overwrite tools an existing published
+    # snapshot already exposes to pinned runs (that would mutate its fact).
+    existing_tools = conn.execute(
+        "SELECT role_tools_json FROM role_versions WHERE slug=? AND version=?",
+        (slug, published_version)).fetchone()
+    if snap.get("created") or not (existing_tools
+                                   and existing_tools["role_tools_json"]):
+        _capture_role_tools(conn, slug, published_version)
+
+    checked = verify_version(conn, slug, published_version)
+    if not checked.get("ok"):
+        raise ValueError(
+            f"publish verification failed: {checked.get('reason')}")
+
+    current = _publish_pointer(conn, slug)
+    expected = (int(current["version"]) if current is not None else None) \
+        if expected_version is _UNSET else (
+            int(expected_version) if expected_version is not None else None)
+    previous_version = int(current["version"]) if current is not None else None
+
+    if (current is not None and int(current["version"]) == published_version
+            and str(current["manifest_digest"]) == digest
+            and expected == int(current["version"])):
+        # The target content already is the pointer target: no transition and
+        # no duplicate audit record.
+        return {"role": slug, "version": published_version,
+                "target_version": int(version), "manifest_digest": digest,
+                "previous_version": previous_version, "created": False,
+                "published_at": current["published_at"],
+                "published_by": current["published_by"]}
+
+    published_at = now_iso()
+    bound_version = int(current["version"]) if current is not None else None
+    bound_digest = str(current["manifest_digest"]) if current is not None else None
+    if not _set_publish_pointer(
+            conn, slug, expected=expected, version=published_version,
+            digest=digest, actor=actor, published_at=published_at,
+            rollback_version=bound_version, rollback_digest=bound_digest):
+        latest = _publish_pointer(conn, slug)
+        if (latest is not None and int(latest["version"]) == published_version
+                and latest["manifest_digest"] == digest):
+            return {"role": slug, "version": published_version,
+                    "target_version": int(version), "manifest_digest": digest,
+                    "previous_version": expected, "created": False,
+                    "published_at": latest["published_at"],
+                    "published_by": latest["published_by"]}
+        raise PublishConflict(
+            f"publish pointer changed: expected {expected}")
+
+    from . import ledger
+    ledger.emit_audit(
+        conn, role_slug=slug, task_id=None, action="role.rollback",
+        payload={"role": slug, "version": published_version,
+                 "target_version": int(version), "manifest_digest": digest,
+                 "previous_version": expected, "actor": actor,
+                 "reason": reason},
+        now=published_at)
+    conn.commit()
+    return {"role": slug, "version": published_version,
+            "target_version": int(version), "manifest_digest": digest,
+            "previous_version": expected,
+            "created": bool(snap.get("created", True)),
+            "published_at": published_at, "published_by": actor}
+
+
 def rollback(conn: sqlite3.Connection, slug: str, version: int, *,
              actor: str = "human",
              expected_version: int | None | object = _UNSET,
              reason: str | None = None) -> dict:
-    """Move the publish pointer to an existing immutable snapshot.
+    """Move the default snapshot for **new** workflows to an immutable version.
 
-    Publishing and rollback only change the default snapshot for **new**
-    workflows; an in-flight workflow keeps the ``role -> snapshot`` map fixed at
-    creation. This seam therefore never writes the live role home and never
-    marks an evolution version active. The target manifest is verified before
-    the pointer CAS so a broken snapshot cannot become the execution fact.
+    A ``published`` target is already an execution fact, so the pointer-only
+    fast path is enough there. An ``evolution`` target is not: evolution
+    snapshots lack a retrieval index and captured tools, so it is frozen into a
+    published snapshot through :func:`publish_version` first. In-flight
+    workflows keep their ``role -> snapshot`` map fixed at creation; this seam
+    never writes the live role home or marks an evolution version active.
 
     ``expected_version`` defaults to the pointer read at entry; pass it to reject
     a stale rollback (for example an automatic rollback whose watched release
@@ -724,6 +863,14 @@ def rollback(conn: sqlite3.Connection, slug: str, version: int, *,
     if row["kind"] not in ("evolution", PUBLISHED_KIND):
         raise ValueError(
             f"version {slug}@{version} is not an immutable execution snapshot")
+
+    if row["kind"] == "evolution":
+        kwargs: dict = {}
+        if expected_version is not _UNSET:
+            kwargs["expected_version"] = expected_version
+        return publish_version(conn, slug, int(version), actor=actor,
+                               reason=reason, **kwargs)
+
     digest = str(row["space_manifest_hash"] or "")
     if not row["space_manifest_path"] or not digest:
         raise ValueError(f"version has no manifest: {slug}@{version}")
@@ -743,7 +890,7 @@ def rollback(conn: sqlite3.Connection, slug: str, version: int, *,
         # Already the default snapshot: no pointer transition, no duplicate
         # audit record. A stale explicit expectation still loses the CAS.
         return {"role": slug, "version": int(version),
-                "manifest_digest": digest,
+                "target_version": int(version), "manifest_digest": digest,
                 "previous_version": previous_version, "created": False,
                 "published_at": current["published_at"],
                 "published_by": current["published_by"]}
@@ -762,12 +909,13 @@ def rollback(conn: sqlite3.Connection, slug: str, version: int, *,
     ledger.emit_audit(
         conn, role_slug=slug, task_id=None, action="role.rollback",
         payload={"role": slug, "version": int(version),
-                 "manifest_digest": digest,
+                 "target_version": int(version), "manifest_digest": digest,
                  "previous_version": previous_version, "actor": actor,
                  "reason": reason},
         now=published_at)
     conn.commit()
-    return {"role": slug, "version": int(version), "manifest_digest": digest,
+    return {"role": slug, "version": int(version),
+            "target_version": int(version), "manifest_digest": digest,
             "previous_version": previous_version, "created": True,
             "published_at": published_at, "published_by": actor}
 
@@ -1353,10 +1501,13 @@ def switch(conn: sqlite3.Connection, slug: str, version: int, *,
 
     v1.85.1 #340: the published snapshot is the execution fact, so applying a
     version moves the CAS publish pointer instead of rewriting the live role
-    home or marking an evolution row active. In-flight workflows keep the
-    ``role -> snapshot`` map fixed at creation. The old file/card restore path
-    is intentionally removed from this seam; use :func:`preview_switch` to
-    preview and :func:`restore_config` for an explicit human config restore.
+    home or marking an evolution row active. v1.86: the target is first frozen
+    into a published snapshot (retrieval index + captured tools) via
+    :func:`publish_version`, so a pinned run on the new pointer authorizes the
+    target's knowledge and does not fall back to live tools. In-flight
+    workflows keep the ``role -> snapshot`` map fixed at creation. Use
+    :func:`preview_switch` to preview and :func:`restore_config` for an explicit
+    human config restore.
     """
     row = conn.execute(
         "SELECT * FROM role_versions WHERE slug=? AND version=?",
@@ -1365,8 +1516,8 @@ def switch(conn: sqlite3.Connection, slug: str, version: int, *,
         raise ValueError(f"version not found: {slug}@{version}")
     if row["kind"] != "evolution":
         raise ValueError("only evolution versions can be switched")
-    result = rollback(conn, slug, int(version), actor="human",
-                      reason="version_switch")
+    result = publish_version(conn, slug, int(version), actor="human",
+                             reason="version_switch")
     result.update({
         "role": slug,
         "slug": slug,
@@ -1384,8 +1535,35 @@ def switch(conn: sqlite3.Connection, slug: str, version: int, *,
     return result
 
 
+def _predicted_published_content(conn: sqlite3.Connection, slug: str,
+                                 definition: dict, manifest: dict,
+                                 overrides: dict[str, bytes]) -> str:
+    """Content identity a publish of ``manifest`` would produce (no writes)."""
+    file_items = [{"path": str(item["path"]), "sha256": str(item["sha256"])}
+                  for item in manifest.get("files", [])]
+    card_items = [{"id": str(item["path"]), "sha256": str(item["sha256"])}
+                  for item in manifest.get("files", [])
+                  if _is_card(str(item["path"]))]
+    instruction = overrides.get("instruction.md")
+    charter = charter_digest(
+        conn, slug, definition=definition,
+        instruction=(instruction.decode("utf-8")
+                     if instruction is not None else ""))
+    rows, truncated = _collect_retrieval_rows(conn, slug)
+    retrieval = _retrieval_block(rows, truncated=truncated)
+    return _content_hash(file_items, card_items, charter,
+                         retrieval_digest=retrieval["index_digest"])
+
+
 def preview_switch(conn: sqlite3.Connection, slug: str, version: int) -> dict:
-    """Read-only diff for applying an evolution version to the current space."""
+    """Read-only diff for publishing an evolution version as the default.
+
+    v1.86: ``switch`` only freezes the target into a published snapshot and
+    moves the publish pointer; it never touches the live role home. The diff
+    therefore compares the target manifest against the **currently published
+    snapshot**, not against live files, and predicts whether switching will
+    create a new published version.
+    """
     row = conn.execute(
         "SELECT * FROM role_versions WHERE slug=? AND version=?",
         (slug, int(version))).fetchone()
@@ -1397,68 +1575,73 @@ def preview_switch(conn: sqlite3.Connection, slug: str, version: int) -> dict:
     if _manifest_hash(manifest) != manifest.get("manifest_hash") or \
             manifest.get("manifest_hash") != row["space_manifest_hash"]:
         raise ValueError("manifest hash mismatch")
-    home = role_home(slug)
     cas = cas_dir(slug)
-    files: list[dict] = []
-    restored_cards = 0
-    preserved_human: list[str] = []
-    target_cards: set[str] = set()
+    overrides: dict[str, bytes] = {}
     for item in manifest.get("files", []):
-        rel = item["path"]
-        _read_blob(cas, item)  # verify content hash without writing
-        if _is_card(rel):
-            target_cards.add(rel)
-        current = home / rel
-        current_hash = _sha256_bytes(current.read_bytes()) if current.is_file() else None
-        status = ("added" if current_hash is None else
-                  "unchanged" if current_hash == item["sha256"] else "modified")
-        preserved = False
-        if _is_card(rel) and current_hash is not None and current_hash != item["sha256"]:
-            note = _note_row(conn, slug, rel)
-            if note and (note["last_modified_by"] == "human"
-                         or note["origin"] == "human"):
-                preserved = True
-                preserved_human.append(rel)
-        files.append({
-            "path": rel,
-            "status": status,
-            "target_sha256": item["sha256"],
-            "current_sha256": current_hash,
-            "preserved_human": preserved,
-        })
-        if _is_card(rel) and not preserved:
-            restored_cards += 1
-    archive: list[str] = []
-    for rel in _current_cards(slug) - target_cards:
-        note = _note_row(conn, slug, rel)
-        rsi_owned = bool(note and note["origin"] == "rsi"
-                         and note["last_modified_by"] != "human")
-        if rsi_owned:
-            archive.append(rel)
-        else:
-            preserved_human.append(rel)
-    active = conn.execute(
-        "SELECT version FROM role_versions WHERE slug=? AND kind='evolution' "
-        "AND status='active' ORDER BY version DESC LIMIT 1", (slug,)).fetchone()
-    role = _role_row(conn, slug)
-    current_def = jloads(role["definition_json"], {}) if role else {}
+        overrides[str(item["path"])] = _read_blob(cas, item)
+
+    pointer = _publish_pointer(conn, slug)
+    current = None
+    current_files: dict[str, str] = {}
+    current_def: dict | None = None
+    if pointer is not None:
+        current = {"version": int(pointer["version"]),
+                   "manifest_digest": str(pointer["manifest_digest"])}
+        try:
+            current_manifest = get_manifest(conn, slug, int(pointer["version"]))
+        except (OSError, ValueError, json.JSONDecodeError):
+            current_manifest = {}
+        for item in current_manifest.get("files", []):
+            current_files[str(item["path"])] = str(item["sha256"])
+        current_row = conn.execute(
+            "SELECT definition_json FROM role_versions WHERE slug=? AND version=?",
+            (slug, int(pointer["version"]))).fetchone()
+        current_def = (jloads(current_row["definition_json"], {})
+                       if current_row is not None else None)
+
     target_def = jloads(row["definition_json"], {})
-    ws = working_set(conn, slug)
+    files: list[dict] = []
+    for item in manifest.get("files", []):
+        rel = str(item["path"])
+        target_sha = str(item["sha256"])
+        current_sha = current_files.get(rel)
+        status = ("added" if current_sha is None else
+                  "unchanged" if current_sha == target_sha else "modified")
+        files.append({"path": rel, "status": status,
+                      "target_sha256": target_sha,
+                      "current_sha256": current_sha})
+
+    predicted = _predicted_published_content(
+        conn, slug, target_def, manifest, overrides)
+    existing = conn.execute(
+        "SELECT 1 FROM role_versions WHERE slug=? AND kind=? AND content_hash=? "
+        "AND status != 'deleted' LIMIT 1",
+        (slug, PUBLISHED_KIND, predicted)).fetchone()
+    retrieval_block = manifest.get("retrieval")
+    if isinstance(retrieval_block, dict):
+        counts = retrieval_block.get("counts") or {}
+        retrieval = {
+            "total": int(counts.get("total", 0)),
+            "notes": int(counts.get("notes", 0)),
+            "lessons": int(counts.get("lessons", 0)),
+            "truncated": bool(counts.get("truncated", False)),
+        }
+    else:
+        retrieval = {"will_index_on_publish": True}
     return {
         "role": slug,
-        "active_version": int(active["version"]) if active else None,
+        "current": current,
         "target_version": int(version),
+        "target_kind": row["kind"],
         "target_source": row["source"],
         "target_created_at": row["created_at"],
+        "will_create_published": existing is None,
         "files": files,
-        "knowledge": {
-            "restore": restored_cards,
-            "archive": archive,
-            "preserve_human": sorted(set(preserved_human)),
-        },
-        "working_set": {"count": ws["count"], "hash": ws["hash"]},
-        "charter_changed": _canonical(current_def) != _canonical(target_def),
-        "restore_charter_default": False,
+        "retrieval": retrieval,
+        "tools_snapshot": bool(row["role_tools_json"]),
+        "will_capture": row["kind"] == "evolution",
+        "charter_changed": (current_def is None
+                            or _canonical(current_def) != _canonical(target_def)),
         "manifest_hash": row["space_manifest_hash"],
     }
 
@@ -1747,6 +1930,10 @@ def purge_versions(conn: sqlite3.Connection, slug: str, versions: list[int], *,
                    dry_run: bool = False) -> dict:
     deleted: list[int] = []
     skipped: list[dict] = []
+    # v1.86: a direct purge must honor the same protection set as GC — the
+    # pointer's bound rollback target, in-flight workflow maps and non-terminal
+    # pinned runs — not only the current publish pointer.
+    protected = _protected_snapshot_versions(conn, slug)
     for version in versions:
         row = conn.execute(
             "SELECT * FROM role_versions WHERE slug=? AND version=?",
@@ -1783,6 +1970,11 @@ def purge_versions(conn: sqlite3.Connection, slug: str, versions: list[int], *,
             (slug, int(version), int(version))).fetchone()
         if running_eval is not None:
             skipped.append({"version": int(version), "reason": "referenced_by_eval"})
+            continue
+        if int(version) in protected:
+            # Bound rollback target, in-flight workflow map entry, or a
+            # non-terminal pinned run still needs this snapshot.
+            skipped.append({"version": int(version), "reason": "protected"})
             continue
         if dry_run:
             deleted.append(int(version))

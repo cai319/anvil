@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from anvil import config, db
+from anvil import config, db, run_status
 from anvil.services import governance, role_space, roles
 from anvil.services import runs as runs_service
 from anvil.services import workflow as wf_service
@@ -168,6 +168,59 @@ def test_gc_removes_only_unreferenced_snapshot_and_keeps_references(tmp_path):
         payload = actions[0]["payload"]
         assert payload["deleted"] == [pub_d["version"]]
         assert payload["counts"]["deleted"] == 1
+    finally:
+        conn.close()
+
+
+def test_direct_purge_honors_the_same_protection_set_as_gc(tmp_path):
+    """A direct purge must not delete a bound rollback target, an in-flight
+    workflow's snapshot, or a non-terminal pinned run's snapshot."""
+    conn = _conn(tmp_path)
+    try:
+        _seed_role(conn)
+        # A: pinned by an in-flight workflow map (and its live run).
+        pub_a = role_space.publish(conn, "alpha", actor="human")
+        _task(conn, "T1")
+        wf = wf_service.create_workflow(conn, "T1", WF_ALPHA)
+
+        # Q: pinned only by a non-terminal standalone run (pointer moves off).
+        orphan_q = _orphan(conn, "alpha", "run-pinned")
+        _task(conn, "T2")
+        run_q = runs_service.create_run(
+            conn, "alpha", "T2", prompt="hello",
+            workflow_snapshot_map={"alpha": {
+                "version": orphan_q["version"],
+                "manifest_digest": _digest(orphan_q)}})
+        assert run_q["role_snapshot_version"] == orphan_q["version"]
+        assert run_q["status"] not in run_status.TERMINAL_RUN_STATUSES
+
+        # B: bound rollback target; P: current publish pointer.
+        pub_b = _bump(conn, "alpha", "v2")
+        pub_p = _bump(conn, "alpha", "v3")
+        pointer_row = conn.execute(
+            "SELECT rollback_version FROM role_publish_pointers "
+            "WHERE role_slug='alpha'").fetchone()
+        assert pointer_row["rollback_version"] == pub_b["version"]
+
+        result = role_space.purge_versions(
+            conn, "alpha",
+            [pub_a["version"], pub_b["version"], pub_p["version"],
+             orphan_q["version"]],
+            dry_run=False)
+
+        assert result["deleted"] == []
+        reasons = {item["version"]: item["reason"] for item in result["skipped"]}
+        assert reasons[pub_p["version"]] == "published"
+        assert reasons[pub_a["version"]] == "protected"
+        assert reasons[pub_b["version"]] == "protected"
+        assert reasons[orphan_q["version"]] == "protected"
+        # Protected snapshots still resolve for their references.
+        for snap in (pub_a, pub_b, pub_p, orphan_q):
+            assert role_space.verify_version(
+                conn, "alpha", snap["version"])["ok"] is True
+        role_space.verify_run_snapshot(
+            conn, "alpha", run_q["role_snapshot_version"],
+            run_q["role_snapshot_digest"])
     finally:
         conn.close()
 
