@@ -352,9 +352,28 @@ def seed_board_before(conn):
 
 
 def seed_mention_back(conn):
+    """Role chatter to the sender must NOT dismiss a blocking human request."""
+    _task(conn)
+    aid = _mention(conn, role="dev")  # reply_required=True (blocking)
+    _mention(conn, role="qa", target="dev", ts=NEW)
+    return aid
+
+
+def seed_mention_back_nonblocking(conn):
+    """Legacy scheduler heuristic still applies to a non-blocking mention."""
+    _task(conn)
+    aid = _mention(conn, role="dev", target="human",
+                   extra_payload={"reply_required": False, "park_run": False})
+    _mention(conn, role="qa", target="dev", ts=NEW,
+             extra_payload={"reply_required": False, "park_run": False})
+    return aid
+
+
+def seed_sender_reasks_human(conn):
+    """The sender's newer @human request owns the matter."""
     _task(conn)
     aid = _mention(conn, role="dev")
-    _mention(conn, role="qa", target="dev", ts=NEW)
+    _mention(conn, role="dev", target="human", message="再问一次", ts=NEW)
     return aid
 
 
@@ -466,7 +485,11 @@ STATE_CASES = [
     ("board-rejected", seed_board_rejected, ANSWERED, BOARD_DECISION, True,
      False),
     ("board-before", seed_board_before, LIVE, None, False, False),
-    ("mention-back", seed_mention_back, SUPERSEDED, MENTION_BACK, False, False),
+    ("mention-back", seed_mention_back, LIVE, None, False, False),
+    ("mention-back-nonblocking", seed_mention_back_nonblocking, SUPERSEDED,
+     MENTION_BACK, False, False),
+    ("sender-reasks-human", seed_sender_reasks_human, SUPERSEDED, MENTION_BACK,
+     False, False),
     ("mention-back-wrong-target", seed_mention_back_wrong_target, LIVE, None,
      False, False),
     ("answered-over-superseded", seed_answered_over_superseded, ANSWERED,
@@ -627,7 +650,10 @@ def seed_cycle_scoped_human_decision(conn):
 def seed_cycle_scoped_mention_back(conn):
     _task(conn)
     aid = _mention(conn, role="dev")
-    _mention(conn, role="qa", target="dev", ts=NEW, slice_key="C1")
+    # The sender re-asks the human in a cycle; a blocking role-chatter mention
+    # would deliberately no longer supersede.
+    _mention(conn, role="dev", target="human", message="再问一次", ts=NEW,
+             slice_key="C1")
     return aid
 
 
@@ -685,7 +711,7 @@ def test_task_scope_ignores_explicit_slice_and_step_filters(conn):
 def test_task_scope_mention_back_ignores_slice_filter(conn):
     _task(conn)
     aid = _mention(conn, role="dev", slice_key="C1", step_id="S1")
-    _mention(conn, role="qa", target="dev", ts=NEW,
+    _mention(conn, role="dev", target="human", message="再问一次", ts=NEW,
              slice_key="C2", step_id="S2")
 
     result = resolve_mention_lifecycle(
@@ -698,7 +724,7 @@ def test_task_scope_mention_back_ignores_slice_filter(conn):
 def test_in_scope_mention_back_supersedes(conn):
     _task(conn)
     aid = _mention(conn, role="dev", slice_key="C1", step_id="S1")
-    _mention(conn, role="qa", target="dev", ts=NEW,
+    _mention(conn, role="dev", target="human", message="再问一次", ts=NEW,
              slice_key="C1", step_id="S1")
 
     result = resolve_mention_lifecycle(
@@ -711,7 +737,7 @@ def test_in_scope_mention_back_supersedes(conn):
 def test_out_of_scope_mention_back_is_ignored(conn):
     _task(conn)
     aid = _mention(conn, role="dev", slice_key="C1", step_id="S1")
-    _mention(conn, role="qa", target="dev", ts=NEW,
+    _mention(conn, role="dev", target="human", message="再问一次", ts=NEW,
              slice_key="C2", step_id="S2")
 
     result = resolve_mention_lifecycle(
@@ -914,16 +940,22 @@ def test_human_activity_parity_with_scheduler(conn, seed):
 
 
 def seed_scheduler_mention_back(conn):
+    # Parity with the legacy busy-role predicate applies to non-blocking
+    # mentions only; a blocking request keeps waiting for the human.
     _task(conn)
-    aid = _mention(conn, role="dev")
-    _mention(conn, role="qa", target="dev", ts=NEW)
+    aid = _mention(conn, role="dev", target="human",
+                   extra_payload={"reply_required": False, "park_run": False})
+    _mention(conn, role="qa", target="dev", ts=NEW,
+             extra_payload={"reply_required": False, "park_run": False})
     return aid
 
 
 def seed_scheduler_no_mention_back(conn):
     _task(conn)
-    aid = _mention(conn, role="dev")
-    _mention(conn, role="qa", target="qa", ts=NEW)
+    aid = _mention(conn, role="dev", target="human",
+                   extra_payload={"reply_required": False, "park_run": False})
+    _mention(conn, role="qa", target="qa", ts=NEW,
+             extra_payload={"reply_required": False, "park_run": False})
     return aid
 
 

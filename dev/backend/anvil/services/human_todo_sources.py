@@ -890,7 +890,12 @@ def _mention_drafts(conn: sqlite3.Connection) -> tuple[list[TodoDraft],
             continue
         lifecycle = mention_lifecycle.resolve_mention_lifecycle(
             conn, int(row["aid"]), task_scoped=True)
-        if lifecycle.responded or lifecycle.state is mention_lifecycle.MentionState.SUPPRESSED:
+        if lifecycle.responded or lifecycle.state in (
+                mention_lifecycle.MentionState.SUPPRESSED,
+                mention_lifecycle.MentionState.SUPERSEDED):
+            # Superseded means the human re-addressed the sender or the sender
+            # asked again; either way a newer interaction owns the matter. The
+            # old blocking todo must not outlive the lifecycle state.
             continue
         payload = jloads(row["payload_json"], {})
         sender, title, shown = display(row, payload)
