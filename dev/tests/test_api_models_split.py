@@ -180,7 +180,8 @@ from anvil import api_models
 # are now documented response fields (additive).
 # Re-captured for v1.85.2 version surfaces.
 # Re-captured for v1.85.3 version surfaces.
-OPENAPI_SHA256 = "0b7fb1e8a7ea95224d90f33971c5b6108def94fe7793c9e2f1dbc44ef5e7a91d"
+# Re-captured for v1.86.0 version surfaces.
+OPENAPI_SHA256 = "20ce2f348125f09bac5c32a4ccc96d44882f5c7f95778aa8d48509780266013b"
 
 MAX_DOMAIN_MODULE_LINES = 700
 MIN_DOMAIN_MODULES = 12

@@ -1,4 +1,4 @@
-# v1.8x 兼容性矩阵（Anvil 1.85.3）
+# v1.8x 兼容性矩阵（Anvil 1.86.0）
 
 本文列出 v1.8x 相对 v1.7x 的数据库、API、CLI、事件、Manifest 与迁移差异。
 规范依据：v1.8x spec 第 4.13 节与附录 E/F；实现以本仓库代码为准。
@@ -47,7 +47,7 @@
 
 `GET /api/v1/system/meta` 是兼容性探针，返回：
 
-| 字段 | 1.85.3 值/含义 |
+| 字段 | 1.86.0 值/含义 |
 |---|---|
 | `schema_version` | `5` |
 | `database_schema_version` | 当前库版本（v5 为 `5`） |
@@ -132,9 +132,9 @@
 
 ## 3. CLI
 
-| 命令 | 1.85.3 行为 |
+| 命令 | 1.86.0 行为 |
 |---|---|
-| `anvil --version` | `anvil 1.85.3` |
+| `anvil --version` | `anvil 1.86.0` |
 | `anvil upgrade --check` | 报告 `current/expected/target`、`pending/newer`、`conversion_status`；v4 退出 3 并显示 `requires-1.8x-conversion` |
 | `anvil upgrade --backup` | 仍在线的只读备份（不改 schema） |
 | `anvil upgrade --migrate` | **仅 v5 可用**；v4/更早退出 3，提示离线转换，不写库 |
