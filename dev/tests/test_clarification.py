@@ -13,7 +13,8 @@ import pytest
 
 from anvil import config
 from anvil.db import connect
-from anvil.services import clarification, inbox, roles, task_workspace, tasks
+from anvil.services import (
+    clarification, inbox, ledger as ledger_service, roles, task_workspace, tasks)
 from anvil.util import ConflictError, new_id, now_iso
 
 from tests.mention_test_support import assert_mention_intent, last_mention_payload
@@ -1022,3 +1023,259 @@ def test_free_text_supplement_with_structured_choice(conn):
     assert ledger["summary"]["unlinked"] == 1
     [unlinked] = ledger["rounds"][0]["unlinked_answers"]
     assert unlinked["free_text"] == "另外注意多租户隔离"
+
+
+# ---- #353 历史回填与轮次投影 -----------------------------------------------
+
+_BACKFILL_BAD = "```anvil-questions\n{不是合法 JSON}\n```"
+_MISSING_IDS = (
+    "```anvil-questions\n"
+    '{"questions":['
+    '{"text":"范围？","options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}]},'
+    '{"text":"技术栈？","options":[{"key":"C","text":"丙"},{"key":"D","text":"丁"}]}'
+    "]}\n```")
+
+
+def _ts(second: int) -> str:
+    return f"2026-01-01T00:{second // 60:02d}:{second % 60:02d}+00:00"
+
+
+def _historical_start(conn, tid: str = "T1",
+                      ts: str = "2026-01-01T00:00:00+00:00") -> None:
+    """Simulate a pre-ledger clarification start without invoking the service."""
+    conn.execute(
+        "UPDATE tasks SET clarification_status='in_progress', clarification_round=0 "
+        "WHERE id=?", (tid,))
+    conn.execute(
+        "INSERT INTO events (ts,event_type,task_id,actor_type,actor,payload_json) "
+        "VALUES (?,?,?,?,?,?)",
+        (ts, "clarification.started", tid, "human", "human", "{}"))
+    conn.commit()
+
+
+def _historical_mention(conn, role: str, target: str, message: str, *,
+                        run_id: str | None = None, ts: str,
+                        tid: str = "T1") -> int:
+    """Insert a pre-ledger mention activity (bypasses the live ledger write)."""
+    activity_id = ledger_service.emit_activity(
+        conn, kind="mention", task_id=tid, role_slug=role, run_id=run_id,
+        payload={"target": target, "message": message}, now=ts)
+    conn.commit()
+    return activity_id
+
+
+def _ledger_row_counts(conn) -> tuple[int, int, int]:
+    return tuple(
+        conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
+        for table in ("clarification_rounds", "clarification_questions",
+                      "clarification_answers"))
+
+
+def test_backfill_history_records_rounds_and_diagnostics(conn):
+    _task(conn)
+    _historical_start(conn)
+    _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
+                        run_id="r1", ts=_ts(1))
+    _historical_mention(conn, "cindy", "human", _BACKFILL_BAD,
+                        run_id="r2", ts=_ts(2))
+    _historical_mention(conn, "cindy", "human", _LEDGER_TWO,
+                        run_id="r3", ts=_ts(3))
+
+    stats = clarification.backfill_ledger(conn)
+    ledger = _ledger(conn)
+    assert stats["rounds"] == 2
+    assert stats["diagnostics"] == 1
+    assert ledger["summary"]["rounds"] == 2
+    assert ledger["summary"]["questions"] == 3
+    # The malformed block is recorded as a diagnostic, never as a round.
+    diagnostics = conn.execute(
+        "SELECT payload_json FROM events "
+        "WHERE event_type='clarification.backfill_diagnostic'").fetchall()
+    assert len(diagnostics) == 1
+    assert "JSON" in json.loads(diagnostics[0]["payload_json"])["diagnostic"]
+    assert [round_["round"] for round_ in ledger["rounds"]] == [1, 2]
+    # tasks.clarification_round is projected from the ledger.
+    row = conn.execute(
+        "SELECT clarification_round FROM tasks WHERE id='T1'").fetchone()
+    assert row["clarification_round"] == 2
+
+
+def test_backfill_rerun_is_idempotent(conn):
+    _task(conn)
+    _historical_start(conn)
+    _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
+                        run_id="r1", ts=_ts(1))
+    _historical_mention(conn, "cindy", "human", _BACKFILL_BAD,
+                        run_id="r2", ts=_ts(2))
+    _historical_mention(conn, "human", "cindy",
+                        "回答 Cindy 的问题：\nQ1 范围？ → A. 甲", ts=_ts(3))
+
+    first = clarification.backfill_ledger(conn)
+    assert first["rounds"] == 1
+    before = _ledger_row_counts(conn)
+    second = clarification.backfill_ledger(conn)
+    assert second["rounds"] == 0
+    assert second["questions"] == 0
+    assert second["answers"] == 0
+    assert second["diagnostics"] == 0
+    assert _ledger_row_counts(conn) == before
+    diagnostic_count = conn.execute(
+        "SELECT COUNT(*) AS n FROM events "
+        "WHERE event_type='clarification.backfill_diagnostic'").fetchone()["n"]
+    assert diagnostic_count == 1
+
+
+def test_backfill_dedupes_same_run_to_earliest_valid_batch(conn):
+    _task(conn)
+    _historical_start(conn)
+    # Malformed first, then valid in the same run: the valid batch is earliest.
+    _historical_mention(conn, "cindy", "human", _BACKFILL_BAD,
+                        run_id="dup", ts=_ts(1))
+    _historical_mention(conn, "cindy", "human", _LEDGER_TWO,
+                        run_id="dup", ts=_ts(2))
+    # Two valid batches in the same run: the earliest one wins.
+    _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
+                        run_id="dup2", ts=_ts(3))
+    _historical_mention(conn, "cindy", "human", _LEDGER_TWO,
+                        run_id="dup2", ts=_ts(4))
+
+    stats = clarification.backfill_ledger(conn)
+    rounds = _ledger(conn)["rounds"]
+    assert stats["rounds"] == 2
+    assert [q["question_id"] for q in rounds[0]["questions"]] == [
+        "scope", "stack"]
+    assert [q["question_id"] for q in rounds[1]["questions"]] == ["scope"]
+
+
+def test_backfill_missing_question_ids_get_stable_generated_ids(conn):
+    _task(conn)
+    _historical_start(conn)
+    _historical_mention(conn, "cindy", "human", _MISSING_IDS,
+                        run_id="r1", ts=_ts(1))
+
+    clarification.backfill_ledger(conn)
+    first = [q["question_id"] for q in _ledger(conn)["rounds"][0]["questions"]]
+    assert first == ["q1", "q2"]
+    clarification.backfill_ledger(conn)
+    second = [q["question_id"] for q in _ledger(conn)["rounds"][0]["questions"]]
+    assert second == first
+
+
+def test_backfill_links_legacy_answers_and_marks_unlinkable(conn):
+    _task(conn)
+    _historical_start(conn)
+    _historical_mention(conn, "cindy", "human", _LEDGER_TWO,
+                        run_id="r1", ts=_ts(1))
+    _historical_mention(
+        conn, "human", "cindy",
+        "回答 Cindy 的问题：\nQ1 范围？ → B. 乙\n补充：先做最小可用", ts=_ts(2))
+    # Same ordinal but different question text: never guessed.
+    _historical_mention(conn, "human", "cindy",
+                        "Q1 这是别的题干 → C. 丙", ts=_ts(3))
+    _historical_mention(conn, "human", "cindy",
+                        "我就想用 PostgreSQL", ts=_ts(4))
+
+    stats = clarification.backfill_ledger(conn)
+    ledger = _ledger(conn)
+    assert stats["unlinked"] == 3
+    assert ledger["summary"]["answered"] == 1
+    assert ledger["summary"]["unanswered"] == 1
+    assert ledger["summary"]["unlinked"] == 3
+    scope, stack = ledger["rounds"][0]["questions"]
+    assert scope["answer"]["chosen_option"] == "B"
+    assert scope["answer"]["accepted_recommendation"] is False
+    assert stack["answer"] is None
+
+
+def test_backfill_projects_ledger_round_and_audits_mismatch(conn):
+    from anvil.services import clarification_ledger
+
+    _task(conn)
+    _historical_start(conn)
+    # A ledger round with no matching chat message (e.g. recorded before a
+    # crash) makes the ledger count authoritative over the derived count.
+    clarification_ledger.record_round(
+        conn, "T1", questions=[{"text": "种子？"}], run_id="seed")
+    conn.commit()
+    _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
+                        run_id="r1", ts=_ts(1))
+    conn.execute("UPDATE tasks SET clarification_round=0 WHERE id='T1'")
+    conn.commit()
+
+    clarification.backfill_ledger(conn)
+    row = conn.execute(
+        "SELECT clarification_round FROM tasks WHERE id='T1'").fetchone()
+    assert row["clarification_round"] == 2
+    event = conn.execute(
+        "SELECT payload_json FROM events WHERE event_type=? AND task_id='T1'",
+        (clarification.ROUND_MISMATCH_EVENT,)).fetchone()
+    assert event is not None
+    payload = json.loads(event["payload_json"])
+    assert payload["ledger_rounds"] == 2
+    assert payload["derived_rounds"] == 1
+    assert payload["authoritative"] == "ledger"
+
+    # The audit is emitted at most once per task.
+    clarification.backfill_ledger(conn)
+    count = conn.execute(
+        "SELECT COUNT(*) AS n FROM events WHERE event_type=? AND task_id='T1'",
+        (clarification.ROUND_MISMATCH_EVENT,)).fetchone()["n"]
+    assert count == 1
+
+
+def test_backfill_never_overwrites_recorded_answer(conn):
+    from anvil.services import clarification_ledger
+
+    _task(conn)
+    _historical_start(conn)
+    _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
+                        run_id="r1", ts=_ts(1))
+    # First backfill creates the round, then a human correction is recorded
+    # against the source message before the next backfill run.
+    clarification.backfill_ledger(conn)
+    answer_id = _historical_mention(
+        conn, "human", "cindy",
+        "回答 Cindy 的问题：\nQ1 范围？ → A. 甲", ts=_ts(2))
+    clarification_ledger.record_answers(
+        conn, "T1", answers=[{"question_id": "scope", "option": "B"}],
+        source_activity_id=answer_id)
+    conn.commit()
+
+    clarification.backfill_ledger(conn)
+    [question] = _ledger(conn)["rounds"][0]["questions"]
+    assert question["answer"]["chosen_option"] == "B"
+    count = conn.execute(
+        "SELECT COUNT(*) AS n FROM clarification_answers "
+        "WHERE source_activity_id=?", (answer_id,)).fetchone()["n"]
+    assert count == 1
+
+
+def test_backfill_recreates_ledger_tables_on_old_db(tmp_path):
+    """An upgraded DB without the ledger tables is migrated then backfilled."""
+    path = str(tmp_path / "old.db")
+    conn = connect(path)
+    try:
+        _task(conn)
+        _historical_start(conn)
+        _historical_mention(conn, "cindy", "human", _LEDGER_MARKER,
+                            run_id="r1", ts=_ts(1))
+        for table in ("clarification_answers", "clarification_questions",
+                      "clarification_rounds"):
+            conn.execute(f"DROP TABLE IF EXISTS {table}")
+        conn.commit()
+    finally:
+        conn.close()
+
+    conn = connect(path)  # startup migration recreates the ledger tables
+    try:
+        tables = {row["name"] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {"clarification_rounds", "clarification_questions",
+                "clarification_answers"} <= tables
+        stats = clarification.backfill_ledger(conn)
+        assert stats["rounds"] == 1
+        row = conn.execute(
+            "SELECT clarification_round FROM tasks WHERE id='T1'").fetchone()
+        assert row["clarification_round"] == 1
+    finally:
+        conn.close()
